@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from agent.compression_marker import _COMPRESSION_MARKER_ARTIFACT_RE, _COMPRESSION_MARKER_PREFIX
-from agent.message_metadata import stamp_message_timestamp
+from agent.message_metadata import stamp_message_timestamp, without_host_footer
 from agent.redact_secret_sources import redact_secret_source_values
 from tools.builtin.files.v4a import PatchShape, patch_shape
 from tools.context import acting_for_tid
@@ -535,10 +535,9 @@ def _trajectory_normalize_msg(msg: dict[str, Any]) -> dict[str, Any]:
     footer) is dropped: a trajectory holds only what the model wrote."""
     if not isinstance(msg, dict):
         return msg
-    content, sent = msg.get("content"), msg.get("api_content")
-    if (msg.get("role") == "assistant" and isinstance(content, str) and isinstance(sent, str)
-            and sent.strip() and content.startswith(sent.rstrip())):
-        return {**msg, "content": sent}
+    content = msg.get("content")
+    if (written := without_host_footer(msg)) != content:
+        return {**msg, "content": written}
     if _is_multimodal_tool_result(content):
         return {**msg, "content": _multimodal_text_summary(content)}
     if isinstance(content, list):

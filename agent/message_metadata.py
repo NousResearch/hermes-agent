@@ -56,6 +56,25 @@ def _set_display_metadata_key(message: MutableMapping[str, Any], key: str, value
     message["display_metadata"] = {**(metadata if isinstance(metadata, dict) else {}), key: value}
 
 
+# Text Hermes added under a reply (the file-mutation verifier footer): the user reads it as part of ``content``, but
+# the model did not write it. Kept verbatim so it can be dropped exactly, whatever rewrote the text above it.
+HOST_FOOTER = "host_footer"
+
+
+def append_host_footer(message: MutableMapping[str, Any], footer: str) -> None:
+    """Put *footer* under *message*'s stored reply; ``api_content`` keeps the model's text on the wire."""
+    reply = message["content"]
+    message.setdefault("api_content", reply)
+    message["content"] = reply.rstrip() + footer
+    _set_display_metadata_key(message, HOST_FOOTER, footer)
+
+
+def without_host_footer(message: Mapping[str, Any]) -> Any:
+    """*message*'s ``content`` as written before ``append_host_footer``."""
+    content, footer = message.get("content"), _display_metadata_str(message, HOST_FOOTER)
+    return content.removesuffix(footer) if isinstance(content, str) and footer else content
+
+
 def data_use_requirement(messages: Any) -> frozenset[str]:
     """The union of ``data_use`` over *messages*: what the model receiving them must guarantee."""
     return frozenset(r for m in messages or () if isinstance(m, Mapping) for r in m.get(DATA_USE) or ())

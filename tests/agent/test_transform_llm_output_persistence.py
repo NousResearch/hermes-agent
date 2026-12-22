@@ -148,6 +148,29 @@ def test_verifier_footer_is_stored_for_the_user_and_withheld_from_the_model(db_a
         assert next(m["content"] for m in requests[-1] if m["role"] == "assistant") == reply
 
 
+def _finalize(agent, messages, final_response, reason):
+    from agent.turn_finalizer import finalize_turn
+
+    agent._current_turn_id = "turn-r"
+    agent._persist_user_message_idx = 0
+    agent._turn_failed_file_mutations = {}
+    _failed_patch(agent)()
+    return finalize_turn(
+        agent, final_response=final_response, api_call_count=1, interrupted=False, failed=False,
+        messages=messages, conversation_history=None, effective_task_id="task-1", turn_id="turn-r",
+        user_message="do a thing", original_user_message="do a thing", _should_review_memory=False,
+        _turn_exit_reason=reason,
+    )
+
+
+def _failed_edit_rows():
+    return [
+        {"role": "user", "content": "do a thing"},
+        {"role": "assistant", "content": "", "tool_calls": [{"id": "c1", "function": {"name": "patch", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "c1", "content": json.dumps({"success": False})},
+    ]
+
+
 def test_verifier_footer_stays_out_of_saved_trajectories(db_agent):
     agent, _db = db_agent
     saved = []
@@ -161,28 +184,51 @@ def test_verifier_footer_stays_out_of_saved_trajectories(db_agent):
     assert [turn["value"] for turn in saved if turn["from"] == "gpt"] == ["<think>\n</think>\nBoth are done."]
 
 
-def test_recovery_reply_stores_the_footer_and_the_model_text(db_agent):
-    """No reply row exists yet on a recovery exit: the row the finalizer adds carries both texts."""
-    from agent.turn_finalizer import finalize_turn
-
+def test_rewritten_held_reply_leaves_the_footer_out_of_later_trajectories(db_agent, monkeypatch):
+    """A held candidate keeps the model's raw text in ``api_content``, so the stored rewrite shares no prefix with it."""
     agent, db = db_agent
-    agent._current_turn_id = "turn-r"
-    agent._persist_user_message_idx = 0
-    agent._turn_failed_file_mutations = {}
-    messages = [
-        {"role": "user", "content": "do a thing"},
-        {"role": "assistant", "content": "", "tool_calls": [{"id": "c1", "function": {"name": "patch", "arguments": "{}"}}]},
-        {"role": "tool", "tool_call_id": "c1", "content": json.dumps({"success": False})},
-    ]
-    _failed_patch(agent)()
+    monkeypatch.setattr("hermes_cli.lifecycle.invoke_hook", _rewriting_hook([]))
+    agent._hold_stream = True
+    messages = [{"role": "user", "content": "do a thing"},
+                {"role": "assistant", "content": "A held answer.", "display_kind": "hidden"}]
 
-    result = finalize_turn(
-        agent, final_response="Prior answer.", api_call_count=1, interrupted=False, failed=False,
-        messages=messages, conversation_history=None, effective_task_id="task-1", turn_id="turn-r",
-        user_message="do a thing", original_user_message="do a thing", _should_review_memory=False,
-        _turn_exit_reason="fallback_prior_turn_content",
-    )
+    result = _finalize(agent, messages, "A held answer.", "max_iterations_reached(3/3)")
+
+    assert "/tmp/notes.md" in result["final_response"]
+    for rows in (messages, conversation(db, "sess-44239", ConversationRequest())):
+        saved = agent._convert_to_trajectory_format(rows, "do a thing", True)
+        assert saved[-1]["value"] == "<think>\n</think>\nREWRITTEN:A held answer."
+
+
+@pytest.mark.parametrize("reason", ["fallback_prior_turn_content", "session_persistence_failed"])
+def test_recovery_reply_stores_the_footer_and_the_model_text(db_agent, reason):
+    """No reply row exists yet on a recovery exit: the row the finalizer adds carries both texts."""
+    agent, db = db_agent
+    agent._last_persistence_error_cause = "locked"
+
+    result = _finalize(agent, _failed_edit_rows(), "Prior answer.", reason)
 
     row = conversation(db, "sess-44239", ConversationRequest())[-1]
     assert row["content"] == result["final_response"] and result["final_response"].count("/tmp/notes.md") == 1
     assert row["api_content"] == "Prior answer."
+
+
+def test_restated_storage_failure_keeps_the_footer(db_agent, monkeypatch):
+    """The closing save fails for a new cause: the row and the reply name that cause and keep one footer."""
+    agent, _db = db_agent
+    agent._last_persistence_error_cause = "locked"
+    monkeypatch.setattr("agent.turn_finalizer.render_exit_explanation",
+                        lambda agent, _reason: f"Not saved: {agent._last_persistence_error_cause}.")
+
+    def full_disk(_messages, _history):
+        agent._last_persistence_error_cause = "disk"
+        return False
+
+    agent._persist_session = full_disk
+    messages = _failed_edit_rows()
+
+    result = _finalize(agent, messages, "Not saved: locked.", "session_persistence_failed")
+
+    assert result["final_response"].startswith("Not saved: disk.\n\n")
+    assert result["final_response"].count("/tmp/notes.md") == 1 and "locked" not in result["final_response"]
+    assert messages[-1]["content"] == result["final_response"] and messages[-1]["api_content"] == "Not saved: disk."

@@ -19,7 +19,7 @@ from agent.turn_failure_copy import exit_reason_failure, stamp_failure
 from agent.context_compressor import _DB_PERSISTED_MARKER
 from session_rules.recovery import trailing_tool_run_has_receipt
 from session_rules.turns import flatten_message_text
-from agent.message_metadata import append_message, stamp_message_timestamp
+from agent.message_metadata import append_host_footer, append_message, stamp_message_timestamp, without_host_footer
 from agent.message_sanitization import _sanitize_surrogates
 from agent.review_signals import build_review_signals, skill_review_due
 from agent.served_model import result_model_fields
@@ -331,6 +331,16 @@ def _append_footer_to_tail(agent, messages, final_response, logger):
     return footed
 
 
+def _restate_storage_failure(agent, messages, stale, explanation) -> str:
+    """The tail close already stored the old cause's text; a reopened chat must match the reply."""
+    tail = messages[-1] if messages else {}
+    footer = stale.removeprefix(without_host_footer(tail)) if tail.get("content") == stale else ""
+    _store_rewrite_on_tail(agent, messages, stale, explanation + footer)
+    if footer:
+        tail["api_content"] = explanation
+    return explanation + footer
+
+
 def _micro_compact_after_turn(agent, messages, final_response, logger, task_id) -> None:
     """Post-turn micro-compaction: absorb the oldest uncompacted exchange into the
     rolling summary before persist, amortizing compression across turns."""
@@ -455,8 +465,7 @@ def append_file_mutation_footer(agent, final_response, logger, row: dict[str, An
             footer = agent._format_file_mutation_failure_footer(_failed)
             if footer:
                 if row and isinstance(stored := row.get("content"), str) and stored.strip():
-                    row.setdefault("api_content", stored)
-                    row["content"] = stored.rstrip() + "\n\n" + footer
+                    append_host_footer(row, "\n\n" + footer)
                 final_response = final_response.rstrip() + "\n\n" + footer
                 agent._turn_failed_file_mutations = {}
     except Exception:
@@ -837,8 +846,7 @@ def finalize_turn(
             final_response, _, _ = apply_llm_output_transform(agent, final_response, turn_id=turn_id, logger=logger)
             _store_rewrite_on_tail(agent, messages, _raw, final_response)
         _close_transcript_tail(agent, messages, final_response, interrupted, _recovered_from_stream)
-        # A storage failure's text may still be re-rendered below, so its footer waits for the end.
-        if final_response and not interrupted and _turn_exit_reason != "session_persistence_failed":
+        if final_response and not interrupted:
             final_response = _append_footer_to_tail(agent, messages, final_response, logger)
         if not interrupted and not failed and not vetoed:
             _micro_compact_after_turn(agent, messages, final_response, logger, effective_task_id)
@@ -849,9 +857,8 @@ def finalize_turn(
         flush_pending_moa_usage(agent)
         saved = agent._persist_session(messages, conversation_history)
         if explained and saved is False and agent._last_persistence_error_cause != cause:
-            # The tail close already stored the old cause's text; a reopened chat must match the reply.
-            stale, final_response = final_response, render_exit_explanation(agent, _turn_exit_reason)
-            _store_rewrite_on_tail(agent, messages, stale, final_response)
+            final_response = _restate_storage_failure(
+                agent, messages, final_response, render_exit_explanation(agent, _turn_exit_reason))
 
     _guarded_cleanup("persist_session", _persist_step, _cleanup_errors, logger)
 

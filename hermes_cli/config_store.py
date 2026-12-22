@@ -229,6 +229,15 @@ def check_key_write_locks(
 _CONFIG_SCALARS = frozenset({str, int, float, bool, type(None)})
 
 
+_NO_CONFIG_SIG = (0, 0, 0, 0, "") * 2
+
+
+def private_default_read(hit: Any, cache_sig: Any) -> bool:
+    """Readonly callers share a cached result, except defaults built with no file at all: rebuilt per
+    call before they were cached (#133709), so they keep handing out private copies."""
+    return cache_sig == _NO_CONFIG_SIG and type(hit) is EmptyConfigRead
+
+
 def copy_config(value: Any) -> Any:
     """``copy.deepcopy`` for a loaded config, ~3x faster: a parsed config is plain dicts, lists and scalars, so
     it needs no memo table. One new chat reads the config ~60 times. The ``EmptyConfigRead`` marker keeps its

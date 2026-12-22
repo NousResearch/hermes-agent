@@ -58,7 +58,7 @@ from hermes_cli.config_read_errors import (
     _CONFIG_PARSE_FAILURES, EmptyConfigRead, FailedConfigRead,
     _mark_empty_read_saved, _refuse_empty_read_overwrite, _refuse_failed_read, _refuse_overwrite,
     _warn_config_parse_failure, _yaml_error_details, _yaml_error_location, section_mapping)
-from hermes_cli.config_store import ConfigLayer, ConfigStore, OnReadError, _merge_user_config_into, copy_config
+from hermes_cli.config_store import ConfigLayer, ConfigStore, OnReadError, _merge_user_config_into, copy_config, private_default_read
 from hermes_cli.profile_env import invalidate_env_file_cache, load_env_file
 
 logger = logging.getLogger(__name__)
@@ -1869,15 +1869,6 @@ def _load_config_cache_sig(config_path: Path, *, ignore_user: bool = False) -> t
     return user_sig, (*(user_sig or (0, 0, 0, 0, "")), *managed_sig)
 
 
-_NO_CONFIG_SIG = (0, 0, 0, 0, "") * 2
-
-
-def _private_read(hit: Any, cache_sig: Any) -> bool:
-    """Readonly callers share a cached result, except defaults built with no file at all: rebuilt per
-    call before they were cached (#133709), so they keep handing out private copies."""
-    return cache_sig == _NO_CONFIG_SIG and type(hit) is EmptyConfigRead
-
-
 def _last_known_good_fallback(config_path: Path, path_key: str, cache_sig, exc: Exception) -> Optional[dict[str, Any]]:
     """Warn about a parse failure and return the last-known-good config, or None (-> defaults).
     A parse failure must not silently replace the effective config with defaults — that drops
@@ -1981,7 +1972,7 @@ def _load_config_impl(
         if fast_key in _LOAD_CONFIG_CACHE:
             _, fast_sig = _load_config_cache_sig(fast_path, ignore_user=ignored)
             if (hit := _usable_load_hit(fast_key, fast_sig, fail_closed)) is not None:
-                return copy_config(hit) if want_deepcopy or _private_read(hit, fast_sig) else hit
+                return copy_config(hit) if want_deepcopy or private_default_read(hit, fast_sig) else hit
     except Exception:
         pass
 
@@ -1992,7 +1983,7 @@ def _load_config_impl(
         path_key = f"{target_path}\0ignored" if ignored else str(target_path)
         user_sig, cache_sig = _load_config_cache_sig(target_path, ignore_user=ignored)
         if (hit := _usable_load_hit(path_key, cache_sig, fail_closed)) is not None:
-            return copy_config(hit) if want_deepcopy or _private_read(hit, cache_sig) else hit
+            return copy_config(hit) if want_deepcopy or private_default_read(hit, cache_sig) else hit
         config, user_config = copy.deepcopy(DEFAULT_CONFIG), {}
         if user_sig is not None:
             try:
@@ -2022,7 +2013,7 @@ def _load_config_impl(
             if managed_config:
                 _env_ref_snapshot(managed_config, env_snapshot)
             _LOAD_CONFIG_CACHE[path_key] = (*cache_sig, cached_copy, env_snapshot)
-            return expanded if want_deepcopy or _private_read(expanded, cache_sig) else cached_copy
+            return expanded if want_deepcopy or private_default_read(expanded, cache_sig) else cached_copy
         return expanded
 
 

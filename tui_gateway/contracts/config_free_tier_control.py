@@ -43,9 +43,12 @@ class ConfigGetResult(Result):
     """Union of every getter's payload: ``value`` for the simple words, ``config`` for ``full``,
     ``mtime`` / ``mcp_rev`` for the poller, ``model`` / ``provider`` / ``providers`` for ``provider``,
     ``home`` / ``display`` for ``profile``, ``cwd`` / ``branch`` for ``project``, ``prompt``.
-    ``value`` is a bool only for ``daybreak`` (the on/off switch Desktop reads as ``value === true``)."""
+    ``value`` is a bool only for ``daybreak`` (the on/off switch Desktop reads as ``value === true``).
+    ``managed`` is ``True`` only for ``approvals.mode`` / ``approval_mode`` when pinned by
+    administrator managed config."""
 
     value: str | bool | None = None
+    managed: bool | None = None
     display: str | None = None
     tool_progress: str | None = None
     model: str | None = None

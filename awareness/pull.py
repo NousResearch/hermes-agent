@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Callable, Iterator, Mapping, Optional, Sequence
 
+from approval.context import unattended_call
 from awareness.accounts import AccountGone, confirm_addressed, readable
 from awareness.calendar_listings import SideRead, frozen_horizon, moved_out_changes, read_side_listings
 from awareness.consent import WatchAccount, watch_change_lock, watched_accounts
@@ -30,9 +31,10 @@ from cron.builtin_jobs import builtin_script, check_run
 from hermes_time import now as _hermes_now
 from tools.connectors.read_request import ConnectorReadError, Failure, ReadRequest
 from tools.connectors.reads import connector_read
+from tools.mcp.policy import read_only_call
 
-__all__ = ["READ_OK", "NoFeed", "TickResult", "WatchPaused", "WatcherBroken", "account_reader", "current_watch",
-           "definition_for", "detail_arguments", "event_revision", "last_read", "note_read", "paused", "run_watch_tick", "settled"]
+__all__ = ["READ_OK", "NoFeed", "TickResult", "WatchPaused", "WatcherBroken", "account_reader",
+           "connect_unattended", "current_watch", "definition_for", "detail_arguments", "event_revision", "last_read", "note_read", "paused", "run_watch_tick", "settled"]
 
 logger = logging.getLogger(__name__)
 
@@ -224,21 +226,30 @@ def _mcp_feed_definition(server: str) -> Optional[WatcherDefinition]:
                  if registry.get_entry(mcp_prefixed_tool_name(server, d.feed.tool)) is not None), None)
 
 
+def connect_unattended(server: str) -> None:
+    """Connect MCP ``server`` for a watch. Nobody is there to answer, whatever chat or terminal started
+    it, so for the whole connect and discovery: an approval or the server's own question is refused, its
+    sampling reaches no model, and an OAuth sign-in fails instead of opening a browser."""
+    from tools.mcp import manager as mcp_manager
+    from tools.mcp.auth import suppress_interactive_oauth
+
+    with unattended_call(), suppress_interactive_oauth(), read_only_call(server):
+        mcp_manager.discover_mcp_tools(allowed_mcp_names=[server])
+
+
 def _mcp_definition(server: str) -> WatcherDefinition:
     """The definition whose feed tool this MCP server exposes, connecting the server under the job's
     profile first. ``discover_mcp_tools`` returns at once, connecting nothing, for a server another
     thread is still connecting (``connecting``): reading the registry right then found no feed tool
     and called a healthy server broken. So a connecting server is waited for, and a server that did
     not connect is a failed read (transient), never "has no feed tools" (a configuration problem)."""
-    from tools.mcp import manager as mcp_manager
-
     status = _mcp_status(server)
     if status is None:
         raise WatcherBroken(Failure.refused, f"This profile has no MCP server called {server!r}.")
     deadline = time.monotonic() + _MCP_CONNECT_WAIT_SECONDS
     while True:
         if status.get("status") not in ("connected", "lazy", "connecting"):
-            mcp_manager.discover_mcp_tools(allowed_mcp_names=[server])
+            connect_unattended(server)
         definition = _mcp_feed_definition(server)
         if definition is not None:
             return definition

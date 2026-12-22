@@ -145,7 +145,9 @@ def _note_turn_failure(account: Optional[WatchAccount], request: Optional[ReadRe
 def handle_connector_read(args: Any, **kw: Any) -> str:
     """The read as JSON (the shared tool-result path bounds and saves large ones), or the refusal.
     A named MCP server is connected first: the awareness job may run in a worker that never
-    connected it (a script-only job skips the agent's MCP setup)."""
+    connected it (a script-only job skips the agent's MCP setup). The read is part of the turn that
+    made it: in the user's chat an approval or the server's own question asks there, while a wake or a
+    check-in runs its whole turn as an ``unattended_call`` (``awareness.wake.run_turn``), so there it is refused."""
     account: Optional[WatchAccount] = None
     request: Optional[ReadRequest] = None
     try:
@@ -156,7 +158,7 @@ def handle_connector_read(args: Any, **kw: Any) -> str:
         if account.connection_id:  # pinned: the gateway runs it on that connection or not at all
             request = dataclasses.replace(request, connection_id=account.connection_id)
         generation = watch_generation(account.key)  # a stop while it reads records no evidence for it
-        result = connector_read(request, connect_mcp=request.mcp, task_id=kw.get("task_id"),
+        result = connector_read(request, connect_mcp=request.mcp, attended=True, task_id=kw.get("task_id"),
                                 session_id=kw.get("session_id"))
         try:
             confirm_addressed(account)  # the name still reaches the watched connection: the read did too

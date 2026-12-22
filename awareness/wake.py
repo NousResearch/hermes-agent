@@ -17,6 +17,7 @@ import uuid
 from dataclasses import dataclass
 from typing import Any, Sequence
 
+from approval.context import unattended_call
 from awareness.consent import account_labels
 from awareness.queue import QueuedChange
 from awareness.session import WAKE_TOOLSETS, session_tip
@@ -192,12 +193,15 @@ def run_wake(store: Any, session_id: str, items: Sequence[QueuedChange]) -> Wake
 
 def run_turn(store: Any, session_id: str, prompt: str) -> WakeResult:
     """One read-only turn of the awareness session (``WAKE_TOOLSETS``) on ``prompt``, saved hidden;
-    a stop of the built-in run interrupts it. Shared by the wake and the check-in."""
+    a stop of the built-in run interrupts it. Shared by the wake and the check-in. Nobody is there to
+    answer it, so whatever would ask (an approval, a server's question, an OAuth sign-in) is refused; the
+    user's own turn in the same chat never runs through here and still asks."""
     from cron.builtin_jobs import check_run, on_stop
     from cron.scheduler import _is_cron_silence_response
     from hermes_cli.config import load_config_readonly
     from hermes_constants import resolve_reasoning_config
     from run_agent import AIAgent
+    from tools.mcp.auth import suppress_interactive_oauth
 
     runtime, model = _runtime()
     history = [m.as_openai_message() for m in store.messages.read_conversation(session_id)]
@@ -212,7 +216,8 @@ def run_turn(store: Any, session_id: str, prompt: str) -> WakeResult:
         session_id=session_id, session_db=store, persistence=store,
     )
     try:
-        with on_stop(lambda: agent.interrupt("The awareness run was stopped.", hard_cancel=True)):
+        with (on_stop(lambda: agent.interrupt("The awareness run was stopped.", hard_cancel=True)),
+              unattended_call(), suppress_interactive_oauth()):
             # A stop that came before the hook above was registered is not replayed by it: read it here,
             # before any model call.
             check_run()

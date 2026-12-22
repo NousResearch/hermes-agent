@@ -83,6 +83,25 @@ def test_a_read_sends_only_the_slug_it_verified(read_gmail, monkeypatch, slug):
     assert ordinary.sent == ["GMAIL_FETCH_EMAILS", "FETCH_EMAILS"]
 
 
+@pytest.mark.parametrize("slug", ["GMAIL_FETCH_EMAILS", "FETCH_EMAILS"], ids=["prefixed", "literal"])
+def test_a_watched_read_carries_its_connection_and_its_verified_slug_together(read_gmail, monkeypatch, slug):
+    """A watched account's read in the awareness chat: the gateway gets the pinned connection id (no name)
+    and the one slug the read verified, and the outward check judges that slug, so no card is shown."""
+    from awareness.session import AWARENESS_SESSION_ID, ensure_session, open_store
+
+    store = open_store()
+    ensure_session(store)
+    store.close()
+    monkeypatch.setattr("awareness.outward.request_elicitation_consent", lambda *_a, **_k: pytest.fail("a read asks no one"))
+    read_gmail(_RecordingWire(_found(slug)), slug)  # lists and allows ``slug``
+    wire = _RecordingWire(_found(slug))
+    _real_client(monkeypatch, wire)
+    pinned = ReadRequest(app="gmail", tool=slug, arguments={"query": "x"}, account="work", connection_id="conn_1")
+    assert connector_read(pinned, attended=True, session_id=AWARENESS_SESSION_ID) == {"response": {"messages": []}}
+    (call,) = [body["call"] for body in wire.executes]
+    assert (call["tool"], call["account"], call["arguments"]) == (slug, "conn_1", {"query": "x"})
+
+
 @pytest.mark.parametrize("replaced", ["3 new messages", "{}", "[]", '{"error": null}', '{"response": null}'])
 def test_a_result_without_the_response_is_a_failed_read(read_gmail, replaced):
     """A transform_tool_result plugin may replace the result. Without a ``response`` there is nothing to hand

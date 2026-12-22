@@ -85,11 +85,11 @@ def _read_tools(account: WatchAccount) -> list[str]:
         from tools.connectors.read_allowlist import READ_ALLOWLIST
 
         return sorted(READ_ALLOWLIST.get(account.app, ()))
-    from tools.mcp import manager as mcp_manager
+    from awareness.pull import connect_unattended
     from tools.mcp.policy import read_only_tool_names
 
     if not read_only_tool_names(str(account.mcp_server)):
-        mcp_manager.discover_mcp_tools(allowed_mcp_names=[str(account.mcp_server)])
+        connect_unattended(str(account.mcp_server))
     return read_only_tool_names(str(account.mcp_server))
 
 

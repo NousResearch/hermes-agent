@@ -210,3 +210,22 @@ def test_turn_start_does_not_compact_an_input_that_stays_unsaved(chat):
             patch.object(chat.agent, "_compress_context", wraps=chat.agent._compress_context) as compress:
         chat.turn("LIVE ASK")
     assert "turn_start_threshold" not in [c.kwargs["trigger"] for c in compress.call_args_list]
+
+
+@pytest.mark.parametrize("chat", [True], indirect=True)
+def test_refusal_after_a_committed_pass_keeps_the_input_marked_saved(chat):
+    """The pass replaced the row, so nothing is withdrawn; unmarking the staged input would let the CLI's
+    close-time flush write a second copy."""
+    compress = chat.agent._compress_context
+
+    def commit_then_refuse(messages, system, **kw):
+        assert compress(messages, system, **kw)[0] is not messages
+        raise PreflightCompressionTimedOut("too large; the provider call was not sent")
+
+    staged = {"role": "user", "content": "LIVE ASK"}
+    chat.agent._pending_cli_user_message = staged
+    with patch.object(chat.agent, "_compress_context", commit_then_refuse):
+        chat.turn("LIVE ASK")
+    assert _saved(chat, "LIVE ASK") == ["LIVE ASK"]
+    chat.agent._flush_messages_to_session_db([staged])
+    assert _saved(chat, "LIVE ASK") == ["LIVE ASK"]

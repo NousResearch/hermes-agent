@@ -766,6 +766,9 @@ class FALVideoGenProvider(VideoGenProvider):
 
     def _generate_visual(self, family_id, family, prompt, image_url_norm, end_image_norm, camera_norm, refs, managed,
                          duration, aspect_ratio, resolution, negative_prompt, audio, seed, upscale, model_options, task_id):
+        if resolution is not None and not isinstance(resolution, str):  # before any default, alias lookup or upload
+            return _fal_error(f"resolution must be text such as '720p', not {resolution!r}.",
+                              "invalid_reference_control" if refs and not family.get("strict") else "unsupported_setting", prompt, model=family_id)
         requested_resolution, requested_aspect = resolution, aspect_ratio
         resolution = resolution or "720p"
         follows_input = family.get("aspect_follows_input") and (image_url_norm or refs.get("video"))
@@ -797,7 +800,7 @@ class FALVideoGenProvider(VideoGenProvider):
             return _fal_error(refusal[0], refusal[1], prompt, model=family_id)
         modality_used = kplan.modality if kplan else base_modality
         if modality_used == "reference":
-            tier = (family.get("resolution_aliases") or {}).get(str(resolution).lower(), resolution)
+            tier = (family.get("resolution_aliases") or {}).get(resolution.lower(), resolution)
             issue = references.control_error(family_id, seed, negative_prompt, tier, duration)
             if issue:
                 return _fal_error(issue, "invalid_reference_control", prompt, model=family_id)

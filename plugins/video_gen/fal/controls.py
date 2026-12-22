@@ -53,7 +53,7 @@ def strict_error(family_id: str, family: dict[str, Any], modality: str, *, durat
     lo, hi = family["durations"]
     if duration is not None and (type(duration) is not int or not lo <= duration <= hi):
         return f"{family_id} takes a whole-second duration from {lo} to {hi}, not {duration!r}."
-    tier = (family.get("resolution_aliases") or {}).get(str(resolution).lower(), resolution)
+    tier = (family.get("resolution_aliases") or {}).get((resolution or "").lower(), resolution)
     aspects = ("auto",) if modality == "image" and "aspect_ratio" in family.get("image_drop_keys", ()) else family["aspect_ratios"]
     for name, value, choices in (("resolution", tier, family["resolutions"]), ("aspect_ratio", aspect_ratio, aspects)):
         if value is not None and value not in choices:

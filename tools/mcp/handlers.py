@@ -23,6 +23,7 @@ from functools import partial
 from types import SimpleNamespace
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from approval.context import is_unattended_call
 from hermes_platform import declaration
 from tools.registry import invalidate_check_fn_cache, registry, tool_error
 from utils.text import strip_unicode_tags, strip_unicode_tags_deep
@@ -795,14 +796,15 @@ def _render_call_tool_result(result, server_name: str, image_paths: Optional[lis
 
 
 @asynccontextmanager
-async def _tool_call_scope(server, parallel: bool, turn_callbacks: tuple, script_read: bool = False):
+async def _tool_call_scope(server, parallel: bool, turn_callbacks: tuple, script_read: bool = False,
+                           attended: bool = False):
     """Keep admission behind discovery, but release the RPC lock for safe HTTP calls.
 
     Sampling has server-wide tool-loop state and elicitation reads single-slot caller
     context/callbacks. Neither can safely serve overlapping calls. Check the actual
     transport on every attempt: a URL can use explicit or latched legacy SSE. ``script_read``
     is held for this call only, so both callbacks refuse a script read's requests and serve an
-    ordinary call's, whatever else is open on the server.
+    ordinary call's, whatever else is open on the server. An ``attended`` read's elicitation is served too.
     """
     async with server._rpc_lock:
         shared = (parallel and server._is_http() is True
@@ -812,12 +814,14 @@ async def _tool_call_scope(server, parallel: bool, turn_callbacks: tuple, script
             server._pending_call_context = contextvars.copy_context()
             server._pending_call_callbacks = turn_callbacks
             server._pending_call_script_read = script_read
+            server._pending_call_attended_read = script_read and attended
             try:
                 yield
             finally:
                 server._pending_call_context = None
                 server._pending_call_callbacks = ()
                 server._pending_call_script_read = None
+                server._pending_call_attended_read = False
             return
     yield
 
@@ -858,6 +862,7 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
             return error
         read_only = classify_retry_safety(server_name, tool_name) is RetrySafety.SAFE_READ_ONLY
         read_only_only = read_only_call_active()  # captured here: _call runs in the MCP loop's context
+        attended = not is_unattended_call()
         with _store.lock:
             parallel = _caller_policy_key(server_name) in _store.parallel_safe
         image_paths: list[str] = []
@@ -879,7 +884,7 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
             rejections.clear()
             _TOOL_CALL_STATUSES.set(statuses)
             _TOOL_CALL_REJECTIONS.set(rejections)
-            async with _tool_call_scope(server, parallel, turn_callbacks, read_only_only), _track_inflight_rpc(
+            async with _tool_call_scope(server, parallel, turn_callbacks, read_only_only, attended), _track_inflight_rpc(
                     server, server_name, op, retry_safe=read_only):
                 _check_call_admission(server)
                 # Every attempt, retries too: a recovery rebuilds the session and refreshes the hints.

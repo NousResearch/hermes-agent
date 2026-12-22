@@ -177,6 +177,7 @@ class MCPServerTask:
         # None when there is none. Read through _serves_script_read.
         self._pending_call_script_read: Optional[bool] = None
         self._connect_script_read: Optional[bool] = None
+        self._pending_call_attended_read = False  # an execute_code read: its chat can answer an elicitation
         self._lifecycle_started_at = self._last_tool_call_at = time.monotonic()
         self._idle_timeout_seconds = self._max_lifetime_seconds = self._recycled_reason = None
         self.initialize_result: Optional[Any] = None
@@ -188,12 +189,17 @@ class MCPServerTask:
 
     def _serves_script_read(self) -> bool:
         """Whether a sampling or elicitation request arriving now belongs to a script read, which calls no
-        model and has no one to ask. The request being served decides, then the connect attempt (by what
+        model. The request being served decides, then the connect attempt (by what
         was open when it started); a request arriving outside both belongs to any script read still open."""
         for owner in (self._pending_call_script_read, self._connect_script_read):
             if owner is not None:
                 return owner
         return _policy.script_read_open(self)
+
+    def _refuses_user_input(self) -> bool:
+        """Whether an elicitation arriving now has no one to answer it: any script read's, except during the
+        call of an attended one. (Its connect carries no chat to ask in, so that is refused too.)"""
+        return self._serves_script_read() and not self._pending_call_attended_read
 
     def _is_http(self) -> bool:
         return "url" in self._config
@@ -645,7 +651,7 @@ class MCPServerTask:
                 elicitation_config,
                 call_context=lambda: self._pending_call_context,
                 call_callbacks=lambda: self._pending_call_callbacks,
-                script_read=self._serves_script_read,
+                refuses_input=self._refuses_user_input,
             )
             if elicitation_config.get("enabled", True) and _MCP_ELICITATION_TYPES
             else None

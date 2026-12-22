@@ -16,8 +16,10 @@ execute_code cell's turn scope, so it always uses that profile's connector ident
 from __future__ import annotations
 
 import json
+from contextlib import nullcontext
 from typing import Any, Mapping, Optional
 
+from approval.context import unattended_call
 from hermes_cli.nous_billing import BillingLookupFailure
 from tools.connectors.gateway import config as gateway_config
 from tools.connectors.gateway.bridge import gateway_auth_code
@@ -38,13 +40,21 @@ __all__ = ["connector_read", "rpc_read"]
 _SIGN_IN = "Run `hermes auth upgrade` to sign in to Nous Portal."
 
 
-def connector_read(request: ReadRequest, *, connect_mcp: bool = False, **identity: Any) -> dict[str, Any]:
+def connector_read(request: ReadRequest, *, connect_mcp: bool = False, attended: bool = False,
+                   **identity: Any) -> dict[str, Any]:
     """Run one read; ``{"response": ..., "account"?: ...}`` or :class:`ConnectorReadError`.
 
     ``connect_mcp`` starts the named MCP server first (a one-shot CLI process has none running);
-    ``identity`` is the caller's call ids (task_id, session_id, turn_id, conversation_id)."""
+    ``identity`` is the caller's call ids (task_id, session_id, turn_id, conversation_id).
+    ``attended``: the read is part of a chat turn (execute_code), so whatever would ask before an ordinary call
+    asks there. Otherwise (a command, a watch) every such question is refused, wherever the caller runs."""
+    with nullcontext() if attended else unattended_call():
+        return _read(request, connect_mcp=connect_mcp, identity=identity)
+
+
+def _read(request: ReadRequest, *, connect_mcp: bool, identity: Mapping[str, Any]) -> dict[str, Any]:
     if request.mcp:
-        # Over the connect and discovery too: nothing this read makes the server ask for reaches a model or a prompt.
+        # Over the connect and discovery too: nothing this read makes the server ask for reaches a model.
         with read_only_call(request.app):
             return _mcp_read(request, connect=connect_mcp, identity=identity)
     return _hosted_read(request, identity=identity)
@@ -269,6 +279,6 @@ def _dispatch(name: str, arguments: dict[str, Any], identity: Mapping[str, Any],
 def rpc_read(raw_args: Any, **identity: Any) -> str:
     """The RPC host's answer to one granted ``connector_call``: the result JSON or the error class."""
     try:
-        return json.dumps(connector_read(ReadRequest.parse(raw_args), **identity), ensure_ascii=False, default=str)
+        return json.dumps(connector_read(ReadRequest.parse(raw_args), attended=True, **identity), ensure_ascii=False, default=str)
     except ConnectorReadError as exc:
         return error_payload(exc)

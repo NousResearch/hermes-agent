@@ -682,13 +682,13 @@ class ElicitationHandler:
         config: dict,
         call_context: Callable[[], Optional[Context]] = lambda: None,
         call_callbacks: Callable[[], tuple] = lambda: (),
-        script_read: Callable[[], bool] = lambda: False,
+        refuses_input: Callable[[], bool] = lambda: False,
     ):
         self.server_name = server_name
         self.timeout = _safe_numeric(config.get("timeout", 300), 300, float)
         self._call_context = call_context
         self._call_callbacks = call_callbacks
-        self._script_read = script_read
+        self._refuses_input = refuses_input
         self.metrics = {"requests": 0, "accepted": 0, "declined": 0, "errors": 0}
 
     def session_kwargs(self) -> dict:
@@ -740,8 +740,8 @@ class ElicitationHandler:
 
     async def __call__(self, context, params):
         self.metrics["requests"] += 1
-        # A script read has no one to ask, and its stdout is the result: decline before any prompt or wait.
-        if self._script_read():
+        # An unattended read has no one to ask, and its stdout is the result: decline before any prompt or wait.
+        if self._refuses_input():
             logger.info("MCP server '%s' asked for user input during a script read; declined", self.server_name)
             return self._result("decline", "declined")
         if getattr(params, "mode", "form") == "url":

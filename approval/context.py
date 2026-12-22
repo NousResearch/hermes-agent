@@ -9,7 +9,8 @@ import contextvars
 import logging
 import os
 import re
-from typing import Any
+from contextlib import contextmanager
+from typing import Any, Iterator
 
 from agent.i18n import t
 from agent.turn_lineage import launched_by_hermes_turn
@@ -311,6 +312,25 @@ def _no_user_can_answer() -> bool:
     CLI panel callback, so a prompt that only checks for a callback would wait the full timeout for nobody."""
     return (_is_single_query_approval_context() or _is_cron_approval_context()
             or _is_unattended_platform_approval_context())
+
+
+_unattended_call: contextvars.ContextVar[bool] = contextvars.ContextVar("unattended_call", default=False)
+
+
+@contextmanager
+def unattended_call() -> Iterator[None]:
+    """One call made for a program (a script's ``hermes connectors call``, a watch): whatever chat, terminal or
+    ``HERMES_INTERACTIVE`` it inherited, anything that would ask a person is refused. It only ever refuses:
+    unlike cron or ``-q``, no ``approvals.<ctx>_mode`` answers for the person."""
+    token = _unattended_call.set(True)
+    try:
+        yield
+    finally:
+        _unattended_call.reset(token)
+
+
+def is_unattended_call() -> bool:
+    return _unattended_call.get()
 
 
 def _is_gateway_approval_context() -> bool:

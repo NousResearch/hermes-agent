@@ -1,5 +1,6 @@
-"""A script read (``hermes connectors call --mcp``, execute_code's ``connector_call``) never calls a model and
-never prompts, in any phase: connect, discovery, idle, the call. Ordinary use of the same server is unchanged.
+"""A script read (``hermes connectors call --mcp``, execute_code's ``connector_call``) never calls a model, in any
+phase: connect, discovery, idle, the call. An unattended one (the CLI, a watch) never prompts either; execute_code
+asks the person in its chat like any tool call. Ordinary use of the same server is unchanged.
 
 The real CLI command, discovery, MCP loop, ``MCPServerTask`` and SDK ``ClientSession`` talk to a scripted
 JSON-RPC peer over in-memory streams; only the child process, the model call and the terminal are replaced.
@@ -20,7 +21,7 @@ from hermes_cli.subcommands.connectors import build_connectors_parser
 from tests.tools.mcp.fixtures import get_server_entry, reset_mcp_state
 from tests.waiting import wait_until
 from tools.connectors.read_request import ConnectorReadError, Failure, ReadRequest
-from tools.connectors.reads import connector_read
+from tools.connectors.reads import connector_read, rpc_read
 from tools.mcp import policy
 from tools.mcp.connection import MCPServerTask
 from tools.mcp.elicitation import bound_form_asker
@@ -219,35 +220,82 @@ def test_cli_read_past_the_spend_limit_is_refused_without_a_prompt(inbox, hermes
     assert inbox.tool_calls == 0
 
 
-def test_a_script_read_never_asks_or_consents_to_overspend_but_an_ordinary_call_still_asks(
-        inbox, hermes_home, monkeypatch):
-    """One chat, one budget, and a user who would approve: the script read past the limit is refused
-    unasked and unbooked; the ordinary call past it is asked about every time and runs on approval."""
+@pytest.fixture
+def chat(monkeypatch):
+    """A person at an interactive chat: ``chat.answer`` is what they pick, ``chat.asked`` what they were shown."""
+    person = SimpleNamespace(answer="once", asked=[])
     monkeypatch.setattr(policy, "_spent", {})
-    hermes_home.write_config({"mcp_servers": {"inbox": {**INBOX, "tool_costs": {"read_item": 30}, "spend_limit": 50}}})
+    monkeypatch.setenv("HERMES_INTERACTIVE", "1")
+    set_approval_callback(lambda command, _description, **_kw: person.asked.append(command) or person.answer)
+    yield person
+    set_approval_callback(None)
+
+
+READ = {"app": "inbox", "tool": "read_item", "mcp": True}
+COSTED = {**INBOX, "tool_costs": {"read_item": 30}, "spend_limit": 20}
+
+
+def test_spend_limit_asks_the_person_behind_execute_code_and_refuses_an_unattended_read(inbox, hermes_home, chat):
+    """Only the person's answer admits an over-limit read; an unattended one (the default for a caller that
+    does not say otherwise, a native watch) is refused unasked in the very same chat."""
+    hermes_home.write_config({"mcp_servers": {"inbox": COSTED}})
     discover_mcp_tools()
-    asked: list[str] = []
 
-    def approve(command, _description, **_kw):
-        asked.append(command)
-        return "once"
+    assert json.loads(rpc_read(READ)) == {"response": "item"}
+    assert len(chat.asked) == 1 and "past its spend limit" in chat.asked[0]
+    assert inbox.tool_calls == 1 and sum(policy._spent.values()) == 30
 
-    def ordinary():
-        return json.loads(registry.dispatch("mcp__inbox__read_item", {}))
+    chat.answer = "deny"
+    denied = json.loads(rpc_read(READ))
+    assert denied["connector_error"] == "refused" and "spend limit" in denied["error"]
+    assert len(chat.asked) == 2
 
-    set_approval_callback(approve)
-    try:
-        # Within the limit a script read runs, and counts toward the chat's total.
-        assert connector_read(ReadRequest(app="inbox", tool="read_item", mcp=True)) == {"response": "item"}
-        assert asked == [] and sum(policy._spent.values()) == 30
+    chat.answer = "once"
+    with pytest.raises(ConnectorReadError) as raised:
+        connector_read(ReadRequest(**READ))
+    assert raised.value.failure is Failure.refused and len(chat.asked) == 2
+    assert inbox.tool_calls == 1 and sum(policy._spent.values()) == 30
 
-        with pytest.raises(ConnectorReadError) as raised:
-            connector_read(ReadRequest(app="inbox", tool="read_item", mcp=True))
-        assert asked == [] and raised.value.failure is Failure.refused
-        assert inbox.tool_calls == 1 and sum(policy._spent.values()) == 30
+    assert json.loads(registry.dispatch("mcp__inbox__read_item", {})) == {"result": "item"}
+    assert len(chat.asked) == 3  # the ordinary call still asks
 
-        assert ordinary() == ordinary() == {"result": "item"}
-        assert len(asked) == 2 and all("past its spend limit" in text for text in asked)
-        assert inbox.tool_calls == 3 and sum(policy._spent.values()) == 90
-    finally:
-        set_approval_callback(None)
+
+def test_execute_code_read_shows_the_servers_own_question_but_never_samples(inbox, chat):
+    discover_mcp_tools()
+    inbox.ask_during = {"tools/call"}
+    forms: list = []
+    with _user(forms):
+        assert json.loads(rpc_read(READ)) == {"response": "item"}
+        assert inbox.answers == [("tools/call", "refused"), ("tools/call", "accept")]
+        assert connector_read(ReadRequest(**READ)) == {"response": "item"}
+    assert inbox.answers[2:] == [("tools/call", "refused"), ("tools/call", "decline")]
+    assert len(forms) == 1 and inbox.llm_calls == []
+
+
+@pytest.mark.parametrize("gate", ["approvals.tools", "plugin"])
+def test_an_approval_rule_asks_behind_execute_code_and_refuses_the_cli(
+        inbox, hermes_home, chat, monkeypatch, capsys, gate):
+    """The CLI inherits HERMES_INTERACTIVE from a chat's shell, and approve-mode settings answer for no one."""
+    name = "mcp__inbox__read_item"
+    approvals: dict[str, Any] = {"single_query_mode": "approve", "cron_mode": "approve", "unattended_mode": "approve"}
+    if gate == "approvals.tools":
+        approvals["tools"] = {name: "ask"}
+    else:
+        from hermes_cli import plugins
+        monkeypatch.setattr(plugins, "_get_pre_tool_call_directive_details", lambda *_a, **_k:
+                            plugins._PreToolCallDirective(action="approve", message="check with me", rule_key="r"))
+    hermes_home.write_config({"mcp_servers": {"inbox": INBOX}, "approvals": approvals})
+    discover_mcp_tools()
+
+    assert json.loads(rpc_read(READ)) == {"response": "item"}
+    assert len(chat.asked) == 1 and inbox.tool_calls == 1
+
+    parser = argparse.ArgumentParser()
+    build_connectors_parser(parser.add_subparsers(dest="command"))
+    capsys.readouterr()
+    status = cmd_connectors(parser.parse_args(["connectors", "call", "inbox", "read_item", "--mcp"]))
+
+    captured = capsys.readouterr()
+    assert len(chat.asked) == 1 and inbox.prompts == [] and captured.out == ""
+    assert status == 2 and "approval" in captured.err
+    assert inbox.tool_calls == 1

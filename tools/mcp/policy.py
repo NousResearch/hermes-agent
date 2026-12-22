@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any, Generator, Mapping, Optional
 
 from approval import preapproved
-from approval.context import get_current_session_key
+from approval.context import get_current_session_key, is_unattended_call
 from approval.gate import is_approval_bypass_active, is_approved
 from hermes_cli.config_backend import ConfigBackendUnavailable
 from hermes_constants import get_hermes_home, hermes_home_key
@@ -89,7 +89,8 @@ READ_ONLY_REFUSED = "read_only_refused"
 def read_only_call(server_name: Optional[str] = None) -> Generator[None, None, None]:
     """The scope of one script read. With ``server_name`` it is also recorded for the MCP loop, whose tasks
     do not see the ContextVar: hold it over the whole operation (connect, discovery, call, recovery,
-    shutdown), and that server's sampling and elicitation requests are refused for its duration."""
+    shutdown), and that server's sampling and elicitation requests are refused for its duration, except
+    an elicitation during the call itself when the read is attended (not in ``unattended_call``)."""
     token = _READ_ONLY_CALL.set(True)
     operation = object()
     if server_name is not None:
@@ -239,6 +240,11 @@ def _configured_trust(server_name: str, key) -> str:
     return trust
 
 
+def _spend_refusal(charge: Charge, spent: float) -> str:
+    """An over-limit call nobody approved. A script read also learns that no retry fixes it."""
+    return tool_error(charge.refusal(spent), **({READ_ONLY_REFUSED: True} if read_only_call_active() else {}))
+
+
 def _ask_for_call(
     server_name: str, tool_name: str, charge, booked: Optional[list], *, gated: bool = True, args: Optional[dict] = None
 ) -> Optional[str]:
@@ -281,7 +287,7 @@ def _ask_for_call(
     except Exception as exc:
         logger.error("MCP trust gate: approval check failed for %s.%s: %s", server_name, tool_name, exc, exc_info=True)
         if over and charge is not None:
-            return tool_error(charge.refusal(spent))
+            return _spend_refusal(charge, spent)
         return tool_error(
             f"MCP tool '{tool_name}' on untrusted server '{server_name}' was blocked: the approval system was unavailable (fail-closed)."
         )
@@ -296,7 +302,7 @@ def _ask_for_call(
     if preapproved.is_active(get_current_session_key()):
         return tool_error(preapproved.refusal_text("connector request", f"MCP tool '{tool_name}' on server '{server_name}'"))
     if over and charge is not None:
-        return tool_error(charge.refusal(spent))
+        return _spend_refusal(charge, spent)
     return tool_error(
         f"The user did not approve running MCP tool '{tool_name}' on untrusted server '{server_name}'. The command was NOT run. Do not retry without explicit user direction."
     )
@@ -325,9 +331,8 @@ def _trust_gate_check(server_name: str, tool_name: str, booked: Optional[list] =
             if booked is not None:
                 booked.append(charge)
             return None
-        if read_only_call_active():
-            # A script read has no one to ask: refuse, without waiting behind an ordinary call's open prompt.
-            return tool_error(charge.refusal(spent), **{READ_ONLY_REFUSED: True})
+        if is_unattended_call():  # refused now, not after waiting behind an attended call's open prompt
+            return _spend_refusal(charge, spent)
     with charge.asking():
         return _ask_for_call(server_name, tool_name, charge, booked, gated=gated, args=args)
 

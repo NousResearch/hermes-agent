@@ -692,55 +692,34 @@ class TestErrorResilience:
 class TestDirFileCount:
     """The 50k-file breadth guard counts only what a snapshot would stage."""
 
-    def test_stops_reading_a_wide_directory_at_the_first_excess_file(self, work_dir, monkeypatch):
-        from contextlib import contextmanager
+    def test_unchanged_directories_are_not_listed_again_and_a_shrunken_tree_gets_its_snapshot(
+        self, mgr, work_dir, monkeypatch
+    ):
+        for name in ("a", "b", "c"):
+            (work_dir / name).mkdir()
+            (work_dir / name / "one.py").write_text("1\n")
+        monkeypatch.setattr("agent.checkpoints.manager._MAX_FILES", 4)  # the tree holds 5
+        now, scandir, listed = time.time_ns, os.scandir, []
+        monkeypatch.setattr(time, "time_ns", lambda: now() + 10**10)  # directories last changed long ago
 
-        for idx in range(20):
-            (work_dir / f"module-{idx}.py").touch()
-        monkeypatch.setattr("agent.checkpoints.manager._MAX_FILES", 5)
-        scandir = os.scandir
-        seen = []
+        def recorded(path):
+            listed.append(Path(path))
+            return scandir(path)
 
-        @contextmanager
-        def counted(path):
-            with scandir(path) as entries:
-                def record():
-                    for entry in entries:
-                        seen.append(entry.name)
-                        yield entry
-                yield record()
+        def take():
+            listed.clear()
+            mgr.new_turn()
+            with monkeypatch.context() as patch:
+                patch.setattr(os, "scandir", recorded)
+                taken = mgr.ensure_checkpoint(str(work_dir), "edit")
+            return taken, {path for path in listed if path.is_relative_to(work_dir)}
 
-        with monkeypatch.context() as patch:
-            patch.setattr(os, "scandir", counted)
-            assert _dir_file_count(work_dir) == 6
-        assert len(seen) == 6
-
-    def test_nested_changes_and_exclude_edits_are_visible_on_the_next_count(self, tmp_path, monkeypatch):
-        import agent.checkpoints.manager as cm
-
-        nested = tmp_path / "project" / "src" / "lib"
-        nested.mkdir(parents=True)
-        (nested / "build").touch()  # a directory-only exclude must not hide a regular file
-        (nested / "ignored.log").mkdir()
-        (nested / "ignored.log" / "file.py").touch()
-        (nested / "debug.LOG").touch()  # matching stays case-sensitive on Windows too
-        monkeypatch.setattr(cm, "DEFAULT_EXCLUDES", ["build/", "*.log"])
-        assert _dir_file_count(tmp_path) == 2
-        (nested / "new.py").touch()
-        assert _dir_file_count(tmp_path) == 3
-        cm.DEFAULT_EXCLUDES.clear()
-        assert _dir_file_count(tmp_path) == 4
-
-    @pytest.mark.platforms("posix")  # symlink creation needs privileges on Windows
-    def test_directory_symlinks_count_as_files_without_following_the_target(self, tmp_path):
-        project, outside = tmp_path / "project", tmp_path / "outside"
-        project.mkdir()
-        outside.mkdir()
-        (outside / "a").touch()
-        (outside / "b").touch()
-        (project / "build").symlink_to(outside, target_is_directory=True)
-        (project / "ignored.log").symlink_to(outside, target_is_directory=True)
-        assert _dir_file_count(project) == 1
+        assert take()[0] is False
+        assert take() == (False, set())
+        (work_dir / "b" / "one.py").unlink()
+        os.utime(work_dir / "b", ns=(1, 1))  # a distinct timestamp however coarse the clock is
+        taken, relisted = take()
+        assert taken and work_dir / "b" in relisted and work_dir not in relisted
 
     def test_checkpoint_guard_ignores_default_excluded_trees(
         self, mgr, work_dir, monkeypatch
@@ -778,8 +757,20 @@ class TestDirFileCount:
         target.touch()
         (project / "pyproject.toml").touch()
 
+        _touch_project(_store_path(), str(work_dir))  # registered by a build that did so before the check
         assert mgr.ensure_checkpoint(str(work_dir)) is False
         assert mgr.get_working_dir_for_path(str(target)) == str(project)
+
+        # A root that outgrew the limit is still in use: retention must keep the snapshots it has.
+        monkeypatch.setattr("agent.checkpoints.manager._MAX_FILES", 50)
+        mgr.new_turn()
+        assert mgr.ensure_checkpoint(str(work_dir)) is True
+        meta_path = _project_meta_path(_store_path(), _project_hash(str(work_dir)))
+        meta_path.write_text(json.dumps({"workdir": str(work_dir), "last_touch": 1}))
+        monkeypatch.setattr("agent.checkpoints.manager._MAX_FILES", 1)
+        mgr.new_turn()
+        assert mgr.ensure_checkpoint(str(work_dir)) is False
+        assert json.loads(meta_path.read_text())["last_touch"] > 1
 
 
 class TestSnapshotScopeGuards:

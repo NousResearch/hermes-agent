@@ -136,7 +136,11 @@ describe('mouse back/forward buttons', () => {
       return <span>{useLocation().pathname}</span>
     }
 
-    const view = render(<HashRouter useTransitions={false}><Buttons /></HashRouter>)
+    const view = render(
+      <HashRouter useTransitions={false}>
+        <Buttons />
+      </HashRouter>
+    )
 
     fireEvent.mouseDown(window.document.body, { button: 3 })
     await view.findByText(NEW_CHAT_ROUTE)
@@ -169,7 +173,11 @@ it('keeps native Back inside Settings without showing the previous page or losin
   window.history.replaceState({ idx: 0 }, '', '/#/profiles')
   window.history.pushState({ idx: 1 }, '', '/#/settings?tab=billing')
   window.history.pushState({ idx: 2 }, '', '/#/artifacts')
-  const view = render(<HashRouter useTransitions={false}><History /></HashRouter>)
+  const view = render(
+    <HashRouter useTransitions={false}>
+      <History />
+    </HashRouter>
+  )
 
   try {
     window.history.back()
@@ -210,7 +218,11 @@ it('keeps native Back inside Settings from hash-assigned entries when window.nav
 
   window.history.replaceState({ idx: 0 }, '', '/#/chat')
   window.history.pushState({ idx: 1 }, '', '/#/artifacts')
-  const view = render(<HashRouter useTransitions={false}><History /></HashRouter>)
+  const view = render(
+    <HashRouter useTransitions={false}>
+      <History />
+    </HashRouter>
+  )
 
   try {
     await waitFor(() => expect(routes.at(-1)).toBe('/artifacts'))

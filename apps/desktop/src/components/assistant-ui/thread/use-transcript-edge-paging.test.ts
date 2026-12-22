@@ -73,28 +73,34 @@ describe('useTranscriptEdgePaging', () => {
     const requestToLatest = vi.fn()
     const stopScroll = vi.fn()
     const { rerender, unmount } = renderHook(
-      (isAtBottom: boolean) => useTranscriptEdgePaging({
-        cancelRestoreRef: { current: null },
-        expandNewerWindow: vi.fn(),
-        hiddenCount: 0,
-        isAtBottom,
-        isHistorical: false,
-        loadSettledRef: { current: true },
-        newerAvailable: false,
-        olderAvailable: false,
-        onNewerRequested: vi.fn(),
-        paneVisible: true,
-        restoreFromBottomRef: { current: null },
-        requestToLatest,
-        scrollRef: { current: el },
-        sessionKey: 'scaled',
-        showEarlier: vi.fn(),
-        stopScroll
-      }),
+      (isAtBottom: boolean) =>
+        useTranscriptEdgePaging({
+          cancelRestoreRef: { current: null },
+          expandNewerWindow: vi.fn(),
+          hiddenCount: 0,
+          isAtBottom,
+          isHistorical: false,
+          loadSettledRef: { current: true },
+          newerAvailable: false,
+          olderAvailable: false,
+          onNewerRequested: vi.fn(),
+          paneVisible: true,
+          restoreFromBottomRef: { current: null },
+          requestToLatest,
+          scrollRef: { current: el },
+          sessionKey: 'scaled',
+          showEarlier: vi.fn(),
+          stopScroll
+        }),
       { initialProps: false }
     )
     try {
-      for (const [scale, gap] of [[1, 1], [2, 1], [1.25, 1.5], [0.8, 2]] as const) {
+      for (const [scale, gap] of [
+        [1, 1],
+        [2, 1],
+        [1.25, 1.5],
+        [0.8, 2]
+      ] as const) {
         vi.stubGlobal('devicePixelRatio', scale)
         rerender(false)
         el.scrollTop = 500 - gap

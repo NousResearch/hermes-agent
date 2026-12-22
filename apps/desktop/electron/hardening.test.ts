@@ -534,7 +534,7 @@ test('writeSecretFileAtomic cannot be redirected through a symlink planted at th
       fs.symlinkSync(victim, `${target}.tmp`, 'file')
     } catch (error: any) {
       const code = error instanceof Object && 'code' in error ? error.code : undefined
-    if (code === 'EPERM' || code === 'EACCES') {
+      if (code === 'EPERM' || code === 'EACCES') {
         context.skip('creating a file symlink requires host permission')
       }
 
@@ -641,7 +641,7 @@ test('tightenSecretFileMode never changes a symlink target', context => {
       fs.symlinkSync(victim, target, 'file')
     } catch (error: any) {
       const code = error instanceof Object && 'code' in error ? error.code : undefined
-    if (code === 'EPERM' || code === 'EACCES') {
+      if (code === 'EPERM' || code === 'EACCES') {
         context.skip('creating a file symlink requires host permission')
       }
 
@@ -1153,7 +1153,10 @@ test('automatic text previews follow links only within the resolved workspace', 
     await rejectsWithCode(resolveReadableFileForIpc(outside, { workspaceRoot }), 'EACCES')
     await rejectsWithCode(openTextPreviewForIpc(outside, workspaceRoot), 'EACCES')
     const local = path.join(workspaceRoot, 'local', 'card.html')
-    for (const [file, scope, expected] of [[outside, undefined, 'outside'], [local, workspaceRoot, 'inside']] as const) {
+    for (const [file, scope, expected] of [
+      [outside, undefined, 'outside'],
+      [local, workspaceRoot, 'inside']
+    ] as const) {
       const { handle } = await openTextPreviewForIpc(file, scope)
       try {
         assert.equal(await handle.readFile('utf8'), expected)
@@ -1301,7 +1304,7 @@ test('resolveReadableFileForIpc blocks symlinks whose realpath is sensitive', as
       fs.symlinkSync(envPath, linkPath, 'file')
     } catch (error) {
       const code = error instanceof Object && 'code' in error ? error.code : undefined
-    if (code === 'EPERM' || code === 'EACCES') {
+      if (code === 'EPERM' || code === 'EACCES') {
         // symlink creation is not permitted on this platform — skip
         return
       }
@@ -1348,7 +1351,7 @@ test('resolveDirectoryForIpc accepts directory symlinks or junctions', async () 
       fs.symlinkSync(directory, linkPath, process.platform === 'win32' ? 'junction' : 'dir')
     } catch (error) {
       const code = error instanceof Object && 'code' in error ? error.code : undefined
-    if (code === 'EPERM' || code === 'EACCES') {
+      if (code === 'EPERM' || code === 'EACCES') {
         // directory symlink creation is not permitted on this platform — skip
         return
       }

@@ -6,6 +6,7 @@ directory, exit 0/1, and support --json machine output. These tests exercise
 the CLI contract via subprocess (the same way CI invokes it).
 """
 
+import importlib.util
 import json
 import subprocess
 import sys
@@ -491,3 +492,13 @@ def test_a_default_entry_cannot_have_aliases(tmp_path, default):
 def test_the_mark_of_a_repeated_row_is_refused_in_an_entry_file(tmp_path):
     result = run_validator(str(write_entry(tmp_path, {**VALID_ENTRY, "alias_of": "other"})))
     assert result.returncode == 1 and "alias_of is written by the docs build" in result.stdout
+
+
+def test_validate_file_judges_the_file_as_it_is_at_each_call(tmp_path):
+    spec = importlib.util.spec_from_file_location("validate_plugin_catalog", SCRIPT)
+    validator = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(validator)
+    path = write_entry(tmp_path, VALID_ENTRY)
+    assert validator.validate_file(path)[0] == []
+    write_entry(tmp_path, {**VALID_ENTRY, "name": "Not Valid"}, path.name)
+    assert any("Not Valid" in error for error in validator.validate_file(path)[0])

@@ -25,7 +25,6 @@ per finding; ``--json`` emits a machine-readable report on stdout instead.
 from __future__ import annotations
 
 import argparse
-import functools
 import json
 import re
 import sys
@@ -434,14 +433,13 @@ def _parse_aliases(path: Path, data: dict) -> tuple[list[str], list[str]]:
     return names, errors
 
 
-def alias_errors(paths: list[Path]) -> dict[Path, list[str]]:
-    """Errors in the ``aliases`` of the entries in *paths*, by file. An install record finds its entry by a former
-    name, so across these files such a name may belong to one entry only and to no removed one."""
+def alias_errors(documents: dict[Path, object]) -> dict[Path, list[str]]:
+    """Errors in the ``aliases`` of the entries in *documents* (parsed YAML by file), by file. An install record finds
+    its entry by a former name, so across these files such a name may belong to one entry only and to no removed one."""
     errors: dict[Path, list[str]] = {}
     aliases: dict[Path, list[str]] = {}
     owners: dict[str, list[tuple[Path, str]]] = {}
-    for path in dict.fromkeys(paths):
-        data = _read_document(path)[0]
+    for path, data in documents.items():
         if not isinstance(data, dict):
             continue
         if path.name == "removed.yaml":
@@ -465,9 +463,10 @@ def alias_errors(paths: list[Path]) -> dict[Path, list[str]]:
     return errors
 
 
-@functools.cache
 def _read_document(path: Path) -> tuple[object, str]:
-    """(parsed YAML, problem) of one file, read once per run."""
+    """(parsed YAML, problem) of one file."""
+    if path.suffix != ".yaml":
+        return None, "catalog entry files must use the .yaml extension"
     try:
         reader = YAML(typ="safe")
         reader.version = (1, 1)
@@ -480,14 +479,14 @@ def _read_document(path: Path) -> tuple[object, str]:
 
 
 def validate_file(path: Path) -> tuple[list[str], list[str]]:
-    """Validate one YAML file (dispatching on filename); names shared between files are :func:`alias_errors`.
-    Returns (errors, warnings)."""
-    if path.suffix != ".yaml":
-        return ["catalog entry files must use the .yaml extension"], []
-    data, problem = _read_document(path)
+    """Validate one YAML file as it is now (dispatching on filename); names shared between files are
+    :func:`alias_errors`. Returns (errors, warnings)."""
+    return _validate_document(path, *_read_document(path))
+
+
+def _validate_document(path: Path, data: object, problem: str) -> tuple[list[str], list[str]]:
     if problem:
         return [problem], []
-
     if path.name == "removed.yaml":
         return validate_removed(data)
     errors, warnings = validate_entry(data)
@@ -532,9 +531,10 @@ def main(argv: list[str] | None = None) -> int:
 
     report = []
     any_errors = False
-    in_aliases = alias_errors([path for path in files if path.suffix == ".yaml"])
+    documents = {path: _read_document(path) for path in files}
+    in_aliases = alias_errors({path: data for path, (data, _problem) in documents.items()})
     for path in files:
-        errors, warnings = validate_file(path)
+        errors, warnings = _validate_document(path, *documents[path])
         errors += in_aliases.get(path, [])
         any_errors = any_errors or bool(errors)
         report.append(

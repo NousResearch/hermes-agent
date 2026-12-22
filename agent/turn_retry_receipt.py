@@ -16,8 +16,12 @@ receipts land on the turn result as ``retry_receipts`` and as one status line ea
 from __future__ import annotations
 
 import threading
-import weakref
-from typing import Any, Optional
+from contextlib import contextmanager
+from contextvars import ContextVar
+from functools import wraps
+from typing import Any, Callable, Iterator, Optional, TypeVar
+
+_R = TypeVar("_R")
 
 REPAIRED, EXHAUSTED, STOPPED = "repaired", "exhausted", "stopped"
 _CAUSE_LABELS = {
@@ -29,21 +33,43 @@ _lock = threading.Lock()
 
 
 class _TurnReceipts:
-    __slots__ = ("open", "resolved")
+    __slots__ = ("agent", "open", "resolved")
 
-    def __init__(self) -> None:
+    def __init__(self, agent: Any) -> None:
+        self.agent = agent
         self.open: dict[str, dict[str, Any]] = {}
         self.resolved: list[dict[str, Any]] = []
 
 
-# Keyed on the agent, opened by ``reset`` at turn start: code paths reached outside a turn (or on
-# an agent that never ran one) find no entry and book nothing.
-_turns: weakref.WeakKeyDictionary[Any, _TurnReceipts] = weakref.WeakKeyDictionary()
+# The running turn's receipts, bound by ``turn_scope`` (``turn_scoped`` on ``run_conversation``). Code
+# reached outside a turn, or for another agent than the one whose turn runs (a stub, a child agent
+# called in-thread), finds no receipts and books nothing. A context variable rather than a table
+# keyed on the agent: any agent object works (no weakref or hash needed) and nothing outlives the turn.
+_CURRENT: ContextVar[Optional[_TurnReceipts]] = ContextVar("turn_retry_receipts", default=None)
 
 
-def reset(agent: Any) -> None:
-    with _lock:
-        _turns[agent] = _TurnReceipts()
+@contextmanager
+def turn_scope(agent: Any) -> Iterator[None]:
+    """Open a fresh receipt list for ``agent``'s turn; the enclosing turn's list is restored after."""
+    token = _CURRENT.set(_TurnReceipts(agent))
+    try:
+        yield
+    finally:
+        _CURRENT.reset(token)
+
+
+def turn_scoped(run: Callable[..., _R]) -> Callable[..., _R]:
+    """Run ``run(agent, ...)`` inside ``turn_scope(agent)``, so its ``export`` reads this turn's receipts."""
+    @wraps(run)
+    def scoped(agent: Any, *args: Any, **kwargs: Any) -> _R:
+        with turn_scope(agent):
+            return run(agent, *args, **kwargs)
+    return scoped
+
+
+def _turn(agent: Any) -> Optional[_TurnReceipts]:
+    turn = _CURRENT.get()
+    return turn if turn is not None and turn.agent is agent else None
 
 
 def _visible_len(agent: Any, text: Any) -> int:
@@ -57,7 +83,7 @@ def note_attempt(agent: Any, cause: str, *, response_text: Any = None, discarded
     """Book one retry of ``cause``. ``response_text`` of a response the loop throws away
     (``discarded``) splits into what was already streamed to the user and what never showed."""
     with _lock:
-        turn = _turns.get(agent)
+        turn = _turn(agent)
         if turn is None:
             return
         receipt = turn.open.setdefault(cause, {
@@ -75,8 +101,10 @@ def note_attempt(agent: Any, cause: str, *, response_text: Any = None, discarded
 def resolve(agent: Any, cause: str, resolution: str) -> Optional[dict[str, Any]]:
     """Close the open receipt for ``cause`` (no-op when none is open) and announce it."""
     with _lock:
-        turn = _turns.get(agent)
-        receipt = turn.open.pop(cause, None) if turn is not None else None
+        turn = _turn(agent)
+        if turn is None:
+            return None
+        receipt = turn.open.pop(cause, None)
         if receipt is None:
             return None
         receipt["resolution"] = resolution
@@ -103,11 +131,13 @@ def export(agent: Any, result: Any) -> None:
     outcome = (STOPPED if result.get("interrupted") else
                REPAIRED if result.get("completed") and not result.get("failed") else EXHAUSTED)
     with _lock:
-        turn = _turns.get(agent)
-        open_causes = list(turn.open) if turn is not None else []
+        turn = _turn(agent)
+        if turn is None:
+            return
+        open_causes = list(turn.open)
     for cause in open_causes:
         resolve(agent, cause, outcome)
     with _lock:
-        receipts = [dict(r) for r in turn.resolved] if turn is not None else []
+        receipts = [dict(r) for r in turn.resolved]
     if receipts:
         result["retry_receipts"] = receipts

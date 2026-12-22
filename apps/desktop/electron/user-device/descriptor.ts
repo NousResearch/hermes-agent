@@ -147,6 +147,9 @@ export function shellPath(nativePath: string, platform: NodeJS.Platform): string
 
 const CUA_DRIVER_NAMES = ['cua-driver', 'cua-driver.exe']
 
+/** Inside an install. On macOS the app bundle comes first: its signature holds the screen and input permissions. */
+export const CUA_DRIVER_FILES = [path.join('CuaDriver.app', 'Contents', 'MacOS', 'cua-driver'), ...CUA_DRIVER_NAMES]
+
 /**
  * The newest PM install under a Hermes tools dir, else cua-driver on PATH. The pinned PM copy
  * wins, as it does for the backend's own driver (`resolve_cua_driver_cmd`): a stale driver left
@@ -165,7 +168,7 @@ export function findCuaDriver(host: DescriptorHost): null | string {
     const found = entries
       .filter(entry => entry.startsWith('cua-driver-'))
       .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }))
-      .flatMap(entry => CUA_DRIVER_NAMES.map(name => path.join(root, entry, name)))
+      .flatMap(entry => CUA_DRIVER_FILES.map(name => path.join(root, entry, name)))
       .find(host.exists)
 
     if (found) {

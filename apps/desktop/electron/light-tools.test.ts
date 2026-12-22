@@ -1,0 +1,175 @@
+import { createHash } from 'node:crypto'
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync
+} from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { gzipSync } from 'node:zlib'
+
+import { zipSync } from 'fflate'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+
+vi.mock('electron', () => ({ app: { getName: () => 'Hermes Light', getPath: () => '/unused' } }))
+
+import { type LightToolPin, LightTools } from './light-tools'
+import type { LightToolName } from './user-device/bridge-types'
+
+function tar(files: Record<string, string>) {
+  const blocks = Object.entries(files).flatMap(([name, text]) => {
+    const body = Buffer.from(text)
+    const header = Buffer.alloc(512)
+    header.write(name)
+    header.write('0000755', 100)
+    header.write(body.length.toString(8).padStart(11, '0'), 124)
+    header.write('0', 156)
+    return [header, body, Buffer.alloc((512 - (body.length % 512)) % 512)]
+  })
+  return gzipSync(Buffer.concat([...blocks, Buffer.alloc(1024)]))
+}
+
+const pin = (bytes: Uint8Array, url: string, version = '2.0.0'): LightToolPin => ({
+  megabytes: 30,
+  sha256: createHash('sha256').update(bytes).digest('hex'),
+  url,
+  version
+})
+const driver = tar({ 'cua-driver': 'driver', 'helpers/run.sh': 'helper' })
+const driverPin = pin(driver, 'https://example.test/cua-driver.tar.gz')
+const request = vi.fn<typeof fetch>()
+const changed = vi.fn()
+let root: string
+let present: Set<LightToolName>
+
+const tools = (pins: Partial<Record<LightToolName, LightToolPin>> = { 'cua-driver': driverPin }) =>
+  new LightTools({
+    changed,
+    log: () => undefined,
+    missing: () => (['git', 'cua-driver'] as const).filter(name => !present.has(name)),
+    pins,
+    root
+  })
+
+beforeEach(() => {
+  root = path.join(mkdtempSync(path.join(tmpdir(), 'light-tools-')), 'tools')
+  present = new Set()
+  vi.stubGlobal('fetch', request)
+})
+afterEach(() => {
+  vi.unstubAllGlobals()
+  request.mockReset()
+  changed.mockReset()
+  rmSync(path.dirname(root), { force: true, recursive: true })
+})
+
+it('downloads nothing until asked, keeps nothing it could not verify, and removes only what it installed', async () => {
+  const light = tools()
+  expect(await light.act('state')).toMatchObject({ megabytes: 30, status: 'missing', tools: ['cua-driver'] })
+  expect(request).not.toHaveBeenCalled()
+
+  request.mockResolvedValueOnce(new Response(Buffer.concat([driver, Buffer.alloc(1)])))
+  expect(await light.act('install')).toMatchObject({ status: 'failed', tools: ['cua-driver'] })
+  expect(readdirSync(root)).toEqual([])
+
+  request.mockResolvedValueOnce(new Response(driver))
+  expect(await light.act('install')).toMatchObject({ megabytes: 0, status: 'installed', tools: ['cua-driver'] })
+  const folder = path.join(root, 'cua-driver-2.0.0')
+  expect(readdirSync(root)).toEqual(['cua-driver-2.0.0'])
+  expect(readFileSync(path.join(folder, 'helpers', 'run.sh'), 'utf8')).toBe('helper')
+  if (process.platform !== 'win32') {
+    expect(statSync(path.join(folder, 'cua-driver')).mode & 0o111).toBeTruthy()
+  }
+
+  changed.mockClear()
+  expect(await tools().act('remove')).toMatchObject({ status: 'missing' })
+  expect(existsSync(root)).toBe(false)
+  expect(changed).toHaveBeenCalledOnce()
+})
+
+it.skipIf(process.platform === 'win32')('never leaves half a tool where agents look for it', async () => {
+  const light = tools()
+  request.mockResolvedValueOnce(new Response(driver))
+  await light.act('install')
+  const parent = path.dirname(root)
+
+  // The folder is in use and cannot move: everything stays.
+  chmodSync(parent, 0o500)
+  expect(await light.act('remove')).toMatchObject({ status: 'removeFailed', tools: ['cua-driver'] })
+  expect(readFileSync(path.join(root, 'cua-driver-2.0.0', 'cua-driver'), 'utf8')).toBe('driver')
+  chmodSync(parent, 0o700)
+
+  // One file cannot be deleted: the tool is gone, and removing again finishes the job.
+  chmodSync(path.join(root, 'cua-driver-2.0.0', 'helpers'), 0o500)
+  expect((await light.act('remove')).status).toBe('removeFailed')
+  expect(existsSync(root)).toBe(false)
+  chmodSync(path.join(`${root}.removed`, 'cua-driver-2.0.0', 'helpers'), 0o700)
+  expect((await light.act('remove')).status).toBe('missing')
+  expect(readdirSync(parent)).toEqual([])
+})
+
+it('leaves a tool the computer already has alone', async () => {
+  present.add('git').add('cua-driver')
+  const light = tools({ 'cua-driver': driverPin, git: pin(driver, 'https://example.test/git.7z.exe') })
+  expect((await light.act('state')).status).toBe('none')
+  expect((await light.act('install')).status).toBe('none')
+  expect(request).not.toHaveBeenCalled()
+})
+
+it('offers an update when Light pins a newer version, and the old copy goes once the new one is in', async () => {
+  mkdirSync(path.join(root, 'cua-driver-1.9.0'), { recursive: true })
+  writeFileSync(path.join(root, 'cua-driver-1.9.0', 'cua-driver'), 'old')
+  present.add('cua-driver').add('git')
+  const light = tools()
+  expect((await light.act('state')).status).toBe('missing')
+  request.mockResolvedValueOnce(new Response('gone', { status: 404 }))
+  expect((await light.act('install')).status).toBe('failed')
+  expect(readdirSync(root)).toEqual(['cua-driver-1.9.0'])
+  request.mockResolvedValueOnce(new Response(driver))
+  expect((await light.act('install')).status).toBe('installed')
+  expect(readdirSync(root)).toEqual(['cua-driver-2.0.0'])
+})
+
+it('drops the wrapping folder of the macOS archive so its app bundle is found', async () => {
+  const bundle = 'CuaDriver.app/Contents/MacOS/cua-driver'
+  const mac = tar({ [`release-darwin/${bundle}`]: 'signed', 'release-darwin/cua-driver': 'bare' })
+  request.mockResolvedValueOnce(new Response(mac))
+  await tools({ 'cua-driver': pin(mac, 'https://example.test/mac.tar.gz') }).act('install')
+  expect(readFileSync(path.join(root, 'cua-driver-2.0.0', bundle), 'utf8')).toBe('signed')
+})
+
+it('refuses a package that writes outside its folder or holds no program', async () => {
+  for (const files of [{ '../escaped': 'x', 'cua-driver.exe': 'x' }, { 'readme.txt': 'x' }]) {
+    const zip = zipSync(Object.fromEntries(Object.entries(files).map(([name, text]) => [name, Buffer.from(text)])))
+    request.mockResolvedValueOnce(new Response(Buffer.from(zip)))
+    const light = tools({ 'cua-driver': pin(zip, 'https://example.test/win.zip') })
+    expect((await light.act('install')).status).toBe('failed')
+    expect(readdirSync(root)).toEqual([])
+  }
+})
+
+it('cancels a download in flight without leaving files, and can try again', async () => {
+  const light = tools()
+  const started = Promise.withResolvers<void>()
+  request.mockImplementationOnce(async (_url, init) => {
+    started.resolve()
+    return new Promise((_resolve, reject) =>
+      init!.signal!.addEventListener('abort', () => reject(init!.signal!.reason))
+    )
+  })
+  const pending = light.act('install')
+  await started.promise
+  expect((await light.act('install')).status).toBe('installing')
+  expect((await light.act('cancel')).status).toBe('cancelled')
+  await pending
+  expect(readdirSync(root)).toEqual([])
+  request.mockResolvedValueOnce(new Response(driver))
+  expect((await light.act('install')).status).toBe('installed')
+  expect(request).toHaveBeenCalledTimes(2)
+})

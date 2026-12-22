@@ -60,8 +60,18 @@ function adopt(state: UserDeviceState) {
 
   $userDevice.set(state)
 
-  if (previous && JSON.stringify(previous.agents) !== JSON.stringify(state.agents)) {
+  if (!previous) {
+    return
+  }
+
+  const answered = JSON.stringify(previous.agents) !== JSON.stringify(state.agents)
+
+  // A tool downloaded or removed changes what this computer offers without touching any setting.
+  if (answered || JSON.stringify(previous.descriptor) !== JSON.stringify(state.descriptor)) {
     redeclareAll()
+  }
+
+  if (answered) {
     settleAnswered()
   }
 }

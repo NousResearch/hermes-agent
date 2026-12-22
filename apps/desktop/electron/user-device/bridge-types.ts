@@ -30,7 +30,21 @@ export interface LightRipgrepState {
     | 'unavailable'
 }
 
+export type LightToolName = 'git' | 'cua-driver'
+
+export type LightToolsAction = LightRipgrepAction
+
+export interface LightToolsState {
+  /** `none`: this computer already has them, or Light has none for it. */
+  status: 'none' | 'missing' | 'installing' | 'cancelled' | 'failed' | 'installed' | 'removing' | 'removeFailed'
+  /** What an install would download, else what is installed. */
+  tools: LightToolName[]
+  megabytes: number
+  percent?: number
+}
+
 export interface UserDeviceBridge {
+  tools?: (action: LightToolsAction) => Promise<LightToolsState>
   ripgrep?: (action: LightRipgrepAction) => Promise<LightRipgrepState>
   state: () => Promise<UserDeviceState>
   /** Light opt-in requires the digest of the gateway shown alongside the switch. */

@@ -650,7 +650,10 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
   },
   userDevice: {
     ...(launchFlags?.remoteOnlyBackend === true
-      ? { ripgrep: (action: string) => ipcRenderer.invoke('hermes:light-ripgrep', action) }
+      ? {
+          ripgrep: (action: string) => ipcRenderer.invoke('hermes:light-ripgrep', action),
+          tools: (action: string) => ipcRenderer.invoke('hermes:light-tools', action)
+        }
       : {}),
     state: () => ipcRenderer.invoke('hermes:user-device:state'),
     setMode: (...args) => ipcRenderer.invoke('hermes:user-device:set-mode', ...args),

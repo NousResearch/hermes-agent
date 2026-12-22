@@ -1,11 +1,10 @@
 import { lstatSync, renameSync } from 'node:fs'
-import { lstat, mkdir, open, readFile, rm, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import { promisify } from 'node:util'
-import { gunzip } from 'node:zlib'
 
 import { unzipSync } from 'fflate'
 
+import { download, tarFiles } from './light-download'
 import { verifyChannelDownload } from './updater/channel-native'
 import type { LightRipgrepAction, LightRipgrepState } from './user-device/bridge-types'
 
@@ -17,7 +16,6 @@ interface RipgrepPin {
 
 const MAX_DOWNLOAD = 8 * 1024 * 1024
 const MAX_EXPANDED = 24 * 1024 * 1024
-const unpack = promisify(gunzip)
 
 export function ripgrepPin(target = `${process.platform}-${process.arch}`): RipgrepPin | undefined {
   // PM's win32-arm64 build also requires a DLL from its Python payload, absent in Light.
@@ -28,28 +26,6 @@ export function ripgrepPin(target = `${process.platform}-${process.arch}`): Ripg
     require('../../../pm/lock.json').packages.ripgrep
   const artifact = artifacts[target]
   return artifact && { version, url: artifact.url, sha256: artifact.sha256 }
-}
-
-async function download(file: string, url: string, cancel: AbortSignal) {
-  const signal = AbortSignal.any([cancel, AbortSignal.timeout(120_000)])
-  signal.throwIfAborted()
-  const response = await fetch(url, { signal, credentials: 'omit' })
-  if (!response.ok || !response.body) {
-    throw new Error('Download unavailable')
-  }
-  const handle = await open(file, 'wx', 0o600)
-  try {
-    let size = 0
-    for await (const chunk of response.body) {
-      size += chunk.byteLength
-      if (size > MAX_DOWNLOAD) {
-        throw new Error('Download too large')
-      }
-      await handle.writeFile(chunk)
-    }
-  } finally {
-    await handle.close()
-  }
 }
 
 // Read only the pinned regular member; no archive path becomes a filesystem destination.
@@ -69,19 +45,10 @@ async function executableBytes(file: string, pin: RipgrepPin): Promise<Buffer> {
     }
   } else {
     const member = `${base.slice(0, -7)}/rg`
-    const tar = await unpack(bytes, { maxOutputLength: MAX_EXPANDED })
-    for (let offset = 0; offset + 512 <= tar.length && tar[offset];) {
-      const name = tar.toString('utf8', offset, offset + 100).split('\0')[0]
-      const size = Number.parseInt(tar.toString('ascii', offset + 124, offset + 136), 8)
-      const type = tar[offset + 156]
-      offset += 512
-      if (!Number.isSafeInteger(size) || size < 0 || offset + size > tar.length) {
-        break
+    for await (const entry of tarFiles(bytes, MAX_EXPANDED)) {
+      if (entry.name === member && entry.bytes.length) {
+        return entry.bytes
       }
-      if (name === member && size && (type === 0 || type === 48)) {
-        return tar.subarray(offset, offset + size)
-      }
-      offset += Math.ceil(size / 512) * 512
     }
   }
   throw new Error('Missing ripgrep binary')
@@ -165,7 +132,7 @@ export class LightRipgrep {
     const file = path.join(this.stage, this.binary)
     try {
       await mkdir(this.stage, { mode: 0o700 })
-      await download(archive, pin.url, signal)
+      await download(archive, pin.url, signal, { limit: MAX_DOWNLOAD, timeoutMs: 120_000 })
       const bytes = await executableBytes(archive, pin)
       await writeFile(file, bytes, { flag: 'wx', mode: 0o500 })
       signal.throwIfAborted()

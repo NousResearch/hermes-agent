@@ -23,6 +23,7 @@ import { SettingsCard, SettingsGroup } from '../settings/settings-card'
 import type { AgentRouteOwner } from './data'
 import { agentMachine } from './landing'
 import { LightRipgrepSetting } from './light-ripgrep-setting'
+import { LightToolsSetting } from './light-tools-setting'
 
 /** A registry connection other than This device is another machine; so is a primary configured
  *  without a registry entry (an env-set remote URL), whose agents are spelled `local` too. */
@@ -50,7 +51,16 @@ function shellName(state: UserDeviceState): string {
 /** What this computer offers: OS + shell, the Git Bash fix when Windows has none, computer use.
  *  The redesign sets the environment line (OS, shell, computer use) in mono under the description,
  *  on the card's own footer line; classic keeps its caption text. */
-function UserDeviceStatus({ notAsked, state }: { notAsked: boolean; state: UserDeviceState }) {
+function UserDeviceStatus({
+  notAsked,
+  offersTools,
+  state
+}: {
+  notAsked: boolean
+  /** The download row below already offers Git Bash. */
+  offersTools: boolean
+  state: UserDeviceState
+}) {
   const { t } = useI18n()
   const copy = t.settings.gateway.userDevice
   const redesign = usePortalShell()
@@ -64,7 +74,7 @@ function UserDeviceStatus({ notAsked, state }: { notAsked: boolean; state: UserD
       </p>
     )
 
-  const warning = missingShell && (
+  const warning = missingShell && !offersTools && (
     <p className="m-0 flex items-start gap-1.5 text-warning" data-slot="user-device-warning" role="alert">
       <AlertCircle className="mt-0.5 size-3.5 shrink-0" />
       {copy.noGitBash}
@@ -187,16 +197,19 @@ export function AgentUserDeviceSetting({ owner }: { owner: AgentRouteOwner }) {
     return null
   }
 
+  const offersTools = device.on && Boolean(userDeviceBridge()?.tools)
+
   return (
     <SettingsGroup title={copy.section}>
       <SettingsCard>
         <ListRow
           action={<UserDeviceSwitch device={device} label={copy.title} />}
-          below={<UserDeviceStatus notAsked={device.notAsked} state={device.state} />}
+          below={<UserDeviceStatus notAsked={device.notAsked} offersTools={offersTools} state={device.state} />}
           description={device.describe(copy.description)}
           title={copy.title}
           wide={redesign}
         />
+        <LightToolsSetting offer={device.on} />
         <LightRipgrepSetting />
       </SettingsCard>
     </SettingsGroup>

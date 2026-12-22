@@ -13,7 +13,7 @@ const host = vi.hoisted(() => ({
 }))
 
 vi.mock('electron', () => ({
-  app: { getPath: () => host.userData },
+  app: { getName: () => 'Hermes Light', getPath: () => host.userData },
   BrowserWindow: { fromWebContents: (webContents: unknown) => ({ webContents }) },
   contextBridge: { exposeInMainWorld: host.expose },
   ipcMain: { handle: host.handle },
@@ -37,7 +37,7 @@ afterEach(() => {
 })
 
 it.each([false, true])(
-  'only exposes the ripgrep action on Light (light=%s) and never installs on launch',
+  'only exposes the downloads on Light (light=%s) and never installs on launch',
   async light => {
     host.light = light
     await import('./preload')
@@ -45,11 +45,14 @@ it.each([false, true])(
     expect(host.invoke).not.toHaveBeenCalled()
     if (!light) {
       expect(device.ripgrep).toBeUndefined()
+      expect(device.tools).toBeUndefined()
       return
     }
     expect(device.ripgrep).toBeTypeOf('function')
     await device.ripgrep('install')
     expect(host.invoke).toHaveBeenCalledExactlyOnceWith('hermes:light-ripgrep', 'install')
+    await device.tools('state')
+    expect(host.invoke).toHaveBeenLastCalledWith('hermes:light-tools', 'state')
   }
 )
 

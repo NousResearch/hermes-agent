@@ -4,6 +4,8 @@ import path from 'node:path'
 
 import { afterAll, describe, expect, it, vi } from 'vitest'
 
+import type { UserDeviceState } from '../../../shared/src/user-device'
+
 import type { UserDeviceBridge } from './bridge-types'
 import type { DeviceExecOutcome, RunningDeviceExec } from './executor'
 
@@ -18,6 +20,7 @@ vi.mock('../install-stamp', () => ({ isLightVariant: () => electron.light }))
 
 // Keep each command pending until the real authority cancels it. IPC tests run without packaged helpers.
 vi.mock('./executor', () => ({
+  setDeviceRipgrep: () => undefined,
   runDeviceExec(): RunningDeviceExec {
     const { promise, resolve } = Promise.withResolvers<DeviceExecOutcome>()
 
@@ -29,8 +32,8 @@ vi.mock('./executor', () => ({
 }))
 
 vi.mock('electron', () => ({
-  app: { getPath: () => electron.userData, getVersion: () => '0.0.0' },
-  BrowserWindow: { getAllWindows: () => [] },
+  app: { getName: () => 'Hermes Light', getPath: () => electron.userData, getVersion: () => '0.0.0' },
+  BrowserWindow: { fromWebContents: (webContents: unknown) => ({ webContents }), getAllWindows: () => [] },
   contextBridge: { exposeInMainWorld: electron.exposeInMainWorld },
   ipcRenderer: {
     invoke: async (channel: string, ...args: unknown[]) => electron.handlers.get(channel)!({}, ...args),
@@ -186,6 +189,32 @@ describe('Lite device consent', () => {
   afterAll(() => {
     electron.light = false
     fs.rmSync(dir, { force: true, recursive: true })
+  })
+
+  it('finds a downloaded tool, and stops offering it as soon as it is removed', async () => {
+    electron.userData = path.join(dir, 'tools')
+    electron.light = true
+    vi.stubEnv('LOCALAPPDATA', '')
+    const folder = path.join(electron.userData, 'light-tools', 'cua-driver-0.0.1')
+    fs.mkdirSync(folder, { recursive: true })
+    fs.writeFileSync(path.join(folder, 'cua-driver'), '')
+    const api = registerUserDeviceIpc({
+      findOnPath: () => null,
+      hermesHome: electron.userData,
+      rememberLog: () => undefined
+    })
+    const state = () => electron.handlers.get('hermes:user-device:state')!() as UserDeviceState
+    const sender = { mainFrame: {} }
+
+    try {
+      expect(state().descriptor.computer_use).toBe(true)
+      await electron.handlers.get('hermes:light-tools')!({ sender, senderFrame: sender.mainFrame }, 'remove')
+      expect(state().descriptor.computer_use).toBe(false)
+      expect(fs.existsSync(folder)).toBe(false)
+    } finally {
+      api.dispose()
+      vi.unstubAllEnvs()
+    }
   })
 
   it('asks for a refresh instead of opting in a replacement gateway under the displayed id', async () => {

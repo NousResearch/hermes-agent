@@ -20,6 +20,9 @@ import type { CloudAgentRegistry } from '../cloud-agent-auth'
 import { onConnectionEvicted } from '../connection-caches'
 import type { RegistryConnection } from '../connection-registry'
 import { isLightVariant } from '../install-stamp'
+import { registerLightRipgrepIpc } from '../light-ripgrep-ipc'
+import { lightToolsDir } from '../light-tools'
+import { registerLightToolsIpc } from '../light-tools-ipc'
 import { applyWindowsMsysBashEnvDefaults } from '../windows-msys-bash-env'
 
 import { UserDeviceAuthority } from './authority'
@@ -105,18 +108,22 @@ export function registerUserDeviceIpc(deps: UserDeviceIpcDeps): UserDeviceIpcApi
   const settings = readUserDeviceSettings(settingsFile, defaultMode)
   let facts: DeviceFacts | null = null
   const isWindows = process.platform === 'win32'
+  const downloaded = lightToolsDir()
 
   const host =
     deps.host ??
     (() =>
       realDescriptorHost({
         appVersion: app.getVersion(),
-        bundledToolsDir: deps.bundledToolsDir,
+        bundledToolsDir: deps.bundledToolsDir ?? downloaded,
         findOnPath: deps.findOnPath,
-        hermesToolsDirs: hermesToolsDirs(deps.hermesHome, process.env, isWindows)
+        hermesToolsDirs: [
+          ...(downloaded ? [downloaded] : []),
+          ...hermesToolsDirs(deps.hermesHome, process.env, isWindows)
+        ]
       }))
 
-  // Detection spawns sw_vers and walks tool dirs: once, on first use.
+  // Detection spawns sw_vers and walks tool dirs: once, on first use, and again after a Light download.
   const currentFacts = () => (facts ??= detectDeviceFacts(host(), settings.deviceId))
 
   const authority = new UserDeviceAuthority({
@@ -149,6 +156,20 @@ export function registerUserDeviceIpc(deps: UserDeviceIpcDeps): UserDeviceIpcApi
       win.webContents.send(USER_DEVICE_CHANGED_CHANNEL, state())
     }
   }
+
+  registerLightRipgrepIpc()
+  registerLightToolsIpc({
+    changed: () => {
+      facts = null
+      broadcast()
+    },
+    log: rememberLog,
+    missing: () => {
+      const { computer_use, shell_available } = currentFacts().descriptor
+
+      return [...(shell_available ? [] : ['git' as const]), ...(computer_use ? [] : ['cua-driver' as const])]
+    }
+  })
 
   const save = (agents: Record<string, UserDeviceMode>, apply: () => void) => {
     try {

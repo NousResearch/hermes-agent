@@ -235,7 +235,8 @@ Use `/v1/models` for OpenAI-client compatibility. Use `/api/model/options` or
 
 A client that wants to steer or replace a turn it has not seen a `run_id` for yet sends the next
 message as its own run with `if_busy`: `steer` folds the text into the session's running turn
-(`delivery: "steered"`), `interrupt` stops it and runs next (`delivery: "interrupted"`), `queue`
+(`delivery: "steered"`), `interrupt` stops the running turn while keeping this run's FIFO queue
+position (`delivery: "interrupted"`), `queue`
 waits (`delivery: "queued"`) and can be withdrawn with `POST /v1/runs/{id}/cancel` while it still
 waits. An absent `if_busy` keeps the previous behaviour (wait in the session queue, no `delivery`
 field). Details: [API Server](../user-guide/features/api-server#busy-sessions-if_busy).

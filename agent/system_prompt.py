@@ -28,6 +28,7 @@ from agent.prompt_builder import (
 )
 from agent import prompt_builder as _pb
 from agent.runtime_cwd import resolve_agent_cwd, resolve_context_cwd
+from agent.tool_snapshot import undo_tool_refresh
 from tools.toolsets import _select_tool_names
 from hermes_constants import get_default_hermes_root, get_hermes_home
 from utils import is_truthy_value
@@ -954,6 +955,26 @@ def restore_prompt_state(agent: Any, state: dict[str, Any]) -> None:
             setattr(agent, name, state[name])
         else:
             vars(agent).pop(name, None)
+
+
+class RequestState:
+    """The prompt and tools an agent was sending before a compaction rebuilt them, to put back if nothing was
+    stored. Create before the boundary rebuild, pass ``tool_refresh`` to its tool refresh, then ``settle`` with
+    the commit's outcome."""
+
+    def __init__(self, agent: Any) -> None:
+        self._agent = agent
+        self._prompt = capture_prompt_state(agent)
+        self.tool_refresh: dict[str, Any] = {}
+
+    def settle(self, rolled_back: bool, new_prompt: str, system_message: str) -> str:
+        """The prompt to send next. After an aborted commit the stored one is still the previous one: sending the
+        rebuilt one would change the prompt now and change it back when the session is reopened."""
+        if not rolled_back:
+            return new_prompt
+        restore_prompt_state(self._agent, self._prompt)
+        undo_tool_refresh(self._agent, self.tool_refresh)
+        return self._agent._cached_system_prompt or self._agent._build_system_prompt(system_message)
 
 
 def reconstruct_static_prefix(agent: Any, system_message: Optional[str] = None, *, log_label: str = "restore") -> None:

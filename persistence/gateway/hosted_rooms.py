@@ -158,6 +158,13 @@ class RoomConflictError(_OneMessage, HostedRoomError, Conflict):
     """Raised when an idempotency key is reused for different room state."""
 
 
+class RoomNameTakenError(RoomConflictError):
+    """Raised when a create, rename, or promotion reaches for a name a live room already holds; a
+    ``RoomConflictError`` whose wire refusal names the conflict, so the caller can say what went wrong."""
+
+    reason = "room_name_taken"
+
+
 class RoomHeldGrantsPendingError(HostedRoomError):
     """Retry Disband after revoking grants received since its last sweep."""
 
@@ -512,7 +519,7 @@ class HostedRoomRepository(Protocol):
     def create_room(self, *, placement: HostedPlacement, room_id: str, name: str, members: Sequence[Mapping[str, JsonValue]], authority_gateway_id: str, owner: HostedOwnerClaim | None = None, now: float | None = None) -> Mapping[str, JsonValue]:
         """Create a room, or return the identical existing room idempotently, in one write.
 
-        Order: payload validation (``HostedRoomError``); with ``owner`` (``placement='profile'`` only), the owner claim in the same transaction (epoch fence; an absent owner key is inserted when neither a room nor a retired id holds ``room_id``, else the stored owner must belong to ``owner.actor`` under ``owner.rule``, as ``claim_owner`` reads it, or ``AuthorityRefusal('permission_denied')``); a retired id or a disbanded row refuses ``RoomConflictError('room_id belongs to a disbanded room')``; an existing room returns with ``idempotent=True`` when name and members match (a ``'legacy'`` room is adopted at the next epoch with an ``authority.claimed`` event, ``adopted`` and ``claim_event``), else ``RoomConflictError``; the active-room cap (256); a new room whose name another live room in the placement holds refuses ``RoomConflictError('a live room with this name already exists')``; the insert. The claim and the room commit or roll back together.
+        Order: payload validation (``HostedRoomError``); with ``owner`` (``placement='profile'`` only), the owner claim in the same transaction (epoch fence; an absent owner key is inserted when neither a room nor a retired id holds ``room_id``, else the stored owner must belong to ``owner.actor`` under ``owner.rule``, as ``claim_owner`` reads it, or ``AuthorityRefusal('permission_denied')``); a retired id or a disbanded row refuses ``RoomConflictError('room_id belongs to a disbanded room')``; an existing room returns with ``idempotent=True`` when name and members match (a ``'legacy'`` room is adopted at the next epoch with an ``authority.claimed`` event, ``adopted`` and ``claim_event``), else ``RoomConflictError``; the active-room cap (256); a new room whose name another live room in the placement holds refuses ``RoomNameTakenError('a live room with this name already exists')``; the insert. The claim and the room commit or roll back together.
         """
         ...
 
@@ -754,7 +761,7 @@ class HostedRoomReplicaRepository(Protocol):
         ...
 
     def promote_replica(self, *, placement: HostedPlacement, room_id: str, local_gateway_id: str, reason: str = 'authority-unreachable', now: float | None = None) -> Mapping[str, JsonValue]:
-        """Continue a replicated room on this gateway at ``epoch + 1`` in one write: the replica (``ReplicaError('replica not found')``), not already ours, no live or retired room of that id (``RoomConflictError``), no live room of that name (``RoomConflictError('a live room with this name already exists')`` -- one live room per name per placement holds for promotion too; the operator renames before promoting), then the room row, the copied log and the ``authority.claimed`` event; the replica is dropped."""
+        """Continue a replicated room on this gateway at ``epoch + 1`` in one write: the replica (``ReplicaError('replica not found')``), not already ours, no live or retired room of that id (``RoomConflictError``), no live room of that name (``RoomNameTakenError('a live room with this name already exists')`` -- one live room per name per placement holds for promotion too; the operator renames before promoting), then the room row, the copied log and the ``authority.claimed`` event; the replica is dropped."""
         ...
 
     def demote_room(self, *, placement: HostedPlacement, room_id: str, observed_gateway_id: str, observed_epoch: int, local_gateway_id: str, now: float | None = None) -> Mapping[str, JsonValue]:

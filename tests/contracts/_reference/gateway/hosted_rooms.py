@@ -23,6 +23,7 @@ from persistence.gateway.hosted_rooms import (
     HostedRoomError,
     HostedRoomRefusal,
     RoomConflictError,
+    RoomNameTakenError,
 )
 from session_rules.legacy_local import same_owner
 
@@ -140,7 +141,7 @@ def _create(tables: HostedTables, *, room_id: str, name: str, members: list[dict
     if sum(row["disbanded_at"] is None for row in tables["hosted_rooms"].values()) >= rules.MAX_ACTIVE_ROOMS:
         raise HostedRoomError("This host has too many active Group Chats. Delete one and try again.")
     if any(row["disbanded_at"] is None and row["name"] == name for row in tables["hosted_rooms"].values()):
-        raise RoomConflictError("a live room with this name already exists")
+        raise RoomNameTakenError("a live room with this name already exists")
     row = tables["hosted_rooms"][room_id] = {
         "room_id": room_id, "name": name, "members_json": members_json, "authority_gateway_id": gateway_id,
         "authority_epoch": 1, "next_seq": 1, "event_bytes": 0, "revision": 1, "created_at": now, "updated_at": now,

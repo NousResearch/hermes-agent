@@ -18,6 +18,7 @@ from contextlib import closing
 
 import pytest
 
+from persistence.core.errors import PermanentStoreError
 from persistence.gateway.hosted_rooms import RoomConflictError
 from tests.persistence_sqlite.hosted.conftest import NOW
 
@@ -187,3 +188,32 @@ def test_a_deferred_store_refuses_a_rename_onto_a_held_name(backend, scopes):
         rooms.rename_room(placement="profile", room_id="kitchen", event_id="r1", name="Lounge", now=NOW + 1.0)
     assert {room["room_id"] for room in rooms.list_rooms(placement="profile")} == {"kept", "drift", "kitchen"}
     assert LIVE_NAME_INDEX not in _indexes(path)
+
+
+def test_a_deferred_store_refuses_a_hand_off_copy_onto_a_held_name(backend, scopes):
+    # The hand-off copy is guarded by its own row check, not by the index: on a store whose index is
+    # deferred -- where the merge lands -- the copy must refuse a fenced live room of a held name
+    # too, and leave the profile as it was (the refusal the reference repo models unconditionally).
+    store = backend.open(scopes["a"])
+    rooms = store.hosted_rooms
+    rooms.create_room(placement="profile", room_id="kept", name="Lounge", members=[],
+                      authority_gateway_id="gw", now=NOW)
+    path = rooms._files.path("profile")
+    with closing(sqlite3.connect(path)) as conn, conn:
+        conn.execute(f"DROP INDEX {LIVE_NAME_INDEX}")  # out of band, as drift would be: a same-name pair lands
+        _raw_room(conn, "drift", "Lounge", created_at=NOW + 0.5)
+    assert LIVE_NAME_INDEX not in _indexes(path)
+    # Each placement file holds one live room per name: until the copy merges the two placements,
+    # the shared store may legitimately answer to a name the profile's live rooms hold.
+    rooms.create_room(placement="shared", room_id="fork", name="Lounge", members=[],
+                      authority_gateway_id="gw", now=NOW)
+    store.hosted_room_replicas.demote_room(placement="shared", room_id="fork", observed_gateway_id="handoff",
+                                           observed_epoch=2, local_gateway_id="gw", now=NOW + 1.0)
+
+    with pytest.raises(PermanentStoreError, match="hosted_rooms.name"):
+        rooms.import_fenced_rooms(epoch=None, room_ids=frozenset({"fork"}), owner="alice", local_gateway_id="gw",
+                                  handoff_gateway_id="handoff", now=NOW + 2.0)
+    # The refusal leaves the profile as it was: no second live row lands and the room stays unowned.
+    assert {room["room_id"] for room in rooms.list_rooms(placement="profile")} == {"kept", "drift"}
+    assert rooms.owner("fork") is None
+    assert LIVE_NAME_INDEX not in _indexes(path)  # the refused copy changes nothing, the deferral stands

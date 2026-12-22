@@ -168,8 +168,9 @@ def test_a_copied_room_of_a_live_held_name_fails_the_whole_import(backend, scope
     store.hosted_rooms.rename_room(placement="shared", room_id="fork", event_id="rename-1", name="Lounge", now=105.0)
     _fence(store, "fork")
     # CONTRACT: a name the profile holds live is a copy conflict as a held room id is: the store error
-    # refuses and leaves the profile as it was (the SQLite backend's idx_hosted_rooms_live_name refuses
-    # the merge, the reference repo refuses it the same way).
+    # refuses and leaves the profile as it was (the SQLite backend's row check refuses the merge whether
+    # or not its live-name index is deferred -- test_live_name_index.py pins the deferred store -- and
+    # the reference repo refuses it the same way).
     with pytest.raises(PermanentStoreError):
         _import(store, {"fork"}, epoch=None)
     assert [(room["room_id"], room["name"]) for room in store.hosted_rooms.list_rooms(placement="profile")] == [("lounge", "Lounge")]

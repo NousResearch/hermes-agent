@@ -187,7 +187,7 @@ def test_send_refusals_say_only_a_refusal_before_commit_admitted_nothing(tmp_pat
         monkeypatch.setattr(service.runtime, 'status', lambda: {'running': True, 'stopping': False})
         monkeypatch.setattr(service, 'local_profiles', lambda: ('default', 'ops'))
         for room_id in ('owned', 'ended'):
-            service.create_room(room_id=room_id, name='Room', members=[
+            service.create_room(room_id=room_id, name=f'Room {room_id}', members=[
                 {'member_id': 'one', 'profile': 'default', 'handle': 'one'},
                 {'member_id': 'two', 'profile': 'ops', 'handle': 'two'}])
         hosted_rooms.disband_room(db, placement='profile', room_id='ended',

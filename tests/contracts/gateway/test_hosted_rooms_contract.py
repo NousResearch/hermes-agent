@@ -17,6 +17,7 @@ from persistence.gateway.hosted_rooms import (
     HostedTaskIdentity,
     RoomConflictError,
     RoomHeldGrantsPendingError,
+    RoomNameTakenError,
 )
 from tests.contracts.authority.test_owner_rule_contract import OWNER, RULE, STRANGER
 
@@ -159,9 +160,11 @@ def test_claim_owner_checks_the_epoch_before_the_owner(backend, scope_a):
 def test_a_second_live_room_may_not_take_a_live_rooms_name(backend, scope_a):
     store = backend.open(scope_a)
     _room(store, "kept")
-    # CONTRACT: a new room whose name another live room in the placement holds refuses; the stored room is untouched.
-    with pytest.raises(RoomConflictError):
+    # CONTRACT: a new room whose name another live room in the placement refuses by name, so a caller can say
+    # what went wrong; the stored room is untouched.
+    with pytest.raises(RoomNameTakenError, match="a live room with this name already exists") as taken:
         _room(store, "taker")
+    assert taken.value.reason == "room_name_taken"
     assert [room["room_id"] for room in store.hosted_rooms.list_rooms(placement="profile")] == ["kept"]
     # CONTRACT: an identical create of the kept room replays idempotently; the refusal is only for a new id.
     assert _room(store, "kept")["idempotent"] is True

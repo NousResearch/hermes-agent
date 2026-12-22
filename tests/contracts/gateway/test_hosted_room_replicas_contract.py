@@ -17,6 +17,7 @@ from persistence.gateway.hosted_rooms import (
     ReplicaGapError,
     ReplicaPage,
     RoomConflictError,
+    RoomNameTakenError,
 )
 
 MEMBERS_JSON = '[{"member_id":"m1","profile":"p1"}]'
@@ -173,8 +174,9 @@ def test_promote_refuses_a_name_a_live_room_holds(backend, scope_a):
     # before taking over a room of a held name (the idx_hosted_rooms_live_name index is the schema backstop).
     store.hosted_rooms.create_room(placement="shared", room_id="keeper", name="Room", members=[], authority_gateway_id="gw-a", now=90.0)
     _ingest(store, _page(1))
-    with pytest.raises(RoomConflictError, match="a live room with this name already exists"):
+    with pytest.raises(RoomNameTakenError, match="a live room with this name already exists") as taken:
         store.hosted_room_replicas.promote_replica(placement="shared", room_id="room", local_gateway_id="gw-b", now=200.0)
+    assert taken.value.reason == "room_name_taken"
     assert store.hosted_rooms.room_state(placement="shared", room_id="keeper")["authority_epoch"] == 1
     assert store.hosted_room_replicas.replica_state(placement="shared", room_id="room")["last_seq"] == 1
 

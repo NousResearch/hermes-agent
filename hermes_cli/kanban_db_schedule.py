@@ -1,6 +1,6 @@
-"""The ``scheduled`` park and its deadline timer: ``schedule_task`` resolves the
-wake deadline at park time; the dispatcher tick (``recompute_ready``) wakes due
-parks.
+"""Parks that wait on time: the ``scheduled`` park, whose wake deadline
+``schedule_task`` resolves at park time, and the ``transient`` block, retried on
+a growing delay. The dispatcher tick (``recompute_ready``) wakes both.
 
 Split out of ``hermes_cli.kanban_db``; origin-resident helpers are reached
 late-bound via ``_kb`` (import-cycle breaking).
@@ -14,6 +14,7 @@ import re
 import sqlite3
 from typing import Any, Optional
 
+from hermes_cli.config_defaults import DEFAULT_CONFIG
 from hermes_time import get_timezone
 
 # The marker grammar ``kanban_schedule`` documents. Explicit rather than
@@ -151,6 +152,65 @@ def wake_due_scheduled(conn: sqlite3.Connection, now: int) -> int:
             "deadline": row["scheduled_until"],
         })
     return len(rows)
+
+
+# Wait before the first automatic retry of a ``transient`` block; doubles per
+# retry up to the max, so the default budget spans most of a working day.
+TRANSIENT_RETRY_BASE_SECONDS = 15 * 60
+TRANSIENT_RETRY_MAX_SECONDS = 4 * 3600
+
+
+def _transient_retry_limit() -> int:
+    from hermes_cli.kanban_db_dispatch import _kanban_config
+
+    limit = _kanban_config().get("transient_retry_limit")
+    return max(limit, 0) if type(limit) is int else DEFAULT_CONFIG["kanban"]["transient_retry_limit"]
+
+
+def transient_parks(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    """Cards in ``blocked``/``triage`` because of a ``transient`` block; none when
+    ``kanban.transient_retry_limit`` is 0. ``block_kind`` outlives the block, so the
+    card's newest park/exit event must be that block, not a breaker trip or a move."""
+    if _transient_retry_limit() == 0:
+        return []
+    return conn.execute(
+        "SELECT t.id, t.status, t.block_recurrences, e.created_at FROM tasks t JOIN task_events e ON e.id = ("
+        "  SELECT MAX(id) FROM task_events WHERE task_id = t.id AND kind IN"
+        "  ('blocked', 'block_loop_detected', 'unblocked', 'gave_up', 'status', 'imported'))"
+        " WHERE t.status IN ('blocked', 'triage') AND t.block_kind = 'transient'"
+        " AND e.kind IN ('blocked', 'block_loop_detected')"
+    ).fetchall()
+
+
+def retry_due_transient(conn: sqlite3.Connection, now: int) -> int:
+    """Send every ``transient`` park whose delay has passed back to work; returns the
+    count. ``block_recurrences`` numbers the attempt, so the budget survives unblocks and
+    only completion refills it. Runs inside the caller's write txn (``recompute_ready``)."""
+    from hermes_cli import kanban_db as _kb
+
+    limit, retried = _transient_retry_limit(), 0
+    for row in transient_parks(conn):
+        task_id, attempt = row["id"], max(int(row["block_recurrences"] or 0), 1)
+        if attempt > limit:
+            continue
+        delay = min(TRANSIENT_RETRY_BASE_SECONDS * 2 ** (attempt - 1), TRANSIENT_RETRY_MAX_SECONDS)
+        if now < row["created_at"] + delay:
+            continue
+        _kb._reclaim_dangling_run(
+            conn, task_id, statuses=(row["status"],), now=now, note="invariant recovery on transient retry",
+        )
+        resume = _kb._resume_status_from_events(conn, task_id)
+        landing = resume if _kb._parents_satisfied(conn, task_id) else "todo"
+        conn.execute(
+            "UPDATE tasks SET status = ?, current_run_id = NULL, "
+            "consecutive_failures = 0, last_failure_error = NULL WHERE id = ?", (landing, task_id),
+        )
+        _kb._append_event(conn, task_id, "unblocked", {
+            "reason": "transient retry", "status": landing, "resume_status": resume,
+            "retry": attempt, "limit": limit,
+        })
+        retried += 1
+    return retried
 
 
 def schedule_task(

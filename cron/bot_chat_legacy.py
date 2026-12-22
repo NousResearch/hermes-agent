@@ -156,7 +156,7 @@ def _dispose(path: Path, record: dict, adapters=None, loop=None) -> bool:
         if owner is None:
             return False
         if (record.get("job") or {}).get("execution_id") and _bot_chat_gone(home, record["id"]):
-            return _reroute(record, for_failure, adapters, loop)
+            return _reroute(path, record, for_failure, adapters, loop)
         try:
             # The same door as the first attempt (``scheduler_delivery``), so a recovered result is
             # indexed for the Inbox exactly as an immediate one: once, under its delivery id.
@@ -194,7 +194,7 @@ def _bot_chat_gone(home: Path, key: str) -> bool:
     return not _bot_chat_tip(home) and read_delivery_result(home, key) is None
 
 
-def _reroute(record: dict, for_failure: bool, adapters=None, loop=None) -> bool:
+def _reroute(path: Path, record: dict, for_failure: bool, adapters=None, loop=None) -> bool:
     """Deliver a parked routine result whose Bot Chat is gone where the scheduler sends a fire that finds
     none (``cron.bot_chat_fallback.fallback_deliver``), resolved in the job's own profile for this fire's
     execution: its run session in the Inbox, its creating chat, or the home channel. It stays queued, backed off,
@@ -216,11 +216,17 @@ def _reroute(record: dict, for_failure: bool, adapters=None, loop=None) -> bool:
     job.update(deliver=deliver, **({"failure_deliver": deliver} if for_failure else {}))
     logger.warning("Job '%s': its Bot Chat is gone (a routine never creates one); delivering the parked "
                    "result to '%s' instead", job.get("id"), deliver)
+    # Unlike the Bot Chat door, this destination cannot deduplicate by id. If the process
+    # stops or the final write fails, the next drain must not resend a possibly delivered post.
+    atomic_json_write(path, dict(record, status="ambiguous", rerouted_to=deliver,
+                                 error="may have been delivered, interrupted during reroute"),
+                      fsync_dir=True, mode=0o600)
     try:
         error = _deliver_result(job, record["content"], adapters, loop, for_failure=for_failure)
     except Exception as exc:
-        if job.get(SEND_PROOF) != UNCERTAIN:
-            raise  # nothing left yet: the drain keeps the record queued
+        if job.get(SEND_PROOF) == UNSENT:
+            _retry(record, exc)
+            return True
         logger.warning("Job '%s': rerouted send broke off", job.get("id"), exc_info=True)
         error = f"delivery to {deliver} broke off: {exc}"
     # Not the job's ``last_delivery_reached_none``: that also covers a send whose answer was lost, and
@@ -261,7 +267,7 @@ def drain_legacy_pending(adapters=None, loop=None) -> None:
     reroute so a gateway-served fallback target is reached instead of retried forever.
 
     Each record is isolated: a malformed one is kept as ``ambiguous`` evidence and an
-    unexpected failure leaves only that record queued, so one bad file never stops cron.
+    interrupted reroute stays ambiguous, so one bad file never stops cron.
     """
     root = get_hermes_home().resolve() / "cron" / "bot_chat_pending"
     if not root.is_dir():
@@ -273,7 +279,7 @@ def drain_legacy_pending(adapters=None, loop=None) -> None:
             atomic_json_write(path, record, fsync_dir=True, mode=0o600)
         except Exception as exc:
             logger.log(logging.DEBUG if path in _warned else logging.WARNING,
-                       "Legacy Bot Chat pending record %s left queued: %s", path, exc, exc_info=True)
+                       "Legacy Bot Chat pending record %s could not be finalized: %s", path, exc, exc_info=True)
             _warned.add(path)
             continue
         if record["status"] == "queued":

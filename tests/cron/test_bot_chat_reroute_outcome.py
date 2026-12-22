@@ -75,7 +75,7 @@ def test_a_reroute_is_repeated_only_when_nothing_was_sent(monkeypatch, loop, cas
     posts = []
 
     async def standalone(platform, pconfig, chat_id, content, **kwargs):
-        posts.append(content)
+        posts.append(json.loads(path.read_text(encoding="utf-8"))["status"])
         return answers[0]
 
     monkeypatch.setattr("gateway.outbound.send._send_pinned_to_platform", standalone)
@@ -98,6 +98,7 @@ def test_a_reroute_is_repeated_only_when_nothing_was_sent(monkeypatch, loop, cas
 
     record = drain()
     assert len(posts) == (case != "no channel") and len(adapter.posts) == case.startswith("live")
+    assert all(state == "ambiguous" for state in posts)  # restart during send must not replay it
     assert record["status"] == status, record
 
     # The channel works on the next tick.

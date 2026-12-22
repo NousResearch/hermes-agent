@@ -19,7 +19,7 @@ import { atom, map, type MapStore } from 'nanostores'
 
 import type { HermesApiRequest, HermesConnection } from '@/global'
 import { desktopClientIdentity, desktopClientIdentitySync } from '@/lib/client-identity'
-import { errorKind, gatewayCloseLine } from '@/lib/identity-trace'
+import { coalescedCloseLine, errorKind } from '@/lib/identity-trace'
 import { isBrowserHostedDesktop } from '@/lib/platform'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { deviceDeclaration, registerDeviceDeclarer } from '@/store/user-device'
@@ -170,6 +170,8 @@ export class HermesGateway extends JsonRpcGatewayClient {
   private desktopLocal = false
   /** The resolved connection this gateway dials (the window's, or a secondary's): read at declaration time. */
   private readonly dialTarget: () => GatewayDialTarget | null
+  // The connection a close line names: a secondary's dial target may hide its resolved descriptor's id.
+  private readonly closeLogTarget: () => GatewayDialTarget | null
   private nativeDial = false
   private readonly readiness = new DialReadiness(() => super.connectionState === 'open')
   private readonly protocol = new CanonicalDesktopProtocol()
@@ -352,13 +354,18 @@ export class HermesGateway extends JsonRpcGatewayClient {
       return
     }
 
-    const target = this.dialTarget()
+    const target = this.closeLogTarget()
     const saved = target?.connectionId && target.connectionId !== 'local'
     const role = this.role === 'secondary' && saved ? 'saved-connection' : this.role
     const sessions = this.closingSessions ?? [...this.attached]
+    const fields = { connectionId: target?.connectionId, profile: target?.profile, reason, role, sessions }
 
     try {
-      logLine(gatewayCloseLine({ connectionId: target?.connectionId, profile: target?.profile, reason, role, sessions }))
+      const line = coalescedCloseLine(fields)
+
+      if (line) {
+        logLine(line)
+      }
     } catch {
       // A diagnostic line must not turn a close into a throw.
     }
@@ -1257,9 +1264,11 @@ export class HermesGateway extends JsonRpcGatewayClient {
 
   constructor({
     dialTarget = () => null,
+    closeLogTarget = dialTarget,
     role = 'primary',
     ...options
   }: Pick<GatewayClientOptions, 'workingSessionCount'> & {
+    closeLogTarget?: () => GatewayDialTarget | null
     dialTarget?: () => GatewayDialTarget | null
     role?: GatewaySocketRole
   } = {}) {
@@ -1312,6 +1321,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
       this.readiness.trackTransport(state, detail)
     })
     this.dialTarget = dialTarget
+    this.closeLogTarget = closeLogTarget
     this.role = role
     registerDeviceDeclarer(this)
     this.onEvent(event => {

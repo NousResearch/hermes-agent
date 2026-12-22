@@ -788,6 +788,7 @@ async function reconnectSecondary(entry: Secondary, wake = false): Promise<void>
 function createSecondary(profile: string, connectionId: null | string = null): Secondary {
   // Stall probe reads the forced-wake probe's work signal (#95327); `entry` is set before it runs.
   const gateway = new HermesGateway({
+    closeLogTarget: () => entry.connection,
     dialTarget: () => secondaryDialTarget(entry),
     role: 'secondary',
     workingSessionCount: () => secondaryWorkCount(entry)

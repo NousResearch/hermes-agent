@@ -1,5 +1,7 @@
 import { afterEach, expect, test, vi } from 'vitest'
 
+import { coalescedCloseLine } from '@/lib/identity-trace'
+
 import { HermesGateway } from './client'
 
 const READY = { jsonrpc: '2.0', method: 'event', params: { type: 'gateway.ready', payload: { heartbeat: false } } }
@@ -76,6 +78,12 @@ test('a close with a reason writes one safe desktop.log line naming the reason, 
   token.gateway.close('manual reconnect')
   expect(token.lines[0]).toMatch(/ conn=#[0-9a-f]{8} /)
   expect(token.lines[0]).not.toContain('sk-1234567890abcdefgh')
+
+  // A routine one-off close logs once per route and method, then a count at most every 30 minutes.
+  const routine = { connectionId: 'local', profile: 'work', reason: 'disposeSecondary: one-off request bot_relay.roster.sync finished', role: 'secondary', sessions: [] }
+  const written = [0, 60_000, 120_000, 31 * 60_000].map(at => coalescedCloseLine(routine, at))
+  expect(written.map(line => line !== null)).toEqual([true, false, false, true])
+  expect(written[3]).toContain('(x3 since last line)')
 })
 
 test('a refused handshake is not logged as a renderer close, and a throwing log bridge never blocks a close', async () => {

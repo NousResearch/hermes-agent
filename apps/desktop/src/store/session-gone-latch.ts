@@ -64,7 +64,9 @@ function notFoundRefusalVerdict(error: unknown): boolean | undefined {
  *  request's failure, not latch a runtime off) and stricter on code: a bare
  *  4001 without a reason is any validation refusal, not proof of absence. */
 export function isSessionNotFoundError(error: unknown): boolean {
-  return notFoundRefusalVerdict(error) ?? /session not found/i.test(error instanceof Error ? error.message : String(error))
+  return (
+    notFoundRefusalVerdict(error) ?? /session not found/i.test(error instanceof Error ? error.message : String(error))
+  )
 }
 
 /** A gone session is unrecoverable for THIS runtime id; a timeout or transport

@@ -47,7 +47,12 @@ export interface NativeTokenStoreIo {
   /** Persist the store-file text (main.ts writes mode 0600 under userData). */
   writeStoreText: (text: string) => void
   /** Throws on conflict or unverifiable ownership. False means verified but not persisted. */
-  commitRefresh?: (url: string, expected: NativeTokenSet | null, next: NativeTokenSet | null, logout?: string) => boolean
+  commitRefresh?: (
+    url: string,
+    expected: NativeTokenSet | null,
+    next: NativeTokenSet | null,
+    logout?: string
+  ) => boolean
   rememberLog?: (message: string) => void
 }
 

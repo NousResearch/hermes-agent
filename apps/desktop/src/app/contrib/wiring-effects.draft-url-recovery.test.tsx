@@ -101,8 +101,9 @@ beforeEach(() => {
   activeConnection.current = 'local'
   activeProfile.current = 'default'
   $activeGatewayProfile.set('default')
-  ensureGatewayForAgent.mockReset().mockImplementation(
-    async (connectionId: string, profile: string, options?: { signal?: AbortSignal }) => {
+  ensureGatewayForAgent
+    .mockReset()
+    .mockImplementation(async (connectionId: string, profile: string, options?: { signal?: AbortSignal }) => {
       if (options?.signal?.aborted) {
         return false
       }
@@ -111,8 +112,7 @@ beforeEach(() => {
       activeProfile.current = profile
 
       return true
-    }
-  )
+    })
   ensureGatewayForProfile.mockReset().mockImplementation(async (profile: string) => {
     activeConnection.current = 'local'
     activeProfile.current = profile
@@ -133,7 +133,6 @@ afterEach(async () => {
   delete window.document.documentElement.dataset.hermesDesktopHost
   window.history.replaceState(null, '', '/#/')
 })
-
 
 describe('useBrowserDraftUrlSync reconnect, recovery, and history', () => {
   it('does not let gatewayBecameOpen re-adopt a preserved remote draft while a newer pick is pending, and still adopts after failure', async () => {
@@ -385,7 +384,9 @@ describe('useBrowserDraftUrlSync reconnect, recovery, and history', () => {
         </HashRouter>
       )
 
-      await waitFor(() => expect(ensureGatewayForAgent).toHaveBeenLastCalledWith('hosted-c', 'gamma', expect.anything()))
+      await waitFor(() =>
+        expect(ensureGatewayForAgent).toHaveBeenLastCalledWith('hosted-c', 'gamma', expect.anything())
+      )
       expect(window.location.hash).toBe('#/?connection=hosted-c&profile=gamma')
       expect(resolveNewChatOwnerRoute()).toEqual({ connectionId: 'hosted-c', profile: 'gamma' })
       expect($activeGatewayProfile.get()).toBe('gamma')
@@ -431,7 +432,9 @@ describe('useBrowserDraftUrlSync reconnect, recovery, and history', () => {
         await Promise.resolve()
       })
 
-      await waitFor(() => expect(ensureGatewayForAgent).toHaveBeenLastCalledWith('hosted-a', 'alpha', expect.anything()))
+      await waitFor(() =>
+        expect(ensureGatewayForAgent).toHaveBeenLastCalledWith('hosted-a', 'alpha', expect.anything())
+      )
       expect(window.location.hash).toBe('#/?connection=hosted-a&profile=alpha')
       expect(resolveNewChatOwnerRoute()).toEqual({ connectionId: 'hosted-a', profile: 'alpha' })
       await waitFor(() => expect($activeGatewayProfile.get()).toBe('alpha'))
@@ -488,7 +491,9 @@ describe('useBrowserDraftUrlSync reconnect, recovery, and history', () => {
         await Promise.resolve()
       })
 
-      await waitFor(() => expect(ensureGatewayForAgent).toHaveBeenLastCalledWith('hosted-a', 'alpha', expect.anything()))
+      await waitFor(() =>
+        expect(ensureGatewayForAgent).toHaveBeenLastCalledWith('hosted-a', 'alpha', expect.anything())
+      )
       expect($profileSwitchFailure.get()?.profile).toBe('beta')
 
       // Recovery finishes -> foreground is alpha, yet Retry is still available and clickable.
@@ -665,7 +670,9 @@ describe('useBrowserDraftUrlSync reconnect, recovery, and history', () => {
         await Promise.resolve()
       })
 
-      await waitFor(() => expect(ensureGatewayForAgent).toHaveBeenLastCalledWith('hosted-a', 'alpha', expect.anything()))
+      await waitFor(() =>
+        expect(ensureGatewayForAgent).toHaveBeenLastCalledWith('hosted-a', 'alpha', expect.anything())
+      )
       expect(recoverySignal?.aborted).toBe(false)
       expect($profileSwitchFailure.get()?.profile).toBe('beta')
 
@@ -785,7 +792,9 @@ describe('useBrowserDraftUrlSync reconnect, recovery, and history', () => {
         </HashRouter>
       )
 
-      await waitFor(() => expect(ensureGatewayForAgent).toHaveBeenLastCalledWith('hosted-a', 'alpha', expect.anything()))
+      await waitFor(() =>
+        expect(ensureGatewayForAgent).toHaveBeenLastCalledWith('hosted-a', 'alpha', expect.anything())
+      )
       expect($activeGatewayProfile.get()).toBe('alpha')
     } finally {
       pickB.resolve(false)

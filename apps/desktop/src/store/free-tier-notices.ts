@@ -320,10 +320,7 @@ export type ExperimentEvaluator = (experiments: readonly string[]) => Promise<Re
 
 type NoticeVariantState = 'eligible' | 'ineligible' | 'unresolved'
 
-function noticeVariantState(
-  notice: FreeTierNotice,
-  variants: Readonly<Record<string, string>>
-): NoticeVariantState {
+function noticeVariantState(notice: FreeTierNotice, variants: Readonly<Record<string, string>>): NoticeVariantState {
   if (!notice.experiment) {
     return 'eligible'
   }
@@ -566,8 +563,7 @@ function noticeStillActive(notice: FreeTierNotice, putAway: ReadonlySet<string>,
 function activeNotice(placement: FreeTierNoticePlacement) {
   return computed(
     [$freeTierNotices, $dismissedFreeTierNoticeIds, $freeTierNoticeClock, $freeTierExperimentVariants],
-    (notices, dismissed, now, variants) =>
-      pickEligibleNotice(notices, dismissed, variants, now, placement)
+    (notices, dismissed, now, variants) => pickEligibleNotice(notices, dismissed, variants, now, placement)
   )
 }
 
@@ -596,9 +592,7 @@ const ownerPendingLimitCardExperiments = new Map<string, ReadableAtom<string | n
  * "Start a free local chat" opens (Figma §4.2c). Both sides unknown means both
  * are the active/default connection, so they match.
  */
-export function limitCardNoticeForOwner(
-  ownerConnectionId?: null | string
-): ReadableAtom<FreeTierNotice | null> {
+export function limitCardNoticeForOwner(ownerConnectionId?: null | string): ReadableAtom<FreeTierNotice | null> {
   const owner = ownerKey(ownerConnectionId) ?? ''
   const cached = ownerLimitCardNotices.get(owner)
 
@@ -629,9 +623,7 @@ export function limitCardNoticeForOwner(
 }
 
 /** The next unresolved `limit_card` experiment key for THIS chat's connection owner. */
-export function pendingLimitCardExperimentForOwner(
-  ownerConnectionId?: null | string
-): ReadableAtom<string | null> {
+export function pendingLimitCardExperimentForOwner(ownerConnectionId?: null | string): ReadableAtom<string | null> {
   const owner = ownerKey(ownerConnectionId) ?? ''
   const cached = ownerPendingLimitCardExperiments.get(owner)
 

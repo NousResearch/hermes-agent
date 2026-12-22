@@ -156,7 +156,12 @@ describe('the MCP setup card', () => {
     expect(rpc).toHaveBeenLastCalledWith('connection.respond', {
       op_id: 'operation-1',
       owner: { session_id: SESSION_ID, type: 'session' },
-      result: { targets: [{ name: 'linear', status: 'skipped' }, { name: 'postgres', status: 'skipped' }] }
+      result: {
+        targets: [
+          { name: 'linear', status: 'skipped' },
+          { name: 'postgres', status: 'skipped' }
+        ]
+      }
     })
   })
 
@@ -313,7 +318,9 @@ describe('the MCP setup card', () => {
     const rotation = {
       ...LINEAR,
       action: 'authorize' as const,
-      requiredEnv: [{ default: '', name: 'LINEAR_API_KEY', prompt: 'Enter LINEAR_API_KEY', required: true, secret: true }]
+      requiredEnv: [
+        { default: '', name: 'LINEAR_API_KEY', prompt: 'Enter LINEAR_API_KEY', required: true, secret: true }
+      ]
     }
 
     setConnectionRequest({ ...REQUEST, targets: [rotation] })

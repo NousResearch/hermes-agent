@@ -45,7 +45,9 @@ test('the native preload exposes routed peer opening and default preference even
   assert.deepEqual(electron.ipcRenderer.removeListener.mock.lastCall, [shortcutChannel, shortcutListener])
 
   const changes: unknown[] = []
-  const unsubscribe = bridge.profile.onDefaultChanged((value: unknown, change?: string) => changes.push([value, change]))
+  const unsubscribe = bridge.profile.onDefaultChanged((value: unknown, change?: string) =>
+    changes.push([value, change])
+  )
   const [channel, listener] = electron.ipcRenderer.on.mock.lastCall!
   assert.equal(channel, 'hermes:profile:default:changed')
   listener({}, route, 'renamed')

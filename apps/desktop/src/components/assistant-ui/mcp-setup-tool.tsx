@@ -454,7 +454,9 @@ function McpSetupRow({ action, onReissue, reissueBlocked, reissuing, request, ta
             data-slot="mcp-launch-target"
           >
             {LAUNCH_LINE[launch.kind](copy, launch.target)}
-            {launch.previous_target ? <span className="block">{copy.launchPrevious(launch.previous_target)}</span> : null}
+            {launch.previous_target ? (
+              <span className="block">{copy.launchPrevious(launch.previous_target)}</span>
+            ) : null}
             {launch.cwd ? <span className="block">{copy.launchCwd(launch.cwd)}</span> : null}
             {launch.env?.length ? <span className="block">{copy.launchEnv(launch.env.join(', '))}</span> : null}
           </p>

@@ -208,9 +208,16 @@ describe('work summary actions', () => {
       type: 'tool-call'
     }
 
-    expect(turnWorkFold([turnWorkRow('a', [fast, { text: 'Done', type: 'text' }])], 100)?.actions[0]?.tasks?.[0]?.durationSeconds).toBe(0.4)
-    expect(turnWorkFold([turnWorkRow('a', [failed, { text: 'Done', type: 'text' }])], 100)?.actions[0]?.tasks).toBeUndefined()
-    expect(turnWorkFold([turnWorkRow('a', [dispatched, { text: 'Done', type: 'text' }])], 100)?.actions[0]?.tasks).toBeUndefined()
+    expect(
+      turnWorkFold([turnWorkRow('a', [fast, { text: 'Done', type: 'text' }])], 100)?.actions[0]?.tasks?.[0]
+        ?.durationSeconds
+    ).toBe(0.4)
+    expect(
+      turnWorkFold([turnWorkRow('a', [failed, { text: 'Done', type: 'text' }])], 100)?.actions[0]?.tasks
+    ).toBeUndefined()
+    expect(
+      turnWorkFold([turnWorkRow('a', [dispatched, { text: 'Done', type: 'text' }])], 100)?.actions[0]?.tasks
+    ).toBeUndefined()
   })
 
   it('marks an all-skipped connection offer as skipped rather than failed', () => {

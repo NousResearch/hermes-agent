@@ -122,7 +122,12 @@ import {
 } from './session-tile-identity'
 import { nextWorkspaceSession, orderTilesByTree } from './session-tile-order'
 import { flushSettledTranscriptTail } from './session-transcript-tail-flush'
-import { ackSessionWithOwnerHints, beginBotChatTurn, lightUnreadCompletion, rotateBotChatUnread } from './session-unread'
+import {
+  ackSessionWithOwnerHints,
+  beginBotChatTurn,
+  lightUnreadCompletion,
+  rotateBotChatUnread
+} from './session-unread'
 import { $sessionListSpansProfiles } from './shell-policy'
 import { $portalShell } from './shell-variant'
 import { migrateTranscriptTailsForProfile } from './transcript-tail-cache'
@@ -1582,9 +1587,17 @@ export function knownOwnerForSession(sessionId: null | string | undefined, rows 
   return getRuntimeSessionOwner(sessionId) ?? durable
 }
 
-setSessionOwnerResolver(knownOwnerForSession, (id, profile) => lineageAliases(id, ownerLookupSessionRows().filter(
-  row => (!row.connection_id || row.connection_id === 'local') && normalizeProfileKey(row.profile) === profile && sessionMatchesStoredId(row, id)
-)))
+setSessionOwnerResolver(knownOwnerForSession, (id, profile) =>
+  lineageAliases(
+    id,
+    ownerLookupSessionRows().filter(
+      row =>
+        (!row.connection_id || row.connection_id === 'local') &&
+        normalizeProfileKey(row.profile) === profile &&
+        sessionMatchesStoredId(row, id)
+    )
+  )
+)
 
 /** The profile whose chat is on screen — the rail's scope.
  *
@@ -2047,7 +2060,12 @@ export interface SessionTileDelegate {
    *  `authoritativeSnapshot` forces a message-bearing gateway resume; `fresh` replaces a stalled one. */
   resumeTile(
     storedSessionId: string,
-    options?: { authoritativeSnapshot?: boolean; fresh?: boolean; refreshTranscript?: boolean; requireTranscript?: boolean }
+    options?: {
+      authoritativeSnapshot?: boolean
+      fresh?: boolean
+      refreshTranscript?: boolean
+      requireTranscript?: boolean
+    }
   ): Promise<string>
   /** Retire one runtime's busy/awaiting claim through the wiring cache
    *  (updateSessionState), so cache, focused view, busyRef, and tile mirrors
@@ -2152,7 +2170,13 @@ export function openSessionTile(
   // Portal puts the workspace chat and its tiles on ONE canvas, so a Bot Chat MAIN already
   // shows must front its pane instead of opening beside it as a second copy (except an unscoped
   // anchored workspace drop, where session-drag vacates main once the destination tile exists).
-  if (portalMainCopyIsOpen(aliases, tileOfLineage, { anchor, rememberedBot: Boolean(rememberedBotScope), storedSessionId })) {
+  if (
+    portalMainCopyIsOpen(aliases, tileOfLineage, {
+      anchor,
+      rememberedBot: Boolean(rememberedBotScope),
+      storedSessionId
+    })
+  ) {
     frontMainIfSelected(storedSessionId)
 
     return
@@ -2253,10 +2277,7 @@ export function focusOpenSession(
   // sidebar highlight come home. Portal shares the workspace chat and its tiles on ONE canvas,
   // so a Bot Chat MAIN shows is open too — fronting it stops a second copy from opening.
   // Classic never claims main for Bot scopes: there a Bot tab must stay mintable.
-  if (
-    (workspaceScope.workspaceMode === 'sessions' || $portalShell.get()) &&
-    frontMainIfSelected(storedSessionId)
-  ) {
+  if ((workspaceScope.workspaceMode === 'sessions' || $portalShell.get()) && frontMainIfSelected(storedSessionId)) {
     return 'main'
   }
 

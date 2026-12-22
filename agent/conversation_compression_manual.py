@@ -127,7 +127,7 @@ def compress_now(
     # it must store the tail again itself. It gets copies because the insert writes row ids onto them. A copy
     # keeps its source's row id only while the source is unchanged since it was loaded (marker present): a
     # resume merge rewrote the row and dropped the marker, and its id no longer bounds what the row holds.
-    tail_rows = []
+    tail_rows = RetainedTail()
     for m in tail:
         row = _fresh_compaction_message_copy(m)
         if not m.get(_DB_PERSISTED_MARKER):
@@ -141,7 +141,6 @@ def compress_now(
                     absorbed.append(dropped)
                 row["_absorbed_row_ids"] = absorbed
         tail_rows.append(row)
-    tail_rows = RetainedTail(tail_rows)
     try:
         compressed, _ = agent._compress_context(
             head, system_message, approx_tokens=before_tokens, focus_topic=request.focus_topic, force=trigger is None,

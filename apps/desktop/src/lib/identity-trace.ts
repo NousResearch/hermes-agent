@@ -68,7 +68,14 @@ export function safeConnectionId(id: null | string | undefined): string {
 
 /** A close reason names an error by its class or code only: messages can carry URLs or tokens. */
 export const errorKind = (error: unknown): string => {
-  const raw = error instanceof Error ? String((error as { code?: unknown }).code ?? error.name) : typeof error
+  if (!(error instanceof Error)) {
+    return typeof error
+  }
+
+  // Transport errors carry their discriminator on `kind`; a DOMException's numeric `code` is legacy noise.
+  const kind = (error as { kind?: unknown }).kind
+  const code = typeof DOMException !== 'undefined' && error instanceof DOMException ? undefined : (error as { code?: unknown }).code
+  const raw = typeof kind === 'string' && kind ? kind : String(code ?? error.name)
 
   return /^[\w.-]{1,40}$/.test(raw) ? raw : 'Error'
 }
@@ -97,35 +104,15 @@ export function gatewayCloseLine({ connectionId, profile, reason, role, sessions
   return `[gateway-close win=${escapeControl(windowTraceTag())}] ${fields.join(' ')}`
 }
 
+/** Why a one-off request socket closes: `finished` after a reply, else `failed: <kind>` (timeout, abort, drop). */
+export const oneOffCloseReason = (method: string, failure?: unknown): string =>
+  failure === undefined ? `one-off request ${method} finished` : `one-off request ${method} failed: ${errorKind(failure)}`
+
 const ROUTINE_CLOSE = /^disposeSecondary: one-off request \S+ finished$/
-const ROUTINE_CLOSE_WINDOW_MS = 30 * 60_000
-const routineCloses = new Map<string, { count: number; since: number }>()
 
-/** The close line to write, or null: a one-off request socket closing after its reply is routine
- *  (Bot Mode's roster sync does it every minute per isolated profile), so each route and method
- *  logs once, then at most once per 30 minutes with the count it absorbed. Every other close logs. */
-export function coalescedCloseLine(fields: GatewayCloseFields, now = Date.now()): null | string {
-  if (!ROUTINE_CLOSE.test(fields.reason)) {
-    return gatewayCloseLine(fields)
-  }
-
-  const key = `${fields.connectionId ?? ''}\u0000${fields.profile ?? ''}\u0000${fields.reason}`
-  const seen = routineCloses.get(key)
-
-  if (!seen) {
-    routineCloses.set(key, { count: 0, since: now })
-
-    return gatewayCloseLine(fields)
-  }
-
-  seen.count += 1
-
-  if (now - seen.since < ROUTINE_CLOSE_WINDOW_MS) {
-    return null
-  }
-
-  const absorbed = seen.count
-  routineCloses.set(key, { count: 0, since: now })
-
-  return gatewayCloseLine({ ...fields, reason: `${fields.reason} (x${absorbed} since last line)` })
+/** The close line to write, or null. One rule: a one-off request socket that got its reply and served no
+ *  session is routine (Bot Mode's roster sync closes one per isolated profile every minute) and writes
+ *  nothing; a failed request, a socket that served a session, and every other close always log. */
+export function closeLine(fields: GatewayCloseFields): null | string {
+  return ROUTINE_CLOSE.test(fields.reason) && fields.sessions.length === 0 ? null : gatewayCloseLine(fields)
 }

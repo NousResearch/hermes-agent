@@ -19,7 +19,7 @@ import { atom, map, type MapStore } from 'nanostores'
 
 import type { HermesApiRequest, HermesConnection } from '@/global'
 import { desktopClientIdentity, desktopClientIdentitySync } from '@/lib/client-identity'
-import { coalescedCloseLine, errorKind } from '@/lib/identity-trace'
+import { closeLine, errorKind } from '@/lib/identity-trace'
 import { isBrowserHostedDesktop } from '@/lib/platform'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { deviceDeclaration, registerDeviceDeclarer } from '@/store/user-device'
@@ -172,6 +172,8 @@ export class HermesGateway extends JsonRpcGatewayClient {
   private readonly dialTarget: () => GatewayDialTarget | null
   // The connection a close line names: a secondary's dial target may hide its resolved descriptor's id.
   private readonly closeLogTarget: () => GatewayDialTarget | null
+  // What this socket was dialed for, kept so a later re-target (a dev hot-reload adoption) cannot rename it.
+  private dialedLogTarget: GatewayDialTarget | null = null
   private nativeDial = false
   private readonly readiness = new DialReadiness(() => super.connectionState === 'open')
   private readonly protocol = new CanonicalDesktopProtocol()
@@ -354,14 +356,14 @@ export class HermesGateway extends JsonRpcGatewayClient {
       return
     }
 
-    const target = this.closeLogTarget()
+    const target = this.dialedLogTarget ?? this.closeLogTarget()
     const saved = target?.connectionId && target.connectionId !== 'local'
     const role = this.role === 'secondary' && saved ? 'saved-connection' : this.role
     const sessions = this.closingSessions ?? [...this.attached]
     const fields = { connectionId: target?.connectionId, profile: target?.profile, reason, role, sessions }
 
     try {
-      const line = coalescedCloseLine(fields)
+      const line = closeLine(fields)
 
       if (line) {
         logLine(line)
@@ -615,6 +617,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
     }
 
     const generation = ++this.connectionGeneration
+    this.dialedLogTarget = this.closeLogTarget()
     const params = new URL(wsUrl).searchParams
     this.loginId = params.get('desktop_login') ?? ''
     if (this.loginId) {

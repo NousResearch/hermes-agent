@@ -17,7 +17,7 @@ import type { HermesConnection } from '@/global'
 import { HermesGateway } from '@/hermes'
 import { translateNow } from '@/i18n'
 import { isMissingRpcMethod } from '@/lib/gateway-rpc'
-import { errorKind, traceIdentityChange } from '@/lib/identity-trace'
+import { errorKind, oneOffCloseReason, traceIdentityChange } from '@/lib/identity-trace'
 import { isPermanentLocalGatewayEnsureError } from '@/lib/local-gateway-ensure-failure'
 import { RECONNECT_ATTEMPT_TIMEOUT_MS, SOURCE_SWITCH_DIAL_TIMEOUT_MS, withTimeout } from '@/lib/with-timeout'
 import { cloudDialFailure } from '@/store/cloud-dial-failure'
@@ -936,13 +936,7 @@ async function gatewayForProfile(
       released = true
       entry.activeRequests = Math.max(0, entry.activeRequests - 1)
 
-      if (
-        entry.activeRequests === 0 &&
-        !entry.retained &&
-        !pinnedOpen(entry) &&
-        !foregroundPinned(entry) &&
-        g.activeKey !== entry.scope
-      ) {
+      if (idleDisposable(entry)) {
         disposeSecondary(entry, reason)
 
         if (g.secondaries.get(entry.scope) === entry) {
@@ -974,6 +968,7 @@ export async function requestGatewayForProfile<T>(
 ): Promise<T> {
   params = pinStopBeforeLookup(method, params, normKey(profile))
   const route = primaryProfileRoute(normKey(profile)) ?? (await gatewayForProfile(profile, true, spawnPriority))
+  let failure: unknown
 
   try {
     if (!route.gateway) {
@@ -993,8 +988,10 @@ export async function requestGatewayForProfile<T>(
     onServed?.(route.gateway)
 
     return result
+  } catch (error) {
+    throw (failure = error)
   } finally {
-    route.release(`one-off request ${method} finished`)
+    route.release(oneOffCloseReason(method, failure))
   }
 }
 
@@ -1082,6 +1079,7 @@ export async function requestGatewayForAgent<T>(
 
   rearmSecondary(entry, spawnPriority)
   entry.activeRequests += 1
+  let failure: unknown
 
   try {
     await openSecondaryForRequest(entry, spawnPriority)
@@ -1094,18 +1092,13 @@ export async function requestGatewayForAgent<T>(
     onServed?.(entry.gateway)
 
     return result
+  } catch (error) {
+    throw (failure = error)
   } finally {
     entry.activeRequests = Math.max(0, entry.activeRequests - 1)
 
-    if (
-      !drainPendingConnectionRedial(entry) &&
-      entry.activeRequests === 0 &&
-      !entry.retained &&
-      !pinnedOpen(entry) &&
-      !foregroundPinned(entry) &&
-      g.activeKey !== entry.scope
-    ) {
-      disposeSecondary(entry, `one-off request ${method} finished`)
+    if (!drainPendingConnectionRedial(entry) && idleDisposable(entry)) {
+      disposeSecondary(entry, oneOffCloseReason(method, failure))
 
       if (g.secondaries.get(entry.scope) === entry) {
         g.secondaries.delete(entry.scope)
@@ -1145,6 +1138,10 @@ const relayLeased = (entry: Secondary): boolean => entry.relayRetainCount > 0
 function pinnedOpen(entry: Secondary): boolean {
   return relayLeased(entry) || isKeptRoute(entry.connectionId, entry.profile)
 }
+
+/** No request, retain, pin, foreground surface or active route holds this socket: idle dispose may close it. */
+const idleDisposable = (entry: Secondary): boolean =>
+  entry.activeRequests === 0 && !entry.retained && !pinnedOpen(entry) && !foregroundPinned(entry) && g.activeKey !== entry.scope
 
 /**
  * Finish a material-edit redial once no request, relay lease or foreground surface owns the old socket (a keep
@@ -1234,15 +1231,7 @@ export function retainGatewayForRelay(connectionId: null | string, profile: stri
     released = true
     entry.relayRetainCount = Math.max(0, (entry.relayRetainCount || 0) - 1)
 
-    if (
-      !drainPendingConnectionRedial(entry) &&
-      !pinnedOpen(entry) &&
-      entry.activeRequests === 0 &&
-      !entry.retained &&
-      !foregroundPinned(entry) &&
-      g.activeKey !== entry.scope &&
-      g.secondaries.get(entry.scope) === entry
-    ) {
+    if (!drainPendingConnectionRedial(entry) && idleDisposable(entry) && g.secondaries.get(entry.scope) === entry) {
       disposeSecondary(entry, 'bot relay lease released')
       g.secondaries.delete(entry.scope)
     }
@@ -1323,13 +1312,7 @@ export async function retainGatewayForAgent(
       return
     }
 
-    if (
-      entry.activeRequests === 0 &&
-      !entry.retained &&
-      !pinnedOpen(entry) &&
-      !foregroundPinned(entry) &&
-      g.activeKey !== entry.scope
-    ) {
+    if (idleDisposable(entry)) {
       disposeSecondary(entry, 'retained request sequence released')
 
       if (g.secondaries.get(entry.scope) === entry) {

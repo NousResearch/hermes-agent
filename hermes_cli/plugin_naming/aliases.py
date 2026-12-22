@@ -100,7 +100,8 @@ def _unusable_name(manifest: Mapping[str, Any], as_written: Mapping[str, Any], w
     No plugin list entry can name such a plugin, so an old name must not either. Without a ``name`` the folder
     name counts, which is text."""
     name = manifest.get("name", "folder")
-    if isinstance(name, str):
+    if name is None or isinstance(name, str):
+        name = name or ""  # `name:` and `name: ~` hold no value, so there is nothing to put in quotes
         return None if name.strip() else Finding(
             "not-a-string", f"{where}: name {name!r} is empty. Give the plugin a name", "name", name)
     text = as_written.get("name")

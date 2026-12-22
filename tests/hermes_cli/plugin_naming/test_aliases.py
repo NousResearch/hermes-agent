@@ -50,8 +50,8 @@ def test_a_non_text_item_is_refused_without_the_source_text_too(value):
     assert parsed.aliases.names == () and [f.code for f in parsed.findings] == ["not-a-string"]
 
 
-@pytest.mark.parametrize("written, quoted", [("2048", '"2048"'), ("on", '"on"'), ("001", '"001"'), ("", "quotes"),
-                                             ("2026-01-02", '"2026-01-02"'), ("''", "empty")])
+@pytest.mark.parametrize("written, quoted", [("2048", '"2048"'), ("on", '"on"'), ("001", '"001"'),
+                                             ("2026-01-02", '"2026-01-02"')])
 def test_a_manifest_whose_name_is_not_text_declares_no_alias(written, quoted):
     parsed = _native(f"name: {written}\naliases: {{names: [old, 7], desktop_ids: [accent]}}\n")
     assert parsed.aliases == PluginAliases()
@@ -60,6 +60,15 @@ def test_a_manifest_whose_name_is_not_text_declares_no_alias(written, quoted):
     assert _native(f"name: {written}\n").findings == ()  # without the field nothing changes
     data = {"name": 7, "extensions": {"com.nousresearch.hermes": {"aliases": {"names": ["old"]}}}}
     assert parse_portable_aliases(data).aliases == PluginAliases()
+
+
+@pytest.mark.parametrize("written", ["", "~", "''"])
+def test_a_name_without_a_value_is_reported_as_empty(written):
+    parsed = _native(f"name: {written}\naliases: {{names: [old]}}\n")
+    assert parsed.aliases == PluginAliases()
+    [finding] = parsed.findings
+    assert (finding.code, finding.field) == ("not-a-string", "name")
+    assert finding.message == "plugin.yaml: name '' is empty. Give the plugin a name"
 
 
 def test_a_manifest_without_a_name_goes_by_its_folder_and_keeps_its_aliases():

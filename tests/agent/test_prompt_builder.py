@@ -373,7 +373,7 @@ class TestParseSkillFile:
         snapshot.touch()
         pb.warm_skill_headers(lambda: False)
         snapshot.unlink()
-        monkeypatch.setattr(pb, "_can_read_skills", lambda: False)
+        monkeypatch.setattr(pb, "can_read_skills", lambda: False)
         pb.warm_skill_headers(lambda: False)
 
     def test_reads_frontmatter_description(self, tmp_path):

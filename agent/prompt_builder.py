@@ -25,6 +25,7 @@ from agent.cache_bounds import publish_lru
 from agent.model_metadata import CHARS_PER_TOKEN
 from agent.runtime_cwd import resolve_agent_cwd
 from agent.skill_utils import (
+    can_read_skills,
     EXCLUDED_SKILL_DIRS, SKILL_PROMPT_DESC_LIMIT, SKILL_SUPPORT_DIRS,
     TIER_LOCAL, clip_skill_description, extract_skill_conditions, extract_skill_description,
     get_disabled_skill_names, get_skill_desc_limit, get_skill_search_roots,
@@ -1238,16 +1239,9 @@ def _build_snapshot_entry(skill_file: Path, skills_dir: Path, frontmatter: dict,
     return entry
 
 
-def _can_read_skills() -> bool:
-    from agent.safe_worker_policy import safe_worker_enabled
-    from tools.context import host_feature_enabled
-
-    return not safe_worker_enabled() and host_feature_enabled("skills")
-
-
 def warm_skill_headers(stopping) -> None:
     """Prepare only local YAML on a cold gateway. Offer-time gates and rendering stay live."""
-    if stopping() or not _can_read_skills() or _skills_prompt_snapshot_path().exists():
+    if stopping() or not can_read_skills() or _skills_prompt_snapshot_path().exists():
         return
     root = get_skills_dir()
     headers: _SkillHeaders = {}
@@ -1379,7 +1373,7 @@ def build_skills_system_prompt(
     ``include_gateway_guides`` lists managed gateway guides; only a session that can reach the connector
     bridge sets it, because a guide names tools only the bridge reaches.
     """
-    if not _can_read_skills():
+    if not can_read_skills():
         return ""
     _home_token = None
     if skills_dir_override is not None:

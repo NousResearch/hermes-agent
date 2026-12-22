@@ -946,10 +946,8 @@ def _delivery_lane_value(job: dict, *, for_failure: bool = False):
     """Raw deliver-lane value for a run outcome: the failure lane when ``for_failure`` and the job
     overrides it, else ``deliver``. Bookkeeping (outcome classification, unresolved-origin, incident
     'alerted' marking) must read the SAME lane the notice was routed through (NS-788)."""
-    if for_failure:
-        failure_deliver = job.get("failure_deliver")
-        if failure_deliver is not None and str(failure_deliver).strip():
-            return failure_deliver
+    if for_failure and (lane := job.get("failure_deliver")) is not None and str(lane).strip():
+        return lane
     return job.get("deliver", "local")
 
 
@@ -979,6 +977,8 @@ def _resolve_delivery_targets(
     ``skipped`` collects, once each, the error of every destination its platform plugin not being loaded
     left unreached: a saved home channel ``all``/``origin`` could not reach, and a destination whose platform
     left core with no route serving it (it names the install), so a run that reached the others reports it."""
+    if for_failure and "_pinned_home" in job:  # Only the original output belongs to the saved chat.
+        job = dict(job, _pinned_home=None)
     deliver = _normalize_deliver_value(_delivery_lane_value(job, for_failure=for_failure))
     if deliver == "local":
         return []

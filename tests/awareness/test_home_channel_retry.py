@@ -199,6 +199,24 @@ def test_a_pinned_home_keeps_mirroring_and_a_separate_thread(monkeypatch):
     assert (target["chat_id"], target["thread_id"]) == ("chat:123", "thread:456")
 
 
+def test_an_old_home_refusal_warns_the_new_home_without_redirecting_the_post(monkeypatch):
+    from cron.delivery_outcome import _notice_lane
+    from cron.scheduler_delivery import _resolve_delivery_targets
+
+    _home(monkeypatch)
+    pipeline.ensure_pipeline_jobs()
+    job = pipeline._job(pipeline.DIGEST_RUNNER)
+    _digest(monkeypatch)
+    assert pipeline.run_digest(job=job)
+    assert _notice_lane(job)[0] is None  # do not send a warning to the chat that just refused
+    _home(monkeypatch, chat="9999")
+    lane, _ = _notice_lane(job)
+    assert lane == "telegram"
+    notice = dict(job, failure_deliver=lane)
+    assert [t["chat_id"] for t in _resolve_delivery_targets(notice, for_failure=True)] == ["9999"]
+    assert [t["chat_id"] for t in _resolve_delivery_targets(job)] == ["4242"]
+
+
 def test_a_failed_failure_notice_keeps_the_original_delivery_evidence(monkeypatch):
     from awareness.posts import NOTHING_SENT
     from cron import scheduler

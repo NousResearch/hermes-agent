@@ -156,7 +156,7 @@ def _notice_lane(job: dict) -> tuple[Optional[str], bool]:
     def elsewhere(part: str) -> bool:
         """*part* reaches somewhere, and none of it is a target that refused (aliases included:
         ``origin`` or a bare platform can resolve to the very chat that refused)."""
-        reached = _resolve_delivery_targets(dict(job, deliver=part, failure_deliver=None))
+        reached = _resolve_delivery_targets(dict(job, failure_deliver=part), for_failure=True)
         return bool(reached) and not any(_target_key(target) in refused_keys for target in reached)
 
     failure_lane = str(job.get("failure_deliver") or "").strip()

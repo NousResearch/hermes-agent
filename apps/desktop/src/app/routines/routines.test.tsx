@@ -7,7 +7,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 
 import { $apiRequestScope } from '@/api/client'
 import type * as HermesApi from '@/hermes'
-import type { AutomationBlueprint, CronJob, ProfileInfo } from '@/hermes'
+import type { CronJob, ProfileInfo } from '@/hermes'
 import { en } from '@/i18n/en'
 import { queryClient } from '@/lib/query-client'
 import { agentSidebarKey } from '@/store/agent-sidebar-preferences'
@@ -22,12 +22,14 @@ import {
 } from '@/store/desktop-metrics-test-locks'
 import { registerGatewayReconnect } from '@/store/gateway-reconnect'
 import { setInterfaceMode } from '@/store/interface-mode'
+import { notifyCronChanged } from '@/store/live-sync'
 import { notify, notifyError } from '@/store/notifications'
 import { $profiles } from '@/store/profile'
 import { $shellChoice } from '@/store/shell-variant'
 import { deferred } from '@/test/deferred'
 
 import { SimplifiedGlobalNav } from '../chat/sidebar/simplified-global-nav'
+import { $manualRunIds, $manualRuns } from '../cron/manual-run'
 
 import { $heldRoutine } from './routine-held-delete'
 import { RUNS_BATCH } from './routine-runs'
@@ -35,6 +37,7 @@ import { routinesByAgent } from './routines-by-agent'
 import { routinesCopy } from './routines-copy'
 import { RoutinesPage } from './routines-page'
 import { $routineSelection, $routineSheet, closeRoutineSheet, openRoutineSheet, selectRoutine } from './routines-store'
+import { brief, failing, inbox, paused, review, workday } from './routines-test-fixtures'
 
 const api = vi.hoisted(() => ({
   createCronJob: vi.fn(),
@@ -56,60 +59,6 @@ vi.mock('@/store/notifications', () => ({ notify: vi.fn(), notifyError: vi.fn() 
 vi.mock('@/lib/model-options', () => ({ requestModelOptions: vi.fn(async () => ({ providers: [] })) }))
 
 const copy = routinesCopy('en')
-
-const brief = {
-  deliver: 'local',
-  enabled: true,
-  id: 'job-brief',
-  name: 'Daily brief',
-  next_run_at: '2099-01-01T07:00:00Z',
-  profile: 'default',
-  prompt: 'Brief me',
-  schedule: { expr: '0 7 * * *', kind: 'cron' },
-  state: 'scheduled'
-} as CronJob
-
-const review = { ...brief, id: 'job-review', name: 'Weekly review' } as CronJob
-
-const failing = {
-  ...brief,
-  failure_streak: 1,
-  id: 'job-flights',
-  last_error: 'RuntimeError: The request timed out. Retry later.',
-  last_run_at: new Date(Date.now() - 86_400_000).toISOString(),
-  latest_execution: { id: 'e1', status: 'failed' },
-  name: 'Flight price monitor',
-  profile: 'ops'
-} as CronJob
-
-const paused = { ...brief, enabled: false, id: 'job-follow', name: 'Candidate follow-ups', state: 'paused' } as CronJob
-
-const workday: AutomationBlueprint = {
-  appUrl: '',
-  category: 'daily',
-  command: '/blueprint workday-start',
-  description: 'A weekday nudge with your agenda.',
-  fields: [],
-  key: 'workday-start',
-  prefill: {
-    deliver: 'origin',
-    name: 'Workday start reminder',
-    prompt: 'Give the user a brief weekday start-of-day nudge.',
-    schedule: '0 9 * * 1-5',
-    skills: ['google-workspace']
-  },
-  tags: [],
-  title: 'Workday start reminder'
-}
-
-const inbox: AutomationBlueprint = {
-  ...workday,
-  category: 'email',
-  description: 'Ping only about mail that needs attention.',
-  key: 'important-mail',
-  prefill: null,
-  title: 'Important-mail monitor'
-}
 
 function LocationProbe() {
   const location = useLocation()
@@ -194,6 +143,8 @@ afterEach(() => {
   closeRoutineSheet()
   selectRoutine(null)
   $heldRoutine.set(null)
+  $manualRuns.set(new Map())
+  $manualRunIds.set(new Map())
   setCronFocusJobId(null)
   setCronJobs([])
   setInterfaceMode('advanced')
@@ -552,6 +503,43 @@ describe('the run history', () => {
     expect(within(second).getByText(copy.runChips.failed)).toBeTruthy()
     fireEvent.click(within(second).getByRole('button', { name: copy.actions.viewError }))
     expect(screen.getByText('Script exited 1')).toBeTruthy()
+  })
+
+  // The trigger answers once its run is over; a scheduled run that finished since is the job's newest
+  // attempt, and the click's own row is not in the loaded history (older, or the history never opened).
+  async function answerRunNowBehindScheduledRun(history: ReturnType<typeof run>[]) {
+    const scheduled = run('cron_job-brief_sched', { cron_execution_id: 'exec-sched', started_at: Date.now() / 1000 })
+    const trigger = deferred<CronJob>()
+    api.getCronJobRuns.mockResolvedValue([scheduled])
+    api.triggerCronJob.mockReturnValue(trigger.promise)
+    selectRoutine({ id: brief.id, profile: 'default' })
+    renderPage()
+    await screen.findByRole('table')
+
+    fireEvent.click(screen.getByRole('button', { name: copy.actions.runNow }))
+    await screen.findByRole('button', { name: en.cron.control.stop })
+
+    const sched = { ...brief, latest_execution: { id: 'exec-sched', status: 'completed' } } as CronJob
+    api.getCronJobs.mockResolvedValue([sched, failing, paused])
+    api.getCronJobRuns.mockResolvedValue(history.length ? [...history, scheduled] : [scheduled])
+    await act(async () => trigger.resolve({ ...sched, manual_execution_id: 'exec-manual' } as CronJob))
+    await act(async () => notifyCronChanged())
+  }
+
+  it('ends Run now with its trigger even when its own run never shows in the history', async () => {
+    await answerRunNowBehindScheduledRun([])
+
+    await screen.findByRole('button', { name: copy.actions.runNow })
+    expect(screen.queryByRole('button', { name: en.cron.control.stop })).toBeNull()
+  })
+
+  it('labels only the run its trigger named', async () => {
+    await answerRunNowBehindScheduledRun([run('cron_job-brief_manual', { cron_execution_id: 'exec-manual' })])
+
+    await waitFor(() => expect(within(screen.getByRole('table')).getAllByRole('row')).toHaveLength(3))
+    const [, mine, theirs] = within(screen.getByRole('table')).getAllByRole('row')
+    expect(within(mine).getByText(copy.runNowRun, { exact: false })).toBeTruthy()
+    expect(within(theirs).queryByText(copy.runNowRun, { exact: false })).toBeNull()
   })
 
   it('draws the history on the shared card-table hook, so its rows fill the card', async () => {

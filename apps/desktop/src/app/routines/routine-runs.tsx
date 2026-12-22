@@ -8,6 +8,7 @@ import { type CronJob, getCronJobRuns, type SessionInfo } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { $changeEventsAvailable, $cronChangeTick } from '@/store/live-sync'
 
+import { $manualRunIds } from '../cron/manual-run'
 import { isCronRunRow, openCronRun, reconcileCronRunVerdicts } from '../cron/open-cron-run'
 import { PageCard, PageSection } from '../redesign/page-section'
 import { StatusLabel } from '../redesign/status-label'
@@ -18,6 +19,7 @@ import { RUN_LABEL_TONE, useAgentLabel } from './routine-parts'
 import { capitalized, formatDuration, formatMoment } from './routine-schedule'
 import type { RoutineSource } from './routine-source'
 import { useRoutinesCopy } from './routines-copy'
+import { routineManualRunKey } from './use-routine-actions'
 
 // Runs come from the scheduler's tick: events re-read at once on backends that send them, so the poll
 // is a slow backstop there; while a run is live it polls fast (the classic page's cadences).
@@ -79,6 +81,9 @@ export function RoutineRuns({ job, live, onOpenSession, source }: RoutineRunsPro
   }, [cronChangeTick, refetch])
 
   const list = runs.data ?? []
+  const manualKey = routineManualRunKey(source, job)
+  // The run this window's last Run now produced, by the id its trigger named (none on older gateways).
+  const manualRunId = useStore($manualRunIds).get(manualKey)
   const starting = live && !list.some(run => runChip(run, job) === 'running')
   // A full batch may have more behind it; a short one is the whole history.
   const more = list.length >= limit && limit < RUNS_CAP
@@ -91,6 +96,7 @@ export function RoutineRuns({ job, live, onOpenSession, source }: RoutineRunsPro
       headingId="routine-runs-title"
       title={copy.runs}
     >
+      {manualRunId === null ? <p className="routines-runs-empty">{copy.runNowUnidentified}</p> : null}
       {runs.isPending ? (
         <RunsSkeleton />
       ) : list.length === 0 && !starting ? (
@@ -111,7 +117,13 @@ export function RoutineRuns({ job, live, onOpenSession, source }: RoutineRunsPro
             <tbody>
               {starting && <StartingRow />}
               {list.map(run => (
-                <RunRow job={job} key={run.id} onOpenSession={onOpenSession} run={run} />
+                <RunRow
+                  job={job}
+                  key={run.id}
+                  manual={Boolean(manualRunId) && run.cron_execution_id === manualRunId}
+                  onOpenSession={onOpenSession}
+                  run={run}
+                />
               ))}
             </tbody>
           </table>
@@ -174,11 +186,13 @@ function StartingRow() {
 
 interface RunRowProps {
   job: CronJob
+  /** This window's Run now produced it (matched by execution id). */
+  manual?: boolean
   run: SessionInfo
   onOpenSession?: (sessionId: string, session?: SessionInfo) => void
 }
 
-function RunRow({ job, onOpenSession, run }: RunRowProps) {
+function RunRow({ job, manual, onOpenSession, run }: RunRowProps) {
   const { locale } = useI18n()
   const copy = useRoutinesCopy()
   const agentLabel = useAgentLabel()
@@ -207,7 +221,15 @@ function RunRow({ job, onOpenSession, run }: RunRowProps) {
   return (
     <>
       <tr className="routines-runs-row">
-        <td>{when}</td>
+        <td>
+          {when}
+          {manual && (
+            <span className="routines-runs-muted" data-run-manual="">
+              {' · '}
+              {copy.runNowRun}
+            </span>
+          )}
+        </td>
         <td className="routines-runs-muted">{seconds === null ? '—' : formatDuration(seconds, locale)}</td>
         <td>
           {chip ? (

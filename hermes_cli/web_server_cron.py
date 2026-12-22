@@ -9,6 +9,7 @@ import inspect
 import re
 from fastapi import HTTPException
 from pathlib import Path
+from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 from cron.job_definition import PausedDraftConflict, create_paused_draft
 from hermes_cli.config import cfg_get
@@ -357,14 +358,42 @@ def _create_cron_job_sync(body: CronJobCreate, profile: Optional[str] = None, dr
         raise HTTPException(status_code=400, detail=str(e))
 
 
-def _fire_cron_job_for_profile(profile: str, job_id: str, *, force: bool = False) -> bool:
-    """Run ONE due cron job for ``profile`` via the scheduler provider's ``fire_due``.
+@dataclass(frozen=True)
+class CronTriggerResult:
+    """What one manual Run now did: ``ran`` (this caller claimed the run) and ``execution_id``, the
+    execution-ledger attempt that claim created, only when the run path named it (never inferred)."""
 
-    DEPRECATED for NAS webhook fires — superseded by :func:`_forward_cron_fire_to_gateway`, since
-    fires must run in the GATEWAY process (it owns the live adapters; the standalone path here
-    cannot serve relay-fronted platforms or E2EE rooms). Retained for the dashboard trigger path
-    and external callers on the web_deps late-binding seam; do not add new uses.
-    """
+    ran: bool
+    execution_id: Optional[str] = None
+
+    @classmethod
+    def claimed(cls, execution_id: Any = None) -> "CronTriggerResult":
+        named = execution_id if isinstance(execution_id, str) and execution_id else None
+        return cls(True, named)
+
+
+_NOT_CLAIMED = CronTriggerResult(False)
+
+
+def _fire_manual_run(provider: Any, job_id: str, claim: dict) -> CronTriggerResult:
+    """``provider.fire_due(job_id, **claim)`` as an explicit result. A split-fire provider
+    (``provider_supports_split_fire``, the gateway ``cron-run-now`` verb's own test) is driven
+    through ``claim_fire`` + ``fire_claimed`` so the exact claim is named; a legacy provider keeps
+    its own ``fire_due`` and names no execution."""
+    from cron.scheduler_provider import provider_supports_split_fire
+    if not provider_supports_split_fire(provider):
+        ran = bool(provider.fire_due(job_id, adapters=None, loop=None, **claim))
+        return CronTriggerResult(ran)
+    claimed_job = provider.claim_fire(job_id, **claim)
+    if claimed_job is None:
+        return _NOT_CLAIMED
+    provider.fire_claimed(claimed_job, adapters=None, loop=None)
+    return CronTriggerResult.claimed(claimed_job.get("execution_id"))
+
+
+def _trigger_cron_job_for_profile(profile: str, job_id: str, *, force: bool = False) -> CronTriggerResult:
+    """Run ONE cron job for ``profile`` in this process through its scheduler provider, answering
+    whether this caller claimed it and which execution that claim created."""
     _profile_name, home = _cron_profile_home(profile)
     from cron.scheduler_provider import effective_cron_scheduler, provider_fire_due_accepts, provider_supports_force_fire
     with _cron_store_scope(home):
@@ -376,12 +405,23 @@ def _fire_cron_job_for_profile(profile: str, job_id: str, *, force: bool = False
                     detail=(
                         f"Cron provider '{getattr(provider, 'name', 'custom')}' "
                         "does not support atomic forced firing of paused jobs"))
-            return bool(provider.fire_due(job_id, adapters=None, loop=None, force=True))
+            return _fire_manual_run(provider, job_id, {"force": True})
         # Off-tick run-now: never stamp next_run_at as the occurrence (#104790); third-party
         # providers without the kwarg keep the legacy call.
         if provider_fire_due_accepts(provider, "manual"):
-            return bool(provider.fire_due(job_id, adapters=None, loop=None, manual=True))
-        return bool(provider.fire_due(job_id, adapters=None, loop=None))
+            return _fire_manual_run(provider, job_id, {"manual": True})
+        return _fire_manual_run(provider, job_id, {})
+
+
+def _fire_cron_job_for_profile(profile: str, job_id: str, *, force: bool = False) -> bool:
+    """Boolean form of :func:`_trigger_cron_job_for_profile` (True when this caller claimed the run).
+
+    DEPRECATED for NAS webhook fires — superseded by :func:`_forward_cron_fire_to_gateway`, since
+    fires must run in the GATEWAY process (it owns the live adapters; the standalone path here
+    cannot serve relay-fronted platforms or E2EE rooms). Retained for external callers on the
+    web_deps late-binding seam; do not add new uses.
+    """
+    return _trigger_cron_job_for_profile(profile, job_id, force=force).ran
 
 
 def _profile_env_value(home: Path, key: str) -> str:
@@ -561,10 +601,13 @@ def _gateway_discovery_reason(found: Any) -> str:
     return f"gateway_{found.state}:{found.reason_code or 'not_ready'}"
 
 
-def _run_cron_job_on_gateway(profile: str, job_id: str, *, force: bool, relay: Any = None) -> bool:
+def _trigger_cron_job_on_gateway(
+    profile: str, job_id: str, *, force: bool, relay: Any = None,
+) -> CronTriggerResult:
     """The dashboard's Run now while the session relay hands this process's chats to the gateway
     (``dashboard.sessions: gateway``): the gateway claims and runs it (its ``cron-run-now`` verb,
-    ``gateway/cron_fire.py``), never this process. True when the gateway claimed this run.
+    ``gateway/cron_fire.py``), never this process. ``ran`` when the gateway claimed this run, with
+    the ``execution_id`` its 202 named.
 
     When the target profile's owner home is attach-only (``attach_only_reason(owner_home)``), only
     discover an already-running gateway (never start one): relay if one is answering, otherwise fall
@@ -593,7 +636,7 @@ def _run_cron_job_on_gateway(profile: str, job_id: str, *, force: bool, relay: A
             else session_relay._resolve_gateway(home, start=True)
         )
         if session_relay._local_owner(found):
-            return _fire_cron_job_for_profile(profile_name, job_id, force=force)
+            return _trigger_cron_job_for_profile(profile_name, job_id, force=force)
         if not attachable(found):
             reason = _gateway_discovery_reason(found)
             _log.warning("cron run-now refused for profile %s: %s%s", profile_name, reason,
@@ -615,8 +658,13 @@ def _run_cron_job_on_gateway(profile: str, job_id: str, *, force: bool, relay: A
         raise HTTPException(status_code=503, detail=f"gateway_unavailable: {reason}")
     status, body = answer
     if status in (200, 202):
-        return bool(body.get("claimed"))
+        return CronTriggerResult.claimed(body.get("execution_id")) if body.get("claimed") else _NOT_CLAIMED
     raise HTTPException(status_code=status, detail=str(body.get("error") or "cron run refused by the gateway"))
+
+
+def _run_cron_job_on_gateway(profile: str, job_id: str, *, force: bool, relay: Any = None) -> bool:
+    """Boolean form of :func:`_trigger_cron_job_on_gateway` (web_deps seam callers)."""
+    return _trigger_cron_job_on_gateway(profile, job_id, force=force, relay=relay).ran
 
 
 async def _forward_cron_fire_to_gateway(

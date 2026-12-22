@@ -42,6 +42,34 @@ def test_recovered_receipt_finishes_foreign_execution_and_is_idempotent(tmp_path
         assert executions.get_execution(execution['id'])['delivery_outcome'] == 'suppressed'
 
 
+def test_recovered_output_records_the_receipts_exact_writer(tmp_path, monkeypatch):
+    """Recovery saves the output outside any bound fire, yet it knows exactly whose result it is:
+    the ledger names that execution as the doc's writer (never a time-window guess), and a fire
+    bound for another job on the same thread is never credited."""
+    from cron.execution_identity import enter_cron_execution, exit_cron_execution
+    with jobs.use_cron_store(tmp_path / 'cron'):
+        job = jobs.create_job(prompt='report', schedule='every 1h', deliver='local')
+        execution = executions.create_execution(job['id'], source='test')
+        executions.mark_execution_running(execution['id'])
+        with executions._transaction() as conn:
+            conn.execute('UPDATE executions SET process_id=?,pid=? WHERE id=?', ('old-owner', 999999, execution['id']))
+        params = {'job_id': job['id'], 'request_id': execution['id'], 'extra_prompt': None}
+        journal = scheduler_authority.journal_path(job['id'], execution['id'])
+        journal.parent.mkdir(parents=True, exist_ok=True)
+        journal.write_text(json.dumps({'params': params, 'receipt': None}))
+        peer(monkeypatch, lambda method, params: {'status': 'terminal', 'job': job,
+                                                 'result': [True, 'recovered doc\n', 'answer', None]})
+        token = enter_cron_execution({'id': 'other-job'}, 'other-fire', {})
+        try:
+            scheduler_authority.reconcile_pending()
+        finally:
+            exit_cron_execution(token)
+        [doc] = jobs._job_output_dir(job['id']).glob('*.md')
+        digest = executions.output_doc_digest(doc.read_bytes())
+        assert executions.execution_outputs(job['id']) == {doc.name: [(execution['id'], digest)]}
+        assert executions.execution_outputs('other-job') == {}
+
+
 def test_definite_refusal_is_booked_and_journal_retired(tmp_path, monkeypatch):
     with jobs.use_cron_store(tmp_path / 'cron'):
         job = jobs.create_job(prompt='report', schedule='every 1h', deliver='local')

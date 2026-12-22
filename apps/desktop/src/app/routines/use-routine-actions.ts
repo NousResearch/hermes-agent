@@ -1,3 +1,4 @@
+import { useStore } from '@nanostores/react'
 import { useEffect, useState } from 'react'
 
 import { cancelCronJobRun, type CronJob, pauseCronJob, resumeCronJob, triggerCronJob } from '@/hermes'
@@ -5,11 +6,18 @@ import { useI18n } from '@/i18n'
 import { notify, notifyError } from '@/store/notifications'
 
 import { truncateText } from '../cron/job-state'
+import {
+  $manualRuns,
+  answerManualRun,
+  beginManualRun,
+  manualRunKey,
+  settleManualRun
+} from '../cron/manual-run'
 import { jobRunInFlight } from '../cron/run-control'
 import { useCronTriggerController } from '../cron/use-cron-trigger-controller'
 
 import { routinePaused, routineTitle } from './routine-model'
-import type { RoutineSource } from './routine-source'
+import { normalizeRoutineConnectionId, type RoutineSource } from './routine-source'
 import { routineKey } from './routines-store'
 
 // A cancel lands at the run's next cancel check; poll this fast while a run is live so its row and
@@ -53,6 +61,16 @@ function useKeySet() {
 
 const title = (job: CronJob) => truncateText(routineTitle(job), 60)
 
+/** The key of a Run-now click on `job` from `source`: its machine, agent and routine. */
+export function routineManualRunKey(source: Pick<RoutineSource, 'scopeFor'>, job: CronJob): string {
+  const scope = source.scopeFor(job)
+
+  return manualRunKey(
+    { connectionId: normalizeRoutineConnectionId(scope.connectionId), profile: scope.profile ?? job.profile },
+    job.id
+  )
+}
+
 export function useRoutineActions(source: RoutineSource): RoutineActions {
   const { t } = useI18n()
   const c = t.cron
@@ -61,6 +79,8 @@ export function useRoutineActions(source: RoutineSource): RoutineActions {
   const [busy, setBusy] = useKeySet()
   const [stopping, setStopping] = useKeySet()
   const { mutate, refresh, scopeFor } = source
+  const manualRuns = useStore($manualRuns)
+  const manualKey = (job: CronJob) => routineManualRunKey(source, job)
 
   async function runNow(job: CronJob) {
     const controller = triggerControllerRef.current
@@ -69,10 +89,24 @@ export function useRoutineActions(source: RoutineSource): RoutineActions {
       return
     }
 
+    const key = manualKey(job)
+    const requestedAt = Date.now()
+
     try {
       const run = await controller.run(
         routineKey(job),
-        () => mutate(() => triggerCronJob(job.id, scopeFor(job))),
+        () => {
+          beginManualRun(key, requestedAt)
+
+          // The answer (which run was this click's) is recorded even when this surface has closed or
+          // its scope moved on, so a remounted history still labels that row.
+          return mutate(async () => {
+            const response = await triggerCronJob(job.id, scopeFor(job))
+            answerManualRun(key, requestedAt, response)
+
+            return response
+          })
+        },
         () => notify({ kind: 'info', title: c.triggerNow, message: title(job) })
       )
 
@@ -84,6 +118,10 @@ export function useRoutineActions(source: RoutineSource): RoutineActions {
       if (triggerControllerRef.current === controller) {
         notifyError(err, c.failedTrigger)
       }
+    } finally {
+      // The request is over: a run still going shows in the job's ledger (`live_execution`), which
+      // keeps the routine live without waiting on a history row nothing may ever read.
+      settleManualRun(key, requestedAt)
     }
   }
 
@@ -129,7 +167,9 @@ export function useRoutineActions(source: RoutineSource): RoutineActions {
     }
   }
 
-  const isLive = (job: CronJob) => jobRunInFlight(job) || triggering.has(routineKey(job))
+  // A click is pending while its trigger is out, on every surface of this window.
+  const manualPending = (job: CronJob) => manualRuns.has(manualKey(job))
+  const isLive = (job: CronJob) => jobRunInFlight(job) || triggering.has(routineKey(job)) || manualPending(job)
   const anyLive = source.jobs.some(isLive) || stopping.size > 0
 
   // While anything runs here, re-read until it settles; the backend's own events refresh the rest.
@@ -148,7 +188,7 @@ export function useRoutineActions(source: RoutineSource): RoutineActions {
   }, [anyLive, refresh])
 
   return {
-    isBusy: job => busy.has(routineKey(job)) || triggering.has(routineKey(job)),
+    isBusy: job => busy.has(routineKey(job)) || triggering.has(routineKey(job)) || manualPending(job),
     isLive,
     isStopping: job => stopping.has(routineKey(job)),
     pauseResume,

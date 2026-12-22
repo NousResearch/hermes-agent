@@ -9,6 +9,7 @@ import asyncio
 import functools
 import math
 import re
+import sqlite3
 import time
 from contextlib import contextmanager
 from datetime import datetime
@@ -38,8 +39,8 @@ from hermes_constants import (
 router = APIRouter()
 
 _find_cron_job_profile = late("_find_cron_job_profile", "hermes_cli.web_server_cron")
-_fire_cron_job_for_profile = late("_fire_cron_job_for_profile", "hermes_cli.web_server_cron")
-_run_cron_job_on_gateway = late("_run_cron_job_on_gateway", "hermes_cli.web_server_cron")
+_trigger_cron_job_for_profile = late("_trigger_cron_job_for_profile", "hermes_cli.web_server_cron")
+_trigger_cron_job_on_gateway = late("_trigger_cron_job_on_gateway", "hermes_cli.web_server_cron")
 _forward_cron_fire_to_gateway = late("_forward_cron_fire_to_gateway", "hermes_cli.web_server_cron")
 _gateway_intentionally_stopped = late("_gateway_intentionally_stopped", "hermes_cli.web_server_cron")
 _notify_cron_provider_for_profile = late("_notify_cron_provider_for_profile", "hermes_cli.web_server_cron")
@@ -47,6 +48,7 @@ _call_cron_for_profile = late("_call_cron_for_profile", "hermes_cli.web_server_c
 _cron_profile_dicts = late("_cron_profile_dicts", "hermes_cli.web_server_cron")
 _cron_profile_home = late("_cron_profile_home", "hermes_cli.web_server_cron")
 _open_session_db_for_profile = late("_open_session_db_for_profile", "hermes_cli.web_server_sessions")
+_session_db_path_for_profile = late("_session_db_path_for_profile", "hermes_cli.web_server_sessions")
 _config_profile_scope = late("_config_profile_scope", "hermes_cli.web_server_profiles")
 
 def _job_not_found() -> HTTPException:
@@ -265,11 +267,8 @@ def _cron_output_run_timestamp(path: Path) -> Optional[float]:
     return naive.astimezone().timestamp()
 
 
-def _cron_output_run_preview(path: Path, max_chars: int = 180) -> str:
-    try:
-        raw = path.read_text(encoding="utf-8-sig", errors="replace")
-    except OSError:
-        return ""
+def _cron_output_run_preview(content: bytes, max_chars: int = 180) -> str:
+    raw = content.decode("utf-8-sig", errors="replace")
     preview = re.sub(r"\s+", " ", raw).strip()
     if len(preview) <= max_chars:
         return preview
@@ -360,6 +359,30 @@ def _owner_profile_executions(canonical_job_id: str) -> list[dict[str, Any]]:
     return terminal
 
 
+def _recorded_output_writers(canonical_job_id: str) -> dict[str, list[tuple[str, str]]]:
+    """Output docs the ledger recorded at write time (owner scope): ``{name: [(id, digest)]}``."""
+    from cron.executions import execution_outputs
+
+    try:
+        return execution_outputs(canonical_job_id)
+    except (sqlite3.Error, OSError):  # an unreadable ledger names nothing; never a guess
+        _log.debug("cron output identities unreadable for %s", canonical_job_id, exc_info=True)
+        return {}
+
+
+def _output_doc_writers(content: bytes, claims: Optional[list[tuple[str, str]]]) -> set[str]:
+    """The executions whose recorded write is exactly this doc's bytes. One proves the doc's
+    writer; a same-second rerun overwrites the file, so a stale claimant no longer matches;
+    identical output from two runs matches both, and the file names neither. A legacy doc has no
+    record and matches nobody (no time-window guess)."""
+    if not claims:
+        return set()
+    from cron.executions import output_doc_digest
+
+    digest = output_doc_digest(content)
+    return {execution_id for execution_id, recorded in claims if recorded == digest}
+
+
 def _execution_contains(
     attempt: dict[str, Any], started_at: float, grace_seconds: float = 300.0,
 ) -> bool:
@@ -412,10 +435,11 @@ def _list_cron_output_runs(
     /api/sessions shape with source='cron_output', newest first, so the frontend
     reuses SessionInfo; ids use a cron_output: prefix that can never collide with a
     SessionDB session id. ``attempts`` are the job's terminal ledger rows, newest
-    first. A doc never records its execution, so which attempt it stands for is
-    decided by ``_reconcile_cron_runs`` beside the sessions, never here, and never
-    from ``last_run_at`` proximity, which mislabels an older doc when the newest
-    run's doc is missing.
+    first. A doc names its execution (``cron_execution_id``) only when the ledger
+    recorded it at write time and the file still holds those bytes; any other doc's
+    attempt is decided by ``_reconcile_cron_runs`` beside the sessions, never here,
+    and never from ``last_run_at`` proximity, which mislabels an older doc when the
+    newest run's doc is missing.
     """
     output_dir = _cron_output_runs_dir(profile, canonical_job_id)
     try:
@@ -428,6 +452,7 @@ def _list_cron_output_runs(
         files = []
 
     attempts = _owner_profile_executions(canonical_job_id)
+    recorded = _recorded_output_writers(canonical_job_id)
     docs: list[dict[str, Any]] = []
     for path in files[:limit]:
         started_at = _cron_output_run_timestamp(path)
@@ -436,11 +461,25 @@ def _list_cron_output_runs(
                 started_at = path.stat().st_mtime
             except OSError:
                 started_at = 0.0
-        preview = _cron_output_run_preview(path)
-        docs.append({
+        # A same-second rerun can replace this path between reads. Bind both to one snapshot.
+        try:
+            content = path.read_bytes()
+        except OSError:
+            content = None
+        preview = _cron_output_run_preview(content or b"")
+        doc = {
             "id": f"cron_output:{canonical_job_id}:{path.stem}",
             **_cron_output_run_row(started_at, preview or "Script-only run", preview),
-        })
+        }
+        writers = _output_doc_writers(content, recorded.get(path.name)) if content is not None else set()
+        if len(writers) == 1:
+            doc["cron_execution_id"] = next(iter(writers))
+        elif writers:  # identical same-second output: each claimant wrote these exact bytes
+            doc["_output_claimants"] = sorted(writers)
+        docs.append(doc)
+    writers = {execution_id for claims in recorded.values() for execution_id, _ in claims}
+    for attempt in attempts:  # its doc is known (or overwritten/pruned): never a guess candidate
+        attempt["output_recorded"] = attempt["id"] in writers
 
     if docs or any(attempt["status"] in _OUTCOME_STATES for attempt in attempts):
         return docs, attempts
@@ -524,6 +563,18 @@ def cron_run_scheduler_owned(session: dict[str, Any], profile: Optional[str] = N
         return _run_owned_by(session, _live_inflight_execution(job_id))
 
 
+def _session_store_absent(profile: Optional[str]) -> bool:
+    """Whether ``profile``'s state.db does not exist at all. Only a definite miss counts:
+    an unreadable path (permissions, I/O) is not absence, so the open reports it."""
+    try:
+        _session_db_path_for_profile(profile).stat()
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    return False
+
+
 def _list_cron_job_runs_sync(job_id: str, profile: Optional[str] = None, limit: int = 20):
     """Run history for a cron job, newest first: agent sessions PLUS script-only fires.
 
@@ -560,12 +611,23 @@ def _list_cron_job_runs_sync(job_id: str, profile: Optional[str] = None, limit: 
         limit_n = 20
 
     with _owner_home_scope(selected):
-        store = _open_session_db_for_profile(selected, read_only=True)
+        session_runs = []
         try:
-            session_runs = [run.as_cron_row() for run in
-                            store.sessions.list_cron_job_runs(canonical, SessionWindow(limit=limit_n))]
-        finally:
-            store.close()
+            store = _open_session_db_for_profile(selected, read_only=True)
+        except HTTPException:
+            # A profile whose only jobs are script-only may never create state.db (#171393): for
+            # a job its owner holds, an ABSENT store means no agent sessions, so the output docs
+            # and ledger below still answer. A store that exists but cannot be read, or an
+            # unresolved owner, keeps the refusal.
+            if job is None or not _session_store_absent(selected):
+                raise
+            store = None
+        if store is not None:
+            try:
+                session_runs = [run.as_cron_row() for run in
+                                store.sessions.list_cron_job_runs(canonical, SessionWindow(limit=limit_n))]
+            finally:
+                store.close()
 
         now = time.time()
         inflight = _live_inflight_execution(canonical)
@@ -603,6 +665,10 @@ def _reconcile_cron_runs(
     the doc folds into its writer's session, or into a legacy session (which names no
     execution) by time, and otherwise is its writer's row with the ledger status. A doc
     no attempt claims is matched against every session by time, and kept if none matches.
+    Execution identity is never guessed: a doc carries ``cron_execution_id`` only when its write
+    was recorded (exact pairing, ahead of every guess), and a ledger-only row always names its
+    attempt; a time-paired doc borrows its guess's status, never its id, and only an attempt
+    that recorded no write (an older writer) is a guess candidate.
     """
     def matches(doc_ts: float, sessions: list[dict[str, Any]]) -> bool:
         return any(_doc_matches_session(doc_ts, s, _SESSION_DOC_MATCH_SECONDS) for s in sessions)
@@ -611,11 +677,33 @@ def _reconcile_cron_runs(
     legacy = [s for s in session_runs if not s.get("cron_execution_id")]
     terminal = [(index, a) for index, a in enumerate(attempts) if a["status"] in _OUTCOME_STATES]
     represented = {index for index, a in terminal if a["id"] in by_execution}
-    paired: set = set()
+    exact = {doc["cron_execution_id"] for doc in docs if doc.get("cron_execution_id")}
+    paired = {index for index, a in terminal if a["id"] in exact or a.get("output_recorded")}
     merged = _with_execution_outcomes(session_runs, terminal)
 
     for doc in docs:
         doc_ts = float(doc.get("started_at") or 0)
+        claimants = doc.pop("_output_claimants", None)
+        if claimants and _fold_into_claimants(doc, claimants, terminal, by_execution, represented,
+                                              merged, canonical_job_id):
+            continue
+        writer = doc.get("cron_execution_id")
+        if writer:
+            owner = next(((i, a) for i, a in terminal if a["id"] == writer), None)
+            if owner is None:  # still running, or pruned from the ledger: the doc is its record
+                if writer not in by_execution:
+                    merged.append(doc)
+                continue
+            represented.add(owner[0])
+            if writer not in by_execution:
+                # Use the same clock as ledger-only rows, not the file's whole-second timestamp.
+                attempt = owner[1]
+                when = attempt["finished_at"] or attempt["claimed_at"]
+                merged.append({
+                    **doc, "started_at": when, "last_active": when, "ended_at": when,
+                    "title": _execution_status_title(attempt["status"], attempt["error"], doc["title"]),
+                })
+            continue
         candidates = [(index, a) for index, a in terminal
                       if index not in paired and _execution_contains(a, doc_ts)]
         if not candidates:
@@ -636,16 +724,51 @@ def _reconcile_cron_runs(
         if index in represented:
             continue
         when = attempt["finished_at"] or attempt["claimed_at"]
-        if matches(when, legacy):
+        # A legacy session names no execution, so it may claim only an attempt whose write was
+        # never recorded; one that recorded its doc (since overwritten) is never absorbed by time.
+        if not attempt.get("output_recorded") and matches(when, legacy):
             continue
         error = attempt["error"]
         merged.append({
             "id": f"cron_output:{canonical_job_id}:exec:{index}",
             **_cron_output_run_row(
                 when, _execution_status_title(attempt["status"], error, "Script-only run"), error or None),
+            # Built from the attempt itself, so its execution is exact.
+            **({"cron_execution_id": attempt["id"]} if attempt["id"] else {}),
         })
     merged.sort(key=lambda r: float(r.get("started_at") or 0), reverse=True)
     return merged[:limit]
+
+
+def _fold_into_claimants(
+    doc: dict[str, Any], claimants: list[str], terminal: list[tuple[int, dict[str, Any]]],
+    by_execution: dict[str, dict[str, Any]], represented: set[int], merged: list[dict[str, Any]],
+    canonical_job_id: str,
+) -> bool:
+    """Represent a doc several executions recorded byte-identical writes of by each claimant's own
+    row, never by a third anonymous one. Which of them the file last came from is unknowable, so
+    no row takes the doc's id; each row names its own attempt and shows bytes that attempt is
+    recorded to have written. Only when every claimant is a terminal attempt here: otherwise the
+    doc keeps its anonymous row (returns False)."""
+    owners = {a["id"]: (index, a) for index, a in terminal if a["id"] in claimants}
+    if len(owners) != len(claimants):
+        return False
+    for execution_id in claimants:
+        index, attempt = owners[execution_id]
+        represented.add(index)
+        if execution_id in by_execution:
+            continue
+        # The file name keeps whole seconds only, shared by every claimant: each row sorts by its
+        # own attempt's recorded time, as a ledger-only row does.
+        when = attempt["finished_at"] or attempt["claimed_at"]
+        merged.append({
+            **doc,
+            "started_at": when, "last_active": when, "ended_at": when,
+            "id": f"cron_output:{canonical_job_id}:exec:{index}",
+            "title": _execution_status_title(attempt["status"], attempt["error"], doc["title"]),
+            "cron_execution_id": execution_id,
+        })
+    return True
 
 
 def _with_execution_outcomes(
@@ -751,23 +874,27 @@ def _trigger_cron_job_sync(job_id: str, profile: Optional[str] = None, app: Any 
     # shape; paused jobs need the explicit force flag to resume + claim atomically.
     force = not job.get("enabled", True) or job.get("state") == "paused"
     # The relay serve started with owns the decision (config is read once, at startup, as for the
-    # chats); per-profile attach-only and gateway ensure are handled in _run_cron_job_on_gateway.
+    # chats); per-profile attach-only and gateway ensure are handled in _trigger_cron_job_on_gateway.
     relay = getattr(app.state, "session_relay", None) if app is not None else None
     if relay is not None:
-        ran = _run_cron_job_on_gateway(selected, job["id"], force=force, relay=relay)
+        result = _trigger_cron_job_on_gateway(selected, job["id"], force=force, relay=relay)
     else:
-        ran = _fire_cron_job_for_profile(selected, job["id"], force=force)
+        result = _trigger_cron_job_for_profile(selected, job["id"], force=force)
+    ran = result.ran
+    # ``manual_execution_id``: the ledger attempt THIS click claimed (its run-history row), only when
+    # the run path named it; never inferred from timing or the newest row.
+    identity = {"manual_execution_id": result.execution_id} if ran and result.execution_id else {}
     refreshed = _call_cron_for_profile(selected, "get_job", job["id"])
     if refreshed and refreshed.get("last_run_at") != job.get("last_run_at"):
-        return refreshed
+        return {**refreshed, **identity}
     if not ran:
         raise HTTPException(status_code=409, detail="Job is already running or was claimed by another scheduler")
     if refreshed:
-        return refreshed
+        return {**refreshed, **identity}
     # A one-shot may remove itself after exhausting repeat=1: keep the response
     # shape without inventing an outcome the store no longer holds; the list
     # refresh removes the completed row.
-    return {**job, "enabled": False, "state": "completed"}
+    return {**job, "enabled": False, "state": "completed", **identity}
 
 
 def _cancel_cron_job_sync(job_id: str, profile: Optional[str] = None):

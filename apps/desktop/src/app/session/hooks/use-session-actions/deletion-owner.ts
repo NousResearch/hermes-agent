@@ -412,8 +412,8 @@ function idScopedDeletion(profile: string | undefined, listed: ListedSession): S
     // live tip after compression. Drop both so the pin can't linger.
     const removedPinId = removed ? sessionPinId(removed) : storedSessionId
     const removedIds = [storedSessionId, removed?.id, removed?._lineage_root_id]
-    // A search-result row carries no lineage ids; the loaded row does.
-    lineageIds = removed?._lineage_ids ?? listed?.session._lineage_ids ?? []
+    // Only the row's own: the listed row may be another profile's chat with this id.
+    lineageIds = removed?._lineage_ids ?? []
 
     dropListedSession(storedSessionId)
     $archivedSessions.set(previousArchived.filter(session => !sessionMatchesStoredId(session, storedSessionId)))

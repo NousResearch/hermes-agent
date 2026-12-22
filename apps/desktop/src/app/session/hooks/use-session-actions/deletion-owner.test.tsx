@@ -544,8 +544,7 @@ it('sweeps every tail scope in the redesign when no twin claims the id', async (
 it.each([
   [true, false],
   [true, true],
-  [false, false],
-  [false, true]
+  [false, false]
 ])('deleting a compressed chat drops sends saved under its earlier ids (redesign: %s, from search: %s)', async (redesign, fromSearch) => {
   const previous = $shellChoice.get()
   $shellChoice.set(redesign)

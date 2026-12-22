@@ -80,7 +80,10 @@ class CLIStreamMixin:
         def show():
             if not text:
                 self._flush_reasoning_preview(force=True)
-            self._spinner_text = text or ""
+            # The end of a model call never blanks the reply's unfinished line: it stays on the
+            # spinner until that line prints (else a short reply flashed or never showed at all).
+            if text or getattr(self, "_spinner_text", "") != getattr(self, "_stream_preview", None):
+                self._spinner_text = text or ""
             self._tool_start_time = 0.0  # clear tool timer when switching to thinking
             self._invalidate()
         render_notification(show, platform="cli", diagnostic=isinstance(text, DiagnosticText),

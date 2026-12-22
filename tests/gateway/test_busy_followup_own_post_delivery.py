@@ -142,6 +142,7 @@ async def test_busy_follow_up_goal_notice_keeps_its_bubble_cleanup_without_adapt
 
     async def manager(*_args, **_kwargs):
         return SimpleNamespace(
+            session_id="goal-test",
             is_active=lambda: True, judges_after_turn=lambda: True, awaiting_user=lambda: False,
             state=SimpleNamespace(created_at=0.0),
             unless_replaced=contextlib.nullcontext, superseded=False,

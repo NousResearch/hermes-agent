@@ -885,6 +885,48 @@ describe('PluginsTab catalog UX', () => {
     )
   })
 
+  it.each([
+    ['closes the dialog after a successful uninstall', 'success'],
+    ['keeps the dialog open when the user cancels', 'cancel'],
+    ['keeps the dialog open when the uninstall fails', 'failure']
+  ])('%s', async (_title, outcome) => {
+    $catalogCardView.set(true)
+    $agentPlugins.set(
+      ['clock', 'demo-weather'].map(name => ({
+        description: '',
+        key: name,
+        name,
+        source: 'git',
+        status: 'enabled' as const,
+        version: '1.0.0'
+      }))
+    )
+    requestGateway.mockImplementation(async (_method, params) =>
+      params?.action === 'remove' ? { ok: outcome === 'success' } : { plugins: $agentPlugins.get() }
+    )
+    renderPlugins({ profile: 'workbot' })
+    fireEvent.click(await screen.findByRole('button', { name: 'demo-weather' }))
+    const dialog = await screen.findByRole('dialog')
+    const uninstallLabel = 'Uninstall: demo-weather'
+    fireEvent.click(within(dialog).getByRole('button', { name: uninstallLabel }))
+    await waitFor(() => expect($confirmRequest.get()?.title).toContain('demo-weather'))
+    await act(async () => {
+      settleConfirm(outcome !== 'cancel')
+    })
+
+    if (outcome !== 'success') {
+      expect(within(screen.getByRole('dialog')).getByRole('button', { name: uninstallLabel })).toBeTruthy()
+      const hasError = $notifications.get().some(notification => notification.kind === 'error')
+      expect(hasError).toBe(outcome === 'failure')
+
+      return
+    }
+
+    expect($agentPlugins.get().map(row => row.name)).toEqual(['clock'])
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(screen.getByRole('button', { name: 'clock' })).toBeTruthy()
+  })
+
   it('uninstalls through plugins.manage remove only after the confirm dialog is accepted', async () => {
     $agentPlugins.set([
       {

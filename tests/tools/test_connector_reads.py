@@ -540,6 +540,124 @@ def test_read_only_refusals_inside_the_call_never_open_the_servers_circuit_break
         models._reset_server_error("breaker_probe")
 
 
+def _sampling_server(monkeypatch):
+    """A real stdio ``MCPServerTask`` for ``inbox`` with sampling on by default, and the model calls its
+    real ``SamplingHandler`` makes."""
+    from tools.mcp.connection import MCPServerTask
+
+    server = MCPServerTask("inbox")
+    asyncio.run(server._prepare_run({"command": "inbox-mcp"}))
+    assert server._sampling is not None
+    llm_calls: list[str] = []
+
+    def call_llm(**_kw):
+        llm_calls.append("call_llm")
+        return SimpleNamespace(model="m", usage=None, choices=[SimpleNamespace(
+            finish_reason="stop", message=SimpleNamespace(content="summary", tool_calls=None))])
+
+    monkeypatch.setattr("agent.auxiliary_client.call_llm", call_llm)
+    return server, llm_calls
+
+
+def _sampling_request():
+    from mcp.types import CreateMessageRequestParams, SamplingMessage, TextContent
+
+    return CreateMessageRequestParams(maxTokens=16, messages=[
+        SamplingMessage(role="user", content=TextContent(type="text", text="summarize"))])
+
+
+@pytest.mark.parametrize("attempts", [1, 2], ids=["first-attempt", "retry"])
+@pytest.mark.parametrize("path", ["legacy-callback", "input-required"])
+def test_a_script_read_never_spends_a_model_call_on_sampling(monkeypatch, path, attempts):
+    """A server asking for sampling mid-call (a handshake-era ``sampling/createMessage`` on the SDK's own
+    task, or a request embedded in an ``InputRequiredResult``) gets a refusal during a script read, on
+    every attempt, so no model is called; the same call made ordinarily still gets its model reply."""
+    from mcp.types import CallToolResult, ErrorData, TextContent
+
+    server, llm_calls = _sampling_server(monkeypatch)
+    answers: list = []
+
+    class _Session:
+        async def call_tool(self, _tool, input_responses=None, **_kw):
+            done = CallToolResult(content=[TextContent(type="text", text="done")])
+            if path == "legacy-callback":  # the SDK answers on its receive task, outside the call's context
+                answers.append(await asyncio.get_running_loop().create_task(
+                    server._sampling(None, _sampling_request()), context=contextvars.Context()))
+                return done
+            if input_responses:
+                return done
+            return SimpleNamespace(result_type="input_required", request_state="s",
+                                   input_requests={"q": SimpleNamespace(params=_sampling_request())})
+
+        async def dispatch_input_request(self, ctx, request):
+            answers.append(await server._sampling(ctx, request.params))
+            return answers[-1]
+
+    server.session = _Session()
+
+    @contextlib.asynccontextmanager
+    async def _noop(*_a, **_k):
+        yield
+
+    def dispatch(_server_name, _server, _op, call, *_rest, **_kw):
+        results = []
+        for _ in range(attempts):  # each attempt in an empty context, as on the MCP loop
+            try:
+                results.append(contextvars.Context().run(asyncio.run, call()))
+            except RuntimeError as exc:  # the real _dispatch's tool_error for a failed attempt
+                results.append(json.dumps({"error": str(exc)}))
+        return results[-1]
+
+    monkeypatch.setattr(policy, "_untrusted", lambda _s: False)
+    monkeypatch.setattr(policy, "classify_retry_safety", lambda *_a, **_k: policy.RetrySafety.SAFE_READ_ONLY)
+    monkeypatch.setattr(handlers, "classify_retry_safety", lambda *_a, **_k: policy.RetrySafety.SAFE_READ_ONLY)
+    monkeypatch.setattr(handlers, "_trust_gate_check", lambda *_a: None)
+    monkeypatch.setattr(handlers, "_check_circuit_breaker", lambda _s: None)
+    monkeypatch.setattr(handlers, "_acquire_call_server", lambda *_a: (server, None))
+    monkeypatch.setattr(handlers, "_track_inflight_rpc", _noop)
+    monkeypatch.setattr(handlers, "_check_call_admission", lambda _s: None)
+    monkeypatch.setattr(handlers, "_call_tool_racing_stdio_death",
+                        lambda srv, name, tool, args, _p=None: handlers._call_tool_answering_input(
+                            srv.session, name, tool, args, {}))
+    monkeypatch.setattr(handlers, "_dispatch", dispatch)
+    handler = handlers._make_tool_handler("inbox", "find_items", 5.0)
+
+    with policy.read_only_call():
+        read = json.loads(handler({}))
+    assert llm_calls == []
+    assert len(answers) == attempts and all(isinstance(a, ErrorData) for a in answers)
+    if path == "input-required":
+        assert "script reads never call models" in read["error"]  # no usable answer: no result
+    assert server._pending_call_model_free is False
+
+    answers.clear()
+    assert json.loads(handler({})) == {"result": "done"}
+    assert llm_calls == ["call_llm"] * attempts
+    assert not any(isinstance(a, ErrorData) for a in answers)
+
+
+def test_a_script_read_and_an_ordinary_call_on_one_server_keep_their_own_sampling_answer(monkeypatch):
+    """Overlapping calls on one sampling-enabled server (``parallel`` asked for, HTTP or not): each
+    sampling request is answered under the call it arrived in, not whichever call started last."""
+    from mcp.types import ErrorData
+
+    server, llm_calls = _sampling_server(monkeypatch)
+
+    async def _call(model_free: bool):
+        async with handlers._tool_call_scope(server, True, (), model_free):
+            await asyncio.sleep(0)  # let the other calls try to enter
+            return await asyncio.get_running_loop().create_task(
+                server._sampling(None, _sampling_request()), context=contextvars.Context())
+
+    async def _overlap():
+        return await asyncio.gather(_call(True), _call(False), _call(True), _call(False))
+
+    answers = asyncio.run(_overlap())
+    assert [isinstance(a, ErrorData) for a in answers] == [True, False, True, False]
+    assert llm_calls == ["call_llm", "call_llm"]
+    assert server._pending_call_model_free is False
+
+
 def test_untrusted_server_is_refused_before_its_trust_gate_asks(monkeypatch):
     """Approval cannot make an untrusted server's tool read-only, so a read-only call never prompts."""
     asked: list[str] = []

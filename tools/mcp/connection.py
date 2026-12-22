@@ -172,6 +172,8 @@ class MCPServerTask:
         # task that does not inherit HERMES_SESSION_PLATFORM, so the callback replays this.
         self._pending_call_context: Optional[contextvars.Context] = None
         self._pending_call_callbacks: tuple = ()
+        # True while the call holding _rpc_lock is a script read: its sampling requests never reach a model.
+        self._pending_call_model_free = False
         self._lifecycle_started_at = self._last_tool_call_at = time.monotonic()
         self._idle_timeout_seconds = self._max_lifetime_seconds = self._recycled_reason = None
         self.initialize_result: Optional[Any] = None
@@ -619,7 +621,8 @@ class MCPServerTask:
         _ensure_mcp_sdk()
         sampling_config = config.get("sampling", {})
         self._sampling = (
-            _sampling.SamplingHandler(self.name, sampling_config)
+            _sampling.SamplingHandler(self.name, sampling_config,
+                                      model_free=lambda: self._pending_call_model_free)
             if sampling_config.get("enabled", True) and _MCP_SAMPLING_TYPES
             else None
         )

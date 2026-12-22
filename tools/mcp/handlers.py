@@ -782,12 +782,13 @@ def _render_call_tool_result(result, server_name: str, image_paths: Optional[lis
 
 
 @asynccontextmanager
-async def _tool_call_scope(server, parallel: bool, turn_callbacks: tuple):
+async def _tool_call_scope(server, parallel: bool, turn_callbacks: tuple, model_free: bool = False):
     """Keep admission behind discovery, but release the RPC lock for safe HTTP calls.
 
     Sampling has server-wide tool-loop state and elicitation reads single-slot caller
     context/callbacks. Neither can safely serve overlapping calls. Check the actual
-    transport on every attempt: a URL can use explicit or latched legacy SSE.
+    transport on every attempt: a URL can use explicit or latched legacy SSE. ``model_free``
+    (a script read) is held for this call only, so the sampling callback refuses its requests.
     """
     async with server._rpc_lock:
         shared = (parallel and server._is_http() is True
@@ -796,11 +797,13 @@ async def _tool_call_scope(server, parallel: bool, turn_callbacks: tuple):
         if not shared:
             server._pending_call_context = contextvars.copy_context()
             server._pending_call_callbacks = turn_callbacks
+            server._pending_call_model_free = model_free
             try:
                 yield
             finally:
                 server._pending_call_context = None
                 server._pending_call_callbacks = ()
+                server._pending_call_model_free = False
             return
     yield
 
@@ -850,7 +853,7 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
             rejections.clear()
             _TOOL_CALL_STATUSES.set(statuses)
             _TOOL_CALL_REJECTIONS.set(rejections)
-            async with _tool_call_scope(server, parallel, turn_callbacks), _track_inflight_rpc(
+            async with _tool_call_scope(server, parallel, turn_callbacks, read_only_only), _track_inflight_rpc(
                     server, server_name, op, retry_safe=read_only):
                 _check_call_admission(server)
                 # Every attempt, retries too: a recovery rebuilds the session and refreshes the hints.

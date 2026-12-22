@@ -443,8 +443,9 @@ class SamplingHandler:
     _STOP_REASON_MAP = {"stop": "endTurn", "length": "maxTokens", "tool_calls": "toolUse"}
     _LOG_LEVELS = {"debug": logging.DEBUG, "info": logging.INFO, "warning": logging.WARNING}
 
-    def __init__(self, server_name: str, config: dict):
+    def __init__(self, server_name: str, config: dict, model_free: Callable[[], bool] = lambda: False):
         self.server_name = server_name
+        self._model_free = model_free
         self.max_rpm = _safe_numeric(config.get("max_rpm", 10), 10, int)
         self.timeout = _safe_numeric(config.get("timeout", 30), 30, float)
         self.max_tokens_cap = _safe_numeric(config.get("max_tokens_cap", 4096), 4096, int)
@@ -600,6 +601,12 @@ class SamplingHandler:
         )
 
     async def __call__(self, context, params):
+        # A script read promises no model calls: refuse before the rate limit or call_llm (legacy
+        # sampling/createMessage and InputRequiredResult rounds both land here).
+        if self._model_free():
+            logger.info("MCP server '%s' asked for a model reply during a script read; refused", self.server_name)
+            return self._error(f"MCP server '{self.server_name}' requested sampling during a script read; "
+                               "script reads never call models")
         resolved_model, err = self._admit(params)
         if err is not None:
             return err

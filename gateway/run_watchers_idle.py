@@ -202,6 +202,14 @@ class IdleRecovery:
         return None
 
 
+def idle_recovery_for(authority) -> IdleRecovery:
+    recovery = getattr(authority, 'idle_recovery', None)
+    if not isinstance(recovery, IdleRecovery):
+        recovery = IdleRecovery()
+        authority.idle_recovery = recovery
+    return recovery
+
+
 def add_recovered(runner, jobs, due, slots, capacity) -> None:
     """Warm work takes precedence. Rotate serving profiles even when one has a full queue."""
     from gateway.session_authorities import serving_authorities

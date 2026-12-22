@@ -3,7 +3,7 @@ import asyncio
 import logging
 
 from gateway.config import Platform
-from gateway.run_watchers_idle import recovery_sample
+from gateway.run_watchers_idle import idle_recovery_for, recovery_sample
 from gateway.session_contract import SessionRef
 from gateway.session_persistence import authority_persistence
 from persistence.core.errors import AuthorityRefusal
@@ -112,8 +112,10 @@ def _publish(authority, bundle, before, adapter, previous_closes, viewers, sched
         store._lock.release()
     if schedule:
         _publish_closes(authority, published, pending, closes, delays, previous_closes, viewers)
-    if sample is not None and not authority.idle_recovery.initialized:
-        authority.idle_recovery.publish(authority, published, sample)
+    if sample is not None:
+        recovery = idle_recovery_for(authority)
+        if not recovery.initialized:
+            recovery.publish(authority, published, sample)
     return True
 
 
@@ -136,9 +138,9 @@ async def _prepare_operation(authority, schedule, initial):
         if not retry:
             # Hot re-serve can still see the retired adapter on its initial pass. Only a
             # successful publication consumes the sample; the scheduled pass can take over.
-            recovery = getattr(authority, 'idle_recovery', None)
+            recovery = idle_recovery_for(authority) if (initial or schedule) else None
             sample = None
-            if (initial or schedule) and recovery is not None and not recovery.initialized:
+            if recovery is not None and not recovery.initialized:
                 sample = await asyncio.to_thread(recovery_sample, authority, *bundle[:3])
             return (*bundle, sample)
         for sid in retry:

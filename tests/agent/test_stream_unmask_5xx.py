@@ -107,9 +107,10 @@ def test_stream_5xx_unmasked_by_probe_4xx(monkeypatch):
     assert call.result["response"] is None
 
 
-def _probe_turn(fake_llm, caplog, message, finish, *after):
+def _probe_turn(fake_llm, caplog, message, finish, *after, answer_in_reasoning=False):
     """One real turn whose stream dies on a 5xx and whose non-streaming probe answers with ``message``
-    verbatim; returns the turn result, visible deltas, reasoning deltas and the turn timing line."""
+    verbatim; returns the turn result, visible deltas, reasoning deltas and the turn timing line.
+    ``answer_in_reasoning`` opts the fake route into reasoning-only clean-stop promotion."""
     import json
     import logging
     from agent.stream_diag import TURN_TRACE, TurnTrace
@@ -124,6 +125,8 @@ def _probe_turn(fake_llm, caplog, message, finish, *after):
                     quiet_mode=True, skip_context_files=True, skip_memory=True, enabled_toolsets=["todo"],
                     save_trajectories=False, stream_delta_callback=deltas.append, reasoning_callback=thoughts.append)
     agent._api_max_retries = 2
+    if answer_in_reasoning:
+        agent._custom_providers = [{"base_url": fake_llm.base_url, "capabilities": {"answer_in_reasoning": True}}]
     token = TURN_TRACE.set(TurnTrace(session_id="s"))
     try:
         with caplog.at_level(logging.INFO, logger="agent.stream_diag"):
@@ -260,3 +263,34 @@ def test_probe_untyped_and_output_text_blocks_stay_visible(fake_llm, caplog):
     result, visible, _, line = _probe_turn(fake_llm, caplog, message, "stop")
     assert visible == "A\nB" == result["final_response"] == _assistant_rows(result)[0]["content"], (visible, result)
     assert " first_output=text " in line, line
+
+
+_SIGNED = {"type": "thinking", "thinking": "signed plan", "signature": "SIG"}
+
+
+@pytest.mark.parametrize("blocks", [
+    [_SIGNED],
+    [{"type": "reasoning", "text": "signed plan", "signature": "SIG"}],
+    [{"type": "redacted_thinking", "data": "opaque"}, {"type": "thinking", "thinking": "signed plan"}],
+    [{"type": "thinking", "thinking": "unsigned plan"}, _SIGNED],
+], ids=["signed", "signed-reasoning", "redacted-beside-unsigned", "unsigned-beside-signed"])
+def test_probe_signed_thinking_only_stop_is_never_promoted_to_the_answer(fake_llm, caplog, blocks):
+    """A clean stop whose content holds only Anthropic-signed thinking, on an ``answer_in_reasoning`` route:
+    signed thinking is never the answer (``_promoted_reasoning_answer``), so none of its text reaches the
+    answer, a visible delta, the stored reasoning or any assistant row; the turn takes the empty ladder."""
+    from tests.fakes.fake_llm_provider import Text
+    after = [Text(text="real answer", chunk_chars=64)] * 4
+    result, visible, thoughts, _ = _probe_turn(fake_llm, caplog, {"content": blocks}, "stop", *after,
+                                               answer_in_reasoning=True)
+    assert result["final_response"] == "real answer", result["final_response"]
+    assert "plan" not in visible and "plan" not in thoughts, (visible, thoughts)
+    for row in _assistant_rows(result):
+        assert all("plan" not in str(row.get(k) or "") for k in ("content", "reasoning", "reasoning_content")), row
+
+
+def test_probe_unsigned_thinking_only_stop_is_promoted_on_a_trusted_route(fake_llm, caplog):
+    """Control: unsigned typed thinking on a trusted route is still the promoted answer, never row content."""
+    message = {"content": [{"type": "thinking", "thinking": "unsigned answer"}]}
+    result, _, thoughts, _ = _probe_turn(fake_llm, caplog, message, "stop", answer_in_reasoning=True)
+    assert result["final_response"] == "unsigned answer" == thoughts, (result["final_response"], thoughts)
+    assert not _assistant_rows(result)[0].get("content"), _assistant_rows(result)

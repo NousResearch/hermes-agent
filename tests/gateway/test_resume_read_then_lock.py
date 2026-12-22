@@ -53,6 +53,53 @@ async def test_resume_joins_on_its_first_read_while_the_reply_streams_tokens(tmp
     assert reply['last_sequence'] == stream.sequence  # joins after the chunks it read past
 
 
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('omit', [False, True])
+async def test_resume_joins_on_first_read_during_ephemeral_progress_and_subagent_frames(tmp_path, monkeypatch, omit):
+    """Busy /goal and subagent runs fire continuous progress, step, usage and subagent frames that
+    never mutate stored state; they must not livelock ``attach`` into ``Overtaken``."""
+    authority, actor, ref, physical = await _local_session(tmp_path, monkeypatch)
+    seed_messages(authority.persistence, physical, {'role': 'user', 'content': 'Q'})
+    stream = authority.sessions[ref.session_id].event_stream
+
+    def publish_ephemeral(_):
+        for event_type in (
+            'tool.generating', 'tool.start', 'tool.progress', 'agent.step', 'agent.print',
+            'status.update', 'subagent.started', 'subagent.progress',
+        ):
+            stream.publish(ref.session_id, {'name': 'terminal'}, event_type=event_type)
+    calls = _reads(monkeypatch, authority, publish_ephemeral)
+    reply = await _resume(authority, actor, ref, omit_messages=omit)
+    assert len(calls) == 1
+    assert reply['last_sequence'] == stream.sequence
+
+
+@pytest.mark.asyncio
+async def test_mid_turn_tool_complete_does_not_overtake_omitted_resume_but_re_reads_full_history(tmp_path, monkeypatch):
+    """``tool.complete`` / ``message.interim`` / ``todo.updated`` can add transcript rows without
+    changing session handle, pending admissions, or prompts: ``omit_messages=True`` joins on read 1,
+    while ``omit_messages=False`` re-reads so the full snapshot never misses the newly persisted row."""
+    authority, actor, ref, physical = await _local_session(tmp_path, monkeypatch)
+    stream = authority.sessions[ref.session_id].event_stream
+
+    def publish_tool_complete(n):
+        if n == 0:
+            seed_messages(authority.persistence, physical, {'role': 'assistant', 'content': 'tool done'})
+            stream.publish(ref.session_id, {'name': 'read_file'}, event_type='tool.complete')
+            stream.publish(ref.session_id, {'text': 'working'}, event_type='message.interim')
+            stream.publish(ref.session_id, {'todos': []}, event_type='todo.updated')
+
+    omitted_calls = _reads(monkeypatch, authority, publish_tool_complete)
+    omitted_reply = await _resume(authority, actor, ref, omit_messages=True)
+    assert len(omitted_calls) == 1
+    assert omitted_reply['messages_omitted'] is True
+
+    full_calls = _reads(monkeypatch, authority, publish_tool_complete)
+    full_reply = await _resume(authority, actor, ref, omit_messages=False)
+    assert len(full_calls) == 2
+    assert any(row['content'] == 'tool done' for row in full_reply['messages'])
+
 @pytest.mark.asyncio
 async def test_a_durable_frame_during_the_read_makes_the_resume_read_again(tmp_path, monkeypatch):
     """A message completing during the read may be missing from it while its frame is already past the join:

@@ -417,3 +417,142 @@ it.each(['warm', 'cold'] as const)(
     expect(answers($messages.get())).toEqual(['A1firstanswer', 'A2inarratingA2answeracrossthedrop'])
   }
 )
+
+it('recovers a canonical replay gap with omit_messages: true and a post-barrier REST tail page', async () => {
+  const order: string[] = []
+  const requestGateway = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+    if (method !== 'session.resume') {
+      return {}
+    }
+
+    order.push('resume')
+    expect(params).toMatchObject({
+      defer_history: true,
+      omit_messages: true,
+      session_id: storedId
+    })
+
+    return resumedIdle
+  })
+
+  vi.mocked(getLatestSessionMessages).mockImplementationOnce(async () => {
+    order.push('rest')
+
+    return {
+      messages: committed,
+      session_id: storedId,
+      total: committed.length
+    } as never
+  })
+
+  setMessages(streamingView)
+  setSessions([{ id: storedId, message_count: committed.length }] as never)
+
+  const hook = renderHook(() => {
+    const busyRef = useRef(false)
+    useRef(new QueryClient())
+
+    const cache = useSessionStateCache({
+      activeSessionId: null,
+      selectedStoredSessionId: storedId,
+      busyRef,
+      setMessages,
+      setBusy,
+      setAwaitingResponse
+    })
+
+    return useSessionActions({
+      ...cache,
+      activeSessionId: null,
+      selectedStoredSessionId: storedId,
+      busyRef,
+      creatingSessionRef: useRef(false),
+      getRouteToken: () => 'drop',
+      getRoutedStoredSessionId: () => storedId,
+      navigate: vi.fn(),
+      requestGateway: requestGateway as never,
+      routedSessionId: storedId
+    })
+  })
+
+  await act(async () => {
+    await hook.result.current.resumeSession(storedId, true, undefined, { authoritativeSnapshot: true })
+  })
+
+  expect(order).toEqual(['resume', 'rest'])
+  expect(JSON.stringify($messages.get())).toContain('A2 answer across the drop')
+})
+
+it('preserves concurrent view updates and keeps the in-flight journal unread when replay-gap REST fails', async () => {
+  const optimistic: ChatMessage = {
+    id: 'user-during-gap',
+    parts: [{ type: 'text', text: 'sent while reattaching' }],
+    pending: true,
+    role: 'user'
+  }
+  let resolveRest!: (value: { messages: SessionMessage[]; session_id: string; total: number }) => void
+  const restPromise = new Promise<{ messages: SessionMessage[]; session_id: string; total: number }>(
+    resolve => (resolveRest = resolve)
+  )
+
+  const requestGateway = vi.fn(async (method: string) => (method === 'session.resume' ? resumedIdle : {}))
+  vi.mocked(getLatestSessionMessages).mockReturnValueOnce(restPromise as never)
+
+  setMessages(streamingView)
+  setSessions([{ id: storedId, message_count: committed.length }] as never)
+
+  const hook = renderHook(() => {
+    const busyRef = useRef(false)
+    useRef(new QueryClient())
+    const cache = useSessionStateCache({
+      activeSessionId: null,
+      selectedStoredSessionId: storedId,
+      busyRef,
+      setMessages,
+      setBusy,
+      setAwaitingResponse
+    })
+
+    return useSessionActions({
+      ...cache,
+      activeSessionId: null,
+      selectedStoredSessionId: storedId,
+      busyRef,
+      creatingSessionRef: useRef(false),
+      getRouteToken: () => 'drop',
+      getRoutedStoredSessionId: () => storedId,
+      navigate: vi.fn(),
+      requestGateway: requestGateway as never,
+      routedSessionId: storedId
+    })
+  })
+
+  const resumePromise = hook.result.current.resumeSession(storedId, true, undefined, { authoritativeSnapshot: true })
+  await vi.waitFor(() => expect(getLatestSessionMessages).toHaveBeenCalledTimes(1))
+
+  // A view-side message lands while the post-barrier REST read is in flight.
+  act(() => {
+    setMessages([...$messages.get(), optimistic])
+  })
+  resolveRest({ messages: committed, session_id: storedId, total: committed.length })
+  await act(async () => {
+    await resumePromise
+  })
+
+  expect(JSON.stringify($messages.get())).toContain('A2 answer across the drop')
+  expect($messages.get()).toContainEqual(optimistic)
+
+  // When post-barrier REST fails, reread marks owner.replyUnread so finished journals are not wiped.
+  const { rereadPageAfterResumeBarrier } = await import('./use-session-actions/resume-barrier-reread')
+  vi.mocked(getLatestSessionMessages).mockRejectedValueOnce(new Error('rest unavailable'))
+  const failed = await rereadPageAfterResumeBarrier(
+    { messages: [], pending: [{ admission_id: 'a1', status: 'settled' }] as never, running: false },
+    null,
+    storedId,
+    undefined,
+    { authoritativeSnapshot: true, previousMessages: () => streamingView }
+  )
+
+  expect(failed.page).toBeNull()
+  expect(failed.owner?.replyUnread).toBe(true)
+})

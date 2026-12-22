@@ -15,11 +15,47 @@ from session_rules.hosted_rooms import room_tool_name
 
 # Finished tool calls kept per execution for a hosted room's record; the room bounds it again on publication.
 _MAX_TOOL_RECORDS = 32
-# Reads ``read_then_lock`` makes before ``Overtaken``: each retry needs a durable frame to land during the
-# read before it (an admission, a completion, a prompt), never a streamed token or a busy lock.
+# Reads ``read_then_lock`` makes before ``Overtaken``: each retry needs a snapshot-changing frame to land
+# during the read before it (an admission, a completion, a prompt), never a streamed token or progress tick.
 READ_THEN_LOCK_READS = 8
 RETRY = object()
 
+# Ephemeral display/progress frames that never alter stored session state, pending admissions,
+# transcripts, or open approval/clarify prompts. They still receive replay sequence numbers and
+# stream to live viewers, but never invalidate an in-flight ``read_then_lock`` storage read.
+_EPHEMERAL_EVENT_TYPES = event_replay.STREAMING_EVENT_TYPES | frozenset({
+    'tool.generating',
+    'tool.start',
+    'tool.progress',
+    'agent.step',
+    'agent.print',
+    'reaction',
+    'reasoning.available',
+    'moa.reference',
+    'moa.progress',
+    'moa.phase',
+    'moa.aggregating',
+    'status.update',
+    'prompt.suggestion',
+    'notification.show',
+    'notification.clear',
+    'preview.restart.progress',
+})
+
+# Mid-turn transcript progress frames that may reflect newly persisted message rows (invalidating
+# ``attach(history=True)``) without changing session handle, pending admissions, lineage tip, or
+# open approval/clarify prompts (so ``attach(history=False)`` and ``_publish_pending`` stay valid).
+_TRANSCRIPT_ONLY_EVENT_TYPES = frozenset({
+    'tool.complete',
+    'todo.updated',
+    'message.interim',
+})
+
+
+def _is_ephemeral_event(event_type: object) -> bool:
+    return isinstance(event_type, str) and (
+        event_type in _EPHEMERAL_EVENT_TYPES or event_type.startswith('subagent.')
+    )
 
 class Overtaken(Exception):
     """Durable frames kept landing during every ``read_then_lock`` read."""
@@ -37,8 +73,10 @@ class SessionEvents:
         weakref.finalize(self, event_replay.release_key, self._key, blocking=False).atexit = False
         self.epoch = uuid.uuid4().hex
         self.sequence = 0
-        # The seq of the newest frame that is not a display-only token (``durable_watermark``).
+        # The seq of the newest frame that can change a transcript snapshot (``durable_watermark``),
+        # and the newest frame that can change handle/pending/prompt state (``state_watermark``).
         self.durable_sequence = 0
+        self.state_sequence = 0
         self._public_id = None
         self.execution = {}
         # Active turn's ``(generation, TurnSegments)`` minted at ``message.start``; deltas and interim
@@ -125,15 +163,20 @@ class SessionEvents:
                 # The shared bounded cache evicted this session. Never reuse a
                 # sequence in the old epoch, even if publication resumes later.
                 self.epoch = uuid.uuid4().hex
-                self.sequence = self.durable_sequence = 0
+                self.sequence = self.durable_sequence = self.state_sequence = 0
             return self.epoch, self.sequence
 
     def durable_watermark(self):
-        """``(epoch, seq)`` of the newest frame other than a per-token chunk (``STREAMING_EVENT_TYPES``):
-        unchanged across a storage read, no frame that changes what a snapshot shows landed meanwhile."""
+        """``(epoch, seq)`` of the newest non-ephemeral frame: unchanged across a storage read, no
+        frame that changes what a transcript snapshot shows landed meanwhile."""
         with self.lock:
             return self.epoch, self.durable_sequence
 
+    def state_watermark(self):
+        """``(epoch, seq)`` of the newest frame that can change session handle, pending admissions,
+        lineage target, or open prompts: mid-turn tool/interim rows do not advance it."""
+        with self.lock:
+            return self.epoch, self.state_sequence
     def _apply_if_fresh(self, fence, facts, apply):
         with self.lock:
             if self.durable_watermark() == fence:
@@ -184,9 +227,10 @@ class SessionEvents:
                 line = None  # the envelope changed after stamping
             self._public_id = session_id
             self.sequence = frame['params']['seq']
-            if event_type not in event_replay.STREAMING_EVENT_TYPES:
+            if not _is_ephemeral_event(event_type):
                 self.durable_sequence = self.sequence
-
+                if event_type not in _TRANSCRIPT_ONLY_EVENT_TYPES:
+                    self.state_sequence = self.sequence
             def overflow(transport):
                 # The peer's socket is healthy; only its event subscription ended. Same
                 # shape as the client's own synthetic gap so one consumer handles both.

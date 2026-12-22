@@ -344,7 +344,7 @@ describe('useSessionTileDelegate resumeTile', () => {
 
     expect(requestGatewayForAgent).toHaveBeenCalledWith('remote-tile', 'tile-profile', 'session.resume', {
       cols: 96,
-      omit_messages: false,
+      omit_messages: true,
       profile: 'backend-tile',
       session_id: 'stored-tile'
     })
@@ -459,11 +459,12 @@ describe('useSessionTileDelegate resumeTile', () => {
     const authoritativeResponse = new Promise(resolve => (resolveAuthoritative = resolve))
 
     vi.mocked(requestGatewayForAgent).mockReset()
-    vi.mocked(requestGatewayForAgent).mockImplementation(
-      async (_connectionId, _profile, _method, params) =>
-        (params?.omit_messages ? normalResponse : authoritativeResponse) as never
-    )
+    let resumeCallCount = 0
+    vi.mocked(requestGatewayForAgent).mockImplementation(async () => {
+      resumeCallCount += 1
 
+      return (resumeCallCount === 1 ? normalResponse : authoritativeResponse) as never
+    })
     $activeSessionId.set('runtime-foreground')
     $sessionTiles.set([{ ownerRoute, runtimeId: 'runtime-tile', storedSessionId: 'stored-tile' }] as never)
     stashSessionDraft('stored-tile', 'unsent tile draft', [])
@@ -504,7 +505,7 @@ describe('useSessionTileDelegate resumeTile', () => {
     await vi.waitFor(() => expect(requestGatewayForAgent).toHaveBeenCalledTimes(2))
     expect(requestGatewayForAgent).toHaveBeenLastCalledWith('remote-tile', 'tile-profile', 'session.resume', {
       cols: 96,
-      omit_messages: false,
+      omit_messages: true,
       profile: 'backend-tile',
       session_id: 'stored-tile'
     })
@@ -580,6 +581,79 @@ describe('useSessionTileDelegate resumeTile', () => {
     await sessionTileDelegate()!.resumeTile('stored-big', { refreshTranscript: true })
     expect($releasedTranscripts.get().has('runtime-big')).toBe(true)
     clearTranscriptReleased('runtime-big')
+    $sessionTiles.set([])
+  })
+
+  it('recovers a canonical tile replay gap with omit_messages: true and a post-barrier REST tail page', async () => {
+    const ownerRoute = { connectionId: 'remote-tile', profile: 'tile-profile', targetProfile: 'backend-tile' }
+    const pending = {
+      id: 'user-pending',
+      parts: [{ type: 'text' as const, text: 'local pending prompt' }],
+      pending: true,
+      role: 'user' as const
+    }
+    const warm = {
+      busy: false,
+      messages: [{ id: '1-user', parts: [{ type: 'text', text: 'old prompt' }], role: 'user', rowId: 1 }, pending],
+      storedSessionId: 'stored-tile'
+    }
+    const runtimeIdByStoredSessionIdRef = { current: new Map([['stored-tile', 'runtime-tile']]) }
+    const states = { current: new Map([['runtime-tile', warm]]) }
+    const update = vi.fn((id, updater) => {
+      const next = updater(states.current.get(id))
+      states.current.set(id, next)
+
+      return next
+    })
+    const order: string[] = []
+
+    vi.mocked(requestGatewayForAgent).mockReset()
+    vi.mocked(requestGatewayForAgent).mockImplementationOnce(async () => {
+      order.push('resume')
+
+      return {
+        info: { model: 'snapshot-model' },
+        messages: [],
+        messages_omitted: true,
+        resumed: 'stored-tile',
+        running: true,
+        session_id: 'runtime-tile'
+      } as never
+    })
+    vi.mocked(getLatestSessionMessages).mockImplementationOnce(async () => {
+      order.push('rest')
+
+      return {
+        messages: [
+          { id: 1, content: 'old prompt', role: 'user', timestamp: 1 },
+          { id: 2, content: 'missed tile gap answer', role: 'assistant', timestamp: 2 }
+        ],
+        session_id: 'stored-tile',
+        total: 2
+      } as never
+    })
+
+    $sessionTiles.set([{ ownerRoute, runtimeId: 'runtime-tile', storedSessionId: 'stored-tile' }] as never)
+    stashSessionDraft('stored-tile', 'unsent tile draft', [])
+    renderTile(vi.fn(), {
+      runtimeIdByStoredSessionIdRef,
+      sessionStateByRuntimeIdRef: states,
+      updateSessionState: update
+    })
+
+    await sessionTileDelegate()!.resumeTile('stored-tile', { authoritativeSnapshot: true })
+
+    expect(order).toEqual(['resume', 'rest'])
+    expect(requestGatewayForAgent).toHaveBeenCalledWith('remote-tile', 'tile-profile', 'session.resume', {
+      cols: 96,
+      omit_messages: true,
+      profile: 'backend-tile',
+      session_id: 'stored-tile'
+    })
+    expect(JSON.stringify(states.current.get('runtime-tile')?.messages)).toContain('missed tile gap answer')
+    expect(states.current.get('runtime-tile')?.messages).toContainEqual(pending)
+    expect(takeSessionDraft('stored-tile').text).toBe('unsent tile draft')
+    clearSessionDraft('stored-tile')
     $sessionTiles.set([])
   })
 

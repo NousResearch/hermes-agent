@@ -461,15 +461,14 @@ class SessionAuthority:
         prepared = await prepare_history(self, ref) if history else None
         if not history:
             self.unless_deleted(ref, lambda: transcript_target(self, ref))
-        # Storage is read in a worker with no lock; the loop then joins under the stream lock, which no
-        # holder keeps across storage I/O (``persistence.core.io_guard``), if no durable frame landed
-        # during the read (``SessionEvents.read_then_lock``: what the snapshot shows and the frames the
-        # viewer gets after it then cover every write exactly once).
+        # Storage is read in a worker with no lock; the loop joins under the stream lock (no storage I/O
+        # under it: ``persistence.core.io_guard``) if no snapshot-changing frame landed during the read.
         for _ in range(READ_THEN_LOCK_READS):
             # A delete or eviction can land during the awaits: it answers not_found, never a KeyError.
             self.authorize(actor, ref, 'session:read')
             live = self.sessions[ref.session_id]
-            fence = live.event_stream.durable_watermark()
+            watermark = live.event_stream.durable_watermark if history else live.event_stream.state_watermark
+            fence = watermark()
             facts = await authority_persistence(self).aio.call(self._read_attach, ref, live, history, prepared)
             # The last await before the join: the take-back of a chat a fresh launch was about to delete
             # never yields, so the viewer joins in the same loop step. A wait for a delete in flight
@@ -478,7 +477,7 @@ class SessionAuthority:
                 continue
             self.authorize(actor, ref, 'session:read')  # re-check serving/permissions after awaits (in-memory)
             with live.event_stream.lock:
-                if live.event_stream.durable_watermark() == fence:
+                if watermark() == fence:
                     snapshot = self._join_viewer(actor, ref, live, replay_from, *facts)
                     break
         else:
@@ -608,14 +607,14 @@ class SessionAuthority:
             live.pending_ticket += 1
             ticket = live.pending_ticket
         for _ in range(READ_THEN_LOCK_READS):
-            fence = events.durable_watermark()
+            fence = events.state_watermark()
             handle = self._handle(ref)
             pending = [asdict(self._pending_receipt(row)) for row in pending_rows(self, ref)]
             with events.lock:
                 if live.pending_published > ticket:
                     break  # a read that started later already published newer state
-                if events.durable_watermark() != fence:
-                    continue  # a durable frame landed during the read: never publish a stale snapshot
+                if events.state_watermark() != fence:
+                    continue  # a state frame landed during the read: never publish a stale snapshot
                 live.pending_published = ticket
                 # Turns bump runtime_revision without any session.updated event, so
                 # this is the only place a viewer learns the CAS revision a later prepared mutation must present.

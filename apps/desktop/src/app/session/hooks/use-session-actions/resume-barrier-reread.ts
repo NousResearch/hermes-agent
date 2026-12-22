@@ -19,7 +19,11 @@ import type { ClientSessionState } from '../../../types'
 import { reconcileDurableHistory } from './utils'
 
 export interface GraftedTranscriptPage {
+  /** View messages used as the reconcile baseline right before grafting this page. */
+  baseline: ChatMessage[]
   page: SessionMessagesResponse
+  /** The durable session id reported by the page (or the requested stored id). */
+  storedSessionId: string
   /** The REST page grafted onto the view's older backfilled pages. */
   transcript: ChatMessage[]
   /** That transcript reconciled with the view's local rows. */
@@ -51,7 +55,13 @@ export async function graftTranscriptPage(
 
   const transcript = graftRefreshedTailOntoBackfill(tail, previousMessages)
 
-  return { page, transcript, snapshot: reconcileDurableHistory(transcript, previousMessages) }
+  return {
+    baseline: previousMessages,
+    page,
+    storedSessionId: page.session_id || storedSessionId,
+    transcript,
+    snapshot: reconcileDurableHistory(transcript, previousMessages)
+  }
 }
 
 /**
@@ -68,19 +78,39 @@ export async function graftTranscriptPage(
  * read, and resume retires its journal, so nothing local would stand in for a
  * missing reply.
  */
+export interface ReplayGapRereadOptions {
+  authoritativeSnapshot?: boolean
+  previousMessages: () => ChatMessage[]
+  watchWindow?: boolean
+}
+
 export async function rereadPageAfterResumeBarrier(
   resumed: Pick<SessionResumeResult, 'inflight' | 'messages' | 'pending' | 'queued'> & { running?: boolean },
   early: GraftedTranscriptPage | null,
   storedSessionId: string,
-  scope: ProfileScope
+  scope: ProfileScope,
+  gap?: ReplayGapRereadOptions
 ): Promise<ResumeBarrierReread> {
   const owner = ownerPendingTurns(resumed.pending)
+
+  // Replay-gap recovery omits the WS transcript so huge sessions never serialize a full
+  // compression lineage over WebSocket; read the bounded newest REST page AFTER the attach
+  // barrier so every pre-attach durable row is included while live events stream in.
+  if (!early && gap?.authoritativeSnapshot && !gap.watchWindow && !resumed.messages?.length) {
+    const page = await getLatestSessionMessages(storedSessionId, scope).catch(() => null)
+
+    if (!page) {
+      return { page: null, owner: owner && { ...owner, replyUnread: true } }
+    }
+
+    return { page: await graftTranscriptPage(page, gap.previousMessages(), storedSessionId, scope), owner }
+  }
+
   const tail = early?.snapshot.at(-1)
 
   if (!early || !tail || resumed.messages?.length) {
     return { page: null, owner }
   }
-
   const idleWithLocalTail =
     resumed.running === false &&
     !resumed.inflight &&
@@ -195,4 +225,15 @@ export function prefetchServesResume(
   const sameSession = !pageSessionId || !resumedSessionId || pageSessionId === resumedSessionId
 
   return sameSession && !resumeSnapshotSupersedesPage(resumed.messages, page?.messages)
+}
+
+/** True when an authoritative replay-gap resume returned no transcript and no post-barrier REST
+ *  page or live projection replaced it, so the painted thread should stay intact. */
+export function isEmptyAuthoritativeSnapshot(
+  authoritative: boolean | undefined,
+  prefetchApplied: boolean,
+  resumedCount: number,
+  hasLiveProjection: boolean
+): boolean {
+  return Boolean(authoritative && !prefetchApplied && resumedCount === 0 && !hasLiveProjection)
 }

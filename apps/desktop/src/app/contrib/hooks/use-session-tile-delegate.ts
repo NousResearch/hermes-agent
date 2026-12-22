@@ -274,12 +274,14 @@ function resolveResumedTileMessages(params: {
   } = params
 
   if (authoritativeSnapshot) {
-    if (resumedMessages.length === 0) {
+    const authoritative = resumedMessages.length > 0 ? resumedMessages : prefetchedMessages
+
+    if (authoritative.length === 0) {
       return previousMessages
     }
 
     return overlayConcurrentMessageChanges(
-      mergeTileTranscript(resumeRequestBaselineMessages, resumedMessages, running ? cachedStreamId : null),
+      mergeTileTranscript(resumeRequestBaselineMessages, authoritative, running ? cachedStreamId : null),
       resumeRequestBaselineMessages,
       previousMessages
     )
@@ -316,13 +318,20 @@ async function refreshedTileTranscript(
   baselineState: ClientSessionState | undefined,
   fallbackBaselineMessages: ChatMessage[],
   storedSessionId: string,
-  scope: ProfileScope
+  scope: ProfileScope,
+  authoritativeSnapshot: boolean
 ): Promise<ChatMessage[] | null> {
+  const baselineMessages = baselineState?.messages ?? fallbackBaselineMessages
+
   if (!prefetch) {
-    return null
+    const gap = await rereadPageAfterResumeBarrier(resumed, null, storedSessionId, scope, {
+      authoritativeSnapshot,
+      previousMessages: () => baselineMessages
+    })
+
+    return gap.page ? gap.page.transcript : null
   }
 
-  const baselineMessages = baselineState?.messages ?? fallbackBaselineMessages
   const early = await graftTranscriptPage(prefetch, baselineMessages, storedSessionId, scope)
   const reread = await rereadPageAfterResumeBarrier(resumed, early, storedSessionId, scope)
 
@@ -714,7 +723,7 @@ export function useSessionTileDelegate({
                 requestForSessionProfile<SessionResumeResult>(owner, requestGateway, 'session.resume', {
                   session_id: storedSessionId,
                   cols: 96,
-                  omit_messages: !authoritativeSnapshot,
+                  omit_messages: true,
                   ...(owner ? { profile: typeof owner === 'string' ? owner : owner.profile } : {})
                 }),
               { fresh: options?.fresh, requiresMessages: authoritativeSnapshot, scope: owner }
@@ -773,9 +782,9 @@ export function useSessionTileDelegate({
           cached ?? statesAtResumeStart.get(runtimeId),
           resumeRequestBaselineMessages,
           storedSessionId,
-          restScope
+          restScope,
+          authoritativeSnapshot
         )
-
         const currentBinding = boundTileRuntimeId(runtimeIdByStoredSessionIdRef, sessionStateByRuntimeIdRef, storedSessionId)
 
         // Another resume/rebind won while this request was in flight. Do not

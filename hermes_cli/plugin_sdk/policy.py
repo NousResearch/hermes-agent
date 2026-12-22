@@ -1,6 +1,6 @@
 """Host policy for one plugin: `HostPolicy` answers in the owning process, the adapters read it from either."""
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, TypeVar, get_args
 from urllib.parse import unquote
@@ -200,8 +200,8 @@ class HostPolicy:
             return False
         name = _bare_id(self._ctx.plugin_id)
         match parts:
-            case ["browser", section, _]:
-                return section == name and name not in reserved_names("browser")
+            case ["browser", section, _] if section == name and name not in reserved_names("browser"):
+                return self._outranks(rival for rival in self._rivals(config) if _bare_id(rival) == name)
             case ["terminal", leaf]:
                 return self._owns_terminal_key(leaf, name, config)
         return False
@@ -210,13 +210,38 @@ class HostPolicy:
         own = _terminal_prefix(name)
         if not leaf.startswith(own) or leaf == own or any(k.startswith(own) for k in reserved_names("terminal")):
             return False
-        # Plugin `foo` must not read `terminal.foo_bar_*` of plugin `foo-bar`, which may not have loaded yet.
-        plugins = config.get("plugins")
-        enabled = plugins.get("enabled") if isinstance(plugins, Mapping) else None
-        known = {_bare_id(str(plugin)) for plugin in (
-            *list(self._require_ctx()._manager._plugins), *(enabled if isinstance(enabled, list) else ()))}
-        rivals = (_terminal_prefix(other) for other in known - {name})
-        return not any(leaf.startswith(rival) and rival.startswith(own) for rival in rivals)
+        rivals = {rival: _terminal_prefix(rival) for rival in self._rivals(config)}
+        # Plugin `foo` must not read `terminal.foo_bar_*` of plugin `foo-bar`.
+        if any(prefix != own and prefix.startswith(own) and leaf.startswith(prefix) for prefix in rivals.values()):
+            return False
+        return self._outranks(rival for rival, prefix in rivals.items() if prefix == own)
+
+    def _rivals(self, config: Mapping[str, object]) -> set[str]:
+        """Ids of this profile's other plugins: installed ones in any state, and ones only `plugins` names."""
+        from hermes_cli.plugin_identity import keyed_identity, plugin_identity
+
+        ctx = self._require_ctx()
+        installed = ctx._manager.installed_manifests()
+        section = config.get("plugins")
+        plugins = section if isinstance(section, Mapping) else {}
+        entries, listed = plugins.get("entries"), [plugins.get("enabled"), plugins.get("disabled")]
+        # `entries` is keyed by id; the two lists may also name a plugin by its manifest name.
+        named = {str(key) for key in entries} if isinstance(entries, Mapping) else set()
+        rivals = {*installed, *ctx._manager._plugins.copy(), *named} - plugin_identity(ctx.plugin_id)
+        mine = keyed_identity(ctx.plugin_id, ctx.manifest.name, installed)
+        return rivals | ({str(key) for keys in listed if isinstance(keys, list) for key in keys} - mine)
+
+    def _outranks(self, namesakes: Iterable[str]) -> bool:
+        """Whether this plugin owns the settings named after it although *namesakes* share the name: a bundled
+        plugin comes first, then one without a category folder. Between equals nobody reads them."""
+        ctx = self._require_ctx()
+        installed = ctx._manager.installed_manifests()
+
+        def rank(plugin_id: str) -> tuple[bool, bool]:
+            manifest = installed.get(plugin_id)
+            return manifest is not None and manifest.source == "bundled", "/" not in plugin_id
+
+        return all(rank(ctx.plugin_id) > rank(other) for other in namesakes)
 
     def skills(self) -> list[dict[str, object]]:
         """Loadable skills in this profile's skill folders, each with whether the user enabled it."""

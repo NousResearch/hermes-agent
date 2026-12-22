@@ -158,7 +158,9 @@ class PluginHost:
         context = contextvars.Context()
 
         def bind() -> None:
+            from hermes_cli.plugin_sdk.backends import no_caller
             from hermes_constants import set_hermes_home_override
+            no_caller.set(True)
             set_hermes_home_override(self._home)
             from agent.secret_scope import build_profile_secret_scope, is_multiplex_active, set_secret_scope
             if is_multiplex_active():
@@ -665,6 +667,10 @@ class PluginHost:
         channel = self._channel
         caller = channel.context_of(origin) if channel is not None else None
         context = (caller or self._base_context).copy()
+        if caller is not None and not caller:
+            # A fresh thread's context is empty: it needs the base's home binding, but a caller is waiting.
+            from hermes_cli.plugin_sdk.backends import no_caller
+            context.run(no_caller.set, False)
         sender = channel.thread_of(origin) if channel is not None else None
         if sender is not None:
             # The host call is served on a fresh thread while the tool's own thread waits on the plugin:

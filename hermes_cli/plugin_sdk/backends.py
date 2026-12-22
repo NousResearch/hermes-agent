@@ -8,6 +8,7 @@ still what config.yaml holds.
 
 from collections.abc import Callable, Generator, Mapping
 from contextlib import contextmanager
+from contextvars import ContextVar
 from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
@@ -23,6 +24,10 @@ if TYPE_CHECKING:
     from .activation import Registrar
 
 _EDIT_ATTEMPTS = 5
+
+# True where the plugin host serves a request that belongs to no call in flight: a plugin's own thread or task,
+# or a callback after the call that started it returned.
+no_caller: ContextVar[bool] = ContextVar("plugin_host_no_caller", default=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -79,6 +84,9 @@ def _refuse_model_turn(family: str) -> None:
 
     if in_tool_call() or get_active_subagent_parent() is not None:
         raise PermissionError(f"The {family} provider cannot be selected from a model's turn or tool call")
+    if no_caller.get():
+        raise PermissionError(f"The {family} provider can be selected only while the user's action is running, "
+                              "not from a background thread or task")
 
 
 def _ready(family: str, key: str) -> bool:
@@ -93,6 +101,42 @@ def _ready(family: str, key: str) -> bool:
     provider = module._registry.get_provider(key)
     return provider is not None and is_available_safe(
         provider, module.logger, f"{family} provider %s.is_available() raised %s")
+
+
+def _web_capabilities(key: str) -> tuple[str, ...]:
+    from agent import web_search_registry
+
+    provider = web_search_registry._registry.get_provider(key)
+    return tuple(name for name in ("search", "extract") if getattr(provider, f"supports_{name}")())
+
+
+def _shadowed_by(family: str, key: str, section: dict[str, Any], capabilities: tuple[str, ...]) -> str:
+    """What Hermes would run instead of the registered provider *key* with *section* in effect, by the family's
+    own dispatch rules; empty when it runs the provider."""
+    from tools.tool_backend_helpers import NOUS_MANAGED_PROVIDER, normalize_browser_cloud_provider
+
+    if key.lower() == NOUS_MANAGED_PROVIDER:
+        return "the Nous subscription"
+    if family == "tts":
+        from speech.synthesis.plugins import _plugin_route_key
+
+        return "" if _plugin_route_key(key, section) else "a built-in or command provider of that name"
+    if family == "transcription":
+        from speech.transcription.command import _NON_COMMAND_STT_NAMES, _resolve_command_stt_provider_config
+
+        taken = key in _NON_COMMAND_STT_NAMES or _resolve_command_stt_provider_config(key, section) is not None
+        return "a built-in or command provider of that name" if taken else ""
+    if key != key.lower():
+        return "nothing, because it looks names up in lower case"
+    if family == "browser":
+        from browser.session_cdp import get_cdp_override_raw
+        from browser.session_cloud import UNREGISTERED_CHOICES
+
+        if normalize_browser_cloud_provider(key) in UNREGISTERED_CHOICES:
+            return "its own browser of that name"
+        return "the configured CDP endpoint" if get_cdp_override_raw() else ""
+    pins = [str(section.get(f"{name}_backend") or "").strip().lower() for name in capabilities]
+    return "" if any(pin in ("", key) for pin in pins) else "the providers web.search_backend and web.extract_backend name"
 
 
 def _refuse_pinned(before: Mapping[str, Any], after: Mapping[str, Any], prefix: str) -> None:
@@ -121,8 +165,12 @@ def _put(tree: dict[str, Any], path: tuple[str, ...], value: object) -> None:
     tree[path[-1]] = value
 
 
-def _choose(user_config: dict[str, Any], family: str, key: str) -> None:
-    """Write the selection as `hermes tools` does, dropping the old flag that would outrank it."""
+def _choose(user_config: dict[str, Any], family: str, key: str, capabilities: tuple[str, ...]) -> None:
+    """Write the selection as `hermes tools` does, dropping the old flag that would outrank it. Refused when
+    Hermes would still run something else."""
+    from hermes_cli.config_effective import _effective
+    from utils import is_truthy_value
+
     spec = _FAMILIES[family]
     section = user_config.get(spec.section)
     before = section if isinstance(section, dict) else {}
@@ -130,6 +178,14 @@ def _choose(user_config: dict[str, Any], family: str, key: str) -> None:
     if family != "delegation":
         after.pop("use_gateway", None)
         _refuse_pinned(before, after, spec.section)
+        # Judged as Hermes will read it, `${VAR}`s expanded and pins applied; the file keeps what the user wrote.
+        effective = _effective({spec.section: after}).get(spec.section)
+        if not isinstance(effective, dict) or effective.get(spec.selection) != key:
+            raise PermissionError(f"{spec.section}.{spec.selection} is administrator-managed")
+        if is_truthy_value(effective.get("use_gateway")):
+            raise PermissionError(f"{spec.section}.use_gateway is administrator-managed")
+        if other := _shadowed_by(family, key, effective, capabilities):
+            raise ValueError(f"Selecting the {family} backend {key!r} would not run it: Hermes would use {other}")
     user_config[spec.section] = after
 
 
@@ -157,8 +213,10 @@ class HostBackends:
         return spec, key
 
     def _edit(self, dotted: str, change: Callable[[dict[str, Any]], bool | None]) -> bool:
-        """Run *change* on the user's config.yaml in one locked transaction; it returns False to save nothing."""
+        """Run *change* on the user's config.yaml in one locked transaction; it returns False to save nothing.
+        A key Remote Config locks refuses the whole edit: a plain save would drop that key and keep the rest."""
         from hermes_cli import config
+        from hermes_cli.config_backend import ConfigLockedError, refusing_locked_omissions
 
         with self._scope():
             if config.is_managed():
@@ -167,7 +225,11 @@ class HostBackends:
             with config.user_config_edit(config_path) as user_config:
                 if change(user_config) is False:
                     return False
-                config.atomic_config_replace(config_path, user_config)
+                try:
+                    with refusing_locked_omissions(dotted.partition(".")[0]):
+                        config.atomic_config_replace(config_path, user_config)
+                except ConfigLockedError as exc:
+                    raise PermissionError(str(exc)) from exc
             if dotted.startswith("browser."):
                 from browser.session_cloud import reset_caches
                 from hermes_constants import hermes_home_key
@@ -202,8 +264,9 @@ class HostBackends:
         spec, key = self._own(name, family)
         if apply_now:
             raise ValueError("`now` applies only to the delegation family")
-        self._require_selectable(family, key)
-        self._edit(f"{spec.section}.{spec.selection}", lambda user_config: _choose(user_config, family, key))
+        capabilities = self._require_selectable(family, key)
+        self._edit(f"{spec.section}.{spec.selection}",
+                   lambda user_config: _choose(user_config, family, key, capabilities))
 
     def section(self, family: str) -> dict[str, "Json"]:
         from hermes_cli.config import read_user_config_raw
@@ -240,8 +303,7 @@ class HostBackends:
         dotted = ".".join(path)
         if not isinstance(block, Mapping):
             raise TypeError(f"The settings of backend {name!r} must stay a mapping")
-        if select:
-            self._require_selectable(family, key)
+        capabilities = self._require_selectable(family, key) if select else ()
 
         def save(user_config: dict[str, Any]) -> bool:
             stored = _at(user_config, path)
@@ -254,13 +316,14 @@ class HostBackends:
                 _refuse_pinned(current, block, dotted)
             _put(user_config, path, dict(block))
             if select:
-                _choose(user_config, family, key)
+                _choose(user_config, family, key, capabilities)
             return True
 
         return self._edit(dotted, save)
 
-    def _require_selectable(self, family: str, key: str) -> None:
-        """Refuse a selection that is not the caller's to make, or a backend that cannot run here."""
+    def _require_selectable(self, family: str, key: str) -> tuple[str, ...]:
+        """Refuse a selection that is not the caller's to make, or a backend that cannot run here. Returns a web
+        provider's capabilities, asked here because plugin code must not run inside the config transaction."""
         from agent.delegation_registry import backend_status
 
         if family == "delegation":
@@ -268,13 +331,15 @@ class HostBackends:
                 _, reason = backend_status(key)
             if reason:
                 raise ValueError(reason)
-            return
+            return ()
         _refuse_model_turn(family)
         with self._scope():
             ready = _ready(family, key)
+            capabilities = _web_capabilities(key) if ready and family == "web" else ()
         if not ready:
             raise ValueError(f"The {family} backend {key!r} is unavailable here (its plugin reports it cannot run). "
                              "Finish its setup, then select it.")
+        return capabilities
 
 
 def _info(row: "BackendInfo | Mapping[str, Json]") -> "BackendInfo":

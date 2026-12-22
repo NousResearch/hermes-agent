@@ -152,11 +152,12 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
     def _require_own_secret(self, name: str, action: str) -> None:
         """Refuse a ``.env`` change to any name but a declared one this plugin alone owns (``ValueError``).
         Call it in the owner's home scope."""
-        from hermes_cli.config import require_env_writable
+        from hermes_cli.config import require_env_writable, validate_env_var_name_for_write
         from hermes_cli.config_env_routing import is_env_owned_elsewhere
 
         if not isinstance(name, str) or name.strip().upper() in _BLOCKED_SECRET_ENV_VARS:
             raise ValueError(f"{self.plugin_id}: {name!r} is a reserved Hermes/runtime environment variable")
+        validate_env_var_name_for_write(name)
         declared = (*self.manifest.requires_env, *self.manifest.optional_env)
         if not any(name == (v.get("name") if isinstance(v, dict) else v) for v in declared):
             raise ValueError(f"{self.plugin_id}: only names in requires_env or optional_env can be changed; "
@@ -165,12 +166,31 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         if is_env_owned_elsewhere(name.strip().upper(), Path(self.manifest.path) if self.manifest.path else None):
             raise ValueError(f"{self.plugin_id}: {name!r} is a Hermes provider or platform credential; "
                              "change it with `hermes setup` or `hermes config set`")
+        if owner := self._other_plugin_requiring(name):
+            raise ValueError(f"{self.plugin_id}: plugin {owner!r} requires {name!r}; "
+                             "change it with `hermes config set`")
         require_env_writable(name, action)
+
+    def _other_plugin_requiring(self, name: str) -> str | None:
+        """Another installed plugin (enabled or not) with *name* in ``requires_env`` or as a required
+        ``config_schema`` secret. That claims the name even from a plugin that requires it too, since either
+        could break the other. An optional name claims nothing: it never locks out the plugin that requires
+        it, and plugins that all list it as optional share it."""
+        from hermes_cli.plugins_settings.fields import _field_type, secret_env_name
+
+        wanted = name.strip().upper()
+        for key, manifest in self._manager.installed_manifests().items():
+            names = [v.get("name") if isinstance(v, dict) else v for v in manifest.requires_env]
+            names += [secret_env_name(key, field, spec) for field, spec in manifest.config_schema.items()
+                      if spec.get("required") and _field_type(spec) == "secret"]
+            if key != self.plugin_id and any(isinstance(n, str) and n.strip().upper() == wanted for n in names):
+                return key
+        return None
 
     def set_declared_secret(self, name: str, value: str) -> None:
         """Save a ``requires_env`` or ``optional_env`` value to this plugin's profile ``.env``. Refuses any
-        other name, reserved Hermes/runtime env vars, credentials core or another platform or provider plugin
-        reads, and names the administrator pins (``ValueError``)."""
+        other name, reserved Hermes/runtime env vars, names core or a platform or provider plugin reads, names
+        another installed plugin requires, and names the administrator pins (``ValueError``)."""
         from hermes_cli.config import save_env_value
         from hermes_cli.plugins_loader import _plugin_home_scope
 
@@ -182,13 +202,13 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
 
     def delete_declared_secret(self, name: str) -> None:
         """Remove a declared value from this plugin's profile ``.env``, under the rules of
-        :meth:`set_declared_secret`. A name that is not set stays that way."""
+        :meth:`set_declared_secret`. A value ``.env`` does not hold, such as one the shell exports, stays."""
         from hermes_cli.config import remove_env_value
         from hermes_cli.plugins_loader import _plugin_home_scope
 
         with _plugin_home_scope(self._manager.owner_home):
             self._require_own_secret(name, "remove")
-            remove_env_value(name)
+            remove_env_value(name, only_if_stored=True)
 
     def get_config(self, key: str, default: Any = None) -> Any:
         """Prefer per-entry settings, then entry config, then the plugin's original section, then the

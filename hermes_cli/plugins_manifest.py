@@ -122,17 +122,34 @@ def manifest_config_keys(data: Mapping, key: str) -> list[str]:
                           "Plugin %s: config_keys entry %r must be a dotted path at least two levels deep; skipping")
 
 
+# Top-level sections Hermes reads that ``_known_top_level_keys`` lacks. Kept out of that set because it also
+# decides which ``hermes config set`` keys count as typos.
+_UNLISTED_CONFIG_SECTIONS = frozenset({
+    "a2a", "a2a_agents", "a2a_served_agents", "bot_peers", "file_tools", "provider_routing", "worktree_sync",
+})
+
+
+def _bundled_section_names() -> set[str]:
+    """Names a bundled plugin's own config section may have: each platform (``irc:``) and each top-level
+    bundled plugin or category."""
+    from hermes_cli.plugin_identity import bundled_plugins_dir
+
+    root = bundled_plugins_dir()
+    return {child.name for folder in (root, root / "platforms") if folder.is_dir()
+            for child in folder.iterdir() if child.is_dir()}
+
+
 def legacy_config_key(raw: object, plugin_id: str) -> str:
     """A manifest's ``legacy_config_key``: the top-level config.yaml section this plugin's settings lived in
-    before ``plugins.entries``. Only the plugin's own name qualifies, never a section Hermes reads itself, so
-    a declaration cannot open another owner's settings (``ValueError``)."""
+    before ``plugins.entries``. Only the plugin's own name qualifies, never a section Hermes or a bundled
+    plugin reads, so a declaration cannot open another owner's settings (``ValueError``)."""
     if raw is None:
         return ""
     if not isinstance(raw, str) or not raw or raw != plugin_id.rpartition("/")[2]:
         raise ValueError(f"legacy_config_key must be the plugin's own name, not {raw!r}")
     from hermes_cli.config import _known_top_level_keys
 
-    if raw in _known_top_level_keys():
+    if raw in _known_top_level_keys() | _UNLISTED_CONFIG_SECTIONS | _bundled_section_names():
         raise ValueError(f"legacy_config_key {raw!r} is a config section Hermes owns")
     return raw
 

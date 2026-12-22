@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, cast
 from urllib.parse import urlsplit
 
-from .adapters import _rebuilt
+from .adapters import _public_url, _rebuilt
 
 if TYPE_CHECKING:
     from agent.account_usage import AccountUsageSnapshot
@@ -66,14 +66,6 @@ def event_cost(payload: Mapping[str, object]) -> "UsageCost | None":
         str(model or ""), {str(key): value for key, value in usage.items()}, str(payload.get("provider") or ""),
         base_url if isinstance(base_url, str) else None,
     )
-
-
-def _public_url(value: object) -> str:
-    if not isinstance(value, str) or not value:
-        return ""
-    url = urlsplit(value)
-    host = url.netloc.rpartition("@")[2]
-    return f"{url.scheme}://{host}{url.path}" if url.scheme and host else ""
 
 
 def _account_usage(snapshot: "AccountUsageSnapshot") -> "AccountUsage":
@@ -161,8 +153,10 @@ class HostModels:
         for row in self._rows():
             slug, custom = str(row.get("slug") or ""), row.get("is_user_defined") is True
             if slug:
-                url = _public_url(row.get("api_url")) if custom else ""
-                rows.append(ProviderRow(slug, str(row.get("name") or slug), custom, url))
+                url = _public_url(row.get("api_url")) or "" if custom else ""
+                parts = urlsplit(url)  # only a full address is listed
+                rows.append(ProviderRow(slug, str(row.get("name") or slug), custom,
+                                        url if parts.scheme and parts.netloc else ""))
         return tuple(rows)
 
     def models(self, provider: str) -> tuple[str, ...]:

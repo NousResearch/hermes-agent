@@ -170,8 +170,8 @@ class HostSettings(Protocol):
           `temperature`
 
         A plugin also reads the keys named after itself: `terminal.<plugin>_*` (dashes become
-        underscores) and `browser.<plugin>.*`, except names that hold a credential. Any other
-        key raises `ValueError`.
+        underscores) and `browser.<plugin>.*`, except names that hold a credential and keys that
+        belong to another installed plugin. Any other key raises `ValueError`.
         """
         ...
 
@@ -241,13 +241,15 @@ class SecretsService(SecretsReader, Protocol):
     def set(self, name: str, value: str) -> None:
         """Save a `requires_env` or `optional_env` value to the active profile's environment file.
 
-        Raises `ValueError` for any other name, a credential Hermes or another plugin reads, and a
-        name the administrator pins.
+        Raises `ValueError` for any other name, a name Hermes reads, one that another installed
+        plugin requires (`requires_env`, or a required `config_schema` secret), and one the
+        administrator pins. Plugins that all list a name as optional share it.
         """
         ...
 
     def delete(self, name: str) -> None:
-        """Remove a declared value from that file, under the same rules. Unset names are ignored."""
+        """Remove a declared value from that file, under the same rules. A name the file does not
+        hold is ignored, so a value the shell exports stays."""
         ...
 
 
@@ -809,7 +811,7 @@ class Backends(Protocol):
     `list` and `section` answer for `delegation` only; an unsupported family raises `ValueError`.
     Every write goes to the active profile's config.yaml in one locked transaction and raises
     `PermissionError` on a package-manager-managed install. Outside `delegation`, changing a value
-    the administrator pins raises it too.
+    the administrator pins raises it too. A key Remote Config locks refuses the whole write.
     """
 
     def list(self, family: str) -> tuple[BackendInfo, ...]:
@@ -831,9 +833,11 @@ class Backends(Protocol):
         that cannot run, before anything is written, and when `now` names no conversation.
 
         Outside `delegation`, *name* must be a provider this plugin registered (a web provider's
-        keyless tier counts as able to run), `now` raises `ValueError`, and a call during a
-        model's turn or tool call raises `PermissionError`: only the user's own command, CLI,
-        dashboard or setup action may change the choice.
+        keyless tier counts as able to run), and `now` raises `ValueError`, as does a name Hermes
+        would not resolve to that provider (a command provider of the same name, for example).
+        A call during a model's turn or tool call raises `PermissionError`, and under
+        `plugins.isolation: host` so does one from a background thread or task: only the user's
+        own command, CLI, dashboard or setup action may change the choice.
         """
         ...
 

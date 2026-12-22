@@ -1133,13 +1133,14 @@ def _action_resume(job: dict[str, Any], a: dict[str, Any]) -> str:
     """Resume; a model resuming a job the user paused asks first (pause and remove stay unasked)."""
     if not a["approve"] or cron_jobs.effective_job_state(job) != "paused":
         return _job_state_result_or_missing(job["id"], resume_job(job["id"]))
-    plan = consent.plan_resume(job)  # raises before asking when resume would refuse (an expired one-shot)
+    preview = consent.preview_resume(job)  # raises before asking when resume would refuse (an expired one-shot)
     try:
-        shown_next_run, shown_scripts = consent.approve_job_edit(job, plan.after, {"state": "scheduled"}, resume=plan)
+        shown_next_run, shown_scripts = consent.approve_job_edit(job, preview.after, {"state": "scheduled"},
+                                                                 resume=preview)
     except consent.ScheduleDeclined as declined:
         return declined.args[0]
     with cron_jobs._jobs_lock():
-        updated, refused = consent.save_edit(job, {}, asked=True, apply=resume_job, shown_next_run=shown_next_run,
+        updated, refused = consent.save_edit(job, {}, asked=True, resume=True, shown_next_run=shown_next_run,
                                              shown_scripts=shown_scripts)
     return tool_error(refused, success=False) if refused else _job_state_result_or_missing(job["id"], updated)
 

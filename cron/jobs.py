@@ -2182,8 +2182,9 @@ def pause_job(job_id: str, reason: Optional[str] = None, *,
     })
 
 
-def resume_job(job_id: str) -> Optional[dict[str, Any]]:
-    """Resume a paused job. Accepts a job ID or name.
+def plan_resume(job: dict[str, Any]) -> dict[str, Any]:
+    """The updates that resume *job*, without saving: what ``resume_job`` stores, so a caller can show
+    a resume before it lands. ValueError for a one-shot that can no longer fire.
 
     A recurring job paused across one of its slots must not lose that slot silently: the stored
     ``next_run_at`` (already past) survives resume as the due instant, and the ordinary late /
@@ -2191,33 +2192,17 @@ def resume_job(job_id: str) -> Optional[dict[str, Any]]:
     fire or a logged skip, never a silent re-anchor past it (#113603). One-shots and future
     instants recompute from now as before.
     """
-    job = resolve_job_ref(job_id)
-    if not job:
-        return None
-    stored_next = job.get("next_run_at")
-    stored_dt = _parse_aware(stored_next) if stored_next else None
+    schedule, next_run_at = job["schedule"], job.get("next_run_at")
     skip_missed = bool(job.get(SKIP_MISSED_ON_RESUME))
-    if (
-        job["schedule"].get("kind") in {"cron", "interval"}
-        and not skip_missed
-        and stored_dt is not None
-        and _instant_at_or_before(stored_dt, _hermes_now())
-    ):
-        next_run_at = stored_next
-        logger.info(
-            "Job '%s' resumed with occurrence %s that elapsed while paused kept due; the next "
-            "tick fires it (late/catch-up) or logs the skip.",
-            job.get("name", job["id"]), stored_next)
-    else:
-        next_run_at = compute_next_run(job["schedule"], timezone=job.get("timezone"))
-    next_dt = _parse_aware(next_run_at) if next_run_at else None
-    if job["schedule"].get("kind") == "once" and (next_run_at is None or (
-            skip_missed and next_dt is not None and _instant_at_or_before(next_dt, _hermes_now()))):
-        run_at = job["schedule"].get("run_at", "unknown")
+    if skip_missed or schedule.get("kind") not in {"cron", "interval"} or not _already_due(next_run_at):
+        next_run_at = compute_next_run(schedule, timezone=job.get("timezone"))
+    if schedule.get("kind") == "once" and (
+            next_run_at is None or (skip_missed and _already_due(next_run_at))):
+        run_at = schedule.get("run_at", "unknown")
         raise ValueError(
             f"Cannot resume: one-shot time {run_at} is in the past "
             f"(grace window: {0 if skip_missed else ONESHOT_GRACE_SECONDS}s) and will never fire.")
-    return update_job(job["id"], {
+    return {
         "enabled": True,
         "state": "scheduled",
         "paused_at": None,
@@ -2225,7 +2210,29 @@ def resume_job(job_id: str) -> Optional[dict[str, Any]]:
         "next_run_at": next_run_at,
         **({SKIP_MISSED_ON_RESUME: None, SKIP_MISSED_RESUMED_AT: _hermes_now().isoformat()}
            if skip_missed else {}),
-    })
+    }
+
+
+def _already_due(instant: Optional[str]) -> bool:
+    at = _parse_aware(instant) if instant else None
+    return at is not None and _instant_at_or_before(at, _hermes_now())
+
+
+def resume_job(job_id: str, *, next_run_at: Optional[str] = None) -> Optional[dict[str, Any]]:
+    """Resume a paused job (``plan_resume``). Accepts a job ID or name. ``next_run_at`` is a next run
+    already shown to the user, saved in place of the planned one."""
+    job = resolve_job_ref(job_id)
+    if not job:
+        return None
+    updates = plan_resume(job)
+    if next_run_at:
+        updates["next_run_at"] = next_run_at
+    if job["schedule"].get("kind") in {"cron", "interval"} and _already_due(updates["next_run_at"]):
+        logger.info(
+            "Job '%s' resumed with occurrence %s that elapsed while paused kept due; the next "
+            "tick fires it (late/catch-up) or logs the skip.",
+            job.get("name", job["id"]), updates["next_run_at"])
+    return update_job(job["id"], updates)
 
 
 def trigger_job(job_id: str, extra_prompt: Optional[str] = None) -> Optional[dict[str, Any]]:

@@ -631,11 +631,11 @@ def _ran_since(job: dict[str, Any], current: dict[str, Any]) -> bool:
         or (current.get("repeat") or {}).get("completed") != (job.get("repeat") or {}).get("completed")
 
 
-def save_edit(job: dict[str, Any], updates: dict[str, Any], *, asked: bool, apply=None,
+def save_edit(job: dict[str, Any], updates: dict[str, Any], *, asked: bool, resume: bool = False,
               shown_next_run: Optional[str] = None, shown_scripts: Optional[tuple] = None):
     """Save an edit unless the job is gone or (``asked``) changed since it was read: ``(saved job, None)``
-    or ``(None, why nothing was saved)``. ``apply(job_id)`` replaces ``update_job`` (resume). Caller
-    holds the jobs lock.
+    or ``(None, why nothing was saved)``. ``resume`` resumes the job instead of applying
+    *updates*. Caller holds the jobs lock.
 
     ``shown_next_run`` is the first run the card previewed: the save keeps it, so the job does what the
     user approved, unless that time has passed while the card waited or a run finished meanwhile; then
@@ -650,63 +650,50 @@ def save_edit(job: dict[str, Any], updates: dict[str, Any], *, asked: bool, appl
     # re-renders of the same (possibly replaced) file.
     if shown_scripts is not None and scripts_seen(merged_edit(current, updates)) != shown_scripts:
         return None, SCRIPT_CHANGED
-    saved = apply(job["id"]) if apply else cron_jobs.update_job(job["id"], updates)
-    if (saved is not None and shown_next_run and saved.get("next_run_at") != shown_next_run
-            and not _passed_while_waiting(shown_next_run) and not _ran_since(job, current)
+    keep_shown = shown_next_run and not _passed_while_waiting(shown_next_run) and not _ran_since(job, current)
+    if resume:
+        return cron_jobs.resume_job(job["id"], next_run_at=shown_next_run if keep_shown else None), None
+    saved = cron_jobs.update_job(job["id"], updates)
+    if (saved is not None and keep_shown and saved.get("next_run_at") != shown_next_run
             and cron_jobs.effective_job_state(saved) != "paused"):
         saved = cron_jobs.update_job(job["id"], {"next_run_at": shown_next_run})
     return saved, None
 
 
 @dataclass(frozen=True)
-class ResumePlan:
-    """What ``resume_job`` would do with a paused job, for its card."""
+class ResumePreview:
+    """What resuming a paused job does, in its card's words."""
     after: dict[str, Any]  # the job as it would be stored
     next_run: Optional[str] = None  # the card's words when the stored run time has already passed
     answer_by: Optional[str] = None  # an overdue one-shot: an answer after this instant resumes nothing
 
 
-def plan_resume(job: dict[str, Any]) -> ResumePlan:
-    """Mirror ``resume_job``'s choice of next run, and the due scan's of whether an overdue one runs, so
-    the card says what happens. Raises ``ValueError`` where resume refuses an expired one-shot."""
-    schedule, now = job.get("schedule") or {}, cron_jobs._hermes_now()
-    skip_missed = bool(job.get(cron_jobs.SKIP_MISSED_ON_RESUME))
-    after = {**job, "enabled": True, "state": "scheduled", "paused_at": None}
-    fresh = cron_jobs.compute_next_run(schedule, timezone=job.get("timezone"))
-    once = schedule.get("kind") == "once"
-    stored = fresh if once else job.get("next_run_at")
-    due = cron_jobs._parse_aware(stored) if stored else None
-    overdue = due is not None and cron_jobs._instant_at_or_before(due, now)
-    if once:
-        grace = 0 if skip_missed else cron_jobs.ONESHOT_GRACE_SECONDS
-        if due is None or (skip_missed and overdue):
-            raise ValueError(f"Cannot resume: one-shot time {schedule.get('run_at', 'unknown')} is in the past "
-                             f"(grace window: {grace}s) and will never fire.")
-        after["next_run_at"] = stored
-        if not overdue:
-            return ResumePlan(after)
-        last = cron_jobs._seconds_after(due, grace).isoformat()
-        return ResumePlan(after, f"next run right away: its time, {_local(due.isoformat())}, has just passed (answer "
-                                 f"before {_local(last, '%H:%M:%S %Z')}, or nothing is saved)", last)
-    if due is None or (overdue and skip_missed):
-        after["next_run_at"] = fresh
-        return ResumePlan(after)
-    after["next_run_at"] = stored
-    if not overdue:
-        return ResumePlan(after)
+def preview_resume(job: dict[str, Any]) -> ResumePreview:
+    """Word the resume ``cron_jobs.plan_resume`` plans. Raises its ``ValueError`` for an expired one-shot."""
+    after = merged_edit(job, cron_jobs.plan_resume(job))
+    schedule, now = after["schedule"], cron_jobs._hermes_now()
+    due = cron_jobs._parse_aware(after["next_run_at"]) if after.get("next_run_at") else None
+    if due is None or not cron_jobs._instant_at_or_before(due, now):
+        return ResumePreview(after)
     missed = _local(due.isoformat())
-    if job.get("manual_run_at") == stored or job_catches_up(job):
-        return ResumePlan(after, f"next run right away, once, for the run missed at {missed}")
+    if schedule.get("kind") == "once":
+        last = cron_jobs._seconds_after(due, cron_jobs.ONESHOT_GRACE_SECONDS).isoformat()
+        return ResumePreview(after, f"next run right away: its time, {missed}, has just passed (answer "
+                                    f"before {_local(last, '%H:%M:%S %Z')}, or nothing is saved)", last)
+    if job.get("manual_run_at") == after["next_run_at"] or job_catches_up(job):
+        return ResumePreview(after, f"next run right away, once, for the run missed at {missed}")
     grace = cron_jobs._compute_grace_seconds(schedule, job.get("grace_minutes"))
     if cron_jobs._elapsed_seconds(now, due) > grace:
-        return ResumePlan(after, f"the run missed at {missed} is skipped" + (f", next run {_local(fresh)}" if fresh else ""))
+        following = cron_jobs.compute_next_run(schedule, timezone=job.get("timezone"))
+        return ResumePreview(after, f"the run missed at {missed} is skipped"
+                                    + (f", next run {_local(following)}" if following else ""))
     last = cron_jobs._seconds_after(due, grace).isoformat()
-    return ResumePlan(after, f"next run right away, for the run missed at {missed} (skipped if you answer after "
-                             f"{_local(last, '%H:%M:%S %Z')})")
+    return ResumePreview(after, f"next run right away, for the run missed at {missed} (skipped if you answer after "
+                                f"{_local(last, '%H:%M:%S %Z')})")
 
 
 def approve_job_edit(job: dict[str, Any], after: dict[str, Any], updates: dict[str, Any], *,
-                     resume: Optional[ResumePlan] = None) -> tuple:
+                     resume: Optional[ResumePreview] = None) -> tuple:
     """Show a model-initiated update (or resume) on a "Change this job?" card before it is saved: each
     changed field as old -> new, from the merged record that would be stored. Returns the next run the
     card previewed (None when no card showed one) and the scripts it showed (``scripts_seen``; None with no

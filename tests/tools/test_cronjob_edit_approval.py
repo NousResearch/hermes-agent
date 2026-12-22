@@ -241,6 +241,35 @@ def test_a_resume_card_says_what_an_overdue_run_does(cron_store, monkeypatch, fi
     assert [j["id"] for j in cron_store.get_due_jobs()] == ([job["id"]] if fires else [])
 
 
+@pytest.mark.parametrize("schedule, late, skip_missed", [
+    ("every 24h", timedelta(hours=-5), False),  # its run is still ahead
+    ("every 24h", timedelta(hours=5), True),
+    ("0 9 * * *", timedelta(hours=-5), False),
+    ("in 1h", timedelta(minutes=-30), False),
+])
+def test_a_resume_card_previews_what_a_direct_resume_stores_and_saves_it_once(
+        cron_store, monkeypatch, schedule, late, skip_missed):
+    job, now = _paused(cron_store, monkeypatch, schedule, late, skip_missed=skip_missed)
+    paused = cron_store.load_jobs()
+    direct = cron_store.resume_job(job["id"])
+    cron_store.save_jobs(paused)
+    cards, saves, save = [], [], cron_store.save_jobs
+    monkeypatch.setenv("HERMES_INTERACTIVE", "1")
+
+    def answer(_command, description, **_k):
+        cards.append(description)
+        monkeypatch.setattr(cron_store, "_hermes_now", lambda: now + timedelta(minutes=1))
+        monkeypatch.setattr(cron_store, "save_jobs", lambda jobs, *a, **k: (saves.append(1), save(jobs, *a, **k))[1])
+        return "once"
+    terminal_tool.set_approval_callback(answer)
+    result = json.loads(registry.dispatch("cronjob_manage", {"action": "resume", "job_id": job["id"]}))
+    assert result["success"] is True and f"next run {_local(direct['next_run_at'])}" in cards[0], (cards, result)
+    saved = cron_store.get_job(job["id"])
+    if skip_missed:  # stamped when the resume is saved, a minute after the direct one
+        assert saved.pop(cron_store.SKIP_MISSED_RESUMED_AT) and direct.pop(cron_store.SKIP_MISSED_RESUMED_AT)
+    assert saved == direct and len(saves) == 1
+
+
 @pytest.mark.parametrize("late, skip_missed", [(timedelta(hours=1), False), (timedelta(seconds=30), True)])
 def test_resuming_an_expired_one_shot_is_refused_before_asking(cron_store, monkeypatch, late, skip_missed):
     job, _now = _paused(cron_store, monkeypatch, "in 1h", late, skip_missed=skip_missed)

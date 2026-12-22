@@ -1687,6 +1687,7 @@ export const zhOverrides = {
       connectedTo: (baseUrl, version) => `已连接到 ${baseUrl}${version ? ` · Hermes ${version}` : ''}`,
       reachableTitle: '远程网关可访问',
       signedOutTitle: '已退出登录',
+      signOutUnconfirmed: '已在本地退出登录。未能确认远程退出登录。',
       signedOutMessage: '已清除远程网关会话。',
       failedLoad: '网关设置加载失败',
       signInFailed: '登录失败',

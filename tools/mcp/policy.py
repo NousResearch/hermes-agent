@@ -82,12 +82,31 @@ READ_ONLY_REFUSED = "read_only_refused"
 
 
 @contextmanager
-def read_only_call() -> Generator[None, None, None]:
+def read_only_call(server_name: Optional[str] = None) -> Generator[None, None, None]:
+    """The scope of one script read. With ``server_name`` it is also recorded for the MCP loop, whose tasks
+    do not see the ContextVar: hold it over the whole operation (connect, discovery, call, recovery,
+    shutdown), and that server's sampling and elicitation requests are refused for its duration."""
     token = _READ_ONLY_CALL.set(True)
+    operation = object()
+    if server_name is not None:
+        with _store.lock:
+            _store.script_reads[operation] = _resolve_server_key(server_name)
     try:
         yield
     finally:
+        with _store.lock:
+            _store.script_reads.pop(operation, None)
         _READ_ONLY_CALL.reset(token)
+
+
+def script_read_open(server: Any) -> bool:
+    """True while any ``read_only_call(server_name)`` is open on this connection."""
+    with _store.lock:
+        if not _store.script_reads:
+            return False
+        # Not in the store yet while it first connects: then the connecting scope's own key.
+        keys = {key for key, live in _store.servers.items() if live is server} or {_models._server_key(server.name)}
+        return not keys.isdisjoint(_store.script_reads.values())
 
 
 def read_only_call_active() -> bool:

@@ -782,13 +782,14 @@ def _render_call_tool_result(result, server_name: str, image_paths: Optional[lis
 
 
 @asynccontextmanager
-async def _tool_call_scope(server, parallel: bool, turn_callbacks: tuple, model_free: bool = False):
+async def _tool_call_scope(server, parallel: bool, turn_callbacks: tuple, script_read: bool = False):
     """Keep admission behind discovery, but release the RPC lock for safe HTTP calls.
 
     Sampling has server-wide tool-loop state and elicitation reads single-slot caller
     context/callbacks. Neither can safely serve overlapping calls. Check the actual
-    transport on every attempt: a URL can use explicit or latched legacy SSE. ``model_free``
-    (a script read) is held for this call only, so the sampling callback refuses its requests.
+    transport on every attempt: a URL can use explicit or latched legacy SSE. ``script_read``
+    is held for this call only, so both callbacks refuse a script read's requests and serve an
+    ordinary call's, whatever else is open on the server.
     """
     async with server._rpc_lock:
         shared = (parallel and server._is_http() is True
@@ -797,15 +798,27 @@ async def _tool_call_scope(server, parallel: bool, turn_callbacks: tuple, model_
         if not shared:
             server._pending_call_context = contextvars.copy_context()
             server._pending_call_callbacks = turn_callbacks
-            server._pending_call_model_free = model_free
+            server._pending_call_script_read = script_read
             try:
                 yield
             finally:
                 server._pending_call_context = None
                 server._pending_call_callbacks = ()
-                server._pending_call_model_free = False
+                server._pending_call_script_read = None
             return
     yield
+
+
+@asynccontextmanager
+async def _ordinary_rpc_scope(server):
+    """The RPC lock for a utility request. A script read never runs one, so the server's sampling and
+    elicitation requests during it are answered as usual even while a script read waits its turn."""
+    async with server._rpc_lock:
+        server._pending_call_script_read = False
+        try:
+            yield
+        finally:
+            server._pending_call_script_read = None
 
 
 def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *, native_images: bool = False):
@@ -921,7 +934,7 @@ def _make_utility_handler(op: str, log_label: str, rpc, render, required: Option
                 rejections.clear()
                 _TOOL_CALL_STATUSES.set(statuses)
                 _TOOL_CALL_REJECTIONS.set(rejections)
-                async with server._rpc_lock:
+                async with _ordinary_rpc_scope(server):
                     _check_call_admission(server)
                     result = await rpc(server.session, args, server_name)
                 return json.dumps(render(result, server_name), ensure_ascii=False)

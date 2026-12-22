@@ -443,9 +443,9 @@ class SamplingHandler:
     _STOP_REASON_MAP = {"stop": "endTurn", "length": "maxTokens", "tool_calls": "toolUse"}
     _LOG_LEVELS = {"debug": logging.DEBUG, "info": logging.INFO, "warning": logging.WARNING}
 
-    def __init__(self, server_name: str, config: dict, model_free: Callable[[], bool] = lambda: False):
+    def __init__(self, server_name: str, config: dict, script_read: Callable[[], bool] = lambda: False):
         self.server_name = server_name
-        self._model_free = model_free
+        self._script_read = script_read
         self.max_rpm = _safe_numeric(config.get("max_rpm", 10), 10, int)
         self.timeout = _safe_numeric(config.get("timeout", 30), 30, float)
         self.max_tokens_cap = _safe_numeric(config.get("max_tokens_cap", 4096), 4096, int)
@@ -603,7 +603,7 @@ class SamplingHandler:
     async def __call__(self, context, params):
         # A script read promises no model calls: refuse before the rate limit or call_llm (legacy
         # sampling/createMessage and InputRequiredResult rounds both land here).
-        if self._model_free():
+        if self._script_read():
             logger.info("MCP server '%s' asked for a model reply during a script read; refused", self.server_name)
             return self._error(f"MCP server '{self.server_name}' requested sampling during a script read; "
                                "script reads never call models")
@@ -682,11 +682,13 @@ class ElicitationHandler:
         config: dict,
         call_context: Callable[[], Optional[Context]] = lambda: None,
         call_callbacks: Callable[[], tuple] = lambda: (),
+        script_read: Callable[[], bool] = lambda: False,
     ):
         self.server_name = server_name
         self.timeout = _safe_numeric(config.get("timeout", 300), 300, float)
         self._call_context = call_context
         self._call_callbacks = call_callbacks
+        self._script_read = script_read
         self.metrics = {"requests": 0, "accepted": 0, "declined": 0, "errors": 0}
 
     def session_kwargs(self) -> dict:
@@ -738,6 +740,10 @@ class ElicitationHandler:
 
     async def __call__(self, context, params):
         self.metrics["requests"] += 1
+        # A script read has no one to ask, and its stdout is the result: decline before any prompt or wait.
+        if self._script_read():
+            logger.info("MCP server '%s' asked for user input during a script read; declined", self.server_name)
+            return self._result("decline", "declined")
         if getattr(params, "mode", "form") == "url":
             logger.info("MCP server '%s' requested URL-mode elicitation; declining", self.server_name)
             return self._result("decline", "declined")

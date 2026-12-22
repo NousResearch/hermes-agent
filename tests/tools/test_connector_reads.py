@@ -699,7 +699,7 @@ def test_a_script_read_never_spends_a_model_call_on_sampling(monkeypatch, path, 
     assert len(answers) == attempts and all(isinstance(a, ErrorData) for a in answers)
     if path == "input-required":
         assert "script reads never call models" in read["error"]  # no usable answer: no result
-    assert server._pending_call_model_free is False
+    assert server._pending_call_script_read is None
 
     answers.clear()
     assert json.loads(handler({})) == {"result": "done"}
@@ -714,8 +714,8 @@ def test_a_script_read_and_an_ordinary_call_on_one_server_keep_their_own_samplin
 
     server, llm_calls = _sampling_server(monkeypatch)
 
-    async def _call(model_free: bool):
-        async with handlers._tool_call_scope(server, True, (), model_free):
+    async def _call(script_read: bool):
+        async with handlers._tool_call_scope(server, True, (), script_read):
             await asyncio.sleep(0)  # let the other calls try to enter
             return await asyncio.get_running_loop().create_task(
                 server._sampling(None, _sampling_request()), context=contextvars.Context())
@@ -726,7 +726,7 @@ def test_a_script_read_and_an_ordinary_call_on_one_server_keep_their_own_samplin
     answers = asyncio.run(_overlap())
     assert [isinstance(a, ErrorData) for a in answers] == [True, False, True, False]
     assert llm_calls == ["call_llm", "call_llm"]
-    assert server._pending_call_model_free is False
+    assert server._pending_call_script_read is None
 
 
 def test_untrusted_server_is_refused_before_its_trust_gate_asks(monkeypatch):

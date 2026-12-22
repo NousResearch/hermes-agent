@@ -24,6 +24,7 @@ from tools.mcp import errors as _errors
 from tools.mcp import events as _events
 from tools.mcp import handlers as _registration
 from tools.mcp import models as _models
+from tools.mcp import policy as _policy
 from tools.mcp import runtime as _lifecycle
 from tools.mcp import transport as _mcp_config
 from tools.mcp import transport as _transport
@@ -172,8 +173,10 @@ class MCPServerTask:
         # task that does not inherit HERMES_SESSION_PLATFORM, so the callback replays this.
         self._pending_call_context: Optional[contextvars.Context] = None
         self._pending_call_callbacks: tuple = ()
-        # True while the call holding _rpc_lock is a script read: its sampling requests never reach a model.
-        self._pending_call_model_free = False
+        # Whether the request holding _rpc_lock, and the connect attempt under way, serve a script read;
+        # None when there is none. Read through _serves_script_read.
+        self._pending_call_script_read: Optional[bool] = None
+        self._connect_script_read: Optional[bool] = None
         self._lifecycle_started_at = self._last_tool_call_at = time.monotonic()
         self._idle_timeout_seconds = self._max_lifetime_seconds = self._recycled_reason = None
         self.initialize_result: Optional[Any] = None
@@ -182,6 +185,15 @@ class MCPServerTask:
         self._ping_unsupported: bool = False
 
 
+
+    def _serves_script_read(self) -> bool:
+        """Whether a sampling or elicitation request arriving now belongs to a script read, which calls no
+        model and has no one to ask. The request being served decides, then the connect attempt (by what
+        was open when it started); a request arriving outside both belongs to any script read still open."""
+        for owner in (self._pending_call_script_read, self._connect_script_read):
+            if owner is not None:
+                return owner
+        return _policy.script_read_open(self)
 
     def _is_http(self) -> bool:
         return "url" in self._config
@@ -622,7 +634,7 @@ class MCPServerTask:
         sampling_config = config.get("sampling", {})
         self._sampling = (
             _sampling.SamplingHandler(self.name, sampling_config,
-                                      model_free=lambda: self._pending_call_model_free)
+                                      script_read=self._serves_script_read)
             if sampling_config.get("enabled", True) and _MCP_SAMPLING_TYPES
             else None
         )
@@ -633,6 +645,7 @@ class MCPServerTask:
                 elicitation_config,
                 call_context=lambda: self._pending_call_context,
                 call_callbacks=lambda: self._pending_call_callbacks,
+                script_read=self._serves_script_read,
             )
             if elicitation_config.get("enabled", True) and _MCP_ELICITATION_TYPES
             else None
@@ -719,10 +732,12 @@ class MCPServerTask:
                 self._resolved_identity = None
                 self._reconnect_event.clear()
                 self._in_connect_attempt = True
+                self._connect_script_read = _policy.script_read_open(self)
                 try:
                     lifecycle_reason = await self._run_attempt(config, run_transport)
                 finally:
                     self._in_connect_attempt = False
+                    self._connect_script_read = None
                 if not await self._on_clean_return(lifecycle_reason, budget):
                     break
             except asyncio.CancelledError:
@@ -1091,6 +1106,7 @@ class MCPServerTask:
             self._mark_lifecycle_started()
         await self._discover_tools()
         self._in_connect_attempt = False
+        self._connect_script_read = None
         self._reconnect_event.clear()
         self._ready.set()
         self._ever_connected = True

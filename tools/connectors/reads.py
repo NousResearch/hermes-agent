@@ -43,7 +43,9 @@ def connector_read(request: ReadRequest, *, connect_mcp: bool = False, **identit
     ``connect_mcp`` starts the named MCP server first (a one-shot CLI process has none running);
     ``identity`` is the caller's call ids (task_id, session_id, turn_id, conversation_id)."""
     if request.mcp:
-        return _mcp_read(request, connect=connect_mcp, identity=identity)
+        # Over the connect and discovery too: nothing this read makes the server ask for reaches a model or a prompt.
+        with read_only_call(request.app):
+            return _mcp_read(request, connect=connect_mcp, identity=identity)
     return _hosted_read(request, identity=identity)
 
 
@@ -174,8 +176,7 @@ def _mcp_read(request: ReadRequest, *, connect: bool, identity: Mapping[str, Any
                                        f"normalize to the same tool name); rename one of the servers to read it.")
     # The MCP handler decides read-only on the live session, after hooks and the call path's connect
     # (a lazy server's cached hints may be stale either way), and refuses before the server is reached.
-    with read_only_call():
-        value, blocked = _dispatch(name, request.arguments, identity)
+    value, blocked = _dispatch(name, request.arguments, identity)
     if blocked:
         raise_failure(Failure.refused, str(value.get("error") or "The call was blocked."))
     if "error" in value:

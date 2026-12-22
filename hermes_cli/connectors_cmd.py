@@ -264,6 +264,7 @@ def _call(args) -> int:
     import json
 
     from tools.connectors import ConnectorReadError, ReadRequest, connector_read
+    from tools.mcp.policy import read_only_call
 
     try:
         arguments = json.loads(args.call_args)
@@ -277,15 +278,20 @@ def _call(args) -> int:
     try:
         request = ReadRequest.parse({"app": args.app, "tool": args.tool, "account": args.account,
                                      "arguments": arguments, "mcp": args.mcp})
-        result = connector_read(request, connect_mcp=True)
+        if request.mcp:
+            from tools.mcp.runtime import shutdown_mcp_servers
+
+            # The server lives for this read only, so the read's scope also covers stopping it.
+            with read_only_call(request.app):
+                try:
+                    result = connector_read(request, connect_mcp=True)
+                finally:
+                    shutdown_mcp_servers()
+        else:
+            result = connector_read(request)
     except ConnectorReadError as exc:
         print(str(exc), file=sys.stderr)
         return exc.exit_status
-    finally:
-        if args.mcp:
-            from tools.mcp.runtime import shutdown_mcp_servers
-
-            shutdown_mcp_servers()
     print(json.dumps(result, ensure_ascii=False, default=str))
     return 0
 

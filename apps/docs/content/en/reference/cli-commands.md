@@ -1825,7 +1825,8 @@ Runs one **read-only** tool of a connected app and prints its result as JSON on 
 scripts such as a [cron watcher](../user-guide/features/cron.md#watching-a-connected-app). `--args` is
 the tool's arguments as a JSON object; `--account` picks a named hosted account when the app has
 several; `--mcp` means `<app>` is an MCP server configured in this profile (it is started for the call
-and stopped after it).
+and stopped after it). From start to stop, a server that asks for a model reply (sampling) is refused and
+one that asks for user input (elicitation) is declined, so the read never calls a model or prompts.
 
 Which tools run:
 

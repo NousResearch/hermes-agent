@@ -509,6 +509,10 @@ class GatewayPlatformReconcileMixin:
             if (self._served_profile_homes or {}).get(profile_name) is None:
                 return {"applied": False, "error": f"profile '{profile_name}' is not served by this gateway"}
             async with self._reconcile_lock():
+                # Re-check under the lock: a rename or delete that held it may have
+                # unserved the profile while this reconcile waited.
+                if (self._served_profile_homes or {}).get(profile_name) is None:
+                    return {"applied": False, "error": f"profile '{profile_name}' is not served by this gateway"}
                 return await self._reconcile_secondary_locked(profile_name, reason)
         async with self._reconcile_lock():
             # Taken before the read: an edit landing during this apply is seen by the next tick.

@@ -1518,6 +1518,19 @@ platform_toolsets:
 # Platform-specific knobs live under `extra`.
 #
 # platforms:
+#   # Optional outbound guard for USD billing and +1 destinations. See SMS setup.
+#   sms:
+#     extra:
+#       send_limits:
+#         enabled: false
+#         monthly_cents: 2000
+#         reserve_cents: 200
+#         warning_cents: 1500
+#         segment_cents: 2
+#         daily_segments: 100
+#         burst_messages: 10
+#         burst_minutes: 5
+#         duplicate_minutes: 5
 #   telegram:
 #     reply_to_mode: "first"  # off | first | all
 #     # guest_mode lets explicit @mentions from non-allowlisted groups through.

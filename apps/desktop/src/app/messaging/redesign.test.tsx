@@ -357,6 +357,25 @@ function createCatalog(name: string, title: string): MessagingCatalogPlatform {
 }
 
 describe('Messaging redesign platform sheet', () => {
+  it.each([true, false])('shows the SMS editor only with adapter support (%s)', async supported => {
+    getMessagingPlatforms.mockResolvedValue({
+      available: [],
+      platforms: [
+        platform({
+          configured: true,
+          enabled: true,
+          id: 'sms',
+          name: 'SMS (Twilio)',
+          settings: supported ? ['send_limits'] : undefined
+        })
+      ]
+    })
+    await renderMessaging()
+    fireEvent.click(await screen.findByRole('button', { name: /Manage/ }))
+    await screen.findByRole('heading', { name: 'SMS (Twilio)' })
+    expect(Boolean(screen.queryByRole('button', { name: 'Sending limits' }))).toBe(supported)
+  })
+
   it('opens the 640px sheet from a row, syncs ?platform=, and Back closes it', async () => {
     getMessagingPlatforms.mockResolvedValue({
       available: [],

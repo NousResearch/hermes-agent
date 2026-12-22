@@ -75,6 +75,7 @@ import { PlatformAvatar } from './platform-icon'
 import { MessagingPortal } from './portal-view'
 import { RelayLinkSetup } from './relay-link'
 import { MessagingField, PlatformHint } from './sheets'
+import { SmsLimits } from './sms-limits'
 import { TelegramQrSetup } from './telegram-qr-setup'
 import { usePendingRestart } from './use-pending-restart'
 
@@ -1232,6 +1233,9 @@ function PlatformDetail({
   const m = t.messaging
   const connectionId = useStore($activeConnectionId)
   const viaRelay = Boolean(platform.relay_exclusive)
+  const editorKey = typeof scopeProfile === 'object' && scopeProfile !== null
+    ? `${scopeProfile.connectionId ?? 'local'}:${scopeProfile.profile ?? ''}:${platform.id}`
+    : `${connectionId ?? 'local'}:${scopeProfile ?? ''}:${platform.id}`
 
   return (
     <>
@@ -1322,11 +1326,13 @@ function PlatformDetail({
         </section>
       )}
 
+      <SmsLimits key={editorKey} platform={platform} scopeProfile={scopeProfile} />
+
       {platform.relay_fronted && (
         <section>
           <RelayLinkSetup
             // A new backend or profile is a new flow: no code, poll or account list carries over.
-            key={`${typeof scopeProfile === 'object' && scopeProfile !== null ? `${scopeProfile.connectionId ?? 'local'}:${scopeProfile.profile ?? ''}` : `${connectionId ?? 'local'}:${scopeProfile ?? ''}`}:${platform.id}`}
+            key={editorKey}
             platform={platform}
             scopeProfile={scopeProfile}
           />

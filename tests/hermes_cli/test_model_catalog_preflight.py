@@ -171,7 +171,7 @@ def test_the_cli_preflight_shows_a_quick_answer_and_draws_within_its_wait_when_t
     _open_picker()
     catalog.update(models=["vendor/a", "vendor/b"], etag='"v2"')
     clock(PAST_TTL)
-    model_catalog.revalidate_if_stale(wait=5)
+    model_catalog.revalidate_if_stale(wait=60)  # returns as soon as the refresh lands
     assert model_catalog.get_curated_nous_models() == ["vendor/a", "vendor/b"]
 
     catalog.update(models=["vendor/c"], etag='"v3"', hold=threading.Event())

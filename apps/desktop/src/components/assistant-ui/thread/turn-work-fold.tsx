@@ -229,7 +229,8 @@ function connectionNames(args: unknown): string[] {
     }
 
     const record = parseMaybeObject(entry)
-    const name = typeof record.name === 'string' ? record.name : typeof record.connector === 'string' ? record.connector : ''
+    const name =
+      typeof record.name === 'string' ? record.name : typeof record.connector === 'string' ? record.connector : ''
 
     return name.trim() ? [name.trim().toLowerCase()] : []
   })
@@ -320,7 +321,14 @@ function turnWorkAction(rowId: string, index: number, part: WorkPart): TurnWorkA
   const label = connection
     ? ''
     : summarizeToolRun(
-        [{ args: part.args, ...(part.isError !== undefined ? { isError: part.isError } : {}), result: part.result, toolName }],
+        [
+          {
+            args: part.args,
+            ...(part.isError !== undefined ? { isError: part.isError } : {}),
+            result: part.result,
+            toolName
+          }
+        ],
         false
       )
 
@@ -451,7 +459,9 @@ function cutoffFor(fold: FoldState | null, messageId: string): number {
 export function workFolded(fold: FoldParts, messageId: string, index: number): boolean {
   const answerAt = fold.lateAfter[messageId]
 
-  return index <= (fold.cutoffs[messageId] ?? -1) || (answerAt !== undefined && Number.isFinite(index) && index > answerAt)
+  return (
+    index <= (fold.cutoffs[messageId] ?? -1) || (answerAt !== undefined && Number.isFinite(index) && index > answerAt)
+  )
 }
 
 /** Whether the part (or part group) starting at `index` is folded away right now. */
@@ -499,7 +509,10 @@ const SettledTasks = memo(function SettledTasks({ tasks }: { tasks: readonly Tur
       const child = live.find(
         row =>
           row.id === `delegate-tool:${task.id}` ||
-          (task.delegationId && row.delegationId === task.delegationId && row.taskIndex === index && row.goal === task.goal)
+          (task.delegationId &&
+            row.delegationId === task.delegationId &&
+            row.taskIndex === index &&
+            row.goal === task.goal)
       )
 
       if (!child) {
@@ -567,7 +580,11 @@ export const TurnWorkSummary = memo(function TurnWorkSummary({
     )
   }
 
-  const label = action ? actionLabel(action, copy) : durationS === undefined ? t.assistant.thread.worked : t.assistant.thread.workedFor(formatWorkDuration(durationS))
+  const label = action
+    ? actionLabel(action, copy)
+    : durationS === undefined
+      ? t.assistant.thread.worked
+      : t.assistant.thread.workedFor(formatWorkDuration(durationS))
   const actionDuration = action?.durationS
   const details = actions.length > 1 || Boolean(action?.hasDetail)
 

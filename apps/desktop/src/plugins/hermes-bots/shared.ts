@@ -62,7 +62,8 @@ export function isRelayedBrowserSecondaryWindow(): boolean {
 
   const isBrowserHost =
     document.documentElement?.dataset?.hermesDesktopHost === 'browser' ||
-    (!globals.hermesDesktop && (globals.__HERMES_AUTH_REQUIRED__ === true || globals.__HERMES_UI_SURFACE__ === 'webapp'))
+    (!globals.hermesDesktop &&
+      (globals.__HERMES_AUTH_REQUIRED__ === true || globals.__HERMES_UI_SURFACE__ === 'webapp'))
 
   if (!isBrowserHost) {
     return false

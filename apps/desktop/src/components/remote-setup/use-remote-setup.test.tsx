@@ -31,7 +31,9 @@ afterEach(() => {
 describe('remote setup owner', () => {
   it.each([true, false])('distinguishes a new login from leftover cookies: replaced=%s', async replaced => {
     const onNotice = vi.fn()
-    const oauthLogoutConnectionConfig = vi.fn().mockResolvedValue({ ok: true, connected: true, remoteConfirmed: true, replaced })
+    const oauthLogoutConnectionConfig = vi
+      .fn()
+      .mockResolvedValue({ ok: true, connected: true, remoteConfirmed: true, replaced })
     Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: { oauthLogoutConnectionConfig } })
     const { result } = renderHook(() => useRemoteSetup({ host: 'settings', onNotice }))
     act(() => result.current.reset({ url: 'https://a.example', authMode: 'oauth', oauthConnected: true }))
@@ -42,7 +44,9 @@ describe('remote setup owner', () => {
 
   it('reports unconfirmed sign-out in the selected language', async () => {
     const onNotice = vi.fn()
-    const oauthLogoutConnectionConfig = vi.fn().mockResolvedValue({ ok: true, connected: false, remoteConfirmed: false })
+    const oauthLogoutConnectionConfig = vi
+      .fn()
+      .mockResolvedValue({ ok: true, connected: false, remoteConfirmed: false })
     Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: { oauthLogoutConnectionConfig } })
     const { result } = renderHook(() => useRemoteSetup({ host: 'settings', onNotice }), {
       wrapper: ({ children }) => <I18nProvider initialLocale="de">{children}</I18nProvider>
@@ -50,7 +54,9 @@ describe('remote setup owner', () => {
     act(() => result.current.reset({ url: 'https://a.example', authMode: 'oauth', oauthConnected: true }))
     await act(() => result.current.signOut())
     expect(result.current.credentials.oauthConnected).toBe(false)
-    expect(onNotice).toHaveBeenCalledWith(expect.objectContaining({ kind: 'warning', message: expect.stringContaining('nicht bestätigt') }))
+    expect(onNotice).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: 'warning', message: expect.stringContaining('nicht bestätigt') })
+    )
   })
 
   it.each<RemoteSetupHost>(['first-run', 'settings', 'registry'])(

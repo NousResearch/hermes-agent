@@ -42,7 +42,7 @@ export const arOverrides = {
   simplifiedAgents: simplifiedAgentsCopy['ar'],
   gatewayGroupOpen: {
     opening: 'جارٍ فتح محادثة المجموعة…',
-    lookupFailed: "تعذّر العثور على هذه المجموعة على البوابة. حاول مجددًا.",
+    lookupFailed: 'تعذّر العثور على هذه المجموعة على البوابة. حاول مجددًا.',
     missing: 'لم تعد محادثة المجموعة هذه موجودة.'
   },
 
@@ -137,9 +137,15 @@ export const arOverrides = {
       verdicts: { safe: 'آمن', caution: 'تحذير', dangerous: 'خطير', unknown: 'غير معروف' },
       preview: 'معاينة المهارة',
       status: {
-        not_installed: 'غير مثبّتة', installed: 'مثبّتة', removed: 'أُزيلت خارج هذا المصدر',
-        unmanaged_local: 'نسخة محلية غير مُدارة', pending: 'العملية معلّقة', unavailable: 'المصدر غير متاح',
-        unknown: 'النتيجة غير معروفة', completed: 'اكتملت', failed: 'رُفضت العملية'
+        not_installed: 'غير مثبّتة',
+        installed: 'مثبّتة',
+        removed: 'أُزيلت خارج هذا المصدر',
+        unmanaged_local: 'نسخة محلية غير مُدارة',
+        pending: 'العملية معلّقة',
+        unavailable: 'المصدر غير متاح',
+        unknown: 'النتيجة غير معروفة',
+        completed: 'اكتملت',
+        failed: 'رُفضت العملية'
       }
     }
   },

@@ -132,7 +132,8 @@ export function sshFailureMessage(
   }
 
   const text = raw.toLowerCase()
-  const key = SSH_FAILURE_COPY.find(([phrases]) => phrases.some(phrase => text.includes(phrase)))?.[1] ?? 'sshErrUnknown'
+  const key =
+    SSH_FAILURE_COPY.find(([phrases]) => phrases.some(phrase => text.includes(phrase)))?.[1] ?? 'sshErrUnknown'
 
   return copy[key] || raw
 }
@@ -149,7 +150,9 @@ export function sshBootFailureHeadline(
   copy: Parameters<typeof sshFailureMessage>[2],
   errorKind?: null | string
 ): string {
-  return isSshGatewayAttachErrorKind(errorKind) ? sshAttachMessage(String(error || '')) : sshFailureMessage(config, error, copy)
+  return isSshGatewayAttachErrorKind(errorKind)
+    ? sshAttachMessage(String(error || ''))
+    : sshFailureMessage(config, error, copy)
 }
 
 // True when the boot error is the app's own timeout or unreachable-gateway

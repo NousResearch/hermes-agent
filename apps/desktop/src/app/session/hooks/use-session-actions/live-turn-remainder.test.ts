@@ -151,20 +151,29 @@ it('keeps a steered tool turn anchored across hidden checkpoints and projected u
   const projection = {
     session_id: 'runtime',
     inflight: {
-      user: prompt, assistant: progress + 'Done.', streaming: true,
-      corrections: [correction], correction_offsets: [progress.length]
+      user: prompt,
+      assistant: progress + 'Done.',
+      streaming: true,
+      corrections: [correction],
+      correction_offsets: [progress.length]
     }
   }
   const before: SessionMessage[] = [
     { id: 1, role: 'user', content: prompt },
     {
-      id: 2, role: 'assistant', content: progress,
+      id: 2,
+      role: 'assistant',
+      content: progress,
       tool_calls: [{ id: 'read', type: 'function', function: { name: 'terminal', arguments: '{}' } }]
     },
     { id: 3, role: 'tool', tool_call_id: 'read', content: 'ok' }
   ]
   const steer: SessionMessage = {
-    id: 5, role: 'user', display_kind: 'steer', content: 'provider envelope', display_content: correction
+    id: 5,
+    role: 'user',
+    display_kind: 'steer',
+    content: 'provider envelope',
+    display_content: correction
   }
   for (const checkpoint of [undefined, '', '[response interrupted]']) {
     const rows = [...before]

@@ -340,7 +340,6 @@ describe('requestCloseSessionTile', () => {
   })
 })
 
-
 describe('sessionTileContent', () => {
   it('keeps an already-painted chat mounted after its runtime binding is cleared', () => {
     // resetTileRuntimeBindings / a dropped secondary clears the binding; the

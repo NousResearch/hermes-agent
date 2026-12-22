@@ -37,7 +37,10 @@ export function resolvePluginArchiveUrl(gitUrl: string, sha: string): string | n
   }
 
   const { hash, host, password, pathname, protocol, search, username } = new URL(gitUrl)
-  const segments = pathname.replace(/\.git$/, '').split('/').filter(Boolean)
+  const segments = pathname
+    .replace(/\.git$/, '')
+    .split('/')
+    .filter(Boolean)
 
   if (protocol !== 'https:' || username || password || search || hash || !segments.every(s => SAFE_SEGMENT.test(s))) {
     return null

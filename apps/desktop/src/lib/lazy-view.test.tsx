@@ -81,7 +81,9 @@ describe('lazyView', () => {
   it('retries a transient dynamic-import fetch failure before surfacing an error', async () => {
     const load = vi
       .fn<() => Promise<typeof Page>>()
-      .mockRejectedValueOnce(new TypeError('Failed to fetch dynamically imported module: http://127.0.0.1/assets/capabilities.js'))
+      .mockRejectedValueOnce(
+        new TypeError('Failed to fetch dynamically imported module: http://127.0.0.1/assets/capabilities.js')
+      )
       .mockResolvedValue(Page)
     const View = lazyView(load, { retryDelaysMs: [0] })
 
@@ -100,7 +102,9 @@ describe('lazyView', () => {
 
     const alwaysAbort = vi
       .fn<() => Promise<typeof Page>>()
-      .mockRejectedValue(new TypeError('Failed to fetch dynamically imported module: http://127.0.0.1/assets/capabilities.js'))
+      .mockRejectedValue(
+        new TypeError('Failed to fetch dynamically imported module: http://127.0.0.1/assets/capabilities.js')
+      )
     const ExhaustedView = lazyView(alwaysAbort, { retryDelaysMs: [0, 0] })
 
     await expect(ExhaustedView.preload()).rejects.toThrow('Failed to fetch dynamically imported module')

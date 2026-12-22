@@ -73,7 +73,7 @@ AUTOMATION_INTERRUPTED_NOTICE = (
 # or inside the running owner (a lost managed worker): it settles interrupted, is never re-run, and the
 # chat is told so and keeps going (#164405). Names no cause: the settlement does not know which it was.
 LOST_CHAT_TURN_NOTICE = (
-    "Your last message was interrupted before Hermes finished it, and that request will not be run "
+    "An earlier request in this chat was interrupted before Hermes finished it. It will not be run "
     "again. It may have partly run: check what it did before you send it again. The conversation is "
     "not paused, so your next message runs normally."
 )

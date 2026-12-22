@@ -38,6 +38,7 @@ from agent.chat_completion_stream_monitor import StreamingWaitMonitor, StreamLif
 from agent.transports.chat_completions import is_router_timeout_shim, router_timeout_shim_may_follow
 from agent.fast_mode import effective_request_overrides
 from agent.reasoning_effort import clamp_config_to_levels
+from agent.reasoning_params import is_reasoning_disabled
 from agent.turn_context import substitute_api_content
 from agent.wire_projection import project_tool_calls
 from agent.request_compat import apply_stream_policy, request_compat_inputs, resolve_request_compat
@@ -51,8 +52,7 @@ from agent.message_sanitization import (
     _sanitize_messages_surrogates, _sanitize_surrogates, _repair_tool_call_arguments,
     normalize_finish_reason as _normalize_finish_reason, strip_images_for_rejecting_model,
 )
-from agent.reasoning_summaries import (append_streamed_reasoning_detail, redact_reasoning_fields,
-    separate_glued_reasoning_blocks, streamed_reasoning_detail_text)
+from agent.reasoning_summaries import (collect_streamed_reasoning, redact_reasoning_fields)
 from agent.local_prompt_progress import prompt_progress, with_prompt_progress
 from agent.repetition_guard import RunawayStreamWatch, is_repetition_dominated
 from agent.stream_single_writer import claim_stream_writer, stream_writer_is_current
@@ -1521,6 +1521,8 @@ def _dump_if_model(value):
 
 def _assistant_reasoning_text(agent, assistant_message) -> Optional[str]:
     """Structured reasoning, else inline ``<think>`` blocks embedded in content."""
+    if is_reasoning_disabled(agent=agent):
+        return None
     reasoning_text = agent._extract_reasoning(assistant_message)
     if not reasoning_text:
         content = flatten_message_text(getattr(assistant_message, "content", None))
@@ -1614,8 +1616,9 @@ def build_assistant_message(agent, assistant_message, finish_reason: str) -> dic
         "content": _assistant_content_for_storage(agent, assistant_message), "reasoning": reasoning_text,
         "finish_reason": finish_reason})
 
-    raw_reasoning_content = getattr(assistant_message, "reasoning_content", None)
-    if raw_reasoning_content is None:
+    reasoning_disabled = is_reasoning_disabled(agent=agent)
+    raw_reasoning_content = None if reasoning_disabled else getattr(assistant_message, "reasoning_content", None)
+    if raw_reasoning_content is None and not reasoning_disabled:
         model_extra = getattr(assistant_message, "model_extra", None) or {}
         if isinstance(model_extra, dict) and "reasoning_content" in model_extra:
             raw_reasoning_content = model_extra["reasoning_content"]
@@ -1648,7 +1651,7 @@ def build_assistant_message(agent, assistant_message, finish_reason: str) -> dic
         # ``reasoning_content`` (OpenAI/Moonshot/DeepSeek SDK) still wins.
         msg["reasoning_content"] = reasoning_text
 
-    if getattr(assistant_message, "reasoning_details", None):
+    if not reasoning_disabled and getattr(assistant_message, "reasoning_details", None):
         # Signed/opaque entries are replayed byte-exact; only unsigned text is redacted below.
         preserved = []
         for d in assistant_message.reasoning_details:
@@ -2931,9 +2934,10 @@ class _StreamingCall(StreamingWaitMonitor):
         response_id = upstream_provider = None  # the provider's own id / serving upstream, from the chunks
         role = "assistant"
         _diag = self._new_diag()
+        reasoning_disabled = is_reasoning_disabled(self.api_kwargs, self.agent)
         self._writer_token = self._attempt_request_client = self._attempt_stream_response = None
         from agent.chat_completion_helpers_relay import RelayChatAccumulator
-        relay_response = RelayChatAccumulator()
+        relay_response = RelayChatAccumulator(suppress_reasoning=reasoning_disabled)
         # The raw channels, not the callback-delivered text: cron, subagents and callback-less
         # gateway turns register no stream callback, so nothing else sees a loop mid-stream.
         content_watch, reasoning_watch = RunawayStreamWatch(), RunawayStreamWatch()
@@ -3011,37 +3015,9 @@ class _StreamingCall(StreamingWaitMonitor):
                 reasoning_text = delta.model_extra.get("reasoning_content") or delta.model_extra.get("reasoning")
             # Text (list-of-blocks flattened once); Vertex/Google thought-flagged content joins the reasoning.
             delta_content, reasoning_text = route_google_thought(delta, getattr(delta, "content", None), reasoning_text)
-            # A profile-declared text carrier doubles as the readable reasoning.
-            reasoning_text = carriers.feed(delta, reasoning_text)
-            if reasoning_text:
-                # Summary-part models omit the separator between markdown blocks; re-insert it.
-                reasoning_text = separate_glued_reasoning_blocks(
-                    reasoning_parts[-1] if reasoning_parts else "", reasoning_text)
-                reasoning_parts.append(reasoning_text)
-            # Structured reasoning_details deltas carry the provider's replay data; the
-            # non-streaming path already keeps them, so dropping them here lost
-            # reasoning continuity on nearly every turn. Pydantic parks unknown fields
-            # in ``model_extra``.
-            rd_delta = getattr(delta, "reasoning_details", None)
-            if rd_delta is None and isinstance(getattr(delta, "model_extra", None), dict):
-                rd_delta = delta.model_extra.get("reasoning_details")
-            detail_text_parts = []
-            for rd in rd_delta if isinstance(rd_delta, (list, tuple)) else ():
-                detail_text_parts.append(streamed_reasoning_detail_text(rd))
-                append_streamed_reasoning_detail(reasoning_details, rd)
-            # Details may carry the full text while ordinary reasoning is only
-            # a sparse fragment or a mirror. Deliver one representation per
-            # chunk, without rewriting either persisted/replayed field.
-            # Summary-part boundaries need the same repair the plain path applies:
-            # de-glue against the detail display's own accumulator (not
-            # ``reasoning_parts`` — with mirrored fields that would insert a
-            # spurious break on the first chunk), so the live box and the
-            # persisted ``reasoning_content`` agree.
-            detail_text = "".join(detail_text_parts)
-            if detail_text:
-                detail_text = separate_glued_reasoning_blocks(
-                    detail_display_parts[-1] if detail_display_parts else "", detail_text)
-                detail_display_parts.append(detail_text)
+            reasoning_text, detail_text = collect_streamed_reasoning(
+                delta, carriers, reasoning_text, reasoning_parts, reasoning_details,
+                detail_display_parts, suppressed=reasoning_disabled)
             display_reasoning = detail_text or reasoning_text
             if display_reasoning:
                 self._emit_reasoning(display_reasoning)
@@ -3126,11 +3102,12 @@ class _StreamingCall(StreamingWaitMonitor):
         choices = final_response.choices
         message = getattr(choices[0] if isinstance(choices, (list, tuple)) and choices else None, "message", None)
         if message is not None:
-            reasoning_text = getattr(message, "reasoning_content", None) or getattr(message, "reasoning", None)
-            if reasoning_text is None and isinstance(getattr(message, "model_extra", None), dict):
-                reasoning_text = message.model_extra.get("reasoning_content") or message.model_extra.get("reasoning")
-            if isinstance(reasoning_text, str) and reasoning_text:
-                self._emit_reasoning(reasoning_text)
+            if not is_reasoning_disabled(self.api_kwargs, self.agent):
+                reasoning_text = getattr(message, "reasoning_content", None) or getattr(message, "reasoning", None)
+                if reasoning_text is None and isinstance(getattr(message, "model_extra", None), dict):
+                    reasoning_text = message.model_extra.get("reasoning_content") or message.model_extra.get("reasoning")
+                if isinstance(reasoning_text, str) and reasoning_text:
+                    self._emit_reasoning(reasoning_text)
             content = getattr(message, "content", None)
             if isinstance(content, str) and content:
                 self._fire_first_delta()
@@ -3188,7 +3165,7 @@ class _StreamingCall(StreamingWaitMonitor):
         args or stamping "stop"."""
         full_content = "".join(content_parts) or None
         full_reasoning = "".join(reasoning_parts) or None
-        if not full_reasoning and full_content:
+        if not full_reasoning and full_content and not is_reasoning_disabled(self.api_kwargs, self.agent):
             # Inline-reasoning providers (MiniMax-M3 streams <think>…</think> in content) send no
             # reasoning delta; fill the structured field from the raw content (#89647).
             from agent.agent_runtime_helpers import extract_reasoning

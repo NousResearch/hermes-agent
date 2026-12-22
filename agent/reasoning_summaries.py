@@ -110,3 +110,42 @@ def redact_reasoning_fields(msg: dict) -> None:
     details = msg.get("reasoning_details")
     if isinstance(details, list):
         msg["reasoning_details"] = [_redact_unsigned_detail(d) for d in details]
+
+
+def collect_streamed_reasoning(delta, carriers, reasoning_text, reasoning_parts, reasoning_details,
+                               detail_display_parts, *, suppressed: bool) -> tuple[str, str]:
+    """Keep replay fields and live display aligned, dropping both when reasoning is disabled."""
+    if suppressed:
+        return "", ""
+    # A profile-declared text carrier doubles as the readable reasoning.
+    reasoning_text = carriers.feed(delta, reasoning_text)
+    if reasoning_text:
+        # Summary-part models omit the separator between markdown blocks; re-insert it.
+        reasoning_text = separate_glued_reasoning_blocks(
+            reasoning_parts[-1] if reasoning_parts else "", reasoning_text)
+        reasoning_parts.append(reasoning_text)
+    # Structured reasoning_details deltas carry the provider's replay data; the
+    # non-streaming path already keeps them, so dropping them here lost
+    # reasoning continuity on nearly every turn. Pydantic parks unknown fields
+    # in ``model_extra``.
+    rd_delta = getattr(delta, "reasoning_details", None)
+    if rd_delta is None and isinstance(getattr(delta, "model_extra", None), dict):
+        rd_delta = delta.model_extra.get("reasoning_details")
+    detail_text_parts = []
+    for rd in rd_delta if isinstance(rd_delta, (list, tuple)) else ():
+        detail_text_parts.append(streamed_reasoning_detail_text(rd))
+        append_streamed_reasoning_detail(reasoning_details, rd)
+    # Details may carry the full text while ordinary reasoning is only
+    # a sparse fragment or a mirror. Deliver one representation per
+    # chunk, without rewriting either persisted/replayed field.
+    # Summary-part boundaries need the same repair the plain path applies:
+    # de-glue against the detail display's own accumulator (not
+    # ``reasoning_parts`` — with mirrored fields that would insert a
+    # spurious break on the first chunk), so the live box and the
+    # persisted ``reasoning_content`` agree.
+    detail_text = "".join(detail_text_parts)
+    if detail_text:
+        detail_text = separate_glued_reasoning_blocks(
+            detail_display_parts[-1] if detail_display_parts else "", detail_text)
+        detail_display_parts.append(detail_text)
+    return reasoning_text or "", detail_text

@@ -50,8 +50,12 @@ def build_kanban_policy(connection, params, config):
     cwd = task.workspace_path
     private = {}
     policy = kanban_launch_policy(task, cwd, config, private)
+    # The dispatcher created the scratch folder env-pin-first; a worker handed any other root, or
+    # the same one with its symlinks resolved, refuses to remove it on completion.
+    with kb.pin_first_board_resolution():
+        workspaces_root = kb.workspaces_root(board=board).absolute()
     context = dict(params, workspace=cwd, branch=task.branch_name, tenant=task.tenant,
-        profile=task.assignee, workspaces_root=str(kb.workspaces_root(board=board).resolve()),
+        profile=task.assignee, workspaces_root=str(workspaces_root),
         skills=skills, goal_mode=task.goal_mode, goal_max_turns=task.goal_max_turns,
         goal_text='\n\n'.join(p for p in (task.title, task.body) if p), context=context,
         max_runtime_seconds=task.max_runtime_seconds, accept_hooks=True)

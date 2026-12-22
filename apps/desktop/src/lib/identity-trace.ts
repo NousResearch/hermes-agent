@@ -11,8 +11,6 @@
  * reach desktop.log, hence the explicit `logLine` IPC.
  */
 
-import { JsonRpcGatewayError } from '@hermes/shared'
-
 import { redactBrowserLogText } from '@/lib/browser-client-log-redaction'
 
 const lastTraced = new Map<string, string>()
@@ -104,20 +102,4 @@ export function gatewayCloseLine({ connectionId, profile, reason, role, sessions
   ]
 
   return `[gateway-close win=${escapeControl(windowTraceTag())}] ${fields.join(' ')}`
-}
-
-/** Why a one-off request socket closes. One rule: did the server answer? Any reply, an error reply included
- *  (a -32601 from an older backend), is `finished`; only no reply (timeout, abort, drop) is `failed: <kind>`. */
-export const oneOffCloseReason = (method: string, failure?: unknown): string =>
-  failure === undefined || failure instanceof JsonRpcGatewayError
-    ? `one-off request ${method} finished`
-    : `one-off request ${method} failed: ${errorKind(failure)}`
-
-const ROUTINE_CLOSE = /^disposeSecondary: one-off request \S+ finished$/
-
-/** The close line to write, or null. One rule: a one-off request socket that got its reply and served no
- *  session is routine (Bot Mode's roster sync closes one per isolated profile every minute) and writes
- *  nothing; a failed request, a socket that served a session, and every other close always log. */
-export function closeLine(fields: GatewayCloseFields): null | string {
-  return ROUTINE_CLOSE.test(fields.reason) && fields.sessions.length === 0 ? null : gatewayCloseLine(fields)
 }

@@ -115,8 +115,6 @@ export interface Secondary {
    * see retainGatewayForRelay.
    */
   relayRetainCount: number
-  /** The first one-off request on this dial that got no reply; named by the close line (`idleDisposable`). */
-  failedRequestReason?: string
   // While true the entry auto-reconnects on drop; pruning flips it off so a
   // deliberate close doesn't trigger the backoff loop.
   wantOpen: boolean

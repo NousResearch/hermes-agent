@@ -93,7 +93,7 @@ def probe_vscode_images() -> bool | None:
         return None
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
         return None
-    from hermes_cli.cli_typeahead import keep_typeahead
+    from hermes_cli.cli_typeahead import end_probe
     fd = sys.stdin.fileno()
     old = termios.tcgetattr(fd)
     buf = b""
@@ -119,8 +119,7 @@ def probe_vscode_images() -> bool | None:
                 if not chunk or _DA1_REPLY.search(buf):
                     break
         finally:
-            termios.tcsetattr(fd, termios.TCSANOW, old)  # no flush: the user may already be typing
-        keep_typeahead(buf)
+            end_probe(fd, old, buf)
     _VSCODE_IMAGES = _SIXEL_REPLY in buf
     return _VSCODE_IMAGES
 

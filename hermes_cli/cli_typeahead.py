@@ -13,6 +13,9 @@ Everything else waits in the box for the user's own Enter.
 from __future__ import annotations
 
 import re
+from contextlib import suppress
+
+from hermes_cli.bang_shell import is_bang_command
 
 # What the startup probes asked for: OSC 11 (background colour), DA1 and XTSMGRAPHICS.
 _PROBE_REPLY_RE = re.compile(rb"\x1b\]11;[^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[\?[0-9;]*[cS]")
@@ -32,6 +35,28 @@ _draft_only = False
 def keep_typeahead(raw: bytes) -> None:
     """Keep *raw*, bytes a startup probe read from the tty: the user's keys are among the replies."""
     _kept.append(raw)
+
+
+def end_probe(fd: int, line_mode: list, read: bytes) -> None:
+    """Put the tty back in *line_mode* and keep what the probe *read*. Call it in the probe's ``finally``.
+
+    A key that lands after the probe's last read and before line mode is back is already queued as finished
+    input, where a later Backspace or Ctrl+U cannot reach it. Read it here as a piece of its own, so text
+    typed after it can never be sent as one piece with it.
+    """
+    import os
+    import select
+    import termios
+
+    with suppress(termios.error, OSError):  # the tty is gone: nothing to restore or read
+        termios.tcsetattr(fd, termios.TCSANOW, line_mode)  # no flush: the user may already be typing
+    keep_typeahead(read)
+    left = b""
+    with suppress(OSError, ValueError):
+        while select.select([fd], [], [], 0)[0] and (chunk := os.read(fd, 256)):
+            left += chunk
+    if left:
+        keep_typeahead(left)
 
 
 def keep_as_draft() -> None:
@@ -61,7 +86,7 @@ def _one_finished_line(probed: list[bytes], waiting: bytes) -> str | None:
     if len(typed) != 1 or typed[0][-1:] not in (b"\r", b"\n") or len(typed[0]) > _LINE_MODE_LIMIT:
         return None
     line = typed[0][:-1].decode("utf-8", "surrogateescape")
-    if _CONTROL_RE.search(line) or not line.strip() or line.strip().startswith("!"):
+    if _CONTROL_RE.search(line) or not line.strip() or is_bang_command(line):
         return None
     return line
 

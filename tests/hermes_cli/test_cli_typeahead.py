@@ -128,13 +128,16 @@ def _typed_line(line, key):
     return line + key
 
 
-def _replay_start(monkeypatch, tty, *, before, during, after, raw):
-    """One start: *before* a probe, *during* it, *after* it, then *raw* once the prompt owns the terminal.
-    Returns ``(submitted lines, text in the input box)``."""
+def _replay_start(monkeypatch, tty, *, before, during, gap, after, raw):
+    """One start: *before* a probe, *during* it, in the *gap* after its last read and before line mode is
+    back, *after* it, then *raw* once the prompt owns the terminal. Returns ``(submitted lines, box text)``."""
     monkeypatch.setattr(cli_typeahead, "_kept", [])
     monkeypatch.setattr(cli_typeahead, "_draft_only", False)
     done, unfinished = _line_mode(before)
-    cli_typeahead.keep_typeahead((done + unfinished + "".join(during) + "\x1b]11;rgb:1e/1e/2e\x07\x1b[?62c").encode())
+    probed = (done + unfinished + "".join(during) + "\x1b]11;rgb:1e/1e/2e\x07\x1b[?62c").encode()
+    if gap:
+        tty.send_text("".join(gap))  # not line mode yet: queued as it is, out of reach of later erase keys
+    cli_typeahead.end_probe(tty.fileno(), [], probed)  # the pipe has no termios to restore
     done, unfinished = _line_mode(after)
     if waiting := done + unfinished + "".join(raw):
         tty.send_text(waiting)
@@ -150,7 +153,8 @@ def _replay_start(monkeypatch, tty, *, before, during, after, raw):
 
 @pytest.mark.platforms("posix")
 def test_only_a_line_the_user_finished_is_ever_sent(monkeypatch):
-    """Every short key sequence, with the probe at every position in it. The kernel drops an erase key when a
+    """Every short key sequence, with the probe at every position in it, and a key typed in the gap between
+    the probe's last read and line mode coming back. The kernel drops an erase key when a
     probe already took the line, so a start cannot always know the final text; then it must not send."""
     from prompt_toolkit.input import create_pipe_input
 
@@ -164,15 +168,15 @@ def test_only_a_line_the_user_finished_is_ever_sent(monkeypatch):
                     else:
                         line = _typed_line(line, key)
                 for start, end in combinations_with_replacement(range(length + 1), 2):
-                    for raw_at in {end, length}:
-                        phases = {"before": keys[:start], "during": keys[start:end],
-                                  "after": keys[end:raw_at], "raw": keys[raw_at:]}
+                    for gap_end, raw_at in {(end, end), (end, length), (min(end + 1, length), length)}:
+                        phases = {"before": keys[:start], "during": keys[start:end], "gap": keys[end:gap_end],
+                                  "after": keys[gap_end:raw_at], "raw": keys[raw_at:]}
                         sent, box = _replay_start(monkeypatch, tty, **phases)
                         assert not (sent and box), phases
                         if sent:
                             assert sent == finished and not line, phases
                             assert not sent[0].startswith("!"), phases
-                        elif keys in {("fix it", "\r"), ("fix it", " now", "\r")} and end in {0, length}:
+                        elif keys in {("fix it", "\r"), ("fix it", " now", "\r")} and end in {0, length} and gap_end == end:
                             raise AssertionError(f"a plain message was not sent: {phases}")
 
 

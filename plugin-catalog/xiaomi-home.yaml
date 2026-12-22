@@ -1,0 +1,27 @@
+name: xiaomi-home
+repo: https://github.com/dashiming/hermes-xiaomi-home
+sha: "5dc6331d968c712ce7eb49df22d9b263644e3b64"
+version: "0.1.0"
+title: Xiaomi Home (LAN)
+description: "Native Xiaomi Smart Home integration for Hermes Agent: direct LAN control of Mi Home devices (MIoT spec over the python-miio legacy transport) with user-imported device tokens — no Home Assistant, no cloud required at runtime. List imported devices with optional health checks, read MIoT properties, write MIoT properties (confirmation-first, old→new reporting), and get whitelisted device info snapshots. Requires python-miio (declared dependency). Complements the xiaoai-speaker plugin (catalog PR #174436) for voice interaction. Disclosure — unofficial Xiaomi client, not affiliated with Xiaomi: talks only to user-imported devices on the local LAN; device tokens are held by Hermes as config secrets and are never logged, cached, or echoed; the miIO.info reply echoes the token and is discarded outside a strict whitelist; no telemetry, no background processes, no self-update, no cloud API calls at runtime; derived from the xiaoai-speaker plugin architecture; Xiaomi may change or block the LAN protocol without notice."
+maintainer: dashiming
+tier: community
+category: tools
+requires_hermes: ">=0.21.5"
+docs_url: https://github.com/dashiming/hermes-xiaomi-home/blob/5dc6331d968c712ce7eb49df22d9b263644e3b64/README.md
+platforms: [linux, macos, windows]
+known_issues:
+  - "Device token import required: tokenless LAN discovery is impossible on current firmware (unauthenticated miIO.info is rejected; miio:discover gets no responses). Users obtain tokens via their own tools."
+  - "String-did devices (cameras 'yunyi....', TVs 'mitv....') cannot be addressed by MIoT LAN packets (u64 did field) — out of LAN scope."
+  - "Speaker miot-RPC over the legacy transport is unresponsive (LX06) or rejects the handshake (LX05) — use the xiaoai-speaker plugin (MiNA) for speaker control."
+  - "Only chuangmi.plug.212a01 has a field-verified property map; other models use explicit siid/piid passthrough."
+  - "No scenes/automations (cloud domain); no cloud API calls at runtime."
+capabilities:
+  provides_tools:
+    - xiaomi_devices
+    - xiaomi_get_props
+    - xiaomi_set_props
+    - xiaomi_device_info
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

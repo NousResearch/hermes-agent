@@ -718,6 +718,17 @@ export function desktopSubcommandUnavailableMessage(command: string, arg: string
     return `${display} ${first} is not available in the desktop app — use the terminal for it. Available here: ${allowed.join(', ')}.`
   }
 
+  if (normalizeCommand(command) === '/cron') {
+    const targets = arg.trim().split(/\s+/).slice(1)
+    const valid = first === 'list'
+      ? targets.every(token => token === '-a' || token === '--all')
+      : targets.length === 1 && (targets[0] === 'all' || targets[0] === '--all')
+
+    if (!valid) {
+      return `${display} ${first} is not available in this form. Use the terminal for individual jobs.`
+    }
+  }
+
   return null
 }
 

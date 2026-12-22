@@ -36,9 +36,14 @@ def journal_path(job_id, request_id):
     return get_hermes_home() / 'cron' / 'admissions' / (key + '.json')
 
 
-def _pause_identity(paused):
-    """The exact pause this recovery uncertainty caused, so only that pause is ever lifted."""
-    return {'paused_at': paused.get('paused_at'), 'reason': paused.get('paused_reason')} if paused else True
+def _pause_identity(paused, restore_bulk=False):
+    """The exact pause this recovery uncertainty caused, so only that pause is ever lifted.
+    ``restore``: the pause-all marker it replaced, put back (not resumed) once the run is terminal."""
+    if not paused:
+        return True
+    from cron.pause_all import PAUSE_ALL_REASON
+    identity = {'paused_at': paused.get('paused_at'), 'reason': paused.get('paused_reason')}
+    return dict(identity, restore=PAUSE_ALL_REASON) if restore_bulk else identity
 
 
 def replayable_completions(job_id, completions):
@@ -47,26 +52,59 @@ def replayable_completions(job_id, completions):
     return [eid for eid in completions or () if journal_path(job_id, eid).exists()]
 
 
+def recorded_pauses():
+    """``(job_id, paused_at, reason)`` of every pause a pending admission journal recorded: the
+    pauses a terminal receipt will later lift. Unreadable journals are skipped."""
+    from hermes_constants import get_hermes_home
+    found = {}
+    for path in (get_hermes_home() / 'cron' / 'admissions').glob('*.json'):
+        try:
+            record = json.loads(path.read_text(encoding='utf-8-sig'))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(record, dict):
+            continue
+        pause, params = record.get('pause_recorded'), record.get('params')
+        if isinstance(pause, dict) and isinstance(params, dict) and params.get('job_id'):
+            key = (params['job_id'], pause.get('paused_at'), pause.get('reason'))
+            found[key] = found.get(key, False) or bool(pause.get('restore'))
+    return found
+
+
 def pause_for_unknown(job_id, execution_id, reason):
     """The firer pauses the job for this fire's unverified admission and records that exact pause
-    on the fire's journal, so the receipt that later proves the run terminal can lift it."""
-    from cron.jobs import pause_job
+    on the fire's journal, so the receipt that later proves the run terminal can lift it. Both under
+    the jobs lock, so ``pause all`` never sees the pause without its journal record."""
+    from cron.jobs import _jobs_lock
+    from cron.pause_all import pause_for_uncertainty
     from utils import atomic_json_write
-    paused = pause_job(job_id, reason=reason)
-    journal = journal_path(job_id, execution_id)
-    if paused and journal.exists():
-        record = json.loads(journal.read_text(encoding='utf-8-sig'))
-        record['pause_recorded'] = _pause_identity(paused)
-        atomic_json_write(journal, record, mode=0o600, fsync_dir=True)
+    with _jobs_lock():
+        paused, replaced_bulk = pause_for_uncertainty(job_id, reason)
+        journal = journal_path(job_id, execution_id)
+        if paused and journal.exists():
+            record = json.loads(journal.read_text(encoding='utf-8-sig'))
+            record['pause_recorded'] = _pause_identity(paused, replaced_bulk)
+            atomic_json_write(journal, record, mode=0o600, fsync_dir=True)
 
 
 def _lift_pause(job_id, pause):
     """A verified terminal receipt resolved the uncertainty that paused the schedule: resume it iff
-    the job is still held by exactly that pause (an operator's own pause/resume is never touched)."""
-    from cron.jobs import get_job, resume_job
-    job = get_job(job_id) if isinstance(pause, dict) else None
-    if (job is not None and job.get('state') == 'paused'
-            and (job.get('paused_at'), job.get('paused_reason')) == (pause['paused_at'], pause['reason'])):
+    the job is still held by exactly that pause (an operator's own pause/resume is never touched).
+    A pause that replaced ``pause all``'s marker, or that ``pause all`` found in place, hands the
+    job to ``pause all`` instead, so ``resume all`` owns it."""
+    from cron.jobs import _jobs_lock, get_job, pause_job, resume_job
+    from cron.pause_all import PAUSE_ALL_REASON
+    from cron.pause_state import HELD_BY_PAUSE_ALL
+    if not isinstance(pause, dict):
+        return
+    with _jobs_lock():
+        job = get_job(job_id)
+        if (job is None or job.get('state') != 'paused'
+                or (job.get('paused_at'), job.get('paused_reason')) != (pause['paused_at'], pause['reason'])):
+            return
+        if pause.get('restore') or job.get(HELD_BY_PAUSE_ALL) == pause['paused_at']:
+            pause_job(job_id, reason=PAUSE_ALL_REASON)
+            return
         try:
             resume_job(job_id)
         except ValueError:  # a one-shot whose instant has passed stays paused for the operator
@@ -247,7 +285,8 @@ def reconcile_pending(*, allow_connect=True):
     from hermes_constants import get_hermes_home
     from hermes_cli.gateway_client import connect_gateway
     from cron.executions import FIRER_FINISHED_STATES, execution_owner_live, get_execution
-    from cron.jobs import get_job, pause_job
+    from cron.jobs import _jobs_lock, get_job
+    from cron.pause_all import pause_for_uncertainty
     from cron.scheduler import (_RunDelivery, _FireOwnership, _apply_agent_failure_marker,
                                 _fire_secret_scope, _save_compose_deliver)
     from cron.scheduler_bookkeeping import fail_empty_response, finish_completed_run
@@ -267,8 +306,9 @@ def reconcile_pending(*, allow_connect=True):
                 continue
             row = get_execution(params['request_id'])
             if row is not None and row['job_id'] == params['job_id'] and row['status'] in FIRER_FINISHED_STATES:
-                # The firer booked this attempt's terminal outcome itself (ownership lost, shutdown
-                # interrupt, a crashed tail): the receipt is not a result to save or deliver again.
+                # Never replay delivery. A crash after the terminal ledger write may have left
+                # the matching schedule pause to settle. A later manual choice wins by identity.
+                _lift_pause(params['job_id'], record.get('pause_recorded'))
                 journal.unlink(missing_ok=True)
                 continue
             if 'refusal' in record:
@@ -298,8 +338,11 @@ def reconcile_pending(*, allow_connect=True):
             if state['status'] != 'terminal':
                 if state['status'] == 'unknown' and not record.get('pause_recorded'):
                     reason = 'Canonical cron unknown; no automatic re-execution'
-                    record['pause_recorded'] = _pause_identity(pause_job(params['job_id'], reason=reason))
-                    atomic_json_write(journal, record, mode=0o600, fsync_dir=True)
+                    with _jobs_lock():  # pause and its journal record land together (pause_all)
+                        paused, replaced_bulk = pause_for_uncertainty(params['job_id'], reason)
+                        if paused is not None:
+                            record['pause_recorded'] = _pause_identity(paused, replaced_bulk)
+                            atomic_json_write(journal, record, mode=0o600, fsync_dir=True)
                 continue
             success, output, answer, error = state['result']
             job = dict(state['job'], **(state.get('job_flags') or {}))
@@ -321,6 +364,8 @@ def reconcile_pending(*, allow_connect=True):
                                      verbose=False, execution_token=None)
                 fail_empty_response(delivery, answer)
             if finish_completed_run(delivery, None, params['request_id'], recovered=True):
+                # Keep the pause discoverable to pause_all until the handoff is complete.
                 _lift_pause(params['job_id'], record.get('pause_recorded'))
+                journal.unlink(missing_ok=True)
         except Exception:
             logging.getLogger(__name__).warning('Cron receipt recovery deferred: %s', journal, exc_info=True)

@@ -813,8 +813,8 @@ hermes cron <list|create|edit|pause|resume|run|cancel|remove|status|runs|inciden
 | `list` | Show scheduled jobs. |
 | `create` / `add` | Create a scheduled job from a prompt, optionally attaching one or more skills via repeated `--skill`. Supports a per-job reasoning pin via `--reasoning-effort <none\|minimal\|low\|medium\|high\|xhigh\|max\|ultra>`. |
 | `edit` | Update a job's schedule, prompt, name, delivery, repeat count, or attached skills. Supports `--clear-skills`, `--add-skill`, and `--remove-skill`, plus `--reasoning-effort` (empty string clears the pin). |
-| `pause` | Pause a job without deleting it. |
-| `resume` | Resume a paused job. A recurring slot that came due while paused stays due (one catch-up run or a logged skip on the next tick); otherwise the next future run is computed. To re-arm a one-shot job that already fired, pass exactly one of `--at <ISO-8601 time>` or `--run-now`. |
+| `pause` | Pause a job without deleting it. `--all` pauses every active job in the profile (see [Pausing every job](../user-guide/features/cron.md#pausing-every-job-cron-pause-all)). |
+| `resume` | Resume a paused job. A recurring slot that came due while paused stays due (one catch-up run or a logged skip on the next tick); otherwise the next future run is computed. To re-arm a one-shot job that already fired, pass exactly one of `--at <ISO-8601 time>` or `--run-now`. `--all` resumes only the jobs `pause --all` paused; jobs you paused yourself stay paused. |
 | `run` | Run a job now and print the outcome (`Ran now: succeeded` / `failed`), so its side effects (messages, scripts, deliveries) happen immediately. The job's regular schedule is unchanged. Jobs dispatched to a background worker report `Running in background` instead of a verdict. |
 | `cancel <job_id>` | Stop a job's in-flight run; its schedule is untouched. `--reason` records a note with the cancelled run. |
 | `remove` | Delete a scheduled job. |

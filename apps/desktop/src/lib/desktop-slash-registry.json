@@ -20,7 +20,7 @@
   "/config": null,
   "/context": null,
   "/copy": "terminal",
-  "/cron": "terminal",
+  "/cron": null,
   "/ctx": null,
   "/curator": "advanced",
   "/debug": null,

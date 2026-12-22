@@ -3,6 +3,8 @@ import { type ReactNode, useId } from 'react'
 import { Codicon } from '@/components/ui/codicon'
 import { Skeleton } from '@/components/ui/skeleton'
 
+import { PageCard, PageSection } from '../../redesign/page-section'
+
 // The per-agent capability pages (Figma 895:13886 Tools, 895:14967 Skills, 895:15892 Connectors &
 // MCP, 895:16810 Plugins) share one frame: a library banner, then titled sections whose rows sit
 // on one hairline card. These render only in the redesign's agent layout.
@@ -39,35 +41,31 @@ interface AgentCapabilitySectionProps {
   footer?: ReactNode
 }
 
-/** Section (895:14670): 15px title, 13px note, 12px to a card of 64px rows with hairline dividers. */
+/** Section (HADESK-379): shared section header flush on text edge, borderless bleeding card of rows. */
 export function AgentCapabilitySection({ title, description, children, footer }: AgentCapabilitySectionProps) {
   return (
-    <section className="agent-capability-section">
-      <header>
-        <h3>{title}</h3>
-        {description && <p>{description}</p>}
-      </header>
-      <div className="agent-capability-rows">
+    <PageSection className="agent-capability-section" description={description} heading="h3" title={title}>
+      <PageCard className="agent-capability-rows">
         {children}
         {footer}
-      </div>
-    </section>
+      </PageCard>
+    </PageSection>
   )
 }
 
 /** Rows a loading section reserves: a section's usual preview. */
 const SKELETON_ROWS = 4
 
-/** A section while its list loads: the head's two lines and a card of 64px rows, so the rows land in
+/** A section while its list loads: the head's two lines and a card of rows, so the rows land in
  *  place instead of replacing a spinner. */
 export function AgentCapabilitySkeleton() {
   return (
-    <section aria-busy="true" className="agent-capability-section" data-capability-skeleton>
+    <section aria-busy="true" className="portal-section agent-capability-section" data-capability-skeleton>
       <header>
         <Skeleton className="agent-capability-skeleton-title" />
         <Skeleton className="agent-capability-skeleton-note" />
       </header>
-      <div className="agent-capability-rows">
+      <PageCard className="agent-capability-rows">
         {Array.from({ length: SKELETON_ROWS }, (_, index) => (
           <div className="agent-capability-row" key={index}>
             <div className="agent-capability-row-text">
@@ -76,7 +74,7 @@ export function AgentCapabilitySkeleton() {
             </div>
           </div>
         ))}
-      </div>
+      </PageCard>
     </section>
   )
 }

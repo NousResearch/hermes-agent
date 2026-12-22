@@ -6,6 +6,7 @@ An anchor = provider usage at capture + a snapshot of the transcript position it
 ``completion_tokens``, so the delta walk skips an assistant row at that index), ``base_last_role``
 and ``base_last_fp`` (content fingerprint of the last priced message; compaction, splices and
 rewinds replace it → anchor fails closed → full estimation until the next real reading).
+A ``prompt_only`` anchor's reply was discarded for a retry: it owns no reply, so nothing is skipped.
 
 The fingerprint (not ``id()``) is the identity: the gateway re-reads the transcript from the DB
 every turn and a resumed session runs in a fresh process, so object identity is never stable
@@ -21,9 +22,9 @@ import json
 import logging
 from typing import Any, Dict, List, Optional
 
-logger = logging.getLogger(__name__)
+from persistence.workers.vocabulary import CONTEXT_ROUTE_MODEL_CONFIG_KEY, USAGE_ANCHOR_MODEL_CONFIG_KEY
 
-USAGE_ANCHOR_MODEL_CONFIG_KEY = "_usage_anchor"
+logger = logging.getLogger(__name__)
 
 # Identity of a priced message = the provider-visible fields that round-trip the session DB
 # byte-for-byte. Display/persistence metadata (timestamps, row ids, display kinds) is rewritten
@@ -105,6 +106,14 @@ def _anchor_matches(messages: list[dict[str, Any]], anchor: dict[str, Any]) -> b
     )
 
 
+def unpriced_delta(messages: list[dict[str, Any]], anchor: dict[str, Any]) -> list[dict[str, Any]]:
+    """Skip the first assistant only if the anchor owns that reply."""
+    delta = messages[int(anchor.get("base_count") or 0):]
+    if not anchor.get("prompt_only") and delta and isinstance(delta[0], dict) and delta[0].get("role") == "assistant":
+        return delta[1:]
+    return delta
+
+
 def anchored_context_tokens(messages: list[dict[str, Any]], anchor: Optional[dict[str, Any]], *, charge_stale_thinking: bool = True) -> Optional[int]:
     """Anchored prompt+completion tokens plus a rough estimate of ONLY the messages appended since;
     None when the anchor is missing or stale. The anchored response's own reply is skipped (already
@@ -114,12 +123,23 @@ def anchored_context_tokens(messages: list[dict[str, Any]], anchor: Optional[dic
     from agent.model_metadata import estimate_messages_tokens_rough
 
     total = int(anchor["prompt_tokens"]) + int(anchor.get("completion_tokens") or 0)
-    delta = messages[int(anchor["base_count"]):]
-    if delta and isinstance(delta[0], dict) and delta[0].get("role") == "assistant":
-        delta = delta[1:]
+    delta = unpriced_delta(messages, anchor)
     if delta:
         total += estimate_messages_tokens_rough(delta, charge_stale_thinking=charge_stale_thinking)
     return total
+
+
+def anchored_reading(messages: list[dict[str, Any]], anchor: Any, *, charge_stale_thinking: bool = True) -> Optional[tuple[int, str]]:
+    """``(tokens, context_source)`` from *anchor* while it still prices *messages*, else None: exact
+    (``provider_usage``) at its own position, ``provider_usage_plus_estimate`` once messages followed."""
+    anchor = _serialize(anchor)
+    if not anchor:
+        return None
+    used = anchored_context_tokens(messages, anchor, charge_stale_thinking=charge_stale_thinking)
+    if used is None:
+        return None
+    delta = unpriced_delta(messages, anchor)
+    return used, ("provider_usage_plus_estimate" if delta else "provider_usage")
 
 
 def _serialize(anchor: Any) -> Optional[dict[str, Any]]:
@@ -142,7 +162,21 @@ def _serialize(anchor: Any) -> Optional[dict[str, Any]]:
         return None
     return {"prompt_tokens": pt, "completion_tokens": max(0, ct), "base_count": base_count,
             "base_last_role": role if isinstance(role, str) else None, "base_last_fp": fp,
-            "base_prefix_fp": prefix_fp}
+            "base_prefix_fp": prefix_fp, **({"prompt_only": True} if anchor.get("prompt_only") is True else {})}
+
+
+def _known_window(agent: Any) -> Optional[int]:
+    """The window the agent's compressor already resolved from a source (not a default, not the
+    ``model.context_length`` pin, which config keeps): what an idle read of this route may draw against
+    when it cannot resolve one offline. Never resolves one."""
+    compressor = getattr(agent, "context_compressor", None)
+    window = getattr(compressor, "_resolved_context_length", None)
+    from agent.context_default_record import was_context_confirmed
+    if type(window) is not int or window <= 0 or not was_context_confirmed(
+            window, getattr(compressor, "model", ""), getattr(compressor, "base_url", "")):
+        return None  # a default or catalog guess the route's endpoint never confirmed is not its window
+    from agent.context_pin import agent_context_marker
+    return None if agent_context_marker(agent) else window
 
 
 def persist_usage_anchor(agent: Any, anchor: Optional[dict[str, Any]]) -> None:
@@ -156,8 +190,17 @@ def persist_usage_anchor(agent: Any, anchor: Optional[dict[str, Any]]) -> None:
                else getattr(getattr(agent, "_session_db", None), "patch_session_model_config", None))
     if not session_id or not callable(patcher):
         return
+    patch = {USAGE_ANCHOR_MODEL_CONFIG_KEY: _serialize(anchor)}
+    route = {key: getattr(agent, key, None) for key in ("model", "provider", "base_url")}
+    # Only beside a new provider reading: a clear (compaction, rewind) or a prompt-only rewrite of an earlier
+    # reading (possibly after a fallback switched the route) leaves the row as it was.
+    measured = anchor is not None and not anchor.get("prompt_only")
+    if measured and all(isinstance(value, str) for value in route.values()) and route["model"]:
+        if window := _known_window(agent):
+            route["context_length"] = window
+        patch[CONTEXT_ROUTE_MODEL_CONFIG_KEY] = route
     try:
-        patcher(session_id, {USAGE_ANCHOR_MODEL_CONFIG_KEY: _serialize(anchor)})
+        patcher(session_id, patch)
     except Exception:
         logger.debug("usage anchor persist failed", exc_info=True)
 
@@ -168,6 +211,17 @@ def set_usage_anchor(agent: Any, anchor: Optional[dict[str, Any]], *, turn_base:
     if turn_base or anchor is None:
         agent._turn_base_usage_anchor = anchor
     persist_usage_anchor(agent, anchor)
+
+
+def release_discarded_reply(agent: Any, messages: list[dict[str, Any]]) -> None:
+    """Retain only this attempt's priced input. A later unmetered reply is part of the delta."""
+    anchor = getattr(agent, "_usage_anchor", None)
+    if not isinstance(anchor, dict) or anchor is not getattr(agent, "_current_response_anchor", None):
+        return
+    if anchor.get("base_count") != len(messages) or not _anchor_matches(messages, anchor):
+        return
+    turn_base = getattr(agent, "_turn_base_usage_anchor", None) is anchor
+    set_usage_anchor(agent, {**anchor, "completion_tokens": 0, "prompt_only": True}, turn_base=turn_base)
 
 
 def restore_usage_anchor(agent: Any, conversation_history: Optional[list[dict[str, Any]]]) -> None:

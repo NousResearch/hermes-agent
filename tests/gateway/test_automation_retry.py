@@ -37,8 +37,8 @@ async def test_coalesced_siblings_survive_lost_ack_and_owner_restart(tmp_path, m
     assert len(rows) == 2 and all(e['delegation_id'] in rows[-1].payload['text'] for e in events)
     # Simulate lost ACK of the committed producer handoff, then real new epoch.
     for event in events:
-        delegation._persist_dispatch(event)
-        delegation._persist_completion(event, {'status': 'completed', 'summary': event['summary']})
+        reopened = authority.persistence.coordination.reopen_admitted_completion(delegation_id=event['delegation_id'])
+        assert reopened is not None and reopened.delegation_id == event['delegation_id']
     runner._completion_deliveries_delivered.clear()
     authority = await initialize_session_authority(runner, profile_id='default', instance_id='after')
     duplicate = deepcopy(events[1])

@@ -7,6 +7,7 @@ Reference limits: an append's compression lock holder is accepted and checked bu
 
 from __future__ import annotations
 
+import json
 from dataclasses import replace
 from typing import Any, Mapping, Sequence
 
@@ -18,7 +19,6 @@ from persistence.workers.compaction import WorkerArchiveResult, WorkerCompaction
 from persistence.workers.executions import WorkerExecutionId
 from persistence.workers.sessions import RowAnnotation, WorkerAppendResult, WorkerMessage
 from persistence.workers.vocabulary import HANDOFF_MESSAGE_FIELDS, SIDECAR_KEYS
-from session_rules.automation import GoalState, HeartbeatState, LoopState
 
 from .._authority import session_runtime
 from ..authority.bindings_lineage import advance_local_target
@@ -32,7 +32,7 @@ _ARCHIVE_OPTIONAL = ("carried_messages", "covered_ids", "unresolved_held", "held
 _PUBLISH_FIELDS = ("child_session_id", "source", "messages", "model", "model_config", "system_prompt", "cwd", "profile_name",
                    "compression_lock_holder", "require_compression_lease", "require_lease_refresh", "lease_ttl_seconds", "watermark", "watermark_ceiling")
 _MARKERS = ("_branched_from", "_delegate_from", "_reset_from")
-_AUTOMATION = (("goal", GoalState), ("heartbeat", HeartbeatState), ("loop", LoopState))
+_AUTOMATION = ("goal", "heartbeat", "loop")
 
 
 def _dict_list(value: Any) -> bool:
@@ -140,20 +140,29 @@ def _check_publication(step: Step, payload: dict[str, Any]) -> dict[str, Any]:
     return config
 
 
+def _automation_status(raw: str) -> tuple[dict[str, Any] | None, str | None]:
+    try:
+        data = json.loads(raw)
+    except (ValueError, TypeError, RecursionError):
+        return None, None
+    if not isinstance(data, dict):
+        return None, None
+    return data, data.get("status") or "active"
+
+
 def _move_automation(meta: dict[str, str], parent: str, child: str) -> None:
-    """Live state moves to the child unless the child has its own (a cleared heartbeat there may be replaced); the parent's copy is marked cleared. Both are written through the state class, so each holds every field of its ``to_json``."""
-    for family, state_type in _AUTOMATION:
+    """Live state moves to the child unless the child has its own (a cleared heartbeat there may be replaced); the parent's copy is marked cleared. The stored payload is kept whole: the child's is the parent's byte for byte, the parent's the same object with ``status`` cleared."""
+    for family in _AUTOMATION:
         old_key, new_key = f"{family}:{parent}", f"{family}:{child}"
         if old_key not in meta:
             continue
-        state = state_type.from_json(meta[old_key])
-        if state.status == "cleared":
+        data, status = _automation_status(meta[old_key])
+        if data is None or status == "cleared":
             continue
-        if new_key in meta and (family != "heartbeat" or state_type.from_json(meta[new_key]).status != "cleared"):
+        if new_key in meta and (family != "heartbeat" or _automation_status(meta[new_key])[1] != "cleared"):
             continue
-        meta[new_key] = state.to_json()
-        state.status = "cleared"
-        meta[old_key] = state.to_json()
+        meta[new_key] = meta[old_key]
+        meta[old_key] = json.dumps(dict(data, status="cleared"))
 
 
 def _publish(step: Step, payload: dict[str, Any]) -> dict[str, Any]:

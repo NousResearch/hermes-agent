@@ -1,5 +1,6 @@
 import type { OnboardingEndedPayload } from '@hermes/shared'
 import { act, cleanup, render, screen } from '@testing-library/react'
+import { batch } from 'nanostores'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { $onboardingPhase } from '@/store/onboarding-phase'
@@ -46,19 +47,27 @@ describe('Skip setup', () => {
     expect(screen.queryByRole('button', { name: 'Skip setup' })).toBeNull()
   })
 
-  // Last in the file: a throwing listener leaves nanostores' shared listener queue undrained.
   it('goes away even when a listener of the ending throws', async () => {
     await onboardingChatOnScreen()
-    $onboardingPhase.listen(phase => {
-      if (phase === 'done') {
+    let shouldThrow = true
+
+    const unlisten = $onboardingPhase.listen(phase => {
+      if (phase === 'done' && shouldThrow) {
+        shouldThrow = false
         throw new Error('listener failed')
       }
     })
 
-    act(() => expect(() => noteOnboardingEnded(ended)).toThrow('listener failed'))
+    try {
+      act(() => expect(() => noteOnboardingEnded(ended)).toThrow('listener failed'))
 
-    expect($onboardingPhase.get()).toBe('done')
-    expect(isOnboardingChat('rt-1')).toBe(false)
-    expect(screen.queryByRole('button', { name: 'Skip setup' })).toBeNull()
+      expect($onboardingPhase.get()).toBe('done')
+      expect(isOnboardingChat('rt-1')).toBe(false)
+      expect(screen.queryByRole('button', { name: 'Skip setup' })).toBeNull()
+    } finally {
+      unlisten()
+      // Drain nanostores' module-level listenerQueue left populated by the thrown listener.
+      batch(() => {})
+    }
   })
 })

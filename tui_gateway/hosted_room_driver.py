@@ -19,6 +19,7 @@ from dataclasses import asdict, dataclass
 from typing import TYPE_CHECKING, Any, ContextManager, Protocol, cast
 
 from gateway import hosted_room_driver as state
+from gateway.hosted_room_discussion import turn_tool_records
 from tui_gateway.hosted_room_lease_keeper import LeaseKeeper
 from persistence.gateway.hosted_rooms import (
     TERMINAL_STATUSES, DriverLease, DriverStateError, HostedPlacement, HostedTaskIdentity, InvalidTaskTransitionError,
@@ -94,6 +95,7 @@ class _RecoveryInspection:
     terminal: _TerminalReceipt | None
     active: bool
     status: str | None
+    history_error: Exception | None = None  # history may hold a reply this probe could not read
 
 
 _NO_INSPECTION = _RecoveryInspection(terminal=None, active=False, status=None)
@@ -257,13 +259,16 @@ class HostedRoomRuntime:
             direct = before["status"] in {"queued", "deferred"}
             if before["status"] == "deferred" and self.confirm_deferred_stop is not None and (
                     not acknowledge or not self.confirm_deferred_stop(identity.room_id, before)):
-                return before
+                # Confirming can settle the turn (a captured answer was published): report that.
+                return state.get_task(self.store, identity, placement=self.placement) if acknowledge else before
             try:
                 result = (state.cancel_task if direct else state.begin_task_cancel)(
                     self.store, identity, placement=self.placement, cancel_id=cancel_id,
                     expected_cancel_generation=before["cancel_generation"], clock=self.clock)
             except (InvalidTaskTransitionError, StaleTaskError):
                 continue  # lost the race with the worker (settled or re-queued); re-route
+            if direct and acknowledge and before["status"] == "deferred":
+                self._withdraw_cancelled(identity, before)
             if not direct and acknowledge:
                 binding = self._binding_for_room(identity.room_id)
                 try:
@@ -284,6 +289,24 @@ class HostedRoomRuntime:
         raise InvalidTaskTransitionError(
             "cancel kept losing races with task transitions "
             f"(last observed state '{final['status']}')")
+
+    def _withdraw_cancelled(self, identity: HostedTaskIdentity, task: Mapping[str, Any]) -> None:
+        """A deferred attempt was dispatched, so its member may still hold its admission queued:
+        cancel it there too (#150885). Best effort: that admission can no longer run either way
+        (its claim check refuses a cancelled attempt), this only stops it lingering in the queue."""
+        binding = self._binding_for_room(identity.room_id)
+        if binding is None or self._remote(task):
+            return  # a member on another gateway holds no queue here; never enter peer recovery for this
+        try:
+            transport, profile, session_id = self._open_session(binding, task)
+            withdraw = getattr(transport, "withdraw", None)
+            if profile is not None and session_id is not None and callable(withdraw):
+                withdraw(**_session_kw(profile, session_id), expected_task_id=identity.task_id,
+                         execution_generation=int(task["execution_generation"]))
+        # health: allow BLE001 -- best effort after the cancel committed: the claim check refuses a cancelled attempt anyway
+        except Exception as exc:
+            logger.warning("Cancelled turn left queued at its member: %s", exc, exc_info=True)
+            self._record_error(f"cancelled turn left queued at its member: {exc}")
 
     def retry_indeterminate(
         self, identity: HostedTaskIdentity, *, execution_generation: int | None = None) -> dict[str, Any]:
@@ -314,6 +337,8 @@ class HostedRoomRuntime:
             self._set_blocked(identity.room_id, True)
             raise InvalidTaskTransitionError(
                 "cannot retry while the original task attempt is still active")
+        if inspection.history_error is not None:
+            raise inspection.history_error  # running the turn again could answer it twice
         return self._requeue(state.requeue_indeterminate_task, task, lease, identity.room_id)
 
     def _retry_deferred(
@@ -322,7 +347,9 @@ class HostedRoomRuntime:
         """Retry a deferred turn without minting a new generation a peer may already have run."""
         room_id = task["identity"].room_id
         if not self._remote(task):
-            return self._requeue(state.requeue_deferred_task, task, lease, room_id)
+            if (settled := self.settle_lost_attempt_for_retry(binding, task)) is not None:
+                return settled
+            return self._requeue(state.requeue_deferred_task, task, self._ensure_lease(binding), room_id)
         # Resolving the peer transport replays this generation under its own idempotency key and
         # raises, leaving the turn deferred, while the peer is unreachable. Once it succeeds the
         # peer owns this generation (the replay may have just started it), so the turn is reopened
@@ -370,20 +397,100 @@ class HostedRoomRuntime:
     def deferred_stop_confirmed(self, room_id: str, task: Mapping[str, Any]) -> bool:
         """Whether a deferred turn of a member on this gateway may be cancelled: always when this
         process serves it. A turn deferred behind another profile's daemon's unconfirmed Stop may
-        still be running there, so that daemon must confirm it is not; unreachable keeps the turn."""
+        still be running there, so that daemon must confirm it is not; unreachable keeps the turn.
+        Either way, a turn a restart lost still heads its member session as an unknown admission
+        that blocks every later turn of that bot, so it is resolved here first (``_stop_outcome``);
+        a captured answer it held is published instead of cancelling the turn."""
         binding = self._binding_for_room(room_id)
         if binding is None:
             return False
-        if not self._served_elsewhere(binding, task):
-            return True
+        elsewhere = self._served_elsewhere(binding, task)
         try:
-            transport, _profile, session_id = self._open_session(binding, task)
+            transport, profile, session_id = self._open_session(binding, task)
             if session_id is None:
-                return transport is not None  # that daemon answered: no room session runs anything
-            return self._interrupt_stopping_task(binding, task)
-        except Exception as exc:  # health: allow BLE001 -- an unreachable daemon keeps the turn deferred
+                # This process: no session, nothing runs. Another daemon: it answered the same.
+                return transport is not None
+            outcome = self._stop_outcome(binding, task)
+            if not elsewhere and not isinstance(outcome, _TerminalReceipt):
+                # Nothing here runs a deferred turn, so Stop may cancel it once its exact attempt is
+                # resolved: a captured answer is published, never cancelled; while the attempt still
+                # heads the member session it blocks the bot's later turns.
+                outcome = self.resolve_lost_attempt(binding, task)
+            elif outcome is True and transport is not None and profile is not None:
+                # The other daemon confirmed nothing runs, but an earlier Discard may have committed
+                # the attempt's captured answer with its reply lost: publish that, never cancel it.
+                outcome = self._terminal_from_history(transport, profile, session_id, task) or True
+        except Exception as exc:  # health: allow BLE001 -- unresolved: the turn stays deferred and Stop retries
             self._record_error(f"stop of deferred task {task['identity'].task_id} is unconfirmed: {exc}")
             return False
+        if isinstance(outcome, _TerminalReceipt):
+            lease = self._ensure_lease(binding)
+            self._resolve_indeterminate(
+                binding, self._fenced(state.reopen_deferred_task, None, task, lease), lease, outcome)
+            return False
+        return outcome is True
+
+    def _attempt_heads_session(self, binding: HostedRoomBinding, task: Mapping[str, Any]) -> bool:
+        """Whether *task*'s exact attempt still heads its member session, lost or running."""
+        transport, profile, session_id = self._open_session(binding, task)
+        if transport is None or profile is None or session_id is None:
+            return False
+        info = transport.info(**_session_kw(profile, session_id))
+        generation = info.get("execution_generation")
+        return (info.get("task_id") == task["identity"].task_id and type(generation) is int
+                and generation == int(task["execution_generation"])
+                and (info.get("status") == "unknown" or _info_active(info)))
+
+    def resolve_lost_attempt(
+        self, binding: HostedRoomBinding, task: Mapping[str, Any]
+    ) -> _TerminalReceipt | bool:
+        """Resolve what a restart left of *task*'s exact attempt in its own member session, before
+        Stop or Retry acts on the deferred turn. Returns the attempt's receipt when it has a captured
+        answer (also when an earlier Discard committed it and only its reply was lost), True when
+        nothing of the attempt heads the session, False while it still does. Errors raise.
+        Owners without Discard (the in-process server RPC) hold no such attempt: True."""
+        if not callable(getattr(self._transport_for(binding, task), "discard", None)):
+            return True
+        transport, profile, session_id = self._open_session(binding, task)
+        if transport is None or profile is None or session_id is None:
+            return True
+        info = transport.info(**_session_kw(profile, session_id))
+        if info.get("status") == "unknown":
+            lost = self._discard_unknown_stop(transport, profile, session_id, task, info)
+            if isinstance(lost, _TerminalReceipt):
+                return lost
+            if lost is not True and self._attempt_heads_session(binding, task):
+                return False
+        receipt = self._terminal_from_history(transport, profile, session_id, task)
+        return receipt if receipt is not None else not self._attempt_heads_session(binding, task)
+
+    def settle_lost_attempt_for_retry(
+        self, binding: HostedRoomBinding, task: Mapping[str, Any]
+    ) -> dict[str, Any] | None:
+        """Before a local deferred turn runs again: a captured answer of its lost attempt settles the
+        turn (returned) instead of a second run. Raises while that attempt cannot be resolved, so
+        Retry never runs an answered turn twice; None when Retry may requeue."""
+        outcome = self.resolve_lost_attempt(binding, task)
+        if outcome is False:
+            raise InvalidTaskTransitionError("the lost attempt is still being resolved; retry shortly")
+        if isinstance(outcome, _TerminalReceipt):
+            lease = self._ensure_lease(binding)
+            return self._resolve_indeterminate(
+                binding, self._fenced(state.reopen_deferred_task, None, task, lease), lease, outcome)
+        return None
+        transport, profile, session_id = self._open_session(binding, task)
+        if transport is None or profile is None or session_id is None:
+            return None
+        info = transport.info(**_session_kw(profile, session_id))
+        if info.get("status") != "unknown":
+            return None
+        lost = self._discard_unknown_stop(transport, profile, session_id, task, info)
+        if isinstance(lost, _TerminalReceipt):
+            return self._resolve_indeterminate(
+                binding, self._fenced(state.reopen_deferred_task, None, task, lease), lease, lost)
+        if lost is not True and self._attempt_heads_session(binding, task):
+            raise InvalidTaskTransitionError("the lost attempt is still being resolved; retry shortly")
+        return None
 
     def _served_elsewhere(self, binding: HostedRoomBinding, task: Mapping[str, Any]) -> bool:
         """Whether another process serves this member, which can go away without taking this one."""
@@ -512,18 +619,20 @@ class HostedRoomRuntime:
     def _stop_outcome(
         self, binding: HostedRoomBinding, task: Mapping[str, Any]) -> bool | _TerminalReceipt:
         transport, profile, session_id = self._open_session(binding, task)
-        if session_id is None:
+        if transport is None or profile is None or session_id is None:
             # A local turn cannot survive without its canonical session, so an authoritative
             # absence is a safe Stop acknowledgement (errors raise); a peer stays uncertain.
             return transport is not None and transport is self.rpc
         info = transport.info(**_session_kw(profile, session_id))
-        if (info.get("status") == "unknown" and task["status"] == "stopping"
+        if (info.get("status") == "unknown" and task["status"] in {"stopping", "deferred"}
                 and callable(getattr(transport, "discard", None))):
             return self._discard_unknown_stop(transport, profile, session_id, task, info)
         if not _info_active(info):
-            # History was checked just before this probe: an inactive exact session cannot
-            # keep executing, and after a restart its process-local task marker is absent.
-            return True
+            # An inactive exact session cannot keep executing, and after a restart its
+            # process-local task marker is absent. A Discard may have committed the attempt's
+            # answer since history was last read: read it again, so that answer is settled rather
+            # than cancelled (a failed read raises, and the Stop stays pending).
+            return self._terminal_from_history(transport, profile, session_id, task) or True
         if not _info_is_active_for(info, task["identity"], require_exact=True):
             return self._interrupt_stale_admission(transport, binding, profile, session_id, info)
         result = transport.interrupt(
@@ -1073,14 +1182,20 @@ class HostedRoomRuntime:
         *, read_history: bool) -> _RecoveryInspection:
         """Probe one resolved session: optional terminal receipt from history, then live info."""
         profile = task["payload"]["target_profile"]
-        receipt = (
-            self._terminal_from_history(transport, profile, session_id, task)
-            if read_history else None)
+        receipt = history_error = None
+        if read_history:
+            try:
+                receipt = self._terminal_from_history(transport, profile, session_id, task)
+            except Exception as exc:  # health: allow BLE001 -- history availability says nothing about the live turn
+                # By type only: exceptions may contain prompt text. A peer repeats this every cycle.
+                logger.debug("task %s recovery history read failed: %s",
+                             task["identity"].task_id, type(exc).__name__)
+                history_error = exc
         info = transport.info(**_session_kw(profile, session_id))
         self._report_pending_action(task, session_id=session_id, info=info)
         return _RecoveryInspection(
             terminal=receipt, active=_info_is_active_for(info, task["identity"]),
-            status=str(info.get("status") or "") or None)
+            status=str(info.get("status") or "") or None, history_error=history_error)
 
     def _inspect_recovery_session(
         self, binding: HostedRoomBinding, task: Mapping[str, Any]) -> _RecoveryInspection:
@@ -1138,8 +1253,10 @@ class HostedRoomRuntime:
             deadline = self.indeterminate_defer_seconds + float(
                 task.get("indeterminate_at") or task.get("updated_at") or task.get("created_at")
                 or self.clock())
+            local_status = None  # this pass's live state of a local run (no resume, no history)
             if is_local and (attempt_key not in inspected or self.clock() >= deadline):
                 inspection = self._inspect_local_recovery_session(task)
+                local_status = inspection.status
                 inspected.add(attempt_key)
                 # The probe can wait on the profile lock longer than the lease lasts.
                 lease = self._ensure_lease(binding)
@@ -1191,12 +1308,37 @@ class HostedRoomRuntime:
                 # deferring it would drop its reply.
                 self._set_blocked(binding.room_id, True)
                 return True
-            deferred = self._fenced(
-                state.defer_indeterminate_task, None, task, lease, reason="member_unavailable")
             inspected.discard(attempt_key)
+            if (not remote and "unknown" in (local_status, inspection.status)
+                    and self._settled_lost_attempt(binding, task)):
+                continue
+            deferred = self._fenced(
+                state.defer_indeterminate_task, None, task, self._ensure_lease(binding),
+                reason="member_unavailable")
             self._publish(binding, deferred)
         self._set_blocked(binding.room_id, False)
         return False
+
+    def _settled_lost_attempt(self, binding: HostedRoomBinding, task: Mapping[str, Any]) -> bool:
+        """Before a turn a restart lost is deferred, resolve its attempt where it still heads its
+        member session as an unknown admission: left there, it blocks every later turn of that bot
+        (and their Stop). True when the resolution committed the attempt's captured answer, which
+        is then settled instead of deferred; a deferred turn keeps its Retry either way."""
+        try:
+            transport, profile, session_id = self._open_session(binding, task)
+            if transport is None or profile is None or session_id is None or not callable(
+                    getattr(transport, "discard", None)):
+                return False
+            info = transport.info(**_session_kw(profile, session_id))
+            lost = (self._discard_unknown_stop(transport, profile, session_id, task, info)
+                    if info.get("status") == "unknown" else False)
+        except Exception as exc:  # health: allow BLE001 -- unresolved: Stop of the deferred turn retries it
+            self._record_error(f"task {task['identity'].task_id} lost run is unresolved: {exc}")
+            return False
+        if not isinstance(lost, _TerminalReceipt):
+            return False
+        self._resolve_indeterminate(binding, task, self._ensure_lease(binding), lost)
+        return True
 
     def _past_execution_deadline(self, task: Mapping[str, Any]) -> bool:
         """Whether the attempt has run past ``turn_timeout_seconds`` since it started. A retried
@@ -1311,10 +1453,14 @@ def discarded_receipt(result: Mapping[str, Any], task: Mapping[str, Any]) -> _Te
 def _bounded_terminal_result(receipt: Mapping[str, Any]) -> dict[str, Any]:
     text, truncated = _truncate_utf8(receipt.get("text", ""), max_bytes=MAX_TERMINAL_TEXT_BYTES)
     error, error_truncated = _truncate_utf8(receipt.get("error", ""), max_bytes=4096)
+    tools = turn_tool_records(receipt.get("tools"))
+    omitted = receipt.get("tools_omitted")
     return {
         "message_id": receipt.get("message_id"), "text": text,
         **({"error": error} if error else {}),
-        **({"truncated": True} if truncated or error_truncated else {})}
+        **({"truncated": True} if truncated or error_truncated else {}),
+        **({"tools": tools} if tools else {}),
+        **({"tools_omitted": omitted} if tools and type(omitted) is int and omitted > 0 else {})}
 
 
 def _find_terminal_receipt(
@@ -1333,7 +1479,8 @@ def _find_terminal_receipt(
         return _TerminalReceipt(
             status=cast(TerminalStatus, status), settlement_id=receipt_id,
             result=_bounded_terminal_result(
-                {"message_id": receipt_id, "text": message.get("content", "")}))
+                {"message_id": receipt_id, "text": message.get("content", ""), "tools": message.get("tools"),
+                 "tools_omitted": message.get("tools_omitted")}))
     return None
 
 

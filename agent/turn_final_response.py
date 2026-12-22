@@ -21,6 +21,7 @@ from agent.turn_empty_response import (
 )
 from agent.turn_stop_gates import apply_stop_gates
 from agent.turn_truncation import partial_result, repetition_copy
+from agent.usage_anchor import release_discarded_reply
 from session_rules.turns import _MERGED_PRIOR_CONTEXT_HEADER, classify_summary_content
 
 _REPETITION_STOPPED = repetition_copy(
@@ -213,6 +214,7 @@ def finish_text_response(
     # empty-response warnings on the final response path.
     agent._mute_post_response = False
     if (_echo := _handoff_echo_action(agent, final_response)) == "retry":
+        release_discarded_reply(agent, messages)
         final_response = None
         return _verdict("continue")
     if _echo == "empty":
@@ -416,6 +418,7 @@ def finish_text_response(
         conversation_history=conversation_history,
         pending_verification_response=_pending_verification_response,
         pending_verification_response_previewed=_pending_verification_response_previewed,
+        effective_task_id=effective_task_id,
     )
     _pending_verification_response = _sg.pending_verification_response
     _pending_verification_response_previewed = _sg.pending_verification_response_previewed

@@ -4,9 +4,9 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { useWheelScrollHoverRest, WHEEL_SCROLL_HOVER_REST_MS } from './use-wheel-scroll-hover-rest'
 
 let viewport: HTMLDivElement
-let content: HTMLDivElement
+let shield: HTMLDivElement
 
-const resting = () => content.hasAttribute('data-wheel-scrolling')
+const resting = () => shield.hasAttribute('data-wheel-scrolling')
 const wheel = (init: WheelEventInit = {}) => viewport.dispatchEvent(new WheelEvent('wheel', init))
 const scroll = () => viewport.dispatchEvent(new Event('scroll'))
 
@@ -15,15 +15,15 @@ const pointer = (type: string, x: number, y: number) =>
 
 function mount(paneVisible = true) {
   return renderHook(() =>
-    useWheelScrollHoverRest({ contentRef: { current: content }, paneVisible, scrollRef: { current: viewport } })
+    useWheelScrollHoverRest({ paneVisible, scrollRef: { current: viewport }, shieldRef: { current: shield } })
   )
 }
 
 beforeEach(() => {
   vi.useFakeTimers()
   viewport = window.document.createElement('div')
-  content = window.document.createElement('div')
-  viewport.append(content)
+  shield = window.document.createElement('div')
+  viewport.append(shield)
 })
 
 afterEach(() => {

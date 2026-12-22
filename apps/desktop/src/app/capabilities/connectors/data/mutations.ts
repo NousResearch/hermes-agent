@@ -1,4 +1,4 @@
-import type { ConnectionAnswer, ConnectorAccountsResult, ConnectorPolicyGetResult } from '@hermes/shared'
+import type { ConnectorAccountsResult, ConnectorPolicyGetResult } from '@hermes/shared'
 import { useCallback, useRef, useState } from 'react'
 
 import type { ProfileScope } from '@/hermes'
@@ -6,20 +6,24 @@ import { translateNow } from '@/i18n'
 import { queryClient } from '@/lib/query-client'
 import { notifyError } from '@/store/notifications'
 
+import type { AccountRow } from '../types'
 import type { SaveResult } from '../use-tools-editor'
 
 import {
   $accountOperations,
   abandonConnect,
   type AccountOperation,
+  accountOperationOwner,
   clearAccountOperation,
   startAccountOperation
 } from './account-operations'
-import { memberDisabledTools, memberRevision, readPolicy } from './join'
+import { accountsFor, memberDisabledTools, memberRevision, readPolicy } from './join'
 import { connectorsAccountsQueryKey, connectorsPolicyQueryKey, invalidateConnectors } from './keys'
 import {
   asConnectorError,
   connectAccountConnectors,
+  connectorAccounts,
+  connectorOwner,
   connectorPolicy,
   type ConnectorRpcError,
   isConnectorReason,
@@ -82,13 +86,15 @@ export function useConnectorToolsSave(
   const onSave = useCallback(
     async (disabled: string[]): Promise<SaveResult> => {
       const expected = tokenFor(written.current, seenRevision)
+      // The save and its conflict re-read stay on the machine the click happened on.
+      const owner = connectorOwner(scope)
 
       if (expected === undefined) {
         return refusedSave(asConnectorError(new Error(translateNow('connectorsPage.dialog.rulesReadOnly'))))
       }
 
       try {
-        const result = await setConnectorPolicy(scope, { connector, disabled_tools: disabled, type: 'tools' }, expected)
+        const result = await setConnectorPolicy(owner, { connector, disabled_tools: disabled, type: 'tools' }, expected)
 
         written.current = remember(seenRevision, result.revision)
       } catch (error) {
@@ -97,7 +103,7 @@ export function useConnectorToolsSave(
         }
 
         try {
-          const policy = readPolicy(await connectorPolicy(scope))
+          const policy = readPolicy(await connectorPolicy(owner))
 
           written.current = remember(seenRevision, memberRevision(policy))
           setTheirs([...memberDisabledTools(policy, connector)])
@@ -131,18 +137,20 @@ export function useConnectorSwitch(scope: ProfileScope): ConnectorSwitch {
   const setEnabled = useCallback(
     async (connector: string, enabled: boolean): Promise<WriteOutcome> => {
       setPending(connector)
+      // The read and the write it guards go to the machine the click happened on, even if the window moves between.
+      const owner = connectorOwner(scope)
 
       try {
         return await attempt(async () => {
           const cached = queryClient.getQueryData<ConnectorPolicyGetResult>(connectorsPolicyQueryKey(scope))
-          const seen = memberRevision(readPolicy(cached ?? (await connectorPolicy(scope))))
+          const seen = memberRevision(readPolicy(cached ?? (await connectorPolicy(owner))))
           const expected = tokenFor(written.current, seen)
 
           if (expected === undefined) {
             throw new Error(translateNow('connectorsPage.dialog.rulesReadOnly'))
           }
 
-          const result = await setConnectorPolicy(scope, { connector, enabled, type: 'connector' }, expected)
+          const result = await setConnectorPolicy(owner, { connector, enabled, type: 'connector' }, expected)
 
           written.current = remember(seen, result.revision)
           invalidateConnectors(scope, 'policy', 'list')
@@ -157,8 +165,59 @@ export function useConnectorSwitch(scope: ProfileScope): ConnectorSwitch {
   return { pending, setEnabled }
 }
 
-export interface AccountDisconnect {
+/**
+ * The account list straight from the backend. A read already in flight may predate the last removal, so it is
+ * cancelled rather than joined; the answer then refreshes the cache. A failed read throws.
+ */
+export async function readFreshAccounts(
+  scope: ProfileScope,
+  fetch: (scope: ProfileScope) => Promise<ConnectorAccountsResult> = connectorAccounts
+): Promise<AccountRow[]> {
+  const key = connectorsAccountsQueryKey(scope)
+  await queryClient.cancelQueries({ queryKey: key })
+  const data = await fetch(scope)
+  queryClient.setQueryData(key, data)
+
+  return data.accounts
+}
+
+/**
+ * The one path every removal takes, one account or all: sign out the accounts the user confirmed, judged
+ * against a fresh read. One already gone counts as done (an earlier try or a lost answer removed it); one
+ * retired, moved to another app, or added since is never touched; an unreadable inventory is a failure.
+ */
+export async function disconnectConfirmed(
+  slug: string,
+  confirmedIds: readonly string[],
+  readInventory: () => Promise<readonly AccountRow[]>,
   disconnect: (connectionId: string) => Promise<WriteOutcome>
+): Promise<WriteOutcome> {
+  let live: Set<string>
+
+  try {
+    live = new Set(accountsFor(await readInventory(), slug).map(row => row.connection_id))
+  } catch (error) {
+    return failed(asConnectorError(error))
+  }
+
+  for (const connectionId of confirmedIds) {
+    if (!live.has(connectionId)) {
+      continue
+    }
+
+    const outcome = await disconnect(connectionId)
+
+    if (!outcome.ok) {
+      return outcome
+    }
+  }
+
+  return { ok: true }
+}
+
+export interface AccountDisconnect {
+  /** `owner`: the route a multi-step removal captured when it started; absent means where the window is now. */
+  disconnect: (connectionId: string, owner?: ProfileScope) => Promise<WriteOutcome>
   pending: boolean
 }
 
@@ -166,12 +225,12 @@ export function useDisconnectAccount(scope: ProfileScope): AccountDisconnect {
   const [pending, setPending] = useState(false)
 
   const disconnect = useCallback(
-    async (connectionId: string): Promise<WriteOutcome> => {
+    async (connectionId: string, owner: ProfileScope = connectorOwner(scope)): Promise<WriteOutcome> => {
       setPending(true)
 
       try {
         return await attempt(async () => {
-          await removeConnectorAccount(scope, connectionId)
+          await removeConnectorAccount(owner, connectionId)
           invalidateConnectors(scope, 'list', 'accounts')
         })
       } finally {
@@ -271,6 +330,8 @@ export function useConnectConnector(scope: ProfileScope): ConnectorConnect {
   const connect = useCallback(
     async (slug: string, options?: ConnectOptions): Promise<ConnectOutcome> => {
       setPending(slug)
+      // The machine and profile this sign-in starts on, fixed before any await: its later calls go there too.
+      const owner = accountOperationOwner(scope)
 
       try {
         const request = {
@@ -279,24 +340,21 @@ export function useConnectConnector(scope: ProfileScope): ConnectorConnect {
           reconnect: options?.reconnect ?? false
         }
 
-        const snapshot = await connectAccountConnectors(scope, [slug], request.reconnect, request)
+        const snapshot = await connectAccountConnectors(owner.route, [slug], request.reconnect, request)
 
         // The start already lists the new or repaired account as pending; the list must not wait for the settle.
         invalidateConnectors(scope, 'accounts')
 
-        return { ok: true, operation: startAccountOperation(scope, [slug], snapshot, request, options?.returnRoute) }
+        return {
+          ok: true,
+          operation: startAccountOperation(scope, [slug], snapshot, request, options?.returnRoute, owner)
+        }
       } catch (error) {
         return { error: asConnectorError(error), ok: false }
       } finally {
         setPending(null)
       }
     },
-    [scope]
-  )
-
-  const respond = useCallback(
-    (opId: string, answer: ConnectionAnswer): Promise<WriteOutcome> =>
-      attempt(() => respondToAccountOperation(scope, opId, answer)),
     [scope]
   )
 
@@ -307,11 +365,16 @@ export function useConnectConnector(scope: ProfileScope): ConnectorConnect {
       abandonConnect(operation?.connectors ?? [])
       clearAccountOperation(opId)
 
-      const outcome = await respond(opId, { settled_by: 'continue' })
+      // The cancel goes to the machine holding the sign-in, wherever the window is now.
+      const outcome = await attempt(() =>
+        respondToAccountOperation(operation?.owner?.route ?? scope, opId, { settled_by: 'continue' })
+      )
 
-      for (const target of operation?.targets ?? []) {
+      // Only a new sign-in's provisional account goes. A reconnect repairs an account the user already has, so
+      // giving up on it (even once its link failed or expired) must leave that account in place.
+      for (const target of operation?.request.reconnect ? [] : (operation?.targets ?? [])) {
         if (target.state !== 'connected' && target.connectionId) {
-          await attempt(() => removeConnectorAccount(scope, target.connectionId))
+          await attempt(() => removeConnectorAccount(operation?.owner?.route ?? scope, target.connectionId))
         }
       }
 
@@ -319,7 +382,7 @@ export function useConnectConnector(scope: ProfileScope): ConnectorConnect {
 
       return outcome
     },
-    [respond, scope]
+    [scope]
   )
 
   return { connect, giveUp, pending }

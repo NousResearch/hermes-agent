@@ -15,7 +15,12 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
 from agent.message_metadata import append_message
-from agent.message_sanitization import close_interrupted_tool_sequence, normalize_provider_tool_call_ids
+from agent.message_sanitization import (
+    close_interrupted_tool_sequence,
+    deterministic_call_id,
+    normalize_provider_tool_call_ids,
+)
+from tools.results import tool_may_have_side_effect
 from session_rules.turns import coalesce_tool_call_id
 from agent.turn_failure_copy import site_copy, stamp_failure
 from hermes_constants import FINISH_REASON_LENGTH
@@ -53,11 +58,19 @@ def _append_tool_error_results(messages, tool_calls, content_for) -> None:
         })
 
 
+def _invalid_json_error(err: str) -> str:
+    return (
+        f"Error: Invalid JSON arguments. {err}. "
+        f"For tools with no required parameters, use an empty object: {{}}. "
+        f"Please retry with valid JSON."
+    )
+
+
 def _route_deferred_call(agent, tc) -> bool:
     """Rewrite a call to a deferred tool by its real name into the ``tool_call`` bridge call, so
     the executor's scope check, schema probe and hooks run on it as on a model-written one."""
     from agent.tool_executor import _canonical_tool_name, _tool_search_scoped_names
-    from tools.tool_search_catalog import TOOL_CALL_NAME
+    from session_rules.recovery import TOOL_CALL_NAME
 
     # A legacy alias (``process``) names a deferred tool too, and hints still spell it that way.
     name = _canonical_tool_name(tc.function.name)
@@ -94,6 +107,52 @@ def _partial_exit(agent, messages, conversation_history, api_call_count, final_r
     }, "truncated", True)
 
 
+def _normalize_tool_args(raw_args: Any) -> str:
+    """Normalize tool-call arguments to a non-empty JSON string; blank/None becomes ``"{}"``."""
+    if isinstance(raw_args, (dict, list)):
+        return json.dumps(raw_args)
+    if raw_args is None:
+        return "{}"
+    text = raw_args if isinstance(raw_args, str) else str(raw_args)
+    return text if text.strip() else "{}"
+
+
+def _fill_missing_call_ids(tool_calls: Any) -> None:
+    """Give each id-less call its deterministic fallback id on the call object itself before
+    uniquification, validation error results, staging, or dispatch."""
+    for index, tc in enumerate(tool_calls):
+        if not coalesce_tool_call_id(tc):
+            tc.id = deterministic_call_id(tc.function.name, _normalize_tool_args(tc.function.arguments), index)
+
+
+def repair_turn_tool_ids(agent, assistant_message, messages, *, initial=False) -> dict | None:
+    """Keep native replay in step with call/result IDs, including post-filter repairs."""
+    tool_calls = assistant_message.tool_calls
+    data = getattr(assistant_message, "provider_data", None)
+    native = isinstance(data, dict) and (data.get("anthropic_content_blocks") or data.get("bedrock_content_blocks"))
+    original = [coalesce_tool_call_id(tc) for tc in tool_calls] if native else []
+    _fill_missing_call_ids(tool_calls)
+    # Uniquify duplicate tool-call ids BEFORE any downstream consumer: the
+    # pre-API sanitizer keeps only the first call/result per id, and the desktop
+    # binds each tool card to its call id. Some providers name every call
+    # "call_0", so an id already used earlier in the session counts as taken.
+    taken = {
+        coalesce_tool_call_id(tc)
+        for msg in messages if msg.get("role") == "assistant"
+        for tc in msg.get("tool_calls") or ()
+    }
+    if initial:
+        agent._uniquify_tool_call_ids(tool_calls, taken=taken)
+    normalize_provider_tool_call_ids(tool_calls)
+    # Normalization can turn a provider id into a digest already used by an
+    # earlier turn. Repair against persisted history again in that namespace.
+    agent._uniquify_tool_call_ids(tool_calls, taken=taken)
+    if original and isinstance(data, dict):
+        from agent.tool_call_batches import sync_native_tool_ids
+        sync_native_tool_ids(data, original, tool_calls)
+    return data if isinstance(data, dict) else None
+
+
 def validate_tool_calls(
     agent: Any, assistant_message: Any, finish_reason: str, *, messages: list[dict[str, Any]],
     conversation_history: Any, api_call_count: int, effective_task_id: Any,
@@ -106,22 +165,14 @@ def validate_tool_calls(
     from agent.conversation_loop import _invalid_tool_name_error_content
 
     tool_calls = assistant_message.tool_calls
-    valid_names = agent.valid_tool_names
+    # The reserved client video_read tool is never offered as a function; only its Responses items produce it.
+    from agent.transports.video_read import VIDEO_READ_TOOL
+    valid_names = {*agent.valid_tool_names, VIDEO_READ_TOOL}
 
     def _verdict(action: str, result: Optional[dict[str, Any]] = None) -> ToolValidationVerdict:
         return ToolValidationVerdict(action=action, result=result, mixed_invalid_batch=_mixed_invalid_batch)
 
-    # Uniquify duplicate tool-call ids BEFORE any downstream consumer: the
-    # pre-API sanitizer keeps only the first call/result per id, and the desktop
-    # binds each tool card to its call id. Some providers name every call
-    # "call_0", so an id already used earlier in the session counts as taken.
-    taken = {
-        coalesce_tool_call_id(tc)
-        for msg in messages if msg.get("role") == "assistant"
-        for tc in msg.get("tool_calls") or ()
-    }
-    agent._uniquify_tool_call_ids(tool_calls, taken=taken)
-    normalize_provider_tool_call_ids(tool_calls)
+    provider_data = repair_turn_tool_ids(agent, assistant_message, messages, initial=True)
 
     # Repair mismatched tool names before validating (model hallucinations).
     repaired_ids = set()
@@ -137,7 +188,7 @@ def validate_tool_calls(
                 tc.function.name = repaired
                 repaired_ids.add(id(tc))
     # Signed-thinking turns replay the native sidecar blocks, not tool_calls: every rename must reach them.
-    if repaired_ids and (provider_data := getattr(assistant_message, "provider_data", None)):
+    if repaired_ids and provider_data:
         from agent.tool_call_batches import replace_native_tool_blocks
         replace_native_tool_blocks(provider_data, {coalesce_tool_call_id(tc): [tc] for tc in tool_calls
                                                    if id(tc) in repaired_ids})
@@ -189,16 +240,15 @@ def validate_tool_calls(
 
     # Validate tool call arguments are valid JSON; empty strings become empty
     # objects (common model quirk).
-    invalid_json_args = []
+    # Keyed by call id (unique after the uniquify above), never by tool name: two calls
+    # may share a name while only one carries broken arguments.
+    invalid_json_args: dict[str, str] = {}
     for tc in tool_calls:
-        args = tc.function.arguments
-        if isinstance(args, (dict, list)):
-            tc.function.arguments = json.dumps(args)
-            continue
-        if args is not None and not isinstance(args, str):
-            tc.function.arguments = args = str(args)
-        if not args or not args.strip():
-            tc.function.arguments = "{}"
+        raw_args = tc.function.arguments
+        was_structured = isinstance(raw_args, (dict, list))
+        args = _normalize_tool_args(raw_args)
+        tc.function.arguments = args
+        if was_structured or args == "{}":
             continue
         try:
             json.loads(args)
@@ -206,16 +256,15 @@ def validate_tool_calls(
             # A mixed-batch invalid-name call never executes (error result later);
             # don't let its broken args trigger the whole-turn JSON retry.
             if not (_mixed_invalid_batch and tc.function.name not in valid_names):
-                invalid_json_args.append((tc.function.name, str(e)))
+                invalid_json_args[coalesce_tool_call_id(tc)] = str(e)
 
     if invalid_json_args:
-        invalid_names = {n for n, _ in invalid_json_args}
+        malformed = [tc for tc in tool_calls if coalesce_tool_call_id(tc) in invalid_json_args]
         # Routers may rewrite finish_reason "length" → "tool_calls", hiding
         # truncation; args not ending in } or ] (stripped) were cut off
         # mid-stream.
         _truncated = any(
-            not (tc.function.arguments or "").rstrip().endswith(("}", "]"))
-            for tc in tool_calls if tc.function.name in invalid_names
+            not (tc.function.arguments or "").rstrip().endswith(("}", "]")) for tc in malformed
         )
         if _truncated:
             agent._vprint(
@@ -235,10 +284,30 @@ def validate_tool_calls(
                 agent, messages, conversation_history, api_call_count, _copy,
             ))
 
-        agent._invalid_json_retries += 1
-        tool_name, error_msg = invalid_json_args[0]
+        tool_name, error_msg = malformed[0].function.name, invalid_json_args[coalesce_tool_call_id(malformed[0])]
         agent._buffer_vprint(f"⚠️  Invalid JSON in tool call arguments for '{tool_name}': {error_msg}")
 
+        # A fully received answer whose well-formed siblings are all no-effect reads keeps
+        # them: dispatch the batch as emitted, so the reads run once and the executor answers
+        # each broken call in place, by its own id, without running it. Any sibling that may
+        # have a side effect keeps the whole-answer retry, so nothing runs from that answer.
+        from agent.inline_tool_executors import is_context_engine_tool, is_memory_provider_tool
+        runnable = [tc for tc in tool_calls
+                    if coalesce_tool_call_id(tc) not in invalid_json_args and tc.function.name in valid_names]
+        if (finish_reason != FINISH_REASON_LENGTH and runnable
+                and not any(
+                    tool_may_have_side_effect(tc.function.name)
+                    or is_context_engine_tool(agent, tc.function.name)
+                    or is_memory_provider_tool(agent, tc.function.name)
+                    for tc in runnable
+                )):
+            agent._invalid_json_retries = 0
+            agent._buffer_vprint(
+                f"⚠️  Not running {len(malformed)} call(s) with invalid JSON; executing {len(runnable)} read(s)"
+            )
+            return _verdict("ok")
+
+        agent._invalid_json_retries += 1
         if agent._invalid_json_retries < 3:
             agent._buffer_vprint(f"🔄 Retrying API call ({agent._invalid_json_retries}/3)...")
             # Don't add anything to messages, just retry the API call
@@ -252,14 +321,10 @@ def validate_tool_calls(
         append_message(messages, agent._build_assistant_message(assistant_message, finish_reason))
 
         def _json_error_result(tc) -> str:
-            if tc.function.name not in invalid_names:
+            err = invalid_json_args.get(coalesce_tool_call_id(tc))
+            if err is None:
                 return "Skipped: other tool call in this response had invalid JSON."
-            err = next(e for n, e in invalid_json_args if n == tc.function.name)
-            return (
-                f"Error: Invalid JSON arguments. {err}. "
-                f"For tools with no required parameters, use an empty object: {{}}. "
-                f"Please retry with valid JSON."
-            )
+            return _invalid_json_error(err)
 
         _append_tool_error_results(messages, tool_calls, _json_error_result)
         return _verdict("continue")

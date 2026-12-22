@@ -11,7 +11,15 @@ import type { RosterRow } from './types'
 
 vi.mock('./data', () => ({ botSelectionKey: (bot: RosterRow) => bot.name }))
 
-import { $screenState, beginScreenStatusRequest, screenStateFor, setScreenLease, setScreenStatus } from './screen-state'
+import {
+  $screenState,
+  beginScreenStatusRequest,
+  isCurrentScreenStatusRequest,
+  screenStateFor,
+  setScreenLease,
+  setScreenStatus,
+  setScreenUnavailable
+} from './screen-state'
 
 const bot: RosterRow = { name: 'ops' }
 
@@ -81,5 +89,25 @@ describe('status request ordering', () => {
     setScreenStatus(bot, statusWith(agent))
     setScreenStatus(bot, { ...statusWith(agent), running: false }, inFlight)
     expect(screenStateFor($screenState.get(), bot)?.status?.running).toBe(true)
+  })
+
+  it('fences setScreenUnavailable and tracks whether a status request is still current', () => {
+    const stale = beginScreenStatusRequest(bot)
+    expect(isCurrentScreenStatusRequest(bot, stale)).toBe(true)
+
+    setScreenStatus(bot, statusWith(agent))
+    expect(isCurrentScreenStatusRequest(bot, stale)).toBe(false)
+
+    setScreenUnavailable(bot, stale)
+    expect(screenStateFor($screenState.get(), bot)?.unavailable).toBeUndefined()
+    expect(screenStateFor($screenState.get(), bot)?.status?.running).toBe(true)
+
+    const current = beginScreenStatusRequest(bot)
+    setScreenUnavailable(bot)
+    expect(isCurrentScreenStatusRequest(bot, current)).toBe(false)
+    expect(screenStateFor($screenState.get(), bot)?.unavailable).toBe(true)
+
+    setScreenStatus(bot, statusWith(agent), current)
+    expect(screenStateFor($screenState.get(), bot)?.unavailable).toBe(true)
   })
 })

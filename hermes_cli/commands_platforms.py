@@ -175,8 +175,9 @@ def _prioritize_telegram_menu_candidates(
             "configured": configured_rank.get(raw_name, configured_rank.get(final_name)),
             "default": default_rank.get(final_name) if source == "core" else None}
         for tier, table in enumerate(tiers):
-            if indexes[table] is not None:
-                return (tier, indexes[table], stable_index)
+            idx_val = indexes[table]
+            if idx_val is not None:
+                return (tier, idx_val, stable_index)
         return (len(tiers), 0, stable_index)
 
     return [c for _i, c in sorted(enumerate(candidates), key=lambda item: _rank(*item))]
@@ -269,7 +270,7 @@ def _collect_gateway_skill_entries(
                     out.append((name, _truncate_desc(desc, desc_limit), cmd_key, name))
         except Exception:
             pass
-        return _clamp_command_names(out, reserved_names)
+        return [(r[0], r[1], r[2], r[3]) for r in _clamp_command_names(out, reserved_names)]
 
     def _plugin_rows():
         from hermes_cli.plugins import get_plugin_commands
@@ -311,8 +312,13 @@ def telegram_menu_commands(max_commands: int = 100) -> tuple[list[tuple[str, str
     ``platforms.telegram.extra.command_menu.priority`` — applied *before* the cap, so a
     prioritized dynamic command can displace an unprioritized core command."""
     core_commands = list(telegram_bot_commands(include_plugins=False))
+    # Built-in aliases dispatch before bundles even though the menu lists only canonical names.
+    reserved = {n for n, _ in core_commands}
+    reserved.update(_sanitize_telegram_name(n) for n in RETIRED_COMMANDS)
+    reserved.update(_sanitize_telegram_name(alias) for cmd in COMMAND_REGISTRY
+                    if not cmd.cli_only or cmd.gateway_config_gate for alias in cmd.aliases)
     entries, hidden_count = _collect_gateway_skill_entries(
-        platform="telegram", max_slots=None, reserved_names={n for n, _ in core_commands},
+        platform="telegram", max_slots=None, reserved_names=reserved,
         desc_limit=40, sanitize_name=_sanitize_telegram_name)
     candidates = [(name, desc, "core", name) for name, desc in core_commands]
     candidates += [(name, desc, "skill" if cmd_key else "plugin", raw)

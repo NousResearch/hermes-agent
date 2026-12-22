@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { waitFor } from '@testing-library/react'
 import { atom } from 'nanostores'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -7,14 +8,16 @@ import { $sidebarAgentsGrouped, setSidebarAgentsGrouped } from '@/store/layout'
 import { $activeGatewayProfile, $profiles, $profileScope, ALL_PROFILES, setShowAllProfiles } from '@/store/profile'
 import { $currentCwd, $selectedStoredSessionId, $sessions, applyConfiguredDefaultProjectDir } from '@/store/session'
 import { deferred } from '@/test/deferred'
-import type { ProjectInfo } from '@/types/hermes'
+import type { ProjectInfo, SessionInfo } from '@/types/hermes'
 
+import { $confirmRequest, runConfirm, settleConfirm } from './confirm'
 import { $projectScope, ALL_PROJECTS, exitProjectScope } from './project-scope'
 import {
   $activeProjectId,
   $projects,
   $projectsRpcAvailable,
   $projectTree,
+  $reposScanning,
   addProjectFolder,
   addProjectFolders,
   applyRenamedSessionTitle,
@@ -85,6 +88,7 @@ const selectDesktopPaths = vi.mocked(fs.selectDesktopPaths)
 
 const gw = await import('@/store/gateway')
 const activeGateway = vi.mocked(gw.activeGateway)
+const activeGatewayConnectionId = vi.mocked(gw.activeGatewayConnectionId)
 const gatewayAtom = gw.$gateway
 
 const git = await import('@/lib/desktop-git')
@@ -92,8 +96,16 @@ const desktopGit = vi.mocked(git.desktopGit)
 
 const hermes = await import('@/hermes')
 const getHermesConfig = vi.mocked(hermes.getHermesConfig)
+const hermesApi = vi.mocked(hermes.hermesApi)
 const notifications = await import('@/store/notifications')
 const notify = vi.mocked(notifications.notify)
+
+// Describes that never set these would otherwise inherit a value a shuffled
+// earlier test left behind (a relayed connection id, remote mode).
+beforeEach(() => {
+  activeGatewayConnectionId.mockReturnValue(null)
+  isDesktopFsRemoteMode.mockReturnValue(false)
+})
 
 describe('project scope', () => {
   beforeEach(() => {
@@ -268,6 +280,15 @@ describe('resolveNewSessionCwd', () => {
     expect(resolveNewSessionCwd()).toBe('')
   })
 
+  it('starts a chat in Home even when scoped into a project', () => {
+    $projectTree.set([{ id: 'p_app1', label: 'app1', path: '/work/app1', repos: [] } as never])
+    enterProject('p_app1')
+
+    expect(resolveNewSessionCwd()).toBe('/home/user/configured')
+    applyConfiguredDefaultProjectDir(null)
+    expect(resolveNewSessionCwd()).toBe('')
+  })
+
   it('still falls back to the configured default outside Home', () => {
     expect(resolveNewSessionCwd()).toBe('/home/user/configured')
   })
@@ -393,6 +414,167 @@ describe('projectNameForCwd', () => {
   })
 })
 
+// Filing a chat into a project is metadata-only: its cwd stays where it was, and
+// the tree still lists that cwd as one of the project's repo lanes. The matchers
+// must not turn such a lane into a folder the project owns (#164194). The tree
+// node's own `folders` is the only input: `$projects` stays empty here, as it does
+// in the default sidebar at startup.
+describe('project ownership of a cwd (#164194)', () => {
+  const lane = (path: string, groups: SidebarProjectTree['repos'][number]['groups'] = []) => ({
+    groups,
+    id: path,
+    label: path.split('/').pop() ?? path,
+    path,
+    sessionCount: 1
+  })
+
+  const treeNode = (
+    over: Partial<SidebarProjectTree> & Pick<SidebarProjectTree, 'id' | 'label'>
+  ): SidebarProjectTree => ({
+    path: null,
+    repos: [],
+    sessionCount: 0,
+    ...over
+  })
+
+  beforeEach(() => {
+    $projects.set([])
+    $projectTree.set([])
+  })
+
+  afterEach(() => {
+    $projectTree.set([])
+  })
+
+  it('does not claim the cwd of a chat filed into the project from outside its folders', () => {
+    $projectTree.set([
+      treeNode({
+        folders: ['/repos/shop'],
+        id: 'p_shop',
+        label: 'Shop',
+        path: '/repos/shop',
+        repos: [lane('/home/me'), lane('/repos/shop')]
+      })
+    ])
+
+    expect(projectNameForCwd('/home/me')).toBeNull()
+    expect(projectIdForCwd('/home/me')).toBeNull()
+    expect(projectNameForCwd('/home/me/notes')).toBeNull()
+    expect(projectIdForCwd('/home/me/notes')).toBeNull()
+    // The project's own folder still resolves.
+    expect(projectNameForCwd('/repos/shop/src')).toBe('Shop')
+    expect(projectIdForCwd('/repos/shop/src')).toBe('p_shop')
+  })
+
+  it('leaves a folder shared by filed chats of several projects unowned instead of naming the first one scanned', () => {
+    $projectTree.set(
+      ['Alpha', 'Beta', 'Gamma'].map(label =>
+        treeNode({
+          folders: [`/repos/${label.toLowerCase()}`],
+          id: `p_${label.toLowerCase()}`,
+          label,
+          path: `/repos/${label.toLowerCase()}`,
+          repos: [lane('/home/me/workspace')]
+        })
+      )
+    )
+
+    expect(projectNameForCwd('/home/me/workspace')).toBeNull()
+    expect(projectIdForCwd('/home/me/workspace')).toBeNull()
+  })
+
+  it('still owns secondary declared folders and the linked worktrees of repos inside its folders', () => {
+    $projectTree.set([
+      treeNode({
+        folders: ['/repos/mono', '/repos/mono-docs'],
+        id: 'p_mono',
+        label: 'Monorepo',
+        path: '/repos/mono',
+        repos: [
+          lane('/repos/mono', [
+            { id: 'main', isMain: true, label: 'main', path: '/repos/mono', sessions: [] },
+            { id: 'feature', label: 'feature', path: '/elsewhere/mono-feature', sessions: [] }
+          ]),
+          lane('/repos/mono-docs')
+        ]
+      })
+    ])
+
+    expect(projectNameForCwd('/repos/mono-docs/guide')).toBe('Monorepo')
+    expect(projectIdForCwd('/repos/mono-docs/guide')).toBe('p_mono')
+    expect(projectNameForCwd('/elsewhere/mono-feature/src')).toBe('Monorepo')
+    expect(projectIdForCwd('/elsewhere/mono-feature/src')).toBe('p_mono')
+  })
+
+  it('owns only the declared folder when it sits inside a larger repo, like the backend', () => {
+    // The tree seeds the repo root above a declared folder as a lane; its sibling
+    // folders belong to no project (projects_db.project_for_path agrees).
+    $projectTree.set([
+      treeNode({
+        folders: ['/repos/mono/packages/app'],
+        id: 'p_app',
+        label: 'App',
+        path: '/repos/mono/packages/app',
+        repos: [lane('/repos/mono')]
+      })
+    ])
+
+    expect(projectIdForCwd('/repos/mono/packages/app/src')).toBe('p_app')
+    expect(projectNameForCwd('/repos/mono/packages/tools')).toBeNull()
+    expect(projectIdForCwd('/repos/mono/packages/tools')).toBeNull()
+  })
+
+  it('owns nothing when the project declares no folders but has chats filed from outside', () => {
+    // An empty `folders` list is not a missing one: the backend sends `[]` for a
+    // project with no folders, so its filed lanes must not count.
+    $projectTree.set([treeNode({ folders: [], id: 'p_notes', label: 'Notes', repos: [lane('/home/me')] })])
+
+    expect(projectNameForCwd('/home/me')).toBeNull()
+    expect(projectIdForCwd('/home/me')).toBeNull()
+  })
+
+  it('keeps every tree path for a node that carries no folders (auto project or older backend)', () => {
+    $projectTree.set([
+      treeNode({ id: 'p_old', label: 'Older backend', path: '/repos/old', repos: [lane('/srv/shared')] }),
+      treeNode({ id: '/srv/auto', isAuto: true, label: 'auto', path: '/srv/auto', repos: [lane('/srv/auto')] })
+    ])
+
+    expect(projectNameForCwd('/srv/shared')).toBe('Older backend')
+    expect(projectIdForCwd('/srv/shared')).toBe('p_old')
+    expect(projectIdForCwd('/srv/auto/src')).toBe('/srv/auto')
+  })
+
+  it('matches an NFD spelling of an NFC-declared folder, and its lanes, like the sidebar', () => {
+    const nfc = '/work/caf\u00e9'
+    const nfd = '/work/cafe\u0301'
+    $projectTree.set([
+      treeNode({ folders: [nfc], id: 'p_cafe', label: 'Cafe', path: nfc, repos: [lane(`${nfd}/app`)] })
+    ])
+
+    for (const cwd of [nfd, `${nfd}/src`, `${nfd}/app/lib`]) {
+      expect(projectIdForCwd(cwd)).toBe('p_cafe')
+      expect(projectNameForCwd(cwd)).toBe('Cafe')
+    }
+  })
+
+  it('lets a nested project folder beat a parent project lane filed from inside it', () => {
+    $projectTree.set([
+      treeNode({
+        folders: ['/root'],
+        id: 'p_parent',
+        label: 'Parent',
+        path: '/root',
+        repos: [lane('/root/child/deep')]
+      }),
+      treeNode({ folders: ['/root/child'], id: 'p_child', label: 'Child', path: '/root/child' })
+    ])
+
+    expect(projectIdForCwd('/root/child/deep')).toBe('p_child')
+    expect(projectNameForCwd('/root/child/deep/x')).toBe('Child')
+    expect(projectNameForCwd('/root/other')).toBe('Parent')
+  })
+})
+
 describe('startWorkInRepo remote capability gate (#81724)', () => {
   it('names the stale-backend remedy when a remote gateway lacks the worktree route', async () => {
     isDesktopFsRemoteMode.mockReturnValue(true)
@@ -420,6 +602,38 @@ describe('startWorkInRepo remote capability gate (#81724)', () => {
   })
 })
 
+describe('startWorkInRepo on a nearly full disk', () => {
+  it('asks the same question for the Electron and REST refusals and "Create anyway" retries with ignoreDiskSpace', async () => {
+    const detail = { code: 'worktree_low_disk', path: '/srv/repo', free_bytes: 1024 ** 3, need_bytes: 3 * 1024 ** 3 }
+
+    const refusals = [
+      `Error invoking remote method 'hermes:git:worktreeAdd': Error: worktree_low_disk: ${JSON.stringify(detail)}`,
+      `Error invoking remote method 'hermes:api': Error: 507: ${JSON.stringify({ detail: { ...detail, message: 'low' } })}`
+    ]
+
+    for (const refusal of refusals) {
+      const worktreeAdd = vi.fn(async (_repo: string, options?: { ignoreDiskSpace?: boolean }) => {
+        if (!options?.ignoreDiskSpace) {
+          throw new Error(refusal)
+        }
+
+        return { branch: 'x', path: '/srv/repo/.worktrees/x', repoRoot: '/srv/repo' }
+      })
+
+      desktopGit.mockReturnValue({ worktreeAdd } as never)
+      const pending = startWorkInRepo('/srv/repo', { branch: 'x', name: 'x' })
+      await waitFor(() => expect($confirmRequest.get()?.title).toBe('sidebar.projects.lowDiskTitle'))
+      const request = $confirmRequest.get()!
+      expect(request.details?.map(row => row.value)).toEqual(['1.0 GB', '3.0 GB', '/srv/repo'])
+      await runConfirm(request)
+      settleConfirm(true, request)
+
+      await expect(pending).resolves.toEqual({ branch: 'x', path: '/srv/repo/.worktrees/x' })
+      expect(worktreeAdd).toHaveBeenLastCalledWith('/srv/repo', { branch: 'x', ignoreDiskSpace: true, name: 'x' })
+    }
+  })
+})
+
 describe('pickProjectFolder', () => {
   beforeEach(() => {
     vi.clearAllMocks()
@@ -443,6 +657,32 @@ describe('pickProjectFolder', () => {
     selectDesktopPaths.mockResolvedValue([])
 
     await expect(pickProjectFolder()).resolves.toBeNull()
+  })
+
+  it("a superseded pick's late starting folder settles it empty instead of opening over the newer pick", async () => {
+    const slow = deferred<{ branch: string; cwd: string }>()
+    const b = { connectionId: 'box-b', profile: 'default' }
+    const c = { connectionId: 'box-c', profile: 'default' }
+    desktopDefaultCwd.mockImplementation(async scope =>
+      scope?.owner?.connectionId === 'box-b' ? slow.promise : { branch: 'main', cwd: '/c/home' }
+    )
+    const pickC = deferred<string[]>()
+    selectDesktopPaths.mockImplementation(() => pickC.promise)
+
+    const first = pickProjectFolder(b)
+    const second = pickProjectFolder(c)
+    await waitFor(() => expect(selectDesktopPaths).toHaveBeenCalledTimes(1))
+
+    slow.resolve({ branch: 'main', cwd: '/b/home' })
+    await expect(first).resolves.toBeNull()
+    expect(selectDesktopPaths).toHaveBeenCalledTimes(1)
+    expect(selectDesktopPaths).toHaveBeenCalledWith(
+      { defaultPath: '/c/home', directories: true, multiple: false },
+      { owner: { connectionId: 'box-c', profile: 'default' } }
+    )
+
+    pickC.resolve(['/c/home/repo'])
+    await expect(second).resolves.toBe('/c/home/repo')
   })
 })
 
@@ -807,6 +1047,7 @@ describe('repository discovery policy', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     $activeGatewayProfile.set('default')
+    activeGatewayConnectionId.mockReturnValue(null)
     isDesktopFsRemoteMode.mockReturnValue(false)
   })
 
@@ -882,10 +1123,107 @@ describe('repository discovery policy', () => {
     })
   })
 
-  it('does not scan the local filesystem for remote connections but still refreshes the project tree', async () => {
+  it('scans server repositories via /api/chat/workspaces?scan=1 in remote/browser mode and refreshes the project tree', async () => {
     isDesktopFsRemoteMode.mockReturnValue(true)
     const scanRepos = vi.fn()
     desktopGit.mockReturnValue({ scanRepos } as never)
+    hermesApi.mockResolvedValueOnce({
+      home: '/srv',
+      repos: [{ label: 'scanned-app', last_active: 0, root: '/srv/scanned-app', sessions: 0 }],
+      scan_enabled: true
+    })
+
+    const request = vi.fn(async (method: string) =>
+      method === 'projects.tree'
+        ? {
+            active_id: null,
+            projects: [
+              {
+                id: '/srv/scanned-app',
+                isAuto: true,
+                label: 'scanned-app',
+                path: '/srv/scanned-app',
+                repos: [],
+                sessionCount: 0
+              }
+            ],
+            scoped_session_ids: []
+          }
+        : { accepted: false, repos: [] }
+    )
+
+    gatewayWith(request)
+    $projectTree.set([
+      { id: 'seed', label: 'seed', path: null, repos: [], sessionCount: 0 } satisfies SidebarProjectTree
+    ])
+
+    await scanAndRecordRepos(true)
+
+    expect(scanRepos).not.toHaveBeenCalled()
+    expect(getHermesConfig).not.toHaveBeenCalled()
+    expect(hermesApi).toHaveBeenCalledWith({
+      path: '/api/chat/workspaces?scan=1',
+      profile: 'default'
+    })
+    expect(request).not.toHaveBeenCalledWith('projects.discover_repos', expect.anything())
+    expect(request).toHaveBeenCalledWith(
+      'projects.tree',
+      expect.objectContaining({ preview_limit: expect.any(Number), profile: 'default' })
+    )
+    expect($projectTree.get().map(project => project.id)).toEqual(['/srv/scanned-app'])
+  })
+
+  it('deduplicates non-forced remote scans per profile and rescans on force or profile switch', async () => {
+    isDesktopFsRemoteMode.mockReturnValue(true)
+    hermesApi.mockResolvedValue({ home: '/srv', repos: [], scan_enabled: true })
+    const request = vi.fn(async () => ({ active_id: null, projects: [], scoped_session_ids: [] }))
+    gatewayWith(request)
+
+    await scanAndRecordRepos()
+    await scanAndRecordRepos()
+    expect(hermesApi).toHaveBeenCalledTimes(1)
+
+    await scanAndRecordRepos(true)
+    expect(hermesApi).toHaveBeenCalledTimes(2)
+
+    $activeGatewayProfile.set('coder')
+    await scanAndRecordRepos()
+    expect(hermesApi).toHaveBeenCalledTimes(3)
+    expect(hermesApi).toHaveBeenLastCalledWith({
+      path: '/api/chat/workspaces?scan=1',
+      profile: 'coder'
+    })
+  })
+
+  it('keeps scan progress visible while another profile on the same gateway is still scanning', async () => {
+    isDesktopFsRemoteMode.mockReturnValue(true)
+    type Scan = { home: string; repos: never[]; scan_enabled: boolean }
+    const launchScan = deferred<Scan>()
+    const coderScan = deferred<Scan>()
+    hermesApi.mockReturnValueOnce(launchScan.promise).mockReturnValueOnce(coderScan.promise)
+    gatewayWith(vi.fn(async () => ({ active_id: null, projects: [], scoped_session_ids: [] })))
+
+    $activeGatewayProfile.set('launch')
+    const launch = scanAndRecordRepos()
+    await waitFor(() => expect(hermesApi).toHaveBeenCalledTimes(1))
+    $activeGatewayProfile.set('coder')
+    const coder = scanAndRecordRepos()
+    await waitFor(() => expect(hermesApi).toHaveBeenCalledTimes(2))
+
+    launchScan.resolve({ home: '/srv', repos: [], scan_enabled: true })
+    await launch
+    expect($reposScanning.get()).toBe(true)
+
+    coderScan.resolve({ home: '/srv', repos: [], scan_enabled: true })
+    await coder
+    expect($reposScanning.get()).toBe(false)
+  })
+
+  it('falls back to projects.discover_repos on older gateways lacking /api/chat/workspaces (404)', async () => {
+    isDesktopFsRemoteMode.mockReturnValue(true)
+    const scanRepos = vi.fn()
+    desktopGit.mockReturnValue({ scanRepos } as never)
+    hermesApi.mockRejectedValueOnce(new Error('404: {"detail":"No such API endpoint: /api/chat/workspaces"}'))
 
     const request = vi.fn(async (method: string) =>
       method === 'projects.tree'
@@ -902,21 +1240,28 @@ describe('repository discovery policy', () => {
 
     expect(scanRepos).not.toHaveBeenCalled()
     expect(getHermesConfig).not.toHaveBeenCalled()
-    // The desktop can't crawl the remote host's filesystem, so it asks the
-    // host to scan its own discovery roots (`projects.discover_repos` with
-    // `scan: true`) — repos with zero Hermes sessions must still surface —
-    // then refreshes the tree to pick up the merged list. Regression for
-    // #81723: the sidebar used to go silent in remote mode and never
-    // refresh again.
     expect(request).toHaveBeenCalledWith('projects.discover_repos', { profile: 'default', scan: true })
     expect(request).toHaveBeenCalledWith(
       'projects.tree',
       expect.objectContaining({ preview_limit: expect.any(Number), profile: 'default' })
     )
-    // A successful scan refreshes the tree (here to the empty list the mock
-    // tree returns), so a later discover-repos call replaces it instead of
-    // keeping the stale seed.
     expect($projectTree.get()).toEqual([])
+  })
+
+  it('preserves the cached project tree when /api/chat/workspaces fails with a non-404 error', async () => {
+    isDesktopFsRemoteMode.mockReturnValue(true)
+    hermesApi.mockRejectedValueOnce(new Error('500: Internal Server Error'))
+    const request = vi.fn(async () => ({ active_id: null, projects: [], scoped_session_ids: [] }))
+    gatewayWith(request)
+    $projectTree.set([
+      { id: 'seed', label: 'seed', path: null, repos: [], sessionCount: 0 } satisfies SidebarProjectTree
+    ])
+
+    await scanAndRecordRepos(true)
+
+    expect(request).not.toHaveBeenCalledWith('projects.discover_repos', expect.anything())
+    expect(request).not.toHaveBeenCalledWith('projects.tree', expect.anything())
+    expect($projectTree.get()).toEqual([{ id: 'seed', label: 'seed', path: null, repos: [], sessionCount: 0 }])
   })
 
   it('surfaces a reject from remote discover_repos without clearing the sidebar', async () => {
@@ -924,6 +1269,7 @@ describe('repository discovery policy', () => {
     // keep its last known list and flag the failure, not go silently blank.
     isDesktopFsRemoteMode.mockReturnValue(true)
     desktopGit.mockReturnValue({ scanRepos: vi.fn() } as never)
+    hermesApi.mockRejectedValueOnce(new Error('404: {"detail":"No such API endpoint: /api/chat/workspaces"}'))
 
     const request = vi.fn(async (method: string) => {
       if (method === 'projects.discover_repos') {
@@ -959,6 +1305,7 @@ describe('repository discovery policy', () => {
     // the silent, empty sidebar of #81723.
     isDesktopFsRemoteMode.mockReturnValue(true)
     desktopGit.mockReturnValue({ scanRepos: vi.fn() } as never)
+    hermesApi.mockRejectedValueOnce(new Error('404: {"detail":"No such API endpoint: /api/chat/workspaces"}'))
 
     const request = vi.fn(async (method: string) =>
       method === 'projects.tree' ? { active_id: null, projects: [], scoped_session_ids: [] } : { accepted: false }
@@ -976,6 +1323,119 @@ describe('repository discovery policy', () => {
       expect.objectContaining({ preview_limit: expect.any(Number) })
     )
     expect($projectTree.get()).toEqual([{ id: 'seed', label: 'seed', path: null, repos: [], sessionCount: 0 }])
+  })
+
+  it('routes remote workspace scan through the active relayed connection and drops late replies after a profile switch', async () => {
+    isDesktopFsRemoteMode.mockReturnValue(true)
+    activeGatewayConnectionId.mockReturnValue('gw-east')
+    $activeGatewayProfile.set('launch')
+    $projectTree.set([])
+
+    const apiSpy = vi.fn()
+    const { promise: pendingScan, resolve: resolveScan } = deferred<{
+      home: string
+      repos: { label: string; root: string }[]
+      scan_enabled: boolean
+    }>()
+    apiSpy.mockReturnValueOnce(pendingScan)
+    const originalDesktop = (window as { hermesDesktop?: unknown }).hermesDesktop
+    ;(window as { hermesDesktop?: unknown }).hermesDesktop = { api: apiSpy }
+
+    const request = vi.fn(async () => ({
+      active_id: null,
+      projects: [{ id: '/srv/late', isAuto: true, label: 'late', path: '/srv/late', repos: [], sessionCount: 0 }],
+      scoped_session_ids: []
+    }))
+    gatewayWith(request)
+
+    try {
+      const running = scanAndRecordRepos(true)
+      await waitFor(() => expect(apiSpy).toHaveBeenCalledTimes(1))
+      expect(apiSpy).toHaveBeenCalledWith({
+        connectionId: 'gw-east',
+        path: '/api/chat/workspaces?scan=1',
+        priority: 'foreground',
+        profile: 'launch'
+      })
+
+      $activeGatewayProfile.set('coder')
+      resolveScan({ home: '/srv', repos: [{ label: 'late', root: '/srv/late' }], scan_enabled: true })
+      await running
+
+      expect(request).not.toHaveBeenCalledWith('projects.tree', expect.anything())
+      expect($projectTree.get()).toEqual([])
+    } finally {
+      ;(window as { hermesDesktop?: unknown }).hermesDesktop = originalDesktop
+    }
+  })
+
+  it('refreshes the project tree when host discovery reports scan_enabled=false', async () => {
+    isDesktopFsRemoteMode.mockReturnValue(true)
+    hermesApi.mockResolvedValueOnce({
+      home: '/srv',
+      repos: [{ label: 'session-repo', last_active: 10, root: '/srv/session-repo', sessions: 1 }],
+      scan_enabled: false
+    })
+    const request = vi.fn(async () => ({
+      active_id: null,
+      projects: [
+        {
+          id: '/srv/session-repo',
+          isAuto: true,
+          label: 'session-repo',
+          path: '/srv/session-repo',
+          repos: [],
+          sessionCount: 1
+        }
+      ],
+      scoped_session_ids: []
+    }))
+    gatewayWith(request)
+
+    await scanAndRecordRepos(true)
+
+    expect(request).toHaveBeenCalledWith(
+      'projects.tree',
+      expect.objectContaining({ preview_limit: expect.any(Number), profile: 'default' })
+    )
+    expect($projectTree.get().map(project => project.id)).toEqual(['/srv/session-repo'])
+  })
+
+  it('keeps a newer local scan deduplicated when an older superseded scan finishes', async () => {
+    gatewayWith(
+      vi.fn(async (method: string) =>
+        method === 'projects.tree'
+          ? { active_id: null, projects: [], scoped_session_ids: [] }
+          : { accepted: true, repos: [] }
+      )
+    )
+    getHermesConfig.mockResolvedValue({
+      desktop: { repo_scan_enabled: true, repo_scan_exclude_paths: [], repo_scan_roots: ['/work'] }
+    })
+    type Repos = Array<{ label: string; root: string }>
+    const older = deferred<Repos>()
+    const newer = deferred<Repos>()
+    const scanRepos = vi
+      .fn()
+      .mockReturnValueOnce(older.promise)
+      .mockReturnValueOnce(newer.promise)
+      .mockResolvedValue([])
+    desktopGit.mockReturnValue({ scanRepos } as never)
+
+    const olderRun = scanAndRecordRepos()
+    await waitFor(() => expect(scanRepos).toHaveBeenCalledTimes(1))
+    const newerRun = scanAndRecordRepos(true)
+    await waitFor(() => expect(scanRepos).toHaveBeenCalledTimes(2))
+
+    older.resolve([])
+    await olderRun
+    await scanAndRecordRepos()
+    expect(scanRepos).toHaveBeenCalledTimes(2)
+    expect($reposScanning.get()).toBe(true)
+
+    newer.resolve([])
+    await newerRun
+    expect($reposScanning.get()).toBe(false)
   })
 
   it('records repos under the profile the scan started with, not one focused mid-scan', async () => {
@@ -1293,5 +1753,65 @@ describe('tombstone pruning', () => {
     await refreshProjectTree()
 
     expect($removedSessionIds.get().has('sess-1')).toBe(false)
+  })
+
+  it('drops a removed chat from its own agent’s cached Portal pages when the tombstone is pruned, so it never flashes back (HADESK-744)', async () => {
+    const { $portalProjectSessions, portalProjectCacheKey } = await import('./portal-projects')
+    const key = portalProjectCacheKey({ connectionId: null, profile: 'default' }, 'p_atlas')
+    const twinKey = portalProjectCacheKey({ connectionId: 'lab', profile: 'default' }, 'p_lab')
+    const workKey = portalProjectCacheKey({ connectionId: null, profile: 'work' }, 'p_work')
+    const row = (id: string, connection_id?: string) =>
+      ({ connection_id, id, profile: 'default', started_at: 1, title: id }) as SessionInfo
+    const page = (rows: SessionInfo[]) => ({
+      failed: false,
+      loading: false,
+      sessionCount: rows.length,
+      sessionIds: rows.map(item => item.id),
+      sessions: rows
+    })
+
+    // An expanded project page cached the chat before the user archived it; another machine's agent
+    // holds a different chat under the same id.
+    $portalProjectSessions.set({
+      [key]: page([row('sess-1'), row('sess-2')]),
+      [workKey]: page([{ ...row('sess-3'), profile: 'work' }]),
+      [twinKey]: page([row('sess-1', 'lab')])
+    })
+    tombstoneSessions(['sess-1'], row('sess-1'))
+    // A tab archives a chat by bare id: the owner is the profile the archive was routed to.
+    tombstoneSessions(['sess-3'], 'work')
+    beginSessionMutation(['sess-1', 'sess-3'])
+    endSessionMutation(['sess-1', 'sess-3'])
+
+    // The backend already dropped it: this refresh prunes the tombstone that was hiding the cached copy.
+    openGatewayReturning([])
+    await refreshProjectTree()
+
+    const cache = $portalProjectSessions.get()
+
+    expect($removedSessionIds.get().has('sess-1')).toBe(false)
+    expect($removedSessionIds.get().has('sess-3')).toBe(false)
+    expect(cache[key]?.sessions?.map(session => session.id)).toEqual(['sess-2'])
+    expect(cache[key]?.sessionIds).toEqual(['sess-2'])
+    expect(cache[twinKey]?.sessions?.map(session => session.id)).toEqual(['sess-1'])
+    expect(cache[workKey]?.sessions).toEqual([])
+    $portalProjectSessions.set({})
+  })
+
+  it('records a projectTree refresh commit watermark so older in-flight delta GETs cannot revert a fresher tree title', async () => {
+    const { isDeltaTargetCurrent, nextDeltaFenceTick } = await import('@/store/delta-refresh-watermarks')
+    const { resetLiveSync } = await import('@/store/live-sync')
+    resetLiveSync()
+    $activeGatewayProfile.set('default')
+    const olderDeltaTick = nextDeltaFenceTick()
+
+    openGatewayReturning(['sess-tree-1'])
+    await refreshProjectTree()
+
+    expect(isDeltaTargetCurrent('projectTree', { connectionId: null, profile: 'default' }, olderDeltaTick)).toBe(false)
+    expect(isDeltaTargetCurrent('projectTree', { connectionId: 'homelab', profile: 'default' }, olderDeltaTick)).toBe(
+      true
+    )
+    expect(isDeltaTargetCurrent('recents', { connectionId: null, profile: 'default' }, olderDeltaTick)).toBe(true)
   })
 })

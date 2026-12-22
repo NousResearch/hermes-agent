@@ -284,6 +284,9 @@ def test_recovery_never_starts_gateways_under_an_update_that_took_the_checkout(t
 ])
 def test_startup_recovery_follows_the_parsed_command_not_raw_argv(tmp_path, argv, recovers):
     _orphan(tmp_path, {})  # nothing to start: a recovering launch just retires it
+    # ``--version`` runs the passive update check, which asks the real git remote (2-40 s, and off
+    # this machine); the check's own opt-out keeps the child local.
+    (tmp_path / "config.yaml").write_text("updates:\n  check: false\n", encoding="utf-8")
     cli = _child("""
         import sys
         from hermes_cli.main import main
@@ -383,7 +386,11 @@ def _record_files(tmp_path: Path) -> list[str]:
 @pytest.mark.live_system_guard_bypass
 def test_a_claim_in_transfer_cannot_be_taken_by_a_second_launch(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    monkeypatch.setattr(pause_record, "_MUTEX_WAIT_S", 0.5)
+    # Each rival waits out the paused child's record mutex. ``_mutex`` binds its 10 s default at import,
+    # so patching ``_MUTEX_WAIT_S`` never reached it: shorten only the default, so callers passing their
+    # own wait (positionally, as gateway/status.py does) keep it.
+    real_mutex = pause_record._mutex
+    monkeypatch.setattr(pause_record, "_mutex", lambda wait_s=0.5: real_mutex(wait_s))
     _orphan(tmp_path, {"default": 4242})
     src = pause_record.record_path()
     flag = tmp_path / "go"
@@ -1014,3 +1021,130 @@ def test_an_autostashed_edit_vouches_only_for_its_own_bytes(tmp_path, monkeypatc
     _git(root, "checkout", "-q", "--", "a.py")
     _git(root, "stash", "pop", "-q")  # the user's own edit back, byte for byte
     assert pause_record.tree_is_whole(token, root) == (True, "")
+
+
+def test_resume_deferred_keys_scope_backoff_and_strip_on_persist(tmp_path, monkeypatch):
+    import hermes_cli.update_cmd_windows as win
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(pause_record, "_live_update_elsewhere", lambda: False)
+    empty_held: dict = {"profiles": {}, "unmapped": [], "posix_units": []}
+
+    iso = {"pid": 500, "ct": 1, "home": "/h/a", "argv": ["hermes", "--iso"]}
+    other_pid = {"pid": 501, "ct": 1, "home": "/h/a", "argv": ["hermes", "--p"]}
+    same_pid_ct = {"pid": 500, "ct": 2, "home": "/h/a", "argv": ["hermes", "--sib"]}
+    same_pid_none_a = {"pid": 500, "ct": None, "home": "/h/a", "argv": ["hermes", "--na"]}
+    same_pid_none_b = {"pid": 500, "ct": None, "home": "/h/b", "argv": ["hermes", "--nb"]}
+    u_user = {"kind": "systemd", "scope": "user", "unit": "gw.service", "pid": 10, "ct": 1}
+    u_user_other = {"kind": "systemd", "scope": "user", "unit": "gw2.service", "pid": 10, "ct": 1}
+    u_sys = {"kind": "systemd", "scope": "system", "unit": "gw.service", "pid": 10, "ct": 1}
+    u_user_new = {"kind": "systemd", "scope": "user", "unit": "gw.service", "pid": 11, "ct": 1}
+    u_user_ct = {"kind": "systemd", "scope": "user", "unit": "gw.service", "pid": 10, "ct": 2}
+    u_launchd_a = {"kind": "launchd", "domain": "gui/501", "label": "ai.hermes.gw", "pid": 20, "ct": 1}
+    u_launchd_b = {"kind": "launchd", "domain": "user/501", "label": "ai.hermes.gw", "pid": 20, "ct": 1}
+    u_launchd_other = {"kind": "launchd", "domain": "gui/501", "label": "ai.hermes.gw2", "pid": 20, "ct": 1}
+    ok_entry = {"pid": 600, "ct": 1, "home": "/h/ok", "argv": ["hermes", "--ok"]}
+
+    def _key(bucket: str, entry: dict) -> str:
+        return next(iter(pause_record._relaunch_keys({bucket: [entry]})))
+
+    def _read_token(path=None) -> dict:
+        loaded = pause_record.read(path)
+        assert loaded is not None
+        return loaded["token"]
+
+    k_iso = _key("unmapped", iso)
+    k_sib = _key("unmapped", same_pid_ct)
+    k_ok = _key("unmapped", ok_entry)
+    unmapped_keys = [_key("unmapped", e) for e in (iso, other_pid, same_pid_ct, same_pid_none_a, same_pid_none_b)]
+    unit_keys = [_key("posix_units", e) for e in (
+        u_user, u_user_other, u_sys, u_user_new, u_user_ct, u_launchd_a, u_launchd_b, u_launchd_other,
+    )]
+
+    # 1. Per-entry deferral backs off failed sibling, clears succeeded entry, and keeps deferred key untouched.
+    prior_iso = {"attempts": 1, "next_at": 0}
+    tok: dict = {
+        "profiles": {},
+        "unmapped": [dict(iso), dict(same_pid_ct)],
+        "posix_units": [],
+        "resume_deferred": "gateway pause not confirmed",
+        "resume_deferred_keys": [k_iso],
+        "relaunch_retry": {k_iso: dict(prior_iso), k_ok: {"attempts": 2, "next_at": 0}},
+    }
+    pause_record._back_off_unready(tok, {k_iso, k_sib, k_ok}, empty_held)
+    assert len(set(unmapped_keys)) == 5
+    assert len(set(unit_keys)) == 8
+    assert tok["relaunch_retry"][k_sib]["attempts"] == 1
+    assert tok["relaunch_retry"][k_iso] == prior_iso
+    assert k_ok not in tok["relaunch_retry"]
+
+    # 2. Whole-token deferral (resume_deferred_keys absent) skips backoff for every entry.
+    tok_whole: dict = {"profiles": {"alpha": 99}, "unmapped": [dict(same_pid_ct)], "posix_units": [dict(u_user)],
+                       "resume_deferred": "the checkout is mid-pull",
+                       "relaunch_retry": {"profile:alpha": {"attempts": 1, "next_at": 0}}}
+    pause_record._back_off_unready(tok_whole, {"profile:alpha", k_sib, _key("posix_units", u_user)}, empty_held)
+    assert tok_whole["relaunch_retry"] == {"profile:alpha": {"attempts": 1, "next_at": 0}}
+
+    # 3. Empty resume_deferred_keys (e.g. argv-less deferred entry) still backs off failed sibling.
+    tok_empty_keys: dict = {"profiles": {}, "unmapped": [dict(same_pid_ct)], "posix_units": [],
+                            "resume_deferred": "gateway pause not confirmed", "resume_deferred_keys": []}
+    pause_record._back_off_unready(tok_empty_keys, {k_sib}, empty_held)
+    assert tok_empty_keys["relaunch_retry"][k_sib]["attempts"] == 1
+
+    # 4. Stray resume_deferred_keys without truthy resume_deferred does not suppress backoff.
+    tok_stray: dict = {"profiles": {}, "unmapped": [dict(iso)], "posix_units": [], "resume_deferred_keys": [k_iso]}
+    pause_record._back_off_unready(tok_stray, {k_iso}, empty_held)
+    assert tok_stray["relaunch_retry"][k_iso]["attempts"] == 1
+
+    # 5. _hold_backing_off holds only the matching incarnation/scope, not a recycled-PID or same-unit peer.
+    future = time.time() + 600
+    tok_hold: dict = {"profiles": {}, "unmapped": [dict(iso), dict(same_pid_ct)], "posix_units": [dict(u_user), dict(u_sys)],
+                      "relaunch_retry": {k_sib: {"attempts": 1, "next_at": future},
+                                         _key("posix_units", u_sys): {"attempts": 1, "next_at": future}}}
+    held: dict = {"profiles": {}, "unmapped": [], "posix_units": []}
+    pause_record._hold_backing_off(tok_hold, held)
+    assert tok_hold["unmapped"] == [iso] and held["unmapped"] == [same_pid_ct]
+    assert tok_hold["posix_units"] == [u_user] and held["posix_units"] == [u_sys]
+
+    # 6. sync, _hand_back, and merge_into never persist or carry resume_deferred_keys.
+    tok_sync: dict = {"pause_id": "p-sync", "resume_needed": False, "resume_deferred": "why",
+                      "resume_deferred_keys": [k_iso], "profiles": {}, "unmapped": [dict(iso)], "posix_units": []}
+    pause_record.sync(tok_sync)
+    assert tok_sync["resume_deferred_keys"] == [k_iso]
+    saved_sync = _read_token()
+    assert saved_sync["resume_needed"] is True
+    assert "resume_deferred" not in saved_sync and "resume_deferred_keys" not in saved_sync
+    merged = pause_record.merge_into(None, tok_sync)
+    assert "resume_deferred" not in merged and "resume_deferred_keys" not in merged
+
+    # 7. _resume_fenced clears stale on-disk resume_deferred / resume_deferred_keys before running resume.
+    claim = pause_record.record_path().with_name(f"{pause_record.record_path().name}.1.stale.claim")
+    base_tok = {"pause_id": "p-stale", "resume_needed": True, "profiles": {}, "unmapped": [dict(same_pid_ct)],
+                "posix_units": [], "identities": {"500": "ct:0"}}
+    body = {"schema": 1, "owner": pause_record.UNOWNED, "claimer": pause_record.UNOWNED,
+            "install_root": str(pause_record.install_root()), "token": {**base_tok, "resume_deferred": "old"}}
+    pause_record._atomic_write(claim, body)
+    monkeypatch.setattr(win, "_resume_windows_gateways_after_update",
+                        lambda _t: (_ for _ in ()).throw(RuntimeError("fail")))
+    pause_record._resume_fenced(claim, body)
+    after_stale_flag = _read_token(claim)
+    assert after_stale_flag["relaunch_retry"][k_sib]["attempts"] == 1
+    assert "resume_deferred" not in after_stale_flag and "recovery" not in after_stale_flag
+
+    body2 = {**body, "token": {**base_tok, "resume_deferred_keys": []}}
+    pause_record._atomic_write(claim, body2)
+    monkeypatch.setattr(win, "_resume_windows_gateways_after_update",
+                        lambda t: t.update(resume_deferred="the checkout is mid-pull"))
+    pause_record._resume_fenced(claim, body2)
+    after_whole = _read_token(claim)
+    assert after_whole.get("relaunch_retry") == {}
+    assert "resume_deferred" not in after_whole and "resume_deferred_keys" not in after_whole
+
+    body3 = {**body, "token": {**base_tok, "unmapped": [dict(iso), dict(same_pid_ct)]}}
+    pause_record._atomic_write(claim, body3)
+    monkeypatch.setattr(win, "_resume_windows_gateways_after_update",
+                        lambda t: t.update(resume_needed=False, resume_deferred="why", resume_deferred_keys=[k_iso]))
+    pause_record._resume_fenced(claim, body3)
+    after_scoped = _read_token(claim)
+    assert after_scoped["relaunch_retry"][k_sib]["attempts"] == 1 and k_iso not in after_scoped["relaunch_retry"]
+    assert "resume_deferred" not in after_scoped and "resume_deferred_keys" not in after_scoped

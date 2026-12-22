@@ -1,3 +1,5 @@
+// @vitest-environment jsdom
+import { contrastRatio, mix } from '@hermes/shared/color'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $apiRequestScope } from '@/api/client'
@@ -68,6 +70,39 @@ describe('the redesign’s accent', () => {
 
     expect(isSharedPreferenceKey(PORTAL_ACCENT_KEY)).toBe(true)
     expect(isSharedPreferenceKey('hermes-desktop-mode-v1')).toBe(true)
+  })
+
+  it('previews locally, persists a custom pick and clears the custom ink on a preset', async () => {
+    const first = await load()
+    const root = document.documentElement
+    const stop = first.installPortalAccentAttribute()
+    first.$accentPreview.set('#ae77ff')
+    expect(root.style.getPropertyValue('--portal-custom-fill')).toBe('#ae77ff')
+    expect(first.$portalAccent.get()).toBe('blue')
+    first.$accentPreview.set(null)
+    expect(root.dataset.portalAccent).toBeUndefined()
+
+    first.pickPortalAccent('#ae77ff')
+    expect((await load()).$portalAccent.get()).toBe('#ae77ff')
+    first.pickPortalAccent('orange')
+    expect(root.style.getPropertyValue('--portal-custom-fill')).toBe('')
+    stop()
+  })
+
+  it('keeps custom brand ink readable over the tinted selections in both modes', async () => {
+    const first = await load()
+    const root = document.documentElement
+    const stop = first.installPortalAccentAttribute()
+
+    for (const accent of ['#ae77ff', '#888888', '#ff0000'] as const) {
+      first.pickPortalAccent(accent)
+      const lightInk = root.style.getPropertyValue('--portal-custom-light')
+      const darkInk = root.style.getPropertyValue('--portal-custom-dark')
+      expect(contrastRatio(lightInk, mix('#f2f2f2', accent, 0.12))).toBeGreaterThanOrEqual(4.5)
+      expect(contrastRatio(darkInk, mix('#0b0b24', accent, 0.25))).toBeGreaterThanOrEqual(4.5)
+    }
+
+    stop()
   })
 
   it('reads a damaged stored value as the blue', async () => {

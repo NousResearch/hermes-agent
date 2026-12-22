@@ -1115,7 +1115,7 @@ class TestRunJobConfigEnvVarExpansion:
              patch("persistence_assembly.open_persistence", return_value=fake_db), \
              patch("hermes_cli.runtime_provider.resolve_runtime_provider",
                    side_effect=resolve_runtime), \
-             patch("tools.mcp.discovery.discover_mcp_tools", return_value=[]), \
+             patch("tools.mcp.manager.discover_mcp_tools", return_value=[]), \
              patch("run_agent.AIAgent") as mock_agent_cls:
             mock_agent = MagicMock()
             mock_agent.run_conversation.return_value = {"final_response": "ok"}
@@ -1167,7 +1167,7 @@ class TestRunJobConfigEnvVarExpansion:
              patch("persistence_assembly.open_persistence", return_value=fake_db), \
              patch("hermes_cli.runtime_provider.resolve_runtime_provider",
                    side_effect=resolve_runtime), \
-             patch("tools.mcp.discovery.discover_mcp_tools", return_value=[]), \
+             patch("tools.mcp.manager.discover_mcp_tools", return_value=[]), \
              patch("run_agent.AIAgent") as mock_agent_cls:
             mock_agent = MagicMock()
             mock_agent.run_conversation.return_value = {"final_response": "ok"}
@@ -1688,7 +1688,7 @@ class TestSendMediaViaAdapter:
         from concurrent.futures import Future
 
         def fake_run_coro(coro, _loop):
-            coro.close()
+            asyncio.run(coro)  # the adapter call happens when the send runs
             completed = Future()
             completed.set_result(MagicMock(success=True))
             return completed
@@ -2010,7 +2010,7 @@ class TestSendMediaTimeoutCancelsFuture:
         futures_iter = iter([timeout_future, ok_future])
 
         def fake_run_coro(coro, _loop):
-            coro.close()
+            asyncio.run(coro)
             return next(futures_iter)
 
         root = tmp_path / "media-cache"

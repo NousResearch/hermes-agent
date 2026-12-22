@@ -108,7 +108,7 @@ class SQLiteSessionRuntimeRepository:
                 holder, epoch=epoch, principal_id=principal_id, session_id=session_id, request_id=request_id,
                 expected_revision=expected_revision, expected_generation=expected_generation, live_guard=live_guard,
                 history=history, prepared=_legacy_prepared(prepared), media_root=media_root, owner=owner,
-                **_mutation_call(command))
+                profile_dir=self._store.scope.profile_dir, **_mutation_call(command))
         return MutationOutcome(result=result, replayed=replayed, gone=gone)
 
     def defer_model_pick(self, epoch: int, *, key: str, digest: str, session_id: str, pick: DeferredPick) -> dict[str, Any]:

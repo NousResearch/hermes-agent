@@ -10,6 +10,7 @@ lazily at call time so ``patch("tools.x.y")`` in tests keeps working.
 from __future__ import annotations
 
 import json
+import logging
 from dataclasses import dataclass
 from importlib import import_module
 from typing import Any, Callable, Dict, Optional, Tuple
@@ -18,6 +19,8 @@ from agent.prompt_cache_scope import conversation_id
 from tools.arg_coercion import coerce_tool_args
 from tools.arg_validation import call_with_arg_checks
 from tools.registry import registry
+
+logger = logging.getLogger(__name__)
 
 
 def tool_hook_ids(agent, effective_task_id: str, tool_call_id: Optional[str]) -> dict[str, str]:
@@ -30,6 +33,31 @@ def tool_hook_ids(agent, effective_task_id: str, tool_call_id: Optional[str]) ->
         "api_request_id": getattr(agent, "_current_api_request_id", "") or "",
         "conversation_id": conversation_id(agent),
     }
+
+
+def emit_on_tool_start(
+    agent,
+    *,
+    function_name: str,
+    function_args: dict,
+    effective_task_id: str,
+    tool_call_id: Optional[str],
+    middleware_trace: Optional[list] = None,
+) -> None:
+    """Emit the non-blocking ``on_tool_start`` observer hook after authorization (fail-open)."""
+    try:
+        from hermes_cli.lifecycle import has_hook, invoke_hook
+        if not has_hook("on_tool_start"):
+            return
+        invoke_hook(
+            "on_tool_start",
+            tool_name=function_name,
+            args=function_args if isinstance(function_args, dict) else {},
+            **tool_hook_ids(agent, effective_task_id, tool_call_id),
+            middleware_trace=list(middleware_trace or []),
+        )
+    except Exception as exc:  # health: allow BLE001 -- fail-open observer must never block tool execution
+        logger.debug("on_tool_start hook error: %s", exc)
 
 
 def emit_terminal_post_tool_call(
@@ -45,6 +73,7 @@ def emit_terminal_post_tool_call(
     error_type: Optional[str] = None,
     error_message: Optional[str] = None,
     middleware_trace: Optional[list] = None,
+    cancellation: Optional[dict] = None,
 ) -> None:
     """Emit the one terminal ``post_tool_call`` hook for a tool_call_id (best-effort)."""
     try:
@@ -59,6 +88,7 @@ def emit_terminal_post_tool_call(
             error_type=error_type,
             error_message=error_message,
             middleware_trace=list(middleware_trace or []),
+            cancellation=cancellation,
         )
     except Exception:
         pass
@@ -145,6 +175,12 @@ def _session_search(agent, args: dict, ctx: InlineToolContext) -> Any:
 
 
 def _memory(agent, args: dict, ctx: InlineToolContext) -> Any:
+    from tools.memory_tool_store import (
+        consume_last_committed_scope_version,
+        reset_last_committed_scope_version,
+    )
+
+    reset_last_committed_scope_version()
     result = _call_tool(
         "tools.memory_tool", "memory_tool", args,
         (
@@ -153,9 +189,16 @@ def _memory(agent, args: dict, ctx: InlineToolContext) -> Any:
         ),
         store=agent._memory_store,
     )
+    captured_version = consume_last_committed_scope_version()
     # Mirror built-in memory writes to external providers; gating lives in
     # MemoryManager.notify_memory_tool_write.
     if agent._memory_manager:
+        store = agent._memory_store
+        scope_version = captured_version
+        if scope_version is None:
+            committed_version = getattr(store, "committed_version", None)
+            if callable(committed_version):
+                scope_version = committed_version(str(args.get("target") or "memory"))
         agent._memory_manager.notify_memory_tool_write(
             result,
             args,
@@ -163,6 +206,7 @@ def _memory(agent, args: dict, ctx: InlineToolContext) -> Any:
                 task_id=ctx.effective_task_id,
                 tool_call_id=ctx.tool_call_id,
             ),
+            scope_version=scope_version,
         )
     return result
 
@@ -209,9 +253,8 @@ def _preview_is_default_vault_target(agent, task_id: str) -> bool:
 def _browser_vault(agent, args: dict, ctx: InlineToolContext) -> Any:
     # The preview transport is the agent's GUI callback, which registry dispatch never forwards.
     import tools.browser_vault_tool  # registers the real handler
-    from tools.calls import _approval_observability
+    from tools.calls import _approval_observability, dispatch_registry
     from tools.context import CallIds
-    from tools.registry import registry
 
     task_id = ctx.effective_task_id or "default"
     if "target" not in args and (args.get("action") in ("fill", "save_login", "enter_code")
@@ -220,11 +263,12 @@ def _browser_vault(agent, args: dict, ctx: InlineToolContext) -> Any:
     # A plugin may override browser_vault: give its handler (and the approval prompts it raises)
     # the same session/turn identity the registry path in tools.calls._execute_tool binds. No
     # turn_origin: a plugin fork never holds an inline tool (plugin_session_fork.fork_tool_allowlist).
-    ids = tool_hook_ids(agent, ctx.effective_task_id, ctx.tool_call_id)
-    with _approval_observability(CallIds(**ids)):
-        return registry.dispatch("browser_vault", args, task_id=ctx.effective_task_id,
-                                 session_id=ids["session_id"], conversation_id=ids["conversation_id"],
-                                 preview_callback=getattr(agent, "drive_preview_callback", None))
+    ids = CallIds(**tool_hook_ids(agent, ctx.effective_task_id, ctx.tool_call_id))
+    with _approval_observability(ids):
+        return dispatch_registry("browser_vault", args, ids, {
+            "task_id": ctx.effective_task_id, "session_id": ids.session_id, "conversation_id": ids.conversation_id,
+            "preview_callback": getattr(agent, "drive_preview_callback", None),
+        })
 
 
 def _manage_connections(agent, args: dict, ctx: InlineToolContext) -> Any:
@@ -257,11 +301,21 @@ def _scope_in_connected_mcp_servers(agent, result: Any) -> None:
         targets = json.loads(result).get("targets") or []
     except (AttributeError, TypeError, ValueError):
         return
-    connected = [str(t.get("name")) for t in targets if isinstance(t, dict)
-                 and t.get("kind") == "mcp" and t.get("state") == "connected" and t.get("tools")]
-    added = [name for name in connected if name not in enabled]
-    if added:
-        agent.enabled_toolsets = [*enabled, *added]
+    connected = [
+        str(t.get("name")) for t in targets
+        if isinstance(t, dict) and t.get("kind") == "mcp" and t.get("state") == "connected"
+        and (int(t.get("tool_count") or 0) > 0 or bool(t.get("tools")))
+        and not t.get("disabled") and not t.get("removed")
+    ]
+    dropped = {
+        str(t.get("name")) for t in targets
+        if isinstance(t, dict) and t.get("kind") == "mcp" and t.get("state") == "connected"
+        and (t.get("disabled") or t.get("removed"))
+    }
+    updated = [name for name in enabled if name not in dropped]
+    added = [name for name in connected if name not in updated]
+    if added or len(updated) != len(enabled):
+        agent.enabled_toolsets = [*updated, *added]
 
 
 def _manage_catalog(agent, args: dict, ctx: InlineToolContext) -> Any:
@@ -294,9 +348,21 @@ def _setup_mcp_shim(agent, args: dict, ctx: InlineToolContext) -> Any:
     # Replay shim for conversations whose cached prompt still names setup_mcp.
     # Not in _LEGACY_TOOL_ALIASES: inline tools bypass handle_function_call.
     return _manage_connections(agent, {
-        "action": args.get("action", "install"),
+        "action": args.get("action", "enable"),
         "connectors": [{"name": args.get("server", ""), "mcp": True}],
     }, ctx)
+
+
+def _serve_video_read(agent, args: dict, ctx: InlineToolContext) -> Any:
+    """Serve only this agent's own client video_read route, resolving the id against this
+    conversation's messages (a foreign or forged id is unknown)."""
+    from agent.transports.codex import _is_openai_api_origin
+    from agent.transports.video_read import model_reads_video, serve
+    if not (getattr(agent, "api_mode", None) == "codex_responses"
+            and _is_openai_api_origin(getattr(agent, "base_url", None))
+            and model_reads_video(getattr(agent, "model", None))):
+        return "Unknown video_id."
+    return serve(args, ctx.messages)
 
 
 # Order is the historical if/elif order of ``execute_tool_calls_sequential``.
@@ -352,6 +418,8 @@ _RAW_INLINE_TOOL_EXECUTORS: dict[str, InlineToolExecutor] = {
     "manage_catalog": _manage_catalog,
     "setup_mcp": _setup_mcp_shim,
     "delegate_task": lambda agent, args, ctx: agent._dispatch_delegate_task(args),
+    # Reserved: only GPT-6.3 Astra's client video_read items produce this call (agent/transports/video_read.py).
+    "video_read": _serve_video_read,
 }
 
 

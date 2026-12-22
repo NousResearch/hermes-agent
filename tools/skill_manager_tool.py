@@ -7,11 +7,14 @@ existing skills (bundled, hub, user) are modified in place. Layout:
 ``<skills>/[category/]<skill>/SKILL.md`` + optional ``references/ templates/ scripts/ assets/``.
 """
 
+from hermes_cli.skill_catalog import provenance
+
 import contextvars as _ctxvars
 import hashlib
 import json
 from contextlib import ExitStack, suppress
 import logging
+import os
 import re
 import shutil
 from collections import Counter
@@ -21,11 +24,14 @@ from typing import Any, Dict, List, Optional, Tuple
 import hermes_yaml as yaml
 
 from utils import atomic_write_text, is_truthy_value
+from hermes_constants import get_default_hermes_root
 from hermes_cli.config import cfg_get
 from agent.skill_utils import (
     extract_skill_description,
     get_skill_desc_limit,
+    is_excluded_skill_path,
     is_skill_description_truncated_for_prompt,
+    iter_skill_index_files,
     parse_frontmatter as _parse_frontmatter,
     SKILL_PROMPT_DESC_LIMIT)
 from tools.skill_manager_guards import (
@@ -33,11 +39,13 @@ from tools.skill_manager_guards import (
     _containing_skills_root, _curator_consolidation_delete_guard, _is_path_redirect, _pinned_guard,
     _validate_delete_target, _is_background_review, _refusal as _err)
 from tools.skill_manager_batch import (
-    _PATCH_EITHER_OR, _PATCH_NEEDS_NEW_STRING, _PATCH_NEEDS_OLD_STRING, _op_shape_error, _skill_manage_batch)
+    _PATCH_EITHER_OR, _PATCH_NEEDS_NEW_STRING, _PATCH_NEEDS_OLD_STRING, _op_shape_error,
+    _provider_changed, _provider_claim, _skill_manage_batch)
 from tools.skill_manager_scan import (
     _background_origin, _introduced_findings, _replaying_background_write, _scan_baseline)
 from tools.skills_guard import scan_skill, should_allow_install, format_scan_report
 from tools.skills_tool import _skills_dir
+from tools.skill_usage import _held_locks, skill_file_lock
 
 logger = logging.getLogger(__name__)
 
@@ -88,17 +96,34 @@ def _skill_lock_path(name: str) -> Path:
     return _skills_dir() / ".locks" / f"{digest}.lock"
 
 
+def _skill_target_lock_path(name: str) -> Optional[Path]:
+    """Lock keyed on an existing skill dir's real path under the shared Hermes root, so profiles
+    whose skills roots symlink one shared skill serialize on it. None for a not-yet-created skill."""
+    try:
+        found = _find_skill(name)
+        real = os.path.normcase(os.path.realpath(found["path"])) if found else None
+    except (OSError, ValueError):
+        return None
+    if real is None:
+        return None
+    digest = hashlib.sha256(real.encode("utf-8", "surrogatepass")).hexdigest()
+    return get_default_hermes_root() / "skills" / ".locks" / "targets" / f"{digest}.lock"
+
+
 def _skill_mutation_lock(name: str):
     """Exclusive lock held across one skill's whole read-modify-write; thread-re-entrant."""
-    from tools.skill_usage import skill_file_lock
-    return skill_file_lock(_skill_lock_path(name))
+    return _skill_mutation_locks([name])
 
 
 def _skill_mutation_locks(names):
-    """Every lock of an atomic batch, acquired in one stable path order (deadlock-free across batches)."""
-    from tools.skill_usage import skill_file_lock
+    """Every lock of an atomic batch: name locks, then resolved-target locks, each in one stable
+    path order (deadlock-free across batches). A re-entered name lock means an outer frame (the
+    batch) already holds this skill's target lock, so it is not looked up again."""
+    held = getattr(_held_locks, "paths", set())
+    name_locks = {n: _skill_lock_path(n) for n in names}
+    targets = {t for n, p in name_locks.items() if p not in held and (t := _skill_target_lock_path(n))}
     stack = ExitStack()
-    for lock_path in sorted({_skill_lock_path(n) for n in names}):
+    for lock_path in [*sorted(set(name_locks.values())), *sorted(targets)]:
         stack.enter_context(skill_file_lock(lock_path))
     return stack
 
@@ -220,8 +245,8 @@ def _resolve_skill_dir(name: str, category: str | None = None) -> Path:
 
 
 def _iter_skill_dirs(root: Path):
-    from agent.skill_utils import is_excluded_skill_path
-    for skill_md in root.rglob("SKILL.md"):
+    """Skill dirs under *root* using the index's own walk so symlinked skills stay editable."""
+    for skill_md in iter_skill_index_files(root, "SKILL.md"):
         if not is_excluded_skill_path(skill_md):
             yield skill_md.parent
 
@@ -279,14 +304,21 @@ def _find_skill(name: str) -> Optional[dict[str, Any]]:
     for skills_dir in get_all_skills_dirs():
         if not skills_dir.exists():
             continue
+        is_local = False
+        if local_root is not None:
+            try:
+                is_local = skills_dir.resolve() == local_root
+            except OSError:
+                is_local = skills_dir == local_root
         for skill_dir in _iter_skill_dirs(skills_dir):
             if skill_dir.name == name:
                 return {"path": skill_dir}
-            if local_root is not None:
-                resolved = skill_dir.resolve()
-                if (resolved.is_relative_to(local_root)
-                        and resolved.relative_to(local_root).as_posix() == name):  # POSIX form
-                    return {"path": skill_dir}
+            if local_root is not None and (
+                (is_local and skill_dir.relative_to(skills_dir).as_posix() == name)
+                or ((resolved := skill_dir.resolve()).is_relative_to(local_root)
+                    and resolved.relative_to(local_root).as_posix() == name)  # POSIX form
+            ):
+                return {"path": skill_dir}
             if _read_frontmatter_name(skill_dir / "SKILL.md") == name:
                 key = skill_dir / "SKILL.md"
                 with suppress(Exception):
@@ -363,8 +395,11 @@ def _skill_not_found_error(name: str, suffix: str = "") -> str:
     return base + suffix
 
 
-def _validate_file_path(file_path: str) -> Optional[str]:
-    """Validate a write_file/remove_file path: under an allowed subdir, no escape."""
+def _validate_file_path(file_path: str, *, writing: bool = True) -> Optional[str]:
+    """Validate a write_file/remove_file path: under an allowed subdir, no escape. A write never lands the
+    catalog marker's name anywhere in the skill (``provenance._is_catalog_marker``, the hub strip's own
+    predicate): only a catalog provider writes that file. ``remove_file`` may still clear one that arrived
+    by hand (a plugin tree copied under ``templates/``), which is an ordinary file below the skill root."""
     from utils.path_safety import has_traversal_component
     if not file_path:
         return "file_path is required."
@@ -372,6 +407,9 @@ def _validate_file_path(file_path: str) -> Optional[str]:
     # Traversal first, so the SKILL.md exception is unreachable by a traversal-laden path.
     if has_traversal_component(file_path):
         return "Path traversal ('..') is not allowed."
+    if writing and provenance._is_catalog_marker(file_path):
+        return (f"'{provenance.MARKER}' is the skill catalog marker; only a catalog provider writes it, so no "
+                f"path part may carry that name. Got: '{file_path}'")
     # SKILL.md lives at the skill root; accept 'SKILL.md' and '<skill>/SKILL.md'.
     if parts and parts[-1] == "SKILL.md" and len(parts) in (1, 2):
         return None
@@ -383,12 +421,12 @@ def _validate_file_path(file_path: str) -> Optional[str]:
     return None
 
 
-def _resolve_supporting_file(skill_dir: Path, file_path: str):
+def _resolve_supporting_file(skill_dir: Path, file_path: str, *, writing: bool = True):
     """Validate ``file_path`` and resolve it inside ``skill_dir``
     -> ``(target, None)`` | ``(None, error_dict)``."""
     from utils.path_safety import validate_within_dir
     target = skill_dir / (file_path or "")
-    err = _validate_file_path(file_path) or validate_within_dir(target, skill_dir)
+    err = _validate_file_path(file_path, writing=writing) or validate_within_dir(target, skill_dir)
     return (None, _err(err)) if err else (target, None)
 
 
@@ -419,15 +457,30 @@ def _guarded_write(name: str, skill_dir: Path, target: Path, action: str, label:
     if scan_error:
         return _err(scan_error)
     from hermes_constants import mkdir_under_hermes_home
-    mkdir_under_hermes_home(target.parent)
-    atomic_write_text(target, content, preserve_mode=True, create_mode=0o644)
+    try:
+        with skill_file_lock(provenance.lock_path()):
+            provenance.refuse(skill_dir, target, name=name if action == 'create' else None)
+            mkdir_under_hermes_home(target.parent)
+            claim = _provider_claim(skill_dir)
+            atomic_write_text(target, content, preserve_mode=True, create_mode=0o644)
+    except provenance.CatalogError as exc:
+        return _err(str(exc))
     scan_error = _security_scan_skill(skill_dir, baseline, scope)
     if not scan_error:
         return None
-    if original is not None:
-        atomic_write_text(target, original, preserve_mode=True)
-    else:  # a dangling symlink's write created its destination: remove that, keep the link
-        target.resolve().unlink(missing_ok=True)
+    try:
+        with skill_file_lock(provenance.lock_path()):
+            # Edit permission on a new provider publication cannot authorize restoring old bytes.
+            if _provider_changed(claim, skill_dir):
+                return _err(f"{scan_error}\nSkipped restore: provider ownership changed during the scan.")
+            provenance.refuse(skill_dir, target)
+            if original is not None:
+                atomic_write_text(target, original, preserve_mode=True)
+            else:  # a dangling symlink's write created its destination: remove that, keep the link
+                target.resolve().unlink(missing_ok=True)
+    except provenance.CatalogError as exc:
+        # Preserve the new owner’s files and let the batch undo its earlier operations.
+        return _err(str(exc))
     return _err(scan_error)
 
 
@@ -549,13 +602,13 @@ def _patch_skill(name: str, old_string: str, new_string: str, file_path: str | N
     content = target.read_text(encoding="utf-8-sig")
 
     # Use the same fuzzy matching engine as the file patch tool.
-    from tools.fuzzy_match import fuzzy_find_and_replace
+    from tools.builtin.files.fuzzy import fuzzy_find_and_replace
     correction_notes = []
     new_content, match_count, _strategy, match_error = fuzzy_find_and_replace(
         content, old_string, new_string, replace_all, correction_notes=correction_notes)
     if match_error:
         with suppress(Exception):
-            from tools.fuzzy_match import format_no_match_hint
+            from tools.builtin.files.fuzzy import format_no_match_hint
             match_error += format_no_match_hint(match_error, match_count, old_string, content)
         return _err(match_error) | {"file_preview": _clip(content, 500, "...")}
     if err := _validate_content_size(new_content, label=target_label):
@@ -609,8 +662,13 @@ def _delete_skill(name: str, absorbed_into: Optional[str] = None) -> dict[str, A
         return {"success": True,
                 "message": f"Skill '{name}' archived ({archive_msg}).{absorbed_note}",
                 "_archived": True}
-    shutil.rmtree(skill_dir)
-    _rmdir_if_empty(skill_dir.parent, skills_root)  # empty category dir, never the root
+    try:
+        with skill_file_lock(provenance.lock_path()):
+            provenance.refuse(skill_dir)
+            shutil.rmtree(skill_dir)
+            _rmdir_if_empty(skill_dir.parent, skills_root)  # empty category dir, never the root
+    except provenance.CatalogError as exc:
+        return _err(str(exc))
     return {"success": True, "message": f"Skill '{name}' deleted.{absorbed_note}"}
 
 
@@ -646,12 +704,12 @@ def _write_file(name: str, file_path: str, file_content: str) -> dict[str, Any]:
 
 def _remove_file(name: str, file_path: str) -> dict[str, Any]:
     """Remove a supporting file from any skill directory."""
-    if err := _validate_file_path(file_path):
+    if err := _validate_file_path(file_path, writing=False):
         return _err(err)
     skill_dir, guard = _locate_for_write(name, "remove_file")
     if guard:
         return guard
-    target, err = _resolve_supporting_file(skill_dir, file_path)
+    target, err = _resolve_supporting_file(skill_dir, file_path, writing=False)
     if err:
         return err
     if not target.exists():  # list what IS there so the model can pick the right path
@@ -660,8 +718,13 @@ def _remove_file(name: str, file_path: str) -> dict[str, Any]:
         return _err(f"File '{file_path}' not found in skill '{name}'.", available_files=available or None)
     if read_guard := _background_review_read_before_write_guard(name, target, "remove_file", file_path):
         return read_guard
-    target.unlink()
-    _rmdir_if_empty(target.parent, skill_dir)
+    try:
+        with skill_file_lock(provenance.lock_path()):
+            provenance.refuse(skill_dir, target)
+            target.unlink()
+            _rmdir_if_empty(target.parent, skill_dir)
+    except provenance.CatalogError as exc:
+        return _err(str(exc))
     return {"success": True, "message": f"File '{file_path}' removed from skill '{name}'."}
 
 

@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional, Sequence
 
 from hermes_startup_watchdog import report_startup_progress
+from persistence.core.errors import StoreContention
 from utils import safe_json_loads
 from persistence.sqlite._state.common import (
     TITLE_SOURCE_DERIVED as _TITLE_SOURCE_DERIVED, TITLE_SOURCE_LLM as _TITLE_SOURCE_LLM,
@@ -36,9 +37,9 @@ from ._schema_ddl import (
     DEFERRED_INDEX_SQL, FTS_REBUILD_DEFERRAL_KEY,
     FTS_SQL, FTS_STALE_KEY, FTS_STORAGE_VERSION, FTS_TRIGRAM_SQL, LEGACY_FTS_SQL, LEGACY_FTS_TRIGRAM_SQL,
     SCHEMA_SQL, SCHEMA_VERSION, _FTS5_SHADOW_SUFFIXES, _non_continuation_child_sql, _FTS_TRIGGERS, _drop_orphan_fts_shadow_tables,
-    SESSIONS_LIST_REVISION_SQL,
-    _ephemeral_child_sql, _sql_json_extract, base_index_recognised, base_source_view_is_stale,
-    fts_layout_current, fts_layout_drift, fts_trigram_session_sql,
+    SESSIONS_LIST_REVISION_SQL, create_state_meta_value_indexes,
+    _ephemeral_child_sql, _first_segments_not_marked_with_their_parent, _sql_json_extract, base_index_recognised,
+    base_source_view_is_stale, fts_layout_current, fts_layout_drift, fts_trigram_session_sql,
 )
 
 if TYPE_CHECKING:
@@ -759,10 +760,10 @@ def _recover_stale_fts_locked(holder: StoreHolder, cursor: sqlite3.Cursor, *, le
         cursor.executescript(recovery_sql)
     except sqlite3.DatabaseError as exc:
         with contextlib.suppress(sqlite3.Error):
-            holder._conn.rollback()
+            cursor.connection.rollback()
         # Stale indexes must stay detached even on builds whose DDL transaction behavior differs.
         _drop_all_fts_triggers(holder, cursor)
-        holder._conn.commit()
+        cursor.connection.commit()
         logger.error(
             "Automatic rebuild of stale FTS indexes failed (%s); "
             "canonical writes remain enabled with FTS detached.", exc,
@@ -1059,25 +1060,19 @@ def _index_healed_rows_for_trigram(holder: StoreHolder, cursor: sqlite3.Cursor, 
 
 # ── _init_schema ───────────────────────────────────────────────────────
 
-def _init_schema(holder: StoreHolder):
+def _init_schema(holder: StoreHolder, *, for_fts_repair: bool = False):
     """Create tables and FTS if missing, reconcile columns, run data migrations. Column
     additions are declarative via _reconcile_columns(), so reordered migrations can
     never skip a column; schema_version remains for data migrations only."""
-    # Startup-watchdog lease: on multi-GB files this is I/O-bound (near-zero CPU), which
-    # the watchdog's CPU fallback would misread as a parked deadlock.
-    # Declare a startup-watchdog progress lease before potentially long synchronous work: on multi-GB
-    # state.db files the reconciliation + version-gated data migrations below are legitimately slow and
-    # can be I/O-bound (near-zero CPU), which the watchdog's CPU fallback would misread as a parked
-    # deadlock (OOF-298 / PR #89750). Single lease is deliberate: this is the one pre-loop phase that
-    # can legitimately exceed the 300s default deadline (multi-GB DBs), and the lease is clamped to
-    # _MAX_LEASE_S=900. Honest worst case: a genuinely wedged DB init delays supervisor respawn by up to
-    # the lease duration. Per-chunk renewal would shrink that, but adds complexity to the migration
-    # loops for a rare failure mode.
+    # I/O-bound migrations need a single bounded startup lease (OOF-298 / PR #89750).
     report_startup_progress(600.0, phase="state_db_init_schema")
     from persistence.sqlite.conversation._store.legacy_refusal import (
         LEGACY_REFUSAL_REPAIR_DONE, advance_legacy_refusal_repair,
     )
-    cursor = holder._conn.cursor()
+    conn = holder._conn
+    if conn is None:
+        raise sqlite3.ProgrammingError(f"SessionDB for {holder.db_path} is closed")
+    cursor = conn.cursor()
     cursor.executescript(SCHEMA_SQL)
     # Before the table rebuilds below: renaming a table re-parses every trigger, and the retired
     # index's triggers name a tokenizer this process cannot load.
@@ -1099,6 +1094,7 @@ def _init_schema(holder: StoreHolder):
 
     # Indexes referencing reconciler-added columns must be created AFTER _reconcile_columns
     # (in SCHEMA_SQL the executescript would fail on legacy DBs).
+    create_state_meta_value_indexes(cursor)
     # Heal NULL ``active`` rows unconditionally on every startup. On real-world DBs the reconciler-added
     # ``active`` column can lack its NOT NULL DEFAULT 1 (older reconciler builds reconstructed the type
     # without the default — see #51646: PRAGMA shows (17,'active','INTEGER',0,None,0) in the wild), so
@@ -1130,8 +1126,10 @@ def _init_schema(holder: StoreHolder):
             cursor.execute("UPDATE messages SET active = 1 WHERE active IS NULL")
 
     fts5_available = _sqlite_supports_fts5(holder, cursor)
-    stale_row = cursor.execute("SELECT 1 FROM state_meta WHERE key = ? LIMIT 1", (FTS_STALE_KEY,)).fetchone()
-    holder._fts_stale = stale_row is not None
+    holder._fts_stale = _meta_row(cursor, FTS_STALE_KEY) is not None
+    if for_fts_repair and holder._fts_stale:
+        # A different writer detached the indexes since the repair opened this connection.
+        raise StoreContention("the store's own search index recovery is pending")
     if holder._fts_stale:
         # A prior process detached FTS after corruption; stay detached until a full rebuild.
         _drop_all_fts_triggers(holder, cursor)
@@ -1153,26 +1151,28 @@ def _init_schema(holder: StoreHolder):
              (LEGACY_REFUSAL_REPAIR_DONE, "1")],
         )
     else:
-        _run_data_migrations(holder, cursor, row[0], fts5_available)
+        _run_data_migrations(holder, cursor, row[0], fts5_available, for_fts_repair=for_fts_repair)
 
     _ensure_unique_title_index(holder, cursor)
-    if fts5_available:
+    if for_fts_repair:
+        # Only the admitted repair transaction may change FTS. A peer detaching
+        # triggers during migrations must not cause a synchronous startup rebuild.
+        if _meta_row(cursor, FTS_STALE_KEY) is not None:
+            raise StoreContention("the store's own search index recovery is pending")
+        holder._fts_enabled = fts5_available
+        holder._trigram_available = fts5_available and _trigram_tokenizer_available(holder, cursor)
+    elif fts5_available:
         _init_fts(holder, cursor)
         _stamp_settled_fts_layout(holder, cursor)
-    holder._conn.commit()
+    conn.commit()
     # After the commit: the repair takes its own write transaction, and only once per store.
-    advance_legacy_refusal_repair(holder, holder._conn)
+    advance_legacy_refusal_repair(holder, conn)
 
 
 def _stamp_settled_fts_layout(holder: StoreHolder, cursor: sqlite3.Cursor) -> None:
     """Write ``fts_storage_version`` once the stored layout is exactly current and nothing is in flight.
 
-    The only open-time writer of the stamp, run after _init_fts so a fresh store is stamped on creation
-    and a realigned base index is stamped only when the trigram also matches. A definition this code does
-    not recognise (a newer release's) is never stamped down to this release's version. An interrupted
-    optimize (markers, trash, an empty external index against non-empty messages) keeps the stamp
-    unwritten so the resume offer stays alive. Reads before writing: a settled store never takes the write
-    lock here.
+    Skip unknown newer layouts and interrupted optimizations. Read first so a settled store takes no write lock.
     """
     if (
         holder._fts_stale
@@ -1204,7 +1204,8 @@ def _best_effort_backfill(version: int, *, stamps: bool, swallow: type[Exception
         logger.debug("v%d data migration skipped: %s", version, exc)
 
 
-def _run_data_migrations(holder: StoreHolder, cursor: sqlite3.Cursor, current_version: int, fts5_available: bool) -> None:
+def _run_data_migrations(holder: StoreHolder, cursor: sqlite3.Cursor, current_version: int, fts5_available: bool,
+                         *, for_fts_repair: bool = False) -> None:
     """Version-gated chain for DATA migrations only (row backfills); column additions never
     belong here. Advances schema_version at the end unless FTS5 is unavailable."""
     # Renew the lease: the chain can rewrite whole tables on large DBs.
@@ -1301,13 +1302,21 @@ def _run_data_migrations(holder: StoreHolder, cursor: sqlite3.Cursor, current_ve
                 f"AND COALESCE({_sql_json_extract('model_config', '$._delegate_from')}, '') = '' "
                 f"AND {_sql_json_extract('model_config', '$._chat_adopted')} IS NULL"
             )
+    if current_version < 35:
+        # v35: a continue stamped the session of whichever owner ran it over the child's marker (#162922).
+        # Once that differed from the session that delegated the child, the row read as its parent's own
+        # continuation: its turns took the parent's lease and the parent's lineage ran into the subagent.
+        with _best_effort_backfill(35, stamps=fts5_available):
+            for session_id, parent_id in _first_segments_not_marked_with_their_parent(cursor):
+                cursor.execute("UPDATE sessions SET model_config = json_set(model_config, '$._delegate_from', ?) "
+                               "WHERE id = ?", (parent_id, session_id))
     _advance_message_uid_backfill(holder, cursor)
     fts_migrations_complete = True
     if current_version < 30 and fts5_available:
         # v29: cron sessions leave the trigram substring index (they stay in the word index);
         # v30: delegate-child transcripts too (FTS_TRIGRAM_EXCLUDED_SOURCES + _delegate_from).
-        # Rebuild once so rows indexed by older view/trigger definitions do not linger.
-        fts_migrations_complete = _migrate_trigram_cron_exclusion(holder, cursor)
+        # Repair installs the current view and claims its backfill atomically; never rebuild twice.
+        fts_migrations_complete = not for_fts_repair and _migrate_trigram_cron_exclusion(holder, cursor)
 
     # The FTS layout stamp is written by _stamp_settled_fts_layout after _init_fts, not here.
     # v23: FTS storage redesign (issues #22478, #43690, #55233). The v11 inline-mode FTS tables each
@@ -1701,19 +1710,18 @@ def _enter_fts_fail_open(
         try:
             with holder._lock:
                 holder._raise_if_db_replaced()
-                if holder._conn is None:
-                    holder._reopen_after_close_locked(context="write")
-                holder._conn.execute("BEGIN IMMEDIATE")
+                conn = holder._conn if holder._conn is not None else holder._reopen_after_close_locked(context="write")
+                conn.execute("BEGIN IMMEDIATE")
                 try:
-                    holder._conn.execute(
+                    conn.execute(
                         "INSERT INTO state_meta (key, value) VALUES (?, '1') "
                         "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                         (FTS_STALE_KEY,),
                     )
-                    _drop_all_fts_triggers(holder, holder._conn.cursor())
-                    holder._conn.commit()
+                    _drop_all_fts_triggers(holder, conn.cursor())
+                    conn.commit()
                 except BaseException:
-                    holder._conn.rollback()
+                    conn.rollback()
                     raise
             break
         except sqlite3.Error as detach_exc:
@@ -1741,15 +1749,17 @@ def _enter_fts_fail_open(
 # blocks for minutes, so the v23 migration renames the orphaned shadow tables
 # to fts_v22_trash_*; the worker empties them in chunks, then drops.
 _FTS_TRASH_PREFIX = "fts_v22_trash_"
+_TRASH_SHADOW = re.compile(r"(?:[0-9]+_)?messages_fts(?:_trigram|_cjk)?_(?:" + "|".join(_FTS5_SHADOW_SUFFIXES) + ")")
+
+
+def _fts_trash_tables(conn) -> list[str]:
+    """Only legacy shadows and timestamp-tagged repair shadows belong to teardown."""
+    rows = conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name GLOB ?", (_FTS_TRASH_PREFIX + "*",))
+    return [name for (name,) in rows if _TRASH_SHADOW.fullmatch(name[len(_FTS_TRASH_PREFIX):])]
 
 
 def _has_fts_trash(holder: StoreHolder, conn) -> bool:
-    """True when demoted v22 shadow tables are still awaiting teardown.
-    Caller must hold ``self._lock`` (or pass a migration-time cursor)."""
-    return bool(conn.execute(
-        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name LIKE ? ESCAPE '\\' LIMIT 1",
-        (_FTS_TRASH_PREFIX.replace("_", "\\_") + "%",),
-    ).fetchone())
+    return bool(_fts_trash_tables(conn))
 
 
 _RETIRED_CJK_TRIGGERS = ("messages_fts_cjk_insert", "messages_fts_cjk_delete", "messages_fts_cjk_update")
@@ -1851,8 +1861,11 @@ def _fts_external_index_empty_with_messages(holder: StoreHolder, conn) -> bool:
 def _fts_table_exists(holder: StoreHolder, name: str) -> bool:
     """True if an FTS5 virtual table is queryable ("no such table" and "vtable
     constructor failed" — missing tokenizer / mid-teardown — both count as not)."""
+    conn = holder._conn
+    if conn is None:
+        return False
     try:
-        holder._conn.execute(f"SELECT 1 FROM {name} LIMIT 0")
+        conn.execute(f"SELECT 1 FROM {name} LIMIT 0")
         return True
     except sqlite3.DatabaseError:
         return False
@@ -1880,14 +1893,17 @@ def _merge_fts_incrementally(holder: StoreHolder, *, max_pages: int, max_command
     _positive_int("max_commands", max_commands)
     executed = 0
     with holder._lock:
+        conn = holder._conn
+        if conn is None:
+            return 0
         for tbl in _present_fts_tables(holder):
             if not holder._fts_usermerge_floor_applied:
-                holder._conn.execute(f"INSERT INTO {tbl}({tbl}, rank) VALUES('usermerge', 2)")
+                conn.execute(f"INSERT INTO {tbl}({tbl}, rank) VALUES('usermerge', 2)")
             for _ in range(max_commands):
-                before = holder._conn.total_changes
-                holder._conn.execute(f"INSERT INTO {tbl}({tbl}, rank) VALUES('merge', ?)", (max_pages,))
+                before = conn.total_changes
+                conn.execute(f"INSERT INTO {tbl}({tbl}, rank) VALUES('merge', ?)", (max_pages,))
                 executed += 1
-                if holder._conn.total_changes - before < 2:
+                if conn.total_changes - before < 2:
                     break
         holder._fts_usermerge_floor_applied = True
     return executed
@@ -1964,6 +1980,7 @@ def apply_declared_schema(cursor: sqlite3.Cursor, home: Path) -> None:
     _reconcile_columns(cursor, home)
     _execute_ddl_script_transactional(cursor, SCHEMA_SQL)
     _reconcile_columns(cursor, home)
+    create_state_meta_value_indexes(cursor)
 
 
 def reconcile_state_schema(conn: sqlite3.Connection, home: Path) -> None:

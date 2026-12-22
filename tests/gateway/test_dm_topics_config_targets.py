@@ -165,8 +165,11 @@ def test_configured_topic_name_never_resolves_to_a_discovered_chat(tmp_path):
         directory = asyncio.run(build_channel_directory({Platform.TELEGRAM: adapter}))
         entries = directory["platforms"]["telegram"]
         assert {e["id"] for e in entries} == {"111", "222:9"}
+        from gateway.outbound.targets import resolve_send_target
         for entry in entries:
             assert resolve_channel_name("telegram", entry["name"]) == entry["id"]
+            chat, _, thread = entry["id"].partition(":")
+            assert resolve_send_target("telegram", entry["name"]) == (chat, thread or None, None)
         assert resolve_channel_name("telegram", "Reports") is None
 
 

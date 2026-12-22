@@ -25,6 +25,8 @@ from unittest.mock import patch
 import pytest
 
 from agent import shell_hooks
+from agent.shell_hooks import runner, spawn
+from agent.shell_hooks.spec import ShellHookSpec
 from hermes_cli import hooks as hooks_cli
 from hermes_cli import profiles_run_elsewhere as pre
 from tools import context as policy
@@ -107,12 +109,12 @@ def test_hooks_test_does_not_start_a_marked_profiles_hook(home, tmp_path):
 
 
 def test_run_once_refuses_a_marked_profile_without_starting_a_process(home, tmp_path, monkeypatch):
-    """``hooks doctor`` and every other caller go through the one subprocess site."""
+    """``hooks doctor`` and every other caller go through the one subprocess site (``spawn``)."""
     program, ran = _program(tmp_path)
     _mark(home)
-    monkeypatch.setattr(shell_hooks.subprocess, "Popen",
+    monkeypatch.setattr(spawn.subprocess, "Popen",
                         lambda *a, **k: pytest.fail("a process was started for a marked profile's hook"))
-    result = shell_hooks.run_once(shell_hooks.ShellHookSpec(event="on_session_start", command=str(program)),
+    result = shell_hooks.run_once(ShellHookSpec(event="on_session_start", command=str(program)),
                                   {"session_id": "s"})
     assert "runs elsewhere" in str(result.get("error")) and not ran.exists()
 
@@ -121,7 +123,7 @@ def test_a_registered_hook_does_not_fire_once_its_profile_is_marked(home, tmp_pa
     """A hook registered before the profile was marked (a process already running): the callback
     asks at every event."""
     program, ran = _program(tmp_path)
-    callback = shell_hooks._make_callback(shell_hooks.ShellHookSpec(event="on_session_start", command=str(program)))
+    callback = runner._make_callback(ShellHookSpec(event="on_session_start", command=str(program)))
     callback(session_id="s")
     assert ran.read_text(encoding="utf-8").count("ran") == 1
     _mark(home)
@@ -347,7 +349,7 @@ def test_mcp_probe_does_not_start_a_marked_profiles_stdio_command(home, tmp_path
 
 def test_mcp_probe_opens_no_connection_for_a_marked_profile(home, monkeypatch):
     """An HTTP server's address comes from the same file: no request goes to it either."""
-    from tools.mcp import discovery as mcp_tool_discovery
+    from tools.mcp import manager as mcp_tool_discovery
 
     _mark(home)
     monkeypatch.setattr(mcp_tool_discovery, "_connect_server",
@@ -361,7 +363,8 @@ def test_mcp_login_clears_no_token_and_calls_no_server_for_a_marked_profile(home
     for a code, before the probe would refuse."""
     pytest.importorskip("mcp")
     from hermes_cli import mcp_config
-    from tools.mcp import oauth as mcp_oauth, oauth_device as mcp_oauth_device
+    from tools.mcp import auth as mcp_oauth
+    from tools.mcp.auth import flows as mcp_oauth_device
 
     did: list = []
 

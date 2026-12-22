@@ -110,6 +110,23 @@ _BLOCKED_IPV6_SPECIAL_USE_NETWORKS = tuple(ipaddress.ip_network(n) for n in (
     "fec0::/10",     # Deprecated site-local (RFC 3879)
 ))
 
+# RFC 6052 NAT64 well-known prefix ``64:ff9b::a.b.c.d`` — on DNS64 networks resolvers answer
+# AAAA-less names with the IPv4 embedded there, and ``ipaddress`` flags the whole block
+# ``is_reserved``, which would block every public target behind the prefix. ``_embedded_ipv4``
+# unwraps it so the embedded address's verdict decides (private/CGNAT/metadata keep blocking).
+_NAT64_WELL_KNOWN_NETWORK = ipaddress.ip_network("64:ff9b::/96")
+
+# More IPv6 forms that deliver to an embedded IPv4: the RFC 8215 local-use NAT64 block, 6to4
+# (RFC 3056), IPv4-compatible (RFC 4291) and Teredo (RFC 4380). Only the metadata floor reads
+# them (``_floor_ipv4_readings``): ``ipaddress`` reports each block private or reserved on current
+# Python releases, so with ``allow_private_urls`` off they stay blocked whatever they carry.
+_NAT64_LOCAL_USE_NETWORK = ipaddress.ip_network("64:ff9b:1::/48")
+_IPV4_COMPATIBLE_NETWORK = ipaddress.ip_network("::/96")
+# RFC 6052 prefix lengths a network can carve from 64:ff9b:1::/48. The IPv4 follows the prefix and
+# skips bits 64-71 (the "u" octet): a /48 puts it in bits 48-63 and 72-87, a /96 in the last 32.
+# Which length a network uses is not visible in the address, so the floor checks every reading.
+_NAT64_LOCAL_USE_PREFIX_LENGTHS = (48, 56, 64, 96)
+
 # Address classes a ``security.fake_ip_ranges`` declaration can never excuse: a local proxy owns
 # none of them, and a declaration is trusted like ``allow_private_urls`` for whatever it names,
 # so an entry overlapping one of these (including 0.0.0.0/0 and ::/0) would make real internal
@@ -304,10 +321,59 @@ def _authority_ambiguity(url: str, *, floor: bool = False) -> Optional[str]:
     if any(c.isspace() for c in host):
         return "whitespace in host"
     try:
-        parts.port
+        _ = parts.port
     except ValueError:
         return "invalid port"
     return None
+
+
+# One DNS label after IDNA: letters, digits, hyphen, underscore (seen in real CDN/service names), 1-63 chars.
+_HOST_LABEL = re.compile(r"[a-z0-9_-]{1,63}")
+
+
+def http_url_syntax_error(url: str) -> Optional[str]:
+    """Why *url* is not a well-formed http(s) URL with a dialable host, else None. Pure syntax: no
+    DNS, no fetch; path and query (signed URLs) are untouched. After every :func:`_authority_ambiguity`
+    rule, the host must be either a bracketed IPv6 address that parses as one, or a name that IDNA
+    encodes to dot-separated labels of ``[a-z0-9_-]{1,63}`` (253 characters at most, one trailing dot
+    allowed). That allowlist is the whole rule: any other ASCII character in a host is refused."""
+    try:
+        parts = urlsplit(url.strip(_URL_EDGE_WHITESPACE))
+        _ = parts.port
+    except ValueError as exc:
+        return f"malformed URL ({exc})"
+    if parts.scheme.lower() not in _HTTP_SCHEMES:
+        return "not an http(s) URL"
+    if not parts.hostname:
+        return "URL has no host"
+    if problem := _authority_ambiguity(url):
+        return problem
+    raw_host = parts.netloc.rpartition("@")[2]
+    if raw_host.startswith("["):
+        try:
+            ipaddress.IPv6Address(parts.hostname)
+        except ValueError:
+            return "bracketed host is not an IPv6 address"
+        return None
+    try:
+        host = parts.hostname.encode("idna").decode("ascii")
+    except UnicodeError:
+        return "host is not a valid internationalized domain name"
+    labels = host[:-1].split(".") if host.endswith(".") else host.split(".")
+    if len(host.rstrip(".")) > 253 or not all(_HOST_LABEL.fullmatch(label) for label in labels):
+        return "invalid character or empty label in host"
+    if not all(_is_valid_a_label(label) for label in labels if label.startswith("xn--")):
+        return "host has an invalid punycode label"
+    return None
+
+
+def _is_valid_a_label(label: str) -> bool:
+    """An ``xn--`` label must decode to a non-ASCII U-label (``xn--`` alone or ``xn--a-`` do not)."""
+    try:
+        decoded = label[4:].encode("ascii").decode("punycode")
+    except UnicodeError:
+        return False
+    return bool(decoded) and not decoded.isascii()
 
 
 def _parse_ip(hostname: str) -> Optional[_IPAddress]:
@@ -332,29 +398,63 @@ def _getaddrinfo(hostname: str, port: Optional[int] = None):
 
 
 def _embedded_ipv4(ip: _IPAddress) -> _IPAddress:
-    """The IPv4 address an IPv6 wrapper stands for — IPv4-mapped (``::ffff:x.x.x.x``) or
-    IPv4-translated (``::ffff:0:x.x.x.x``); *ip* unchanged otherwise. ``ipaddress`` reads both
-    wrappers as distinct IPv6 addresses, so every classification must see through them, or a
-    resolver's sentinel / a cloud-metadata answer arrives as unrelated IPv6 space."""
+    """The IPv4 address an IPv6 wrapper stands for — IPv4-mapped (``::ffff:x.x.x.x``),
+    IPv4-translated (``::ffff:0:x.x.x.x``) or NAT64 well-known-prefix (``64:ff9b::x.x.x.x``);
+    *ip* unchanged otherwise. ``ipaddress`` reads these wrappers as distinct IPv6 addresses (it
+    even flags the NAT64 block ``is_reserved``), so every classification must see through them,
+    or a resolver's sentinel / a cloud-metadata answer arrives as unrelated IPv6 space."""
     if isinstance(ip, ipaddress.IPv6Address):
         if ip.ipv4_mapped is not None:
             return ip.ipv4_mapped
-        if ip in _IPV4_TRANSLATED_NETWORK:
+        if ip in _IPV4_TRANSLATED_NETWORK or ip in _NAT64_WELL_KNOWN_NETWORK:
             return ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
     return ip
 
 
-def _is_always_blocked_ip(ip: _IPAddress) -> bool:
+def _rfc6052_ipv4(ip: ipaddress.IPv6Address, prefix_len: int) -> ipaddress.IPv4Address:
+    """The IPv4 address RFC 6052 embeds after a *prefix_len*-bit NAT64 prefix (32-64 or 96)."""
+    value = int(ip)
+    if prefix_len == 96:
+        return ipaddress.IPv4Address(value & 0xFFFFFFFF)
+    without_u_octet = (value >> 64) << 56 | (value & ((1 << 56) - 1))  # bits 64-71 dropped: 120 bits
+    return ipaddress.IPv4Address((without_u_octet >> (88 - prefix_len)) & 0xFFFFFFFF)
+
+
+def _floor_ipv4_readings(ip: _IPAddress) -> list[_IPAddress]:
+    """*ip* (unwrapped by ``_embedded_ipv4``) plus every IPv4 address it carries as a 6to4,
+    Teredo (server and client), IPv4-compatible or local-use NAT64 address, for the metadata floor."""
     ip = _embedded_ipv4(ip)
-    return ip in _ALWAYS_BLOCKED_IPS or any(ip in net for net in _ALWAYS_BLOCKED_NETWORKS)
+    readings = [ip]
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip.sixtofour is not None:
+            readings.append(ip.sixtofour)
+        if ip.teredo is not None:
+            readings.extend(ip.teredo)
+        if ip in _IPV4_COMPATIBLE_NETWORK:
+            readings.append(_rfc6052_ipv4(ip, 96))
+        if ip in _NAT64_LOCAL_USE_NETWORK:
+            readings.extend(_rfc6052_ipv4(ip, n) for n in _NAT64_LOCAL_USE_PREFIX_LENGTHS)
+    return readings
+
+
+def _is_always_blocked_ip(ip: _IPAddress) -> bool:
+    return any(
+        addr in _ALWAYS_BLOCKED_IPS or any(addr in net for net in _ALWAYS_BLOCKED_NETWORKS)
+        for addr in _floor_ipv4_readings(ip)
+    )
 
 
 def _is_declared_fake_ip(ip: _IPAddress) -> bool:
     """True when *ip* falls in a block declared in ``security.fake_ip_ranges``. The dial still goes
     to the local proxy, which resolves and connects to the real target, so a declared block grants
     no reach an attacker lacks through the proxy's own DNS; undeclared ranges keep the private verdict."""
-    ip = _embedded_ipv4(ip)
-    return any(ip in net for net in _global_fake_ip_ranges())
+    # A NAT64 address matches by its embedded IPv4 (an IPv4 entry) and as itself (an IPv6 entry
+    # such as ``64:ff9b::c612:0/112``), unless the embedded IPv4 is a class no entry may name.
+    embedded = _embedded_ipv4(ip)
+    readings = [embedded]
+    if ip in _NAT64_WELL_KNOWN_NETWORK and not any(embedded in net for net in _FAKE_IP_UNDECLARABLE_NETWORKS):
+        readings.append(ip)
+    return any(addr in net for addr in readings for net in _global_fake_ip_ranges())
 
 
 def _is_blocked_ip(ip: _IPAddress) -> bool:
@@ -495,7 +595,7 @@ class SSRFConnectionBlocked(ValueError):
     """Raised when connect-time DNS resolution violates the URL safety policy."""
 
 
-def _resolved_http_connect_ips(host: str, port: int, scheme: str) -> list[str]:
+def _resolved_http_connect_ips(host: str, port: int, scheme: str, *, public_only: bool = False) -> list[str]:
     """Resolve and validate *host* at TCP-connect time; return dialable IP strings. Closes the
     DNS-rebinding gap between pre-flight validation and connect for direct httpx clients. The
     result is capped at ``_MAX_SSRF_CONNECT_IPS``, but EVERY answer is validated."""
@@ -504,7 +604,7 @@ def _resolved_http_connect_ips(host: str, port: int, scheme: str) -> list[str]:
         raise SSRFConnectionBlocked("Blocked request with empty hostname")
     if hostname in _BLOCKED_HOSTNAMES:
         raise SSRFConnectionBlocked(f"Blocked request to internal hostname: {hostname}")
-    allow_private = _global_allow_private_urls() or _allows_private_ip_resolution(hostname, scheme)
+    allow_private = not public_only and (_global_allow_private_urls() or _allows_private_ip_resolution(hostname, scheme))
     try:
         addr_info = _getaddrinfo(hostname, port)
     except socket.gaierror as exc:
@@ -515,6 +615,8 @@ def _resolved_http_connect_ips(host: str, port: int, scheme: str) -> list[str]:
             raise SSRFConnectionBlocked(
                 f"Blocked request - unparseable IP address {raw!r} for hostname {hostname}"
             ) from ValueError(f"{ip_str!r} does not appear to be an IPv4 or IPv6 address")
+        if public_only and any(_is_blocked_ip(addr) or not addr.is_global for addr in _floor_ipv4_readings(ip)):
+            raise SSRFConnectionBlocked("File transfers require public addresses")
         reason = _resolved_ip_block_reason(ip, allow_private)
         if reason is not None:
             raise SSRFConnectionBlocked(f"Blocked request to {reason} during connect: {hostname} -> {ip_str}")
@@ -530,13 +632,14 @@ class _SSRFGuardedBackendBase:
     Host/SNI stay on the original hostname; Unix sockets are refused outright. Candidate IPs are
     tried in order and the last connect error is re-raised so callers see the real failure."""
 
-    def __init__(self, backend: Any, schemes_by_origin_var: Any):
+    def __init__(self, backend: Any, schemes_by_origin_var: Any, *, public_only: bool = False):
+        self._public_only = public_only
         self._backend = backend
         self._schemes_by_origin_var = schemes_by_origin_var
 
     def _connect_ips(self, host: str, port: int) -> list[str]:
         scheme = self._schemes_by_origin_var.get({}).get((host, port)) or ("https" if port == 443 else "http")
-        return _resolved_http_connect_ips(host, port, scheme)
+        return _resolved_http_connect_ips(host, port, scheme, public_only=self._public_only)
 
     @staticmethod
     def _connect_errors() -> tuple:
@@ -554,9 +657,9 @@ class _SSRFGuardedBackendBase:
 
 
 class _SSRFGuardedAsyncNetworkBackend(_SSRFGuardedBackendBase):
-    def __init__(self, schemes_by_origin_var: Any):
+    def __init__(self, schemes_by_origin_var: Any, *, public_only: bool = False):
         from httpcore._backends.auto import AutoBackend
-        super().__init__(AutoBackend(), schemes_by_origin_var)
+        super().__init__(AutoBackend(), schemes_by_origin_var, public_only=public_only)
 
     async def connect_tcp(self, host: str, port: int, timeout: float | None = None,
                           local_address: str | None = None, socket_options: Any = None) -> Any:
@@ -577,9 +680,9 @@ class _SSRFGuardedAsyncNetworkBackend(_SSRFGuardedBackendBase):
 
 
 class _SSRFGuardedNetworkBackend(_SSRFGuardedBackendBase):
-    def __init__(self, schemes_by_origin_var: Any):
+    def __init__(self, schemes_by_origin_var: Any, *, public_only: bool = False):
         from httpcore._backends.sync import SyncBackend
-        super().__init__(SyncBackend(), schemes_by_origin_var)
+        super().__init__(SyncBackend(), schemes_by_origin_var, public_only=public_only)
 
     def connect_tcp(self, host: str, port: int, timeout: float | None = None,
                     local_address: str | None = None, socket_options: Any = None) -> Any:
@@ -611,7 +714,7 @@ def _origin_scope(schemes_by_origin_var: Any, request: Any):
         schemes_by_origin_var.reset(token)
 
 
-def _install_ssrf_guard_on_transport(transport: Any, schemes_by_origin_var: Any, *, is_async: bool = False) -> None:
+def _install_ssrf_guard_on_transport(transport: Any, schemes_by_origin_var: Any, *, is_async: bool = False, public_only: bool = False) -> None:
     """Swap the transport's pool network backend for the SSRF-guarded one (idempotent). Only the
     direct transport is guarded; proxy mounts delegate final-target resolution to the trusted proxy."""
     state = getattr(transport, "__dict__", {}) if transport is not None else {}
@@ -622,7 +725,7 @@ def _install_ssrf_guard_on_transport(transport: Any, schemes_by_origin_var: Any,
     if pool is None or not hasattr(pool, "_network_backend"):
         raise SSRFConnectionBlocked(f"Unsupported {label} cannot be made SSRF-safe")
     backend_cls = _SSRFGuardedAsyncNetworkBackend if is_async else _SSRFGuardedNetworkBackend
-    pool._network_backend = backend_cls(schemes_by_origin_var)
+    pool._network_backend = backend_cls(schemes_by_origin_var, public_only=public_only)
     method_name = "handle_async_request" if is_async else "handle_request"
     handle = getattr(transport, method_name, None)
     if handle is None:
@@ -639,12 +742,13 @@ def _install_ssrf_guard_on_transport(transport: Any, schemes_by_origin_var: Any,
     transport._hermes_ssrf_guarded = True
 
 
-def _install_ssrf_guard_on_client(client: Any, *, is_async: bool = False) -> None:
+def _install_ssrf_guard_on_client(client: Any, *, is_async: bool = False, public_only: bool = False) -> None:
     """Guard ``client._transport`` only; ``_mounts`` (env/explicit proxies) stay untouched."""
     import contextvars
     var_name = "hermes_ssrf_async_origin_schemes" if is_async else "hermes_ssrf_origin_schemes"
     _install_ssrf_guard_on_transport(
-        getattr(client, "__dict__", {}).get("_transport"), contextvars.ContextVar(var_name), is_async=is_async)
+        getattr(client, "__dict__", {}).get("_transport"), contextvars.ContextVar(var_name),
+        is_async=is_async, public_only=public_only)
 
 
 # Identifying UA for Hermes-owned direct downloads: CDNs with basic bot detection
@@ -673,11 +777,11 @@ def create_ssrf_safe_async_client(**kwargs: Any) -> Any:
     return client
 
 
-def create_ssrf_safe_client(**kwargs: Any) -> Any:
+def create_ssrf_safe_client(*, public_only: bool = False, **kwargs: Any) -> Any:
     """Create an ``httpx.Client`` with connect-time SSRF validation (same UA default)."""
     import httpx
     client = httpx.Client(**_with_default_user_agent(kwargs))
-    _install_ssrf_guard_on_client(client)
+    _install_ssrf_guard_on_client(client, public_only=public_only)
     return client
 
 

@@ -62,7 +62,7 @@ def test_optional_draft_is_enabled_only_with_room_at_the_selected_window(tmp_pat
     draft_cost = (draft_profile.weights_bytes
                   + ctx_bytes(draft_profile, result.window, flash_attention=False)
                   + RUNTIME_OVERHEAD_BYTES
-                  + ub_logits_bytes(draft_profile.n_vocab, mtp_capable=False))
+                  + ub_logits_bytes(draft_profile.n_vocab, mtp_capable=False, prefill=True))
     device_boundary = RUNTIME_OVERHEAD_BYTES + draft_cost
     exact = replace(roomy, usable_vram_bytes=device_boundary, total_device_bytes=device_boundary)
     assert "model-draft" in presets.preset_for_model(main, exact, set()).keys

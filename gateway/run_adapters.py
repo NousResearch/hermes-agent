@@ -36,6 +36,7 @@ from gateway.run_adapters_recovery import (
 )
 from gateway.run_shutdown import _log_suppressed
 from gateway.session import SessionSource
+from hermes_cli.env_loader import resolve_home_dotenv
 from hermes_cli.observability.shared_metrics_gateway import record_platform_connect, record_platform_disconnect
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, Optional
@@ -189,11 +190,16 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         ``initial`` selects the capped cold-start budget for platforms whose full connect budget is too long
         to spend before the gateway reaches ``running`` (#85993 — Telegram's 180s).
         """
+        # A connecting Telegram adapter polls before it is published; restart_when_idle waits for it.
+        connecting = self.__dict__.setdefault("_adapters_connecting", set())
+        connecting.add(adapter)
         try:
             ok = await self._connect_adapter_bounded(adapter, platform, is_reconnect=is_reconnect, initial=initial)
         except Exception as exc:
             record_platform_connect(adapter, platform, is_reconnect=is_reconnect, ok=False, exc=exc)
             raise
+        finally:
+            connecting.discard(adapter)
         record_platform_connect(adapter, platform, is_reconnect=is_reconnect, ok=bool(ok))
         return ok
 
@@ -219,10 +225,11 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         from gateway.systemd_notify import extend_start_timeout
         extend_start_timeout(timeout + _SYSTEMD_BOOT_STEP_MARGIN_SECS)
 
-    async def _connect_initial_adapter_with_timeout(self, adapter, platform) -> bool:
-        """Cold-start connect with replace intent visible ONLY during this await, so a later
-        network recovery can never evict a healthy token holder."""
-        adapter._platform_lock_takeover_allowed = bool(self._platform_lock_takeover_on_start)
+    async def _connect_initial_adapter_with_timeout(self, adapter, platform, takeover: Optional[bool] = None) -> bool:
+        """Cold-start connect with replace intent visible ONLY during this await, so a later network recovery
+        can never evict a healthy token holder. *takeover*: boot's ``--replace``, kept by a deferred start."""
+        adapter._platform_lock_takeover_allowed = bool(takeover or self._platform_lock_takeover_on_start) or (
+            platform in (getattr(self, "_deferred_takeover_platforms", None) or ()))  # boot's, deferred
         try:
             return await self._connect_adapter_with_timeout(adapter, platform, initial=True)
         finally:
@@ -810,31 +817,20 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         info["next_retry"] = time.monotonic() + backoff
         return backoff
 
-    def _adapter_may_heal(self, platform, platform_config) -> bool:
-        """Whether a platform whose ``_create_adapter`` returned None can heal without a config change.
-
-        Only an unregistered plugin can (a plugin load can fail transiently). A builtin whose probe fails
-        (missing deps/creds), a registered plugin returning None, or an empty bot credential needs a config
-        change: retrying it re-warns forever at the backoff cap (#5196 fleet nodes). Shared by startup and
-        the reconnect watcher so both classify the same platform the same way."""
-        from gateway.platform_registry import platform_registry
-        from gateway.run import _BUILTIN_ADAPTERS, _platform_has_bot_credential
-        return (
-            platform not in _BUILTIN_ADAPTERS
-            and not platform_registry.is_registered(platform.value)
-            and _platform_has_bot_credential(platform, platform_config)
-        )
-
     async def _reconnect_failed_platform(self, platform, now: float) -> None:
         """One watcher pass for a queued platform: gate, attempt, and record the outcome."""
         from gateway.run import _dispose_unused_adapter, _platform_has_bot_credential
         info = self._failed_platforms.get(platform)
-        # None: removed concurrently since the caller's snapshot. Paused needs /platforms resume.
-        if info is None or info.get("paused"):
+        # None: removed concurrently since the caller's snapshot. Paused needs /platforms resume. A boot
+        # install still running owns its slot until it returns it (a second install would race it).
+        if info is None or info.get("paused") or info.get("deferred_install"):
             return
         self._flag_reconnect_needs_attention(platform, info, now)
         if now < info["next_retry"]:
             return  # not time yet
+        if info.get("hot_start") is not None:  # a boot install's platform: never connected unchecked
+            await self._hot_start_queued_platform(platform, info)  # ty: ignore[missing-attribute]
+            return
         platform_config = info["config"]
         attempt = info["attempts"] + 1
         info.pop("retry_now", None)  # this attempt already sees whatever the request was for
@@ -850,15 +846,21 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
             from gateway.platform_registry import platform_registry
             # A re-armed plugin import + register() joins its load deadline: run it off the event loop.
             await self._run_in_executor_with_context(platform_registry.get, platform.value)
-            adapter = await self._create_adapter_off_loop_deps(platform, platform_config)
+            adapter, requirements_met = await self._create_adapter_off_loop_probed(platform, platform_config)
+            if self._failed_platforms.get(platform) is not info or info.get("paused"):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+                if adapter is not None:
+                    await _dispose_unused_adapter(adapter)
+                return
             if not adapter:
-                if not self._adapter_may_heal(platform, platform_config):
-                    # Became builtin/registered-but-None: a config change is needed, so stop retrying.
+                if not self._adapter_may_heal(platform, platform_config, requirements_met):
+                    # Builtin or registered-with-met-requirements returned None: stop retrying.
                     self._mark_adapter_unavailable(platform.value, platform, retrying=False, needs_attention=True)
                     self._drop_from_reconnect_queue(platform, "adapter creation returned None")
                     return
-                # Unregistered plugin: keep it queued and re-arm a failed load (capped) for the next tick.
+                # Unregistered plugin or unmet requirements: keep it queued; re-arm a failed load (capped).
                 await self._rearm_failed_plugin_load(platform, info)
+                if self._failed_platforms.get(platform) is not info or info.get("paused"):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+                    return
                 backoff = self._bump_reconnect_backoff(
                     platform, info, attempt, "adapter_unavailable", _adapter_unavailable_message(platform),
                 )
@@ -868,10 +870,10 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
             self._wire_adapter_handlers(adapter)
             # is_reconnect keeps the server-side update queue so offline-period messages are delivered.
             success = await self._connect_adapter_with_timeout(adapter, platform, is_reconnect=True)
-            if self._failed_platforms.get(platform) is not info:
-                # The slot was retired or rebuilt while this attempt connected (a live config change):
+            if self._failed_platforms.get(platform) is not info or info.get("paused"):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+                # The slot was retired, paused, or rebuilt while this attempt connected:
                 # what this older attempt built is discarded, never published over its replacement.
-                logger.info("Reconnect %s: superseded by a configuration change, discarding", platform.value)
+                logger.info("Reconnect %s: superseded or paused during connect, discarding", platform.value)
                 await _dispose_unused_adapter(adapter)
                 return
             if success:
@@ -939,7 +941,8 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         # here would undo the adapter's accurate status.
         _degraded = adapter.send_path_degraded
         self._update_platform_runtime_status(
-            platform.value, platform_state="retrying" if _degraded else "connected", error_code=None,
+            platform.value, platform_state="retrying" if _degraded else "connected",
+            error_code=adapter.DEGRADED_STATUS_CODE if _degraded else None,
             error_message=adapter.DEGRADED_STATUS_MESSAGE if _degraded else None,
             needs_attention=False, retrying_since=None,
         )
@@ -954,6 +957,9 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
             platform.value, exc_info=True,
         ):
             await self._redeliver_failed_obligations_for_platform(platform)
+        if platform is Platform.RELAY:
+            from gateway.relay.obligation_replay import replay_on_relay_replacement
+            replay_on_relay_replacement(self, adapter)
         # Rebuild channel directory with the new adapter
         with suppress(Exception):
             from gateway.channel_directory import build_channel_directory
@@ -1015,7 +1021,7 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         transient_failed: set[str], profile_serve_signature, config_error_cls,
     ) -> int:
         """Prepare all secondary profiles sequentially, then connect staged adapters in conflict-free waves."""
-        batch = _SecondaryConnectBatch()
+        batch = _SecondaryConnectBatch(defer_installs=True)  # boot's: the reconcile's builds stay inline
         try:
             for profile_name, profile_home in profile_homes:
                 if profile_name == active:
@@ -1085,7 +1091,8 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         if configs is not None:
             for profile_name in [p for p in configs if p not in self._served_profile_signatures]:
                 configs.pop(profile_name, None)
-        self._restore_secondary_completion_ledgers(profile_homes)
+        # Each replay enters the profile's real secret scope, which may fetch its secret sources.
+        await asyncio.to_thread(self._restore_secondary_completion_ledgers, profile_homes)
         return connected
 
     def _primary_resource_claims(self, active: str) -> dict[tuple, str]:
@@ -1122,8 +1129,9 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
             # its served set in step with the live one (it is republished, never re-claimed).
             from gateway.host_rendezvous import ROLE_GATEWAY, owns_host_lock, publish_record
             if owns_host_lock(ROLE_GATEWAY):
-                from hermes_constants import get_hermes_home
-                publish_record(ROLE_GATEWAY, profiles=tuple(served), home=str(get_hermes_home()))
+                # Publish the launch home, never a context-local _profile_runtime_scope override (#164491).
+                from hermes_constants import get_process_hermes_home
+                publish_record(ROLE_GATEWAY, profiles=tuple(served), home=str(get_process_hermes_home()))
 
     async def _load_secondary_profile_config(self, profile_name: str, profile_home: Path):
         """Hydrate + enter ``profile_home``'s scope once; return its gateway config. Raises
@@ -1141,7 +1149,9 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         await asyncio.to_thread(hydrate_profile_secret_sources, profile_home)
         # A platform that left core for a catalog plugin is installed before discovery below.
         from gateway.run_startup import recover_left_core_in
-        installed = await asyncio.to_thread(recover_left_core_in, profile_home, hydrate_secrets=False)
+        from gateway.run_sessions_only import runner_sessions_only  # it connects no platform: install none
+        installed = None if runner_sessions_only(self) else await asyncio.to_thread(
+            recover_left_core_in, profile_home, hydrate_secrets=False)
         if installed:
             self._note_profile_installs(profile_name, installed)
         with _profile_runtime_scope(profile_home, hydrate_secrets=False):
@@ -1183,8 +1193,8 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         in_dotenv = False
         if profile_home:
             try:
-                from agent.secret_scope import load_env_file
-                in_dotenv = (load_env_file(Path(profile_home) / ".env").get(env_name) or "").strip() == token
+                resolved = resolve_home_dotenv(Path(profile_home), include_managed=False)
+                in_dotenv = (resolved.get(env_name) or "").strip() == token
             except Exception:
                 in_dotenv = False
         if in_dotenv:
@@ -1333,11 +1343,13 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
 
     async def _prepare_one_profile_platform(
         self, profile_name: str, profile_home: Path, platform: Platform, platform_config: Any,
-        multiplex: bool, profile_map: dict,
+        multiplex: bool, profile_map: dict, *, defer_install: bool = False,
     ) -> Optional[BasePlatformAdapter]:
-        """Validate and instantiate one eligible secondary platform adapter without connecting."""
+        """Validate and instantiate one eligible secondary platform adapter without connecting. *defer_install*
+        (boot's batch): a platform that must install its dependencies first does so in the background."""
         from gateway.run import _platform_has_bot_credential, _profile_runtime_scope
-        if not platform_config.enabled:
+        from gateway.run_sessions_only import runner_sessions_only
+        if not platform_config.enabled or runner_sessions_only(self):
             return None
         if platform in profile_map or platform in (
                 (getattr(self, "_profile_failed_platforms", None) or {}).get(profile_name) or {}) or (
@@ -1365,8 +1377,12 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         with _profile_runtime_scope(profile_home, hydrate_secrets=False):
             build_print = await self._run_in_executor_with_context(
                 self._secondary_build_print, profile_home, platform, platform_config)
-            try:
-                adapter = await self._create_adapter_off_loop_deps(platform, platform_config)
+            if defer_install and await self._defer_secondary_install(profile_name, profile_home, platform,
+                                                                     platform_config, build_print):
+                return None
+            try:  # an install waits behind a boot install still running in the background (one dependency lock)
+                async with self._install_turn(platform):  # ty: ignore[missing-attribute]
+                    adapter = await self._create_adapter_off_loop_deps(platform, platform_config)
             except Exception:
                 logger.error("[MULTIPLEX] Profile '%s': _create_adapter('%s') raised", profile_name,
                              platform.value, exc_info=True)
@@ -1403,7 +1419,7 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
                     self._renew_systemd_boot_during_prep(batch, platform)
                 adapter = await self._prepare_one_profile_platform(
                     profile_name, profile_home, platform, platform_config, multiplex, profile_map,
-                )
+                    defer_install=batch.defer_installs)
                 if adapter is not None:
                     self._stage_or_defer_adapter(
                         _StagedProfileAdapter(profile_name, profile_home, platform, adapter), claimed, batch,
@@ -1488,12 +1504,15 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
             authorization_check or self._make_adapter_auth_check(adapter.platform)
         )
         adapter.set_platform_event_handler(platform_event_handler or self._primary_platform_event_handler())
+        if adapter.platform is Platform.RELAY:
+            from gateway.relay.obligation_replay import wire_relay_obligation_replay
+            wire_relay_obligation_replay(self, adapter)
         adapter._busy_text_mode = (self._busy_text_mode if busy_text_mode is None else busy_text_mode)
         timing = busy_text_timing or getattr(self, "_busy_text_timing", None)
         if timing:
             adapter._busy_text_debounce_seconds, adapter._busy_text_hard_cap_seconds = timing
-        adapter._human_delay_range_ms = (
-            getattr(self, "_human_delay", None) if human_delay is _UNSET else human_delay)
+        resolved_delay = getattr(self, "_human_delay", None) if human_delay is _UNSET else human_delay
+        adapter._human_delay_range_ms = resolved_delay if isinstance(resolved_delay, tuple) else None
 
     def _configure_profile_adapter(
         self, adapter: BasePlatformAdapter, profile_name: str, platform: Platform
@@ -1797,33 +1816,28 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         # Observer failures must never break the adapter's update loop.
         with _log_suppressed(logging.DEBUG, "gateway_platform_event hook dispatch failed", exc_info=True):
             from hermes_cli.lifecycle import has_hook, invoke_hook
-            if has_hook("gateway_platform_event") and self._is_user_authorized_for_source(source):
+            if has_hook("gateway_platform_event") and await self._authorize_source_prepared(source):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
                 invoke_hook("gateway_platform_event", **event)
 
     def _make_profile_platform_event_handler(self, profile_name: str):
         """Bind platform-event auth and hook dispatch to one multiplex profile."""
-        from gateway.run import _profile_runtime_scope
+        from gateway.profile_scope_prefetch import run_platform_event_in_scope
+        from gateway.run import _async_profile_runtime_scope
         profile_home = self._routed_profile_home(profile_name)
-
         async def _handler(event, source):
             self._canonicalize(source, transport_profile=profile_name)
-            with self._scope_or_null(_profile_runtime_scope, profile_home):
-                return await self._handle_gateway_platform_event(event, source)
-
+            return await run_platform_event_in_scope(self._async_scope_or_null(_async_profile_runtime_scope, profile_home), profile_home, self._handle_gateway_platform_event, event, source)
         return _handler
 
     def _make_default_profile_platform_event_handler(self):
         """Scope primary-transport events to their routed multiplex profile."""
-        from gateway.run import _profile_runtime_scope, get_hermes_home
+        from gateway.profile_scope_prefetch import run_platform_event_in_scope
+        from gateway.run import _async_profile_runtime_scope, get_hermes_home
         default_home = Path(get_hermes_home())
-
         async def _handler(event, source):
-            profile_home = self._admit_primary_source(source, default_home)
-            if profile_home is None:
+            if (profile_home := self._admit_primary_source(source, default_home)) is None:
                 return None  # rejected route: same disposition as the message ingress gate
-            with _profile_runtime_scope(profile_home):
-                return await self._handle_gateway_platform_event(event, source)
-
+            return await run_platform_event_in_scope(_async_profile_runtime_scope(profile_home), profile_home, self._handle_gateway_platform_event, event, source)
         return _handler
 
     def _primary_platform_event_handler(self):
@@ -1885,17 +1899,6 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
             adapter.gateway_runner = self
         return adapter
 
-    async def _create_adapter_off_loop_deps(self, platform: Platform, config: Any) -> Optional[BasePlatformAdapter]:
-        """``_create_adapter`` for async callers: a registered platform's dependency probe + lazy
-        install runs in the executor first, and the create that follows never re-runs the installer
-        on the loop (#125607). Inline, a minutes-long pm install froze the event loop until the
-        liveness watchdog killed the gateway (exit 75)."""
-        from gateway.platform_registry import platform_registry
-        # None (no registered entry) leaves create_adapter / the built-in path to decide as before.
-        deps_ok = await self._run_in_executor_with_context(platform_registry.ensure_deps, platform.value)
-        with platform_registry.deps_resolved_off_loop(deps_ok):
-            return self._create_adapter(platform, config)
-
     def _instantiate_adapter(self, platform: Platform, config: Any) -> Optional[BasePlatformAdapter]:
         """Instantiate the adapter for a platform: plugin registry first, then built-ins."""
         from gateway.run import _instantiate_builtin_adapter
@@ -1931,7 +1934,7 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         back to os.environ (the default profile's env) and denies the secondary's own allowlisted
         callers (#120639).
         """
-        from gateway.run import get_hermes_home
+        from gateway.run import _prefetch, get_hermes_home
         transport_home = Path(get_hermes_home()) if self._multiplex_on() and profile_name is None else None
         # Resolved once; the scope is entered per call so an ``.env`` allowlist edit reaches the next
         # tap, matching the message path's per-message re-read.
@@ -1956,16 +1959,16 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
             if adapter is not None:
                 source._transport_adapter_ref = _weakref.ref(adapter)
             if transport_home is None:
-                # Sync, on the adapter's event loop (per tap, per inline-query keystroke): never
-                # hydrate external secret sources here — that takes the process-global source lock
-                # (#99519). Startup and the message path hydrate off-loop; this reads their cache.
-                from gateway.run import _profile_runtime_scope
-                with self._scope_or_null(
-                        functools.partial(_profile_runtime_scope, hydrate_secrets=False), profile_home):
+                # Sync, on the adapter's event loop (per tap, per inline-query keystroke): async
+                # entries await the pull off-loop first (``prepare``), so this reads the loaded cache;
+                # only an unawaited deny while a pull is pending waits for it here (#99519, #152902).
+                if profile_home is None:
                     return self._is_user_authorized(source)
+                return _prefetch.authorize_under(  # never denies on pending policy (#152902)
+                    profile_home, lambda: self._is_user_authorized(source), hydrate_secrets=False)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
             # Canonicalize FIRST (callback sources never went through ``build_source``): the routed
             # profile's pairing store is consulted, allowlists read under the transport home.
             if self._canonicalize(source, primary_home=transport_home) is None:
                 return False  # fail-closed, like the ``_handle_message`` ingress gate
             return self._is_user_authorized_for_source(source)
-        return check
+        return _prefetch.with_authorization_prepare(check, profile_home or transport_home)  # async entries await it

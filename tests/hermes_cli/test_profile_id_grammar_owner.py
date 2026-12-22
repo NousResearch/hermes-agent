@@ -33,9 +33,9 @@ def _lock_owner(name: str):
 
 
 def _session_key_profile(name: str):
-    from gateway.run import _parse_session_key
+    from gateway.session import parse_session_key
 
-    return (_parse_session_key(f"agent:{name}:telegram:dm:1") or {}).get("profile")
+    return (parse_session_key(f"agent:{name}:telegram:dm:1") or {}).get("profile")
 
 
 def _cli_profile_flag(name: str):
@@ -74,7 +74,7 @@ def _status_key(name: str):
 GATES = {
     "gateway.status._profile_label_for_home": _status_label,
     "gateway.status.scoped_lock_owner_label": _lock_owner,
-    "gateway.run._parse_session_key": _session_key_profile,
+    "gateway.session.parse_session_key": _session_key_profile,
     "hermes_cli._parser.scan_profile_flag": _cli_profile_flag,
     "gateway_connections_ssh_remote.backend_profile_arg": _ssh_spawn_arg,
     "gateway_connections_normalize.normalize_ssh_config": _saved_remote_profile,

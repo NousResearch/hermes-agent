@@ -32,6 +32,7 @@ import { I18nProvider } from '@/i18n'
 import { en } from '@/i18n/en'
 import { queryClient } from '@/lib/query-client'
 import { $notifications, clearNotifications } from '@/store/notifications'
+import { $shellChoice } from '@/store/shell-variant'
 
 import { WebAccessSettings } from './web-access-settings'
 
@@ -69,15 +70,41 @@ function renderPane(status: WebAccessStatus) {
   )
 }
 
-beforeEach(() => queryClient.clear())
+beforeEach(() => {
+  queryClient.clear()
+  $shellChoice.set(false)
+})
 
 afterEach(() => {
   cleanup()
+  queryClient.clear()
   clearNotifications()
+  $shellChoice.set(null)
+  delete document.documentElement.dataset.hermesDesktopHost
   platform.browserHosted = false
   vi.clearAllMocks()
-  // A test that queued status answers it did not use must not hand them to the next one.
+  // A test that queued status/action answers (or never-resolving promises) must not hand them to the next one.
   mocked.getWebAccessStatus.mockReset()
+  mocked.startWebAccess.mockReset()
+  mocked.stopWebAccess.mockReset()
+  mocked.restartWebAccess.mockReset()
+})
+
+describe('Web Access (Portal shell)', () => {
+  it('wraps the controls in a Portal card with its description and status pill', async () => {
+    $shellChoice.set(true)
+    const { container } = renderPane(SERVING)
+
+    expect(await screen.findByRole('link', { name: /192\.168\.1\.50:9120/ })).toBeTruthy()
+
+    expect(container.querySelector('.global-settings-card')).not.toBeNull()
+    const description = container.querySelector('[data-slot="page-description"]')
+    expect(description?.textContent).toContain('Open Hermes on this computer from your phone')
+
+    const pill = screen.getByText('Running')
+    expect(pill.closest('.global-settings-section-head'), 'status pill sits on the group heading').not.toBeNull()
+    expect(pill.closest('.global-settings-card'), 'the pill is not a card row').toBeNull()
+  })
 })
 
 describe('WebAccessSettings', () => {
@@ -90,6 +117,28 @@ describe('WebAccessSettings', () => {
     renderPane(OFF)
 
     expect((await screen.findByRole('button', { name: 'Start' })).hasAttribute('disabled')).toBe(false)
+  })
+
+  it('warns that everyone a multi-account sign-in admits acts as you, and links the docs', async () => {
+    renderPane({ ...SERVING, gateway: { ...SERVING.gateway, multi_account_sign_in: ['self-hosted'] } })
+
+    expect(await screen.findByText(/Sign-in through self-hosted can let in more than one account/)).toBeTruthy()
+    const link = screen.getByRole('link', { name: /One owner per Hermes/ })
+    expect(link.getAttribute('href')).toContain('#one-owner-per-hermes')
+  })
+
+  it('keeps the multi-account warning while a refused Stop leaves the gateway serving', async () => {
+    renderPane({ ...OFF, gateway: { ...SERVING.gateway, multi_account_sign_in: ['self-hosted'] } })
+
+    expect(await screen.findByText('Restart needed')).toBeTruthy()
+    expect(screen.getByText(/Sign-in through self-hosted can let in more than one account/)).toBeTruthy()
+  })
+
+  it('shows no multi-account warning for a single-account sign-in', async () => {
+    renderPane({ ...SERVING, gateway: { ...SERVING.gateway, multi_account_sign_in: [] } })
+
+    expect(await screen.findByText('Running')).toBeTruthy()
+    expect(screen.queryByText(/more than one account/)).toBeNull()
   })
 
   it('says why the gateway cannot serve a turned-on web app', async () => {
@@ -219,6 +268,7 @@ describe('WebAccessSettings', () => {
   it('shows nothing and asks nothing where the settings nav hides it', async () => {
     // `?tab=web-access` in the Webapp: the nav has no Web Access entry there.
     platform.browserHosted = true
+    document.documentElement.dataset.hermesDesktopHost = 'browser'
     renderPane(OFF)
 
     await new Promise(resolve => setTimeout(resolve, 50))

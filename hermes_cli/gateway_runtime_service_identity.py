@@ -112,6 +112,7 @@ def verify_gateway_argv(argv: list[str], home: Path, *, wrapped: bool = False) -
     ``hermes`` to the same rule. A bare unwrapped ``hermes`` keeps verifying by name, as older
     systemd/schtasks/launchd definitions persisted it (binding those is a separate change)."""
     from gateway.status import looks_like_gateway_command_line
+    from hermes_cli.gateway_windows_store import is_own_alias
 
     # The installer wraps launchd stderr with this fixed, non-shell module.
     wrapper = _launch_module(argv, legacy=not wrapped)
@@ -129,7 +130,8 @@ def verify_gateway_argv(argv: list[str], home: Path, *, wrapped: bool = False) -
         if entry is None or entry[0] != "hermes_cli.main":
             _unverified("the Python command is not this install's -m hermes_cli.main")
         args = entry[1]
-    elif executable in {"hermes", "hermes.exe"} and (not own_launcher_only or _own_store_launcher(argv[0])):
+    elif (executable in {"hermes", "hermes.exe"} and (not own_launcher_only or _own_store_launcher(argv[0]))
+          or not own_launcher_only and is_own_alias(argv[0])):  # a Store install's sign-in launcher (#154335)
         args = argv[1:]
     else:
         _unverified(f"{Path(argv[0]).name} is not this install's Python or hermes launcher")
@@ -183,6 +185,36 @@ def environment_pairs(value: str) -> dict[str, str]:
     return result
 
 
+# systemd's shell_maybe_quote(SHELL_ESCAPE_POSIX) for `show-environment`: a value that needs quoting
+# prints as $'...' with \\ and \' escaped, and (v249+) control bytes as \a \b \f \n \r \t \v or \ooo.
+_POSIX_QUOTED = re.compile(rb"\$'((?:[^\\']|\\(?:[abfnrtv\\']|[0-3][0-7]{2}))*)'")
+_C_ESCAPES = {b"a": b"\a", b"b": b"\b", b"f": b"\f", b"n": b"\n", b"r": b"\r", b"t": b"\t", b"v": b"\v",
+              b"\\": b"\\", b"'": b"'"}
+
+
+def manager_environment_pairs(value: str) -> dict[str, str]:
+    """``systemctl show-environment``: one ``KEY=VALUE`` per line, not the space-separated
+    ``Environment=`` grammar, so a ``$'...'`` value is decoded instead of refusing the whole dump
+    (#142207). A backslash or quote outside that form is a grammar we do not read, so it refuses."""
+    result = {}
+    # "\n" only: str.splitlines() also breaks on \x0b, \x1c-\x1e and U+2028 inside a raw value.
+    for line in filter(None, value.split("\n")):
+        key, separator, val = line.partition("=")
+        if not separator or not key:
+            _unverified("a manager environment entry has no =")
+        if val.startswith("$'"):
+            quoted = _POSIX_QUOTED.fullmatch(os.fsencode(val))
+            if not quoted:
+                # Never name the value: the refusal must not carry it out.
+                _unverified(f"the manager environment value of {key!r} is not systemd's $'...' quoting")
+            val = os.fsdecode(re.sub(rb"\\([0-7]{3}|.)",
+                                     lambda m: _C_ESCAPES.get(m[1]) or bytes([int(m[1], 8)]), quoted[1]))
+        elif "\\" in val or "'" in val:
+            _unverified(f"the manager environment value of {key!r} has a backslash or quote outside $'...'")
+        result[key] = val
+    return result
+
+
 def apply_unset_environment(env: dict[str, str], value: str) -> dict[str, str]:
     """systemd's ``UnsetEnvironment=`` *value* (as ``systemctl show`` prints it), applied last to *env*: a
     ``NAME`` drops the variable, a ``NAME=VALUE`` only that exact assignment (systemd.exec(5))."""
@@ -219,7 +251,7 @@ def verify_systemd(props: dict[str, str], manager_env: str, home: Path, *, syste
         service_uid = 0 if system else uid
     if service_uid != uid:
         raise ValueError("service_account_mismatch")
-    inherited = environment_pairs(manager_env)
+    inherited = manager_environment_pairs(manager_env)
     env = inherited if not system else {k: v for k, v in inherited.items() if k in props["PassEnvironment"].split()}
     env.update(environment_pairs(props["Environment"]))
     apply_unset_environment(env, props["UnsetEnvironment"])
@@ -374,6 +406,17 @@ def launcher_pid_file(hermes_home: str) -> str:
     return hermes_home.rstrip("\\/") + "\\gateway.pid"
 
 
+def launcher_alias_guard(program: str) -> str:
+    """The line a Microsoft Store install's launcher runs just before its Run line (#154335).
+
+    Nothing removes the task or the Startup entry when the package is uninstalled, and its alias goes
+    with it: the launcher then ends quietly with 0 instead of a script error and a task restart every
+    minute. ``_vbs_identity`` accepts this one line beyond the template, naming the program it runs.
+    """
+    quoted = program.replace('"', '""')
+    return f'If Not CreateObject("Scripting.FileSystemObject").FileExists("{quoted}") Then WScript.Quit 0'
+
+
 def _tail_mismatch(tail: list[str], waits: bool = False) -> int | None:
     """Offset of the first tail line that breaks the template's shape, or None when it holds."""
     shape = _WAITING_LAUNCHER_TAIL if waits else _LAUNCHER_TAIL
@@ -408,9 +451,14 @@ def _vbs_identity(script: str) -> tuple[str, list[str]]:
         env[match[1]] = match[2][1:-1].replace('""', '"')
         index += 1
     tail = lines[index:]
+    # A Store install's launcher checks for its alias right before the Run line (launcher_alias_guard).
+    guard = re.fullmatch(r'If Not CreateObject\("Scripting\.FileSystemObject"\)\.FileExists\((' + literal
+                         + r')\) Then WScript\.Quit 0', tail[7]) if waits and len(tail) > 7 else None
+    if guard:
+        tail = tail[:7] + tail[8:]
     mismatch = _tail_mismatch(tail, waits)
     if mismatch is not None:
-        index += mismatch
+        index += mismatch + (1 if guard and mismatch >= 7 else 0)
         line = _masked_literals(lines[index]) if index < len(lines) else "<end of file>"
         _unverified(f"launcher line {index + 1} is not the installer's: {line[:120]!r}")
     if not re.fullmatch(r'  env.Item\("PYTHONPATH"\) = ' + literal + r' & existing_pp', tail[2]) or not re.fullmatch(r'  env.Item\("PYTHONPATH"\) = ' + literal, tail[4]):
@@ -432,6 +480,13 @@ def _vbs_identity(script: str) -> tuple[str, list[str]]:
         _unverified("the launcher command or HERMES_HOME contains %")
     # The template uses list2cmdline, with no embedded executable quote escapes.
     argv = [part.strip('"') for part in shlex.split(command, posix=False)]
+    if guard and guard[1][1:-1].replace('""', '"') != argv[0]:
+        _unverified("the launcher checks for another program than the one it runs")
+    if guard:
+        from hermes_cli.gateway_windows_store import is_own_alias
+
+        if not is_own_alias(argv[0]):  # only a Store install's launcher carries the line, naming its alias
+            _unverified("the launcher checks for a program that is not this install's app execution alias")
     return env.get("HERMES_HOME", ""), argv
 
 
@@ -468,11 +523,12 @@ def verify_windows_task(xml: str | bytes, home: Path, account: str, sid: str, *,
                         task_name: str | None = None) -> None:
     """``task_name``: the task queried. With it, this home's pre-wscript registration raises
     ``LogonOnlyTask`` once its principal and enabled state have passed, instead of being refused."""
-    import xml.etree.ElementTree as ET
+    from defusedxml import ElementTree as SafeET  # call-time: an old process's env may predate the dependency
+    from defusedxml.common import DefusedXmlException
 
     try:
-        task = ET.fromstring(xml)
-    except ET.ParseError:
+        task = SafeET.fromstring(xml)
+    except (SafeET.ParseError, DefusedXmlException):
         _unverified("the task XML does not parse")
     ns = {"t": "http://schemas.microsoft.com/windows/2004/02/mit/task"}
     principals = task.findall("t:Principals/t:Principal", ns)

@@ -484,8 +484,8 @@ class _Module:
                 elif self._entry_key(at, stop, seen) == name:
                     found = self._entry_value(at, stop, seen)
             except _NoMember as missing:
-                if not self._is(at, "..."):
-                    found = missing
+                if not self._is(at, "..."):                  # what the entry refers to is missing, not the entry
+                    found = _Stop(missing.reason, missing.detail)
             except _Stop as unknown:
                 found = unknown
             at = stop + 1

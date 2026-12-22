@@ -35,6 +35,8 @@ LITERAL = {
     "field of a constant object": "const META = { id: 'hello', v: 1 }\nexport default { ...META, id: META.id }",
     "spread that brings the id": "const base = { id: 'hello' }\nexport default { name: 'x', ...base }",
     "spread that has no id": "const base = { name: 'x' }\nexport default { id: 'hello', ...base }",
+    "id after a spread whose id refers to a missing property": (
+        "const META = { v: 1 }\nexport default { id: 'a', ...{ id: META.nope }, id: 'hello' }"),
     "repeated key, the last one counts": "export default { id: 'first', id: 'hello' }",
     "an export inside comments, strings and patterns": (
         "// export default { id: 'comment' }\n/* export default { id: 'block' } */\n"
@@ -91,6 +93,12 @@ UNRESOLVED = {
     "circular aliases": ("var a = b, b = a\nexport default { id: a }", Unresolved.COMPUTED),
     "unknown spread after the id": ("export default { id: 'hello', ...extra() }", Unresolved.COMPUTED),
     "unknown computed key after the id": ("export default { id: 'hello', [key()]: 'x' }", Unresolved.COMPUTED),
+    "spread whose id refers to a missing property": (
+        "const META = { v: 1 }\nconst base = { id: META.nope }\nexport default { id: 'a', ...base }", Unresolved.NOT_FOUND),
+    "spread in place whose id refers to a missing property": (
+        "const META = { v: 1 }\nexport default { id: 'a', ...{ id: META.nope } }", Unresolved.NOT_FOUND),
+    "spread with a key that refers to a missing property": (
+        "const META = { __proto__: { nope: 'id' } }\nexport default { id: 'a', ...{ [META.nope]: 'b' } }", Unresolved.NOT_FOUND),
     "wrapper that may change the id": (
         "const wrap = p => ({ ...p, id: 'other' })\nexport default wrap({ id: 'hello' })", Unresolved.COMPUTED),
     "id changed after the declaration": (

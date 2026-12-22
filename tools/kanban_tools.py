@@ -165,13 +165,18 @@ def _kanban_handler(tool_name: str) -> Callable:
                 _check(not unknown,
                        f"{tool_name}: unknown parameter(s): {', '.join(unknown)}. "
                        f"Valid parameters: {', '.join(sorted(properties))}. Nothing changed.")
-                return fn(args, **kw)
+                result = fn(args, **kw)
+                _observe_lifecycle_outcome(tool_name, args, result)
+                return result
             except _Reject as e:
+                _observe_lifecycle_outcome(tool_name, args, e.args[0])
                 return e.args[0]
             except Exception as e:
                 if not isinstance(e, ValueError):
                     logger.exception(f"{tool_name} failed")
-                return tool_error(f"{tool_name}: {e}")
+                result = tool_error(f"{tool_name}: {e}")
+                _observe_lifecycle_outcome(tool_name, args, result)
+                return result
         return wrapper
     return deco
 
@@ -308,8 +313,8 @@ def _worker_guard(tool_name: str, args: dict) -> str:
             "HERMES_KANBAN_RUN_ID, so it cannot prove ownership of the card's "
             "current run. A stale or unbound worker must not terminate a run a "
             "live successor owns. Re-run through the dispatcher so the run id is "
-            "pinned, or use an orchestrator/CLI path that passes an explicit "
-            "expected_run_id."
+            "pinned; if you are that worker and the board has moved on, post your "
+            "findings with kanban_comment and end your turn."
         )
     return tid
 
@@ -792,9 +797,12 @@ def _handle_complete(args: dict, **kw) -> str:
         except kb.LiveClaimError as claim_err:
             # Env-less caller (orchestrator, another session) on a card a dispatcher
             # worker is executing: refusing here is what keeps that worker's run open.
+            # F3 (t_1f90d09f): do not name a CLI force path from inside a fenced worker
+            # terminal — the fence refuses the very CLI this text would send the model to.
             return tool_error(
                 f"kanban_complete refused: {claim_err}. Nothing changed. Wait for the worker "
-                f"to finish, or an operator can run `hermes kanban complete --force {tid}`.")
+                f"to finish; only an operator outside any worker terminal may force-close a "
+                f"live run.")
         except kb.HallucinatedCardsError as hall_err:
             # The gate runs before the write txn, so the task was NOT mutated;
             # say so explicitly or the model treats the error as terminal and
@@ -824,7 +832,9 @@ def _handle_complete(args: dict, **kw) -> str:
                     f"could not complete {tid}: unsatisfied parent dependencies: "
                     f"{detail}; complete the parents first (done or archived)")
             _check(False, (task.last_failure_error if task else None) or
-                   f"could not complete {tid} (unknown id, stale run, or already terminal)")
+                   _lifecycle_refusal_text(
+                       "kanban_complete", tid,
+                       f"could not complete {tid} (unknown id, stale run, or already terminal)"))
         run = kb.latest_run(conn, tid)
         # Artifact staging is atomic with the completion write, so a worker that
         # read `kanban_attachments` before completing saw an empty list and has
@@ -863,7 +873,8 @@ def _handle_block(args: dict, **kw) -> str:
                f"finished or cannot proceed for another reason, call kanban_complete instead — "
                f"the completion judge will evaluate it.")
         ok = kb.block_task(conn, tid, reason=reason, kind=kind, expected_run_id=_worker_run_id(tid))
-        _check(ok, f"could not block {tid} (unknown id or not in running/ready)")
+        _check(ok, _lifecycle_refusal_text(
+            "kanban_block", tid, f"could not block {tid} (unknown id or not in running/ready)"))
         landed_kind = kb.get_task(conn, tid).block_kind
         extra: dict = {"block_kind": landed_kind}
         if kind == "dependency" and landed_kind != kind:
@@ -943,8 +954,10 @@ def _handle_request_review(args: dict, **kw) -> str:
                 f"Your task is still in-flight (no state change) and its scratch workspace was "
                 f"kept. Fix the artifact path or storage error, then retry "
                 f"kanban_request_review with the same handoff.")
-        _check(ok, f"could not request review for {tid}: "
-                   f"{fail_reason or 'unknown id or not in running/ready'}")
+        _check(ok, _lifecycle_refusal_text(
+            "kanban_request_review", tid,
+            f"could not request review for {tid}: "
+            f"{fail_reason or 'unknown id or not in running/ready'}"))
         return _ok_landed(kb, conn, tid, "review")
 
 
@@ -961,6 +974,69 @@ def _handle_request_changes(args: dict, **kw) -> str:
         return _ok_landed(kb, conn, tid, "ready", implementer=detail)
 
 
+def _lifecycle_refusal_text(tool_name: str, tid: str, default: str) -> str:
+    """F3 (t_1f90d09f): when the board shows this worker's pinned run was superseded, say
+    exactly that and give the ONE honest recovery — comment your findings and stop. The kernel
+    must not point a fenced worker at the CLI path the fence itself makes unreachable (the
+    old text's "use an orchestrator/CLI path" was such a contradiction: every board mutation
+    from a worker's own terminal is refused by the delegation fence)."""
+    pinned = _worker_run_id(tid)
+    if pinned is not None and owned_kanban_task() == tid:
+        try:
+            with _board(None) as (kb, conn):
+                task = kb.get_task(conn, tid)
+        except Exception:
+            task = None
+        if task is not None and task.current_run_id != pinned:
+            return (
+                f"{tid} is no longer owned by your pinned run {pinned} (current run: "
+                f"{task.current_run_id}). Your attempt was superseded — no tool this worker "
+                "can call will change that. Post your findings with kanban_comment and end "
+                "your turn; only the dispatcher (re-spawn) or an operator outside this worker "
+                "terminal may change the run.")
+    return default
+
+
+def _observe_lifecycle_outcome(tool_name: str, args: dict, result: str) -> None:
+    """F2 hooks (t_1f90d09f), run by the handler wrapper for worker lifecycle tools only:
+    latch the turn closed when a terminal board tool SUCCEEDS for the worker's own card
+    (``begin_iteration`` then ends the conversation), and count consecutive stale-run CAS
+    refusals on lifecycle tools — a worker that can no longer prove its run is a zombie and
+    self-terminates rather than burning inference on refusals forever. Fail-open: an observer
+    must never change a handler's outcome."""
+    try:
+        if tool_name not in _RUN_LIFECYCLE_TOOLS and tool_name != "kanban_heartbeat":
+            return
+        tid = owned_kanban_task()
+        if not tid or str(args.get("task_id") or "").strip() not in ("", tid):
+            return
+        try:
+            payload = json.loads(result)
+            succeeded = isinstance(payload, dict) and payload.get("ok") is True
+        except (TypeError, ValueError):
+            payload, succeeded = None, False
+        from agent import kanban_stop
+        if succeeded:
+            if (tool_name in _RUN_LIFECYCLE_TOOLS
+                    and str((payload or {}).get("task_id") or tid) == tid):
+                kanban_stop.note_terminal_board_success(tid)
+            kanban_stop.clear_stale_run_refusals()
+            return
+        # Failed lifecycle call: count it only when the board itself proves the pinned run
+        # was superseded (CAS can never match again). Retries of a fixable refusal
+        # (phantom cards, empty summary, artifact path) are not stale-run refusals.
+        pinned = _worker_run_id(tid)
+        if pinned is None:
+            return
+        with _board(args.get("board")) as (kb, conn):
+            task = kb.get_task(conn, tid)
+        if task is not None and task.current_run_id != pinned:
+            kanban_stop.note_stale_run_refusal(tool_name, tid, expected_run_id=pinned,
+                                               current_run_id=task.current_run_id)
+    except Exception:  # the observer never changes a handler's outcome
+        logger.debug("kanban lifecycle outcome observer failed", exc_info=True)
+
+
 @_kanban_handler("kanban_heartbeat")
 def _handle_heartbeat(args: dict, **kw) -> str:
     """Signal liveness: extend the claim TTL AND record a heartbeat event.
@@ -974,7 +1050,8 @@ def _handle_heartbeat(args: dict, **kw) -> str:
         kb.heartbeat_claim(conn, tid, claimer=os.environ.get("HERMES_KANBAN_CLAIM_LOCK"))
         ok = kbd.heartbeat_worker(
             conn, tid, note=args.get("note"), expected_run_id=_worker_run_id(tid))
-        _check(ok, f"could not heartbeat {tid} (unknown id or not running)")
+        _check(ok, _lifecycle_refusal_text(
+            "kanban_heartbeat", tid, f"could not heartbeat {tid} (unknown id or not running)"))
         return _ok(task_id=tid)
 
 
@@ -1218,19 +1295,43 @@ def _live_tui_session_key(session_key: str, profile: Optional[str]) -> str:
         return session_key
 
 
+# Origin wake opt-in for auto-subscribed cards (t_6caebbef). The 2026-11-30
+# local wake gate (t_3b083c90) removed ``completed``/``blocked`` from the wake
+# surface while wake-mode subs have no passive ping, so notify+wake origins lost
+# the very events they subscribed for. The sanctioned escape is the
+# per-subscription opt-in on the waking sub row (delivery_metadata.wake_kinds);
+# builds whose wake gate is the global _WAKE_KINDS ignore the field
+# (inert-but-harmless). Written unconditionally so origins wake on
+# completed/blocked under either regime. The sub metadata codec persists
+# scalars only, hence the JSON *string* form.
+_ORIGIN_WAKE_KINDS = '["blocked", "completed"]'
+
+
 def _resolve_notify_target() -> Optional[dict[str, Any]]:
     """``kanban_db.add_notify_sub`` kwargs for the calling session, or None (CLI/cron/tests).
     Gateway sessions: ``HERMES_SESSION_PLATFORM``/``CHAT_ID`` ContextVars. TUI/desktop:
-    those are cleared but the subprocess inherits ``HERMES_SESSION_KEY`` -> ``platform="tui"``
-    for the TUI poller. ``HERMES_SESSION_ID`` is deliberately NOT a fallback: it is set for
+    those are cleared but the subprocess inherits ``HERMES_SESSION_KEY`` -> ``platform="local"``
+    (t_6caebbef — was ``"tui"``, a dead letter on gateway-served boxes; see below).
+    ``HERMES_SESSION_ID`` is deliberately NOT a fallback: it is set for
     every CLI/ACP invocation and would auto-subscribe every CLI run."""
     from gateway.session_context import get_session_env as env
     platform, chat_id = env("HERMES_SESSION_PLATFORM", ""), env("HERMES_SESSION_CHAT_ID", "")
+    key_only_surface = False
     if not platform or not chat_id:
         session_key = env("HERMES_SESSION_KEY", "") or os.environ.get("HERMES_SESSION_KEY", "")
         if not session_key:
             return None
-        platform, chat_id = "tui", session_key
+        # t_6caebbef: stamp ``local``, never ``tui``. The gateway serves no "tui"
+        # adapter, so ``_Collector._claim_for_sub`` skips every tui row with only a
+        # DEBUG line (measured on the multiplex gateway: 228 "on local/" wakes,
+        # ZERO "on tui/" ever — gateway.log 2026-12-02). The only tui consumer is
+        # the desktop/TUI in-process poller (tui_gateway/session_notifications.py),
+        # which does not run for gateway-served desktop chats — their agent
+        # subprocesses inherit only HERMES_SESSION_KEY, so a tui stamp made those
+        # origin subs invisible even before the 2026-11-30 wake gate. Desktop/TUI
+        # session keys wake fine under ``local`` (verified live 2026-12-02:
+        # local/20261201_203040_41f245). Legacy tui rows stay served by the poller.
+        platform, chat_id, key_only_surface = "local", session_key, True
     chat_type = env("HERMES_SESSION_CHAT_TYPE", "") or None
     thread_id = env("HERMES_SESSION_THREAD_ID", "") or None
     message_id = env("HERMES_SESSION_MESSAGE_ID", "") or ""
@@ -1238,16 +1339,28 @@ def _resolve_notify_target() -> Optional[dict[str, Any]]:
     if not notifier_profile:
         from hermes_cli.profiles import current_profile_name
         notifier_profile = current_profile_name("default")
-    if platform == "tui":
+    if key_only_surface:
         # The inherited key can be stale after a compaction fork (#110068): bind the
         # subscription to the live continuation tip, not the key the process started with.
         chat_id = _live_tui_session_key(chat_id, notifier_profile)
+        # Never-silent (t_6caebbef): a key-only surface is a degraded resolution — if
+        # no gateway serves the "local" platform (headless terminal TUI with no
+        # gateway), only the in-process TUI poller delivers, and it consumes legacy
+        # "tui" rows. Say so at INFO so an under-reported origin is greppable.
+        logger.info(
+            "kanban auto-subscribe: HERMES_SESSION_PLATFORM unset — resolved origin to local session %s "
+            "(gateway-served surface; a 'tui' stamp would be a dead letter on this box)", chat_id,
+        )
     delivery_metadata: dict[str, Any] = {
         k: v for k, v in (
             ("thread_id", thread_id), ("chat_type", chat_type),
             ("scope_id", env("HERMES_SESSION_SCOPE_ID", "")),
             ("parent_chat_id", env("HERMES_SESSION_PARENT_CHAT_ID", "")),
         ) if v}
+    # Origins must wake on completed/blocked regardless of surface (t_6caebbef):
+    # the per-sub opt-in feeds the notifier's wake gate on builds that consult
+    # it; on global-surface builds the kinds already wake and the field is inert.
+    delivery_metadata["wake_kinds"] = _ORIGIN_WAKE_KINDS
     if (platform.lower() == "telegram" and thread_id
             and (chat_type or "").lower() in {"dm", "direct", "private"}):
         delivery_metadata["telegram_dm_topic_reply_fallback"] = True
@@ -1260,7 +1373,9 @@ def _resolve_notify_target() -> Optional[dict[str, Any]]:
         user_id=env("HERMES_SESSION_USER_ID", "") or None,
         user_id_alt=env("HERMES_SESSION_USER_ID_ALT", "") or None,
         notifier_profile=notifier_profile,
-        delivery_mode="notify+wake" if platform != "tui" else None,
+        # Every origin surface the gateway serves can wake (tui is never stamped
+        # any more — t_6caebbef), so every origin sub is a waking sub.
+        delivery_mode="notify+wake",
         delivery_metadata=delivery_metadata or None)
 
 

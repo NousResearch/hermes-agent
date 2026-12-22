@@ -11,6 +11,7 @@ the next tick — never a recycled PID, never a legacy row without a fingerprint
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -147,3 +148,78 @@ def test_one_failing_row_does_not_abort_the_sweep(conn):
         for p in (broken, healthy):
             p.kill()
             p.wait()
+
+
+def _stamp_bound_event(conn, tid, run_id, bound_pid, *, fingerprint=None):
+    """The ``worker_bound`` event ``bind_worker_context`` writes for the adopted interpreter."""
+    lock = conn.execute("SELECT claim_lock FROM task_runs WHERE id=?", (run_id,)).fetchone()[0]
+    kb._append_event(conn, tid, "worker_bound", {
+        "pid": bound_pid, "claim_lock": lock,
+        "started_at": fingerprint if fingerprint is not None
+        else kbd._process_fingerprint(bound_pid),
+    }, run_id=run_id)
+    return lock
+
+
+def test_bound_interpreter_of_a_closed_run_is_reaped_too(conn):
+    """F1 (t_1f90d09f): the reaper used to end only the submitter; the bound interpreter
+    survived every reap (its watcher goes blind once worker_pid is NULLed). Now the run's
+    ``worker_bound`` pid is terminated beside it, with an audit event."""
+    from tests.waiting import wait_until
+
+    submitter, bound = _sleeper(), _sleeper()
+    try:
+        tid, run_id = _completed_card_with_worker(conn, submitter)
+        _stamp_bound_event(conn, tid, run_id, bound.pid)
+        assert kbd.reap_terminal_workers(conn) == [tid]
+        assert wait_until(lambda: bound.poll() is not None, timeout=10,
+                          what="bound interpreter terminated")
+        # audit: the bound termination is an event, not a side effect
+        rows = conn.execute(
+            "SELECT payload FROM task_events WHERE task_id=? AND kind='terminal_worker_reaped' "
+            "ORDER BY id", (tid,)).fetchall()
+        payloads = [json.loads(r[0]) for r in rows]
+        assert any(p.get("bound") and p.get("pid") == bound.pid for p in payloads), payloads
+    finally:
+        for p in (submitter, bound):
+            p.kill()
+            p.wait()
+
+
+def test_bound_interpreter_survives_when_identity_is_unproven_or_wrong_run(conn):
+    """The never-signal-a-stranger guards: an UNVERIFIED fingerprint that is still live is
+    held (like any unproven spawn), and a bound event stamped with a foreign claim_lock is
+    ignored entirely."""
+    bound_live, submitter = _sleeper(), _sleeper()
+    try:
+        tid, run_id = _completed_card_with_worker(conn, submitter)
+        _stamp_bound_event(conn, tid, run_id, bound_live.pid,
+                           fingerprint=kbd.UNVERIFIED_WORKER_FINGERPRINT)
+        kbd.reap_terminal_workers(conn)
+        assert bound_live.poll() is None, "UNVERIFIED and alive: never signalled"
+
+        # Foreign claim_lock: not this run's worker — the guard must refuse to touch it.
+        other = _sleeper()
+        try:
+            tid2, run2 = _completed_card_with_worker(conn, _sleeper_placeholder())
+            lock = conn.execute("SELECT claim_lock FROM task_runs WHERE id=?",
+                                (run2,)).fetchone()[0]
+            kb._append_event(conn, tid2, "worker_bound",
+                             {"pid": other.pid, "claim_lock": lock + "-forged",
+                              "started_at": kbd._process_fingerprint(other.pid)}, run_id=run2)
+            kbd.reap_terminal_workers(conn)
+            assert other.poll() is None, "claim_lock mismatch: never signalled"
+        finally:
+            other.kill()
+            other.wait()
+    finally:
+        for p in (bound_live, submitter):
+            p.kill()
+            p.wait()
+
+
+def _sleeper_placeholder():
+    p = _sleeper()
+    p.terminate()
+    p.wait()
+    return p

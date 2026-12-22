@@ -112,3 +112,111 @@ def test_response_between_restarts_resets_the_bound(flag):
         restart_count = verdict.restart_count
     assert actions == ["continue"] * (3 * MAX_RETRIES)
     assert agent.steered == []
+
+
+def _terminal_agent():
+    return SimpleNamespace(
+        _interrupt_requested=False, quiet_mode=True,
+        _drain_pending_redirect=lambda: None,
+        _checkpoint_mgr=SimpleNamespace(new_turn=lambda: None),
+    )
+
+
+def test_terminal_board_success_breaks_the_loop_before_the_next_call(monkeypatch):
+    """F2 (t_1f90d09f): a landed terminal tool PLUS a board that moved on from the pinned run
+    — the next iteration must not reach the provider, the turn ends with a policy answer."""
+    import agent.turn_iteration_prep as tip
+
+    monkeypatch.setattr(tip, "terminal_board_success_done", lambda: True)
+    monkeypatch.setattr(tip, "board_says_run_superseded", lambda: True)
+    monkeypatch.setattr(tip, "owned_kanban_task", lambda: "t_landed")
+    verdict = begin_iteration(
+        _terminal_agent(), messages=[], conversation_history=[], original_user_message="hi",
+        api_call_count=3, interrupted=False, _turn_exit_reason="unknown",
+    )
+    assert verdict.action == "break"
+    assert verdict._turn_exit_reason == "kanban_terminal_tool_succeeded"
+    assert "t_landed" in verdict.final_response
+    assert verdict.api_call_count == 3, "no iteration is consumed by the policy stop"
+
+
+def test_terminal_board_success_keeps_a_real_final_response(monkeypatch):
+    """Pass-through contract: the field round-trips unchanged when a real answer exists, so
+    the other break sites never clobber s.final_response."""
+    import agent.turn_iteration_prep as tip
+
+    monkeypatch.setattr(tip, "terminal_board_success_done", lambda: True)
+    monkeypatch.setattr(tip, "board_says_run_superseded", lambda: True)
+    monkeypatch.setattr(tip, "owned_kanban_task", lambda: "t_landed")
+    verdict = begin_iteration(
+        _terminal_agent(), messages=[], conversation_history=[], original_user_message="hi",
+        api_call_count=1, interrupted=False, _turn_exit_reason="unknown",
+        final_response="the real answer",
+    )
+    assert verdict.final_response == "the real answer"
+
+
+def test_latch_alone_never_breaks_an_owning_run(monkeypatch):
+    """The real-dispatcher contract half: the worker's OWN run keeps current_run_id after its
+    successful kanban_complete and may keep iterating — the latch alone must not stop it."""
+    import agent.turn_iteration_prep as tip
+
+    monkeypatch.setattr(tip, "terminal_board_success_done", lambda: True)
+    monkeypatch.setattr(tip, "board_says_run_superseded", lambda: False)
+    monkeypatch.setattr(tip, "owned_kanban_task", lambda: "t_landed")
+    agent = _terminal_agent()
+    agent._budget_grace_call = False
+    agent._touch_activity = lambda note: None
+    budget = SimpleNamespace(remaining=5, used=1, max_total=9, consume=lambda: True)
+    agent.iteration_budget = budget
+    verdict = begin_iteration(
+        agent, messages=[], conversation_history=[], original_user_message="hi",
+        api_call_count=3, interrupted=False, _turn_exit_reason="unknown",
+    )
+    assert verdict.action == "fallthrough"
+
+
+def test_fallthrough_passes_final_response_through_untouched(monkeypatch):
+    """The default path returns the incoming final_response verbatim (the loop copies verdict
+    fields back onto state every iteration — a clobber would erase the pending answer)."""
+    import agent.turn_iteration_prep as tip
+
+    monkeypatch.setattr(tip, "terminal_board_success_done", lambda: False)
+    agent = _terminal_agent()
+    agent._budget_grace_call = False
+    agent._touch_activity = lambda note: None
+    budget = SimpleNamespace(remaining=5, used=1, max_total=9, consume=lambda: True)
+    agent.iteration_budget = budget
+    verdict = begin_iteration(
+        agent, messages=[], conversation_history=[], original_user_message="hi",
+        api_call_count=0, interrupted=False, _turn_exit_reason="unknown",
+        final_response="carry me",
+    )
+    assert verdict.action == "fallthrough"
+    assert verdict.final_response == "carry me"
+
+
+def test_active_goal_owns_termination_over_the_terminal_latch(monkeypatch):
+    """The goal judge — not the latch — ends goal-mode workers: an active goal must keep
+    continuation turns alive past a successful kanban_complete (real-dispatcher contract)."""
+    import types
+
+    import agent.turn_iteration_prep as tip
+    from hermes_cli import goals
+
+    monkeypatch.setattr(tip, "terminal_board_success_done", lambda: True)
+    monkeypatch.setattr(tip, "board_says_run_superseded", lambda: True)
+    monkeypatch.setattr(tip, "owned_kanban_task", lambda: "t_landed")
+    monkeypatch.setattr(goals, "load_goal",
+                        lambda sid: types.SimpleNamespace(status="active"))
+    agent = _terminal_agent()
+    agent._budget_grace_call = False
+    agent._touch_activity = lambda note: None
+    agent.session_id = "local-goal-session"
+    budget = SimpleNamespace(remaining=5, used=1, max_total=9, consume=lambda: True)
+    agent.iteration_budget = budget
+    verdict = begin_iteration(
+        agent, messages=[], conversation_history=[], original_user_message="hi",
+        api_call_count=1, interrupted=False, _turn_exit_reason="unknown",
+    )
+    assert verdict.action == "fallthrough", "the judge owns this session, not the latch"

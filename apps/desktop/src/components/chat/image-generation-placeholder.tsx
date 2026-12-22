@@ -260,6 +260,8 @@ export const DiffusionCanvas: FC = () => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const sizeRef = useRef({ width: 0, height: 0 })
   const themeRef = useRef<Theme>(FALLBACKS)
+  // Time of the frame on screen; stays 0 for a still placeholder.
+  const timeRef = useRef(0)
 
   const fitToContainer = useCallback(() => {
     const canvas = canvasRef.current
@@ -269,7 +271,11 @@ export const DiffusionCanvas: FC = () => {
       return
     }
 
-    sizeRef.current = fitCanvas(canvas, ctx)
+    // Sizing a canvas erases it, and the observer's first delivery lands after
+    // the mount draw. A still placeholder, or one whose loop is paused, has no
+    // next frame to repaint it, so it stayed an empty box of reserved height.
+    const { width, height } = (sizeRef.current = fitCanvas(canvas, ctx))
+    drawAsciiDiffusion(ctx, themeRef.current, width, height, timeRef.current)
   }, [])
 
   useResizeObserver(fitToContainer, canvasRef)
@@ -325,8 +331,9 @@ export const DiffusionCanvas: FC = () => {
     const loop = createBudgetedLoop(
       now => {
         const { width, height } = sizeRef.current
+        timeRef.current = now / 1000
         ctx.clearRect(0, 0, width, height)
-        drawAsciiDiffusion(ctx, themeRef.current, width, height, now / 1000)
+        drawAsciiDiffusion(ctx, themeRef.current, width, height, timeRef.current)
       },
       { fps: 15 }
     )

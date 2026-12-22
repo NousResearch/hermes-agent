@@ -570,7 +570,7 @@ def write_pruned_original(content: str, session_id: str, tool_name: str, tool_ca
     try:
         json.loads(content)
         ext = "json"
-    except ValueError:
+    except (ValueError, RecursionError):  # malformed, or nested past the decoder's limit
         ext = "txt"
     from hermes_constants import get_hermes_home
     if _archive_backend() is None:

@@ -251,6 +251,7 @@ class TestMarkerSurvivesRealCompress:
     @pytest.mark.parametrize("field, undecodable", [
         pytest.param("arguments", _DEEP_JSON, id="deep-arguments"),
         pytest.param("arguments", _OVERSIZED_INTEGER_JSON, id="oversized-integer-arguments"),
+        pytest.param("result", _DEEP_JSON, id="deep-result"),
         pytest.param("result", _OVERSIZED_INTEGER_JSON, id="oversized-integer-result"),
     ])
     def test_json_past_decoder_limits_keeps_other_skill_evidence(self, field, undecodable):

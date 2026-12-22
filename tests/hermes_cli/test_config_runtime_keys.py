@@ -156,6 +156,88 @@ def test_computer_use_backend_set_is_what_the_selector_reads(hermes_home, capsys
     assert configured_backend_name() == "widget-driver"
 
 
+def test_piper_runtime_keys_set_get_and_reach_piper(hermes_home, tmp_path, monkeypatch, capsys):
+    """Every optional ``tts.piper.*`` knob Piper reads sets/gets silently and reaches synthesis."""
+    import sys
+    import types
+    from unittest.mock import MagicMock
+
+    from hermes_cli.config import get_config_value, load_config
+    from speech.synthesis import local as tts_local
+    from tools import tts_tool
+
+    voices_dir = tmp_path / "piper-voices"
+    voices_dir.mkdir()
+    (voices_dir / "custom-voice.onnx").write_bytes(b"model")
+    (voices_dir / "custom-voice.onnx.json").write_text("{}")
+
+    settings = {
+        "voices_dir": (str(voices_dir), str(voices_dir)),
+        "use_cuda": ("true", True),
+        "length_scale": ("0.92", 0.92),
+        "noise_scale": ("0.5", 0.5),
+        "noise_w_scale": ("0.6", 0.6),
+        "volume": ("0.8", 0.8),
+        "normalize_audio": ("false", False),
+        "speaker_id": ("2", 2),
+    }
+    assert set(tts_local._PIPER_ADVANCED_KNOBS) <= set(settings)
+
+    assert not _set_notice("tts.piper.voice", "custom-voice", capsys)
+    for field, (raw, expected) in settings.items():
+        key = f"tts.piper.{field}"
+        assert not _set_notice(key, raw, capsys), key
+        get_config_value(key, as_json=True)
+        captured = capsys.readouterr()
+        assert json.loads(captured.out) == expected
+        assert NOTICE not in captured.err, key
+
+    loaded_calls: list[tuple[str, bool]] = []
+    syn_calls: list[object] = []
+
+    class _StubVoice:
+        @classmethod
+        def load(cls, model_path, use_cuda=False):
+            loaded_calls.append((model_path, use_cuda))
+            return cls()
+
+        def synthesize_wav(self, text, wav_file, syn_config=None):
+            wav_file.setnchannels(1)
+            wav_file.setsampwidth(2)
+            wav_file.setframerate(22050)
+            wav_file.writeframes(b"\x00\x00" * 16)
+            syn_calls.append(syn_config)
+
+    fake_syn = MagicMock(side_effect=lambda **kw: kw)
+    monkeypatch.setattr(tts_local, "_piper_voice_cache", {})
+    monkeypatch.setattr(tts_tool, "_import_piper", lambda: _StubVoice)
+    monkeypatch.setitem(sys.modules, "piper", types.SimpleNamespace(SynthesisConfig=fake_syn))
+
+    tts_tool._generate_piper_tts("hello", str(tmp_path / "out.wav"), load_config()["tts"])
+
+    assert loaded_calls == [(str(voices_dir / "custom-voice.onnx"), True)]
+    assert syn_calls == [{
+        "length_scale": 0.92,
+        "noise_scale": 0.5,
+        "noise_w_scale": 0.6,
+        "volume": 0.8,
+        "normalize_audio": False,
+        "speaker_id": 2,
+    }]
+
+
+def test_piper_knobs_stay_unseeded_and_unknown_siblings_still_notice(hermes_home, monkeypatch, capsys):
+    """Advanced knobs stay absent from DEFAULT_CONFIG (load-bearing for SynthesisConfig gating)
+    while typos and unread siblings like ``tts.piper.speed`` still emit a notice."""
+    from hermes_cli.config import DEFAULT_CONFIG
+    from speech.synthesis.local import _PIPER_ADVANCED_KNOBS
+
+    assert not (set(_PIPER_ADVANCED_KNOBS) & set(DEFAULT_CONFIG["tts"]["piper"]))
+    monkeypatch.setattr("hermes_cli.config_runtime_keys.plugin_declared_config_keys", frozenset)
+    assert _set_notice("tts.piper.length_scle", "0.9", capsys)
+    assert _set_notice("tts.piper.speed", "1.2", capsys)
+
+
 def test_plugin_config_keys_count_only_while_the_plugin_is_enabled(hermes_home, capsys):
     _plugin(hermes_home / "plugins", "widget-plugin", ["display.widget"])
 

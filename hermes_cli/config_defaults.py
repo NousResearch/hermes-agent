@@ -1119,7 +1119,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
             # Voice name (downloaded on first use) or absolute path to a .onnx file; list:
             # github.com/OHF-Voice/piper1-gpl/blob/main/docs/VOICES.md. Optional keys: voices_dir
             # (~/.hermes/cache/piper-voices/), use_cuda, length_scale (2.0 = twice as slow),
-            # noise_scale, noise_w_scale, volume, normalize_audio.
+            # noise_scale, noise_w_scale, volume, normalize_audio, speaker_id.
             "voice": "en_US-lessac-medium",
         },
         "deepinfra": {

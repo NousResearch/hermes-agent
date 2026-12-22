@@ -301,6 +301,34 @@ out exactly the new pin.
 If a maintainer swept your plugin into the catalog and you want the entry
 changed or removed, open a PR on its file. Owners keep control of their entries.
 
+## Renaming an entry
+
+An installed plugin remembers the catalog name it was installed under, and that
+record is never rewritten. A renamed entry therefore lists the names it had in
+`aliases`:
+
+```yaml
+name: memory-wiki
+aliases: [hermes-memory-wiki]
+```
+
+- `hermes plugins install`, `info` and `update`, the Desktop app and the
+  dashboard then find the entry by either name, and the old install record keeps
+  updating. An exact name always wins over an alias.
+- List only names this entry had **in the catalog**, at most 16, each
+  `[a-z0-9_-]{1,64}`. Old manifest names and Desktop ids belong in the plugin's
+  own manifest (see
+  [Rename a plugin](https://hermes-agent.nousresearch.com/docs/developer-guide/plugins#rename-a-plugin)).
+- When the entry is renamed again, keep the earlier aliases and add the name it is
+  leaving. An alias that goes missing strands the installs that recorded it.
+- An alias cannot be another entry's name or alias, or a name in `removed.yaml`,
+  and an entry with `default` set cannot have aliases.
+- Hermes versions that do not know the field look names up exactly. For them the
+  published catalog repeats the entry under each old name, so they keep updating;
+  their search shows the plugin twice.
+- `removed.yaml` rows match names exactly, not through aliases. Pulling a renamed
+  entry takes one row per name, the current one and every alias.
+
 ## Delisting and removal
 
 - **Delisting** deletes an entry's file: for plugins that are unmaintained,

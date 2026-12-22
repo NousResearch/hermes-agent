@@ -39,6 +39,7 @@ directory of the hermes-agent repository, declaring:
 | Field | Meaning |
 |---|---|
 | `name` | The catalog key you pass to `hermes plugins install` |
+| `aliases` | Names the entry had in the catalog before a rename; `hermes plugins install`, `info` and `update` accept them too (optional) |
 | `description` | One-line summary shown on cards and in the install prompt, including any reviewer disclosure |
 | `repo` | The plugin's public git repository |
 | `sha` | The **exact 40-hex commit** that was reviewed — installs check out this pin, not a branch tip |

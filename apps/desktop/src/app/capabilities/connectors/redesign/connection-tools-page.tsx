@@ -107,7 +107,7 @@ function useConnectionToolsSource(
 
   const connected = hostedConnected || localInstalled
   const canEdit = localMode
-    ? agentControls
+    ? agentControls && !controller.configWriteDisabled
     : connected && agentControls && !hosted.rulesFailed && revision !== undefined
 
   return { canEdit, connected, editor, localMode, name, rows, status, tools }
@@ -188,7 +188,7 @@ export function ConnectionToolsPage({
                 onOpenPlugins={openPlugins}
                 onReconnect={reconnect}
                 onRefresh={refreshTools}
-                onRemove={onRemoveLocalServer}
+                onRemove={controller.configWriteDisabled ? undefined : onRemoveLocalServer}
                 plugin={plugin}
               />
             ) : null}

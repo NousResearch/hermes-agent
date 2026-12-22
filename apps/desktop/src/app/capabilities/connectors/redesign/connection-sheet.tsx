@@ -39,13 +39,19 @@ function canEditSheetTools(
   localMode: boolean,
   agentControls: boolean,
   hostedConnected: boolean,
-  hosted: HostedConnectorsView
+  hosted: HostedConnectorsView,
+  configWriteDisabled: boolean
 ): boolean {
   if (localMode) {
-    return agentControls
+    return agentControls && !configWriteDisabled
   }
 
   return hostedConnected && agentControls && !hosted.rulesFailed && memberRevision(hosted.policy) !== undefined
+}
+
+// Plugin-owned servers cannot be removed here, and cached local cards are not a writable config.
+function localRemoval(card: ConnectorCardModel, configWriteDisabled: boolean, onRemove: () => void) {
+  return card.plugin === undefined && !configWriteDisabled ? onRemove : undefined
 }
 
 export interface ConnectionSheetProps {
@@ -242,7 +248,13 @@ export function ConnectionSheet({
 
     void controller.authenticate(serverName)
   }
-  const toolsEditable = canEditSheetTools(localMode, agentControls, hostedConnected, hosted)
+  const toolsEditable = canEditSheetTools(
+    localMode,
+    agentControls,
+    hostedConnected,
+    hosted,
+    controller.configWriteDisabled
+  )
   const plugin = card.plugin
   const openPlugins = plugin && onOpenPlugins ? () => onOpenPlugins(plugin) : undefined
   const menu = connected ? (
@@ -254,7 +266,7 @@ export function ConnectionSheet({
       onOpenPlugins={openPlugins}
       onReconnect={reconnect}
       onRefreshTools={refreshTools}
-      onRemoveLocal={card.plugin === undefined ? onRemoveLocalServer : undefined}
+      onRemoveLocal={localRemoval(card, controller.configWriteDisabled, onRemoveLocalServer)}
     />
   ) : null
 

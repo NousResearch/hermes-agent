@@ -148,10 +148,10 @@ export function LocalToolsPanel({ card, controller, onRemove, readOnly = false }
       editor={editor}
       listKey={name}
       onReload={() => void controller.runProbe(name)}
-      onRemove={onRemove}
+      onRemove={controller.configWriteDisabled ? undefined : onRemove}
       onRetry={() => void controller.runProbe(name)}
       preview={card.state !== 'connected'}
-      readOnly={readOnly}
+      readOnly={readOnly || controller.configWriteDisabled}
       tools={rows}
     />
   )

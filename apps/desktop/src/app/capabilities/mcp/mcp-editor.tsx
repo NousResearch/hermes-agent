@@ -30,7 +30,7 @@ export function McpJsonEditor({ controller, highlightServer }: McpJsonEditorProp
   return (
     <JsonDocumentEditor
       apiRef={controller.editorApi}
-      disabled={controller.saving}
+      disabled={controller.configWriteDisabled || controller.saving}
       filePath="mcp.json"
       header={
         <>
@@ -46,7 +46,11 @@ export function McpJsonEditor({ controller, highlightServer }: McpJsonEditorProp
       onSave={() => void controller.saveDoc()}
       remountKey={controller.docVersion}
       trailing={
-        <Button disabled={controller.saving || !controller.dirty} onClick={() => void controller.saveDoc()} size="xs">
+        <Button
+          disabled={controller.configWriteDisabled || controller.saving || !controller.dirty}
+          onClick={() => void controller.saveDoc()}
+          size="xs"
+        >
           {controller.saving ? t.common.saving : t.common.save}
         </Button>
       }

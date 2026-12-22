@@ -129,7 +129,7 @@ export function ConnectorsTab({
       ...deriveCards({
         hosted: forgetAbandoned(hosted.rows, new Set(abandoned)),
         local: servers,
-        serverToggleDisabled: mcp.serverToggleDisabled,
+        serverToggleDisabled: mcp.configWriteDisabled,
         titles: hosted.titles
       }),
       ...providerApps.cards.map(card => ({ ...card, description: connectionsCopy.provider.descriptions[card.slug] }))
@@ -139,7 +139,7 @@ export function ConnectorsTab({
       connectionsCopy.provider.descriptions,
       hosted.rows,
       hosted.titles,
-      mcp.serverToggleDisabled,
+      mcp.configWriteDisabled,
       providerApps.cards,
       servers
     ]
@@ -264,7 +264,7 @@ export function ConnectorsTab({
             title={agentCopy.connectors.bannerTitle}
           />
           <AgentConnectors
-            addDisabled={mcp.profilePending}
+            addDisabled={mcp.configWriteDisabled}
             busyKey={busyKey}
             cards={cards}
             filter={filter}
@@ -283,7 +283,7 @@ export function ConnectorsTab({
         </>
       ) : redesigned ? (
         <ConnectionsView
-          addDisabled={mcp.profilePending}
+          addDisabled={mcp.configWriteDisabled}
           agentControls={agentControls}
           busyKey={busyKey}
           cards={cards}
@@ -324,7 +324,7 @@ export function ConnectorsTab({
       ) : (
         <ConnectorsDirectory
           addYourOwn={
-            <Button disabled={mcp.profilePending} onClick={() => setAddOpen(true)} size="xs" variant="outline">
+            <Button disabled={mcp.configWriteDisabled} onClick={() => setAddOpen(true)} size="xs" variant="outline">
               {copy.add.action}
             </Button>
           }

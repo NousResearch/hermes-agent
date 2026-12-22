@@ -28,7 +28,13 @@ export function LocalAdvanced({ controller, name, onRemove }: LocalAdvancedProps
         <McpLogPane server={name} />
       </div>
 
-      <Button className="justify-self-start text-destructive" onClick={onRemove} size="xs" variant="text">
+      <Button
+        className="justify-self-start text-destructive"
+        disabled={controller.configWriteDisabled}
+        onClick={onRemove}
+        size="xs"
+        variant="text"
+      >
         {m.remove}
       </Button>
     </div>

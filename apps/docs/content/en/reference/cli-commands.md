@@ -1784,7 +1784,8 @@ Manage MCP (Model Context Protocol) server configurations. Running Hermes itself
 | Subcommand | Description |
 |------------|-------------|
 | *(none)* | List configured MCP servers, then the subcommands. |
-| `add <name> [--url URL] [--command CMD] [--auth oauth\|header] [--args ...]` | Add an MCP server with automatic tool discovery. `--args` passes the remaining argv to the stdio command, so put it last. |
+| `add <name> [--url URL] [--command CMD] [--auth oauth\|header] [-y\|--yes] [--args ...]` | Add an MCP server with automatic tool discovery. `-y`/`--yes` skips every prompt: each takes its default, authentication follows `--auth`, all discovered tools are enabled, and an existing server is kept; OAuth sign-in still runs. Header auth requires the server's key in `.env`. `--args` passes the remaining argv to the stdio command, so put it last (or pass `-- <cmd> [args...]`). |
+| `enable <name>` / `disable <name>` | Enable or disable a configured or plugin MCP server. |
 | `remove <name>` (alias: `rm`) | Remove an MCP server from config. |
 | `list` (alias: `ls`) | List configured MCP servers. |
 | `test <name>` | Test connection to an MCP server. |

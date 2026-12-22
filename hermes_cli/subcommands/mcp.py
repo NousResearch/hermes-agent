@@ -24,6 +24,15 @@ def build_mcp_parser(subparsers, *, cmd_mcp: Callable) -> None:
     mcp_add_p.add_argument("--url", help="HTTP/SSE endpoint URL")
     # dest="mcp_command" avoids colliding with the top-level subcommand dest.
     mcp_add_p.add_argument("--command", dest="mcp_command", help="Stdio command (e.g. npx)")
+    mcp_add_p.add_argument(
+        "-y",
+        "--yes",
+        action="store_true",
+        help=(
+            "Skip every prompt: take its default (authentication follows --auth) and enable all "
+            "discovered tools (for scripts, cron and agents); place before --args or --"
+        ),
+    )
     mcp_add_p.add_argument("--args", nargs=argparse.REMAINDER, default=[], help="Arguments for stdio command")
     mcp_add_p.add_argument("--auth", choices=["oauth", "header"], help="Auth method")
     mcp_add_p.add_argument("--preset", help="Known MCP preset name")

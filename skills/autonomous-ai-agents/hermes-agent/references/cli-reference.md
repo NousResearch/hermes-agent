@@ -65,12 +65,14 @@ hermes bundles              Skill bundles (one /<name> alias loads several skill
 ### MCP Servers
 
 ```
-hermes mcp add NAME (--url or --command) | remove | list | test NAME
+hermes mcp add NAME [--yes] (--url URL | --command CMD [--args ...] | -- CMD ...)
+hermes mcp enable NAME | disable NAME | remove NAME | list | get NAME | test NAME
 hermes mcp add NAME --url URL --auth oauth   Remote server with OAuth sign-in
 hermes mcp configure NAME             Toggle tool selection
 hermes mcp-serve                      Run Hermes as an MCP server (mcp-serve plugin)
 ```
 Details (transport, tool discovery): `references/native-mcp.md`.
+For automated `mcp add` calls, always pass `--yes` before `--args` or `--`; the user approves `add`, `enable`, and `remove`.
 
 ### Gateway (Messaging Platforms)
 

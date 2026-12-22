@@ -280,6 +280,19 @@ describe('resolveMediaPlaybackSrc', () => {
     )
   })
 
+  it("names the chat on a local clip, so main can ask the gateway for its Docker sandbox's file", async () => {
+    vi.stubGlobal('window', { hermesDesktop: {} })
+    $connection.set({ mode: 'local', profile: 'default' } as never)
+    setSessionOwnerResolver(id => (id === 'sess-1' ? 'work' : null))
+
+    await expect(resolveMediaPlaybackSrc('/workspace/clip.mp4', undefined, 'sess-1')).resolves.toBe(
+      'hermes-media://stream/%2Fworkspace%2Fclip.mp4?profile=work&sessionId=sess-1'
+    )
+    await expect(resolveMediaPlaybackSrc('/workspace/clip.mp4', { connectionId: 'local' }, 'sess-1')).resolves.toBe(
+      'hermes-media://remote/%2Fworkspace%2Fclip.mp4?connectionId=local&profile=work&sessionId=sess-1'
+    )
+  })
+
   it('routes Electron playback by explicit owner or session scope instead of the foreground connection', async () => {
     vi.stubGlobal('window', { hermesDesktop: {} })
     $connection.set({ connectionId: 'local', mode: 'local', profile: 'work' } as never)

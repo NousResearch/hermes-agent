@@ -1,43 +1,48 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-const { hermesApi, isDesktopFsRemoteMode } = vi.hoisted(() => ({
-  hermesApi: vi.fn(),
-  isDesktopFsRemoteMode: vi.fn(() => false)
-}))
-
-vi.mock('@/api/client', () => ({ hermesApi }))
-vi.mock('@/lib/desktop-fs', () => ({ desktopFsProfile: () => undefined, isDesktopFsRemoteMode }))
+import { setSessionOwnerResolver } from '@/api/client'
+import { $connection } from '@/store/session'
 
 import { resolveAgentHostPath } from './agent-path'
 
 describe('resolveAgentHostPath', () => {
+  const api = vi.fn()
+
   beforeEach(() => {
-    vi.clearAllMocks()
-    isDesktopFsRemoteMode.mockReturnValue(false)
+    vi.stubGlobal('window', { hermesDesktop: { api } })
+    $connection.set({ mode: 'local', profile: 'default' } as never)
+    setSessionOwnerResolver(id => (id === 'sess-1' ? 'work' : null))
   })
 
-  it('returns the host path the local backend maps a container path to', async () => {
-    hermesApi.mockResolvedValue({ path: '/home/user/projects/report.md' })
-
-    await expect(resolveAgentHostPath('/workspace/report.md')).resolves.toBe('/home/user/projects/report.md')
-    expect(hermesApi).toHaveBeenCalledWith({
-      path: '/api/fs/resolve-agent-path?path=%2Fworkspace%2Freport.md',
-      profile: undefined
-    })
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    api.mockReset()
+    setSessionOwnerResolver(null)
+    $connection.set(null)
   })
 
-  it('returns null when the backend misses or answers with the same path', async () => {
-    hermesApi.mockRejectedValueOnce(new Error('404'))
-    hermesApi.mockResolvedValueOnce({ path: '/srv/report.md' })
+  it("asks the local gateway for the host file behind the chat's own container path", async () => {
+    api.mockResolvedValueOnce({ mtimeMs: 1, path: '/home/user/projects/report.md' })
 
+    await expect(resolveAgentHostPath('/workspace/report.md', { sessionId: 'sess-1' })).resolves.toBe(
+      '/home/user/projects/report.md'
+    )
+    const request = api.mock.calls[0][0]
+    expect(request.path).toContain('/api/fs/stat?path=%2Fworkspace%2Freport.md&session_id=sess-1')
+    expect(request.profile).toBe('work')
+
+    // An SSH workspace's answer names a file on that machine, never one on this disk.
+    api.mockResolvedValueOnce({ path: '/srv/report.md' })
+    await expect(resolveAgentHostPath('/workspace/report.md')).resolves.toBeNull()
+    api.mockRejectedValueOnce(new Error('404'))
     await expect(resolveAgentHostPath('/workspace/gone.md')).resolves.toBeNull()
-    await expect(resolveAgentHostPath('/srv/report.md')).resolves.toBeNull()
   })
 
   it('never asks in remote mode or for non-POSIX paths', async () => {
     await expect(resolveAgentHostPath('C:\\report.md')).resolves.toBeNull()
-    isDesktopFsRemoteMode.mockReturnValue(true)
+    $connection.set({ mode: 'remote' } as never)
     await expect(resolveAgentHostPath('/workspace/report.md')).resolves.toBeNull()
-    expect(hermesApi).not.toHaveBeenCalled()
+    expect(api).not.toHaveBeenCalled()
   })
 })

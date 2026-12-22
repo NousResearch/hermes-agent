@@ -88,11 +88,10 @@ export function suppressNonKeyboardFocusOpen(
   }
 }
 
-// For a tip that refuses Radix's open: a `disabled` `Tip`, or an `OverflowTip` whose text fits. Radix
-// asks to open on the trigger's pointermove and focus, and its provider counts the request as an open
-// (warm page) BEFORE `onOpenChange` can refuse it. A refused open never closes, so the warm window
-// never cools: every later `Tip` in the app opens with no delay. Hide the event from Radix instead,
-// the same defaultPrevented gate as above.
+// For a tip that refuses Radix's open: an `OverflowTip` whose text fits, reached by Tab. Radix's
+// provider counts the request as an open (warm page) BEFORE `onOpenChange` can refuse it. A refused
+// open never closes, so the page stays warm, and tips open with no delay, until some other tip really
+// opens and closes. Hide the event from Radix instead, the same defaultPrevented gate as above.
 function suppressRadixOpen(event: React.SyntheticEvent): void {
   event.preventDefault()
 }
@@ -108,13 +107,16 @@ export interface TipControls {
 /** Takes Radix's trigger handlers before they reach the child, and holds back the hover ones: a hover
  *  that never earns its tip is one Radix never hears about. The owner opens with Radix's focus handler,
  *  its plain "open now". Its hover handler is not that: it drops an open while the pointer is in
- *  another tip's grace area, or if the last `pointerleave` never came. */
+ *  another tip's grace area, or if the last `pointerleave` never came.
+ *
+ *  `muted` (a `disabled` `Tip`) holds back every opener. The event itself is left alone: a handler
+ *  above the tip, like a context menu's long press, skips one that is `defaultPrevented`. */
 function HeldTrigger({
   controlsRef,
-  onPointerMove: _hover,
+  muted = false,
   ...props
-}: React.ComponentProps<typeof Slot.Root> & { controlsRef: React.Ref<TipControls> }) {
-  const { onClick, onFocus } = props
+}: React.ComponentProps<typeof Slot.Root> & { controlsRef?: React.Ref<TipControls>; muted?: boolean }) {
+  const { onClick, onFocus, onPointerDown, onPointerMove } = props
 
   React.useImperativeHandle(controlsRef, () => {
     // Radix reads nothing from these events but `defaultPrevented`.
@@ -128,7 +130,23 @@ function HeldTrigger({
 
   // Radix's own press handler also closes, but then blocks `open` until a `pointerup`, and a cancelled
   // press (a drag, a touch scroll) never sends one.
-  return <Slot.Root {...props} onPointerDown={onClick} />
+  const press = controlsRef ? onClick : onPointerDown
+
+  // Turned off while open, or about to open: close through Radix, so its provider hears it.
+  React.useLayoutEffect(() => {
+    if (muted) {
+      onClick?.({ defaultPrevented: false } as React.MouseEvent<HTMLElement>)
+    }
+  }, [muted, onClick])
+
+  return (
+    <Slot.Root
+      {...props}
+      onFocus={muted ? undefined : onFocus}
+      onPointerDown={press}
+      onPointerMove={muted || controlsRef ? undefined : onPointerMove}
+    />
+  )
 }
 
 /** True when `el` holds a keyboard-driven focus ring: the last real interaction
@@ -153,9 +171,10 @@ export function isKeyboardFocusVisible(el: Element, modality: InputModality = la
 function TooltipTrigger({
   children,
   controlsRef,
+  muted,
   onFocus,
   ...props
-}: React.ComponentProps<typeof TooltipPrimitive.Trigger> & { controlsRef?: React.Ref<TipControls> }) {
+}: React.ComponentProps<typeof TooltipPrimitive.Trigger> & { controlsRef?: React.Ref<TipControls>; muted?: boolean }) {
   const anchor = React.useContext(TooltipAnchor)
   const { asChild, ref, ...ownProps } = props
 
@@ -196,10 +215,10 @@ function TooltipTrigger({
     [anchor, ref]
   )
 
-  if (controlsRef) {
+  if (controlsRef || muted !== undefined) {
     return (
       <TooltipPrimitive.Trigger asChild data-slot="tooltip-trigger" ref={setRef}>
-        <HeldTrigger controlsRef={controlsRef}>
+        <HeldTrigger controlsRef={controlsRef} muted={muted}>
           <Slot.Root {...triggerProps}>{children}</Slot.Root>
         </HeldTrigger>
       </TooltipPrimitive.Trigger>
@@ -382,14 +401,9 @@ function Tip({
       delayDuration={delayDuration}
       disableHoverableContent={!hoverable}
       onOpenChange={onOpenChange}
-      open={disabled ? false : open}
+      open={open && !disabled}
     >
-      <TooltipTrigger
-        asChild
-        controlsRef={controlsRef}
-        onFocus={disabled ? suppressRadixOpen : undefined}
-        onPointerMove={disabled ? suppressRadixOpen : undefined}
-      >
+      <TooltipTrigger asChild controlsRef={controlsRef} muted={disabled}>
         {children}
       </TooltipTrigger>
       <TooltipContent

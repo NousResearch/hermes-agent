@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { RootTooltipProvider, suppressNonKeyboardFocusOpen, Tip } from './tooltip'
 
@@ -75,11 +75,16 @@ describe('suppressNonKeyboardFocusOpen', () => {
 })
 
 // A disabled Tip refuses Radix's open, and Radix's provider counts the request as an open before the
-// refusal: the page stayed warm for good and every later tip in the app opened with no delay.
+// refusal: the page stayed warm, and tips opened with no delay, until some other tip opened and closed.
 describe('a disabled Tip and the shared warm window', () => {
-  afterEach(cleanup)
+  // These tests are about delays, so they own the clock: a busy runner eats a real 100ms margin.
+  beforeEach(() => void vi.useFakeTimers())
+  afterEach(() => {
+    cleanup()
+    vi.useRealTimers()
+  })
 
-  const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
+  const wait = (ms: number) => act(() => void vi.advanceTimersByTime(ms))
 
   function renderPair() {
     render(
@@ -96,28 +101,27 @@ describe('a disabled Tip and the shared warm window', () => {
     return screen.getByRole('button', { name: 'Hidden' })
   }
 
-  async function expectPlainTipWaitsItsDelay() {
-    // Well past the 300ms cooldown: the page must be cold again.
-    await wait(400)
+  function expectPlainTipWaitsItsDelay() {
     fireEvent.pointerMove(screen.getByRole('button', { name: 'Plain' }), { pointerType: 'mouse' })
 
     expect(screen.queryByRole('tooltip')).toBeNull()
-    expect((await screen.findByRole('tooltip')).textContent).toContain('Plain')
+    wait(200)
+    expect(screen.getByRole('tooltip').textContent).toContain('Plain')
   }
 
-  it('leaves the page cold after a hover that outlasts the open delay', async () => {
+  it('leaves the page cold after a hover that outlasts the open delay', () => {
     const hidden = renderPair()
 
     fireEvent.pointerMove(hidden, { pointerType: 'mouse' })
-    await wait(300)
+    wait(300)
 
     expect(screen.queryByRole('tooltip')).toBeNull()
 
     fireEvent.pointerLeave(hidden, { pointerType: 'mouse' })
-    await expectPlainTipWaitsItsDelay()
+    expectPlainTipWaitsItsDelay()
   })
 
-  it('leaves the page cold after keyboard focus', async () => {
+  it('leaves the page cold after keyboard focus', () => {
     const hidden = renderPair()
     const native = hidden.matches.bind(hidden)
 
@@ -132,6 +136,42 @@ describe('a disabled Tip and the shared warm window', () => {
     expect(screen.queryByRole('tooltip')).toBeNull()
 
     act(() => hidden.blur())
-    await expectPlainTipWaitsItsDelay()
+    expectPlainTipWaitsItsDelay()
+  })
+
+  it('closes for good and cools the page when it is disabled with its tip open', () => {
+    const pair = (disabled: boolean) => (
+      <RootTooltipProvider>
+        <Tip disabled={disabled} label="Toggled">
+          <button type="button">Toggled</button>
+        </Tip>
+        <Tip label="Plain">
+          <button type="button">Plain</button>
+        </Tip>
+      </RootTooltipProvider>
+    )
+
+    const { rerender } = render(pair(false))
+    const toggled = screen.getByRole('button', { name: 'Toggled' })
+
+    fireEvent.pointerMove(toggled, { pointerType: 'mouse' })
+    wait(200)
+    expect(screen.getByRole('tooltip').textContent).toContain('Toggled')
+
+    rerender(pair(true))
+    expect(screen.queryByRole('tooltip')).toBeNull()
+    fireEvent.pointerLeave(toggled, { pointerType: 'mouse' })
+    // It really opened, so the page is warm for the 300ms cooldown.
+    wait(400)
+    expectPlainTipWaitsItsDelay()
+
+    fireEvent.pointerLeave(screen.getByRole('button', { name: 'Plain' }), { pointerType: 'mouse' })
+    rerender(pair(false))
+    expect(screen.queryByRole('tooltip')).toBeNull()
+  })
+
+  it('hides the hover from Radix without cancelling it for a handler above', () => {
+    // A context menu's long press, for one, reads the same pointermove and skips a prevented one.
+    expect(fireEvent.pointerMove(renderPair(), { pointerType: 'mouse' })).toBe(true)
   })
 })

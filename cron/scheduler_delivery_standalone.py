@@ -135,7 +135,11 @@ def nothing_sent_record(job: dict, reached_none: bool) -> dict:
 
     certain = job.pop("_delivery_nothing_sent", False)
     if certain and reached_none and str(job.get("script") or "").startswith(BUILTIN_PREFIX):
-        return {"last_delivery_nothing_sent_execution_id": job.get("execution_id")}
+        from cron.executions import record_unsent_output
+
+        if execution_id := job.get("execution_id"):
+            record_unsent_output(execution_id)
+        return {"last_delivery_nothing_sent_execution_id": execution_id}
     return {}
 
 

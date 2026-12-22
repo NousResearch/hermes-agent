@@ -497,6 +497,18 @@ def hold_output(execution_id: str) -> bool:
     return cur.rowcount == 1
 
 
+def record_unsent_output(execution_id: str) -> None:
+    """Restore a handed-over post's proof before the gateway settles its delivery. Multiple
+    queued attempts can fail before awareness reads any of them; each owns its own receipt."""
+    try:
+        with _transaction() as conn:
+            conn.execute(
+                f"UPDATE executions SET output_unsent=1 WHERE id=? AND output_unsent=0 "
+                f"AND (status IN {_LIVE_STATES_SQL} OR delivery_outcome='queued')", (execution_id,))
+    except (sqlite3.Error, OSError):
+        logger.warning("Could not record unsent output for %s; retaining job receipt", execution_id, exc_info=True)
+
+
 def hand_over_output(execution_id: str) -> bool:
     """Record, durably and BEFORE the send, that delivery of this attempt's output starts now. True
     when nothing is held (an ordinary run) or the hold was released; False when the attempt holds

@@ -154,7 +154,8 @@ def _attempt_outcome(attempt: str, job_id: str) -> str:
     the gateway's send of it has not finished) or ``done`` (sent, possibly sent, or nothing proves
     otherwise: never sent twice). A run that ended still holding its output (``cron.executions``
     ``hold_output``: cancelled, failed, stopped or suppressed before the scheduler started its
-    delivery) provably sent none of it."""
+    delivery) or whose delivery confirmed nothing reached any target has ``output_unsent`` set.
+    The job-level receipt remains a fallback for older runs."""
     if not attempt:
         return "free"
     from cron.executions import _TERMINAL_STATES, get_execution

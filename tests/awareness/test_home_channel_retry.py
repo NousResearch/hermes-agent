@@ -234,6 +234,31 @@ def test_home_digest_is_literal_text_not_attachment_instructions(monkeypatch):
     assert text in delivered.replace("\u2060", "")
 
 
+def test_deferred_home_refusals_survive_later_attempts_of_the_same_job(monkeypatch):
+    from awareness import posts
+    from cron import executions, scheduler_delivery
+
+    _home(monkeypatch)
+    pipeline.ensure_pipeline_jobs()
+    job = pipeline._job(pipeline.TICK_RUNNER)
+    home = posts.Home("telegram")
+    attempts = []
+    for text in ("A", "uncertain", "B"):
+        with queue.transaction() as conn:
+            posts.enqueue_in(conn, [posts.Post(text)], home)
+        attempt = executions.create_execution(job["id"], source="scheduler")["id"]
+        assert posts.home_output(dict(job, execution_id=attempt)) == (text, home)
+        assert executions.hand_over_output(attempt)
+        executions.finish_execution(attempt, success=True, delivery_outcome="queued")
+        attempts.append((attempt, text))
+    for attempt, text in attempts:
+        snapshot = dict(job, execution_id=attempt, _delivery_reached_none=True,
+                        _delivery_nothing_sent=text != "uncertain")
+        scheduler_delivery._record_delivery_verification(snapshot, [])
+        assert executions.settle_delivery_outcome(attempt, "failed")
+    assert posts.home_output(None) == ("A\n\nB", home)
+
+
 def test_a_failed_failure_notice_keeps_the_original_delivery_evidence(monkeypatch):
     from awareness.posts import NOTHING_SENT
     from cron import scheduler

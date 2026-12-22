@@ -13,10 +13,17 @@ Providers register in-process via :meth:`PluginContext.register_placement_provid
 from __future__ import annotations
 
 import abc
+import logging
+import os
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Callable, Mapping, Optional
 
 from agent.provider_base import ProviderBase as _ProviderBase
+from hermes_cli._startup_fast import project_root_str
+from hermes_constants import get_hermes_home
+
+logger = logging.getLogger(__name__)
 
 
 class PlacementError(Exception):
@@ -175,14 +182,47 @@ def list_sanitized_ssh_machines() -> tuple[dict[str, str], ...]:
     )
 
 
+def _public_identity_category(value: str) -> str | None:
+    """Name the public process identity that *value* exactly equals, or ``None``.
+
+    Read on every call: ``AI_AGENT`` is set during startup and the Hermes home is per profile.
+    """
+    candidate = value.strip()
+    if not candidate:
+        return None  # never match an unset variable
+    env = os.environ
+    if candidate == env.get("AI_AGENT", "").strip():
+        return "agent id"
+    pids = (str(os.getpid()), str(os.getppid()), env.get("MANAGERPID", ""), env.get("SYSTEMD_EXEC_PID", ""))
+    if candidate in {pid.strip() for pid in pids}:
+        return "process id"
+    roots = (get_hermes_home(), Path(os.path.expanduser("~")), Path(project_root_str()))
+    if candidate in {str(root) for root in roots}:
+        return "path"
+    # ``parts`` has no empty entries; it does hold the root separator, which must not be masked either.
+    if any(candidate in root.parts for root in roots):
+        return "path component"
+    return None
+
+
 def register_secret_redaction_value(value: str) -> None:
     """Register an exact secret value for unconditional model-egress redaction.
 
     Wraps :func:`agent.redact.register_vault_redaction_value` so placement plugins can
     protect forwarded secrets without importing private core modules. Stored in memory
     only, scoped to the active profile, and bounded per profile.
+
+    A value that exactly equals the process's own public identity is refused with a warning
+    that names the category, never the value: the ``AI_AGENT`` id, this process's, its parent's
+    or its service manager's PID, and the full path or any single component of the Hermes home,
+    the user's home or the checkout. Masking one would corrupt every link, path and log line.
+    A secret that merely contains such a string is still registered.
     """
     if not isinstance(value, str) or not value:
+        return
+    category = _public_identity_category(value)
+    if category is not None:
+        logger.warning("Refused to register a redaction value: it is this process's public %s, not a secret", category)
         return
     from agent.redact import register_vault_redaction_value
 

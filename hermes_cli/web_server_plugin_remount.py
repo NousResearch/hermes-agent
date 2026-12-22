@@ -120,6 +120,13 @@ def forget_plugin_code(plugin_dirs: Iterable[Any]) -> None:
         sys.modules.pop(module_name, None)
 
 
+def forget_former_plugin(name: str, dashboard_dir: str, mounted: Iterable[tuple[str, str]]) -> None:
+    """Before plugin ``name``'s API is first imported from ``dashboard_dir``: when ``mounted`` (``(name,
+    dashboard dir)``) has another plugin's from there, that one left the directory, and so does its code."""
+    if any(other != name and source == dashboard_dir for other, source in mounted):
+        forget_plugin_code([Path(dashboard_dir).parent])
+
+
 def _plugin_route_name(route: Any) -> str:
     """``<name>`` of a mounted ``/api/plugins/<name>/...`` route, else "" (the hot-mount fallback too)."""
     path = getattr(route, "path", "")
@@ -178,33 +185,45 @@ def _running_host() -> Any:
     return host if host is not None and host.alive else None
 
 
-def _reset_host(plugin_dirs: set) -> None:
-    """The active profile's plugin host forgets the dashboard APIs it imported from ``plugin_dirs``."""
+def _reset_host(plugin_dirs: set, names: Iterable[str]) -> None:
+    """The active profile's plugin host forgets the dashboard APIs it imported from ``plugin_dirs`` or
+    under ``names``."""
     if (host := _running_host()) is not None:
-        host.asgi_reset(sorted(plugin_dirs))
+        host.asgi_reset(sorted(plugin_dirs), names=sorted(names))
 
 
-def _touched(requested: set, mounted: dict, new: list, old: list) -> tuple[dict[str, str], set]:
+def _touched(requested: set, replaced: Optional[str], mounted: dict, new: list,
+             old: list) -> tuple[dict[str, str], set]:
     """``({dashboard name: the plugin directory it belongs to}, {plugin directories to drop})`` for the
     plugins ``requested`` (:func:`plugin_dir_identity` values). A dashboard name is touched when a requested
     plugin is listed under it (``new`` or ``old`` discovery) or its routes were mounted from one
-    (``mounted``: name -> dashboard dir, of this app's routes or of what the plugin host was sent). What else was listed or mounted under a touched name (the same
-    plugin before it moved, a lower-priority copy) is dropped with it: a URL serves one plugin at a time.
-    A name belongs to the plugin listed under it now, else to the one it was listed or mounted from.
+    (``mounted``: name -> dashboard dir, of this app's routes or of what the plugin host was sent). What
+    else was listed or mounted under a touched name (the same plugin before it moved, a lower-priority
+    copy) is dropped with it: a URL serves one plugin at a time. A name belongs to the plugin listed under
+    it now, else to the one it was listed or mounted from.
+
+    ``replaced`` (the directory a renamed plugin left) is no reload target: it only touches the names still
+    mounted from it that no plugin there is listed under. A directory's code is the plugin's last mounted
+    from it (:func:`forget_former_plugin`), so one that an untouched plugin is mounted from is not dropped.
 
     The directories to drop carry each one's identity and every spelling it was listed or mounted by:
     its code was imported by those spellings (:func:`plugin_code_modules` matches them first)."""
     spelled = [(p["name"], Path(str(p["_dir"])).parent) for p in (*new, *old) if p.get("name") and p.get("_dir")]
     spelled += [(name, Path(str(source)).parent) for name, source in mounted.items()]
     entries = [(name, plugin_dir_identity(raw), str(raw)) for name, raw in spelled]
+    listed = {name: plugin_dir for name, plugin_dir, _raw in reversed(entries[:len(new)])}
+    live = {name: plugin_dir for name, plugin_dir, _raw in entries[len(entries) - len(mounted):]}
     names = {name for name, plugin_dir, _raw in entries if plugin_dir in requested}
+    names |= {name for name, plugin_dir in live.items() if replaced and plugin_dir == replaced != listed.get(name)}
     owners: dict[str, str] = {}
     for name, plugin_dir, _raw in entries:
         if name in names and plugin_dir:
             owners.setdefault(name, plugin_dir)
-    dropped = {spelling for name, plugin_dir, raw in entries if name in names and plugin_dir
+    occupied = {plugin_dir for name, plugin_dir in live.items() if name not in names and listed.get(name) == plugin_dir}
+    dropped = {spelling for name, plugin_dir, raw in entries
+               if plugin_dir and plugin_dir not in occupied and (name in names or plugin_dir == replaced)
                for spelling in (plugin_dir, raw)}
-    return owners, set(requested) | dropped
+    return owners, set(requested) | dropped | ({replaced} - occupied if replaced else set())
 
 
 def _outcomes(owners: dict, before: set, served: set, errors: dict, startup: set) -> dict[str, dict[str, str]]:
@@ -238,7 +257,7 @@ def _in_discovery_order(kept: list, fresh: list, order: list, fallback: Any) -> 
     return routes
 
 
-def _reload_launch_profile(requested: set) -> dict[str, dict[str, str]]:
+def _reload_launch_profile(requested: set, replaced: Optional[str]) -> dict[str, dict[str, str]]:
     from fastapi import FastAPI
     from hermes_cli import web_server_dashboard as dashboard
     from hermes_cli.plugin_isolation import ISOLATION_HOST, isolation_mode
@@ -247,12 +266,12 @@ def _reload_launch_profile(requested: set) -> dict[str, dict[str, str]]:
         old = _get_dashboard_plugins()
         new = _get_dashboard_plugins(force_rescan=True)
         # What is mounted now, even from a directory the listings no longer have (renamed, removed).
-        owners, plugin_dirs = _touched(requested, dict(dashboard._plugin_api_sources), new, old)
+        owners, plugin_dirs = _touched(requested, replaced, dict(dashboard._plugin_api_sources), new, old)
         names = set(owners)
         discovered = {p.get("name", ""): p for p in new if p.get("name") in names}
         hosted = isolation_mode() == ISOLATION_HOST
         if hosted:
-            _reset_host(plugin_dirs)
+            _reset_host(plugin_dirs, names)
         with dashboard._plugin_api_mount_lock:
             before = {n for n in map(_plugin_route_name, app.router.routes) if n in names}
             # Mounted or not: a failed import leaves the siblings it loaded behind. The live routes
@@ -286,7 +305,7 @@ def _reload_launch_profile(requested: set) -> dict[str, dict[str, str]]:
     return _outcomes(owners, before, served, errors, startup)
 
 
-def _reload_profile(home: Path, requested: set) -> dict[str, dict[str, str]]:
+def _reload_profile(home: Path, requested: set, replaced: Optional[str]) -> dict[str, dict[str, str]]:
     """A secondary profile's plugins (the active scope): its plugin host forgets the requested plugins'
     APIs and its plugin list is scanned again, so their next request imports as a cold host would."""
     from hermes_cli.plugins_revision import source_digest
@@ -302,9 +321,9 @@ def _reload_profile(home: Path, requested: set) -> dict[str, dict[str, str]]:
     new = profile_dashboard_plugins(home, force_rescan=True)
     # What its host was sent, even from a directory the listings no longer have (renamed, removed).
     host = _running_host()
-    owners, plugin_dirs = _touched(requested, host.api_sources() if host is not None else {}, new, old)
+    owners, plugin_dirs = _touched(requested, replaced, host.api_sources() if host is not None else {}, new, old)
     before = set(hosted(old))
-    _reset_host(plugin_dirs)
+    _reset_host(plugin_dirs, owners)
     served = hosted(new)
     errors: dict[str, str] = {}
     startup: set = set()
@@ -319,9 +338,11 @@ def _reload_profile(home: Path, requested: set) -> dict[str, dict[str, str]]:
     return _outcomes(owners, before, set(served), errors, startup)
 
 
-def reload_plugin_apis(plugin_dirs: Iterable[Any]) -> dict[str, dict[str, str]]:
+def reload_plugin_apis(plugin_dirs: Iterable[Any], replaced_dir: Any = None) -> dict[str, dict[str, str]]:
     """Reload the dashboard APIs of the plugins in ``plugin_dirs`` (their directories) in the active
     profile as a restart would (module docstring); every other plugin's API is left as it is.
+    ``replaced_dir``: the directory an update moved one of them out of; what that plugin left mounted from
+    there is dropped, and a plugin since installed there is another plugin.
 
     ``{dashboard name: {"status": "reloaded" | "failed" | "removed", "error": str, "plugin_dir": str}}`` for
     each URL name of theirs that served an API before or serves one now: ``failed`` did not load (``error``
@@ -330,13 +351,16 @@ def reload_plugin_apis(plugin_dirs: Iterable[Any]) -> dict[str, dict[str, str]]:
     Empty in a process that does not host the dashboard app, or for no directories. Never raises.
     Blocking: rescans the plugin directories and imports plugin code."""
     requested = {identity for d in plugin_dirs if d and (identity := plugin_dir_identity(d))}
-    if "hermes_cli.web_server" not in sys.modules or not requested:
+    replaced = plugin_dir_identity(replaced_dir) if replaced_dir else None
+    replaced = None if replaced in requested else replaced
+    if "hermes_cli.web_server" not in sys.modules or not (requested or replaced):
         return {}
     from hermes_cli.web_server_plugin_profiles import secondary_profile_home
     with _reload_lock:
         home = secondary_profile_home()
         try:
-            return _reload_launch_profile(requested) if home is None else _reload_profile(home, requested)
+            return (_reload_launch_profile(requested, replaced) if home is None
+                    else _reload_profile(home, requested, replaced))
         except Exception:  # health: allow BLE001 -- best-effort after an update; the update itself succeeded
             _log.warning("Dashboard plugin API reload failed", exc_info=True)
             return {}

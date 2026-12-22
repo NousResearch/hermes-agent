@@ -311,6 +311,11 @@ def in_process_provider_refusal(plugin: str, profiles: Mapping[str, str], *,
                                      config=config)
 
 
+# What a plugin file that does not import raises: any error, or an unguarded ``sys.exit()``. That version
+# failed to load; anything else (``KeyboardInterrupt``) stops the caller.
+PLUGIN_IMPORT_FAILURES = (Exception, SystemExit)
+
+
 def import_user_code(path: Any, module_name: str) -> Optional[ModuleType]:
     """Import the Python file *path* as *module_name* into this process: shared import steps for
     loaders that execute a single file of plugin code in-process. ``None`` when *path* has no module
@@ -327,7 +332,7 @@ def import_user_code(path: Any, module_name: str) -> Optional[ModuleType]:
     sys.modules[module_name] = module
     try:
         spec.loader.exec_module(module)
-    except (Exception, SystemExit):
+    except PLUGIN_IMPORT_FAILURES:
         sys.modules.pop(module_name, None)
         raise
     return module

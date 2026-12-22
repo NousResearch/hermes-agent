@@ -162,7 +162,8 @@ def reload_plugins_verb(runner: Any, loop: asyncio.AbstractEventLoop) -> Callabl
             activations = activation_summaries(manager) + dependency_blocked_summaries(manager)
         _reconcile_plugin_mcp_servers(runner, requested)
         return {"reloaded": True, "home": str(requested), "plugins": names, "activations": activations,
-                **_reload_dashboard_apis(params.get("plugin_dirs"), requested if profile_name else None),
+                **_reload_dashboard_apis(params.get("plugin_dirs"), params.get("replaced_dir"),
+                                         requested if profile_name else None),
                 **_settle_platforms(runner, loop, profile_name, before)}
 
     return _handler
@@ -368,15 +369,17 @@ def _reconcile_plugin_mcp_servers(runner: Any, home: Path) -> None:
 _DASHBOARD_RELOAD_WAIT_S = 15.0
 
 
-def _reload_dashboard_apis(plugin_dirs: Any, profile_home: Optional[Path] = None) -> dict:
-    """:func:`hermes_cli.plugins_activation.reload_dashboard_apis` of ``plugin_dirs`` for the requested
+def _reload_dashboard_apis(plugin_dirs: Any, replaced_dir: Any = None, profile_home: Optional[Path] = None) -> dict:
+    """:func:`hermes_cli.plugins_activation.reload_dashboard_apis` of ``plugin_dirs`` (and the
+    ``replaced_dir`` an update moved one of them out of) for the requested
     profile (the launch profile, or ``profile_home``, a served secondary one, in its scope) on its own
     thread, so slow plugin code cannot outlast the caller's socket timeout. ``{"dashboard_apis":
     outcomes}``, plus ``"dashboard_apis_pending": True`` when it is still running; ``{}`` when the
     caller named no plugin directory (its change touches no dashboard API)."""
     from hermes_cli.plugins_activation import reload_dashboard_apis
     requested = [str(d) for d in plugin_dirs if d] if isinstance(plugin_dirs, list) else []
-    if not requested:
+    replaced = str(replaced_dir) if replaced_dir else None
+    if not requested and not replaced:
         return {}
 
     def reload() -> None:
@@ -384,7 +387,7 @@ def _reload_dashboard_apis(plugin_dirs: Any, profile_home: Optional[Path] = None
         scope = (_profile_runtime_scope(profile_home, hydrate_secrets=False) if profile_home is not None
                  else contextlib.nullcontext())
         with scope:
-            result.update(reload_dashboard_apis(requested))
+            result.update(reload_dashboard_apis(requested, replaced))
 
     result: dict = {}
     thread = threading.Thread(target=reload, name="reload-plugins-dashboard-apis", daemon=True)

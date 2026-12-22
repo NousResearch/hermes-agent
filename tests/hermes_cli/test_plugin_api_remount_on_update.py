@@ -147,6 +147,15 @@ async def version():
 
 _BROKEN = "\nraise RuntimeError('broken update')\n"
 
+# A handler that looks its sibling up again when it runs, as a lazy import does.
+_LAZY_API = _PLUGIN_API + '''
+
+@router.get("/push/loaded")
+async def loaded():
+    import importlib
+    return {"app": APP, "helper": importlib.import_module(push_api.__name__).HELPER}
+'''
+
 
 def _write_plugin(home: Path, name: str, files: dict, api: str | None = "plugin_api.py") -> Path:
     plugin = home / "plugins" / name
@@ -216,6 +225,12 @@ def _renamed_directory(home: Path, _aside: Path) -> None:
     (home / "plugins" / "connector").rename(home / "plugins" / "renamed")
     _write_moving(home, "v222", "renamed")
     consent_gate._plugins(home, enabled=["connector", "renamed"], isolation=_ISOLATION[0])
+
+
+def _write_lazy(home: Path, version: str, ending: str = "") -> None:
+    _write_plugin(home, "connector", {
+        "push_api.py": _PUSH_API.format(version=version, extra=f"HELPER = '{version}'\n"),
+        "plugin_api.py": f"{_LAZY_API}\nAPP = '{version}'\n{ending}"})
 
 
 def _enable(*names: str, disabled: tuple = ()) -> None:
@@ -414,6 +429,109 @@ def test_a_reload_leaves_every_other_plugin_running(daemon, monkeypatch, mode, o
         _shutdown_hosts()
 
 
+# A plugin whose state lives in a sibling module it looks up on every request.
+_OCCUPANT_API = '''
+import sys
+from pathlib import Path
+from fastapi import APIRouter
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import occupant_state_probe
+
+router = APIRouter()
+
+
+@router.get("/count")
+async def count():
+    import occupant_state_probe
+    occupant_state_probe.calls.append(1)
+    return {"calls": len(occupant_state_probe.calls)}
+'''
+
+
+@pytest.mark.platforms("posix")  # the plugin host is a real child process
+@pytest.mark.parametrize("mode", ["in_process", "host launch", "host secondary"])
+@pytest.mark.parametrize("old_directory", ["gone", "another plugin's"])
+def test_a_renamed_plugin_leaves_only_what_it_mounted(daemon, monkeypatch, mode, old_directory):
+    """An update renames ``connector`` (directory and dashboard URL): its old URL answers 404, its new one
+    the new code, helper included. A plugin since installed in the old directory is another plugin: it
+    serves its own API and keeps its state."""
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+    monkeypatch.setattr(PluginHost, "asgi_request", _REAL_ASGI_REQUEST)
+    secondary, occupied = mode == "host secondary", old_directory != "gone"
+    home = daemon.beta if secondary else daemon.launch
+    isolation = "host" if mode == "host launch" else "in_process"
+    if secondary:
+        consent_gate._plugins(daemon.launch)
+    old, renamed = _write_syspath(home, "v1"), home / "plugins" / "renamed"
+    consent_gate._plugins(home, enabled=["connector", "renamed"], isolation=isolation)
+    headers = daemon.beta_ticket if secondary else lambda: daemon.owner
+    get = lambda route: daemon.client.get(f"/api/plugins/{route}", headers=headers())
+    runner = SimpleNamespace(adapters={}, _served_profile_homes={"beta": daemon.beta}, _primary_profile_name="default")
+    stop, path = _gateway_verb(monkeypatch, runner), list(sys.path)
+    token = set_hermes_home_override(home if secondary else None)
+    try:
+        assert get("connector/push/version").json()["version"] == "v1"
+        old.rename(renamed)
+        _write_moving(home, "v222", "renamed")
+        if occupied:
+            _write_plugin(home, "connector", {"plugin_api.py": _OCCUPANT_API, "occupant_state_probe.py": "calls = []\n"})
+            (old / "dashboard" / "manifest.json").write_text(json.dumps({"name": "occupant", "api": "plugin_api.py"}))
+            web_server._get_dashboard_plugins(force_rescan=True)  # as opening the Plugins page does
+            first = get("occupant/count")
+            assert (first.status_code, first.text) == (200, '{"calls":1}')
+        module = sys.modules.get("occupant_state_probe")  # in-process only; a host holds its own
+        plugins_activation.activate_plugin_now("renamed", in_process=False, plugin_dir=renamed, replaced_dir=old)
+        assert get("connector/push/version").status_code == 404
+        moved = get("moving/push/version").json()
+        assert moved == {"version": "v222", "file": str((renamed / "dashboard/inside_helper_probe.py").resolve())}
+        if occupied:
+            assert get("occupant/count").json() == {"calls": 2}
+            assert sys.modules.get("occupant_state_probe") is module
+        assert "hermes_dashboard_plugin_connector" not in sys.modules
+    finally:
+        reset_hermes_home_override(token)
+        stop()
+        _shutdown_hosts()
+        sys.path[:] = path
+        for name in ("inside_helper_probe", "occupant_state_probe"):
+            sys.modules.pop(name, None)
+
+
+# How an edit fails to import, after it imported its changed helper: (the end of its file, what the next
+# request answers: the loaded version, or the failure of a request whose import was interrupted).
+_FAILED_EDITS = {
+    "raises": (_BROKEN, 200),
+    "raises SystemExit": ("\nraise SystemExit(1)\n", 200),
+    "raises KeyboardInterrupt": ("\nraise KeyboardInterrupt\n", 502),
+}
+
+
+@pytest.mark.platforms("posix")  # the host is a real child process
+@pytest.mark.parametrize("failure", list(_FAILED_EDITS))
+def test_a_secondary_profiles_failed_edit_keeps_the_loaded_app_and_its_helpers(daemon, monkeypatch, failure):
+    """The request after an edit that does not import is served by the loaded app, whose own helper is
+    the one a lazy import finds; the failed edit's helper never is."""
+    from hermes_cli import plugins_revision
+    ending, answered = _FAILED_EDITS[failure]
+    monkeypatch.setattr(PluginHost, "asgi_request", _REAL_ASGI_REQUEST)
+    _write_lazy(daemon.beta, "v1")
+    consent_gate._plugins(daemon.beta, enabled=["connector"])
+    consent_gate._plugins(daemon.launch)
+    loaded = lambda: daemon.client.get("/api/plugins/connector/push/loaded", headers=daemon.beta_ticket())
+    try:
+        assert loaded().json() == {"app": "v1", "helper": "v1"}
+        served = plugins_revision.source_digest(daemon.beta / "plugins/connector/dashboard")
+        _write_lazy(daemon.beta, "v2", ending)
+        response = loaded()
+        assert response.status_code == answered, response.text
+        # A request sent for the loaded version (before the edit): no import, so it shows what the failure left.
+        monkeypatch.setattr(plugins_revision, "source_digest", lambda _dir: served)
+        assert loaded().json() == {"app": "v1", "helper": "v1"}
+    finally:
+        _shutdown_hosts()
+
+
 @pytest.mark.platforms("posix")  # the host is a real child process
 def test_a_secondary_profiles_edited_copy_is_served_by_its_next_request(daemon, monkeypatch):
     """A secondary profile's own copy is forwarded to that profile's plugin host and never mounted
@@ -483,6 +601,8 @@ _HINTS = {  # case: (plugin the CLI names, its first version, the change, what t
     "good update": ("connector", _write_connector, _CASES["good update"][1], "dashboard API reloaded: connector"),
     "broken update": ("connector", _write_connector, _CASES["broken update"][1],
                       r"The dashboard API of connector failed to load: (RuntimeError: )?broken update"),
+    "file deleted, manifest kept": ("connector", _write_connector, _CASES["file deleted, manifest kept"][1],
+                                    r"The dashboard API of connector failed to load: .*plugin_api\.py"),
     "api entry removed": ("connector", _write_connector, _CASES["api entry removed"][1],
                           "dashboard API no longer served: connector"),
     "update adds a lifespan": ("connector", _write_connector, lambda home, _: _write_plugin(

@@ -37,7 +37,7 @@ import threading
 import time
 import weakref
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Dict, Optional
+from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, Optional
 
 from hermes_cli.middleware import SdkMiddleware
 from hermes_cli.plugin_host_wire import (
@@ -543,12 +543,13 @@ class PluginHost:
                                              "api_file": api_file, "revision": revision},
                                timeout=timeout, before_send=lambda: refuse_moved_plugin_dir(dashboard_dir)))
 
-    def asgi_reset(self, plugin_dirs: list[str]) -> None:
+    def asgi_reset(self, plugin_dirs: list[str], *, names: Iterable[str] = ()) -> None:
         """Have the host forget the dashboard APIs it imported from ``plugin_dirs`` (plugin directories, as
         :func:`hermes_cli.web_server_plugin_remount.plugin_dir_identity` names them; their modules too), so
         their next request imports each one afresh, as in a host that just started; other plugins' APIs
-        are kept. Requests already running finish."""
-        self._call("asgi_reset", {"plugin_dirs": list(plugin_dirs)}, timeout=_START_TIMEOUT_SECS)
+        are kept. Requests already running finish. ``names``: dashboard names whose app is forgotten
+        wherever it was imported from, its directory's modules only when that is in ``plugin_dirs``."""
+        self._call("asgi_reset", {"plugin_dirs": list(plugin_dirs), "names": list(names)}, timeout=_START_TIMEOUT_SECS)
 
     def api_sources(self) -> dict[str, str]:
         """``{dashboard name: dashboard dir}`` of the APIs this host was sent (requests, loads), the last

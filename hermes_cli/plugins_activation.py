@@ -165,8 +165,8 @@ def activate_plugin_now(name: str, *, in_process: bool = True, plugin_dir: Any =
     know it); without it, the one the plugin loader resolves ``name`` to. Its dashboard API is the
     one reloaded, whatever names other plugins declare
     (:func:`hermes_cli.web_server_plugin_remount.plugin_dir_identity`). ``replaced_dir``: the directory
-    an update moved the plugin out of (a catalog pin that renamed it); what was loaded from there is
-    dropped with the reload, and only ``plugin_dir``'s outcome is reported."""
+    an update moved the plugin out of (a catalog pin that renamed it); what the plugin left
+    loaded from there is dropped with the reload (another plugin since installed there is not touched), and only ``plugin_dir``'s outcome is reported."""
     from hermes_cli.web_server_plugin_remount import plugin_dir_identity
     from hermes_constants import get_hermes_home
     identity = plugin_dir_identity(plugin_dir, name=name)
@@ -177,7 +177,7 @@ def activate_plugin_now(name: str, *, in_process: bool = True, plugin_dir: Any =
     if not in_process:
         backend = notify_serve_backend(name, Path(get_hermes_home()), plugin_dir=identity, replaced_dir=replaced)
         activation = (backend or {}).get("activation")
-    answer = reload_running_gateway(_reload_dirs(identity, replaced) or None)
+    answer = reload_running_gateway([identity] if identity else None, replaced)
     reloaded = bool(answer and answer.get("reloaded"))
     gateway_activation = find_activation((answer or {}).get("activations"), name) if reloaded else None
     gaps = {"gateway": (gateway_activation or {}).get("missing_dependencies") or [],
@@ -207,16 +207,19 @@ def activate_plugin_now(name: str, *, in_process: bool = True, plugin_dir: Any =
     return result
 
 
-def reload_running_gateway(plugin_dirs: Optional[list[str]] = None) -> Optional[dict[str, Any]]:
+def reload_running_gateway(plugin_dirs: Optional[list[str]] = None,
+                           replaced_dir: Optional[str] = None) -> Optional[dict[str, Any]]:
     """Ask the gateway serving this profile (its own socket, else the multiplexer's for a served
     secondary) to force plugin re-discovery, so an enable loads and a disable unloads in the running
     gateway now; the dashboard APIs of the plugins in ``plugin_dirs`` (the directories the caller
-    changed) are reloaded too. The ``reload-plugins`` answer, or None when no gateway answered."""
+    changed) are reloaded too, and what a renamed plugin left mounted from ``replaced_dir`` is dropped. The ``reload-plugins`` answer, or None when no gateway answered."""
     try:
         from gateway.control_socket import reload_gateway_plugins
         from hermes_constants import get_default_hermes_root, get_hermes_home
         home = Path(get_hermes_home())
         named: dict[str, Any] = {"plugin_dirs": list(plugin_dirs)} if plugin_dirs else {}
+        if replaced_dir:
+            named["replaced_dir"] = replaced_dir
         answer = reload_gateway_plugins(home, **named)
         if answer is None:
             root = Path(get_default_hermes_root())
@@ -248,11 +251,6 @@ def _replaced_identity(identity: Optional[str], replaced_dir: Any) -> Optional[s
     from hermes_cli.web_server_plugin_remount import plugin_dir_identity
     replaced = plugin_dir_identity(replaced_dir) if replaced_dir else None
     return replaced if replaced != identity else None
-
-
-def _reload_dirs(identity: Optional[str], replaced: Optional[str]) -> list[str]:
-    """The directories a reload drops the code of: the plugin's, and the one it was moved out of."""
-    return [d for d in (identity, replaced) if d]
 
 
 def load_and_go_live(name: str, *, plugin_dir: Any = None, replaced_dir: Any = None) -> Optional[dict[str, Any]]:
@@ -301,7 +299,7 @@ def _go_live(name: str, plugin_dir: Any = None, replaced_dir: Any = None) -> tup
         return None, True
     from hermes_cli.web_server_plugin_remount import plugin_dir_identity
     identity = plugin_dir_identity(plugin_dir, name=name)
-    outcomes = reload_dashboard_apis(_reload_dirs(identity, _replaced_identity(identity, replaced_dir)))
+    outcomes = reload_dashboard_apis([identity] if identity else [], _replaced_identity(identity, replaced_dir))
     if activation is None:
         return blocked, failed
     servers = connect_plugin_mcp(activation, portable)
@@ -320,17 +318,18 @@ def _go_live(name: str, plugin_dir: Any = None, replaced_dir: Any = None) -> tup
     return activation, False
 
 
-def reload_dashboard_apis(plugin_dirs: list[str]) -> dict[str, dict[str, str]]:
+def reload_dashboard_apis(plugin_dirs: list[str], replaced_dir: Optional[str] = None) -> dict[str, dict[str, str]]:
     """In the process hosting the dashboard app: reload the ``/api/plugins/<name>/`` APIs of the plugins
     in ``plugin_dirs`` (their directories) in the active profile as a restart would
     (:func:`hermes_cli.web_server_plugin_remount.reload_plugin_apis`), so an updated plugin serves its
-    new code now; other plugins keep theirs. ``{dashboard name: {"status", "error", "plugin_dir"}}``;
+    new code now; other plugins keep theirs, one now in ``replaced_dir`` (the directory an update moved the
+    plugin out of) included. ``{dashboard name: {"status", "error", "plugin_dir"}}``;
     empty anywhere else. Never raises."""
     import sys
     if "hermes_cli.web_server" not in sys.modules:
         return {}
     from hermes_cli.web_server_plugin_remount import reload_plugin_apis
-    return reload_plugin_apis(plugin_dirs)
+    return reload_plugin_apis(plugin_dirs, replaced_dir)
 
 
 def _with_dashboard_api(activation: Optional[dict[str, Any]], name: str, plugin_dir: Optional[str],

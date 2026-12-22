@@ -250,7 +250,7 @@ class HostRuntime:
         self.modules: dict[str, str] = {}
         self.loads: dict[str, Optional[int]] = {}  # plugin_key -> its current load, as Hermes numbered it
         self.abandoned_loads: set[tuple[str, Optional[int]]] = set()  # loads Hermes stopped waiting for
-        self.asgi_apps: dict[str, _ApiCache] = {}
+        self.asgi_apps: dict[tuple[str, str], _ApiCache] = {}  # (dashboard name, API file)
         self.profiles: dict[tuple[str, str], dict[str, Any]] = {}
         self._profile_lock = threading.Lock()
         self._profile_readers: dict[int, Callable[[str], str | None]] = {}
@@ -550,11 +550,12 @@ class HostRuntime:
         return facts[name]
 
     def _asgi_app(self, params: dict[str, Any]) -> Any:
-        """The app of the API file ``params`` name, imported on its first request (once, whatever
+        """The app of the plugin and API file ``params`` name, imported on its first request (once, whatever
         races it). An import that fails is not kept: the next request tries again, as at startup.
         A request carrying another ``revision`` than the app's imports the API again
         (:meth:`_update_asgi_app`)."""
-        key = str(Path(str(params["dashboard_dir"])) / str(params["api_file"]))
+        # The plugin too: another one installed where a renamed plugin was is not served its app.
+        key = str(params["plugin"]), str(Path(str(params["dashboard_dir"])) / str(params["api_file"]))
         revision = str(params.get("revision") or "")
         while True:
             # Published with its identity: ``asgi_reset`` finds (and waits for) an import still running.
@@ -570,6 +571,10 @@ class HostRuntime:
     def _asgi_app_locked(self, cache: _ApiCache, params: dict[str, Any], revision: str) -> Any:
         """:meth:`_asgi_app` once it holds ``cache.lock`` on the published cache."""
         if cache.app is None:
+            from hermes_cli.web_server_plugin_remount import forget_former_plugin
+            forget_former_plugin(str(params["plugin"]), str(params["dashboard_dir"]), [
+                (str(c.params["plugin"]), str(c.params["dashboard_dir"])) for c in list(self.asgi_apps.values())
+                if c.app is not None])
             try:
                 cache.app = self._import_asgi_app(params)
             except BaseException:
@@ -587,12 +592,15 @@ class HostRuntime:
         """The API's code changed on disk (a secondary profile's forwarder sends it as it is now):
         import it afresh; when that fails the loaded app keeps serving, with its modules. Caller holds
         ``cache.lock``."""
+        from hermes_cli.plugin_isolation import PLUGIN_IMPORT_FAILURES
         held = _take_api_modules(params)
         try:
             app = self._import_asgi_app(params)
-        except Exception:  # health: allow BLE001 -- third-party plugin code; the loaded version keeps serving
+        except BaseException as exc:  # health: allow BLE001 -- third-party plugin code; the loaded version keeps serving
             _forget_api_modules(params)
             sys.modules.update(held)
+            if not isinstance(exc, PLUGIN_IMPORT_FAILURES):
+                raise
             logger.warning("Updated dashboard api %s failed to load; keeping previous app",
                            params.get("plugin"), exc_info=True)
             return cache.app
@@ -629,17 +637,21 @@ class HostRuntime:
     def op_asgi_reset(self, params: dict[str, Any]) -> Any:
         """Forget the dashboard APIs imported here from the plugin directories ``params["plugin_dirs"]``
         (matched by :func:`hermes_cli.web_server_plugin_remount.plugin_dir_identity`, never by a name)
-        and their modules: their next request imports afresh. Other plugins' APIs are kept; requests
+        and their modules, and the apps of the dashboard names ``params["names"]`` wherever they were
+        imported from: their next request imports afresh. Other plugins' APIs are kept; requests
         already running keep the app they hold. An import still running finishes first; what it
         imported is forgotten too."""
         plugin_dirs = {str(d) for d in params.get("plugin_dirs") or ()}
+        names = {str(n) for n in params.get("names") or ()}
         for key, cache in list(self.asgi_apps.items()):
-            if _api_plugin_dir(cache.params) not in plugin_dirs:
+            dropped_dir = _api_plugin_dir(cache.params) in plugin_dirs
+            if not dropped_dir and str(cache.params["plugin"]) not in names:
                 continue
             with cache.lock:
                 # No request takes this app from now on; one waiting on the lock imports afresh.
                 cache.app, cache.previous = None, None
-                _forget_api_modules(cache.params)
+                if dropped_dir:
+                    _forget_api_modules(cache.params)
                 if self.asgi_apps.get(key) is cache:
                     self.asgi_apps.pop(key, None)
         return encode(True)

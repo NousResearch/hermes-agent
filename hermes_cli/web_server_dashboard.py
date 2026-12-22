@@ -1271,7 +1271,7 @@ def _native_ws_scope(scope):
 # Serializes plugin API mounts: concurrent first requests for a freshly enabled plugin must import
 # and mount it exactly once.
 _plugin_api_mount_lock = threading.Lock()
-# plugin name -> why its API last failed to import here (what a reload reports).
+# plugin name -> why its API last failed to load here (what a reload reports).
 _plugin_api_load_errors: dict[str, str] = {}
 # plugin name -> the dashboard directory its API was last mounted (or tried) from: a reload evicts the
 # modules loaded from there even when that directory is gone (renamed, removed).
@@ -1542,15 +1542,19 @@ def _mount_one_plugin_api(app, plugin: dict[str, Any], enabled_set: set, disable
         return False
     if not api_path.exists():
         _log.warning("Plugin %s declares api=%s but file not found", plugin["name"], api_file_name)
+        _plugin_api_load_errors[plugin["name"]] = f"its manifest names {api_file_name}, but {api_path} does not exist"
         _warn_if_override(plugin)
         return False
+    from hermes_cli.plugin_isolation import PLUGIN_IMPORT_FAILURES, import_user_code
+    from hermes_cli.web_server_plugin_remount import forget_former_plugin, runs_startup_code
     try:
-        from hermes_cli.plugin_isolation import import_user_code
+        forget_former_plugin(plugin["name"], str(dashboard_dir), _plugin_api_sources.items())
         _plugin_api_sources[plugin["name"]] = str(dashboard_dir)
         # Registered in sys.modules while the body runs so pydantic/FastAPI can resolve
         # string annotations (``from __future__ import annotations``) by module name.
         mod = import_user_code(api_path, f"hermes_dashboard_plugin_{plugin['name']}")
         if mod is None:
+            _plugin_api_load_errors[plugin["name"]] = f"{api_file_name} is not a Python file"
             _warn_if_override(plugin)
             return False
         from hermes_cli.plugin_events import dashboard_router
@@ -1560,12 +1564,11 @@ def _mount_one_plugin_api(app, plugin: dict[str, Any], enabled_set: set, disable
             prefix=f"/api/plugins/{plugin['name']}",
             dependencies=[Depends(_plugin_route_secret_scope)],
         )
-        from hermes_cli.web_server_plugin_remount import runs_startup_code
         if runs_startup_code(router):
             _plugin_api_startup.add(plugin["name"])
         _log.info("Mounted plugin API routes: /api/plugins/%s/", plugin["name"])
         return True
-    except (Exception, SystemExit) as exc:  # health: allow BLE001 -- executes third-party plugin code; any failure must skip that plugin, not crash the server
+    except PLUGIN_IMPORT_FAILURES as exc:  # executes third-party plugin code; any failure must skip that plugin, not crash the server
         _log.warning("Failed to load plugin %s API routes: %s", plugin["name"], exc, exc_info=True)
         _plugin_api_load_errors[plugin["name"]] = f"{type(exc).__name__}: {exc}"
         _warn_if_override(plugin)

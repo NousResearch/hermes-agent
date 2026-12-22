@@ -13,8 +13,10 @@ import {
   ownerHasListed,
   setLastFocusedChat
 } from '@/store/last-focused-chat'
+import { $launchRestore, settleLaunchRestore } from '@/store/launch-restore'
 import {
   $sessionResumeRequest,
+  $sessionsLoading,
   forgetSessionOwnerHintsForSession,
   getRememberedRoute,
   getRememberedSessionId,
@@ -197,6 +199,7 @@ function restoreRememberedSession(
     .then(remembered => {
       if (!remembered || !sessionBelongsToProfile(sessions, remembered, activeProfile)) {
         setRememberedSessionId(null, activeProfile)
+        settleLaunchRestore()
 
         return
       }
@@ -218,7 +221,7 @@ function restoreRememberedSession(
       setRememberedSessionId(remembered, activeProfile)
       navigate(sessionRoute(remembered), { replace: true })
     })
-    .catch(() => undefined)
+    .catch(() => settleLaunchRestore())
 }
 
 /**
@@ -374,6 +377,8 @@ function runColdStartRestore(ctx: ColdStartRestoreContext): boolean {
   // destination. Hijacking `/` mid-create aborts the submit and leaves the
   // restored session stranded while creatingSessionRef suppresses resume.
   if (restoreDeclined(ctx)) {
+    settleLaunchRestore()
+
     return true
   }
 
@@ -383,6 +388,8 @@ function runColdStartRestore(ctx: ColdStartRestoreContext): boolean {
   }
 
   if (!resumeLastSession) {
+    settleLaunchRestore()
+
     return true
   }
 
@@ -408,6 +415,8 @@ function runColdStartRestore(ctx: ColdStartRestoreContext): boolean {
 
   if (last) {
     restoreRememberedSession(ctx, last)
+  } else {
+    settleLaunchRestore()
   }
 
   return true
@@ -519,6 +528,7 @@ export function useRememberedNavigation({
     return () => clearTimeout(timer)
   }, [profileReady])
   const diskPluginsScanPending = useStore($diskPluginsScanPending)
+  const sessionsLoading = useStore($sessionsLoading)
 
   // Wait until boot has adopted the primary profile, then restore that profile's
   // navigation exactly once. The same effect owns subsequent writes so the
@@ -528,6 +538,12 @@ export function useRememberedNavigation({
   useEffect(() => {
     if (locationPathname !== NEW_CHAT_ROUTE) {
       leftNewChatRef.current = true
+      $launchRestore.set('settled')
+    } else if (userInput.acted) {
+      settleLaunchRestore('declined')
+    } else if (!sessionsLoading && sessions.length === 0) {
+      // The list came back empty: the remembered chat is gone.
+      settleLaunchRestore()
     }
 
     // A peer instance window (Ctrl+Shift+N / New Window) boots on the fresh
@@ -591,6 +607,7 @@ export function useRememberedNavigation({
     resumeLastSession,
     routedSessionId,
     sessions,
+    sessionsLoading,
     userActed,
     userInput
   ])

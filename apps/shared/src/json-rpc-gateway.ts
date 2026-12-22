@@ -393,6 +393,10 @@ export class JsonRpcGatewayClient {
     return this.channel.projectSessionsPaging
   }
 
+  pendingHandshake(): Promise<void> | null {
+    return this.channel.pendingHandshake()
+  }
+
   /** Resolves once the connected backend's `client.capabilities` handshake has settled. */
   waitForCapabilities(): Promise<void> {
     return this.channel.waitForCapabilities()

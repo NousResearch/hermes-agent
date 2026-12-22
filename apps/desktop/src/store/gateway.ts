@@ -945,11 +945,7 @@ async function gatewayForProfile(
         !foregroundPinned(entry) &&
         g.activeKey !== entry.scope
       ) {
-        disposeSecondary(entry)
-
-        if (g.secondaries.get(entry.scope) === entry) {
-          g.secondaries.delete(entry.scope)
-        }
+        releaseIdleSecondary(entry)
       }
     }
   }
@@ -1107,11 +1103,7 @@ export async function requestGatewayForAgent<T>(
       !foregroundPinned(entry) &&
       g.activeKey !== entry.scope
     ) {
-      disposeSecondary(entry)
-
-      if (g.secondaries.get(entry.scope) === entry) {
-        g.secondaries.delete(entry.scope)
-      }
+      releaseIdleSecondary(entry)
     }
   }
 }
@@ -1245,8 +1237,7 @@ export function retainGatewayForRelay(connectionId: null | string, profile: stri
       g.activeKey !== entry.scope &&
       g.secondaries.get(entry.scope) === entry
     ) {
-      disposeSecondary(entry)
-      g.secondaries.delete(entry.scope)
+      releaseIdleSecondary(entry)
     }
   }
 }
@@ -1332,11 +1323,7 @@ export async function retainGatewayForAgent(
       !foregroundPinned(entry) &&
       g.activeKey !== entry.scope
     ) {
-      disposeSecondary(entry)
-
-      if (g.secondaries.get(entry.scope) === entry) {
-        g.secondaries.delete(entry.scope)
-      }
+      releaseIdleSecondary(entry)
     }
   }
 
@@ -1902,6 +1889,40 @@ export function reconnectSecondaryGateways({ forceOpenSockets = false }: { force
     clearTimer(entry)
     void reconnectSecondary(entry)
   }
+}
+
+// Do not delay the user RPC or explicit invalidations. Only the last idle
+// lease grants a short grace period to the current socket's handshake.
+const idleDrains = new WeakMap<Secondary, object>()
+
+function releaseIdleSecondary(entry: Secondary): void {
+  const pending = entry.gateway.pendingHandshake?.()
+  const token = {}
+  idleDrains.set(entry, token)
+
+  const finish = () => {
+    if (idleDrains.get(entry) !== token) return
+    idleDrains.delete(entry)
+    if (
+      g.secondaries.get(entry.scope) !== entry ||
+      entry.activeRequests !== 0 ||
+      entry.retained ||
+      pinnedOpen(entry) ||
+      foregroundPinned(entry) ||
+      g.activeKey === entry.scope
+    ) return
+
+    disposeSecondary(entry)
+    if (g.secondaries.get(entry.scope) === entry) g.secondaries.delete(entry.scope)
+  }
+
+  if (!pending) return finish()
+  const timer = setTimeout(finish, 2000)
+  const settled = () => {
+    clearTimeout(timer)
+    finish()
+  }
+  void pending.then(settled, settled)
 }
 
 // Tear a secondary down: stop its reconnect loop, detach listeners, close the

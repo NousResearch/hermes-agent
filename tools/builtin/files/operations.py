@@ -169,6 +169,14 @@ class _TooLarge(ExecuteResult):
     """A byte-exact read refused for exceeding its cap (a read failure, never "not found")."""
 
 
+def _native_read_chunks(stream, digest):
+    """Hash every chunk when a snapshot is needed, even outside the requested page."""
+    while chunk := stream.read(1 << 20):
+        if digest is not None:
+            digest.update(chunk)
+        yield chunk
+
+
 def _new_sentinel(prefix: str) -> str:
     """Per-call separator line for a compound shell probe. 128 random bits make a
     collision with file content negligible; the underscores keep the token outside
@@ -1193,12 +1201,7 @@ class ShellFileOperations(FileOperations):
                 if ext_binary or self._is_likely_binary_bytes(sample):
                     return self._read_binary_file(path, offset, limit, file_size, sample)
                 fh.seek(0)
-                while True:
-                    chunk = fh.read(1 << 20)
-                    if not chunk:
-                        break
-                    if digest is not None:
-                        digest.update(chunk)
+                for chunk in _native_read_chunks(fh, digest):
                     last_byte = chunk[-1:]
                     pos, n = 0, len(chunk)
                     # Sample density before paying for a full count: find() is

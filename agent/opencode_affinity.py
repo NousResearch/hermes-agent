@@ -66,6 +66,13 @@ def opencode_transport(provider: Optional[str], model: Optional[str], base_url: 
     return api_mode, normalize_opencode_base_url(provider, api_mode, url)
 
 
+def rederive_opencode_transport(provider: Optional[str], model: Optional[str], base_url: Optional[str],
+                                api_mode: Optional[str]) -> tuple[Optional[str], str]:
+    """(api_mode, base_url) re-derived for an OpenCode relay target; unchanged otherwise."""
+    oc_mode, oc_base = opencode_transport(provider, model, base_url)
+    return (oc_mode, oc_base) if oc_mode else (api_mode, str(base_url or ""))
+
+
 def is_opencode_target(provider: Optional[str], base_url: Optional[str]) -> bool:
     """True when *provider* or *base_url* addresses the OpenCode relay.
 

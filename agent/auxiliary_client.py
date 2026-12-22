@@ -39,7 +39,7 @@ from agent.auxiliary_custom_credentials import (
     _normalize_api_key, declared_custom_credential_identity, declared_custom_key_for_base_url, entry_pool_key,
     fast_catalog_provider)
 from agent.errors import InvalidProviderResponseError
-from agent.opencode_affinity import layer_caller_headers
+from agent.opencode_affinity import layer_caller_headers, rederive_opencode_transport
 from agent.auxiliary_fallback_recovery import reapply_repairs
 from agent.auxiliary_managed_local import _is_managed_local_endpoint
 from agent.auxiliary_reasoning_floor import remember_reasoning_floor, with_reasoning_floor
@@ -4661,12 +4661,10 @@ def _wrap_transport(req: _ResolveRequest, client_obj: Any, final_model_str: str,
         )
         client._hermes_aux_effective_provider = "actual"
         return client
-    # OpenCode relay targets pick the wire per model; a task/provider-level api_mode is stale for
-    # every other model (#98799), so it is re-derived here like the main runtime does.
-    from agent.opencode_affinity import opencode_transport
-    _oc_mode, _oc_base = opencode_transport(req.provider, final_model_str, base_url_str)
-    if _oc_mode:
-        req, base_url_str = req._replace(api_mode=_oc_mode), _oc_base
+    # OpenCode relay picks the wire per model; a task/provider api_mode is stale (#98799).
+    _mode, base_url_str = rederive_opencode_transport(
+        req.provider, final_model_str, base_url_str, req.api_mode)
+    req = req._replace(api_mode=_mode)
     needs_codex = not (
         isinstance(client_obj, CodexAuxiliaryClient) or req.raw_codex
     ) and (
@@ -4926,12 +4924,9 @@ def _resolve_named_custom_branch(req: _ResolveRequest) -> Optional[_ResolveResul
         or "gpt-4o-mini",
         provider,
     )
-    # An OpenCode-family entry (``opencode-go-bridge``, #85589) persisted the api_mode of whichever
-    # model was selected at save time; the relay picks the wire per model (#98799).
-    from agent.opencode_affinity import opencode_transport
-    _oc_mode, _oc_base = opencode_transport(provider, final_model, custom_base)
-    if _oc_mode:
-        entry_api_mode, custom_base = _oc_mode, _oc_base
+    # OpenCode-family entry (``opencode-go-bridge``, #85589): saved api_mode may be stale (#98799).
+    entry_api_mode, custom_base = rederive_opencode_transport(
+        provider, final_model, custom_base, entry_api_mode)
     logger.debug("resolve_provider_client: named custom provider %r (%s, api_mode=%s)",
                  provider, final_model, entry_api_mode or "chat_completions")
     # anthropic_messages: route via AnthropicAuxiliaryClient (mirrors _try_custom_endpoint);
@@ -5040,12 +5035,10 @@ def _resolve_api_key_branch(req: _ResolveRequest, pconfig: Any, resolve_creds: C
     if req.explicit_base_url and provider != "actual":
         base_url = _to_openai_base_url(req.explicit_base_url.strip().rstrip("/"))
     final_model = _normalize_resolved_model(req.model or _get_aux_model_for_provider(provider), provider)
-    # Re-derive the OpenCode transport before building the client, matching
-    # the main runtime and _wrap_transport for explicit base URLs too.
-    from agent.opencode_affinity import opencode_transport
-    _oc_mode, _oc_base = opencode_transport(provider, final_model, base_url)
-    if _oc_mode:
-        req, base_url, raw_base_url = req._replace(api_mode=_oc_mode), _oc_base, _oc_base
+    # Re-derive the OpenCode transport before building the client, explicit URLs too.
+    _mode, _base = rederive_opencode_transport(provider, final_model, base_url, req.api_mode)
+    if (_mode, _base) != (req.api_mode, base_url):
+        req, base_url, raw_base_url = req._replace(api_mode=_mode), _base, _base
     # Consulted before the built-in OpenAI ladder so a registered native transport wins (#112384).
     profile_client = _api_key_profile_supplied_client(provider, api_key=api_key, base_url=base_url)
     if profile_client is not None:

@@ -447,10 +447,9 @@ def append_file_mutation_footer(agent, final_response, logger, row: dict[str, An
     """Append the verifier advisory when ``write_file`` / ``patch`` calls failed and were
     never superseded by a successful write to the same path (surfaces over-claiming).
 
-    ``row`` is the reply's not-yet-flushed assistant row: it stores the text the user reads, and
-    ``api_content`` keeps the model's own text on the wire. Both must be there at the first flush,
-    since a later rewrite of a stored row never writes ``api_content``. The turn's record is cleared
-    once shown, so the finalizer cannot append a second copy."""
+    ``row`` is the reply's assistant row: it stores the text the user reads, and ``api_content`` keeps
+    the model's own text on the wire. The turn's record is cleared once shown, so the finalizer cannot
+    append a second copy."""
     try:
         # File-mutation verifier footer. This catches the specific case — reported by Ben Eng
         # (#15524-adjacent) — where a model issues a batch of parallel patches, half of them fail with

@@ -152,3 +152,18 @@ def test_new_content_drops_a_typed_ask_stamp_the_caller_no_longer_carries(backen
     assert folded.disposition is RowDisposition.REPAIRED
     assert folded.canonical_row == {"display_metadata": {"keep": 1}, "_metadata_only": True}
     assert [(r.content, r.display_metadata) for r in repo.read_transcript(ROOT)] == [("ask", None), ("draft folded", {"keep": 1})]
+
+
+@pytest.mark.parametrize("wire", [None, "sent"])
+def test_a_footer_added_to_a_stored_reply_brings_its_mark_and_the_model_text(backend, scope_a, wire):
+    """A matched rewrite that carries ``host_footer`` stores that one key and fills a missing ``api_content``; wire text already stored and other writers' keys stay."""
+    repo = backend.open(scope_a).messages
+    mine = seeded(repo, api_content=wire)
+    assert repo.set_reaction(ROOT, mine.id, "👍", author="user") is not None
+    result = repo.append_batch(ROOT, [msg("draft\n\nwarning", 1, repair_target=mine.id, db_row_snapshot=mine.db_row_snapshot, api_content="draft",
+                                          display_metadata={"host_footer": "\n\nwarning", "other": 1})]).outcomes[0]
+    assert result.disposition is RowDisposition.REPAIRED
+    row = repo.read_transcript(ROOT)[1]
+    assert (row.content, row.api_content) == ("draft\n\nwarning", wire or "draft")
+    assert row.display_metadata["host_footer"] == "\n\nwarning" and "other" not in row.display_metadata
+    assert "👍" in str(row.display_metadata)

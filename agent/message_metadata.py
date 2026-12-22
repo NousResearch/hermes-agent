@@ -9,7 +9,7 @@ from time import time as wall_time
 from typing import overload, Any, List, Mapping, MutableMapping, Optional, TypeVar
 
 from session_rules.turns import (
-    ABSORBED_MESSAGE_UIDS, INFLIGHT_TASK_RESTATEMENT, MERGED_DURABLE_ROWS, MERGED_TURN_PREFIX, MERGED_TURN_SPANS, MESSAGE_UID,
+    ABSORBED_MESSAGE_UIDS, HOST_FOOTER, INFLIGHT_TASK_RESTATEMENT, MERGED_DURABLE_ROWS, MERGED_TURN_PREFIX, MERGED_TURN_SPANS, MESSAGE_UID,
     RETIRED_DURABLE_ROWS, TOOL_CALL_UID, TOOL_CALL_UIDS, TURN_TOKEN, TYPED_ASK, UNNAMED_DURABLE_ROWS, WITHHELD_PROMPT,
     _display_metadata_str, index_tool_call_uids, resolve_tool_call_uid, stamp_message_uid, withheld_prompt_text,
 )
@@ -54,11 +54,6 @@ def _set_display_metadata_key(message: MutableMapping[str, Any], key: str, value
     """Set *key* in *message*'s ``display_metadata`` as a new dict (a non-dict value starts empty)."""
     metadata = message.get("display_metadata")
     message["display_metadata"] = {**(metadata if isinstance(metadata, dict) else {}), key: value}
-
-
-# Text Hermes added under a reply (the file-mutation verifier footer): the user reads it as part of ``content``, but
-# the model did not write it. Kept verbatim so it can be dropped exactly, whatever rewrote the text above it.
-HOST_FOOTER = "host_footer"
 
 
 def append_host_footer(message: MutableMapping[str, Any], footer: str) -> None:

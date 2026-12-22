@@ -235,3 +235,26 @@ def test_restated_storage_failure_keeps_the_footer(db_agent, monkeypatch):
     assert result["final_response"].startswith("Not saved: disk.\n\n")
     assert result["final_response"].count("/tmp/notes.md") == 1 and "locked" not in result["final_response"]
     assert messages[-1]["content"] == result["final_response"] and messages[-1]["api_content"] == "Not saved: disk."
+
+
+def test_flushed_verification_answer_replays_without_warning(db_agent):
+    """A stop gate already saved the answer, so the footer reaches it through a row rewrite, which must also store
+    the model's text and the footer mark without dropping metadata another writer put on the row."""
+    agent, db = db_agent
+    messages = [*_failed_edit_rows(), {"role": "assistant", "content": "Done."}]
+    agent._persist_user_message_idx = 0
+    agent._flush_messages_to_session_db(messages, [])
+    assert messages[-1]["_db_persisted"]
+    db.messages.set_reaction("sess-44239", messages[-1]["_row_id"], "👍", author="user")
+
+    result = _finalize(agent, messages, "Done.", "max_iterations_reached(3/3)")
+
+    stored = conversation(db, "sess-44239", ConversationRequest())
+    assert [m["content"] for m in stored if (m.get("content") or "").startswith("Done.")] == [result["final_response"]]
+    assert result["final_response"].count("/tmp/notes.md") == 1
+    assert "👍" in json.dumps(stored[-1]["display_metadata"], ensure_ascii=False)
+    reopened, requests = _agent(db), []
+    reopened.client.chat.completions.create = _fake_completion("ok", requests=requests)
+    reopened.run_conversation("next", conversation_history=stored)
+    assert [m for m in requests[-1] if m["role"] == "assistant"][-1]["content"] == "Done."
+    assert agent._convert_to_trajectory_format(stored, "do a thing", True)[-1]["value"] == "<think>\n</think>\nDone."

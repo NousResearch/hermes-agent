@@ -24,7 +24,7 @@ from persistence.conversation.messages import (
     UnseenReaction,
 )
 from persistence.core.identity import JsonValue, MessageId, SessionId
-from session_rules.turns import TYPED_ASK
+from session_rules.turns import HOST_FOOTER, TYPED_ASK
 
 from . import _turn_policy as policy
 from .messages_base import MessageBase
@@ -68,6 +68,10 @@ def _resolve_target(target: _StoredRow, message: NewMessage) -> RowOutcome:
         if (stamped.get(TYPED_ASK) is not None and _payload(message).content != target.message.content
                 and (message.display_metadata or {}).get(TYPED_ASK) is None):
             kept["display_metadata"] = {k: v for k, v in stamped.items() if k != TYPED_ASK} or None
+        # A footer added under a stored reply brings its mark, and the model's own text when the row has none.
+        if (footer := (message.display_metadata or {}).get(HOST_FOOTER)) is not None and _payload(message).content != target.message.content:
+            kept["display_metadata"] = {**(kept["display_metadata"] or {}), HOST_FOOTER: footer}
+            kept["api_content"] = message.api_content if target.message.api_content is None else target.message.api_content
         target.message = replace(_payload(message, keep_reasoning=message.role == "assistant"), role=target.message.role,
                                  timestamp=target.message.timestamp, **kept)
         lent: dict[str, JsonValue] = {name: getattr(target.message, name) for name in _LIVE_MISSING_METADATA

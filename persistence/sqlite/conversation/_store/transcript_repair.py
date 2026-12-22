@@ -6,7 +6,7 @@ import hashlib
 import sqlite3
 from typing import Any, Callable, Mapping
 from session_rules.turns import (
-    ABSORBED_MESSAGE_UIDS, MESSAGE_UID, TOOL_CALL_UIDS, TYPED_ASK, _DB_PERSISTED_MARKER, message_uid_or_none, is_content_blank,
+    ABSORBED_MESSAGE_UIDS, HOST_FOOTER, MESSAGE_UID, TOOL_CALL_UIDS, TYPED_ASK, _DB_PERSISTED_MARKER, message_uid_or_none, is_content_blank,
 )
 from persistence.sqlite.conversation._store.sql_common import _id_chunks, _placeholders
 from persistence.sqlite.conversation._store.identity import _fill_missing_tool_call_uids, _restore_row_identity
@@ -346,6 +346,16 @@ def _rewrite_row(
         f"THEN json_remove(display_metadata, {ask}) ELSE display_metadata END WHERE id = ? AND session_id = ?",
         [*(serialized[column] for column in _OWNED_COLUMNS), serialized["content"], serialized["display_metadata"],
          int(target_row["id"]), session_id],
+    )
+    # The other exception: a footer added under an already-saved reply. Without its mark and the model's own text,
+    # a reopened chat replays the footer as the model's words. Wire text already stored stays byte-stable.
+    footer = f"'$.{HOST_FOOTER}'"
+    conn.execute(
+        "UPDATE messages SET api_content = COALESCE(api_content, ?), display_metadata = json_set("
+        f"CASE WHEN json_valid(display_metadata) THEN display_metadata ELSE '{{}}' END, {footer}, json_extract(?, {footer})) "
+        f"WHERE id = ? AND session_id = ? AND json_extract(?, {footer}) IS NOT NULL",
+        (serialized["api_content"], serialized["display_metadata"], int(target_row["id"]), session_id,
+         serialized["display_metadata"]),
     )
     from .reply_delivery import repair_reply_hold
     repair_reply_hold(conn, session_id, target_row, serialized)

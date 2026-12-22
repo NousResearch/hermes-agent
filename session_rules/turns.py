@@ -347,6 +347,9 @@ PRE_LLM_BLOCK_WITHHELD_PROMPT = "[Message withheld: a pre_llm_call policy hook b
 # to ``content`` as a text part: the stored content is one flattened string, so nothing else can tell the ask
 # from the injection.
 TYPED_ASK = "typed_ask"
+# Text Hermes added under a reply (the file-mutation verifier footer): the user reads it as part of ``content``, but
+# the model did not write it. Kept verbatim so it can be dropped exactly, whatever rewrote the text above it.
+HOST_FOOTER = "host_footer"
 
 
 def _display_metadata_str(message: Any, key: str) -> Optional[str]:

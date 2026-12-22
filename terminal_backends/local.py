@@ -1428,8 +1428,8 @@ def _foreground_scope_argv(args: list[str], run_env: dict) -> "tuple[list[str], 
     # Random, not a counter: a scope leaked past a restart must not collide with a later
     # gateway that reuses the same PID ("Unit ... already exists").
     suffix = f"{os.getpid()}-{uuid.uuid4().hex[:8]}"
-    # Own cgroup only, no worker MemoryMax: a foreground build may legitimately need
-    # more than the background cap; the isolation alone protects the gateway.
+    # Own cgroup, no worker MemoryMax. When the whole host runs out of memory the cgroup alone
+    # does not protect the gateway; the raised OOM score the builder adds does (#170213).
     scoped = systemd_scope._build_systemd_scope_argv(inner, unit_suffix=suffix, prefix=_FOREGROUND_SCOPE_PREFIX,
                                                      memory_max=False)
     if scoped == inner:

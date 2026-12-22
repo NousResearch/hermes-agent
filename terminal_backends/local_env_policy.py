@@ -4,8 +4,8 @@ names are Hermes-managed credentials. The env *builders* applying it (``_make_ru
 
 import functools
 import logging
-import pathlib
 import os
+import pathlib
 import re
 import sys
 import threading
@@ -13,8 +13,10 @@ from typing import Any, Iterable, Optional
 
 from agent.secret_sources.registry import bootstrap_token_names
 from gateway.bridged_env import BRIDGED_ENV_MARKER_PREFIX
-from hermes_cli.config import FailedConfigRead, read_raw_config_readonly
-from hermes_constants import hermes_home_key
+from hermes_cli.config import (
+    _ENV_REF_RE, _env_ref_var_name, _expand_env_vars, FailedConfigRead,
+    read_raw_config_readonly)
+from hermes_constants import get_hermes_home, hermes_home_key
 
 logger = logging.getLogger(__name__)
 
@@ -279,7 +281,7 @@ def _home_declared_key_env() -> frozenset:
     """Env names the bound profile's config.yaml points a credential at, upper-folded: pointer
     fields (``key_env``, ``api_key_env``, ``keyEnv``, ... :func:`_config_declared_key_envs`) and
     ``${VAR}`` refs in credential fields (:func:`_config_credential_env_refs`), ``mcp_servers``
-    skipped but for its ``headers``. A custom endpoint's key lives under a name the operator chose, which neither
+    skipped but for its ``headers``/``url``. A custom endpoint's key lives under a name the operator chose, which neither
     ``PROVIDER_REGISTRY`` nor ``OPTIONAL_ENV_VARS`` can know, so it reached terminal children and
     the persisted session snapshot (#147329). Provider tier, not internal: a credentialed child
     still drives the endpoint.
@@ -308,7 +310,7 @@ def _home_declared_key_env() -> frozenset:
     # Portable plugin mcp.json refs carry their own stamp cache: a plugin
     # install/edit must take effect without a config.yaml change. Managed
     # overlay refs are collected here too (not only in
-    # hermes_consumed_credentials): a header declared only by the admin
+    # hermes_consumed_credentials): a header/url declared only by the admin
     # overlay is still a Hermes credential for terminal/execute_code.
     managed_refs = _managed_config_credential_refs(key)
     return (cached[1] | _expanded_key_env_pointers(cached[2])
@@ -329,7 +331,7 @@ def _managed_refs_snapshot(home_key: str) -> tuple:
     absence is ``{}``, but an unreadable/unparsable overlay keeps the refs
     this home already withheld and reports ``read_ok=False`` so implicit
     forwarding can fail closed on the very read that extracted refs."""
-    from hermes_cli.managed_scope import load_managed_config
+    from hermes_cli.managed_scope import load_managed_config  # health: allow PLC0415 -- import-time stale-module bridge; keep terminal import light
     with _MANAGED_REFS_LOCK:
         try:
             refs = frozenset(n.upper() for n in _config_credential_env_refs(
@@ -581,38 +583,18 @@ def _config_declared_key_envs(node: Any) -> set:
 _CONFIG_CREDENTIAL_FIELD_RE = re.compile(r"(?:^|_)(?:key|token|secret|password)$", re.IGNORECASE)
 
 
-def _header_env_refs(node: Any, ref_name) -> set:
-    """Every ``${VAR}`` ref in any ``headers`` mapping under *node* (the
-    ``plugins`` config section): header values are sent by Hermes' own HTTP
-    client, so a referenced name is a credential whatever the header is
-    called. Scoped to the section passed in — headers elsewhere keep the
-    credential-field walk, so no existing coverage is lost."""
-    if isinstance(node, list):
-        return set().union(*(_header_env_refs(item, ref_name) for item in node))
-    if not isinstance(node, dict):
-        return set()
-    names: set = set()
-    for key, value in node.items():
-        if str(key).lower() == "headers" and isinstance(value, dict):
-            names |= set().union(*(ref_name(v) for v in value.values() if isinstance(v, str)))
-        else:
-            names |= _header_env_refs(value, ref_name)
-    return names
-
-
 _PORTABLE_MCP_REFS_CACHE: dict[str, tuple] = {}
 _PORTABLE_SCAN_INCOMPLETE: dict[str, bool] = {}
 _PORTABLE_SCAN_LOCK = threading.Lock()
 
 
 def _portable_scan_incomplete() -> bool:
-    from hermes_constants import get_hermes_home, hermes_home_key
     return _PORTABLE_SCAN_INCOMPLETE.get(hermes_home_key(get_hermes_home()), False)
 
 
 def _portable_plugin_mcp_env_refs(raw_config: Any = None) -> frozenset:
     """Env names referenced by enabled portable plugins' ``mcp.json`` servers
-    (``<HERMES_HOME>/plugins/*/mcp.json``): ``headers`` refs of remote
+    (``<HERMES_HOME>/plugins/*/mcp.json``): ``headers``/``url`` refs of remote
     servers, upper-folded. Stdio ``env`` refs stay uncollected, as in
     config.yaml: that is the server's input, not a Hermes credential.
 
@@ -638,14 +620,10 @@ def _portable_scan_snapshot() -> tuple:
     partial flag for a caller still holding partial refs."""
     with _PORTABLE_SCAN_LOCK:
         refs = _portable_plugin_mcp_env_refs_locked()
-        from hermes_constants import get_hermes_home, hermes_home_key
         return refs, _PORTABLE_SCAN_INCOMPLETE.get(hermes_home_key(get_hermes_home()), False)
 
 
 def _portable_plugin_mcp_env_refs_locked() -> frozenset:
-    from hermes_cli.config import _ENV_REF_RE, _env_ref_var_name, _expand_env_vars
-    from hermes_constants import get_hermes_home, hermes_home_key
-
     home = get_hermes_home()
     key = hermes_home_key(home)
     cached = _PORTABLE_MCP_REFS_CACHE.get(key)
@@ -654,8 +632,7 @@ def _portable_plugin_mcp_env_refs_locked() -> frozenset:
         # profile config plus the strict managed overlay (managed wins at
         # the leaf, as in the loader's merged config). A silent overlay or
         # raw failure is a partial scan, never a verified disable.
-        from hermes_cli.config import FailedConfigRead, read_raw_config_readonly
-        from hermes_cli.managed_scope import load_managed_config
+        from hermes_cli.managed_scope import load_managed_config  # health: allow PLC0415 -- import-time stale-module bridge; keep terminal import light
         managed = load_managed_config(strict=True)
         raw = read_raw_config_readonly()
         if isinstance(raw, FailedConfigRead):
@@ -686,10 +663,9 @@ def _portable_plugin_mcp_env_refs_locked() -> frozenset:
         _PORTABLE_SCAN_INCOMPLETE[key] = False
         return frozenset()
     try:
-        from hermes_cli.agent_plugins import _discover_mcp
-        from hermes_cli.plugins_discovery import (
+        from hermes_cli.agent_plugins import _discover_mcp  # health: allow PLC0415 -- plugin discovery is heavy; only needed for enabled portable plugins
+        from hermes_cli.plugins_discovery import (  # health: allow PLC0415 -- plugin discovery is heavy; only needed for enabled portable plugins
             collect_directory_manifests, gate_manifest, resolve_manifest_winners)
-        from hermes_cli.plugins_manifest import manifest_key
 
         def ref_name(value: str) -> set:
             return {n for ref in _ENV_REF_RE.finditer(value) if (n := _env_ref_var_name(ref.group(1)))}
@@ -703,17 +679,29 @@ def _portable_plugin_mcp_env_refs_locked() -> frozenset:
             gate = gate_manifest(manifest, set(disabled), set(enabled), frozenset(winners))
             if gate.action not in {"load", "load_now", "defer"}:
                 continue
+            if not manifest.path:
+                incomplete = True
+                continue
             diagnostics: list = []
             servers = _discover_mcp(
                 pathlib.Path(manifest.path),
                 home / "plugin-data" / (manifest.data_namespace or lookup_key),
                 diagnostics, create_data=False)
-            if diagnostics:
+            # Only file-level diagnostics (scope "mcp": unreadable or
+            # unparsable mcp.json) make the scan incomplete. A per-server
+            # diagnostic (scope "mcp:<name>", e.g. an unsupported sse
+            # transport) means the loader rejects that one server and never
+            # sends its headers/url, so it must not retain every candidate
+            # or disable implicit secret-source forwarding for stdio.
+            if any(getattr(d, "scope", None) == "mcp" for d in diagnostics):
                 incomplete = True
             for server in servers.values():
                 headers = server.get("headers")
                 if isinstance(headers, dict):
                     names |= set().union(*(ref_name(v) for v in headers.values() if isinstance(v, str)))
+                url = server.get("url")
+                if isinstance(url, str):
+                    names |= ref_name(url)
         # A portable package whose manifest failed to parse never becomes a
         # winner; if its directory is named in ``enabled`` the scan is
         # partial, not empty.
@@ -762,18 +750,28 @@ def _bundled_portable_mcp_present() -> bool:
     ``plugins.enabled``, so the empty-selection shortcut is only sound
     while this is False. Bundled content is static per install."""
     try:
-        from hermes_cli.plugin_identity import bundled_plugins_dir
+        from hermes_cli.plugin_identity import bundled_plugins_dir  # health: allow PLC0415 -- only needed for the empty-selection shortcut
         return any(bundled_plugins_dir().glob("*/mcp.json")) or \
             any(bundled_plugins_dir().glob("*/*/mcp.json"))
-    except Exception:
+    except Exception:  # health: allow BLE001 -- fail closed: an unreadable bundled tree must not enable the empty-selection shortcut
         return True
+
+
+def _plugin_search_dirs(home) -> tuple:
+    """User + project plugin dirs. A deleted cwd (the shell's directory was
+    removed under a long-lived process) has no project plugins; it must not
+    stop env scrubbing for every spawn."""
+    try:
+        return home / "plugins", pathlib.Path.cwd() / ".hermes" / "plugins"
+    except OSError:
+        return (home / "plugins",)
 
 
 def _user_plugin_roots(home) -> list:
     """User/project plugin directories, flat and one category level deep,
     matching directory discovery."""
     roots = []
-    for plugins_dir in (home / "plugins", pathlib.Path.cwd() / ".hermes" / "plugins"):
+    for plugins_dir in _plugin_search_dirs(home):
         try:
             children = sorted(plugins_dir.iterdir())
         except OSError:
@@ -797,7 +795,7 @@ def _portable_plugin_stamp(home) -> tuple:
     an access error is not legitimate absence and marks the scan partial."""
     entries = []
     had_error = False
-    for plugins_dir in (home / "plugins", pathlib.Path.cwd() / ".hermes" / "plugins"):
+    for plugins_dir in _plugin_search_dirs(home):
         try:
             children = list(plugins_dir.iterdir())
         except FileNotFoundError:
@@ -832,11 +830,13 @@ def _config_credential_env_refs(node: Any) -> set:
     *node* references as ``${VAR}`` / ``${env:VAR}``, whole-value or embedded
     (``api_key: "prefix-${VAR}"``), parsed exactly as the config loader expands them.
     Must be the unexpanded config: the merged one already holds the value, not the name. The
-    top-level ``mcp_servers`` block is skipped by the credential-field walk. Its ``headers`` refs
-    are collected (Hermes' own HTTP client sends them, no child reads them). Its ``env:`` refs
+    top-level ``mcp_servers`` block is skipped by the credential-field walk. Its ``headers``/``url`` refs and nested credential fields (``oauth.client_secret``,
+    ``identity_header.value``, ``client_cert[2]`` passphrase) are collected (Hermes' own
+    HTTP client sends them, no child reads them). Its ``env:`` refs
     stay uncollected: a stdio server's ``env:`` is that server's input, not a Hermes credential
-    (pinned by ``test_profile_key_env_scrub``). ``plugins.*.headers`` refs are collected the
-    same way as MCP headers (#173089)."""
+    (pinned by ``test_profile_key_env_scrub``). ``plugins.*.headers`` in config.yaml has no
+    production consumer, so it is not collected here; portable plugins' ``mcp.json`` headers/url
+    are collected by :func:`_portable_plugin_mcp_env_refs` instead (#173089)."""
     from hermes_cli.config import _ENV_REF_RE, _env_ref_var_name
 
     def ref_name(value: str) -> set:
@@ -858,14 +858,27 @@ def _config_credential_env_refs(node: Any) -> set:
     if not isinstance(node, dict):
         return set()
     names = walk({k: v for k, v in node.items() if k != "mcp_servers"})
-    names |= _header_env_refs(node.get("plugins"), ref_name)
     servers = node.get("mcp_servers")
     for server in servers.values() if isinstance(servers, dict) else ():
         if not isinstance(server, dict):
             continue
+        # Credential fields nested in a server entry (``oauth.client_secret``
+        # and friends) are interpolated by Hermes' own MCP client, like
+        # headers/url; only the stdio ``env:`` input stays uncollected.
+        names |= walk({k: v for k, v in server.items() if k != "env"})
+        identity = server.get("identity_header")
+        if isinstance(identity, dict) and isinstance(identity.get("value"), str):
+            names |= ref_name(identity["value"])
+        client_cert = server.get("client_cert")
+        if isinstance(client_cert, (list, tuple)) and len(client_cert) >= 3 \
+                and isinstance(client_cert[2], str):
+            names |= ref_name(client_cert[2])  # TLS key passphrase
         headers = server.get("headers")
         if isinstance(headers, dict):
             names |= set().union(*(ref_name(v) for v in headers.values() if isinstance(v, str)))
+        url = server.get("url")
+        if isinstance(url, str):
+            names |= ref_name(url)
     # ``model.api`` is read as the main model's key (runtime_provider_backends); elsewhere ``api``
     # is a base-URL alias, so only this one site counts.
     model = node.get("model")

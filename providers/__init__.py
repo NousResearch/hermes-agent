@@ -51,6 +51,7 @@ from typing import Any
 
 from hermes_cli.plugin_sdk import publish_profiles
 from hermes_cli.plugins import get_bundled_plugins_dir
+from providers import plugin_reload
 from providers.base import ProviderProfile
 from providers.model import ApiEndpoint, ExternalProcess, ModelProvider
 
@@ -790,8 +791,7 @@ def _import_user_plugin_dir(plugin_dir: Path, source: str, module_name: str) -> 
     """Import a ``$HERMES_HOME`` plugin: into the layer being scanned through ``providers.plugin_reload``,
     which also swaps in an updated tree whole (#153300); outside a scan (``plugin_dev``) directly."""
     if _REGISTRATION_TARGET.get() is not None:
-        from providers.plugin_reload import import_into_layer
-        import_into_layer(plugin_dir, source, module_name)
+        plugin_reload.import_into_layer(plugin_dir, source, module_name)
     else:
         _import_user_module(plugin_dir, source, module_name)
 
@@ -806,7 +806,7 @@ def _import_user_module(plugin_dir: Path, source: str, module_name: str,
     if isolation_mode(config) == ISOLATION_HOST:  # the plugin's code runs in the plugin host
         _import_hosted_plugin_dir(plugin_dir, source, module_name, config=config)
     else:
-        _exec_plugin_module(code_dir() if code_dir else plugin_dir, source, module_name)
+        _exec_plugin_module(code_dir() if code_dir else plugin_dir, source, module_name, snapshot=code_dir is not None)
 
 
 def _import_hosted_plugin_dir(plugin_dir: Path, source: str, module_name: str, *,
@@ -843,7 +843,7 @@ def _import_hosted_plugin_dir(plugin_dir: Path, source: str, module_name: str, *
         layer.hosted.add(module_name)
 
 
-def _exec_plugin_module(plugin_dir: Path, source: str, module_name: str) -> None:
+def _exec_plugin_module(plugin_dir: Path, source: str, module_name: str, *, snapshot: bool = False) -> None:
     global _current_source
     from hermes_cli.plugins_loader import adopt_published_for
     adopt_published_for(plugin_dir)
@@ -852,8 +852,11 @@ def _exec_plugin_module(plugin_dir: Path, source: str, module_name: str) -> None
 
     _current_source = source
     try:
+        loader = None
+        if snapshot and sys.pycache_prefix is not None:
+            loader = plugin_reload.snapshot_loader(plugin_dir, module_name)
         spec = importlib.util.spec_from_file_location(
-            module_name, plugin_dir / "__init__.py", submodule_search_locations=[str(plugin_dir)]
+            module_name, plugin_dir / "__init__.py", loader=loader, submodule_search_locations=[str(plugin_dir)]
         )
         if spec is None or spec.loader is None:
             return

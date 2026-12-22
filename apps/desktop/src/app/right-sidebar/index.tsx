@@ -20,6 +20,7 @@ import { $focusedAgentOwner } from '@/store/focused-agent'
 import { $panesFlipped } from '@/store/layout'
 import { notifyError } from '@/store/notifications'
 import { openPreview } from '@/store/preview'
+import { $projectTree, allProjectTreeSessions } from '@/store/project-tree'
 import { openFolderAsProject } from '@/store/projects'
 import {
   $cronSessions,
@@ -55,7 +56,7 @@ function useFilesPaneScope(): DesktopFsSessionScope | null {
   const sessionId = useStore($focusedStoredSessionId)
 
   const primaryPool = useStoresSelector(
-    [$sessions, $cronSessions, $messagingSessions, $unlistedSessionOwnerRows, $sessionOwnerHintsVersion],
+    [$sessions, $cronSessions, $messagingSessions, $unlistedSessionOwnerRows, $projectTree, $sessionOwnerHintsVersion],
     () => !owner && Boolean(sessionId) && listedOnlyByPrimaryPool(sessionId ?? '')
   )
 
@@ -72,7 +73,10 @@ function useFilesPaneScope(): DesktopFsSessionScope | null {
 }
 
 function listedOnlyByPrimaryPool(sessionId: string): boolean {
-  const rows = ownerLookupSessionRows().filter(row => sessionMatchesStoredId(row, sessionId))
+  // The same rows `$focusedWorkspaceCwd` resolves the folder from, project-tree rows included.
+  const rows = [...ownerLookupSessionRows(), ...allProjectTreeSessions()].filter(row =>
+    sessionMatchesStoredId(row, sessionId)
+  )
 
   return (
     getSessionOwnerHints(sessionId).length === 0 && rows.length > 0 && rows.every(row => !row.connection_id?.trim())

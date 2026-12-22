@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { HermesApiRequest } from '@/global'
 import { resetRemoteFsRenameSupport } from '@/lib/remote-fs-rename'
 import { cancelInlineRename } from '@/store/file-actions'
+import { $projectTree } from '@/store/project-tree'
 import {
   $connection,
   $selectedStoredSessionId,
@@ -37,7 +38,14 @@ let gateways: Record<string, Gateway> = {}
 let served: string[] = []
 
 const localDisk = {
-  readDir: vi.fn(async (path: string) => ({ entries: [], error: `ENOENT: ${path} is not on this computer` })),
+  readDir: vi.fn(
+    async (
+      path: string
+    ): Promise<{ entries: { isDirectory: boolean; name: string; path: string }[]; error?: string }> => ({
+      entries: [],
+      error: `ENOENT: ${path} is not on this computer`
+    })
+  ),
   renamePath: vi.fn(),
   revealPath: vi.fn(),
   trashPath: vi.fn()
@@ -123,6 +131,7 @@ afterEach(() => {
   vi.unstubAllGlobals()
   $selectedStoredSessionId.set(null)
   $workspaceCwdOwner.set(null)
+  $projectTree.set([])
   setCurrentCwd('')
   delete (window as { hermesDesktop?: unknown }).hermesDesktop
 })
@@ -212,5 +221,18 @@ describe('Files pane for a chat owned by another machine', () => {
     await waitFor(() => expect(served).toContain('gw-studio/default /api/fs/rename'))
     expect(localDisk.renamePath).not.toHaveBeenCalled()
     expect(localDisk.trashPath).not.toHaveBeenCalled()
+  })
+
+  it("lists this computer's folder for a chat only the project tree knows from this window's backend", async () => {
+    localDisk.readDir.mockImplementation(async (path: string) => ({
+      entries: [{ isDirectory: false, name: 'local.md', path: `${path}/local.md` }]
+    }))
+    $projectTree.set([{ previewSessions: [{ cwd: PROJECT, id: 'chat-here' }], repos: [] }] as never)
+    focusChat('chat-here')
+
+    renderPane()
+
+    expect(await screen.findByText('local.md')).toBeTruthy()
+    expect(served).toEqual([])
   })
 })

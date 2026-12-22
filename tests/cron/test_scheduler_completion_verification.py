@@ -110,7 +110,7 @@ def _run_booked_job(monkeypatch, tmp_path):
              "schedule_display": "manual"}, execution_id="verify-fire")
     finally:
         session_cron._execution.reset(token)
-    assert result[0] and result[2] == "done", result
+    assert result[0] and result[2].split("\n\n### Run Statistics", 1)[0] == "done", result
     assert db.ended[0][0] == "verify-session"
     return [db]
 

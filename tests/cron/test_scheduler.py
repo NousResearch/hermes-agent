@@ -571,7 +571,7 @@ class TestRunJobSessionPersistence:
 
         assert success is True
         assert error is None
-        assert final_response == "ok"
+        assert final_response.split("\n\n### Run Statistics", 1)[0] == "ok"
         assert "ok" in output
 
         kwargs = mock_agent_cls.call_args.kwargs
@@ -799,7 +799,7 @@ class TestRunJobSessionPersistence:
 
         assert success is True
         assert error is None
-        assert final_response == "ok"
+        assert final_response.split("\n\n### Run Statistics", 1)[0] == "ok"
         assert "ok" in output
         assert seen == {
             "platform": "telegram",
@@ -859,7 +859,7 @@ class TestRunJobSessionPersistence:
 
         assert success is True
         assert error is None
-        assert final_response == "ok"
+        assert final_response.split("\n\n### Run Statistics", 1)[0] == "ok"
         assert "ok" in output
         assert seen == {
             "platform": "slack",
@@ -1004,7 +1004,7 @@ class TestRunJobSessionPersistence:
                 success, output, final_response, error = _run_owned_job(job, tmp_path, fake_db)
                 assert success is True
                 assert error is None
-                assert final_response == "ok"
+                assert final_response.split("\n\n### Run Statistics", 1)[0] == "ok"
                 assert "ok" in output
 
         assert seen == [
@@ -1356,7 +1356,7 @@ class TestRunJobSkillBacked:
 
         assert success is True
         assert error is None
-        assert final_response == "ok"
+        assert final_response.split("\n\n### Run Statistics", 1)[0] == "ok"
 
 class TestSilentDelivery:
     """Verify that [SILENT] responses suppress delivery while still saving output."""

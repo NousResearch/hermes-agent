@@ -19,6 +19,8 @@ class CompressionOutcome:
     fallback_used: bool = False
     dropped_count: Any = None
     failure_reason: Any = None
+    # A committed save the open session did not install (it changed meanwhile): how many messages were saved.
+    saved_not_adopted: int | None = None
 
     @classmethod
     def committed(cls, compressor: Any) -> CompressionOutcome:
@@ -85,12 +87,14 @@ def summarize_manual_compression(
     ``outcome`` is the agent's ``_last_compression_outcome``; without one the message lists decide."""
     if not isinstance(outcome, CompressionOutcome):  # none recorded, or a MagicMock agent's attribute
         outcome = None
+    # A save the open session kept out (it changed meanwhile) compressed the snapshot, not this session's history.
+    saved_count = outcome.saved_not_adopted if outcome is not None and outcome.status == "committed" else None
     if outcome is not None and outcome.status != "committed":  # the history the session now holds is preserved
         before_messages, before_tokens = after_messages, after_tokens
     commit_failed = outcome is not None and outcome.status == "commit_failed"
     before_count = len(before_messages)
     after_count = len(after_messages)
-    noop = list(after_messages) == list(before_messages)
+    noop = saved_count is None and list(after_messages) == list(before_messages)
 
     def flag(name: str) -> bool:
         return getattr(compression_state, name, False) is True
@@ -126,6 +130,11 @@ def summarize_manual_compression(
     elif aborted:
         headline = f"Compression aborted: {before_count} messages preserved"
         note = "Summary generation failed; no messages were removed."
+    elif saved_count is not None:
+        headline = f"Compressed and saved: {before_count} → {saved_count} messages"
+        note = f"This chat changed during compression, so the open session kept its {after_count} messages."
+        if fallback_used:
+            note = f"Summary generation failed; Hermes saved limited fallback context. {note}"
     elif fallback_used:
         headline = f"Compressed with fallback: {before_count} → {after_count} messages"
         if not isinstance(dropped_count, int) or isinstance(dropped_count, bool):
@@ -144,7 +153,9 @@ def summarize_manual_compression(
                 "compression rewrites the transcript into denser summaries."
             )
 
-    if (noop and after_tokens == before_tokens) or refused_would_grow:
+    if saved_count is not None:  # compression did not change what this session sends
+        token_line = f"Approx request size: ~{after_tokens:,} tokens (unchanged)"
+    elif (noop and after_tokens == before_tokens) or refused_would_grow:
         token_line = f"Approx request size: ~{before_tokens:,} tokens (unchanged)"
     else:
         token_line = f"Approx request size: ~{before_tokens:,} → ~{after_tokens:,} tokens"

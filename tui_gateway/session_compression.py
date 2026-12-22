@@ -267,6 +267,8 @@ def _compress_session_history(
     ``/compress``; the shared core (``agent.conversation_compression_manual``) parses boundary forms
     (``here [N]``, ``up to here``, ``--keep N``) so a partial compress triggers on EVERY route instead of a
     FULL compress focused on the literal text. ``--preview`` returns without touching history."""
+    from dataclasses import replace
+
     from agent.conversation_compression import finalize_context_engine_compression_notification
     from agent.conversation_compression_manual import (
         AGGRESSIVE_UNSUPPORTED, MIN_MESSAGES, compress_now, parse_compress_args)
@@ -304,8 +306,13 @@ def _compress_session_history(
         return 0, _get_usage(agent)
     with session["history_lock"]:
         if int(session.get("history_version", 0)) != history_version:
-            # External mutation during compaction — drop the result so we don't clobber concurrent edits.
-            agent._last_compression_outcome = CompressionOutcome("unchanged")  # the session keeps its own history
+            # External mutation during compaction — drop the result so we don't clobber concurrent edits. The
+            # session keeps its own history either way; a save the store already committed is still reported.
+            saved = agent._last_compression_outcome
+            agent._last_compression_outcome = (
+                replace(saved, saved_not_adopted=len(result.after_messages))
+                if isinstance(saved, CompressionOutcome) and saved.status == "committed"
+                else CompressionOutcome("unchanged"))
             finalize_context_engine_compression_notification(agent, committed=False)
             return 0, _get_usage(agent)
         session["history"] = result.after_messages

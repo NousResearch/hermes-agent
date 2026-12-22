@@ -141,6 +141,23 @@ async def test_reactions_disabled_via_env(adapter, monkeypatch):
     adapter.send.assert_awaited_once()
 
 
+@pytest.mark.asyncio
+async def test_removes_ack_when_reactions_are_disabled_mid_turn(adapter, monkeypatch):
+    raw_message = SimpleNamespace(
+        add_reaction=AsyncMock(),
+        remove_reaction=AsyncMock(),
+    )
+    enabled = iter((True, False))
+    monkeypatch.setattr(adapter, "_reactions_enabled", lambda: next(enabled))
+
+    event = _make_event("5", raw_message)
+    await adapter.on_processing_start(event)
+    await adapter.on_processing_complete(event, ProcessingOutcome.SUCCESS)
+
+    raw_message.remove_reaction.assert_awaited_once_with("👀", adapter._client.user)
+    raw_message.add_reaction.assert_awaited_once_with("👀")
+
+
 
 
 class FakeChannel:

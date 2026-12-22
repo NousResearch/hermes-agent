@@ -294,12 +294,15 @@ from tests._fixtures.pooled_hooks import (
 from tests._fixtures.pooled_state_reset import (
     capture_initial_singletons_before_test,
     install_importorskip_stub_guard,
+    install_logger_table_snapshots,
+    loaded_module,
     register_seeded_version_info,
     reset_test_state_after_teardown,
 )
 
 register_seeded_version_info(_SEEDED_VERSION_INFO)
 install_importorskip_stub_guard()
+install_logger_table_snapshots()
 
 
 @pytest.hookimpl(hookwrapper=True, trylast=True)
@@ -911,7 +914,7 @@ def _reset_hosted_room_task_progress():
     generation-1 writes dropped as stale (``task_progress(...) == {}``).
     """
     yield
-    mod = sys.modules.get("tui_gateway.hosted_room_member_activity")
+    mod = loaded_module("tui_gateway.hosted_room_member_activity")
     if mod is not None:
         with mod._progress_lock:
             mod._progress.clear()

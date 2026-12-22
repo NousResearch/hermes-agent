@@ -8,6 +8,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import * as runtime from 'react/jsx-runtime';
 import config from '../source.config.ts';
 import { calloutLabel } from '../src/remark/admonition-labels.mjs';
+import { PublicImage } from '../src/components/public-image.tsx';
 
 const options = await applyMdxPreset(config.mdxOptions)('runtime');
 const components = {
@@ -23,9 +24,9 @@ async function render(value, filePath, viewing = components) {
   const module = await evaluate(filePath ? { path: filePath, value } : value, { ...options, ...runtime, format: 'md' });
   return renderToStaticMarkup(createElement(module.default, { components: viewing }));
 }
-async function renderMdx(value) {
+async function renderMdx(value, viewing = components) {
   const module = await evaluate(value, { ...options, ...runtime, format: 'mdx' });
-  return renderToStaticMarkup(createElement(module.default, { components }));
+  return renderToStaticMarkup(createElement(module.default, { components: viewing }));
 }
 /** The exact bytes of one fenced block from a real corpus page. */
 function fenceFrom(page, marker) {
@@ -193,4 +194,12 @@ test('colon-joined text inside admonition titles keeps both halves', async () =>
 test('arXiv identifiers keep their colon inside admonition bodies', async () => {
   const html = await render(':::note\n\nLoRA paper: arXiv:2106.09685\n\n:::');
   assert.match(html, /arXiv:2106\.09685/);
+});
+
+test('PublicImage in MDX resolves root-relative public assets against DOCS_BASE_PATH', async () => {
+  const viewing = { ...components, PublicImage };
+  const html = await renderMdx('<PublicImage className="docs-terminal-figure" src="/img/docs/cli-layout.svg" alt="CLI" />', viewing);
+  assert.match(html, /src="\/docs\/img\/docs\/cli-layout\.svg"/);
+  const prefixed = await renderMdx('<PublicImage src="/docs/img/docs/cli-layout.svg" alt="CLI" />', viewing);
+  assert.match(prefixed, /src="\/docs\/img\/docs\/cli-layout\.svg"/);
 });

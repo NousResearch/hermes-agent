@@ -248,6 +248,7 @@ export const KEYBIND_ACTIONS: readonly KeybindActionMeta[] = [
   // enters the owning project when one exists, else creates one), landing on
   // a fresh session anchored there.
   { id: 'workspace.openFolder', category: 'session', defaults: ['mod+o'] },
+  hostAction('workspace.newProject', 'session', ['mod+shift+p'], { mac: 'mod+ctrl+shift+p', other: 'alt+shift+p' }),
 
   // ── Navigation ───────────────────────────────────────────────────────────
   { id: 'nav.commandPalette', category: 'navigation', defaults: ['mod+k', 'mod+p'] },

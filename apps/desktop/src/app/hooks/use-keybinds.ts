@@ -117,7 +117,7 @@ import {
   switcherJustClosed
 } from '@/store/session-switcher'
 import { $portalShell } from '@/store/shell-variant'
-import { requestSimplifiedNewSession } from '@/store/simplified-new-session'
+import { requestSimplifiedNewProject, requestSimplifiedNewSession } from '@/store/simplified-new-session'
 import { toggleStatusbarVisible } from '@/store/statusbar-prefs'
 import { requestThreadPageScroll } from '@/store/thread-scroll'
 import { openNewWindow } from '@/store/windows'
@@ -463,6 +463,7 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
     // ⌘O: native folder picker → open the folder as a project (upsert) with a
     // fresh session anchored there.
     'workspace.openFolder': () => void openFolderAsProject(),
+    'workspace.newProject': () => void requestSimplifiedNewProject(),
 
     // Narrow-viewport reveal is handled inside the store toggles now.
     'view.toggleSidebar': toggleSidebarOpen,

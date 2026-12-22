@@ -1,6 +1,7 @@
 import { atom } from 'nanostores'
 
 import { NO_PROJECT_ID } from '@/app/chat/sidebar/projects/workspace-groups'
+import type { AgentSidebarOwner } from '@/store/agent-sidebar-preferences'
 import { $projectScope } from '@/store/project-scope'
 import { resolveNewSessionCwd } from '@/store/projects'
 import { $currentCwd, $newChatWorkspaceTarget, type NewChatWorkspaceTarget } from '@/store/session'
@@ -42,4 +43,19 @@ export function draftTabFolder(
   folders: Readonly<Record<string, string>> = $draftTabFolders.get()
 ): string | undefined {
   return runtimeId ? folders[runtimeId] : undefined
+}
+
+// Remember confirmed project membership until the new session admits its first prompt.
+const pendingProjectContextBySession = new Map<string, { owner: AgentSidebarOwner; projectId: string }>()
+
+export function notePendingProjectContext(storedId: string, owner: AgentSidebarOwner, projectId: string): void {
+  pendingProjectContextBySession.set(storedId, { owner, projectId })
+}
+
+export function pendingProjectContext(storedId: string) {
+  return pendingProjectContextBySession.get(storedId)
+}
+
+export function clearPendingProjectContext(storedId: string): void {
+  pendingProjectContextBySession.delete(storedId)
 }

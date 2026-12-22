@@ -28,6 +28,7 @@ import {
   copyPath,
   deleteProject,
   openProjectAddFolder,
+  openProjectContext,
   openProjectRename,
   revealPath,
   setActiveProject,
@@ -96,6 +97,12 @@ function useProjectActions({
     ? []
     : [
         { icon: 'edit', key: 'rename', label: p.menuRename, onSelect: () => openProjectRename(target) },
+        {
+          icon: 'note',
+          key: 'context',
+          label: p.menuContext,
+          onSelect: () => openProjectContext(target)
+        },
         {
           icon: 'new-folder',
           key: 'add-folder',

@@ -5,16 +5,19 @@ import { $portalShell } from './shell-variant'
 type NewSessionCommand = () => boolean
 
 let claimant: NewSessionCommand | null = null
+let projectClaimant: NewSessionCommand | undefined
 
 /** The mounted redesigned sidebar's New-chat row claims the New session command while it is on
  *  screen; returns the release. The command answers whether it opened a chat, so a row that has
  *  nothing to start hands the chord back instead of eating it. */
-export function claimSimplifiedNewSession(command: NewSessionCommand): () => void {
+export function claimSimplifiedNewSession(command: NewSessionCommand, projectCommand?: NewSessionCommand): () => void {
   claimant = command
+  projectClaimant = projectCommand
 
   return () => {
     if (claimant === command) {
       claimant = null
+      projectClaimant = undefined
     }
   }
 }
@@ -28,4 +31,8 @@ export function requestSimplifiedNewSession(): boolean {
   }
 
   return claimant()
+}
+
+export function requestSimplifiedNewProject(): boolean {
+  return $portalShell.get() && (projectClaimant?.() ?? false)
 }

@@ -17,6 +17,7 @@ import { isDesktopFsRemoteMode, writeDesktopFileText } from '@/lib/desktop-fs'
 import { desktopGit, desktopGitFor, type GitOwnerRoute, scanRemoteWorkspaceRepos } from '@/lib/desktop-git'
 import { isMissingRestEndpoint, isMissingRpcMethod } from '@/lib/gateway-rpc'
 import { stampRowsWithOwningConnection } from '@/lib/session-owner-stamp'
+import type { AgentSidebarOwner } from '@/store/agent-sidebar-preferences'
 import { nextDeltaFenceTick, recordDeltaRefreshCommit } from '@/store/delta-refresh-watermarks'
 import { revealFile } from '@/store/file-actions'
 import {
@@ -1394,12 +1395,12 @@ export async function renameProject(id: string, name: string): Promise<void> {
   await updateProject(id, { name })
 }
 
-// Patch top-level project fields (name / appearance). Optimistic: the cached
+// Patch top-level project fields (name / context note / appearance). Optimistic: the cached
 // tree + list update instantly so a color/icon/name change has no round-trip
 // lag; only a failed write reconciles from the server.
 export async function updateProject(
   id: string,
-  patch: { name?: string; color?: null | string; icon?: null | string }
+  patch: { description?: string; name?: string; color?: null | string; icon?: null | string }
 ): Promise<void> {
   const context = await activeProjectsContext(writableProjectProfile())
   const snap = snapshotProjects()
@@ -1590,9 +1591,15 @@ export async function setActiveProject(id: null | string): Promise<void> {
 // menu can open create / rename / add-folder flows without prop threading
 // (mirrors $profileCreateRequest).
 export interface ProjectDialogState {
-  mode: 'add-folder' | 'create' | 'rename'
+  mode: 'add-folder' | 'create' | 'edit-context' | 'rename'
   projectId?: string
   name?: string
+  /** The current context note, resolved by the opener from the project row (edit-context only). */
+  description?: null | string
+  saveContext?: (description: string) => Promise<void>
+  /** The agent owner whose sidebar opened the dialog (portal projects only):
+   *  the context sources commit under this owner's scope. */
+  owner?: AgentSidebarOwner
 }
 
 export const $projectDialog = atom<null | ProjectDialogState>(null)
@@ -1622,6 +1629,24 @@ export function openProjectRename(project: { id: string; name: string }): void {
 
 export function openProjectAddFolder(project: { id: string; name: string }): void {
   $projectDialog.set({ mode: 'add-folder', name: project.name, projectId: project.id })
+}
+
+/** Open the project's context note for explicit editing. The current note rides the dialog
+ *  state (resolved from the cached row here), so the dialog stays a dumb form. */
+export function openProjectContext(
+  project: { id: string; name: string },
+  scoped?: { description?: null | string; owner?: AgentSidebarOwner; save: (description: string) => Promise<void> }
+): void {
+  $projectDialog.set({
+    description: scoped
+      ? (scoped.description ?? null)
+      : ($projects.get().find(proj => proj.id === project.id)?.description ?? null),
+    mode: 'edit-context',
+    name: project.name,
+    projectId: project.id,
+    ...(scoped?.owner ? { owner: scoped.owner } : {}),
+    ...(scoped ? { saveContext: scoped.save } : {})
+  })
 }
 
 export function closeProjectDialog(): void {

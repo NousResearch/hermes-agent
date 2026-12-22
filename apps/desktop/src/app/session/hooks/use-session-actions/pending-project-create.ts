@@ -3,6 +3,7 @@ import { randomUuid } from '@hermes/shared'
 import type { WorkspaceMode } from '@/contrib/types'
 import type { SessionCreateResponse } from '@/hermes'
 import { agentSidebarKey, type AgentSidebarOwner } from '@/store/agent-sidebar-preferences'
+import { notePendingProjectContext } from '@/store/fresh-draft-cwd'
 import { activeGatewayConnectionId } from '@/store/gateway'
 import {
   $pendingPortalProjectForNewChat,
@@ -167,6 +168,7 @@ export function settlePendingProjectAfterCreate(
 
   if (prepared.requestedProjectId && !prepared.droppedByOlderBackend) {
     patchLoadedSessionProjectId(prepared.sendOwner, stored, prepared.requestedProjectId)
+    notePendingProjectContext(stored, prepared.sendOwner, prepared.requestedProjectId)
     clearPendingPortalProjectNewChat(prepared.pending.id)
     void syncPortalAgentProjects(prepared.sendOwner)
 

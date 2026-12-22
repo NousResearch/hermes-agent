@@ -962,6 +962,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
           }}
           onSplit={props.onNewSessionSplit}
           sessions={all}
+          showNewProject
         />
         <SidebarStorageCorruptNotice />
         <PortalActiveFilterBar />

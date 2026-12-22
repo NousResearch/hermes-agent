@@ -210,7 +210,8 @@ def _hygiene_agent(*, fenced, commits, holder=None, acquire_gate=None, in_place=
                     self._active_compression_lock_acquired_at = time.monotonic()
                     self._active_compression_lock_holder = holder
                     if fenced and in_place:
-                        compression_lock_attestation.attest_in_place_fenced(holder)
+                        compression_lock_attestation.attest_in_place_fenced(
+                            holder, compression_lock_attestation.lease_bound(300.0))
                 ev.started.set()
                 if commit_fence is not None:
                     commit_fence.touch_progress()  # thinking-model shape: progress, no commit yet

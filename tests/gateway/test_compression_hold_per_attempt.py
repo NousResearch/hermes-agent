@@ -11,6 +11,7 @@ A stalled read is modelled by advancing that clock inside the read.
 """
 
 import asyncio
+import math
 import selectors
 import threading
 import time
@@ -71,8 +72,10 @@ def in_place_holders(monkeypatch):
     """The fake holders below stand for in-place, watermark-fenced attempts, which attest themselves
     in production; ``ROTATING`` (and any other name) never attests. Isolated per test."""
     names = {"attempt-A", "attempt-B", "hyg-attempt", *(f"h{i}" for i in range(hold_mod._SPENT_LEDGER_MAX + 5))}
-    monkeypatch.setattr(attestation, "_IN_PLACE_FENCED", names)
-    return names
+    never = attestation.LeaseBound(math.inf, math.inf)
+    fenced = dict.fromkeys(names, never)
+    monkeypatch.setattr(attestation, "_IN_PLACE_FENCED", fenced)
+    return fenced
 
 
 ROTATING = "attempt-R"
@@ -548,7 +551,7 @@ def test_credit_handoff_to_rotating_successor_keeps_the_original_deadline(vt, mo
     state = SimpleNamespace(decided=False, handoff_at=None)
 
     def handoff():
-        in_place_holders.discard("attempt-A")  # A's release withdraws before the lock row goes
+        in_place_holders.pop("attempt-A")  # A's release withdraws before the lock row goes
         runner._lock["holder"] = ROTATING
         state.handoff_at = vt.clock.now
 
@@ -637,7 +640,7 @@ def _real_lock(tmp_path, sid, stalled=False):
     def new_holder(in_place=True):
         holder = _compression_lock_holder(object())
         if in_place:
-            attestation.attest_in_place_fenced(holder)
+            attestation.attest_in_place_fenced(holder, attestation.lease_bound(60))
         return holder
 
     return store, runner, new_holder
@@ -693,6 +696,119 @@ def test_real_lock_delayed_first_read_across_handoff(vt, tmp_path):
         assert store.coordination.get_compression_lock_holder(session_id=sid) == holder_b
     finally:
         store.coordination.release_compression_lock(session_id=sid, holder=holder_b)
+
+
+class _LeaseClock:
+    """One module's ``time`` with ``time()`` (and, if asked, ``monotonic()``) on the virtual clock.
+    Only module bindings move: the host clock and the loop's own timers are untouched."""
+
+    def __init__(self, clock, *, monotonic):
+        self._clock, self._monotonic = clock, monotonic
+        self.step = 0.0  # a wall-clock step (NTP correction); monotonic time never steps
+
+    def time(self):
+        return 1.7e9 + self.step + self._clock.now
+
+    def __getattr__(self, name):
+        if name == "monotonic" and self._monotonic:
+            return lambda: self._clock.now
+        return getattr(time, name)
+
+
+def _real_in_place_lease(vt, monkeypatch, tmp_path, sid, *, ttl, claim_return):
+    """A real lease claimed through the production acquire path on a real state.db row, then attested
+    in place. Its refresher never runs (a failed refresher never withdraws). The claim's answer takes
+    ``claim_return`` to come back, after the row's expiry was already fixed."""
+    from agent import conversation_compression as cc
+    from persistence.sqlite.authority import coordination as sqlite_coordination
+
+    monkeypatch.setattr(sqlite_coordination, "time", _LeaseClock(vt.clock, monotonic=False))
+    monkeypatch.setattr(attestation, "time", _LeaseClock(vt.clock, monotonic=True))
+    store, runner, _ = _real_lock(tmp_path, sid)
+    lease = cc._CompressionLease(object(), db=store, sid=sid, ttl=ttl, refresh_interval=None, commit_fence=None,
+                                 lifecycle=SimpleNamespace(complete=lambda **_kw: None), store=store)
+    lease.holder = cc._compression_lock_holder(object())
+    try_acquire, _ = cc._resolve_lock_api(store, store)
+
+    def slow_answer(*args, **kwargs):
+        acquired = try_acquire(*args, **kwargs)
+        vt.clock.now += claim_return
+        return acquired
+
+    assert cc._try_acquire_durable_lock(lease, slow_answer, None)
+    lease.attest_in_place_fenced()
+    assert attestation.is_in_place_fenced(lease.holder)
+    return store, runner, lease
+
+
+@pytest.mark.parametrize("reclaim", [False, True])
+def test_ttl_reclaim_during_cleanup_never_admits_on_unreleased_credit(vt, monkeypatch, tmp_path, reclaim):
+    """A stays attested (never released, refresher dead) while its row's first TTL lapses during the hold's
+    cleanup and rotating B reclaims it. The final probe read A just before that expiry."""
+    from agent.conversation_compression import _compression_lock_holder
+
+    sid, credit, lead = "sess-ttl", BUDGET * 0.75, BUDGET * 0.25
+    # A's row expires at claimed + ttl: 0.05*BUDGET after the probe decides, before the claim's answer returned + ttl.
+    claim_return, ttl = 0.1 * BUDGET, 0.4 * BUDGET
+    claimed = vt.clock.now
+    store, runner, lease = _real_in_place_lease(vt, monkeypatch, tmp_path, sid, ttl=ttl, claim_return=claim_return)
+    a, b = lease.holder, _compression_lock_holder(object())  # b: a rotating attempt, never attested
+    t0 = vt.clock.now
+    hold_mod.note_turn_hold_observed(runner, "k", a, t0 - credit, t0)
+    state = SimpleNamespace(reclaimed=None, cleanup_at=None)
+
+    def during_cleanup():
+        if reclaim and state.reclaimed is None:
+            state.cleanup_at = vt.clock.now
+            vt.clock.now = claimed + ttl + claim_return / 2  # past A's row expiry, inside the claim's return
+            state.reclaimed = store.coordination.try_acquire_compression_lock(session_id=sid, holder=b,
+                                                                              ttl_seconds=60)
+
+    monkeypatch.setattr(hold_mod, "asyncio", _YieldingCleanup(during_cleanup))
+    try:
+        ok, waited = _hold(vt, runner)
+        owner = store.coordination.get_compression_lock_holder(session_id=sid)
+        unreleased = a in attestation._IN_PLACE_FENCED  # A never withdrew: only its lapse can end the credit
+    finally:
+        lease.release_holder_only()
+        store.coordination.release_compression_lock(session_id=sid, holder=b)
+    assert ok is True
+    if not reclaim:  # control: A's lease is live at the decision, so its credit releases the turn early
+        assert waited == pytest.approx(lead) and owner == a
+        return
+    assert state.cleanup_at == pytest.approx(t0 + lead), "the reclaim did not land in the decision's cleanup"
+    assert state.reclaimed is True and owner == b, "B did not reclaim A's expired row by TTL"
+    assert unreleased
+    assert waited == pytest.approx(BUDGET), "admitted on A's credit after B took the lock over"
+    assert _observed(runner)[0] == a  # the rotating successor is never charged
+
+
+def test_refresh_never_extends_the_attestation(vt, monkeypatch, tmp_path):
+    sid, ttl = "sess-refresh", BUDGET
+    store, _runner, lease = _real_in_place_lease(vt, monkeypatch, tmp_path, sid, ttl=ttl, claim_return=0.0)
+    try:
+        vt.clock.now += ttl / 2
+        assert store.coordination.refresh_compression_lock(session_id=sid, holder=lease.holder, ttl_seconds=ttl)
+        assert attestation.is_in_place_fenced(lease.holder)
+        vt.clock.now += ttl / 2  # the first expiry: the refreshed row still names A
+        assert store.coordination.get_compression_lock_holder(session_id=sid) == lease.holder
+        assert not attestation.is_in_place_fenced(lease.holder)
+    finally:
+        lease.release_holder_only()
+    assert store.coordination.get_compression_lock_holder(session_id=sid) is None
+
+
+def test_wall_clock_stepped_back_does_not_revive_a_lapsed_attestation(vt, monkeypatch, tmp_path):
+    """Once the full lease has elapsed a successor may already have reclaimed the row by TTL; a later
+    backward wall-clock step must not bring A's credit back."""
+    _store, _runner, lease = _real_in_place_lease(vt, monkeypatch, tmp_path, "sess-step", ttl=BUDGET,
+                                                 claim_return=0.0)
+    try:
+        vt.clock.now += BUDGET
+        attestation.time.step = -BUDGET
+        assert not attestation.is_in_place_fenced(lease.holder)
+    finally:
+        lease.release_holder_only()
 
 
 def test_real_compress_context_stamps_lock_acquisition_with_its_holder(tmp_path):
@@ -751,7 +867,7 @@ def test_withdrawn_attestation_restores_the_full_budget(vt, in_place_holders):
     runner = _Runner({"holder": "attempt-A"})
     _, w1 = _hold(vt, runner)
     assert w1 == pytest.approx(BUDGET) and _observed(runner)[0] == "attempt-A"
-    in_place_holders.discard("attempt-A")  # released in this process; a stale row still names it
+    in_place_holders.pop("attempt-A")  # released in this process; a stale row still names it
     _, w2 = _hold(vt, runner)
     assert w2 == pytest.approx(BUDGET)
 
@@ -826,7 +942,7 @@ def test_real_in_place_attempt_attests_until_release(tmp_path, flip):
 
 @pytest.mark.parametrize("flip", [False, True])
 def test_real_rotating_attempt_never_attests(tmp_path, flip):
-    db, agent, messages = _real_agent(tmp_path, "sess-rotate", in_place=False)
+    _db, agent, messages = _real_agent(tmp_path, "sess-rotate", in_place=False)
     flip_setting = (lambda: setattr(agent, "compression_in_place", True)) if flip else (lambda: None)
     holder, attested = _run_real_attempt(agent, messages, flip_setting)
     assert holder and not attested

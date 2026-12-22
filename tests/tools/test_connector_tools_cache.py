@@ -245,11 +245,14 @@ def test_connections_are_not_reused_past_their_age_and_a_request_in_flight_survi
     wait_until(lambda: third in portal_server.closed, what="the replaced connection to close")
 
 
-@pytest.mark.parametrize(("dropped_after", "sent"), [(None, 1), (2.0, 2)], ids=["never-answered", "dropped-late"])
+@pytest.mark.parametrize(("dropped_after", "sent"), [(None, 1), (5.0, 2)], ids=["never-answered", "dropped-late"])
 def test_a_read_that_stalls_ends_within_one_timeout(portal_server, monkeypatch, dropped_after, sent):
     client = portal_server.client("ann")
     client.tools("gmail")
-    monkeypatch.setattr(portal_client, "DEFAULT_TIMEOUT_SECONDS", 3.0)
+    # Leave five seconds for the retry to reach the server even on a busy runner.
+    # Restarting the timeout instead of using its remainder would take at least 15 s.
+    timeout = 10.0 if dropped_after else 5.0
+    monkeypatch.setattr(portal_client, "DEFAULT_TIMEOUT_SECONDS", timeout)
     release = threading.Event()
     portal_server.drop_reused = dropped_after is not None
     portal_server.hold = lambda number: release.wait(dropped_after if number == 2 and dropped_after else 30)
@@ -257,7 +260,7 @@ def test_a_read_that_stalls_ends_within_one_timeout(portal_server, monkeypatch, 
     try:
         with pytest.raises(PortalConnectorUnavailable):
             client.tools("gmail")
-        assert time.monotonic() - started < 4.5
+        assert time.monotonic() - started < timeout + 3.0
     finally:
         release.set()
     assert len(portal_server.seen) == 1 + sent

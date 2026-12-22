@@ -136,6 +136,28 @@ def _read_conversation(store: Any, session_id: str, *, include_row_ids: bool = F
         session_id, ConversationRequest(include_row_ids=include_row_ids))]
 
 
+def _adopted_head(adopted: list, verbatim_tail: Optional[list]) -> list:
+    """The part of an adopted durable parent to summarize. ``/compress here N`` hands rotation only the head, so the
+    parent always looks grown and also carries the kept exchanges: cut it at the earliest row naming a kept row by
+    ``message_uid`` or an absorbed uid (a resume merge may sit on either side) and make everything from there, later
+    appends included, the tail. A tail the parent cannot name in full leaves it whole: a repeat beats a lost row.
+    The new tail rows keep their stored markers (they are the parent's rows), so an exit that publishes nothing hands
+    them back once, never beside the caller's copies."""
+    if not verbatim_tail:
+        return adopted
+    from session_rules.turns import ABSORBED_MESSAGE_UIDS, message_uid_or_none, uid_list
+
+    def _uids(row: dict) -> set:
+        return {message_uid_or_none(row), *uid_list(row.get(ABSORBED_MESSAGE_UIDS))} - {None}
+
+    at = {uid: i for i, row in reversed(list(enumerate(adopted))) for uid in _uids(row)}
+    held = [_uids(row) & at.keys() for row in verbatim_tail]
+    if not all(held) or not (cut := min(at[uid] for uids in held for uid in uids)):
+        return adopted
+    verbatim_tail[:] = copy.deepcopy(adopted[cut:])
+    return adopted[:cut]
+
+
 def _reopen_orphaned_parent(session_db: Any, session_id: str, store: Any = None) -> None:
     """Reopen a compression-ended parent that has no continuation and no lease holder."""
     orphan_reopener = getattr(type(session_db), "reopen_orphaned_compression_session", None)

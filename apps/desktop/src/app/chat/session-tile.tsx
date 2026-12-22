@@ -30,6 +30,7 @@ import { formatRefValue } from '@/components/assistant-ui/directive-text'
 import { CenteredThreadSpinner } from '@/components/assistant-ui/thread/status'
 import { useDelayedLoading } from '@/components/assistant-ui/thread/use-delayed-loading'
 import { BotChatTabLead, botChatTabMenuItems, useCanonicalBotChatSession } from '@/components/chat-agent-tab'
+import { usePaneVisible } from '@/components/pane-shell/pane-visibility'
 import { findGroupOfPane } from '@/components/pane-shell/tree/model'
 import type { TabActionsMenu, TabActionsMenuProps } from '@/components/pane-shell/tree/renderer/track-model'
 import { $layoutTree, closeTreePane, moveTreePane, setTreeGroupTabStrip } from '@/components/pane-shell/tree/store'
@@ -194,8 +195,16 @@ export function shouldResumeSessionTile(opts: {
   resuming: boolean
   runtimeId: null | string | undefined
   tileError: string | undefined
+  /** The bound chat's history was dropped to save memory and the tab is on screen. */
+  transcriptReleased?: boolean
 }): boolean {
-  return !opts.removalPending && opts.gatewayOpen && !opts.runtimeId && !opts.tileError && !opts.resuming
+  return (
+    !opts.removalPending &&
+    opts.gatewayOpen &&
+    (!opts.runtimeId || Boolean(opts.transcriptReleased)) &&
+    !opts.tileError &&
+    !opts.resuming
+  )
 }
 
 export type SessionTileContent = { kind: 'chat'; runtimeId: string } | { error: string; kind: 'error' } | { kind: 'spinner' }
@@ -694,6 +703,21 @@ export function SessionTilePane({ storedSessionId }: { storedSessionId: string }
   // turn yet — so we retry across that brief persist lag and stop as soon as it
   // lands (a global turn-complete refresh may beat us to it).
   const hasMessages = useStore(view.$messagesEmpty) === false
+  const paneVisible = usePaneVisible()
+
+  // The binding outlives a dropped transcript (close prompts, approval cards and
+  // preview requests all find the chat by it), so reload while the tab is shown.
+  const $transcriptReleased = useMemo(
+    () =>
+      computed($sessionStates, states => {
+        const state = runtimeId ? states[runtimeId] : undefined
+
+        return Boolean(state?.transcriptReleased && !state.busy && state.messages.length === 0)
+      }),
+    [runtimeId]
+  )
+
+  const transcriptReleased = useStore($transcriptReleased) && paneVisible
 
   useEffect(() => {
     const alreadyListed = storedSessionStillExists
@@ -749,7 +773,8 @@ export function SessionTilePane({ storedSessionId }: { storedSessionId: string }
         removalPending: isSessionRemovalPending(storedSessionId),
         resuming: resumingRef.current,
         runtimeId,
-        tileError: tile?.error
+        tileError: tile?.error,
+        transcriptReleased
       })
     ) {
       return
@@ -814,7 +839,17 @@ export function SessionTilePane({ storedSessionId }: { storedSessionId: string }
           resumingRef.current = false
         }
       })
-  }, [canResume, delegateRevision, hasMessages, ownerRoute, retryRequest, runtimeId, storedSessionId, tile?.error])
+  }, [
+    canResume,
+    delegateRevision,
+    hasMessages,
+    ownerRoute,
+    retryRequest,
+    runtimeId,
+    storedSessionId,
+    tile?.error,
+    transcriptReleased
+  ])
 
   useTileResumeStallRecovery(storedSessionId, machineOpen, runtimeId, tile?.error, retryEntry?.manual ?? 0)
 

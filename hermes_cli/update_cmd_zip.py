@@ -469,12 +469,14 @@ def _drop_journal_if_clean(root: Path, entries: list[str], suffixes=(".hermes-up
 
 def _refuse_incompatible_zip_tree(extracted: str, staged: list, root: Path, entries: list[str], target_sha) -> None:
     from hermes_cli.update_cmd import _m
-    from hermes_cli.update_state_compat import check_state_compat_for_tree, state_compat_refusal
+    from hermes_cli.update_state_compat import (
+        check_state_compat_for_tree, state_compat_refusal, warn_dangling_profiles)
 
     report = check_state_compat_for_tree(Path(extracted))
     label = str(target_sha)[:12] if target_sha else "ZIP archive"
     refused = state_compat_refusal(report, target_label=label)
     if refused is None:
+        warn_dangling_profiles()
         return
     stop_class, reason = refused
     _discard_staged(staged)

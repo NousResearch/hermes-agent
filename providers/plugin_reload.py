@@ -216,6 +216,7 @@ def import_into_layer(plugin_dir: Path, source: str, base_name: str) -> None:
     with _in_flight_lock:  # guards the table only; never held across an import or a wait
         live = layer.trees.get(base_name)
         if live is not None and live[0] == fingerprint:
+            _clear_incomplete(layer, base_name, plugin_dir)
             return  # read under the table lock: an importer publishes before it leaves the table
         in_flight = _in_flight.get(module_name)
         if in_flight is None:
@@ -235,6 +236,13 @@ def import_into_layer(plugin_dir: Path, source: str, base_name: str) -> None:
         with _in_flight_lock:
             del _in_flight[module_name]
         done.set()
+
+
+def _clear_incomplete(layer, base_name: str, plugin_dir: Path) -> None:
+    """The live tree's missing code is back unchanged: only what its own import recorded still holds."""
+    if base_name in layer.incomplete:
+        layer.errors.pop(plugin_dir.name, None)
+        layer.errors.update(layer.publications[base_name].errors)
 
 
 # Versioned module name (per home, plugin and tree) -> (set when its import finished, importing thread).

@@ -199,3 +199,41 @@ def test_a_home_channel_send_that_may_have_landed_is_never_sent_again(monkeypatc
     _fire(pipeline.TICK_RUNNER, send)
     _fire(pipeline.TICK_RUNNER, send)
     assert len(send.sent) == 1
+
+
+def _cancel_after_taking(monkeypatch) -> str:
+    """The operator cancels the digest run right after it took the post."""
+    from cron.cancellation import request_cancel
+
+    real, fired = pipeline.home_output, []
+
+    def take_then_cancel(job, home=None):
+        taken = real(job, home)
+        if not fired:
+            fired.append(request_cancel(job["execution_id"]))
+        return taken
+
+    monkeypatch.setattr(pipeline, "home_output", take_then_cancel)
+    return "Hey, Ana sent photos. No rush."
+
+
+def _post_ending_in_a_marker(monkeypatch) -> str:
+    """The post's own last line reads like the scheduler's silence marker (a quoted subject, say)."""
+    from awareness import digest
+
+    text = "Hey, Ana sent photos. Subject:\n[SILENT]"
+    monkeypatch.setattr(digest, "compose_digest", lambda data, **kw: (text, True))
+    return text
+
+
+@pytest.mark.parametrize("trigger", [_cancel_after_taking, _post_ending_in_a_marker])
+def test_a_home_post_whose_run_never_started_its_delivery_is_sent_exactly_once(monkeypatch, trigger):
+    _home(monkeypatch)
+    pipeline.ensure_pipeline_jobs()
+    _digest(monkeypatch)
+    text = trigger(monkeypatch)
+    send = _Telegram()
+    _fire(pipeline.DIGEST_RUNNER, send)
+    _fire(pipeline.TICK_RUNNER, send)
+    _fire(pipeline.TICK_RUNNER, send)
+    assert [chat for chat, sent in send.sent if text in sent] == ["4242"]

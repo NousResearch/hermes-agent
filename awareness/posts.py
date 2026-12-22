@@ -152,7 +152,9 @@ NOTHING_SENT = "last_delivery_nothing_sent_execution_id"  # cron.scheduler_deliv
 def _attempt_outcome(attempt: str, job_id: str) -> str:
     """``free`` (never handed over, or provably not sent: hand it over again), ``pending`` (its run or
     the gateway's send of it has not finished) or ``done`` (sent, possibly sent, or nothing proves
-    otherwise: never sent twice)."""
+    otherwise: never sent twice). A run that ended still holding its output (``cron.executions``
+    ``hold_output``: cancelled, failed, stopped or suppressed before the scheduler started its
+    delivery) provably sent none of it."""
     if not attempt:
         return "free"
     from cron.executions import _TERMINAL_STATES, get_execution
@@ -161,6 +163,8 @@ def _attempt_outcome(attempt: str, job_id: str) -> str:
     run = get_execution(attempt)
     if run is not None and (run.get("status") not in _TERMINAL_STATES or run.get("delivery_outcome") == "queued"):
         return "pending"
+    if run is not None and run.get("output_unsent") == 1:
+        return "free"
     return "free" if (get_job(job_id) or {}).get(NOTHING_SENT) == attempt else "done"
 
 
@@ -239,6 +243,11 @@ def home_output(job: Optional[dict], current: Optional[Home] = None) -> tuple[st
                 for r in conn.execute("SELECT post_id, text, deliver, route, attempt, attempt_job, failures, retry_at "
                                       "FROM awareness_posts WHERE deliver != '' ORDER BY seq").fetchall()]
     outcome = {row.post_id: _attempt_outcome(row.attempt, row.attempt_job) for row in rows}  # outside the write lock
+    if execution and rows:
+        # Booked before anything is held, so the run's end proves whether its delivery ever started.
+        from cron.executions import hold_output
+
+        hold_output(execution)
     clock = time.time()
     taken = []
     with queue.transaction() as conn:

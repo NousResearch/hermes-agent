@@ -527,6 +527,7 @@ from cron.jobs import (
     clear_run_claim, get_due_jobs, heartbeat_fire_claim, heartbeat_run_claim, mark_job_run,
     save_job_output, self_removal_delivery_allowed, self_removal_delivery_scope, use_cron_store)
 from cron import job_args as _job_args, store_health
+from cron.builtin_jobs import hand_over_output, is_builtin_job
 from cron.execution_identity import enter_cron_execution, exit_cron_execution
 from cron.executions import (
     FIRER_FINISHED_STATES, _TERMINAL_STATES, HANDOFF_ADOPTION_GRACE_SECONDS, create_execution, finish_execution,
@@ -1475,8 +1476,10 @@ def _run_no_agent_job(
         )
         return False, f"{header}**Status:** script failed\n\n{output}\n", alert, output
 
-    # wakeAgent=false is a silent signal, same as empty stdout.
-    if not _parse_wake_gate(output):
+    # wakeAgent=false is a silent signal, same as empty stdout. Not for a built-in job: its output is
+    # messages (mail subjects, model replies), so only empty output is its silence (``verbatim``).
+    verbatim = is_builtin_job(job)
+    if not verbatim and not _parse_wake_gate(output):
         logger.info("Job '%s' (no_agent): wakeAgent=false gate — silent run", job_id)
         return True, f"{header}**Status:** silent (wakeAgent=false)\n", SILENT_MARKER, None
 
@@ -1484,6 +1487,8 @@ def _run_no_agent_job(
         logger.info("Job '%s' (no_agent): empty stdout — silent run", job_id)
         return True, f"{header}**Status:** silent (empty output)\n", SILENT_MARKER, None
 
+    if verbatim:
+        job["_verbatim_output"] = True  # read by _save_compose_deliver: no [SILENT] reading either
     return True, f"{header}\n---\n\n{output}\n", output, None
 
 
@@ -2915,7 +2920,8 @@ def _save_compose_deliver(
                 "Job '%s': suppressing failure notice — automatic re-run pending", job["id"])
     # Not a substring check: bare "SILENT"/"NO_REPLY" or a report quoting "[SILENT]" must
     # not be swallowed; bracketed-prefix / trailing-line tolerance is kept.
-    if d.should_deliver and d.success and _is_cron_silence_response(deliver_content):
+    if (d.should_deliver and d.success and not job.get("_verbatim_output")
+            and _is_cron_silence_response(deliver_content)):
         # Cron silence suppression — see _is_cron_silence_response. Replaces the old `SILENT_MARKER in
         # ...upper()` substring check, which both leaked bracketless near-markers ("SILENT" / "NO_REPLY")
         # and wrongly swallowed a real report that merely quoted "[SILENT]" mid-sentence (#51438, #46917).
@@ -2951,7 +2957,7 @@ def _save_compose_deliver(
         return
     try:
         with fence.side_effect_fence() as owns_delivery:
-            if not owns_delivery:
+            if not owns_delivery or not hand_over_output(job, d.success):
                 raise _FireClaimLostDuringSideEffect
             d.delivery_attempted = True
             d.delivery_error = _deliver_result(

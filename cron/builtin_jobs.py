@@ -23,9 +23,12 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterator, Optional
 
+from cron import executions
+
 logger = logging.getLogger(__name__)
 
-__all__ = ["BUILTIN_PREFIX", "BuiltinStopped", "builtin_runner", "builtin_script", "check_run", "on_stop"]
+__all__ = ["BUILTIN_PREFIX", "BuiltinStopped", "builtin_runner", "builtin_script", "check_run", "hand_over_output",
+           "is_builtin_job", "on_stop"]
 
 BUILTIN_PREFIX = "hermes-builtin:"
 
@@ -94,6 +97,20 @@ def on_stop(callback: Callable[[], object]) -> Iterator[None]:
 
 def builtin_script(runner: str, argument: str) -> str:
     return f"{BUILTIN_PREFIX}{runner}:{argument}"
+
+
+def is_builtin_job(job: dict) -> bool:
+    return str(job.get("script") or "").startswith(BUILTIN_PREFIX)
+
+
+def hand_over_output(job: dict, success: bool) -> bool:
+    """Called by the scheduler right before it sends a run's result: for a built-in job's own
+    output (a successful run; a failure notice never carries it), book that its delivery starts
+    (``cron.executions.hand_over_output``), so a run that ends without getting here provably sent
+    none of it. False: the attempt was settled elsewhere meanwhile, so nothing may be sent."""
+    if not (success and is_builtin_job(job) and job.get("execution_id")):
+        return True
+    return executions.hand_over_output(str(job["execution_id"]))
 
 
 @dataclass

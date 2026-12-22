@@ -106,6 +106,9 @@ def _initialize_schema(conn: sqlite3.Connection) -> None:
     add_column_if_missing(conn, "executions", "delivery_outcome", "delivery_outcome TEXT")
     add_column_if_missing(conn, "executions", "scheduled_instant", "scheduled_instant TEXT")
     add_column_if_missing(conn, "executions", "progress_at", "progress_at TEXT")
+    # 1: the run holds output its delivery has not started on (``hold_output``); 0: handed to
+    # delivery (``hand_over_output``); NULL: never tracked (every ordinary job, every older row).
+    add_column_if_missing(conn, "executions", "output_unsent", "output_unsent INTEGER")
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_executions_occurrence "
         "ON executions(job_id, scheduled_instant) WHERE status='completed'"
@@ -477,6 +480,34 @@ def settle_delivery_outcome(execution_id: str, outcome: str) -> bool:
             (outcome, execution_id),
         )
     return cur.rowcount == 1
+
+
+_LIVE_STATES_SQL = "('claimed','running')"
+
+
+def hold_output(execution_id: str) -> bool:
+    """Book that this live attempt now holds output that must not be lost (an awareness home post):
+    until ``hand_over_output`` the scheduler has provably not started delivering it, so a terminal
+    row still marked is definitive proof nothing was sent. False: the row is gone or already
+    terminal, so there is no such proof to rely on."""
+    with _transaction() as conn:
+        cur = conn.execute(
+            f"UPDATE executions SET output_unsent=1 WHERE id=? AND status IN {_LIVE_STATES_SQL}",
+            (execution_id,))
+    return cur.rowcount == 1
+
+
+def hand_over_output(execution_id: str) -> bool:
+    """Record, durably and BEFORE the send, that delivery of this attempt's output starts now. True
+    when nothing is held (an ordinary run) or the hold was released; False when the attempt holds
+    output but is already terminal: someone else settled it, so it must not be sent."""
+    with _transaction() as conn:
+        if conn.execute(
+                f"UPDATE executions SET output_unsent=0 WHERE id=? AND output_unsent=1 "
+                f"AND status IN {_LIVE_STATES_SQL}", (execution_id,)).rowcount:
+            return True
+        row = conn.execute("SELECT output_unsent FROM executions WHERE id=?", (execution_id,)).fetchone()
+    return row is None or row[0] != 1
 
 
 _OWNER_GONE_REASON = (

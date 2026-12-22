@@ -26,7 +26,8 @@ from agent.agent_runtime_helpers import _rebuild_primary_client
 from agent.client_lifecycle import ClientLifecycleMixin
 from agent.moa_loop import MoAClient, _RefAccounting
 from agent.turn_api_call import handle_api_interrupt
-from agent.turn_usage import flush_pending_moa_usage, record_response_usage, retire_moa_facade
+from agent.moa_accounting import retire_moa_facade
+from agent.turn_usage import flush_pending_moa_usage, record_response_usage
 from agent.usage_pricing import CanonicalUsage, CostResult
 from run_agent import AIAgent
 

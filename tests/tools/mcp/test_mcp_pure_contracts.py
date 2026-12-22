@@ -236,7 +236,7 @@ def test_http_error_classification_node_abi_and_liveness_contracts(tmp_path) -> 
 
 
 def test_opaque_mcp_call_failure_names_recorded_http_rejection() -> None:
-    from tools.mcp.errors import _mcp_call_failed_message
+    from tools.mcp.call_failures import _mcp_call_failed_message
 
     class _OpaqueError(Exception):
         error = SimpleNamespace(code=-32603)

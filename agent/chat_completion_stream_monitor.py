@@ -20,6 +20,7 @@ from agent.message_sanitization import normalize_finish_reason
 from agent.process_transport import is_local_server
 from agent.proxy_bypass import is_loopback_host
 from agent.sleep_clock import SleepWatch
+from agent.stream_diag import api_timing_owned_start
 from agent.stream_max_lifetime import StreamLifetime, StreamLifetimeExceeded, resolve_stream_max_lifetime
 from agent.usage_pricing import has_chat_usage_counts
 from hermes_constants import PARTIAL_STREAM_STUB_ID
@@ -241,10 +242,14 @@ class StreamingWaitMonitor:
         stamped = {"done": False}
         held = {"done": False}
         retired = {"done": False}
+        sent_at: dict = {"t": None}  # provider send time, written by whichever thread dispatches
 
-        def _stamp() -> None:
+        def _stamp(sent: bool = False) -> None:
+            now = time.monotonic()
+            if sent and sent_at["t"] is None:
+                sent_at["t"] = now
             if not stamped["done"]:
-                self.agent._stream_5xx_probe_ts = time.monotonic()
+                self.agent._stream_5xx_probe_ts = now
                 stamped["done"] = True
 
         def _before_dispatch(commit: bool) -> None:
@@ -255,7 +260,7 @@ class StreamingWaitMonitor:
             if self._route_switched_under_request():  # ty: ignore[missing-attribute]
                 raise h._RouteSwitchedRetryAbort(e)
             if commit:
-                _stamp()
+                _stamp(sent=True)
 
         def _after_response(probe_resp) -> None:
             if self._probe_receipt_key is not None and not held["done"]:
@@ -283,9 +288,10 @@ class StreamingWaitMonitor:
             return False
         finally:
             self._probe_in_flight = False
-            retired["done"] = True
+            retired["done"] = True  # before reading sent_at: a retired dispatch can no longer commit
             h._NONSTREAM_DISPATCH_HOOKS.reset(guard_tok)
             self._stream_stale_timeout = stale_timeout
+            self._open_probe_clock(sent_at["t"])
         # Hold the paid reply BEFORE the replay callbacks: an interrupt or failure there discards
         # it and the caller books it; ``run()`` drops the hold when it returns this reply.
         if self._probe_receipt_key is not None and not held["done"]:  # None on a partially built call
@@ -311,6 +317,17 @@ class StreamingWaitMonitor:
         # receipt names, so ``run()`` relinquishes that hold exactly when it returns this reply.
         self.result["response"] = probe
         return True
+
+    def _open_probe_clock(self, sent_at: float | None) -> None:
+        """Time the probe as its own attempt, from its provider send. Only a dispatched probe counts, and the
+        clock opens here, on the thread that replays it (the dispatch may run on a pool worker): this thread
+        must own the clock its replay stamps. A cancelled or abandoned call opens none (a newer attempt may
+        own ``agent._api_timing``)."""
+        if sent_at is None or self._request_cancelled["value"] or self.agent._interrupt_requested:
+            return
+        clock = api_timing_owned_start(self.agent)
+        if isinstance(clock, dict):
+            clock["send"] = sent_at
 
     def _abandon_wedged_worker(self, elapsed: float, attempt: int, kind: str) -> None:
         """Like the /stop path, leave the (daemon) worker behind and end this call with a

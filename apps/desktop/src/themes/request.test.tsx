@@ -66,6 +66,53 @@ describe('requestTheme', () => {
     expect(modePref.resolve('default')).toBe('dark')
   })
 
+  it('paints bounded Portal tokens only while their theme is painted', () => {
+    const theme: DesktopTheme = {
+      ...midnightTheme,
+      name: 'ink',
+      portal: {
+        controlRadius: 0,
+        composerRadius: 14,
+        titleTracking: -0.5,
+        compactSpacing: 10,
+        fastMs: 95,
+        baseMs: Number.NaN,
+        slowMs: -1,
+        cardRadius: 999,
+        divider: '#aabbcc',
+        floatingShadow: 'none',
+        composerShadow: 'raised'
+      }
+    }
+    const dispose = registry.register({ area: THEMES_AREA, data: theme, id: 'ink' })
+    try {
+      renderProbe()
+      act(() => ctx.previewTheme('ink', 'light'))
+      expect(cssVar('--portal-radius-control')).toBe('0px')
+      expect(cssVar('--portal-radius-composer')).toBe('14px')
+      expect(cssVar('--portal-tracking-title')).toBe('-0.5px')
+      expect(cssVar('--portal-space-compact')).toBe('10px')
+      expect(cssVar('--theme-portal-fast')).toBe('95ms')
+      expect(cssVar('--theme-portal-base')).toBe('')
+      expect(cssVar('--theme-portal-slow')).toBe('')
+      expect(cssVar('--portal-radius-card')).toBe('')
+      expect(cssVar('--portal-stroke-divider')).toBe('#aabbcc')
+      expect(cssVar('--portal-shadow-floating')).toBe('none')
+      expect(cssVar('--portal-shadow-composer')).toContain('var(--portal-raw-shadow-20)')
+      act(() => ctx.clearThemePreview())
+      expect(cssVar('--portal-radius-control')).toBe('')
+      expect(cssVar('--theme-portal-fast')).toBe('')
+      act(() => void requestTheme('ink'))
+      act(() => requestMode('dark'))
+      expect(cssVar('--portal-space-compact')).toBe('10px')
+      act(() => void requestTheme('mono'))
+      expect(cssVar('--portal-stroke-divider')).toBe('')
+      expect(cssVar('--portal-shadow-floating')).toBe('')
+    } finally {
+      dispose()
+    }
+  })
+
   it('refuses a name that does not resolve, leaving the appearance untouched', () => {
     renderProbe()
 

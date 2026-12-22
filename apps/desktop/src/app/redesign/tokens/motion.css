@@ -42,3 +42,12 @@
   --portal-ease-type-fade: cubic-bezier(0.3, 0.6, 0.4, 1);
   --portal-ease-reveal: cubic-bezier(0.25, 0.8, 0.25, 1);
 }
+
+/* A theme can tune ordinary transitions, not opt a user back into motion. */
+@media (prefers-reduced-motion: no-preference) {
+  :root[data-shell='portal'] {
+    --portal-motion-fast: var(--theme-portal-fast, 120ms);
+    --portal-motion-base: var(--theme-portal-base, 180ms);
+    --portal-motion-slow: var(--theme-portal-slow, 240ms);
+  }
+}

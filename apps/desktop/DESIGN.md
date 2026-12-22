@@ -1209,10 +1209,10 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 
 | Token | Dark | Light | Note |
 |---|---|---|---|
-| `--portal-motion-fast` | `120ms` | ″ |  |
+| `--portal-motion-fast` | `120ms` | ″ | `(prefers-reduced-motion: no-preference)`: `var(--theme-portal-fast, 120ms)`. |
 | `--portal-motion-tab` | `150ms` | ″ |  |
-| `--portal-motion-base` | `180ms` | ″ |  |
-| `--portal-motion-slow` | `240ms` | ″ |  |
+| `--portal-motion-base` | `180ms` | ″ | `(prefers-reduced-motion: no-preference)`: `var(--theme-portal-base, 180ms)`. |
+| `--portal-motion-slow` | `240ms` | ″ | `(prefers-reduced-motion: no-preference)`: `var(--theme-portal-slow, 240ms)`. |
 | `--portal-motion-tray-wing` | `600ms` | ″ | The notifications tray's wing artwork fades in once, with the tray (HADESK-1076). |
 | `--portal-motion-spin` | `1.2s` | ″ |  |
 | `--portal-motion-orbit` | `2.2s` | ″ |  |

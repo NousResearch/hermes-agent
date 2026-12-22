@@ -234,12 +234,12 @@ def test_transient_read_failure_retries_the_same_allowlist_edit(_home, monkeypat
     real_read = config_loader.read_yaml_layers
     attempts = 0
 
-    def read_with_one_transient_error(home):
+    def read_with_one_transient_error(home, **kwargs):
         nonlocal attempts
         attempts += 1
         if attempts == 1:
             raise OSError("config.yaml was temporarily unavailable")
-        return real_read(home)
+        return real_read(home, **kwargs)
 
     monkeypatch.setattr(config_loader, "read_yaml_layers", read_with_one_transient_error)
     assert _allowed(adapter, guild, member) is True  # last known-good policy on failed read
@@ -357,10 +357,10 @@ def test_a_read_failure_after_a_good_read_never_applies_an_env_only_config(tmp_p
         real_read = config_loader.read_yaml_layers
         reads = itertools.count()
 
-        def fail_after_first_read(path):
+        def fail_after_first_read(path, **kwargs):
             if next(reads) >= 1:
                 raise OSError("config.yaml was temporarily unavailable")
-            return real_read(path)
+            return real_read(path, **kwargs)
 
         monkeypatch.setattr(config_loader, "read_yaml_layers", fail_after_first_read)
         with _profile_runtime_scope(home):
@@ -369,17 +369,25 @@ def test_a_read_failure_after_a_good_read_never_applies_an_env_only_config(tmp_p
         reset_multiplex_context(token)
 
 
-def test_a_load_that_raises_leaves_the_bridged_env_as_it_was(_home):
-    """A YAML stage that raises after a plugin hook bridged its value (here the core top-level
-    require_mention fallback on a boolean ``telegram:`` block) must not leave that value in the
-    process env: the adapter keeps its last good list, so the runner's env check must too."""
+def test_a_load_that_raises_leaves_the_bridged_env_as_it_was(_home, monkeypatch):
+    """Failure after real bridge publication restores the adapter's last-good authorization."""
+    from gateway import config_loader
     _write(_home, {"allow_from": ["111"]})
     load_gateway_config()
     assert os.environ["DISCORD_ALLOWED_USERS"] == "111"
     (_home / "config.yaml").write_text(yaml.safe_dump(
-        {"discord": {"allow_from": ["222"]}, "require_mention": True, "telegram": True}), encoding="utf-8")
-    with pytest.raises(TypeError):
+        {"discord": {"allow_from": ["222"]}, "require_mention": True, "telegram": {}}), encoding="utf-8")
+    bridge, published = config_loader.bridge_core_env_settings, []
+
+    def fail_after_bridge(*args):
+        bridge(*args)
+        published.append(os.environ.get("DISCORD_ALLOWED_USERS"))
+        raise TypeError("fixture failure after bridge publication")
+
+    monkeypatch.setattr(config_loader, "bridge_core_env_settings", fail_after_bridge)
+    with pytest.raises(TypeError, match="fixture failure after bridge publication"):
         load_gateway_config(strict=True)
+    assert published == ["222"]
     assert os.environ["DISCORD_ALLOWED_USERS"] == "111"
 
 
@@ -392,9 +400,19 @@ def test_a_load_that_raises_leaves_the_allow_all_grant_as_it_was(_home, monkeypa
     _write(_home, {"allow_from": ["111"]})
     load_gateway_config()
     (_home / "config.yaml").write_text(yaml.safe_dump(
-        {"allow_all_users": True, "require_mention": True, "telegram": True}), encoding="utf-8")
-    with pytest.raises(TypeError):
-        load_gateway_config(strict=True)
+        {"allow_all_users": True, "require_mention": True, "telegram": {}}), encoding="utf-8")
+    bridge, published = config_loader.bridge_core_env_settings, []
+
+    def fail_after_bridge(*args):
+        bridge(*args)
+        published.append((os.environ.get("GATEWAY_ALLOW_ALL_USERS"), config_loader.bridged_allow_all_users()))
+        raise TypeError("fixture failure after bridge publication")
+
+    with monkeypatch.context() as late_failure:
+        late_failure.setattr(config_loader, "bridge_core_env_settings", fail_after_bridge)
+        with pytest.raises(TypeError, match="fixture failure after bridge publication"):
+            load_gateway_config(strict=True)
+    assert published == [("true", "true")]
     assert os.environ.get("GATEWAY_ALLOW_ALL_USERS") is None
     monkeypatch.setenv("GATEWAY_ALLOW_ALL_USERS", "1")  # the operator's own grant, set afterwards
     _write(_home, {"allow_from": ["111"]})

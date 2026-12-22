@@ -269,12 +269,12 @@ def _applied_over_dotenv(report, values: dict[str, str]) -> dict[str, str]:
     return {n: values[n] for n, a in report.provenance.items() if a.authoritative and n in values}
 
 
-def hydrate_profile_secret_sources(hermes_home: str | os.PathLike) -> dict[str, str]:
+def hydrate_profile_secret_sources(hermes_home: str | os.PathLike, *, strict: bool = False) -> dict[str, str]:
     """Resolve one profile's configured sources without mutating ``os.environ``: multiplex gateways route
     turns to profiles that never ran the process-global dotenv path, so resolve against a private mapping
     seeded from that ``.env`` and record the per-home snapshot for ``build_profile_secret_scope()``.
-    Fail-open / once-per-home like ``_apply_external_secret_sources``; never returns plaintext .env entries.
-    The one fail-closed case is D32's: under the remote config backend, a source that supplies a
+    Fail-open / once-per-home by default; strict ownership reads refresh and refuse any failed source.
+    Never returns plaintext .env entries. D32 always fails closed: under the remote config backend, a source that supplies a
     protected name raises :class:`ConfigBackendUnavailable` and records nothing for the home."""
     from agent.safe_worker_policy import worker_config_snapshot
 
@@ -285,7 +285,7 @@ def hydrate_profile_secret_sources(hermes_home: str | os.PathLike) -> dict[str, 
     # Loop-side callers (sender authorization, dashboard handlers) land here on every request. A home
     # already loaded must never wait, and a pull holds only ITS home's lock: one profile's slow vault
     # fetch never stalls another profile's scope (#152902).
-    loaded = _loaded_snapshot(home_key)
+    loaded = None if strict else _loaded_snapshot(home_key)
     if loaded is not None:
         return loaded
     with _SECRET_SOURCE_RECORD_LOCK:
@@ -293,9 +293,11 @@ def hydrate_profile_secret_sources(hermes_home: str | os.PathLike) -> dict[str, 
     with home_lock:
         result: object = _STALE
         for _attempt in range(_STALE_RETRIES):
-            result = _hydrate_profile_secret_sources(home, home_key)
+            result = _hydrate_profile_secret_sources(home, home_key, strict=strict)
             if result is not _STALE:
                 break
+        if strict and result is _STALE:
+            raise ValueError("Credential sources changed during refresh; absence is not established")
         return {} if result is _STALE else result  # type: ignore[return-value]
 
 
@@ -330,31 +332,49 @@ def _generation(home_key: str) -> tuple[int, int]:
     return _GLOBAL_GENERATION[0], _HOME_GENERATIONS.get(home_key, 0)
 
 
-def _hydrate_profile_secret_sources(home: Path, home_key: str):
+def _clear_strict_snapshot(home_key: str, generation: tuple[int, int]) -> bool:
+    """Publish verified removal only if this refresh still owns the generation."""
+    with _SECRET_SOURCE_RECORD_LOCK:
+        if _generation(home_key) != generation:
+            return False
+        _APPLIED_HOMES.discard(home_key)
+        _SECRET_SOURCE_VALUES_BY_HOME.pop(home_key, None)
+        _SECRET_SOURCE_RESTORE_BY_HOME.pop(home_key, None)
+        return True
+
+
+def _hydrate_profile_secret_sources(home: Path, home_key: str, *, strict: bool = False):
     """Implementation for :func:`hydrate_profile_secret_sources`, under *home*'s hydration lock. The
     source fetch runs outside ``_SECRET_SOURCE_CACHE_LOCK``; only the process-wide bookkeeping takes it.
     Returns ``_STALE`` when a reset landed during the attempt (nothing of it is recorded)."""
-    loaded = _loaded_snapshot(home_key)
+    loaded = None if strict else _loaded_snapshot(home_key)
     if loaded is not None:
         return loaded
 
     # A retry must not keep serving a partial result after the source is removed, disabled, or can no
     # longer be evaluated. Publish only the snapshot established by this attempt.
     with _SECRET_SOURCE_RECORD_LOCK:
-        _SECRET_SOURCE_VALUES_BY_HOME.pop(home_key, None)
-        _SECRET_SOURCE_RESTORE_BY_HOME.pop(home_key, None)
+        if not strict:  # Keep the last complete snapshot available during a strict refresh.
+            _SECRET_SOURCE_VALUES_BY_HOME.pop(home_key, None)
+            _SECRET_SOURCE_RESTORE_BY_HOME.pop(home_key, None)
         generation = _generation(home_key)
 
     try:
-        cfg = _load_secrets_config(home)
+        cfg = _load_secrets_config(home, strict=True) if strict else _load_secrets_config(home)
     except Exception:
+        if strict:
+            raise
         return {}
     if not cfg:  # removed: its earlier values are no longer applied, so stop masking them
         from agent.redact_secret_sources import publish_secret_source_values
 
+        if strict and not _clear_strict_snapshot(home_key, generation):
+            return _STALE
         publish_secret_source_values(home, {})
         return {}
     if _home_runs_elsewhere(home):  # that backend's sources: none is resolved on this host
+        if strict and not _clear_strict_snapshot(home_key, generation):
+            return _STALE
         return {}
 
     try:
@@ -374,6 +394,8 @@ def _hydrate_profile_secret_sources(home: Path, home_key: str):
         env_before = dict(local_env)
         report = apply_all(cfg, home, environ=local_env)
     except Exception:
+        if strict:
+            raise
         return {}
 
     from hermes_cli.config_backend import get_config_backend
@@ -383,15 +405,17 @@ def _hydrate_profile_secret_sources(home: Path, home_key: str):
     # first call may import a module, and nothing that can wait on a home lock runs under the shared one.
     backend = get_config_backend()
     with _SECRET_SOURCE_CACHE_LOCK:
-        return _record_hydrated_sources(home, home_key, report, local_env, env_before, backend, generation)
+        return _record_hydrated_sources(home, home_key, report, local_env, env_before, backend, generation, strict=strict)
 
 
 def _record_hydrated_sources(home: Path, home_key: str, report, local_env: dict, env_before: dict,
-                             backend, generation: tuple[int, int]):
+                             backend, generation: tuple[int, int], *, strict: bool = False):
     """Record one finished hydration of *home* (see :func:`_hydrate_profile_secret_sources`)."""
     if not report.sources:  # every source disabled: nothing is applied any more, so stop masking it
         from agent.redact_secret_sources import publish_secret_source_values
 
+        if strict and not _clear_strict_snapshot(home_key, generation):
+            return _STALE
         publish_secret_source_values(home, {})
         return {}
     # D32, as on the process-global path: a source must never supply the config backend's own
@@ -401,6 +425,8 @@ def _record_hydrated_sources(home: Path, home_key: str, report, local_env: dict,
     # every retry refuses again until the mapping is removed); the file backend drops the selector.
     _refuse_protected_env_from_sources(report, backend, env_before, env=local_env, routed_home=home)
 
+    if strict and not all(src.result.ok for src in report.sources):
+        raise ValueError("Configured credential source failed; absence is not established")
     # Same ownership bookkeeping as the process-global path: a name this profile's source supplied — applied,
     # or skipped because the private mapping already had it — is a source-owned name the routed-child scrub
     # must know about, or a sibling still inherits the launch value for it (review on f5f88d5058).
@@ -1620,19 +1646,19 @@ def _remediation_hint(source_name: str, error_kind, secrets_cfg: dict, *, scope:
         return ""
 
 
-def _load_secrets_config(home_path: Path) -> dict:
+def _load_secrets_config(home_path: Path, *, strict: bool = False) -> dict:
     """Read just the ``secrets:`` section of config.yaml, isolated so a malformed config can't break dotenv."""
     from hermes_cli.config_backend import config_exists, read_config_doc_readonly
 
     config_path = home_path / "config.yaml"
-    if not config_exists(config_path):
+    if not strict and not config_exists(config_path):
         return {}
     # Prefer the shared raw-config cache: this is the first config.yaml read of a normal startup, so
     # populating it lets main.py's early bridge and hermes_logging reuse one parse instead of 3-4.
     # read_raw_config() reads get_config_path(), which follows a routed task's home override, so it
     # is only this home's config when that path is ours; a routed task asking for the launch home
     # would otherwise get its own profile's secrets: section.
-    if home_path == _process_hermes_home():
+    if not strict and home_path == _process_hermes_home():
         try:
             from hermes_cli.config import get_config_path, read_raw_config
 
@@ -1644,7 +1670,11 @@ def _load_secrets_config(home_path: Path) -> dict:
     # Routed profiles re-enter their scope on every poll/turn; only re-parse after the file changed.
     try:
         data = read_config_doc_readonly(config_path) or {}
+    except FileNotFoundError:
+        return {}
     except Exception:
+        if strict:
+            raise
         return {}
     return data.get("secrets") or {}
 

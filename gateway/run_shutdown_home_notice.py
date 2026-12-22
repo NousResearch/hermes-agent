@@ -44,6 +44,44 @@ def settle_home_online_notice_debt(runner) -> None:
     runner._home_notice_loop_checked = False
 
 
+def served_home_adapters(runner, profile, platform, home) -> dict:
+    """Keep even disconnected bots exclusive. Otherwise lend only a routed bot or the shared Relay."""
+    from cron.scheduler_preflight import routed_primary_adapter
+    from gateway.config import Platform
+
+    adapters = (getattr(runner, "_profile_adapters", None) or {}).get(profile) or {}
+    if platform in adapters or platform in ((getattr(runner, "_profile_bot_platforms", None) or {}).get(profile) or ()):
+        return adapters
+    primary = runner._primary_adapters()
+    relay = primary.get(Platform.RELAY)
+    lent = routed_primary_adapter(primary, getattr(runner.config, "profile_routes", None), profile, platform,
+                                  {"chat_id": home.chat_id, "thread_id": home.thread_id})
+    return {**({Platform.RELAY: relay} if relay is not None else {}),
+            **({platform: lent} if lent is not None else {}), **adapters}
+
+
+def online_notice_sender(profile: Optional[str], platform, transport, primary: dict) -> tuple:
+    """WHO a home notice actually leaves through, typed so that no legal profile name (``relay``
+    included) can equal the process Relay: one connector identity, whichever served profile it carries.
+    A native adapter is its owner's bot, ``None`` for the primary's, borrowed on an exact route too.
+    In memory only: object identity is compared here, never persisted."""
+    if transport.is_relay:
+        return ("relay",)
+    return ("bot", None if profile is None or transport.adapter is primary.get(platform) else profile)
+
+
+def online_notice_chat_key(platform, home, sender: Optional[tuple]) -> Optional[tuple]:
+    """One delivered chat. A Telegram private chat is a different conversation under each bot (#118233),
+    so it is keyed by its sender too; ``sender=None`` (a receipt from an earlier pass, which never
+    recorded the bot) gives ``None`` there: a receipt proves its own owed target, never another's."""
+    from gateway.delivery import looks_like_telegram_private_chat_id
+
+    key = (platform.value, str(home.chat_id), str(home.thread_id) if home.thread_id else None)
+    if platform.value != "telegram" or not looks_like_telegram_private_chat_id(home.chat_id):
+        return key
+    return None if sender is None else (*key, sender)
+
+
 class GatewayHomeShutdownNoticeMixin:
     """Broadcast "shutting down" to every served profile's home channel, loop- and takeover-aware."""
 

@@ -447,8 +447,11 @@ class TestSecondaryAdapterUnavailableRecovery:
             runner._profile_build_prints = {"reviewer": {}}
             runner._profile_failed_platforms = {"reviewer": {irc: object()}}
 
-        await runner._retire_stale_profile_platforms(
-            "reviewer", home, GatewayConfig(multiplex_profiles=True, platforms={irc: now} if now else {}), {})
+        # Retirement re-reads current intent after teardown. The fixture's original loader still
+        # reports the enabled boot credential, even for the disabled case.
+        current = GatewayConfig(multiplex_profiles=True, platforms={irc: now} if now else {})
+        monkeypatch.setattr("gateway.config.load_gateway_config", lambda **_: current)
+        await runner._retire_stale_profile_platforms("reviewer", home, current, {})
 
         keeps = case in ("still wanted while down", "restarted", "removed, claim still held",
                          "removed, never built, reconnect queued")
@@ -517,7 +520,9 @@ class TestSecondaryAdapterUnavailableRecovery:
             "reviewer", home, GatewayConfig(multiplex_profiles=True, platforms=now), {})
         assert not task.done() and rescans == []
         settle.set()
-        await asyncio.wait([task])  # its done callbacks ran before this waiter's
+        await asyncio.wait([task])
+        await async_wait_until(lambda: rescans)  # completion revalidates the profile off-loop
+        await asyncio.gather(*runner._background_tasks)
 
         assert [name for name, _reason in rescans] == ["reviewer"]
 

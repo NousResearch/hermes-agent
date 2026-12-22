@@ -130,7 +130,7 @@ describe('createProfile request timeout', () => {
     window.hermesDesktop = originalDesktop
   })
 
-  it('passes a timeout exceeding default-plugins preflight (120s) + skill seeding (60s)', async () => {
+  it('passes a timeout exceeding profile provisioning (120s) + skill seeding (60s)', async () => {
     const api = vi.fn(async () => ({ name: 'work', ok: true, path: '/tmp/work' }))
     window.hermesDesktop = { api } as unknown as Window['hermesDesktop']
 

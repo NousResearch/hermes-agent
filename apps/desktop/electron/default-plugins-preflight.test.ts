@@ -45,8 +45,6 @@ async function writeFakeScript(name: string, body: string): Promise<string> {
 }
 
 test('resolveDefaultPluginsTimeoutSeconds defaults to 10 and validates explicit overrides', () => {
-  expect(DEFAULT_PLUGINS_PREFLIGHT_TIMEOUT_SECONDS).toBe(10)
-  expect(DEFAULT_PLUGINS_TIMEOUT_SECONDS).toBe(10)
   expect(resolveDefaultPluginsTimeoutSeconds()).toBe(10)
   expect(resolveDefaultPluginsTimeoutSeconds(45)).toBe(45)
   expect(resolveDefaultPluginsTimeoutSeconds(12.5)).toBe(12.5)

@@ -313,8 +313,6 @@ export async function runDefaultPluginsPreflight(
 
   return new Promise<DefaultPluginsPreflightResult>(resolve => {
     let settled = false
-  let generation = 0
-  const pending = new WeakMap<{ ran: boolean }, Promise<void>>()
     let timedOut = false
     let aborted = false
     let stdout = ''

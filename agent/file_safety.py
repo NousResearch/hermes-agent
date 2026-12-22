@@ -314,6 +314,7 @@ def build_write_denied_paths(home: str) -> set[str]:
     paths = [
         *(os.path.join(home, *f) for f in home_files),
         *(str(base / f) for base in _credential_store_dirs() for f in hermes_files),
+        *map(str, gateway_store_copies(_hermes_root_path())),
         "/etc/sudoers", "/etc/passwd", "/etc/shadow",
     ]
     return {os.path.realpath(p) for p in paths}

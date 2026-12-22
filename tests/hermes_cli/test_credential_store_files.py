@@ -83,6 +83,9 @@ def _handed_out(client, path: Path) -> list[str]:
         "chat delivery": validate_media_delivery_path(str(path)) is not None,
         "upload": uploads(),
         "dashboard read": client.get("/api/fs/read-text", params={"path": str(path)}).status_code != 403,
+        "dashboard download": client.get("/api/fs/download", params={"path": str(path)}).status_code != 403,
+        "dashboard write": client.post(
+            "/api/fs/write-text", json={"path": str(path), "content": "FAKE-new"}).status_code != 403,
         "dashboard listing": path.name in [entry["name"] for entry in listed],
         # An SSH workspace is judged by name alone, and proxy/ca.key is too common a name to hide everywhere.
         "ssh workspace": path.parent.name != "proxy" and not file_routes._is_sensitive_path(path),
@@ -94,9 +97,10 @@ def test_no_surface_hands_out_the_stores(home, client):
     from agent.file_safety import is_write_denied
 
     written = [_seed(path) for path in _hermes_written(home)]
-    sibling = _seed(home / "profiles" / "work" / "google_chat_user_token.json")
-    assert [leak for path in (*written, sibling) for leak in _handed_out(client, path)] == []
-    assert [path.name for path in (*written, sibling) if not is_write_denied(str(path))] == []
+    work = home / "profiles" / "work"
+    written += [_seed(work / rel) for rel in ("google_chat_user_token.json", "proxy/ca.key", "proxy/management.token")]
+    assert [leak for path in written for leak in _handed_out(client, path)] == []
+    assert [path.name for path in written if not is_write_denied(str(path))] == []
 
 
 def test_the_slack_token_file_is_hidden_but_the_agent_may_write_it(home, client):
@@ -109,6 +113,7 @@ def test_the_slack_token_file_is_hidden_but_the_agent_may_write_it(home, client)
 
 
 def test_the_copy_kept_of_an_unreadable_gateway_store_is_hidden(home, client):
+    from agent.file_safety import is_write_denied
     from agent.outbound_files import scan_outbound_directory
     from hermes_cli import gateway_connections
 
@@ -117,6 +122,7 @@ def test_the_copy_kept_of_an_unreadable_gateway_store_is_hidden(home, client):
     copies = list(home.glob("*.corrupt-*"))
     assert len(copies) == 1
     assert _handed_out(client, copies[0]) == []
+    assert is_write_denied(str(copies[0]))
     (home / "notes.txt").write_text("plain notes\n", encoding="utf-8")
     scan = scan_outbound_directory(home)
     assert "notes.txt" in [upload.path for upload in scan.files]

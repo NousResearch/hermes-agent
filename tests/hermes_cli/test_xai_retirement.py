@@ -78,6 +78,8 @@ class TestFindRetiredPerSlot:
          None),  # user-defined endpoint owns the name
         ({"provider": "xai", "default": "grok-3", "_providers": {"xai": {"base_url": "https://api.x.ai/v1"}}},
          "model.default"),  # user entry that is xAI itself
+        ({"provider": "grok", "default": "grok-3", "_providers": {"xai": {"base_url": "https://relay.example/v1"}}},
+         "model.default"),  # runtime looks up only the written name: `grok` still goes to api.x.ai
         ({"provider": "custom", "base_url": "http://localhost:8000/v1", "default": "grok-3"}, None),  # served elsewhere
         ({"default": "grok-3"}, None),  # no xAI provider named: may be served by another route
         ({"default": "grok-4.3", "model": "grok-3"}, None),  # inactive alias: runtime never reads it

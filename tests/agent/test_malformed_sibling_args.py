@@ -109,3 +109,14 @@ def test_write_sibling_is_never_run_and_recovery_pairs_errors_by_id():
     assert list(results) == ["call_w", "call_good", "call_bad"]
     assert results["call_bad"].startswith("Error: Invalid JSON arguments.")
     assert results["call_good"].startswith("Skipped:") and results["call_w"].startswith("Skipped:")
+
+
+def test_context_engine_owned_sibling_keeps_whole_answer_retry():
+    # A context engine can own a registry-read-only name like web_search; treat it as
+    # potentially effectful so a malformed sibling keeps the whole-answer retry.
+    agent = _agent()
+    agent.valid_tool_names.add("web_search")
+    agent._context_engine_tool_names = {"web_search"}
+    good = _call("call_ce", "web_search", '{"query": "hermes"}')
+    bad = _call("call_bad", "read_file", '{"path": "b.txt",}')
+    assert _validate(agent, [good, bad], []).action == "continue"

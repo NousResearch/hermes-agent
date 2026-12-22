@@ -78,40 +78,61 @@ const isUnsettled = (entry: null | PendingSubmission | undefined) => Boolean(ent
 // lends its text to a first listing. Both matter for minutes; a day covers a sleeping laptop.
 const SETTLED_MAX_AGE_MS = 24 * 60 * 60 * 1000
 const SWEEP_INTERVAL_MS = 60 * 60 * 1000
+// When a sweep first saw a record that carries no time of its own (written by an older build). Kept
+// apart so the sweep never rewrites a record another window may be updating; only sweeps write it,
+// and a lost update only restarts that record's day.
+const FIRST_SEEN_KEY = 'hermes.desktop.pendingSubmissionsFirstSeen.v1'
 let sweptAt = -Infinity
 
 /** Drop records nothing waits on any more, in every chat: without this each send left one behind
  *  for good. At most hourly, so a window left open for weeks stays bounded too. */
 function sweepSettledSubmissions(now = Date.now()): void {
-  if (now - sweptAt < SWEEP_INTERVAL_MS) { return }
+  // A clock set back makes the last sweep look like the future: sweep again instead of waiting.
+  if (now >= sweptAt && now - sweptAt < SWEEP_INTERVAL_MS) { return }
   sweptAt = now
+  const firstSeen = parse(submissionJournal.read(FIRST_SEEN_KEY), {} as Record<string, number>)
+  const seen: Record<string, number> = {}
+  // A time ahead of the clock counts from now, so a clock set back never makes a record look old.
+  const expired = (id: string, entry: null | PendingSubmission | undefined) => {
+    if (isUnsettled(entry)) { return false }
+    const since = Math.min(entry?.at ?? firstSeen[id] ?? now, now)
+
+    if (entry?.at === undefined) { seen[id] = since }
+
+    return now - since > SETTLED_MAX_AGE_MS
+  }
 
   for (const key of submissionJournal.keys()) {
     if (!key.startsWith(ENTRY_PREFIX)) { continue }
-    const entry = parse<null | PendingSubmission>(submissionJournal.read(key), null)
+    const raw = submissionJournal.read(key)
 
-    if (isUnsettled(entry)) { continue }
-
-    if (entry && entry.at === undefined && entry.status !== 'retired') {
-      // Written before records carried a time: its send may be in flight, so its day starts now.
-      submissionJournal.write(key, JSON.stringify({ ...entry, at: now }))
-    } else if (!entry?.at || now - entry.at > SETTLED_MAX_AGE_MS) {
+    // Re-read before removing: another window may have just listed it again.
+    if (expired(key, parse<null | PendingSubmission>(raw, null)) && submissionJournal.read(key) === raw) {
       submissionJournal.write(key, null)
+      delete seen[key]
     }
   }
 
-  // The pre-v2 blob has no times and nothing adds to it: only what an owner may still hold stays.
-  const raw = submissionJournal.read(LEGACY_KEY)
+  // The pre-v2 blob: nothing adds to it any more, so it only shrinks, by the same rule.
+  const legacy = parse(submissionJournal.read(LEGACY_KEY), {} as Record<string, Record<string, PendingSubmission>>)
+  let changed = false
 
-  if (raw) {
-    const kept = Object.entries(parse(raw, {} as Record<string, Record<string, PendingSubmission>>)).flatMap(([session, entries]) => {
-      const held = Object.entries(entries ?? {}).filter(([, entry]) => isUnsettled(entry))
+  for (const [session, entries] of Object.entries(legacy)) {
+    for (const [id, entry] of Object.entries(entries ?? {})) {
+      const seenId = `${LEGACY_KEY}:${JSON.stringify([session, id])}`
 
-      return held.length ? [[session, Object.fromEntries(held)]] : []
-    })
+      if (expired(seenId, entry)) {
+        delete entries[id]
+        delete seen[seenId]
+        changed = true
+      }
+    }
 
-    submissionJournal.write(LEGACY_KEY, kept.length ? JSON.stringify(Object.fromEntries(kept)) : null)
+    if (!Object.keys(entries ?? {}).length) { delete legacy[session] }
   }
+
+  if (changed) { submissionJournal.write(LEGACY_KEY, Object.keys(legacy).length ? JSON.stringify(legacy) : null) }
+  submissionJournal.write(FIRST_SEEN_KEY, Object.keys(seen).length ? JSON.stringify(seen) : null)
 }
 
 /** Forget every record of deleted chats: their text must not outlive the chat. */

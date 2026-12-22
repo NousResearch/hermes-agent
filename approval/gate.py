@@ -1357,7 +1357,7 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
                pattern_key: str, pattern_keys: list[str],
                session_key: str, approval_callback, is_cli: bool, is_gateway: bool,
                is_ask: bool, smart: bool = False, pending_body=None, runs_on: str | None = None,
-               why=None, boundary=None, effect: dict | None = None, once_only: bool = False) -> dict:
+               why=None, boundary=None, effect=None, once_only: bool = False) -> dict:
     """Ask a human (after the optional guardian-LLM step) and turn the answer into the gate result.
 
     ``runs_on`` is the terminal backend the command will execute under (``device`` = the user's own
@@ -1423,6 +1423,8 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
                 choice, pattern_key, session_key, "/".join(sorted(CONSENT_ANSWERS)))
             return _denied(_UNRECOGNIZED_ANSWER, pattern_key=pattern_key,
                            description=description, outcome="unrecognized_answer", noun=spec.noun)
+        if effect is not None and (stale := effect.stale_answer()):  # its account changed: grants nothing
+            return _denied(stale, pattern_key=pattern_key, description=description, outcome="blocked", noun=spec.noun)
         # A smart-DENY owner override or a manual-only class is always one operation, even if an older
         # client returns "session" or "always".
         if choice == "always" and not allow_permanent:
@@ -1461,13 +1463,13 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
                 display_command, display_description, pattern_key, pattern_keys,
                 one_shot=one_shot, allow_permanent=allow_permanent, runs_on=runs_on, smart_denied=smart_denied,
                 boundary=boundary() if boundary and runs_on else None,
-                why=redact_approval_display(why_text), effect=effect,
+                why=redact_approval_display(why_text), effect=effect.to_wire() if effect is not None else None,
             )
             # Typed rule an expired card may still save for next time (approval/expired_rules.py).
             data.update(rule_proposal_field(pattern_keys, allow_permanent=allow_permanent, kind=spec.noun))
-            # A once-only answer covers this call alone, so it never shares a prompt with a parallel call.
-            decision = _await_gateway_decision(session_key, notify_cb, data, surface="gateway", identity=command,
-                                               coalesce=not once_only)
+            # Neither a once-only answer nor a card read from another account record shares a parallel call's prompt.
+            decision = _await_gateway_decision(session_key, notify_cb, data, surface="gateway", coalesce=not once_only,
+                                               identity=command + (effect.decision_scope() if effect else ""))
             if decision.get("notify_failed"):
                 return _denied(spec.notify_failed, pattern_key=pattern_key,
                                description=description, outcome="notify_failed", noun=spec.noun)
@@ -1575,7 +1577,7 @@ def _run_approval_gate(
     advice: str = "Find an alternative approach that avoids this action.",
     cron_deny_message: str = "", single_query_deny_message: str = "", unattended_deny_message: str = "",
     autoapprove_log_prefix: str, fail_closed_when_no_human: bool = False, no_human_block_message: str = "",
-    pattern_keys: list[str] | None = None, require_human: bool = False, effect: dict | None = None, once_only=False,
+    pattern_keys: list[str] | None = None, require_human: bool = False, effect=None, once_only=False,
 ) -> dict:
     """Shared human-approval gate for a flagged action (tool call or write): decision core for
     :func:`request_tool_approval` and the file-tool write gates.
@@ -1734,8 +1736,8 @@ def request_tool_approval(tool_name: str, reason: str, *, rule_key: str = "", ap
 
     ``effect`` (``tools/connectors/effects.py::Effect``) is what a connector call will do, read from
     its arguments: the card shows it, and its fingerprint joins the rule key, so a session or
-    always grant covers only the same operation, recipients and account. An effect with no
-    recipients read or no account known is approved one call at a time (``Effect.reusable``).
+    always grant covers only the same operation, recipients and account; one with no recipients read or no
+    account known is one call at a time (``Effect.reusable``), and one whose account changed grants nothing.
     """
     description = reason or f"Plugin requires approval for {tool_name}"
     if not rule_key:
@@ -1754,16 +1756,14 @@ def request_tool_approval(tool_name: str, reason: str, *, rule_key: str = "", ap
         # Namespaced so plugin-rule approvals share the allowlist machinery without ever colliding with a real
         # command pattern key; the display target is a synthetic label for the display/allowlist layer.
         pattern_key=f"plugin_rule:{grant_key}", description=description,
-        display_target=f"<{tool_name}> (plugin approval rule)", approval_callback=approval_callback,
-        subject=subject,
+        display_target=f"<{tool_name}> (plugin approval rule)", approval_callback=approval_callback, subject=subject,
         single_query_deny_message=plugin_deny(_SINGLE_QUERY_CTX.clause),
         cron_deny_message=plugin_deny(_CRON_CTX.clause),
         unattended_deny_message=plugin_deny(_unattended_clause()),
         autoapprove_log_prefix=f"plugin-escalated tool call '{tool_name}' in non-interactive non-gateway context",
-        fail_closed_when_no_human=True,
         no_human_block_message=(f"BLOCKED: {subject} but no interactive user or gateway is present "
                                 "to approve it. A plugin flagged this action for human confirmation."),
-        effect=effect.to_wire() if effect is not None else None, once_only=effect is not None and not effect.reusable,
+        effect=effect, once_only=effect is not None and not effect.reusable, fail_closed_when_no_human=True,
     )
 
 

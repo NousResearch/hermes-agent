@@ -20,7 +20,7 @@ from agent.message_metadata import append_message
 from agent.repetition_guard import REPETITION_LOOP_INTERRUPTED, is_runaway_repetition
 from agent.stream_diag import bind_turn_trace
 from agent.turn_failure_copy import site_copy, stamp_failure
-from agent.turn_usage import record_response_usage
+from agent.turn_usage import flush_pending_moa_usage, record_response_usage
 
 logger = logging.getLogger("agent.conversation_loop")
 
@@ -194,6 +194,7 @@ def handle_api_interrupt(
     from agent.conversation_loop import INTERRUPT_WAITING_FOR_MODEL_PREFIX
 
     thinking_spinner = stop_thinking_spinner(agent, thinking_spinner)
+    flush_pending_moa_usage(agent, interrupt=True)
     # redirect() cancelled only this request: keep the correction queued, clear the
     # cancellation bit, let the outer loop rebuild. Never materialize incomplete
     # signed/encrypted reasoning items.

@@ -68,7 +68,7 @@ try:  # sibling modules; support both package and flat plugin-dir import
         attach_reply_owner, bind_reply_owner, follow_up_owner_bound, raw_owner_bound, reply_is_private,
         reply_owner_bound, slash_reply_owner)
     from .adapter_slash_payload import slash_command_text, slash_thread_id
-    from .adapter_reactions_context import slack_reactions_marker
+    from .adapter_reactions_context import abandon_eyes_reaction, slack_reactions_marker
     from .adapter_socket_lifecycle import SlackSocketLifecycleMixin
     from .adapter_vault_code import SlackVaultCodeMixin
     from .adapter_image_batch import collect_image_uploads
@@ -90,7 +90,7 @@ except ImportError:  # pragma: no cover - plugin loaded outside package context
         attach_reply_owner, bind_reply_owner, follow_up_owner_bound, raw_owner_bound, reply_is_private,
         reply_owner_bound, slash_reply_owner)
     from adapter_slash_payload import slash_command_text, slash_thread_id  # type: ignore
-    from adapter_reactions_context import slack_reactions_marker  # type: ignore
+    from adapter_reactions_context import abandon_eyes_reaction, slack_reactions_marker  # type: ignore
     from adapter_socket_lifecycle import SlackSocketLifecycleMixin  # type: ignore
     from adapter_vault_code import SlackVaultCodeMixin  # type: ignore
     from adapter_image_batch import collect_image_uploads  # type: ignore
@@ -3162,8 +3162,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
 
     async def _react(
         self, channel: str, timestamp: str, emoji: str, team_id: str, *, remove: bool) -> bool:
-        """reactions.add / reactions.remove; True on success. Failures (already reacted,
-        missing scope) are debug-logged only."""
+        """reactions.add/remove; True on success. Failures (already reacted, missing scope) log at debug."""
         if not self._app:
             return False
         try:
@@ -3199,18 +3198,19 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         return (ts, team_id, marker) if ts and marker in self._reacting_message_ids else None
 
     async def on_processing_start(self, event: MessageEvent) -> None:
-        """Add an in-progress reaction when message processing begins, and route the replies of
-        the turn starting here to its own owner: a drain task or an in-band follow-up the runner
-        drains otherwise keeps the previous turn's owner. Skipped only for a sender the runner
-        will not admit, which a channel never answers."""
+        """Add 👀 and route this turn's replies to its own owner (a drain task or in-band follow-up
+        otherwise keeps the previous turn's). Skipped only for a sender the runner will not admit."""
         bind_reply_owner(event)
         target = self._reacting_target(event)
         if target is None:
             return
         ts, team_id, _marker = target
+        self._reaction_loop = asyncio.get_running_loop()  # an abandoned turn retires 👀 here
         channel_id = getattr(event.source, "chat_id", None)
         if channel_id:
             await self._react(channel_id, ts, "eyes", team_id, remove=False)
+
+    on_processing_abandoned = abandon_eyes_reaction
 
     async def on_processing_complete(self, event: MessageEvent, outcome: ProcessingOutcome) -> None:
         """Swap the in-progress reaction for a final success/failure reaction."""

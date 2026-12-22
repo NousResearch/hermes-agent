@@ -1429,6 +1429,25 @@ async def hand_off_split(adapter: Any, chat_id: str, content: str, messages: Any
     return result
 
 
+def defer_turn_cleanup(loop, adapter, key, guard, owner, typing_task, finish) -> None:
+    """GC can run on a registry worker. Only the owning loop may drive turn cleanup."""
+    def resume() -> None:
+        current = adapter._session_tasks.get(key)
+        owned = adapter._active_sessions.get(key) is guard and (current is None or current is owner)
+        if typing_task is not None:  # stop refresh before even a slow marker release can yield
+            typing_task.cancel()
+        task = loop.create_task(finish(owned))
+        if owned and current is not None:
+            adapter._track_session_task(key, task)
+        else:
+            adapter._background_tasks.add(task)
+            task.add_done_callback(adapter._background_tasks.discard)
+        task.add_done_callback(consume_detached_task_result)
+
+    with contextlib.suppress(RuntimeError):  # the loop may already have closed
+        loop.call_soon_threadsafe(resume)
+
+
 def consume_detached_handler_exception(task: asyncio.Task) -> None:
     """Done-callback for a detached fatal-error handler task (carrier cancelled in
     ``_notify_fatal_error``): retrieve its exception so asyncio never logs "never retrieved"."""

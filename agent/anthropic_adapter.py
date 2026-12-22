@@ -33,6 +33,7 @@ from agent.errors import EmptyStreamError, RedirectRefusedError
 from agent.tool_history_as_text import tool_history_for_request
 
 from hermes_cli.version_info import get_version_info
+from agent.served_model import install_llm_response_hook
 
 
 # ``import anthropic`` is deliberately NOT at module top: the SDK costs ~220 ms of imports and
@@ -104,7 +105,10 @@ _NO_XHIGH_CLAUDE_SUBSTRINGS = ("claude-opus-4-6", "claude-opus-4.6", "claude-son
 # Adaptive families where thinking is mandatory: ``thinking: {"type": "disabled"}`` answers HTTP
 # 400 (Portal flags them ``reasoning.mandatory``). The failure is asymmetric — a missing entry
 # 400s the turn, a spurious one only leaves thinking on — so when in doubt, add the family.
-_MANDATORY_THINKING_CLAUDE_SUBSTRINGS = ("claude-fable", "claude-mythos", "claude-opus-5-5", "claude-opus-5.5")
+_MANDATORY_THINKING_CLAUDE_SUBSTRINGS = (
+    "claude-fable", "claude-mythos", "claude-opus-5-5", "claude-opus-5.5",
+    "claude-opus-5-6", "claude-opus-5.6", "claude-sonnet-5-6", "claude-sonnet-5.6",
+)
 # Families whose documented "off" is ``thinking: {"type": "between_tools"}`` (no up-front thinking,
 # short notes between tool calls): ``disabled`` 400s there with a message pointing at it.
 _BETWEEN_TOOLS_OFF_CLAUDE_SUBSTRINGS = ("claude-sonnet-5-5", "claude-sonnet-5.5")
@@ -534,9 +538,10 @@ def _new_sdk_client(sdk, kwargs: dict[str, Any], headers: dict[str, str], route:
     merged.update(_custom_provider_extra_headers(route or kwargs.get("base_url"), *identity, kwargs.get("api_key") or kwargs.get("auth_token")))
     if merged:
         kwargs["default_headers"] = merged
+    client = install_llm_response_hook(sdk.Anthropic(**kwargs))
     if "http_client" in kwargs:  # the caller's transport (Entra bearer) keeps its own redirect policy
-        return sdk.Anthropic(**kwargs)
-    return _refuse_cross_origin_redirects(sdk.Anthropic(**kwargs))
+        return client
+    return _refuse_cross_origin_redirects(client)
 
 
 def _custom_provider_extra_headers(base_url, provider=None, requested_provider=None, api_key=None) -> dict[str, str]:
@@ -660,7 +665,7 @@ def _pin_bedrock_auth(client: Any, auth: dict[str, Any], sdk_copy: Any) -> Any:
         return _pin_bedrock_auth(_refuse_cross_origin_redirects(sdk_copy(template, **overrides)), auth, sdk_copy)
 
     client.copy = client.with_options = copy
-    return client
+    return install_llm_response_hook(client)
 
 
 def _normalize_to_mcp_wire(name: str) -> str:

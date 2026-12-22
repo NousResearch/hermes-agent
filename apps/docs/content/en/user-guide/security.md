@@ -342,11 +342,50 @@ a call to someone new, or as a different account, asks again. A call the card ca
 reply or a stored draft, whose recipients come from the thread; an account not known yet) is approved
 one call at a time, and two such calls running at once each ask for their own answer. Connecting,
 reconnecting, renaming or removing an account clears the account the cards name until the next call
-reports it. A plugin that changes who a call reaches after you approved it (its recipients, or the
+reports it. Hermes compares the account it has recorded for the app with the one the card named when
+your answer arrives and again before every request that would send the call (after any attachments
+are staged, and before each retry, including one under the tool's literal name); if the record changed,
+the call is not sent. If that happens before the first request, the call never ran. If it stops a
+retry after an earlier request was already sent and its outcome is unknown (the connection dropped,
+the gateway answered 5xx, or a success reply was cut off), only the retry is stopped: the original
+action may have completed. The result then says so (`OUTCOME_UNKNOWN`), and the agent is told not to
+resubmit it until its outcome has been checked, since a new call would be a new request. In both
+cases the newer account record is kept. Hermes never sends an automatic fallback (the older request
+form an earlier gateway needs, or the tool's literal name after the usual one was not found) while
+an earlier request's outcome is unknown, even when the account did not change: the fallback is a new
+request the gateway cannot match to the first, so it could repeat the action. The result is
+`OUTCOME_UNKNOWN` then too. The answer that invited the fallback was a gateway answer that did not say
+which account the call runs as, so, as after any such answer, Hermes drops the account it recorded for
+the app (unless that answer reported the account) and the next call on the app asks again instead of
+reusing an approval given for that account. The same applies when the retry itself fails (an expired connection,
+another error, or a refused sign-in) or cannot be sent at all (the sign-in is no longer available):
+the result is `OUTCOME_UNKNOWN`, written by Hermes whatever the gateway's answer says, and it keeps
+only what repairs the connection (the reconnect link or card), never an instruction to send the call
+again. The result is also `OUTCOME_UNKNOWN` when the last request Hermes sent may have run the call
+and no answer to it showed how it ended, even when every earlier request was proven never to reach the
+gateway: its answer was lost or unreadable (the connection dropped after it may have connected, a
+success reply was cut off, or the reply could not be read or held no result for the call), or it
+arrived whole without the call's outcome (a timeout, whether the gateway's `PROVIDER_TIMEOUT` or a
+proxy's 504 page, a bad-gateway page or other 5xx, a gateway failure, or a redirect). A success reply
+read whole is always kept. If saving a file that reply returned then fails on your side, the result
+reports that download failure, although the gateway already reported the action as completed. A
+failure that settles the call (the request or its arguments rejected,
+the app not connected, the provider's own error or rate limit, the policy check unavailable), read
+whole after requests proven never to reach the gateway, keeps its own guidance. A redirect from the
+gateway is not followed, so it cannot resend the call past that check.
+Attachments staged before that check may already be in the gateway's file storage.
+This checks Hermes's own record, not the app: a change Hermes has not been told about, or one made
+after the call is sent, is not caught.
+A plugin that changes who a call reaches after you approved it (its recipients, or the
 thread, draft, message or account it acts on) is refused.
 
 The account is the one the app reported for the last call, so a change made outside Hermes (on the
-app's own site) shows on the card only after the next call on that app reports it.
+app's own site) shows on the card only after the next call on that app reports it. When calls on the
+same app run at once, the report of the call that started last is kept: an earlier call whose answer
+arrives later does not replace it or void a card naming it. A call that failed before the gateway
+answered anything about it (a missing or refused file, staging that never connected, the app turned
+off for this agent) says nothing about the account, so it leaves the recorded account, and any open
+card naming it, as they were.
 
 ### `execute_code` Scripts [#execute-code-scripts]
 

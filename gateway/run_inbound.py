@@ -21,6 +21,8 @@ from pathlib import Path
 
 from agent.i18n import t
 from gateway.config import Platform
+from gateway.run_compression_hold import compression_active_for_decision
+from gateway.run_topics import telegram_dm_io
 from gateway.inbound_reply_context import reply_pointer
 from gateway.platforms.base_delivery_ledger import reply_is_private
 from gateway.platforms.event import MessageEvent, MessageType, clean_attachment_filename
@@ -887,8 +889,8 @@ class GatewayInboundMixin(
         # while compression rotates the id away, forking orphaned siblings.
         if self._agent_has_active_subagents(running_agent):
             _demote = "because the running agent has active subagents (#30170)"
-        elif await self._session_has_compression_in_flight(_quick_key):
-            _demote = "because context compression is in flight (#56391)"
+        elif await compression_active_for_decision(self, _quick_key) is not False:
+            _demote = "because context compression is active or unknown (#56391)"
         else:
             await self._hm_busy_interrupt(event, source, running_agent, _quick_key)
             return None
@@ -961,7 +963,7 @@ class GatewayInboundMixin(
         from gateway.session_ingress_burst import fence_held_burst
         if (adapter := self._intake_adapter_for(source)) is not None:  # ty: ignore[missing-attribute]  # GatewayRunner mixin
             fence_held_burst(adapter, adapter._event_session_key(event), self._route_stop_epoch(_quick_key))  # ty: ignore[missing-attribute]  # GatewayRunner mixin
-        if await asyncio.to_thread(self._is_telegram_topic_root_lobby, source):
+        if await telegram_dm_io(self._is_telegram_topic_root_lobby, source):
             return True, self._telegram_topic_root_new_message()
         # A plugin turn waiting before its agent exists leaves the chat idle here, so /new asks
         # first: the person's command still ends that turn's wait for background work at once.
@@ -1415,7 +1417,7 @@ class GatewayInboundMixin(
         # Pending exec approvals go through /approve and /deny only — no bare-text matching, or a
         # conversational "yes" would execute a dangerous command.
         if not is_internal:
-            if await asyncio.to_thread(self._is_telegram_topic_root_lobby, source):
+            if await telegram_dm_io(self._is_telegram_topic_root_lobby, source):
                 # Debounced so a user who forgets about topic mode doesn't get ten reminders.
                 if self._should_send_telegram_lobby_reminder(source):
                     return self._telegram_topic_root_lobby_message()
@@ -1790,7 +1792,7 @@ class GatewayInboundMixin(
         from gateway.bot_peer_notices import automatic_notices_allowed
         _adapter = self._delivery_adapter_for(source) if automatic_notices_allowed(source) else None
         if _adapter:
-            await _adapter.send(source.chat_id, refusal)
+            await _adapter.send(source.chat_id, refusal, metadata=self._thread_metadata_for_source(source))  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         return None
 
     async def _prepare_inbound_message_text(

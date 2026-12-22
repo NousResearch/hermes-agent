@@ -1124,9 +1124,10 @@ export interface SessionControlParams {
   action: string
   args?: SessionControlArgs | null
 }
-/** Goal edits compare the original title before applying text; subgoal indices are 1-based. */
+/** Goal edits compare the original title before applying text; subgoal indices are 1-based. ``expected_created_at`` names the goal round (a goal set again with the same text is another). */
 export interface SessionControlArgs {
   expected_title?: string | null
+  expected_created_at?: number | null
   text?: string | null
   index?: number | null
 }
@@ -1639,6 +1640,30 @@ export interface DisplayLeaseReleaseParams {
   profile?: string | null
   viewer_id?: string | null
   force?: boolean | null
+}
+export interface ProviderAuthStatusParams {
+  profile?: string | null
+}
+export interface ProviderAuthStatusResult {
+  providers: ProviderAuthChangedPayload[]
+}
+/** ``tui_gateway/methods_provider_auth.py``: live OAuth provider auth-health snapshot/transition. */
+export interface ProviderAuthChangedPayload {
+  provider: string
+  provider_label: string
+  status: 'healthy' | 'stale' | 'absent'
+  cli_command: string
+  checked_at: number
+  reason?: string | null
+  detail?: string | null
+  profile?: string | null
+}
+export interface ProviderAuthRefreshParams {
+  provider: string
+  profile?: string | null
+}
+export interface ProviderAuthRefreshResult {
+  health: ProviderAuthChangedPayload
 }
 export interface GroupsCapabilitiesParams {
   profile?: string | null
@@ -5251,6 +5276,8 @@ export interface PromptReceiptResult {
   outcome: string | null
   authority_epoch: number
   execution_generation: number | null
+  cancelled_input_ids?: string[] | null
+  terminal_input_ids?: string[] | null
   result?: unknown | null
   usage?: Record<string, unknown> | null
 }
@@ -5260,7 +5287,10 @@ export interface CanonicalSessionRef {
 }
 export interface PromptCancelParams {
   session_id: string
-  admission_id: string
+  admission_id?: string | null
+  input_id?: string | null
+  admission_ids?: string[] | null
+  input_ids?: string[] | null
 }
 /** ``gateway/session_contract.py::AdmissionReceipt`` as ``dataclasses.asdict`` sends it. */
 export interface AdmissionStatus {
@@ -5271,6 +5301,8 @@ export interface AdmissionStatus {
   outcome: string | null
   authority_epoch: number
   execution_generation: number | null
+  cancelled_input_ids?: string[] | null
+  terminal_input_ids?: string[] | null
 }
 export interface PromptResolveUnknownParams {
   session_id: string
@@ -5613,6 +5645,8 @@ export interface A2aForwardResult {
   outcome: string | null
   authority_epoch: number
   execution_generation: number | null
+  cancelled_input_ids?: string[] | null
+  terminal_input_ids?: string[] | null
   session_id: string
   result: unknown | null
 }
@@ -5761,6 +5795,8 @@ export interface CanonicalPendingAdmission {
   outcome: string | null
   authority_epoch: number
   execution_generation: number | null
+  cancelled_input_ids?: string[] | null
+  terminal_input_ids?: string[] | null
   detached_hold?: CanonicalDetachedHold | null
   input_id: string
   text: string
@@ -7446,6 +7482,10 @@ export interface RpcMethods {
   'prompt.btw': { params: SideAgentParams; result: TaskIdResult }
   /** Send a user turn to a live session; busy sessions queue / steer / redirect instead of refusing. */
   'prompt.submit': { params: PromptSubmitParams; result: PromptSubmitResult }
+  /** Re-read, verify, and hot-swap OAuth credentials for a provider, broadcasting the updated health. */
+  'provider.auth.refresh': { params: ProviderAuthRefreshParams; result: ProviderAuthRefreshResult }
+  /** Current OAuth auth-health snapshots for watched providers in the active profile. */
+  'provider.auth.status': { params: ProviderAuthStatusParams; result: ProviderAuthStatusResult }
   /** Re-read ~/.hermes/.env (CLI /reload parity); built agents keep their pool until /new. */
   'reload.env': { params: ReloadEnvParams; result: ReloadEnvResult }
   /** Tear down and rediscover MCP servers for every live session (prompt cache is invalidated). */
@@ -7820,6 +7860,8 @@ export const RPC_METHODS = [
   'prompt.background',
   'prompt.btw',
   'prompt.submit',
+  'provider.auth.refresh',
+  'provider.auth.status',
   'reload.env',
   'reload.mcp',
   'request.answer',
@@ -8266,6 +8308,8 @@ export interface BackendGatewayEventMap {
   'projects.changed': ProjectsChangedPayload
   /** Ghost text for an empty composer after a finished turn; accepting it fills the draft, never sends. */
   'prompt.suggestion': PromptSuggestionPayload
+  /** An OAuth provider's auth health changed (stale, refreshing, or restored to healthy). */
+  'provider.auth.changed': ProviderAuthChangedPayload
   /** Affection reaction detected in the user's message (hearts etc.). */
   reaction: ReactionPayload
   /** A completed reasoning block (non-streaming providers). */
@@ -8387,6 +8431,7 @@ export const GATEWAY_EVENT_TYPES = [
   'preview.restart.progress',
   'projects.changed',
   'prompt.suggestion',
+  'provider.auth.changed',
   'reaction',
   'reasoning.available',
   'reasoning.delta',

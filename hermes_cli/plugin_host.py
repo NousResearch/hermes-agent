@@ -19,6 +19,8 @@ and its plugins reloaded (bounded restarts; a plugin that killed the host while 
 
 from __future__ import annotations
 
+from hermes_cli.skill_catalog.provider import SkillCatalogProvider
+
 import asyncio
 import contextvars
 import dataclasses
@@ -460,6 +462,7 @@ class PluginHost:
         """``returns`` is the type a core ABC declares for the result; the reply is rebuilt as it. ``before_send``
         runs once the queued releases are flushed, right before *method* is sent."""
         channel = self._channel
+        deadline = time.monotonic() + timeout if timeout is not None else None
         try:
             if channel is None:
                 raise PluginHostUnavailable("not started")
@@ -467,9 +470,10 @@ class PluginHost:
                 raise PluginHostUnavailable("this object belonged to a plugin host process that has exited")
             if self._releases:
                 released, self._releases = self._releases, []
-                channel.call("release", {"refs": released})
+                channel.call("release", {"refs": released}, timeout=timeout)
             if before_send is not None:
                 before_send()
+            timeout = max(0, deadline - time.monotonic()) if deadline is not None else None
             resolve = functools.partial(self._resolve_result_ref, base=_host_object_base(returns))
             return restore(decode(channel.call(method, params, timeout=timeout), resolve), returns)
         except PluginHostUnavailable as exc:
@@ -586,7 +590,7 @@ class PluginHost:
 
     def _serve_ctx(self, params: dict[str, Any]) -> Any:
         from hermes_cli.plugin_isolation import (
-            HOST_OBJECT_BASES, HOST_SKIPPED_CTX_METHODS, HOST_UNSUPPORTED_CTX_METHODS,
+            HOST_OBJECT_BASES, HOST_SKIPPED_CTX_METHODS, HOST_UNSUPPORTED_CTX_METHODS, HOST_UNSUPPORTED_HOOKS,
         )
         ctx = self._plugin_ctx(params)
         # register() may already be running when its deadline expires. Its remote context
@@ -601,6 +605,20 @@ class PluginHost:
         resolve = functools.partial(self._resolve_ref, base=base)
         args = decode(params.get("args") or [], resolve)
         kwargs = decode(params.get("kwargs") or {}, resolve)
+        if method == "register_skill_catalog":
+            from hermes_cli.skill_catalog.identity import Descriptor
+            tagged, = args
+            descriptor = Descriptor.from_wire(tagged["catalog_descriptor"])
+            provider = tagged["object_ref"]
+            if base is None or not isinstance(provider, base):
+                raise ValueError("Invalid catalog reference.")
+            object.__setattr__(provider, "_skill_catalog_descriptor", descriptor)
+            args = [provider]
+        if method == "register_hook":
+            hook = args[0] if args else kwargs.get("hook_name")
+            reason = HOST_UNSUPPORTED_HOOKS.get(hook)
+            if reason:
+                raise PluginHostUnsupported(f"Hook {hook!r} cannot run in the plugin host: {reason}")
         result = getattr(ctx, method)(*args, **kwargs)
         return self._encode_for_host(result)
 
@@ -818,6 +836,13 @@ def _method_proxy(host: PluginHost, slot: _ObjectSlot, name: str, meta: dict[str
         return await asyncio.to_thread(host.obj_invoke, slot, name, args, kwargs, returns)
 
     def sync_method(self_: Any, *args: Any, **kwargs: Any) -> Any:
+        if isinstance(self_, SkillCatalogProvider):
+            request, = args
+            remaining = max(0, request['context']['deadline_ms'] / 1000 - time.time())
+            ref, generation = slot.live()
+            return host._call("obj_invoke", {"ref": ref, "method": name,
+                "args": encode(list(args)), "kwargs": encode(kwargs)}, generation=generation,
+                returns=returns, timeout=remaining)
         return host.obj_invoke(slot, name, args, kwargs, returns)
 
     method: Any = async_method if meta.get("async") else sync_method

@@ -1965,7 +1965,7 @@ def _execute_tool_calls_sequential(agent, assistant_message, messages: list, eff
 def plan_tool_execution(agent, tool_calls, effective_task_id: str) -> list[tuple]:
     active_env = get_active_env(effective_task_id)
     cwd = Path(active_env.cwd) if active_env is not None and active_env.cwd else None
-    return _plan_tool_batch_segments(tool_calls, agent=agent, execution_cwd=cwd)
+    return _plan_tool_batch_segments(tool_calls, agent=agent, execution_cwd=cwd, log_trace=True)
 
 
 def execute_tool_calls_segmented(agent, assistant_message, messages: list, effective_task_id: str, api_call_count: int = 0, segments=None) -> None:

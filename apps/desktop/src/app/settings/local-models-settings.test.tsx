@@ -48,6 +48,7 @@ vi.mock('@/hermes', () => ({
   resumeLocalDownload: vi.fn(),
   searchHFModels: vi.fn(),
   setApiRequestProfile: vi.fn(),
+  setLocalServer: vi.fn(),
   sideloadLocalModel: vi.fn()
 }))
 
@@ -203,6 +204,22 @@ afterEach(async () => {
 })
 
 describe('LocalModelsSettings', () => {
+  it('can stop a shared server while the selected engine is missing', async () => {
+    mocked.getLocalModelsStatus.mockResolvedValue({
+      ...BASE_STATUS,
+      server_running: true,
+      models: [{ id: 'my-model', size_bytes: 1024, size_label: '1 KB' }]
+    })
+    mocked.setLocalServer.mockResolvedValue({ ok: true })
+    renderPane()
+
+    expect(await screen.findByRole('button', { name: /install runtime/i })).toBeTruthy()
+    expect(screen.queryByText('llama.cpp runtime installed')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Turn off' }))
+    await waitFor(() => expect(mocked.setLocalServer).toHaveBeenCalledWith('stop', expect.anything()))
+    expect(mocked.installLocalRuntime).not.toHaveBeenCalled()
+  })
+
   it.each(['starting', 'running'])(
     'keeps the runtime update view visible with no staged models while %s',
     async phase => {
@@ -510,6 +527,28 @@ describe('quickstart', () => {
     expect(await screen.findByText(/^Downloading · /)).toBeTruthy()
     // One job, one view: no setup or model-choice buttons while it runs.
     expect(screen.queryByRole('button', { name: /set up for me/i })).toBeNull()
+  })
+
+  it('offers runtime recovery instead of quickstart for downloaded and sideloaded models', async () => {
+    mocked.getLocalModelsStatus.mockResolvedValue({
+      ...BASE_STATUS,
+      models: [
+        { id: FITTING_MODEL.id, size_bytes: FITTING_MODEL.size_bytes, size_label: FITTING_MODEL.size_label },
+        { id: 'my-model', size_bytes: 1024, size_label: '1 KB' }
+      ]
+    })
+    mocked.getLocalCatalog.mockResolvedValue({
+      models: [{ ...FITTING_MODEL, downloaded: true, downloaded_model_id: FITTING_MODEL.id }]
+    })
+    renderPane()
+
+    expect(await screen.findByText('my-model')).toBeTruthy()
+    expect(screen.getByRole('button', { name: /install runtime/i })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /set up for me/i })).toBeNull()
+    const use = screen.getAllByRole<HTMLButtonElement>('button', { name: 'Use' })
+    expect(use).toHaveLength(2)
+    expect(use.every(button => button.disabled)).toBe(true)
+    expect(mocked.installLocalRuntime).not.toHaveBeenCalled()
   })
 
   it('skips the card entirely once a model is staged', async () => {

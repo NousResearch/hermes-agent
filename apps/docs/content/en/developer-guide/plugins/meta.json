@@ -3,6 +3,7 @@
   "pagesIndex": "index",
   "pages": [
     "../plugin-llm-access",
+    "../skill-catalog-provider",
     "../observer-hooks",
     "../middleware",
     "../subagent-lifecycle-api",

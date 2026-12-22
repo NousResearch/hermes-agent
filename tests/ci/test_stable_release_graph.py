@@ -527,12 +527,27 @@ def test_a_skipped_upgrade_arm_never_skips_a_gated_publish_job():
                 f"{name} skips whenever an upgrade arm skips")
 
 
+# Report-only lanes: they run on a release but must never hold one.
+ADVISORY_CI_JOBS = frozenset({"e2e-desktop-perf"})
+
+
 def test_all_applicable_ci_jobs_are_aggregated():
     jobs = workflow("ci.yaml")["jobs"]
     checks = {name for name, job in jobs.items() if "uses" in job}
-    assert checks <= set(jobs["all-checks-pass"]["needs"])
+    assert checks - ADVISORY_CI_JOBS <= set(jobs["all-checks-pass"]["needs"])
     assert "e2e-desktop" not in jobs
     assert "workflow_call" in workflow("ci.yaml")["on"]
+
+
+def test_an_advisory_ci_job_can_never_fail_a_release():
+    """Not in the gate, and every job it runs is continue-on-error, so the called workflow (and
+    with it stable-release's `ci` result, which acceptance reads) stays green on a red perf run."""
+    jobs = workflow("ci.yaml")["jobs"]
+    for name in ADVISORY_CI_JOBS:
+        assert name not in jobs["all-checks-pass"]["needs"], name
+        called = workflow(jobs[name]["uses"].removeprefix("./.github/workflows/"))
+        for job_name, job in called["jobs"].items():
+            assert str(job.get("continue-on-error")).lower() == "true", f"{name}: {job_name} can fail the caller"
 
 
 def test_claim_custody_and_final_payload_identity_reach_every_privileged_phase():

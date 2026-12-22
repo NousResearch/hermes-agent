@@ -123,13 +123,15 @@ function useSyncHarness({
   activeSessionId,
   activeStoredSessionId,
   gatewayState = 'open',
-  refreshActiveTranscript
+  refreshActiveTranscript,
+  refreshCronJobs = vi.fn()
 }: {
   activeIsMessaging?: boolean
   activeSessionId: string | null
   activeStoredSessionId: string | null
   gatewayState?: string
   refreshActiveTranscript: () => Promise<void>
+  refreshCronJobs?: () => Promise<unknown> | unknown
 }) {
   const updateSessionState: Parameters<typeof useBackgroundSync>[0]['updateSessionState'] = vi.fn(
     (sessionId, updater) => {
@@ -148,7 +150,7 @@ function useSyncHarness({
     freshDraftReady: false,
     gatewayState,
     refreshActiveTranscript,
-    refreshCronJobs: vi.fn(),
+    refreshCronJobs,
     refreshCurrentModel: vi.fn(),
     refreshHermesConfig: vi.fn(),
     refreshMessagingSessions: vi.fn(),
@@ -163,6 +165,7 @@ type SyncOptions = {
   activeSessionId?: null | string
   activeStoredSessionId?: null | string
   gatewayState?: string
+  refreshCronJobs?: () => Promise<unknown> | unknown
 }
 
 function renderSync(refreshActiveTranscript: () => Promise<void>, options: SyncOptions = {}) {
@@ -785,7 +788,9 @@ describe('active transcript refresh', () => {
     renderSync(refresh)
     refresh.mockClear() // drop the connect-time pull; this test is about returns
 
-    act(() => document.dispatchEvent(new Event('visibilitychange')))
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
     expect(refresh).toHaveBeenCalledTimes(1)
   })
 
@@ -845,7 +850,9 @@ describe('active transcript refresh', () => {
     renderSync(refresh)
     refresh.mockClear()
 
-    act(() => document.dispatchEvent(new Event('visibilitychange')))
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
     expect(refresh).not.toHaveBeenCalled()
   })
 
@@ -857,11 +864,15 @@ describe('active transcript refresh', () => {
     renderSync(refresh)
     refresh.mockClear()
 
-    act(() => window.dispatchEvent(new Event('focus')))
+    act(() => {
+      window.dispatchEvent(new Event('focus'))
+    })
     expect(refresh).toHaveBeenCalledTimes(1)
 
     // A rapid cmd-tab pair inside the gap adds no read...
-    act(() => window.dispatchEvent(new Event('focus')))
+    act(() => {
+      window.dispatchEvent(new Event('focus'))
+    })
     expect(refresh).toHaveBeenCalledTimes(1)
 
     // ...but the next return after the gap catches up again.
@@ -870,6 +881,37 @@ describe('active transcript refresh', () => {
       window.dispatchEvent(new Event('focus'))
     })
     expect(refresh).toHaveBeenCalledTimes(2)
+  })
+
+  it('coalesces a burst of returns into one poll, then refreshes after the floor', () => {
+    vi.useFakeTimers()
+    $changeEventsAvailable.set(false)
+    const refreshCronJobs = vi.fn(async () => undefined)
+
+    renderSync(vi.fn(async () => undefined), { refreshCronJobs })
+    refreshCronJobs.mockClear()
+
+    // One app switch fires both legs; five of them must not mean ten passes.
+    act(() => {
+      for (let i = 0; i < 5; i += 1) {
+        document.dispatchEvent(new Event('visibilitychange'))
+        window.dispatchEvent(new Event('focus'))
+      }
+    })
+
+    expect(refreshCronJobs).toHaveBeenCalledTimes(1)
+
+    act(() => {
+      vi.advanceTimersByTime(4_000)
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    expect(refreshCronJobs).toHaveBeenCalledTimes(1)
+
+    act(() => {
+      vi.advanceTimersByTime(1_000)
+      window.dispatchEvent(new Event('focus'))
+    })
+    expect(refreshCronJobs).toHaveBeenCalledTimes(2)
   })
 
   it('does not refresh on return while the gateway is closed (#125532)', () => {

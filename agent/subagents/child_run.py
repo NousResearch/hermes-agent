@@ -750,6 +750,26 @@ def _build_tool_trace(messages: Any) -> list[dict[str, Any]]:
                 tool_trace[-1].update(result_meta)  # no tool_call_id: pair with the latest call
     return tool_trace
 
+def _check_receipts(child: Any, result: dict[str, Any]) -> dict[str, Any]:
+    """``{"checks": ...}``: what the child ran and how it ended, from its tool results rather than its summary.
+    A transcript this cannot read costs the receipt, never the child's result."""
+    from agent.subagents.receipts import build_receipts
+
+    try:
+        messages, prior = result.get("messages") or [], getattr(child, "_delegate_continue_history", None)
+        since = 0
+        if prior:  # a continue replays the earlier run first; compaction may have rewritten it, then nothing is current
+            start = result.get("current_turn_user_idx")
+            if type(start) is not int or not 0 <= start < len(messages) or messages[start].get("role") != "user":
+                start = len(prior) if messages[:len(prior)] == prior else len(messages)
+            since = start
+        checks = build_receipts(messages, since)
+    except Exception:
+        logger.debug("check receipts skipped for a malformed child transcript", exc_info=True)
+        return {}
+    return {"checks": checks} if checks else {}
+
+
 def _build_result_entry(
     child: Any, result: dict[str, Any], task_index: int, duration: float, schema: _SchemaOutcome,
 ) -> dict[str, Any]:
@@ -825,6 +845,7 @@ def _build_result_entry(
     }
     # Model-visible per-delegation spend (unlike _child_cost_usd above).
     entry["cost_usd"] = round(entry["_child_cost_usd"], 6)
+    entry.update(_check_receipts(child, result))
     entry["cost_status"] = _cost_status if isinstance(_cost_status, str) and _cost_status else "unknown"
     _route = _route_report(child)
     if _route is not None:

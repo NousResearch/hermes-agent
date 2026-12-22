@@ -73,7 +73,11 @@ def extra(info, **kwargs):
     return f'extra {kwargs}'
 def first(services):
     return 'first ' + services.session_id
-for fn in (one, required, keyword, unrelated, later, extra, first):
+def bare(info, services=None, /):
+    return 'bare ' + services.profile
+def spaced(info, limit=3, services=None, /):
+    return f'spaced {limit} {services.profile}'
+for fn in (one, required, keyword, unrelated, later, extra, first, bare, spaced):
     plugin.system_prompt_section(fn.__name__, fn)
 plugin.system_prompt_section('builtin', str)
 
@@ -92,6 +96,9 @@ def probe(ctx: ToolCall, what: str, arg: str = ''):
     if what == 'proxy':
         return [s.redaction.proxy_error(OSError(arg), 'https://api.example.com/x'),
                 s.redaction.proxy_error(arg, 'http://bob:hunter2@proxy.example.com:8080')]
+    if what == 'proxy_urls':
+        text, urls, proxy = json.loads(arg)
+        return s.redaction.proxy_error(OSError(text), *urls, proxy=proxy)
     if what == 'paths':
         paths = s.policy.protected_paths(arg or None)
         assert type(paths) is tuple
@@ -111,6 +118,14 @@ def probe(ctx: ToolCall, what: str, arg: str = ''):
 def cli(ctx, args):
     if args['action'] == 'model':
         return ctx.ui.prompt_model(['m1', 'm2'], current='m2', provider='acme')
+    return json.dumps(dict(args))
+
+@plugin.cli_command('zap', arguments=(CliArgument('-z'),))
+def zap(ctx, args):
+    return json.dumps(dict(args))
+
+@plugin.cli_command('zapflag', arguments=(CliArgument('-z', flag=True),))
+def zapflag(ctx, args):
     return json.dumps(dict(args))
 """
 
@@ -179,6 +194,25 @@ def test_structured_redaction_stays_forced(loaded, monkeypatch):
     assert "opaque-credential-value" not in json.dumps(masked) and "hunter2secret" not in json.dumps(masked)
 
 
+@pytest.mark.parametrize("keys", [
+    ["https://example.com/hook?token=secret1111", "https://example.com/hook?token=secret2222"],
+    ["https://bob:hunter2one@example.com/x", "https://bob:hunter2two@example.com/x"],
+    ["sk-proj-" + "A" * 30 + "wxyz", "sk-proj-" + "B" * 30 + "wxyz"],
+])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_masked_keys_that_become_equal_all_survive(loaded, monkeypatch, keys, reverse):
+    monkeypatch.setattr("agent.redact._redact_enabled", lambda: False)
+    keys = keys[::-1] if reverse else keys
+    [single] = loaded.probe("value", json.dumps({keys[0]: 0}))
+    assert single != keys[0]
+    assert loaded.probe("value", json.dumps({keys[0]: 0, keys[1]: 1})) == {single: 0, f"{single} (2)": 1}
+    # The caller's own keys, one already masked and one already numbered, keep their names and values.
+    value = {keys[0]: 0, keys[1]: 1, single: 2, f"{single} (2)": 3}
+    masked = loaded.probe("value", json.dumps({"map": value}))["map"]
+    assert list(masked.values()) == [0, 1, 2, 3] and (masked[single], masked[f"{single} (2)"]) == (2, 3)
+    assert all(name.startswith(single) and set(name.removeprefix(single)) <= set(" (0123456789)") for name in masked)
+
+
 def test_proxy_errors_never_repeat_the_proxy_credential(loaded, monkeypatch):
     for name in list(os.environ):
         if name.lower().endswith("_proxy"):
@@ -189,6 +223,44 @@ def test_proxy_errors_never_repeat_the_proxy_credential(loaded, monkeypatch):
     assert chosen == "ProxyError via http://proxy.example.com:8080"
     monkeypatch.setenv("HTTPS_PROXY", "http://bob:hunter2@corp.example.com:3128")
     assert loaded.probe("proxy", text)[0] == "OSError via http://corp.example.com:3128"
+
+
+def test_proxy_errors_tell_a_proxy_from_a_target(loaded, monkeypatch):
+    for name in list(os.environ):
+        if name.lower().endswith("_proxy"):
+            monkeypatch.delenv(name)
+
+    def shown(text, *urls, proxy=None):
+        return loaded.probe("proxy_urls", json.dumps([text, urls, proxy]))
+
+    target = "https://api.example.com/users/alice@example.com"
+    hidden = "OSError via <unparseable URL redacted>"
+    reason = "Connection refused"
+    assert shown(reason, target) == shown(reason, target, proxy="http://proxy:8080") == reason
+    assert shown("Invalid port: 'hunter2'", target, proxy="http://user:hunter2") == hidden
+    assert shown("Invalid proxy http://proxy:8080/hunter2", target, proxy="http://proxy:8080/hunter2") == \
+        "OSError via http://proxy:8080"
+    assert shown("407 for bob", target, "http://bob:***@proxy.example.com:8080") == "OSError via http://proxy.example.com:8080"
+    # Unlabelled proxies whose password ends the authority early, or that have no scheme.
+    for proxy in ("http://user:hunter2", "http://bob:hun/ter2@proxy:8080", "http://bob:12/ter2@proxy:8080",
+                  "http://bob:#ter2@proxy:8080", "http://bob:?ter2@proxy", "bob:ter2@proxy:8080", "http://[bob:ter2"):
+        assert shown("Invalid proxy ter2", target, proxy) == hidden, proxy
+
+
+def test_protected_paths_cover_every_store_the_write_guard_denies(loaded):
+    from agent.file_safety import get_write_denied_error
+    from hermes_cli.home_data_layout import HERMES_PROTECTED_SUBPATHS
+
+    root, profile = loaded.home, loaded.home / "profiles" / "work"
+    profile.mkdir(parents=True)
+    for paths in (loaded.probe("paths"), loaded.probe("paths", os.path.expanduser("~"))):
+        for home in (root, profile):
+            for sub in HERMES_PROTECTED_SUBPATHS:
+                store = os.path.realpath(home.joinpath(*sub.split("/")))
+                assert get_write_denied_error(store) and (store if sub == "state.db" else store + os.sep) in paths
+            for free in ("auth.json", "config.yaml"):
+                assert not any(str(home / free).startswith(path) for path in paths)
+        assert all(get_write_denied_error(path + "x" if path.endswith(os.sep) else path) for path in paths)
 
 
 def test_protected_paths_match_the_write_guard(loaded):
@@ -279,7 +351,8 @@ def test_prompt_sections_receive_services_only_when_they_ask(loaded):
     text = {key: section.content({"session_id": "s1"}) for key, section in sections.items()}
     assert text.pop("builtin").startswith("PromptSession(session_id='s1'")  # no signature to read
     assert text == {"one": "one s1", "required": "required default", "keyword": "keyword default",
-                    "unrelated": "unrelated 3", "later": "later 3 default", "extra": "extra {}", "first": "first s1"}
+                    "unrelated": "unrelated 3", "later": "later 3 default", "extra": "extra {}", "first": "first s1",
+                    "bare": "bare default", "spaced": "spaced 3 default"}
 
 
 def test_terminal_setup_gets_this_terminals_pickers(loaded, monkeypatch):
@@ -325,6 +398,21 @@ def test_cli_short_options_and_model_provider(loaded, monkeypatch, capsys):
     assert json.loads(shown) == {"y": True, "n": 4, "action": "show"} and model == "m1"
     assert picked == {"current_model": "m2", "title": "Select model:", "pricing": {"m1": {"prompt": "acme"}},
                       "confirm_provider": "acme"}
+
+
+@pytest.mark.parametrize("argv, value", [
+    (["zap", "-z", "hello"], "hello"), (["zapflag", "-z"], True), (["-m", "foo", "zap", "-z", "hello"], "hello")])
+def test_plugin_command_keeps_its_z_option_on_termux(loaded, monkeypatch, capsys, argv, value):
+    from hermes_cli import main
+
+    monkeypatch.setenv("TERMUX_VERSION", "0.118")
+    monkeypatch.delenv("HERMES_TERMUX_DISABLE_FAST_CLI", raising=False)
+    monkeypatch.setattr("sys.argv", ["hermes", *argv])
+    try:
+        main.main()
+    except SystemExit as stop:
+        assert not stop.code
+    assert json.loads(capsys.readouterr().out.splitlines()[-1]) == {"z": value}
 
 
 def test_turn_end_event_names_the_compression_root(monkeypatch):

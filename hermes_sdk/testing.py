@@ -319,6 +319,36 @@ class FakeEvents(_Guarded):
         return True
 
 
+# The host's rules for naming a proxy, repeated here because this module runs without Hermes installed.
+_PROXY_HOST = re.compile(r"[\w.-]+|[0-9a-f:.]+(%[\w.-]+)?")
+_BARE_PROXY = re.compile(r"([A-Za-z][A-Za-z0-9+.-]*)://(\[[^\]]*\]|[^:/@?#\[\]]*)(?::([0-9]{1,5}))?/*")
+
+
+def _proxy_origin(proxy: str) -> str | None:
+    """`scheme://host[:port]` of *proxy*, or None when no part of it can be told from a credential."""
+    try:
+        parsed = urlsplit(proxy)
+        host, port = parsed.hostname or "", parsed.port
+    except ValueError:
+        return None
+    # An `@` outside the authority means a password with an unencoded `/`, `?` or `#` ended it early.
+    if (parsed.scheme in ("", "file") or proxy.count("@") != parsed.netloc.count("@")
+            or not _PROXY_HOST.fullmatch(host)):
+        return None
+    host = f"[{host}]" if ":" in host else host
+    return f"{parsed.scheme}://{host}" + ("" if port is None else f":{port}")
+
+
+def _hidden_proxy(proxy: str) -> str | None:
+    """How to name a *proxy* that holds more than its origin; None when it is only an origin, or empty."""
+    full = proxy if "://" in proxy else f"http://{proxy}"
+    if bare := _BARE_PROXY.fullmatch(full):
+        origin = f"{bare[1].lower()}://{bare[2].lower()}" + (f":{int(bare[3])}" if bare[3] else "")
+        if _proxy_origin(full) == origin:
+            return None
+    return (_proxy_origin(proxy) or "<unparseable URL redacted>") if proxy else None
+
+
 class FakeRedaction(_Guarded):
     """In-memory ``RedactionService`` masking configured literal values."""
 
@@ -354,15 +384,33 @@ class FakeRedaction(_Guarded):
             if isinstance(node, str):
                 return self.redact(node)
             if isinstance(node, dict):
-                return {self.redact(key): sweep(item) for key, item in node.items()}
+                masked = {key: self.redact(key) for key in node}
+                taken = {key for key, safe in masked.items() if safe == key}  # an unchanged key keeps its name
+                output: dict[str, Json] = {}
+                for key, item in node.items():
+                    name, count = masked[key], 1
+                    while name != key and name in taken:
+                        count += 1
+                        name = f"{masked[key]} ({count})"
+                    taken.add(name)
+                    output[name] = sweep(item)
+                return output
             return [sweep(item) for item in node] if isinstance(node, list) else node
 
         self._check()
         return sweep(thaw(value))
 
-    def proxy_error(self, exc: BaseException | str, *urls: str) -> str:
-        """`redact` applied to the error text. No proxy environment is read."""
+    def proxy_error(self, exc: BaseException | str, *urls: str, proxy: str | None = None) -> str:
+        """`redact` applied to the error text, or the host's own answer for a `proxy` with a secret.
+
+        No proxy environment is read and `urls` are not searched for a proxy.
+        """
         del urls
+        self._check()
+        if proxy is not None:
+            shown = _hidden_proxy(str(proxy))
+            if shown is not None:
+                return f"{'ProxyError' if isinstance(exc, str) else type(exc).__name__} via {shown}"
         return self.redact(str(exc) or type(exc).__name__)
 
 

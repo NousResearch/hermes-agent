@@ -1,9 +1,10 @@
 """Host policy for one plugin: `HostPolicy` answers in the owning process, the adapters read it from either."""
 
+import os
 from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, TypeVar, get_args
-from urllib.parse import unquote
+from urllib.parse import unquote, urlsplit
 
 from .adapters import _public_url, _rebuilt
 from .backends import reserved_names
@@ -42,6 +43,23 @@ def _bare_id(plugin_id: str) -> str:
 
 def _terminal_prefix(plugin_id: str) -> str:
     return _bare_id(plugin_id).lower().replace("-", "_") + "_"
+
+
+def _may_hold_proxy_login(url: str) -> bool:
+    """Whether an unlabelled request URL reads as a proxy with a login, or cannot be read at all.
+
+    An unencoded ``/``, ``?`` or ``#`` ends the authority inside a password, so ``http://bob:12/x@proxy``
+    parses as host ``bob``, port 12. It looks the same as a target with a port and an ``@`` in its path,
+    and such a target counts as a proxy too.
+    """
+    try:
+        parsed = urlsplit(url)
+        port = parsed.port
+    except ValueError:
+        return True
+    if "@" in parsed.netloc:
+        return True
+    return "@" in url and (not parsed.netloc or port is not None or parsed.netloc.endswith(":"))
 
 
 class HostPolicy:
@@ -154,7 +172,7 @@ class HostPolicy:
 
     def redact_value(self, value: "Json") -> "Json":
         """Structure and key names first, then the URL and assignment rules `redact_text` adds."""
-        from agent.redact_structured import redact_structured
+        from agent.redact_structured import distinct_keys, redact_structured
 
         redact = self._require_ctx().redact_text
 
@@ -162,22 +180,22 @@ class HostPolicy:
             if isinstance(node, str):
                 return redact(node, force=True)
             if isinstance(node, dict):
-                return {redact(key, force=True): sweep(item) for key, item in node.items()}
+                names = distinct_keys(node, [redact(key, force=True) for key in node])
+                return {name: sweep(item) for name, item in zip(names, node.values(), strict=True)}
             return [sweep(item) for item in node] if isinstance(node, list) else node
 
         return self._in_owner_home(lambda: sweep(redact_structured(value)))
 
-    def proxy_error(self, kind: str, text: str, urls: list[str]) -> str:
+    def proxy_error(self, kind: str, text: str, urls: list[str], proxy: str | None = None) -> str:
         """*kind* and *text* stand for the exception, which cannot cross from the plugin host."""
         from gateway.platforms.base_log_safety import (
             describe_proxy_error, env_proxy_for_redaction, safe_proxy_url_for_log)
 
-        # A URL with user info is a proxy the plugin configured; NO_PROXY never applies to it.
-        proxies = [url for url in urls if "@" in url]
-        proxies.append(env_proxy_for_redaction(*urls) or "")
-        for proxy in proxies:
-            if describe_proxy_error(Exception(), proxy) is not None:
-                return f"{kind} via {safe_proxy_url_for_log(proxy, max_len=len(proxy) + 64)}"
+        # NO_PROXY never applies to a proxy the plugin configured, named or found among the URLs.
+        candidates = [proxy or "", *filter(_may_hold_proxy_login, urls), env_proxy_for_redaction(*urls) or ""]
+        for candidate in candidates:
+            if describe_proxy_error(Exception(), candidate) is not None:
+                return f"{kind} via {safe_proxy_url_for_log(candidate, max_len=len(candidate) + 64)}"
         return self.redact_text(text or kind)
 
     def cache_path(self, path: str) -> str:
@@ -205,14 +223,21 @@ class HostPolicy:
             return get_write_denied_error(str(path))
 
     def protected_paths(self, home: str | None = None) -> list[str]:
-        from agent.file_safety import _guard_homes, build_write_denied_paths, build_write_denied_prefixes
+        from agent.file_safety import (
+            _credential_store_dirs, _guard_homes, build_write_denied_paths, build_write_denied_prefixes)
+        from hermes_cli.home_data_layout import HERMES_PROTECTED_SUBPATHS
 
         def collect() -> list[str]:
             homes = _guard_homes() if home is None else {str(Path(home).expanduser())}
-            return sorted({
+            entries = {
                 path for base in homes
                 for path in (*build_write_denied_paths(base), *build_write_denied_prefixes(base))
-            })
+            }
+            for store in _credential_store_dirs():
+                for sub in HERMES_PROTECTED_SUBPATHS:
+                    path = os.path.realpath(store.joinpath(*sub.split("/")))
+                    entries.add(path if sub == "state.db" else path + os.sep)
+            return sorted(entries)
 
         return self._in_owner_home(collect)
 
@@ -464,10 +489,11 @@ class _Redaction:
         self._check()
         return self._ctx.policy.redact_value(thaw(value))
 
-    def proxy_error(self, exc: BaseException | str, *urls: str) -> str:
+    def proxy_error(self, exc: BaseException | str, *urls: str, proxy: str | None = None) -> str:
         self._check()
         kind = "ProxyError" if isinstance(exc, str) else type(exc).__name__
-        return self._ctx.policy.proxy_error(kind, str(exc), [str(url) for url in urls])
+        return self._ctx.policy.proxy_error(kind, str(exc), [str(url) for url in urls],
+                                            None if proxy is None else str(proxy))
 
 
 class _Events:

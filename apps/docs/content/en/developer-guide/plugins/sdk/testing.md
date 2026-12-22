@@ -279,10 +279,12 @@ See [`Json`](./hook-types.md#json).
 
 ### FakeRedaction.proxy_error [#fake-redaction-proxy-error]
 
-`redact` applied to the error text. No proxy environment is read.
+`redact` applied to the error text, or the host's own answer for a `proxy` with a secret.
+
+No proxy environment is read and `urls` are not searched for a proxy.
 
 ```python
-FakeRedaction.proxy_error(exc: BaseException | str, *urls: str) -> str
+FakeRedaction.proxy_error(exc: BaseException | str, *urls: str, proxy: str | None = None) -> str
 ```
 
 ## FakeSecrets [#fake-secrets]

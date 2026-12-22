@@ -93,7 +93,11 @@ def test_fake_services_cover_the_new_members():
     assert bound.policy.protected_paths() == ("/a", "/b")
     assert bound.policy.connected_platforms() == ("discord", "telegram")
     assert bound.redaction.redact_value({"k": ("hunter2", 1)}) == {"k": ["[REDACTED]", 1]}
+    assert bound.redaction.redact_value({"a hunter2": 1, "a [REDACTED]": 2}) == {"a [REDACTED] (2)": 1, "a [REDACTED]": 2}
     assert bound.redaction.proxy_error(OSError("no hunter2")) == "no [REDACTED]"
+    assert bound.redaction.proxy_error(OSError("no hunter2"), proxy="http://proxy:8080") == "no [REDACTED]"
+    assert bound.redaction.proxy_error(OSError("bad pw"), proxy="http://bob:pw@proxy:8080") == "OSError via http://proxy:8080"
+    assert bound.redaction.proxy_error("bad pw", proxy="http://proxy:8080/pw") == "ProxyError via http://proxy:8080"
     assert bound.events.emit("sound.done", {"n": 1}) is True
     assert services.events.emitted == [("sound.done", {"n": 1})]
     with pytest.raises(ValueError):
@@ -103,6 +107,36 @@ def test_fake_services_cover_the_new_members():
     for call in (lambda: bound.curated_memory("user"), lambda: bound.legacy_data_dir, lambda: bound.events.emit("x")):
         with pytest.raises(RuntimeError, match="disposed"):
             call()
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_fake_redaction_numbers_masked_keys_around_unchanged_ones(reverse):
+    items = [("pw-a", 1), ("pw-b", 2), ("[REDACTED]", 3), ("[REDACTED] (2)", 4)]
+    masked = FakeRedaction(secrets=["pw-a", "pw-b"]).redact_value(dict(items[::-1] if reverse else items))
+    first, second = (2, 1) if reverse else (1, 2)
+    assert masked == {"[REDACTED] (3)": first, "[REDACTED] (4)": second, "[REDACTED]": 3, "[REDACTED] (2)": 4}
+
+
+@pytest.mark.parametrize("proxy", [
+    "", "http://proxy:8080", "HTTP://Proxy:03128/", "proxy:8080", "proxy", "http://[::1]:8080", "socks5://proxy",
+    "http://bob:pw@proxy:8080", "http://bob:pw@[::1]:80", "http://proxy:8080/pw", "http://proxy/pw.json", "http://proxy?pw",
+    "http://proxy#pw", "http://user:pw", "http://bob:p/w@proxy:80", "http://bob:12/pw@proxy", "http://bob:#pw@proxy",
+    "bob:pw@proxy:80", "proxy:8080/pw", "//bob:pw", "http:bob:pw", "http://[bob:pw", "http://proxy:99999", "http://",
+    "http://pw!x", "file:///pw", "file://proxy/pw", "file://proxy", "http://proxy:8080\n", " http://proxy:8080"])
+def test_fake_proxy_error_answers_like_the_host(proxy):
+    from gateway.platforms.base_log_safety import describe_proxy_error
+
+    error = OSError("refused")
+    assert FakeRedaction().proxy_error(error, proxy=proxy) == (describe_proxy_error(error, proxy) or "refused")
+
+
+def test_fake_proxy_error_needs_no_hermes_install():
+    code = ("import sys; sys.modules.update(dict.fromkeys(['gateway', 'hermes_cli', 'agent', 'tools']))\n"
+            "from hermes_sdk.testing import FakeRedaction\n"
+            "print(FakeRedaction().proxy_error('bad pw', proxy='http://proxy:8080/pw'))")
+    done = subprocess.run([sys.executable, "-c", code], cwd=Path(__file__).parents[2], capture_output=True, text=True,
+                          timeout=60, check=False)
+    assert (done.returncode, done.stdout.strip()) == (0, "ProxyError via http://proxy:8080"), done.stderr
 
 
 def test_default_soul_is_only_text_hermes_wrote():

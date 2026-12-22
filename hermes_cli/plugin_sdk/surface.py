@@ -105,6 +105,11 @@ def _renderer(render: Callable[..., str], services: "Services") -> Callable[[Map
     if any(f.name == "services" and f.kind in (f.POSITIONAL_OR_KEYWORD, f.KEYWORD_ONLY) and f not in positional[:1]
            for f in fields):
         return lambda data: render(PromptSession(**data), services=services)
+    for index, field in enumerate(positional[1:], start=1):
+        if field.kind == field.POSITIONAL_ONLY and field.name == "services":
+            defaults = tuple(f.default for f in positional[1:index])
+            if Parameter.empty not in defaults:
+                return lambda data: render(PromptSession(**data), *defaults, services)
     if len(positional) > 1 and (
         positional[1].default is Parameter.empty or _is_services_annotation(positional[1].annotation)
     ):

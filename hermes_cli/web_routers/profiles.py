@@ -414,7 +414,7 @@ def _sidebar_singleflight_cache(
     Every uncached refresh opens every profile database; desktop poll bursts overlap identical
     scans in AnyIO worker threads, starving the uvicorn loop for the GIL. The TTL bounds UI
     staleness; ``fingerprint`` invalidates immediately when any target database, config, or
-    served profile set changes; the single-flight lock guarantees one expensive scan at a time.
+    served profile set changes; each key has at most one scan in flight.
     Cached values are copied on store and hit so serialization or a caller cannot mutate shared
     state.
     """
@@ -424,8 +424,25 @@ def _sidebar_singleflight_cache(
     signature = inspect.signature(func)
     cache = OrderedDict()
     cache_lock = threading.Lock()
-    refresh_lock = threading.Lock()
+    refresh_locks = {}
     miss = object()
+
+    @contextlib.contextmanager
+    def _refresh(key):
+        # Count waiters too: a third arrival must not get a new lock during handoff.
+        with cache_lock:
+            lock, users = refresh_locks.get(key) or (threading.Lock(), 0)
+            refresh_locks[key] = lock, users + 1
+        try:
+            with lock:
+                yield
+        finally:
+            with cache_lock:
+                _, users = refresh_locks[key]
+                if users == 1:
+                    del refresh_locks[key]
+                else:
+                    refresh_locks[key] = lock, users - 1
 
     def _lookup(key, current_fp, *, evict_mismatch: bool = False):
         now = time.monotonic()
@@ -460,7 +477,7 @@ def _sidebar_singleflight_cache(
 
         # A plain Lock is intentional: FastAPI executes this sync handler in the AnyIO
         # worker pool, so contenders sleep without holding the GIL.
-        with refresh_lock:
+        with _refresh(key):
             current_fp = fingerprint(bound.arguments) if fingerprint is not None else None
             cached = _lookup(key, current_fp, evict_mismatch=True)
             if cached is not miss:
@@ -936,7 +953,7 @@ def get_profiles_projects_tree(preview_limit: int = 3, session_limit: int = 2000
             with _hermes_home_scope(home):
                 tree, _active_id = gateway_server._build_project_tree(
                     None, preview_limit=preview_limit, hydrate=False, session_limit=session_limit,
-                    include_discovered=False, persistence=store)
+                    include_discovered=False, include_preview=False, persistence=store)
                 _merge_profile_tree(merged, tree["projects"], name, preview_limit)
                 scoped_session_ids.extend(tree["scoped_session_ids"])
         _read_profile_db(name, home, errors, _read)

@@ -203,6 +203,34 @@ def test_a_follow_up_build_keeps_its_slot_when_the_previous_build_hands_over(mon
     assert results == {"first": "tree-1", "second": "tree-2", "third": "tree-3"}
 
 
+def test_paged_tree_shares_queued_builds_by_normalized_pins(monkeypatch):
+    from tui_gateway import project_tree_paging as paging
+
+    calls, replies = [], []
+
+    def build(*args, **kwargs):
+        calls.append(kwargs["pinned_ids"])
+        return {"projects": [], "scoped_session_ids": []}, None
+
+    def request(pins):
+        params = {"per_project_limit": 25, "pinned_ids": pins}
+        replies.append(paging.handle_projects_tree_paged(1, params, None))
+
+    monkeypatch.setattr(paging, "build_paged_tree", build)
+    monkeypatch.setattr(server, "_TREE_BUILD_SLOTS", threading.Semaphore(0))
+    threads = [threading.Thread(target=request, args=(pins,)) for pins in (["a", "b"], ["b", "a"], ["a"])]
+    try:
+        for thread in threads:
+            thread.start()
+        wait_until(lambda: all(_parked(t) or not t.is_alive() for t in threads))
+        assert not calls
+    finally:
+        server._TREE_BUILD_SLOTS.release(len(threads))
+        for thread in threads:
+            thread.join(10)
+    assert len(replies) == 3 and len(calls) == 2
+
+
 def test_builds_across_profiles_are_capped():
     cap = server._TREE_BUILD_CAP
     builds, results = _Builds(), {}

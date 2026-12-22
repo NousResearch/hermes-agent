@@ -595,16 +595,23 @@ def handle_projects_tree_paged(rid: Any, params: dict[str, Any], db: Any) -> dic
     build_tree = _server_build_project_tree(server)
     raw_session_limit = params.get("session_limit")
     session_limit = int(raw_session_limit) if raw_session_limit is not None else None
-    tree, active_id = build_paged_tree(
-        lambda **kw: build_tree(db, **kw),
-        profile_home=profile_home,
-        profile_name=profile_name,
-        per_project_limit=int(params["per_project_limit"]),
-        session_limit=session_limit,
-        pinned_ids=params.get("pinned_ids"),
-        running_ids=running_session_ids_for_home(profile_home, db=db),
-        fetch_previews=lambda sids: _fetch_previews_for_db(server, db, sids),
-    )
+    limit = int(params["per_project_limit"])
+    pins = tuple(sorted(_normalize_id_set(params.get("pinned_ids"))))
+    key = (profile_home, profile_name, limit, session_limit, pins)
+
+    def build():
+        from persistence_assembly import open_long_read
+        with open_long_read(db) as reader:
+            return build_paged_tree(
+                lambda **kw: build_tree(reader, **kw), profile_home=profile_home, profile_name=profile_name,
+                per_project_limit=limit, session_limit=session_limit, pinned_ids=pins,
+                running_ids=running_session_ids_for_home(profile_home, db=reader),
+                fetch_previews=lambda sids: _fetch_previews_for_db(server, reader, sids),
+            )
+
+    # Like _build_project_tree, this is bound onto server at registration time.
+    coalesce = vars(server)["_coalesced_tree_build"]
+    tree, active_id = coalesce(key, build)
     return server._ok(
         rid,
         {

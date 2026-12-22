@@ -571,16 +571,16 @@ def retire_live_sessions(authority, session_ids, *, require_fence=False):
     release_launch_secrets(authority, session_ids)
     release_session_workspaces(authority, session_ids)
     from agent.subagents.background import allow_for_session
+    from gateway.session_retirement import forget_retired, pop_live_session
     from gateway.session_vault_prompt import release_unlocks
     for sid in session_ids:
         # A closed session's refusal of new delegations (session_viewer_close) goes with its live state.
         allow_for_session((authority.profile_id, sid))
         # So do the password managers it unlocked: this path never reaches the viewer-close settle.
         release_unlocks(sid)
-        candidate = authority.sessions.pop(sid, None)
+        candidate = pop_live_session(authority, sid)
         if candidate is None and sid in getattr(authority, 'retired_routes', ()):
             # A conversation retirement let go: its cached agent, and what the local adapter keeps for it.
-            from gateway.session_retirement import forget_retired
             forget_retired(authority, sid)
         elif candidate is not None:
             getattr(authority, 'retired_routes', {}).pop(sid, None)

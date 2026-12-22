@@ -512,6 +512,21 @@ _TREE_BUILD_CAP = 2
 _TREE_BUILD_SLOTS = threading.BoundedSemaphore(_TREE_BUILD_CAP)
 
 
+def _hydrate_overview_previews(persistence, projects):
+    from persistence.core.identity import SessionId
+    rows = [row for project in projects for row in project["previewSessions"]]
+    if not rows:
+        return
+    previews = persistence.sessions.previews_for([SessionId(row["id"]) for row in rows])
+    for row in rows:
+        row["preview"] = previews.get(row["id"], "")
+        # include_preview=False also defers the first prompt after a branch's fork.
+        if row.get("_branched_from"):
+            branch = persistence.sessions.summary(row.get("_lineage_root_id") or row["id"], compact_rows=True)
+            if branch and branch.first_branch_message:
+                row["first_branch_message"] = branch.first_branch_message
+
+
 def _build_project_tree(
     db, *, preview_limit: int, hydrate: bool, session_limit: int | None, include_discovered: bool, persistence=None,
     only_project_id: str | None = None, include_pinned: bool = False, include_lane_counts: bool = False,
@@ -523,19 +538,21 @@ def _build_project_tree(
         sessions, projects, discovered, active_id = _project_tree_inputs(
             persistence, session_limit, include_discovered=include_discovered, include_pinned=include_pinned,
             include_preview=include_preview)
-    if fetched_count_out is not None:
-        fetched_count_out[:] = [len(sessions)]
-    # build_tree also resolves declared project folders and discovered roots — warm them too.
-    git_probe.warm_roots(
-        [str(f.get("path") or "") for p in projects for f in (p.get("folders") or [])]
-        + [str(r.get("root") or "") for r in discovered])
-    tree = project_tree.build_tree(
-        projects, sessions, discovered, git_probe.resolve, preview_limit=preview_limit,
-        hydrate=hydrate, is_junk_root=_per_build_memo(_is_repo_junk),
-        is_junk_cwd=_per_build_memo(_is_session_cwd_junk), exists=_per_build_memo(os.path.isdir),
-        only_project_id=only_project_id, include_lane_counts=include_lane_counts,
-        collect_sessions=collect_sessions)
-    return tree, active_id
+        if fetched_count_out is not None:
+            fetched_count_out[:] = [len(sessions)]
+        # build_tree also resolves declared project folders and discovered roots — warm them too.
+        git_probe.warm_roots(
+            [str(f.get("path") or "") for p in projects for f in (p.get("folders") or [])]
+            + [str(r.get("root") or "") for r in discovered])
+        tree = project_tree.build_tree(
+            projects, sessions, discovered, git_probe.resolve, preview_limit=preview_limit,
+            hydrate=hydrate, is_junk_root=_per_build_memo(_is_repo_junk),
+            is_junk_cwd=_per_build_memo(_is_session_cwd_junk), exists=_per_build_memo(os.path.isdir),
+            only_project_id=only_project_id, include_lane_counts=include_lane_counts,
+            collect_sessions=collect_sessions)
+        if not hydrate and not include_preview and preview_limit > 0:
+            _hydrate_overview_previews(persistence, tree["projects"])
+        return tree, active_id
 
 
 def register(server) -> None:

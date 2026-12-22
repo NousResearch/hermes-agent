@@ -354,8 +354,10 @@ async function refreshedTileTranscript(
       } else {
         _unrecoveredGapTiles.add(storedSessionId)
         const message = translateNow('desktop.sessionReconnectFailed')
-        patchSessionTile(storedSessionId, { error: message })
-
+        patchSessionTile(storedSessionId, {
+          error: message,
+          ...(baselineMessages.length === 0 ? { runtimeId: undefined } : {})
+        })
         throw new Error(message)
       }
     } else if (authoritativeSnapshot && resumed.messages?.length) {

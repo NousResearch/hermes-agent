@@ -891,10 +891,12 @@ export async function extendRefreshPageToOverlap(
     }
 
     const pageOldest = oldestDurableRowId(older)
-    if (pageOldest === undefined || (frontierOldest !== undefined && pageOldest >= frontierOldest)) {
-      return refreshedTail
+    if (pageOldest !== undefined) {
+      if (frontierOldest !== undefined && pageOldest >= frontierOldest) {
+        return refreshedTail
+      }
+      frontierOldest = pageOldest
     }
-    frontierOldest = pageOldest
 
     extended = [...older, ...extended]
     shared ||= sharesPrevious(older)

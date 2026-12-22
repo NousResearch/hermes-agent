@@ -11,8 +11,6 @@ import {
   setWorkspaceScope,
   workspaceScopeKey
 } from '@/components/pane-shell/workspace-scope'
-import type { ChatMessage } from '@/lib/chat-messages/types'
-import { createClientSessionState } from '@/lib/chat-runtime'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { setPrimaryGateway, setPrimaryGatewayConnection } from '@/store/gateway'
 import { $activeGatewayProfile } from '@/store/profile'
@@ -1068,15 +1066,7 @@ describe('releaseSessionTranscript', () => {
     $sessionStates.set({ runtime: legacy })
 
     expect(() => releaseSessionTranscript('runtime')).not.toThrow()
-    expect($sessionStates.get().runtime).toEqual({ ...legacy, messages: [], transcriptReleased: true })
-  })
-
-  it('marks the kept state so a tab showing it knows to reload the history', () => {
-    $sessionStates.set({ runtime: { ...createClientSessionState('stored'), messages: [{ id: 'm1' } as ChatMessage] } })
-
-    releaseSessionTranscript('runtime')
-
-    expect($sessionStates.get().runtime).toMatchObject({ messages: [], storedSessionId: 'stored', transcriptReleased: true })
+    expect($sessionStates.get().runtime).toEqual({ ...legacy, messages: [] })
   })
 })
 

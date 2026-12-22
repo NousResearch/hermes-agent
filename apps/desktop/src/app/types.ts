@@ -156,9 +156,6 @@ export interface ClientSessionState {
   transcriptAuthorityEpoch?: number
   transcriptProvenance?: PersistedDisplayTranscriptProvenance
   messages: ChatMessage[]
-  /** Memory pressure emptied `messages` while the chat stayed bound to its tab.
-   *  A tab that shows such a chat loads its history again. */
-  transcriptReleased?: true
   branch: string
   cwd: string
   model: string

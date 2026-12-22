@@ -1636,7 +1636,9 @@ def _build_skills_system_prompt_inner(
         try:
             atomic_json_write(_skills_prompt_snapshot_path(), {
                 "version": _SKILLS_SNAPSHOT_VERSION, "desc_limit": get_skill_desc_limit(),
-                "manifest": _build_skills_manifest(skills_dir),
+                # Use the same pre-scan versions as the LRU. A second walk could stamp
+                # a concurrent edit onto rows read before the change.
+                "manifest": manifest,
                 "skills": [entry for entry, _ in candidates],
             })
         except Exception as e:

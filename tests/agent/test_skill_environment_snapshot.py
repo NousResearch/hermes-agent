@@ -35,6 +35,26 @@ def test_cache_records_the_verdict_used_to_render(tmp_path, monkeypatch):
         pb.clear_skills_system_prompt_cache(clear_snapshot=True)
 
 
+def test_edit_while_scanning_does_not_stamp_old_conditions_as_current(tmp_path, monkeypatch):
+    pb, skills, _ = _setup(tmp_path, monkeypatch, "kanban")
+    _write_skill(skills, "guide", "environments: [kanban]\n")
+    parse = pb._parse_skill_file
+
+    def edit_after_read(path, *args):
+        row = parse(path, *args)
+        if path.parent.name == "guide" and row[1].get("environments"):
+            path.write_text(path.read_text(encoding="utf-8").replace("environments: [kanban]\n", ""), encoding="utf-8")
+        return row
+
+    monkeypatch.setattr(pb, "_parse_skill_file", edit_after_read)
+    try:
+        pb._build_skills_system_prompt_inner(skills, [], None, None, None)
+        pb.clear_skills_system_prompt_cache()
+        assert "- guide: " in pb._build_skills_system_prompt_inner(skills, [], None, None, None)
+    finally:
+        pb.clear_skills_system_prompt_cache(clear_snapshot=True)
+
+
 def _setup(tmp_path, monkeypatch, tag):
     from agent import prompt_builder as pb
 

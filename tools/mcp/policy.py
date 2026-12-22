@@ -45,6 +45,10 @@ class _RefusedRetry(str):
     pass
 
 
+class _UndeliverableRead(str):
+    """Error result of a call the server answered, whose content this client could not hand a script whole."""
+
+
 class _StdioChildExited(RuntimeError):
     def __init__(self, message: str, *, in_flight: bool):
         super().__init__(message)
@@ -351,7 +355,7 @@ def _result_is_error(result) -> bool:
 def _record_call_outcome(server_name: str, result) -> Any:
     if isinstance(result, _RefusedRetry):
         return result
-    if _result_is_error(result):
+    if not isinstance(result, _UndeliverableRead) and _result_is_error(result):
         _models._bump_server_error(server_name, application=True)
     else:
         _models._reset_server_error(server_name)

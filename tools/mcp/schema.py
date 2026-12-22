@@ -533,20 +533,27 @@ def _mcp_image_extension_for_mime_type(mime_type: str) -> str:
     return mimetypes.guess_extension(normalized) or ".png"
 
 
+class _UndeliveredContent(str):
+    """Inline marker standing in for block content this client dropped (too large, undecodable, not
+    cacheable). The model reads it as text; a script read must not take it for the data."""
+
+
 def _decode_block_b64(data, what: str, label: str, *, cap_what: Optional[str] = None,
                       cap_suffix: str = "", decode_fail: str = "") -> tuple[Optional[bytes], str]:
     """Base64-decode one block payload: ``(bytes, "")`` or ``(None, inline_marker)``. With
     ``cap_what`` the payload is rejected on b64 length BEFORE decoding and on decoded size
     after. Decode failures warn and return ``decode_fail`` ("" = drop the block)."""
     if cap_what and len(data) > _MCP_RESOURCE_MAX_B64_CHARS:
-        return None, f"[MCP {cap_what} too large to cache: ~{len(data) * 3 // 4} bytes{cap_suffix}]"
+        return None, _UndeliveredContent(
+            f"[MCP {cap_what} too large to cache: ~{len(data) * 3 // 4} bytes{cap_suffix}]")
     try:
         raw_bytes = base64.b64decode(data)
     except (TypeError, ValueError) as exc:
         logger.warning("MCP %s decode failed (%s): %s", what, label, exc)
-        return None, decode_fail
+        return None, _UndeliveredContent(decode_fail)
     if cap_what and len(raw_bytes) > _MCP_RESOURCE_MAX_BYTES:
-        return None, f"[MCP {cap_what} too large to cache: {len(raw_bytes)} bytes{cap_suffix}]"
+        return None, _UndeliveredContent(
+            f"[MCP {cap_what} too large to cache: {len(raw_bytes)} bytes{cap_suffix}]")
     return raw_bytes, ""
 
 
@@ -560,10 +567,10 @@ def _write_block_cache(writer: str, what: str, skip_label: str, *args,
         return getattr(_base, writer)(*args, **kwargs), ""
     except ImportError:
         logger.debug("MCP %s caching skipped — gateway.platforms.base unavailable", skip_label)
-        return None, unavailable
+        return None, _UndeliveredContent(unavailable)
     except Exception as exc:
         logger.warning("MCP %s cache failed: %s", what, exc)
-        return None, failed
+        return None, _UndeliveredContent(failed)
 
 
 _WAV_MIME_EXT = {"audio/wav": ".wav", "audio/x-wav": ".wav", "audio/wave": ".wav"}
@@ -778,5 +785,6 @@ def _render_mcp_resource_block(block, server_name: str = "") -> str:
     if path is None:
         return err
     if not to_agent_visible_cache_path(path, host_spill=True):
-        return f"[MCP resource received ({kind}, {len(raw_bytes)} bytes); file unavailable in this sandbox]"
+        return _UndeliveredContent(
+            f"[MCP resource received ({kind}, {len(raw_bytes)} bytes); file unavailable in this sandbox]")
     return f"[MCP resource saved to {path} ({kind}, {len(raw_bytes)} bytes) — read it with read_file or terminal tools]"

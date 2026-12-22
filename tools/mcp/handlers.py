@@ -33,8 +33,8 @@ from tools.mcp.models import (
     _AdmissionLapsed, _call_admission, _caller_policy_key, _check_call_admission, _foreign_admission,
     _resolve_server_key, _server_key)
 from tools.mcp.schema import (
-    _MCP_HARD_RESULT_CAP_CHARS, _cache_mcp_audio_block, _cache_mcp_image_block, _mcp_result_with_native_images,
-    _render_mcp_dropped_block_notice, _render_mcp_resource_block, _strip_reserved_meta_keys,
+    _MCP_HARD_RESULT_CAP_CHARS, _UndeliveredContent, _cache_mcp_audio_block, _cache_mcp_image_block,
+    _mcp_result_with_native_images, _render_mcp_dropped_block_notice, _render_mcp_resource_block, _strip_reserved_meta_keys,
     _truncate_mcp_text_result)
 from tools.mcp.errors import (
     _TOOL_CALL_REJECTIONS, _TOOL_CALL_STATUSES, _auth_error_detail, _http_rejection_detail, _is_auth_error,
@@ -45,6 +45,7 @@ from tools.mcp.policy import (
     RetrySafety,
     _RefusedRetry,
     _StdioChildExited,
+    _UndeliverableRead,
     _check_circuit_breaker,
     _never_reached_server,
     _record_call_outcome,
@@ -619,16 +620,18 @@ def _error_result_text(result) -> str:
     return "".join(strip_unicode_tags(str(t)) for t in texts if t)
 
 
-def _render_content_blocks(result, server_name: str) -> tuple[str, int, list[str]]:
+def _render_content_blocks(result, server_name: str) -> tuple[str, int, list[str], list[str]]:
     """Text passes through; image/audio blocks are cached (MEDIA: tags); resource blocks are
     materialized rather than silently dropped; unsupported blocks become an inline drop notice
-    (kimi-code#3227). Returns ``(text, usable_parts, image_paths)``: ``usable_parts`` counts REAL
+    (kimi-code#3227). Returns ``(text, usable_parts, image_paths, undelivered)``: ``usable_parts`` counts REAL
     rendered blocks (whitespace-only text and drop notices excluded) for the structuredContent
     arbitration; ``image_paths`` are the files THIS call's image blocks were cached to — never
-    parsed back out of the text, where a server-written ``MEDIA:`` line could name any local file."""
+    parsed back out of the text, where a server-written ``MEDIA:`` line could name any local file;
+    ``undelivered`` describes each block whose content did not make it into the text or a file."""
     parts: list[str] = []
     usable_parts = 0
     image_paths: list[str] = []
+    undelivered: list[str] = []
     for block in (result.content or []):
         if getattr(block, "text", None):
             parts.append(strip_unicode_tags(block.text))
@@ -642,14 +645,19 @@ def _render_content_blocks(result, server_name: str) -> tuple[str, int, list[str
         if rendered:
             parts.append(rendered)
             usable_parts += 1
+            if isinstance(rendered, _UndeliveredContent):
+                undelivered.append(rendered)
             continue
         block_type = getattr(block, "type", None) or type(block).__name__
         if block_type in {"text", "resource", "audio", "image"}:
             logger.debug("MCP %s: content block type %r rendered empty", server_name, block_type)
+            if getattr(block, "data", None):  # media that was not decoded or cached: the model gets no marker
+                undelivered.append(f"[MCP {block_type} block could not be decoded or cached]")
         else:
             logger.warning("MCP %s: dropping unsupported content block type %r", server_name, block_type)
             parts.append(_render_mcp_dropped_block_notice(block, block_type))
-    return "\n".join(parts), usable_parts, image_paths
+            undelivered.append(parts[-1])
+    return "\n".join(parts), usable_parts, image_paths, undelivered
 
 
 def _structured_json_len(structured) -> int:
@@ -668,14 +676,19 @@ def _capped_structured_content(structured):
     return _truncate_mcp_text_result(json.dumps(structured, ensure_ascii=False, default=str))
 
 
-def _script_read_too_large(text: str, structured) -> Optional[str]:
-    """A script read gets ``structuredContent`` when the tool sent one, else the text. The model's
-    head+tail cap would hand it a cut value as a success, so over the cap the read fails instead."""
+def _script_read_failure(text: str, structured, undelivered: list[str]) -> Optional[str]:
+    """A script read gets the whole value or fails. It reads ``structuredContent`` when the tool sent one,
+    else the text; the model's view of either may be cut to the cap, or carry a marker where a block's
+    content was dropped, which a script would take for the data. None when the value is whole."""
     size = _structured_json_len(structured) if structured is not None else len(text)
-    if size <= _MCP_HARD_RESULT_CAP_CHARS:
-        return None
-    return tool_error(f"MCP tool result is too large for a script read ({size:,} characters; the limit is "
-                      f"{_MCP_HARD_RESULT_CAP_CHARS:,}). Ask the tool for less (filters, paging) and read again.")
+    if size > _MCP_HARD_RESULT_CAP_CHARS:
+        return _UndeliverableRead(tool_error(
+            f"MCP tool result is too large for a script read ({size:,} characters; the limit is "
+            f"{_MCP_HARD_RESULT_CAP_CHARS:,}). Ask the tool for less (filters, paging) and read again."))
+    if structured is None and undelivered:
+        return _UndeliverableRead(tool_error(_sanitize_error(
+            f"MCP tool result is incomplete, so the script read failed: {undelivered[0]}")))
+    return None
 
 
 def _content_dual_emits_structured(result, structured) -> bool:
@@ -743,9 +756,9 @@ def _render_call_tool_result(result, server_name: str, image_paths: Optional[lis
     would reach the model twice (kimi-code#3234). ``keep_structured`` (a script's read-only call, which
     reads the data rather than showing it to a model) keeps it as sent, the SDK's ``{"result": v}``
     wrapper included, even on the registry's ``for_model`` path: next to other text the copy is not a
-    usable value on its own, and never cut: over the hard cap a script read fails rather than getting a
-    head+tail value. Any other usable text — a status line, a prose
-    summary, a reorganised rendering — keeps ``structuredContent`` alongside it (#115430): the
+    usable value on its own, and never cut: a script read whose value is over the hard cap, or whose
+    text stands in for dropped content, fails instead (``_script_read_failure``).
+    Any other usable text — a status line, a prose summary, a reorganised rendering — keeps ``structuredContent`` alongside it (#115430): the
     earlier "content wins whenever it rendered anything" rule irreversibly lost servers whose
     data lived only in ``structuredContent``, while the residual duplicate for a faithful
     reorganisation costs only tokens, so data-preservation wins. No richness or size heuristic is
@@ -753,12 +766,12 @@ def _render_call_tool_result(result, server_name: str, image_paths: Optional[lis
     (structuredContent-only servers); ``_meta`` minus reserved keys is always surfaced."""
     if mcp_field(result, "is_error", "isError", False):
         return tool_error(_sanitize_error(_truncate_mcp_text_result(_error_result_text(result) or "MCP tool returned an error")))
-    text_result, usable_parts, cached_images = _render_content_blocks(result, server_name)
+    text_result, usable_parts, cached_images, undelivered = _render_content_blocks(result, server_name)
     if image_paths is not None:
         image_paths.extend(cached_images)
     structured = mcp_field(result, "structured_content", "structuredContent")
-    if keep_structured and (too_large := _script_read_too_large(text_result, structured)) is not None:
-        return too_large
+    if keep_structured and (failure := _script_read_failure(text_result, structured, undelivered)) is not None:
+        return failure
     text_result, structured = _truncate_mcp_text_result(text_result), _capped_structured_content(structured)
     meta = _strip_reserved_meta_keys(mcp_field(result, "meta", "meta"))
     if structured is not None and usable_parts > 0:

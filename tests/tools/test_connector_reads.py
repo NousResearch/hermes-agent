@@ -533,6 +533,84 @@ def test_mcp_script_read_over_the_cap_fails_instead_of_reading_a_cut_value(monke
     assert "error" not in model_view and len(json.dumps(model_view)) < len(_BIG) + 1000
 
 
+def _embedded(blob: str):
+    from mcp.types import BlobResourceContents, EmbeddedResource
+
+    return EmbeddedResource(type="resource", resource=BlobResourceContents(
+        uri="file:///a.bin", mimeType="application/octet-stream", blob=blob))
+
+
+def _media(kind: str, data: str):
+    from mcp.types import AudioContent, ImageContent
+
+    return (AudioContent(type="audio", data=data, mimeType="audio/wav") if kind == "audio"
+            else ImageContent(type="image", data=data, mimeType="image/png"))
+
+
+# Blocks whose content the client drops, with the resource cap lowered to 8 bytes.
+_DROPPED = {
+    "resource-too-large": lambda: _embedded("QUJD" * 100),
+    "resource-just-over": lambda: _embedded("QUJDREVGR0hJ"),  # 9 bytes: caught after decoding
+    "resource-undecodable": lambda: _embedded("A"),
+    "audio-too-large": lambda: _media("audio", "QUJD" * 100),
+    "image-undecodable": lambda: _media("image", "A"),
+}
+
+
+@pytest.mark.parametrize("case", list(_DROPPED))
+def test_mcp_script_read_fails_when_a_blocks_content_was_dropped(monkeypatch, case):
+    """The model reads a marker (or nothing) where a block's content was dropped; a script would take that
+    for the data. Its read fails, unless ``structuredContent`` carries the data. Ordinary calls still succeed."""
+    from mcp.types import CallToolResult, TextContent
+
+    from tools.mcp import schema
+
+    monkeypatch.setattr(schema, "_MCP_RESOURCE_MAX_BYTES", 8)
+    monkeypatch.setattr(schema, "_MCP_RESOURCE_MAX_B64_CHARS", 14)
+    content = [TextContent(type="text", text="1 file"), _DROPPED[case]()]
+    request = ReadRequest(app="inbox", tool="find_items", mcp=True)
+
+    handler = _real_mcp_handler(monkeypatch, CallToolResult(content=content), True)
+    with pytest.raises(ConnectorReadError) as raised:
+        connector_read(request)
+    assert raised.value.failure is Failure.failed and "incomplete" in str(raised.value)
+    model_view = json.loads(handler({}))
+    assert "error" not in model_view and model_view["result"].startswith("1 file")
+
+    _real_mcp_handler(monkeypatch, CallToolResult(content=content, structuredContent=_ITEMS), True)
+    assert connector_read(request) == {"response": _ITEMS}
+
+
+@pytest.mark.parametrize("case", ["too-large", "dropped"])
+def test_undeliverable_script_reads_never_pause_the_server(monkeypatch, case):
+    """The server answered: a result this client cannot hand a script whole is no server failure, so it
+    clears earlier strikes like any answer. An error the tool itself returned still counts."""
+    from mcp.types import CallToolResult, TextContent
+
+    from tools.mcp import models
+
+    content = [TextContent(type="text", text=_BIG)] if case == "too-large" else [_embedded("A")]
+    check_breaker = handlers._check_circuit_breaker
+    handler = _real_mcp_handler(monkeypatch, CallToolResult(content=content), True)
+    monkeypatch.setattr(handlers, "_check_circuit_breaker", check_breaker)
+    models._reset_server_error("inbox")
+    try:
+        models._bump_server_error("inbox")
+        for _ in range(models._CIRCUIT_BREAKER_THRESHOLD + 1):
+            with pytest.raises(ConnectorReadError, match="too large|incomplete"):
+                connector_read(ReadRequest(app="inbox", tool="find_items", mcp=True))
+        assert "error" not in json.loads(handler({}))  # an ordinary call on the same server still runs
+
+        _real_mcp_handler(monkeypatch, CallToolResult(
+            content=[TextContent(type="text", text="boom")], isError=True), True)
+        for _ in range(models._CIRCUIT_BREAKER_THRESHOLD):
+            with pytest.raises(ConnectorReadError, match="boom"):
+                connector_read(ReadRequest(app="inbox", tool="find_items", mcp=True))
+        assert check_breaker("inbox") is not None
+    finally:
+        models._reset_server_error("inbox")
+
+
 def _real_mcp_handler(monkeypatch, reply, native_images: bool):
     """The real MCP tool handler for ``inbox``/``find_items`` answering ``reply``, routed through
     ``_dispatch``; returns the handler for a direct (model-path) call."""

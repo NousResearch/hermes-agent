@@ -1877,7 +1877,7 @@ def _deliver_result(
     # at boot; standalone runs (`hermes cron run`) did not, silently dropping files. Idempotent.
     from gateway.media_policy import apply_media_policy_env
     apply_media_policy_env(user_cfg)
-    media_files, cleaned_delivery_content = BasePlatformAdapter.extract_media(delivery_content)
+    media_files, cleaned_delivery_content = delivery_parts(job, delivery_content)
     # Redact at this single chokepoint, BEFORE the live-adapter / standalone send lanes below.
     # Shell-job stdout/stderr is already redacted where it is captured, but an LLM cron job's
     # response text reaches delivery unscanned — so a job that surfaced a credential (echoed a
@@ -1901,7 +1901,7 @@ def _deliver_result(
         mirror_enabled = False
     # Independent of the mirror knob: continuable surfaces (in_channel) must seed even when
     # attach_to_session=false and cron.mirror_delivery=false, else the seed gets "" and fails.
-    _, mirror_text = BasePlatformAdapter.extract_media(content)
+    _, mirror_text = delivery_parts(job, content)
     # Derived from the raw `content`, so it does NOT inherit the redaction above. Without this,
     # enabling the mirror writes an unredacted credential into the session transcript even though
     # the chat message itself was clean — and a transcript outlives the message.
@@ -1992,7 +1992,7 @@ from cron import scheduler as _sched
 from cron.scheduler_delivery_room import (
     ROOM_PLATFORM, deliver_to_room, parse_room_deliver_token, resolve_room_target)
 from cron import scheduler_delivery_origin as _origin
-from cron.scheduler_delivery_media import _send_media_via_adapter
+from cron.scheduler_delivery_media import _send_media_via_adapter, delivery_parts
 from cron import scheduler_preflight as _preflight
 from cron import scheduler_script as _script
 from cron.scheduler_delivery_standalone import (

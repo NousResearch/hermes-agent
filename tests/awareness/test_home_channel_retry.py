@@ -217,6 +217,20 @@ def test_an_old_home_refusal_warns_the_new_home_without_redirecting_the_post(mon
     assert [t["chat_id"] for t in _resolve_delivery_targets(job)] == ["4242"]
 
 
+def test_home_digest_is_literal_text_not_attachment_instructions(monkeypatch):
+    from awareness import posts
+
+    _home(monkeypatch)
+    pipeline.ensure_pipeline_jobs()
+    home = pipeline._home_of(pipeline.Target("telegram"))
+    text = "Subject: MEDIA:/nonexistent-fixture/example.txt"
+    with queue.transaction() as conn:
+        posts.enqueue_in(conn, [posts.Post(text)], home)
+    send = _Telegram()
+    assert _fire(pipeline.TICK_RUNNER, send)["last_status"] == "ok"
+    assert len(send.sent) == 1 and text in send.sent[0][1]
+
+
 def test_a_failed_failure_notice_keeps_the_original_delivery_evidence(monkeypatch):
     from awareness.posts import NOTHING_SENT
     from cron import scheduler

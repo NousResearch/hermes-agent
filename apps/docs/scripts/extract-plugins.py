@@ -21,6 +21,8 @@ Outputs (both under apps/docs/public/api/, CDN-served at /docs/api/):
   schema; installed Hermes clients fetch this for live catalog refresh
   (``hermes_cli.plugin_catalog.LIVE_CATALOG_URLS``) so new entries and removals reach them without
   updating. Emitting it here means the docs deploy IS the publish step — no second pipeline.
+  A renamed entry is published once more under each former name (``alias_of``: the entry's name):
+  released versions look an install record's name up exactly and would otherwise stop updating it.
 """
 
 from __future__ import annotations
@@ -39,6 +41,7 @@ from urllib.parse import urlsplit
 REPO_ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO_ROOT))
 import hermes_yaml as yaml
+from hermes_cli.plugin_naming import parse_catalog_aliases
 
 DEFAULT_CATALOG_DIR = REPO_ROOT / "plugin-catalog"
 DEFAULT_OUTPUT_DIR = REPO_ROOT / "apps" / "docs" / "public" / "api"
@@ -204,6 +207,30 @@ def load_git_dates(catalog_dir: Path) -> dict[str, dict[str, str]]:
     return dates
 
 
+def former_names(entries: list[dict], names: dict[str, list[str]]) -> dict[str, str]:
+    """``{former name: current name}`` over *names* (entry name -> its ``aliases``). A name that is an entry's own,
+    or that two entries claim, is left out with a message: it could answer for the wrong plugin."""
+    current = {str(entry["name"]) for entry in entries}
+    claims: dict[str, list[str]] = {}
+    for name, aliases in names.items():
+        for alias in aliases:
+            claims.setdefault(alias, []).append(name)
+    owners: dict[str, str] = {}
+    for alias, claimants in claims.items():
+        if alias in current or len(claimants) > 1:
+            _log(f"alias {alias!r} of {', '.join(claimants)} is another entry's name or alias: not published")
+        else:
+            owners[alias] = claimants[0]
+    return owners
+
+
+def _aliases(raw: dict, file_name: str) -> list[str]:
+    names, findings = parse_catalog_aliases(raw, where=file_name)
+    for finding in findings:
+        _log(finding.message)
+    return list(names)
+
+
 def load_catalog_entries(catalog_dir: Path, stars: dict[str, int] | None = None,
                          dates: dict[str, dict[str, str]] | None = None) -> list[dict]:
     """Parse all ``*.yaml`` files (except removed.yaml) into page entries.
@@ -280,10 +307,16 @@ def load_catalog_entries(catalog_dir: Path, stars: dict[str, int] | None = None,
             "stars": _repo_stars(repo, stars),
             "addedAt": dates.get(path.name, {}).get("addedAt"),
             "updatedAt": dates.get(path.name, {}).get("updatedAt"),
+            "aliases": _aliases(raw, path.name),
         })
 
     # Most-starred first (unknown = 0), then name so the order is stable; tier does not rank.
     entries.sort(key=lambda e: (-(e["stars"] or 0), e["name"]))
+    owners = former_names(entries, {e["name"]: e["aliases"] for e in entries})
+    for entry in entries:
+        aliases = [alias for alias in entry.pop("aliases") if owners.get(alias) == entry["name"]]
+        if aliases:
+            entry["aliases"] = aliases
     return entries
 
 
@@ -314,7 +347,8 @@ def count_removed(catalog_dir: Path) -> int:
 
 
 def load_raw_entries(catalog_dir: Path) -> list[dict]:
-    """Raw entry mappings (loader schema, snake_case) for ``plugin-catalog.json``; the client re-validates."""
+    """Raw entry mappings (loader schema, snake_case) for ``plugin-catalog.json``, then one row per former name of
+    a renamed entry; the client re-validates."""
     entries: list[dict] = []
     if not catalog_dir.is_dir():
         return entries
@@ -327,7 +361,18 @@ def load_raw_entries(catalog_dir: Path) -> list[dict]:
             continue
         if isinstance(raw, dict) and raw.get("name") and raw.get("repo") and raw.get("sha"):
             entries.append(raw)
-    return entries
+    by_name = {str(raw["name"]): raw for raw in entries}
+    owners = former_names(entries, {name: _aliases(raw, name) for name, raw in by_name.items()})
+    return entries + [_alias_row(by_name[name], alias) for alias, name in owners.items()]
+
+
+def _alias_row(raw: dict, alias: str) -> dict:
+    """*raw* once more under its former name *alias*, for releases that look a name up exactly. ``default`` and
+    ``onboarding`` are written out: a reader fills a missing one from its own copy of the entry of that name."""
+    row = {key: value for key, value in raw.items() if key != "aliases"}
+    description = f"Now listed as '{raw['name']}'. {str(raw.get('description') or '').strip()}".strip()
+    return {**row, "name": alias, "alias_of": raw["name"], "description": description,
+            "default": False, "onboarding": False}
 
 
 def load_featured(curation_file: Path | None = None) -> list[str]:
@@ -354,9 +399,10 @@ def main(catalog_dir: Path = DEFAULT_CATALOG_DIR, output_dir: Path = DEFAULT_OUT
     entries = load_catalog_entries(catalog_dir, stars, load_git_dates(catalog_dir))
     featured = load_featured()
     for entry in entries:
-        # 1-based curated hero rank; the site and the app rotate through these.
-        if entry["name"] in featured:
-            entry["featured"] = featured.index(entry["name"]) + 1
+        # 1-based curated hero rank; the site and the app rotate through these. A pick may be a former name.
+        ranks = [featured.index(name) + 1 for name in (entry["name"], *entry.get("aliases", ())) if name in featured]
+        if ranks:
+            entry["featured"] = min(ranks)
     removed_count = count_removed(catalog_dir)
 
     by_tier = Counter(e["tier"] for e in entries)

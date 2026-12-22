@@ -332,3 +332,32 @@ def test_git_dates_are_null_outside_a_repository(mod, tmp_path):
     assert mod.load_git_dates(catalog) == {}
     entries = mod.load_catalog_entries(catalog)
     assert entries[0]["addedAt"] is None and entries[0]["updatedAt"] is None
+
+
+def test_a_renamed_entry_is_published_once_more_under_each_former_name(mod, tmp_path, monkeypatch):
+    """Released Hermes versions look an install record's name up exactly and take the first row that has it."""
+    catalog = tmp_path / "plugin-catalog"
+    catalog.mkdir()
+    _write_entry(catalog, "new", aliases=["old", "older"], description="Does things.", onboarding=True, subdir="new")
+    _write_entry(catalog, "plain")
+    _write_entry(catalog, "claims-plain", aliases=["plain", "shared"])
+    _write_entry(catalog, "claims-shared", aliases=["shared"])
+    monkeypatch.setattr(mod, "load_featured", lambda: ["old", "plain"])
+    out = tmp_path / "api"
+    assert mod.main(catalog_dir=catalog, output_dir=out) == 0
+
+    live = json.loads((out / "plugin-catalog.json").read_text(encoding="utf-8"))["entries"]
+    names = [row["name"] for row in live]
+    assert sorted(names) == ["claims-plain", "claims-shared", "new", "old", "older", "plain"]
+    rows = {row["name"]: row for row in live}
+    new = rows["new"]
+    for alias in ("old", "older"):
+        assert rows[alias] == {**{k: v for k, v in new.items() if k != "aliases"}, "name": alias, "alias_of": "new",
+                               "description": "Now listed as 'new'. Does things.", "default": False, "onboarding": False}
+    assert "alias_of" not in rows["plain"]
+
+    page = {row["name"]: row for row in json.loads((out / "plugins.json").read_text(encoding="utf-8"))}
+    assert set(page) == {"claims-plain", "claims-shared", "new", "plain"}
+    assert json.loads((out / "plugins-meta.json").read_text(encoding="utf-8"))["total"] == 4
+    assert page["new"]["aliases"] == ["old", "older"] and page["new"]["featured"] == 1
+    assert page["plain"]["featured"] == 2 and not any("aliases" in page[n] for n in ("claims-plain", "claims-shared", "plain"))

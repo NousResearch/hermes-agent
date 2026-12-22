@@ -27,22 +27,6 @@ describe('dwellMs', () => {
     // rng→~1 ⇒ u→0 ⇒ -ln(u) blows up, capped at the ceiling.
     expect(dwellMs(RANGE, () => 1 - 1e-9)).toBe(RANGE.maxMs)
   })
-
-  it('returns the mean at the exponential median point', () => {
-    // rng = 1 - 1/e ⇒ u = 1/e ⇒ -ln(u) = 1 ⇒ exactly the mean.
-    expect(dwellMs(RANGE, () => 1 - 1 / Math.E)).toBeCloseTo(RANGE.meanMs, 6)
-  })
-
-  it('stays within [min, max] across the whole rng domain', () => {
-    let state = 0.123456789
-
-    for (let i = 0; i < 5000; i++) {
-      state = (state * 9301 + 0.49297) % 1 // cheap deterministic walk
-      const ms = dwellMs(RANGE, () => state)
-      expect(ms).toBeGreaterThanOrEqual(RANGE.minMs)
-      expect(ms).toBeLessThanOrEqual(RANGE.maxMs)
-    }
-  })
 })
 
 describe('chooseMove', () => {

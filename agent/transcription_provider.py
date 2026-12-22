@@ -1,7 +1,7 @@
 """Transcription Provider ABC — pluggable speech-to-text backends.
 
 Providers register via :meth:`PluginContext.register_transcription_provider`; the one named
-by ``stt.provider`` services :func:`tools.transcription_tools.transcribe_audio` **when that
+by ``stt.provider`` services :func:`speech.transcription.transcriber.transcribe_audio` **when that
 name is not a built-in** (built-ins always win; ``HERMES_LOCAL_STT_COMMAND`` stays on the
 built-in ``local_command`` path). :meth:`TranscriptionProvider.transcribe` envelope:
 ``success`` bool, ``transcript`` str (empty on failure), ``provider`` str, ``error`` str
@@ -21,6 +21,11 @@ class TranscriptionProvider(CatalogProviderBase):
 
     Subclasses must implement :attr:`name` (rejected at registration if it
     collides with a built-in STT name) and :meth:`transcribe`.
+
+    ``is_available()`` answers both the picker's readiness (``hermes tools``, the desktop Voice
+    settings) and the dispatcher's gate, each inside the target profile's secret scope. Read
+    credentials with :func:`agent.secret_scope.get_secret`, never ``os.environ``: one process serves
+    several profiles and ``os.environ`` holds the launch profile's values.
     """
 
     @abc.abstractmethod

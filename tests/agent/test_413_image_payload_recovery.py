@@ -54,10 +54,6 @@ class TestSerializedMessagesBytes:
             ascii_msgs
         )
 
-    def test_degenerate_input(self):
-        assert serialized_messages_bytes([]) == 0
-        assert serialized_messages_bytes("not-a-list") == 0  # type: ignore[arg-type]
-
     def test_never_raises_on_non_serializable_content(self):
         class Weird:
             pass

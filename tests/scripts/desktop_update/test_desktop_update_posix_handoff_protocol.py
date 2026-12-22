@@ -495,8 +495,7 @@ def test_script_killed_before_the_delegate_line_appears_runs_no_update(tmp_path)
         script.kill(); script.wait()
         time.sleep(1.0)
         assert _calls(tmp_path) == [] or not any(c.startswith("update") for c in _calls(tmp_path))
-        assert all(not Path(f"/proc/{pid}").exists() or "Z" in Path(f"/proc/{pid}/stat").read_text(encoding="utf-8").split(") ")[1][:1]
-                   for pid in gate)
+        assert all(not _is_live_non_zombie(pid) for pid in gate)
         assert "delegate:" not in marker.read_text(encoding="utf-8-sig")
     finally:
         if lock_fd is not None:
@@ -532,7 +531,7 @@ def test_timed_out_probe_is_killed_with_its_whole_process_tree(tmp_path, perl):
     assert "rc=124" in out.stdout, out
     grandchild = int(pidfile.read_text(encoding="utf-8-sig"))
     time.sleep(0.2)
-    assert not Path(f"/proc/{grandchild}").exists() or Path(f"/proc/{grandchild}/stat").read_text(encoding="utf-8").split(") ")[1].startswith("Z")
+    assert not _is_live_non_zombie(grandchild)
 
 
 @pytest.mark.parametrize("locale", ["C", "C.UTF-8"])
@@ -564,6 +563,15 @@ def test_line_two_is_refreshed_only_while_the_claim_is_still_ours(tmp_path, proc
     marker.write_text(foreign, encoding="utf-8")
     subprocess.run(["bash", "-c", run + "marker_locked marker_refresh_locked"], check=True, timeout=30)
     assert marker.read_text(encoding="utf-8-sig") == foreign
+
+
+def _is_live_non_zombie(pid: int) -> bool:
+    """True while *pid* exists in /proc and is not a zombie; handles exit-during-read races."""
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
+    except (FileNotFoundError, ProcessLookupError):
+        return False
+    return not stat.rsplit(") ", 1)[1].startswith("Z")
 
 
 # ── old packaged Desktop after the orchestrator dies ────────────────────────
@@ -607,7 +615,7 @@ def test_old_desktop_stays_parked_after_the_orchestrator_is_killed_while_the_upd
             if phase == "delegate":
                 hold.touch()
                 deadline = time.monotonic() + 30
-                while Path(f"/proc/{delegate}").exists() and "Z" not in Path(f"/proc/{delegate}/stat").read_text(encoding="utf-8").rsplit(") ", 1)[1][:1]:
+                while _is_live_non_zombie(delegate):
                     assert time.monotonic() < deadline
                     time.sleep(0.05)
         probe = subprocess.run([bash, "-c", f"log() {{ :; }}; MARKER=/dev/null INSTALL_ROOT={shlex.quote(str(install))}; "

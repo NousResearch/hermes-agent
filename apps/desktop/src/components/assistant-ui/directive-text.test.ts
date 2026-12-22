@@ -3,6 +3,18 @@ import { describe, expect, it } from 'vitest'
 import { formatRefValue, hermesDirectiveFormatter } from './directive-text'
 
 describe('formatRefValue', () => {
+  it('distinguishes generated paths from prose and persisted image spellings', () => {
+    for (const name of ['notes!', 'notes,', 'notes.', 'notes;', 'notes?', 'notes?!']) {
+      for (const type of ['file', 'folder']) {
+        const token = hermesDirectiveFormatter.serialize({ type, id: name, label: name })
+        expect(hermesDirectiveFormatter.parse(token)).toMatchObject([{ type, id: name }])
+      }
+      expect(formatRefValue(name, 'image')).toBe(name)
+      expect(formatRefValue(name)).toBe(name)
+    }
+    expect(hermesDirectiveFormatter.parse('see @file:notes.')[1]).toMatchObject({ id: 'notes' })
+  })
+
   it('leaves simple paths untouched', () => {
     expect(formatRefValue('src/index.ts')).toBe('src/index.ts')
     expect(formatRefValue('https://example.com/post')).toBe('https://example.com/post')

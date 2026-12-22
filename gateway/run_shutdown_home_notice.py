@@ -11,7 +11,7 @@ from __future__ import annotations
 import logging
 import time
 from contextlib import nullcontext
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 
 from agent.deadline import run_bounded_async
 
@@ -57,6 +57,12 @@ class GatewayHomeShutdownNoticeMixin:
     _home_shutdown_notice: Optional[str] = None
     _home_notice_loop_checked: bool = False  # this stop was linked into the notice chain
     _shutdown_notice_deadline: Optional[float] = None  # monotonic; set by this stop's first notice
+
+    if TYPE_CHECKING:  # provided by GatewayShutdownMixin
+        @staticmethod
+        async def _send_notice_logged(
+            adapter, chat_id: str, msg: str, platform_str: str, fail_fmt: str, raise_fmt: Optional[str] = None, **kw
+        ) -> bool: ...
 
     async def _send_shutdown_notice(
         self, adapter, chat_id: str, msg: str, kind: str, platform_str: str, **send_kwargs

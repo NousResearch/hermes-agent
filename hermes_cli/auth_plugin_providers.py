@@ -29,7 +29,7 @@ logger = logging.getLogger(__name__)
 # ``openrouter not in PROVIDER_REGISTRY``.
 _REGISTRY_PLUGIN_SKIP = frozenset({"kimi-coding", "kimi-coding-cn", "zai", "openrouter", "custom"})
 
-PLUGIN_AUTH_ACTIONS = ("add", "status", "logout", "refresh")
+PLUGIN_AUTH_ACTIONS = ("add", "status", "logout", "disconnect", "refresh")
 
 # Names whose PROVIDER_REGISTRY row came from a plugin profile (not the built-in rows). Only these
 # can be "OAuth-shaped with nobody to log them in": a bundled OAuth provider (nous, openai-codex …)
@@ -81,7 +81,8 @@ class HomeScopedRegistry(dict):
         if not self._sync_pending or getattr(_SYNCING, "active", False):
             return
         import providers
-        if getattr(providers, "_discovering", False):
+        discovery_active = getattr(providers, "_discovery_active", None)
+        if discovery_active is not None and discovery_active():
             return
         _SYNCING.active = True  # the sync reads the registry
         try:
@@ -277,6 +278,7 @@ def sync_plugin_provider_registry() -> int:
     except Exception:
         return 0
     added = 0
+    pending: list[Any] = []
     for pp in profiles:
         if pp.name in PROVIDER_REGISTRY:
             # Only rows core wrote (built-in or mirrored) — a row the plugin injected itself is its
@@ -288,8 +290,16 @@ def sync_plugin_provider_registry() -> int:
                     override_registry_row(row, pp)
                 mirror_aliases(row, pp)
             continue
-        register_plugin_provider(pp)
-        added += pp.name in PROVIDER_REGISTRY
+        pending.append(pp)
+    while pending:
+        # Rows whose ``registry_after`` anchor belongs to a still-pending profile wait for it so
+        # merged plugins keep the same registry order as separate directories.
+        pending_keys = {k for pp in pending for k in (pp.name, *pp.aliases)}
+        ready = [pp for pp in pending if not pp.registry_after or pp.registry_after not in pending_keys] or pending
+        for pp in ready:
+            register_plugin_provider(pp)
+            added += pp.name in PROVIDER_REGISTRY
+        pending = [pp for pp in pending if pp not in ready]
     return added
 
 
@@ -312,6 +322,12 @@ def registry_lookup(provider_id: str) -> Optional[Any]:
         sync_plugin_provider_registry()
         pconfig = PROVIDER_REGISTRY.get(provider_id)
     return pconfig
+
+
+def pool_is_per_profile(provider_id: str) -> bool:
+    """An agent CLI's logins (``external_process``) belong to one profile: a named profile never reads them through
+    the root ``auth.json`` fallback, or the root's login would beat the profile's own (and its isolation setting)."""
+    return getattr(registry_lookup(provider_id), "auth_type", "") == "external_process"
 
 
 def plugin_profile(provider: str) -> Optional[Any]:
@@ -401,19 +417,39 @@ def get_plugin_oauth_auth_status(provider_id: str) -> dict[str, Any]:
     """Status for an OAuth-shaped PLUGIN provider, read from the credential pool its ``auth_handler`` fills.
 
     ``configured`` = the profile is registered; ``logged_in`` = a pool row carries a live token;
-    ``needs_refresh`` = every token is expired but refresh material (and a ``refresh_credential`` hook)
-    exists. Bundled OAuth providers keep their bespoke builders (``_BESPOKE_STATUS_FUNCTIONS``) — this
+    ``needs_refresh`` = every token is expired but a non-DEAD row still carries refresh material (and
+    a ``refresh_credential`` hook exists); a DEAD (revoked / relogin-required) row never counts. Bundled OAuth providers keep their bespoke builders (``_BESPOKE_STATUS_FUNCTIONS``) — this
     one is gated on the plugin-mirrored set so their status bytes never change.
     """
     if provider_id not in PLUGIN_MIRRORED_PROVIDERS:
         return {"logged_in": False}
-    from agent.credential_pool import load_pool
+    from agent.credential_pool import STATUS_DEAD, load_pool
 
     entries = [e for e in load_pool(provider_id).entries() if (e.access_token or e.agent_key or "").strip()]
     live = [e for e in entries if not _pool_entry_expired(e)]
-    refreshable = [e for e in entries if e.refresh_token] if not live and plugin_refresh_hook(provider_id) else []
+    refreshable = ([e for e in entries if e.refresh_token and e.last_status != STATUS_DEAD]
+                   if not live and plugin_refresh_hook(provider_id) else [])
     return {
         "configured": True, "provider": provider_id, "logged_in": bool(live),
         "needs_refresh": bool(refreshable), "accounts": len(entries),
         "base_url": next((e.base_url for e in live + refreshable if e.base_url), "") or "",
         "hint": "" if live else f"Run `hermes auth add {provider_id}` to sign in."}
+
+
+def disconnect_refusal(outcome: dict[str, Any], provider_name: str) -> Optional[tuple[str, str]]:
+    """Judge a provider profile's ``disconnect_account`` result: None when it removed credentials,
+    else ``(kind, message)``. Shared by the CLI and the web router so both refuse the same results.
+
+    ``kind`` is ``"inherited_from_default"`` (the profile only reads the default profile's sign-in,
+    so there is nothing of its own to remove) or ``"nothing_removed"`` (no account or pool row went).
+    """
+    if outcome.get("inherited_from_default"):
+        return ("inherited_from_default", f"{provider_name} sign-in is inherited from the default profile. "
+                "Switch to the default profile to sign out or disconnect it.")
+    try:
+        removed_rows = int(outcome.get("removed_pool_entries") or 0)
+    except (TypeError, ValueError):
+        removed_rows = 0
+    if not outcome.get("removed_subs") and removed_rows <= 0:
+        return ("nothing_removed", f"No stored credentials were removed for {provider_name}.")
+    return None

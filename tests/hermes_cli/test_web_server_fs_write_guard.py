@@ -5,6 +5,7 @@ write any resolvable path: a credential store read-text refuses, a file outside 
 managed-files root, or ``~/.ssh/authorized_keys``.
 """
 
+import base64
 import os
 
 import pytest
@@ -54,19 +55,6 @@ def test_write_text_refuses_the_files_read_text_refuses(client, tmp_path, relati
     assert not [p for p in existing.parent.iterdir() if p.name != existing.name]  # no staged temp left
 
 
-@pytest.mark.platforms("posix")
-def test_write_text_judges_a_link_by_the_file_it_names(client, tmp_path):
-    store = tmp_path / "home" / "auth.json"
-    store.parent.mkdir()
-    store.write_text("{}")
-    link = tmp_path / "notes.md"
-    link.symlink_to(store)
-
-    assert _save(client, link).status_code == 403
-    assert store.read_text() == "{}"
-    assert link.is_symlink()
-
-
 def test_write_text_refuses_the_agents_write_denied_credentials(client, tmp_path, monkeypatch):
     home = tmp_path / "user"
     (home / ".ssh").mkdir(parents=True)
@@ -104,8 +92,8 @@ def test_write_text_never_hands_a_credential_path_to_the_ssh_workspace(client, m
         _remote_home = "/home/dev"
 
         def execute(self, command, **_kwargs):
-            sent.append(command)
-            return {"returncode": 0, "output": ""}
+            sent.append(command)  # the parent directory resolves to itself; the write succeeds
+            return {"returncode": 0, "output": "__HERMES_FS_TARGET__:" + base64.b64encode(b"/srv/app").decode()}
 
     monkeypatch.setattr(file_routes, "_fs_backend", lambda profile=None: SshWorkspaceFs(SshMachine()))
 
@@ -127,7 +115,41 @@ def test_write_text_never_hands_a_credential_path_to_the_ssh_workspace(client, m
     assert sent == []
     saved = _save(client, "/srv/app/README.md ", profile="remote-dev")
     assert (saved.status_code, saved.json()["path"]) == (200, "/srv/app/README.md")
-    assert len(sent) == 1
+    assert len(sent) == 2
+
+
+@pytest.mark.platforms("posix")
+def test_ssh_write_text_judges_the_destination_its_parent_directory_resolves_to(client, tmp_path, monkeypatch):
+    """``mv`` follows a symlinked parent directory, so a save through ``tokens -> .hermes/mcp-tokens``
+    is judged (and written) where it lands: refused with the token file untouched, while an
+    ordinary save through the same machine still lands."""
+    import subprocess
+
+    tokens = tmp_path / "home" / ".hermes" / "mcp-tokens"
+    tokens.mkdir(parents=True)
+    token = tokens / "github.json"
+    token.write_text("token")
+    app = tmp_path / "srv" / "app"
+    app.mkdir(parents=True)
+    (app / "tokens").symlink_to(tokens)
+
+    class LocalShell:
+        cwd = str(app)
+        timeout = 10
+        _remote_home = str(tmp_path / "home")
+
+        def execute(self, command, *, stdin_data=None, **_kwargs):
+            proc = subprocess.run(["sh", "-c", command], input=stdin_data, capture_output=True, text=True, check=False)
+            return {"output": proc.stdout + proc.stderr, "returncode": proc.returncode}
+
+    monkeypatch.setattr(file_routes, "_fs_backend", lambda profile=None: SshWorkspaceFs(LocalShell()))
+
+    refused = _save(client, app / "tokens" / "github.json")
+    saved = _save(client, app / "notes.md", "notes")
+
+    assert refused.status_code == 403, refused.text
+    assert (token.read_text(), os.listdir(tokens)) == ("token", ["github.json"])
+    assert (saved.status_code, (app / "notes.md").read_text()) == (200, "notes"), saved.text
 
 
 def test_write_text_still_saves_an_ordinary_file(client, tmp_path):

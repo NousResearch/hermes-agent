@@ -10,7 +10,7 @@ Driven through the production listener builder (real uvicorn, real ``handle_ws``
 sockets: the frozen client completes the upgrade and never reads again. The healthy one reads
 slowly through one reply far larger than every buffer (writing stays paused for many guard
 windows while it drains), then idles well past the guard and still gets its ``gateway.ping``
-answered.
+answered. A third reads so slowly that only the kernel's send queue moves; it stays connected.
 """
 
 import base64
@@ -36,6 +36,7 @@ STREAM_BYTES = 8 * 1024 * 1024
 FRAME_PAYLOAD = "x" * 65536
 BIG_REPLY_BYTES = 12 * 1024 * 1024
 READ_CHUNK, READ_PACE_S = 128 * 1024, 0.1  # ~1.3 MB/s: the big reply takes several guard windows
+CRAWL_CHUNK, CRAWL_PACE_S = 64 * 1024, 0.5  # ~128 KB/s: for several guard windows only the kernel queue moves
 
 
 class _Lines(logging.Handler):
@@ -74,18 +75,18 @@ def _masked_text(text: str) -> bytes:
 class _Reader(threading.Thread):
     """Reads every frame a healthy client is sent, as fast as it arrives."""
 
-    def __init__(self, sock: socket.socket, *, paced: bool = False):
+    def __init__(self, sock: socket.socket, *, chunk: int = 1 << 20, pace_s: float = 0.0):
         super().__init__(daemon=True)
         self.sock, self.buf, self.texts, self.received, self.eof = sock, b"", [], 0, False
-        self.paced = paced
+        self.chunk, self.pace_s = chunk, pace_s
 
     def run(self):
         self.sock.settimeout(0.2)
         while not self.eof:
             try:
-                data = self.sock.recv(READ_CHUNK if self.paced else 1 << 20)
-                if self.paced:
-                    time.sleep(READ_PACE_S)  # health: allow HX013 -- a slow reader's pace is the behaviour under test
+                data = self.sock.recv(self.chunk)
+                if self.pace_s:
+                    time.sleep(self.pace_s)  # health: allow HX013 -- a slow reader's pace is the behaviour under test
             except TimeoutError:
                 continue
             except OSError:
@@ -165,17 +166,21 @@ def _stream(transport, limit: int) -> None:
 
 def test_a_frozen_client_is_disconnected_and_an_idle_healthy_one_is_kept(listener):
     port, lines, clients = listener
-    frozen, healthy = _upgrade(port), _upgrade(port)
-    clients += [frozen, healthy]
-    reader = _Reader(healthy, paced=True)
+    frozen, healthy, crawling = _upgrade(port), _upgrade(port), _upgrade(port)
+    clients += [frozen, healthy, crawling]
+    reader = _Reader(healthy, chunk=READ_CHUNK, pace_s=READ_PACE_S)
+    crawler = _Reader(crawling, chunk=CRAWL_CHUNK, pace_s=CRAWL_PACE_S)
     reader.start()
+    crawler.start()
     frozen_peer, healthy_peer = (f"127.0.0.1:{c.getsockname()[1]}" for c in (frozen, healthy))
     frozen_t = wait_until(lambda: _transport_for(frozen.getsockname()[1]), what="the frozen peer's transport")
     healthy_t = wait_until(lambda: _transport_for(healthy.getsockname()[1]), what="the healthy peer's transport")
+    crawling_t = wait_until(lambda: _transport_for(crawling.getsockname()[1]), what="the crawling peer's transport")
 
     big_reply = {"jsonrpc": "2.0", "method": "event", "params": {"type": "probe.noise", "payload": "y" * BIG_REPLY_BYTES}}
     writers = [threading.Thread(target=_stream, args=(frozen_t, STREAM_BYTES), daemon=True),
-               threading.Thread(target=healthy_t.write, args=(big_reply,), daemon=True)]
+               threading.Thread(target=healthy_t.write, args=(big_reply,), daemon=True),
+               threading.Thread(target=crawling_t.write, args=(big_reply,), daemon=True)]
     for writer in writers:
         writer.start()
 
@@ -198,3 +203,7 @@ def test_a_frozen_client_is_disconnected_and_an_idle_healthy_one_is_kept(listene
                what="the idle healthy peer's ping reply", timeout=10)
     assert not reader.eof
     assert not any(line.startswith(f"ws closed peer={healthy_peer} ") for line in lines)
+    # A reader too slow to ever let the server hand the kernel more (it only drains the kernel's
+    # queue, many guard windows long by now) is still reading, so it is still connected.
+    assert crawler.received > 0 and not crawler.eof
+    assert not any(line.startswith(f"ws closed peer=127.0.0.1:{crawling.getsockname()[1]} ") for line in lines)

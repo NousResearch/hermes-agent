@@ -372,10 +372,12 @@ _STORED_COUNTERS = ("input_tokens", "output_tokens", "cache_read_tokens", "cache
 
 def _stored_stats(row: dict) -> dict:
     """A session row's cumulative counters in ``usage_stats``' shape. The row's ``input_tokens`` excludes cache
-    reads and writes, so the prompt total adds them back for the cache hit rate."""
+    reads and writes, so the prompt total adds them back (for the cache hit rate) and the total is prompt plus
+    output, as ``CanonicalUsage.total_tokens`` and the live agent's ``session_total_tokens`` count it."""
     counts = {key: int(row.get(key) or 0) for key in _STORED_COUNTERS}
-    return {**counts, "prompt_tokens": counts["input_tokens"] + counts["cache_read_tokens"] + counts["cache_write_tokens"],
-            "completion_tokens": counts["output_tokens"], "total_tokens": counts["input_tokens"] + counts["output_tokens"],
+    prompt = counts["input_tokens"] + counts["cache_read_tokens"] + counts["cache_write_tokens"]
+    return {**counts, "prompt_tokens": prompt,
+            "completion_tokens": counts["output_tokens"], "total_tokens": prompt + counts["output_tokens"],
             "api_calls": int(row.get("api_call_count") or 0), "model": row.get("model") or ""}
 
 

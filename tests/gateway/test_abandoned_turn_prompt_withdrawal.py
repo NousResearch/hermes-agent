@@ -90,6 +90,47 @@ def test_reply_right_after_abandonment_is_not_taken_by_the_old_turn():
     del clarify
 
 
+@pytest.mark.parametrize("late_start", [False, True])
+def test_abandoned_worker_cannot_replace_or_retire_next_turns_prompts(late_start):
+    from approval import clarify_gateway, gate
+    from gateway.config import Platform
+    from gateway.turn_context import TurnAbandoned
+    from tests.gateway.test_background_child_approval_after_turn import _Adapter, _turn
+
+    loop = asyncio.new_event_loop()
+    old = _turn(Platform.TELEGRAM, _Adapter("old"), loop)
+    old._ctx.session_key = SK
+    entries = []
+
+    def newer(data):
+        pass
+
+    def replace_owner():
+        old._ctx.abandoned.set()
+        gate.register_gateway_notify(SK, newer)
+        entries.append(_pending_approval())
+        clarify_gateway.register("new", SK, "Which?", None, authority={})
+
+    def run(message, **kwargs):
+        replace_owner()  # the next turn registered while this worker was winding down
+        return {"final_response": "late"}
+
+    agent = SimpleNamespace(run_conversation=run)
+    try:
+        if late_start:
+            replace_owner()
+            with pytest.raises(TurnAbandoned):
+                old._run_conversation_with_approval(agent, [], None, None, None)
+        else:
+            old._run_conversation_with_approval(agent, [], None, None, None)
+        assert gate._gateway_notify_cb(SK) is newer
+        assert not entries[0].event.is_set() and gate.has_blocking_approval(SK)
+        assert clarify_gateway.has_pending(SK)
+    finally:
+        gate.unregister_gateway_notify(SK)
+        loop.close()
+
+
 def test_session_grants_survive_the_withdrawal():
     from approval import gate
 

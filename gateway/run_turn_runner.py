@@ -1240,13 +1240,17 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         """Run the turn with the per-session gateway approval callback registered: dangerous-command
         approval blocks the agent thread (mirrors CLI input()); the callback bridges sync→async."""
         from gateway.run import _wrap_current_message_with_observed_context
-        from approval.gate import register_gateway_notify, unregister_gateway_notify
+        from approval import clarify_gateway, gate
         from approval.context import reset_current_session_key, set_current_session_key
         ctx = self._ctx
         session_key = ctx.session_key or ""
-        token = set_current_session_key(session_key)
         from gateway.run_turn_runner_approval_transport import approval_transport
-        register_gateway_notify(session_key, approval_transport(self))
+        notify = approval_transport(self)
+        with gate._lock:
+            if turn_abandoned(ctx):  # an older worker must not overwrite its successor
+                raise TurnAbandoned(session_key)
+            gate.register_gateway_notify(session_key, notify)
+        token = set_current_session_key(session_key)
         try:
             run_message = self._native_image_run_message()
             if (isinstance(run_message, str) and isinstance(persist_user_message_override, str)
@@ -1319,13 +1323,16 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 _settle_api_runtime_lock(agent, result, captured)
             return result
         finally:
-            unregister_gateway_notify(session_key)
-            # Cancel pending clarify entries so blocked agent threads don't hang past the end of the
-            # run (interrupt, completion, gateway shutdown). Idempotent.
-            with suppress(Exception):
-                from approval.clarify_gateway import clear_session
-                clear_session(session_key)
-            reset_current_session_key(token)
+            try:
+                # A replacement turn can start before this worker exits. Its callback and waits
+                # belong together: do not let registration interleave with either removal.
+                with gate._lock:
+                    if gate._gateway_notify_cbs.get(session_key) is notify:
+                        gate.unregister_gateway_notify(session_key)
+                        with suppress(Exception):
+                            clarify_gateway.clear_session(session_key)
+            finally:
+                reset_current_session_key(token)
 
     def _finish_stream_consumer(self, result, agent_history, stream_consumer):
         ctx = self._ctx

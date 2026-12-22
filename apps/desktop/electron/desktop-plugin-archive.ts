@@ -149,6 +149,10 @@ export async function downloadArchiveToTemp(url: string, sha: string, subdir: st
     return root
   } catch (err) {
     await fsp.rm(root, { recursive: true, force: true }).catch(() => undefined)
-    throw err
+
+    throw new PluginArchiveError(
+      'unavailable',
+      `Could not unpack the plugin on this computer: ${err instanceof Error ? err.message : String(err)}`
+    )
   }
 }

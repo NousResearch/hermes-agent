@@ -153,6 +153,27 @@ def test_an_install_from_before_a_rename_keeps_updating_under_the_name_it_record
 
 
 @pytest.mark.parametrize("typed", ["old-entry", "cat-plugin"])
+def test_a_forced_reinstall_after_a_rename_records_the_current_name(world, typed, monkeypatch):
+    state = world["state"]
+    state["name"] = "old-entry"
+    assert pc.dashboard_install_plugin("", force=False, enable=True, catalog_name="old-entry")["ok"] is True
+    target = world["plugins_dir"] / "cat-plugin"
+    state.update(name="cat-plugin", aliases=("old-entry",))
+    assert pc.dashboard_install_plugin("", force=True, enable=True, catalog_name=typed)["ok"] is True
+    assert _recorded_name(target) == ("cat-plugin", "cat-plugin")
+
+    state["pin"] = world["sha2"]
+    assert pc.dashboard_update_user_plugin("old-entry")["unchanged"] is False
+    assert _head(target) == world["sha2"] and _recorded_name(target) == ("cat-plugin", "cat-plugin")
+    lines = []
+    monkeypatch.setattr(pc, "_console", lambda: type("C", (), {"print": lambda _s, *a, **k: lines.extend(a)})())
+    cat.cmd_info("old-entry")
+    assert any("cat-plugin" in str(line) for line in lines)
+    state["removed"] = [pc_cat.RemovedEntry(name="cat-plugin", reason="pulled")]
+    assert "pulled" in pc.dashboard_update_user_plugin("old-entry")["error"]
+
+
+@pytest.mark.parametrize("typed", ["old-entry", "cat-plugin"])
 def test_a_new_install_by_either_name_records_the_current_one(world, typed, monkeypatch):
     world["state"].update(name="cat-plugin", aliases=("old-entry",))
     pc.cmd_install(typed, enable=False)

@@ -172,6 +172,15 @@ def test_a_command_reads_the_saved_rows_before_the_shipped_catalog_replaces_them
     assert plugins_cmd._find_plugin_entry("accent-old")[4] == tree
 
 
+def test_a_former_name_moved_to_the_right_entry_finds_its_install_beside_an_older_shipped_catalog(catalogs):
+    """The shipped catalog still lists the name on the wrong entry; the two lists together would claim it twice."""
+    ship, publish = catalogs
+    tree = _install("tree", "right")
+    ship(_row("wrong", "old"), _row("right"))
+    publish(_row("wrong"), _row("right", "old"), age_hours=7)
+    assert plugins_cmd._catalog_installed_dir("old") == tree
+
+
 def test_a_lookup_parses_only_the_shipped_entries_that_can_answer_it(catalogs, monkeypatch):
     ship, _publish = catalogs
     ship(_row("bystander"), _row("asked"), _row("new", "old"))
@@ -323,12 +332,23 @@ def test_a_name_with_two_claimants_or_an_entry_of_its_own_joins_the_same_everywh
     assert {e.name: e.aliases for e in pc.load_catalog_live()} == {"x2": ("x1",), "y2": (), "p": (), "q": ()}
 
 
-def test_a_pack_resolves_a_former_name(catalogs):
-    from hermes_cli.plugin_packs import PackPluginEntry, PluginPack, resolve_pack_plugins
+def test_a_pack_that_names_a_former_name_installs_and_records_the_current_one(catalogs, monkeypatch):
+    from hermes_cli import plugins_cmd_install
+    from hermes_cli.plugin_packs import PackPluginEntry, PluginPack, install_pack_plugins, resolve_pack_plugins
     _ship, publish = catalogs
     publish(_row("new", "old", subdir="new"))
-    found = resolve_pack_plugins(PluginPack(name="p", plugins=[PackPluginEntry(ref=NEW_SHA, name="old")]))[0]
-    assert (found.identifier, found.catalog_name) == (f"{OFFICIAL}#new", "new")
+    pack = PluginPack(name="p", plugins=[PackPluginEntry(ref=NEW_SHA, name="old")])
+    found = resolve_pack_plugins(pack)
+    assert (found[0].identifier, found[0].catalog_name) == (f"{OFFICIAL}#new", "new")
+
+    recorded = []
+
+    def stop_before_the_clone(_install, *, catalog_name, identifier):
+        recorded.append((catalog_name, identifier))
+        raise plugins_cmd.PluginOperationError("stop")
+    monkeypatch.setattr(plugins_cmd_install, "recorded_install", stop_before_the_clone)
+    install_pack_plugins(pack, found, plugins_cmd._console())
+    assert recorded == [("new", f"{OFFICIAL}#new")]
 
 
 def test_an_old_in_tree_record_is_adopted_under_the_name_it_has(catalogs):
@@ -381,6 +401,13 @@ def test_the_start_notice_knows_a_renamed_platform_by_its_former_name(chat_home)
     by_hand.rmdir()
     _install("chat", "old")
     assert _pending(chat_home) == []
+
+
+def test_the_installer_takes_the_install_under_the_current_name_before_one_under_a_former(catalogs):
+    from hermes_cli.default_plugins import _installed_dir
+    former, current = _install("a", "old"), _install("b", "new")
+    assert _installed_dir(get_hermes_home(), _entry("new", "old")) == current
+    assert _installed_dir(get_hermes_home(), _entry("other", "old")) == former
 
 
 def test_an_installed_platform_is_not_offered_again_after_a_rename(chat_home):

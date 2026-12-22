@@ -161,7 +161,8 @@ class ModelProvider:
                        else self._hooked(_ProcessProfile)(self.name, spec.client, spec.keep_env))
             profile.base_url = f"acp://{self.name}"
             profile.auth_type = "external_process"
-            if spec.client is None:
+            # A bare CLI keeps the built-in client's own environment policy.
+            if spec.client is None and (spec.acp is not None or spec.keep_env):
                 profile.acp_options = spec.acp or AcpOptions()
                 profile.acp_keep_env = spec.keep_env
             profile.process_command = spec.command
@@ -227,7 +228,11 @@ class _ProcessProfile(ProviderProfile):
         self._process_env: EnvBuilder = _undeclared_env
 
     def create_client(self, **client_kwargs: Unpack[ClientOptions]) -> ProcessClient:
-        client_kwargs["env"] = self._process_env(self._keep_env)
+        from hermes_cli.plugins_dispatch import PluginDispatchMixin
+
+        # A factory written before `env` existed keeps its own environment policy.
+        if PluginDispatchMixin._hook_callback_kwargs(self._client, {"env": None}):
+            client_kwargs["env"] = self._process_env(self._keep_env)
         client = self._client(**client_kwargs)
         acreate = getattr(getattr(getattr(client, "chat", None), "completions", None), "acreate", None)
         if acreate is None:

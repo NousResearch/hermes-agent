@@ -1,7 +1,7 @@
 name: x-search
 title: "X Search"
 repo: https://github.com/AndrewMason7/x-search-tool
-sha: f12595e224c397a10f2b53d5141a05c166f9e8ff
+sha: 287e88ebd297ef377725f60f8121b1115ac93b7d
 description: >-
   Search recent and historical posts on X (Twitter) back to 2006, analyze tweet
   volume trends, inspect engagement metrics, and lookup posts via X API v2.
@@ -10,7 +10,7 @@ description: >-
 maintainer: AndrewMason7
 tier: community
 category: tools
-requires_hermes: ">=0.0.0"
+requires_hermes: ">=0.23.0"
 docs_url: https://github.com/AndrewMason7/x-search-tool#readme
 version: "0.2.0"
 readme: true

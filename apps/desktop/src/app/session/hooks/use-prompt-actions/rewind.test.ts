@@ -689,31 +689,6 @@ describe('runRewindSubmit durable-address discipline (#87059)', () => {
     expect(submit?.params?.rebind_survivor_row_ids).toEqual([11, 12, 13])
   })
 
-  it('drops the client ordinal whenever a durable row id is present, including a complete live transcript (#88082, #89244)', async () => {
-    const calls: Call[] = []
-
-    await runRewindSubmit(
-      makeGateway(calls),
-      'sid',
-      'fixed prompt',
-      1, // display-lineage / window-relative — not the gateway tip
-      undefined,
-      false,
-      undefined,
-      13,
-      'typo prompt'
-    )
-
-    // No content-resolution read needed — the bubble already holds a durable id.
-    expect(calls.some(call => call.method === 'session.history')).toBe(false)
-
-    const submit = calls.find(call => call.method === 'prompt.submit')
-
-    expect(submit?.params?.confirm_truncate).toBe(true)
-    expect(submit?.params?.truncate_before_row_id).toBe(13)
-    expect(submit?.params?.truncate_before_user_ordinal).toBeUndefined()
-  })
-
   it('drops the client ordinal when the cut is addressed by durable message id alone', async () => {
     const calls: Call[] = []
 

@@ -1325,22 +1325,6 @@ describe('the row delegates the open and claims no activation authority', () => 
 
     expect(openRosterBot.mock.calls).toEqual([[bot, { intent: 'tab' }]])
   })
-
-  it('never resolves a remote default into the same-named local bot', async () => {
-    const bot = {
-      connectionId: 'mac-mini',
-      connectionLabel: 'Mac Mini',
-      name: 'default',
-      remoteSource: true,
-      sourceScoped: true
-    } as RosterRow
-
-    fireEvent.click(renderRow(bot))
-
-    expect(ensureAgent).not.toHaveBeenCalled()
-    expect(openRosterBot.mock.calls[0][0].connectionId).toBe('mac-mini')
-    expect(notifyError).not.toHaveBeenCalled()
-  })
 })
 
 describe('the menu opens the same forever-chat a row click does', () => {

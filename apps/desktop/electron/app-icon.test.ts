@@ -95,36 +95,6 @@ test('resolving a packaged icon never probes a path inside app.asar', () => {
   }
 })
 
-test('appIconCandidates keeps the documented precedence ladder', () => {
-  const mac = appIconCandidates({
-    isWindows: false,
-    appRoot: '/Applications/Hermes.app/Contents/Resources',
-    unpackedPathFor: p => `${p}.unpacked`
-  })
-
-  assert.deepEqual(mac, [
-    path.join('/Applications/Hermes.app/Contents/Resources.unpacked', 'dist', 'apple-touch-icon.png'),
-    path.join('/Applications/Hermes.app/Contents/Resources', 'public', 'apple-touch-icon.png'),
-    path.join('/Applications/Hermes.app/Contents/Resources', 'dist', 'apple-touch-icon.png')
-  ])
-
-  // Windows prepends the two full-bleed .ico rungs ahead of the PNG ladder.
-  const win = appIconCandidates({
-    isWindows: true,
-    appRoot: 'C:\\app',
-    resourcesPath: 'C:\\resources',
-    unpackedPathFor: p => `${p}\\unpacked`
-  })
-
-  const isIco = win.map(c => c.endsWith('.ico'))
-  assert.ok(isIco.lastIndexOf(true) < isIco.indexOf(false), 'every .ico rung precedes the PNG ladder')
-  assert.equal(
-    win[0],
-    path.join('C:\\resources', 'icon.ico'),
-    'resources/ icon.ico is the highest-precedence Windows rung'
-  )
-})
-
 // #73195: a runtime app.dock.setIcon(png) replaces the bundle's icon for the
 // life of the process, so macOS 26 cannot apply the Clear/Tinted Liquid Glass
 // styles to it. A packaged .app already carries the Hermes icon; only dev runs

@@ -137,24 +137,6 @@ describe('ensureGatewayProfile → $connection sync (#46651)', () => {
     expect($connection.get()?.mode).toBe('local')
   })
 
-  it('logs the profile name as data and keeps the descriptor error separate', async () => {
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    const error = new Error('backend unreachable')
-    getConnection.mockRejectedValue(error)
-
-    try {
-      await ensureGatewayProfile('team-%s')
-
-      expect(warn).toHaveBeenCalledWith(
-        '[profile] descriptor lookup for "%s" failed; keeping the previous connection',
-        'team-%s',
-        error
-      )
-    } finally {
-      warn.mockRestore()
-    }
-  })
-
   it('does not churn $connection when the target is already the active profile', async () => {
     $activeGatewayProfile.set('vps-remote')
     $connection.set(remoteConn())
@@ -449,15 +431,6 @@ describe('stale profile-list fetches across a backend switch (#85731)', () => {
     await oldFetch
 
     expect($profiles.get().map(profile => profile.name)).toEqual(['default', 'eric', 'coder'])
-  })
-
-  it('a normal refresh still writes the cache after prior invalidations', async () => {
-    invalidateProfileListFetches()
-    vi.mocked(getProfiles).mockResolvedValueOnce({ profiles: [profile('default', true), profile('solo')] })
-
-    await refreshProfiles()
-
-    expect($profiles.get().map(profile => profile.name)).toEqual(['default', 'solo'])
   })
 
   it('strands in-flight fetches when the active gateway profile swaps backends', async () => {

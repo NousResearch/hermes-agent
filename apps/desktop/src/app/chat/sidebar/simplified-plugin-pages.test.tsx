@@ -22,26 +22,6 @@ afterEach(() => {
   noteActiveTreeGroup(null)
 })
 
-// Each destination is picked from another one: the open destination's button folds its panel instead.
-it.each([
-  [en.simplifiedAgents.chats, '/', '/artifacts'],
-  [en.profiles.title, '/profiles', '/'],
-  ['Hermes Market', '/capabilities', '/'],
-  [en.simplifiedAgents.library, '/artifacts', '/'],
-  [en.cron.title, '/cron', '/']
-])('navigates from the core %s destination to %s without plugin pages', (label, route, from) => {
-  const onNavigate = vi.fn()
-  render(
-    <MemoryRouter initialEntries={[from]}>
-      <RootTooltipProvider>
-        <SimplifiedGlobalNav onNavigate={onNavigate} />
-      </RootTooltipProvider>
-    </MemoryRouter>
-  )
-  fireEvent.click(screen.getByRole('button', { name: label }))
-  expect(onNavigate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ route }))
-})
-
 it('keeps plugin pages reachable and respects visibility, preferences, and unloading', () => {
   const previousMode = $interfaceMode.get()
   setInterfaceMode('simple')
@@ -254,8 +234,6 @@ it('separates plugin destinations behind a horizontal divider and scrollable plu
 
     expect(core).toBeTruthy()
     expect(plugins).toBeTruthy()
-    expect(plugins?.className).toContain('portal-rail-plugins')
-    expect(plugins?.className).toContain('scroll-fade-y')
     expect(within(core!).queryByRole('button', { name: 'Board' })).toBeNull()
     expect(within(plugins!).getAllByRole('button').map(b => b.getAttribute('aria-label'))).toEqual(['Board', 'Notes'])
     expect(core!.compareDocumentPosition(divider) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()

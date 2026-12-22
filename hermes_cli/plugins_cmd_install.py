@@ -627,11 +627,8 @@ def _install_plugin_core(
                 record["update_url"] = https_update_url(manifest["update_url"])
             except ValueError as exc:
                 raise _pc().PluginOperationError(f"Plugin '{plugin_name}' {exc}", failure_class="manifest_invalid") from exc
-        if not catalog and requested_revision is not None:
-            # A pinned clone of a catalog entry's own repo + subdirectory IS that entry: record it, so the
-            # Marketplace card, `check-updates` and `update` treat it as the catalog install it is.
-            from hermes_cli.plugins_cmd_catalog import same_source_catalog
-            catalog = same_source_catalog(source)
+        from hermes_cli.plugins_cmd_catalog import catalog_for_install
+        catalog = catalog_for_install(catalog, source, pinned=requested_revision is not None)
         if catalog:
             # ``sha`` = the commit checked out; ``pin`` = the reviewed catalog sha it satisfies (the
             # annotated-tag object for a tag pin), empty when installed off-pin via ``--ref``.

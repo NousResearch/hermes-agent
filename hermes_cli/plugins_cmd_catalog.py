@@ -110,7 +110,7 @@ def _install_record(plugin_dir: Path) -> Optional[dict]:
     return record if isinstance(record, dict) else None
 
 
-def _write_catalog_block(plugin_dir: Path, record: dict, block: dict) -> dict:
+def _write_catalog_block(plugin_dir: Path, record: dict, block: dict) -> Optional[dict]:
     """Migrate one trusted installer record to the nested catalog contract."""
     from hermes_cli.plugins_cmd import _update_install_record
 
@@ -167,6 +167,15 @@ def same_source_catalog(source: str) -> Optional[dict]:
     entry = next((e for e in load_catalog_live()
                   if _normalize_repo(e.repo) == repo and e.subdir.strip("/") == subdir), None)
     return {"name": entry.name, "repo": entry.repo, "tier": entry.tier, "pin": entry.sha} if entry else None
+
+
+def catalog_for_install(catalog: Optional[dict], source: str, *, pinned: bool) -> Optional[dict]:
+    """The catalog block an install records: the entry it was installed through, else (for a pinned clone)
+    the entry whose own repo + subdirectory it cloned, so the Marketplace card, `check-updates` and
+    `update` treat it as the catalog install it is. An unpinned clone keeps its git-pull updates."""
+    if catalog or not pinned:
+        return catalog
+    return same_source_catalog(source)
 
 
 def _adopt_handoff_install(plugin_dir: Path, record: dict) -> Optional[dict]:

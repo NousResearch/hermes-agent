@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -124,11 +125,12 @@ def test_an_open_picker_rereading_after_a_manifest_change_gets_the_new_openroute
 
     assert openrouter_row() == ["vendor/a", "vendor/b"]
 
-    written = model_catalog.manifest_written_at()
+    manifest = model_catalog._cache_path()
+    written = manifest.stat().st_mtime_ns
     catalog["etag"] = '"redeployed"'
     clock(PAST_TTL)
     _open_picker()
-    assert model_catalog.manifest_written_at() == written
+    assert manifest.stat().st_mtime_ns == written
     clock(PAST_TTL)
     _open_picker()
     assert catalog["requests"][-1] == ('"redeployed"', 304)
@@ -139,6 +141,27 @@ def test_an_open_picker_rereading_after_a_manifest_change_gets_the_new_openroute
     shown = next(row["models"] for row in rows if row["slug"] == "openrouter")
     _join_background_refreshes()
     assert (shown, openrouter_row()) == (["vendor/a", "vendor/b"], ["vendor/b"])
+
+
+def test_a_manifest_replaced_within_one_timestamp_tick_reaches_both_model_lists(catalog, clock):
+    """Two writes can share an mtime on a coarse filesystem clock, so only the content tells them apart."""
+    from hermes_cli import model_catalog, models
+
+    def shown() -> tuple[list[str], list[str]]:
+        openrouter = [mid for mid, _ in models.fetch_openrouter_models()]
+        return model_catalog.get_curated_nous_models() or [], openrouter
+
+    assert shown() == (["vendor/a"], ["vendor/a"])
+    manifest = model_catalog._cache_path()
+    first = manifest.stat()
+
+    catalog.update(models=["vendor/a", "vendor/b"], etag='"v2"')
+    clock(PAST_TTL)
+    model_catalog.revalidate_if_stale(wait=60)
+    assert "vendor/b" in manifest.read_text(encoding="utf-8")
+    os.utime(manifest, ns=(first.st_atime_ns, first.st_mtime_ns))
+
+    assert shown() == (["vendor/a", "vendor/b"], ["vendor/a", "vendor/b"])
 
 
 def test_the_cli_preflight_shows_a_quick_answer_and_draws_within_its_wait_when_the_host_is_slow(catalog, clock):

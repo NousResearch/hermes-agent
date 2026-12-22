@@ -1,6 +1,6 @@
 """Remote model catalog fetcher.
 
-``get_catalog()`` returns the parsed manifest: in-process cache (TTL) → disk cache at
+``get_catalog()`` returns the parsed manifest: disk cache at
 ``~/.hermes/cache/model_catalog.json`` → master URL fetch. A stale copy is served at once and
 revalidated off-thread with ``If-None-Match`` (the ETag is bound to the cached body by hash);
 any fetch failure keeps the stale copy (or ``{}``), and the URL is not retried for
@@ -50,11 +50,9 @@ DEFAULT_FETCH_TIMEOUT = 8.0
 FETCH_RETRY_DELAY_SECONDS = 300.0
 SUPPORTED_SCHEMA_VERSION = 1
 
-# In-process cache, invalidated against the disk file's path + mtime and TTL. The path matters:
-# under a multiplexed gateway each profile has its own ``<home>/cache/model_catalog.json``, and
-# mtime alone cannot tell two profiles' files apart.
+# The manifest ``get_catalog`` last returned, for readers that must not fetch. It is bound to its
+# path because under a multiplexed gateway each profile has its own ``<home>/cache/model_catalog.json``.
 _catalog_cache: dict[str, Any] | None = None
-_catalog_cache_source_mtime: float = 0.0
 _catalog_cache_source_path: str = ""
 # ``monotonic()`` deadline before which a failed fetch is not retried (see FETCH_RETRY_DELAY_SECONDS),
 # keyed by (profile home key, "manifest" | "override", URL): one gateway process serves many profiles,
@@ -132,13 +130,13 @@ def _cache_path() -> Path:
     return get_hermes_home() / "cache" / "model_catalog.json"
 
 
-def manifest_written_at() -> float:
-    """mtime of the cached manifest (0 when there is none): lists derived from it record this to
-    notice a replaced manifest."""
+def manifest_digest() -> str:
+    """Content hash of the cached manifest ("" when there is none): lists derived from it record this
+    to notice a replaced manifest. Not the mtime: two writes in one filesystem tick share it."""
     try:
-        return _cache_path().stat().st_mtime
+        return hashlib.sha256(_cache_path().read_bytes()).hexdigest()
     except OSError:
-        return 0.0
+        return ""
 
 
 def _confirmed_path() -> Path:
@@ -353,9 +351,9 @@ def _spawn_catalog_swr_refresh(url: str) -> threading.Thread | None:
         return thread
 
 
-def _remember(data: dict[str, Any], mtime: float) -> dict[str, Any]:
-    global _catalog_cache, _catalog_cache_source_mtime, _catalog_cache_source_path
-    _catalog_cache, _catalog_cache_source_mtime = data, mtime
+def _remember(data: dict[str, Any]) -> dict[str, Any]:
+    global _catalog_cache, _catalog_cache_source_path
+    _catalog_cache = data
     _catalog_cache_source_path = str(_cache_path())
     return data
 
@@ -377,24 +375,20 @@ def get_catalog(*, force_refresh: bool = False) -> dict[str, Any]:
     copy = _read_disk_cache()
 
     if not force_refresh and copy is not None:
-        disk_fresh = _is_fresh(cfg["url"], ttl_seconds, copy)
-        cached = _in_process_catalog()
-        if disk_fresh and cached is not None and copy.mtime == _catalog_cache_source_mtime:
-            return cached
-        if not disk_fresh:
+        if not _is_fresh(cfg["url"], ttl_seconds, copy):
             # Stale-while-revalidate: serve the expired disk copy now and revalidate off-thread so the
             # /model picker (which calls this on every open) never blocks on the manifest fetch.
             # Only a cold cache (no disk copy at all) still blocks.
             _spawn_catalog_swr_refresh(cfg["url"])
-        return _remember(copy.body, copy.mtime)
+        return _remember(copy.body)
 
     if not force_refresh and copy is None and _backing_off("manifest", cfg["url"]):
         return {}
     outcome = _revalidate(cfg["url"], DEFAULT_FETCH_TIMEOUT, copy)
     if (new_copy := _read_disk_cache()) is not None:
-        return _remember(new_copy.body, new_copy.mtime)
+        return _remember(new_copy.body)
     if isinstance(outcome, Changed):  # the cache write failed; serve what was fetched
-        return _remember(outcome.body, time.time())
+        return _remember(outcome.body)
     return {}
 
 
@@ -520,9 +514,8 @@ def seed_cache_from_checkout(project_root: Path | str) -> bool:
 
 def reset_cache() -> None:
     """Clear the in-process cache and fetch-failure backoff. Used by tests and ``hermes model --refresh``."""
-    global _catalog_cache, _catalog_cache_source_mtime, _catalog_cache_source_path
+    global _catalog_cache, _catalog_cache_source_path
     with _fetch_retry_lock:
         _fetch_retry_after.clear()
     _catalog_cache = None
-    _catalog_cache_source_mtime = 0.0
     _catalog_cache_source_path = ""

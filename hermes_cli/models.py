@@ -163,7 +163,7 @@ class _OpenRouterSnapshot(NamedTuple):
 
 def _read_openrouter_catalog_disk() -> _OpenRouterSnapshot | None:
     """The persisted curated list, or None (missing, corrupt or empty)."""
-    from hermes_cli.model_catalog import manifest_written_at
+    from hermes_cli.model_catalog import manifest_digest
 
     obj = _read_json_cache(_openrouter_catalog_disk_path())
     if obj is None or not isinstance(items := obj.get("curated"), list):
@@ -175,14 +175,14 @@ def _read_openrouter_catalog_disk() -> _OpenRouterSnapshot | None:
         in_ttl = time.time() - float(obj.get("fetched_at", 0)) <= _openrouter_catalog_disk_ttl()
     except (TypeError, ValueError):
         in_ttl = False
-    return _OpenRouterSnapshot(curated, in_ttl, obj.get("manifest_at") == manifest_written_at())
+    return _OpenRouterSnapshot(curated, in_ttl, obj.get("manifest_digest") == manifest_digest())
 
 
-def _write_openrouter_catalog_disk(curated: list[tuple[str, str]], manifest_at: float) -> None:
+def _write_openrouter_catalog_disk(curated: list[tuple[str, str]], digest: str) -> None:
     try:
         _write_json_cache(
             _openrouter_catalog_disk_path(),
-            {"fetched_at": time.time(), "manifest_at": manifest_at, "curated": [list(c) for c in curated]})
+            {"fetched_at": time.time(), "manifest_digest": digest, "curated": [list(c) for c in curated]})
     except Exception as exc:
         logger.debug("openrouter curated catalog disk write failed: %s", exc)
 _ai_gateway_catalog_cache: list[tuple[str, str]] | None = None
@@ -662,12 +662,12 @@ def fetch_openrouter_models(
 
     # Remote catalog manifest first, in-repo snapshot when unreachable; the live /v1/models filter
     # (tool support, free pricing) is applied on top either way.
-    from hermes_cli.model_catalog import get_curated_openrouter_models, manifest_written_at
+    from hermes_cli.model_catalog import get_curated_openrouter_models, manifest_digest
     try:
         remote = get_curated_openrouter_models()
     except Exception:
         remote = None
-    manifest_at = manifest_written_at()
+    digest = manifest_digest()
     fallback = list(remote) if remote else list(OPENROUTER_MODELS)
     previous = list(snapshot.curated) if snapshot is not None else None
 
@@ -699,7 +699,7 @@ def fetch_openrouter_models(
         return previous or fallback
     if not curated[0][1]:
         curated[0] = (curated[0][0], "recommended")
-    _write_openrouter_catalog_disk(curated, manifest_at)
+    _write_openrouter_catalog_disk(curated, digest)
     return list(curated)
 
 

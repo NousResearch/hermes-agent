@@ -425,6 +425,8 @@ def network_share_error(filepath: str, task_id: str = "default", *, verb: str = 
         return None
     backend = remote_device_name(args)
     if not names_network_share(filepath.removeprefix("~/")):  # joining ``~///server/share`` onto a home drops the home
+        if backend:
+            return None  # before dispatch: that machine's folder and home are only known to the tool itself
         if _terminal_env_type_for_task(task_id) == "ssh" or _device_route(task_id) is not None:
             with suppress(OSError, ValueError, RuntimeError):
                 resolved = str(_resolve_path_for_task(filepath, task_id))

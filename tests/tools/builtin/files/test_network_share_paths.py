@@ -102,7 +102,7 @@ def looked_up(monkeypatch):
 @pytest.fixture
 def windows_rules(monkeypatch):
     """The Windows answers of the two text checks, on any host."""
-    for check in (network_share_error, lookup_contacts_share, names_other_share):
+    for check in (network_share_error, lookup_contacts_share, names_other_share, edit_approval._is_remote_edit_on_share):
         monkeypatch.setitem(check.__kwdefaults__, "windows", True)
     monkeypatch.setattr("terminal_backends.workspace_paths._live_or_started_env", lambda _task: None)
 
@@ -291,6 +291,52 @@ def test_no_checkpoint_of_this_hosts_home_for_a_remote_home_path(remote_home):
     assert agent._checkpoint_mgr.method_calls == []
 
 
+@pytest.mark.parametrize("device", ["user", "build-box"])
+@pytest.mark.parametrize("path", ["a.txt", "~/a.txt"])
+def test_device_edit_from_a_project_on_a_share_asks(monkeypatch, looked_up, windows_rules, device, path):
+    """The device's folder is not known before dispatch, so only the path's own text can refuse the edit here."""
+    monkeypatch.setenv("TERMINAL_ENV", "local")
+    monkeypatch.setattr("hermes_constants.get_subprocess_home", lambda: HOME)
+    # As ``_anchor`` joins them on Windows, where nothing is looked up.
+    monkeypatch.setattr(workspace_paths, "_resolve_path_for_task",
+                        lambda name, _task="default": PurePosixPath(HOME if name[0] == "~" else "//files.example/proj", name.removeprefix("~/")))
+    asked = []
+
+    def requester(proposal):
+        asked.append(proposal.path)
+        assert not edit_approval.should_auto_approve_edit(proposal, "session", "//files.example/proj")
+        assert not edit_approval.should_auto_approve_edit(proposal, "workspace_session", "//files.example/proj")
+        return True
+
+    token = edit_approval.set_edit_approval_requester(requester)
+    try:
+        for args in ({"path": path, "content": "x"}, {"path": SHARES[0], "content": "x"}):
+            blocked = edit_approval.maybe_require_edit_approval("write_file", {**args, "device": device})
+            assert blocked is None if args["path"] == path else "network share" in blocked
+        assert edit_approval.maybe_require_edit_approval(
+            "patch", {"patch": f"*** Begin Patch\n*** Delete File: {path}\n*** End Patch", "device": device}) is None
+    finally:
+        edit_approval.reset_edit_approval_requester(token)
+    assert len(asked) == 2 and looked_up == []
+
+
+def test_failed_device_edit_from_a_project_on_a_share_is_reported_without_a_lookup(monkeypatch, looked_up, windows_rules):
+    monkeypatch.setenv("TERMINAL_ENV", "local")
+    monkeypatch.setattr(workspace_paths, "_resolve_path_for_task", lambda name, _task="default": PurePosixPath("//files.example/proj", name))
+    agent = SimpleNamespace(_turn_failed_file_mutations={})
+    TurnExplainersMixin._record_file_mutation_result(
+        agent, "write_file", {"path": "a.txt", "device": "user"}, json.dumps({"error": "refused"}), True)
+    assert "a.txt" in agent._turn_failed_file_mutations and looked_up == []
+
+
+def test_edit_on_an_ssh_machine_with_an_unknown_home_asks(monkeypatch, looked_up, windows_rules):
+    monkeypatch.setenv("HOME", HOME)
+    monkeypatch.setenv("USERPROFILE", HOME)
+    proposal = edit_approval.EditProposal("write_file", "~/a.txt", None, "x", {})
+    assert not edit_approval.should_auto_approve_edit(proposal, "session")
+    assert looked_up == []
+
+
 def test_edit_approval_of_a_remote_home_path(remote_home, looked_up):
     asked = []
     token = edit_approval.set_edit_approval_requester(
@@ -300,6 +346,17 @@ def test_edit_approval_of_a_remote_home_path(remote_home, looked_up):
     finally:
         edit_approval.reset_edit_approval_requester(token)
     assert asked == ["/home/u/notes.txt"] and looked_up == []
+
+
+def test_local_edit_of_a_project_on_a_share_keeps_auto_approve(looked_up, windows_rules):
+    proposal = edit_approval.EditProposal("write_file", "//files.example/proj/a.txt", None, "x", {})
+    assert edit_approval.should_auto_approve_edit(proposal, "workspace_session", "//files.example/proj")
+
+
+def test_device_edit_from_an_ordinary_project_keeps_auto_approve(monkeypatch, tmp_path, windows_rules):
+    for args in ({"device": "user"}, {}):
+        proposal = edit_approval.EditProposal("write_file", str(tmp_path / "a.txt"), None, "x", args)
+        assert edit_approval.should_auto_approve_edit(proposal, "workspace_session", str(tmp_path))
 
 
 @pytest.mark.platforms("windows")

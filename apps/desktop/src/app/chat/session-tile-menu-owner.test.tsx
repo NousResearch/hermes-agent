@@ -75,12 +75,12 @@ describe('useSessionTabActions owner route', () => {
   it('resolves the owner of a row that only exists in the project tree', () => {
     $projectTree.set([
       {
-        previewSessions: [row({ connection_id: 'remote-b', id: 's1', profile: 'research' })],
+        previewSessions: [row({ connection_id: 'remote-b', id: 'tree-only', profile: 'research' })],
         repos: []
       } as never
     ])
 
-    const { result } = renderHook(() => useSessionTabActions(tab('s1')))
+    const { result } = renderHook(() => useSessionTabActions(tab('tree-only')))
 
     expect(result.current.ownerRoute).toEqual({ connectionId: 'remote-b', profile: 'research' })
     $projectTree.set([])

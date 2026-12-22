@@ -1429,9 +1429,12 @@ class GoogleChatAdapter(BasePlatformAdapter):
         except Exception as exc:
             logger.debug(log_msg, *log_args, exc_info=not _proxy_error(exc))
 
-    async def on_processing_start(self, event: MessageEvent) -> None:
+    def _start_typing_refresh(self, event, interrupt_event, metadata):
+        # The outer delivery owns the card. A processing-start override would opt us into
+        # queued completion before that delivery gets a chance to patch the answer.
         if event.source is not None:
             self._typing_turns[event.source.chat_id] = event
+        return super()._start_typing_refresh(event, interrupt_event, metadata)
 
     def on_processing_abandoned(self, event: MessageEvent) -> None:
         """Finalizer-safe (any thread, no IO): untrack the turn's cards now so the next reply cannot

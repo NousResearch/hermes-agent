@@ -442,7 +442,7 @@ from gateway.platforms.base_exec_approval import (
 from gateway.platforms.base_streaming_tts import (
     AudioFormat, StreamingTTSHandle, streaming_tts_should_skip_whole_file, streaming_tts_turn_key)
 from agent.secret_scope import is_multiplex_active
-from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome, TextBatchKey, abandon_processing, shared_sender_suffix, text_batch_slot
+from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome, TextBatchKey, abandon_processing, closing_turn, shared_sender_suffix, text_batch_slot
 from gateway.warning_notifications import diagnostic_wake_muted
 from hermes_cli.observability.shared_metrics_gateway import records_delivery, stop_reply_clock
 from hermes_cli.home_data_layout import CREDENTIAL_STORE_DIRS, HOME_ENV_FILES, PROXY_TOKEN_FILE, SECRET_CACHE_STORES
@@ -4346,11 +4346,11 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             outcome = ProcessingOutcome.CANCELLED if expected else ProcessingOutcome.FAILURE
             await self._run_processing_hook("on_processing_complete", event, outcome)
             raise
-        except GeneratorExit:  # GC may hold registry locks; a failure notice can re-enter plugin loading.
-            abandoned = True
-            abandon_processing(self, event)
-            raise
         except BaseException as e:
+            if closing_turn(e):  # Off-thread context resets can mask GeneratorExit. Never load plugins here.
+                abandoned = True
+                abandon_processing(self, event)
+                raise GeneratorExit from e
             await self._run_processing_hook("on_processing_complete", event, ProcessingOutcome.FAILURE)
             logger.error("[%s] Error handling message: %s", self.name, e, exc_info=True)
             await self._notify_turn_error(event, e)

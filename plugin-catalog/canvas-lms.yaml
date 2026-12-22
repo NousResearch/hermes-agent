@@ -2,7 +2,7 @@ name: canvas-lms
 title: Canvas LMS
 repo: https://github.com/LilKurisuu/hermes-canvas-lms
 sha: "a44cc7de368236c7fbf527883c5ca481429a2185"
-description: "Student tools for Canvas LMS: deadlines, submissions, grades, announcements, courses and inbox, with six inline cards. Disclosure: uses your personal access token to contact your configured Canvas site, saves local snapshots and course names, and supports confirmation-gated messages. Enable Read-only to disable sends."
+description: "Student tools for Canvas LMS: deadlines, submissions, grades, announcements, courses and inbox, with six inline cards. Disclosure — Uses your personal access token to read grades, inbox and course data from the Canvas site you configure. Saves course names and card snapshots locally. The agent can send Canvas messages as you using a draft code it receives itself; the code does not verify your consent. Unattended runs cannot send. Enable Read-only to disable sending."
 maintainer: LilKurisuu
 tier: community
 category: tools

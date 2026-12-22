@@ -412,6 +412,20 @@ On timeout or error, the approval bridge denies the request. The wait is
 `approvals.timeout` from `config.yaml` (default 300 s), the same knob the CLI and
 gateway prompts use — raise it if your editor keeps approval cards open longer.
 
+### File edit approvals
+
+File edits (`write_file`, `patch`) ask the editor before anything is written, with
+one diff per file the edit will change. A multi-file `patch` shows each file on its
+own: a moved file as its old path emptied and its new path created, an edited file
+before and after. Hermes computes these results in memory with the same applier the
+edit uses, so the preview matches what lands. When it cannot compute them (the file
+lives on a remote terminal backend, or the patch will not apply), the card shows the
+exact patch text instead.
+
+An approval covers the file contents it showed. If a previewed file changes while
+the card is open (you keep typing in it, another tool writes it), the approved edit
+is refused with nothing written, and the agent is told to read the file again.
+
 ### Session-scoped edit auto-approval
 
 ACP exposes a third tier between *allow once* and *allow always*: **Allow for session**. Picking it from the editor's permission prompt records the approval inside the current ACP session only — every subsequent matching command in that session goes through without prompting, but a new ACP session (or restarting the editor) resets the slate and re-prompts the first time.

@@ -216,4 +216,87 @@ describe('OverflowTip and the shared warm window', () => {
     expect(screen.queryByRole('tooltip')).toBeNull()
     expect((await screen.findByRole('tooltip')).textContent).toContain('Plain')
   })
+
+  describe('after the tip really opened from a hover', () => {
+    const wait = (ms: number) => act(() => new Promise<void>(resolve => setTimeout(resolve, ms)))
+
+    /** Rests the pointer on a truncated title until its own 350ms delay opens the tip. */
+    async function openByHover() {
+      render(
+        <RootTooltipProvider>
+          <Harness label={TITLE} />
+          <Tip label="Plain">
+            <button type="button">Plain</button>
+          </Tip>
+        </RootTooltipProvider>
+      )
+
+      const title = screen.getByTestId('title')
+      measure(title, { clientWidth: 120, scrollWidth: 420 })
+      fireEvent.pointerEnter(title, { pointerType: 'mouse' })
+      fireEvent.pointerMove(title, { pointerType: 'mouse' })
+      await wait(250)
+      expect(title.dataset.state).toBe('closed')
+      await wait(200)
+      expect(title.dataset.state).not.toBe('closed')
+
+      return title
+    }
+
+    function hoverPlain() {
+      const plain = screen.getByRole('button', { name: 'Plain' })
+      fireEvent.pointerMove(plain, { pointerType: 'mouse' })
+
+      return plain.dataset.state
+    }
+
+    function leave(title: HTMLElement) {
+      fireEvent.pointerLeave(title, { pointerType: 'mouse' })
+      // The bubble is hoverable: it closes once the pointer is clear of the path to it.
+      fireEvent.pointerMove(window.document.body, { clientX: 900, clientY: 900 })
+    }
+
+    it('warms the page: a neighbour hovered inside the cooldown opens instantly', async () => {
+      leave(await openByHover())
+      await wait(100)
+
+      expect(hoverPlain()).toBe('instant-open')
+    })
+
+    it('cools the page again: a neighbour hovered after the cooldown waits its delay', async () => {
+      leave(await openByHover())
+      await wait(400)
+
+      expect(hoverPlain()).toBe('closed')
+    })
+
+    it.each([
+      ['the window loses focus', () => fireEvent.blur(window)],
+      ['the pointer leaves the window', () => fireEvent.pointerLeave(window.document.documentElement)],
+      ['the row loses focus', () => fireEvent.blur(screen.getByTestId('row'))]
+    ])('cools the page when %s with the tip open', async (_name, dismiss) => {
+      const title = await openByHover()
+
+      act(() => void dismiss())
+      expect(title.dataset.state).toBe('closed')
+      await wait(400)
+
+      expect(hoverPlain()).toBe('closed')
+    })
+
+    it('stays cold on a warm page when a truncated title is only brushed past', async () => {
+      const title = await openByHover()
+      leave(title)
+      await wait(100)
+
+      // Warm now, so Radix would open instantly; the title still waits its own delay.
+      fireEvent.pointerEnter(title, { pointerType: 'mouse' })
+      fireEvent.pointerMove(title, { pointerType: 'mouse' })
+      expect(title.dataset.state).toBe('closed')
+      leave(title)
+      await wait(400)
+
+      expect(hoverPlain()).toBe('closed')
+    })
+  })
 })

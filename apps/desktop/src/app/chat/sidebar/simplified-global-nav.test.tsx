@@ -602,6 +602,70 @@ describe('the resize splitter and its one render tree (HADESK-326)', () => {
     expect((await screen.findByRole('tooltip')).textContent).toContain('Neighbour')
   })
 
+  it('warms the page once the hint really opened, and lets it cool after the pointer leaves', async () => {
+    const wait = (ms: number) => act(() => new Promise<void>(resolve => setTimeout(resolve, ms)))
+
+    mount(
+      '/',
+      <Tip label="Neighbour">
+        <button type="button">Neighbour</button>
+      </Tip>
+    )
+    const neighbour = screen.getByRole('button', { name: 'Neighbour' })
+    const handle = resizeHandle()
+
+    const showThenLeave = async () => {
+      fireEvent.pointerEnter(handle)
+      fireEvent.pointerMove(handle, { pointerType: 'mouse' })
+      expect((await screen.findByRole('tooltip')).textContent).toContain('Drag to resize')
+      fireEvent.pointerLeave(handle)
+      await waitFor(() => expect(screen.queryByRole('tooltip')).toBeNull())
+    }
+
+    await showThenLeave()
+    await wait(100)
+    fireEvent.pointerMove(neighbour, { pointerType: 'mouse' })
+    expect(neighbour.dataset.state).toBe('instant-open')
+    fireEvent.pointerLeave(neighbour)
+    await wait(400)
+
+    await showThenLeave()
+    await wait(400)
+    fireEvent.pointerMove(neighbour, { pointerType: 'mouse' })
+    expect(neighbour.dataset.state).toBe('closed')
+  })
+
+  it('stays cold when a press lands just as the hint is about to open', () => {
+    vi.useFakeTimers()
+
+    try {
+      mount(
+        '/',
+        <Tip label="Neighbour">
+          <button type="button">Neighbour</button>
+        </Tip>
+      )
+      const handle = resizeHandle()
+
+      fireEvent.pointerEnter(handle)
+      fireEvent.pointerMove(handle, { pointerType: 'mouse' })
+      // Stop between our delay firing and Radix acting on it, and press there.
+      act(() => void vi.advanceTimersToNextTimer())
+      fireEvent.pointerDown(handle, { button: 0, clientX: 200, pointerId: 1 })
+      act(() => void vi.advanceTimersByTime(50))
+      expect(screen.queryByRole('tooltip')).toBeNull()
+      act(() => void window.dispatchEvent(new Event('pointerup')))
+      fireEvent.pointerLeave(handle)
+      act(() => void vi.advanceTimersByTime(400))
+
+      const neighbour = screen.getByRole('button', { name: 'Neighbour' })
+      fireEvent.pointerMove(neighbour, { pointerType: 'mouse' })
+      expect(neighbour.dataset.state).toBe('closed')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('does not latch the hint (or focus) to the handle when a drag ends and the pointer leaves', async () => {
     document.documentElement.setAttribute('data-renderer-animations-paused', 'true')
     mount('/')

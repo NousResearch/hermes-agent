@@ -1,0 +1,30 @@
+name: microscope
+title: Microscope Memory
+repo: https://github.com/silentnoisehun/microscope-memory
+sha: 6925ea6c235626cdfd3c09d88760496ff5bda103
+subdir: integrations/hermes
+version: "0.2.0"
+description: >-
+  Living local memory home for a Hermes agent: layered memory, corrections kept beside the
+  original, a hard rule that a dream is never fact, candle embeddings mandatory, and a
+  pre-configured daemon (heartbeat/consolidation/reflection/dream/backup) so memory lives
+  between conversations. Disclosure: fully local, no network calls, no telemetry, no stored
+  credentials, no self-updater. The provider runs the local microscope-mem binary as a
+  subprocess (MCP stdio) and reads/writes only its own empty home directory; the optional
+  daemon is a long-running background process the user installs explicitly. The binary is
+  obtained separately from the Microscope Memory repo; each agent gets its own empty home.
+maintainer: silentnoisehun
+tier: community
+category: memory
+docs_url: https://github.com/silentnoisehun/microscope-memory/blob/6925ea6c235626cdfd3c09d88760496ff5bda103/integrations/hermes/README.md
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []
+known_issues:
+  - Requires the microscope-mem binary (build or release from the Microscope Memory repo); set MICROSCOPE_BIN if it is not on PATH.
+  - Run hermes memory setup after installing and select microscope.
+  - Not production-ready; Microscope is a home that evolves, not a finished product.

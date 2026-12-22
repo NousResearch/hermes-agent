@@ -18,10 +18,25 @@ import { zipSync } from 'fflate'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 vi.mock('electron', () => ({ app: { getName: () => 'Hermes Light', getPath: () => '/unused' } }))
-const disk = vi.hoisted(() => ({ rename: null as (() => Promise<void>) | null }))
+const disk = vi.hoisted(() => ({
+  rename: null as (() => Promise<void>) | null,
+  stuck: (_dir: string) => false
+}))
 vi.mock('node:fs/promises', async importOriginal => {
-  const real = await importOriginal<{ rename: (from: string, to: string) => Promise<void> }>()
-  return { ...real, rename: (from: string, to: string) => (disk.rename ?? (() => real.rename(from, to)))() }
+  const real = await importOriginal<{
+    rename: (from: string, to: string) => Promise<void>
+    rm: (dir: string, options: object) => Promise<void>
+  }>()
+  return {
+    ...real,
+    rename: (from: string, to: string) => (disk.rename ?? (() => real.rename(from, to)))(),
+    rm: async (dir: string, options: object) => {
+      if (disk.stuck(dir)) {
+        throw new Error('EBUSY: a file is open')
+      }
+      return real.rm(dir, options)
+    }
+  }
 })
 
 import { type LightToolPin, LightTools } from './light-tools'
@@ -72,6 +87,7 @@ afterEach(() => {
   request.mockReset()
   changed.mockReset()
   disk.rename = null
+  disk.stuck = () => false
   rmSync(path.dirname(root), { force: true, recursive: true })
 })
 
@@ -215,6 +231,13 @@ it('unpacks the package this build carries when something needs it, without down
   expect(changed).toHaveBeenCalledOnce()
   expect(readFileSync(path.join(root, 'git-2.0.0', 'bin', 'bash.exe'), 'utf8')).toBe('bash')
   expect(await light.act('state')).toMatchObject({ installed: ['git'], status: 'missing', tools: ['cua-driver'] })
+
+  // Commands need bash and plugins need git: losing either one brings both back.
+  for (const program of [path.join('cmd', 'git.exe'), path.join('bin', 'bash.exe')]) {
+    rmSync(path.join(root, 'git-2.0.0', program))
+    expect(await light.unpackBundled()).toBe(true)
+    expect(existsSync(path.join(root, 'git-2.0.0', program))).toBe(true)
+  }
   expect(request).not.toHaveBeenCalled()
 
   present.add('git').add('cua-driver')

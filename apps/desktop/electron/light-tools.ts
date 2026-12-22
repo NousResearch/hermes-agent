@@ -34,10 +34,8 @@ const MAX_DOWNLOAD = 128 * 1024 * 1024
 const MAX_EXPANDED = 384 * 1024 * 1024
 const DOWNLOAD_TIMEOUT_MS = 30 * 60_000
 const EXTRACT_TIMEOUT_MS = 10 * 60_000
-const ENTRY: Record<LightToolName, string[]> = {
-  git: [path.join('bin', 'bash.exe')],
-  'cua-driver': CUA_DRIVER_FILES
-}
+/** What the lookups run: bash for commands, git for plugins. */
+const GIT_FILES = [path.join('bin', 'bash.exe'), path.join('cmd', 'git.exe')]
 const MEGABYTES: Record<LightToolName, Record<string, number>> = {
   git: { 'win32-arm64': 57, 'win32-x64': 57 },
   'cua-driver': {
@@ -147,8 +145,10 @@ async function moveInto(from: string, to: string, signal?: AbortSignal) {
   }
 }
 
-const hasProgram = (name: LightToolName, folder: string) =>
-  ENTRY[name].some(entry => existsSync(path.join(folder, entry)))
+function hasProgram(name: LightToolName, folder: string) {
+  const has = (file: string) => existsSync(path.join(folder, file))
+  return name === 'git' ? GIT_FILES.every(has) : CUA_DRIVER_FILES.some(has)
+}
 
 const removeTree = (dir: string) => rm(dir, { force: true, maxRetries: 10, recursive: true, retryDelay: 200 })
 

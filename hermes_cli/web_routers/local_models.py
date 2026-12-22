@@ -1218,14 +1218,32 @@ def _fetch_browsed_companions(job: dict[str, Any], repo: str, model_path: str, m
             sideload.declare(model_id, kind, dest.name)
 
 
-def _link_into_library(src: Path, dest: Path) -> None:
-    """Hardlink ``src`` to ``dest``, else symlink, else copy; only a symlink for a file the file routes refuse."""
-    # The file routes judge a path by where it resolves. A hardlink or copy of a file they refuse
-    # (outside a locked files root, or a link to a credential store) would be served from the library.
+def _refused_by_file_routes(src: Path) -> Optional[Path]:
+    """``src`` resolved, when the file routes refuse it there: it is outside a locked files root, or in or a
+    link to a credential store. None for a file they serve."""
     real, root = src.resolve(), _managed_files_policy(None, create_root=False).locked_root
-    if (root is not None and not _path_is_under(root, real)) or _is_local_sensitive_path(real):
+    refused = (root is not None and not _path_is_under(root, real)) or _is_local_sensitive_path(real)
+    return real if refused else None
+
+
+@router.post("/api/local-models/sideload")
+async def local_models_sideload(body: SideloadBody, profile: Optional[str] = None):
+    """Register a GGUF already on this machine: link it into the managed models dir (copy only when linking is
+    impossible) and bounce the router. The original stays put; delete-from-Hermes removes only our link."""
+    src = Path(body.path)
+    if not src.is_file() or src.suffix.lower() != ".gguf":
+        raise HTTPException(status_code=422, detail="Pick a .gguf model file")
+    refused = await run_in_threadpool(_refused_by_file_routes, src)
+    # No await from the check to the link: a second add of the same file must find the first one's entry.
+    dest = bootstrap.models_dir() / src.name
+    if dest.exists():
+        return {"ok": True, "model_id": dest.stem, "already_present": True}
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if refused is not None:
+        # The file routes judge a path by where it resolves: they keep refusing a symlink to this file,
+        # but would serve a hardlink or a copy of it from the library.
         try:
-            os.symlink(real, dest)
+            os.symlink(refused, dest)
         except OSError as exc:
             raise HTTPException(status_code=422, detail=(
                 f"Could not add {src.name}: the dashboard's file limits allow only a symbolic link to it, "
@@ -1237,21 +1255,7 @@ def _link_into_library(src: Path, dest: Path) -> None:
             try:
                 os.symlink(src, dest)   # cross-volume fallback
             except OSError:
-                shutil.copyfile(src, dest)
-
-
-@router.post("/api/local-models/sideload")
-async def local_models_sideload(body: SideloadBody, profile: Optional[str] = None):
-    """Register a GGUF already on this machine: link it into the managed models dir (copy only when linking is
-    impossible) and bounce the router. The original stays put; delete-from-Hermes removes only our link."""
-    src = Path(body.path)
-    if not src.is_file() or src.suffix.lower() != ".gguf":
-        raise HTTPException(status_code=422, detail="Pick a .gguf model file")
-    dest = bootstrap.models_dir() / src.name
-    if dest.exists():
-        return {"ok": True, "model_id": dest.stem, "already_present": True}
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    await run_in_threadpool(_link_into_library, src, dest)
+                await run_in_threadpool(shutil.copyfile, src, dest)
     # A projector or MTP head beside the original is declared by absolute path, so it stays
     # attached however the model was linked in.
     companions = sideload.adopt_beside(src, model_id_from_stem(dest.stem))

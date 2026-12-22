@@ -3,6 +3,7 @@ once it is in the model library, and the model works all the same."""
 
 from __future__ import annotations
 
+import asyncio
 import errno
 import os
 
@@ -12,6 +13,7 @@ from fastapi.testclient import TestClient
 from hermes_cli import web_server
 from hermes_cli.local_runtime import bootstrap, presets
 from hermes_cli.local_runtime.gguf import read_gguf_header
+from hermes_cli.web_routers import local_models
 from tests.hermes_cli.test_local_sideload_companions import UNIFIED_128, _model, _projector
 
 NAME = "Real-Q4_K_M.gguf"
@@ -81,7 +83,9 @@ def test_link_to_a_refused_file_stays_refused(client, tmp_path):
 
     assert _add(client, alias).status_code == 200
 
-    assert _downloads(client, bootstrap.models_dir() / alias.name) == {403}
+    entry = bootstrap.models_dir() / alias.name
+    assert _downloads(client, entry) == {403}
+    assert entry.readlink() == env_file.resolve()
 
 
 def test_refused_file_is_not_copied_when_it_cannot_be_linked_by_name(client, tmp_path, monkeypatch):
@@ -112,3 +116,20 @@ def test_model_the_file_routes_serve_is_still_hardlinked_or_copied(client, tmp_p
     assert _add(client, other).status_code == 200
     copied = bootstrap.models_dir() / other.name
     assert copied.read_bytes() == other.read_bytes() and not copied.samefile(other)
+
+
+def test_two_adds_of_one_model_at_once_both_succeed(client, tmp_path, monkeypatch):
+    async def yield_then_run(func, *args):
+        await asyncio.sleep(0)  # the other request runs here
+        return func(*args)
+
+    monkeypatch.setattr(local_models, "run_in_threadpool", yield_then_run)
+    body = local_models.SideloadBody(path=str(_model(tmp_path / "downloads" / NAME, 64)))
+
+    async def add_twice():
+        return await asyncio.gather(*(local_models.local_models_sideload(body) for _ in range(2)))
+
+    answers = asyncio.run(add_twice())
+
+    assert [a["ok"] for a in answers] == [True, True]
+    assert [a.get("already_present", False) for a in answers] == [False, True]

@@ -161,6 +161,7 @@ class SessionListingMixin:
     _transcripts: Callable[[ProfileScope], dict[str, Any]]
     _message_count: Callable[[ProfileScope, Mapping[str, Any]], int]
     _last_active: Callable[[ProfileScope, Mapping[str, Any]], Optional[float]]
+    _activity_and_message_times: Callable[[ProfileScope, Mapping[str, Any]], tuple[Optional[float], Optional[float]]]
     _classify: Callable[[str, bool, Optional[str]], SessionLifecycleStatus]
 
     def _listed_record(self, scope: ProfileScope, row: Mapping[str, Any]) -> SessionRecord:
@@ -302,12 +303,11 @@ class SessionListingMixin:
         lineage_ids = list(dict.fromkeys([*found, *chain])) if found is not None else chain
         if compact:
             record = dataclasses.replace(record, system_prompt=None, system_prompt_hash=None, git_metadata_generation=0)
-        last_active = self._last_active(scope, surfaced)
+        last_active, last_message = self._activity_and_message_times(scope, surfaced)
         return SessionListEntry(
             session=record,
             preview=self._preview(scope, surfaced["session_id"]) if include_preview else "",
-            # Unread: activity (else ``started_at``) postdates the lineage-stamped ``last_read_at`` watermark (unset reads as read).
-            unread=record.last_read_at is not None and (last_active or record.started_at) > record.last_read_at,
+            unread=record.last_read_at is not None and (record.last_read_at == 0 or (last_message or 0) > record.last_read_at),
             last_active=last_active,
             lineage_root_id=SessionId(root_id) if root_id else None,
             lineage_ids=tuple(SessionId(sid) for sid in lineage_ids),

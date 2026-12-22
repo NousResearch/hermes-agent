@@ -1103,7 +1103,8 @@ class SessionRepository(Protocol):
         ...
 
     def set_read(self, session_id: SessionId, read: bool = True) -> bool:
-        """Set the ``last_read_at`` watermark across the lineage: now when read, 0 when unread."""
+        """Set the lineage's read watermark to now, or zero for explicit unread. Only a newer
+        message makes a read entry unread again. Activity heartbeats still affect ordering."""
         ...
 
     def unarchive_recoverable(self, session_id: SessionId) -> bool:

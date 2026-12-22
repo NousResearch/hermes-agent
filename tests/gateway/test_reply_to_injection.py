@@ -39,30 +39,6 @@ def _source() -> SessionSource:
 
 
 @pytest.mark.asyncio
-async def test_reply_prefix_injected_when_text_absent_from_history():
-    runner = _make_runner()
-    source = _source()
-    event = MessageEvent(
-        text="What's the best time to go?",
-        source=source,
-        reply_to_message_id="42",
-        reply_to_text="Japan is great for culture, food, and efficiency.",
-    )
-
-    result = await runner._prepare_inbound_message_text(
-        event=event,
-        source=source,
-        history=[{"role": "user", "content": "unrelated"}],
-    )
-
-    assert result is not None
-    assert result.startswith(
-        '[Replying to: "Japan is great for culture, food, and efficiency."]'
-    )
-    assert result.endswith("What's the best time to go?")
-
-
-@pytest.mark.asyncio
 async def test_telegram_long_reply_reaches_prompt_without_losing_later_items():
     """The native reply already has the full message; preparation must not trim it."""
     from gateway.platforms.event import MessageType

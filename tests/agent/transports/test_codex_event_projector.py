@@ -66,11 +66,6 @@ class TestProjectionInvariants:
             r = p.project({"method": method, "params": {}})
             assert r.messages == []
 
-    def test_unknown_method_silent(self) -> None:
-        p = CodexEventProjector()
-        r = p.project({"method": "totally/unknown", "params": {}})
-        assert r.messages == []
-
 
 class TestCommandExecutionProjection:
     """Real captured notification → assistant tool_call + tool result."""

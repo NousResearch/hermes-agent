@@ -1,18 +1,31 @@
-import { useAui, useAuiState } from '@assistant-ui/react'
-import { createContext, type ReactNode, use } from 'react'
+import { useAuiState } from '@assistant-ui/react'
+import { useStore } from '@nanostores/react'
+import { createContext, memo, type ReactNode, use, useMemo } from 'react'
 
+import { useSessionView } from '@/app/chat/session-view'
+import { delegateRowsFromCall } from '@/components/assistant-ui/tool/delegate-model'
+import { formatDurationSeconds, parseMaybeObject, toolCallFailed } from '@/components/assistant-ui/tool/fallback-model'
+import { summarizeToolRun } from '@/components/assistant-ui/tool/run-summary'
 import { ranOnUserDevice, UserDeviceMark } from '@/components/assistant-ui/tool/user-device-badge'
-import { SCAFFOLD_LABEL_CLASS, ScaffoldRow } from '@/components/chat/scaffold-row'
+import { WorkTaskList, type WorkTaskRowModel, workTaskStatus } from '@/components/assistant-ui/tool/work-task'
+import { SCAFFOLD_LABEL_CLASS, SCAFFOLD_META_CLASS, ScaffoldRow } from '@/components/chat/scaffold-row'
 import { useI18n } from '@/i18n'
-import { isSilentTool, isVisibleWhenWorkFolded } from '@/lib/tool-render-class'
-
+import type { Translations } from '@/i18n/types'
+import { connectorTitle } from '@/lib/connector-tools'
+import { isSilentTool, keepsWhenWorkFolded } from '@/lib/tool-render-class'
+import { useSessionSlice } from '@/lib/use-session-slice'
+import { $subagentsBySession } from '@/store/subagents'
 /**
  * A finished turn's work folds into one line.
  *
  * While the agent works, every thought and tool call is its own one-line row,
- * with whatever it said between them. Once the turn settles, all of that folds
- * into a single "Worked for 1m 3s" line above the answer; opening it brings the
- * rows back, and each row still opens onto its command and output.
+ * with whatever it said between them. Once the turn settles, the thoughts and
+ * calls fold into a single "Worked for 1m 3s" line above the answer; opening it
+ * brings the rows back, and each row still opens onto its command and output.
+ *
+ * Prose never folds. Anything the agent wrote for the user (a report before a
+ * last check, a note between two calls) stays in view where it was written; the
+ * cutoffs below only ever hide thoughts and tool rows.
  *
  * "Work" is everything up to the turn's last thought or tool call, across every
  * bubble the turn spans (the live view spreads one turn over several bubbles,
@@ -23,8 +36,34 @@ import { isSilentTool, isVisibleWhenWorkFolded } from '@/lib/tool-render-class'
  * answer's bubble.
  */
 
+/** One delegated child, as the summary's task list needs it. */
+export interface TurnWorkTask extends WorkTaskRowModel {
+  delegationId?: string
+}
+
+export interface TurnWorkConnection {
+  action: string
+  failed: boolean
+  names: string[]
+  skipped?: boolean
+}
+/** One tool call the fold hides, with only what the summary line needs. */
+export interface TurnWorkAction {
+  connection?: TurnWorkConnection
+  durationS?: number
+  /** A tool row (or connection receipt) the reader can open for the result. */
+  hasDetail: boolean
+  id: string
+  /** A settled, non-connection action's own words, from the run summarizer. */
+  label: string
+  tasks?: TurnWorkTask[]
+  toolName: string
+}
+
 /** One message of a response, as the fold needs it. */
 export interface TurnWorkRow {
+  /** The calls this row contributes to the turn's work summary. */
+  actions: TurnWorkAction[]
   id: string
   /** Index of the message's last reasoning or drawn tool-call part; -1 when it holds none. */
   lastWorkIndex: number
@@ -47,6 +86,8 @@ export interface TurnWorkRow {
 export const ALL_PARTS = Number.MAX_SAFE_INTEGER
 
 export interface TurnWorkFold {
+  /** The calls the folded work hides, in turn order. */
+  actions: TurnWorkAction[]
   /** Per message id: parts at or below this index are work, the rest are the answer. */
   cutoffs: Readonly<Record<string, number>>
   /** Per answer message id holding late work after its text: parts past this index (the answer text) fold too. */
@@ -120,6 +161,7 @@ export function turnWorkFold(rows: readonly TurnWorkRow[], promptAt?: number): n
   }
 
   return {
+    actions: rows.flatMap(row => row.actions),
     cutoffs,
     lateAfter,
     userDevice: rows.some(row => row.userDevice),
@@ -130,9 +172,13 @@ export function turnWorkFold(rows: readonly TurnWorkRow[], promptAt?: number): n
 interface WorkPart {
   args?: unknown
   completedAt?: number
+  isError?: boolean
+  result?: unknown
   text?: unknown
   timestamp?: number
+  toolCallId?: string
   toolName?: string
+  toolResultMetadata?: { duration_s?: unknown }
   type: string
 }
 
@@ -145,6 +191,149 @@ interface WorkMessageTimes {
 export const finiteSeconds = (value: unknown): number | undefined =>
   typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined
 
+/** A call's own length: its reported duration, else its start and end. Never the turn's. */
+export function toolCallDurationS(part: {
+  completedAt?: number
+  timestamp?: number
+  toolResultMetadata?: { duration_s?: unknown }
+}): number | undefined {
+  const reported = finiteSeconds(part.toolResultMetadata?.duration_s)
+
+  if (reported !== undefined) {
+    return reported
+  }
+
+  const start = finiteSeconds(part.timestamp)
+  const end = finiteSeconds(part.completedAt)
+
+  return start !== undefined && end !== undefined && end > start ? end - start : undefined
+}
+
+function connectionNames(args: unknown): string[] {
+  const input = parseMaybeObject(args)
+
+  if (Object.keys(input).length === 0) {
+    const name = typeof args === 'string' ? args.trim() : ''
+
+    return name ? [name.toLowerCase()] : []
+  }
+
+  const raw = input.connectors ?? input.connector
+  const entries = Array.isArray(raw) ? raw : raw === undefined ? [] : [raw]
+
+  return entries.flatMap(entry => {
+    if (typeof entry === 'string') {
+      const name = entry.trim()
+
+      return name ? [name.toLowerCase()] : []
+    }
+
+    const record = parseMaybeObject(entry)
+    const name = typeof record.name === 'string' ? record.name : typeof record.connector === 'string' ? record.connector : ''
+
+    return name.trim() ? [name.trim().toLowerCase()] : []
+  })
+}
+
+function connectionAction(part: WorkPart): TurnWorkConnection | undefined {
+  if (part.toolName !== 'manage_connections') {
+    return undefined
+  }
+
+  const action = (() => {
+    const value = parseMaybeObject(part.args).action
+
+    return typeof value === 'string' && value.trim() ? value.trim() : 'status'
+  })()
+  const names = connectionNames(part.args)
+
+  if (action === 'status' || action === 'display') {
+    return { action, failed: part.result !== undefined && toolFailed(part), names }
+  }
+
+  const result = parseMaybeObject(part.result)
+  const targets = Array.isArray(result.targets) ? result.targets.map(parseMaybeObject) : []
+  const states = targets.flatMap(target => (typeof target.state === 'string' ? [target.state] : []))
+  const connectedNames = targets.flatMap(target =>
+    target.state === 'connected' && typeof target.name === 'string' && target.name.trim()
+      ? [target.name.trim().toLowerCase()]
+      : []
+  )
+  const skippedNames = targets.flatMap(target =>
+    target.state === 'skipped' && typeof target.name === 'string' && target.name.trim()
+      ? [target.name.trim().toLowerCase()]
+      : []
+  )
+  const allSkipped = !toolFailed(part) && states.length > 0 && states.every(state => state === 'skipped')
+  const failed = toolFailed(part) || (states.length > 0 && connectedNames.length === 0 && !allSkipped)
+
+  return {
+    action,
+    failed,
+    names: connectedNames.length > 0 ? connectedNames : allSkipped && skippedNames.length > 0 ? skippedNames : names,
+    ...(allSkipped ? { skipped: true } : {})
+  }
+}
+
+function toolFailed(part: WorkPart): boolean {
+  return toolCallFailed({ isError: part.isError, result: part.result, toolName: part.toolName })
+}
+
+/** The summary's view of one hidden call: its own words, length, and detail. */
+function turnWorkAction(rowId: string, index: number, part: WorkPart): TurnWorkAction {
+  const toolName = part.toolName ?? ''
+  const id = part.toolCallId ?? `${rowId}:${index}`
+  const durationS = toolCallDurationS(part)
+  const hasDetail = part.result !== undefined || part.completedAt !== undefined || part.isError === true
+
+  if (toolName === 'delegate_task') {
+    const sealedWithoutResult = part.result === undefined && part.completedAt !== undefined
+    const backgroundDispatched = parseMaybeObject(part.result).status === 'dispatched'
+    const ownTasks = !toolFailed(part) && !sealedWithoutResult && !backgroundDispatched
+    const tasks = ownTasks
+      ? delegateRowsFromCall(part.args, part.result, part.toolCallId ?? '').map(row => {
+          const childDuration = finiteSeconds(row.durationSeconds)
+
+          return {
+            activity: row.activity,
+            ...(row.delegationId ? { delegationId: row.delegationId } : {}),
+            ...(childDuration !== undefined ? { durationSeconds: childDuration } : {}),
+            goal: row.goal,
+            id: row.id,
+            ...(row.sessionId ? { sessionId: row.sessionId } : {}),
+            status: workTaskStatus(row.status)
+          }
+        })
+      : []
+
+    return {
+      ...(durationS !== undefined ? { durationS } : {}),
+      hasDetail: true,
+      id,
+      label: tasks.length > 0 ? '' : summarizeToolRun([{ args: part.args, result: part.result, toolName }], false),
+      ...(tasks.length > 0 ? { tasks } : {}),
+      toolName
+    }
+  }
+
+  const connection = connectionAction(part)
+  const label = connection
+    ? ''
+    : summarizeToolRun(
+        [{ args: part.args, ...(part.isError !== undefined ? { isError: part.isError } : {}), result: part.result, toolName }],
+        false
+      )
+
+  return {
+    ...(connection ? { connection } : {}),
+    ...(durationS !== undefined ? { durationS } : {}),
+    hasDetail,
+    id,
+    label: label || toolName,
+    toolName
+  }
+}
+
 /** The fold's view of one message: its parts, plus the times stamped on the message itself. */
 export function turnWorkRow(id: string, parts: readonly WorkPart[], times: WorkMessageTimes = {}): TurnWorkRow {
   let lastWorkIndex = -1
@@ -152,6 +341,7 @@ export function turnWorkRow(id: string, parts: readonly WorkPart[], times: WorkM
   let lastWorkBeforeTextIndex = -1
   let tools = 0
   let userDevice = false
+  const actions: TurnWorkAction[] = []
   const starts: number[] = []
   const ends: number[] = []
 
@@ -169,8 +359,9 @@ export function turnWorkRow(id: string, parts: readonly WorkPart[], times: WorkM
       lastWorkBeforeTextIndex = lastWorkIndex
     }
 
-    if (drawnCall && !isVisibleWhenWorkFolded(part.toolName ?? '')) {
+    if (drawnCall && !keepsWhenWorkFolded({ result: part.result, toolName: part.toolName ?? '' })) {
       tools += 1
+      actions.push(turnWorkAction(id, index, part))
       userDevice ||= ranOnUserDevice(part)
     }
 
@@ -206,10 +397,11 @@ export function turnWorkRow(id: string, parts: readonly WorkPart[], times: WorkM
   const measured = finiteSeconds(times.durationS)
 
   return {
+    actions,
     id,
-    lastWorkIndex,
     lastTextIndex,
     lastWorkBeforeTextIndex,
+    lastWorkIndex,
     tools,
     userDevice,
     ...(starts.length ? { startedAt: Math.min(...starts) } : {}),
@@ -241,6 +433,8 @@ type FoldParts = Pick<TurnWorkFold, 'cutoffs' | 'lateAfter'>
 
 interface FoldState extends FoldParts {
   folded: boolean
+  /** Tool-call ids whose rows a summary draws itself; their own cards stay hidden. */
+  summaryOwned: ReadonlySet<string>
 }
 
 export const TurnWorkFoldContext = createContext<FoldState | null>(null)
@@ -273,55 +467,160 @@ export function useWorkFolded(messageId: string, index: number): boolean {
  * the fold keeps, or a failure, still shows. A leaf rather than a class on the
  * message root, so a turn settling never re-renders the root.
  */
-export function FoldedMessageMark(): ReactNode {
-  const messageId = useAuiState(s => s.message.id)
-  const whole = cutoffFor(use(TurnWorkFoldContext), messageId) === ALL_PARTS
+export const FoldedMessageMark = memo(function FoldedMessageMark(): ReactNode {
+  const fold = use(TurnWorkFoldContext)
+  const hidden = useAuiState(s => {
+    if (cutoffFor(fold, s.message.id) !== ALL_PARTS) {
+      return false
+    }
 
-  const keepsSomething = useAuiState(
-    s =>
+    return !(
       s.message.status?.type === 'incomplete' ||
-      s.message.content.some(part => part.type === 'tool-call' && isVisibleWhenWorkFolded(part.toolName))
-  )
+      s.message.content.some(
+        part =>
+          (part.type === 'tool-call' && keepsWhenWorkFolded({ result: part.result, toolName: part.toolName })) ||
+          (part.type === 'text' && part.text.trim() !== '')
+      )
+    )
+  })
 
-  return whole && !keepsSomething ? <span aria-hidden className="hidden" data-slot="aui_work-folded-message" /> : null
-}
+  return hidden ? <span aria-hidden className="hidden" data-slot="aui_work-folded-message" /> : null
+})
 
-/**
- * A text part's own index; assistant-ui hands it only to group components. A
- * part rendered outside an indexed provider (a quote, a standalone text) has
- * none and is never work.
- */
-export function useTextPartFolded(messageId: string): boolean {
-  const part = useAui().part
-  const query = part.source ? (part.query as { index?: unknown } | null) : null
-  const index = typeof query?.index === 'number' ? query.index : Number.POSITIVE_INFINITY
+const SettledTasks = memo(function SettledTasks({ tasks }: { tasks: readonly TurnWorkTask[] }) {
+  const live = useSessionSlice($subagentsBySession, useStore(useSessionView().$runtimeId))
+  const rows = useMemo(() => {
+    if (live.length === 0) {
+      return tasks
+    }
 
-  return useWorkFolded(messageId, index)
-}
+    return tasks.map((task, index) => {
+      // A later turn can repeat the goal. Only enrich from this call's own child.
+      const child = live.find(
+        row =>
+          row.id === `delegate-tool:${task.id}` ||
+          (task.delegationId && row.delegationId === task.delegationId && row.taskIndex === index && row.goal === task.goal)
+      )
+
+      if (!child) {
+        return task
+      }
+
+      const steps = child.stream.filter(entry => entry.kind !== 'summary').map(entry => entry.text)
+      const sessionId = task.sessionId ?? child.sessionId
+
+      return {
+        ...task,
+        ...(sessionId ? { sessionId } : {}),
+        activity: [...steps, ...task.activity]
+      }
+    })
+  }, [live, tasks])
+
+  return <WorkTaskList tasks={rows} />
+})
 
 /** The single line a finished turn's work folds into. */
-export function TurnWorkSummary({
+export const TurnWorkSummary = memo(function TurnWorkSummary({
+  action,
+  actions,
   durationS,
   onToggle,
   open,
   userDevice
 }: {
+  /** The one call this turn did, when it did exactly one. */
+  action?: TurnWorkAction
+  actions: readonly TurnWorkAction[]
   durationS?: number
-  onToggle: () => void
+  onToggle?: () => void
   open: boolean
   userDevice: boolean
 }): ReactNode {
   const { t } = useI18n()
-  const copy = t.assistant.thread
+  const copy = t.assistant.thread.work
+  const tasks = action?.tasks && action.tasks.length > 0 ? action.tasks : undefined
+  const runningTasks = tasks?.filter(task => task.status === 'checking') ?? []
+  const completeTasks = tasks?.filter(task => task.status === 'complete').length ?? 0
+
+  if (tasks && runningTasks.length > 0) {
+    return (
+      <div className="min-w-0" data-slot="aui_turn-work-summary">
+        <WorkTaskList tasks={tasks} />
+      </div>
+    )
+  }
+
+  if (tasks) {
+    const failed = completeTasks < tasks.length
+    const label = failed ? copy.tasksFinished(completeTasks, tasks.length) : copy.tasksComplete(tasks.length)
+    const details = tasks.length > 0
+
+    return (
+      <div className="min-w-0" data-conversation-scaffold="" data-slot="aui_turn-work-summary">
+        <ScaffoldRow onToggle={details ? onToggle : undefined} open={open}>
+          <span className={SCAFFOLD_LABEL_CLASS}>{label}</span>
+          {userDevice && <UserDeviceMark />}
+        </ScaffoldRow>
+        {details && open && <SettledTasks tasks={tasks} />}
+      </div>
+    )
+  }
+
+  const label = action ? actionLabel(action, copy) : durationS === undefined ? t.assistant.thread.worked : t.assistant.thread.workedFor(formatWorkDuration(durationS))
+  const actionDuration = action?.durationS
+  const details = actions.length > 1 || Boolean(action?.hasDetail)
 
   return (
     <div className="min-w-0" data-conversation-scaffold="" data-slot="aui_turn-work-summary">
-      <ScaffoldRow onToggle={onToggle} open={open}>
-        <span className={SCAFFOLD_LABEL_CLASS}>
-          {durationS === undefined ? copy.worked : copy.workedFor(formatWorkDuration(durationS))}
-        </span>
+      <ScaffoldRow onToggle={details ? onToggle : undefined} open={open}>
+        <span className={SCAFFOLD_LABEL_CLASS}>{label}</span>
+        {actionDuration !== undefined && (
+          <span className={SCAFFOLD_META_CLASS}> · {formatDurationSeconds(actionDuration)}</span>
+        )}
         {userDevice && <UserDeviceMark />}
       </ScaffoldRow>
     </div>
   )
+})
+
+type WorkCopy = Translations['assistant']['thread']['work']
+
+/** A connection call's own words: what it checked or which app it settled. */
+function actionLabel(action: TurnWorkAction, copy: WorkCopy): string {
+  const connection = action.connection
+
+  if (!connection) {
+    return action.label
+  }
+
+  const names = connection.names.map(connectorTitle).join(', ')
+
+  if (connection.failed) {
+    return copy.couldNotConnect(names)
+  }
+
+  if (connection.skipped) {
+    return copy.skipped(names)
+  }
+  switch (connection.action) {
+    case 'connect':
+      return copy.connected(names)
+    case 'reconnect':
+      return copy.reconnected(names)
+    case 'rename':
+      return copy.renamed(names)
+    case 'install':
+      return copy.installed(names)
+    case 'enable':
+      return copy.enabled(names)
+    case 'disable':
+      return copy.disabled(names)
+    case 'remove':
+      return copy.removed(names)
+    case 'authorize':
+      return copy.authorized(names)
+    default:
+      return copy.checkedConnections
+  }
 }

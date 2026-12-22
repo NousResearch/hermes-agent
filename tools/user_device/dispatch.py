@@ -226,7 +226,7 @@ def device_dispatch(name: str, args: Any, kwargs: dict, tool_call_id, call: Call
         if fresh_once:
             renewed.append(fresh)
         return fresh
-    held = CallGrant(grant, reauthorize, owner_task_id=task_id)
+    held = CallGrant(grant, reauthorize, route, owner_task_id=task_id)
     token = current_call.set(held)
     try:
         return call(args, {**kwargs, "task_id": env_task})

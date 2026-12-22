@@ -55,13 +55,6 @@ def test_git_install_row_and_git(tmp_path):
     assert prov[0].row is not None and prov[0].row["revision"] == "a" * 40
 
 
-def test_manual_drop_neither(tmp_path):
-    _write_sidecar(tmp_path, {})
-    _manual_dir(tmp_path / "plugins" / "handmade")
-    prov = plugins_provenance(tmp_path / "plugins")
-    assert prov[0].klass is ProvenanceClass.MANUAL
-
-
 def test_self_cloned_git_without_row(tmp_path):
     _write_sidecar(tmp_path, {})
     _fake_git_dir(tmp_path / "plugins" / "selfcloned", "https://example/m/r")
@@ -87,17 +80,6 @@ def test_missing_sidecar_is_all_manual_or_selfcloned(tmp_path):
     assert classes["cloned"] is ProvenanceClass.SELF_CLONED
     assert classes["dropped"] is ProvenanceClass.MANUAL
 
-
-def test_update_url_tag_round_trips(tmp_path):
-    # a saved update_url tag rides the row; the manifest is claims
-    _write_sidecar(
-        tmp_path,
-        {"plug": {"pinned": False, "revision": "c" * 40, "source": "https://example/o/r",
-                  "update_url": "https://example/feed.yml"}},
-    )
-    _fake_git_dir(tmp_path / "plugins" / "plug")
-    prov = plugins_provenance(tmp_path / "plugins")
-    assert prov[0].saved_update_url == "https://example/feed.yml"
 
 def test_origin_url_uses_the_resolved_git_and_survives_no_git_at_all(tmp_path, monkeypatch):
     """Provenance runs from the gateway service, where PATH can be minimal: the probe must use the

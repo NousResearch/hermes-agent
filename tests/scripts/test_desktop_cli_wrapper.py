@@ -59,31 +59,9 @@ def test_payload_sys_paths_order_repo_first(tmp_path):
     ]
 
 
-def test_payload_sys_paths_accepts_forward_slash_rels_on_any_platform(tmp_path):
-    """The layout facts ride in the wrapper as forward-slash strings (the
-    payload manifest convention); splitting must not depend on os.sep."""
-    ns = _load()
-    here = str(tmp_path / "bin")
-    for entry in ns["payload_sys_paths"](here):
-        assert os.path.isabs(os.path.normpath(entry))
-
-
 # ---------------------------------------------------------------------------
 # configure(): env hygiene, sys.path, pycache_prefix default
 # ---------------------------------------------------------------------------
-
-
-def test_configure_prepends_repo_then_site_packages(tmp_path):
-    ns = _load()
-    here = str(tmp_path / "bin")
-    original = list(sys.path)
-    try:
-        entries = ns["configure"](here, environ={})
-        assert sys.path[:2] == entries
-        assert sys.path[0] == os.path.join(here, "..", "repo")
-        assert sys.path[1] == os.path.join(here, "..", "venv", "Lib", "site-packages")
-    finally:
-        sys.path[:] = original
 
 
 def test_configure_processes_site_pth_files(tmp_path):

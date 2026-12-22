@@ -193,4 +193,47 @@ describe('Quick Entry gateway compatibility', () => {
       vi.restoreAllMocks()
     }
   })
+
+  it('flushes active window presence synchronously before Quick Entry sends prompt.submit', async () => {
+    const { $gateway } = await import('@/store/gateway')
+    const { startPresenceReporter } = await import('@/store/presence')
+    const order: string[] = []
+    vi.spyOn(globalThis.document, 'hasFocus').mockReturnValue(true)
+    const channel = {
+      clientActivity: true,
+      clientActivityConnection: true,
+      connectionState: 'open',
+      request: vi.fn(async (method: string) => {
+        order.push(method)
+
+        return {}
+      })
+    }
+    $gateway.set(channel as never)
+    const stop = startPresenceReporter()
+
+    try {
+      const requestGateway = vi.fn(async (method: string) => {
+        order.push(method)
+
+        return method === 'session.create'
+          ? ({ session_id: 'runtime-qe-flush', stored_session_id: 'stored-qe-flush' } as never)
+          : ({} as never)
+      })
+
+      let submit: SubmitTextToNewSession | null = null
+      render(<QuickEntryHarness onReady={value => (submit = value)} requestGateway={requestGateway} />)
+
+      await act(async () => {
+        await submit!('hello quick entry')
+      })
+
+      expect(order.indexOf('client.activity')).toBeGreaterThanOrEqual(0)
+      expect(order.indexOf('client.activity')).toBeLessThan(order.indexOf('prompt.submit'))
+    } finally {
+      stop()
+      $gateway.set(null)
+      vi.restoreAllMocks()
+    }
+  })
 })

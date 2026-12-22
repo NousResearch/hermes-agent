@@ -15,7 +15,10 @@ import subprocess
 import sys
 import time
 
-from agent.managed_worker import ACTIVITY_FRAME, accept_result, activity_interval, encode_frame, read_frame
+from agent.managed_worker import (
+    ACTIVITY_FRAME, APPROVAL_FRAME_FIELDS, accept_result, activity_interval, encode_frame, read_frame,
+)
+from approval import preapproved
 from gateway.session_worker_reservation import owner_worker_subject, reserve_admission_worker
 from persistence.core.errors import AuthorityRefusal
 
@@ -101,6 +104,8 @@ def _bootstrap(authority, ref, row, policy, scope, text=None):
         **({'automation_kind': automation_kind} if automation_kind else {}),
         'finite': row['payload'].get('finite', False) or card, 'unattended': row['payload'].get('unattended') is True,
         'yolo': _session_yolo(authority, live.route, policy),
+        # The chat's /approvals preapproved lives in this process: the child refuses as the owner would.
+        **({'preapproved': True} if preapproved.is_active(live.route) else {}),
         **({'hermes_launched': True} if row['payload'].get('hermes_launched') is True or card else {}),
         **({'surface_v1': row['payload']['surface_v1']} if row['payload'].get('surface_v1') else {}),
         **({'display_v1': row['payload']['display_v1']} if row['payload'].get('display_v1') else {})})
@@ -171,9 +176,10 @@ def worker_turn_scope(frame):
     if (isinstance(turn, dict) and 'automation_kind' in turn
             and (not isinstance(turn['automation_kind'], str) or turn['automation_kind'] not in MACHINERY_DISPLAY_KINDS)):
         raise ValueError('invalid_managed_worker_bootstrap')
-    if (flags is None or not {'finite', 'unattended', 'yolo'} <= set(flags) <= {'finite', 'unattended', 'yolo', 'hermes_launched'}
+    if (flags is None
+            or not {'finite', 'unattended', 'yolo'} <= set(flags) <= {'finite', 'unattended', 'yolo', 'hermes_launched', 'preapproved'}
             or any(type(v) is not bool for v in flags.values()) or (turn['unattended'] and not turn['finite'])
-            or flags.get('hermes_launched') is False):
+            or flags.get('hermes_launched') is False or flags.get('preapproved') is False):
         raise ValueError('invalid_managed_worker_bootstrap')
     try:
         surface = restore_surface(turn['surface_v1']) if 'surface_v1' in turn else None
@@ -183,6 +189,8 @@ def worker_turn_scope(frame):
     if turn['yolo']:
         from approval.gate import enable_session_yolo
         enable_session_yolo(frame['route'])
+    if turn.get('preapproved'):
+        preapproved.enable(frame['route'])
     with finite_turn_scope(turn['finite'], turn['unattended'], turn.get('hermes_launched') is True), \
             surface_turn_scope(surface), \
             display_turn_scope(frame['scope']['execution_id'], display):
@@ -485,9 +493,8 @@ def _prompt_frame(authority, ref, row, worker, frame):
     if len(controls.remote_responders) >= 16:
         raise AuthorityRefusal('worker_control_backpressure')
     if kind == 'approval':
-        fields = {'request_id', 'command', 'description', 'allow_session', 'allow_permanent', 'smart_denied', 'edit'}
         data = frame.get('data')
-        if set(frame) != {'type', 'data'} or not isinstance(data, dict) or set(data) - fields:
+        if set(frame) != {'type', 'data'} or not isinstance(data, dict) or set(data) - APPROVAL_FRAME_FIELDS:
             raise AuthorityRefusal('invalid_worker_frame')
         prompt_id = data.get('request_id')
     else:
@@ -683,20 +690,30 @@ async def _settle_lost(authority, row, scope, recording):
     from gateway.session_runtime_workers import tracked_write
     from gateway.session_detached_workers import read_hold_slots, schedule_unverified_checks
 
-    loop = asyncio.get_running_loop()
+    # The hold is durable but the Stop latch is not (the failing drain clears it next): an accepted Stop
+    # rides the hold, so its reattach, in this owner or after a restart (``read_resume_slots``), delivers it.
+    sid = row['target_session_id'] if scope.get('require_exit') else None
+    generation, pending = scope['generation'], None
+    if sid is not None:
+        # Registered before the snapshot below: a Stop accepted while the write is in flight waits on it.
+        pending = _hold_writes(authority)[sid, generation] = _HoldWrite(asyncio.get_running_loop().create_future())
+    release = partial(_release_hold_write, authority, (sid, generation), pending)
 
     def settle():
         lose_admission_worker(authority, row, scope)
-        # A worker this owner could not inspect is held, not lost: its hold gets the bounded re-checks.
-        # Posted from the write itself, so a caller cancelled mid-commit still schedules them.
-        loop.call_soon_threadsafe(recheck, read_hold_slots(authority).get(scope['execution_id']))
+        return read_hold_slots(authority).get(scope['execution_id'])
 
-    def recheck(hold):
+    async def settled(hold):
+        # In the tracked write's own task: a caller cancelled mid-commit, or a retiring owner, still runs it.
+        error = None
+        try:
+            if hold is not None and pending is not None and hold.get('stop_generation') != generation and (
+                    pending.stopped or authority.pending_stops.get(sid) == generation):
+                hold, error = dict(hold, stop_generation=generation), await _carry_late_stop(authority, scope)
+        finally:
+            release(error)
+        # A worker this owner could not inspect is held, not lost: its hold gets the bounded re-checks.
         if hold is not None and not authority.retiring and not getattr(authority.runner, '_draining', False):
-            # The failing drain clears its Stop latch next: a Stop the user already had accepted
-            # rides this local hold, so the same generation's reattach still delivers it.
-            if scope.get('require_exit') and authority.pending_stops.get(hold['target_session_id']) == hold['generation']:
-                hold = dict(hold, stop_generation=hold['generation'])
             authority.detached_hold_slots[hold['execution_id']] = hold
             schedule_unverified_checks(authority)
 
@@ -704,7 +721,68 @@ async def _settle_lost(authority, row, scope, recording):
         if recording is not None:
             await asyncio.wait({recording}, timeout=LOSS_RECORD_WAIT_S)
     finally:
-        await tracked_write(authority, settle)
+        if sid is not None and authority.pending_stops.get(sid) == generation:
+            scope['stop_generation'] = generation
+        task = asyncio.current_task()
+        cancels = task.cancelling() if task is not None else 0
+        try:
+            await tracked_write(authority, settle, settled, refused=lambda _exc: release())
+        except asyncio.CancelledError:
+            if task is not None and task.cancelling() == cancels:  # the write itself was cancelled, not this caller
+                release()
+            raise
+
+
+class _HoldWrite:
+    """A hold write in flight (``_settle_lost``) and whether a Stop accepted meanwhile waits on it."""
+
+    __slots__ = ('done', 'stopped')
+
+    def __init__(self, done):
+        self.done, self.stopped = done, False
+
+
+def _hold_writes(authority):
+    writes = getattr(authority, '_hold_writes', None)
+    if writes is None:
+        writes = authority._hold_writes = {}
+    return writes
+
+
+def _release_hold_write(authority, key, pending, error=None):
+    """Answer the Stops waiting on this hold write (``wait_for_hold_stop``); idempotent."""
+    if pending is None:
+        return
+    writes = _hold_writes(authority)
+    if writes.get(key) is pending:
+        del writes[key]
+    if not pending.done.done():
+        pending.done.set_result(error)
+
+
+async def _carry_late_stop(authority, scope):
+    """Write a Stop accepted after the hold write's snapshot onto that exact hold; the refusal, or None."""
+    from gateway.session_persistence import authority_persistence
+    executions = authority_persistence(authority).worker_executions
+    try:
+        await asyncio.to_thread(partial(executions.record_hold_stop, epoch=scope['epoch'],
+                                        execution_id=scope['execution_id'], generation=scope['generation']))
+    except AuthorityRefusal as exc:
+        logger.warning('A Stop for held worker %s was not stored (%s): a restart before it reattaches drops it',
+                       scope['execution_id'], exc.reason)
+        return exc
+    return None
+
+
+async def wait_for_hold_stop(authority, session_id, generation):
+    """A Stop latched while this generation's hold write is in flight is acknowledged once the hold
+    carries it (``_settle_lost``); acknowledged earlier, a restart before the reattach would drop it."""
+    pending = getattr(authority, '_hold_writes', {}).get((session_id, generation))
+    if pending is not None and authority.pending_stops.get(session_id) == generation:
+        pending.stopped = True  # carried even when the drain clears its latch before the write returns
+        error = await asyncio.shield(pending.done)
+        if error is not None:
+            raise error
 
 
 def _worker_launch(authority, row, policy):
@@ -966,7 +1044,12 @@ async def _pump(authority, ref, row, worker, process, scope):
                 accepted, usage = accept_result(frame['result'])
             except ValueError as exc:
                 raise AuthorityRefusal('invalid_worker_result') from exc
-            authority.sessions[ref.session_id].controls.snapshot(ref.session_id, None)
+            live = authority.sessions[ref.session_id]
+            # What the child skipped joins this chat's report, which /approvals reads here.
+            skipped_report = accepted.pop('preapproved_skipped', None)
+            if route := getattr(live, 'route', None):
+                preapproved.absorb(route, skipped_report)
+            live.controls.snapshot(ref.session_id, None)
             await asyncio.to_thread(worker.send, {'type': 'finish'})
             continue
         if frame == {'type': 'finished'} and accepted is not None:

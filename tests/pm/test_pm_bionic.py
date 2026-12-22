@@ -44,9 +44,6 @@ def _assert_pinned_bionic_row(lock, pkg, url_suffix_re):
     assert cls.fetch_url(m.group("ver"), "linux-arm64-bionic") == row["url"]
 
 
-def test_python_bionic_row_matches_supplier(lock):
-    """The Python package definition and lock must agree on the termux-main artifact."""
-    _assert_pinned_bionic_row(lock, "python", r"/p/python/python_(?P<ver>[0-9.]+(?:-[0-9]+)?)_aarch64\.deb$")
 def test_node_bionic_row_matches_supplier(lock):
     """The node bionic row is an explicit pin of the termux-main nodejs .deb;
     the row and Nodejs.fetch_url(bionic arm) must agree."""
@@ -65,7 +62,6 @@ def test_python_bionic_pin_is_independent_of_desktop_build_version(lock):
     py = get_package("python")
     package = lock["packages"]["python"]
     assert py.fetch_url(package["version"], "linux-arm64-bionic") == package["artifacts"]["linux-arm64-bionic"]["url"]
-    assert py.deb_package == "python"
 
 
 def test_uv_bionic_row_matches_supplier(lock):

@@ -328,7 +328,9 @@ def test_a_job_is_a_waivable_leg_exactly_when_nothing_but_an_aggregator_waits_on
             always = workflow_jobs.aggregator(job)
             waited_on = workflow != "stable-release.yml" and any(
                 job_id in workflow_jobs.needs(other) and not workflow_jobs.aggregator(other) for other in jobs.values())
-            assert waiver.leg_of(name, listing) == (None if always or waited_on else caller), name
+            # A continue-on-error job (the advisory Desktop perf check) fails nothing: no waiver needed.
+            advisory = job.get("continue-on-error") is True
+            assert waiver.leg_of(name, listing) == (None if always or waited_on or advisory else caller), name
             assert waiver.caller_of(name) == caller, name
             kind = workflow_jobs.kind(caller, name, listing)
             assert (kind is workflow_jobs.Kind.AGGREGATOR) == always, (name, kind)

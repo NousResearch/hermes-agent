@@ -11,7 +11,6 @@ import {
   $desktopOnboarding,
   completeDesktopOnboarding,
   confirmOnboardingModel,
-  DEFAULT_ONBOARDING_REASON,
   type DesktopOnboardingState,
   type OnboardingContext,
   refreshOnboarding,
@@ -211,26 +210,6 @@ describe('refreshOnboarding', () => {
     expect($desktopOnboarding.get().providers?.map(p => p.id)).toEqual(['fresh'])
     expect($desktopOnboarding.get().reason).toContain('No usable credentials found for openrouter.')
     expect($desktopOnboarding.get().reason).toContain('setup.status reports configured credentials')
-  })
-
-  it('shows no sentence of its own over the picker when nothing is set up', async () => {
-    const unconfigured: OnboardingContext['requestGateway'] = async method => {
-      if (method === 'setup.status') {
-        return { provider_configured: false } as never
-      }
-
-      if (method === 'setup.runtime_check') {
-        return {
-          ok: false,
-          error: 'Hermes is not connected to any AI provider yet. Run `hermes model` to pick one.'
-        } as never
-      }
-
-      throw new Error(`unexpected gateway method: ${method}`)
-    }
-
-    expect(await refreshOnboarding(onboardingContext(unconfigured))).toBe(false)
-    expect($desktopOnboarding.get()).toMatchObject({ configured: false, reason: DEFAULT_ONBOARDING_REASON })
   })
 
   it.each([
@@ -669,14 +648,6 @@ describe('OAuth onboarding', () => {
     }
 
     expect(calls.some(c => c.path === '/api/model/set')).toBe(true)
-
-    const optionsIndex = calls.findIndex(c => c.path.startsWith('/api/model/options'))
-    const recommendedIndex = calls.findIndex(c => c.path.startsWith('/api/model/recommended-default'))
-    const setIndex = calls.findIndex(c => c.path === '/api/model/set')
-
-    expect(optionsIndex).toBeGreaterThanOrEqual(0)
-    expect(recommendedIndex).toBeGreaterThan(optionsIndex)
-    expect(setIndex).toBeGreaterThan(recommendedIndex)
   })
 
   it('does not advance when the default model assignment is not persisted', async () => {

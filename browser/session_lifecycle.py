@@ -23,6 +23,7 @@ from typing import Any, Optional
 from agent.proxy_bypass import loopback_connect_kwargs
 from browser import session_cdp as _session_cdp
 from browser.supervisor import SUPERVISOR_REGISTRY
+from hermes_cli.config_backend import ConfigBackendUnavailable
 from hermes_constants import get_hermes_home, reset_hermes_home_override, set_hermes_home_override
 from tools import browser_harness_dirs
 
@@ -123,10 +124,11 @@ def update_session_activity(cache_key: str) -> None:
 
 
 @contextlib.contextmanager
-def _session_owner_scope(cache_key: str):
-    """Run under the Hermes home + secret scope owning ``cache_key``'s session (no-op when unrecorded); the
-    janitor is process-global, so each teardown re-enters ITS profile, never ``os.environ``."""
-    owner_home = _bs()._session_owner_homes.get(cache_key)
+def _session_owner_scope(cache_key: Optional[str], *, home: Optional[str] = None):
+    """Run under the Hermes home + secret scope owning ``cache_key``'s session (no-op when unrecorded), or
+    ``home``'s when ``cache_key`` is None (a daemon's own profile); the janitor is process-global, so each
+    teardown re-enters ITS profile, never ``os.environ``."""
+    owner_home = home if cache_key is None else _bs()._session_owner_homes.get(cache_key)
     if owner_home is None:
         yield
         return
@@ -187,7 +189,7 @@ def _named_daemon_name(cache_key: str) -> Optional[str]:
     if not stem.startswith("bu-named-"):
         return None
     raw = stem[len("bu-named-"):]
-    return f"_local_{raw}"[:64] if sidecar else raw
+    return browser_harness_dirs.sidecar_daemon_name(raw) if sidecar else raw
 
 
 def _bu_cli():
@@ -221,9 +223,10 @@ def _daemon_current_targets(daemons: list[tuple[str, ...]]) -> set[str]:
         return set()
     targets: set[str] = set()
     for daemon in daemons:
-        tid = browser_harness_dirs.harness_current_target(browser_harness_dirs.daemon_env({}, daemon), timeout=1.0)
-        if tid:
-            targets.add(tid)
+        for owner in _bu_cli().driven_daemon_owners(daemon):
+            env = browser_harness_dirs.daemon_env({"BH_OWNER": owner}, daemon)
+            if tid := browser_harness_dirs.harness_current_target(env, timeout=1.0):
+                targets.add(tid)
     return targets
 
 
@@ -735,6 +738,31 @@ def cleanup_inactive_sessions() -> None:
                 continue
         _cleanup_one_inactive(key, elapsed)
     _best_effort("Shared browser tab sweep", _sweep_shared_browser_tabs)
+    _best_effort("Idle harness daemon stop", _stop_idle_named_daemons)
+
+
+def _stop_idle_named_daemons() -> None:
+    """Named harness daemons on routes with no session record never reach a teardown (#121095): stop the ones
+    idle past their OWNER profile's inactivity timeout, read and applied under that profile's scope (the stop
+    reads its env too, never the janitor's launch profile's). A name a live record still maps to is left to
+    that record's teardown; use from another process is checked by ``expire_idle_daemon``."""
+    bs = _bs()
+    with bs._cleanup_lock:
+        recorded = frozenset((info.get("home_key") or None, name) for key, info in bs._active_sessions.items()
+                             if (name := _named_daemon_name(key)))
+    timeouts: dict = {}
+    for daemon, home, idle_s in _bu_cli().idle_named_daemon_candidates(keep=recorded):
+        # Nothing is untracked before its stop, so a profile that cannot be entered now (its config backend
+        # down: a SystemExit subclass) keeps its daemons for the next sweep, and the others still run.
+        try:
+            with _session_owner_scope(None, home=home or None):
+                if home not in timeouts:
+                    timeouts[home] = bs._get_session_inactivity_timeout()
+                if idle_s > timeouts[home]:
+                    _best_effort("Idle harness daemon stop",
+                                 lambda d=daemon, t=timeouts[home]: _bu_cli().expire_idle_daemon(d, t))
+        except (Exception, ConfigBackendUnavailable) as exc:
+            logger.warning("Idle harness daemon check skipped for profile %s: %s", home, exc, exc_info=True)
 
 
 def _janitor() -> None:

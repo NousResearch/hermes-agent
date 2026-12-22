@@ -6,6 +6,7 @@ import pytest
 
 from cron import jobs
 from cron.pause_all import PAUSE_ALL_REASON
+from cron.pause_state import HELD_BY_PAUSE_ALL
 
 
 def _states(home):
@@ -91,6 +92,35 @@ def test_a_viewer_may_send_pause_all_and_resume_all_but_no_one_job_write():
             _refuse_unsupported(viewer, ref, "control", "cron", arg, None)
 
 
+def test_a_bulk_change_is_one_save_that_lands_whole_or_not_at_all(three_jobs, monkeypatch):
+    from cron import scheduler
+    from cron.pause_all import pause_all, resume_all
+
+    saves, notified, real_save = [], [], jobs.save_jobs
+    disk_full = {"now": True}
+
+    def save(*args, **kwargs):
+        saves.append(1)
+        if disk_full["now"]:
+            raise OSError("disk full")
+        return real_save(*args, **kwargs)
+
+    monkeypatch.setattr(jobs, "save_jobs", save)
+    monkeypatch.setattr(scheduler, "_notify_provider_jobs_changed", lambda: notified.append(1))
+    with jobs.use_cron_store(three_jobs):
+        for change, done in ((pause_all, "paused"), (resume_all, "resumed")):
+            before = jobs.load_jobs()
+            disk_full["now"] = True
+            with pytest.raises(OSError):
+                change()
+            assert jobs.load_jobs() == before and not notified
+            disk_full["now"] = False
+            saves.clear()
+            assert [j["name"] for j in getattr(change(), done)] == ["digest", "backup"]
+            assert (len(saves), len(notified)) == (1, 1)
+            notified.clear()
+
+
 def test_permanent_block_survives_bulk_resume(three_jobs):
     from cron.pause_all import pause_all, resume_all
     from cron.scheduler_prompt import _block_and_pause_job
@@ -163,12 +193,12 @@ def test_pause_all_after_an_unknown_run_holds_the_job_once_it_settles(three_jobs
         out = capsys.readouterr().out
         assert "No active jobs" not in out and out.count("hermes cron resume --all' again") == 2, out
         jobs.resume_job(ids["backup"])  # the user resumes one job while its run is still unknown
-        assert jobs.HELD_BY_PAUSE_ALL not in jobs.get_job(ids["backup"])
+        assert HELD_BY_PAUSE_ALL not in jobs.get_job(ids["backup"])
         for name in ("digest", "backup"):
             _lift_pause(ids[name], json.loads(journals[name].read_text(encoding="utf-8"))["pause_recorded"])
         assert _states(three_jobs) == {"digest": (False, PAUSE_ALL_REASON), "backup": (True, None),
                                        "mine": (False, "paused from /cron")}
-        assert jobs.HELD_BY_PAUSE_ALL not in jobs.get_job(ids["digest"])
+        assert HELD_BY_PAUSE_ALL not in jobs.get_job(ids["digest"])
         assert [j["name"] for j in resume_all().resumed] == ["digest"]
 
 

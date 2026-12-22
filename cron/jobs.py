@@ -42,7 +42,7 @@ from cron.jobs_normalize import (
 )
 from cron import jobs_time
 from cron.scheduler_ownership import _claim_owner_is_dead
-from cron import extra_fire, jobs_error_text, store_health
+from cron import extra_fire, jobs_error_text, pause_state, store_health
 from typing import Optional, Dict, List, Any, Callable, Set, Tuple, Union, Collection
 
 logger = logging.getLogger(__name__)
@@ -113,16 +113,6 @@ _fire_fence_lock_state = threading.local()
 _JOBS_LOCK_TIMEOUT_SECONDS = 30.0
 OUTPUT_DIR = CRON_DIR / "output"
 ONESHOT_GRACE_SECONDS = 120
-# Set by ``pause_job(skip_missed=True)`` (a transfer's paused copy), cleared when the job runs
-# again: its first resume starts at the next future occurrence, never an overdue one.
-SKIP_MISSED_ON_RESUME = "skip_missed_on_resume"
-# When that first resume happened: the stale-error re-arm counts from it, so an old failed run on
-# the other computer does not fire the copy before its next scheduled time.
-SKIP_MISSED_RESUMED_AT = "skip_missed_resumed_at"
-# ``paused_at`` of a pause for a run of unknown outcome that ``pause all`` found in place
-# (cron/pause_all.py): when that run settles, the job returns to pause all's hold. Any new pause
-# or activation drops it, so a stale value never outlives the pause it was recorded for.
-HELD_BY_PAUSE_ALL = "pause_all_held_at"
 
 
 @dataclass(frozen=True)
@@ -1020,7 +1010,7 @@ def _job_is_stale_error_recurring(
     last_run_dt = _parse_aware(last_run) if last_run else None
     if last_run_dt is None:
         return False
-    resumed = job.get(SKIP_MISSED_RESUMED_AT)
+    resumed = job.get(pause_state.SKIP_MISSED_RESUMED_AT)
     resumed_dt = _parse_aware(resumed) if resumed else None
     if resumed_dt is not None and _instant_after(resumed_dt, last_run_dt):
         last_run_dt = resumed_dt
@@ -1667,13 +1657,6 @@ def _complete_job_record(job: dict[str, Any]) -> None:
     job.update(enabled=False, state="completed", next_run_at=None)
 
 
-def _activate_job_record(job: dict[str, Any]) -> None:
-    """Clear pause markers in place so *job* is runnable again."""
-    job.update(enabled=True, state="scheduled", paused_at=None, paused_reason=None)
-    job.pop(SKIP_MISSED_ON_RESUME, None)
-    job.pop(HELD_BY_PAUSE_ALL, None)
-
-
 def _normalize_workdir(workdir: Optional[str]) -> Optional[str]:
     """Workdir -> absolute path, or None when empty. ``~`` expands; relative paths are rejected
     (cron runs detached from any cwd); must be an existing dir now but is deliberately NOT
@@ -2102,6 +2085,56 @@ def _fill_missing_next_run(updated: dict[str, Any]) -> None:
     updated["next_run_at"] = next_run
 
 
+def merge_job_updates(job: dict[str, Any], updates: dict[str, Any]) -> dict[str, Any]:
+    """The record *job* becomes under *updates*, validated, derived fields refreshed. Saves nothing:
+    the caller holds ``_jobs_lock()`` and stores it (one job here, a batch in ``pause_all``)."""
+    job_id = job["id"]
+    _rederive_repeat_for_schedule_change(job, updates)
+    _normalize_job_updates(job, updates)
+    _apply_pin_update(job, updates)
+    updated = _apply_skill_fields({**job, **updates})
+    _reject_terminal_activation(job, updated, job_id)
+    # Re-check on the MERGED record; scoped to changed fields so legacy records keep loading.
+    if {"monitor_script", "monitor_url", "no_agent", "script"}.intersection(updates):
+        _validate_job_mode_invariants(
+            updated.get("monitor_script") or None,
+            updated.get("monitor_url") or None,
+            bool(updated.get("no_agent")),
+            _normalize_job_optional_text(updated.get("script")))
+    if any(k in updates for k in _PAYLOAD_FIELDS) and job_payload_is_empty(updated):
+        raise ValueError(EMPTY_PAYLOAD_ERROR)
+    if {"timezone", "grace_minutes"}.intersection(updates):
+        validate_schedule_knobs(
+            updated.get("schedule") or {}, updated.get("timezone"),
+            updated.get("grace_minutes"))
+        jobs_time.prune_inherited_knobs(updated)
+    if "jitter_seconds" in updates:
+        jobs_time.prune_inherited_knobs(updated)
+    if "schedule" in updates:
+        _apply_schedule_update(updated, updates, job_id)
+        # next_run_at now follows the new schedule; a stale quota_hold_until would only shield
+        # the record from the stale-error re-arm while no longer describing where it is
+        # parked. The next fire re-parks (with a fresh notice) if the window is still closed.
+        from cron.quota_hold import clear_state as _clear_quota_hold
+        _clear_quota_hold(updated)
+    elif "timezone" in updates and updated.get("state") != "paused":
+        # The instant on file was computed in the OLD zone; leaving it would make the new
+        # zone fire it at the wrong wall clock (or skip it). Only overwrite when the new
+        # zone can compute one (a past one-shot keeps its recorded instant).
+        recomputed = compute_next_run(
+            updated["schedule"], timezone=updated.get("timezone"))
+        if recomputed is not None:
+            updated["next_run_at"] = recomputed
+    if {"schedule", "next_run_at", "enabled", "state", "timezone"}.intersection(updates):
+        # An explicit schedule/lifecycle rewrite supersedes any occurrence the dispatcher
+        # left unclaimed — pause/resume/edit must not resurrect a slot from before the edit.
+        updated.pop("pending_slot", None)
+    pause_state.drop_stale_hold(updated, updates)
+    _fill_missing_next_run(updated)
+    _reject_terminal_activation(job, updated, job_id)
+    return updated
+
+
 def update_job(job_id: str, updates: dict[str, Any]) -> Optional[dict[str, Any]]:
     """Update a job by ID, refreshing derived schedule fields when needed."""
     # ``id`` is a path component under OUTPUT_DIR — changing it would leak path-escape values.
@@ -2110,54 +2143,9 @@ def update_job(job_id: str, updates: dict[str, Any]) -> Optional[dict[str, Any]]
         raise ValueError(f"Cron job field(s) cannot be updated: {', '.join(sorted(bad_fields))}")
 
     def apply(jobs, i, job):
-        _rederive_repeat_for_schedule_change(job, updates)
-        _normalize_job_updates(job, updates)
-        _apply_pin_update(job, updates)
-        updated = _apply_skill_fields({**job, **updates})
-        _reject_terminal_activation(job, updated, job_id)
-        # Re-check on the MERGED record; scoped to changed fields so legacy records keep loading.
-        if {"monitor_script", "monitor_url", "no_agent", "script"}.intersection(updates):
-            _validate_job_mode_invariants(
-                updated.get("monitor_script") or None,
-                updated.get("monitor_url") or None,
-                bool(updated.get("no_agent")),
-                _normalize_job_optional_text(updated.get("script")))
-        if any(k in updates for k in _PAYLOAD_FIELDS) and job_payload_is_empty(updated):
-            raise ValueError(EMPTY_PAYLOAD_ERROR)
-        if {"timezone", "grace_minutes"}.intersection(updates):
-            validate_schedule_knobs(
-                updated.get("schedule") or {}, updated.get("timezone"),
-                updated.get("grace_minutes"))
-            jobs_time.prune_inherited_knobs(updated)
-        if "jitter_seconds" in updates:
-            jobs_time.prune_inherited_knobs(updated)
-        if "schedule" in updates:
-            _apply_schedule_update(updated, updates, job_id)
-            # next_run_at now follows the new schedule; a stale quota_hold_until would only shield
-            # the record from the stale-error re-arm while no longer describing where it is
-            # parked. The next fire re-parks (with a fresh notice) if the window is still closed.
-            from cron.quota_hold import clear_state as _clear_quota_hold
-            _clear_quota_hold(updated)
-        elif "timezone" in updates and updated.get("state") != "paused":
-            # The instant on file was computed in the OLD zone; leaving it would make the new
-            # zone fire it at the wrong wall clock (or skip it). Only overwrite when the new
-            # zone can compute one (a past one-shot keeps its recorded instant).
-            recomputed = compute_next_run(
-                updated["schedule"], timezone=updated.get("timezone"))
-            if recomputed is not None:
-                updated["next_run_at"] = recomputed
-        if {"schedule", "next_run_at", "enabled", "state", "timezone"}.intersection(updates):
-            # An explicit schedule/lifecycle rewrite supersedes any occurrence the dispatcher
-            # left unclaimed — pause/resume/edit must not resurrect a slot from before the edit.
-            updated.pop("pending_slot", None)
-        if HELD_BY_PAUSE_ALL not in updates and ("paused_at" in updates or updates.get("enabled") is True):
-            # A new pause replaces the held one; a resume, run-now or enabling edit ends it.
-            updated.pop(HELD_BY_PAUSE_ALL, None)
-        _fill_missing_next_run(updated)
-        _reject_terminal_activation(job, updated, job_id)
-        jobs[i] = updated
+        jobs[i] = merge_job_updates(job, updates)
         save_jobs(jobs)
-        return _normalize_job_record(updated)
+        return _normalize_job_record(jobs[i])
 
     return _with_job(job_id, apply)
 
@@ -2180,59 +2168,15 @@ def pause_job(job_id: str, reason: Optional[str] = None, *,
         raise ValueError(
             f"Cannot pause '{job.get('name', job['id'])}': it has finished and has no scheduled "
             "runs left.")
-    return update_job(job["id"], {
-        "enabled": False,
-        "state": "paused",
-        "paused_at": _hermes_now().isoformat(),
-        "paused_reason": reason,
-        **({SKIP_MISSED_ON_RESUME: True} if skip_missed else {}),
-    })
+    return update_job(job["id"], pause_state.pause_fields(
+        reason, _hermes_now().isoformat(), skip_missed=skip_missed))
 
 
 def resume_job(job_id: str) -> Optional[dict[str, Any]]:
-    """Resume a paused job. Accepts a job ID or name.
-
-    A recurring job paused across one of its slots must not lose that slot silently: the stored
-    ``next_run_at`` (already past) survives resume as the due instant, and the ordinary late /
-    catch-up / ``cron.catch_up_missed`` policy in the due scan decides what happens to it — one
-    fire or a logged skip, never a silent re-anchor past it (#113603). One-shots and future
-    instants recompute from now as before.
-    """
+    """Resume a paused job (ID or name). An occurrence that elapsed while paused stays due; a
+    one-shot whose time has passed raises (``pause_state.resume_fields``)."""
     job = resolve_job_ref(job_id)
-    if not job:
-        return None
-    stored_next = job.get("next_run_at")
-    stored_dt = _parse_aware(stored_next) if stored_next else None
-    skip_missed = bool(job.get(SKIP_MISSED_ON_RESUME))
-    if (
-        job["schedule"].get("kind") in {"cron", "interval"}
-        and not skip_missed
-        and stored_dt is not None
-        and _instant_at_or_before(stored_dt, _hermes_now())
-    ):
-        next_run_at = stored_next
-        logger.info(
-            "Job '%s' resumed with occurrence %s that elapsed while paused kept due; the next "
-            "tick fires it (late/catch-up) or logs the skip.",
-            job.get("name", job["id"]), stored_next)
-    else:
-        next_run_at = compute_next_run(job["schedule"], timezone=job.get("timezone"))
-    next_dt = _parse_aware(next_run_at) if next_run_at else None
-    if job["schedule"].get("kind") == "once" and (next_run_at is None or (
-            skip_missed and next_dt is not None and _instant_at_or_before(next_dt, _hermes_now()))):
-        run_at = job["schedule"].get("run_at", "unknown")
-        raise ValueError(
-            f"Cannot resume: one-shot time {run_at} is in the past "
-            f"(grace window: {0 if skip_missed else ONESHOT_GRACE_SECONDS}s) and will never fire.")
-    return update_job(job["id"], {
-        "enabled": True,
-        "state": "scheduled",
-        "paused_at": None,
-        "paused_reason": None,
-        "next_run_at": next_run_at,
-        **({SKIP_MISSED_ON_RESUME: None, SKIP_MISSED_RESUMED_AT: _hermes_now().isoformat()}
-           if skip_missed else {}),
-    })
+    return update_job(job["id"], pause_state.resume_fields(job)) if job else None
 
 
 def trigger_job(job_id: str, extra_prompt: Optional[str] = None) -> Optional[dict[str, Any]]:
@@ -2258,7 +2202,8 @@ def trigger_job(job_id: str, extra_prompt: Optional[str] = None) -> Optional[dic
         # overwritten slot comes back at claim time (an extra fire, cron/extra_fire.py).
         "manual_run_at": manual_run_at, extra_fire.RESTORE_KEY: extra_fire.restore_target(job),
         "manual_run_prompt": (extra_prompt or None),
-        **({SKIP_MISSED_ON_RESUME: None} if job.get(SKIP_MISSED_ON_RESUME) else {}),
+        **({pause_state.SKIP_MISSED_ON_RESUME: None}
+           if job.get(pause_state.SKIP_MISSED_ON_RESUME) else {}),
     })
 
 
@@ -2308,7 +2253,7 @@ def rearm_oneshot(job_id: str, run_at: Any) -> Optional[dict[str, Any]]:
         job.update(
             schedule=parsed_schedule, schedule_display=parsed_schedule.get("display", str(run_at)),
             repeat=repeat, run_claim=None, fire_claim=None)
-        _activate_job_record(job)
+        pause_state.activate(job)
         job["next_run_at"] = next_run_at
         save_jobs(jobs)
         return _normalize_job_record(job)
@@ -2794,7 +2739,7 @@ def claim_job_for_fire(
                     save_jobs(jobs)
             return False
         if force:
-            _activate_job_record(job)
+            pause_state.activate(job)
         # Per-acquisition token: a process may legitimately reclaim its own stale lease, and the
         # previous runner must not heartbeat the new claim merely because hostname + PID match.
         job["fire_claim"] = {"at": now.isoformat(), "by": f"{_machine_id()}:{uuid.uuid4().hex}"}

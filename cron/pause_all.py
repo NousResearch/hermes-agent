@@ -6,30 +6,30 @@ jobs still carrying that reason. A job the user paused by itself, one created pa
 pairing revoke or the scheduler paused has a different reason and stays paused. A job that is
 running when ``pause_all`` runs finishes its run: pausing only stops future fires.
 
-Each call reads and writes inside one ``_jobs_lock`` section (re-entrant, so the per-job
-``pause_job``/``resume_job`` writes nest in it): a pause another window or process records while
-the bulk call runs cannot be overwritten by it. The store is the calling profile's (``cron.jobs``
-resolves it from the active ``HERMES_HOME`` at call time), so neither call reaches another
-profile's jobs.
+Each call edits the loaded records and saves them once, inside one ``_jobs_lock`` section: a pause
+another window or process records while the bulk call runs cannot be overwritten by it, and a save
+that fails changes no job. The store is the calling profile's (``cron.jobs`` resolves it from the
+active ``HERMES_HOME`` at call time), so neither call reaches another profile's jobs.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 from typing import Any
 
+from cron import jobs as store
 from cron.jobs import (
-    HELD_BY_PAUSE_ALL,
     _has_pause_marker,
     _is_recoverable_error_job,
     _jobs_lock,
+    _normalize_job_record,
     is_job_runnable,
     is_terminal_job,
     load_jobs,
+    merge_job_updates,
     pause_job,
     resolve_job_ref,
-    resume_job,
-    update_job,
 )
+from cron.pause_state import HELD_BY_PAUSE_ALL, pause_fields, resume_fields
 
 # The marker ``resume_all`` matches. Fixed text, not a translated string: a stored reason must keep
 # matching whatever language the user later switches to.
@@ -49,7 +49,7 @@ class ResumeAllResult:
     resumed: list[dict[str, Any]] = field(default_factory=list)
     # Paused for any other reason (by the user, created paused, revoked, auto-paused): left alone.
     kept_paused: list[dict[str, Any]] = field(default_factory=list)
-    # Paused by pause all but refused by resume_job (a one-shot whose time passed): still paused.
+    # Paused by pause all but not resumable (a one-shot whose time passed): still paused.
     failed: list[tuple[dict[str, Any], str]] = field(default_factory=list)
     # Held until a run of unknown outcome is confirmed: never re-armed here. Once confirmed, a job
     # pause all covered returns to its hold and needs another ``resume all`` (documented intent).
@@ -67,13 +67,17 @@ def pause_unless_paused(job_id: str, reason: str, *, permanent: bool = False) ->
     A fire in flight when ``pause all`` (or the user) paused its job must not restamp that pause
     with its own reason: the fire's receipt lifts the pause it recorded, so a restamped
     ``pause all`` would be resumed by the run it was meant to stop. ``None`` = nothing to lift.
+
+    ``permanent``: the job is broken, not waiting. That replaces a pause something will undo (pause
+    all's, or the one an unconfirmed run's receipt lifts), never one the user made.
     """
+    from cron.scheduler_authority import recorded_pauses
     with _jobs_lock():
         job = resolve_job_ref(job_id)
         if job is None:
             return None
-        # A permanent block has no receipt. Bulk resume must not re-enable a broken job.
-        if _has_pause_marker(job) and not (permanent and job.get("paused_reason") == PAUSE_ALL_REASON):
+        if _has_pause_marker(job) and not (permanent and (
+                job.get("paused_reason") == PAUSE_ALL_REASON or _pause_key(job) in recorded_pauses())):
             return None
         return pause_job(job["id"], reason=reason)
 
@@ -101,21 +105,28 @@ def pause_all() -> PauseAllResult:
     A job already held for a run of unknown outcome keeps that pause (its receipt must still find
     it) and is marked :data:`HELD_BY_PAUSE_ALL` with that pause's ``paused_at``: once the run
     settles, the receipt hands the job to pause all instead of resuming it. A later resume or
-    pause clears the mark (``update_job``), so the user's choice stands. Other pauses are not touched.
+    pause clears the mark (``drop_stale_hold``), so the user's choice stands. Other pauses are not
+    touched.
     """
     from cron.scheduler_authority import recorded_pauses
-    paused, held = [], []
+    paused, held, changed = [], [], False
     with _jobs_lock():
-        pending = recorded_pauses()
-        for job in load_jobs():
-            # Never None: the record was just read under the same lock.
-            if is_job_runnable(job) and not _finished(job) and (
-                    updated := pause_job(job["id"], reason=PAUSE_ALL_REASON)) is not None:
-                paused.append(updated)
+        pending, jobs = recorded_pauses(), load_jobs()
+        now = store._hermes_now().isoformat()
+        for i, job in enumerate(jobs):
+            if is_job_runnable(job) and not _finished(job):
+                updates, bucket = pause_fields(PAUSE_ALL_REASON, now), paused
             elif _pause_key(job) in pending:
-                if job.get(HELD_BY_PAUSE_ALL) != job["paused_at"]:
-                    job = update_job(job["id"], {HELD_BY_PAUSE_ALL: job["paused_at"]}) or job
-                held.append(job)
+                updates, bucket = {HELD_BY_PAUSE_ALL: job["paused_at"]}, held
+            else:
+                continue
+            updated = job
+            if bucket is paused or job.get(HELD_BY_PAUSE_ALL) != job["paused_at"]:
+                updated = jobs[i] = merge_job_updates(job, updates)
+                changed = True
+            bucket.append(_normalize_job_record(updated))
+        if changed:
+            store.save_jobs(jobs)
     if paused:
         from cron.scheduler import _notify_provider_jobs_changed
         _notify_provider_jobs_changed()
@@ -130,8 +141,8 @@ def resume_all() -> ResumeAllResult:
     from cron.scheduler_authority import recorded_pauses
     resumed, kept, failed, held = [], [], [], []
     with _jobs_lock():
-        pending = recorded_pauses()
-        for job in load_jobs():
+        pending, jobs = recorded_pauses(), load_jobs()
+        for i, job in enumerate(jobs):
             if is_job_runnable(job) or _finished(job):
                 continue
             if (restore := pending.get(_pause_key(job))) is not None:
@@ -145,12 +156,13 @@ def resume_all() -> ResumeAllResult:
                 kept.append(job)
                 continue
             try:
-                updated = resume_job(job["id"])
+                updated = jobs[i] = merge_job_updates(job, resume_fields(_normalize_job_record(job)))
             except ValueError as exc:
                 failed.append((job, str(exc)))
                 continue
-            if updated is not None:
-                resumed.append(updated)
+            resumed.append(_normalize_job_record(updated))
+        if resumed:
+            store.save_jobs(jobs)
     if resumed:
         from cron.scheduler import _notify_provider_jobs_changed
         _notify_provider_jobs_changed()

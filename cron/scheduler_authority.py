@@ -92,8 +92,9 @@ def _lift_pause(job_id, pause):
     the job is still held by exactly that pause (an operator's own pause/resume is never touched).
     A pause that replaced ``pause all``'s marker, or that ``pause all`` found in place, hands the
     job to ``pause all`` instead, so ``resume all`` owns it."""
-    from cron.jobs import HELD_BY_PAUSE_ALL, _jobs_lock, get_job, pause_job, resume_job
+    from cron.jobs import _jobs_lock, get_job, pause_job, resume_job
     from cron.pause_all import PAUSE_ALL_REASON
+    from cron.pause_state import HELD_BY_PAUSE_ALL
     if not isinstance(pause, dict):
         return
     with _jobs_lock():

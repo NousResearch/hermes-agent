@@ -3,7 +3,10 @@ pause), and a verified terminal receipt lifts the pause its own ``CronExecutionU
 from contextlib import asynccontextmanager
 import json
 
+import pytest
+
 from cron import executions, jobs, scheduler, scheduler_authority
+from cron.pause_state import HELD_BY_PAUSE_ALL
 from hermes_cli import gateway_client
 
 
@@ -82,6 +85,28 @@ def test_terminal_receipt_lifts_the_unknown_pause_it_caused(tmp_path, monkeypatc
         assert jobs.get_job(job['id'])['paused_reason'] == 'operator hold'
 
 
+@pytest.mark.parametrize('bulk', [False, True])
+def test_a_receipt_never_lifts_a_block_on_a_broken_job(tmp_path, monkeypatch, bulk):
+    """A job found unrunnable while its last run is unconfirmed stays paused once that run is
+    confirmed, and resume all leaves it, whether or not pause all held it meanwhile."""
+    from cron.pause_all import pause_all, resume_all
+    from cron.scheduler_prompt import _block_and_pause_job
+
+    with jobs.use_cron_store(tmp_path / 'cron'):
+        job = jobs.create_job(prompt='report', schedule='every 1h', deliver='local')
+        fire = executions.create_execution(job['id'], source='test')['id']
+        journal = _unknown_fire(monkeypatch, job, fire)
+        if bulk:
+            assert len(pause_all().held) == 1
+        _block_and_pause_job(job['id'], 'report', 'blocked config')
+        _peer(monkeypatch, lambda method: {'status': 'terminal', 'job': job,
+                                           'result': [True, 'document', 'answer', None]})
+        scheduler_authority.reconcile_pending()
+        assert not journal.exists() and not resume_all().resumed
+        saved = jobs.get_job(job['id'])
+        assert (saved['enabled'], saved['paused_reason']) == (False, 'Auto-paused by scheduler: blocked config')
+
+
 def test_pause_all_between_receipt_bookkeeping_and_lift(tmp_path):
     from cron.pause_all import PAUSE_ALL_REASON, pause_all, resume_all
     from cron.scheduler_bookkeeping import finish_completed_run
@@ -149,5 +174,5 @@ def test_reconcile_hands_unknown_runs_to_pause_all_in_either_order(tmp_path, mon
         states = {name: (jobs.get_job(i)['enabled'], jobs.get_job(i)['paused_reason']) for name, i in ids.items()}
         assert states == {'before': (False, PAUSE_ALL_REASON), 'after': (False, PAUSE_ALL_REASON),
                           'resumed': (True, None)}
-        assert all(jobs.HELD_BY_PAUSE_ALL not in jobs.get_job(i) for i in ids.values())
+        assert all(HELD_BY_PAUSE_ALL not in jobs.get_job(i) for i in ids.values())
         assert sorted(j['name'] for j in resume_all().resumed) == ['after', 'before']

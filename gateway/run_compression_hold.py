@@ -18,7 +18,8 @@ accumulate that observed time per holder; once it reaches the current budget, la
 at once on that same attempt instead of each waiting another full budget, and a partial total
 shortens the next turn's wait by exactly what was already observed. Each turn's own wall-clock wait
 stays capped at the budget. A displaced, cancelled or settings-less hold commits nothing; a cleared
-lock drops the entry; an unknown read breaks continuity; a different holder replaces the entry. The
+lock drops the entry; an unknown read breaks continuity (spans already proven for the same holder
+stay counted, the unobserved gap does not); a different holder replaces the entry. The
 attempt keeps running and commits behind its watermark fence exactly as after the first expiry.
 """
 
@@ -142,17 +143,25 @@ async def hold_for_inflight_compression(runner: Any, session_key: str, run_gener
     # latest read]. A unique holder seen in both reads held the lock between them; time before the
     # first read returned it (including that read's own latency) is never counted.
     run: list = [None, 0.0, 0.0]
+    # Spans of run[0] proven before an unknown read broke the run; ``broken`` while no read has
+    # seen run[0] since. The unobserved gap is never counted, and a different holder discards them.
+    spans: list = []
+    broken = False
 
     def budget() -> float | None:
         return settings.result() if settings.done() else None
 
     def charged() -> float:
-        if run[0] is None:
-            return 0.0
-        return _with_span(_entry(runner, session_key, run[0]), run[0], run[1], run[2]).seconds
+        return observed().seconds if run[0] is not None else 0.0
+
+    def observed() -> _Observed:
+        entry = _entry(runner, session_key, run[0])
+        for start, end in spans:
+            entry = _with_span(entry, run[0], start, end)
+        return _with_span(entry, run[0], run[1], run[2])
 
     async def wait_until_clear():
-        nonlocal held
+        nonlocal held, broken
         while True:
             limit = budget()
             before = time.monotonic()
@@ -164,12 +173,18 @@ async def hold_for_inflight_compression(runner: Any, session_key: str, run_gener
                 held = True
                 logger.info("Holding new turn for compression (session=%s)", hash_for_log(session_key))
             if seen is None:
-                run[:] = [None, 0.0, 0.0]  # unreadable: no span crosses this read
-            elif seen == run[0]:
+                broken = run[0] is not None  # unreadable: no span crosses this read
+            elif seen == run[0] and not broken:
                 run[2] = before
+            elif seen == run[0]:
+                spans.append((run[1], run[2]))
+                run[1:] = [after, after]
+                broken = False
             else:
                 _confirm_pending(runner, session_key, seen, before)
+                spans.clear()
                 run[:] = [seen, after, after]
+                broken = False
             # Only a probe started with the budget known may release a turn early. If
             # settings arrived during a read or between polls, recheck the holder.
             if limit is None:
@@ -185,8 +200,10 @@ async def hold_for_inflight_compression(runner: Any, session_key: str, run_gener
 
     # Poll the lock independently: a clear result needs no settings, and a held
     # or unanswered lock must not expire on a guessed deadline while settings are still loading.
-    settings = asyncio.create_task(read_hold_budget(runner))
+    # The probe starts first: its first read must be in flight (so cancellation reaches it) before a
+    # failed settings read can surface, never skipped by it.
     probe = asyncio.create_task(wait_until_clear())
+    settings = asyncio.create_task(read_hold_budget(runner))
     timeout = _POLL_SECONDS
     commit = False
     try:
@@ -227,6 +244,7 @@ async def hold_for_inflight_compression(runner: Any, session_key: str, run_gener
     if commit and current and run[0] is not None:
         # Counted: the proven span. Pending: the waited tail after the last read, proven only if a
         # later read sees this holder again. A displaced or cancelled hold commits nothing.
-        span = _with_span(_entry(runner, session_key, run[0]), run[0], run[1], run[2])
-        bounded_put(_spent_ledger(runner), session_key, span._replace(pending_to=finished), _SPENT_LEDGER_MAX)
+        # After an unknown last read the tail is unobserved, so nothing is pending.
+        span = observed()._replace(pending_to=0.0 if broken else finished)
+        bounded_put(_spent_ledger(runner), session_key, span, _SPENT_LEDGER_MAX)
     return current

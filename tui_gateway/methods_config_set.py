@@ -517,7 +517,8 @@ def _set_cwd(rid, params, key, value, session):
     # ``TERMINAL_CWD`` belongs to the launch process. Keep launch-profile updates live, but never
     # publish an explicit or session-bound secondary profile's cwd into that process-wide carrier.
     if Path(get_hermes_home()).resolve() == Path(_hermes_home).resolve():
-        os.environ["TERMINAL_CWD"] = cwd
+        from hermes_cli.terminal_env import claim_session_cwd
+        claim_session_cwd(cwd)
     return _kv(rid, "terminal.cwd", cwd, cwd=cwd, branch=git_probe.branch(cwd))
 
 

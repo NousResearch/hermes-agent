@@ -212,6 +212,33 @@ def apply_legacy_sudo_password(
         target["SUDO_PASSWORD"] = val_str
 
 
+# The folder this process's session chose (``-w``, ``/worktree new``, ``/resume``, ``--in``, ``/cwd``) and the
+# backend it was chosen for. ``terminal.cwd`` is the launch default: every bridge and .env load runs as it
+# always has, then this writer puts the claimed folder back. A gateway process never claims.
+_SESSION_CWD_CLAIM: Optional[tuple[str, str]] = None
+
+
+def claim_session_cwd(path: str) -> None:
+    """Publish *path* as ``TERMINAL_CWD`` and claim it for this session's current terminal backend."""
+    global _SESSION_CWD_CLAIM
+    import sys
+    os.environ["TERMINAL_CWD"] = path
+    if getattr(sys.modules.get("gateway.run"), "_gateway_runner_ref", lambda: None)() is None:
+        _SESSION_CWD_CLAIM = (path, os.environ.get("TERMINAL_ENV") or "local")
+
+
+def reapply_session_cwd_claim(target: MutableMapping[str, str]) -> None:
+    """Put the claimed folder back into *target* while its backend is the claim's; a switch drops the claim."""
+    global _SESSION_CWD_CLAIM
+    if _SESSION_CWD_CLAIM is None:
+        return
+    path, backend = _SESSION_CWD_CLAIM
+    if (target.get("TERMINAL_ENV") or "local") != backend:
+        _SESSION_CWD_CLAIM = None  # the new backend takes its own configured folder
+    elif target.get("TERMINAL_CWD") != path:
+        target["TERMINAL_CWD"] = path
+
+
 def apply_terminal_env(
     *,
     target: MutableMapping[str, str],
@@ -219,7 +246,8 @@ def apply_terminal_env(
     default_terminal: Optional[Mapping[str, Any]] = None,
     should_override: bool = True,
 ) -> ResolvedTerminalEnv:
-    """Resolve and write ``TERMINAL_*`` + ``TERMINAL_DOCKER_IMAGE_PINNED`` into *target*."""
+    """Resolve and write ``TERMINAL_*`` + ``TERMINAL_DOCKER_IMAGE_PINNED`` into *target*, then the session's
+    claimed folder (:func:`claim_session_cwd`)."""
     resolved = resolve_terminal_env(
         raw_terminal=raw_terminal,
         default_terminal=default_terminal,
@@ -231,4 +259,5 @@ def apply_terminal_env(
     for env_var, value in resolved.values.items():
         if resolved.sources.get(env_var) != "env":
             target[env_var] = value
+    reapply_session_cwd_claim(target)
     return resolved

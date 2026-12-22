@@ -31,7 +31,8 @@ def apply_in_dir(args) -> None:
     # process cwd (local exports it at cli import, docker mounts it, ssh and
     # container backends keep their own remote/sandbox default).
     if os.environ.get("TERMINAL_CWD", "").strip():
-        os.environ["TERMINAL_CWD"] = _target_dir
+        from hermes_cli.terminal_env import claim_session_cwd
+        claim_session_cwd(_target_dir)
     args.no_restore_cwd = True
 
 

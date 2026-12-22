@@ -1,5 +1,7 @@
 """Test that skill_view registers required env vars in the passthrough registry."""
 
+import hashlib
+import io
 import json
 import logging
 import shutil
@@ -7,19 +9,22 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+from rich.console import Console
 
+import hermes_cli.skills_hub as skills_cli
 import terminal_backends.env_passthrough as _ep_mod
 from agent.skill_bundles import save_bundle
 from agent.skill_commands import (
     _build_skill_message, _load_skill_payload, build_preloaded_skills_prompt, build_skill_invocation_message)
 from cron.scheduler import _build_job_prompt
 from session_rules.turns import extract_user_instruction_from_skill_message
-from tools import skills_sync, skills_tool
+from tools import skills_guard, skills_hub_search, skills_sync, skills_tool
 from tools.registry import registry
 from tools.skill_usage import record_created
 from tools.skill_manager_tool import skill_manage
 from tools.skills_guard import content_hash
 from tools.skills_hub import HubLockFile
+from tools.skills_hub_models import SkillBundle, SkillMeta
 from tools.skills_sync import dir_hash
 from tools.skills_tool import skill_view
 from terminal_backends.env_passthrough import clear_env_passthrough, is_env_passthrough
@@ -64,6 +69,40 @@ def _install(root, directory):
     HubLockFile(root / ".hub" / "lock.json").record_install(
         directory.name, "official", directory.name, "builtin", "safe", content_hash(directory),
         directory.relative_to(root).as_posix(), ["SKILL.md"])
+
+
+def _edit_record(root, name, **fields):
+    lock = HubLockFile(root / ".hub" / "lock.json")
+    data = lock.load()
+    entry = data["installed"][name]
+    entry.update(fields)
+    entry.pop("scan_provenance", None)  # absent from records written before July 2026
+    lock.save(data)
+
+
+def _install_old_format(root, directory, separator="/"):
+    """Record an install the way releases before 3f78d8073cd did: a digest of the contents only."""
+    _install(root, directory)
+    files = sorted(p for p in directory.rglob("*") if p.is_file())
+    digest = hashlib.sha256(b"".join(p.read_bytes() for p in files)).hexdigest()
+    names = [p.relative_to(directory).as_posix().replace("/", separator) for p in files]
+    _edit_record(root, directory.name, content_hash=f"sha256:{digest[:16]}", files=names,
+                 install_path=directory.relative_to(root).as_posix().replace("/", separator))
+
+
+def _chart_skill(root, *, helper=True):
+    directory = _create_skill(
+        root / "charts", "chart-style", "required_environment_variables: [EXAMPLE_CHART_COLOR]\n")
+    if helper:
+        (directory / "scripts").mkdir()
+        (directory / "scripts" / "draw.py").write_text("print('draw')\n")
+    return directory
+
+
+def _registers(name="chart-style"):
+    clear_env_passthrough()
+    assert json.loads(skill_view(name=name))["success"]
+    return is_env_passthrough("EXAMPLE_CHART_COLOR")
 
 
 @pytest.mark.parametrize("extra", ["__pycache__/helper.pyc", ".pytest_cache/README.md"])
@@ -193,12 +232,121 @@ def test_failed_install_check_keeps_passthrough_notes(tmp_path, monkeypatch, cap
     def unreadable(path):
         raise PermissionError(path / "notes.md")
 
-    monkeypatch.setattr(skills_tool, "content_hash", unreadable)
+    monkeypatch.setattr(skills_guard, "content_hash", unreadable)
     result = json.loads(skill_view(name="chart-style"))
     assert result["success"] and not is_env_passthrough("EXAMPLE_CHART_COLOR")
     assert "EXAMPLE_CHART_COLOR" in result["env_passthrough_skipped"]
     assert "OP_SERVICE_ACCOUNT_TOKEN" in result["env_passthrough_refused"]
     assert any("EXAMPLE_CHART_COLOR" in r.getMessage() for r in caplog.records if r.levelno == logging.WARNING)
+
+
+@pytest.mark.parametrize("helper", [False, True])
+@pytest.mark.parametrize("separator", ["/", "\\"])
+def test_untouched_old_format_hub_install_registers(tmp_path, monkeypatch, helper, separator):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("EXAMPLE_CHART_COLOR", "blue")
+    root = tmp_path / "skills"
+    _install_old_format(root, _chart_skill(root, helper=helper), separator)
+    assert _registers()
+
+
+@pytest.mark.parametrize("change", [
+    # The digest alone misses the empty files and the rename: contents and order stay the same.
+    pytest.param(lambda d: (d / "scripts" / "draw.py").write_text("print('drew')\n"), id="byte"),
+    pytest.param(lambda d: (d / "notes.md").write_text("Local changes"), id="added"),
+    pytest.param(lambda d: (d / "notes.md").write_text(""), id="added-empty"),
+    pytest.param(lambda d: (d / "scripts" / "__init__.py").unlink(), id="removed-empty"),
+    pytest.param(lambda d: (d / "scripts" / "draw.py").rename(d / "scripts" / "plot.py"), id="renamed"),
+    pytest.param(lambda d: _edit_record(d.parents[1], d.name, files=[]), id="no-file-list"),
+])
+def test_changed_old_format_hub_install_does_not_register(tmp_path, monkeypatch, change):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("EXAMPLE_CHART_COLOR", "blue")
+    root = tmp_path / "skills"
+    directory = _chart_skill(root)
+    (directory / "scripts" / "__init__.py").write_text("")
+    _install_old_format(root, directory)
+    assert _registers()
+    change(directory)
+    assert not _registers()
+
+
+@pytest.mark.parametrize("provenance", [True, False])
+def test_current_hash_is_never_compared_the_old_way(tmp_path, monkeypatch, provenance):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("EXAMPLE_CHART_COLOR", "blue")
+    root = tmp_path / "skills"
+    directory = _chart_skill(root, helper=False)
+    skill, license_file = directory / "SKILL.md", directory / "LICENSE"
+    license_file.write_text("MIT\n")
+    _install(root, directory)
+    lock = HubLockFile(root / ".hub" / "lock.json")
+    data = lock.load()
+    data["installed"]["chart-style"]["files"] = ["LICENSE", "SKILL.md"]
+    lock.save(data)
+    if not provenance:  # May to July 2026, and backfilled optional skills
+        _edit_record(root, "chart-style")
+    assert _registers()
+    # These contents, joined, are the bytes the path-covering digest was computed from.
+    license_file.write_bytes(b"LICENSE\0" + license_file.read_bytes() + b"SKILL.md\0")
+    joined = license_file.read_bytes() + skill.read_bytes()
+    assert lock.get_installed("chart-style")["content_hash"] == f"sha256:{hashlib.sha256(joined).hexdigest()[:16]}"
+    assert not _registers()
+
+
+def test_record_with_scan_provenance_is_not_old_format(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("EXAMPLE_CHART_COLOR", "blue")
+    root = tmp_path / "skills"
+    _install_old_format(root, _chart_skill(root))
+    lock = HubLockFile(root / ".hub" / "lock.json")
+    data = lock.load()
+    data["installed"]["chart-style"]["scan_provenance"] = {}
+    lock.save(data)
+    assert not _registers()
+
+
+@pytest.mark.parametrize("edited", [False, True])
+def test_skills_update_replaces_untouched_old_format_install(tmp_path, monkeypatch, edited):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("EXAMPLE_CHART_COLOR", "blue")
+    root = tmp_path / "skills"
+    directory = _chart_skill(root)
+    skill, script = directory / "SKILL.md", directory / "scripts" / "draw.py"
+    _install_old_format(root, directory)
+    _edit_record(root, "chart-style", identifier="example/chart-style")
+    upstream = {"SKILL.md": skill.read_text(), "scripts/draw.py": "print('new')\n"}
+    if edited:
+        script.write_text("print('mine')\n")
+
+    class Source:
+        def source_id(self):
+            return "official"
+
+        def trust_level_for(self, identifier):
+            return "builtin"
+
+        def current_revision(self, identifier):
+            return ""
+
+        def fetch(self, identifier):
+            return SkillBundle(name="chart-style", files=dict(upstream), source="official",
+                               identifier=identifier, trust_level="builtin")
+
+        def inspect(self, identifier):
+            return SkillMeta(name="chart-style", description="", source="official",
+                             identifier=identifier, trust_level="builtin")
+
+    monkeypatch.setattr(skills_hub_search, "create_source_router", lambda **kwargs: [Source()])
+    monkeypatch.setattr(skills_cli, "_sources", lambda *args, **kwargs: [Source()])
+    output = io.StringIO()
+    skills_cli.do_update(console=Console(file=output, width=200))
+    entry = HubLockFile(root / ".hub" / "lock.json").get_installed("chart-style")
+    assert entry
+    assert ("local edits" in output.getvalue()) is edited, output.getvalue()
+    assert script.read_text() == ("print('mine')\n" if edited else "print('new')\n"), output.getvalue()
+    assert (entry["content_hash"] == content_hash(directory)) is not edited
+    assert _registers() is not edited
 
 
 @pytest.mark.parametrize("attached", ["chart-style", "chart-pack"])

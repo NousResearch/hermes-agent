@@ -32,7 +32,7 @@ from agent import skill_utils
 from terminal_backends.env_passthrough import (
     _is_hermes_provider_credential, is_env_passthrough, register_env_passthrough)
 from tools import skill_usage, skills_sync, skills_tool_plugin
-from tools.skills_guard import content_hash
+from tools.skills_guard import matches_install_record
 from tools.skills_hub import HubLockFile
 from tools.skills_tool_plugin import (
     MAX_DESCRIPTION_LENGTH, MAX_NAME_LENGTH, _INJECTION_PATTERNS, _fail, _json,
@@ -741,9 +741,9 @@ def _matches_skill_install(name: str, directory: Path | None, content: str) -> b
     # Sync tolerates generated files when updating; passthrough requires the whole install.
     if not origin or skills_sync.dir_hash(directory, include_runtime_cache=True, excluded=set()) != origin:
         entry = HubLockFile(root / ".hub" / "lock.json").get_installed(directory.name)
-        if not entry or entry.get("install_path") != directory.relative_to(root).as_posix():
+        if not entry or str(entry.get("install_path")).replace("\\", "/") != directory.relative_to(root).as_posix():
             return False
-        if entry.get("content_hash") != content_hash(directory):
+        if not matches_install_record(directory, entry):
             return False
     # Setup may have waited for user input. Do not register an earlier document's declarations.
     return _read_skill_text(directory / "SKILL.md") == content

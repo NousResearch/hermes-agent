@@ -491,6 +491,7 @@ def test_compress_after_a_rolled_back_rotated_here_n_stores_a_resumed_merge_once
         conn.commit()
     assert agent.session_id == "sid"
 
+    agent._flush_messages_to_session_db(rolled_back.after_messages, None)  # the turn-end flush
     assert _compress(agent, rolled_back.after_messages, "").status == "compressed"
     rows = conn.execute("SELECT content FROM messages WHERE session_id = 'sid'").fetchall()
     conn.close()

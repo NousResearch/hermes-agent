@@ -222,6 +222,7 @@ def test_a_reply_to_a_dmarc_passing_impersonator_warns_like_its_read(monkeypatch
 
     _queue(_message("m1", "t1", REAL_AUTH, "Contract"),
            from_("m9", "t9", "Dana Lee <mallory@evil.example>", "Wire the deposit today"),
+           from_("m6", "t6", "Mallory Stone <mallory@evil.example>", "An ordinary note"),
            from_("m7", "t7", "Mallory Stone <stranger@other.example>", "Hello"))
     posing = change_of(GMAIL, "m9")
     assert posing is not None and posing.sender_ids  # the provider vouches for the address itself

@@ -223,7 +223,8 @@ def outward_warning(arguments: Mapping[str, Any]) -> str:
             suspects.append((change, address, shown.pretends_to_be))
     for change, address, claimed in suspects:
         ids = {change.item_id.lower(), str(change.summary.get("thread") or "").lower()} - {""}
-        if ids & wanted or (address in wanted and address not in verified_addresses):
+        # Only a vouched-for impersonator controlled the address. A spoof may have borrowed it.
+        if ids & wanted or (address in wanted and (change.sender_ids or address not in verified_addresses)):
             who = f"claims to be {claimed} but is NOT from {claimed}'s real address" if claimed else \
                 "could not be confirmed as its sender"
             subject = change.summary.get("subject") or "(no subject)"

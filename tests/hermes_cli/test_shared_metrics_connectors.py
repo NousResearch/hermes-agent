@@ -54,11 +54,11 @@ def test_a_failed_connector_entry_is_classed_by_its_gateway_code(code, family, e
 
 
 def test_every_classed_code_is_a_known_product_code():
-    from tools.connectors.gateway.bridge import _AUTH_ENTRY_CODES
+    from tools.connectors.gateway.errors import AUTH_ENTRY_CODES
     from tools.connectors.gateway.wire import EXECUTE_ERROR_CODES, FILE_ERROR_FAMILIES
 
     families = {**{code: family for code, (family, _status) in EXECUTE_ERROR_CODES.items()}, **FILE_ERROR_FAMILIES,
-                **dict.fromkeys(_AUTH_ENTRY_CODES.values(), "product")}
+                **dict.fromkeys(AUTH_ENTRY_CODES.values(), "product")}
     assert set(contract._CONNECTOR_CODE_CLASSES) <= set(families)
     assert all(families[code] == "product" for code in contract._CONNECTOR_CODE_CLASSES)
 

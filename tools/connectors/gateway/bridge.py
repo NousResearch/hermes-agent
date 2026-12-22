@@ -17,12 +17,15 @@ from tools.connectors.gateway.errors import (
     REPLAY_STOPPED_HINT,
     REPLAY_STOPPED_MESSAGE,
     NOT_SET_UP,
+    SIGN_IN_EXPIRED,
     GatewayAuthError,
     GatewayUnavailable,
     SendRefused,
     ToolGatewayError,
     carries_gateway_answer,
+    gateway_auth_code,
     refuse_fresh_request,
+    sign_in_failure,
 )
 from tools.connectors.gateway.files import execute_with_files, model_parameters
 from tools.connectors.gateway.merge import (
@@ -40,7 +43,6 @@ from tools.managed_tool_gateway import _live, peek_nous_access_token
 
 logger = logging.getLogger(__name__)
 
-SIGN_IN_EXPIRED = "sign_in_expired"
 UNREACHABLE = "unreachable"
 NOT_SET_UP_MESSAGE = ("Hosted connectors are not set up for this user yet. "
                       "Call manage_connections to connect the app first; that sets them up.")
@@ -142,19 +144,10 @@ class ConnectorLeg:
     failure: Optional[str] = None
 
 
-_TOKEN_REJECTED_CODES = frozenset({"UNAUTHORIZED", "INVALID_TOKEN", "TOKEN_EXPIRED"})
-# The entry code of an execute that failed on the sign-in itself, so a caller can tell it from an outage.
-_AUTH_ENTRY_CODES = {SIGN_IN_EXPIRED: "SIGN_IN_EXPIRED", NOT_SET_UP: "NOT_SET_UP"}
-
-
 def _leg_failure(exc: Exception) -> Optional[str]:
     if not isinstance(exc, GatewayAuthError) or exc.retryable:  # retryable: only the token refresh failed
         return UNREACHABLE
-    if exc.code == NOT_SET_UP:
-        return NOT_SET_UP
-    if exc.status == 401 or str(exc.code).upper() in _TOKEN_REJECTED_CODES:
-        return SIGN_IN_EXPIRED
-    return None
+    return sign_in_failure(exc)
 
 
 def _default_client_factory(call: Optional[CallRef] = None):
@@ -314,13 +307,6 @@ def run_remote(
             for slot, entry, trace in zip(retried, *_execute(connect, retry, task_id, dispatch_id, before_send)):
                 entries[slot], traces[slot] = entry, _after_miss(entries[slot], trace)
     return [settle(entry, trace) for entry, trace in zip(entries, traces)]
-
-
-def gateway_auth_code(exc: GatewayAuthError) -> str:
-    """The one sign-in vs access rule for a gateway auth rejection (tools listing and execute alike):
-    SIGN_IN_EXPIRED / NOT_SET_UP when the profile's Portal sign-in itself failed, else the wire's 403
-    code TOOL_NOT_ALLOWED (an entitlement or policy refusal such as FORBIDDEN), which no retry fixes."""
-    return _AUTH_ENTRY_CODES.get(_leg_failure(exc), "TOOL_NOT_ALLOWED")
 
 
 def _execute_failure_code(exc: ToolGatewayError) -> str:

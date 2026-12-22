@@ -294,6 +294,7 @@ function MainModelActionControl({
         onValueChange={onSelectModel}
         provider={selectedProviderRow}
         providerSlug={selectedProvider}
+        rememberCustomOnCommit={false}
         value={selectedModel}
       />
     )

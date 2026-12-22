@@ -1712,6 +1712,13 @@ export const setResumeExhaustedSessionId = (next: Updater<string | null>) => upd
 export const setBusy = (next: Updater<boolean>) => updateAtom($busy, next)
 export const setAwaitingResponse = (next: Updater<boolean>) => updateAtom($awaitingResponse, next)
 
+function saveComposerString(base: string, value: string) {
+  const key = composerSelectionKey(base)
+  if (key !== null) {
+    persistString(key, value || null)
+  }
+}
+
 export const setCurrentModel = (next: Updater<string>) => {
   const previous = $currentModel.get()
   updateAtom($currentModel, next)
@@ -1724,11 +1731,7 @@ export const setCurrentModel = (next: Updater<string>) => {
     $currentReasoningEffortWire.set('')
   }
 
-  const key = composerSelectionKey(COMPOSER_MODEL_KEY)
-
-  if (key !== null) {
-    persistString(key, $currentModel.get() || null)
-  }
+  saveComposerString(COMPOSER_MODEL_KEY, $currentModel.get())
 }
 
 export const setCurrentProvider = (next: Updater<string>) => {
@@ -1739,11 +1742,7 @@ export const setCurrentProvider = (next: Updater<string>) => {
     $currentReasoningEffortWire.set('')
   }
 
-  const key = composerSelectionKey(COMPOSER_PROVIDER_KEY)
-
-  if (key !== null) {
-    persistString(key, $currentProvider.get() || null)
-  }
+  saveComposerString(COMPOSER_PROVIDER_KEY, $currentProvider.get())
 }
 
 /** Move the visible model/provider without claiming it as the composer's sticky
@@ -1813,12 +1812,7 @@ export const releaseComposerModelSelection = (route: { model: string; provider: 
 export const $currentModelSource = atom<ComposerModelSource>(getCurrentModelSource())
 
 export const setCurrentModelSource = (source: ComposerModelSource) => {
-  const key = composerSelectionKey(COMPOSER_MODEL_SOURCE_KEY)
-
-  if (key !== null) {
-    persistString(key, source || null)
-  }
-
+  saveComposerString(COMPOSER_MODEL_SOURCE_KEY, source)
   $currentModelSource.set(source)
 }
 
@@ -1829,10 +1823,18 @@ export const setCurrentModelSource = (source: ComposerModelSource) => {
 let composerSelectionGeneration = 0
 
 export const getComposerSelectionGeneration = (): number => composerSelectionGeneration
+export const noteComposerSelectionIntent = (): number => ++composerSelectionGeneration
 
 export const markComposerSelectionManual = (): void => {
-  composerSelectionGeneration += 1
+  noteComposerSelectionIntent()
   setCurrentModelSource('manual')
+}
+
+/** Save an accepted route for new chats while leaving the live session's paint alone. */
+export const saveComposerModelSelection = (model: string, provider: string): void => {
+  saveComposerString(COMPOSER_MODEL_KEY, model)
+  saveComposerString(COMPOSER_PROVIDER_KEY, provider)
+  markComposerSelectionManual()
 }
 
 export const setCurrentReasoningEffort = (next: Updater<string>) => {

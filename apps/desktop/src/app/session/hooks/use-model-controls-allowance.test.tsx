@@ -6,7 +6,13 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { useChatBarState } from '@/app/chat/use-chat-bar-state'
 import { modelOptionsQueryKey } from '@/lib/model-options'
 import { routeAllowance } from '@/lib/route-allowance'
-import { $activeSessionId } from '@/store/session'
+import type { DeferredModelPick } from '@/store/composer-queued-pick'
+import * as Gateway from '@/store/gateway'
+import { notify } from '@/store/notifications'
+import { startManualProviderOAuth } from '@/store/onboarding'
+import { $activeGatewayProfile } from '@/store/profile'
+import { $activeSessionId, forgetSessionOwnerHintsForSession, setSessionOwnerHint } from '@/store/session'
+import { $sessionTiles } from '@/store/session-states'
 import { deferred } from '@/test/deferred'
 
 import { A, B, C, cleanupRevisionFenceState, resetRevisionFenceState } from './model-controls-revision-fence-harness'
@@ -16,6 +22,9 @@ import type { GatewayEventContext } from './use-message-stream/gateway-event/typ
 import { useModelControls } from './use-model-controls'
 
 vi.mock('@/store/notifications', () => ({ dismissNotification: vi.fn(), notify: vi.fn(), notifyError: vi.fn() }))
+vi.mock('@/store/onboarding', async original => ({
+  ...(await original<object>()), startManualProviderOAuth: vi.fn()
+}))
 vi.mock('@/store/confirm', () => ({ confirm: vi.fn() }))
 
 beforeEach(resetRevisionFenceState)
@@ -35,10 +44,10 @@ function catalog(route: typeof A, percent: number): ModelOptionsResult {
   }
 }
 
-function setup(sid: string) {
+function setup(sid: string, setupProfile?: string, cacheProfile = 'beta') {
   $activeSessionId.set(sid)
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
-  const key = modelOptionsQueryKey('beta', sid, 'source')
+  const key = modelOptionsQueryKey(cacheProfile, sid, 'source')
   const reads: Array<ReturnType<typeof deferred<ModelOptionsResult>>> = []
   const mutation = deferred<Record<string, unknown>>()
   const newer = deferred<Record<string, unknown>>()
@@ -55,16 +64,17 @@ function setup(sid: string) {
     reads.push(read)
     return read.promise as Promise<T>
   }
-  const { result, rerender } = renderHook(
+  const { result, rerender, unmount } = renderHook(
     (active: string) => {
       const controls = useModelControls({
         cacheOwnerConnectionId: 'source',
-        cacheProfile: 'beta',
+        cacheProfile,
+        setupProfile,
         queryClient: client,
         requestGateway
       })
       useChatBarState({
-        activeGatewayProfile: 'beta',
+        activeGatewayProfile: cacheProfile,
         activeSessionId: active,
         contextSuggestions: [],
         currentModel: A.model,
@@ -82,10 +92,10 @@ function setup(sid: string) {
     }
   )
   const current = () => client.getQueryData<ModelOptionsResult>(key)
-  let pick!: Promise<boolean>
-  const start = () => {
+  let pick!: Promise<boolean | DeferredModelPick>
+  const start = (selection = B) => {
     act(() => {
-      pick = result.current.selectModel(B)
+      pick = result.current.selectModel(selection)
     })
   }
   const settle = async (accepted: boolean, queued = false, revision?: number) => {
@@ -95,14 +105,18 @@ function setup(sid: string) {
       } else {
         mutation.reject(new Error('rejected'))
       }
-      expect(await pick).toBe(accepted)
+      if (queued) {
+        expect(await pick).toMatchObject({ accepted: true })
+      } else {
+        expect(await pick).toBe(accepted)
+      }
     })
   }
   const move = (session: string) => {
     act(() => $activeSessionId.set(session))
     rerender(session)
   }
-  return { client, current, key, move, newer, reads, result, settle, start }
+  return { client, current, key, move, newer, pick: () => pick, reads, result, settle, start, unmount }
 }
 
 it('reads the restored session again after rejection, never restoring cached quota', async () => {
@@ -170,7 +184,8 @@ it('keeps a pricing refetch from publishing pre-switch usage while rejection is 
 })
 
 function receipt(client: QueryClient, sid: string, payload: Record<string, unknown>, connectionId = 'source', profile = 'beta') {
-  const refusal = payload.status === 'refused'
+  const dropped = payload.key === 'model_switch.dropped'
+  const type = dropped ? 'notification.show' : payload.operation ? 'session.updated' : 'session.info'
   const ctx = {
     deps: {
       activeGatewayProfile: 'beta',
@@ -181,7 +196,7 @@ function receipt(client: QueryClient, sid: string, payload: Record<string, unkno
       updateSessionState: vi.fn(),
       scheduleSessionsRefresh: vi.fn()
     },
-    event: { connectionId, profile, session_id: sid, type: payload.operation ? 'session.updated' : 'session.info' },
+    event: { connectionId, profile, session_id: sid, type },
     explicitSid: sid,
     fromActiveSource: () => false,
     isActiveEvent: false,
@@ -189,7 +204,7 @@ function receipt(client: QueryClient, sid: string, payload: Record<string, unkno
     sessionId: sid
   } as unknown as GatewayEventContext
   act(() => {
-    if (refusal) {
+    if (dropped || payload.status === 'refused') {
       handleDeferredPickEvent(ctx)
     } else if (payload.operation) {
       handleSessionUpdatedEvent(ctx)
@@ -221,6 +236,132 @@ it('keeps queued quota hidden through turn end and refetches on matching running
   expect(routeAllowance(h.current())).toMatchObject({ windows: [{ usedFraction: 0.33 }] })
   receipt(h.client, sid, { ...B, running: true, revision: 8 })
   expect(h.reads).toHaveLength(2)
+})
+
+it('keeps the queued catalog when running info echoes a pending switch', async () => {
+  const sid = 'pending-echo'
+  const h = setup(sid)
+  await act(async () => h.reads[0].resolve(catalog(A, 61)))
+  h.start()
+  await h.settle(true, true)
+  receipt(h.client, sid, { ...B, running: true, model_switch_pending: true })
+  await act(async () => h.reads[1]?.resolve(catalog(A, 61)))
+  expect(h.reads).toHaveLength(1)
+  expect(h.current()).toMatchObject(B)
+  expect(routeAllowance(h.current())).toBeUndefined()
+  receipt(h.client, sid, { ...B, running: true, model_switch_pending: false })
+  await waitFor(() => expect(h.reads).toHaveLength(2))
+  await act(async () => h.reads[1].resolve(catalog(B, 33)))
+  expect(routeAllowance(h.current())).toMatchObject({ windows: [{ usedFraction: 0.33 }] })
+})
+
+it('releases the queued catalog on an explicit drop after unmount', async () => {
+  const sid = 'dropped'
+  const h = setup(sid)
+  await act(async () => h.reads[0].resolve(catalog(A, 61)))
+  h.start()
+  await h.settle(true, true)
+  h.unmount()
+  receipt(h.client, sid, { key: 'model_switch.dropped', target_model: B.model, target_provider: B.provider })
+  const refresh = h.client.refetchQueries({ queryKey: h.key, stale: true })
+  expect(h.reads).toHaveLength(2)
+  h.reads[1].resolve(catalog(A, 22))
+  await refresh
+  expect(h.current()).toMatchObject(A)
+  expect(routeAllowance(h.current())).toMatchObject({ windows: [{ usedFraction: 0.22 }] })
+})
+
+const ownerRoute = { connectionId: 'source', profile: 'desktop-alias', targetProfile: 'beta' }
+
+it.each([
+  ['primary', 'beta'], ['primary', 'desktop-alias'], ['tile', 'beta'], ['tile', 'desktop-alias'], ['hinted tile', 'beta']
+])('settles a remote OAuth refusal on the %s catalog from %s', async (pane, profile) => {
+  const sid = `remote-${pane}-${profile}`
+  if (pane === 'tile') {
+    $sessionTiles.set([{ ownerRoute, storedSessionId: sid }])
+  } else {
+    setSessionOwnerHint(sid, ownerRoute)
+    if (pane === 'hinted tile') {
+      $sessionTiles.set([{ storedSessionId: sid }])
+    }
+  }
+  const connection = vi.spyOn(Gateway, 'activeGatewayConnectionId')
+  if (pane === 'primary' && profile === 'beta') {
+    connection.mockReturnValue(ownerRoute.connectionId)
+    $activeGatewayProfile.set(ownerRoute.profile)
+  }
+  const h = pane === 'primary' ? setup(sid, undefined, ownerRoute.profile) : setup(sid, ownerRoute.profile)
+  try {
+    await act(async () => h.reads[0].resolve(catalog(A, 61)))
+    h.start()
+    await h.settle(true, true)
+    const answer = await h.pick()
+    const settled = vi.fn()
+    if (typeof answer === 'object') {
+      void answer.committed?.then(settled)
+    }
+    const refusal = { ...A, operation: 'model', status: 'refused', target_model: B.model,
+      target_provider: B.provider, reason: 'provider_reauth_required', field: 'nous' }
+    receipt(h.client, sid, refusal, 'another', profile)
+    receipt(h.client, sid, { ...refusal, target_provider: 'older' }, 'source', profile)
+    await Promise.resolve()
+    expect(settled).not.toHaveBeenCalled()
+    expect(h.reads).toHaveLength(1)
+    await act(async () => { receipt(h.client, sid, refusal, 'source', profile) })
+    expect(settled).toHaveBeenCalledWith(null)
+    expect(h.reads).toHaveLength(2)
+    await act(async () => h.reads[1].resolve(catalog(A, 22)))
+    expect(h.current()).toMatchObject(A)
+    const toast = vi.mocked(notify).mock.lastCall?.[0]
+    toast?.action?.onClick()
+    expect(startManualProviderOAuth).toHaveBeenLastCalledWith('nous', { connectionId: 'source', profile: 'desktop-alias' })
+  } finally {
+    h.unmount()
+    connection.mockRestore()
+    $activeGatewayProfile.set('default')
+    $sessionTiles.set([])
+    forgetSessionOwnerHintsForSession(sid)
+  }
+})
+
+it.each([
+  ['explicit', { operation: 'model', revision: 8 }],
+  ['explicit', { operation: 'model', revision: 7 }],
+  ['explicit', { model_switch_pending: false }],
+  ['explicit', { running: true, model_switch_pending: false }],
+  ['explicit', { running: true, revision: 8 }],
+  ['hinted', { operation: 'model', revision: 8 }]
+] as const)('commits a remote tile pick with a %s route and releases its target catalog on an alias event %j', async (source, frame) => {
+  const sid = 'tile-runtime'
+  const tile = { runtimeId: sid, storedSessionId: 'tile-stored' }
+  if (source === 'hinted') {
+    setSessionOwnerHint(tile.storedSessionId, ownerRoute)
+    $sessionTiles.set([tile])
+  } else {
+    $sessionTiles.set([{ ...tile, ownerRoute }])
+  }
+  const h = setup(sid, ownerRoute.profile)
+  try {
+    await act(async () => h.reads[0].resolve(catalog(A, 61)))
+    h.start()
+    await h.settle(true, true, 6)
+    const answer = await h.pick()
+    const settled = vi.fn()
+    if (typeof answer === 'object') {
+      void answer.committed?.then(settled)
+    }
+    await act(async () => {
+      receipt(h.client, sid, { ...B, ...frame, session_id: sid }, 'source', ownerRoute.profile)
+    })
+    expect(settled).toHaveBeenCalledWith(B)
+    expect(h.reads).toHaveLength(2)
+    await act(async () => h.reads[1].resolve(catalog(B, 33)))
+    expect(h.current()).toMatchObject(B)
+  } finally {
+    h.unmount()
+    $sessionTiles.set([])
+    forgetSessionOwnerHintsForSession(tile.storedSessionId)
+  }
 })
 
 it('refetches the committed route after refusal of the queued pick', async () => {
@@ -263,6 +404,24 @@ it.each([7, 8])('releases the exact queued catalog on canonical model commit at 
   expect(routeAllowance(h.current())).toMatchObject({ windows: [{ usedFraction: 0.33 }] })
 })
 
+it('releases the queued catalog on a normalized deferred commit', async () => {
+  const sid = 'normalized'
+  const h = setup(sid)
+  const selection = { model: 'claude-opus-5-5', provider: 'nous' }
+  const applied = { model: 'anthropic/claude-opus-5.5', provider: 'nous' }
+  await act(async () => h.reads[0].resolve(catalog(A, 61)))
+  h.start(selection)
+  await h.settle(true, true, 7)
+  const frame = { ...applied, operation: 'model', revision: 8, session_id: sid }
+  receipt(h.client, sid, { ...frame, target_model: 'another', target_provider: selection.provider })
+  expect(h.reads).toHaveLength(1)
+  receipt(h.client, sid, frame)
+  await waitFor(() => expect(h.reads).toHaveLength(2))
+  await act(async () => h.reads[1].resolve(catalog(applied, 33)))
+  expect(h.current()?.model).toBe(applied.model)
+  expect(routeAllowance(h.current())).toMatchObject({ windows: [{ usedFraction: 0.33 }] })
+})
+
 it('does not treat a replay at the deferred receipt revision as a new commit', async () => {
   const sid = 'replayed'
   const h = setup(sid)
@@ -284,14 +443,14 @@ it.each([false, true])('holds the confirmed route across overlapping picks (newe
   const h = setup(sid)
   await act(async () => h.reads[0].resolve(catalog(A, 61)))
   h.start()
-  let next!: Promise<boolean>
+  let next!: Promise<boolean | DeferredModelPick>
   act(() => {
     next = h.result.current.selectModel(C)
   })
   if (newerWins) {
     await act(async () => {
       h.newer.resolve({ deferred: true })
-      expect(await next).toBe(true)
+      expect(await next).toMatchObject({ accepted: true })
     })
   }
   await h.settle(true, true)

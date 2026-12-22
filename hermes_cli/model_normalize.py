@@ -32,6 +32,11 @@ _VENDOR_PREFIXES: dict[str, str] = {
 _AGGREGATOR_PROVIDERS: frozenset[str] = frozenset({
     "openrouter", "nous", "ai-gateway", "kilocode"})
 
+_CLAUDE_MINOR_VERSION = re.compile(
+    r"^(anthropic/claude-(?:[a-z]+-)*[0-9]+)-([0-9]{1,2})(?=$|[-:\[])", re.IGNORECASE
+)
+_CLAUDE_SNAPSHOT_DATE = re.compile(r"-[0-9]{8}(?=$|[:\[])")
+
 # Providers that want bare names with dots replaced by hyphens.
 _DOT_TO_HYPHEN_PROVIDERS: frozenset[str] = frozenset({
     "anthropic"})
@@ -162,6 +167,48 @@ def _prepend_vendor(model_name: str) -> str:
     return f"{vendor}/{model_name}" if vendor else model_name
 
 
+def normalize_aggregator_claude_model(model: str, provider: str) -> str:
+    """Repair Claude IDs at aggregator route boundaries without changing other models."""
+    stripped = (model or "").strip()
+    if provider not in _AGGREGATOR_PROVIDERS:
+        provider = _normalize_provider_alias(provider)
+    if provider not in _AGGREGATOR_PROVIDERS or not stripped.lower().startswith(("claude-", "anthropic/claude-")):
+        return model
+    normalized = _prepend_vendor(stripped.lower())
+    if _CLAUDE_SNAPSHOT_DATE.search(normalized):
+        return normalized
+    dotted = _CLAUDE_MINOR_VERSION.sub(r"\1.\2", normalized, count=1)
+    if dotted == normalized:
+        return normalized
+    try:
+        from hermes_cli.models import static_catalog
+
+        catalogue = static_catalog(provider) or ()
+    except Exception:
+        logging.getLogger(__name__).debug("static_catalog(%s) failed during Claude normalization", provider, exc_info=True)
+        return dotted
+
+    dotted_match = dotted
+    for entry in catalogue:
+        if not isinstance(entry, str):
+            continue
+        spelling = entry.strip()
+        key = spelling.lower()
+        if key == normalized:
+            return spelling
+        if key == dotted:
+            dotted_match = spelling
+    return dotted_match
+
+
+def normalize_runtime_model_for_provider(model: str, provider: str) -> str:
+    """At agent startup, preserve aggregator launch IDs apart from known Claude spelling repairs."""
+    canonical = _normalize_provider_alias(provider)
+    if canonical in _AGGREGATOR_PROVIDERS:
+        return normalize_aggregator_claude_model(model, canonical)
+    return normalize_model_for_provider(model, provider)
+
+
 def _repair_prefix_from_catalogue(model_name: str, provider: str) -> str:
     """Restore a dropped ``vendor/`` prefix only when the bare id matches **exactly one** curated
     entry for this provider modulo the prefix — a lookup, never a guess from name shape."""
@@ -202,7 +249,7 @@ def normalize_model_for_provider(model_input: str, target_provider: str) -> str:
     provider = _normalize_provider_alias(target_provider)
 
     if provider in _AGGREGATOR_PROVIDERS:
-        return _prepend_vendor(name)
+        return normalize_aggregator_claude_model(_prepend_vendor(name), provider)
 
     # OpenCode Zen / Go are flat-namespace resellers: /v1/models returns bare IDs and inference 401s
     # vendor-prefixed names, so strip ANY leading ``vendor/`` (commonly copied from aggregator slugs).

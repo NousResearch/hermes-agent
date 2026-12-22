@@ -17,6 +17,7 @@ import {
 import { getGlobalModelOptions } from '@/hermes'
 import { type Translations, useI18n } from '@/i18n'
 import { CheckCircle2, Loader2 } from '@/lib/icons'
+import type { DeferredModelPick } from '@/store/composer-queued-pick'
 import {
   $freeTierStatus,
   FREE_TIER_MODEL,
@@ -50,7 +51,7 @@ import type { AppHandoffStatus } from '@/types/hermes'
 interface FreeTierSignInDialogProps {
   /** The app's model-assignment path. Used only to re-home a live session that
    *  is still pointed at the free-tier model once a real default arrives. */
-  onSelectModel?: (selection: ModelSelection) => Promise<boolean> | void
+  onSelectModel?: (selection: ModelSelection) => Promise<boolean | DeferredModelPick> | void
 }
 
 /**

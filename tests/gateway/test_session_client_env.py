@@ -407,6 +407,7 @@ async def test_native_session_defers_one_idle_import_pass(tmp_path, monkeypatch)
 
     home = _home(tmp_path)
     owner, remote = await _owner(home, monkeypatch)
+    owner.runner._active_work_count = lambda: 0
     local = controls.AuthorityConnection(owner, object(), {'user_id': 'owner', 'native_bootstrap': True})
     loop = asyncio.get_running_loop()
     schedule = loop.call_later
@@ -450,7 +451,18 @@ async def test_idle_headers_require_local_skill_policy(monkeypatch):
     import asyncio
     from gateway import session_controls, session_policy
 
-    runner = SimpleNamespace(config=SimpleNamespace(multiplex_profiles=False))
+    from gateway.run_shutdown import GatewayShutdownMixin
+
+    class Runner(GatewayShutdownMixin):
+        config = SimpleNamespace(multiplex_profiles=False)
+
+        def _running_agent_count(self):
+            return 0
+
+    runner = Runner()
+    monkeypatch.setattr(runner, '_active_cron_job_count', lambda: 0)
+    monkeypatch.setattr(runner, '_active_api_run_count', lambda: 0)
+    monkeypatch.setattr('gateway.run_shutdown._active_async_delegation_count', lambda: 0)
     live = SimpleNamespace(subscribers={'viewer': object()}, task=None, source=object())
     owner = SimpleNamespace(sessions={'s': live}, runner=runner)
     policy = SimpleNamespace(safe_mode=False, ignore_user_config=False, toolsets=('skills',))
@@ -498,16 +510,16 @@ async def test_idle_imports_yield_to_submission_disconnect_and_drain(monkeypatch
     import asyncio
     from gateway.session_controls import _warm_if_idle
 
-    runner = SimpleNamespace(_draining=False, _running_agents={})
-    live = SimpleNamespace(subscribers={'viewer': object()}, task=asyncio.current_task())
+    runner = SimpleNamespace(_draining=False, _active_work_count=lambda: 0)
+    live = SimpleNamespace(subscribers={'viewer': object()}, task=asyncio.current_task(), source=object())
     owner = SimpleNamespace(sessions={'s': live}, runner=runner)
     with monkeypatch.context() as patch:
         patch.setattr(asyncio.get_running_loop(), 'run_in_executor', lambda *_: pytest.fail('unexpected import'))
         _warm_if_idle(owner, 's')
         live.task = None
-        runner._running_agents['other'] = object()
+        runner._active_work_count = lambda: 1
         _warm_if_idle(owner, 's')
-        runner._running_agents.clear()
+        runner._active_work_count = lambda: 0
         runner._draining = True
         _warm_if_idle(owner, 's')
         runner._draining = False

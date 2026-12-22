@@ -1085,7 +1085,10 @@ def specify_task_endpoint(task_id: str, payload: SpecifyBody, board: Optional[st
 
 
 class ReassignBody(BaseModel):
-    profile: Optional[str] = None  # "" or None = unassign
+    # Not ``profile``: native-http requests carry a ticket whose scope guard reads a body ``profile``
+    # key as a profile-database selector and refuses any other home (403 profile_scope_mismatch).
+    # The field names the task's next assignee, like UpdateTaskBody.assignee / BulkTaskBody.assignee.
+    assignee: Optional[str] = None  # "" or None = unassign
     reclaim_first: bool = False
     reason: Optional[str] = None
 
@@ -1096,12 +1099,12 @@ def reassign_task_endpoint(task_id: str, payload: ReassignBody, board: Optional[
     (``hermes kanban reassign <task_id> <profile> [--reclaim]``)."""
     with _board_conn(board) as (board, conn):
         ok = kanban_db.reassign_task(
-            conn, task_id, payload.profile or None, reclaim_first=bool(payload.reclaim_first), reason=payload.reason)
+            conn, task_id, payload.assignee or None, reclaim_first=bool(payload.reclaim_first), reason=payload.reason)
         if not ok:
             raise _conflict(
                 f"cannot reassign {task_id}: unknown id, or still "
                 "running (pass reclaim_first=true to release the claim first)")
-        return {"ok": True, "task_id": task_id, "assignee": payload.profile or None}
+        return {"ok": True, "task_id": task_id, "assignee": payload.assignee or None}
 
 
 # Estimate: rough token/complexity read via the auxiliary model. NOT a dollar cost.

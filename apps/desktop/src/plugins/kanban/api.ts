@@ -513,7 +513,7 @@ export const addComment = (id: string, body: string) =>
   call(withBoard(`/tasks/${id}/comments`), { method: 'POST', body: { body } })
 
 export const reassignTask = (id: string, profile: string) =>
-  nudged(call(withBoard(`/tasks/${id}/reassign`), { method: 'POST', body: { profile, reclaim_first: true } }))
+  nudged(call(withBoard(`/tasks/${id}/reassign`), { method: 'POST', body: { assignee: profile, reclaim_first: true } }))
 
 export const reclaimTask = (id: string) => nudged(call(withBoard(`/tasks/${id}/reclaim`), { method: 'POST', body: {} }))
 

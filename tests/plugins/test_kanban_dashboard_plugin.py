@@ -1089,7 +1089,7 @@ def test_reassign_endpoint_switches_profile(client):
 
     r = client.post(
         f"/api/plugins/kanban/tasks/{t}/reassign",
-        json={"profile": "newbie", "reclaim_first": False},
+        json={"assignee": "newbie", "reclaim_first": False},
     )
     assert r.status_code == 200, r.text
     assert r.json()["assignee"] == "newbie"
@@ -1102,6 +1102,90 @@ def test_reassign_endpoint_switches_profile(client):
         assert row["assignee"] == "newbie"
     finally:
         conn2.close()
+
+
+def _native_guarded_client():
+    """The kanban router behind the real native-http ticket gate, as Desktop's plugin calls arrive.
+
+    Desktop sends one ``native-http`` ticket per request (``x-hermes-gateway-ticket`` from a loopback
+    peer, no Origin); ``authenticate_native_http`` redeems it and runs ``_check_profile_scope`` before
+    the route. The ticket names the launch home, and a sibling profile is served by the same gateway.
+    """
+    from types import SimpleNamespace
+
+    from gateway.runtime_bootstrap import TicketStore
+    from gateway.session_authorities import SessionAuthorities
+    from hermes_cli.dashboard_auth.native_http import authenticate_native_http, native_profile_scope
+    from hermes_constants import get_hermes_home
+
+    home = get_hermes_home().resolve()
+    sibling = home / "profiles" / "other"
+    sibling.mkdir(parents=True)
+    (sibling / "config.yaml").write_text("", encoding="utf-8")
+
+    authorities = SessionAuthorities(home)
+    for served in (home, sibling):
+        authorities.add(served, SimpleNamespace(profile_id=str(served), instance_id="daemon"))
+    store = TicketStore("daemon", authorities.profile_ids())
+    runner = SimpleNamespace(
+        session_authorities=authorities, session_ticket_store=store, _draining=False,
+        session_runtime_descriptor={"state": "ready", "instance_id": "daemon",
+                                    "served_profiles": authorities.served_profiles()})
+
+    app = FastAPI()
+    app.state.gateway_runner = runner
+    app.include_router(_load_plugin_router(), prefix="/api/plugins/kanban")
+
+    @app.middleware("http")
+    async def native_gate(request, call_next):
+        rejection = await authenticate_native_http(request)
+        if rejection is not None:
+            return rejection
+        with native_profile_scope(request):
+            return await call_next(request)
+
+    async def native_desktop(scope, receive, send):
+        if scope["type"] == "http":
+            ticket = store.mint(profile_id=str(home), subject="desktop", purpose="native-http")
+            scope = {**scope,
+                     "headers": [*scope["headers"], (b"x-hermes-gateway-ticket", ticket.encode())],
+                     "hermes.gateway_socket_peer": ("127.0.0.1", 50000)}
+        await app(scope, receive, send)
+
+    return TestClient(native_desktop, raise_server_exceptions=False)
+
+
+def test_reassign_under_native_ticket_guard_assigns_a_foreign_profile(tmp_path, monkeypatch):
+    """Regression: the reassign body key must not collide with the native-http scope guard's
+    ``profile`` selector, or Desktop's reassign to any other profile is 403ed before the route."""
+    kanban_home = tmp_path / ".hermes"
+    kanban_home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(kanban_home))
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    kb.init_db()
+    client = _native_guarded_client()
+    with contextlib.closing(kbc.connect()) as conn:
+        t = kb.create_task(conn, title="task", assignee="default")
+
+    r = client.post(
+        f"/api/plugins/kanban/tasks/{t}/reassign",
+        json={"assignee": "other", "reclaim_first": False},
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["assignee"] == "other"
+    with contextlib.closing(kbc.connect()) as conn:
+        row = conn.execute("SELECT assignee FROM tasks WHERE id=?", (t,)).fetchone()
+    assert row["assignee"] == "other"
+
+    # The guard is live on this harness and still refuses a real profile-database selector naming a
+    # foreign home: the same ticket cannot use the old body key, nor a query selector.
+    refused = client.post(
+        f"/api/plugins/kanban/tasks/{t}/reassign",
+        json={"profile": "other", "reclaim_first": False},
+    )
+    assert (refused.status_code, refused.json()) == (403, {"detail": "profile_scope_mismatch"})
+    refused = client.get("/api/plugins/kanban/board", params={"profile": "other"})
+    assert (refused.status_code, refused.json()) == (403, {"detail": "profile_scope_mismatch"})
 
 # ---------------------------------------------------------------------------
 # Diagnostics endpoint (/api/plugins/kanban/diagnostics)

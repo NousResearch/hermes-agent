@@ -49,6 +49,17 @@ def _log_defaulted(server_name: str, method: str, missing: list[str]) -> None:
         )
 
 
+def _is_modern_protocol(session: Any) -> bool:
+    version = getattr(session, "protocol_version", None)
+    if not isinstance(version, str):
+        return False
+    try:
+        from mcp_types.version import MODERN_PROTOCOL_VERSIONS
+        return version in MODERN_PROTOCOL_VERSIONS
+    except ImportError:
+        return version >= "2026-07-28"
+
+
 def install_cache_hint_defaults(session: Any, server_name: str) -> None:
     """Wrap *session*'s ``send_raw_request`` to fill missing cache hints. Idempotent per session."""
     dispatcher = getattr(session, "_dispatcher", None) or session
@@ -58,7 +69,11 @@ def install_cache_hint_defaults(session: Any, server_name: str) -> None:
 
     async def _wrapped_send_raw_request(method: str, *args: Any, **kwargs: Any) -> Any:
         result = await original(method, *args, **kwargs)
-        if method in _CACHEABLE_METHODS and isinstance(result, dict):
+        if (
+            method in _CACHEABLE_METHODS
+            and isinstance(result, dict)
+            and _is_modern_protocol(session)
+        ):
             missing: list[str] = []
             if "ttlMs" not in result:
                 result["ttlMs"] = 0

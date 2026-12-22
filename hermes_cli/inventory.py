@@ -344,6 +344,17 @@ def _session_usage(row: dict, route: SessionUsageRoute, requests: list[dict]) ->
         row["usage"] = {"windows": wire_usage_windows(snapshot)}
 
 
+def _row_follows_session_route(slug: str, route: SessionUsageRoute, current_provider: str, pool_size: int) -> bool:
+    """Whether the chat's own route decides this row's usage, instead of the signed-in logins.
+
+    A pool reads each account under its own credential, so only a route that could be proven and
+    failed (a mirror, a revoked key) hides it. A cold chat has no live route: its own provider's
+    single login stays unclaimed, every other row is unaffected. Plugin routes are never provable."""
+    if not route.provider:
+        return pool_size < 2 and slug == str(current_provider or "").strip().lower()
+    return route.provider == slug and route.provable() and (pool_size < 2 or not route.proven())
+
+
 def _apply_usage(rows: list[dict], *, context: Optional[ConfigContext] = None) -> None:
     """Attach ``usage`` (subscription windows: % spent + reset) to signed-in rows that can report it,
     from the cache only, and ask for a background refresh, so the picker never waits on a usage API
@@ -393,10 +404,7 @@ def _apply_usage(rows: list[dict], *, context: Optional[ConfigContext] = None) -
         if not slug or row.get("is_user_defined"):
             continue
         route = context.session_route if context else None
-        # A multi-account pool lists each account under its own credential. Only a route that could
-        # be proven and failed (a mirror, a revoked key) hides it; a cold chat or a plugin route keeps it.
-        if route and route.provider in ("", slug) and (
-                pooled_sizes.get(slug, 0) < 2 or (route.provable() and not route.proven())):
+        if route and _row_follows_session_route(slug, route, context.current_provider, pooled_sizes.get(slug, 0)):
             _session_usage(row, route, entry_requests)
             continue
         if row.get("authenticated") is False:

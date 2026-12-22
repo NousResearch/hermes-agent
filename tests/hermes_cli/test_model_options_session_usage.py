@@ -212,6 +212,28 @@ def test_retained_session_preserves_multi_account_picker_without_aggregate(calls
     if session != "plugin":  # the synthetic plugin has no usage reader: metadata rows only
         assert sorted(account["windows"][0]["used_percent"] for account in usage["accounts"]) == pytest.approx([23, 92])
 
+
+@pytest.mark.parametrize("chat,slug,visible", [
+    ("cold", "acme-sub", True), ("cold", "chat-provider", False), ("plugin", "acme-sub", True)])
+def test_single_login_usage_survives_chats_that_cannot_claim_it(calls, monkeypatch, chat, slug, visible):
+    """Only the cold chat's own provider row is ambiguous; no other single login loses its reading."""
+    from datetime import UTC, datetime
+
+    from hermes_cli.inventory import session_picker_context
+
+    reading = account_usage.AccountUsageSnapshot(
+        provider=slug, source="test", fetched_at=datetime.now(UTC),
+        windows=(account_usage.AccountUsageWindow(label="Weekly", used_percent=8.0),))
+    monkeypatch.setattr(cache, "has_account_usage", lambda _: True)
+    monkeypatch.setattr(cache, "cached_account_usage", lambda *_, **__: reading)
+    monkeypatch.setattr(cache, "refresh_account_usage_async", lambda _: [])
+    policy = SimpleNamespace(provider="chat-provider", base_url=None, model="m")
+    agent = SimpleNamespace(provider=slug, model="m", api_key=B, base_url="process://acme") if chat == "plugin" else None
+    result = {"slug": slug, "authenticated": True}
+    _apply_usage([result], context=session_picker_context(agent, policy=policy, session_requested=True))
+    assert bool(result.get("usage")) is visible
+
+
 @pytest.mark.parametrize("provider", ["openrouter", "openai-codex"])
 def test_inherited_credential_is_not_a_destination_binding(provider, calls, bound_mirror):
     assert not row(A, MIRROR, provider)

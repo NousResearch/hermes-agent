@@ -308,3 +308,61 @@ def test_a_turn_end_replay_refuses_a_job_whose_script_changed_since_its_card(cro
             consent.NewJobConsent({})(dict(job))
     finally:
         turn._replaying.reset(token)
+
+
+def _asked_reminder_turn(agent, monkeypatch, *, on_request=None, on_review=None, replies=1):
+    """"Remind me in 3h", then the model's create, through a real turn whose review approves the ask.
+    *on_request* runs while the first model request is in flight, *on_review* while the review runs."""
+    from approval import smart
+    hooks = [on_request] if on_request else []
+
+    def do_post(self, _real=_Provider.do_POST):
+        if hooks:
+            hooks.pop()()
+        _real(self)
+
+    def review(request, job):
+        if on_review:
+            on_review()
+        return "approve"
+    monkeypatch.setattr(_Provider, "do_POST", do_post)
+    monkeypatch.setattr(smart, "smart_job_review", review)
+    _Provider.replies += [_create("c1", "Call the bank", "in 3h") for _ in range(replies)] + [_text_resp("done")]
+    return agent.run_conversation("remind me in 3h to call the bank", conversation_history=[], task_id="t")
+
+
+_RETRACTION = "never mind the reminder"
+
+
+@pytest.mark.parametrize("arrives", ["before the turn's loop", "with the create", "during the review", "redirect"])
+def test_a_message_sent_mid_turn_puts_an_asked_for_job_on_the_card(chat, monkeypatch, arrives):
+    """The review reads only the turn's first message, so once the user adds another it cannot vouch for the
+    ask. The job is neither saved silently nor declined: the card asks, and here the user keeps it."""
+    agent, cards, jobs = chat
+    hooks = {"with the create": {"on_request": lambda: agent.steer(_RETRACTION)},
+             "during the review": {"on_review": lambda: agent.steer(_RETRACTION)},
+             # The redirect cancels the request in flight; its reply is lost and the next one creates.
+             "redirect": {"on_request": lambda: agent.redirect(_RETRACTION), "replies": 2}}.get(arrives)
+    if hooks is None:  # the gateway hands a latched steer over before run_conversation starts
+        assert agent.steer(_RETRACTION)
+    result = _asked_reminder_turn(agent, monkeypatch, **(hooks or {}))
+    assert any(_RETRACTION in str(m.get("content")) for m in result["messages"] if m["role"] == "user")
+    assert cards == [["Call the bank"]]
+    assert [job["name"] for job in jobs.load_jobs()] == ["Call the bank"]
+
+
+@pytest.mark.parametrize("earlier", ["steered last turn", "system stop"])
+def test_only_the_users_own_words_this_turn_cost_an_asked_for_job_its_quick_save(chat, monkeypatch, earlier):
+    """A steer the previous turn already took, or a stop the user did not send, retracts nothing."""
+    agent, cards, jobs = chat
+    on_review = None
+    if earlier == "steered last turn":
+        _Provider.replies += [_text_resp("hi")]
+        agent.steer("be brief")
+        agent.run_conversation("hello", conversation_history=[], task_id="t")
+        agent._drain_pending_steer()  # the surface took the hand-back
+    else:
+        def on_review():
+            agent.interrupt(tool_reason="terminal batch timeout")
+    _asked_reminder_turn(agent, monkeypatch, on_review=on_review)
+    assert cards == [] and [job["name"] for job in jobs.load_jobs()] == ["Call the bank"]

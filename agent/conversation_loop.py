@@ -1841,6 +1841,7 @@ def run_conversation(
     from agent.turn_finalizer import fence_result_reply, settle_held_final
     from agent.prompt_cache_lifecycle import end_turn_prompt_cache_warming
     from agent import turn_tool_tally
+    from agent.interrupt_control import begin_turn_steering
     from agent.voice_turn_route import end_voice_turn_route
     from agent.turn_observer_lifecycle import observe_turn_completion
     from agent.message_metadata import turn_token_scope
@@ -1849,8 +1850,7 @@ def run_conversation(
 
     preload_turn_completion_modules()
     agent._hold_silence_reply = hold_silence_reply is True
-    # Steer / redirect / interrupt set this mid-turn; the result reports whether the turn ran untouched.
-    agent._turn_user_intervened = False
+    begin_turn_steering(agent)
     turn_tool_tally.reset(agent)
     agent._voice_review_reasoning = None
     # Images attached natively to this user turn stay visible to vision_analyze for the turn, so

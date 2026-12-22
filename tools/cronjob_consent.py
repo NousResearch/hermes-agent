@@ -6,7 +6,8 @@ from, never from the model's say-so:
 - ``asked`` (T1): the person's own message this turn asked for it, and the job can only message them
   (delivers to their own chat, Inbox or home channel; no script; read-only toolsets). The guardian in
   ``approval.smart`` reviews the message against the job; on APPROVE it saves without a card and the
-  tool result carries one confirmation line with the undo command. Any other verdict asks on a card.
+  tool result carries one confirmation line with the undo command. Any other verdict asks on a card,
+  and so does a turn the person has since steered (the review cannot see what they added).
 - ``proposed`` (T2): notify-only, but nobody asked (or the review did not approve). Every such job
   proposed in one turn shares ONE card, with a per-job include list.
 - ``outward`` (T3): it can act outside the person's own chat (posts elsewhere, runs a script,
@@ -356,6 +357,12 @@ def turn_user_request() -> Optional[str]:
     return request.strip() if isinstance(request, str) and request.strip() else None
 
 
+def turn_user_steered() -> bool:
+    """Whether the person added words after ``turn_user_request`` (a steer or redirect this turn). They may
+    take the ask back, and the review never sees them, so it cannot vouch for the ask: the card asks."""
+    return getattr(get_active_subagent_parent(), "_turn_user_steered", False) is True
+
+
 def _why(request: Optional[str]) -> str:
     if not request:
         return "Why: Hermes suggested it; you did not ask for a job this turn"
@@ -502,8 +509,9 @@ class NewJobConsent:
             return self._own_card(job, request, outward)
         if shown is not None:
             return None
-        if request and not job.get("model") and not _skip_reason(CREATE_KEY):
-            if smart.smart_job_review(request, _summary(job)) == "approve":
+        if request and not job.get("model") and not turn_user_steered() and not _skip_reason(CREATE_KEY):
+            # Read again after the review: the user can write while it runs.
+            if smart.smart_job_review(request, _summary(job)) == "approve" and not turn_user_steered():
                 self.tier, self.notice = "asked", undo_line(job)
                 return None
         self.tier = "proposed"

@@ -522,11 +522,18 @@ async def test_retry_of_imageless_plain_submit_ignores_later_upload(tmp_path, mo
         await owner.close()
 
 
+def _assert_bmp_admitted_as_png(admitted):
+    from PIL import Image
+    assert admitted['media_types'] == ['image/png']
+    with Image.open(io.BytesIO(Path(admitted['media'][0]['path']).read_bytes())) as image:
+        assert image.format == 'PNG'
+        assert [image.convert('RGB').getpixel((x, 0)) for x in (0, 1)] == [(255, 0, 0), (0, 0, 255)]
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize('filename', ['photo.bmp', 'PHOTO.BMP', ''])
 async def test_bmp_upload_is_staged_as_png_and_admitted(tmp_path, monkeypatch, filename):
     """The desktop picker offers BMP, which no provider is sure to accept: it is staged as PNG with the same pixels."""
-    from PIL import Image
     monkeypatch.setenv('HERMES_HOME', str(tmp_path))
     with open_persistence(profile_scope(home=tmp_path)) as db:
         conn = _attach_connection(_make_authority(tmp_path, db, monkeypatch))
@@ -538,8 +545,44 @@ async def test_bmp_upload_is_staged_as_png_and_admitted(tmp_path, monkeypatch, f
         submitted = await _submit(conn, 'bmp-turn')
         assert 'result' in submitted, submitted
         admitted = _admission_payload(db, 'bmp-turn')['attachments_v1']
-        assert admitted['media_types'] == ['image/png']
-        with Image.open(io.BytesIO(Path(admitted['media'][0]['path']).read_bytes())) as image:
-            assert image.format == 'PNG'
-            assert [image.convert('RGB').getpixel((x, 0)) for x in (0, 1)] == [(255, 0, 0), (0, 0, 255)]
+        _assert_bmp_admitted_as_png(admitted)
         await conn.close()
+
+
+@pytest.fixture
+def http_upload(tmp_path, monkeypatch):
+    """POST /api/chat/image-upload, where Desktop stages images for a gateway that owns its queue."""
+    from fastapi.testclient import TestClient
+    from hermes_cli import web_server
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    monkeypatch.setattr(web_server, '_SESSION_TOKEN', 'test-token')
+    for name, value in {'auth_required': False, 'bound_host': '127.0.0.1', 'ui_surface': 'webapp'}.items():
+        monkeypatch.setattr(web_server.app.state, name, value, raising=False)
+    client = TestClient(web_server.app, base_url='http://127.0.0.1', headers={'X-Hermes-Session-Token': 'test-token'})
+
+    def upload(data):
+        encoded = base64.b64encode(data).decode()
+        return client.post('/api/chat/image-upload',
+                           json={'data_url': f'data:image/bmp;base64,{encoded}', 'filename': 'photo.bmp'})
+    return upload
+
+
+@pytest.mark.asyncio
+async def test_desktop_http_bmp_upload_is_admitted_as_png(tmp_path, monkeypatch, http_upload):
+    """Desktop's own route: the HTTP receipt's path and mime go straight into prompt.submit attachments."""
+    response = await asyncio.to_thread(http_upload, BMP)
+    assert response.status_code == 200, response.text
+    receipt = response.json()
+    with open_persistence(profile_scope(home=tmp_path)) as db:
+        conn = _attach_connection(_make_authority(tmp_path, db, monkeypatch))
+        submitted = await _submit(conn, 'bmp-turn', attachments=[{'path': receipt['path'], 'mime': receipt['mime_type']}])
+        assert 'result' in submitted, submitted
+        _assert_bmp_admitted_as_png(_admission_payload(db, 'bmp-turn')['attachments_v1'])
+        await conn.close()
+
+
+def test_desktop_http_upload_refuses_an_undecodable_bmp(tmp_path, http_upload):
+    response = http_upload(b'BM' + b'not a bitmap')
+    assert response.status_code == 400
+    assert 'PNG or JPEG' in response.json()['detail']
+    assert not [path for path in tmp_path.rglob('*photo*')]

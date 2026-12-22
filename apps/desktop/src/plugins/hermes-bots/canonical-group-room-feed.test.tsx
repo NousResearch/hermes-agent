@@ -78,7 +78,7 @@ function serveRoom(room: { log: ReturnType<typeof message>[]; changeEvents?: boo
     if (method === 'groups.log') {
       const since = params.since_seq ?? 0
       const after = room.log.filter(event => event.seq > since)
-      const events = after.slice(0, room.pageSize ?? 100)
+      const events = after.slice(0, Math.min(room.pageSize ?? 100, params.limit ?? 100))
 
       return { events, has_more: events.length < after.length }
     }
@@ -98,6 +98,7 @@ const sdkHost = async () => (await import('@hermes/plugin-sdk')).host as { retai
 const defaultRetain = sdkHost().then(host => host.retainProfile)
 afterEach(async () => {
   cleanup(); request.mockReset(); listeners.clear(); localStorage.clear(); vi.useRealTimers()
+  delete window.document.documentElement.dataset.hermesDesktopHost
   Object.assign(await sdkHost(), { retainProfile: await defaultRetain })
 })
 
@@ -107,6 +108,38 @@ it('applies a page only from cursor+1, skipping events the view already holds', 
   expect(roomLogPageAfter(2, [])).toEqual([])
   expect(roomLogPageAfter(2, [message(4)])).toBeNull()
   expect(roomLogPageAfter(2, [message(3), message(5)])).toBeNull()
+})
+
+it('opens the web room at its last 30 messages and reads older pages only on demand', async () => {
+  window.document.documentElement.dataset.hermesDesktopHost = 'browser'
+  const room = { log: Array.from({length: 250}, (_, i) => message(i + 1)), changeEvents: true }
+  serveRoom(room)
+  render(<CanonicalGroupWorkspace binding={binding} />)
+  await screen.findByText('m250')
+  expect(logReads()).toEqual([150])
+  expect(screen.getByText('m221')).toBeTruthy()
+  expect(screen.queryByText('m220')).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: 'Load older' }))
+  await screen.findByText('m191')
+  expect(screen.queryByText('m190')).toBeNull()
+  expect(logReads()).toEqual([150, 120])
+  room.log.push(message(251))
+  emit('groups.changed', { connectionId: 'local', payload: { room_ids: ['feed'] } })
+  await screen.findByText('m251')
+  expect(logReads()).toEqual([150, 120, 250])
+})
+
+it('counts messages rather than room events and bounds initial reads in a sparse web room', async () => {
+  window.document.documentElement.dataset.hermesDesktopHost = 'browser'
+  serveRoom({ log: Array.from({length: 450}, (_, i) => {
+    const seq = i + 1
+    return seq % 10 === 0 ? message(seq) : { ...message(seq), kind: 'turn.tools' }
+  }), changeEvents: true })
+  render(<CanonicalGroupWorkspace binding={binding} />)
+  await screen.findByText('m450')
+  expect(logReads()).toEqual([350, 250, 150])
+  expect(screen.getByText('m160')).toBeTruthy()
+  expect(screen.queryByText('m150')).toBeNull()
 })
 
 it('reads only what is new after the first refresh, across pages', async () => {

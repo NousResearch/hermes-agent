@@ -215,11 +215,21 @@ def test_tui_run_prompt_submit_omits_start_fields_for_synthesized_turns_only(mon
     synth_session = {"session_key": "s1", "_notif_turn_claim": object()}
     server._run_prompt_submit("r-goal", "s1", synth_session, "[Continuing toward your standing goal]")
     server._run_prompt_submit("r-drain", "s1", synth_session, "queued human prompt", queued_prompt_generation=1)
+    mixed_session = {"session_key": "s1", "_notif_turn_claim": object(), "_start_user_text": "hello"}
+    server._run_prompt_submit(
+        "r-mixed",
+        "s1",
+        mixed_session,
+        "[User message]\nhello\n\n[Internal notification, not user input]\njob done",
+        queued_prompt_generation=2,
+    )
     server._run_prompt_submit("r-human", "s1", {"session_key": "s1"}, "direct human prompt")
 
     start_payloads = [payload for event, payload in emitted if event == "message.start"]
     assert start_payloads == [
         None,
         {"user_text": "queued human prompt"},
+        {"user_text": "hello"},
         {"user_text": "direct human prompt"},
     ]
+    assert "_start_user_text" not in mixed_session

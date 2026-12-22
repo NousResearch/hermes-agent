@@ -371,4 +371,66 @@ describe('peer client user messages on an open Desktop session', () => {
 
     expect(peer.state().messages.find(m => m.id === '2-assistant')?.continued).toBeUndefined()
   })
+
+  it('does not duplicate a hydrated prompt when a late message.start arrives for an adopted running turn', () => {
+    const states = seededState([
+      { id: '1-user', role: 'user', rowId: 1, parts: [textPart('Adopted question')] }
+    ])
+    const seeded = states.get(SID)
+    if (seeded) {
+      states.set(SID, { ...seeded, adoptedRunningTurn: true, busy: true, turnLive: true })
+    }
+    const h = renderMessageStream(SID, { states })
+
+    h.handleEvent({
+      session_id: SID,
+      type: 'message.start',
+      payload: {
+        turn_id: 'turn-adopted-late',
+        user_submission_id: 'mob-adopted',
+        user_text: 'Adopted question'
+      }
+    })
+
+    expect(h.state().messages.filter(m => m.role === 'user')).toHaveLength(1)
+  })
+
+  it('shows the next peer prompt when an older unbound user bubble from a different submission sits at the tail', () => {
+    const states = seededState([
+      { id: 'user-old-sub', role: 'user', parts: [textPart('Earlier heartbeat-settled prompt')] }
+    ])
+    const h = renderMessageStream(SID, { states })
+
+    h.handleEvent({
+      session_id: SID,
+      type: 'message.start',
+      payload: {
+        turn_id: 'turn-next-peer',
+        user_submission_id: 'new-sub',
+        user_text: 'Fresh mobile prompt'
+      }
+    })
+    h.handleEvent({ session_id: SID, type: 'message.delta', payload: { text: 'Answered.' } })
+    h.handleEvent({
+      session_id: SID,
+      type: 'message.complete',
+      payload: {
+        text: 'Answered.',
+        persisted_turn: {
+          complete: true,
+          final_assistant_row_id: 4,
+          row_ids: [3, 4],
+          submission_id: 'new-sub',
+          user_row_id: 3,
+          user_row_ids: [3]
+        }
+      }
+    })
+
+    const users = h.state().messages.filter(m => m.role === 'user')
+    expect(users).toHaveLength(2)
+    expect(users[0].rowId).toBeUndefined()
+    expect(users[1].id).toBe('user-new-sub')
+    expect(users[1].rowId).toBe(3)
+  })
 })

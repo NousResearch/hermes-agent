@@ -1360,13 +1360,17 @@ def _run_prompt_submit(
     # frames are the same here and in a compute-host child; dropped in run_body's finally.
     from tui_gateway.stream_segments import SESSION_KEY, TurnSegments  # bound functions run in server's globals
     session[SESSION_KEY] = segments = TurnSegments()
+    start_text = session.pop("_start_user_text", None)
     if not muted:
         from gateway.session_display import tui_start_user_prompt_payload
         synthesized = session.get("_notif_turn_claim") is not None and queued_prompt_generation is None
         start_fields = (
             {}
             if synthesized
-            else tui_start_user_prompt_payload(text, images, display_kind, display_metadata)
+            else tui_start_user_prompt_payload(
+                text if start_text is None else start_text,
+                images, display_kind, display_metadata,
+            )
         )
         _emit("message.start", sid, start_fields or None)
     def run_body():

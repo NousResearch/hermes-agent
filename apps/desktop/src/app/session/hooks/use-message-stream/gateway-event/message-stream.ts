@@ -223,7 +223,9 @@ function hasExistingTurnPrompt(
     }
 
     if (message.role === 'user') {
-      return message.rowId === undefined || awaitingLocalStart
+      const isProjection = message.id.startsWith('user-queued-') || message.id.startsWith('user-inflight-')
+
+      return awaitingLocalStart || (message.rowId === undefined && (!submissionId || isProjection))
     }
 
     if (awaitingLocalStart && message.role === 'system') {
@@ -369,10 +371,11 @@ function handleMessageStart(ctx: GatewayEventContext): boolean {
     // client's human prompt arrives here before continueStoppedReply so it
     // keeps any preceding stopped mark intact.
     const admissionId = executionAdmission(ctx.event)
-    const admissionId = executionAdmission(ctx.event)
     const startedMessages = markQueuedPromptStarted(state.messages)
     const submissionId = typeof payload?.user_submission_id === 'string' ? payload.user_submission_id.trim() : ''
-    const alreadyHasPrompt = hasExistingTurnPrompt(startedMessages, submissionId, state.awaitingResponse && !state.turnLive)
+    const alreadyHasPrompt =
+      (state.adoptedRunningTurn && state.turnLive) ||
+      hasExistingTurnPrompt(startedMessages, submissionId, state.awaitingResponse && !state.turnLive)
     const messages = startMessages(state.messages, ctx, messages =>
       appendPeerUserPrompt(messages, payload, alreadyHasPrompt, admissionId, turnId, ctx.occurredAt)
     )

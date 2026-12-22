@@ -233,7 +233,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                     await settle_stale_local_reply(self, agent_result, prepared.persist_user_display_kind, event.reply_expected)
                 self._hmwa_discard_stale_result(source, _quick_key, run_generation)
                 return None
-
+            await self._hmwa_complete_first_user_turn(event, session_entry, agent_result, _run_start_session_id)
             response, _intentional_silence, agent_messages = await self._hmwa_shape_agent_response(
                 agent_result, source, history, session_entry, session_key,
                 _quick_key, run_generation, _run_start_session_id, _platform_name, _msg_start_time,

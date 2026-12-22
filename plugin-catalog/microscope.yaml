@@ -1,7 +1,7 @@
 name: microscope
 title: Microscope Memory
 repo: https://github.com/silentnoisehun/microscope-memory
-sha: 6925ea6c235626cdfd3c09d88760496ff5bda103
+sha: 0be25f20e8cde7a46f894a7b2ecdcd00603b3717
 subdir: integrations/hermes
 version: "0.2.0"
 description: >-
@@ -16,7 +16,7 @@ description: >-
 maintainer: silentnoisehun
 tier: community
 category: memory
-docs_url: https://github.com/silentnoisehun/microscope-memory/blob/6925ea6c235626cdfd3c09d88760496ff5bda103/integrations/hermes/README.md
+docs_url: https://github.com/silentnoisehun/microscope-memory/blob/0be25f20e8cde7a46f894a7b2ecdcd00603b3717/integrations/hermes/README.md
 readme: true
 platforms: []
 capabilities:

@@ -597,13 +597,22 @@ function ownsStoredStep(live: ChatMessage, stored: ChatMessage): boolean {
 }
 
 /** After the first refresh the prompt is bound. Match the same pending
- * stream by that prompt on later reads, even for a silent tool step. */
+ * stream by that prompt on later reads, even for a silent tool step. Only a
+ * queued repeat of the prompt needs this: without one the stream is the tail,
+ * and holding it here cut a reply that committed across a reconnect. */
 function retainPendingStep(previous: ChatMessage[], page: ChatMessage[]): ChatMessage[] {
   const stream = previous.findLastIndex(message => message.role === 'assistant' && message.pending)
   const prompt = previous[stream - 1]
   if (prompt?.role !== 'user' || prompt.rowId === undefined) {
     return page
   }
+
+  const words = chatMessageText(prompt).trim()
+
+  if (!previous.slice(stream + 1).some(row => row.role === 'user' && chatMessageText(row).trim() === words)) {
+    return page
+  }
+
   const slot = page.findIndex(row => row.role === 'user' && row.rowId === prompt.rowId) + 1
   const step = page[slot]
   if (!slot || slot !== page.length - 1 || step?.role !== 'assistant' || !ownsStoredStep(previous[stream], step)) {

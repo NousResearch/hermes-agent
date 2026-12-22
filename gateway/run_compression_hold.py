@@ -133,6 +133,7 @@ class _Stretch(NamedTuple):
     broken: bool = False
 
     def observed(self) -> _Observed:
+        assert self.holder is not None, "a confirmed wait span requires a known holder"
         return _with_span(self.proven, self.holder, self.since, self.latest)
 
     def credit(self) -> float:

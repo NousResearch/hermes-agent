@@ -1468,6 +1468,8 @@ def _withdraw_refused_input(agent: Any, exc: PreflightCompressionTimedOut, pendi
         return
     with _persist_lock(agent):
         try:
+            if store.messages.resolve_active_row_id(session_id, row_id) != row_id:
+                return  # an in-place pass already replaced it: the input is saved in the compacted chat
             store.messages.deactivate_message(session_id, row_id)
         except Exception:
             logger.warning("refused input could not be withdrawn for session=%s", session_id, exc_info=True)

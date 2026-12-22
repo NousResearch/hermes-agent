@@ -101,7 +101,7 @@ def test_a_profile_running_elsewhere_returns_json(capsys):
 
 
 def test_an_mcp_read_prints_its_whole_result(server, capsys):
-    server()
+    server(tool_costs={"structured": 0, "mutate": 1})
 
     rc, out = _run(capsys, "mcp:docs", "structured", "--args", '{"key": "é", "count": 2}')
 
@@ -128,7 +128,7 @@ def test_an_mcp_call_that_is_not_a_plain_read_prints_an_error(server, capsys, ex
     assert not ledger.exists()
 
 
-@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs a FIFO")
+@pytest.mark.platforms("posix")
 def test_a_server_that_never_answers_cannot_hold_the_script(tmp_path):
     os.mkfifo(tmp_path / "never")
     with reset_mcp_state():

@@ -1823,7 +1823,7 @@ hermes connectors call gmail GMAIL_FETCH_EMAILS --args '{"max_results": 5}'
 hermes connectors call mcp:docs search --args '{"query": "billing"}'
 ```
 
-- A hosted app's tool runs only when Nous Portal classifies it as a read. A configured MCP server is named `mcp:<server>`, and its tool runs only when the server sets `readOnlyHint: true`, is not `trust: untrusted`, and declares no cost for the tool. Everything else is refused.
+- A hosted app's tool runs only when Nous Portal classifies it as a read. A configured MCP server is named `mcp:<server>`, and its tool runs only when the server sets `readOnlyHint: true`, is not `trust: untrusted`, and charges nothing for the tool. Everything else is refused.
 - Success prints `{"connector", "tool", "data"}`, plus `account`, `data_use`, `untrusted` and `files` when they apply. `untrusted` marks text a stranger may have written; `data_use` lists what a model given the data must guarantee. Files are listed by name, not downloaded. Failure prints `{"error": {"code", "message"}}`.
 - Exit codes: `0` result, `1` failed or refused, `2` bad usage, `3` a person must sign in (to Nous, the app or the MCP server).
 - Plugin hooks and approval rules for agent tool calls do not run here, because no agent is involved.

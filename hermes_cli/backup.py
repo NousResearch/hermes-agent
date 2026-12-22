@@ -12,7 +12,7 @@ import zlib
 from contextlib import contextmanager, suppress
 from datetime import datetime, timezone, UTC
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from hermes_constants import (
     LOCAL_RUNTIME_ROOT_DIRS, _get_platform_default_hermes_home, get_default_hermes_root, get_hermes_home,
@@ -1343,31 +1343,14 @@ def _create_quick_snapshot_locked(
     # a published snapshot, so its files must not read back as zeros after a crash).
     publish_private_tree(staging_dir, snap_dir)
 
-    # Auto-prune. Defaults preserve historical manual /snapshot behavior; callers
-    # with known high-churn safety snapshots (for example pre-update) can pass a
-    # smaller keep value so large state.db copies do not accumulate indefinitely.
-    # #68805 review: skip pruning when a present DB failed to capture OR was
-    # skipped for size — either way the snapshot is incomplete and the older
-    # snapshot may contain the only recoverable database.
-    incomplete = failed_dbs or oversized_skipped
-    if not incomplete:
-        _prune_quick_snapshots(root, keep=_QUICK_DEFAULT_KEEP if keep is None else keep)
-    else:
-        if oversized_skipped:
-            print(
-                "  ⚠ Skipping snapshot prune: DB file(s) skipped for size: "
-                + ", ".join(oversized_skipped)
-            )
-            logger.warning(
-                "Quick snapshot skipped oversized DB file(s): %s",
-                ", ".join(oversized_skipped),
-            )
-        logger.warning(
-            "Skipping snapshot prune because %d DB(s) failed to capture "
-            "and/or %d were oversized — preserving older snapshots as "
-            "recovery source",
-            len(failed_dbs), len(oversized_skipped),
-        )
+    # Auto-prune. A DB that failed to capture or was over the size cap keeps the newest snapshot
+    # that does hold it (#68805), so retention still applies to everything else.
+    missing = failed_dbs + oversized_skipped
+    if oversized_skipped:
+        print("  ⚠ Snapshot: not backed up (over the size limit): " + ", ".join(oversized_skipped))
+    if missing:
+        logger.warning("Quick snapshot is missing DB file(s): %s", ", ".join(missing))
+    _prune_quick_snapshots(root, keep=_QUICK_DEFAULT_KEEP if keep is None else keep, protect=missing)
 
     logger.info(
         "quick snapshot phase=copy status=complete id=%s files=%d bytes=%d",
@@ -1856,8 +1839,8 @@ def restore_cron_jobs_all_profiles(
     return restored
 
 
-def _prune_quick_snapshots(root: Path, keep: int = _QUICK_DEFAULT_KEEP) -> int:
-    """Remove oldest quick snapshots beyond the keep limit. Returns count deleted."""
+def _prune_quick_snapshots(root: Path, keep: int = _QUICK_DEFAULT_KEEP, protect: Sequence[str] = ()) -> int:
+    """Remove oldest quick snapshots beyond *keep*, sparing the newest holder of each *protect* file."""
     if not root.exists():
         return 0
 
@@ -1872,7 +1855,8 @@ def _prune_quick_snapshots(root: Path, keep: int = _QUICK_DEFAULT_KEEP) -> int:
     )
 
     deleted = 0
-    for d in dirs[keep:]:
+    spared = {next((d for d in dirs if (d / rel).is_file()), None) for rel in protect}
+    for d in (d for d in dirs[keep:] if d not in spared):
         try:
             shutil.rmtree(d)
             deleted += 1

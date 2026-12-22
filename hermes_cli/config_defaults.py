@@ -2286,17 +2286,15 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Passive version/banner checks only; explicit `hermes update --check` remains enabled.
         "check": True,
         # Pre-update backup. quick = snapshot small critical state (pairing JSONs, cron jobs,
-        # config.yaml, .env, auth.json, profile DBs) into <HERMES_HOME>/state-snapshots/, skipping
-        # files >1 GiB; restore via ``/snapshot``. full = quick PLUS a ``hermes backup`` zip in
-        # <HERMES_HOME>/backups/ (``hermes import`` restores; slow on large homes; ``--backup``
-        # forces once). off = none (``--no-backup`` forces once). Legacy booleans: true -> full,
-        # false -> off.
-        # Pre-update safety backup — ONE consolidated mechanism, three modes: Files over 1 GiB (e.g. a
-        # bloated state.db) are skipped with a warning so the snapshot stays fast. This is the #48200
-        # (wrong-path wipe) safety net.
+        # config.yaml, .env, auth.json, profile DBs) into <HERMES_HOME>/state-snapshots/; restore via
+        # ``/snapshot``. full = quick PLUS a ``hermes backup`` zip in <HERMES_HOME>/backups/
+        # (``hermes import`` restores; slow on large homes; ``--backup`` forces once). off = none
+        # (``--no-backup`` forces once). Legacy booleans: true -> full, false -> off.
         "pre_update_backup": "quick",
+        # Quick snapshots skip files larger than this (MiB) with a warning; 0 = no limit.
+        "snapshot_max_file_size_mb": 1024,
         # Full backup zips to retain (older pruned after each success; floored to 1 so the newest is
-        # always kept). The quick snapshot always keeps exactly 1.
+        # always kept). Quick: newest one, plus the last holding each skipped DB.
         "backup_keep": 5,
         # Uncommitted source-tree changes during NON-interactive updates (desktop, gateway — no TTY;
         # interactive updates always stash and ask). stash = stash, pull, restore on top (conflicts

@@ -32,7 +32,7 @@ _PRE_UPDATE_SNAPSHOT_KEEP = 1
 
 # Per-file cap for the quick snapshot (larger files skipped with a warning): it protects
 # small hard-to-regenerate state, not a multi-GB state.db (24 GB cost ~60s + 24 GB/update).
-_PRE_UPDATE_SNAPSHOT_MAX_FILE_SIZE = 1 << 30  # 1 GiB
+_PRE_UPDATE_SNAPSHOT_MAX_FILE_SIZE = 1 << 30  # 1 GiB default; updates.snapshot_max_file_size_mb
 
 #: Reinstalling through the official installer swaps in a Python whose SQLite is safe; the
 #: one-liner differs per OS (mirrors ``uninstall._REINSTALL_HINT``). windows -> command
@@ -837,6 +837,17 @@ def _resolve_pre_update_backup_mode(args) -> str:
     return mode
 
 
+def _snapshot_max_file_size() -> Optional[int]:
+    """``updates.snapshot_max_file_size_mb`` in bytes; 0 means no cap (``None``), invalid means default."""
+    try:
+        mb = int(_load_updates_cfg()["snapshot_max_file_size_mb"])
+    except Exception:  # health: allow BLE001 -- unset or unreadable config falls back to the default cap
+        return _PRE_UPDATE_SNAPSHOT_MAX_FILE_SIZE
+    if mb < 0:
+        return _PRE_UPDATE_SNAPSHOT_MAX_FILE_SIZE
+    return (mb << 20) or None
+
+
 def _verify_state_db_after_snapshot(snapshot_id: str) -> None:
     """Verify live state.db after the snapshot: a concurrent process (antivirus, killed
     gateway, Windows filter driver) can corrupt it and we'd otherwise exit 0 silently."""
@@ -847,7 +858,7 @@ def _verify_state_db_after_snapshot(snapshot_id: str) -> None:
     if _src_path is None or not _src_path.exists():
         return
     _integrity = verify_sqlite_integrity(
-        _src_path, check_header=True, run_pragma=True, max_bytes=_PRE_UPDATE_SNAPSHOT_MAX_FILE_SIZE,
+        _src_path, check_header=True, run_pragma=True, max_bytes=_snapshot_max_file_size() or 0,
     )
     if _integrity.get("valid") is not False:  # None: unreadable now, re-checked after the update
         return
@@ -869,8 +880,9 @@ def _run_quick_snapshots() -> Optional[str]:
     """Quick snapshot of the root home plus every sibling profile; returns the root snapshot id."""
     from hermes_cli.update_cmd import _record_update_step
     from hermes_cli.backup import create_quick_snapshot
+    max_size = _snapshot_max_file_size()
     snapshot_id = create_quick_snapshot(
-        label="pre-update", keep=_PRE_UPDATE_SNAPSHOT_KEEP, max_file_size=_PRE_UPDATE_SNAPSHOT_MAX_FILE_SIZE,
+        label="pre-update", keep=_PRE_UPDATE_SNAPSHOT_KEEP, max_file_size=max_size,
     )
     if snapshot_id:
         _verify_state_db_after_snapshot(snapshot_id)
@@ -881,7 +893,7 @@ def _run_quick_snapshots() -> Optional[str]:
     with _best_effort('Sibling profile snapshots failed: %s'):
         from hermes_cli.backup import create_pre_update_snapshots_all_profiles
         _sibling_snaps = create_pre_update_snapshots_all_profiles(
-            keep=_PRE_UPDATE_SNAPSHOT_KEEP, max_file_size=_PRE_UPDATE_SNAPSHOT_MAX_FILE_SIZE,
+            keep=_PRE_UPDATE_SNAPSHOT_KEEP, max_file_size=max_size,
         )
         if _sibling_snaps:
             print("◆ Sibling profile snapshot(s): " + ", ".join(sorted(_sibling_snaps)))

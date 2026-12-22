@@ -3,6 +3,7 @@ watch_match, watch_disabled, watch_overflow_*, async_delegation, hook_wake) into
 ``[IMPORTANT: ...]`` / ``[ASYNC DELEGATION ...]`` text the CLI drain loop, gateway and
 TUI inject into the agent conversation."""
 
+import re
 import sys
 import time
 from dataclasses import dataclass
@@ -16,6 +17,20 @@ from agent.subagents import config as delegate_tool_config
 
 _DONE = ("completed", "success")
 _REASON_STATUS = {"lost": "marked lost because the process backend disappeared"}
+
+# The terminal wrapper emits control marker lines around background output
+# (``__HERMES_CWD_<id>__`` / ``__HERMES_PIPE_<id>__``, terminal_backends/environment_session_env.py).
+# Foreground execute() strips them via _parse_cwd_marker; the background buffer keeps them, so a
+# completion notification would otherwise hand the wrapper's plumbing to the agent as text. Strip
+# complete marker lines. The ids belong to the spawn environment, not to the event, so match any
+# id and require the opening and closing markers to be identical.
+_CONTROL_MARKER_LINE_RE = re.compile(
+    r"\n?__HERMES_(CWD|CWDFB|PIPE)_(\w+)__[^\n]*__HERMES_\1_\2__\n?"
+)
+
+
+def _strip_control_markers(output: str) -> str:
+    return _CONTROL_MARKER_LINE_RE.sub("", output)
 
 
 @dataclass(frozen=True, slots=True)
@@ -650,7 +665,7 @@ def format_process_notification(evt: dict) -> str | None:
             f"{attribution}Command: {_cmd}\nMatched output:\n{evt.get('output', '')}"
             + (f"\n({_sup} earlier matches were suppressed by rate limit)" if _sup else "") + "]")
     _exit = evt.get("exit_code", "?")
-    _out = evt.get("output", "")
+    _out = _strip_control_markers(evt.get("output", ""))
     _signal = ", SIGTERM" if _exit in {-15, 143, "-15", "143"} else ""
     # A subagent-owned process's full output belongs in the child's transcript, not as
     # a raw wall in the parent — trim hard but keep enough tail to recognise failures.

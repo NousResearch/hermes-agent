@@ -28,7 +28,7 @@ def test_live_direct_run_survives_stale_sweep(tmp_path, monkeypatch):
         "print('direct-run-ok')\n"
     )
     with jobs.use_cron_store(tmp_path):
-        job = jobs.create_job(None, "every 15m", script=str(scripts / "live.py"),
+        job = jobs.create_job(None, "every 15m", target="scheduler", script=str(scripts / "live.py"),
                               no_agent=True, deliver="local")
         result = {}
         def run():

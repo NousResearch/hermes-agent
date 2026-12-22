@@ -100,6 +100,13 @@ def test_a_malformed_alias_is_dropped_and_the_entry_stays(caplog):
     assert pc.entry_from_mapping({**_row("new"), "aliases": "old"}, "new.yaml").aliases == ()
 
 
+def test_the_warning_for_an_alias_that_is_not_text_quotes_the_file(catalogs, caplog):
+    path = pc.get_catalog_dir() / "new.yaml"
+    path.write_text(yaml.safe_dump(_row("new")) + "aliases: [on, 001, old]\n", encoding="utf-8")
+    assert pc.load_catalog()[0].aliases == ("old",)
+    assert 'Put it in quotes: "on"' in caplog.text and 'Put it in quotes: "001"' in caplog.text
+
+
 def test_search_finds_a_renamed_entry_by_the_name_it_had():
     entries = [_entry("memory-wiki", "hermes-memory-wiki"), _entry("other")]
     assert [e.name for e in pc.filter_entries(entries, "hermes-mem")] == ["memory-wiki"]

@@ -242,8 +242,9 @@ def _reviewed_scan_findings(raw: Any, label: str) -> tuple[ReviewedScanFinding, 
     return parsed
 
 
-def entry_from_mapping(data: Any, label: str) -> Optional[PluginCatalogEntry]:
-    """Validate one entry mapping (YAML file or live-JSON element); ``None`` + warning on any failure."""
+def entry_from_mapping(data: Any, label: str, *, as_written: Optional[dict] = None) -> Optional[PluginCatalogEntry]:
+    """Validate one entry mapping (YAML file or live-JSON element); ``None`` + warning on any failure. *as_written*
+    is the same file with every scalar as its text, for a warning that quotes it."""
     if not isinstance(data, dict):
         logger.warning("Plugin catalog: %s: entry must be a mapping", label)
         return None
@@ -285,7 +286,7 @@ def entry_from_mapping(data: Any, label: str) -> Optional[PluginCatalogEntry]:
     screenshots = [s for s in _str_list(data.get("screenshots")) if is_allowed_image_url(s)]
     if len(screenshots) != len(_str_list(data.get("screenshots"))):
         logger.warning("Plugin catalog: %s: ignoring screenshots off GitHub hosts", label)
-    aliases, alias_findings = parse_catalog_aliases(data, where=label)
+    aliases, alias_findings = parse_catalog_aliases(data, where=label, as_written=as_written)
     for finding in alias_findings:
         logger.warning("Plugin catalog: %s", finding.message)
     return PluginCatalogEntry(
@@ -361,7 +362,18 @@ def _entry_files(root: Path) -> list[Path]:
 def _read_entries(paths: Iterable[Path]) -> list[PluginCatalogEntry]:
     parsed = ((path, _read_yaml(path)) for path in paths)
     return [entry for path, data in parsed if data is not None
-            and (entry := entry_from_mapping(data, str(path))) is not None]
+            and (entry := entry_from_mapping(data, str(path), as_written=_text_of_odd_aliases(path, data))) is not None]
+
+
+def _text_of_odd_aliases(path: Path, data: Any) -> Optional[dict]:
+    """*path* with every scalar as written, read only when an alias is not text (``001`` is the number 1)."""
+    aliases = data.get("aliases") if isinstance(data, dict) else None
+    if not isinstance(aliases, list) or all(isinstance(alias, str) for alias in aliases):
+        return None
+    try:
+        return yaml.text_load(path.read_text(encoding="utf-8-sig"))
+    except (OSError, yaml.YAMLError):  # it only words a warning
+        return None
 
 
 # ``name: some-name`` alone on an unindented line: the whole value, and text to YAML (digits first may be a number).

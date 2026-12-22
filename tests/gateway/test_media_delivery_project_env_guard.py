@@ -23,6 +23,22 @@ from gateway.platforms.base import BasePlatformAdapter, validate_media_delivery_
 from agent import file_safety
 
 
+@pytest.mark.parametrize("basename", file_safety.HOME_CREDENTIAL_FILES)
+def test_media_skips_home_credentials(tmp_path, monkeypatch, basename):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.setattr("gateway.media_policy.media_delivery_strict", lambda: False)
+    project = tmp_path / "project"
+    project.mkdir()
+    for directory in (tmp_path, project):
+        (directory / basename).write_text("fixture")
+
+    media, _ = BasePlatformAdapter.extract_media(
+        f"MEDIA:{tmp_path / basename}\nMEDIA:{project / basename}\n"
+    )
+    assert [Path(path) for path, _ in media] == [(project / basename).resolve()]
+
+
 def test_dotenv_basename_has_no_suffix():
     # Reachability of the extensionless ``MEDIA:`` branch hinges on this pathlib
     # fact: a leading-dot name has no suffix, so ``.env`` / ``.envrc`` are

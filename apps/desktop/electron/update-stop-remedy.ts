@@ -7,6 +7,7 @@ import path from 'node:path'
 const STOP_CLASS_TOKEN = /^[a-z][a-z0-9_]{0,39}$/
 
 const UPDATES_GUIDE = 'https://hermes-agent.nousresearch.com/docs/getting-started/updating'
+const ROLLBACK_GUIDE = `${UPDATES_GUIDE}#rolling-back-to-an-older-release`
 
 export interface UpdateStop {
   stopClass: string
@@ -100,7 +101,11 @@ export function readStoppedRun(hermesHome: string, correlationId: string | null)
 export function readGatewayMigrationBlocker(hermesHome: string, correlationId: string | null): string | null {
   const receipt = readFinishedRun(hermesHome, correlationId)
 
-  if (!receipt || (receipt.outcome !== 'success' && receipt.outcome !== 'partial') || !Array.isArray(receipt.followups)) {
+  if (
+    !receipt ||
+    (receipt.outcome !== 'success' && receipt.outcome !== 'partial') ||
+    !Array.isArray(receipt.followups)
+  ) {
     return null
   }
 
@@ -127,6 +132,24 @@ const STOP_EXPLANATIONS: Record<string, UpdateStopExplanation> = {
       'still on the version you had.\n\n' +
       'To follow this checkout instead of the release channel, run `hermes update --set-channel main`, or pick a ' +
       `channel in About ▸ Updates.\n\n${UPDATES_GUIDE}`
+  },
+  incompatible_saved_state: {
+    message: 'Hermes kept your install: the target release cannot read saved state',
+    detail:
+      'The updater refused to move this install because at least one profile holds saved-state features the target ' +
+      'release does not support. Nothing was changed: you are still on the version you had.\n\n' +
+      'Open the update log to see the affected profile and blocking features. Finish or clear that work first, ' +
+      'pick a matching channel in About ▸ Updates, or restore a snapshot taken before the ' +
+      `change.\n\n${ROLLBACK_GUIDE}`
+  },
+  state_compat_unverified: {
+    message: 'Hermes kept your install: saved-state compatibility could not be verified',
+    detail:
+      'The updater stopped before changing this install because it could not inspect a profile state database or ' +
+      'the target release to verify saved-state compatibility. Nothing was changed: you are still on the version ' +
+      'you had.\n\n' +
+      'Open the update log (or run `hermes update --check-state-compat` to check local profile databases) for the ' +
+      `exact error, then resolve it before retrying or picking a channel in About ▸ Updates.\n\n${ROLLBACK_GUIDE}`
   }
 }
 

@@ -243,7 +243,7 @@ export function useArchiveActions({
 
             return !edit || (edit.rev === archivePinEdits.intents[id]?.rev && archivePinEdits.matches(edit))
           })
-          .forEach(forgetPinSyncState)
+          .forEach(id => forgetPinSyncState(id, archivePinEdits))
         // Archived rows never reach the sidebar, so their persisted unread can
         // only rot. Dropped after the RPC so a failed archive keeps it.
         forgetSessionUnread(archivedIds, profile)

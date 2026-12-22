@@ -6,6 +6,7 @@ import { createClientSessionState } from '@/lib/chat-runtime'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $connection, $sessions } from '@/store/session'
 import { $sessionStates } from '@/store/session-states'
+import { onScrollToBottomRequest } from '@/store/thread-scroll'
 import { pageStorage } from '@/test/page-storage'
 
 import { useSubmitPrompt } from './submit'
@@ -109,7 +110,7 @@ it('sends prompt.submit in the Enter task, before the journal write lands, and r
 })
 
 // An existing chat whose journal native update is `update`.
-function existingChat(update: (key: string, value: null | string) => Promise<void>) {
+function existingChat(update: (key: string, value: null | string) => Promise<void>, resuming = false) {
   bridge.hermesDesktop = { preparedSubmissions: { read: vi.fn(async () => '{}'), update: vi.fn(update) } }
 
   const requestGateway = vi.fn(async (_method: string, params?: Record<string, unknown>) => ({
@@ -140,14 +141,56 @@ function existingChat(update: (key: string, value: null | string) => Promise<voi
     })
   }
 
-  const { result } = renderHook(() => useSubmitPrompt(deps as never))
+  if (resuming) {
+    deps.activeSessionIdRef.current = null
+    deps.resumeStoredSession.mockImplementation(async () => { deps.activeSessionIdRef.current = 'runtime-a' })
+  }
+  const { result } = renderHook(() => useSubmitPrompt({
+    ...deps, getRoutedStoredSessionId: () => resuming ? 'stored-a' : null
+  } as never))
 
   return {
     requestGateway,
     send: result.current,
+    messages: () => state.messages.length,
     submits: () => requestGateway.mock.calls.filter(([method]) => method === 'prompt.submit')
   }
 }
+
+it.each(['visible', 'queued by user', 'resume', 'drain', 'hidden', 'background'])(
+  'requests follow only before local insertion: %s', async kind => {
+    const chat = existingChat(async () => {}, kind === 'resume')
+    const seen: unknown[] = []
+    const off = ['runtime-a', 'runtime-b', 'surface-a'].map(id =>
+      onScrollToBottomRequest(source => seen.push([id, source, chat.messages()]), id)
+    )
+
+    try {
+      if (kind === 'queued by user') {
+        $connection.set({ wsUrl: 'ws://localhost/?native_dial=1' } as never)
+        $sessionStates.set({ 'runtime-a': { ...createClientSessionState('runtime-a'), busy: true } })
+      }
+
+      await act(async () => {
+        await chat.send('follow-up', {
+          ...(kind === 'resume' && { composerScrollSurface: 'surface-a' }),
+          ...(kind === 'drain' && { fromQueue: true }),
+          ...(kind === 'hidden' && { displayKind: 'hidden' as const }),
+          ...(kind === 'background' && { sessionId: 'runtime-b', storedSessionId: 'stored-b' })
+        })
+      })
+      expect(chat.submits()).toHaveLength(1)
+      if (kind === 'queued by user') {
+        expect(chat.submits()[0][1]).toMatchObject({ queued: true })
+      }
+      const target = kind === 'resume' ? 'surface-a' : 'runtime-a'
+      const userSend = ['visible', 'queued by user', 'resume'].includes(kind)
+      expect(seen).toEqual(userSend ? [[target, 'submit', 0]] : [])
+    } finally {
+      off.forEach(unsubscribe => unsubscribe())
+    }
+  }
+)
 
 const settle = () =>
   act(async () => {

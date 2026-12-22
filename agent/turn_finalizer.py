@@ -17,6 +17,7 @@ from agent.delegation_context import is_dispatcher_owned_worker_context
 from agent.interrupt_control import interrupted_during_api_call_reason
 from agent.turn_failure_copy import exit_reason_failure, stamp_failure
 from agent.context_compressor import _DB_PERSISTED_MARKER
+from session_rules.recovery import trailing_tool_run_has_receipt
 from session_rules.turns import flatten_message_text
 from agent.message_metadata import append_message, stamp_message_timestamp
 from agent.message_sanitization import _sanitize_surrogates
@@ -173,8 +174,15 @@ def _resolve_budget_fallback(
                     "— requesting summary...", diagnostic=True,
                 )
             _summary_start = time.time()
+            _pre_summary_len = len(messages)
             try:
+                from agent.interrupt_control import note_model_dispatch, note_model_response
+                # The summary request carries ``messages`` (including any staged steer) directly through
+                # ``_interruptible_api_call`` without ``perform_api_call``: close staging before dispatch.
+                note_model_dispatch(agent)
                 final_response = agent._handle_max_iterations(messages, api_call_count)
+                if len(messages) > _pre_summary_len and messages[-1].get("role") == "assistant":
+                    note_model_response(agent)
             except InterruptedError:
                 # The turn ends interrupted, so the pending interrupt message is returned
                 # for requeue instead of being cleared behind a fallback summary. A redirect
@@ -695,6 +703,14 @@ def _settle_leftover_steer(agent, result) -> bool:
     return user_stop
 
 
+def _restore_unsubmitted_corrections(agent, messages, interrupted) -> None:
+    # Any turn exit (interrupt, budget, preflight break, or normal finish) that lands after a steer
+    # or redirect drain but before a model request carries it must return the correction unread so
+    # the owner's settlement runs it once and it never stays orphaned in the transcript.
+    from agent.interrupt_control import take_back_undispatched_steers
+    take_back_undispatched_steers(agent, messages)
+
+
 def finalize_turn(
     agent, *, final_response, api_call_count, interrupted, failed, messages, conversation_history,
     effective_task_id, turn_id, user_message, original_user_message, _should_review_memory,
@@ -717,6 +733,8 @@ def finalize_turn(
         logger=logger,
     )
 
+    _restore_unsubmitted_corrections(agent, messages, interrupted)
+
     # A non-interrupted turn that fell out of the loop after a tool result, with no
     # follow-up assistant text, is the Desktop/TUI "silent stop" (#55316, #54756): the
     # composer returns to ready (or keeps spinning) while the durable transcript ends
@@ -731,9 +749,7 @@ def finalize_turn(
         and not interrupted
         # A known storage failure keeps its cause and warning; a synthetic tail result must not relabel it.
         and _turn_exit_reason != "session_persistence_failed"
-        and messages
-        and isinstance(messages[-1], dict)
-        and messages[-1].get("role") == "tool"
+        and trailing_tool_run_has_receipt(messages)
         and not (getattr(agent, "_current_streamed_assistant_text", "") or "").strip()
     ):
         _turn_exit_reason = "pending_tool_result"
@@ -818,6 +834,8 @@ def finalize_turn(
         # A closing save that fails for another reason (a full disk after a lock) must show that cause's steps.
         explained = _turn_exit_reason == "session_persistence_failed" and bool(final_response)
         cause = agent._last_persistence_error_cause if explained else None
+        from agent.turn_usage import flush_pending_moa_usage
+        flush_pending_moa_usage(agent)
         saved = agent._persist_session(messages, conversation_history)
         if explained and saved is False and agent._last_persistence_error_cause != cause:
             # The tail close already stored the old cause's text; a reopened chat must match the reply.

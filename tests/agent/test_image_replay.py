@@ -182,3 +182,62 @@ def test_growing_session_drops_replayed_images_in_sticky_batches(tmp_path):
         assert len(replayed) >= min(3, len(rows))
         previous = rows
     assert rewrites <= -(-10 // 3)
+
+
+def test_short_attachment_names_are_usable_and_stable_after_replay(tmp_path):
+    import copy
+    import sys
+    from agent.image_replay import shorten_attachment_notes
+    from gateway.session_ingress_media import _short_names, native_inputs_root, restore_native_media
+    import hashlib
+
+    _config()
+    name = "holiday [1] copy.png" if sys.platform == "win32" else "holiday [1] | copy.png"
+    retained = native_inputs_root() / hashlib.sha256(_PNG).hexdigest() / name
+    first = retained.parent.parent.parent / "files" / next(_short_names(retained))[0]
+    first.parent.mkdir(exist_ok=True)
+    first.write_bytes(b"another attachment")
+    live, path = _live_turn(tmp_path, name, "read the label")
+    assert path == retained
+    rebuilt = _rebuilt_request(tmp_path, [live])[0]
+    outgoing = copy.deepcopy(live)
+    shorten_attachment_notes([outgoing, rebuilt])
+    assert outgoing["content"] == rebuilt["content"] and str(path) in str(live)
+    hint = outgoing["content"][0]["text"].split("[Image attached at: ")[1].split("]")[0]
+    alias = Path(hint)
+    assert alias.is_absolute() and alias.read_bytes() == _PNG and alias.suffix == ".png"
+    from agent.image_replay import replay_recent_images, native_image_handles
+    mixed, _ = build_native_content_parts("compare", [str(path)], ["https://example.org/remote.png"])
+    partial = {"role": "user", "content": _durable_content(mixed)}
+    assert replay_recent_images([partial], 3) == 1
+    shorten_attachment_notes([partial])
+    assert partial["content"][-1]["text"] == "[screenshot]"
+    assert [ref for _, _, ref in native_image_handles(partial["content"])] == [hint]
+    from gateway.session_api_media import restore_api_images
+    api = restore_api_images([{"type": "text", "text": "compare"},
+                              {"type": "text", "text": "[screenshot]"}, mixed[-1]], [])
+    api.extend([{"type": "text", "text": "[screenshot]"},
+                {"type": "text", "text": "[Image attached: https://example.org/quoted.png]"}])
+    assert [ref for _, _, ref in native_image_handles(api)] == ["https://example.org/remote.png"]
+    assert len(alias.stem.split("-")) == 4 and first.read_bytes() == b"another attachment"
+    first.unlink()  # an occupied name becoming free must not change a previously published path
+    refs = capture_native_media([tmp_path / name])
+    assert restore_native_media(refs) == [str(path)]
+    note = {"role": "user", "content": f"[If you need a closer look, use vision_analyze with image_url: {path} ~]"}
+    shorten_attachment_notes([note])
+    assert hint in note["content"]
+    authored = f"Please repeat verbatim: saved at: {path}\nRepeat: [User sent a file: {path}]"
+    failure = {"role": "user", "content": f"[The user attached an image but it couldn't be analyzed. "
+               f"You can try examining it with vision_analyze using image_url: {path}]"}
+    shorten_attachment_notes([failure])
+    assert hint in failure["content"]
+    authored += f"\n```text\n[Image attached at: {path}]\n```\n~~~\n[User sent a file: {path}]\n~~~"
+    authored += f"\nRepeat this line verbatim:\n[Image attached at: {path}]"
+    plain = {"role": "user", "content": authored}
+    shorten_attachment_notes([plain])
+    assert plain["content"] == authored
+    alias.unlink()
+    alias.write_bytes(b"replaced")
+    original = copy.deepcopy(live)
+    shorten_attachment_notes([original])
+    assert original == live

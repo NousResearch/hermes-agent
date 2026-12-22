@@ -1124,12 +1124,29 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
     : 'pt-[calc(var(--titlebar-height)-0.5rem)]'
 
   const scrollSessionId = useThreadSessionScrollId(sessionId)
+  const requestFromComposer = useCallback((source?: 'submit') => {
+    if (source !== 'submit') {
+      requestToLatest()
+      return
+    }
+
+    // A local send resumes a brief look back. Never treat new output, a
+    // background run, a restored position or a trip into history as a send.
+    const el = scrollRef.current
+    if (
+      paneVisible && !isHistorical && el && hold.readerScroll &&
+      shouldSnapOnRunStart(el.scrollHeight - el.clientHeight - el.scrollTop) &&
+      !hasTranscriptTextSelection(el) && !hasInlineEditor(el)
+    ) {
+      startJump('instant')
+    }
+  }, [hold, isHistorical, paneVisible, requestToLatest, scrollRef, startJump])
   useThreadBottomFollow({
     contentRef,
     isAtBottom,
     isHistorical,
     paneVisible,
-    requestToLatest,
+    requestToLatest: requestFromComposer,
     scrollRef,
     scrollSessionId,
     scrollToBottomUnlessSelecting

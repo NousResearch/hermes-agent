@@ -42,8 +42,12 @@ async function encodeQrDataUrl(url: string, size: number): Promise<string> {
   return QRCode.toDataURL(url, { errorCorrectionLevel: 'M', margin: 2, width: size * 2 })
 }
 
+/** The white tile's edge in px: a 116px code on the 12px quiet zone the frame's padding adds, read
+ *  from a phone held over the card, and the same size whether or not a caption sits beside it. */
+const QR_TILE_SIZE = 140
+
 /** Crisp 2x scannable QR graphic on a light quiet-zone tile so phone cameras scan reliably in both themes. */
-export function TrayQrCode({ label, size = 84, url }: { label: string; size?: number; url: string }) {
+export function TrayQrCode({ label, size = QR_TILE_SIZE, url }: { label: string; size?: number; url: string }) {
   const safeUrl = safeQrUrl(url)
   const [encoded, setEncoded] = useState<{ dataUrl: string; key: string } | null>(null)
   const cacheKey = safeUrl ? `${safeUrl}|${size}` : null
@@ -102,7 +106,8 @@ export function TrayQrCode({ label, size = 84, url }: { label: string; size?: nu
   )
 }
 
-/** Inline QR attachment rendered inside a `TrayCard` whenever `data.qr` is provided. */
+/** Inline QR attachment rendered inside a `TrayCard` whenever `data.qr` is provided: the code on its
+ *  own white tile, and the caller's caption beside it when it has one. */
 export function TrayQrAttachment({ qr }: { qr: TrayCardQr }) {
   const safeUrl = safeQrUrl(qr.url)
 
@@ -112,7 +117,7 @@ export function TrayQrAttachment({ qr }: { qr: TrayCardQr }) {
 
   return (
     <div className="discovery-tray-card-qr" data-slot="tray-card-qr">
-      <TrayQrCode label={qr.label} size={84} url={safeUrl} />
+      <TrayQrCode label={qr.label} url={safeUrl} />
       {qr.caption && <p className="discovery-tray-card-qr-caption">{qr.caption}</p>}
     </div>
   )

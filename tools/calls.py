@@ -16,14 +16,15 @@ from contextvars import ContextVar
 from dataclasses import asdict
 from typing import Any, Optional
 
+from agent.subagents.effect_fence import refusal as fenced_refusal
 from approval.tool_policy import tool_policy_block
+from session_rules.recovery import LEGACY_TOOL_ALIASES as _LEGACY_TOOL_ALIASES, normalize_tool_call_entries
 from tools import context as tool_context, schemas
 from tools.arg_coercion import coerce_tool_args
 from tools.connectors.effects import ApprovalSnapshot, approvals_checked, enforced
 from tools.context import CallIds
 from tools.registry import registry, tool_error
 from tools.results import _sanitize_tool_error
-from tools.todo_tool import TODO_LEGACY_ALIASES, TODO_SCHEMA
 from tools.toolsets import _select_tool_names
 from tools.user_device.dispatch import device_dispatch
 
@@ -67,12 +68,7 @@ def suppress_post_tool_call_hook(suppressed: bool = True):
 _AGENT_LOOP_TOOLS = {"todo_list", "memory", "session_search", "delegate_task"}
 
 
-# Legacy tool-name aliases accepted at every dispatch seam (old sessions/saved
-# prompts keep working); schemas advertise only new names.
-_LEGACY_TOOL_ALIASES: dict[str, str] = {
-    **dict.fromkeys(TODO_LEGACY_ALIASES, str(TODO_SCHEMA["name"])), "cronjob": "cronjob_manage", "process": "process_manage",
-    "tour": "gui_tour", "tip": "show_tip",
-}
+# Legacy tool-name aliases imported from session_rules.recovery above (name pinned by model_tools facade).
 
 
 _READ_SEARCH_TOOLS = {"read_file", "search_files"}
@@ -169,7 +165,7 @@ def _resolve_parked_bridge_call(
     when hosted or session toolset policy blocks it, or ``(None, (name, raw_args))`` to hand
     off to ``handle_function_call`` so hooks and approval middleware run before revival.
     """
-    entries, parse_err = ts.normalize_tool_call_entries(args)
+    entries, parse_err = normalize_tool_call_entries(args)
     if parse_err or len(entries) != 1:
         return None
     name = entries[0]["name"]
@@ -263,6 +259,9 @@ def _pre_dispatch_guards(function_name: str, function_args: dict[str, Any], skip
     ``(args, None)`` to proceed (args possibly plugin-modified), or
     ``(args, (result, error_type, error_message))`` when blocked.
     """
+    # A resumed child never re-submits a call that may already have run (agent/subagents/effect_fence.py).
+    if receipt := fenced_refusal(ids.session_id, function_name, function_args):
+        return function_args, (receipt, "effect_fence", "fenced uncertain side effect")
     # pre_tool_call fires exactly once per execution: one invoke_hook pass yields
     # both the block message and modified args. skip=True: caller already fired it.
     if not skip_pre_tool_call_hook:
@@ -371,13 +370,16 @@ def _execute_tool(function_name: str, function_args: dict[str, Any], original_ar
             policy_cleared[:] = [copy.deepcopy(next_args)]
         if (refusal := _policy_refusal(next_args := coerce_tool_args(function_name, next_args))) is not None:
             return refusal
+        if receipt := fenced_refusal(ids.session_id, function_name, next_args):
+            return receipt
         from tools.connectors import dispatch_connector_call, is_connector_name
         if is_connector_name(function_name):
             # Execution middleware runs after the approval card was read; compare with the frozen copy,
             # not function_args, which a middleware may have edited in place.
             if approved is not None and (refusal := approved.changed_by(next_args)):
                 return tool_error(refusal)
-            return dispatch_connector_call(function_name, next_args, ids.tool_call_id, ids.turn_id, ids.task_id)
+            return dispatch_connector_call(function_name, next_args, ids.tool_call_id, ids.turn_id, ids.task_id,
+                                           approved=approved)
         if registry.get_entry(function_name) is None and function_name.startswith("mcp__"):
             from tools.mcp.manager import lookup_parked_mcp_tool, try_revive_parked_tool  # health: allow PLC0415 -- keep MCP runtime lazy on non-MCP calls
             if parked_server := lookup_parked_mcp_tool(function_name):
@@ -514,6 +516,8 @@ def handle_function_call(
             return _emit(tool_error("Malformed connector tool name; expected connectors__<connector>__{tool}."))
 
     original_args = dict(function_args)
+    if receipt := fenced_refusal(ids.session_id, function_name, original_args):
+        return _emit(receipt, status="blocked", error_type="effect_fence", error_message=receipt)
     if not skip_tool_request_middleware:
         function_args, original_args, trace = _apply_request_middleware(function_name, function_args, ids, trace)
 

@@ -576,7 +576,7 @@ const SettledChangedFiles: FC = () => {
     return s.message.status?.type === 'running' || !isLastMessage ? EMPTY_PARTS : s.message.parts
   })
 
-  return <ChangedFilesCard parts={settledParts} />
+  return settledParts.length ? <ChangedFilesCard parts={settledParts} /> : null
 }
 
 /**
@@ -808,9 +808,10 @@ const CompressConversationAction: FC<{ className: string; label: string }> = ({ 
 // only once the switch applied: a guarded target waits for the user's answer,
 // and keeping the current model re-runs nothing. Session-only on purpose: the
 // user's default stays put.
-const SwitchToModelAction: FC<{ className: string; suggestion: UsageLimitSuggestion }> = ({
+const SwitchToModelAction: FC<{ className: string; suggestion: UsageLimitSuggestion; suppressReload?: boolean }> = ({
   className,
-  suggestion
+  suggestion,
+  suppressReload = false
 }) => {
   const { t } = useI18n()
   const copy = t.assistant.thread
@@ -832,7 +833,7 @@ const SwitchToModelAction: FC<{ className: string; suggestion: UsageLimitSuggest
     setBusy(true)
 
     try {
-      if (await switchSessionModel(sessionId, suggestion.model, suggestion.provider)) {
+      if (await switchSessionModel(sessionId, suggestion.model, suggestion.provider) && !suppressReload) {
         aui.message().reload()
       }
     } catch (error) {
@@ -840,7 +841,7 @@ const SwitchToModelAction: FC<{ className: string; suggestion: UsageLimitSuggest
     } finally {
       setBusy(false)
     }
-  }, [aui, copy.errorSwitchModelFailed, sessionId, suggestion.model, suggestion.provider])
+  }, [aui, copy.errorSwitchModelFailed, sessionId, suggestion.model, suggestion.provider, suppressReload])
 
   return (
     <button className={className} disabled={busy} onClick={() => void switchAndRetry()} type="button">
@@ -854,7 +855,10 @@ const SwitchToModelAction: FC<{ className: string; suggestion: UsageLimitSuggest
 // setting on (the same call as Settings → Billing's switch), then re-runs the
 // turn. A refusal (remote spending not allowed yet, step-up) opens Billing, which
 // explains and fixes it.
-const UseCreditsAction: FC<{ className: string }> = ({ className }) => {
+const UseCreditsAction: FC<{ className: string; suppressReload?: boolean }> = ({
+  className,
+  suppressReload = false
+}) => {
   const { t } = useI18n()
   const copy = t.assistant.thread
   const aui = useAui()
@@ -869,7 +873,9 @@ const UseCreditsAction: FC<{ className: string }> = ({ className }) => {
       const result = await api.updateKeepGoingOnCredits(true)
 
       if (result.ok) {
-        aui.message().reload()
+        if (!suppressReload) {
+          aui.message().reload()
+        }
       } else {
         requestBillingSettings()
       }
@@ -878,7 +884,7 @@ const UseCreditsAction: FC<{ className: string }> = ({ className }) => {
     } finally {
       setBusy(false)
     }
-  }, [api, aui, copy.errorUseCreditsFailed])
+  }, [api, aui, copy.errorUseCreditsFailed, suppressReload])
 
   return (
     <button className={className} disabled={busy} onClick={() => void turnOnCredits()} type="button">
@@ -1200,7 +1206,7 @@ const ErrorCardActionRow: FC<{ surface?: ErrorSurface }> = ({ surface }) => {
   // A remote disk has no folder on this machine to open: Retry is the action
   // left once the user frees space there, so it takes the primary slot.
   const folderActionHidden = remote && actions.primary === 'open_hermes_folder'
-  const primary = folderActionHidden ? (actions.secondary ?? 'retry') : actions.primary
+  const primary = folderActionHidden ? (actions.secondary ?? (surface?.toolsMayHaveRun ? null : 'retry')) : actions.primary
   const secondary = folderActionHidden ? undefined : actions.secondary
 
   return (
@@ -1275,9 +1281,17 @@ const ERROR_ACTION_RENDERERS: Record<ErrorActionId, (ctx: ErrorActionContext) =>
   switch_to_model: ({ className, surface }) => {
     const suggestion = surface?.usageLimit?.suggestions[0]
 
-    return suggestion ? <SwitchToModelAction className={className} suggestion={suggestion} /> : null
+    return suggestion ? (
+      <SwitchToModelAction
+        className={className}
+        suggestion={suggestion}
+        suppressReload={surface?.toolsMayHaveRun === true}
+      />
+    ) : null
   },
-  use_credits: ({ className }) => <UseCreditsAction className={className} />,
+  use_credits: ({ className, surface }) => (
+    <UseCreditsAction className={className} suppressReload={surface?.toolsMayHaveRun === true} />
+  ),
   upgrade_plan: ({ className, copy }) => textButton(className, requestBillingSettings, copy.errorUpgradePlan),
   open_billing: ({ className, copy, surface }) => (
     <OpenBillingAction className={className} label={copy.errorOpenBillingSettings} surface={surface} />
@@ -1509,7 +1523,9 @@ const AssistantActionBar: FC<MessageActionProps & { durationS?: number }> = ({
   // at all (an empty/tool-only reply has no quotable line).
   const canReply = !readOnly && Boolean(scope.sessionKey) && Boolean(replyExcerpt(getMessageText()))
   const replyRowId = useAuiState(state => state.message.metadata?.custom?.rowId as number | undefined)
-  const { reload: reloadMessage, disabled: reloadDisabled } = useActionBarReload()
+  const surface = useErrorSurface()
+  const { reload: reloadMessage, disabled: actionBarReloadDisabled } = useActionBarReload()
+  const reloadDisabled = actionBarReloadDisabled || surface?.toolsMayHaveRun === true
   const touch = useStore($touchPointer)
 
   const startReply = () => {

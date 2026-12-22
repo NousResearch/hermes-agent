@@ -664,7 +664,7 @@ export function useSessionTileDelegate({
                   omit_messages: !authoritativeSnapshot,
                   ...(owner ? { profile: typeof owner === 'string' ? owner : owner.profile } : {})
                 }),
-              { requiresMessages: authoritativeSnapshot, scope: owner }
+              { fresh: options?.fresh, requiresMessages: authoritativeSnapshot, scope: owner }
             )
           },
           async () => {

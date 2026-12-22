@@ -67,16 +67,18 @@ def _request(code: str | None, elements: list[dict], state: dict, windows: list[
     return _json(payload, 1 << 20, "request").encode() + b"\n"
 
 
-def _decode(raw: bytes) -> tuple[list[dict], dict, list, tuple[str, str] | None, bool]:
+def _decode(raw: bytes) -> tuple[list[dict], dict, list, tuple[str, str] | None, bool, str | None]:
     try:
         result = json.loads(raw)
     except RecursionError as exc:
         raise ValueError("program result nested too deeply") from exc
     if isinstance(result, str):
         raise ValueError(result)
-    if not isinstance(result, list) or len(result) != 5 or type(result[4]) is not bool:
+    if not isinstance(result, list) or len(result) != 6 or type(result[4]) is not bool:
         raise ValueError("invalid program result")
-    steps, state, output, verify, pending = result
+    steps, state, output, verify, pending, label = result
+    if label is not None and not (pending and isinstance(label, str) and label.strip() and len(label) <= 120):
+        raise ValueError("yield refresh needs a nonempty label of at most 120 characters")
     if not isinstance(steps, list) or len(steps) > 16 or not all(isinstance(x, dict) for x in steps):
         raise ValueError("expected at most 16 input objects")
     if not isinstance(state, dict) or not isinstance(output, list):
@@ -87,7 +89,7 @@ def _decode(raw: bytes) -> tuple[list[dict], dict, list, tuple[str, str] | None,
         raise ValueError("expected a verification pattern and flags")
     _json(state, _STATE_BYTES, "state")
     _json(result, _RESULT_BYTES, "program result")
-    return steps, state, output, (verify[0], verify[1]) if verify else None, pending
+    return steps, state, output, (verify[0], verify[1]) if verify else None, pending, label
 
 
 def _start() -> subprocess.Popen:
@@ -136,11 +138,13 @@ class Runtime:
         self._lock = threading.RLock()
         self.verify_pattern: tuple[str, str] | None = None
         self.pending = False
+        self.wait_label: str | None = None
 
     def close(self) -> None:
         with self._lock:
             self.verify_pattern = None
             self.pending = False
+            self.wait_label = None
             if self._child is not None:
                 child, self._child = self._child, None
                 try:
@@ -171,7 +175,7 @@ class Runtime:
                 if self._child is None:
                     self._child = _start()
                 raw = _exchange(self._child, request)
-                steps, state, output, self.verify_pattern, self.pending = _decode(raw)
+                steps, state, output, self.verify_pattern, self.pending, self.wait_label = _decode(raw)
                 return steps, state, output
             except (OSError, ValueError) as exc:
                 self.close()

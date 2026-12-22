@@ -803,7 +803,8 @@ class TestSend:
 
     @pytest.mark.asyncio
     async def test_with_typing_card_patches_instead_of_creating(self, adapter):
-        adapter._typing_messages["spaces/S"] = "spaces/S/messages/THINK"
+        card_key = _gc_mod._card_key("spaces/S", "spaces/S/threads/T")
+        adapter._typing_messages[card_key] = "spaces/S/messages/THINK"  # the card lives in the turn's thread
         adapter._patch_message = AsyncMock(
             return_value=type("R", (), {"success": True,
                                         "message_id": "spaces/S/messages/THINK",
@@ -821,8 +822,7 @@ class TestSend:
         # base class's _keep_typing loop cannot post a fresh marker that
         # the cleanup pass would later delete and tombstone.
         from plugins.platforms.google_chat.adapter import _TYPING_CONSUMED_SENTINEL
-        assert adapter._typing_messages["spaces/S"] == _TYPING_CONSUMED_SENTINEL
-
+        assert adapter._typing_messages[card_key] == _TYPING_CONSUMED_SENTINEL
 
     @pytest.mark.asyncio
     async def test_send_clarify_posts_choice_card(self, adapter):

@@ -372,6 +372,9 @@ it('finished sends expire after a day in every chat, while a send the owner stil
     put('quiet', { id: 'stub', text: '', status: 'retired' } as never)
     put('quiet', { id: 'unlisted', text: 'secret' } as never)
     put('quiet', { id: 'waiting', text: 'later', status: 'queued' } as never)
+    put('answered', { id: 'dedup', text: 'ran already', status: 'terminal' } as never)
+    // Stamped by a clock that was far ahead: it ages from when a sweep first sees it.
+    put('quiet', { id: 'future', text: '', status: 'retired', at: Date.now() + 900 * HOUR } as never)
     const stub = window.localStorage.getItem(PREFIX + JSON.stringify(['quiet', 'stub']))
     window.localStorage.setItem(
       LEGACY,
@@ -381,7 +384,7 @@ it('finished sends expire after a day in every chat, while a send the owner stil
     reconcilePendingSubmissions('busy', [])
 
     // Their day starts now, and the sweep never rewrites a record another window may be updating.
-    expect(left('quiet')).toEqual(['stub', 'unlisted', 'waiting'])
+    expect([left('answered'), left('quiet')]).toEqual([['dedup'], ['future', 'stub', 'unlisted', 'waiting']])
     expect(window.localStorage.getItem(PREFIX + JSON.stringify(['quiet', 'stub']))).toBe(stub)
     expect(Object.keys(JSON.parse(window.localStorage.getItem(LEGACY) ?? '{}')).sort()).toEqual(['gone', 'held'])
 
@@ -394,7 +397,7 @@ it('finished sends expire after a day in every chat, while a send the owner stil
 
     vi.setSystemTime(Date.now() + 2 * HOUR)
     reconcilePendingSubmissions('other', [])
-    expect([left('busy'), left('quiet')]).toEqual([[], ['waiting']])
+    expect([left('busy'), left('quiet'), left('answered')]).toEqual([[], ['waiting'], []])
     expect(Object.keys(JSON.parse(window.localStorage.getItem(LEGACY) ?? '{}'))).toEqual(['held'])
   } finally {
     vi.useRealTimers()

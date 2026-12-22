@@ -92,18 +92,21 @@ function sweepSettledSubmissions(now = Date.now()): void {
   sweptAt = now
   const firstSeen = parse(submissionJournal.read(FIRST_SEEN_KEY), {} as Record<string, number>)
   const seen: Record<string, number> = {}
-  // A time ahead of the clock counts from now, so a clock set back never makes a record look old.
+  // A record with no usable time of its own (none, or ahead of the clock) ages from when a sweep first saw it.
   const expired = (id: string, entry: null | PendingSubmission | undefined) => {
-    if (isUnsettled(entry)) { return false }
-    const since = Math.min(entry?.at ?? firstSeen[id] ?? now, now)
+    // `terminal`: the owner answered that this send already ran; nothing more comes for it.
+    if (isUnsettled(entry) && entry?.status !== 'terminal') { return false }
+    const own = entry?.at !== undefined && entry.at <= now ? entry.at : undefined
+    const since = own ?? Math.min(firstSeen[id] ?? now, now)
 
-    if (entry?.at === undefined) { seen[id] = since }
+    if (own === undefined) { seen[id] = since }
 
     return now - since > SETTLED_MAX_AGE_MS
   }
 
   for (const key of submissionJournal.keys()) {
-    if (!key.startsWith(ENTRY_PREFIX)) { continue }
+    // An unsaved value is this window's own; another window may have saved a newer one on disk.
+    if (!key.startsWith(ENTRY_PREFIX) || submissionJournal.needsMirror(key)) { continue }
     const raw = submissionJournal.read(key)
 
     // Re-read before removing: another window may have just listed it again.
@@ -114,7 +117,8 @@ function sweepSettledSubmissions(now = Date.now()): void {
   }
 
   // The pre-v2 blob: nothing adds to it any more, so it only shrinks, by the same rule.
-  const legacy = parse(submissionJournal.read(LEGACY_KEY), {} as Record<string, Record<string, PendingSubmission>>)
+  const legacyRaw = submissionJournal.needsMirror(LEGACY_KEY) ? null : submissionJournal.read(LEGACY_KEY)
+  const legacy = parse(legacyRaw, {} as Record<string, Record<string, PendingSubmission>>)
   let changed = false
 
   for (const [session, entries] of Object.entries(legacy)) {
@@ -131,7 +135,10 @@ function sweepSettledSubmissions(now = Date.now()): void {
     if (!Object.keys(entries ?? {}).length) { delete legacy[session] }
   }
 
-  if (changed) { submissionJournal.write(LEGACY_KEY, Object.keys(legacy).length ? JSON.stringify(legacy) : null) }
+  // Written whole, so only over the copy it read: a chat deleted meanwhile must stay deleted.
+  if (changed && submissionJournal.read(LEGACY_KEY) === legacyRaw) {
+    submissionJournal.write(LEGACY_KEY, Object.keys(legacy).length ? JSON.stringify(legacy) : null)
+  }
   submissionJournal.write(FIRST_SEEN_KEY, Object.keys(seen).length ? JSON.stringify(seen) : null)
 }
 

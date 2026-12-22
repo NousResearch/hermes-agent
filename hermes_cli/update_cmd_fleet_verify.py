@@ -44,7 +44,12 @@ def _print_legacy_units_warning() -> None:
     print("  (add `sudo` if any are in system scope)")
 
 
-def _collect_fleet_snapshot(restart, rows_expected: bool) -> list:
+_FLEET_MISSING_PROFILE_GRACE_SECONDS = 2.0
+
+
+def _collect_fleet_snapshot(
+    restart, rows_expected: bool, *, expected_profiles: set[str] | None = None,
+) -> list:
     """Fleet version rows, polled over a bounded settle window when runtimes are expected.
 
     Gateways need time to rewrite gateway_state.json; Windows resumes DETACHED (~10s boot),
@@ -65,12 +70,16 @@ def _collect_fleet_snapshot(restart, rows_expected: bool) -> list:
         pre_pids = [pid for pid in pre_pids if pid not in idle]
     if not rows_expected and not idle & set(restart.killed_pids):  # one this update relaunched is waited for
         return collect_fleet_versions(pre_restart_pids=pre_pids, self_restart_pending=pending)
-    _fleet_deadline = _time.monotonic() + _FLEET_PROBE_SETTLE_TIMEOUT_SECONDS
+    _start = _time.monotonic()
+    _fleet_deadline = _start + _FLEET_PROBE_SETTLE_TIMEOUT_SECONDS
+    _missing_grace = _start + _FLEET_MISSING_PROFILE_GRACE_SECONDS
     while True:
         snapshot = collect_fleet_versions(pre_restart_pids=pre_pids, self_restart_pending=pending)
         unstamped = [row for row in snapshot if _fleet_row_identity_pending(row, pre_pids)]
         if snapshot and not unstamped and not any(row.get("state") == "down" for row in snapshot):
-            return snapshot
+            seen_profiles = {row.get("profile") for row in snapshot if isinstance(row.get("profile"), str)}
+            if not expected_profiles or expected_profiles.issubset(seen_profiles) or _time.monotonic() >= _missing_grace:
+                return snapshot
         if _time.monotonic() >= _fleet_deadline or _restarted_units_gone(
                 getattr(restart, "restarted_scoped_units", ())):
             for row in unstamped:
@@ -401,11 +410,19 @@ def _verify_fleet_after_update(restart, *, _pre_update_plan, _windows_gateway_re
         # so it must not count as an expected one — otherwise an update whose only live gateways
         # were unmapped reports "no rows" after correctly stopping them.
         _pre_restart, _killed = restart.fleet_probe_signals()
+        _active_plan = _without_idle_on_demand(_pre_update_plan, restart)
         _fleet_rows_expected = _m()._fleet_probe_expected_runtimes(
-            _without_idle_on_demand(_pre_update_plan, restart), _pre_restart, _windows_gateway_resume,
+            _active_plan, _pre_restart, _windows_gateway_resume,
             restart.restarted_services, _killed,
         )
-        _fleet_snapshot = _collect_fleet_snapshot(restart, _fleet_rows_expected)
+        _expected_profiles = {
+            runtime.profile
+            for runtime in getattr(_active_plan, "runtimes", ()) or ()
+            if getattr(runtime, "kind", None) == "gateway" and isinstance(getattr(runtime, "profile", None), str)
+        } or None
+        _fleet_snapshot = _collect_fleet_snapshot(
+            restart, _fleet_rows_expected, expected_profiles=_expected_profiles,
+        )
         _units_settled = _settle_units_proven_current(restart, _fleet_snapshot)
         if _units_settled:
             _gateway_owed = _restart_phase_owes_gateway(restart)

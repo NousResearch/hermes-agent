@@ -524,7 +524,7 @@ def _read_process_cmdline(pid: int) -> Optional[str]:
     return None
 
 
-@lru_cache(maxsize=1024)
+@lru_cache(maxsize=4096)  # a spawn-intent scan looks up every token; an LRU smaller than one scan never hits
 def _gateway_command_subcommand(command: str | None) -> str | None:
     """Hermes gateway lifecycle subcommand from a command line, or None. No loose substring matches
     (``"gateway" in cmdline`` also matched ``gateway status`` / ``python -m tui_gateway``): needs a

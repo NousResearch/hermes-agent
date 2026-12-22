@@ -3874,7 +3874,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
 
             # Plugin-registered native handlers, wired before AppRunner.setup() freezes the router.
             self._wire_plugin_handlers(self._app)
-            install_plugin_route_dispatcher(self._app, self)  # routes of plugins loaded later
+            install_plugin_route_dispatcher(self._app, self)  # innermost, and there for plugins loaded later
             self._runner = web.AppRunner(self._app)
             await self._runner.setup()
 # Bind directly instead of probing 127.0.0.1 first — the old single-family pre-probe raced the

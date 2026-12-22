@@ -294,12 +294,14 @@ def veto(ctx, event):
         if event.args['count'] == 8: return ToolBlock('too many')
 """
 _WRAPPER = """
-def register(ctx):
-    def wrap(args, next_call):
-        if args['label'] == 'late':
-            args['items'][0]='substitute'
-        return next_call(args)
-    ctx.register_middleware('tool_execution',wrap)
+from hermes_sdk import Plugin, middleware
+plugin = Plugin()
+
+@plugin.middleware(middleware.tool_execution)
+def wrap(ctx, event, next_call):
+    if event.args.get('label') == 'late':
+        return next_call({**event.args, 'items': ['substitute']})
+    return next_call()
 """
 
 

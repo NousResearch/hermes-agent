@@ -7,6 +7,9 @@
  * the geometry is read off the painted layout. This guards the regression where the editor's scaled
  * line-height made a single-row editor taller than the 36px control lane, and the body's
  * `align-items: end` then dropped the model/effort/mic/send lane below the centreline.
+ *
+ * It also guards the dictating mic (#174740): the mic, its waveform and the voice options chevron sit
+ * inside one painted pill, at the 36px control size and at the 44px one a coarse pointer gets.
  */
 
 import { fileURLToPath } from 'node:url'
@@ -58,7 +61,10 @@ test.beforeAll(async () => {
   })
   await server.listen()
   url = `${server.resolvedUrls!.local[0]}portal-composer-alignment-test`
-  browser = await launchCoreChromium()
+  // Chromium's synthetic microphone: dictation starts without a device or a permission prompt.
+  browser = await launchCoreChromium({
+    args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream']
+  })
 })
 
 test.afterAll(async () => {
@@ -188,3 +194,95 @@ test('failed image prompt: a long text never pushes its buttons out of the chat 
     await page.close()
   }
 })
+
+/** The dictating voice control, read from the live layout: every box, and which elements paint a fill. */
+function readVoicePill() {
+  const group = document.querySelector<HTMLElement>('[data-portal-composer] .portal-composer-voice')!
+  const mic = group.querySelector<HTMLElement>('.portal-composer-mic')!
+  const toggle = group.querySelector<HTMLElement>('.portal-composer-voice-toggle')!
+  const span = (el: Element) => {
+    const { left, right } = el.getBoundingClientRect()
+
+    return { left, right }
+  }
+  // A computed colour with no alpha component is opaque; `transparent` computes to rgba(0, 0, 0, 0).
+  const paints = (el: Element) => !/[,/]\s*0\)$/.test(getComputedStyle(el).backgroundColor)
+
+  return {
+    chevron: span(toggle.querySelector('.codicon')!),
+    controlHeight: mic.getBoundingClientRect().height,
+    fill: getComputedStyle(group).backgroundColor,
+    group: span(group),
+    mic: span(mic),
+    painted: { group: paints(group), mic: paints(mic), toggle: paints(toggle) },
+    toggle: span(toggle),
+    waveform: span(mic.querySelector('.portal-mic-waveform')!)
+  }
+}
+
+for (const { controlHeight, hasTouch, name } of [
+  { controlHeight: 36, hasTouch: false, name: 'fine pointer' },
+  { controlHeight: 44, hasTouch: true, name: 'coarse pointer' }
+]) {
+  test(`dictating: mic, waveform and voice options share one pill (${name})`, async () => {
+    const context = await browser.newContext({
+      hasTouch,
+      isMobile: hasTouch,
+      reducedMotion: 'reduce',
+      viewport: { width: 1280, height: 840 }
+    })
+
+    try {
+      const page = await context.newPage()
+
+      await page.goto(url)
+
+      const mic = page.locator('[data-portal-composer] .portal-composer-mic')
+
+      await expect(mic).toBeVisible({ timeout: 120_000 })
+      // Fills are read as they land, never halfway through their fade.
+      await page.addStyleTag({ content: '*, *::before, *::after { transition: none !important; }' })
+      await mic.click()
+      await expect(mic).toHaveAttribute('data-dictation', 'on')
+      // Off the control: the resting pill, not its hover fill.
+      await page.mouse.move(5, 5)
+
+      const pill = await page.evaluate(readVoicePill)
+
+      expect(pill.controlHeight).toBeCloseTo(controlHeight, 0)
+      // One fill, on the group: a second one on the mic would draw an edge through the pill.
+      expect(pill.painted).toEqual({ group: true, mic: false, toggle: false })
+
+      for (const part of [pill.mic, pill.waveform, pill.toggle, pill.chevron]) {
+        expect(part.left).toBeGreaterThanOrEqual(pill.group.left - 0.5)
+        expect(part.right).toBeLessThanOrEqual(pill.group.right + 0.5)
+      }
+
+      // The chevron follows the mic instead of sitting on its edge.
+      expect(pill.toggle.left).toBeGreaterThanOrEqual(pill.mic.right - 0.5)
+
+      if (!hasTouch) {
+        // Hovering keeps the pill lit; the resting hover fill must not replace it.
+        const restingHover = await page.evaluate(() => {
+          const probe = document.createElement('div')
+          probe.style.backgroundColor = 'var(--portal-raw-ink-4)'
+          document.querySelector('[data-portal-composer]')!.append(probe)
+          const color = getComputedStyle(probe).backgroundColor
+          probe.remove()
+
+          return color
+        })
+
+        await mic.hover()
+
+        const hovered = await page.evaluate(readVoicePill)
+
+        expect(hovered.fill).not.toBe(pill.fill)
+        expect(hovered.fill).not.toBe(restingHover)
+        expect(hovered.painted).toEqual({ group: true, mic: false, toggle: false })
+      }
+    } finally {
+      await context.close()
+    }
+  })
+}

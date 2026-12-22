@@ -184,7 +184,7 @@ async def test_concurrent_claims_do_not_wait_for_or_discard_other_lanes(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("in_flight", [False, True], ids=["parked", "in-flight"])
-async def test_mention_in_thread_started_on_the_voice_claims_it(adapter, in_flight):
+async def test_mention_in_thread_started_on_the_voice_claims_it(adapter, monkeypatch, in_flight):
     """Element's "reply in thread" on a room-root voice: that thread is the voice's own lane."""
     gate_started, finish_gate = asyncio.Event(), asyncio.Event()
     identity = adapter._resolve_room_identity.return_value
@@ -196,12 +196,19 @@ async def test_mention_in_thread_started_on_the_voice_claims_it(adapter, in_flig
         return identity
 
     adapter._resolve_room_identity.side_effect = resolve_identity
+    settling, settle = asyncio.Event(), adapter._parked_voices.settle
+
+    async def observed_settle(*args, **kwargs):
+        settling.set()
+        await settle(*args, **kwargs)
+
+    monkeypatch.setattr(adapter._parked_voices, "settle", observed_settle)
     voice = asyncio.create_task(adapter._on_room_message(event("$voice", None, voice=True)))
     try:
         if in_flight:
             await asyncio.wait_for(gate_started.wait(), timeout=2)
             mention = asyncio.create_task(adapter._on_room_message(event("$mention", "$voice")))
-            await asyncio.sleep(0.05)
+            await asyncio.wait_for(settling.wait(), timeout=2)
             assert not mention.done()  # waits for the voice it may be owed
             finish_gate.set()
             await asyncio.wait_for(asyncio.gather(voice, mention), timeout=2)

@@ -15,6 +15,7 @@ from persistence.conversation.lineage import CompressionChild
 from persistence.conversation.messages import NewMessage
 from tests.fixtures.storage_read import session_row, transcript_rows
 from tests.fixtures.storage_seed import seed_messages
+from tests.waiting import async_wait_until
 
 pytestmark = pytest.mark.usefixtures("authority_cwd_in_tmp")  # symbolic profile ids are relative homes
 
@@ -219,23 +220,33 @@ async def test_a_waiting_client_never_waits_for_queued_token_totals(tmp_path, mo
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('work', ['plugin-open-delivery', 'queue-drain'])
+@pytest.mark.parametrize('work', ['plugin-open-delivery', 'queue-drain', 'stale-inventory-rebuild'])
 async def test_work_a_resume_starts_but_does_not_await_reads_exact_totals(tmp_path, monkeypatch, work):
-    """The plugin delivery and the queue drain a resume starts run on their own: a read there, while the resume is
-    still being answered, waits for the queued tokens. The resume's own reads still do not."""
+    """The plugin delivery, the queue drain and the inventory rebuild behind a stale answer run on their own: a read
+    there, while the resume is still being answered, waits for the queued tokens. The resume's own reads do not."""
     import asyncio
     import threading
-    from gateway import session_controls, session_deferred_pick, session_open
+    from gateway import session_controls, session_deferred_pick, session_local_inventory, session_open
     authority, actor, ref, physical = await _local_session(tmp_path, monkeypatch)
+    if work == 'stale-inventory-rebuild':
+        monkeypatch.setattr(session_local_inventory, 'session_inventory', lambda *_: {})
+        monkeypatch.setattr(session_local_inventory, '_FRESH_INVENTORY_TTL_S', 0)
+        await _resume(authority, actor, ref, omit_messages=True)  # caches the entry the next resume finds expired
     writer, totals, answering = _held_token_writer(authority, physical, monkeypatch), [], []
 
     def read():
-        threading.current_thread().name = 'detached-work'
-        totals.append(authority.persistence.sessions.get(physical).input_tokens)
+        worker = threading.current_thread()
+        name, worker.name = worker.name, 'detached-work'
+        try:
+            totals.append(authority.persistence.sessions.get(physical).input_tokens)
+        finally:
+            worker.name = name
         writer.waiting.set()
 
     if work == 'plugin-open-delivery':
         monkeypatch.setattr(session_open._Open, '_deliver', lambda self, *_: read())
+    elif work == 'stale-inventory-rebuild':
+        monkeypatch.setattr(session_local_inventory, 'session_inventory', lambda *_: read() or {})
     else:
         async def reask(authority, ref, live):
             authority._schedule(ref)
@@ -256,40 +267,103 @@ async def test_work_a_resume_starts_but_does_not_await_reads_exact_totals(tmp_pa
         await _resume(authority, actor, ref, omit_messages=True)
         assert set(writer.waits) <= {'detached-work'}, writer.waits
         writer.release()
-        for _ in range(500):
-            if totals:
-                break
-            await asyncio.sleep(0.01)
+        await async_wait_until(lambda: totals, what='detached read finished')
         assert (answering, totals) == ([[]], [17])
     finally:
         writer.release()
 
 
+def _budgets(holder, monkeypatch):
+    """How long each token barrier on *holder* may wait: 0.0 takes the committed totals, 5.0 waits for exact ones."""
+    budgets = []
+    monkeypatch.setattr(holder, 'flush_token_counts', lambda timeout=5.0: budgets.append(timeout) or True)
+    return budgets
+
+
 @pytest.mark.asyncio
 async def test_only_reads_skip_the_token_barrier_and_only_until_the_resume_is_answered(tmp_path, monkeypatch):
-    """Inside a resume a read takes the committed totals and an explicit flush (a write barrier) still waits. A copy
-    of the resume's context, held by a task a cancelled resume left behind, waits again once the resume ended."""
+    """Inside a resume a read takes the committed totals and an explicit flush (a write barrier) still waits. A step
+    the resume awaited, left running because that wait was cancelled, waits again once the resume ended."""
     import asyncio
-    import contextvars
+    import threading
     from gateway import session_controls
     from tests.fixtures.storage_holder import raw_holder
     authority, actor, ref, _ = await _local_session(tmp_path, monkeypatch)
-    holder, budgets, copies = raw_holder(authority.persistence), [], []
-    transcript = session_controls._resume_transcript
-
-    def in_worker(context, read):  # these reads run in workers; one on the loop never waits anyway
-        return asyncio.get_running_loop().run_in_executor(None, context.run, read)
+    holder, loop, answered, done = raw_holder(authority.persistence), asyncio.get_running_loop(), threading.Event(), []
+    transcript, budgets = session_controls._resume_transcript, []
 
     async def probed(*args):
-        copies.append(contextvars.copy_context())
+        run = authority.persistence.aio.call
         with monkeypatch.context() as patch:
-            patch.setattr(holder, 'flush_token_counts', lambda timeout=5.0: budgets.append(timeout) or True)
-            await in_worker(copies[0], holder.flush_for_read)
-            await in_worker(copies[0], lambda: holder.flush_token_counts())
+            seen = _budgets(holder, patch)
+            await run(holder.flush_for_read)
+            await run(lambda: holder.flush_token_counts())
+            budgets.extend(seen)
+        with pytest.raises(TimeoutError):
+            async with asyncio.timeout(None) as wait:
+                def left_running():
+                    loop.call_soon_threadsafe(wait.reschedule, loop.time())
+                    assert answered.wait(10)
+                    holder.flush_for_read()
+                    done.append(True)
+                await run(left_running)
         return await transcript(*args)
 
     monkeypatch.setattr(session_controls, '_resume_transcript', probed)
     await _resume(authority, actor, ref, omit_messages=True)
-    monkeypatch.setattr(holder, 'flush_token_counts', lambda timeout=5.0: budgets.append(timeout) or True)
-    await in_worker(copies[0], holder.flush_for_read)
-    assert budgets == [0.0, 5.0, 5.0]
+    late = _budgets(holder, monkeypatch)
+    answered.set()
+    await async_wait_until(lambda: done, what='the step the resume left running')
+    assert (budgets, late) == ([0.0, 5.0], [5.0])
+
+
+def _start(how, read, aio):
+    """Start worker *read* through one spawn primitive, awaiting nothing."""
+    import asyncio
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    from contextvars import copy_context
+    loop = asyncio.get_running_loop()
+    if how == 'create_task':
+        return asyncio.create_task(aio.call(read))
+    if how == 'ensure_future':
+        return asyncio.ensure_future(asyncio.to_thread(read))
+    if how == 'call_soon':
+        return loop.call_soon(lambda: loop.run_in_executor(None, copy_context().run, read))
+    if how == 'thread':
+        return threading.Thread(target=copy_context().run, args=(read,)).start()
+    pool = ThreadPoolExecutor(1)
+    pool.submit(copy_context().run, read)
+    return pool.shutdown(wait=False)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(('how', 'budget'), [
+    ('create_task', 5.0), ('ensure_future', 5.0), ('call_soon', 5.0), ('thread', 5.0), ('executor', 5.0),
+    ('awaited-store-call', 0.0), ('awaited-to_thread', 0.0), ('awaited-task', 0.0)])
+async def test_only_work_the_request_awaits_answers_the_client(tmp_path, monkeypatch, how, budget):
+    """Every way to start work copies the request's context. Only a step the request awaits, handed over as such,
+    takes the committed totals; the rest waits for exact ones, whoever starts it and without having to say so."""
+    import asyncio
+    import threading
+    from persistence.core import answering
+    from tests.fixtures.storage_holder import raw_holder
+    authority, *_ = await _local_session(tmp_path, monkeypatch)
+    holder, aio = raw_holder(authority.persistence), authority.persistence.aio
+    budgets, finished = _budgets(holder, monkeypatch), threading.Event()
+
+    def read():
+        holder.flush_for_read()
+        finished.set()
+
+    with answering.answering_client():
+        if how == 'awaited-store-call':
+            await aio.call(read)
+        elif how == 'awaited-to_thread':
+            await answering.to_thread(read)
+        elif how == 'awaited-task':
+            await asyncio.shield(asyncio.create_task(answering.awaited_task(aio.call(read))))
+        else:
+            started = _start(how, read, aio)  # held: the loop keeps only a weak reference to a task
+            assert await asyncio.to_thread(finished.wait, 10), started
+    assert budgets == [budget]

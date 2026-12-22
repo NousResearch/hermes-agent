@@ -13,8 +13,6 @@ import asyncio
 import logging
 from pathlib import Path
 
-from persistence.core.answering import detached
-
 logger = logging.getLogger(__name__)
 
 # (profile id, session id) -> its latest open delivery still queued or running. In-flight work only:
@@ -54,7 +52,7 @@ class _Open:
         self.callback_timeout = 0.0
         self.started = self.coalesced = False
         self.unsettled, self.opened = set(), None  # gates not yet fired or released; latest payload
-        self.task = detached(asyncio.ensure_future)(self._run())  # no opener waits for it
+        self.task = asyncio.ensure_future(self._run())
 
     def joinable(self):
         return not self.started and self.ahead is not None and not self.ahead.task.done()

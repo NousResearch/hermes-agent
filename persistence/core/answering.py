@@ -1,36 +1,71 @@
-"""Reads made to answer a waiting client: they take the token totals as committed, never waiting for queued ones."""
+"""Reads made to answer a waiting client: they take the token totals as committed, never waiting for queued ones.
+
+Who answers is an identity, not something a context copy inherits: the task (or thread) that opened
+``answering_client``, plus the work it awaits when that work was handed over here (``to_thread``,
+``awaited_task``, ``store.aio``). Whatever else a request starts is another task or thread, so its reads wait
+for exact totals. An awaited step nobody hands over waits too: slower, never wrong."""
 from __future__ import annotations
 
+import asyncio
 import contextvars
 import functools
-from collections.abc import Awaitable, Callable, Iterator
+import threading
+from collections.abc import Awaitable, Callable, Coroutine, Iterator
 from contextlib import contextmanager
-from typing import ParamSpec, TypeVar
+from typing import Any, ParamSpec, TypeVar
 
 _P = ParamSpec("_P")
 _R = TypeVar("_R")
 
 
+def _runner() -> object:
+    """What runs this code: the asyncio task, else the thread (a worker's, or a bare loop callback's)."""
+    try:
+        return asyncio.current_task() or threading.current_thread()
+    except RuntimeError:  # no loop runs in this thread
+        return threading.current_thread()
+
+
 class _Request:
-    __slots__ = ("open",)
+    __slots__ = ("answering", "open")
 
     def __init__(self) -> None:
         self.open = True
+        self.answering: set[object] = set()
+
+    @contextmanager
+    def answered_here(self) -> Iterator[None]:
+        me = _runner()
+        joined = me not in self.answering
+        self.answering.add(me)
+        try:
+            yield
+        finally:
+            if joined:
+                self.answering.discard(me)
 
 
 _request: contextvars.ContextVar[_Request | None] = contextvars.ContextVar("answering_client", default=None)
 
 
+def _answering() -> _Request | None:
+    request = _request.get()
+    return request if request is not None and request.open and _runner() in request.answering else None
+
+
+def client_waiting() -> bool:
+    return _answering() is not None
+
+
 @contextmanager
 def answering_client() -> Iterator[None]:
-    """Every store read made inside, on this thread or in a worker it awaits (``asyncio.to_thread`` and
-    ``store.aio`` copy the context), answers a client that is waiting. Work the request starts without
-    awaiting it is started through ``detached``. The mark ends with the request, not with a copy of it: an
-    awaited task a cancelled request leaves behind goes back to exact totals."""
+    """The store reads the running task or thread makes inside answer a client that is waiting. It ends with the
+    request: an awaited step a cancelled request leaves running goes back to exact totals."""
     request = _Request()
     token = _request.set(request)
     try:
-        yield
+        with request.answered_here():
+            yield
     finally:
         request.open = False
         _request.reset(token)
@@ -45,19 +80,31 @@ def answers_client(call: Callable[_P, Awaitable[_R]]) -> Callable[_P, Awaitable[
     return answered
 
 
-def detached(start: Callable[_P, _R]) -> Callable[_P, _R]:
-    """*start* (``asyncio.create_task``, a scheduler), so that what it starts does not answer the waiting
-    client: only this mark is dropped from the context it copies; profile, secrets and the rest carry over."""
-    @functools.wraps(start)
-    def started(*args: _P.args, **kwargs: _P.kwargs) -> _R:
-        token = _request.set(None)
-        try:
-            return start(*args, **kwargs)
-        finally:
-            _request.reset(token)
-    return started
+def handed_over(call: Callable[_P, _R]) -> Callable[_P, _R]:
+    """*call* for a worker its caller awaits: when the caller answers a client, so does the worker while it runs
+    *call*. Only awaited hops use it: ``to_thread`` below and ``store.aio``."""
+    request = _answering()
+    if request is None:
+        return call
+
+    def run(*args: _P.args, **kwargs: _P.kwargs) -> _R:
+        with request.answered_here():
+            return call(*args, **kwargs)
+    return run
 
 
-def client_waiting() -> bool:
-    request = _request.get()
-    return request is not None and request.open
+async def to_thread(call: Callable[_P, _R], /, *args: _P.args, **kwargs: _P.kwargs) -> _R:
+    """``asyncio.to_thread``, with *call* answering the client its awaiting caller answers."""
+    return await asyncio.to_thread(handed_over(call), *args, **kwargs)
+
+
+def awaited_task(work: Coroutine[Any, Any, _R]) -> Coroutine[Any, Any, _R]:
+    """*work*, to run as a task of its own that the caller awaits (a shielded commit, a shared build)."""
+    request = _answering()
+    if request is None:
+        return work
+
+    async def run() -> _R:
+        with request.answered_here():
+            return await work
+    return run()

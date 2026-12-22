@@ -36,7 +36,7 @@ from agent.stream_diag import TurnTrace, park_turn_trace
 from hermes_cli.observability.shared_metrics_busy import busy_row_settled
 from persistence.authority.admissions import AdmissionHold, GateRefusal
 from persistence.authority.vocabulary import STEERING
-from persistence.core.answering import answers_client, detached
+from persistence.core.answering import answers_client
 from persistence.core.errors import STORE_FAILURES, AuthorityRefusal, CorruptStoreError, StoreReplaced
 from storage_errors import is_disk_full_error
 
@@ -736,7 +736,7 @@ class SessionAuthority:
                 live.pending_retry_timer = loop.call_later(0.05, retry)
 
         try:
-            detached(loop.call_soon_threadsafe)(_arm_timer)
+            loop.call_soon_threadsafe(_arm_timer)
         except RuntimeError:
             with live.event_stream.lock:
                 live.pending_retry_scheduled = False
@@ -744,7 +744,6 @@ class SessionAuthority:
                 live.pending_retry_pending = False
                 live.pending_retry_local_info = False
 
-    @detached
     def _schedule(self, ref):
         cancel_turn_warmup(self.runner)
         from gateway.session_retirement import restore_retired

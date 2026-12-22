@@ -19,7 +19,7 @@ from gateway.session_llm_oneshot import DeferredReply
 from gateway.session_persistence import authority_persistence
 from gateway.session_runtime_workers import cancel_turn_warmup
 from hermes_constants import profile_name_for_home
-from persistence.core.answering import answers_client, detached
+from persistence.core.answering import answers_client, to_thread
 from persistence.core.errors import STORE_FAILURES, AuthorityRefusal, PersistenceError
 from storage_errors import is_disk_full_error
 
@@ -180,7 +180,7 @@ async def _resume_transcript(authority, ref, snapshot, history, omit):
         return {'messages': history, 'message_count': len(history), 'todo_state': _todo_state_from_history(history)}
     from gateway.session_local_recovery import omitted_history_state
     # A delete committed since the attach is ``not_found``, as one during the attach is.
-    todo_state, count = await asyncio.to_thread(authority.unless_deleted, ref, partial(
+    todo_state, count = await to_thread(authority.unless_deleted, ref, partial(
         omitted_history_state, authority_persistence(authority), snapshot.transcript_target))
     return {'messages': [], 'messages_omitted': True, 'message_count': count, 'todo_state': todo_state}
 
@@ -888,7 +888,7 @@ class AuthorityConnection:
             # this reply is the only place a viewer reads the model and effort its next turn runs.
             from gateway.session_local import local_session_info
             try:
-                return await asyncio.to_thread(local_session_info, self.authority, ref)
+                return await to_thread(local_session_info, self.authority, ref)
             except Exception:  # health: allow BLE001 -- a display read never fails the open
                 logger.warning('messaging session info unavailable on resume', exc_info=True)
                 return {'desktop_protocol': CANONICAL_GATEWAY_PROTOCOL}
@@ -1017,7 +1017,7 @@ class AuthorityConnection:
     def _spawn_notice(self, ref):
         """Low-disk auto-prune question for this viewer, off the resume reply's path."""
         from gateway.run_housekeeping_disk import publish_local_auto_prune_notice
-        task = detached(asyncio.create_task)(publish_local_auto_prune_notice(self.authority, ref))
+        task = asyncio.get_running_loop().create_task(publish_local_auto_prune_notice(self.authority, ref))
         tasks = self.__dict__.setdefault('_notice_tasks', set())
         tasks.add(task)
         task.add_done_callback(tasks.discard)

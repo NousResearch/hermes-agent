@@ -10,7 +10,6 @@ import asyncio
 import logging
 from functools import partial
 
-from persistence.core.answering import detached
 from persistence.core.errors import AuthorityRefusal
 
 logger = logging.getLogger(__name__)
@@ -96,4 +95,4 @@ def schedule_adoption(authority, sid, receipt):
                 restore_local_session(authority, sid)
         except AuthorityRefusal as exc:
             logger.warning('Local session %s paused after its compression catch-up: %s', sid, exc.reason)
-    pending[sid] = detached(track_mutation)(authority, adopt_then_publish())
+    pending[sid] = track_mutation(authority, adopt_then_publish())

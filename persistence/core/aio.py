@@ -17,6 +17,8 @@ import typing
 from concurrent.futures import Executor
 from typing import Any, Callable, Optional
 
+from .answering import handed_over
+
 __all__ = ["AwaitableRepository", "AwaitableStore"]
 
 # Declared returns that have no awaitable form, with the reason the refusal names.
@@ -51,7 +53,7 @@ class AwaitableRepository:
 async def _run_on(executor: Executor, fn: Callable[..., Any], args: tuple, kwargs: dict) -> Any:
     """``fn(*args, **kwargs)`` on ``executor`` in a copy of the caller's context, awaited."""
     context = contextvars.copy_context()
-    call = functools.partial(context.run, _complete, fn, args, kwargs)
+    call = functools.partial(context.run, handed_over(_complete), fn, args, kwargs)
     return await asyncio.get_running_loop().run_in_executor(executor, call)
 
 

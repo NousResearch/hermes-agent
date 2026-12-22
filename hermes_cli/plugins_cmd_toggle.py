@@ -124,7 +124,8 @@ def _effective_plugin_selection(entries, enabled: set, disabled: set) -> set:
     return {i for i, entry in enumerate(entries) if _entry_status(entry, enabled, disabled, active, entries) == "enabled"}
 
 
-def _persist_plugin_selection(plugin_keys, chosen, disabled, initial, *, expected_config=None) -> tuple[list, list]:
+def _persist_plugin_selection(plugin_keys, chosen, disabled, initial, *, expected_config=None,
+                              console=None) -> tuple[list, list]:
     """Write only the rows flipped this session; returns the ``(turned_on, turned_off)`` keys.
 
     Untouched rows are never persisted, so a never-ticked row is not mistaken for an explicit untick
@@ -148,6 +149,8 @@ def _persist_plugin_selection(plugin_keys, chosen, disabled, initial, *, expecte
     # C13: the composite UI's candidate goes through the ONE admission authority — refusal raises
     # AdmissionRefused BEFORE any config write; the caller surfaces it and the selection stays unsaved.
     _pc()._admit_and_save_plugin_sets(new_enabled, new_disabled, action="Save plugin selection", expected_config=expected_config)
+    if turned_on:
+        _pc()._print_released(console, set(turned_on), set(disabled) - new_disabled, new_enabled, new_disabled)
     logger.info("plugins picker: enabled %s; disabled %s", turned_on or "none", turned_off or "none")
     return turned_on, turned_off
 
@@ -266,7 +269,7 @@ def _run_composite_ui(curses, plugin_keys, plugin_labels, plugin_selected, disab
 
     try:
         turned_on, turned_off = _persist_plugin_selection(plugin_keys, chosen, disabled, plugin_selected,
-                                                          expected_config=expected_config)
+                                                          expected_config=expected_config, console=console)
     except _pc().PluginOperationError as exc:  # a ticked plugin is on the kill list
         console.print(f"[red]✗[/red] Plugin selection refused, not saved: {exc}")
         return
@@ -314,7 +317,8 @@ def _run_composite_fallback(plugin_keys, plugin_labels, plugin_selected, disable
             except (ValueError, KeyboardInterrupt, EOFError):
                 return
             print()
-        _save_plugin_selection_fallback(plugin_keys, chosen, disabled, plugin_selected, expected_config=expected_config)
+        _save_plugin_selection_fallback(plugin_keys, chosen, disabled, plugin_selected, expected_config=expected_config,
+                                        console=console)
 
     if categories:
         print(color("\n  Provider Plugins", Colors.YELLOW))
@@ -332,12 +336,14 @@ def _run_composite_fallback(plugin_keys, plugin_labels, plugin_selected, disable
     print()
 
 
-def _save_plugin_selection_fallback(plugin_keys, chosen, disabled, initial, *, expected_config=None) -> None:
+def _save_plugin_selection_fallback(plugin_keys, chosen, disabled, initial, *, expected_config=None,
+                                    console=None) -> None:
     """The text fallback's save: same admission authority, refusal printed."""
     from hermes_cli.plugins_admission import AdmissionRefused
 
     try:
-        _persist_plugin_selection(plugin_keys, chosen, disabled, initial, expected_config=expected_config)
+        _persist_plugin_selection(plugin_keys, chosen, disabled, initial, expected_config=expected_config,
+                                  console=console)
     except _pc().PluginOperationError as exc:  # a ticked plugin is on the kill list
         print(f"  Plugin selection refused, not saved: {exc}")
     except AdmissionRefused as exc:

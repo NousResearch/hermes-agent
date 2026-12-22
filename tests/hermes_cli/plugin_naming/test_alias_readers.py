@@ -484,6 +484,35 @@ def test_the_key_of_a_project_plugin_resolves_to_no_plugin_that_lists_it_as_an_o
     assert plugins_cmd._find_plugin_entry("x") is None
 
 
+@pytest.mark.parametrize("other, enabled, turned_on", [
+    (("team/p", "x"), ["team/p"], "b"),  # the other plugin has the entry as its name
+    (("a", "a", "x"), ["a", "b"], "b"),  # ... or as an old name too
+])
+def test_enabling_a_plugin_names_the_others_a_shared_entry_kept_off(home, capsys, other, enabled, turned_on):
+    _plugin(home / "plugins", *other)
+    _plugin(home / "plugins", "b", "b", "x")
+    _plugin(home / "plugins", "team/off", "x")  # not enabled: stays off without the entry as well
+    _lists(home, enabled, ["x"])
+    plugins_cmd.cmd_enable(turned_on)
+    assert _saved() == ({*enabled, turned_on}, set())
+    printed = " ".join(capsys.readouterr().out.split())
+    assert f"'x' in plugins.disabled also kept off: {other[0]}. That entry is removed" in printed
+    assert _loaded()[other[0]] == (True, None)
+    _lists(home, enabled, ["x", other[0]])  # listed by its own name too: it stays off, nothing to say
+    plugins_cmd.cmd_enable(turned_on)
+    assert _saved()[1] == {other[0]} and "also kept off" not in capsys.readouterr().out
+
+
+def test_the_picker_names_the_others_a_shared_entry_kept_off(home, capsys):
+    from hermes_cli.plugins_cmd_toggle import _save_plugin_selection_fallback
+    _plugin(home / "plugins", "team/p", "x")
+    _plugin(home / "plugins", "b", "b", "x")
+    _lists(home, ["team/p"], ["x"])
+    _save_plugin_selection_fallback(["b", "team/p"], {0}, {"x"}, set(), console=plugins_cmd._console())
+    assert _saved() == ({"b", "team/p"}, set())
+    assert "also kept off: team/p." in " ".join(capsys.readouterr().out.split())
+
+
 def test_commands_resolve_an_old_name_write_the_key_and_clear_the_old_entries(home):
     _plugin(home / "plugins", "team/new", "new-name", "old", "older")
     _lists(home, [], ["older"])

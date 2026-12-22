@@ -913,15 +913,17 @@ def _select_memory_provider(name: str, console, *, select: bool) -> None:
     # The loader refuses a provider parked in plugins.disabled; lift that through the same admission transaction.
     from hermes_cli.plugins_admission import AdmissionRefused
     expected_config = _pc()._plugin_selection_version()
-    disabled, aliases = _pc()._get_disabled_set(), _pc()._plugin_aliases(name, enable=True)
+    enabled, disabled = _pc()._get_enabled_set(), _pc()._get_disabled_set()
+    aliases = _pc()._plugin_aliases(name, enable=True)
     if disabled & aliases:
         try:
-            _pc()._admit_and_save_plugin_sets(_pc()._get_enabled_set(), disabled - aliases,
+            _pc()._admit_and_save_plugin_sets(enabled, disabled - aliases,
                                               console=console, action=f"Re-enable '{name}'",
                                               expected_config=expected_config)
         except AdmissionRefused:
             console.print("[dim]memory.provider is unchanged.[/dim]")
             return
+        _pc()._print_released(console, {name}, disabled & aliases, enabled, disabled - aliases)
     previous = _pc()._get_current_memory_provider()
     _pc()._save_memory_provider(name)
     console.print(

@@ -48,7 +48,7 @@ from hermes_cli.plugins_cmd_install import (
     _read_manifest_for_install, cmd_install, dashboard_install_plugin,
 )
 from hermes_cli.plugins_cmd_listing import (
-    _filter_plugin_entries, _literal, cmd_list, cmd_show,
+    _entry_status, _filter_plugin_entries, _literal, cmd_list, cmd_show,
 )
 from hermes_cli.plugins_cmd_remove import (
     _remove_plugin_core, cmd_remove, dashboard_remove_user_plugin,
@@ -737,6 +737,25 @@ def _selection_lock() -> threading.Lock:
 _INSTALLER_PASS_WAIT = 120.0  # seconds a selection write waits for another process's default-plugins pass
 
 
+def _print_released(console, turned_on, gone: set, enabled: set, disabled: set) -> None:
+    """Enabling the keys *turned_on* dropped the entries *gone* from ``plugins.disabled``, which leaves the lists
+    *enabled* and *disabled*: name every other plugin that is on again, because such an entry, a name it shares
+    with one of them, was all that kept it off."""
+    if console is None or not gone:
+        return
+    from hermes_cli.plugin_identity import keyed_identity, plugin_listed
+    rows, active = _discover_all_plugins(), _category_active_names()
+    keys = {row[5] for row in rows}
+    for entry in sorted(gone):
+        released = [row[5] for row in rows if row[5] not in turned_on and row[4] not in rows.errors
+                    and plugin_listed(keyed_identity(row[5], row[0], keys) | _alias_use(row[4], rows).deny, [entry])
+                    and _entry_status(row, enabled, disabled, active, rows) == "enabled"]
+        if released:
+            console.print(_literal(
+                f"'{entry}' in plugins.disabled also kept off: {', '.join(sorted(released))}. That entry is removed, "
+                "so they load again. To keep one off, run `hermes plugins disable <name>`.", "yellow"))
+
+
 def _set_plugin_enabled(name: str, *, enable: bool, aliases=(), console=None, unless_disabled: bool = False) -> bool:
     """Submit the command's delta with the version of the selection it read. Enabling a non-bundled plugin
     on the kill list raises :class:`PluginOperationError`; the `hermes plugins` picker checks it itself.
@@ -763,11 +782,13 @@ def _set_plugin_enabled(name: str, *, enable: bool, aliases=(), console=None, un
         disabled = set(plugins.get("disabled") or ())
         if unless_disabled and disabled & {*_plugin_aliases(name), *aliases}:
             return False
+        was_disabled = set(disabled)
         _apply_activation(enabled, disabled, name, aliases, enable=enable)
         _admit_and_save_plugin_sets(enabled, disabled, console=console,
                                    action=f"{'Enable' if enable else 'Disable'} '{name}'",
                                    expected_config=expected_config, plugin=name if enable else None,
                                    settled=(name, *aliases))
+    _print_released(console, {name}, was_disabled - disabled, enabled, disabled)
     return True
 
 

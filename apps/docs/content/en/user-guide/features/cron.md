@@ -585,7 +585,7 @@ own run id, at the end of its saved output file in `~/.hermes/cron/output/`;
 `hermes cron runs` reads it from there, so a reason always belongs to the run it
 is shown under. When the agent writes a short note beside the marker (`[SILENT]`
 on its own first or last line, or `[SILENT] No new releases`), the note is
-shown too, with terminal control codes removed, secrets redacted and at most
+shown too, with terminal control codes removed, recognized secrets redacted and at most
 200 characters. Only completed runs that sent nothing get a `quiet:` line;
 failed runs show their error instead. Runs from before this feature, runs whose
 output file was already pruned (`cron.output_retention`), and any run that

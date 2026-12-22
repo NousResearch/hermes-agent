@@ -68,6 +68,8 @@ def test_agent_note_uses_the_delivery_matcher_and_is_terminal_safe(tmp_path, res
     "password: MySuperSecretPass99",
     "export password=MySuperSecretPass99",
     "\u200bpassword=MySuperSecretPass99",
+    "[SILENT]: \u200bpassword=MySuperSecretPass99",
+    "checked https://example.org\npassword=MySuperSecretPass99",
     "-----BEGIN OPENSSH " + "PRIVATE KEY-----\nMySuperSecretPass99MySuperSecretPass99\nMySuperSecretPass99",
     "api_key=sk-abcdefghijkl\x0cmnopMySuperSecretPass99",  # a control character inside the token
 ])

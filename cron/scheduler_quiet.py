@@ -121,7 +121,7 @@ def _marker_free_line(line: str) -> str:
         if stripped.startswith("`"):  # `[SILENT] words` more words: keep both parts
             run = len(stripped) - len(stripped.lstrip("`"))
             rest += stripped[stripped.find("`" * run, run) + run:]
-        return rest.lstrip(" :")
+        return _trim_invisible(_trim_invisible(rest).lstrip(" :"))
     return stripped
 
 
@@ -137,7 +137,12 @@ def _agent_note(doc: str) -> str:
     # still has its lines (config, YAML and private-key rules are line-anchored), then flatten.
     text = _unwrap_whole(strip_unicode_tags(sanitize_display_text(response)))
     note = "\n".join(part for part in map(_marker_free_line, text.splitlines()) if part)
-    note = " ".join((sanitize_persisted_error(note) or "").split())
+    note = sanitize_persisted_error(note) or ""
+    # A URL suppresses config matching across the whole input. Recheck the other
+    # lines separately, after the whole-note pass has handled multiline keys.
+    if "://" in note and "\n" in note:
+        note = "\n".join(sanitize_persisted_error(line) or "" for line in note.splitlines())
+    note = " ".join(note.split())
     if len(note) > _NOTE_MAX_CHARS:
         note = note[: _NOTE_MAX_CHARS - 1].rstrip() + "…"
     return note

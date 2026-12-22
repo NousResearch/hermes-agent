@@ -129,10 +129,10 @@ describe('installing a plugin on a computer without git', () => {
     expect(await probe(SHA)).toMatchObject({ ok: false, unavailable: true })
     expect(await install()).toMatchObject({ ok: false, error: expect.stringMatching(/could not unpack/i) })
 
-    vi.stubEnv('TMPDIR', path.join(home, 'missing'))
+    const temp = vi.spyOn(os, 'tmpdir').mockReturnValue(path.join(home, 'missing'))
     serve(() => new Response(archive({ 'accent/plugin.yaml': 'name: accent' })))
     expect(await probe(SHA)).toMatchObject({ ok: false, unavailable: true })
-    vi.stubEnv('TMPDIR', home)
+    temp.mockRestore()
 
     // The connection drops after the headers arrived.
     serve(

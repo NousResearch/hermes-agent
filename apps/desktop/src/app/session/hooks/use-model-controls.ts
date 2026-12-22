@@ -295,7 +295,7 @@ export function useModelControls({
             ? [{ models: [model], name: provider, slug: provider }]
             : []
 
-        return { ...prev, provider, model, providers }
+        return { ...prev, provider, model, providers, serving_fallback: undefined }
       }
 
       queryClient.setQueryData<ModelOptionsResult>(modelOptionsQueryKey(profile, sessionId, ownerConnectionId), patch)

@@ -1,0 +1,27 @@
+name: xiaoai-speaker
+repo: https://github.com/dashiming/hermes-xiaoai-speaker
+sha: "f6538f994c532401154b55b2ed296b68f0942b28"
+version: "0.1.0"
+title: XiaoAi Speaker
+description: "Control Xiaomi XiaoAi (小爱) smart speakers from Hermes: sign in with a Xiaomi account (password plus optional SMS verification code), list speakers, play an audio URL, speak text with the native XiaoAi voice, stop playback, and read playback status — over the same MiNA API the official apps use, with no Home Assistant required. Pure Python standard library, no third-party runtime dependencies. Disclosure — unofficial Xiaomi client, not affiliated with Xiaomi: talks only to Xiaomi official hosts (account.xiaomi.com for login/OTP/token exchange, api2.mina.mi.com for device list, mediaplayer operations and mibrain TTS); the Xiaomi account and password are held by Hermes as config secrets, while session tokens and the device fingerprint are stored in the plugin data directory with 0600/0700 permissions; login may trigger a rate-limited SMS code (5-minute validity); audio URLs are fetched by the speaker, not the Hermes host; no telemetry, no background processes, no self-update, no bundled audio sources; Xiaomi may change or block these endpoints without notice."
+maintainer: dashiming
+tier: community
+category: tools
+requires_hermes: ">=0.21.5"
+docs_url: https://github.com/dashiming/hermes-xiaoai-speaker/blob/f6538f994c532401154b55b2ed296b68f0942b28/README.md
+platforms: [linux, macos, windows]
+known_issues:
+  - "TTS playback is not visible via xiaoai_status readback (status reflects media playback only)."
+  - "Pause behaviour is model-dependent — use xiaoai_stop, which is the reliable method."
+  - "Unofficial Xiaomi API may change or be blocked without notice; player_play_url does not work on LX05/LX06 (playback uses player_play_music instead)."
+capabilities:
+  provides_tools:
+    - xiaoai_login
+    - xiaoai_devices
+    - xiaoai_play
+    - xiaoai_say
+    - xiaoai_stop
+    - xiaoai_status
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

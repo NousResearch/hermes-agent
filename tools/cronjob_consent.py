@@ -32,6 +32,7 @@ from pathlib import Path
 from agent.subagent_lifecycle import get_active_subagent_parent
 from approval import context as approval_context, gate, schedule_card, smart
 from cron import jobs as cron_jobs
+from cron.jobs_normalize import TOOLSETS_DEFAULTED
 from cron.missed_runs import job_catches_up
 from cron.suggestions import suggestion_policy
 from hermes_cli.config import load_config_readonly
@@ -39,7 +40,7 @@ from hermes_constants import get_hermes_home
 from hermes_time import now as hermes_now
 from tools import cronjob_turn_proposals as turn_proposals
 from tools.registry import tool_error
-from tools.toolsets import _get_platform_tools, enabled_mcp_server_names, resolve_toolset
+from tools.toolsets import enabled_mcp_server_names, toolsets_within_platform
 
 logger = logging.getLogger("tools.cronjob_tools")
 
@@ -337,20 +338,21 @@ def outward_reasons(job: dict[str, Any]) -> list[str]:
 
 
 def _read_only_default() -> list[str]:
-    """The read-only toolsets ``platform_toolsets.cron`` allows, never more than an unpinned job would get.
-    Compared by tool, so a bundle or custom toolset that carries ``web`` counts; none left = no tools."""
-    allowed = {tool for name in _get_platform_tools(load_config_readonly(), "cron") for tool in resolve_toolset(name)}
-    names = [name for name in READ_ONLY_TOOLSETS if set(resolve_toolset(name)) <= allowed]
+    """The read-only toolsets ``platform_toolsets.cron`` allows, never more than an unpinned job would get;
+    none left = no tools."""
+    names = toolsets_within_platform(READ_ONLY_TOOLSETS, load_config_readonly(), "cron")
     return [*names, _NO_MCP] if names else []
 
 
 def pin_notify_only(job: dict[str, Any]) -> None:
     """A model job that set no toolsets and only messages the user runs with the read-only toolsets cron is
-    configured for, so its tier is true of the job that is saved (unpinned, it would get every cron toolset)."""
+    configured for, so its tier is true of the job that is saved (unpinned, it would get every cron toolset).
+    Marked as a default, so each run also follows a later narrowing of cron's toolsets."""
     if job.get("enabled_toolsets") is None:
         probe = {**job, "enabled_toolsets": _read_only_default()}
         if not outward_reasons(probe):
             job["enabled_toolsets"] = probe["enabled_toolsets"]
+            job[TOOLSETS_DEFAULTED] = True
 
 
 def _runs_code(job: dict[str, Any]) -> bool:
@@ -502,15 +504,13 @@ class NewJobConsent:
         self.tier: Optional[str] = None
 
     def __call__(self, job: dict[str, Any]) -> None:
-        unnamed = job.get("enabled_toolsets") is None
         pin_notify_only(job)
         # A job the user kept on the turn-end card is saved as that card showed it (run time, toolsets);
         # if it can now act outward (an MCP server took a read-only toolset's name meanwhile) it still asks.
         if (shown := turn_proposals.replaying()) is not None:
             turn_proposals.keep_shown_run(job, shown)
-            if unnamed and job.get("enabled_toolsets"):  # cron's toolsets can have narrowed while the card waited
-                allowed = _read_only_default()
-                job["enabled_toolsets"] = [name for name in job["enabled_toolsets"] if name in allowed]
+            if shown.get(TOOLSETS_DEFAULTED):  # a rebuilt job can miss the pin whose list was just restored
+                job[TOOLSETS_DEFAULTED] = True
             # The code its card showed, by content (taken when the turn-end card was drawn).
             if scripts_seen(job) != shown.get(turn_proposals.SCRIPTS_SEEN, ()):
                 raise _declined(SCRIPT_CHANGED)

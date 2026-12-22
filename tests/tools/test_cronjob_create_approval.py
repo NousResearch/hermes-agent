@@ -320,6 +320,7 @@ def test_kept_jobs_deliver_where_their_card_said_without_the_tool_calls_context(
     from tools.cronjob_turn_proposals import turn_job_proposals
     _asking_batch(monkeypatch, _Kept("once", [1, 2]))
     creates = [{**_CREATE, "name": n, "schedule": s, "repeat": None} for n, s in (("Check-in", "in 3h"), ("Pack", "in 5h"))]
+    creates[1]["deliver"] = "telegram:4242"  # this chat by its id: looks like somewhere else once the context is gone
 
     def turn_in_a_chat():  # own context: the session vars set here never reach later tests
         with turn_job_proposals(SimpleNamespace(session_id="sess-chat")) as turn:
@@ -337,6 +338,8 @@ def test_kept_jobs_deliver_where_their_card_said_without_the_tool_calls_context(
     assert [j["name"] for j in saved] == ["Check-in", "Pack"]
     assert shown[0]["origin"] and shown[0]["origin"]["chat_id"] == "4242"
     assert [(j["origin"], j["deliver"]) for j in saved] == [(s["origin"], s["deliver"]) for s in shown]
+    _cron_toolsets([])  # both still follow cron's toolsets, the restored list included
+    assert [_runs_with(j) for j in saved] == [[], []]
 
 
 def test_always_allow_new_jobs_stops_the_proposal_card_and_says_what_saved(cron_store, monkeypatch):
@@ -520,13 +523,31 @@ def test_an_unnamed_toolset_job_never_gets_more_than_cron_is_configured_for(cron
     assert len(asked) == 1 and job["enabled_toolsets"] == saved
 
 
-@pytest.mark.parametrize("extra, saved", [
-    ({}, ["web", "no_mcp"]),
-    ({"enabled_toolsets": ["web", "vision", "no_mcp"]}, ["web", "vision", "no_mcp"]),
+def _runs_with(job):
+    """The toolsets a run of the stored *job* gets now, as the scheduler resolves them from config.yaml."""
+    from cron.scheduler import _resolve_cron_enabled_toolsets
+    from hermes_cli.config import load_config_readonly
+    return sorted(set(_resolve_cron_enabled_toolsets(job, load_config_readonly())) - {"search"})
+
+
+@pytest.mark.parametrize("extra, runs", [
+    # Cron narrowed, emptied, widened and set back: always cron's own toolsets, never past the approved ones.
+    ({}, [["web"], [], ["vision", "web"], ["vision", "web"]]),
+    # Named by the model and approved as named: cron's settings never touch it.
+    ({"enabled_toolsets": ["vision", "web", "no_mcp"]}, [["vision", "web"]] * 4),
 ])
-def test_cron_toolsets_narrowed_while_the_card_waits_bound_the_kept_job(cron_store, monkeypatch, extra, saved):
-    """The replay restores the toolsets its card showed; it must not restore ones cron lost meanwhile,
-    nor add ones cron gained, and a list the model named is the one the user approved."""
+def test_later_cron_toolset_changes_bound_only_jobs_that_named_none(cron_store, monkeypatch, extra, runs):
+    _cron_toolsets(["web", "vision"])
+    _asking_batch(monkeypatch, "once")
+    _in_turn({**_CREATE, **extra})
+    got = []
+    for configured in (["web"], [], ["web", "vision", "session_search", "terminal"], ["web", "vision"]):
+        _cron_toolsets(configured)
+        got.append(_runs_with(cron_store.load_jobs()[0]))
+    assert got == runs
+
+
+def test_cron_toolsets_narrowed_while_the_card_waits_bound_the_kept_job(cron_store, monkeypatch):
     _cron_toolsets(["web", "vision"])
     monkeypatch.setenv("HERMES_INTERACTIVE", "1")
 
@@ -534,9 +555,43 @@ def test_cron_toolsets_narrowed_while_the_card_waits_bound_the_kept_job(cron_sto
         _cron_toolsets(["web", "session_search"])
         return "once"
     terminal_tool.set_approval_callback(narrowed)
-    _in_turn({**_CREATE, **extra})
-    got = cron_store.load_jobs()[0]["enabled_toolsets"]
-    assert [t for t in got if t != "search"] == saved
+    _in_turn(dict(_CREATE))  # the turn-end card, saved by the replay
+    _cron_toolsets(["web", "vision"])
+    registry.dispatch("cronjob_manage", {**_CREATE, "name": "Now"})  # its own card, outside a turn
+    assert [_runs_with(job) for job in cron_store.load_jobs()] == [["web"], ["web"]]
+
+
+def test_a_tool_edit_makes_the_list_the_users_and_other_edits_do_not(cron_store, monkeypatch):
+    """The dashboard form resends the stored list with every edit, so only a different list is a tool edit."""
+    _cron_toolsets(["web", "vision"])
+    _asking_batch(monkeypatch, "once")
+    _in_turn(dict(_CREATE))
+    _cron_toolsets([])
+    job = cron_store.load_jobs()[0]
+    renamed = cron_store.update_job(job["id"], {"name": "Tea", "enabled_toolsets": list(job["enabled_toolsets"])})
+    assert _runs_with(renamed) == []
+    # A profile update that ships its own list replaces the default, mark included.
+    from cron.job_definition import merge_job_definition
+    shipped = {k: renamed[k] for k in ("name", "prompt", "schedule")} | {"enabled_toolsets": ["web", "no_mcp"]}
+    assert _runs_with(merge_job_definition(renamed, shipped)) == ["web"]
+    result = json.loads(registry.dispatch("cronjob_manage", {
+        "action": "update", "job_id": job["id"], "enabled_toolsets": ["vision", "no_mcp"]}))
+    assert result["success"] is True and _runs_with(cron_store.get_job(job["id"])) == ["vision"]
+
+
+def test_a_followed_list_gains_no_mcp_server_and_an_old_record_is_not_inferred(cron_store, monkeypatch):
+    from cron.scheduler import _resolve_cron_enabled_toolsets
+    _cron_toolsets(["web", "vision"])
+    _asking_batch(monkeypatch, "once")
+    _in_turn(dict(_CREATE))
+    job = cron_store.load_jobs()[0]
+    # A server added later under a toolset's name would join it; any other server stays out too.
+    later = {"platform_toolsets": {"cron": ["web", "vision", "mail"]},
+             "mcp_servers": {"vision": {"command": "x"}, "mail": {"command": "x"}}}
+    assert _resolve_cron_enabled_toolsets(job, later) == ["web", "search"]
+    # A record saved before the marker existed keeps its own list, even one that looks like a default.
+    old = {"enabled_toolsets": list(job["enabled_toolsets"])}
+    assert _resolve_cron_enabled_toolsets(old, {"platform_toolsets": {"cron": []}}) == ["web", "search", "vision"]
 
 
 def test_a_kept_job_keeps_the_read_only_toolsets_its_card_showed(cron_store, monkeypatch):

@@ -38,7 +38,8 @@ from cron.jobs_invariants import _validate_job_mode_invariants, validate_pause_o
 from cron.jobs_tristate import normalize_catch_up as _normalize_catch_up, normalize_wrap_response
 from cron.jobs_model_pin import _main_model_pin
 from cron.jobs_normalize import (
-    _normalize_base_url, _normalize_context_from, _normalize_failure_deliver, _normalize_job_optional_text,
+    _normalize_base_url, _normalize_context_from, _normalize_enabled_toolsets, _normalize_failure_deliver,
+    _normalize_job_optional_text, drop_default_mark_on_tool_edit,
 )
 from cron import jobs_time
 from cron.scheduler_ownership import _claim_owner_is_dead
@@ -1691,17 +1692,6 @@ def _normalize_workdir(workdir: Optional[str]) -> Optional[str]:
     return str(resolved)
 
 
-def _normalize_enabled_toolsets(value: Any) -> Optional[list[str]]:
-    """Per-job toolset allowlist. An explicitly-set EMPTY list means 'nothing allowed' and must
-    persist as [] — normalizing it to None would read back as 'no restriction' (#82010). Absent
-    or None stays None (the unrestricted default); a non-list raises before anything is stored."""
-    if value is None:
-        return None
-    if not isinstance(value, list):
-        raise ValueError("enabled_toolsets must be a list of toolset names (or [] for none).")
-    return [str(j).strip() for j in value if str(j).strip()]
-
-
 def _normalize_reasoning_effort(value: Any) -> Optional[str]:
     """Spelling-only validation via the shared parser (cron knob never stricter/looser than
     config.yaml); model capability is deliberately NOT checked (model unknowable at create time,
@@ -2110,6 +2100,7 @@ def merge_job_update(job: dict[str, Any], updates: dict[str, Any]) -> dict[str, 
     _normalize_job_updates(job, updates)
     _apply_pin_update(job, updates)
     updated = _apply_skill_fields({**job, **updates})
+    drop_default_mark_on_tool_edit(job, updated)
     _reject_terminal_activation(job, updated, job_id)
     # Re-check on the MERGED record; scoped to changed fields so legacy records keep loading.
     if {"monitor_script", "monitor_url", "no_agent", "script"}.intersection(updates):

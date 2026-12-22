@@ -299,6 +299,8 @@ async def tracked_write(authority, write, then=None, *, ordered=False, after=Non
 
 
 def start_turn_worker(runner, worker, agent_holder, run_sync):
+    from gateway.session_ingress import note_claim_worker
+    note_claim_worker(worker)  # the claim's returned mark waits for this worker's worker_done
     authority = track_turn_worker(runner, worker, agent_holder)
     worker.executor_task = asyncio.ensure_future(runner._run_in_executor_with_context(run_sync))
     if authority is not None:

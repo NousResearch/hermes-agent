@@ -12,9 +12,11 @@ import pytest
 from acp_adapter import edit_approval
 from agent import session_worktrees, tool_dispatch_helpers, tool_executor
 from agent.file_safety import names_network_share, names_other_share
+from agent.subagents import resumable
 from agent.subdirectory_hints import SubdirectoryHintTracker
 from agent.turn_explainers import TurnExplainersMixin
 from terminal_backends.workspace_paths import network_share_error
+from tests.tools.test_delegate_resumable_pins import _parent, _run
 from tools import results, terminal_tool
 from tools.builtin.files import tool as file_tools
 from tools.builtin.files.models import SearchMatch, SearchResult
@@ -84,6 +86,15 @@ def looked_up(monkeypatch):
         return real_realpath(path, **kwargs)
 
     monkeypatch.setattr(os.path, "realpath", realpath)
+    real_isdir = os.path.isdir  # its own system call on Windows, past the ``os.stat`` watched above
+
+    def isdir(path):
+        if "files.example" in str(path):
+            seen.append(("isdir", path))
+            return False
+        return real_isdir(path)
+
+    monkeypatch.setattr(os.path, "isdir", isdir)
     return seen
 
 
@@ -194,6 +205,25 @@ def test_terminal_result_compares_sandbox_folders_as_text(looked_up, backend, be
         workdir=None, command_cwd=before, approval_note=None))
     assert out.get("cwd") == ("//files.example/team" if before == "/root" else None)
     assert looked_up == []
+
+
+@pytest.mark.parametrize("backend,windows", [("docker", True), ("ssh", True), ("local", True), ("docker", False)])
+def test_delegated_child_in_a_share_like_sandbox_folder(monkeypatch, tmp_path, looked_up, backend, windows):
+    """Start, move and stop of its saved state, which keeps the last folder that is not a share."""
+    monkeypatch.setenv("TERMINAL_ENV", backend)
+    monkeypatch.setitem(resumable._child_cwd.__kwdefaults__, "windows", windows)
+    parent = _parent()
+    run = _run(parent, "kid")
+    terminal_tool.record_session_cwd(run.child_task_id, str(tmp_path))
+    resumable.record_start(run)
+    terminal_tool.record_session_cwd(run.child_task_id, "//files.example/team")
+    resumable.checkpoint(run)
+    resumable.record_stop(run, {"status": "interrupted"})
+    saved = resumable._write(resumable._db_path_for(parent), lambda ledger: resumable._row(ledger, "kid"))
+    if backend == "local" or not windows:  # as before
+        assert looked_up and saved["cwd"] == "//files.example/team"
+    else:
+        assert looked_up == [] and saved["cwd"] == os.path.realpath(tmp_path)
 
 
 @pytest.mark.platforms("windows")

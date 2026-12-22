@@ -3605,6 +3605,7 @@
     "redesign.cloudMachines.errors.org_not_found",
     "redesign.cloudMachines.errors.org_selection_required",
     "redesign.cloudMachines.errors.owner_left_team",
+    "redesign.cloudMachines.errors.plan_required",
     "redesign.cloudMachines.errors.portal_error",
     "redesign.cloudMachines.errors.portal_signin_required",
     "redesign.cloudMachines.errors.portal_unreachable",

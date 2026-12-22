@@ -450,7 +450,9 @@ function rewriteFilesystemImagesInLine(line: string): string {
 }
 
 function rewriteFilesystemImages(text: string): string {
-  if (!text.includes('![') || !text.includes('](')) {
+  // Remote images need no bracket index. Match a superset of the local prefixes
+  // here, including padded and angle-bracket destinations. The parser validates them.
+  if (!text.includes('![') || !/\]\([ \t]*<?(?:[/~]|file:|[a-z]:)/i.test(text)) {
     return text
   }
 
@@ -1198,6 +1200,11 @@ function normalizeDisplayMathForMarkdown(text: string): string {
 }
 
 function normalizeProseMath(text: string): string {
+  // No dollar math or currency, LaTeX delimiters, or [/math] and [/inline] tags.
+  if (!text.includes('$') && !text.includes('\\') && !text.includes('[/')) {
+    return text
+  }
+
   // remark-math requires multiline display delimiters on their own lines.
   // Normalize those locally before the dependency handles inline forms;
   // its compact `$$body$$` rewrite makes the first equation line metadata

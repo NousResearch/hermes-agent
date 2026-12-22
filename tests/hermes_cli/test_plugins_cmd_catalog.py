@@ -270,13 +270,19 @@ def test_pinned_url_install_of_a_catalog_entrys_own_source_is_that_entry(world):
     # An install made before this was recorded is adopted the first time its provenance is read.
     pc._update_install_record("cat-plugin", lambda r: {k: v for k, v in r.items() if k != "catalog"})
     (target / cat.CATALOG_SIDECAR).unlink()
+    from hermes_cli import plugins_updates
+    checks = plugins_updates.run_checks(pc._plugins_dir(), include_pip=False, fetch=str, ls_remote=str)
+    assert [r.klass for r in checks if r.name == "cat-plugin"] == ["catalog"]  # read-only check, before adoption
     assert cat.read_catalog_sidecar(target)["catalog_name"] == "cat-plugin"
     state = cat.installed_catalog_state({"cat-plugin": {"dir": str(target), "runtime_status": None}})
     assert state["entries"][0]["installed"] is True and state["entries"][0]["update_available"] is True
     assert pc._read_install_metadata()["cat-plugin"]["catalog"]["pin"] == ""
-    # A record replaced after it was read (a reinstall racing the lookup) never gets that identity.
+    # A record replaced after it was read (a reinstall racing the lookup) never gets that identity,
+    # and a record that already carries a block is never rewritten by a stale migration.
     stale = {**pc._read_install_metadata()["cat-plugin"], "revision": "0" * 40}
     assert cat._write_catalog_block(target, stale, {"name": "other"}) is None
+    same = {k: v for k, v in pc._read_install_metadata()["cat-plugin"].items() if k != "catalog"}
+    assert cat._write_catalog_block(target, same, {"name": "other"}) is None
     assert pc._read_install_metadata()["cat-plugin"]["catalog"]["name"] == "cat-plugin"
 
 

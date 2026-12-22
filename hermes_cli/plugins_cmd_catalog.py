@@ -119,7 +119,9 @@ def _write_catalog_block(plugin_dir: Path, record: dict, block: dict) -> Optiona
     def migrate(current: Optional[dict]) -> Optional[dict]:
         # The record read before the catalog lookup may have been replaced since (a reinstall):
         # never graft this identity onto a different source or revision.
-        if current is None or any(current.get(k) != record.get(k) for k in ("source", "revision", "pinned")):
+        # A record that already carries a catalog block (a fresh install) is never overwritten either.
+        if (current is None or isinstance(current.get("catalog"), dict)
+                or any(current.get(k) != record.get(k) for k in ("source", "revision", "pinned"))):
             return current
         written.append(block)
         migrated = dict(current)
@@ -169,6 +171,17 @@ def same_source_catalog(source: str) -> Optional[dict]:
     return {"name": entry.name, "repo": entry.repo, "tier": entry.tier, "pin": entry.sha} if entry else None
 
 
+def recorded_catalog_name(row: dict) -> Optional[str]:
+    """Catalog entry name of one raw install record, without writing it: its catalog block, the PM-era
+    top-level field, or (a pinned clone recorded before installs linked it) the same-source entry."""
+    block = row.get("catalog")
+    name = (block.get("name") if isinstance(block, dict) else None) or row.get("catalog_name")
+    source = str(row.get("source") or "")
+    if name or row.get("pinned") is not True or not source:
+        return name
+    return (same_source_catalog(source) or {}).get("name")
+
+
 def catalog_for_install(catalog: Optional[dict], source: str, *, pinned: bool) -> Optional[dict]:
     """The catalog block an install records: the entry it was installed through, else (for a pinned clone)
     the entry whose own repo + subdirectory it cloned, so the Marketplace card, `check-updates` and
@@ -182,8 +195,8 @@ def _adopt_handoff_install(plugin_dir: Path, record: dict) -> Optional[dict]:
     """A URL install is adopted as the catalog entry it came from: the entry that superseded an archived
     handoff repo, or the entry whose repo + subdirectory a pinned install was cloned from (``install
     <repo>#<subdir> --ref X`` and ``install <name>`` are the same plugin, so the Marketplace card must
-    show it installed; an unpinned clone keeps its own git-pull updates). Off the reviewed pin, ``pin``
-    stays empty so ``update`` offers the reviewed sha."""
+    show it installed; an unpinned clone keeps its own git-pull updates). ``pin`` stays empty, as the
+    installer records it for such a clone."""
     source = str(record.get("source") or "")
     sha = str(record.get("revision") or "").lower()
     handoff = _HANDOFF_REPOS.get(_normalize_repo(source.split("#", 1)[0]))
@@ -196,7 +209,8 @@ def _adopt_handoff_install(plugin_dir: Path, record: dict) -> Optional[dict]:
         same = same_source_catalog(source) if source and sha and record.get("pinned") is True else None
         if same is None:
             return None
-        block = {"name": same["name"], "tier": same["tier"], "pin": sha if at_catalog_pin({"sha": sha}, same["pin"]) else ""}
+        # ``pin`` empty, as `install` records it: a --ref clone is not a reviewed install, even at the pin's sha.
+        block = {"name": same["name"], "tier": same["tier"], "pin": ""}
     return _write_catalog_block(plugin_dir, record, {**block, "repo": source.split("#", 1)[0], "sha": sha})
 
 

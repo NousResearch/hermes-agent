@@ -162,7 +162,8 @@ def check_provenanced(
     row = prov.row or {}
     catalog_value = row.get("catalog")
     catalog: dict = catalog_value if isinstance(catalog_value, dict) else {}
-    catalog_name = catalog.get("name") or row.get("catalog_name")
+    from hermes_cli.plugins_cmd_catalog import recorded_catalog_name
+    catalog_name = recorded_catalog_name(row)
     if catalog_name:
         from hermes_cli.plugin_catalog import find_removed, get_live_catalog_entry
 

@@ -895,7 +895,10 @@ describe('useSessionTileDelegate resumeTile', () => {
     setSessions([row({ id: 'stored-cold', profile: 'default' })])
     $sessionTiles.set([{ runtimeId: 'runtime-cold', storedSessionId: 'stored-cold' }])
     markTranscriptReleased('runtime-cold')
-    vi.mocked(requestGatewayForProfile).mockResolvedValueOnce({ session_id: 'runtime-cold' } as never)
+    vi.mocked(requestGatewayForProfile).mockResolvedValueOnce({
+      messages: [{ id: 'early', content: 'early', role: 'user' }],
+      session_id: 'runtime-cold'
+    } as never)
     let markedAtPublish: boolean | undefined
 
     renderTile(vi.fn(), {
@@ -906,6 +909,13 @@ describe('useSessionTileDelegate resumeTile', () => {
 
     await sessionTileDelegate()!.resumeTile('stored-cold')
     expect(markedAtPublish).toBe(false)
+
+    // A resume that recovers no history (REST timed out, messages omitted) keeps the mark.
+    markTranscriptReleased('runtime-cold')
+    vi.mocked(getLatestSessionMessages).mockRejectedValueOnce(new Error('timeout after 30000ms'))
+    vi.mocked(requestGatewayForProfile).mockResolvedValueOnce({ session_id: 'runtime-cold' } as never)
+    await sessionTileDelegate()!.resumeTile('stored-cold')
+    expect($releasedTranscripts.get().has('runtime-cold')).toBe(true)
     clearTranscriptReleased('runtime-cold')
     $sessionTiles.set([])
   })

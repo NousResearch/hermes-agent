@@ -1133,7 +1133,7 @@ def drain_truncation_warnings() -> list:
 # per profile × platform), so the old cap of 8 could thrash on a gateway multiplexing default + several bots
 # (each miss = full os.walk manifest rebuild). ~32 costs low single-digit MB worst case.
 _SKILLS_PROMPT_CACHE_MAX = 32
-# key -> (index, app_gated, ((environment tag, verdict), ...)) over every tier's rows
+# key -> (index, app_gated, ((environment tags, verdict), ...)) over every tier's rows
 _SKILLS_PROMPT_CACHE: OrderedDict[tuple, tuple[str, bool, tuple]] = OrderedDict()
 _SKILLS_PROMPT_CACHE_LOCK = threading.Lock()
 # One launch profile, one cold scan. Consume each header at most once; never retain skill bodies.
@@ -1314,8 +1314,8 @@ def _parse_skill_file(skill_file: Path, prepared: Optional[tuple[bytes, dict]] =
             frontmatter = prepared[1]
         else:
             frontmatter, _ = parse_frontmatter(raw)
-        # Host-platform / runtime-environment gates are offer-time only; explicit loads bypass them.
-        if not skill_matches_platform(frontmatter) or not skill_matches_environment(frontmatter) or not skill_matches_apps(frontmatter):
+        # The index checks environments after collecting all tiers, using one verdict per condition.
+        if not skill_matches_platform(frontmatter) or not skill_matches_apps(frontmatter):
             return False, frontmatter, extract_skill_description(frontmatter)
         return True, frontmatter, extract_skill_description(frontmatter)
     except Exception as e:
@@ -1571,7 +1571,7 @@ def _build_skills_system_prompt_inner(
         cached = _SKILLS_PROMPT_CACHE.get(cache_key)
     # Detectors run outside the lock (the kanban one reads config).
     if cached is not None and not cached[1] and all(
-            skill_matches_environment({"environments": [tag]}) == verdict for tag, verdict in cached[2]):
+            skill_matches_environment({"environments": list(tags)}) == verdict for tags, verdict in cached[2]):
         with _SKILLS_PROMPT_CACHE_LOCK:
             if cache_key in _SKILLS_PROMPT_CACHE:
                 _SKILLS_PROMPT_CACHE.move_to_end(cache_key)
@@ -1588,7 +1588,6 @@ def _build_skills_system_prompt_inner(
     if snapshot is not None:
         # Platforms, runtime environments and app presence change without SKILL.md changing: re-evaluate all three.
         candidates = [(entry, skill_matches_platform_list(entry.get("platforms") or [])
-                       and skill_matches_environment({"environments": entry.get("environments") or []})
                        and skill_matches_apps({"requires_apps": entry.get("requires_apps") or []}))
                       for entry in snapshot.get("skills", []) if isinstance(entry, dict)]
     else:
@@ -1607,9 +1606,21 @@ def _build_skills_system_prompt_inner(
     rows += [({**entry, "tier": TIER_LOCAL, "root": skills_dir}, ok) for entry, ok in candidates]
     for tier, root in ((t, d) for t, d in extra_roots if t != TIER_PROJECT and d.exists()):
         rows += _scan_extra_root(root, iter_skill_index_files(root, "SKILL.md"), tier, "Error reading external skill %s: %s")
+    # Store exactly the answers used to render this index. A second check after rendering
+    # could associate an old view with a new context and keep returning it indefinitely.
+    verdicts: dict[tuple[str, ...], bool] = {}
+
+    def matches_environment(entry: dict) -> bool:
+        tags = tuple(entry.get("environments") or ())
+        if not tags:
+            return True
+        if tags not in verdicts:
+            verdicts[tags] = skill_matches_environment({"environments": list(tags)})
+        return verdicts[tags]
+
     resolved = resolve_skill_catalog([
         {**entry, "name": _entry_name(entry), "path": entry["root"] / entry["rel"],
-         "visible": ok and not hides(entry.get("skill_name") or "", entry.get("conditions") or {})}
+         "visible": ok and matches_environment(entry) and not hides(entry.get("skill_name") or "", entry.get("conditions") or {})}
         for entry, ok in rows])
     visible_entries = [e for e in resolved
                        if e["visible"] and e["status"] != "shadowed" and not is_disabled_entry(e, disabled)]
@@ -1634,10 +1645,8 @@ def _build_skills_system_prompt_inner(
     unloadable = sorted({e["name"] for e in visible_entries if not e["load_name"]})
     result = _render_skills_index(skills_by_category, compact_categories, available_tools, unloadable)
     app_gated = any(entry.get("requires_apps") for entry, _ in rows)
-    tags = {str(t).lower().strip() for entry, _ in rows for t in entry.get("environments") or []} - {""}
-    verdicts = tuple((tag, skill_matches_environment({"environments": [tag]})) for tag in sorted(tags))
     with _SKILLS_PROMPT_CACHE_LOCK:
-        _SKILLS_PROMPT_CACHE[cache_key] = (result, app_gated, verdicts)
+        _SKILLS_PROMPT_CACHE[cache_key] = (result, app_gated, tuple(verdicts.items()))
         _SKILLS_PROMPT_CACHE.move_to_end(cache_key)
         while len(_SKILLS_PROMPT_CACHE) > _SKILLS_PROMPT_CACHE_MAX:
             _SKILLS_PROMPT_CACHE.popitem(last=False)

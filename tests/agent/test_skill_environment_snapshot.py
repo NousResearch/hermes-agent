@@ -18,6 +18,23 @@ def _write_skill(root, name, extra=""):
     skill.write_text(f"---\nname: {name}\ndescription: {name} instructions.\n{extra}---\nBody.\n", encoding="utf-8")
 
 
+def test_cache_records_the_verdict_used_to_render(tmp_path, monkeypatch):
+    pb, skills, active = _setup(tmp_path, monkeypatch, "kanban")
+    _write_skill(skills, "kanban-guide", "environments: [kanban]\n")
+    render = pb._render_skills_index
+
+    def flip_during_render(*args):
+        active["kanban"] = True
+        return render(*args)
+
+    monkeypatch.setattr(pb, "_render_skills_index", flip_during_render)
+    try:
+        assert "kanban-guide: " not in pb._build_skills_system_prompt_inner(skills, [], None, None, None)
+        assert "kanban-guide: " in pb._build_skills_system_prompt_inner(skills, [], None, None, None)
+    finally:
+        pb.clear_skills_system_prompt_cache(clear_snapshot=True)
+
+
 def _setup(tmp_path, monkeypatch, tag):
     from agent import prompt_builder as pb
 

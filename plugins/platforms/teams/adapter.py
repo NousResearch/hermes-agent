@@ -61,6 +61,7 @@ MessageActivity: Any = None
 ConversationReference: Any = None
 TypingActivityInput: Any = None
 AdaptiveCardInvokeActivity: Any = None
+FileConsentInvokeActivity: Any = None
 AdaptiveCardActionCardResponse: Any = None
 AdaptiveCardActionMessageResponse: Any = None
 AdaptiveCardInvokeResponse: Any = None
@@ -71,6 +72,8 @@ HttpRouteHandler: Any = None
 AdaptiveCard: Any = None
 ExecuteAction: Any = None
 TextBlock: Any = None
+FileConsentCard: Any = None
+FileInfoCard: Any = None
 HttpMethod = str  # type: ignore[assignment,misc]
 
 from gateway.config import Platform, PlatformConfig
@@ -90,6 +93,9 @@ logger = logging.getLogger(__name__)
 
 _DEFAULT_PORT = 3978
 _MAX_BODY_BYTES = 1_048_576  # Bot Framework activities are JSON well under 1 MiB
+# Ceiling for consent-flow uploads (single-session OneDrive PUT) — far above any Hermes deliverable.
+_MAX_CONSENT_UPLOAD_BYTES = 100 * 1_048_576
+_GLOBAL_PENDING_FILE_UPLOADS: dict[str, dict] = {}
 # ``None`` host → aiohttp binds IPv4 + IPv6 ("0.0.0.0" was unreachable on IPv6-only
 # networks such as Fly.io 6PN). Pin via TEAMS_HOST or extra.host.
 _DEFAULT_HOST = None
@@ -104,6 +110,22 @@ _ALLOWED_TEAMS_SERVICE_HOSTS = frozenset({"smba.trafficmanager.net", "smba.infra
 _TEAMS_CONV_ID_RE = re.compile(r"^[A-Za-z0-9:@\-_.]+$")
 _BF_TOKEN_SCOPE = "https://api.botframework.com/.default"
 _TEAMS_SDK_URLS = (_DEFAULT_TEAMS_SERVICE_URL, _BF_TOKEN_SCOPE, "https://login.microsoftonline.com")  # NO_PROXY must bypass all
+
+
+def _acquire_cert_bf_token_sync(tenant_id: str, client_id: str, client_secret: str) -> dict:
+    import msal
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes
+    parts = client_secret[5:].split(":", 1)
+    cert_bytes = open(parts[0], "rb").read()
+    key_str = open(parts[1], "r").read()
+    thumb = x509.load_pem_x509_certificate(cert_bytes).fingerprint(hashes.SHA1()).hex().upper()  # noqa: S303 -- Azure AD x5t certificate thumbprint is SHA-1 by Microsoft identity specification
+    app = msal.ConfidentialClientApplication(
+        client_id,
+        authority=f"https://login.microsoftonline.com/{tenant_id}",
+        client_credential={"private_key": key_str, "thumbprint": thumb, "public_certificate": cert_bytes.decode("utf-8")},
+    )
+    return app.acquire_token_for_client(scopes=[_BF_TOKEN_SCOPE])
 
 
 def _bf_token_request(tenant_id: str, client_id: str, client_secret: str) -> tuple[str, dict]:
@@ -468,7 +490,9 @@ _SDK_IMPORTS = {
     "microsoft_teams.api": ("MessageActivity", "ConversationReference"),
     "microsoft_teams.api.activities.typing": ("TypingActivityInput",),
     "microsoft_teams.api.activities.invoke.adaptive_card": ("AdaptiveCardInvokeActivity",),
+    "microsoft_teams.api.activities.invoke.file_consent": ("FileConsentInvokeActivity",),
     "microsoft_teams.api.models.adaptive_card": ("AdaptiveCardActionCardResponse", "AdaptiveCardActionMessageResponse"),
+    "microsoft_teams.api.models.file": ("FileConsentCard", "FileInfoCard"),
     "microsoft_teams.api.models.invoke_response": ("InvokeResponse", "AdaptiveCardInvokeResponse"),
     "microsoft_teams.apps.http.adapter": ("HttpMethod", "HttpRequest", "HttpResponse", "HttpRouteHandler"),
     "microsoft_teams.cards": ("AdaptiveCard", "ExecuteAction", "TextBlock")}
@@ -591,6 +615,9 @@ class TeamsAdapter(BasePlatformAdapter):
         # prompt id → (command preview, reason) for the resolved card; button data carries only the id,
         # because a copy per button can push a long non-ASCII command past Teams' ~28 KB card cap.
         self._approval_previews: dict[str, tuple[str, str]] = {}
+        # consent key → {path, size, chat_id, ts}: server-side registry so the accept invoke never
+        # trusts a client-supplied path — acceptContext carries only the unguessable key.
+        self._pending_file_uploads: dict[str, dict] = {}
 
     @staticmethod
     def _parse_require_mention(config) -> bool:
@@ -641,6 +668,10 @@ class TeamsAdapter(BasePlatformAdapter):
             ) -> InvokeResponse[AdaptiveCardActionMessageResponse]:
                 return await self._on_card_action(ctx)
 
+            @self._app.on_file_consent
+            async def _handle_file_consent(ctx: ActivityContext[FileConsentInvokeActivity]) -> None:
+                await self._on_file_consent(ctx)
+
             self._wire_plugin_handlers(self._app)
             await self._app.initialize()
             _offload_webhook_validation(self._app, bridge)
@@ -671,7 +702,11 @@ class TeamsAdapter(BasePlatformAdapter):
         """Bot Framework bearer token (client credentials), cached until ~5 min before expiry; connector
         attachments are NOT pre-authenticated, unlike SharePoint downloadUrls. The lock is created lazily
         because ``asyncio.Lock()`` in __init__ may bind the wrong loop."""
-        from hermes_time import deadline_clock
+        try:
+            from hermes_time import deadline_clock
+        except ImportError:
+            import time as _time
+            deadline_clock = _time.monotonic
         import httpx
         if self._bf_token_lock is None:
             self._bf_token_lock = asyncio.Lock()
@@ -681,13 +716,17 @@ class TeamsAdapter(BasePlatformAdapter):
                 return cached[0]
             if not (self._client_id and self._client_secret and self._tenant_id):
                 raise ValueError("Missing TEAMS_CLIENT_ID/SECRET/TENANT_ID for attachment auth")
-            token_url, token_form = _bf_token_request(self._tenant_id, self._client_id, self._client_secret)
-            # expires_in counts from the request, so a suspend mid-request spends the lifetime.
             started = deadline_clock()
-            async with httpx.AsyncClient(timeout=15.0) as client:
-                resp = await client.post(token_url, data=token_form)
-                resp.raise_for_status()
-                payload = resp.json()
+            if str(self._client_secret).startswith("CERT:"):
+                payload = await asyncio.to_thread(_acquire_cert_bf_token_sync, self._tenant_id, self._client_id, self._client_secret)
+                if "access_token" not in payload:
+                    raise ValueError(f"MSAL certificate token acquisition failed: {payload.get('error_description') or payload}")
+            else:
+                token_url, token_form = _bf_token_request(self._tenant_id, self._client_id, self._client_secret)
+                async with httpx.AsyncClient(timeout=15.0) as client:
+                    resp = await client.post(token_url, data=token_form)
+                    resp.raise_for_status()
+                    payload = resp.json()
             expires_at = started + float(payload.get("expires_in", 3600) or 3600)
             if deadline_clock() >= expires_at:
                 raise ValueError("Bot Framework token expired while it was being requested")
@@ -697,7 +736,10 @@ class TeamsAdapter(BasePlatformAdapter):
     async def _fetch_attachment_bytes(self, url: str, timeout: float = 30.0) -> bytes:
         """Download attachment bytes with SSRF protection. Connector URLs get the bot's bearer token;
         redirects and body size go through the shared guards (as the cache_*_from_url helpers)."""
-        from utils.url_safety import create_ssrf_safe_async_client, is_safe_url
+        try:
+            from utils.url_safety import create_ssrf_safe_async_client, is_safe_url
+        except Exception:
+            from tools.url_safety import create_ssrf_safe_async_client, is_safe_url
         from gateway.platforms.base import ssrf_redirect_guard, read_httpx_body_with_limit
         if not is_safe_url(url):
             raise ValueError("Blocked unsafe attachment URL (SSRF protection)")
@@ -836,14 +878,19 @@ class TeamsAdapter(BasePlatformAdapter):
         return await self._send_via_conv_ref(chat_id, MessageActivityInput().add_card(card), card)
 
     async def _send_via_conv_ref(self, chat_id: str, activity: Any, fallback: Any) -> Any:
-        """Send ``activity`` through the cached ConversationReference, else ``App.send(fallback)``."""
+        """Send ``activity`` through the cached ConversationReference, else ``App.send(fallback)``.
+
+        ``App.activity_sender`` was removed from the SDK (2.1.1's ``send_or_update_activity``:
+        "the same routing rules as the removed ActivitySender"), so with a cached reference the
+        send routes through ``App.send`` carrying the conversation's own service_url."""
         if self._app is None:
             raise RuntimeError("Teams app not initialized")
         conv_ref = self._conv_refs.get(chat_id)
-        if conv_ref:
+        service_url = getattr(conv_ref, "service_url", None)
+        if conv_ref and hasattr(self._app, "activity_sender"):
             result = await self._app.activity_sender.send(activity, conv_ref)
         else:
-            result = await self._app.send(chat_id, fallback)
+            result = await self._app.send(chat_id, fallback, service_url=service_url)
         self._remember_sent(result)
         return result
 
@@ -985,24 +1032,20 @@ class TeamsAdapter(BasePlatformAdapter):
         self, chat_id: str, source: str, default_mime: str, caption: Optional[str] = None, media_label: str = "media"
     ) -> SendResult:
         """Send any media file/URL as a Teams attachment (shared by send_image/video/voice/document).
-        Remote ``http(s)://`` URLs are attached by reference; local paths (optional ``file://`` prefix)
-        are base64-encoded into a data URI. MIME is guessed from the path, else ``default_mime``."""
+        Remote ``http(s)://`` URLs are attached by reference. Local files go through the interactive
+        file-consent flow: the v3 connector rejects base64 data-URI attachments with ``Unknown
+        attachment type``, so consent + a OneDrive upload session is the only native transport for
+        bot→user file delivery in personal chats. MIME is guessed from the path, else ``default_mime``."""
         if not self._app:
             return SendResult(success=False, error="Teams app not initialized")
+        if not source.startswith(("http://", "https://")):
+            return await self._send_file_consent(chat_id, source, caption, media_label)
         try:
-            import base64
             import mimetypes
             from microsoft_teams.api import Attachment, MessageActivityInput
 
-            if source.startswith(("http://", "https://")):
-                content_url = source
-                mime_type = mimetypes.guess_type(source.split("?")[0])[0] or default_mime
-            else:
-                path = source.removeprefix("file://")
-                mime_type = mimetypes.guess_type(path)[0] or default_mime
-                data = await asyncio.to_thread(Path(path).read_bytes)
-                content_url = f"data:{mime_type};base64,{base64.b64encode(data).decode()}"
-            activity = MessageActivityInput().add_attachments(Attachment(content_type=mime_type, content_url=content_url))
+            mime_type = mimetypes.guess_type(source.split("?")[0])[0] or default_mime
+            activity = MessageActivityInput().add_attachments(Attachment(content_type=mime_type, content_url=source))
             if caption:
                 activity = activity.add_text(caption)
             result = await self._send_via_conv_ref(chat_id, activity, activity)
@@ -1010,6 +1053,203 @@ class TeamsAdapter(BasePlatformAdapter):
         except Exception as e:
             logger.error("[teams] send_%s failed: %s", media_label, (shown := describe_proxy_error(e, env_proxy_for_redaction(*_TEAMS_SDK_URLS))) or e, exc_info=not shown)
             return SendResult(success=False, error=shown or str(e), retryable=True)
+
+    def _prune_pending_file_uploads(self) -> None:
+        """Drop stale (1h) or overflow (>50) pending consent uploads — bounded memory."""
+        now = monotonic()
+        for key in [k for k, v in self._pending_file_uploads.items() if now - v.get("ts", now) > 3600]:
+            self._pending_file_uploads.pop(key, None)
+        while len(self._pending_file_uploads) > 50:
+            self._pending_file_uploads.pop(next(iter(self._pending_file_uploads)))
+
+    async def _send_file_consent(self, chat_id: str, source: str, caption: Optional[str], media_label: str) -> SendResult:
+        """Post a Teams file-consent card for a local file. The user's Accept hands the bot a OneDrive
+        upload session (``fileConsent/invoke``); ``_on_file_consent`` then PUTs the bytes and surfaces
+        the file in the chat via a file.info card."""
+        from microsoft_teams.api import Attachment, MessageActivityInput
+
+        path = Path(source.removeprefix("file://"))
+        try:
+            size = (await asyncio.to_thread(path.stat)).st_size
+        except OSError as e:
+            return SendResult(success=False, error=f"file not readable: {e}")
+        if size > _MAX_CONSENT_UPLOAD_BYTES:
+            return SendResult(success=False, error=f"file too large for Teams upload ({size:,} bytes)")
+        self._prune_pending_file_uploads()
+        key = uuid.uuid4().hex
+        self._pending_file_uploads[key] = {"path": str(path), "size": size, "chat_id": chat_id, "ts": monotonic()}
+        logger.info("[teams DEBUG] _send_file_consent registered key=%s, path=%s, size=%d, chat_id=%s, total_pending=%d", key, path, size, chat_id, len(self._pending_file_uploads))
+        try:
+            consent = Attachment(
+                content_type="application/vnd.microsoft.teams.card.file.consent",
+                content=FileConsentCard(
+                    description=caption or f"Upload {path.name} ({size:,} bytes) to this chat",
+                    size_in_bytes=size,
+                    accept_context={"k": key},
+                    decline_context={"k": key},
+                ),
+                name=path.name,
+            )
+            activity = MessageActivityInput().add_attachments(consent)
+            result = await self._send_via_conv_ref(chat_id, activity, activity)
+            return SendResult(success=True, message_id=getattr(result, "id", None))
+        except Exception as e:
+            self._pending_file_uploads.pop(key, None)
+            logger.error("[teams] send_%s (file consent) failed: %s", media_label,
+                         (shown := describe_proxy_error(e, env_proxy_for_redaction(*_TEAMS_SDK_URLS))) or e, exc_info=not shown)
+            return SendResult(success=False, error=shown or str(e), retryable=True)
+
+    async def _on_file_consent(self, ctx: Any) -> None:
+        """``fileConsent/invoke``: the user acted on a consent card. Accept → upload the pending file
+        to the OneDrive session and post a file.info card so it lands in the chat; decline → drop.
+        The registry key (never a client payload) selects the file, the accept must come from the
+        same conversation the card was posted to, and the clicker passes the same default-deny gate
+        as approval clicks."""
+        from microsoft_teams.api import Attachment, MessageActivityInput
+
+        activity = ctx.activity
+        value = getattr(activity, "value", None)
+        action = getattr(value, "action", None)
+        action_str = str(getattr(action, "value", action)).lower()
+        context = getattr(value, "context", None)
+        import json as _json
+        if isinstance(context, str):
+            try:
+                context = _json.loads(context)
+            except Exception:
+                pass
+        key = None
+        if isinstance(context, dict):
+            key = context.get("k")
+        elif isinstance(context, str):
+            key = context
+        elif hasattr(context, "k"):
+            key = context.k
+
+        conv_id = getattr(getattr(activity, "conversation", None), "id", None)
+        logger.info("[teams DEBUG] _on_file_consent: action=%r (%s), raw_context=%r, parsed_key=%r, available_keys=%r, conv_id=%r",
+                    action, action_str, context, key, list(self._pending_file_uploads.keys()), conv_id)
+
+        pending = self._pending_file_uploads.pop(key, None) if key else None
+        if self._card_action_denied(getattr(activity, "from_", None)):
+            self._pending_file_uploads.pop(key, None)
+            logger.warning("[teams] file consent from unauthorized sender ignored")
+            return
+        if action_str in ("decline", "action.decline"):
+            self._pending_file_uploads.pop(key, None)
+            logger.info("[teams] file upload declined by user (key=%s)", key)
+            return
+        if action_str not in ("accept", "action.accept") or not pending or conv_id != pending.get("chat_id"):
+            if conv_id != (pending or {}).get("chat_id"):
+                self._pending_file_uploads.pop(key, None)
+            logger.warning("[teams] file consent ignored: action=%r, known key=%s, conversation match=%s",
+                           action, bool(pending), conv_id == (pending or {}).get("chat_id"))
+            return
+        upload_info = getattr(value, "upload_info", None)
+        upload_url = getattr(upload_info, "upload_url", None)
+        if not upload_url or not str(upload_url).startswith("https://"):
+            logger.warning("[teams] file consent missing https upload_url (key=%s)", key)
+            return
+        try:
+            from utils.url_safety import is_safe_url
+        except Exception:
+            try:
+                from tools.url_safety import is_safe_url
+            except Exception:
+                def is_safe_url(url: str) -> bool:
+                    return str(url).startswith("https://")
+        if not is_safe_url(str(upload_url)):
+            logger.warning("[teams] file consent upload_url rejected by the SSRF guard (key=%s)", key)
+            return
+        try:
+            data = await asyncio.to_thread(Path(pending["path"]).read_bytes)
+        except OSError as e:
+            logger.error("[teams] pending file unreadable: %s", e)
+            return
+        if len(data) > _MAX_CONSENT_UPLOAD_BYTES:
+            logger.error("[teams] pending file grew past the upload ceiling: %s", pending["path"])
+            return
+        import aiohttp as _aiohttp
+        uploaded = False
+        upload_item: dict = {}
+        last_err = ""
+        attempt = 0
+        for attempt in (1, 2, 3):
+            try:
+                async with _aiohttp.ClientSession(trust_env=gateway_trust_env()) as session:
+                    async with session.put(
+                        str(upload_url), data=data,
+                        headers={"Content-Type": "application/octet-stream",
+                                 # OneDrive upload sessions require byte-range framing even for a single PUT.
+                                 "Content-Range": f"bytes 0-{len(data) - 1}/{len(data)}"},
+                        timeout=_aiohttp.ClientTimeout(total=300.0),
+                    ) as r:
+                        if r.status < 400:
+                            try:
+                                upload_item = await r.json()
+                            except (ValueError, _aiohttp.ClientError) as e:
+                                # The item id is only a fallback for uniqueId — the upload itself
+                                # succeeded, so the flow continues.
+                                logger.debug("[teams] upload response was not JSON: %s", e)
+                            uploaded = True
+                            break
+                        last_err = f"({r.status}) {(await r.text())[:300]}"
+                        # The session minted at accept-time can 404 for a beat before it is live;
+                        # 409/429/5xx are also worth one more attempt. Other 4xx are final.
+                        if r.status not in (404, 409, 429) and r.status < 500:
+                            break
+            except (OSError, _aiohttp.ClientError, TimeoutError) as e:
+                last_err = f"exception: {e}"
+            if attempt < 3:
+                await asyncio.sleep(2 * attempt)
+        if not uploaded:
+            logger.error("[teams] OneDrive upload failed after %d attempt(s): %s", attempt, last_err)
+            return
+        try:
+            file_type = getattr(upload_info, "file_type", None) or Path(pending["path"]).suffix.lstrip(".")
+            # Completion card matching Microsoft's file-bot sample exactly: the attachment carries
+            # contentUrl (the file link) — without it Teams cannot convert the card to a chiclet —
+            # plus name and content{uniqueId, fileType} from uploadInfo. No etag.
+            unique_id = getattr(upload_info, "unique_id", None) \
+                or (upload_item.get("id") if isinstance(upload_item, dict) else None)
+            card = Attachment(
+                content_type="application/vnd.microsoft.teams.card.file.info",
+                content_url=getattr(upload_info, "content_url", None),
+                name=getattr(upload_info, "name", None) or Path(pending["path"]).name,
+                content=FileInfoCard(unique_id=unique_id, file_type=file_type),
+            )
+            msg_input = MessageActivityInput().add_attachments(card)
+            # POST straight to the connector so a rejection is fully visible (the SDK's send path
+            # raises before its error body can be read). Same service-URL allowlist and
+            # conversation-id charset guard as _standalone_send.
+            service_url = _validate_teams_service_url(
+                getattr(self._conv_refs.get(pending["chat_id"]), "service_url", None) or getattr(activity, "service_url", None) or _DEFAULT_TEAMS_SERVICE_URL)
+            if service_url is None or not _TEAMS_CONV_ID_RE.match(pending["chat_id"] or ""):
+                logger.error("[teams] file.info card blocked: unsafe service URL or conversation id for chat %s",
+                             pending["chat_id"])
+                return
+            token = await self._get_botframework_token()
+            import httpx
+            async with httpx.AsyncClient(trust_env=gateway_trust_env(), timeout=30.0) as client:
+                resp = await client.post(
+                    f"{service_url}v3/conversations/{pending['chat_id']}/activities",
+                    headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+                    content=msg_input.model_dump_json(exclude_none=True),
+                )
+            if resp.status_code >= 400:
+                logger.error("[teams] file.info card rejected (%s): %s", resp.status_code, resp.text[:300])
+                return
+            sent_id = "?"
+            try:
+                sent_id = resp.json().get("id", "?")
+            except ValueError as e:
+                logger.debug("[teams] connector response was not JSON: %s", e)
+            self._pending_file_uploads.pop(key, None)
+            logger.info("[teams] file delivered to chat %s via consent flow (activity %s)", pending["chat_id"], sent_id)
+        except Exception as e:
+            # Best-effort completion boundary: the file is uploaded; a card failure must not lose
+            # the traceback that explains it.
+            logger.error("[teams] file.info card send failed: %s", e, exc_info=True)
 
     async def send_image(self, chat_id: str, image_url: str, caption: Optional[str] = None, reply_to: Optional[str] = None,
                          metadata: Optional[dict[str, Any]] = None) -> SendResult:

@@ -25,7 +25,7 @@ async def _drive_until(coro, done) -> None:
             await asyncio.wait({future}, timeout=0.05)
 
 
-@pytest.mark.parametrize("queued", [False, True])
+@pytest.mark.parametrize("queued", [False, True, "preparing"])
 def test_closing_turn_inside_run_agent_is_not_a_failure(monkeypatch, tmp_path, queued):
     entered, release, calls = threading.Event(), threading.Event(), []
 
@@ -55,6 +55,19 @@ def test_closing_turn_inside_run_agent_is_not_a_failure(monkeypatch, tmp_path, q
             session_id="sid", session_key=SESSION_KEY)
 
     adapter._message_handler = runner._standalone_scoped(handle)
+    if queued == "preparing":
+        from contextvars import ContextVar
+        scope = ContextVar("followup")
+
+        async def prepare(**kwargs):
+            token = scope.set("preparing")
+            try:
+                entered.set()
+                await asyncio.Event().wait()
+            finally:
+                scope.reset(token)  # a foreign-context close masks GeneratorExit
+
+        runner._prepare_inbound_message_text = prepare
     if queued:
         runner._handle_message = handle
         adapter._message_handler = runner._make_default_profile_message_handler()

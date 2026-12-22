@@ -22,6 +22,7 @@ from agent.session_activity import format_iteration_progress
 from agent.turn_failure_copy import FAILED_TURN_DISPLAY_KIND, FAILED_TURN_NOTICE, PARTIAL_FAILED_TURN_NOTICE
 from contextlib import nullcontext, suppress
 from contextvars import Context, copy_context
+from agent.async_utils import consume_detached_task_result
 from gateway.bot_peer_notices import automatic_notices_allowed
 from gateway.config import Platform
 from gateway.platform_registry import registered_trait
@@ -1260,6 +1261,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             ).start()
         from gateway.session_runtime_workers import start_turn_worker
         start_turn_worker(self, worker, agent_holder, _run_sync_with_timeout_lifecycle)
+        worker.executor_task.add_done_callback(consume_detached_task_result)  # a closed turn no longer awaits it
         return worker
 
     @staticmethod
@@ -2019,7 +2021,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             else spawn(self._run_agent_notify_long_running(disp, turn_ctx, _executor_task_holder))
         )
 
-        turn_context = copy_context()
+        turn_context, turn_owner = copy_context(), asyncio.current_task()
         try:
             # run_sync is TurnRunner.run_sync (bound method; executor call unchanged).
             worker = self._run_agent_start_turn_worker(turn_ctx, turn_runner.run_sync)
@@ -2044,7 +2046,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             await self._run_agent_cleanup_turn_tasks(
                 turn_ctx, progress_task=progress_task, log_task=log_task, interrupt_monitor=interrupt_monitor,
                 _notify_task=_notify_task, tracking_task=tracking_task, stream_task=stream_task,
-                abandoned_context=turn_context if isinstance(sys.exc_info()[1], GeneratorExit) else None,
+                abandoned_context=turn_context if closing_turn(sys.exc_info()[1], turn_owner) else None,
             )
 
         await self._run_agent_mark_streamed_delivery(response, turn_ctx)

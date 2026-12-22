@@ -823,7 +823,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         Returns ``(response, answered)``; the caller decides what "no answer" means."""
         from gateway.run_turn_runner_clarify_delivery import (
             UNDELIVERED_NO_SURFACE, _clarify_send_then_wait, deliver_clarify, text_fallback_coro)
-        from approval import clarify_gateway as clarify_mod
+        from approval import clarify_gateway as clarify_mod, gate
         import uuid
         ctx = self._ctx
         if not ctx._status_adapter:
@@ -847,10 +847,14 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             if sent is None:
                 coro.close()  # the scheduler closed only the wrapper
             return sent
-        entry = clarify_mod.register(
-            clarify_id=clarify_id, session_key=session_key, question=question, choices=choices,
-            multi_select=bool(multi_select),
-        )
+        # Serialize with abandonment withdrawal: either it clears this question or we never ask.
+        with gate._lock:
+            if turn_abandoned(ctx):
+                return clarify_mod.CANCELLED, False
+            entry = clarify_mod.register(
+                clarify_id=clarify_id, session_key=session_key, question=question, choices=choices,
+                multi_select=bool(multi_select),
+            )
         # Unlike approval, clarify passes reopen=True so the continuation re-opens a native stream
         # below the question; if the re-seed fails the consumer degrades to send() automatically.
         self._close_native_stream_boundary("Clarify", t("gateway.clarify.native_stream_placeholder"), reopen=True)

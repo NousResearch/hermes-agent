@@ -1178,3 +1178,79 @@ def test_gc_purges_blocked_task_that_never_done(kanban_home):
         assert kbn.list_notify_subs(conn, tid) == []
     finally:
         conn.close()
+
+
+# ---------------------------------------------------------------------------
+# --wake-kinds per-subscription wake opt-in (t_6caebbef): the 2026-11-30 wake
+# gate (t_3b083c90) removed completed/blocked from WAKE_EVENTS, so a wake-mode
+# origin sub lost completions SILENTLY. The CLI must expose the sanctioned
+# per-sub opt-in (delivery_metadata.wake_kinds) and validate fail-closed.
+# ---------------------------------------------------------------------------
+
+
+def test_notify_subscribe_cli_wake_kinds_roundtrips_and_permits_completed_wake(kanban_home):
+    """--wake-kinds persists delivery_metadata.wake_kinds through add_notify_sub
+    in the scalar string form (the metadata codec stores scalars only) and on
+    this build 'completed' is a global wake kind, so the opted-in notify+wake
+    sub genuinely wakes on completion."""
+    import argparse
+    import json
+
+    with kbc.connect() as conn:
+        tid = kb.create_task(conn, title="wake kinds roundtrip", assignee="worker")
+
+    parser = argparse.ArgumentParser()
+    kc.build_parser(parser.add_subparsers(dest="command"))
+    args = parser.parse_args([
+        "kanban", "notify-subscribe", tid, "--platform", "telegram", "--chat-id", "chat-wk",
+        "--delivery-mode", "notify+wake", "--wake-kinds", "completed,blocked",
+    ])
+    assert kc.kanban_command(args) == 0
+
+    with kbc.connect() as conn:
+        sub = kbn.list_notify_subs(conn, tid)[0]
+    raw = sub["delivery_metadata"]["wake_kinds"]
+    assert isinstance(raw, str), f"wake_kinds must persist as a scalar string, got {type(raw)}"
+    assert set(json.loads(raw)) == {"completed", "blocked"}
+    assert sub["delivery_mode"] == "notify+wake"
+
+    from gateway.kanban_watchers_notifier import _WAKE_KINDS
+    # The opted-in kinds must actually be wakeable on this build (the global
+    # wake surface restored them after t_3b083c90 removed them locally).
+    assert {"completed", "blocked"} <= set(_WAKE_KINDS), (
+        "completed/blocked must sit in the global wake surface the notifier gates on"
+    )
+
+
+def test_notify_subscribe_cli_wake_kinds_fails_closed_on_unknown(kanban_home):
+    """Unknown/unformattable kind names never widen wakes: partial typos are
+    dropped (valid survivors persist), an all-bogus list errors without
+    writing any wake_kinds metadata."""
+    import argparse
+    import json
+
+    with kbc.connect() as conn:
+        tid = kb.create_task(conn, title="wake kinds fail-closed", assignee="worker")
+
+    parser = argparse.ArgumentParser()
+    kc.build_parser(parser.add_subparsers(dest="command"))
+
+    args = parser.parse_args([
+        "kanban", "notify-subscribe", tid, "--platform", "telegram", "--chat-id", "chat-wk",
+        "--wake-kinds", "completedd,crashed",
+    ])
+    assert kc.kanban_command(args) == 0
+    with kbc.connect() as conn:
+        sub = kbn.list_notify_subs(conn, tid)[0]
+    assert json.loads(sub["delivery_metadata"]["wake_kinds"]) == ["crashed"]
+
+    with kbc.connect() as conn:
+        tid2 = kb.create_task(conn, title="wake kinds all-bogus", assignee="worker")
+    args = parser.parse_args([
+        "kanban", "notify-subscribe", tid2, "--platform", "telegram", "--chat-id", "chat-wk",
+        "--wake-kinds", "unblocked,archived,notakind",
+    ])
+    assert kc.kanban_command(args) != 0
+    with kbc.connect() as conn:
+        # Fail closed means the whole subscribe is refused, not half-applied.
+        assert kbn.list_notify_subs(conn, tid2) == []

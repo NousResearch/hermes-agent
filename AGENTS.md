@@ -4,6 +4,9 @@ Read each area's auto-loaded `AGENTS.md` before editing. `scripts/check`: 12k ch
 30k per chain. Long form: `apps/docs/content/en/developer-guide/`.
 
 **Never give up on the right solution.**
+## About
+
+This project is an open-source AI research agent.
 
 ## Design and review rules
 

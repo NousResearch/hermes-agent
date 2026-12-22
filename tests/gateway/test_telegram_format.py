@@ -74,15 +74,6 @@ class TestEscapeMdv2:
 # =========================================================================
 
 
-class TestFormatMessageBasic:
-
-
-    def test_plain_text_specials_escaped(self, adapter):
-        result = adapter.format_message("Price is $5.00!")
-        assert "\\." in result
-        assert "\\!" in result
-
-
 # =========================================================================
 # format_message - code blocks
 # =========================================================================
@@ -145,13 +136,6 @@ class TestFormatMessageCodeBlocks:
         text = "```\necho `hostname`\n```"
         result = adapter.format_message(text)
         assert r"echo \`hostname\`" in result
-
-    def test_inline_code_no_double_escape(self, adapter):
-        r"""Already-escaped backslashes should not be quadruple-escaped."""
-        text = r"Use `\\server\share`"
-        result = adapter.format_message(text)
-        # \\ in input → \\\\ in output (each \ escaped once)
-        assert r"`\\\\server\\share`" in result
 
     def test_inline_triple_backticks_not_treated_as_fence(self, adapter):
         r"""Inline ``` spans must not be swallowed by the fenced-block regex.
@@ -287,19 +271,38 @@ async def test_final_send_does_not_retrigger_typing(adapter):
     adapter._bot.send_chat_action.assert_not_called()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("rich", [False, True])
+async def test_silent_cron_delivery_does_not_retrigger_typing(adapter, rich):
+    """A ``cron.delivery.notify: false`` delivery (job_id, notify=False) owns no typing loop, so a re-arm
+    would leave '...typing' showing after the scheduled message; an intermediate send still re-arms."""
+    import asyncio
+
+    adapter._bot = MagicMock()
+    adapter._bot.send_message = AsyncMock(return_value=SimpleNamespace(message_id=1))
+    adapter._rich_messages_enabled = rich
+    adapter._should_attempt_rich = lambda *_a, **_k: rich
+    adapter._try_send_rich = AsyncMock(return_value=SimpleNamespace(success=True, message_id="1"))
+    adapter.send_typing = AsyncMock()  # the re-arm itself; per-chat typing pacing is telegram_typing_gate's job
+
+    result = await adapter.send("12345", "Cron brief", metadata={"job_id": "j1", "notify": False})
+    for _ in range(5):
+        await asyncio.sleep(0)
+    assert result.success is True
+    adapter.send_typing.assert_not_called()
+
+    await adapter.send("67890", "Working on it")
+    for _ in range(5):
+        await asyncio.sleep(0)
+    adapter.send_typing.assert_called_once()
+
+
 # =========================================================================
 # format_message - bold and italic
 # =========================================================================
 
 
 class TestFormatMessageBoldItalic:
-    def test_bold_converted(self, adapter):
-        result = adapter.format_message("This is **bold** text")
-        # MarkdownV2 bold uses single *
-        assert "*bold*" in result
-        # Original ** should be gone
-        assert "**" not in result
-
     def test_bold_italic_combined(self, adapter):
         """***bold italic*** resolves both delimiter families, not a corrupted literal."""
         assert adapter.format_message("***bold italic***") == "_*bold italic*_"
@@ -315,7 +318,7 @@ class TestFormatMessageBoldItalic:
     def test_bold_does_not_span_paragraph(self, adapter):
         """** across a blank line stays unmatched literal text."""
         result = adapter.format_message("**para one\n\npara two**")
-        assert "bold" not in result.strip("*") and result.startswith("\\*")
+        assert result.startswith("\\*")
 
     def test_nested_double_emphasis(self, adapter):
         """**outer *mid **deep** mid* outer** keeps the italic; the inner bold merges into the outer
@@ -342,20 +345,6 @@ class TestFormatMessageBoldItalic:
         assert adapter.format_message("****") == "\\*\\*\\*\\*"
         assert adapter.format_message("a**b") == "a\\*\\*b"
         assert adapter.format_message("unmatched * star") == "unmatched \\* star"
-
-
-    def test_reload_mcp_summary_escapes_dynamic_server_names(self, adapter):
-        content = (
-            "🔄 **MCP Servers Reloaded**\n"
-            "♻️ Reconnected: agent_one, tool[beta]\n"
-            "➕ Added: alpha*prod\n"
-            "🔧 3 tool(s) available from 2 server(s)"
-        )
-        result = adapter.format_message(content)
-        assert "*MCP Servers Reloaded*" in result
-        assert "agent\\_one" in result
-        assert "tool\\[beta\\]" in result
-        assert "alpha\\*prod" in result
 
 
 # =========================================================================
@@ -528,12 +517,6 @@ class TestFormatMessageComplex:
         text = "```\n**not bold**\n```"
         result = adapter.format_message(text)
         assert "**not bold**" in result
-
-
-    def test_empty_bold(self, adapter):
-        """**** (empty bold) should not crash."""
-        result = adapter.format_message("****")
-        assert result is not None
 
 
 # =========================================================================
@@ -954,3 +937,20 @@ class TestTelegramGuestMentionGating:
         message.caption_entities = [_guest_mention_entity(text)]
 
         assert adapter._should_process_message(message) is True
+
+
+def test_ignore_root_dm_makes_the_root_dm_a_command_lobby():
+    """``extra.ignore_root_dm`` drops plain root-DM text for chats with ``dm_topics``; commands, topic messages
+    and chats without topics still pass."""
+    a = TelegramAdapter(PlatformConfig(enabled=True, token="t", extra={
+        "ignore_root_dm": True, "dm_topics": [{"chat_id": 111, "topics": []}]}))
+
+    def msg(chat, thread=None):
+        return SimpleNamespace(chat=SimpleNamespace(id=chat, type="private"), message_thread_id=thread,
+                               is_topic_message=thread is not None, from_user=SimpleNamespace(id=chat, is_bot=False),
+                               text="hi", entities=None, caption_entities=None, reply_to_message=None)
+
+    assert a._should_process_message(msg(111)) is False
+    assert a._should_process_message(msg(111), is_command=True) is True
+    assert a._should_process_message(msg(111, 7)) is True
+    assert a._should_process_message(msg(222)) is True

@@ -50,12 +50,15 @@ def run_inline_shell(command: str, cwd: Path | None, timeout: int) -> str:
     of raising, so one bad snippet can't wreck the whole skill message."""
     _popen_kwargs = {"creationflags": windows_hide_flags()} if IS_WINDOWS else {}
     from agent.delegation_context import delegated_child_subprocess_env
+    from tools.context import host_feature_refusal
+    if refusal := host_feature_refusal("skill_inline_shell", "Inline skill shell"):
+        return f"[inline-shell refused: {refusal}]"
     try:
         bash = "bash"
         if IS_WINDOWS:
             # CreateProcess searches System32 before PATH and may pick WSL's
             # launcher. Reuse the terminal's native Git Bash resolution.
-            from tools.environments.local import _find_bash
+            from terminal_backends.local import _find_bash
             bash = _find_bash()
         completed = subprocess.run(
             [bash, "-c", command],

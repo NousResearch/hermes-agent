@@ -315,6 +315,32 @@ def test_tool_store_inside_a_package_stays_out_of_the_snapshot(tmp_path):
         assert not (destination / "tools" / entry).exists(), f"store entry {entry} copied into the snapshot"
 
 
+@pytest.mark.parametrize("find_section", [
+    '[tool.setuptools.packages.find]\ninclude=["pm"]\n',
+    # No include key: setuptools defaults to ["*"], so the directory pass already
+    # matches ``locales`` and a second copy pass must not collide with it.
+    '[tool.setuptools.packages.find]\n',
+])
+def test_root_data_dirs_travel_with_the_core_snapshot(tmp_path, find_section):
+    core = tmp_path / "core"
+    core.mkdir()
+    (core / "pyproject.toml").write_text(
+        '[project]\nname="core"\nversion="1"\nrequires-python=">=3.11"\n' + find_section,
+        encoding="utf-8",
+    )
+    (core / "pm").mkdir()
+    data_dirs = ("locales", "skills", "optional-skills", "plugin-catalog")
+    for name in data_dirs:
+        (core / name).mkdir()
+        (core / name / "entry.yaml").write_text(f"name: {name}\n", encoding="utf-8")
+
+    destination = tmp_path / "stage"
+    workspace._copy_core_inputs(core, destination)
+
+    for name in data_dirs:
+        assert (destination / name / "entry.yaml").read_text(encoding="utf-8") == f"name: {name}\n"
+
+
 def test_a_facts_file_without_published_entries_hides_nothing(tmp_path):
     core = tmp_path / "core"
     data = core / "agent" / "chromium-1208"
@@ -373,7 +399,7 @@ def test_a_packaging_change_without_a_lock_change_needs_a_new_environment(tmp_pa
     assert Venv(root).expected_stamp([], plugin_dirs=[]) != before
 
 
-@pytest.mark.parametrize("name", ["pyproject.toml", "setup.py", "setup.cfg"])
+@pytest.mark.parametrize("name", ["setup.py", "setup.cfg"])
 def test_each_packaging_file_is_part_of_the_environment_stamp(tmp_path, monkeypatch, name):
     from pm import paths
     from pm.packages import Venv

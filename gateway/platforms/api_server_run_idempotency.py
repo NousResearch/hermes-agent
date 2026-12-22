@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any, Dict
 
 from gateway.hosted_room_peer import MAX_STATUS_GRANT_TTL_SECONDS
-from hermes_cli.sqlite_util import add_column_if_missing
+from sqlite_support import add_column_if_missing, apply_wal_with_fallback, secure_db_files
 
 
 # Keep the extracted store's log records on the API server logger.
@@ -77,16 +77,11 @@ class RunIdempotencyStore:
         try:
             self._conn = sqlite3.connect(db_path, check_same_thread=False, timeout=30)
         except Exception as exc:
-            # Docker may create the container object before `docker run` fails to start it (e.g. exit code
-            # 125 when the daemon isn't ready, or a timeout mid-pull). That orphan is left in "Created"
-            # state — which the exited-only orphan reaper (reap_orphan_containers, status=exited) never
-            # catches, so it leaks permanently. Remove it by its known name before re-raising. See #7439.
             logger.warning(
                 "Run idempotency storage is unavailable; falling back to "
                 "process memory, so replay will not survive a restart: %s", exc)
             self._conn = sqlite3.connect(":memory:", check_same_thread=False)
             self._db_path = None
-        from hermes_state_wal import apply_wal_with_fallback
         apply_wal_with_fallback(self._conn, db_label="runs_idempotency.db")
         self._conn.execute(
             """CREATE TABLE IF NOT EXISTS run_idempotency (
@@ -115,13 +110,9 @@ class RunIdempotencyStore:
         self._tighten_permissions()
 
     def _tighten_permissions(self) -> None:
-        for suffix in ("", "-wal", "-shm") if self._db_path else ():
-            candidate = Path(self._db_path + suffix)
-            try:
-                if candidate.exists():
-                    candidate.chmod(0o600)
-            except OSError:
-                logger.debug("Failed to restrict run idempotency store permissions", exc_info=True)
+        if not self._db_path:
+            return
+        secure_db_files(Path(self._db_path), best_effort_log=logger)
 
     @contextmanager
     def _immediate_txn(self):

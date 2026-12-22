@@ -6,7 +6,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { stubThreadEnvironment } from '@/components/assistant-ui/test-utils'
 import { type TranscriptWindowValue, useTranscriptWindow } from '@/components/assistant-ui/thread/transcript-window'
 import type { ChatMessage } from '@/lib/chat-messages'
+import { coalesceToolOnlyAssistants, createToolMergeCache } from '@/lib/chat-runtime'
 import { $transcriptTailBySessionId } from '@/store/transcript-tail'
+import type { SessionMessage } from '@/types/hermes'
 
 import { PRIMARY_SESSION_VIEW, SessionViewProvider } from './session-view'
 
@@ -390,4 +392,360 @@ describe('paging earlier from an open history window', () => {
     expect(await mounted.window.expandWindow()).toBe(false)
     expect(api).toHaveBeenCalledTimes(2)
   })
+
+  it('treats tool-heavy pages as contiguous using wire-row offsets rather than folded message counts', async () => {
+    const toolHeavyPage = (startRow: number, offset: number) => ({
+      session_id: 'stored-tools',
+      pagination: { has_older: true, has_newer: true, limit: 120, offset, returned: 120, order: 'oldest' },
+      messages: [
+        { id: startRow, role: 'user' as const, content: `prompt ${startRow}`, timestamp: startRow },
+        ...Array.from({ length: 119 }, (_, idx) => ({
+          id: startRow + 1 + idx,
+          role: 'assistant' as const,
+          content: idx === 118 ? `reply ${startRow}` : '',
+          timestamp: startRow + 1 + idx
+        }))
+      ]
+    })
+
+    vi.spyOn(window.hermesDesktop, 'api')
+      // Page at offset 200 (120 raw rows that fold into 2 ChatMessages).
+      .mockResolvedValueOnce(toolHeavyPage(4000, 200))
+      .mockResolvedValueOnce(index([3880, 4000]))
+      // Older page at offset 100 with 120 raw rows ends at 220 >= 200 (contiguous!),
+      // even though it also folds into only 2 ChatMessages (100 + 2 < 200).
+      .mockResolvedValueOnce(toolHeavyPage(3880, 100))
+
+    const mounted = mount('stored-tools')
+
+    await act(async () => {
+      await mounted.window.revealRow(4000, new AbortController().signal)
+    })
+
+    const beforePrepend = vi.fn()
+    let grew = false
+    await act(async () => {
+      grew = (await mounted.window.expandWindow(beforePrepend)) === true
+    })
+
+    expect(grew).toBe(true)
+    expect(beforePrepend).toHaveBeenCalledOnce()
+    const rowIds = mounted.window.currentMessages?.map(message => message.rowId) ?? []
+    expect(rowIds).toContain(3880)
+    expect(rowIds).toContain(4000)
+  })
 })
+
+describe('paging newer from an open history window', () => {
+  it('pages newer display rows forward from endOffset without replacing the live store and retires at EOF', async () => {
+    const olderStylePage = (startRow: number, offset: number, count: number) => ({
+      session_id: 'stored-newer',
+      pagination: { limit: 120, offset, order: 'oldest', returned: count },
+      messages: Array.from({ length: count }, (_, idx) => ({
+        id: startRow + idx,
+        role: 'user' as const,
+        content: `prompt ${startRow + idx}`,
+        timestamp: startRow + idx
+      }))
+    })
+
+    const api = vi
+      .spyOn(window.hermesDesktop, 'api')
+      .mockResolvedValueOnce({ ...page(4000), pagination: { ...page(4000).pagination, offset: 300, has_newer: true } })
+      // Each forward read starts on the window's last row, which proves it continues the window.
+      .mockResolvedValueOnce(olderStylePage(4119, 419, 120))
+      .mockResolvedValueOnce(olderStylePage(4238, 538, 37))
+
+    const mounted = mount('stored-newer')
+    const live = mounted.view.$messages.get()
+
+    await act(async () => {
+      await mounted.window.revealRow(4000, new AbortController().signal)
+    })
+    expect(mounted.window.isHistorical).toBe(true)
+    expect(mounted.window.newerAvailable).toBe(true)
+
+    let grew = false
+    await act(async () => {
+      grew = (await mounted.window.expandNewerWindow()) === true
+    })
+    expect(grew).toBe(true)
+    expect(mounted.window.currentMessages?.map(m => m.rowId)).toHaveLength(239)
+    expect(mounted.window.currentMessages?.at(-1)?.rowId).toBe(4238)
+    expect(mounted.window.newerAvailable).toBe(true)
+
+    await act(async () => {
+      grew = (await mounted.window.expandNewerWindow()) === true
+    })
+    expect(grew).toBe(true)
+    expect(mounted.window.currentMessages?.map(m => m.rowId)).toHaveLength(275)
+    expect(mounted.window.currentMessages?.at(-1)?.rowId).toBe(4274)
+    expect(mounted.window.newerAvailable).toBe(false)
+    expect(await mounted.window.expandNewerWindow()).toBe(false)
+    expect(mounted.view.$messages.get()).toBe(live)
+
+    const paths = api.mock.calls.map(call => call[0].path)
+    expect(paths[1]).toContain('/messages?')
+    expect(paths[1]).toContain('order=oldest')
+    expect(paths[1]).toContain('offset=419')
+    expect(paths[1]).toContain('include_compacted=true')
+    expect(paths[2]).toContain('offset=538')
+  })
+
+  it('falls back to the next timeline prompt when multi-segment offset paging lands at or behind the current window', async () => {
+    // One turn fills the whole window, so re-reading its prompt cannot get further.
+    const api = routeLineage('stored-lineage', [
+      [3960, 40],
+      [4000, 120],
+      [4200, 120]
+    ])
+
+    const mounted = mount('stored-lineage')
+
+    await act(async () => {
+      await mounted.window.revealRow(4000, new AbortController().signal)
+    })
+
+    let grew = false
+    await act(async () => {
+      grew = (await mounted.window.expandNewerWindow()) === true
+    })
+
+    expect(grew).toBe(true)
+    expect(mounted.window.currentMessages?.at(-1)?.rowId).toBe(4319)
+    expect(mounted.window.newerAvailable).toBe(false)
+    expect(api.mock.calls.at(-1)?.[0].path).toContain('around?row_id=4200')
+  })
+
+  it('finishes a turn the page limit cut before moving on when offset paging lands behind the window', async () => {
+    // The window holds turn 4000 and the first 60 rows of turn 4060 (100 rows).
+    routeLineage('stored-cut-turn', [
+      [3960, 40],
+      [4000, 60],
+      [4060, 100],
+      [4160, 120]
+    ])
+    const mounted = mount('stored-cut-turn')
+
+    await act(async () => {
+      await mounted.window.revealRow(4000, new AbortController().signal)
+    })
+    expect(mounted.window.currentMessages?.at(-1)?.rowId).toBe(4119)
+
+    let grew = false
+    await act(async () => {
+      grew = (await mounted.window.expandNewerWindow()) === true
+    })
+
+    expect(grew).toBe(true)
+    // The rest of turn 4060 follows the rows already on screen; nothing is skipped or repeated.
+    expect(mounted.window.currentMessages?.map(message => message.rowId)).toEqual(
+      Array.from({ length: 180 }, (_, index) => 4000 + index)
+    )
+    expect(mounted.window.newerAvailable).toBe(true)
+  })
+
+  it('re-reads from the last prompt mark when the window ends past a background notice', async () => {
+    // Row 4100 renders as a user row, but the index does not list it and /around cannot start on it.
+    routeLineage(
+      'stored-notice',
+      [
+        [3960, 40],
+        [4000, 60],
+        [4060, 100],
+        [4160, 120]
+      ],
+      { notices: [4100] }
+    )
+    const mounted = mount('stored-notice')
+
+    await act(async () => {
+      await mounted.window.revealRow(4000, new AbortController().signal)
+    })
+    expect(mounted.window.currentMessages?.at(-1)?.rowId).toBe(4119)
+
+    let grew = false
+    await act(async () => {
+      grew = (await mounted.window.expandNewerWindow()) === true
+    })
+
+    expect(grew).toBe(true)
+    expect(mounted.window.currentMessages?.map(message => message.rowId)).toEqual(
+      Array.from({ length: 180 }, (_, index) => 4000 + index)
+    )
+  })
+
+  it('re-reads from the last prompt when a lineage shift overlaps the window by part of a page', async () => {
+    // 50 ancestor rows: the forward read lands 50 rows inside the window, in the
+    // middle of a tool-heavy turn the page limit cut.
+    routeLineage(
+      'stored-overlap',
+      [
+        [3960, 40],
+        [4000, 60],
+        [4060, 100],
+        [4160, 120]
+      ],
+      { ancestors: 50, toolTurns: [4060] }
+    )
+    const mounted = mount('stored-overlap')
+
+    await act(async () => {
+      await mounted.window.revealRow(4000, new AbortController().signal)
+    })
+    await act(async () => {
+      await mounted.window.expandNewerWindow()
+    })
+
+    // Turn 4060's 49 calls each render once, with their results.
+    const transcript = [...(mounted.window.currentMessages ?? [])]
+
+    const calls = coalesceToolOnlyAssistants(transcript, createToolMergeCache()).flatMap(message =>
+      message.parts.flatMap(part => (part.type === 'tool-call' ? [part] : []))
+    )
+
+    expect(calls.map(call => call.toolCallId)).toEqual(Array.from({ length: 49 }, (_, index) => `c${4061 + 2 * index}`))
+    expect(calls.every(call => Object.hasOwn(call, 'result'))).toBe(true)
+  })
+
+  it('keeps offering newer rows when the prompt index cannot name the next prompt yet', async () => {
+    // One 200-row turn: the window and a re-read of its prompt end at the same row.
+    routeLineage(
+      'stored-incomplete',
+      [
+        [3960, 40],
+        [4000, 200],
+        [4200, 120]
+      ],
+      { incompleteIndex: true }
+    )
+    const mounted = mount('stored-incomplete')
+
+    await act(async () => {
+      await mounted.window.revealRow(4000, new AbortController().signal)
+    })
+    const selected = mounted.window.currentMessages
+
+    let grew = true
+    await act(async () => {
+      grew = (await mounted.window.expandNewerWindow()) === true
+    })
+
+    expect(grew).toBe(false)
+    expect(mounted.window.currentMessages).toBe(selected)
+    // An unfinished lookup is not the end of the session: a later read can still continue.
+    expect(mounted.window.newerAvailable).toBe(true)
+  })
+})
+
+interface LineageOptions {
+  /** Rows the forward offset read counts before the resolved session's (default 200). */
+  ancestors?: number
+  incompleteIndex?: boolean
+  /** Rows that are background notices: user rows the prompt index does not list. */
+  notices?: number[]
+  /** Turns whose replies are tool calls, each answered by the next row. */
+  toolTurns?: number[]
+}
+
+function lineageRow(prompt: number, index: number, count: number, options: LineageOptions): SessionMessage {
+  const id = prompt + index
+  const base = { id, timestamp: id }
+
+  if (index === 0) {
+    return { ...base, role: 'user', content: `prompt ${prompt}` }
+  }
+
+  if (options.notices?.includes(id)) {
+    return { ...base, role: 'user', content: `notice ${id}` }
+  }
+
+  if (!options.toolTurns?.includes(prompt) || index === count - 1) {
+    return { ...base, role: 'assistant', content: `reply ${id}` }
+  }
+
+  return index % 2
+    ? {
+        ...base,
+        role: 'assistant',
+        content: '',
+        tool_calls: [{ id: `c${id}`, function: { name: 'terminal', arguments: '{}' } }]
+      }
+    : { ...base, role: 'tool', tool_call_id: `c${id - 1}`, tool_name: 'terminal', content: `out ${id}` }
+}
+
+/**
+ * A rotated lineage behind one session: `/around` and the prompt index count the
+ * resolved session's rows (`turns`, as [prompt row id, row count]), while the
+ * forward `/messages` offset read also counts the ancestor rows first. Reads are
+ * answered by route, so a test does not depend on their order.
+ */
+function routeLineage(storedId: string, turns: [number, number][], options: LineageOptions = {}) {
+  const rows = turns.flatMap(([prompt, count]) =>
+    Array.from({ length: count }, (_, index) => lineageRow(prompt, index, count, options))
+  )
+
+  const ancestors = Array.from({ length: options.ancestors ?? 200 }, (_, index) => ({
+    id: 1000 + index,
+    role: 'user' as const,
+    content: `ancestor ${1000 + index}`,
+    timestamp: 1000 + index
+  }))
+
+  const lineage = [...ancestors, ...rows]
+  const prompts = turns.map(([prompt]) => prompt)
+
+  return vi.spyOn(window.hermesDesktop, 'api').mockImplementation(async ({ path }: { path: string }) => {
+    const url = new URL(path, 'http://test')
+
+    if (url.pathname.endsWith('/messages/around')) {
+      const rowId = Number(url.searchParams.get('row_id'))
+
+      // The backend answers 404 for a row that is not a prompt.
+      if (!prompts.includes(rowId)) {
+        throw new Error(`404: ${rowId} is not a prompt`)
+      }
+
+      const start = rows.findIndex(row => row.id === rowId)
+      const messages = rows.slice(start, start + 120)
+
+      return {
+        session_id: storedId,
+        pagination: {
+          has_older: start > 0,
+          has_newer: start + messages.length < rows.length,
+          limit: 120,
+          offset: start,
+          returned: messages.length,
+          order: 'oldest'
+        },
+        messages
+      }
+    }
+
+    if (url.pathname.endsWith('/messages')) {
+      const offset = Number(url.searchParams.get('offset'))
+      const messages = lineage.slice(offset, offset + 120)
+
+      return {
+        session_id: storedId,
+        pagination: { limit: 120, offset, order: 'oldest', returned: messages.length },
+        messages
+      }
+    }
+
+    if (url.pathname.endsWith('/timeline')) {
+      // An incomplete index has not paged as far as the window yet.
+      const listed = options.incompleteIndex ? prompts.filter(prompt => prompt <= 4000) : prompts
+
+      return {
+        entries: listed.map(rowId => ({ row_id: rowId, preview: `prompt ${rowId}` })),
+        pagination: options.incompleteIndex
+          ? { next_cursor: 4000, has_more: true }
+          : { next_cursor: null, has_more: false }
+      }
+    }
+
+    throw new Error(`unrouted ${path}`)
+  })
+}

@@ -1,9 +1,10 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import type { DesktopUninstallSummary } from '@/global'
 import { I18nProvider, TRANSLATIONS, useI18n } from '@/i18n'
 import type { I18nContextValue } from '@/i18n'
+import { $shellChoice } from '@/store/shell-variant'
 
 import { UninstallSection } from './uninstall-section'
 
@@ -32,8 +33,13 @@ function summary(allowed: boolean): DesktopUninstallSummary {
   }
 }
 
+beforeEach((): void => {
+  $shellChoice.set(false)
+})
+
 afterEach((): void => {
   cleanup()
+  $shellChoice.set(null)
   vi.unstubAllGlobals()
 })
 

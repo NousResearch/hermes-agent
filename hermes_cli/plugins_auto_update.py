@@ -1,4 +1,4 @@
-"""Unattended plugin updates shared by every surface: the opt-in ``plugins.auto_apply`` switch, the
+"""Unattended plugin updates shared by every surface: the ``plugins.auto_apply`` switch (default on), the
 one-click "update all" (Desktop, dashboard, ``/plugins update``), the one-updater-per-plugin lock,
 and the notice ``hermes update`` prints when it moved catalog pins.
 
@@ -12,6 +12,8 @@ import threading
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import Any, Iterator
+
+from hermes_cli.plugin_catalog import refresh_catalog_once
 
 logger = logging.getLogger(__name__)
 
@@ -90,17 +92,28 @@ def unattended_gate(name: str, target: Path):
     return gate
 
 
-def apply_unattended(name: str) -> None:
-    """The gateway auto-apply tick's update of one plugin: ``update_one`` with no terminal. Refusals
-    raise (``RepinConsentRequired`` for a widened pin, ``PluginOperationError``) so the tick can tell
-    a pending review from a failure; ``cmd_update`` would turn both into an exit. :class:`HeldWithRef`
-    when the install was held after the check."""
+def apply_unattended(name: str) -> bool:
+    """The gateway auto-apply tick's update of one plugin: ``update_one`` with no terminal; True when it
+    moved. Refusals raise (``RepinConsentRequired`` for a widened pin, ``PluginOperationError``) so the
+    tick can tell a pending review from a failure; ``cmd_update`` would turn both into an exit.
+    :class:`HeldWithRef` when the install was held after the check."""
     from hermes_cli.plugins_cmd_update import update_one
     pc = _pc()
     target = pc._user_installed_plugin_dir(name)
     if target is None:
         raise pc.PluginOperationError(f"Plugin '{name}' is no longer installed.")
-    update_one(name, target, pc._console(), interactive=False, unattended=True)
+    if not update_one(name, target, pc._console(), interactive=False, unattended=True):
+        return False
+    # The tick runs in the gateway: reload the plugin here, or the gateway keeps serving the old
+    # version and a lazily imported file of the new one mixes in (#153300). Unless the checkout moved
+    # under this gateway while the update ran (`hermes update --no-gateway-restart`): new plugin code
+    # must not load into the pre-update process; the restart that update owes loads it (#168534).
+    from gateway.code_skew import detect_code_skew
+    if detect_code_skew() is not None:
+        return True
+    from hermes_cli.plugins_activation import load_and_go_live
+    load_and_go_live(target.name)
+    return True
 
 
 # ── the auto-update switch ────────────────────────────────────────────────────────────────────
@@ -156,6 +169,7 @@ def _apply_one(name: str) -> dict[str, str]:
             "detail": ""}
 
 
+@refresh_catalog_once()
 def update_all_unattended() -> dict[str, Any]:
     """Check every installed plugin, then update each one ``hermes plugins update`` would move (same
     plan: catalog re-pins and tracked Git pulls; pinned, held and pip rows are skipped with why).
@@ -242,11 +256,12 @@ def catalog_pins_behind(home: Path) -> list[str]:
 def report_catalog_updates_after_hermes_update(home: Path, sibling_homes: list[tuple[str, Path]]) -> None:
     """An update can move catalog pins; installed plugins stay on their old pin until updated. Name
     them per profile, and clear that profile's check marker so its gateway re-checks on the next tick
-    (which applies them when that profile opted into ``plugins.auto_apply``)."""
+    (which applies them unless that profile turned ``plugins.auto_apply`` off)."""
     for label, profile_home in [("this profile", home), *sibling_homes]:
         behind = catalog_pins_behind(profile_home)
         if not behind:
             continue
         _clear_check_marker(profile_home)
         print(f"  → {len(behind)} plugin update(s) from the new catalog in {label}: {', '.join(behind)}")
-        print("    apply: hermes plugins update   (or turn on: hermes plugins auto-update on)")
+        print("    the gateway applies them on its next plugin check unless auto-update is off; "
+              "now: hermes plugins update")

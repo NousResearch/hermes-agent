@@ -256,25 +256,56 @@ const drawAsciiDiffusion = (
 const MAX_ANIMATED_INSTANCES = 2
 let activeAnimatedCount = 0
 
+/** Quiet time after the last size change before a placeholder is refitted. */
+const REFIT_SETTLE_MS = 100
+
 export const DiffusionCanvas: FC = () => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const sizeRef = useRef({ width: 0, height: 0 })
   const themeRef = useRef<Theme>(FALLBACKS)
+  // Time of the frame on screen; stays 0 for a still placeholder.
+  const timeRef = useRef(0)
+
+  const repaint = useCallback(() => {
+    const ctx = canvasRef.current?.getContext('2d')
+    const { width, height } = sizeRef.current
+
+    if (ctx) {
+      drawAsciiDiffusion(ctx, themeRef.current, width, height, timeRef.current)
+    }
+  }, [])
+
+  // Sizing a canvas erases it, and a still placeholder (or a paused one) has no
+  // next frame to repaint it: it stayed an empty box of reserved height. So an
+  // unchanged size (the observer's first delivery) is left alone, and a real
+  // one is refitted and repainted once it settles; CSS stretches the drawn
+  // frame meanwhile, so a pane drag does not redraw every placeholder per step.
+  const refitTimerRef = useRef(0)
 
   const fitToContainer = useCallback(() => {
-    const canvas = canvasRef.current
-    const ctx = canvas?.getContext('2d')
+    window.clearTimeout(refitTimerRef.current)
+    const rect = canvasRef.current?.getBoundingClientRect()
 
-    if (!canvas || !ctx) {
+    if (!rect || (Math.max(1, rect.width) === sizeRef.current.width && Math.max(1, rect.height) === sizeRef.current.height)) {
       return
     }
 
-    sizeRef.current = fitCanvas(canvas, ctx)
-  }, [])
+    refitTimerRef.current = window.setTimeout(() => {
+      const canvas = canvasRef.current
+      const ctx = canvas?.getContext('2d')
+
+      if (canvas && ctx) {
+        sizeRef.current = fitCanvas(canvas, ctx)
+        repaint()
+      }
+    }, REFIT_SETTLE_MS)
+  }, [repaint])
+
+  useEffect(() => () => window.clearTimeout(refitTimerRef.current), [])
 
   useResizeObserver(fitToContainer, canvasRef)
 
-  // eslint-disable-next-line no-restricted-syntax -- legitimate non-atom ref write (see eslint rule comment)
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
     const probe = document.createElement('span')
     probe.style.cssText = 'position:absolute;width:0;height:0;visibility:hidden;pointer-events:none'
@@ -288,15 +319,24 @@ export const DiffusionCanvas: FC = () => {
 
     // Re-resolve when the theme repaints (`applyTheme` toggles `.dark` and
     // rewrites inline custom props on the root) instead of per animation frame.
-    const unsubscribe = onThemeRepaint(sync)
+    // It also fires when a skin's layout variables move (a rail drag), so only
+    // a palette that really changed repaints.
+    const unsubscribe = onThemeRepaint(() => {
+      const previous = JSON.stringify(themeRef.current)
+      sync()
+
+      if (JSON.stringify(themeRef.current) !== previous) {
+        repaint()
+      }
+    })
 
     return () => {
       unsubscribe()
       probe.remove()
     }
-  }, [])
+  }, [repaint])
 
-  // eslint-disable-next-line no-restricted-syntax -- legitimate non-atom ref write (see eslint rule comment)
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
     const canvas = canvasRef.current
     const ctx = canvas?.getContext('2d')
@@ -306,14 +346,12 @@ export const DiffusionCanvas: FC = () => {
     }
 
     sizeRef.current = fitCanvas(canvas, ctx)
+    repaint()
 
-    // Over the concurrent cap — draw one static frame, skip the loop so
+    // Over the concurrent cap — keep that one static frame, skip the loop so
     // extra instances are zero-cost (#79077). Each animated instance redraws
     // its full canvas per frame, so N instances multiply cost linearly.
     if (activeAnimatedCount >= MAX_ANIMATED_INSTANCES) {
-      const { width, height } = sizeRef.current
-      drawAsciiDiffusion(ctx, themeRef.current, width, height, 0)
-
       return
     }
 
@@ -325,8 +363,9 @@ export const DiffusionCanvas: FC = () => {
     const loop = createBudgetedLoop(
       now => {
         const { width, height } = sizeRef.current
+        timeRef.current = now / 1000
         ctx.clearRect(0, 0, width, height)
-        drawAsciiDiffusion(ctx, themeRef.current, width, height, now / 1000)
+        drawAsciiDiffusion(ctx, themeRef.current, width, height, timeRef.current)
       },
       { fps: 15 }
     )
@@ -335,7 +374,7 @@ export const DiffusionCanvas: FC = () => {
       loop.dispose()
       activeAnimatedCount--
     }
-  }, [])
+  }, [repaint])
 
   return <canvas className="absolute inset-0 h-full w-full" ref={canvasRef} />
 }

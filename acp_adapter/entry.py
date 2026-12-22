@@ -32,8 +32,8 @@ import asyncio
 import logging
 import os
 import sys
-from pathlib import Path
 from hermes_constants import get_hermes_home
+from hermes_cli._startup_fast import project_root_str
 
 
 # Liveness-probe methods outside the ACP schema. The router correctly answers JSON-RPC -32601
@@ -112,7 +112,7 @@ def _print_version() -> None:
 
 def _run_check() -> None:
     import acp
-    from acp_adapter.server import HermesACPAgent
+    from acp_adapter.gateway_server import GatewayACPAgent
 
     print("Hermes ACP check OK")
 
@@ -183,7 +183,7 @@ def main(argv: list[str] | None = None) -> None:
     logger.info("Starting hermes-agent ACP adapter")
 
     # Ensure the project root is on sys.path so ``from run_agent import AIAgent`` works
-    project_root = str(Path(__file__).resolve().parent.parent)
+    project_root = project_root_str()
     if project_root not in sys.path:
         sys.path.insert(0, project_root)
 
@@ -195,7 +195,7 @@ def main(argv: list[str] | None = None) -> None:
     install_truststore()
 
     import acp
-    from .server import HermesACPAgent
+    from .gateway_server import GatewayACPAgent
 
     # Windows: import the configured memory provider (and numpy) on the main thread before
     # the ACP stdin-reader thread starts. A first-time native-extension import racing another
@@ -204,7 +204,7 @@ def main(argv: list[str] | None = None) -> None:
         _warm_memory_provider_import(logger)
 
     # MCP discovery and execution belong to the gateway daemon; this process is a viewer.
-    agent = HermesACPAgent()
+    agent = GatewayACPAgent()
 
     async def serve():
         # MCP and execution belong to the daemon. Close only this viewer, while

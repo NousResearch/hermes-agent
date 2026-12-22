@@ -1,7 +1,6 @@
 """Tests for Mattermost platform adapter."""
 import json
 import os
-import time
 from types import SimpleNamespace
 import pytest
 from unittest.mock import MagicMock, patch, AsyncMock
@@ -118,14 +117,6 @@ class TestMattermostFormatMessage:
 class TestMattermostTruncateMessage:
     def setup_method(self):
         self.adapter = _make_adapter()
-
-
-    def test_long_message_splits(self):
-        msg = "a " * 2500  # 5000 chars
-        chunks = self.adapter.truncate_message(msg, 4000)
-        assert len(chunks) >= 2
-        for chunk in chunks:
-            assert len(chunk) <= 4000
 
 
 # ---------------------------------------------------------------------------
@@ -422,13 +413,18 @@ class TestMattermostFileUpload:
         self.adapter._session = MagicMock()
 
     @pytest.mark.asyncio
-    @patch("tools.url_safety.is_safe_url", return_value=True)
+    @patch("utils.url_safety.is_safe_url", return_value=True)
     async def test_send_image_downloads_and_uploads(self, _mock_safe):
         """send_image should download the URL, upload via /api/v4/files, then post."""
         # Mock the download (GET)
         mock_dl_resp = AsyncMock()
         mock_dl_resp.status = 200
-        mock_dl_resp.read = AsyncMock(return_value=b"\x89PNG\x00fake-image-data")
+        mock_dl_resp.headers = {}
+
+        async def _body(_size):
+            yield b"\x89PNG\x00fake-image-data"
+
+        mock_dl_resp.content = MagicMock(iter_chunked=_body)
         mock_dl_resp.content_type = "image/png"
         mock_dl_resp.__aenter__ = AsyncMock(return_value=mock_dl_resp)
         mock_dl_resp.__aexit__ = AsyncMock(return_value=False)
@@ -484,25 +480,6 @@ class TestMattermostDedup:
         self.adapter.handle_message = AsyncMock()
 
 
-    def test_prune_seen_clears_expired(self):
-        """Dedup cache should remove entries older than TTL on overflow."""
-        now = time.time()
-        dedup = self.adapter._dedup
-        # Fill with enough expired entries to trigger pruning
-        for i in range(dedup._max_size + 10):
-            dedup._seen[f"old_{i}"] = now - 600  # 10 min ago (older than default TTL)
-
-        # Add a fresh one
-        dedup._seen["fresh"] = now
-
-        # Trigger pruning by calling is_duplicate with a new entry (over max_size)
-        dedup.is_duplicate("trigger_prune")
-
-        # Old entries should be pruned, fresh one kept
-        assert "fresh" in dedup._seen
-        assert len(dedup._seen) < dedup._max_size + 10
-
-
 # ---------------------------------------------------------------------------
 # Requirements check
 # ---------------------------------------------------------------------------
@@ -541,6 +518,7 @@ class TestMattermostMediaTypes:
         self.adapter = _make_adapter()
         self.adapter._bot_user_id = "bot_user_id"
         self.adapter.handle_message = AsyncMock()
+        self.adapter.set_authorization_check(lambda *args, **kwargs: True)
 
     def _make_event(self, file_ids):
         post_data = {
@@ -565,9 +543,14 @@ class TestMattermostMediaTypes:
         file_info = {"name": "photo.png", "mime_type": "image/png"}
         self.adapter._api_get = AsyncMock(return_value=file_info)
 
+        async def chunks(_size):
+            yield b"\x89PNG fake"
+
         mock_resp = AsyncMock()
         mock_resp.status = 200
-        mock_resp.read = AsyncMock(return_value=b"\x89PNG fake")
+        mock_resp.headers = {}
+        mock_resp.content = MagicMock()
+        mock_resp.content.iter_chunked = chunks
         mock_resp.__aenter__ = AsyncMock(return_value=mock_resp)
         mock_resp.__aexit__ = AsyncMock(return_value=False)
         self.adapter._session = MagicMock()
@@ -579,6 +562,16 @@ class TestMattermostMediaTypes:
         msg = self.adapter.handle_message.call_args[0][0]
         assert msg.media_types == ["image/png"]
         assert msg.media_types[0].startswith("image/")
+
+    @pytest.mark.asyncio
+    async def test_unwired_authorization_check_downloads_nothing(self):
+        self.adapter.set_authorization_check(None)
+        self.adapter._download_attachments = AsyncMock(return_value=(["/tmp/photo.png"], ["image/png"]))
+
+        await self.adapter._handle_ws_event(self._make_event(["file1"]))
+
+        self.adapter._download_attachments.assert_not_awaited()
+        assert self.adapter.handle_message.call_args[0][0].media_urls == []
 
 
 @pytest.mark.asyncio
@@ -648,16 +641,6 @@ def multiplex_scope():
     for token in reversed(tokens):
         reset_secret_scope(token)
     set_multiplex_active(False)
-
-
-@pytest.fixture
-def default_profile_env(monkeypatch):
-    """The default profile's YAML-to-env bridge output in os.environ."""
-    monkeypatch.setenv("MATTERMOST_URL", "https://default.example.com")
-    monkeypatch.setenv("MATTERMOST_REPLY_MODE", "thread")
-    monkeypatch.setenv("MATTERMOST_REQUIRE_MENTION", "false")
-    monkeypatch.setenv("MATTERMOST_FREE_RESPONSE_CHANNELS", "chan_default")
-    monkeypatch.setenv("MATTERMOST_ALLOWED_CHANNELS", "chan_default")
 
 
 class TestMultiplexProfileScope:

@@ -7,10 +7,21 @@ single-element lists so mutation stays visible to the outer body.
 
 from __future__ import annotations
 
+import threading
 from dataclasses import dataclass, field
 from typing import Any, Callable, List, Optional
 
 from agent.session_activity import AwakeIdleMeter
+
+
+class TurnAbandoned(Exception):
+    """The turn was closed while its worker was still building or adopting the agent."""
+
+
+def turn_abandoned(ctx) -> bool:
+    """True once ``_cancel_abandoned_tasks`` closed this turn (stub contexts never are)."""
+    flag = getattr(ctx, "abandoned", None)
+    return isinstance(flag, threading.Event) and flag.is_set()
 
 
 @dataclass
@@ -21,7 +32,7 @@ class TurnContext:
     # Scheduled heartbeats are proactive work, not replies to the source message that
     # registered the watch.  Their routine delivery surfaces stay quiet.
     scheduled_heartbeat: bool = False
-    _run_still_current: Callable[[], bool] = None  # type: ignore[assignment]
+    _run_still_current: Callable[[], bool] = field(default=lambda: True)
     _live_status_adapter: Any = None
     _live_status_mode: str = "off"
     _thinking_enabled: bool = False
@@ -37,10 +48,14 @@ class TurnContext:
     repeat_count: list = field(default_factory=lambda: [0])
     long_tool_hint_fired: list = field(default_factory=lambda: [False])
     agent_holder: list = field(default_factory=lambda: [None])
+    # Set (from any thread) once the turn is closed. The worker checks it before caching its agent and
+    # after publishing agent_holder[0], so either the closer sees the agent or the worker sees the flag.
+    abandoned: threading.Event = field(default_factory=threading.Event)
     # Turn-scoped so the poll loop and stale-agent eviction both discount host sleep from idle.
     awake_idle: AwakeIdleMeter = field(default_factory=AwakeIdleMeter)
     _LONG_TOOL_THRESHOLD_S: float = 30.0
     _cleanup_progress: bool = False
+    _cleanup_adapter: Any = None
     _cleanup_msg_ids: list[str] = field(default_factory=list)
     _progress_metadata: Optional[dict] = None
     _progress_reply_to: Optional[Any] = None
@@ -58,7 +73,6 @@ class TurnContext:
     event_message_id: Optional[str] = None
     # Raw inbound platform id (not the event_message_id reply anchor); stamped on the user turn.
     inbound_message_id: Optional[str] = None
-    moa_config: Optional[dict] = None
     title_user_message: Optional[str] = None
     persist_user_message: Optional[Any] = None
     persist_user_timestamp: Optional[float] = None
@@ -69,6 +83,11 @@ class TurnContext:
     user_config: Any = None
     mute_notification_reply: bool = False
     voice_turn: bool = False  # a voice-note turn: runs on auxiliary.voice_chat
+    # A Grok Voice hand-off turn (resolved once at turn start): the voice speaks for it, so no
+    # classic TTS. ``voice_consult_silent``: also no text (stream, commentary, tool progress) in the
+    # bound channel unless ``voice.grok_live.discord_text_mirror`` is on.
+    voice_consult_turn: bool = False
+    voice_consult_silent: bool = False
     enabled_toolsets: Any = None
     disabled_toolsets: Any = None
     log_mode_enabled: bool = False
@@ -89,10 +108,15 @@ class TurnContext:
     # hook / status bridge wiring
     _loop_for_step: Any = None
     _hooks_ref: Any = None
-    _status_adapter: Any = None
+    # Read through the ``_status_adapter`` property: the pinned adapter answers only when the
+    # resolver (the runner's delivery lookup for this turn's source) finds none registered.
+    _status_adapter_pinned: Any = None
+    _status_adapter_resolver: Optional[Callable[[], Any]] = None
     _status_chat_id: Any = None
     _status_thread_metadata: Optional[dict] = None
     # bound TurnRunner callbacks read via ctx
+    seal_streamed_reply: Optional[Callable[[], None]] = None
+    queued_held_reply: str = ""
     progress_callback: Optional[Callable] = None
     voice_ack_callback: Optional[Callable] = None
     _step_callback_sync: Optional[Callable] = None
@@ -106,3 +130,21 @@ class TurnContext:
     _native_slack_task_cards: bool = False
     native_tool_start_callback: Optional[Callable] = None
     native_tool_complete_callback: Optional[Callable] = None
+
+    @property
+    def _status_adapter(self) -> Any:
+        """The adapter that answers the turn NOW. A reconnect replaces the platform's adapter while a
+        turn runs, and the retired instance has no bot, so an approval card, clarify question or status
+        sent through the adapter pinned at turn start fails "Not connected" and the gated command waits
+        out its full timeout (#138133). The pinned one answers while no adapter is registered (the
+        reconnect gap), where its own send() still waits for the replacement."""
+        live = self._status_adapter_resolver() if self._status_adapter_resolver is not None else None
+        return live if live is not None else self._status_adapter_pinned
+
+    @_status_adapter.setter
+    def _status_adapter(self, adapter: Any) -> None:
+        self._status_adapter_pinned = adapter
+
+    def bind_status_adapter(self, resolve: Callable[[], Any]) -> None:
+        """Pin the adapter that answers the turn now, and keep *resolve* to re-ask at every send."""
+        self._status_adapter_pinned, self._status_adapter_resolver = resolve(), resolve

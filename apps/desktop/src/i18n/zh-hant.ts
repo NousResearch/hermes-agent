@@ -1,5 +1,7 @@
 import { defineLocale, type TranslationOverrides } from './define-locale'
 import { introZhHant } from './intro-zh-hant'
+import { portalComposerCopy } from './portal-composer-copy'
+import { simplifiedAgentsCopy } from './simplified-agents'
 import { zhHantArtifacts } from './zh-hant_artifacts'
 import { zhHantAssistant } from './zh-hant_assistant'
 import { zhHantBoot } from './zh-hant_boot'
@@ -11,16 +13,59 @@ import { zhHantCommon } from './zh-hant_common'
 import { zhHantConnectors } from './zh-hant_connectors'
 import { zhHantDiagnostics } from './zh-hant_diagnostics'
 import { zhHantFirstRun } from './zh-hant_first_run'
+import { zhHantInbox } from './zh-hant_inbox'
 import { zhHantSettings } from './zh-hant_settings'
 
 export const zhHantOverrides = {
+  githubPrLink: {
+    stateMerged: '已合併',
+    stateOpen: '開放',
+    stateDraft: '草稿',
+    stateClosed: '已關閉',
+    branch: '分支',
+    privateRepo: '私有儲存庫'
+  },
+  linearIssueLink: {
+    stateTriage: '分流',
+    stateBacklog: '待辦池',
+    stateUnstarted: '待處理',
+    stateStarted: '進行中',
+    stateCompleted: '已完成',
+    stateCanceled: '已取消',
+    priorityUrgent: '緊急',
+    priorityHigh: '高',
+    priorityMedium: '中',
+    priorityLow: '低',
+    priority: '優先級',
+    assignee: '負責人',
+    labels: '標籤'
+  },
+  simplifiedAgents: simplifiedAgentsCopy['zh-hant'],
+  keybinds: {
+    actions: {
+      'agents.new': '新增設定檔（設定檔頁面）',
+      'nav.back': '上一頁',
+      'nav.forward': '下一頁',
+      'composer.voice': '開始 / 停止語音對話',
+      'composer.dictate': '開始 / 停止語音聽寫'
+    }
+  },
   gatewayGroupOpen: {
-    opening: "正在開啟群組聊天…",
+    opening: '正在開啟群組聊天…',
     lookupFailed: "無法在閘道上查找此群組，請重試。",
-    missing: "此群組聊天已不存在。"
+    missing: '此群組聊天已不存在。'
+  },
+
+  chatAgentChip: {
+    hideAgentName: '隱藏代理名稱',
+    showAgentName: '顯示代理名稱'
   },
 
   catalog: {
+    searchCategories: '搜尋分類',
+    noCategoryMatches: (query: string) => `沒有符合「${query}」的分類。`,
+    clearSearch: '清除搜尋',
+    showAllCategories: (count: number) => `顯示全部 ${count}`,
     add: '新增',
     added: '已新增',
     discover: '探索',
@@ -30,6 +75,10 @@ export const zhHantOverrides = {
     mostStarred: '星標最多',
     newest: '最新發布',
     recentlyUpdated: '最近更新',
+    mostUsed: '最常使用',
+    relevance: '關聯性',
+    updateAvailable: '可更新',
+    updatesAvailable: (count: number) => `更新 · ${count}`,
     alphabetical: '名稱',
     sortBy: '排序方式',
     seeAll: '查看全部',
@@ -78,7 +127,31 @@ export const zhHantOverrides = {
     snapshotHint: '內容來自 Hermes 目錄。瀏覽時不會連線至來源程式碼儲存庫。',
     installHint: '安裝前請檢查原始碼。變更將於新的工作階段生效。',
     results: (count: number) => `${count.toLocaleString('zh-Hant')} 個結果`,
-    back: '返回結果'
+    back: '返回結果',
+    provider: {
+      review: (action: string) => `審查${action}`,
+      confirm: (action: string) => `確認${action}`,
+      actions: { install: '安裝', update: '更新', uninstall: '解除安裝' },
+      managed: '從此來源安裝。更新和移除會先經過審查；如何處理本機變更由來源決定。',
+      loading: '正在載入來源…',
+      empty: '此來源沒有符合的技能。',
+      signIn: '請透過提供此來源的外掛程式登入後再瀏覽。',
+      unavailable: '此來源無法使用。您的本機技能未受影響。',
+      incomplete: '審查不完整，或提供者原則不允許確認。',
+      changed: '此審查已過期。請關閉並重新要求審查。',
+      unknown: '結果尚未知曉。請先復原原始確認，再開始其他操作。',
+      recover: '復原原始操作',
+      setup: '僅為設定指引。確認不會執行這些說明。',
+      more: (source: string) => `載入更多${source}`,
+      scanVerdict: '掃描結論',
+      verdicts: { safe: '安全', caution: '注意', dangerous: '危險', unknown: '未知' },
+      preview: '技能預覽',
+      status: {
+        not_installed: '未安裝', installed: '已安裝', removed: '已在此來源之外移除',
+        unmanaged_local: '未受管理的本機副本', pending: '操作待處理', unavailable: '來源無法使用',
+        unknown: '結果未知', completed: '已完成', failed: '操作遭拒'
+      }
+    }
   },
   connectors: {
     directory: {
@@ -115,10 +188,10 @@ export const zhHantOverrides = {
       'Hermes 可以統計你的使用方式：工作階段長度、執行了哪些模型和工具，以及何時發生失敗。它絕不記錄你的訊息、檔案、路徑或錯誤文字。',
     whatIsCollected: '統計哪些內容',
     collectedActivity: '工作階段：長度、結果、錯誤類型、每日活躍時間',
-    collectedModels: '模型：使用哪些模型、token 總量',
-    collectedNames: '功能：使用或關閉的內建工具、指令、應用程式區域和設定',
+    collectedModels: '使用的模型、token 總量、Welcome 或 Portal 路由、重試與備援切換，以及安裝觸發來源、中斷的任務和指標傳送狀態',
+    collectedNames: '功能：使用的內建工具、指令、應用程式區域，以及變更或關閉的設定。每日版面配置：經典或新版介面、已儲存的側邊欄樣式、介面密度與工作階段清單密度（含預設值）',
     collectedMilestones: '設定：完成了哪些步驟、提供方連線、技能、外掛和排程工作的數量',
-    collectedReliability: '應用程式健康狀態：當機、啟動與回覆速度、更新、訊息平台連線',
+    collectedReliability: '應用程式健康狀態：當機、啟動與回覆速度、更新、訊息平台連線、各類型連線的閘道數量、它們的登入與啟動方式以及連線是否成功',
     collectedUsage: '代理品質：未成功的編輯、損壞的工具呼叫、卡住的迴圈、每個任務的成本',
     collectedMachine: '機器：作業系統、記憶體範圍、GPU 類型、Hermes 版本、本機模型使用情況',
     sending:
@@ -136,6 +209,7 @@ export const zhHantOverrides = {
     stripDetails: '詳細資訊'
   },
   firstRun: zhHantFirstRun,
+  inbox: zhHantInbox,
   intro: introZhHant,
   sessionImport: zhHantConnectors.sessionImport,
   common: zhHantCommon.common,
@@ -147,6 +221,7 @@ export const zhHantOverrides = {
   promptNotices: zhHantBoot.promptNotices,
   keepAwakeOffer: zhHantBoot.keepAwakeOffer,
   billingBlock: zhHantCommon.billingBlock,
+  freePlanLimit: zhHantCommon.freePlanLimit,
   sendDiagnostics: zhHantDiagnostics.sendDiagnostics,
   titlebar: zhHantChrome.titlebar,
   language: zhHantSettings.language,
@@ -170,11 +245,31 @@ export const zhHantOverrides = {
   artifactPreview: zhHantArtifacts.artifactPreview,
   sidebar: zhHantChrome.sidebar,
   composer: {
+    ...portalComposerCopy.zhhant,
     ...zhHantChat.composer,
     redirect: '重新導向目前的執行',
     queueLostNote: '重新啟動期間該回合已遺失',
+    workerChecking: '正在檢查上一次執行',
+    workerPaused: '聊天已暫停。上一次執行可能仍在進行。',
+    workerStillPaused: '聊天仍處於暫停狀態。上一次執行可能仍在進行。',
+    workerCheckAgain: '再次檢查',
+    workerInspect: '查看進度',
+    workerLeavePaused: '保持暫停',
+    workerCheckFailed: '無法檢查上一次執行。聊天仍處於暫停狀態。',
+    workerNoProgress: '尚無儲存的進度。',
+    workerReadFailed: '無法讀取已儲存的進度。',
     restoreImageDraft: '還原圖片草稿',
     queueCancelFailed: '無法移除排隊的回合',
+    steerAnsweredTitle: '更正已送達代理',
+    steerAnsweredBody: '連線中斷了，但 Hermes 顯示代理已收到你的更正，並在本輪結束前於其後作出回覆。未重新傳送——請查看回覆確認是否生效。',
+    steerUnansweredTitle: '更正已傳送，但未獲回覆',
+    steerUnansweredBody: '你的更正已傳送，但本輪在代理回覆前結束。未重新傳送——重複之前請先確認是否生效。',
+    steerUnknownTitle: '無法確認更正',
+    steerUnknownBody: 'Hermes 確認你的更正之前連線已中斷，無法核實是否送達。未重新傳送——重複之前請先查看對話。',
+    steerRanSeparatelyTitle: '已作為單獨訊息傳送',
+    steerRanSeparatelyBody: 'Hermes 將你的更正引導進目前輪次之前連線已中斷，因此佇列改為將它作為單獨的一輪執行。它已送達，不會再次傳送——回覆在對話中。',
+    steerRanSeparatelyFailedTitle: '已作為單獨訊息傳送，但執行失敗',
+    steerRanSeparatelyFailedBody: 'Hermes 將你的更正引導進目前輪次之前連線已中斷，因此佇列改為將它作為單獨的一輪執行，而該輪以錯誤結束。它已送達，不會再次傳送——請在對話中查看錯誤。',
     queueLostDiscard: '捨棄',
     queueLostDiscardTip: '閘道在該回合進行中重新啟動，無法完成。捨棄後其後的排隊回合將繼續執行。'
   },
@@ -198,6 +293,12 @@ export const zhHantOverrides = {
     advanced: {
       label: '進階',
       description: '面向開發者。終端機、檔案、差異、狀態列和版面配置，按你的設定顯示。'
+    },
+    actions: {
+      switchToAdvanced: '切換到進階模式',
+      switchToSimple: '切換到簡潔模式',
+      currentlySimple: '目前為簡潔模式',
+      currentlyAdvanced: '目前為進階模式'
     }
   },
   zones: zhHantChrome.zones,
@@ -208,6 +309,15 @@ export const zhHantOverrides = {
   errors: zhHantDiagnostics.errors,
   tips: zhHantChat.tips,
   ui: zhHantCommon.ui,
+  pageDescriptions: {
+    library: '你的智能體產生或儲存的圖片、檔案與連結，全都集中在這裡。',
+    agent: '這個智能體可以做什麼、知道什麼，以及何時自主工作。',
+    providers: '你的智能體所依賴的 AI 服務。使用帳號登入或新增金鑰。',
+    toolsKeys: '讓你的智能體使用外部工具（例如網頁搜尋或語音）的金鑰。',
+    mainModel: '新對話開始使用的模型，以及它的思考強度。',
+    behavior: '你的智能體如何與你交流，以及在對話中顯示什麼。',
+    projectsDiscovery: '你的智能體在這台電腦上的工作位置，以及 Hermes 檢查哪些資料夾來尋找專案。'
+  },
   freeTier: {
     offer: {
       heading: '繼續使用 Hermes',

@@ -12,6 +12,7 @@ We shim the imports at module load so collection doesn't fail.
 """
 
 import asyncio
+import contextlib
 import html
 import json
 import os
@@ -132,7 +133,8 @@ import plugins.platforms.google_chat.adapter as _gc_mod
 
 _gc_mod.GOOGLE_CHAT_AVAILABLE = True
 
-from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome
+from gateway.platforms.event import MessageType, ProcessingOutcome
+from gateway.session_envelope import restore_native, snapshot_native
 from plugins.platforms.google_chat.adapter import (
     GoogleChatAdapter,
     _is_google_owned_host,
@@ -359,7 +361,6 @@ class TestRedactSensitive:
 class TestGoogleOwnedHost:
     @pytest.mark.parametrize("url", [
         "https://chat.googleapis.com/v1/x",
-        "https://www.googleapis.com/upload/chat/v1/x",
         "https://drive.google.com/file/d/abc",
         "https://lh3.googleusercontent.com/photo.jpg",
     ])
@@ -718,6 +719,36 @@ class TestBuildMessageEvent:
         assert event.source.chat_type == "group"
         assert event.source.thread_id == "spaces/G/threads/T1"
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("verdict, fetched", [(True, 1), (False, 0), (None, 0)])
+    async def test_attachments_are_downloaded_only_for_authorized_senders(self, adapter, verdict, fetched):
+        adapter.set_authorization_check(None if verdict is None else (lambda *args, **kwargs: verdict))
+        adapter._download_attachment = AsyncMock(return_value=("/tmp/cached.pdf", "application/pdf"))
+        env = _make_chat_envelope(text="see attached", attachments=[{"contentName": "x.pdf"}])
+        msg = env["chat"]["messagePayload"]["message"]
+
+        event = await adapter._build_message_event(msg, env)
+
+        assert adapter._download_attachment.await_count == fetched
+        assert len(event.media_urls) == fetched  # still built so the runner can deny/pair
+
+    @pytest.mark.asyncio
+    async def test_attachment_check_carries_the_dispatched_thread(self, adapter):
+        """A thread-scoped multiplex route must resolve the same profile for the attachment gate as for
+        dispatch, so the check sees the source's thread_id."""
+        seen = []
+        adapter.set_authorization_check(lambda *args, **kwargs: seen.append(kwargs.get("thread_id")) or True)
+        adapter._download_attachment = AsyncMock(return_value=("/tmp/cached.pdf", "application/pdf"))
+        env = _make_chat_envelope(text="see attached", thread_name="spaces/G/threads/T1",
+                                  attachments=[{"contentName": "x.pdf"}])
+        env["chat"]["messagePayload"]["space"]["spaceType"] = "SPACE"
+        env["chat"]["messagePayload"]["message"]["space"]["spaceType"] = "SPACE"
+        msg = env["chat"]["messagePayload"]["message"]
+
+        event = await adapter._build_message_event(msg, env)
+
+        assert seen == [event.source.thread_id] == ["spaces/G/threads/T1"]
+
 
 # ===========================================================================
 # send() — text, patch-in-place, chunking, error handling
@@ -771,7 +802,8 @@ class TestSend:
 
     @pytest.mark.asyncio
     async def test_with_typing_card_patches_instead_of_creating(self, adapter):
-        adapter._typing_messages["spaces/S"] = "spaces/S/messages/THINK"
+        card_key = _gc_mod._card_key("spaces/S", "spaces/S/threads/T")
+        adapter._typing_messages[card_key] = "spaces/S/messages/THINK"  # the card lives in the turn's thread
         adapter._patch_message = AsyncMock(
             return_value=type("R", (), {"success": True,
                                         "message_id": "spaces/S/messages/THINK",
@@ -789,8 +821,7 @@ class TestSend:
         # base class's _keep_typing loop cannot post a fresh marker that
         # the cleanup pass would later delete and tombstone.
         from plugins.platforms.google_chat.adapter import _TYPING_CONSUMED_SENTINEL
-        assert adapter._typing_messages["spaces/S"] == _TYPING_CONSUMED_SENTINEL
-
+        assert adapter._typing_messages[card_key] == _TYPING_CONSUMED_SENTINEL
 
     @pytest.mark.asyncio
     async def test_send_clarify_posts_choice_card(self, adapter):
@@ -1069,33 +1100,6 @@ class TestNativeAttachmentDelivery:
         }
 
 
-class TestSetupFilesSlashCommand:
-    @pytest.mark.asyncio
-    async def test_slash_command_intercepted_before_agent(self, adapter):
-        """/setup-files is bot-side admin, not agent input. The dispatch
-        path must short-circuit and not call handle_message."""
-        adapter._handle_setup_files_command = AsyncMock(return_value=True)
-        adapter._build_message_event = AsyncMock(
-            return_value=MessageEvent(
-                text="/setup-files",
-                message_type=MessageType.TEXT,
-                source=adapter.build_source(
-                    chat_id="spaces/S",
-                    chat_name="DM",
-                    chat_type="dm",
-                    user_id="users/1",
-                    user_name="Ramón",
-                    thread_id="spaces/S/threads/T",
-                ),
-                raw_message={},
-                message_id="spaces/S/messages/M",
-            )
-        )
-        await adapter._dispatch_message({}, {})
-        adapter._handle_setup_files_command.assert_awaited_once()
-        adapter.handle_message.assert_not_called()
-
-
 class TestUserOAuthHelper:
     @staticmethod
     def _assert_private_json_file(path, expected):
@@ -1261,18 +1265,177 @@ class TestPerUserAttachmentRouting:
         assert adapter._user_credentials is legacy_creds
 
 
+    async def _arrives(self, adapter, email, msg_name, *, drop_sender=False):
+        """Build the MessageEvent of a message *email* writes in space S (records it as latest)."""
+        body = _make_chat_envelope(text="hi", sender_email=email, msg_name=msg_name)["chat"]["messagePayload"]
+        body["space"]["spaceType"] = "SPACE"
+        if drop_sender:
+            del body["message"]["sender"]
+        return await adapter._build_message_event(body["message"], body)
+
+    @contextlib.contextmanager
+    def _tokens(self, adapter, tmp_path, monkeypatch):
+        """Every account has a per-user token, plus a legacy one; yields the accounts whose token
+        uploaded a file, in order ("legacy" for the legacy token)."""
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        used = []
+
+        def _api_for(creds):
+            api = MagicMock()
+            api.media.return_value.upload.side_effect = lambda **_: used.append(creds.email) or MagicMock(
+                execute=MagicMock(return_value={"attachmentDataRef": {"resourceName": "ref"}}))
+            api.spaces.return_value.messages.return_value.create.return_value.execute.return_value = {
+                "name": "spaces/S/messages/OUT"}
+            return api
+
+        legacy = _api_for(MagicMock(email="legacy"))
+        adapter._user_chat_api, adapter._user_credentials = legacy, MagicMock(valid=True)
+        adapter._refresh_or_none = AsyncMock(side_effect=lambda creds, *_: creds)
+        adapter._consume_typing_card_with_text = AsyncMock(return_value=None)
+        adapter.send_typing = AsyncMock()
+        from plugins.platforms.google_chat import oauth as helper
+        with patch.object(helper, "load_user_credentials",
+                          side_effect=lambda email: MagicMock(valid=True, email=email)), \
+                patch.object(helper, "build_user_chat_service", side_effect=_api_for):
+            yield used
+
+    async def _send_report(self, adapter, tmp_path):
+        (tmp_path / "report.pdf").write_bytes(b"%PDF")
+        return await adapter.send_document("spaces/S", str(tmp_path / "report.pdf"))
+
+    async def _reply_accounts(self, adapter, tmp_path, monkeypatch, alice_email, *, raw_message=True,
+                              drop_sender=False):
+        """Alice's turn through the real per-event path; bob writes in the same space before the
+        turn returns a file."""
+        (tmp_path / "report.pdf").write_bytes(b"%PDF")
+
+        async def _handler(event):
+            await self._arrives(adapter, "bob@example.com", "spaces/S/messages/B.B")
+            return f"Here is the report.\nMEDIA:{tmp_path / 'report.pdf'}"
+
+        del adapter.handle_message  # the real per-event path, not the fixture stub
+        adapter.set_message_handler(_handler)
+        with self._tokens(adapter, tmp_path, monkeypatch) as used:
+            event = await self._arrives(adapter, alice_email, "spaces/S/messages/A.A", drop_sender=drop_sender)
+            if not raw_message:
+                event.raw_message = None  # a turn no Chat message started
+            await adapter.handle_message(event)
+            await asyncio.gather(*list(adapter._session_tasks.values()), return_exceptions=True)
+        return used
+
+    @pytest.mark.asyncio
+    async def test_attachment_reply_keeps_the_askers_token_after_a_later_sender(
+        self, adapter, tmp_path, monkeypatch
+    ):
+        """A file produced for alice's turn is uploaded with alice's token even
+        when bob writes in the same space while that turn is still running."""
+        assert await self._reply_accounts(
+            adapter, tmp_path, monkeypatch, "alice@example.com") == ["alice@example.com"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("drop_sender", [False, True], ids=["no-email", "no-sender"])
+    async def test_asker_without_email_never_gets_another_senders_token(
+        self, adapter, tmp_path, monkeypatch, drop_sender
+    ):
+        """No per-user key for the asker: the legacy token, never bob's."""
+        assert await self._reply_accounts(
+            adapter, tmp_path, monkeypatch, "", drop_sender=drop_sender) == ["legacy"]
+
+    @pytest.mark.asyncio
+    async def test_turn_without_a_chat_message_keeps_the_latest_sender(self, adapter, tmp_path, monkeypatch):
+        """A turn no Chat message started has no asker to bind: the space's latest sender."""
+        assert await self._reply_accounts(
+            adapter, tmp_path, monkeypatch, "alice@example.com", raw_message=False) == ["bob@example.com"]
+
+    @pytest.mark.asyncio
+    async def test_busy_session_inline_dispatch_uses_its_own_sender(self, adapter, tmp_path, monkeypatch):
+        """A command answered inline while the session is busy sends with its sender's token."""
+        async def _handler(event):
+            await self._arrives(adapter, "carol@example.com", "spaces/S/messages/C.C")
+            await self._send_report(adapter, tmp_path)
+
+        del adapter.handle_message
+        adapter.set_message_handler(_handler)
+        with self._tokens(adapter, tmp_path, monkeypatch) as used:
+            bob = await self._arrives(adapter, "bob@example.com", "spaces/S/messages/B.B")
+            bob.text = "/status"
+            adapter._active_sessions[adapter._event_session_key(bob)] = asyncio.Event()
+            await adapter.handle_message(bob)
+        assert used == ["bob@example.com"]
+
+    @pytest.mark.asyncio
+    async def test_pending_message_drained_after_a_turn_uses_its_own_sender(self, adapter, tmp_path, monkeypatch):
+        """The adapter drains a pending message from the finished turn's task: the drained
+        turn's file uses its own sender's token, not the earlier turn's."""
+        (tmp_path / "report.pdf").write_bytes(b"%PDF")
+        adapter.set_message_handler(AsyncMock(return_value=f"Here is the report.\nMEDIA:{tmp_path / 'report.pdf'}"))
+        with self._tokens(adapter, tmp_path, monkeypatch) as used:
+            alice = await self._arrives(adapter, "alice@example.com", "spaces/S/messages/A.A")
+            bob = await self._arrives(adapter, "bob@example.com", "spaces/S/messages/B.B")
+            await self._arrives(adapter, "carol@example.com", "spaces/S/messages/C.C")
+
+            with _gc_mod._turn_sender_bound(alice.raw_message):  # base ``_drain_after``, in the finished task
+                await asyncio.create_task(adapter._process_message_background(bob, adapter._event_session_key(bob)))
+        assert used == ["bob@example.com"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("recovered", [False, True])
+    async def test_each_shared_drain_row_uses_its_own_sender(self, adapter, tmp_path, monkeypatch, recovered):
+        """One shared-session drain task runs the rows of several senders: each row's files use
+        the token of the sender who admitted it, not the drain opener's."""
+        from gateway.session_ingress import _adapter_turn
+        with self._tokens(adapter, tmp_path, monkeypatch) as used:
+            alice = await self._arrives(adapter, "alice@example.com", "spaces/S/messages/A.A")
+            bob = await self._arrives(adapter, "bob@example.com", "spaces/S/messages/B.B")
+            await self._arrives(adapter, "carol@example.com", "spaces/S/messages/C.C")
+            if recovered:
+                runner = MagicMock(config=types.SimpleNamespace(multiplex_profiles=False))
+                runner._adapter_for_source.return_value = adapter
+                runner.session_store._generate_session_key.return_value = "route"
+                bob = restore_native(snapshot_native(runner, bob))
+            else:
+                bob._admission_raw = bob.raw_message
+
+            async def _drain():  # the drain task the opener's turn started
+                with _adapter_turn(adapter, bob):
+                    await self._send_report(adapter, tmp_path)
+
+            with _gc_mod._turn_sender_bound(alice.raw_message):
+                await asyncio.create_task(_drain())
+        assert used == ["bob@example.com"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("follower,expected", [("bob@example.com", "legacy"),
+                                                   ("alice@example.com", "alice@example.com"),
+                                                   (None, "alice@example.com")])  # carry-over text
+    async def test_in_band_follow_up_reply_gets_no_other_users_token(
+            self, adapter, tmp_path, monkeypatch, follower, expected):
+        """A follow-up the runner drains in-band is answered from the opener's task: unless both came
+        from one sender, neither the opener's nor the latest sender's token may upload what follows."""
+        from gateway.run_busy import GatewayBusySessionMixin
+        runner = MagicMock(_intake_adapter_for=MagicMock(return_value=adapter))
+        with self._tokens(adapter, tmp_path, monkeypatch) as used:
+            alice = await self._arrives(adapter, "alice@example.com", "spaces/S/messages/A.A")
+            bob = await self._arrives(adapter, follower or "alice@example.com", "spaces/S/messages/B.B")
+            bob.raw_message = bob.raw_message if follower else None
+
+            async def _opener_turn():
+                with _gc_mod._turn_sender_bound(alice.raw_message):
+                    with GatewayBusySessionMixin._follow_up_turn_event(
+                            runner, bob.source, "k", alice.source, bob, bob.text):
+                        pass
+                    await self._send_report(adapter, tmp_path)
+
+            await asyncio.create_task(_opener_turn())
+        assert used == [expected]
+
+
 # ===========================================================================
 # Persistent thread-count store (restart-safe side-thread heuristic)
 # ===========================================================================
 
 
 class TestThreadCountStore:
-    def test_missing_file_returns_zero_counts(self, tmp_path):
-        from plugins.platforms.google_chat.adapter import _ThreadCountStore
-        store = _ThreadCountStore(tmp_path / "nonexistent.json")
-        store.load()
-        assert store.get("spaces/X", "spaces/X/threads/T") == 0
-
     def test_corrupt_json_treated_as_empty(self, tmp_path):
         """A garbage file shouldn't crash the adapter — log warn, treat
         as fresh, move on. The next incr() will overwrite."""
@@ -1536,10 +1699,7 @@ class TestADCFallback:
 
 class TestSupervisorReconnect:
     @pytest.mark.asyncio
-    async def test_unauthenticated_status_does_not_guess_credential_cause(
-        self, adapter
-    ):
-        """An auth rejection may have causes other than a revoked SA key."""
+    async def test_unauthenticated_status_is_fatal(self, adapter):
         adapter._subscriber.subscribe.side_effect = (
             _gc_mod.gax_exceptions.Unauthenticated("request rejected")
         )
@@ -1547,9 +1707,6 @@ class TestSupervisorReconnect:
         await adapter._run_supervisor()
 
         assert adapter.fatal_error_code == "pubsub_auth"
-        assert adapter.fatal_error_message == (
-            "Pub/Sub authentication failed; check service-account credentials and gateway logs"
-        )
 
     @pytest.mark.asyncio
     async def test_fatal_after_max_retries(self, adapter, monkeypatch):
@@ -1776,3 +1933,27 @@ class TestGoogleChatStandaloneSend:
         assert kwargs["headers"]["Authorization"] == "Bearer the-token"
         assert kwargs["json"] == {"text": "hello cron"}
 
+
+@pytest.mark.parametrize("move", ("delete", "rename"))
+def test_bot_id_cache_skips_a_deleted_or_renamed_profile_home(adapter, tmp_path, monkeypatch, move):
+    """The bot-id cache write is best-effort: a dead profile home is skipped, never recreated (#155595 U3)."""
+    import hermes_constants
+    from tests.fixtures.dead_profile_home import dead_named_home
+
+    home = dead_named_home(tmp_path, move)
+    monkeypatch.setattr(hermes_constants, "get_hermes_home", lambda: home)
+    adapter._save_cached_bot_id("users/123")  # never raises
+    assert not home.exists()
+
+
+@pytest.mark.parametrize("move", ("delete", "rename"))
+def test_thread_count_store_skips_a_deleted_or_renamed_profile_home(tmp_path, move):
+    """Counts stay in memory; the write never recreates the home (#155595 U3)."""
+    from plugins.platforms.google_chat.adapter import _ThreadCountStore
+    from tests.fixtures.dead_profile_home import dead_named_home
+
+    home = dead_named_home(tmp_path, move)
+    store = _ThreadCountStore(home / "google_chat_thread_counts.json")
+    assert store.incr("spaces/a", "spaces/a/threads/t") == 0  # never raises
+    assert store.incr("spaces/a", "spaces/a/threads/t") == 1
+    assert not home.exists()

@@ -1,5 +1,7 @@
 import { atom } from 'nanostores'
 
+import type { SessionOwnerScope } from '@/store/session-request-router'
+
 // Client-side cache eviction (Apollo-style optimistic layer): ids the user just
 // deleted/archived. The backend tree is a snapshot that still lists them until
 // its next refresh, so the render-time overlay strips these so the tree matches
@@ -23,53 +25,64 @@ export const $removedSessionIds = atom<Set<string>>(new Set())
 export type SessionTombstoneGenerationSnapshot = ReadonlyMap<string, number>
 let tombstoneGenerations: SessionTombstoneGenerationSnapshot = new Map()
 
-// Direction of the LAST lifecycle edge per id: true = tombstoned (added to the
-// removal set), false = released (untombstoned). Membership alone cannot serve
-// the ingestion guard: `applyProjectTreePayload` prunes a tombstone once the
-// authoritative tree no longer lists the id — correct for the tree overlay,
-// but it strips the guard a stale in-flight sidebar page still needs. A page
-// read before the archive commit can land after the prune and resurrect the
-// row (#123685). The generation counter never resets, so "the removal
-// lifecycle moved toward removed after this fetch started" stays answerable
-// for the renderer's whole lifetime, prune or not.
-let lastRemovalEdge: ReadonlyMap<string, boolean> = new Map()
+// A tree prune drains the optimistic hides but a separately fetched page
+// can still predate the archive. Retain each owner's generation until Undo;
+// a later removal of the same id on another profile must not overwrite it.
+interface Removal {
+  generation: number
+  owner: SessionRemovalOwner | null
+  pending: boolean
+}
 
-function setRemovedSessionIds(next: Set<string>): void {
-  const current = $removedSessionIds.get()
-  const changed = new Set<string>()
+const removals = new Map<string, Removal[]>()
 
-  for (const id of current) {
-    if (!next.has(id)) {
-      changed.add(id)
-    }
-  }
+function sameOwner(a: SessionRemovalOwner | null, b: SessionRemovalOwner | null): boolean {
+  return (a?.connectionId ?? 'local') === (b?.connectionId ?? 'local') && a?.profile === b?.profile
+}
 
-  for (const id of next) {
-    if (!current.has(id)) {
-      changed.add(id)
-    }
-  }
-
-  if (!changed.size) {
-    return
-  }
-
+function changeRemovals(
+  ids: Array<null | string | undefined>,
+  source: SessionRemovalOwnerSource,
+  remove: boolean
+): void {
+  const owner = removalOwner(source)
+  const next = new Set($removedSessionIds.get())
   const generations = new Map(tombstoneGenerations)
 
-  for (const id of changed) {
-    generations.set(id, (generations.get(id) ?? 0) + 1)
+  for (const id of new Set(ids.map(value => value?.trim()))) {
+    if (!id) {
+      continue
+    }
+
+    const current = removals.get(id) ?? []
+    // An id-only release is the legacy unconditional reset. A routed Undo
+    // or rollback can release only the row that the action targeted.
+    const retained = !remove && !owner ? [] : current.filter(edge => !sameOwner(edge.owner, owner))
+    if (!remove && retained.length === current.length && (current.length > 0 || !next.has(id))) {
+      continue
+    }
+
+    const generation = (generations.get(id) ?? 0) + 1
+    generations.set(id, generation)
+    if (remove) {
+      retained.push({ owner, generation, pending: true })
+    }
+
+    if (retained.length) {
+      removals.set(id, retained)
+    } else {
+      removals.delete(id)
+    }
+    if (retained.some(edge => edge.pending)) {
+      next.add(id)
+    } else {
+      next.delete(id)
+    }
   }
 
-  // Publish the generation FIRST: a subscriber reacting to membership must
-  // already observe the lifecycle change when it starts a by-id lookup.
+  // Publish generations before notifying membership subscribers, including
+  // scoped Undo after pruning when raw membership has not changed.
   tombstoneGenerations = generations
-  const edges = new Map(lastRemovalEdge)
-
-  for (const id of changed) {
-    edges.set(id, next.has(id))
-  }
-
-  lastRemovalEdge = edges
   $removedSessionIds.set(next)
 }
 
@@ -99,7 +112,7 @@ export function tombstoneLifecycleChanged(
  *  request was in flight. A release edge (failed RPC, explicit unarchive) does
  *  NOT count — those must re-admit the row. Answers remain valid after the
  *  projects.tree prune drops the tombstone, because the generation counter and
- *  last-edge direction survive membership changes (#123685). */
+ *  unreleased owner edges survive membership changes (#123685). */
 export function sessionRemovalIntersected(
   snapshot: SessionTombstoneGenerationSnapshot,
   id: null | string | undefined
@@ -110,7 +123,7 @@ export function sessionRemovalIntersected(
     return false
   }
 
-  return snapshot.get(target) !== tombstoneGenerations.get(target) && lastRemovalEdge.get(target) === true
+  return removals.get(target)?.some(edge => edge.generation > (snapshot.get(target) ?? 0)) ?? false
 }
 
 /** Every id the row answers to, for tombstone matching: the live id, the
@@ -125,38 +138,79 @@ export function tombstoneRowIds(session: {
   return [session.id, ...(session._lineage_root_id ? [session._lineage_root_id] : []), ...(session._lineage_ids ?? [])]
 }
 
-export function tombstoneSessions(ids: Array<null | string | undefined>): void {
-  const next = new Set($removedSessionIds.get())
+/** Shared by project fetches and the two independently cached sidebar views.
+ *  The live set covers optimistic hides; the snapshot outlives tree pruning. */
+export function removedFromProjectSnapshot(
+  session: Parameters<typeof tombstoneRowIds>[0] & { connection_id?: null | string; profile?: null | string },
+  snapshot: SessionTombstoneGenerationSnapshot,
+  removed: ReadonlySet<string>
+): boolean {
+  const owner = removalOwner(session)
 
-  for (const id of ids) {
-    const trimmed = id?.trim()
+  return tombstoneRowIds(session).some(raw => {
+    const id = raw.trim()
+    const edges = removals.get(id) ?? []
+    const active = removed.has(id)
 
-    if (trimmed) {
-      next.add(trimmed)
+    // A bare id in a caller's optimistic set has no owner restriction.
+    if (active && !edges.some(edge => edge.pending)) {
+      return true
     }
-  }
 
-  setRemovedSessionIds(next)
+    return edges.some(
+      edge =>
+        (!edge.owner || sameOwner(edge.owner, owner)) &&
+        ((active && edge.pending) || edge.generation > (snapshot.get(id) ?? 0))
+    )
+  })
 }
 
-export function untombstoneSessions(ids: Array<null | string | undefined>): void {
-  const current = $removedSessionIds.get()
+/** The agent whose chat a tombstone removed, read off the removed row's owner tags (the same
+ *  `connection_id` / `profile` the Portal caches stamp on their rows). */
+export interface SessionRemovalOwner {
+  connectionId: null | string
+  profile: string
+}
 
-  if (!current.size) {
-    return
+/** Who a removal belongs to: the removed row's owner tags, or (a tab acting on a bare id) the owner
+ *  scope the removal was routed to. */
+export type SessionRemovalOwnerSource = SessionOwnerScope | { connection_id?: null | string; profile?: null | string }
+
+function removalOwner(source: SessionRemovalOwnerSource): SessionRemovalOwner | null {
+  if (!source) {
+    return null
   }
 
-  const next = new Set(current)
+  const tags = typeof source === 'string' ? { profile: source } : source
+  const connectionId = 'connectionId' in tags ? tags.connectionId : 'connection_id' in tags ? tags.connection_id : null
+
+  return { connectionId: connectionId?.trim() || null, profile: tags.profile?.trim() || 'default' }
+}
+
+/** Hide removed chats until the backend catches up. `source` names the agent they belonged to, so
+ *  the prune can later evict that agent's cached copies (and nobody else's). */
+export function tombstoneSessions(ids: Array<null | string | undefined>, source?: SessionRemovalOwnerSource): void {
+  changeRemovals(ids, source, true)
+}
+
+/** Owners of the given settled removals, drained once for Portal eviction. */
+export function takeSessionRemovalOwners(ids: readonly string[]): Array<[string, SessionRemovalOwner]> {
+  const taken: Array<[string, SessionRemovalOwner]> = []
 
   for (const id of ids) {
-    const trimmed = id?.trim()
-
-    if (trimmed) {
-      next.delete(trimmed)
+    for (const edge of removals.get(id) ?? []) {
+      if (edge.pending && edge.owner) {
+        taken.push([id, edge.owner])
+      }
+      edge.pending = false
     }
   }
 
-  setRemovedSessionIds(next)
+  return taken
+}
+
+export function untombstoneSessions(ids: Array<null | string | undefined>, source?: SessionRemovalOwnerSource): void {
+  changeRemovals(ids, source, false)
 }
 
 // Ids whose delete/archive RPC is still in flight. Their tombstones are pinned
@@ -182,8 +236,94 @@ function mutateInFlight(ids: Array<null | string | undefined>, add: boolean): vo
   }
 }
 
-export const beginSessionMutation = (ids: Array<null | string | undefined>): void => mutateInFlight(ids, true)
-export const endSessionMutation = (ids: Array<null | string | undefined>): void => mutateInFlight(ids, false)
+/** Per-id claim epoch so a superseded mutation (e.g. one that began on the
+ *  outgoing gateway and settled after a switch) cannot release a newer
+ *  operation's same-id claim when it ends. */
+export interface SessionMutationLease {
+  readonly tokens: ReadonlyMap<string, number>
+}
+
+let mutationLeaseSerial = 0
+const mutationLeaseTokens = new Map<string, number>()
+
+/** Claim the ids and return a lease; pass it to endSessionMutation to release
+ *  only claims this operation still owns. */
+export const beginSessionMutation = (ids: Array<null | string | undefined>): SessionMutationLease => {
+  mutateInFlight(ids, true)
+
+  const tokens = new Map<string, number>()
+
+  for (const id of ids) {
+    const trimmed = id?.trim()
+
+    if (trimmed) {
+      const token = ++mutationLeaseSerial
+      mutationLeaseTokens.set(trimmed, token)
+      tokens.set(trimmed, token)
+    }
+  }
+
+  return { tokens }
+}
+
+export const endSessionMutation = (ids: Array<null | string | undefined>, lease?: SessionMutationLease): void => {
+  const current = $sessionMutationsInFlight.get()
+  const next = new Set(current)
+
+  for (const id of ids) {
+    const trimmed = id?.trim()
+
+    if (!trimmed) {
+      continue
+    }
+
+    // Without a lease, release unconditionally (the historical contract).
+    // With one, an id this operation no longer owns belongs to a newer claim.
+    if (lease && mutationLeaseTokens.get(trimmed) !== lease.tokens.get(trimmed)) {
+      continue
+    }
+
+    next.delete(trimmed)
+    mutationLeaseTokens.delete(trimmed)
+  }
+
+  if (next.size !== current.size) {
+    $sessionMutationsInFlight.set(next)
+  }
+}
+
+/**
+ * Lift the removal markers a settled mutation still owns. A failed archive that
+ * settles after a gateway switch must not repaint the new gateway's lists or
+ * pins, but the tombstones it armed are still its own: leaving them makes the
+ * returning gateway filter out a chat the backend never archived.
+ *
+ * Owner-safe: an id a newer operation re-claimed (stale lease) or tombstoned
+ * for another agent's same-id copy (different owner tags) stays hidden.
+ */
+export function releaseOwnedTombstones(
+  ids: Array<null | string | undefined>,
+  lease: SessionMutationLease,
+  source: SessionRemovalOwnerSource
+): void {
+  const owner = removalOwner(source)
+
+  const owned = ids.filter(id => {
+    const trimmed = id?.trim()
+
+    if (
+      !trimmed ||
+      lease.tokens.get(trimmed) === undefined ||
+      mutationLeaseTokens.get(trimmed) !== lease.tokens.get(trimmed)
+    ) {
+      return false
+    }
+
+    return removals.get(trimmed)?.some(edge => edge.pending && sameOwner(edge.owner, owner))
+  })
+
+  untombstoneSessions(owned, source)
+}
 
 /** The session is on its way out: already tombstoned, or its delete/archive RPC
  *  is still in flight. Either way the durable row is doomed, so nothing may

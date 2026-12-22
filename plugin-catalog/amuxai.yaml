@@ -1,0 +1,36 @@
+name: amuxai
+title: Amux AI
+repo: https://github.com/amuxai/hermes-provider-amuxai
+sha: 4606c1d8187b4ce1b9a1a1b02a5bfc7395f6b643
+version: "1.0.0"
+description: >-
+  Amux AI as a Hermes model provider (`--provider amuxai` or Amux AI in `hermes model`):
+  unified OpenAI-compatible Chat Completions gateway at https://gateway.amux.ai/v1 for
+  Claude, GPT, Gemini, DeepSeek, Qwen, Kimi, GLM, MiniMax, and Grok models with side-by-side
+  provider pricing, automatic failover, and optional per-request routing suffixes
+  (`:@reliability`, `:@price`, `:@latency`, or `:<provider>`). The /model picker reads the
+  live GET /v1/models catalog (cached 10 minutes per base URL and key), filters strictly to
+  active tool-capable chat models on openai_chat, and reports each model's context window
+  (including per-provider windows for `:<provider>` suffixes) and capability badges. Disclosure —
+  registers one model provider profile at import and nothing else (no tools, hooks, middleware,
+  commands, shell execution, local file access, or background daemons). Prompts, conversation
+  history, tool definitions, tool results, and attached images are sent by Hermes directly to
+  https://gateway.amux.ai/v1 (or AMUX_BASE_URL) using AMUX_API_KEY read through Hermes's
+  profile-aware secret scope. Amux AI routes requests to upstream model providers according to
+  your workspace settings and bills usage per token from your Amux AI balance (privacy policy:
+  https://amux.ai/docs/legal/privacy). The plugin's only network call is GET {base_url}/models
+  with all HTTP redirects refused so AMUX_API_KEY never leaves the endpoint host. Collects no
+  telemetry, performs no self-updates, and uses only the Python standard library.
+maintainer: Amux AI
+tier: community
+category: models
+requires_hermes: ">=0.22.5"
+docs_url: https://amux.ai/integrations/hermes-agent
+image: https://raw.githubusercontent.com/amuxai/hermes-provider-amuxai/4606c1d8187b4ce1b9a1a1b02a5bfc7395f6b643/assets/banner.jpg
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - AMUX_API_KEY

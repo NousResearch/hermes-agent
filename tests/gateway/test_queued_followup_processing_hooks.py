@@ -359,7 +359,6 @@ async def test_fifo_depth_limit_preserves_every_accepted_message(monkeypatch, tm
     _install_fake_agent(monkeypatch, tmp_path, BlockingFirstAgent)
     adapter = HookRecordingAdapter()
     runner = _make_runner(adapter)
-    runner._queued_events = {}
     turns = []
     outer_ids = []
     real_run_agent = runner._run_agent
@@ -423,7 +422,6 @@ async def test_depth_limit_restores_events_without_media_merging(
     """Put-back preserves event identity/payload, including when promotion emptied overflow."""
     adapter = HookRecordingAdapter()
     runner = _make_runner(adapter)
-    runner._queued_events = {}
     source = _source()
     head = MessageEvent(
         text="unrun head", source=source, message_id="head", message_type=message_type,
@@ -469,7 +467,6 @@ async def test_depth_limit_keeps_eventless_followup_and_staged_completion():
     already-staged async completion, which stays queued: its ledger row is already delivered."""
     adapter = HookRecordingAdapter()
     runner = _make_runner(adapter)
-    runner._queued_events = {}
     source = _source()
     completion = MessageEvent(text="[delegation finished]", source=source, internal=True)
     adapter._pending_messages[SESSION_KEY] = completion
@@ -483,3 +480,38 @@ async def test_depth_limit_keeps_eventless_followup_and_staged_completion():
     head = adapter._pending_messages[SESSION_KEY]
     assert head.text == "steer text" and not head.internal
     assert runner._overflow_queue(SESSION_KEY) == [completion]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("during_start", [False, True])
+async def test_closing_queued_followup_does_not_report_failure(during_start):
+    abandoned = []
+
+    class Adapter(HookRecordingAdapter):
+        async def on_processing_start(self, event):
+            await super().on_processing_start(event)
+            if during_start:
+                await gate.wait()
+
+        def on_processing_abandoned(self, event):
+            abandoned.append(event.message_id)
+
+    adapter = Adapter()
+    runner = _make_runner(adapter)
+    source = _source()
+    event = MessageEvent(text="next", message_type=MessageType.TEXT, source=source,
+                         message_id="followup", internal=True)
+    ctx = SimpleNamespace(source=source, session_id="sid", session_key=SESSION_KEY, run_generation=None,
+                          _interrupt_depth=0, history=[], _status_thread_metadata=None)
+    gate = asyncio.Event()
+
+    async def suspend(*args):
+        await gate.wait()
+
+    runner._refresh_agent_cache_message_count = suspend
+    coro = runner._run_agent_queued_followup(ctx, adapter, "next", event, "", {"interrupted": True}, None)
+    coro.send(None)
+    assert adapter.started == ["followup"]
+    coro.close()
+    assert adapter.completed == []
+    assert abandoned == ["followup"]

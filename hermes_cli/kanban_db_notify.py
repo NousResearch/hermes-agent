@@ -21,9 +21,7 @@ if TYPE_CHECKING:
     from hermes_cli.kanban_db import Event
 
 
-# Notifier reaction to a terminal event: "notify" = passive adapter.send only
-# (default); "notify+wake" = send AND wake the destination agent; "wake" = wake only.
-_NOTIFY_DELIVERY_MODES = ("notify", "notify+wake", "wake")
+from hermes_cli.kanban_constants import NOTIFY_DELIVERY_MODES as _NOTIFY_DELIVERY_MODES
 
 _SCALAR_TYPES = (str, int, float, bool)
 
@@ -106,6 +104,10 @@ def add_notify_sub(
         merged_metadata = dict(existing_metadata)
         if delivery_metadata:
             merged_metadata.update(delivery_metadata)
+        if chat_type:
+            # The column defaults to 'dm' when no type is given; the metadata copy records that a
+            # caller really supplied one, which the notifier's route gate takes as evidence.
+            merged_metadata["chat_type"] = chat_type
         metadata_json = _encode_notify_delivery_metadata(merged_metadata) if merged_metadata else None
         conn.execute(
             """

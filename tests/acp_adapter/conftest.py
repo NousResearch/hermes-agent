@@ -1,11 +1,10 @@
 """Shared fixtures for tests/acp_adapter.
 
-Keeps the ACP server tests offline: ``HermesACPAgent._build_model_state``
+Keeps the ACP tests offline: ``acp_adapter.gateway_session_meta.model_state``
 calls ``hermes_cli.inventory.build_models_payload``, which (without this
 fixture) performs live network fetches — models.dev registry, GitHub model
 catalog, Copilot token exchange, Anthropic model list — adding ~3s of real
-SSL/socket time to every test that creates or loads a session (~147s total
-for test_server.py alone).
+SSL/socket time to every test that creates or loads a session.
 
 Tests that assert model-state behavior re-patch these same attributes with
 ``unittest.mock.patch`` / ``monkeypatch``; inner patches win, so this
@@ -17,7 +16,6 @@ real-wire ACP test files, which receive them by name.
 """
 
 import json
-import os
 from pathlib import Path
 import signal
 import subprocess
@@ -25,6 +23,7 @@ import sys
 import time
 
 import pytest
+from tests.fixtures.child_env import hermes_child_env
 
 
 @pytest.fixture(autouse=True)
@@ -70,27 +69,12 @@ def daemon(tmp_path, model_peer, request):
     for key, value in (request.param.items() if isinstance(getattr(request, 'param', None), dict) else ()):
         config.setdefault(key, {}).update(value)
     (home / "config.yaml").write_text(json.dumps(config))
-    env = {k: os.environ[k] for k in ("PATH", "LANG", "TZ") if k in os.environ}
+    env = hermes_child_env(("PATH", "LANG", "TZ"))
     env.update(HOME=str(user), USERPROFILE=str(user), HERMES_HOME=str(home),
                PYTHONPATH=str(root), PYTHONUNBUFFERED="1",
                OPENAI_API_KEY="loopback-only", OPENAI_BASE_URL=model_url,
                HERMES_ACP_SKIP_CONFIGURED_MCP="1")
     command = [sys.executable, "-m", "gateway.run"]
-    if getattr(request, 'param', None) == 'proposed-acp-descriptor':
-        # API-owner handoff only: execution/create/policy stay unmodified. This
-        # fixture explicitly distinguishes the proposed advert from shipped HEAD.
-        command = [sys.executable, '-c', '''
-from gateway.session_controls import AuthorityConnection
-original = AuthorityConnection.describe
-async def describe(self, ref, params):
-    result = await original(self, ref, params)
-    result['session_create']['sources'].append('acp')
-    result['capabilities'].append('acp-editor-policy-v1')
-    return result
-AuthorityConnection.describe = describe
-import runpy
-runpy.run_module('gateway.run', run_name='__main__')
-''']
     log_path = tmp_path / "gateway.log"
     with log_path.open("w") as log:
         process = subprocess.Popen(command, cwd=root, env=env,

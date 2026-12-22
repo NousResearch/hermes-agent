@@ -49,6 +49,13 @@ def compose_connector_write(member_body: PolicyBody | None, change: ConnectorCha
     return {"scope": "member", key: [*retained, connector] if change.enabled == allow else retained}
 
 
+def member_allows(member_body: PolicyBody | None, connector: str) -> bool:
+    """Whether the member layer leaves this app on (org and role layers are not the member's to edit)."""
+    connector = _slug(connector)
+    _key, values, allow = _layer(member_body)
+    return (connector in values) == allow
+
+
 def compose_tools_write(member_body: PolicyBody | None, change: ToolsChange) -> dict[str, Any]:
     connector = _slug(change.connector)
     key, values, allow = _layer(member_body)

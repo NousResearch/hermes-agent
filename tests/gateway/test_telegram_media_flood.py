@@ -169,13 +169,22 @@ async def test_flood_on_downloaded_image_upload_defers_instead_of_text_fallback(
     """URL send refused for a non-flood reason, then the downloaded-bytes upload is flood-refused:
     the image is re-sent natively after the window, never replaced by its URL as text."""
     adapter, _doc = flooded
-    from tools import url_safety
+    from utils import url_safety
 
     class _Resp:
-        content = b"image-bytes"
+        headers: dict = {}
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
 
         def raise_for_status(self):
             return None
+
+        async def aiter_bytes(self):
+            yield b"image-bytes"
 
     class _Client:
         async def __aenter__(self):
@@ -184,7 +193,7 @@ async def test_flood_on_downloaded_image_upload_defers_instead_of_text_fallback(
         async def __aexit__(self, *exc):
             return False
 
-        async def get(self, url):
+        def stream(self, method, url):
             return _Resp()
 
     monkeypatch.setattr(url_safety, "is_safe_url", lambda *a, **k: True)
@@ -206,7 +215,7 @@ async def test_flood_on_downloaded_image_upload_defers_instead_of_text_fallback(
 async def test_every_native_media_entry_waits_out_a_known_flood_window(flooded, tmp_path, monkeypatch):
     """A document's refusal arms the chat's window; a fresh voice clip, URL photo, animation and a
     queued sibling document then make no request inside it and each go out once after it."""
-    from tools import url_safety
+    from utils import url_safety
     monkeypatch.setattr(url_safety, "is_safe_url", lambda *a, **k: True)
     adapter, doc = flooded
     clip = tmp_path / "reply.ogg"

@@ -63,6 +63,11 @@ export function routineSpent(job: CronJob): boolean {
   return state === 'completed' || (state === 'error' && !RECURRING.has(job.schedule?.kind ?? ''))
 }
 
+/** Whether the next run on show depends on an external scheduler, whatever group the routine is in. */
+export function nextRunIsExternal(job: CronJob): boolean {
+  return Boolean(job.external_scheduler && job.next_run_at) && !resting(job)
+}
+
 export function routineGroup(job: CronJob, nowMs = Date.now()): RoutineGroup {
   if (routineIssue(job, nowMs)) {
     return 'attention'
@@ -76,7 +81,7 @@ export function routineGroup(job: CronJob, nowMs = Date.now()): RoutineGroup {
     return 'paused'
   }
 
-  // Not a problem: it is on, but only its external scheduler knows whether the next run is registered.
+  // Not a problem: it is on, but nothing here knows whether the external scheduler holds the next run.
   return job.external_scheduler ? 'external' : 'scheduled'
 }
 

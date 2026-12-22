@@ -304,7 +304,7 @@ describe('the Routines page', () => {
     expect(heading().textContent).toContain(en.cron.title)
   })
 
-  it('groups a routine an external scheduler starts under its name, with no warning, and explains it in detail', () => {
+  it('groups a routine configured for an external scheduler apart, with no warning, and explains it in detail', () => {
     setCronJobs([review, { ...brief, external_scheduler: true }])
     renderPage()
 
@@ -316,6 +316,17 @@ describe('the Routines page', () => {
     fireEvent.click(screen.getByRole('button', { name: /Daily brief/ }))
     expect(screen.getByText(copy.externalSchedulerHint)).toBeTruthy()
     expect(screen.queryByRole('status')).toBeNull()
+  })
+
+  it.each([
+    ['keeps the external scheduler line on a failed routine with a next run', failing.next_run_at, 1],
+    ['drops it when a failed routine has no next run', null, 0]
+  ])('%s', (_name, next_run_at, lines) => {
+    setCronJobs([{ ...failing, external_scheduler: true, next_run_at }])
+    renderPage()
+    fireEvent.click(screen.getByRole('button', { name: /Flight price monitor/ }))
+
+    expect(screen.queryAllByText(copy.externalSchedulerHint)).toHaveLength(lines)
   })
 
   it('opens the routine a link picked, and lands on the list when Routines is visited again later', async () => {

@@ -195,11 +195,12 @@ def _cron_profile_home(profile: Optional[str]) -> tuple[str, Path]:
     return canon, home
 
 
-def _external_scheduler_runs(heartbeat_age: Optional[float]) -> bool:
-    """Whether an external scheduler, not the built-in ticker, fires the scoped home's jobs: one is
-    configured and the built-in ticker, which stamps every store it ticks (also when it stands in for an
-    unavailable provider), has not stamped this one lately. Never loads the provider: listing jobs must
-    not run plugin code or reach its service."""
+def _uses_external_scheduler(heartbeat_age: Optional[float]) -> bool:
+    """Whether the scoped home is configured to use an external scheduler and nothing here shows the
+    built-in ticker in its place: it runs whenever the host has several profiles
+    (``effective_cron_scheduler``), and a recent stamp shows it standing in for an unavailable provider.
+    Never loads the provider: listing jobs must not run plugin code or reach its service."""
+    from cron.scheduler_provider import cron_registry_profile_count
     from hermes_cli.config import cfg_get, load_config
     from hermes_cli.cron import _ticker_age_is_fresh
     from plugins.cron_providers import _BUILTIN_PROVIDER_NAMES
@@ -208,7 +209,8 @@ def _external_scheduler_runs(heartbeat_age: Optional[float]) -> bool:
     except (OSError, ValueError, TypeError, AttributeError):
         _log.debug("Could not read cron.provider; assuming the built-in scheduler", exc_info=True)
         return False  # resolve_cron_scheduler() runs the built-in ticker here too
-    return name not in _BUILTIN_PROVIDER_NAMES and not _ticker_age_is_fresh(heartbeat_age)
+    return (name not in _BUILTIN_PROVIDER_NAMES and not _ticker_age_is_fresh(heartbeat_age)
+            and cron_registry_profile_count() <= 1)
 
 
 def _annotate_cron_job(
@@ -225,7 +227,7 @@ def _annotate_cron_job(
         # `next_run_at` parked in the past is only explained by a scheduler that stopped
         # ticking, so the dashboard can date it (#114309).
         "scheduler_heartbeat_age_s": heartbeat_age,
-        # An external scheduler starts this job. Whether it holds the next run is not known here.
+        # Configured to use an external scheduler. Whether that holds the next run is not known here.
         "external_scheduler": external_scheduler}
 
 
@@ -258,7 +260,7 @@ def _call_cron_for_profile(target_profile: Optional[str], func_name: str, *args,
         else:
             result = getattr(cron_jobs, func_name)(*args, **kwargs)
         heartbeat_age = cron_jobs.get_ticker_heartbeat_age()
-        external = isinstance(result, (list, dict)) and bool(result) and _external_scheduler_runs(heartbeat_age)
+        external = isinstance(result, (list, dict)) and bool(result) and _uses_external_scheduler(heartbeat_age)
     if isinstance(result, list):
         return [_annotate_cron_job(j, profile_name, home, heartbeat_age, external) for j in result]
     if isinstance(result, dict):

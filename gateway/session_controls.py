@@ -72,7 +72,8 @@ def _log_refusal(profile, method, exc: AuthorityRefusal) -> None:
     the client's own state: ``permission_denied`` on a submit, ``not_found``, ``session_busy`` are
     routine, and a retrying client must not be able to flood the gateway log, so those stay at debug
     where they were silent before. ``admission_conflict field=request_id`` is a client's explicit retry of
-    a send already admitted (the dedupe working), so it is info: expected, never in errors.log. Any other
+    a send already admitted (the dedupe working), so it is info: expected, never in errors.log; so is
+    ``admission_started field=admission_id``, an exact steer retry after its turn ended. Any other
     reason tagged ``field=request_id`` (session.create's ``invalid_params``) is a real refusal: warning.
     Repeated ``storage_unavailable`` or ``field=subscription`` refusals for the same ``(method, profile)``
     warn once so operators see the failure without letting a retry loop rotate ``errors.log``. The shape
@@ -85,7 +86,7 @@ def _log_refusal(profile, method, exc: AuthorityRefusal) -> None:
     field = getattr(exc, 'field', None)
     if exc.reason == 'session_busy' or not (field or getattr(exc, 'detail', None)):
         logger.debug(line, *args)
-    elif field == 'request_id' and exc.reason == 'admission_conflict':
+    elif (field, exc.reason) in (('request_id', 'admission_conflict'), ('admission_id', 'admission_started')):
         logger.info(line, *args)
     elif (exc.reason == 'storage_unavailable' or field == 'subscription') and _seen_storage_refusal((method, *args[1:])):
         # A stored receipt or an un-resumed client refuses the same way on every retry (Desktop
@@ -1220,6 +1221,10 @@ class AuthorityConnection:
     async def receipt(self, ref, params):
         receipt = await self.authority.receipt(self.actor, ref, params.get('admission_id'))
         out = asdict(receipt)
+        from gateway.session_queued_controls import interrupted_steer_evidence
+        evidence = await interrupted_steer_evidence(self.authority, receipt)
+        if evidence is not None:
+            out['steer_evidence'] = evidence
         if params.get('include_result') is True and receipt.status == 'terminal':
             # The exact structured result the turn committed with settlement (`finish_result`):
             # a finite viewer reads its ledger (tokens, cost, model, exit reason) from here, the same

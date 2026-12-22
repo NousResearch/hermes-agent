@@ -297,7 +297,7 @@ def checked_media_list(name: str, value: Any) -> Optional[list[str]]:
 
 
 def checked_media_str(name: str, value: Any) -> Optional[str]:
-    """An ``end_image_url`` / ``camera_motion`` argument: ``None`` means omitted; otherwise a non-blank string, else
+    """An ``image_url`` / ``end_image_url`` / ``camera_motion`` argument: ``None`` means omitted; otherwise a non-blank string, else
     :class:`MediaArgumentError` (a blank value is refused, not read as \"not given\")."""
     if value is None:
         return None

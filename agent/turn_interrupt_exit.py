@@ -9,6 +9,7 @@ from __future__ import annotations
 import time
 from typing import TYPE_CHECKING, Any, Optional
 
+from agent import turn_retry_receipt
 from agent.message_sanitization import close_interrupted_tool_sequence
 from agent.turn_retry_state import TurnRetryState
 
@@ -38,6 +39,8 @@ def abort_turn_on_interrupt(
     # already-executed tool result. Strip only that request-local scaffold before
     # closing, so this exit owner can persist its specific interrupt reason.
     agent._drop_trailing_empty_response_scaffolding(messages)
+    from agent.interrupt_control import take_back_undispatched_steers
+    take_back_undispatched_steers(agent, messages)
     close_interrupted_tool_sequence(messages, interrupt_text, stopped=True)
     from agent.turn_usage import flush_pending_moa_usage
     flush_pending_moa_usage(agent, interrupt=True)
@@ -107,15 +110,21 @@ def interruptible_backoff_sleep(
     activity every ~30 s so the gateway's inactivity monitor knows we are alive. Returns
     ``end_turn_on_interrupt``'s verdict on interrupt (a zero wait still honours a pending Stop),
     else ``None``."""
-    sleep_end = time.time() + wait_time
+    started = time.time()
+    sleep_end = started + wait_time
     _touch_counter = 0
     while True:
         if is_interrupt_requested(agent):
-            return end_turn_on_interrupt(
+            turn_retry_receipt.note_attempt(agent, "provider_delay", waited_s=time.time() - started)
+            stopped = end_turn_on_interrupt(
                 agent, _retry, messages=messages, conversation_history=conversation_history,
                 api_call_count=api_call_count, abort_message=abort_message, interrupt_text=interrupt_text,
             )
+            if stopped is not None:
+                turn_retry_receipt.resolve(agent, "provider_delay", turn_retry_receipt.STOPPED)
+            return stopped
         if time.time() >= sleep_end:
+            turn_retry_receipt.note_attempt(agent, "provider_delay", waited_s=time.time() - started)
             break
         time.sleep(_SLEEP_SLICE_S)
         _touch_counter += 1

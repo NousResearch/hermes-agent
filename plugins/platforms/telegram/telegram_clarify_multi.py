@@ -112,7 +112,8 @@ async def resolve_clarify_choice(adapter: Any, query: Any, clarify_id: str, prom
                                  user_display: str, shown: Optional[str] = None) -> None:
     """Resolve the pending entry with *resolved_text* and replace the prompt body with *shown*
     (default: the same text); an entry already gone gets the expired notice."""
-    from plugins.platforms.telegram.callback_answer import answer_callback
+    from plugins.platforms.telegram.adapter import _redact_telegram_error_text
+    from plugins.platforms.telegram.callback_answer import answer_before_card_update
     from plugins.platforms.telegram.telegram_clarify_binding import log_resolved
     shown = resolved_text if shown is None else shown
     adapter._clarify_state.pop(clarify_id, None)
@@ -123,7 +124,7 @@ async def resolve_clarify_choice(adapter: Any, query: Any, clarify_id: str, prom
         await adapter._notify_clarify_expired(query, user_display)
         logger.warning("Telegram clarify button: resolve_gateway_clarify returned False (id=%s)", clarify_id)
         return
-    await answer_callback(query, f"✓ {shown[:60]}")
+    await answer_before_card_update(query, f"✓ {shown[:60]}", redact=_redact_telegram_error_text)
     body = html.escape(query.message.text or "")
     await adapter._edit_html_quiet(query, f"❓ {body}\n\n<b>{html.escape(user_display)}:</b> {html.escape(shown)}")
     log_resolved(query, clarify_id, prompt, shown, user_display)

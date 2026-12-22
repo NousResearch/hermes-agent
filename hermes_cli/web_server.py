@@ -423,8 +423,9 @@ class _NegotiatedGZipResponder(_GZipResponder):
             headers = _StarletteHeaders(raw=message.setdefault("headers", []))
             if "content-disposition" in headers or "accept-ranges" in headers:
                 self.initial_message = message
-                # Set both flags so older Starlette (<1.10, which only checks content_encoding_set)
-                # and Starlette 1.10+ both pass download/range responses through uncompressed.
+                # Mark started and set both flags so Starlette 1.3.1/1.6.0 and 1.10+
+                # all forward exactly one response start and pass bodies uncompressed.
+                self.started = True
                 self.content_encoding_set = True
                 self.content_type_is_excluded = True
                 await self.send(self.initial_message)

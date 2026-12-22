@@ -74,18 +74,6 @@ def _cancel_abandoned_tasks(owner, tasks, tts) -> None:
         owner.get_loop().call_soon_threadsafe(cancel)
 
 
-def _closing(exc: BaseException | None) -> bool:
-    """GC is closing the coroutine: a GeneratorExit, or an error a cleanup raised while one propagated
-    (a ContextVar reset run from the closing thread's context raises ValueError)."""
-    seen = set()
-    while exc is not None and id(exc) not in seen:
-        if isinstance(exc, GeneratorExit):
-            return True
-        seen.add(id(exc))
-        exc = exc.__context__
-    return False
-
-
 async def _close_superseded_followup(adapter, event: MessageEvent | None, result):
     """A /stop or /new took the session after the follow-up's start hook fired: close it as the
     stop-routed cancel it is and hand the finished turn's result back unchanged."""

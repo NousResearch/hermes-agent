@@ -66,8 +66,10 @@ async def test_abandoning_an_older_turn_leaves_the_newer_turns_card(tmp_path):
     adapter = _adapter(tmp_path)
     adapter._patch_message = AsyncMock()
     older, newer = _event("spaces/S/messages/IN1"), _event("spaces/S/messages/IN2")
-    await adapter.on_processing_start(older)
-    await adapter.on_processing_start(newer)
+    from gateway.run_turn_followup_ack import _followup_processing_hooks_apply
+    assert not _followup_processing_hooks_apply(adapter, newer)  # only finish after the outer send
+    adapter._start_typing_refresh(older, asyncio.Event(), None)
+    adapter._start_typing_refresh(newer, asyncio.Event(), None)
     adapter._typing_messages[CHAT] = "spaces/S/messages/NEWER_THINK"
     await asyncio.to_thread(adapter.on_processing_abandoned, older)
     for _ in range(3):  # let any scheduled callback and its task run

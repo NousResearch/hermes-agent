@@ -26,8 +26,8 @@ from gateway.bot_peer_notices import automatic_notices_allowed
 from gateway.config import Platform
 from gateway.platform_registry import registered_trait
 from gateway.platforms.base import BasePlatformAdapter, ProcessingOutcome, describe_proxy_error, safe_proxy_url_for_log
-from gateway.platforms.event import MessageEvent, abandon_processing
-from gateway.run_turn_followup_ack import _cancel_abandoned_tasks, _close_superseded_followup, _closing, _followup_cancel_outcome, _run_followup_processing_hook
+from gateway.platforms.event import MessageEvent, abandon_processing, closing_turn
+from gateway.run_turn_followup_ack import _cancel_abandoned_tasks, _close_superseded_followup, _followup_cancel_outcome, _run_followup_processing_hook
 from gateway.platforms.helpers import hash_for_log, typing_metadata_for_turn
 from gateway.reply_delivery import settle_queued_local_reply, settle_stale_local_reply
 from gateway.response_filters import (
@@ -1681,7 +1681,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                 _hook_adapter, _turn_event, "on_processing_complete", _followup_cancel_outcome(_hook_adapter))
             raise
         except BaseException as exc:
-            if _closing(exc):  # never await while closing; outer frames must still see a close
+            if closing_turn(exc):  # never await while closing; outer frames must still see a close
                 abandon_processing(_hook_adapter, _turn_event)
                 raise GeneratorExit from exc
             await _run_followup_processing_hook(

@@ -48,10 +48,15 @@ def test_closing_turn_inside_run_agent_is_not_a_failure(monkeypatch, tmp_path, q
         notices.append(repr(exc))
 
     adapter._notify_turn_error = _notice
-    adapter._message_handler = lambda event: runner._run_agent(
-        message=event.text, context_prompt="", history=[], source=event.source,
-        session_id="sid", session_key=SESSION_KEY)
+    async def handle(event):
+        return await runner._run_agent(
+            message=event.text, context_prompt="", history=[], source=event.source,
+            session_id="sid", session_key=SESSION_KEY)
+
+    adapter._message_handler = runner._standalone_scoped(handle)
     if queued:
+        runner._handle_message = handle
+        adapter._message_handler = runner._make_default_profile_message_handler()
         adapter._pending_messages[SESSION_KEY] = MessageEvent(
             text="follow-up", message_type=MessageType.TEXT, source=_source(), message_id="queued")
     turn = adapter._process_message_in_task(

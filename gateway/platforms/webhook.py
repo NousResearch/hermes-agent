@@ -1091,7 +1091,7 @@ class WebhookAdapter(BasePlatformAdapter):
 
     # --- Prompt rendering ---
 
-    def _render_prompt(self, template: str, payload: dict, event_type: str, route_name: str) -> str:
+    def _render_prompt(self, template: str, payload: Any, event_type: str, route_name: str) -> str:
         """Render a prompt template with dot-notation payload access (``{pull_request.title}``);
         ``{__raw__}`` dumps the whole payload as indented JSON (truncated to 4000 chars)."""
         if not template:
@@ -1113,7 +1113,7 @@ class WebhookAdapter(BasePlatformAdapter):
 
         return _TEMPLATE_KEY_RE.sub(_resolve, template)
 
-    def _render_delivery_extra(self, extra: dict, payload: dict) -> dict:
+    def _render_delivery_extra(self, extra: dict, payload: Any) -> dict:
         """Render delivery_extra template values with payload data."""
         return {key: self._render_prompt(value, payload, "", "") if isinstance(value, str) else value
                 for key, value in extra.items()}

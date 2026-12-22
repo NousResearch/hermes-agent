@@ -110,7 +110,7 @@ class WebhookRouteProcessor:
     def __init__(self, *, script_timeout_seconds: int = DEFAULT_SCRIPT_TIMEOUT_SECONDS) -> None:
         self.script_timeout_seconds = max(1, int(script_timeout_seconds))
 
-    def resolve_filter_field(self, field: Any, payload: dict, event_type: str, headers: Any) -> Any:
+    def resolve_filter_field(self, field: Any, payload: Any, event_type: str, headers: Any) -> Any:
         """Resolve a dotted filter field against payload/event/headers context; ``_MISSING`` when absent."""
         if not isinstance(field, str) or not field.strip():
             return _MISSING
@@ -132,7 +132,7 @@ class WebhookRouteProcessor:
                 return _MISSING
         return value
 
-    def filter_matches(self, spec: Any, payload: dict, event_type: str, headers: Any) -> bool:
+    def filter_matches(self, spec: Any, payload: Any, event_type: str, headers: Any) -> bool:
         """Evaluate one declarative webhook filter spec (``all``/``any``/``not`` combinators, then field ops)."""
         if not isinstance(spec, dict):
             logger.warning("[webhook] Ignoring invalid filter spec: %r", spec)
@@ -156,7 +156,7 @@ class WebhookRouteProcessor:
         logger.warning("[webhook] Filter spec has no supported operator: %r", spec)
         return False
 
-    def route_filters_match(self, route_config: dict, payload: dict, event_type: str, headers: Any) -> bool:
+    def route_filters_match(self, route_config: dict, payload: Any, event_type: str, headers: Any) -> bool:
         filters = route_config.get("filters") or []
         if not filters:
             return True
@@ -167,7 +167,7 @@ class WebhookRouteProcessor:
             return False
         return all(self.filter_matches(spec, payload, event_type, headers) for spec in filters)
 
-    def run_route_script(self, script_value: Any, payload: dict) -> tuple[bool, Optional[dict]]:
+    def run_route_script(self, script_value: Any, payload: Any) -> tuple[bool, Optional[dict]]:
         """Run a route script and return (should_continue, transformed_payload).
 
         Non-zero exit, empty/``[SILENT]`` stdout, or a ``[SILENT]``/``__hermes_ignore__`` flag drops the

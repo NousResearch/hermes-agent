@@ -250,10 +250,6 @@ def prepare_local_session(authority, sid, *, catch_up=True):
 
 def restore_local_session(authority, sid):
     prepared = prepare_local_session(authority, sid)
-    if sid in getattr(authority, 'cron_retired_local', ()):
-        # A finalized cron run stays retired: hand the caller its ref without putting the
-        # conversation back into memory, so delivery cannot resurrect it.
-        return prepared
     return publish_local_session(authority, sid, prepared)
 
 

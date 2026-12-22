@@ -315,8 +315,6 @@ class SessionAuthority:
                         and not mount_history(self, actor, ref.session_id)):
                     from gateway.session_api import restore_api_session
                     restore_api_session(self, ref.session_id)
-        if ref.session_id not in self.sessions:
-            return  # a finalized cron run stays retired: the checks above are the whole authorization
         from gateway.session_history_mount import is_history_mount, require_history_access
         if is_history_mount(self.sessions[ref.session_id]):
             require_history_access(self, actor, ref.session_id, capability)

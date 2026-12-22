@@ -91,23 +91,11 @@ def _retire_cron(authority, session_id):
     if live is None:
         return False
     from gateway.session_viewer_close import _physical_target
-    from gateway.session_viewer_close import _busy
     target = _physical_target(authority, session_id)
     # Mark the conversation closed the way a viewer's close does, so the drain's idle exit can
     # retire it even when a later publish restored it once, and retire_idle never resurrects it.
     live.closed_stamp = (live.event_stream.execution,)
-    r = retire_idle(authority, session_id, live, target)
-    if r:
-        # The cron run's conversation is a local receipt-backed one even though its source platform
-        # is the cron adapter: keep it in retired_local so the Sessions tab treats it as done.
-        authority.retired_local.add(session_id)
-        # A finalized cron run must not be resurrected by a later publish (delivery, title write):
-        # remember it so restore_retired leaves it retired.
-        cron_set = getattr(authority, 'cron_retired_local', None)
-        if cron_set is None:
-            authority.cron_retired_local = cron_set = set()
-        cron_set.add(session_id)
-    return r
+    return retire_idle(authority, session_id, live, target)
 
 
 async def retire_cron_session(authority, session_id):
@@ -137,8 +125,6 @@ def restore_retired(authority, session_id):
     Anything else (deleted, never bound) stays absent, as before retirement existed."""
     if session_id in authority.sessions:
         return
-    if session_id in getattr(authority, 'cron_retired_local', ()):
-        return  # a finalized cron run stays retired: nothing will watch it again
     if session_id in authority.retired_local:
         from gateway.session_local_recovery import restore_local_session
         restore_local_session(authority, session_id)

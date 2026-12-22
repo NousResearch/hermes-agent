@@ -248,16 +248,18 @@ def test_gated_ticks_end_rows_retain_receipts_and_never_replay(owner):
     asyncio.run(probe())
 
 
-@pytest.mark.allow_real_home_io
+@pytest.mark.usefixtures('authority_cwd_in_tmp')
 def test_a_finalized_cron_run_leaves_the_gateway_session_list(owner, monkeypatch):
     """The ended row's LiveSession leaves the owner's memory with the fire: only a viewer's detach
     retires a conversation and a cron run has none, so an unretired one keeps listing the finished
     run under the Sessions tab's 'In progress' filter until the gateway restarts."""
     from cron import jobs as cron_jobs
-    import pm.environments as pm_env
-    # cli_launcher_names reads the install manifest off the event loop's path; in the test the
-    # repo root is not the real home, so freeze it instead of touching disk.
-    monkeypatch.setattr(pm_env, 'cli_launcher_names', lambda: frozenset({'hermes'}))
+    from gateway import session_retirement
+    from gateway.session_contract import SessionRef
+    from gateway.session_controls import AuthorityConnection
+
+    # A final status poll can briefly restore the session. Let the normal idle timer run.
+    monkeypatch.setattr(session_retirement, 'RESTORED_IDLE_S', 0.2)
     jobs = _jobs(owner.home)
 
     async def probe():
@@ -265,13 +267,18 @@ def test_a_finalized_cron_run_leaves_the_gateway_session_list(owner, monkeypatch
         try:
             row = await _fire(owner, authority, db, jobs['real'], agent=True)
             sid = row['target_session_id']
-            for _ in range(20):
-                if sid in authority.retired_local:
-                    break
-                await asyncio.sleep(0.25)
-            # Retired, not deleted: the ended row stays resumable from its receipt.
+            await async_wait_until(lambda: sid not in authority.sessions, timeout=5)
             assert sid in authority.retired_local and sid in authority.retired_routes
             assert db.sessions.get(sid).ended_at is not None
+            await _retry(owner, authority, db, jobs['real'], row)
+            await async_wait_until(lambda: sid not in authority.sessions, timeout=5)
+            conn = AuthorityConnection(authority, None, {'user_id': 'owner'}, operator=True)
+            try:
+                await conn.resume(SessionRef(authority.profile_id, sid), {})
+                assert sid in authority.sessions
+                assert db.sessions.get(sid).ended_at is not None
+            finally:
+                await conn.close()
         finally:
             _stop(authority, db)
 

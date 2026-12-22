@@ -28,7 +28,7 @@ def _rebuild_agenda(monkeypatch, *events: dict, by_account: dict | None = None, 
 
     listed = by_account if by_account is not None else {CAL: list(events)}
 
-    def account_reader(account):
+    def account_reader(account, *_watch, **_live):
         def read(tool, args):
             partial = account.key in (fail_after or set())
             if partial and args.get("pageToken"):

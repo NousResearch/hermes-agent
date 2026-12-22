@@ -33,7 +33,7 @@ from tools.connectors.read_request import ConnectorReadError, Failure, ReadReque
 from tools.connectors.reads import connector_read
 from tools.mcp.policy import read_only_call
 
-__all__ = ["READ_OK", "NoFeed", "TickResult", "WatchPaused", "WatcherBroken", "account_reader",
+__all__ = ["READ_OK", "NoFeed", "TickResult", "WatchEnded", "WatchPaused", "WatcherBroken", "account_reader",
            "connect_unattended", "current_watch", "cursor_expired", "definition_for", "detail_arguments", "event_revision",
            "last_read", "missing_item", "note_read", "paused", "run_watch_tick", "settled"]
 
@@ -89,6 +89,20 @@ def paused(key: str) -> bool:
                for job in load_jobs())
 
 
+def watcher_runs(key: str) -> bool:
+    """Whether the watcher job of ``key`` exists and is neither disabled nor paused, judged like
+    :func:`paused` (job records alone, matched by exact script). Unlike :func:`paused`, a missing job
+    counts against: a stop removes it, so a reader outside that job (the people rebuild, run by the
+    shared Awareness job) learns of the stop from it. Local only."""
+    from cron.jobs import effective_job_state, load_jobs  # health: allow PLC0415 -- cron.jobs is heavy; loaded only when a run reads
+
+    from awareness.watch_jobs import WATCH_RUNNER  # health: allow PLC0415 -- awareness.watch_jobs imports this module
+
+    script = builtin_script(WATCH_RUNNER, key)
+    return any(job.get("script") == script and job.get("enabled", True) and effective_job_state(job) != "paused"
+               for job in load_jobs())
+
+
 @contextmanager
 def current_watch(key: str, generation: Optional[str]) -> Iterator[bool]:
     """Whether the watch of ``key`` a run began in (``generation``: ``queue.watch_generation`` read
@@ -130,6 +144,17 @@ class WatchPaused(WatcherBroken):
         self.app = app  # the app the run already resolved: ending the tick resolves nothing again
 
 
+class WatchEnded(WatchPaused):
+    """A reader run outside the account's own watcher job (``account_reader(live=True)``) found, before
+    a read, the watch it began in gone: consent withdrawn, the watch ended (a stop, also one watched
+    again since) or its watcher job removed, disabled or paused. Nothing more is read of the account;
+    handled wherever a pause is."""
+
+    def __init__(self, key: str, app: str) -> None:
+        super().__init__(key, app)
+        self.args = (f"The watch of {key} ended.",)
+
+
 class NoFeed(WatcherBroken):
     """The account has no change feed Hermes can pull (an app without a built-in watcher, an MCP
     server exposing none of the feed tools): not broken, it is covered by the check-in instead
@@ -153,9 +178,14 @@ class _Reader:
     account: WatchAccount
     app: str
     generation: Optional[str]  # the watch the reads belong to (``queue.watch_generation``), read first
+    # The watched key whose watch every read rechecks first (``account_reader(live=True)``): set for a
+    # reader outside the account's own watcher job, which a stop removing that job cancels nothing of.
+    live_key: Optional[str] = None
 
     def read(self, call: Call, values: Mapping[str, Optional[str]], extra: Optional[Mapping[str, Any]] = None) -> Any:
         check_run()
+        if self.live_key is not None and not self._live(self.live_key):
+            raise WatchEnded(self.live_key, self.app)
         if paused(self.account.key):  # paused since the run began: no further read of the account
             raise WatchPaused(self.account.key, self.app)
         mcp = self.account.mcp_server is not None
@@ -171,6 +201,12 @@ class _Reader:
             raise WatcherBroken(exc.failure, str(exc)) from exc
         note_read(self.account.key, self.generation)
         return _mcp_feed_payload(response) if mcp else response
+
+    def _live(self, key: str) -> bool:
+        """Consent still held, the watch the reads began in still the current one, its watcher running."""
+        with watch_change_lock():
+            return (any(a.key == key for a in watched_accounts()) and watch_generation(key) == self.generation
+                    and watcher_runs(key))
 
 
 def _mcp_feed_payload(response: Any) -> Any:
@@ -188,14 +224,17 @@ def _mcp_feed_payload(response: Any) -> Any:
     return response
 
 
-def account_reader(account: WatchAccount, generation: Optional[str] = _NOW
+def account_reader(account: WatchAccount, generation: Optional[str] = _NOW, *, live: bool = False
                    ) -> tuple[str, Callable[[str, Mapping[str, Any]], Any]]:
     """The account's app and a read of one of its tools through the watcher's own read path (the
     read-only gate, an MCP server connected under the job's profile), for ``awareness.people_signals``
     and a pushed change's event read. The account is resolved first (``awareness.accounts.readable``:
     its connection, on for this agent, addressed by a name that reaches only it), like a watcher tick.
     ``generation``: the watch the reads belong to (:func:`current_watch`), when the caller captured it
-    earlier than this; else the watch as it is now."""
+    earlier than this; else the watch as it is now. ``live``: for a reader outside the account's own
+    watcher job, every read first rechecks consent, that watch and the watcher job itself, raising
+    :class:`WatchEnded` once any is gone (a stop removing the job cancels nothing such a reader runs)."""
+    key = account.key
     try:
         account = readable(account)
     except AccountGone as exc:
@@ -203,7 +242,7 @@ def account_reader(account: WatchAccount, generation: Optional[str] = _NOW
     definition = definition_for(account)
     if generation is _NOW:
         generation = watch_generation(account.key)
-    reader = _Reader(account=account, app=definition.app, generation=generation)
+    reader = _Reader(account=account, app=definition.app, generation=generation, live_key=key if live else None)
     return definition.app, lambda tool, arguments: reader.read(Call(tool, dict(arguments)), {})
 
 

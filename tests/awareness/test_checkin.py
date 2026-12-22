@@ -154,7 +154,7 @@ def test_watching_an_account_without_a_feed_promises_the_check_in_and_logs_no_tr
     said = capsys.readouterr().out
     assert "at most 4 times a day, at least 3 hours apart, outside your quiet hours" in said and "5m" not in said
 
-    def reader(account):
+    def reader(account, *_watch, **_live):
         if account.mcp_server:
             raise pull.NoFeed("no feed")
         raise pull.WatcherBroken(pull.Failure.failed, "the app answered 500")

@@ -50,6 +50,9 @@ class Collected:
     # entry names the account it was read from (``triage._agenda`` matches on both).
     agenda: list[dict[str, str]] = field(default_factory=list)
     account: str = ""  # the key of the account being read: what its agenda entries are tagged with
+    # Accounts whose watch ended (or watcher paused) while they were read: read no further, and the
+    # rebuild that read them publishes nothing (``pull.WatchEnded``).
+    cut: set[str] = field(default_factory=set)
 
     def add(self, person_id: str, name: str, signals: Signals) -> None:
         person_id = person_id.strip().lower()
@@ -244,20 +247,32 @@ def _sessions(store: Any, now: datetime, out: Collected) -> None:
     out.moments.extend((datetime.fromtimestamp(t, now.tzinfo), "sessions") for t in interactive_times(store, since))
 
 
-def collect(store: Any, now: datetime, accounts: Sequence[WatchAccount]) -> tuple[Collected, int]:
-    """Signals from every readable watched account and the user's sessions; how many accounts failed."""
-    from awareness.pull import NoFeed, account_reader  # health: allow PLC0415 -- awareness.pull imports this module (its SENT hook)
+def collect(store: Any, now: datetime, accounts: Sequence[WatchAccount],
+            watches: Optional[Mapping[str, Optional[str]]] = None) -> tuple[Collected, int]:
+    """Signals from every readable watched account and the user's sessions; how many accounts failed.
 
+    ``watches``: the watch each account was in before anything was read (:func:`_watches`; now when
+    not given). This runs in the shared Awareness job, so a stop removing an account's watcher job
+    cancels nothing here: every read of an account first rechecks its consent, that watch and its
+    running watcher (``pull.account_reader(live=True)``), and an account found stopped (also stopped
+    and watched again), unwatched or paused is read no further (``out.cut``)."""
+    from awareness.pull import NoFeed, WatchPaused, account_reader  # health: allow PLC0415 -- awareness.pull imports this module (its SENT hook)
+
+    if watches is None:
+        watches = _watches(accounts)
     out = Collected()
     failed = 0
     for account in accounts:
         try:
             # Set before any read: entries an account listed before its read failed still name it.
             out.account = account.key
-            app, read = account_reader(account)
+            app, read = account_reader(account, watches.get(account.key), live=True)
             collector = _COLLECTORS.get(app)
             if collector is not None:
                 collector(read, now, out)
+        except WatchPaused:  # also WatchEnded: the user's stop or pause, not a failed read
+            out.cut.add(account.key)
+            logger.info("awareness people: %s stopped or paused while it was read; read no further", account.key)
         except NoFeed:
             # No change feed to learn people from (the check-in covers the account): not a failure.
             logger.debug("awareness people: %s has no feed to read", account.key)
@@ -303,8 +318,10 @@ def rebuild(store: Any, now: datetime) -> bool:
     accounts = _running_accounts()
     began = _watches(accounts)  # before any read
     queue.write_state(queue.STATE_PEOPLE_TRIED, now.isoformat())
-    out, failed = collect(store, now, accounts)
+    out, failed = collect(store, now, accounts, began)
     if accounts and failed == len(accounts):
+        return False
+    if out.cut:  # read only in part: never published, the retry reads the watches as they are then
         return False
     with watch_change_lock():
         if _watches(_running_accounts()) != began:

@@ -10,6 +10,8 @@ import json
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 
+import pytest
+
 from awareness import pull, queue
 
 NOW = datetime(2026, 12, 7, 9, 0, tzinfo=UTC)
@@ -21,7 +23,7 @@ def _reads(monkeypatch, during) -> None:
     """Every account lists one event today; the first read runs ``during`` (the concurrent change)."""
     calls: list[str] = []
 
-    def account_reader(account, *args):
+    def account_reader(account, *args, **kwargs):
         def read(tool, arguments):
             calls.append(account.key)
             if len(calls) == 1:
@@ -100,3 +102,65 @@ def test_a_move_changes_rows_job_and_consent_under_the_watch_lock(monkeypatch, w
     old = watch("googlecalendar")
     watch_jobs._move(old, consent.WatchAccount.parse("googlecalendar@c_cal"))
     assert held == [True, True]
+
+
+def _stop(account) -> None:
+    from awareness.watch_jobs import stop_watching
+
+    stop_watching(account, exact=True)
+
+
+def _stop_and_watch_again(account) -> None:
+    from awareness.watch_jobs import start_watching
+
+    _stop(account)
+    start_watching(account)
+
+
+def _remove_watcher(account) -> None:
+    from cron.jobs import remove_job
+
+    from awareness.watch_jobs import watcher_job
+
+    remove_job(watcher_job(account)["id"])
+
+
+@pytest.mark.parametrize("change", [_stop, _stop_and_watch_again, _remove_watcher],
+                         ids=["stopped", "stopped-and-watched-again", "watcher-removed"])
+def test_an_account_unwatched_while_the_rebuild_reads_it_is_read_no_further(monkeypatch, watch, change):
+    """The rebuild runs in the shared Awareness job, so a stop removing the account's watcher cancels
+    nothing it runs: every read rechecks consent, the watch it began in and its running watcher first.
+    The account's remaining reads (its INBOX listing after SENT) are never fetched; another account's
+    still are; and nothing is published, so the retry reads the watches as they are then."""
+    from tools.connectors.read_request import ReadRequest
+
+    gmail = watch("gmail@c_gmail")
+    watch("googlecalendar@c_cal")
+    reads: list[tuple[str, str]] = []
+
+    def read(request: ReadRequest, *, connect_mcp: bool = False) -> dict:
+        reads.append((request.connection_id, request.tool))
+        if len(reads) == 1:
+            change(gmail)
+        return {"response": {"data": {"messages": [], "items": []}}}
+
+    monkeypatch.setattr(pull, "connector_read", read)
+    assert _rebuild() is False
+    assert [r for r in reads if r[0] == "c_gmail"] == [("c_gmail", "GMAIL_FETCH_EMAILS")]  # SENT only
+    assert ("c_cal", "GOOGLECALENDAR_EVENTS_LIST") in reads
+    assert queue.read_state(queue.STATE_PEOPLE_BUILT) is None
+
+
+def test_a_rebuild_on_unchanged_watches_reads_every_account_in_full(monkeypatch, watch):
+    from tools.connectors.read_request import ReadRequest
+
+    watch("gmail@c_gmail")
+    reads: list[str] = []
+
+    def read(request: ReadRequest, *, connect_mcp: bool = False) -> dict:
+        reads.append(request.tool)
+        return {"response": {"data": {"messages": []}}}
+
+    monkeypatch.setattr(pull, "connector_read", read)
+    assert _rebuild() is True
+    assert reads == ["GMAIL_FETCH_EMAILS", "GMAIL_FETCH_EMAILS"]  # SENT, then INBOX

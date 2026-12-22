@@ -347,13 +347,19 @@ def test_a_file_is_read_as_long_as_the_work_stays_within_the_budget(monkeypatch)
 
 @pytest.mark.parametrize(("small", "large"), [
     (_arrow_chain(20), _arrow_chain(200)),
-    (";" * 10 + "'", ";" * 200_000 + "'"),
     (_around("x"), _around("const f = (" + ", ".join(f"a{i}" for i in range(2_000)) + ") => " + "a => " * 100 + "p.v")),
-], ids=["chain of arrow functions", "file with too many tokens", "arrow functions inside one with many parameters"])
+], ids=["chain of arrow functions", "arrow functions inside one with many parameters"])
 def test_a_file_that_takes_more_work_than_the_budget_is_unresolved(small, large, monkeypatch):
     monkeypatch.setattr(desktop_id, "WORK_BUDGET", 190_000)
     assert read_desktop_id(small).unresolved is not Unresolved.TOO_MUCH_WORK
     assert read_desktop_id(large).unresolved is Unresolved.TOO_MUCH_WORK
+
+
+def test_a_file_with_too_many_tokens_is_not_read_to_its_end(monkeypatch):
+    source = "export default { id: 'hello' }"
+    monkeypatch.setattr(desktop_id, "MAX_TOKENS", 7)
+    assert read_desktop_id(source).id == "hello"
+    assert read_desktop_id(source + "; '").unresolved is Unresolved.TOO_MUCH_WORK      # not: the string never ends
 
 
 FRAGMENTS = ("export", "default", "const", "let", "var", "function", "class", "import", "from", "as", "id", "x",

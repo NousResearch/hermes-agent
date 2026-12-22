@@ -197,7 +197,7 @@ it('Simple mode below wide: the chats toggle opens the left sheet (HADESK-318, H
   }
 })
 
-it('Simple mode at compact keeps the menu glyph for the combined nav + chats drawer', () => {
+it('Simple mode at compact leads with the one navigation button before the chat identity chip', () => {
   const dispose = panes()
   $shellChoice.set(true)
   $widthClass.set('compact')
@@ -207,12 +207,22 @@ it('Simple mode at compact keeps the menu glyph for the combined nav + chats dra
 
   try {
     const { container } = renderZone()
-    const chats = container.querySelector<HTMLButtonElement>('[data-slot="portal-simple-chats-toggle"]')!
+    const band = container.querySelector<HTMLElement>('[data-slot="portal-simple-panel-toggle"]')!
+    const nav = band.querySelector<HTMLButtonElement>('[data-slot="compact-nav-toggle"]')!
+    const chip = band.querySelector<HTMLElement>('[data-slot="portal-simple-chip-host"]')!
 
-    expect(chats).not.toBeNull()
-    expect(chats.querySelector('.codicon-menu')).not.toBeNull()
-    expect(chats.getAttribute('aria-label')).toBe(en.simplifiedAgents.showChats)
-    expect(chats.getAttribute('aria-expanded')).toBe('false')
+    // One trigger, before the identity chip, and no second pill-style toggle beside it.
+    expect(band.querySelectorAll('[data-slot="compact-nav-toggle"]')).toHaveLength(1)
+    expect(nav).not.toBeNull()
+    expect(nav.querySelector('.codicon-menu')).not.toBeNull()
+    expect(nav.getAttribute('aria-label')).toBe(en.simplifiedAgents.showChats)
+    expect(nav.getAttribute('aria-expanded')).toBe('false')
+    expect(nav.compareDocumentPosition(chip) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(band.querySelector('[data-slot="portal-simple-chats-toggle"]')).toBeNull()
+
+    act(() => $narrowOverlayPaneIds.set(new Set([CHAT_SIDEBAR_PANE_ID])))
+    expect(nav.getAttribute('aria-label')).toBe(en.simplifiedAgents.hideChats)
+    expect(nav.getAttribute('aria-expanded')).toBe('true')
   } finally {
     act(() => $narrowOverlayPaneIds.set(new Set()))
     dispose()
@@ -403,7 +413,7 @@ it('Engineer mode at compact: leading left Menu button replaces trailing sidebar
   try {
     const { container } = renderZone()
     const bar = header(container)!
-    const leading = bar.querySelector<HTMLButtonElement>('[data-slot="portal-compact-nav-toggle"]')
+    const leading = bar.querySelector<HTMLButtonElement>('[data-slot="compact-nav-toggle"]')
     const strip = bar.querySelector('[data-zone-tabstrip]')
     const tools = bar.querySelector('[data-slot="portal-chat-bar-tools"]')
 
@@ -435,7 +445,7 @@ it('Engineer mode at compact: leading left Menu button replaces trailing sidebar
 
     // Crossing back to medium restores the trailing chats toggle and removes leading compact Menu.
     act(() => $widthClass.set('medium'))
-    expect(bar.querySelector('[data-slot="portal-compact-nav-toggle"]')).toBeNull()
+    expect(bar.querySelector('[data-slot="compact-nav-toggle"]')).toBeNull()
     expect(bar.querySelector('[data-slot="portal-chat-bar-tools"] [data-slot="portal-chats-toggle"]')).not.toBeNull()
   } finally {
     window.removeEventListener(PANE_TOGGLE_REVEAL_EVENT, onReveal)
@@ -443,7 +453,7 @@ it('Engineer mode at compact: leading left Menu button replaces trailing sidebar
   }
 })
 
-it('compact workspace pages without PageStickyBar (e.g. /kanban) expose a leading Menu toggle without duplicating PageStickyBar (HADESK-367)', () => {
+it('every compact workspace page opens with one navigation row, with or without PageStickyBar (HADESK-367, HADESK-999)', () => {
   const disposeKanban = registry.register({
     area: 'panes',
     data: {
@@ -469,7 +479,7 @@ it('compact workspace pages without PageStickyBar (e.g. /kanban) expose a leadin
       </MemoryRouter>
     )
     const bar = header(container)!
-    const toggle = bar.querySelector<HTMLButtonElement>('[data-slot="portal-workspace-page-nav-toggle"]')
+    const toggle = bar.querySelector<HTMLButtonElement>('[data-slot="compact-nav-toggle"]')
     const pageHdr = bar.querySelector('[data-panel-page-header]')
 
     expect(toggle).not.toBeNull()
@@ -479,7 +489,7 @@ it('compact workspace pages without PageStickyBar (e.g. /kanban) expose a leadin
     fireEvent.click(toggle!)
     expect($openSheet.get()).toBe('nav')
 
-    // A workspace page with PageStickyBar already owns its compact nav button: never render a second one.
+    // A workspace page that scrolls its own title does not add a second trigger: the zone row is it.
     rerender(
       <MemoryRouter initialEntries={['/capabilities']}>
         <TreeGroup node={group(['workspace'], { id: 'main' })} parentAxis="column" topEdge />
@@ -488,10 +498,10 @@ it('compact workspace pages without PageStickyBar (e.g. /kanban) expose a leadin
         </WorkspacePageHeaderHostContext.Provider>
       </MemoryRouter>
     )
-    expect(container.querySelector('[data-slot="portal-workspace-page-nav-toggle"]')).toBeNull()
-    expect(container.querySelector('[data-slot="page-nav-toggle"]')).not.toBeNull()
+    expect(container.querySelectorAll('[data-slot="compact-nav-toggle"]')).toHaveLength(1)
+    expect(container.querySelector('[data-slot="page-nav-toggle"]')).toBeNull()
 
-    // Wide widths never show the compact workspace page toggle.
+    // Medium and wide widths keep the rail and never draw a compact row.
     rerender(
       <MemoryRouter initialEntries={['/kanban']}>
         <TreeGroup node={group(['workspace'], { id: 'main' })} parentAxis="column" topEdge />
@@ -501,13 +511,13 @@ it('compact workspace pages without PageStickyBar (e.g. /kanban) expose a leadin
       $widthClass.set('wide')
       $narrowViewport.set(false)
     })
-    expect(container.querySelector('[data-slot="portal-workspace-page-nav-toggle"]')).toBeNull()
+    expect(container.querySelector('[data-slot="compact-nav-toggle"]')).toBeNull()
   } finally {
     act(() => disposeKanban())
   }
 })
 
-it('a route tile kept mounted behind the workspace does not take the compact page Menu toggle away (HADESK-367)', () => {
+it('a route tile kept mounted behind the workspace leaves the active page its compact navigation row (HADESK-367)', () => {
   const disposers = [
     registry.register({
       area: 'panes',
@@ -548,7 +558,7 @@ it('a route tile kept mounted behind the workspace does not take the compact pag
     rerender(zone('workspace'))
 
     expect(container.querySelector('[data-slot="page-sticky-bar"]')).not.toBeNull()
-    expect(container.querySelector('[data-slot="portal-workspace-page-nav-toggle"]')).not.toBeNull()
+    expect(container.querySelectorAll('[data-slot="compact-nav-toggle"]')).toHaveLength(1)
   } finally {
     act(() => disposers.forEach(dispose => dispose()))
   }
@@ -574,7 +584,7 @@ it('compact workspace pages with neither headerContent nor PageStickyBar still r
         <TreeGroup node={group(['workspace'], { id: 'main' })} parentAxis="column" topEdge />
       </MemoryRouter>
     )
-    const toggle = container.querySelector<HTMLButtonElement>('[data-slot="portal-workspace-page-nav-toggle"]')
+    const toggle = container.querySelector<HTMLButtonElement>('[data-slot="compact-nav-toggle"]')
 
     expect(toggle).not.toBeNull()
     fireEvent.click(toggle!)

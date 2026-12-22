@@ -66,15 +66,6 @@ const VERB = {
   update: (copy: SetupCopy) => copy.updateAction
 } satisfies Record<DisplayAction, (copy: SetupCopy) => string>
 
-const DONE = {
-  authorize: (copy: SetupCopy, server: string) => copy.authorized(server),
-  disable: (copy: SetupCopy, server: string) => copy.disabled(server),
-  enable: (copy: SetupCopy, server: string) => copy.enabled(server),
-  install: (copy: SetupCopy, server: string) => copy.installed(server),
-  remove: (copy: SetupCopy, server: string) => copy.removed(server),
-  update: (copy: SetupCopy, server: string) => copy.updated(server)
-} satisfies Record<DisplayAction, (copy: SetupCopy, server: string) => string>
-
 const LAUNCH_LINE = {
   remote: (copy: SetupCopy, target: string) => copy.launchRemote(target),
   stdio: (copy: SetupCopy, target: string) => copy.launchCommand(target)
@@ -125,31 +116,41 @@ interface SettledTarget {
   update?: boolean
 }
 
-/** A settled operation is a static per-target summary: one word per row, no controls. */
+/** A settled operation is a scaffold row per server: its state in words, then any detail it earned. */
 function McpSetupSummary({ action, rows }: { action: SetupAction; rows: SettledTarget[] }) {
   const { t } = useI18n()
   const copy = t.assistant.mcpSetup
+  const disconnects = action === 'disable' || action === 'remove'
 
   return (
     <div className="my-2 grid min-w-0 max-w-lg gap-1" data-connector-offer>
       {rows.map(row => {
         const title = prettyName(row.name)
-        const connected = row.state === 'connected'
-        const done = DONE[displayAction(action, row.update)](copy, title)
-
-        const line = connected
-          ? row.toolsUnavailable
-            ? `${done} · ${t.connectors.authorizedToolsUnavailable}`
-            : done
+        const succeeded = row.state === 'connected'
+        const connected = succeeded && !disconnects
+        const status = succeeded
+          ? action === 'disable'
+            ? copy.disabled(title)
+            : action === 'remove'
+              ? copy.removed(title)
+              : t.connectors.connected
           : row.state === 'skipped'
             ? t.connectors.skipped
             : t.connectors.notConnected
+        const detail = connected
+          ? row.toolsUnavailable
+            ? t.connectors.authorizedToolsUnavailable
+            : row.tools > 0
+              ? copy.toolCount(row.tools)
+              : undefined
+          : undefined
 
         return (
           <ConnectorSummary
             connector={{ name: row.name, title }}
+            detail={detail}
             key={row.name}
-            meta={connected && row.tools > 0 ? `${line} · ${copy.toolCount(row.tools)}` : line}
+            status={status}
             tone={connected ? 'ok' : undefined}
           />
         )

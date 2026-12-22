@@ -1097,6 +1097,7 @@ export const zhHantSettings = {
       connectedTo: (baseUrl, version) => `已連線至 ${baseUrl}${version ? ` · Hermes ${version}` : ''}`,
       reachableTitle: '遠端閘道可連線',
       signedOutTitle: '已登出',
+      signOutUnconfirmed: '已在本機登出。無法確認是否已從遠端登出。',
       signedOutMessage: '已清除遠端閘道工作階段。',
       failedLoad: '閘道設定載入失敗',
       signInFailed: '登入失敗',

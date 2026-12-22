@@ -47,7 +47,7 @@ import { useI18n } from '@/i18n'
 import { connectorCalls, mcpTargets } from '@/lib/connector-tools'
 import { PrettyLink, LinkifiedText as SharedLinkifiedText, urlSlugTitleLabel } from '@/lib/external-link'
 import { AlertCircle, CheckCircle2 } from '@/lib/icons'
-import { isVisibleWhenWorkFolded } from '@/lib/tool-render-class'
+import { keepsWhenWorkFolded } from '@/lib/tool-render-class'
 import { toolResultRecord } from '@/lib/tool-result-metadata'
 import { type EnterAnimationRef, useEnterAnimation } from '@/lib/use-enter-animation'
 import { cn } from '@/lib/utils'
@@ -1453,13 +1453,25 @@ function ToolRunFrame({
 }
 
 // The name the run splitter classifies a part by: connector and MCP calls are cards, and so is set_theme
-// reached through the tool_call bridge (a reloaded transcript).
-function toolGroupKey(toolName: string, args: ToolCallMessagePartProps['args']): string {
-  if (connectorCalls(toolName, args).length || mcpTargets(toolName, args).length) {
-    return CONNECTION_CARD_KEY
-  }
+// reached through the tool_call bridge (a reloaded transcript). Keep only the visibility bit,
+// not the receipt text, in the selector key.
+const KEEP_KEY_SUFFIX = '\u0001keep'
 
-  return setThemeCall(toolName, args) ? SET_THEME_TOOL : toolName
+function toolGroupKey(part: { args: ToolCallMessagePartProps['args']; result?: ToolCallMessagePartProps['result']; toolName: string }): string {
+  const { args, result, toolName } = part
+  const card = connectorCalls(toolName, args).length || mcpTargets(toolName, args).length
+    ? CONNECTION_CARD_KEY
+    : setThemeCall(toolName, args)
+      ? SET_THEME_TOOL
+      : toolName
+
+  return keepsWhenWorkFolded({ result, toolName: card }) ? `${card}${KEEP_KEY_SUFFIX}` : card
+}
+
+function toolGroupPart(key: string): { keep: boolean; toolName: string } {
+  const keep = key.endsWith(KEEP_KEY_SUFFIX)
+
+  return { keep, toolName: keep ? key.slice(0, -KEEP_KEY_SUFFIX.length) : key }
 }
 
 /**
@@ -1487,15 +1499,16 @@ export const ToolGroupSlot: FC<PropsWithChildren<{ endIndex: number; startIndex:
   const toolNameKey = useAuiState(state =>
     state.message.parts
       .slice(Math.max(0, startIndex), endIndex + 1)
-      .map(part => (part.type === 'tool-call' ? toolGroupKey(part.toolName, part.args) : ''))
+      .map(part => (part.type === 'tool-call' ? toolGroupKey(part) : ''))
       .join('\u0000')
   )
+  const partKeys = useMemo(() => toolNameKey.split('\u0000').map(toolGroupPart), [toolNameKey])
 
   const items = useMemo(() => {
-    const names = toolNameKey.split('\u0000')
+    const names = partKeys.map(part => part.toolName)
 
     return recordView ? [{ end: names.length - 1, kind: 'run', start: 0 } as const] : splitRunItems(names)
-  }, [recordView, toolNameKey])
+  }, [recordView, partKeys])
   const rows = Children.toArray(children)
   const messageId = useAuiState(state => state.message.id)
   const folded = useWorkFolded(messageId, startIndex)
@@ -1503,9 +1516,7 @@ export const ToolGroupSlot: FC<PropsWithChildren<{ endIndex: number; startIndex:
   // A finished turn's work is one line above the answer; only what the user
   // asked for or decided on (an image, a consent card) stays out of it.
   if (folded) {
-    const names = toolNameKey.split('\u0000')
-
-    return rows.filter((_, index) => isVisibleWhenWorkFolded(names[index] ?? ''))
+    return rows.filter((_, index) => partKeys[index]?.keep)
   }
 
   // The run scaffold ("Explored N files") is part of the tool feed and follows

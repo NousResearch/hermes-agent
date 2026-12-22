@@ -44,11 +44,14 @@ export interface IndexedChat {
   /** The list's change marker when this chat was last read; null = not read from its transcript
    *  (streamed in live, or stored lossy), so the next refresh reads it. */
   marker: null | string
+  /** Oldest-first transcript rows consumed on the last full/incremental scan, for incremental tail reads. */
+  indexedCount?: number
+  /** Numeric row id of the last consumed message (at `indexedCount - 1`), verifying append-only continuity. */
+  lastRowId?: number
   /** When this entry last changed (ms): the newer copy wins when two windows merge. */
   updatedAt: number
   items: ArtifactRecord[]
 }
-
 export interface ItemIndexSnapshot {
   /** When the owner's list was last checked (ms); null before the first refresh. */
   checkedAt: null | number
@@ -81,7 +84,9 @@ interface StoredChat {
   c: string
   i: StoredItem[]
   m: null | string
+  n?: number
   p: string
+  r?: number
   s: string
   ti: string
   u: number
@@ -149,6 +154,8 @@ function decodeChat(raw: unknown): IndexedChat | null {
     title: chat.ti,
     lastActive: chat.a,
     marker: chat.m,
+    ...(isNumber(chat.n) && chat.n >= 0 ? { indexedCount: chat.n } : {}),
+    ...(isNumber(chat.r) ? { lastRowId: chat.r } : {}),
     updatedAt: chat.u,
     items: chat.i.map(item => decodeItem(item, base)).filter((item): item is ArtifactRecord => item !== null)
   }
@@ -197,14 +204,17 @@ export function decodeSnapshot(raw: null | string): ItemIndexSnapshot {
 
 function encodeChat(chat: IndexedChat): StoredChat {
   const items = chat.items.filter(item => item.value.length <= MAX_STORED_VALUE_CHARS)
+  const lossless = items.length === chat.items.length
 
   return {
     a: chat.lastActive,
     c: chat.connectionId,
     i: items.map(item => ({ h: item.href, k: item.kind, l: item.label, t: item.timestamp, v: item.value })),
     // A chat that lost records on the way to storage must be read again after a restart.
-    m: items.length === chat.items.length ? chat.marker : null,
+    m: lossless ? chat.marker : null,
+    ...(lossless && chat.indexedCount !== undefined ? { n: chat.indexedCount } : {}),
     p: chat.profile,
+    ...(lossless && chat.lastRowId !== undefined ? { r: chat.lastRowId } : {}),
     s: chat.sessionId,
     ti: chat.title,
     u: chat.updatedAt

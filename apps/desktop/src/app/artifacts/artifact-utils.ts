@@ -670,6 +670,111 @@ export async function loadArtifactsForSessions(
   return { artifacts, failures }
 }
 
+export interface IncrementalSessionArtifactResult {
+  artifacts: ArtifactRecord[]
+  failures: ArtifactLoadFailure[]
+  incremental: boolean
+  indexedCount?: number
+  lastRowId?: number
+}
+
+function numericRowId(message: SessionMessage | undefined): number | undefined {
+  return typeof message?.id === 'number' && Number.isFinite(message.id) ? message.id : undefined
+}
+
+/** Read one session's artifacts from oldest-first pages. When `previous` provides a valid
+ *  `(indexedCount, lastRowId)` cursor, starts 1 row before the old tail to verify append-only
+ *  continuity (`page.messages[0].id === previous.lastRowId`) and fetches only new rows; falls
+ *  back to a full scan from offset 0 if continuity breaks (compaction rewrite, rewind, delete). */
+export async function readSessionArtifactsIncremental(
+  session: SessionInfo,
+  loadPage: (
+    session: SessionInfo,
+    page: { limit: number; offset: number }
+  ) => Promise<Pick<SessionMessagesResponse, 'messages' | 'pagination'>>,
+  previous?: { indexedCount?: number; lastRowId?: number },
+  options: { maxPageJsonChars?: number } = {}
+): Promise<IncrementalSessionArtifactResult> {
+  const maxPageJsonChars = options.maxPageJsonChars ?? MAX_ARTIFACT_MESSAGE_PAGE_JSON_CHARS
+
+  const scanFrom = async (startOffset: number, expectedAnchorId?: number): Promise<IncrementalSessionArtifactResult | null> => {
+    const sessionArtifacts = new Map<string, ArtifactRecord>()
+    let offset = startOffset
+    let sawPagination = false
+    let lastRowId: number | undefined = expectedAnchorId
+    let firstPage = true
+
+    while (true) {
+      const page = await loadPage(session, { limit: ARTIFACT_MESSAGE_PAGE_SIZE, offset })
+      const pageJsonChars = (JSON.stringify(page.messages) ?? '').length
+
+      if (pageJsonChars > maxPageJsonChars) {
+        throw new Error(
+          'Session transcript page exceeds the Desktop safe-load limit; use the Web Dashboard export for this session.'
+        )
+      }
+
+      let messages = page.messages
+
+      if (firstPage && expectedAnchorId !== undefined) {
+        // Continuity proof requires pagination metadata + exact anchor row id match at offset - 1.
+        if (!page.pagination || messages.length === 0 || numericRowId(messages[0]) !== expectedAnchorId) {
+          return null
+        }
+
+        messages = messages.slice(1)
+      }
+
+      firstPage = false
+
+      for (const artifact of collectArtifactsForSession(session, messages)) {
+        if (!sessionArtifacts.has(artifact.id)) {
+          sessionArtifacts.set(artifact.id, artifact)
+        }
+      }
+
+      if (page.messages.length > 0) {
+        const tailId = numericRowId(page.messages[page.messages.length - 1])
+
+        if (tailId !== undefined) {
+          lastRowId = tailId
+        }
+      }
+
+      if (page.pagination) {
+        sawPagination = true
+      }
+
+      offset += page.messages.length
+
+      if (!page.pagination || page.messages.length === 0 || page.messages.length < page.pagination.limit) {
+        break
+      }
+    }
+
+    return {
+      artifacts: Array.from(sessionArtifacts.values()),
+      failures: [],
+      incremental: expectedAnchorId !== undefined,
+      ...(sawPagination && lastRowId !== undefined ? { indexedCount: offset, lastRowId } : {})
+    }
+  }
+
+  try {
+    if (previous?.indexedCount && previous.indexedCount > 0 && previous.lastRowId !== undefined) {
+      const incremental = await scanFrom(previous.indexedCount - 1, previous.lastRowId)
+
+      if (incremental !== null) {
+        return incremental
+      }
+    }
+
+    return (await scanFrom(0)) as IncrementalSessionArtifactResult
+  } catch (error) {
+    return { artifacts: [], failures: [{ error, session }], incremental: false }
+  }
+}
+
 /** Page numbers to show for `page` of `pageCount`: all of them up to seven, else the first, the
  *  last and the current one's neighbours, with gaps between. */
 export function paginationItems(page: number, pageCount: number): Array<number | 'ellipsis'> {

@@ -29,7 +29,7 @@ import {
   type ArtifactRecord,
   artifactSessionTitle,
   collectArtifactsForSession,
-  loadArtifactsForSessions
+  readSessionArtifactsIncremental
 } from '@/app/artifacts/artifact-utils'
 import {
   capChatItems,
@@ -303,6 +303,8 @@ function installListeners(): void {
 // ── Refresh ────────────────────────────────────────────────────────────────
 
 const inFlight = new Map<string, Promise<void>>()
+const chatReadsInFlight = new Map<string, Promise<ArtifactLoadFailure[]>>()
+const chatWriteEpochs = new Map<string, number>()
 
 function chatFromRow(owner: string, row: SessionInfo): Pick<IndexedChat, 'connectionId' | 'key' | 'profile'> {
   const connectionId = ownerKeyOf(row.connection_id ?? owner)
@@ -311,29 +313,148 @@ function chatFromRow(owner: string, row: SessionInfo): Pick<IndexedChat, 'connec
   return { connectionId, key: chatKey(connectionId, profile, row.id), profile }
 }
 
-/** Read one chat's transcript into its records, pinned to the connection its row names (an
- *  unstamped row keeps the ambient route, as every other session read does). */
-async function readChat(row: SessionInfo) {
+/** Read one chat's transcript (incrementally when continuity cursor exists), pinned to its row's connection. */
+async function readChat(row: SessionInfo, previous?: Pick<IndexedChat, 'indexedCount' | 'lastRowId'>) {
   const profile = row.profile || 'default'
   const scope = row.connection_id ? { connectionId: row.connection_id, profile } : profile
 
-  return loadArtifactsForSessions([row], (session, page) =>
-    getSessionMessages(session.id, scope, { ...page, includeCompacted: true, order: 'oldest' })
+  return readSessionArtifactsIncremental(
+    row,
+    (session, page) => getSessionMessages(session.id, scope, { ...page, includeCompacted: true, order: 'oldest' }),
+    previous
   )
 }
 
 const lastActiveMs = (row: SessionInfo) => (row.last_active ?? 0) * 1000
 
-function indexedFromRow(owner: string, row: SessionInfo, items: ArtifactRecord[], marker: null | string): IndexedChat {
+function indexedFromRow(
+  owner: string,
+  row: SessionInfo,
+  items: ArtifactRecord[],
+  marker: null | string,
+  cursor?: { indexedCount?: number; lastRowId?: number }
+): IndexedChat {
   return {
     ...chatFromRow(owner, row),
     sessionId: row.id,
     title: artifactSessionTitle(row),
     lastActive: lastActiveMs(row),
     marker,
+    ...(cursor?.indexedCount !== undefined ? { indexedCount: cursor.indexedCount } : {}),
+    ...(cursor?.lastRowId !== undefined ? { lastRowId: cursor.lastRowId } : {}),
     updatedAt: Date.now(),
     items: capChatItems(items)
   }
+}
+
+function parseMarkerPair(marker: null | string | undefined): [number, number] | null {
+  if (!marker) {
+    return null
+  }
+
+  const [lastActiveStr, countStr] = marker.split(':')
+  const lastActive = Number(lastActiveStr)
+  const count = Number(countStr)
+
+  return Number.isFinite(lastActive) && Number.isFinite(count) ? [lastActive, count] : null
+}
+
+function isMarkerStrictlyNewer(candidate: string, held: null | string | undefined): boolean {
+  if (!held) {
+    return true
+  }
+
+  const next = parseMarkerPair(candidate)
+  const prev = parseMarkerPair(held)
+
+  if (!next || !prev) {
+    return candidate !== held
+  }
+
+  return next[0] > prev[0] || next[1] > prev[1]
+}
+
+/** Shared per-conversation single-flight indexing coordinator used by both `ensureChatIndexed`
+ *  and `refreshItemIndex`. Prevents overlapping walks for the same chat, applies incremental
+ *  tail reads when append-only continuity holds, and prevents stale or deleted writes. */
+async function indexChatSingleFlight(owner: string, row: SessionInfo): Promise<ArtifactLoadFailure[]> {
+  const key = chatFromRow(owner, row).key
+  const marker = sessionMarker(row)
+
+  if ($removedSessionIds.get().has(row.id)) {
+    return []
+  }
+
+  if (ownerIndex(owner).snapshot.chats[key]?.marker === marker) {
+    return []
+  }
+
+  const existingRun = chatReadsInFlight.get(key)
+
+  if (existingRun) {
+    const failures = await existingRun
+    const settledMarker = ownerIndex(owner).snapshot.chats[key]?.marker
+
+    // Re-check once the shared run settles: only reconcile if our row is strictly newer
+    // than what just landed (an older queued caller must never clobber a newer marker).
+    if (!failures.length && isMarkerStrictlyNewer(marker, settledMarker) && !$removedSessionIds.get().has(row.id)) {
+      return indexChatSingleFlight(owner, row)
+    }
+
+    return failures
+  }
+
+  const readStartedAt = Date.now()
+  const readEpoch = (chatWriteEpochs.get(key) ?? 0) + 1
+  chatWriteEpochs.set(key, readEpoch)
+
+  const heldBefore = ownerIndex(owner).snapshot.chats[key]
+  const cursorBefore =
+    heldBefore && heldBefore.marker !== null && heldBefore.indexedCount !== undefined && heldBefore.lastRowId !== undefined
+      ? { indexedCount: heldBefore.indexedCount, lastRowId: heldBefore.lastRowId }
+      : undefined
+
+  const run = (async (): Promise<ArtifactLoadFailure[]> => {
+    const result = await readChat(row, cursorBefore)
+
+    if (result.failures.length) {
+      return result.failures
+    }
+
+    // Discard if connection switched (for unpinned reads), session was deleted, or a newer write superseded this read.
+    if (
+      (!row.connection_id && activeItemIndexOwner() !== owner) ||
+      $removedSessionIds.get().has(row.id) ||
+      chatWriteEpochs.get(key) !== readEpoch
+    ) {
+      return []
+    }
+
+    setSnapshot(owner, current => {
+      if ((current.removed[key] ?? -1) >= readStartedAt) {
+        return current
+      }
+
+      const held = current.chats[key]
+      const items = result.incremental && held ? mergeChatItems(held.items, result.artifacts) : result.artifacts
+      const chat = indexedFromRow(owner, row, items, marker, {
+        indexedCount: result.indexedCount,
+        lastRowId: result.lastRowId
+      })
+
+      return { ...current, chats: { ...current.chats, [chat.key]: chat } }
+    })
+
+    return []
+  })().finally(() => {
+    if (chatReadsInFlight.get(key) === run) {
+      chatReadsInFlight.delete(key)
+    }
+  })
+
+  chatReadsInFlight.set(key, run)
+
+  return run
 }
 
 /** Profiles the list could not read this time keep their chats rather than losing them. */
@@ -402,19 +523,10 @@ async function runRefresh(owner: string): Promise<void> {
         return
       }
 
-      const result = await readChat(row)
+      const rowFailures = await indexChatSingleFlight(owner, row)
 
-      failures.push(...result.failures)
-
-      if (!result.failures.length) {
-        setSnapshot(owner, current => {
-          const chat = indexedFromRow(owner, row, result.artifacts, sessionMarker(row))
-
-          return { ...current, chats: { ...current.chats, [chat.key]: chat } }
-        })
-      }
+      failures.push(...rowFailures)
     }
-
     setOwner(owner, { error: null, failures })
   } catch (error) {
     setOwner(owner, { error })
@@ -446,24 +558,7 @@ export function refreshItemIndex(): Promise<void> {
 /** Index one chat now (the items panel opened on a chat outside the Library's window, or one the
  *  index has not read yet) into `owner`'s index. A no-op when its marker is current. */
 export async function ensureChatIndexed(row: SessionInfo, owner = activeItemIndexOwner()): Promise<void> {
-  const key = chatFromRow(owner, row).key
-
-  if (ownerIndex(owner).snapshot.chats[key]?.marker === sessionMarker(row)) {
-    return
-  }
-
-  const result = await readChat(row)
-
-  // An unpinned read went to whichever machine was in front; keep it only if that is still `owner`.
-  if (result.failures.length || (!row.connection_id && activeItemIndexOwner() !== owner)) {
-    return
-  }
-
-  setSnapshot(owner, current => {
-    const chat = indexedFromRow(owner, row, result.artifacts, sessionMarker(row))
-
-    return { ...current, chats: { ...current.chats, [chat.key]: chat } }
-  })
+  await indexChatSingleFlight(owner, row)
 }
 
 // ── Live recording ─────────────────────────────────────────────────────────
@@ -558,6 +653,8 @@ export function _resetItemIndexForTests(): void {
 
   lastStored.clear()
   inFlight.clear()
+  chatReadsInFlight.clear()
+  chatWriteEpochs.clear()
   hydrated.clear()
   $itemIndex.set({})
 }

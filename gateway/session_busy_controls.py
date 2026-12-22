@@ -1,24 +1,56 @@
 """Session-scoped busy preferences and controls of the existing execution only."""
 import asyncio
+import logging
 import time
 from functools import partial
 from pathlib import Path
 
 from persistence.core.errors import AuthorityRefusal
 
+logger = logging.getLogger(__name__)
+
 
 def dismiss_job_suggestions(authority, ref) -> int:
     """New input from the person while this session's running turn shows a job suggestion card (a local
     viewer's turn-end card, which cannot outlive its turn): withdraw it so the turn ends now and the input
     runs next. Nothing is saved, nothing typed is lost; required approvals, and a messaging chat's card
-    kept across turns (never a viewer prompt), stay open."""
+    kept across turns (never a viewer prompt), stay open. A managed worker's card waits in the worker's
+    own gate, so the withdrawal is sent there."""
+    from agent.managed_worker import DISMISS_SUGGESTION
     from approval.schedule_card import dismiss_optional_cards
     controls = getattr(authority.sessions.get(ref.session_id), 'controls', None)
+    remote = getattr(controls, 'remote_responders', {})
     shown: dict = {}
+    sent = 0
     for prompt_id, entry in list(getattr(controls, 'pending', {}).items()):
-        if isinstance(entry, tuple) and entry and entry[0]:
+        if not (isinstance(entry, tuple) and entry and entry[0]):
+            continue
+        if (respond := remote.get(prompt_id)) is None:
             shown.setdefault(entry[0], set()).add(prompt_id)
-    return sum(dismiss_optional_cards(route, ids) for route, ids in shown.items())
+        elif is_suggestion_prompt(entry[1]):
+            try:
+                respond('approval', prompt_id, DISMISS_SUGGESTION)
+                sent += 1
+            except AuthorityRefusal as exc:  # the worker is going or handed off: the input is committed either way
+                logger.info('job suggestion %s was not withdrawn from its worker: %s', prompt_id, exc.reason)
+    return sent + sum(dismiss_optional_cards(route, ids) for route, ids in shown.items())
+
+
+def is_suggestion_prompt(prompt) -> bool:
+    """A viewer prompt that is a job suggestion: a schedule card offering a session grant. A job that acts
+    outward is asked once only and an edit has its own kind, so neither ever is one."""
+    return prompt.get('approval_kind') == 'schedule' and 'session' in prompt.get('choices', ())
+
+
+def dismiss_if_input_waits(authority, ref) -> int:
+    """A job suggestion just opened: withdraw it when the person's message is already queued behind this
+    turn. That message's own commit found no card to dismiss. Called once the card is registered, so input
+    committed after this read finds it there. The queue is only read. Reads storage: never on the loop or
+    under the stream lock."""
+    from gateway.session_operator import is_viewer_input
+    if any(row['status'] == 'queued' and is_viewer_input(row) for row in authority._pending_rows(ref)):
+        return dismiss_job_suggestions(authority, ref)
+    return 0
 
 
 async def accept_person_input(authority, actor, request, *, stops, kept, resumed=True):

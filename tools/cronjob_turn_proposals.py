@@ -18,6 +18,8 @@ later turns until it is answered or times out; one waits behind another, so a ty
 always names one card. Elsewhere (a local viewer's prompts ride the turn's own stream and cannot
 outlive it) the card stays at the turn's end, after the reply is on screen, and any new input from the
 person withdraws it (``approval.schedule_card.dismiss_optional_cards``): nothing saved, nothing typed lost.
+Input that came first does too: a queued message as the card opens
+(``gateway/session_busy_controls.py::dismiss_if_input_waits``), a steer the turn never read before it does.
 """
 
 from __future__ import annotations
@@ -178,8 +180,22 @@ def finish(turn: TurnProposals, session_id: str, interrupted: bool, agent: Any =
         return
     if _defer_past_turn(proposals, session_id):
         return
+    if _unread_steer(agent, turn.result):
+        logger.info("cronjob proposals dropped, the user already wrote again: %s", _names(proposals))
+        add_session_note(session_id, f"[Schedule] The user sent a new message before the card for the jobs you "
+                                     f"proposed was shown, so nothing was saved: {_names(proposals)}. Do not retry "
+                                     f"it; offer it again only if they ask.")
+        return
     _show_reply_first(agent, turn.result)
     _settle(proposals, session_id)
+
+
+def _unread_steer(agent: Any, result: Any) -> bool:
+    """A steer that landed too late for this turn waits to run next (handed back in the result, or still
+    buffered for the queue it came from), and a card would hold it. False when no card would be shown."""
+    from tools import cronjob_consent as consent  # health: allow PLC0415 -- consent imports this module
+    leftover = (result.get("pending_steer") if isinstance(result, dict) else None) or getattr(agent, "_pending_steer", None)
+    return isinstance(leftover, str) and bool(leftover.strip()) and not consent._skip_reason(consent.CREATE_KEY)
 
 
 def _settle(proposals: list[_Proposal], session_id: str) -> None:

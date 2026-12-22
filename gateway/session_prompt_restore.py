@@ -86,6 +86,8 @@ def _clarify_window(authority):
 def open_approval(authority, session_id, generation, route, data, *, timeout_s=None):
     """Publishes first, then records (see the module docstring for durability)."""
     from approval.gate import observe_gateway_settle
+    from gateway.session_busy_controls import dismiss_if_input_waits, is_suggestion_prompt
+    from gateway.session_contract import SessionRef
     from gateway.session_prompt_hooks import control_opened
     live = authority.sessions[session_id]
     created_at = time.time()
@@ -105,7 +107,12 @@ def open_approval(authority, session_id, generation, route, data, *, timeout_s=N
                            generation=generation, epoch=authority.epoch, choices=shown.get('choices'),
                            created_at=created_at, deadline_at=deadline_at)
         observe_gateway_settle(route, prompt_id, lambda _reason: settle_prompt(authority, session_id, prompt_id))
-    _write(write)
+
+    def opened():  # in one job: a withdrawal settles the record only once it is written
+        _quietly(write)
+        if is_suggestion_prompt(shown):
+            dismiss_if_input_waits(authority, SessionRef(authority.profile_id, session_id))
+    _write(opened)
 
 
 def open_clarify(authority, session_id, generation, entry, *, timeout_s=None):

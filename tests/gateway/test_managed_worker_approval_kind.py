@@ -106,3 +106,50 @@ def test_a_selection_that_fits_no_card_keeps_the_worker_reader_alive(monkeypatch
                         + encode_frame({"type": "finish"}))
     controls._read_controls(stream)  # returns at "finish": the bad selection did not end the reader
     assert controls.finish.is_set()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("typed", ["before the card", "after the card"])
+async def test_a_persons_message_withdraws_a_workers_suggestion_and_never_a_required_card(tmp_path, monkeypatch, typed):
+    """The wait lives in the worker's own gate, not the owner's: the owner has to send the withdrawal over
+    the control pipe, whichever came first. A job that acts outward stays open on both sides."""
+    import asyncio
+    import io
+    from agent.managed_worker import encode_frame
+    from approval import gate
+    from approval.gateway_wait import _ApprovalEntry
+    from approval.schedule_card import DISMISSED_BY_INPUT
+    from gateway.session_managed_worker import ManagedWorker
+    from tests.gateway.test_session_authority_cancel_settlement import REF, _authority, _submit
+    db, authority = _authority(tmp_path, monkeypatch)
+    monkeypatch.setattr(authority, "_schedule", lambda ref: None)
+    live, worker = authority.sessions["s"], ManagedWorker(SimpleNamespace())
+    cards = {pid: {"request_id": pid, "command": "<cronjob_manage>", "description": "Pack", "kind": "schedule",
+                   "allow_session": optional, "allow_permanent": optional}
+             for pid, optional in (("outward", False), ("jobs", True))}
+    with db:
+        if typed == "before the card":
+            await _submit(authority, "typed", "and book a taxi too")
+        authority.executing["s"] = 1
+        for data in cards.values():
+            with live.event_stream.lock:  # as ``_pump`` holds it
+                assert _prompt_frame(authority, REF, _VIEWER_ROW, worker, {"type": "approval", "data": data})
+        if typed == "after the card":
+            await _submit(authority, "typed", "and book a taxi too")
+        sent = await asyncio.to_thread(worker.commands.get, timeout=10)
+        assert sent["prompt_id"] == "jobs" and worker.commands.empty()
+        assert [row.status for row in authority.persistence.admissions.list(session_id="s")] == ["queued"]
+
+    # The worker's side: its gate withdraws the suggestion, and refuses to for a required card.
+    jobs = _ApprovalEntry({**cards["jobs"], "pattern_key": "cron_create"})
+    outward = _ApprovalEntry({**cards["outward"], "pattern_key": "cron_create_outward"})
+    gate._gateway_queues["worker-route"] = [outward, jobs]
+    controls = WorkerControls.__new__(WorkerControls)
+    controls.route, controls.finish = "worker-route", threading.Event()
+    try:
+        controls._read_controls(io.BytesIO(encode_frame(sent) + encode_frame({**sent, "prompt_id": "outward"})
+                                           + encode_frame({"type": "finish"})))
+        assert jobs.cancelled == DISMISSED_BY_INPUT and jobs.result is None
+        assert not outward.event.is_set() and gate.list_gateway_approvals("worker-route") == [outward.data]
+    finally:
+        gate._gateway_queues.pop("worker-route", None)

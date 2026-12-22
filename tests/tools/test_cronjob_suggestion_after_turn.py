@@ -222,3 +222,80 @@ async def test_a_message_the_desktop_composer_queues_reaches_the_owner_and_dismi
         assert not command.event.is_set() and gate.list_gateway_approvals("route") == [command.data]
     finally:
         gate._gateway_queues.pop("route", None)
+
+
+def _card(prompt_id, *, optional=True):
+    """A schedule card's data: a suggestion, or a job that acts outward (required, asked once only)."""
+    return {"command": "<cronjob_manage>", "description": "Pack", "kind": "schedule", "request_id": prompt_id,
+            "pattern_key": "cron_create" if optional else "cron_create_outward",
+            "allow_session": optional, "allow_permanent": optional}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("queued_by, dismissed", [("person", True), ("automation", False)])
+async def test_a_follow_up_queued_before_the_card_opens_dismisses_the_suggestion(
+        tmp_path, monkeypatch, queued_by, dismissed):
+    """The message was committed while the reply was still being written, so its own dismissal found no card.
+    The card that opens after it must not hold it; a required card, and a queue holding only Hermes' own
+    notices, are left alone, and the queued row is untouched."""
+    import asyncio
+    from approval import gate
+    from approval.gateway_wait import _ApprovalEntry
+    from approval.schedule_card import DISMISSED_BY_INPUT
+    from tests.gateway.test_session_authority_cancel_settlement import _authority, _submit
+    db, authority = _authority(tmp_path, monkeypatch)
+    monkeypatch.setattr(authority, "_schedule", lambda ref: None)
+    suggestion, outward = _ApprovalEntry(_card("jobs")), _ApprovalEntry(_card("outward", optional=False))
+    try:
+        with db:
+            if queued_by == "person":
+                await _submit(authority, "typed-first", "and book a taxi too")
+            else:
+                authority.persistence.admissions.admit(
+                    epoch=authority.epoch, principal_id="human", session_id="s", request_id="notice",
+                    payload={"text": "a process finished", "local_automation_v1": {"kind": "process"}})
+            authority.executing["s"] = 1  # the turn that proposed the jobs still runs
+            gate._gateway_queues["route"] = [suggestion, outward]
+            for entry in (outward, suggestion):  # the agent thread, inside the gate's notify
+                await asyncio.to_thread(authority.register_approval, "s", 1, "route", entry.data)
+            assert suggestion.event.is_set() is dismissed and suggestion.result is None
+            assert suggestion.cancelled == (DISMISSED_BY_INPUT if dismissed else None)
+            assert not outward.event.is_set() and outward.data in gate.list_gateway_approvals("route")
+            assert [row.status for row in authority.persistence.admissions.list(session_id="s")] == ["queued"]
+    finally:
+        gate._gateway_queues.pop("route", None)
+
+
+@pytest.mark.parametrize("leftover", ["result", "buffer"])
+def test_a_steer_the_turn_never_read_runs_next_instead_of_waiting_behind_a_card(tmp_path, monkeypatch, leftover):
+    """A steer that landed on the final answer is handed back as the next turn (``pending_steer``), or stays
+    buffered for the queue it came from: either way the person already wrote, so no card is shown."""
+    from approval import gate
+    from approval.context import reset_current_session_key, set_current_session_key
+    from cron.session_notes import pop_session_notes
+    from tools.cronjob_turn_proposals import turn_job_proposals
+    from tools.registry import registry
+    gen = cron_store_env(tmp_path, monkeypatch)
+    store = next(gen)
+    monkeypatch.setenv("HERMES_GATEWAY_SESSION", "1")
+    monkeypatch.setenv("HERMES_SESSION_PLATFORM", "telegram")
+    cards = []
+
+    def notify(data):
+        cards.append(data)
+        gate.withdraw_gateway_approval("chat", data["request_id"], "the test saw a card")
+    gate.register_gateway_notify("chat", notify)
+    token = set_current_session_key("chat")
+    try:
+        agent = SimpleNamespace(session_id="sess-steer", _pending_steer="use the train" if leftover == "buffer" else None)
+        with turn_job_proposals(agent) as proposals:
+            registry.dispatch("cronjob_manage", _TWO[0])
+            proposals.result = {"completed": True, "final_response": "Done.",
+                                **({"pending_steer": "use the train"} if leftover == "result" else {})}
+        assert cards == [] and store.load_jobs() == []
+        assert "sent a new message" in pop_session_notes("sess-steer")
+    finally:
+        reset_current_session_key(token)
+        gate.unregister_gateway_notify("chat")
+        gate.clear_session("chat")
+        next(gen, None)

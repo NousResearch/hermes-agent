@@ -50,6 +50,8 @@ STRUCTURED_FIELDS = {'billing_block': BILLING_FIELDS, 'free_tier': ('kind', 'mes
 # The owner's answer to a worker's job card nobody in the chat can answer (gateway/session_managed_worker.py).
 UNWATCHED_WITHDRAW = 'withdraw_unwatched'
 UNWATCHED_CAUSE = 'nobody is in this chat to answer it'
+# The owner's word that the person sent new input while this worker's job suggestion waits.
+DISMISS_SUGGESTION = 'dismiss_suggestion'
 
 def _scalar(value):
     return value is None or type(value) in (bool, int, float) or (isinstance(value, str) and len(value) <= 4096)
@@ -337,6 +339,9 @@ class WorkerControls:
             if frame['type'] == 'approval' and frame['value'] == UNWATCHED_WITHDRAW and include is None:
                 # The owner found nobody able to answer this job card: withdrawn, never allowed or denied.
                 withdraw_gateway_approval(self.route, frame['prompt_id'], UNWATCHED_CAUSE)
+            elif frame['type'] == 'approval' and frame['value'] == DISMISS_SUGGESTION and include is None:
+                from approval.schedule_card import dismiss_optional_cards
+                dismiss_optional_cards(self.route, {frame['prompt_id']})  # never a required approval
             elif frame['type'] == 'approval':
                 if frame['value'] not in {'once', 'deny', 'session', 'always'}:
                     raise ValueError('invalid_managed_control')

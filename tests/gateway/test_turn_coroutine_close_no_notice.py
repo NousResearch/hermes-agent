@@ -35,9 +35,11 @@ def test_closing_suspended_turn_sends_no_error_notice():
         notices.append(type(exc).__name__)
 
     adapter._notify_turn_error = _notice
+    entered = asyncio.Event()
     gate = asyncio.Event()
 
     async def _handler(event):
+        entered.set()
         await gate.wait()
 
     adapter._message_handler = _handler
@@ -46,8 +48,9 @@ def test_closing_suspended_turn_sends_no_error_notice():
     loop = asyncio.new_event_loop()
     try:
         coro = adapter._process_message_in_task(event, build_session_key(source))
-        loop.create_task(coro)
-        loop.run_until_complete(asyncio.sleep(0.05))
+        task = loop.create_task(coro)
+        loop.run_until_complete(asyncio.wait_for(entered.wait(), timeout=5))
+        assert not task.done()
         with contextlib.suppress(RuntimeError):  # the finally's awaits need a running loop
             coro.close()
     finally:

@@ -1,0 +1,22 @@
+name: rss-reader
+repo: https://github.com/apoapostolov/hermes-agent-awesome-plugins
+sha: 15be8b5d2d2c7578bf0c57363ee1a3106c2f20ec
+subdir: public/rss-reader
+description: "Desktop RSS reader with reader-mode capture, drag-reorder subscriptions, mute rules, saved searches, AI summaries, keyboard shortcuts, an optional headline ticker, and a Services tab that shows Reddit sign-in status. Reddit community feeds use RSS Reader's own Reddit sign-in through Hermes, as a bridge ending before March 2027. Disclosure — optional YouTube cookies you paste in Settings are sent with YouTube feed requests; selectable User-Agent presets (incl. a ChatGPT-User string) are sent to feed hosts; YouTube videos render as youtube-nocookie.com embed iframes inside the reader; Reddit community feeds are read from oauth.reddit.com with your own Reddit app through Hermes sign-in (`hermes auth add rss-reader:reddit`); `/rss digest-post` posts a digest to your Telegram or Discord chat, and its Save and Mute buttons (which star articles and add mute filters in the reader) work only for the person who requested the digest."
+maintainer: apoapostolov
+tier: community
+category: desktop
+requires_hermes: ">=0.22.3"
+docs_url: https://github.com/apoapostolov/hermes-agent-awesome-plugins/tree/main/public/rss-reader
+version: "1.3.2"
+image: https://raw.githubusercontent.com/apoapostolov/hermes-agent-awesome-plugins/15be8b5d2d2c7578bf0c57363ee1a3106c2f20ec/public/rss-reader/docs/hero.png
+screenshots:
+- https://raw.githubusercontent.com/apoapostolov/hermes-agent-awesome-plugins/15be8b5d2d2c7578bf0c57363ee1a3106c2f20ec/public/rss-reader/docs/screenshot.png
+- https://raw.githubusercontent.com/apoapostolov/hermes-agent-awesome-plugins/15be8b5d2d2c7578bf0c57363ee1a3106c2f20ec/public/rss-reader/docs/services.png
+platforms: []
+capabilities:
+  provides_tools: 
+    - rss_reader
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

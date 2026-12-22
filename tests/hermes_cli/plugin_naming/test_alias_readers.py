@@ -558,14 +558,16 @@ def test_the_picker_clears_the_old_entry_that_keeps_a_ticked_plugin_off(home):
     assert _saved() == ({"new"}, set())
 
 
-def test_selecting_a_memory_provider_lifts_the_old_name_that_keeps_it_off(home, monkeypatch):
+def test_selecting_a_memory_provider_lifts_the_old_name_that_keeps_it_off(home, capsys, monkeypatch):
     from hermes_cli.plugins_cmd_install import _select_memory_provider
     _plugin(home / "plugins", "mem", "mem", "mem-old")
-    _lists(home, [], ["mem-old", "other"])
+    _plugin(home / "plugins", "team/p", "mem-old")
+    _lists(home, ["team/p"], ["mem-old", "other"])
     monkeypatch.setattr("hermes_cli.memory_setup.prepare_memory_provider_dependencies", lambda name: None)
     monkeypatch.setattr("plugins.memory.find_provider_dir", lambda name: home / "plugins" / name)
     _select_memory_provider("mem", plugins_cmd._console(), select=True)
     assert _saved()[1] == {"other"} and load_config()["memory"]["provider"] == "mem"
+    assert "'mem-old' in plugins.disabled also kept off: team/p." in " ".join(capsys.readouterr().out.split())
 
 
 def test_the_default_installer_leaves_a_plugin_alone_that_an_old_name_settles(home):

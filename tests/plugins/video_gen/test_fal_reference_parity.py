@@ -1,5 +1,5 @@
 """Managed/direct parity for FAL reference-to-video: the body each route actually delivers to fal must satisfy the
-endpoint's live input schema, with no network and no stubs.
+endpoint's live input schema, with no network.
 
 ``fal_reference_schemas.json`` holds fal's published input schema for every reference endpoint (trimmed to type, enum
 and bounds) and the production tool gateway's rewrite rows for them; ``_upstream`` ports the gateway's
@@ -130,3 +130,94 @@ def test_reference_duration_must_not_round_up_to_a_more_expensive_clip():
     for seconds in (None, 5, 10):
         assert references.control_error("wan-2.6", None, None, "720p", seconds) is None
     assert "[5, 10]" in references.control_error("wan-2.6", None, None, "720p", 8)
+
+
+def _seedance_26_jobs() -> dict[str, tuple[str, dict, dict]]:
+    """label -> (operation, video_generate arguments, fields the endpoint must receive), one per thing the model does."""
+    img, img2, clip, clip2, song = (f"https://example.org/{n}" for n in ("a.png", "b.png", "a.mp4", "b.mp4", "a.mp3"))
+    media = ("reference_image_urls", "reference_video_urls", "reference_audio_urls")
+    swap = {"image_urls": [img], "video_urls": [clip], "task": "editing", "duration": "auto", "aspect_ratio": "auto"}
+    jobs = {
+        "text": ("text", {"duration": 30, "resolution": "4k", "aspect_ratio": "21:9", "audio": False, "model_options": {
+            "codec": "H265", "output_format": "mov", "bitrate_mode": "high", "return_last_frame": True}},
+            {"duration": "30", "resolution": "4k", "aspect_ratio": "21:9", "generate_audio": False, "codec": "H265",
+             "output_format": "mov", "bitrate_mode": "high", "return_last_frame": True}),
+        "text-auto": ("text", {"aspect_ratio": "auto"}, {"aspect_ratio": "auto", "resolution": "720p"}),
+        "image": ("image", {"image_url": img, "duration": 4, "audio": True}, {"image_url": img, "duration": "4", "generate_audio": True}),
+        "start-end": ("image", {"image_url": img, "end_image_url": img2, "resolution": "1080p"},
+                      {"image_url": img, "end_image_url": img2, "resolution": "1080p"}),
+        "person-swap": ("reference", {"prompt": "Replace the person in @Video1 with the person in @Image1.", media[0]: [img],
+                                      media[1]: [clip], "resolution": "4k", "model_options": {"task": "editing", "seed": 7}},
+                        {**swap, "seed": 7, "resolution": "4k"}),
+        "object-swap": ("reference", {"prompt": "Replace the mug in @Video1 with the cup in @Image1.", media[0]: [img],
+                                      media[1]: [clip], "resolution": "2160p", "model_options": {"task": "editing"}},
+                        {**swap, "resolution": "4k"}),
+        "extension": ("reference", {media[1]: [clip], "duration": 12, "model_options": {"task": "extension"}},
+                      {"video_urls": [clip], "task": "extension", "duration": "12", "aspect_ratio": "auto"}),
+        "audio-only": ("reference", {media[2]: [song], "aspect_ratio": "9:16"}, {"audio_urls": [song], "aspect_ratio": "9:16"}),
+        "mixed": ("reference", {media[0]: [img, img2], media[1]: [clip, clip2], media[2]: [song], "duration": 8, "aspect_ratio": "1:1",
+                                "model_options": {"task": "reference", "seed": 42}},
+                  {"image_urls": [img, img2], "video_urls": [clip, clip2], "audio_urls": [song], "duration": "8",
+                   "aspect_ratio": "1:1", "task": "reference", "seed": 42}),
+        "task-auto": ("reference", {media[0]: [img], "model_options": {"task": "auto"}}, {"image_urls": [img], "task": "auto"}),
+    }
+    return {label: (op, {"prompt": "A paper boat drifts.", **args}, want) for label, (op, args, want) in jobs.items()}
+
+
+@pytest.fixture
+def seedance_26(monkeypatch, request):
+    """``video_generate`` with Seedance 2.6 selected on one route; only the queue submit and wait are replaced."""
+    from tools import video_generation_tool as tool
+    from tools.managed_tool_gateway import ManagedToolGatewayConfig
+
+    gateway = ManagedToolGatewayConfig(vendor="fal-queue", gateway_origin="https://gateway.example", nous_user_token="t",
+                                       managed_mode=True) if request.param else None
+    sent: list = []
+    monkeypatch.setattr(fal_plugin, "_fal_video_available", lambda: True)
+    monkeypatch.setattr(fal_plugin, "_load_fal_client", lambda: object())
+    monkeypatch.setattr(fal_plugin, "_resolve_managed_fal_video_gateway", lambda: gateway)
+    monkeypatch.setattr(fal_plugin, "_submit_fal_video_request", lambda endpoint, arguments: sent.append((endpoint, arguments)) or object())
+    monkeypatch.setattr("tools.fal_common.wait_fal_queue_result", lambda handle: {
+        "video": {"url": "https://example.org/out.mp4"}, "seed": 7, "last_frame": {"url": "https://example.org/last.png"}})
+    monkeypatch.setattr(tool, "_read_configured_video_model", lambda: "seedance-2.6")
+    monkeypatch.setattr(tool, "_resolve_active_provider", fal_plugin.FALVideoGenProvider)
+    monkeypatch.setenv("FAL_VIDEO_MODEL", "seedance-2.6")
+    return tool, sent, bool(request.param)
+
+
+@pytest.mark.parametrize("seedance_26", [False, True], ids=["direct", "managed"], indirect=True)
+def test_seedance_26_every_operation_reaches_its_endpoint_with_the_callers_choices(seedance_26):
+    tool, sent, managed = seedance_26
+    schema = tool._build_dynamic_video_schema()["parameters"]["properties"]
+    for label, (operation, args, want) in _seedance_26_jobs().items():
+        assert args.keys() <= schema.keys(), label  # the agent can see every argument it needs
+        assert args.get("model_options", {}).keys() <= schema["model_options"]["properties"].keys(), label
+        result = json.loads(tool._handle_video_generate(args))
+        assert result.get("success") is True, (label, result)
+        endpoint, payload = sent.pop()
+        assert endpoint == f"bytedance/seedance-2.6/{operation}-to-video", label
+        body = _upstream(endpoint, payload) if managed else payload
+        assert _schema_errors(endpoint, body) == [] and {k: body.get(k) for k in want} == want, (label, body)
+    assert (result["seed"], result["last_frame_url"]) == (7, "https://example.org/last.png")
+    assert schema["resolution"]["enum"] == ["720p", "1080p", "4k"] and "draft" not in schema["model_options"]["properties"]
+
+
+@pytest.mark.parametrize("seedance_26", [False, True], ids=["direct", "managed"], indirect=True)
+def test_seedance_26_refuses_what_it_cannot_honour_before_submitting(seedance_26):
+    tool, sent, _managed = seedance_26
+    img, clip, song = ["https://example.org/a.png"], ["https://example.org/a.mp4"], ["https://example.org/a.mp3"]
+    for args in ({"model_options": {"draft": True}},  # a 2.5-only control
+                 {"model_options": {"task": "editing"}},
+                 {"model_options": {"seed": 7}},
+                 {"reference_image_urls": img, "model_options": {"task": "editing"}},  # no clip to edit
+                 {"reference_audio_urls": song, "model_options": {"task": "extension"}},
+                 {"reference_video_urls": clip, "duration": 8, "model_options": {"task": "editing"}},
+                 {"reference_video_urls": clip, "aspect_ratio": "16:9", "model_options": {"task": "extension"}},
+                 {"reference_image_urls": img, "resolution": "480p"},
+                 {"reference_image_urls": img, "image_url": img[0]},
+                 {"end_image_url": img[0]},
+                 {"reference_image_urls": img * 31}, {"reference_video_urls": clip * 11}, {"reference_audio_urls": song * 11},
+                 {"model_options": {"codec": "AV1"}},
+                 {"video_url": clip[0], "model_options": {"operation": "edit"}}):
+        assert json.loads(tool._handle_video_generate({"prompt": "go", **args})).get("error"), args
+        assert sent == [], args

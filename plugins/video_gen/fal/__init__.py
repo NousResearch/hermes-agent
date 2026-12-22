@@ -83,6 +83,10 @@ FAL_FAMILIES: dict[str, dict[str, Any]] = {
     "seedance-2.5": _family("Seedance 2.5", "~60-180s", "premium", "ByteDance flagship. Native 30s single-pass, audio in the same latent space, lip-sync.",
                             "bytedance/seedance-2.5/text-to-video", "bytedance/seedance-2.5/image-to-video", aspect_ratios=_SIX_ASPECTS,
                             image_drop_keys=("aspect_ratio",), resolutions=("480p", "720p", "1080p", "4k"), durations=(4, 30), audio=True, end_image=True),  # i2v aspect is "auto" only
+    "seedance-2.6": _family("Seedance 2.6", "~60-300s", "premium", "ByteDance. 4-30s single-pass up to 4K, native audio, clip editing and extension.",
+                            "bytedance/seedance-2.6/text-to-video", "bytedance/seedance-2.6/image-to-video", aspect_ratios=("auto", *_SIX_ASPECTS),
+                            image_drop_keys=("aspect_ratio",), resolutions=("720p", "1080p", "4k"), resolution_aliases={"2160p": "4k"},
+                            durations=(4, 30), audio=True, end_image=True),  # 2.5's shape without 480p or drafts
     "minimax-h3": _family("MiniMax H3", "~60-180s", "premium", "MiniMax frontier. Native 2K (up to 4K), 5-15s, seven aspect ratios.",
                           "minimax/h3/text-to-video", "minimax/h3/image-to-video", duration_int=True, image_drop_keys=("aspect_ratio",),  # i2v follows image
                           aspect_ratios=_SIX_ASPECTS, resolutions=("480P", "768P", "2K", "4K"), resolution_aliases=_H3_ALIASES, durations=(5, 15),
@@ -655,7 +659,7 @@ class FALVideoGenProvider(VideoGenProvider):
 
     def get_setup_schema(self) -> dict[str, Any]:
         return {"name": "FAL", "badge": "paid", "env_vars": [{"key": "FAL_KEY", "prompt": "FAL.ai API key", "url": "https://fal.ai/dashboard/keys"}],
-                "tag": "LTX 2.3/2.5, Pixverse, Seedance 2.0/2.5/Mini, Veo 3.1, MiniMax H3, FLUX 3, Kling 3.0/4K/O3, Wan 2.7/3.0, Happy Horse, Grok Imagine, "
+                "tag": "LTX 2.3/2.5, Pixverse, Seedance 2.0/2.5/2.6/Mini, Veo 3.1, MiniMax H3, FLUX 3, Kling 3.0/4K/O3, Wan 2.7/3.0, Happy Horse, Grok Imagine, "
                        "Gemini Omni, Infinitalk — text-to-video, image-to-video, Grok clip edits & talking avatars"}
 
     def capabilities(self) -> dict[str, Any]:
@@ -782,7 +786,8 @@ class FALVideoGenProvider(VideoGenProvider):
             return _fal_error(refusal[0], refusal[1], prompt, model=family_id)
         modality_used = kplan.modality if kplan else base_modality
         if modality_used == "reference":
-            issue = references.control_error(family_id, seed, negative_prompt, resolution, duration)
+            tier = (family.get("resolution_aliases") or {}).get(resolution.lower(), resolution)
+            issue = references.control_error(family_id, seed, negative_prompt, tier, duration)
             if issue:
                 return _fal_error(issue, "invalid_reference_control", prompt, model=family_id)
         endpoint = references.REFERENCE_SPECS[family_id].endpoint if modality_used == "reference" else family[f"{modality_used}_endpoint"]

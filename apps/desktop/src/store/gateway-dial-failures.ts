@@ -3,6 +3,7 @@
 
 import { isGatewayReauthRequired, isRelayGatewayCloseCode, isStableOpen, reconnectBackoffDelayMs } from '@hermes/shared'
 
+import { errorKind } from '@/lib/identity-trace'
 import { isTimeoutError } from '@/lib/with-timeout'
 import { noteCloudRowDialOutcome } from '@/store/cloud-dial-failure'
 import { gatewayState } from '@/store/gateway-registry-state'
@@ -34,7 +35,7 @@ export function isMissingProfileError(error: unknown): boolean {
 export function permanentDialLoss(entry: Pick<Secondary, 'connectionId'>, error: unknown): null | string {
   const lost = (entry.connectionId && isMissingConnectionError(error)) || isMissingProfileError(error)
 
-  return lost ? `connection or profile gone: ${errorText(error)}` : null
+  return lost ? `connection or profile gone: ${errorKind(error)}` : null
 }
 
 // Consecutive STALLED automatic dials (a pool-slot wait or the 20s dial

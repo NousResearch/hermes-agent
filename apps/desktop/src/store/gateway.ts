@@ -17,7 +17,7 @@ import type { HermesConnection } from '@/global'
 import { HermesGateway } from '@/hermes'
 import { translateNow } from '@/i18n'
 import { isMissingRpcMethod } from '@/lib/gateway-rpc'
-import { traceIdentityChange } from '@/lib/identity-trace'
+import { errorKind, traceIdentityChange } from '@/lib/identity-trace'
 import { isPermanentLocalGatewayEnsureError } from '@/lib/local-gateway-ensure-failure'
 import { RECONNECT_ATTEMPT_TIMEOUT_MS, SOURCE_SWITCH_DIAL_TIMEOUT_MS, withTimeout } from '@/lib/with-timeout'
 import { cloudDialFailure } from '@/store/cloud-dial-failure'
@@ -29,7 +29,6 @@ import { publishActiveConnection, publishRider, republishPrimaryConnection } fro
 import {
   backgroundDialCoolingDown,
   connectionDialCoolingDown,
-  errorText,
   forgetStallParks,
   isStalledDialError,
   noteSecondaryCloudOutcome,
@@ -1853,7 +1852,7 @@ function probeSecondaryLiveness(entry: Secondary): void {
 
       entry.livenessProbeFailures = 0
       clearSecondaryLivenessReprobe(entry)
-      entry.gateway.close(`liveness probe failed: ${errorText(error)}`)
+      entry.gateway.close(`liveness probe failed: ${errorKind(error)}`)
     }
   )
 }

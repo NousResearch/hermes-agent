@@ -140,8 +140,9 @@ def compress_now(
                     absorbed.append(dropped)
                 row["_absorbed_row_ids"] = absorbed
         tail_rows.append(row)
-    own_tail, session_before = list(map(id, tail_rows)), getattr(agent, "session_id", None)
     try:
+        original_first = tail_rows[0] if tail_rows else None
+        session_before = agent.session_id if tail_rows else None
         compressed, _ = agent._compress_context(
             head, system_message, approx_tokens=before_tokens, focus_topic=request.focus_topic, force=trigger is None,
             defer_context_engine_notification=True, **({"trigger": trigger} if trigger else {}),
@@ -162,7 +163,7 @@ def compress_now(
     # A no-op or a rolled-back commit leaves them unstamped, and the tail is then only in the caller's dicts.
     if tail and not all(row.get(_DB_PERSISTED_MARKER) is True for row in tail_rows):
         compressed = rejoin_compressed_head_and_tail(compressed, tail)
-    elif list(map(id, tail_rows)) != own_tail and agent.session_id == session_before:
+    elif tail_rows and tail_rows[0] is not original_first and agent.session_id == session_before:
         # A rotation that adopted the grown parent re-cut the tail from its stored rows (late appends included) and
         # then published nothing: those rows, not the caller's, follow the head it handed back.
         compressed = rejoin_compressed_head_and_tail(compressed, tail_rows)

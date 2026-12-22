@@ -23,6 +23,7 @@ from agent.i18n import t
 from gateway.platforms.event import MessageEvent
 from gateway.run_compression_hold import hold_for_inflight_compression
 from gateway.session import SessionSource, build_session_context
+from hermes_cli.commands import quick_command_output
 
 # Log-record parity with the origin module.
 logger = logging.getLogger("gateway.run")
@@ -280,7 +281,8 @@ class GatewayInboundHooksMixin:
             # killed the shell alone. With no await between the fork and ``proc``, any cancel finds it.
             proc = _spawn_exec_shell(exec_cmd, cwd)
             stdout, stderr = await asyncio.wait_for(_communicate_off_loop(proc), timeout=_EXEC_QUICK_COMMAND_TIMEOUT)
-            output = (stdout or stderr).decode().strip()
+            output = quick_command_output(
+                proc.returncode, stdout.decode(errors="replace"), stderr.decode(errors="replace"))
             if output:
                 from agent.redact import redact_sensitive_text
                 output = redact_sensitive_text(output)

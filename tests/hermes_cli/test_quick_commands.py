@@ -1,6 +1,6 @@
 """Tests for user-defined quick commands that bypass the agent loop."""
 import os
-import subprocess
+import sys
 from unittest.mock import MagicMock, patch
 from rich.text import Text
 import pytest
@@ -38,6 +38,11 @@ class TestCLIQuickCommands:
         cli.console.print.assert_called_once()
         printed = self._printed_plain(cli.console.print.call_args[0][0])
         assert printed == "daily-note"
+
+    def test_exec_command_reports_nonzero_exit_without_output(self):
+        cli = self._make_cli({"probe": {"type": "exec", "command": "exit 9"}})
+        cli.process_command("/probe")
+        assert "exit 9" in self._printed_plain(cli.console.print.call_args[0][0])
 
     def test_exec_command_uses_chat_console_when_tui_is_live(self):
         cli = self._make_cli({"dn": {"type": "exec", "command": "echo daily-note"}})
@@ -114,6 +119,24 @@ class TestGatewayQuickCommands:
         event = self._make_event("limits")
         result = await runner._handle_message(event)
         assert result == "ok"
+
+    @pytest.mark.asyncio
+    async def test_exec_command_reports_nonzero_exit_with_both_streams(self, tmp_path, monkeypatch):
+        from gateway.run_inbound_hooks import GatewayInboundHooksMixin
+
+        monkeypatch.setattr("agent.redact._REDACT_ENABLED", True)
+        script = tmp_path / "probe.py"
+        script.write_text(
+            "import sys\n"
+            "print('partial output')\n"
+            "sys.stderr.buffer.write(b'failed \\xff sk-ant-api03-supersecretkey1234567890')\n"
+            "sys.exit(7)\n", encoding="utf-8",
+        )
+        result = await GatewayInboundHooksMixin()._hm_run_exec_quick_command(
+            "probe", f'"{sys.executable}" "{script}"')
+        assert "exit 7" in result
+        assert "failed \ufffd" in result and "partial output" in result
+        assert "supersecretkey1234567890" not in result
 
     @pytest.mark.asyncio
     async def test_exec_command_does_not_leak_credentials(self):

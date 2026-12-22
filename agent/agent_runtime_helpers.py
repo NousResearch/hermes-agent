@@ -2037,19 +2037,19 @@ def invoke_tool(agent, function_name: str, function_args: dict, effective_task_i
             )
     else:
         def _execute(next_args: dict) -> Any:
-            dispatch_kwargs: dict[str, Any] = dict(
+            from tools import calls as call_path
+            # Execution middleware wraps _execute below, or already ran in the worker.
+            return call_path.handle_function_call(
+                function_name, next_args, effective_task_id,
                 tool_call_id=tool_call_id, session_id=agent.session_id or "", conversation_id=hook_ids["conversation_id"],
                 turn_id=getattr(agent, "_current_turn_id", "") or "", api_request_id=getattr(agent, "_current_api_request_id", "") or "",
                 enabled_tools=list(agent.valid_tool_names) if agent.valid_tool_names else None,
-                skip_pre_tool_call_hook=True, skip_tool_request_middleware=True, tool_policy_checked=bool(pre_tool_block_checked),
+                skip_pre_tool_call_hook=True, skip_tool_request_middleware=True, skip_tool_execution_middleware=True,
+                tool_policy_checked=bool(pre_tool_block_checked),
                 enabled_toolsets=getattr(agent, "enabled_toolsets", None),
                 disabled_toolsets=getattr(agent, "disabled_toolsets", None),
                 tool_request_middleware_trace=list(_tool_middleware_trace),
             )
-            if skip_tool_execution_middleware:
-                dispatch_kwargs["skip_tool_execution_middleware"] = True
-            from tools import calls as call_path
-            return call_path.handle_function_call(function_name, next_args, effective_task_id, **dispatch_kwargs)
     from hermes_cli.middleware import run_tool_execution_middleware
     with enforcing(approved):
         if skip_tool_execution_middleware:

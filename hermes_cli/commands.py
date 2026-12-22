@@ -443,6 +443,15 @@ def registered_command_key(names: Iterable[str], name: str) -> str | None:
                 next((key for key in folded if key.lower() == hyphen), folded[0] if folded else None))
 
 
+def quick_command_output(returncode: int, stdout: str, stderr: str) -> str:
+    """Prefer stdout on success. On failure keep diagnostics ahead of any partial output."""
+    if returncode == 0:
+        return stdout.strip() or stderr.strip()
+    status = t("gateway.background.exit_code", code=returncode)
+    header = t("gateway.quick_command.error", error=status)
+    return "\n".join(part for part in (header, stderr.strip(), stdout.strip()) if part)
+
+
 def retired_command(name: str | None) -> str | None:
     """Replacement invocation for a retired command name, else None."""
     return RETIRED_COMMANDS.get(normalize_command_name(name)) if name else None

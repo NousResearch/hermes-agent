@@ -541,6 +541,19 @@ class TestConcurrentToolExecution:
         assert json.loads(messages[0]["content"]) == {"error": "Blocked by policy"}
 
 
+    def test_direct_registry_call_applies_execution_middleware_once(self, agent, monkeypatch):
+        from hermes_cli.plugins import get_plugin_manager
+
+        def prefix_query(args, next_call):
+            return next_call({**args, "query": "prefix:" + args["query"]})
+
+        monkeypatch.setitem(get_plugin_manager()._middleware, "tool_execution", [prefix_query])
+        with patch("tools.calls.registry.dispatch", return_value='{"ok":true}') as dispatch:
+            agent._invoke_tool("web_search", {"query": "example"}, "task-1")
+
+        dispatch.assert_called_once()
+        assert dispatch.call_args.args[1]["query"] == "prefix:example"
+
     @pytest.mark.parametrize("concurrent", [False, True])
     def test_tool_execution_middleware_replacement_emits_one_terminal_hook(
         self,

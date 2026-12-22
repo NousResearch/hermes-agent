@@ -50,6 +50,7 @@ from hermes_cli.cli_process_notifications import CLIProcessNotificationsMixin
 from hermes_cli.cli_init_mixin import CLIInitMixin
 from hermes_cli.cli_tui_runtime_mixin import CLITuiRuntimeMixin
 from hermes_cli.cli_backtrack import CLIBacktrackMixin
+from hermes_cli.commands import quick_command_output
 from hermes_cli.gateway_side import connection_for
 from hermes_cli.mcp_picker import load_server_tools, run_mcp_picker
 # Extracted clusters (mechanical split, #116911); re-exported here so `cli.<name>` stays the seam.
@@ -1297,8 +1298,7 @@ class HermesCLI(CLIBacktrackMixin, CLIInitMixin, CLITuiRuntimeMixin, CLIProcessN
                 creationflags=windows_hide_flags(),  # no console flash on Windows (#56747),
                 check=False,
             )
-            # See #56747.
-            output = result.stdout.strip() or result.stderr.strip()
+            output = quick_command_output(result.returncode, result.stdout, result.stderr)
             if output:
                 from agent.redact import redact_sensitive_text
                 self._console_print(_rich_text_from_ansi(redact_sensitive_text(output)))

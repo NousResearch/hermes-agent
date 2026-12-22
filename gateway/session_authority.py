@@ -1693,12 +1693,11 @@ class SessionAuthority:
                     'authority_epoch': self.epoch, 'execution_generation': row['generation'],
                     'admission_id': row['admission_id']}
                 self.executing[ref.session_id] = row['generation']
-                from gateway.session_automation import admission_display
+                from gateway.session_display import claim_start_fields
                 from tui_gateway.stream_segments import TurnSegments, stamp_reply_frame
                 segments = TurnSegments()
                 live.event_stream.turn_segments, live.event_stream.settled_turn = (row['generation'], segments), None
-                start_payload = stamp_reply_frame(
-                    segments, 'message.start', admission_display(row.get('payload') or {}))
+                start_payload = stamp_reply_frame(segments, 'message.start', claim_start_fields(row))
                 live.event_stream.publish(ref.session_id, start_payload, event_type='message.start')
             self._publish_pending(ref)  # reads storage: after the lock (persistence.core.io_guard)
         return row

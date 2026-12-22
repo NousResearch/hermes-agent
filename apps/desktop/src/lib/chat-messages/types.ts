@@ -216,6 +216,11 @@ export type GatewayEventPayload = {
    *  (gateway/session_automation.admission_display), a visible row in history. */
   display_kind?: string
   display_text?: string
+  /** message.start of a visible human turn: public prompt fields for peer viewers. */
+  user_text?: string
+  user_attachment_refs?: string[]
+  user_submission_id?: string
+  user_prompt_deferred?: boolean
   cwd?: string
   branch?: string
   terminal_backend?: string

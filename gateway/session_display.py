@@ -109,3 +109,123 @@ def worker_display_kwargs():
                 **({'title_preview': committed['title_preview']} if committed.get('title_preview') else {}),
                 **({'reply_to': committed['reply_to']} if committed.get('reply_to') else {}),
             }} if committed.get('title_preview') or committed.get('reply_to') else {})}
+
+
+_START_USER_TEXT_LIMIT = 65_536
+_IMAGE_SUFFIXES = frozenset({'.avif', '.bmp', '.gif', '.heic', '.heif', '.jpeg', '.jpg', '.png', '.webp'})
+
+
+def _attachment_ref_for_media(path: str, mime: str | None = None) -> str:
+    from pathlib import Path
+    from agent.context_references import format_reference_value
+    is_image = (
+        (isinstance(mime, str) and mime.lower().startswith('image/'))
+        or (not mime and Path(path).suffix.lower() in _IMAGE_SUFFIXES)
+    )
+    prefix = '@image:' if is_image else '@file:'
+    return f'{prefix}{format_reference_value(path)}'
+
+
+def _media_refs_from_payload(payload: dict) -> list[str]:
+    refs: list[str] = []
+    seen: set[str] = set()
+
+    def _add(raw_path: object, mime: object = None) -> None:
+        if not isinstance(raw_path, str):
+            return
+        path = raw_path.strip()
+        if not path or path in seen:
+            return
+        seen.add(path)
+        refs.append(_attachment_ref_for_media(path, mime if isinstance(mime, str) else None))
+
+    att = payload.get('attachments_v1')
+    if isinstance(att, dict):
+        media = att.get('media')
+        types = att.get('media_types') if isinstance(att.get('media_types'), list) else []
+        if isinstance(media, list):
+            for idx, item in enumerate(media):
+                mime = types[idx] if idx < len(types) else None
+                _add(item.get('path') if isinstance(item, dict) else item, mime)
+
+    native = payload.get('native_text_v1')
+    if isinstance(native, dict):
+        event = native.get('event') if isinstance(native.get('event'), dict) else {}
+        types = event.get('media_types') if isinstance(event.get('media_types'), list) else []
+        media = native.get('media')
+        if isinstance(media, list) and media:
+            for idx, item in enumerate(media):
+                mime = types[idx] if idx < len(types) else None
+                _add(item.get('path') if isinstance(item, dict) else item, mime)
+        elif isinstance(event.get('media_urls'), list):
+            for idx, url in enumerate(event['media_urls']):
+                mime = types[idx] if idx < len(types) else None
+                _add(url, mime)
+    return refs
+
+
+def start_user_prompt_payload(row: dict) -> dict:
+    """Public human-prompt fields for ``message.start`` so peer viewers (e.g. Desktop watching a
+    session while Mobile sends into it) render the user's message and attachments live without
+    waiting for a full transcript reload. Empty for automation or hidden turns."""
+    payload = row.get('payload')
+    if not isinstance(payload, dict):
+        return {}
+    if payload.get('local_automation_v1') or (payload.get('native_text_v1') or {}).get('automation'):
+        return {}
+    if (payload.get('display_v1') or {}).get('kind') == HIDDEN:
+        return {}
+    text = payload.get('text')
+    if text is None:
+        native_event = (payload.get('native_text_v1') or {}).get('event')
+        text = native_event.get('text', '') if isinstance(native_event, dict) else ''
+    text = text if isinstance(text, str) else ''
+    refs = _media_refs_from_payload(payload)
+    if not text.strip() and not refs:
+        return {}
+    out: dict = {}
+    submission_id = row.get('request_id')
+    if isinstance(submission_id, str) and submission_id:
+        out['user_submission_id'] = submission_id
+    if len(text) > _START_USER_TEXT_LIMIT:
+        out['user_prompt_deferred'] = True
+        return out
+    if text:
+        out['user_text'] = text
+    if refs:
+        out['user_attachment_refs'] = refs
+    return out
+
+
+def tui_start_user_prompt_payload(
+    text: object,
+    images: list[str] | None,
+    display_kind: str | None,
+    display_metadata: dict | None,
+) -> dict:
+    """Same public human-prompt fields for standalone ``tui_gateway`` ``message.start`` frames."""
+    if display_kind:
+        return {}
+    prompt_text = text if isinstance(text, str) else ''
+    refs = [_attachment_ref_for_media(p, 'image/*') for p in (images or []) if isinstance(p, str) and p.strip()]
+    if not prompt_text.strip() and not refs:
+        return {}
+    out: dict = {}
+    sub_id = (display_metadata or {}).get('submission_id')
+    if isinstance(sub_id, str) and sub_id:
+        out['user_submission_id'] = sub_id
+    if len(prompt_text) > _START_USER_TEXT_LIMIT:
+        out['user_prompt_deferred'] = True
+        return out
+    if prompt_text:
+        out['user_text'] = prompt_text
+    if refs:
+        out['user_attachment_refs'] = refs
+    return out
+
+
+def claim_start_fields(row: dict) -> dict:
+    """The ``message.start`` payload fields for a claimed admission: automation card when present,
+    else public human-prompt fields for peer viewers (empty for hidden turns)."""
+    from gateway.session_automation import admission_display
+    return admission_display(row.get('payload') or {}) or start_user_prompt_payload(row)

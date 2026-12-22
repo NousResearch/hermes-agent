@@ -93,3 +93,49 @@ export function bindReceiptUserRows(messages: ChatMessage[], receipt: PersistedT
     return rowId === undefined ? message : { ...message, rowId }
   })
 }
+
+/** Whether a completion receipt names stored user rows (e.g. a peer mid-turn steer
+ *  or a legacy gateway turn without `user_text` on `message.start`) that have no
+ *  corresponding bound user bubble on screen. Zero allocations on the 1-row hit path. */
+export function hasMissingReceiptUserRow(
+  messages: readonly ChatMessage[],
+  receipt: PersistedTurn | null | undefined
+): boolean {
+  const ids = receipt ? receiptUserRowIds(receipt) : []
+
+  if (!ids.length) {
+    return false
+  }
+
+  const lastAssistant = messages.findLast(message => message.role === 'assistant' && !message.hidden)
+
+  if (ids.length === 1 && lastAssistant?.afterHiddenPrompt === true) {
+    return false
+  }
+
+  if (ids.length === 1) {
+    const target = ids[0]
+
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      const message = messages[i]
+
+      if (message.role === 'user' && message.rowId === target) {
+        return false
+      }
+    }
+
+    return true
+  }
+
+  const remaining = new Set(ids)
+
+  for (let i = messages.length - 1; i >= 0 && remaining.size > 0; i -= 1) {
+    const message = messages[i]
+
+    if (message.role === 'user' && isRowId(message.rowId)) {
+      remaining.delete(message.rowId)
+    }
+  }
+
+  return remaining.size > 0
+}

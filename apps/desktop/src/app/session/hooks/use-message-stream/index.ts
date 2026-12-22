@@ -70,10 +70,40 @@ import {
 import { terminalCompletionState } from './completion-terminal-state'
 import { useGatewayEventHandler } from './gateway-event'
 import { handleServerRequest as dispatchServerRequest } from './gateway-event/server-requests'
-import { bindReceiptUserRows } from './receipt-user-rows'
+import { bindReceiptUserRows, hasMissingReceiptUserRow } from './receipt-user-rows'
 import { currentResponseParts, mergeCurrentResponseText } from './response-parts'
 import { admitSegmentDelta, admitSegmentSeal, type SegmentCursor, type SegmentStamp } from './segment-identity'
 import { completionErrorText, delegateTaskPayloads, isContentPolicyRefusal, streamFlushFloor } from './utils'
+
+function shouldHydrateCompletedTurn({
+  adoptedRunningTurn,
+  completionError,
+  finalText,
+  hasInlineError,
+  localVisibleText,
+  messages,
+  persistedTurn,
+  sawAssistantPayload,
+  unresolvedUserTail
+}: {
+  adoptedRunningTurn: boolean
+  completionError: string | undefined
+  finalText: string
+  hasInlineError: boolean
+  localVisibleText: string
+  messages: readonly ChatMessage[]
+  persistedTurn?: PersistedTurn | null
+  sawAssistantPayload: boolean
+  unresolvedUserTail: boolean
+}): boolean {
+  return (
+    !completionError &&
+    !hasInlineError &&
+    (!unresolvedUserTail || !finalText) &&
+    !(localVisibleText && !finalText) &&
+    (adoptedRunningTurn || !sawAssistantPayload || hasMissingReceiptUserRow(messages, persistedTurn))
+  )
+}
 
 interface MessageStreamOptions {
   activeGatewayProfile?: string
@@ -1279,18 +1309,17 @@ export function useMessageStream({
         // visible assistant text and the terminal frame is empty. In that
         // case hydrate would replace the live bubble with a stored empty
         // row (#95514; adoptedRunningTurn must not short-circuit).
-        shouldHydrate =
-          !completionError &&
-          !hasInlineError &&
-          // A visible user message with no reply after the terminal frame
-          // means this window never rendered the turn's output. When the
-          // frame also carries no text, the reply only exists in stored
-          // history — hydrate to catch up instead of leaving the transcript
-          // blank until restart (#88036). A non-empty frame still settles
-          // locally, so the user-tail guard keeps applying there.
-          (!unresolvedUserTail || !finalText) &&
-          !(localVisibleText && !finalText) &&
-          (state.adoptedRunningTurn || !state.sawAssistantPayload)
+        shouldHydrate = shouldHydrateCompletedTurn({
+          adoptedRunningTurn: state.adoptedRunningTurn,
+          completionError,
+          finalText,
+          hasInlineError,
+          localVisibleText,
+          messages: nextMessages,
+          persistedTurn,
+          sawAssistantPayload: state.sawAssistantPayload,
+          unresolvedUserTail
+        })
 
         return {
           ...state,

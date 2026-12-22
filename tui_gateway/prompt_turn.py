@@ -1362,7 +1362,9 @@ def _run_prompt_submit(
     from tui_gateway.stream_segments import SESSION_KEY, TurnSegments  # bound functions run in server's globals
     session[SESSION_KEY] = segments = TurnSegments()
     if not muted:
-        _emit("message.start", sid)
+        from gateway.session_display import tui_start_user_prompt_payload
+        start_fields = tui_start_user_prompt_payload(text, images, display_kind, display_metadata)
+        _emit("message.start", sid, start_fields or None)
 
     def run_body():
         # RPC-dispatcher ContextVars do not follow onto this thread: rebind the transport

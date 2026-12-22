@@ -119,7 +119,7 @@ function persistedMediaRefs(text: string) {
 
 /** A stored user prompt's text minus the refs its bubble shows in the attachment row below it:
  *  the leading `@file:` block, voice notes and other `MEDIA:` files, then `@image:` refs. */
-function userTurnAttachmentRefs(text: string, { keepMediaLines = false } = {}) {
+export function userTurnAttachmentRefs(text: string, { keepMediaLines = false } = {}) {
   const clips = liftMediaHints(text, formatRefValue)
   const images = persistedImageRefs(clips.text)
   const media = keepMediaLines ? null : persistedMediaRefs(images.cleanedText)

@@ -1,0 +1,95 @@
+"""Contract tests for public human-prompt fields emitted on ``message.start`` so peer viewers
+(e.g. Desktop watching an open session while Mobile sends into it) render messages and attachments
+live without waiting for a full transcript reload."""
+
+from gateway.session_display import (
+    HIDDEN,
+    start_user_prompt_payload,
+    tui_start_user_prompt_payload,
+)
+from tui_gateway.contracts.events import MessageStartPayload
+
+
+def test_start_user_prompt_payload_carries_text_and_attachment_refs_for_mobile_submit():
+    row = {
+        "request_id": "sub-mobile-1",
+        "payload": {
+            "text": "Look at these two error screenshots",
+            "attachments_v1": {
+                "media": [
+                    {"path": "/tmp/hermes/err 1.png", "sha256": "a" * 64, "size": 1200},
+                    {"path": "/tmp/hermes/trace.log", "sha256": "b" * 64, "size": 400},
+                ],
+                "media_types": ["image/png", "text/plain"],
+            },
+            "surface_v1": {"client": "mobile"},
+        },
+    }
+    fields = start_user_prompt_payload(row)
+    assert fields == {
+        "user_submission_id": "sub-mobile-1",
+        "user_text": "Look at these two error screenshots",
+        "user_attachment_refs": [
+            "@image:`/tmp/hermes/err 1.png`",
+            "@file:/tmp/hermes/trace.log",
+        ],
+    }
+    parsed = MessageStartPayload.model_validate(fields)
+    assert parsed.user_text == "Look at these two error screenshots"
+    assert parsed.user_attachment_refs == fields["user_attachment_refs"]
+    assert parsed.user_submission_id == "sub-mobile-1"
+
+
+def test_start_user_prompt_payload_extracts_native_platform_text_and_media_without_provenance():
+    row = {
+        "request_id": "sub-native-1",
+        "payload": {
+            "native_text_v1": {
+                "event": {
+                    "text": "Check this screenshot",
+                    "media_types": ["image/jpeg"],
+                    "source": {"user_id": "secret-user", "token": "never-expose"},
+                },
+                "media": [{"path": "/cache/native/shot.jpg"}],
+                "provenance": {"internal": True},
+            }
+        },
+    }
+    fields = start_user_prompt_payload(row)
+    assert fields == {
+        "user_submission_id": "sub-native-1",
+        "user_text": "Check this screenshot",
+        "user_attachment_refs": ["@image:/cache/native/shot.jpg"],
+    }
+    assert "secret-user" not in str(fields)
+    assert "never-expose" not in str(fields)
+
+
+def test_start_user_prompt_payload_omits_hidden_and_automation_turns():
+    assert start_user_prompt_payload({
+        "request_id": "sub-hidden",
+        "payload": {"text": "internal wake", "display_v1": {"kind": HIDDEN}},
+    }) == {}
+    assert start_user_prompt_payload({
+        "request_id": "sub-auto",
+        "payload": {"text": "job done", "local_automation_v1": {"identity": "k1"}},
+    }) == {}
+    assert start_user_prompt_payload({
+        "request_id": "sub-native-auto",
+        "payload": {"native_text_v1": {"event": {"text": "job done"}, "automation": {"identity": "k2"}}},
+    }) == {}
+
+
+def test_start_user_prompt_payload_defers_oversized_pastes():
+    huge = "x" * 70_000
+    fields = start_user_prompt_payload({"request_id": "sub-big", "payload": {"text": huge}})
+    assert fields == {"user_submission_id": "sub-big", "user_prompt_deferred": True}
+
+
+def test_tui_start_user_prompt_payload_handles_images_and_hidden_turns():
+    assert tui_start_user_prompt_payload("hi", ["/tmp/a.png"], None, {"submission_id": "s1"}) == {
+        "user_submission_id": "s1",
+        "user_text": "hi",
+        "user_attachment_refs": ["@image:/tmp/a.png"],
+    }
+    assert tui_start_user_prompt_payload("hidden prompt", [], "hidden", {"submission_id": "s2"}) == {}

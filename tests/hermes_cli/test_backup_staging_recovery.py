@@ -690,3 +690,57 @@ def test_retry_elsewhere_reclaims_a_named_profiles_backup_stages(
     _run(automatic, tmp_path / "elsewhere.zip", home)
     assert not snapshot.parent.exists()
     assert stray.read_bytes() == b"not a profile"
+
+
+def test_windows_stage_dir_inherits_parent_acl(tmp_path, monkeypatch):
+    """Regression for #172618: Windows staging must not pass mode=0o700.
+
+    CPython's ``mkdir(mode=0o700)`` writes a protected DACL that an SMB share
+    may not resolve for the creating session, so ``owner.lock`` then fails with
+    PermissionError. Simulate ``os.name == "nt"`` on this host: native Windows
+    SMB/DACL behaviour is not claimed here. ``_lock`` is stubbed so Linux never
+    imports ``msvcrt``.
+    """
+    from hermes_cli import backup_staging
+
+    stage_mkdir_modes: list[int] = []
+    real_mkdir = Path.mkdir
+
+    def tracking_mkdir(self, mode=0o777, parents=False, exist_ok=False):
+        if self.name.startswith(".hermes-backup-stage-"):
+            stage_mkdir_modes.append(mode)
+        return real_mkdir(self, mode=mode, parents=parents, exist_ok=exist_ok)
+
+    monkeypatch.setattr(backup_staging.os, "name", "nt")
+    monkeypatch.setattr(backup_staging, "_lock", lambda lease: None)
+    monkeypatch.setattr(Path, "mkdir", tracking_mkdir)
+
+    with backup_staging.staged_backup_file(tmp_path, "snapshot.db") as staged:
+        stage = staged.parent
+        lease = stage / "owner.lock"
+        assert lease.is_file()
+        assert backup_staging.is_backup_staging(stage)
+        staged.write_bytes(b"snapshot")
+        assert staged.read_bytes() == b"snapshot"
+
+    assert stage_mkdir_modes, "stage directory was not created"
+    assert 0o700 not in stage_mkdir_modes
+    assert not stage.exists()
+    assert not any(p.name.startswith(".hermes-backup-stage-") for p in tmp_path.iterdir())
+
+
+@pytest.mark.platforms("posix")
+def test_posix_stage_dir_keeps_owner_only_mode(tmp_path):
+    """POSIX staging directories stay owner-only (mode 0o700)."""
+    from hermes_cli.backup_staging import staged_backup_file
+
+    old_umask = os.umask(0o022)
+    try:
+        with staged_backup_file(tmp_path, "snapshot.db") as staged:
+            stage = staged.parent
+            assert stage.stat().st_mode & 0o777 == 0o700
+            assert (stage / "owner.lock").is_file()
+            staged.write_bytes(b"snapshot")
+        assert not stage.exists()
+    finally:
+        os.umask(old_umask)

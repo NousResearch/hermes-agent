@@ -259,7 +259,14 @@ def staged_backup_file(directory: Path, name: str) -> Generator[Path]:
         _ACTIVE.add(stage)
         try:
             try:
-                stage.mkdir(mode=0o700)
+                # CPython mkdir(mode=0o700) writes a protected DACL on Windows
+                # (gh-118486). An SMB share may not resolve that client-authored
+                # ACL for the creating session, so owner.lock then fails with
+                # PermissionError. Inherit the parent/share ACL instead.
+                if os.name == "nt":
+                    stage.mkdir()
+                else:
+                    stage.mkdir(mode=0o700)
             except OSError:
                 remove_shell = False  # Creation failed, so this path is not ours.
                 raise

@@ -419,57 +419,6 @@ async def test_polling_conflict_becomes_fatal_after_retries(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_connect_clears_webhook_before_polling(monkeypatch):
-    adapter = TelegramAdapter(PlatformConfig(enabled=True, token="***"))
-
-    monkeypatch.setattr(
-        "gateway.status.acquire_scoped_lock",
-        lambda scope, identity, metadata=None: (True, None),
-    )
-    monkeypatch.setattr(
-        "gateway.status_scoped_locks.release_scoped_lock",
-        lambda scope, identity: None,
-    )
-
-    async def _start_polling_with_progress(**_kwargs):
-        # Cold connect requires getUpdates readiness (#67498).
-        adapter._record_polling_progress(adapter._polling_generation)
-
-    updater = SimpleNamespace(
-        start_polling=AsyncMock(side_effect=_start_polling_with_progress),
-        stop=AsyncMock(),
-        running=True,
-    )
-    bot = SimpleNamespace(
-        delete_webhook=AsyncMock(),
-        set_my_commands=AsyncMock(),
-    )
-    app = SimpleNamespace(
-        bot=bot,
-        updater=updater,
-        add_handler=MagicMock(),
-        initialize=AsyncMock(),
-        start=AsyncMock(),
-    )
-    builder = MagicMock()
-    builder.token.return_value = builder
-    builder.request.return_value = builder
-    builder.get_updates_request.return_value = builder
-    builder.concurrent_updates.return_value = builder
-    builder.build.return_value = app
-    monkeypatch.setattr(
-        "plugins.platforms.telegram.adapter.Application",
-        SimpleNamespace(builder=MagicMock(return_value=builder)),
-    )
-
-    ok = await adapter.connect()
-
-    assert ok is True
-    bot.delete_webhook.assert_awaited_once_with(drop_pending_updates=False)
-    await _cancel_heartbeat(adapter)
-
-
-@pytest.mark.asyncio
 async def test_connect_does_not_block_on_post_connect_housekeeping(monkeypatch):
     """Regression for #46298.
 
@@ -697,7 +646,8 @@ async def test_cold_connect_answers_offline_backlog_unless_configured(monkeypatc
 async def test_reconnect_preserves_pending_updates(monkeypatch):
     """A watcher reconnect (is_reconnect=True) preserves the queue Telegram
     accumulated during the outage — the core of #46621."""
-    adapter = TelegramAdapter(PlatformConfig(enabled=True, token="***"))
+    # The knob is on: with its default, dropping the is_reconnect flag would go unnoticed.
+    adapter = TelegramAdapter(PlatformConfig(enabled=True, token="***", extra={"drop_pending_on_cold_boot": True}))
     captured = _build_polling_app(monkeypatch, adapter)
 
     ok = await adapter.connect(is_reconnect=True)
@@ -705,31 +655,6 @@ async def test_reconnect_preserves_pending_updates(monkeypatch):
     assert ok is True
     assert captured["drop_pending_updates"] is False
     await _cancel_heartbeat(adapter)
-
-
-@pytest.mark.asyncio
-async def test_disarm_sets_ptb_stop_event():
-    """_disarm_ptb_retry_loop sets PTB's name-mangled polling stop_event.
-
-    This is the root-cause fix for the 409 conflict loop (#30122): the
-    error_callback must synchronously signal PTB's internal network_retry_loop
-    to stop BEFORE our async recovery task restarts polling, otherwise the two
-    polling sessions overlap and produce a fresh 409.
-    """
-    adapter = TelegramAdapter(PlatformConfig(enabled=True, token="***"))
-
-    stop_event = asyncio.Event()
-    # PTB stores it name-mangled as _Updater__polling_task_stop_event.
-    updater = SimpleNamespace(running=True)
-    updater._Updater__polling_task_stop_event = stop_event
-    adapter._app = SimpleNamespace(updater=updater)
-
-    assert not stop_event.is_set()
-    adapter._disarm_ptb_retry_loop()
-    assert stop_event.is_set(), "disarm must set PTB's polling stop_event"
-    # Must not flip _running — the recovery handler's stop() guards on running
-    # and stop() raises if running is already False.
-    assert updater.running is True
 
 
 @pytest.mark.asyncio

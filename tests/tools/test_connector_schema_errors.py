@@ -7,13 +7,12 @@ from types import SimpleNamespace
 import pytest
 
 from hermes_cli.connectors_cmd import cmd_connectors
+from tests.tools._connector_effect_fixtures import _real_client
 from tools import calls as tool_calls
 from tools.connectors import reads
 from tools.connectors.gateway import files
-from tools.connectors.gateway.bridge import run_remote
-from tools.connectors.gateway.client import ConnectorClient
 from tools.connectors.gateway.errors import GatewayAuthError
-from tools.connectors.gateway.merge import CallTrace, partition_calls
+from tools.connectors.gateway.merge import CallTrace
 
 ORIGIN = "https://connector-gateway.test"
 
@@ -49,20 +48,21 @@ def test_a_script_read_with_args_classes_a_failed_schema_lookup(monkeypatch, cap
             body = {"error": {"code": wire_code, "message": "refused"}}
             return SimpleNamespace(status_code=status, headers={}, json=lambda: body)
 
-    def handle(name, args, **_ids):
-        planned = partition_calls([{"name": name, "arguments": args}]).remote
-        (entry,) = run_remote(planned, "call-1", availability=lambda: True, client_factory=lambda: ConnectorClient(
-            transport=Gateway(), endpoint_resolver=lambda: ORIGIN, header_provider=bearer))
-        errors.append(entry["error"])
-        return json.dumps(entry)
+    _real_client(monkeypatch, Gateway(), bearers=bearer, origin=lambda: ORIGIN)
+    monkeypatch.setattr(tool_calls, "_select_tool_names", lambda *_a, **_kw: {"manage_connections"})
+    dispatch = tool_calls.dispatch_call
+
+    def handle(*args, **kwargs):
+        outcome = dispatch(*args, **kwargs)
+        errors.append(json.loads(outcome.result)["error"])
+        return outcome
 
     listing = SimpleNamespace(tools=[SimpleNamespace(slug="GMAIL_FETCH_EMAILS", facet="read")], stale=False)
-    monkeypatch.setattr(files, "_FILE_INPUTS", {})
     monkeypatch.setattr(reads.gateway_config, "connectors_availability", lambda: reads.gateway_config.Availability(True))
     monkeypatch.setattr(reads.gateway_config, "guest_identity_pending", lambda: False)
     monkeypatch.setattr(reads.portal_client, "PortalConnectorClient", lambda: object())
     monkeypatch.setattr(reads.tools_cache, "read_tools", lambda *_a, **_kw: listing)
-    monkeypatch.setattr(tool_calls, "handle_function_call", handle)
+    monkeypatch.setattr(tool_calls, "dispatch_call", handle)
     args = SimpleNamespace(connectors_action="call", app="gmail", tool="GMAIL_FETCH_EMAILS", mcp=False, account=None,
                            call_args='{"max_results": 2}')
 

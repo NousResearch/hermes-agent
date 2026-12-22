@@ -143,9 +143,7 @@ describe('intermediate assistant text survives Desktop lifecycle boundaries', ()
         display_reasoning: 'Real reasoning.',
         display_commentary: ['I will inspect the files.'],
         codex_message_items: JSON.stringify(items),
-        tool_calls: [
-          { id: 'call-1', type: 'function', function: { name: 'terminal', arguments: '{"command":"pwd"}' } }
-        ]
+        tool_calls: [{ id: 'call-1', type: 'function', function: { name: 'terminal', arguments: '{"command":"pwd"}' } }]
       },
       { role: 'tool', content: 'ok', tool_call_id: 'call-1', name: 'terminal', timestamp: 4 },
       { role: 'assistant', content: 'All checks passed.', timestamp: 5 }

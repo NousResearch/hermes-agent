@@ -319,8 +319,7 @@ function ApprovalEffectLines({ effect }: { effect?: ApprovalEffect }) {
 
   const who = effect.recipients.length > 0 ? effect.recipients.join(', ') : copy.recipientsUnread
 
-  const target =
-    effect.action === 'draft' ? copy.draftFor : effect.action === 'delete' ? copy.deletesIn : copy.sendsTo
+  const target = effect.action === 'draft' ? copy.draftFor : effect.action === 'delete' ? copy.deletesIn : copy.sendsTo
 
   const undo =
     effect.reversible === true ? copy.undoable : effect.reversible === false ? copy.notUndoable : copy.undoUnknown

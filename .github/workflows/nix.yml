@@ -107,19 +107,19 @@ jobs:
   # This lane builds the FOD on darwin so platform divergence fails at PR
   # time instead of only for Mac builders without a Linux-fetched output.
   # GitHub-hosted runner: the Blacksmith checkout's git-mirror appliance is a
-  # Blacksmith-runner feature, so this lane uses actions/checkout instead.
+  # Blacksmith-runner feature, so this lane pins actions/checkout like ci.yaml.
   pnpm-deps-hash-darwin:
     name: pnpm deps hash (aarch64-darwin)
     needs: [detect]
     if: needs.detect.outputs.nix == 'true' || inputs.release == true
-    runs-on: macos-14
+    runs-on: macos-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
         with:
           ref: ${{ inputs.commit || github.sha }}
 
-      - uses: cachix/install-nix-action@v31
+      - uses: cachix/install-nix-action@630ae543ea3a38a9a4166f03376c02c50f408342 # v31.11.0
         with:
           extra_nix_config: |
             experimental-features = nix-command flakes

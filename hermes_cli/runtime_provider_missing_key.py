@@ -18,6 +18,31 @@ from agent.secret_scope import get_secret_str
 
 NO_KEY_PLACEHOLDER = "no-key-required"
 
+# Providers whose runtime legitimately carries no API key: bare/named custom endpoints and
+# local servers are keyless by configuration, Bedrock authenticates via the AWS SDK chain,
+# and MoA is a local facade over other providers' clients.
+_KEYLESS_PROVIDERS = frozenset({"", "auto", "custom", "local", "ollama", "bedrock", "moa"})
+
+
+def provider_requires_key(provider: Any) -> bool:
+    """True when *provider* is a hosted route that cannot serve a request keyless.
+
+    The switch paths use this to refuse pinning a session whose credential resolution came
+    back empty (or the ``no-key-required`` placeholder, which only keyless local servers may
+    carry): the switch looks successful, then the next agent rebuild detonates with a generic
+    "No LLM provider configured" instead of naming the missing key where it can be fixed.
+    """
+    name = str(provider or "").strip().lower()
+    if name in _KEYLESS_PROVIDERS or name.startswith("custom:"):
+        return False
+    try:
+        from hermes_cli.local_runtime.endpoint import LLAMACPP_ALIASES
+        if name in LLAMACPP_ALIASES:
+            return False
+    except Exception:
+        pass
+    return True
+
 
 
 def switch_probe_key(result: Any, current_key: Optional[str], current_base_url: Optional[str]) -> str:

@@ -3,7 +3,7 @@
 The REAL Slack adapter's live send and the REAL registered standalone sender both get
 ``invalid_auth`` from Slack before any text is posted. Cron must then count the target as provably
 unsent (``sent_nothing``), as it already does when only the standalone lane ran; otherwise
-awareness deletes a home alert nobody saw. A refusal after a chunk landed stays uncertain.
+awareness deletes a home alert nobody saw. A refusal after a chunk landed is partial, never replayed.
 """
 import asyncio
 import sys
@@ -98,8 +98,8 @@ def _target(loop, client):
     return sd._TargetDelivery(**fields)
 
 
-def _deliver(t, content):
-    te, de = [], []
+def _deliver(t, content, errors=None):
+    te, de = [], errors if errors is not None else []
     landed = sd._deliver_via_live_adapter(t, content, [], target_errors=te, delivery_errors=de,
                                           unverified_targets=[])
     return landed or sd._deliver_standalone(t, content, [], te, de)
@@ -118,7 +118,7 @@ def test_both_lanes_refused_before_posting_is_provably_unsent(monkeypatch, loop)
     assert sd.sent_nothing(t) is True
 
 
-def test_a_refusal_after_a_landed_chunk_stays_uncertain(monkeypatch, loop):
+def test_a_refusal_after_a_landed_chunk_reports_partial_without_replay(monkeypatch, loop):
     """Chunk 1 is in the chat when chunk 2 is refused: handing the text over again repeats it."""
     landed = []
 
@@ -130,8 +130,10 @@ def test_a_refusal_after_a_landed_chunk_stays_uncertain(monkeypatch, loop):
 
     client = MagicMock()
     client.chat_postMessage = post
-    _standalone_answers(monkeypatch, REFUSED)
+    standalone = _standalone_answers(monkeypatch, REFUSED)
     t = _target(loop, client)
-    assert not _deliver(t, ("word " * 9000).strip())
-    assert len(landed) == 1
+    errors = []
+    handled = _deliver(t, ("word " * 9000).strip(), errors)
+    assert handled and errors  # partial delivery is reported, never handed off for a full resend
+    assert len(landed) == 1 and not standalone
     assert sd.sent_nothing(t) is False

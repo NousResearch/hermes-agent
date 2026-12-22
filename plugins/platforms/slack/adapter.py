@@ -2205,7 +2205,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
             return blocked
         chat_id = await self._dm_target(chat_id, metadata)
         thread_ts = None
-        posted: Optional[list] = None  # chat.postMessage answers, once the chunk loop has begun
+        progress: dict[str, int] = {}
         try:
             team_id = self._metadata_team_id(metadata)
             slash_ctx = slash_reply_owner(chat_id, team_id)
@@ -2226,8 +2226,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
                 # stay stuck on "is thinking..." (#24117).
                 return SendResult(success=True)
             thread_ts = self._resolve_thread_ts(reply_to, metadata)
-            posted = []
-            last_result = await self._post_chunks(chat_id, team_id, content, formatted, thread_ts, posted)
+            last_result = await self._post_chunks(chat_id, team_id, content, formatted, thread_ts, progress)
             # Clear Slack Assistant status as soon as the final message is posted.
             if thread_ts:
                 await self.stop_typing(chat_id, metadata=metadata)
@@ -2250,25 +2249,27 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
             # (#24117).
             logger.error("[Slack] Send error: %s", e, exc_info=True)
             _retryable = self._is_retryable_upload_error(e)
-            # Slack refused the FIRST chunk outright (the standalone sender's rule): nothing is in
-            # the chat, so cron may hand the text over again. A stream seal, a landed chunk or any
-            # other error may already be on screen, so it stays uncertain.
-            unsent = posted == [] and _post_refused(e)
+            # Never resend a landed prefix. Only an explicit first-chunk refusal proves no delivery.
+            receipt = None
+            if progress.get("delivered_chunks"):
+                receipt = {"partial_overflow": True, **progress}
+            elif progress and _post_refused(e):
+                receipt = {"delivery": _SENT_NONE}
             return SendResult(
                 success=False, error=str(e), retryable=_retryable,
                 retry_after=self._retry_after_from_exc(e) if _retryable else None,
-                raw_response={"delivery": _SENT_NONE} if unsent else None)
+                raw_response=receipt)
 
     async def _post_chunks(
         self, chat_id: str, team_id: str, content: str, formatted: str, thread_ts: Optional[str],
-        posted: Optional[list] = None,
+        progress: dict[str, int],
     ) -> Any:
-        """``chat.postMessage`` each ``MAX_MESSAGE_LENGTH`` chunk (each answer appended to
-        ``posted``); returns the last response.
+        """Post each chunk, recording progress for the retry decision. Return the last response.
         Block Kit only for single-chunk messages (a >39k response is pathological for the 50-block /
         3000-char limits); ``text`` stays the notification/accessibility fallback. With
         ``reply_broadcast`` only the first chunk is also posted to the main channel."""
         chunks = self.truncate_message(formatted, self.MAX_MESSAGE_LENGTH)
+        progress.update(total_chunks=len(chunks), delivered_chunks=0)
         broadcast = self.config.extra.get("reply_broadcast", False)
         blocks = self._maybe_blocks(content) if len(chunks) == 1 else None
         last_result = None
@@ -2285,8 +2286,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
             client_fn = lambda: self._get_client(chat_id, team_id=team_id)
             last_result = await self._call_with_block_fallback(
                 client_fn, "chat_postMessage", kwargs, "send")
-            if posted is not None:
-                posted.append(last_result)
+            progress["delivered_chunks"] += 1
         return last_result
 
     @staticmethod

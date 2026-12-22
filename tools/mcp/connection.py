@@ -27,6 +27,7 @@ from tools.mcp import handlers as _registration
 from tools.mcp import models as _models
 from tools.mcp import policy as _policy
 from tools.mcp import runtime as _lifecycle
+from tools.mcp import sign_in as _sign_in
 from tools.mcp import transport as _mcp_config
 from tools.mcp import transport as _transport
 from tools.mcp.auth import HermesTokenStorage, _oauth_interactive_enabled
@@ -125,9 +126,8 @@ class MCPServerTask:
         self.name = name
         self._generation: int = 0
         self._oauth_suppressed_for_revival: bool = False
-        # Whether the latest request may be asked to sign in (``sign_in.note_requester``); None before any
-        # request, when the opener's context decides.
-        self._sign_in_allowed: Optional[bool] = None
+        self._launch_allows_sign_in: bool = _sign_in.launch_allows_sign_in()
+        self._sign_in_owners: set[int] = set()  # callers waiting who can be asked (``sign_in.owner``)
         self._attempt_could_ask: bool = False
         self._sign_in_asked: bool = False  # someone was asked since the last session, and it still failed
         self.session: Optional[Any] = None
@@ -716,10 +716,17 @@ class MCPServerTask:
         return fresh
 
     async def _run_attempt(self, config: dict, run_transport) -> str:
-        allowed = False if self._oauth_suppressed_for_revival else self._sign_in_allowed
+        allowed = _sign_in.attempt_policy(self)
         with nullcontext() if allowed is None else contextvar_set(_oauth_interactive_enabled, allowed):
             self._attempt_could_ask = _is_interactive()
-            return await run_transport(config)
+            try:
+                return await run_transport(config)
+            except BaseException as exc:
+                # Someone was asked and the sign-in still failed: a later park must not ask again.
+                if self._attempt_could_ask and self._auth_type == "oauth" and _errors._is_auth_error(
+                        _errors._unwrap_exception_group(exc)):
+                    self._sign_in_asked = True
+                raise
 
     async def run(self, config: dict):
         from tools.mcp import manager as _manager  # health: allow PLC0415 -- avoid connection<->manager cycle

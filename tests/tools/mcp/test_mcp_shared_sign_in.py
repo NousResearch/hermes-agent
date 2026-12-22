@@ -5,6 +5,7 @@ and the browser are replaced (the "browser" approves at once unless a test decli
 from __future__ import annotations
 
 import threading
+import time
 from contextlib import nullcontext
 
 import httpx
@@ -17,6 +18,7 @@ from tools.connectors.read_request import ConnectorReadError, ReadRequest
 from tools.connectors.reads import connector_read
 from tools.mcp import policy, runtime
 from tools.mcp.auth.flows import suppress_interactive_oauth
+from tools.mcp.auth.flows import login_connect_timeout
 from tools.mcp.manager import discover_mcp_tools
 
 REQ = ReadRequest(app="reports", tool="read_item", mcp=True, arguments={"item_id": "a"})
@@ -91,9 +93,11 @@ def signed_in(world, first):
     return get_server_entry("reports")[1]
 
 
-def reconnect(server, attended, *, timeout=8):
+def reconnect(server, attended, *, timeout=None):
+    """A reconnect request that waits long enough for a sign-in (``timeout``: a shorter, utility wait)."""
     with nullcontext() if attended else unattended_call(), policy.read_only_call("reports"):
-        return runtime._signal_reconnect_and_wait("reports", server, op_description="test", timeout=timeout)
+        return runtime._signal_reconnect_and_wait("reports", server, op_description="test", stop_on_failure=True,
+                                                  timeout=login_connect_timeout(server._config) if timeout is None else timeout)
 
 
 def parked(server):
@@ -126,12 +130,12 @@ def test_the_first_attended_read_after_a_watch_failed_to_connect_asks_once(world
     assert read(True) == "ok" and len(world.opened) == 1
 
 
-def test_a_sign_in_nobody_finished_is_not_asked_again_and_a_self_probe_never_asks(world, hermes_home, monkeypatch):
+def test_a_sign_in_nobody_finished_is_not_asked_again(world, hermes_home):
     hermes_home.write_config({"mcp_servers": {"reports": {**world.config, "oauth": {**world.config["oauth"], "timeout": 2}}}})
     server = signed_in(world, True)
     world.approve = None  # the user walks away from the browser tab
     world.rotate()
-    reconnect(server, True, timeout=6)
+    reconnect(server, True)
     parked(server)
     asked = len(world.opened)
     assert asked and server._sign_in_asked
@@ -139,31 +143,49 @@ def test_a_sign_in_nobody_finished_is_not_asked_again_and_a_self_probe_never_ask
     assert len(world.opened) == asked
 
 
-@pytest.mark.parametrize("allowed", [True, False, None])
-def test_a_self_probe_never_asks_whoever_asked_last(allowed):
+def test_nobody_waiting_means_nobody_is_asked_before_and_after_an_attended_sign_in(world):
+    """An attended call's sign-in leaves no owner behind: an idle reconnect after it stays silent, both before
+    the user's sign-in and after it."""
+    server = signed_in(world, True)
+    for round_ in range(2):
+        world.oauth.config.reject_refresh = True
+        world.oauth.config.access_token = world.mcp.faults.require_bearer = f"token-{round_}"
+        asked = len(world.opened)
+        runtime._signal_reconnect(server)  # an idle reconnect (a dropped stream), from an attended thread
+        parked(server)
+        assert len(world.opened) == asked, f"round {round_}: an idle reconnect asked"
+        assert read(True, connect=False) == "ok" and len(world.opened) > asked
+
+
+@pytest.mark.parametrize("launch", [True, False])
+@pytest.mark.parametrize("ever_connected", [True, False])
+@pytest.mark.parametrize("owners", [True, False])
+def test_an_attempt_asks_only_for_a_waiting_owner_never_on_a_self_probe(owners, ever_connected, launch):
+    import asyncio
+
     from tools.mcp.auth.flows import _is_interactive
     from tools.mcp.connection import MCPServerTask
 
     server, seen = MCPServerTask("reports"), []
+    server._sign_in_owners, server._ever_connected, server._launch_allows_sign_in = (
+        {1} if owners else set(), ever_connected, launch)
 
     async def transport(_config):
         seen.append(_is_interactive())
         return "shutdown"
 
     async def attempts():
-        server._sign_in_allowed = allowed
         for probe in (True, False):
             server._oauth_suppressed_for_revival = probe  # set by the park's timer, cleared by any request
             await server._run_attempt({}, transport)
 
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr("tools.mcp.auth.flows._stdin_is_console", lambda: True)
-        import asyncio
         asyncio.run(attempts())
-    assert seen == [False, allowed is not False]
+    assert seen == [False, launch and (owners or not ever_connected)]
 
 
-@pytest.mark.parametrize("silent", ["suppressed", "no-terminal", "messaging-chat"])
+@pytest.mark.parametrize("silent", ["suppressed", "no-terminal", "messaging-chat", "utility-wait"])
 def test_a_caller_nobody_can_answer_for_never_asks_on_a_connection_a_person_opened(world, monkeypatch, silent):
     server = signed_in(world, True)
     world.rotate()
@@ -172,23 +194,52 @@ def test_a_caller_nobody_can_answer_for_never_asks_on_a_connection_a_person_open
     elif silent == "messaging-chat":
         monkeypatch.setenv("HERMES_SESSION_PLATFORM", "telegram")
     with suppress_interactive_oauth() if silent == "suppressed" else nullcontext():
-        assert not runtime._signal_reconnect_and_wait("reports", server, op_description="test", timeout=3)
+        assert not reconnect(server, True, timeout=5 if silent == "utility-wait" else None)
         parked(server)
-        assert read(False) == "not_signed_in"
+        if silent != "utility-wait":
+            assert read(True, connect=False) == "not_signed_in"
     assert world.opened == []
 
 
-def test_a_watch_joining_a_users_pending_reconnect_does_not_silence_it(world):
+@pytest.mark.parametrize("first", ["watch", "user"])
+def test_a_user_joining_a_watchs_reconnect_is_asked_and_a_watch_never_silences_the_user(world, first):
     server = signed_in(world, False)
     world.rotate()
+    results = {}
 
-    async def both():
-        with unattended_call(), policy.read_only_call("reports"):
-            runtime._note_reconnect_requester(server)
-            server._reconnect_event.set()
-        runtime._note_reconnect_requester(server)
-        with unattended_call(), policy.read_only_call("reports"):
-            runtime._note_reconnect_requester(server)
+    def user():
+        results["user"] = reconnect(server, True)
 
-    runtime._run_on_mcp_loop(both, timeout=5)
-    wait_until(lambda: bool(world.opened), timeout=10, what="the user's sign-in was asked")
+    def watch():
+        results["watch"] = reconnect(server, False, timeout=20)
+
+    threads = [threading.Thread(target=f) for f in ((watch, user) if first == "watch" else (user, watch))]
+    for thread in threads:
+        thread.start()
+        time.sleep(0.3)
+    for thread in threads:
+        thread.join(timeout=120)
+    assert world.opened and "user" in results
+
+
+@pytest.mark.parametrize("platform", ["tui", "gui", "acp", None])
+def test_a_gateway_with_a_terminal_never_asks_for_servers_it_launched_silently(world, monkeypatch, platform):
+    import asyncio
+    from types import SimpleNamespace
+
+    from gateway.run import _discover_gateway_mcp_tools
+
+    assert read(True) == "ok"
+    runtime.shutdown_mcp_servers()
+    world.opened.clear()
+    asyncio.run(_discover_gateway_mcp_tools(SimpleNamespace(multiplex_profiles=False)))
+    server = get_server_entry("reports")[1]
+    assert server.session is not None
+    world.rotate()
+    if platform:
+        monkeypatch.setenv("HERMES_SESSION_PLATFORM", platform)
+    assert read(True, connect=False) == "not_signed_in"
+    assert not reconnect(server, True)
+    parked(server)
+    assert read(True) == "not_signed_in"
+    assert world.opened == []

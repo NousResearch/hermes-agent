@@ -18,7 +18,7 @@ from tools.mcp import transport as _transport
 from tools.mcp.schema import _UTILITY_CAPABILITY_ATTRS, _build_utility_schemas, _normalize_name_filter, matches_name_filter
 from tools.mcp.models import _key_name, _key_scope, _parse_boolish, _resolve_tool_timeout, mcp_server_enabled
 import time
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from functools import partial
 from types import SimpleNamespace
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -33,7 +33,8 @@ from tools.mcp import runtime as _loop
 from tools.mcp.models import (
     _AdmissionLapsed, _call_admission, _caller_policy_key, _check_call_admission, _foreign_admission,
     _resolve_server_key, _server_key)
-from tools.mcp.sign_in import note_requester
+from tools.mcp import sign_in as _sign_in
+from tools.mcp.auth import flows as _oauth_flows
 from tools.mcp.schema import (
     _MCP_HARD_RESULT_CAP_CHARS, _UndeliveredContent, _cache_mcp_audio_block, _cache_mcp_image_block,
     _mcp_result_with_native_images, _render_mcp_dropped_block_notice, _render_mcp_resource_block, _strip_reserved_meta_keys,
@@ -257,11 +258,17 @@ def _handle_auth_error_and_retry(server_name: str, exc: BaseException, retry_cal
     except Exception as rec_exc:
         logger.warning("MCP OAuth '%s': recovery attempt failed: %s", server_name, rec_exc)
         recovered = False
-    if recovered:
-        srv = _lookup_reconnectable_server(server_name)
-        if srv is not None and _loop._signal_reconnect_and_wait(
-                server_name, srv, op_description=f"{op_description} after OAuth recovery", timeout=15):
+    srv = _lookup_reconnectable_server(server_name)
+    # Refresh failed, but this caller can sign in: reconnect for it and wait out the sign-in.
+    sign_in = not recovered and srv is not None and _sign_in.caller_can_sign_in(srv)
+    if recovered or sign_in:
+        what = f"{op_description} after OAuth recovery"
+        timeout = _sign_in.sign_in_wait(srv) if sign_in else 15
+        ready = srv is not None and _sign_in.wait_for_sign_in(server_name, srv, what, lambda: _loop._signal_reconnect_and_wait(
+            server_name, srv, op_description=what, timeout=timeout, stop_on_failure=sign_in))
+        if ready:
             _models._reset_server_error(server_name)
+    if recovered or (sign_in and ready):
         result = _retry_once(server_name, retry_call, op_description, "auth recovery")
         if not isinstance(result, _FinalAttempt) or not (_is_auth_error(result.exc) or swallowed_401()):
             return result  # an answer, or a retry that failed otherwise (403, 429, 5xx...): report it
@@ -862,8 +869,15 @@ async def _tool_call_scope(server, parallel: bool, turn_callbacks: tuple, script
     is held for this call only, so both callbacks refuse a script read's requests and serve an
     ordinary call's, whatever else is open on the server. An ``attended`` read's elicitation is served too.
     """
+    # A call's own OAuth flow asks only a caller who could be asked to sign in to this server.
+    with nullcontext() if _sign_in.caller_may_be_asked(server) else _oauth_flows.suppress_interactive_oauth():
+        async with _tool_call_lock(server, parallel, turn_callbacks, script_read, attended):
+            yield
+
+
+@asynccontextmanager
+async def _tool_call_lock(server, parallel: bool, turn_callbacks: tuple, script_read: bool, attended: bool):
     async with server._rpc_lock:
-        note_requester(server, shared=bool(getattr(server, "_inflight_tasks", None)))
         shared = (parallel and server._is_http() is True
                   and server._config.get("transport") != "sse" and not server._sse_fallback
                   and server._elicitation is None and server._sampling is None)
@@ -888,7 +902,6 @@ async def _ordinary_rpc_scope(server: "MCPServerTask") -> AsyncIterator[None]:
     """The RPC lock for a utility request. A script read never runs one, so the server's sampling and
     elicitation requests during it are answered as usual even while a script read waits its turn."""
     async with server._rpc_lock:
-        note_requester(server, shared=bool(getattr(server, "_inflight_tasks", None)))
         server._pending_call_script_read = False
         try:
             yield

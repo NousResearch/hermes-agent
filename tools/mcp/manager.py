@@ -908,12 +908,8 @@ def reconnect_for_sign_in(server_name: str) -> bool:
         server = _store.servers.get(_resolve_server_key(server_name))
     if server is None or not _sign_in.can_ask_now(server):
         return False
-    return _loop._signal_reconnect_and_wait(
-        server_name, server, op_description="sign-in", timeout=_sign_in_timeout(server), stop_on_failure=True)
-
-
-def _sign_in_timeout(server: _conn.MCPServerTask) -> float:
-    return float(server._config.get("connect_timeout", _models._DEFAULT_CONNECT_TIMEOUT))
+    return _sign_in.wait_for_sign_in(server_name, server, "sign-in", lambda: _loop._signal_reconnect_and_wait(
+        server_name, server, op_description="sign-in", timeout=_sign_in.sign_in_wait(server), stop_on_failure=True))
 
 
 def _parked_tool_refusal(server_name: str, server: _conn.MCPServerTask) -> Optional[str]:
@@ -1057,13 +1053,15 @@ def _try_revive_parked_tool(tool_name: str, *, timeout: float) -> Optional[str]:
         breaker = _check_circuit_breaker(server_name)
         if breaker is not None:
             return _unwrap_tool_error_message(breaker)
-        reconnected = _loop._wake_if_disconnected_and_wait(
-            server_name,
-            server,
-            op_description=f"on-demand revival for {tool_name}",
-            timeout=max(timeout, _sign_in_timeout(server)) if _sign_in.can_ask_now(server) else timeout,
-            stop_on_failure=True,
-        )
+        reconnected = _sign_in.wait_for_sign_in(server_name, server, f"on-demand revival for {tool_name}", lambda: (
+            _loop._wake_if_disconnected_and_wait(
+                server_name,
+                server,
+                op_description=f"on-demand revival for {tool_name}",
+                # A sign-in is asked only of a caller that waits for it to finish.
+                timeout=max(timeout, _sign_in.sign_in_wait(server)) if _sign_in.can_ask_now(server) else timeout,
+                stop_on_failure=True,
+            )))
         if not reconnected:
             refusal = _parked_tool_refusal(server_name, server)
             if refusal is not None:

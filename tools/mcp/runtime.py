@@ -154,27 +154,15 @@ def _run_on_mcp_loop(coro_or_factory, timeout: float = 30):
                 return future.result()
 
 
-def _note_reconnect_requester(server: Any) -> None:
-    """Call it in the requester's context (``call_soon_threadsafe`` copies it), before setting the event."""
-    event = getattr(server, "_reconnect_event", None)
-    _sign_in.note_requester(server, shared=getattr(server, "_in_connect_attempt", False) is True
-                            or (isinstance(event, asyncio.Event) and event.is_set()))
-
-
 def _signal_reconnect(server: Any) -> bool:
     event = getattr(server, "_reconnect_event", None)
     if event is None:
         return False
-
-    def _set() -> None:
-        _note_reconnect_requester(server)
-        event.set()
-
     loop = _store.loop
     if isinstance(event, asyncio.Event) and loop is not None and loop.is_running():
-        loop.call_soon_threadsafe(_set)
+        loop.call_soon_threadsafe(event.set)
     else:
-        _set()
+        event.set()
     return True
 
 
@@ -182,7 +170,7 @@ def _can_proactively_wake(server: Any) -> bool:
     if getattr(server, "_in_connect_attempt", False) is True:
         return False
     if isinstance(getattr(server, "_auth_park", None), tuple):
-        return _sign_in.can_ask_now(server)
+        return bool(getattr(server, "_sign_in_owners", None)) and _sign_in.can_ask_now(server)
     if isinstance(getattr(server, "_header_auth_park", None), str):
         return False
     if getattr(server, "_park_quiet", False) is True:
@@ -202,7 +190,6 @@ def _wake_if_disconnected(server: Any) -> bool:
             return
         if not _can_proactively_wake(server):
             return
-        _note_reconnect_requester(server)
         event.set()
 
     loop = _store.loop
@@ -303,25 +290,24 @@ def _wake_if_disconnected_and_wait(
         if getattr(srv, "session", None) is not None and _server_is_ready(srv):
             return
         if getattr(srv, "_in_connect_attempt", False) is True:
-            _note_reconnect_requester(srv)
             return
         if not _can_proactively_wake(srv):
             blocked.set()
             return
-        _note_reconnect_requester(srv)
         reconnect_event = getattr(srv, "_reconnect_event", None)
         if hasattr(reconnect_event, "set"):
             reconnect_event.set()
 
     logger.info("MCP server '%s': %s requesting conditional wake", server_name, op_description)
-    loop.call_soon_threadsafe(_wake)
-    return _wait_for_server_session_ready(
-        srv,
-        old_session=None,
-        timeout=timeout,
-        stop_on_failure_after=start_failure_seq,
-        abort_event=blocked,
-    )
+    with _sign_in.owner(srv, timeout):
+        loop.call_soon_threadsafe(_wake)
+        return _wait_for_server_session_ready(
+            srv,
+            old_session=None,
+            timeout=timeout,
+            stop_on_failure_after=start_failure_seq,
+            abort_event=blocked,
+        )
 
 
 def _signal_reconnect_and_wait(
@@ -345,12 +331,10 @@ def _signal_reconnect_and_wait(
 
     def _request_reconnect() -> None:
         if getattr(srv, "_in_connect_attempt", False) is True:
-            _note_reconnect_requester(srv)
             return
         cur_session = getattr(srv, "session", None)
         if cur_session is not None and cur_session is not old_session and _server_is_ready(srv):
             return
-        _note_reconnect_requester(srv)
         ready = getattr(srv, "_ready", None)
         if hasattr(ready, "clear"):
             ready.clear()
@@ -359,13 +343,14 @@ def _signal_reconnect_and_wait(
             reconnect_event.set()
 
     logger.info("MCP server '%s': %s requesting transport reconnect", server_name, op_description)
-    loop.call_soon_threadsafe(_request_reconnect)
-    return _wait_for_server_session_ready(
-        srv,
-        old_session=old_session,
-        timeout=timeout,
-        stop_on_failure_after=start_failure_seq,
-    )
+    with _sign_in.owner(srv, timeout):
+        loop.call_soon_threadsafe(_request_reconnect)
+        return _wait_for_server_session_ready(
+            srv,
+            old_session=old_session,
+            timeout=timeout,
+            stop_on_failure_after=start_failure_seq,
+        )
 
 
 def _ensure_mcp_loop():

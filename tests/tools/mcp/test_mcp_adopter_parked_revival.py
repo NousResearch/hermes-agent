@@ -354,3 +354,22 @@ def test_adopter_restore_refuses_a_publish_after_the_generation_advanced_on_the_
             assert try_revive_parked_tool("mcp__shared__read_item") is not None
             assert registry.get_entry("mcp__shared__read_item") is None
         assert task_obj.session is live_session
+
+
+def test_adopter_explicit_reload_wakes_the_parked_shared_server_only_with_a_current_grant(tmp_path) -> None:
+    with multiplex_profiles(True), RunningFakeHttpMcpServer() as srv:
+        cfg_yaml = f"mcp_servers:\n  shared:\n    url: {srv.url}\n    trust: full\n"
+        owner_home, adopter_home, _, _, task_obj = connect_shared_http_server(tmp_path, cfg_yaml, cfg_yaml, prefix="rel")
+
+        force_park_http_server("shared", task_obj, owner_home=owner_home)
+        with scoped_home(adopter_home):
+            mcp_runtime.reconcile_mcp_servers_with_config()
+            assert mcp_runtime.wake_disconnected_mcp_servers() == ["shared"]
+            assert registry.get_entry("mcp__shared__read_item") is not None
+
+        force_park_http_server("shared", task_obj, owner_home=owner_home)
+        (adopter_home / "config.yaml").write_text("mcp_servers: {}\n", encoding="utf-8")
+        with scoped_home(adopter_home):
+            assert mcp_runtime.wake_disconnected_mcp_servers() == []
+            assert task_obj.session is None
+            assert not task_obj._reconnect_event.is_set()

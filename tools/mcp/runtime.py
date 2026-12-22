@@ -206,28 +206,39 @@ def reconnect_mcp_server(server_name: str) -> bool:
 
 
 def wake_disconnected_mcp_servers(*, timeout: float = 15.0) -> list[str]:
-    """Signal reconnect and wait in parallel for configured live tasks in the current scope whose session is None."""
+    """Signal reconnect and wait in parallel for the current scope's own or adopted tasks whose session is None."""
+    from tools.mcp import handlers as _registration  # health: allow PLC0415 -- avoid registration<->runtime cycle
     scope = _models._mcp_registry_scope()
     with _store.lock:
-        parked = [
-            (_key_name(key), srv)
+        disconnected = [
+            (key, srv, None if _store.scope_keys.get(key) == scope else scope)
             for key, srv in _store.servers.items()
-            if _store.scope_keys.get(key) == scope and getattr(srv, "session", None) is None
+            if (_store.scope_keys.get(key) == scope or scope in _store.tool_scopes.get(key, ()))
+            and getattr(srv, "session", None) is None
         ]
+    # Grant checks and overlay restores read this profile's config, so they stay on the caller's thread.
+    parked = [
+        (key, srv, adopter)
+        for key, srv, adopter in disconnected
+        if adopter is None or _registration.check_adopter_pre_wake_grant(key, _key_name(key), srv, adopter) == "allow"
+    ]
     if not parked:
         return []
+
+    def _wake_one(item: tuple[Any, Any, Optional[str]]) -> bool:
+        key, srv, _ = item
+        return _signal_reconnect_and_wait(_key_name(key), srv, op_description="explicit reload", timeout=timeout)
+
     if len(parked) == 1:
-        name, srv = parked[0]
-        return [name] if _signal_reconnect_and_wait(name, srv, op_description="explicit reload", timeout=timeout) else []
-
-    def _wake_one(item: tuple[str, Any]) -> str | None:
-        name, srv = item
-        ok = _signal_reconnect_and_wait(name, srv, op_description="explicit reload", timeout=timeout)
-        return name if ok else None
-
-    with ThreadPoolExecutor(max_workers=min(8, len(parked))) as pool:
-        results = list(pool.map(_wake_one, parked))
-    return [name for name in results if name is not None]
+        results = [_wake_one(parked[0])]
+    else:
+        with ThreadPoolExecutor(max_workers=min(8, len(parked))) as pool:
+            results = list(pool.map(_wake_one, parked))
+    woken = [item for item, ok in zip(parked, results) if ok]
+    for key, srv, adopter in woken:
+        if adopter is not None:
+            _registration.restore_adopter_overlay_for_server(key, _key_name(key), srv, adopter)
+    return [_key_name(key) for key, _, _ in woken]
 
 
 def _failure_seq(srv: Any) -> int:

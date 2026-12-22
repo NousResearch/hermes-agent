@@ -1860,9 +1860,16 @@ function probeSecondaryLiveness(entry: Secondary): void {
   )
 }
 
+// Limit simultaneous background secondary dials during recovery/startup so large
+// multi-profile fleets (~90+ profiles) never flood the gateway's 10s WS handshake window.
+const SECONDARY_DIAL_STAGGER_BURST = 4
+const SECONDARY_DIAL_STAGGER_MS = 120
+
 // Recovery signal: nudge every live secondary back open. Power-resume/network
 // signals can force sockets that still report open to retire before redialing.
 export function reconnectSecondaryGateways({ forceOpenSockets = false }: { forceOpenSockets?: boolean } = {}): void {
+  let backgroundIndex = 0
+
   for (const entry of g.secondaries.values()) {
     // A backend main retired for a foreground open stays parked: redialing it from a focus/wake
     // nudge would queue a background spawn for the slot the retirement just freed; so does a Cloud
@@ -1900,7 +1907,42 @@ export function reconnectSecondaryGateways({ forceOpenSockets = false }: { force
 
     entry.reconnectAttempt = 0
     clearTimer(entry)
-    void reconnectSecondary(entry)
+
+    const isUrgent =
+      entry.scope === g.activeKey || entry.activeRequests > 0 || pinnedOpen(entry) || foregroundPinned(entry)
+
+    if (isUrgent) {
+      void reconnectSecondary(entry)
+
+      continue
+    }
+
+    const delayMs =
+      backgroundIndex < SECONDARY_DIAL_STAGGER_BURST
+        ? 0
+        : (backgroundIndex - SECONDARY_DIAL_STAGGER_BURST + 1) * SECONDARY_DIAL_STAGGER_MS
+
+    backgroundIndex += 1
+
+    if (delayMs === 0) {
+      void reconnectSecondary(entry)
+    } else {
+      entry.reconnectTimer = setTimeout(() => {
+        entry.reconnectTimer = null
+
+        if (
+          g.secondaries.get(entry.scope) !== entry ||
+          !entry.wantOpen ||
+          isOpen(entry.gateway) ||
+          g.reauthFailures.has(entry.scope) ||
+          cloudDialFailure(entry.connectionId)
+        ) {
+          return
+        }
+
+        void reconnectSecondary(entry)
+      }, delayMs)
+    }
   }
 }
 

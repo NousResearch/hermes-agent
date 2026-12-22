@@ -827,7 +827,10 @@ describe('secondary stalled-dial budget', () => {
     ]) {
       closeSecondaryGateways()
       gatewayMocks.instances.length = 0
-      const getConnectionFor = vi.fn().mockResolvedValueOnce(descriptorFor('homelab', 'bot-a')).mockRejectedValue(new Error(permanent))
+      const getConnectionFor = vi
+        .fn()
+        .mockResolvedValueOnce(descriptorFor('homelab', 'bot-a'))
+        .mockRejectedValue(new Error(permanent))
       installDesktop({ getConnectionFor })
 
       await ensureGatewayForAgent('homelab', 'bot-a')
@@ -1209,5 +1212,42 @@ describe('retainGatewayForSessionTurn', () => {
     pruneSecondaryGateways(new Set())
 
     expect(gatewayMocks.instances[0].close).toHaveBeenCalled()
+  })
+})
+
+describe('reconnectSecondaryGateways stagger', () => {
+  it('dials the first burst immediately and staggers additional closed background profiles', async () => {
+    vi.useFakeTimers()
+
+    const getConnectionFor = vi.fn(async ({ connectionId, profile }: { connectionId: string; profile: string }) =>
+      descriptorFor(connectionId, profile)
+    )
+
+    const getGatewayWsUrlFor = vi.fn(async () => ({ ok: true, wsUrl: 'wss://fleet.invalid/api/ws?ticket=ok' }))
+    installDesktop({ getConnectionFor, getGatewayWsUrlFor })
+
+    for (let i = 0; i < 8; i += 1) {
+      await ensureGatewayForAgent('fleet', `bot-${i}`)
+    }
+
+    for (const inst of gatewayMocks.instances) {
+      inst.connectionState = 'closed'
+      inst.connect.mockClear()
+    }
+
+    reconnectSecondaryGateways()
+    await vi.advanceTimersByTimeAsync(0)
+    // Active entry (bot-7) plus the initial burst of 4 background profiles dial immediately = 5.
+    const countConnected = () => gatewayMocks.instances.filter(inst => inst.connect.mock.calls.length > 0).length
+    expect(countConnected()).toBe(5)
+
+    await vi.advanceTimersByTimeAsync(120)
+    expect(countConnected()).toBe(6)
+
+    await vi.advanceTimersByTimeAsync(120)
+    expect(countConnected()).toBe(7)
+
+    await vi.advanceTimersByTimeAsync(120)
+    expect(countConnected()).toBe(8)
   })
 })

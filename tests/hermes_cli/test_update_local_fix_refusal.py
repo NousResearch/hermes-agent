@@ -52,6 +52,8 @@ def test_refusal_names_the_loss_and_the_safe_procedure(repo, capsys):
     assert "UPDATE REFUSED" in refusal
     assert "1 commit(s)" in refusal
     assert "local fix upstream lacks" in refusal
+    assert "systemctl --user restart hermes-gateway" in refusal
+    assert "pm2 restart" not in refusal
     assert "guard_gateway_checkout.py --fix" in refusal
 
 

@@ -1,9 +1,9 @@
-"""Token/context display contract: decimal units with a lowercase ``k``.
+"""Display contract for the formatters changed in this PR: decimal units with a lowercase ``k``.
 
-Hermes divides token counts by 1000 (decimal) and labels the result ``k`` / ``M`` / ``B`` —
-matching Claude Code (``43k/200k``), GitHub Copilot CLI, and per-1M token price tables. The
-label must not be the binary-looking uppercase ``K``, which reads as 1024 while the divisor
-is 1000.
+These helpers divide token counts by 1000 (decimal) and label the result ``k`` / ``M`` / ``B``.
+The label must not be the uppercase ``K`` — the SI symbol for kelvin and the binary-looking
+suffix — while the divisor is 1000. Other decimal ÷1000 + ``K`` displays still exist elsewhere
+in Hermes (see the PR's exclusion list); they are out of scope here.
 """
 
 import hermes_cli.banner as banner

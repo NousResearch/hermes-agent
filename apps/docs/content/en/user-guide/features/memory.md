@@ -209,7 +209,9 @@ past the limit, or an `operations` batch. A batch is judged on its final result,
 so an entry added and then shortened in the same batch is fine.
 
 The tool saves nothing, never truncates the text, and tells the agent it can
-shorten the entry, with the number of characters free for it. For a reusable
+shorten the entry. The space shown assumes the retry includes the same other
+changes, including any removals. If even one character per entry cannot fit,
+the message reports the extra space needed, including separators. For a reusable
 procedure or reference in `memory`, it also offers a way to keep the full text:
 
 1. Save the full text as a skill with `skill_manage`. A skill shows up as one line

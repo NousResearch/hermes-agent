@@ -360,6 +360,18 @@ class TestMemoryStoreAdd:
         assert {"keep one", "keep two"} <= set(store.memory_entries)
         assert max(map(len, store.memory_entries)) == room
 
+    def test_retry_room_is_conditional_on_other_changes_and_counts_separators(self, store):
+        def add(text):
+            return {"action": "add", "content": text}
+
+        assert store.apply_batch("memory", [add("K" * 489), add("S" * 8)])["success"]
+        remove = {"action": "remove", "old_text": "S"}
+        first = store.apply_batch("memory", [remove, add("X" * 501)])
+        second = store.apply_batch("memory", [add("Y" * 503), add("Z" * 505)])
+        assert "same other changes" in first["error"] and "8 chars are free" in first["error"]
+        assert "8 more chars" in second["error"] and "separators" in second["error"]
+        assert store.apply_batch("memory", [remove, add("X" * 8)])["success"]
+
     @pytest.mark.parametrize("provider", ["", "builtin", " Default ", "none", "holographic"])
     def test_overflow_homes_are_truthful(self, store, tmp_path, monkeypatch, provider):
         """Built-in provider names get the setup hint; an external one is only configured, maybe not running.

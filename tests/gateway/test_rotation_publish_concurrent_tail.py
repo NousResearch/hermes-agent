@@ -176,3 +176,53 @@ def test_post_admission_handoff_to_rotating_publish_preserves_all_foreign_append
     finally:
         writer.close()
         store.close()
+
+
+def test_unacknowledged_committed_flush_falls_back_to_ceiling_without_duplicating_own_row(tmp_path):
+    """If the pre-publish flush commits to parent then raises before stamping _row_id, fail closed to ceiling."""
+    store = open_persistence(profile_scope(home=tmp_path / "hh"))
+    try:
+        seed_session(store, SID, "telegram")
+        seed_messages(store, SID, *[{"role": r, "content": f"h{i}"} for i, r in enumerate(["user", "assistant"] * 4)])
+        agent = _agent(store)
+        comp = MagicMock()
+        comp.compress.side_effect = lambda msgs, **_kw: [
+            {"role": "user", "content": "[CONTEXT COMPACTION] SUMMARY"},
+            *[{k: v for k, v in copy.deepcopy(m).items() if k not in {_DB_PERSISTED_MARKER, "_row_id"}} for m in msgs[-2:]],
+        ]
+        for name, value in dict(compression_count=1, last_prompt_tokens=0, last_completion_tokens=0,
+                                _last_summary_error=None, _last_compress_aborted=False,
+                                _last_aux_model_failure_model=None, _last_aux_model_failure_error=None).items():
+            setattr(comp, name, value)
+        agent.context_compressor = comp
+        agent._compression_feasibility_checked = True
+        agent.compression_in_place = False
+        loaded = [*conversation(store, SID), {"role": "user", "content": "own-unacked-turn"}]
+        agent._persist_user_message_idx = len(loaded) - 1
+
+        def commit_then_raise(messages, conversation_history=None):
+            # Commit the row to SQLite without stamping _row_id on the live dict, then raise.
+            store.messages.append(SID, NewMessage.from_live({"role": "user", "content": "own-unacked-turn"}))
+            raise RuntimeError("lost acknowledgement after commit")
+
+        agent._flush_messages_to_session_db = commit_then_raise
+        agent._compress_context(loaded, "sys", approx_tokens=120_000)
+
+        child = store.lineage.tip(SID)
+        assert child != SID
+        live = [m.get("content") for m in conversation(store, child)]
+        assert live.count("own-unacked-turn") == 1, f"unacknowledged own flush duplicated; live={live}"
+    finally:
+        store.close()
+
+
+def test_old_owner_without_capability_uses_legacy_ceiling_payload():
+    """Mixed-version skew: a worker whose owner did not advertise publish_excluded_tail_ids omits the field."""
+    from agent.conversation_compression_archive import rotation_tail_terms
+
+    terms = rotation_tail_terms(
+        [{"role": "user", "_row_id": 12}], [],
+        watermark=10, pre_flush_ceiling=11, flushed=True, supports_exclusions=False,
+    )
+    assert terms == {"watermark": 10, "watermark_ceiling": 11}
+    assert "excluded_tail_ids" not in terms

@@ -1232,9 +1232,9 @@ def test_publish_compression_child_excluded_tail_ids_keeps_foreign_appends(backe
     store.messages.append(parent, _msg("before-watermark"))
     watermark = store.messages.active_watermark(parent).last_active
     assert watermark is not None
-    foreign_before = store.messages.append(parent, _msg("foreign-before"))
+    store.messages.append(parent, _msg("foreign-before"))
     own_flushed = store.messages.append(parent, _msg("own-flushed"))
-    foreign_after = store.messages.append(parent, _msg("foreign-after"))
+    store.messages.append(parent, _msg("foreign-after"))
     holder = store.coordination.try_acquire_compression_lock(session_id=parent, holder="holder-excl", ttl_seconds=60.0)
     assert holder
     store.lineage.publish_compression_child(
@@ -1244,4 +1244,5 @@ def test_publish_compression_child_excluded_tail_ids_keeps_foreign_appends(backe
     )
     contents = [m.content for m in store.messages.read_conversation(child)]
     assert contents == ["summary", "own-flushed", "foreign-before", "foreign-after"]
-    assert foreign_before != own_flushed != foreign_after
+    child_row = store.sessions.get(child)
+    assert child_row is not None and child_row.message_count == 4

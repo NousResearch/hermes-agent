@@ -3125,13 +3125,14 @@ def _publish_rotated_compaction(
     store = agent_interface(agent)
     if _parent_deliberately_ended(agent._session_db, old_session_id, store):
         raise RuntimeError(f"Compression parent already ended: {old_session_id}")
+    pre_flush_ceiling = None
+    with contextlib.suppress(Exception):
+        pre_flush_ceiling = _active_watermark(store, agent._session_db, agent.session_id)
+    flushed = False
     with contextlib.suppress(Exception):  # best-effort — don't block compression on a flush error
-        agent._flush_messages_to_session_db(messages, conversation_history=persisted_history)
-    # Exclude only our own flushed row ids above lease.watermark (not a pre-flush MAX(id) ceiling).
-    own_tail_ids = () if lease.watermark is None else tuple(sorted({
-        int(m["_row_id"]) for m in (*messages, *compressed)
-        if isinstance(m, dict) and type(m.get("_row_id")) is int and m["_row_id"] > lease.watermark
-    }))
+        flushed = agent._flush_messages_to_session_db(messages, conversation_history=persisted_history) is not False
+    from agent.conversation_compression_archive import rotation_tail_terms
+    # Publish closure + child + handoff in one transaction so no reader sees an empty child; child keeps parent profile and live /yolo.
     _profile_for_child = None
     with contextlib.suppress(Exception):
         from hermes_cli.profiles import get_active_profile_name
@@ -3147,11 +3148,13 @@ def _publish_rotated_compaction(
         model_config=with_session_yolo(agent._session_init_model_config, old_session_id),
         system_prompt=new_system_prompt, cwd=getattr(agent, "working_directory", None), profile_name=_profile_for_child,
     )
-    lease_terms: dict[str, Any] = dict(
+    lease_terms = dict(
         compression_lock_holder=lease.holder, require_compression_lease=lease.holder is not None,
         require_lease_refresh=lease.holder is not None, lease_ttl_seconds=lease.ttl,
-        watermark=lease.watermark, watermark_ceiling=None,
-        **({"excluded_tail_ids": own_tail_ids} if own_tail_ids else {}),
+        **rotation_tail_terms(
+            messages, compressed, watermark=lease.watermark,
+            pre_flush_ceiling=pre_flush_ceiling, flushed=flushed, session_db=agent._session_db,
+        ),
     )
     from session_rules.recovery import without_projected_orphans
     durable = without_projected_orphans(compressed)

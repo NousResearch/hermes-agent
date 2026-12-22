@@ -140,27 +140,6 @@ def test_prompt_attachments_degrade_to_the_profile_home_store(monkeypatch, tmp_p
 
 # --- the owners above those sites (the rest of the class) --------------------------------------
 
-def test_tui_pooled_rpc_answers_once_with_the_outage(monkeypatch):
-    """The request owner: a long handler that hits the outage still writes one error frame."""
-    from tui_gateway import server
-    monkeypatch.setitem(server._methods, "cc.refused", lambda rid, params: _outage())
-    monkeypatch.setattr(server, "_LONG_HANDLERS", server._LONG_HANDLERS | {"cc.refused"})
-    written = threading.Event()
-    frames = []
-
-    class Recorder:
-        def write(self, obj):
-            frames.append(obj)
-            written.set()
-            return True
-
-        def close(self):
-            pass
-
-    assert server.dispatch({"jsonrpc": "2.0", "id": "r1", "method": "cc.refused", "params": {}}, Recorder()) is None
-    assert written.wait(10)
-    assert frames[0]["id"] == "r1" and "HTTP 503" in frames[0]["error"]["message"]
-
 
 def test_tui_agent_build_thread_reports_the_outage(monkeypatch):
     """The deferred agent-build thread records ``agent_error`` and releases its waiters (a

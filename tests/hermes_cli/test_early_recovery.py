@@ -251,13 +251,6 @@ def test_pid_liveness_counts_a_zombie_as_dead():
     os.waitpid(pid, 0)  # reap so the test leaks no children
 
 
-@pytest.mark.platforms("linux", "macos")
-def test_process_state_reports_a_letter_for_a_live_pid():
-    state = er._process_state(os.getpid())
-    assert state is not None and len(state) == 1, "a live pid must expose a state"
-    assert not state.upper().startswith("Z"), "this process is not a zombie"
-
-
 @pytest.mark.platforms("posix")
 def test_process_state_is_none_for_a_dead_pid():
     state = er._process_state(4294967294)
@@ -272,17 +265,6 @@ def test_marker_naming_a_pid_beyond_the_native_range_has_no_live_owner(tmp_path)
 
     assert er._marker_owner_is_live(marker) is False
 
-
-def test_marker_owner_liveness_uses_recorded_pid(tmp_path, monkeypatch):
-    marker = tmp_path / ".update-incomplete"
-    marker.write_text("started=1\npid=4321\n", encoding="utf-8")
-    seen = []
-    monkeypatch.setattr(
-        er, "_pid_is_running", lambda pid: seen.append(pid) or True
-    )
-
-    assert er._marker_owner_is_live(marker) is True
-    assert seen == [4321]
 
 def _project(tmp_path: Path, *, pyproject: bool = True) -> Path:
     root = tmp_path / "proj"

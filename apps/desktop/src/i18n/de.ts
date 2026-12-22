@@ -494,6 +494,7 @@ export const deOverrides = {
       methodNotAllowed:
         'Das Desktop-Backend hat diese Anfrage abgelehnt (405 Method Not Allowed). Starten Sie Hermes Desktop neu.',
       microphonePermission: 'Die Mikrofonberechtigung wurde verweigert.',
+      tooLarge: 'Die Fehlermeldung war zu groß, um sie anzuzeigen.',
       errorPage: (status: null | number) =>
         status === null
           ? 'Der Server hat einen Fehler zurückgegeben. Versuchen Sie es erneut.'

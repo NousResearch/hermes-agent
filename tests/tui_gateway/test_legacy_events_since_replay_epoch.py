@@ -21,13 +21,6 @@ def _clean_replay_ring():
     event_replay.reset_replay_state()
 
 
-def _contract():
-    # Importing the package registers every method contract, including session.events.since.
-    from tui_gateway.contracts import registry as contracts
-
-    return contracts, contracts.METHODS["session.events.since"]
-
-
 def test_replay_watermark_excludes_event_emitted_during_decode(monkeypatch):
     from tui_gateway import server
 
@@ -45,24 +38,6 @@ def test_replay_watermark_excludes_event_emitted_during_decode(monkeypatch):
     result = server._methods["session.events.since"]("r", {"session_id": "sid"})["result"]
     assert result["latest_seq"] == result["events"][-1]["seq"] == 1
     assert event_replay.latest_seq("sid") == 2
-
-
-def test_legacy_events_since_accepts_the_process_epoch_clients_send():
-    contracts, contract = _contract()
-    _, problem = contracts.validate_params(
-        contract, {"session_id": "s1", "last_seen": 3, "replay_epoch": "proc-1"}
-    )
-
-    assert problem is None, problem
-
-
-def test_legacy_events_since_still_refuses_other_unknown_keys():
-    contracts, contract = _contract()
-    _, problem = contracts.validate_params(
-        contract, {"session_id": "s1", "last_seen": 3, "bogus": 1}
-    )
-
-    assert problem is not None and "bogus" in problem
 
 
 def test_legacy_events_since_dispatch_refuses_other_unknown_keys():

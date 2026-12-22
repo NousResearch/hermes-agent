@@ -248,6 +248,8 @@ CronService.remove(job_id: str) -> None
 
 ## HostSetting [#host-setting]
 
+A value read from `HostSettings`.
+
 `from hermes_sdk import HostSetting` or `from hermes_sdk.services import HostSetting`
 
 ```python
@@ -310,11 +312,15 @@ HttpResponse(status: int, headers: Mapping[str, str], body: bytes)
 
 ### HttpResponse.text [#http-response-text]
 
+The body decoded as UTF-8. Invalid bytes are replaced.
+
 ```python
 HttpResponse.text: str
 ```
 
 ### HttpResponse.json [#http-response-json]
+
+The body parsed as JSON.
 
 ```python
 HttpResponse.json() -> object
@@ -370,6 +376,8 @@ class LlmService(Protocol): ...
 ```
 
 ### LlmService.complete [#llm-service-complete]
+
+Send the messages and return the reply text.
 
 ```python
 LlmService.complete(messages: Sequence[Mapping[str, object]], *, images: Sequence[Image] = (), max_tokens: int | None = None, task: str | None = None, purpose: str | None = None, temperature: float | None = None, timeout: float | None = None) -> str
@@ -641,6 +649,8 @@ See [`HttpError`](./services.md#http-error), [`HttpFailure`](./services.md#http-
 
 ## OAuthResponse [#oauth-response]
 
+The answer to an `OAuthService.request` call.
+
 `from hermes_sdk import OAuthResponse` or `from hermes_sdk.services import OAuthResponse`
 
 ```python
@@ -664,6 +674,8 @@ class OAuthService(Protocol): ...
 ```
 
 ### OAuthService.status [#oauth-service-status]
+
+Return the stored sign-in state for this client.
 
 ```python
 OAuthService.status(client: str) -> OAuthStatus
@@ -715,6 +727,8 @@ OAuthStatus(client: str, state: OAuthState, expires_at: float | None = None)
 See [`OAuthState`](./services.md#oauth-state).
 
 ### OAuthStatus.signed_in [#oauth-status-signed-in]
+
+Whether the client has a usable sign-in.
 
 ```python
 OAuthStatus.signed_in: bool
@@ -819,6 +833,8 @@ PostedMessage.edit(text: str) -> PostedMessage
 
 ## ProcessRole [#process-role]
 
+What the Hermes parent process is running as.
+
 `from hermes_sdk import ProcessRole` or `from hermes_sdk.services import ProcessRole`
 
 ```python
@@ -847,6 +863,8 @@ class RedactionService(Protocol): ...
 
 ### RedactionService.redact [#redaction-service-redact]
 
+Mask recognized secrets in text.
+
 ```python
 RedactionService.redact(text: str) -> str
 ```
@@ -870,6 +888,8 @@ class SecretsReader(Protocol): ...
 ```
 
 ### SecretsReader.get [#secrets-reader-get]
+
+Return the declared secret, or `None` when it is not set.
 
 ```python
 SecretsReader.get(name: str) -> str | None
@@ -896,6 +916,8 @@ class SecretsService(SecretsReader, Protocol): ...
 See [`SecretsReader`](./services.md#secrets-reader).
 
 ### SecretsService.get [#secrets-service-get]
+
+Return the declared secret, or `None` when it is not set.
 
 ```python
 SecretsService.get(name: str) -> str | None
@@ -966,6 +988,8 @@ Services.profile: str
 ```
 
 ### Services.profiles [#services-profiles]
+
+Profile names on this machine and the one being served.
 
 ```python
 Services.profiles: Profiles
@@ -1142,6 +1166,8 @@ See [`SessionMessage`](./services.md#session-message).
 
 ### SessionReader.usage [#session-reader-usage]
 
+Token counts and spend for one session, or `None` when it is unknown.
+
 ```python
 SessionReader.usage(session_id: str) -> SessionUsage | None
 ```
@@ -1302,11 +1328,15 @@ class SettingsService(Protocol): ...
 
 ### SettingsService.get [#settings-service-get]
 
+Return the setting, or `default` when it is absent.
+
 ```python
 SettingsService.get(key: str, default: object = None) -> object
 ```
 
 ### SettingsService.set [#settings-service-set]
+
+Save the setting in this plugin's own section.
 
 ```python
 SettingsService.set(key: str, value: object) -> None
@@ -1381,17 +1411,23 @@ class StateService(Protocol): ...
 
 ### StateService.get [#state-service-get]
 
+Return the stored value, or `default` when the key is absent.
+
 ```python
 StateService.get(key: str, default: object = None) -> object
 ```
 
 ### StateService.set [#state-service-set]
 
+Store a JSON value under this key.
+
 ```python
 StateService.set(key: str, value: object) -> None
 ```
 
 ### StateService.delete [#state-service-delete]
+
+Remove the key.
 
 ```python
 StateService.delete(key: str) -> None
@@ -1436,6 +1472,8 @@ BlueprintSlot(
 
 ## CronExecution [#cron-execution]
 
+One run of a cron job. `scheduled_instant` is `None` for a run started off schedule.
+
 `from hermes_sdk.services import CronExecution`
 
 ```python
@@ -1467,6 +1505,8 @@ IdleTaskRun(
 
 ## MediaKind [#media-kind]
 
+Kinds of generated media with a profile directory.
+
 `from hermes_sdk.services import MediaKind`
 
 ```python
@@ -1474,6 +1514,8 @@ MediaKind = Literal['audio', 'images', 'videos']
 ```
 
 ## NativeImage [#native-image]
+
+An inline image for the model, with a text summary as fallback.
 
 `from hermes_sdk.services import NativeImage`
 
@@ -1517,6 +1559,8 @@ See [`RegisteredPlugin`](./services.md#registered-plugin), [`RegisteredTool`](./
 
 ## RegisteredPlugin [#registered-plugin]
 
+One discovered plugin and whether it is enabled.
+
 `from hermes_sdk.services import RegisteredPlugin`
 
 ```python
@@ -1531,6 +1575,8 @@ RegisteredPlugin(
 
 ## RegisteredTool [#registered-tool]
 
+One registered tool and its toolset.
+
 `from hermes_sdk.services import RegisteredTool`
 
 ```python
@@ -1539,6 +1585,8 @@ RegisteredTool(name: str, toolset: str, description: str)
 
 ## SpeechAudio [#speech-audio]
 
+Synthesized audio files. A long reply can produce several.
+
 `from hermes_sdk.services import SpeechAudio`
 
 ```python
@@ -1546,6 +1594,8 @@ SpeechAudio(paths: tuple[str, ...], provider: str, voice_compatible: bool)
 ```
 
 ## SpeechSettings [#speech-settings]
+
+The profile's effective speech choices, without credentials.
 
 `from hermes_sdk.services import SpeechSettings`
 
@@ -1562,6 +1612,8 @@ SpeechSettings(
 ```
 
 ## Transcript [#transcript]
+
+Transcribed text and the provider that produced it.
 
 `from hermes_sdk.services import Transcript`
 

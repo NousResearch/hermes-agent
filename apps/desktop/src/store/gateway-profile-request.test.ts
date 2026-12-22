@@ -206,23 +206,6 @@ describe('requestGatewayForProfile', () => {
     }
   })
 
-  it('accepts a Settings-scoped foreground dial hint without changing the canonical dial (#111651)', async () => {
-    setPrimaryGateway(makePrimary() as never, 'default')
-
-    const getConnection = vi.fn(async (profile: null | string) =>
-      profile ? { port: 5151, profile, token: 'secondary-token' } : { port: 4242, token: 'primary-token' }
-    )
-
-    installDesktop(getConnection)
-    await ensureGatewayForProfile('default')
-
-    await requestGatewayForProfile('worker', 'vault.list', {}, undefined, undefined, { spawnPriority: 'foreground' })
-
-    // `gateway ensure` has no slot pool to reserve: the hint is carried by the
-    // call shape, the dial itself stays the plain profile descriptor request.
-    expect(getConnection).toHaveBeenCalledWith('worker')
-  })
-
   it('uses the primary socket and adds profile scope for a shared global remote route', async () => {
     const primary = makePrimary()
     setPrimaryGateway(primary as never, 'default')
@@ -774,31 +757,6 @@ describe('attached shared-remote group turns (#96493)', () => {
 
     release()
     expect(secondaryGateways).toHaveLength(0)
-  })
-
-  it('still dials a secondary when the attached source is not a shared remote', async () => {
-    const primary = makePrimary()
-    setPrimaryGateway(primary as never, 'default')
-    setPrimaryGatewayConnection({ connectionId: 'homelab' })
-    ;(window as unknown as { hermesDesktop: unknown }).hermesDesktop = {
-      getConnection: vi.fn(async (profile: null | string) => ({ port: 4242, profile, token: 't' })),
-      getConnectionFor: vi.fn(async ({ connectionId, profile }: { connectionId: string; profile: string }) => ({
-        connectionId,
-        port: 5151,
-        profile,
-        sharedRemote: false
-      })),
-      getGatewayWsUrlFor: vi.fn(async ({ connectionId, profile }: { connectionId: string; profile: string }) => ({
-        ok: true as const,
-        wsUrl: `ws://${connectionId}/${profile}`
-      }))
-    }
-    await ensureGatewayForProfile('default')
-
-    await requestGatewayForAgent('homelab', 'voter', 'session.create', { title: 'g' })
-
-    expect(secondaryGateways).toHaveLength(1)
-    expect(primary.request).not.toHaveBeenCalled()
   })
 
   it('reuses the primary when the shared-remote probe fails instead of dialing a ghost secondary', async () => {

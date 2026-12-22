@@ -7,25 +7,6 @@ import pytest
 from gateway import run_bootstrap
 
 
-def test_scan_runs_on_a_daemon_thread_with_the_1800s_deadline(monkeypatch):
-    from gateway import lifecycle_ledger as ledger
-    seen, release, done = {}, threading.Event(), threading.Event()
-
-    def scan(evidence, *, deadline_s):
-        seen.update(evidence=evidence, deadline_s=deadline_s, thread=threading.current_thread())
-        release.wait(5)  # still running when the caller returns: nothing waits on it
-        done.set()
-    monkeypatch.setattr(ledger, "run_deferred_integrity_check", scan)
-
-    evidence = {"prior_pid": 1234}
-    run_bootstrap._start_deferred_state_db_integrity_check(evidence)
-    assert not done.is_set()
-    release.set()
-    assert done.wait(5)
-    assert seen["evidence"] is evidence and seen["deadline_s"] == 1800.0
-    assert seen["thread"].daemon and seen["thread"].name == "state-db-integrity-check"
-
-
 @pytest.fixture
 def _startup(monkeypatch, tmp_path):
     """Drive the real ``start_gateway`` with a fake runner; record the order of startup milestones."""

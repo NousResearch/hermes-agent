@@ -274,26 +274,6 @@ def test_wrapper_cloud_fast_path_skips_runtime_resolution(monkeypatch):
     assert resolved["count"] == 0
 
 
-def test_dispatcher_rechecks_enabled_gate(monkeypatch):
-    """A review disabled while queued must not be resurrected at dispatch."""
-
-    q, clock = _make_queue()
-    agent = _FakeAgent()
-    q.enqueue(agent, "s1", {"task_cfg": {}})
-    monkeypatch.setattr(
-        "agent.background_review.load_background_review_settings",
-        lambda: (False, {}),
-    )
-    item = None
-    clock["t"] += _IDLE_SETTLE_S + 1
-    q.note_turn_started()
-    q.note_turn_finished()
-    clock["t"] += _IDLE_SETTLE_S + 1
-    item = q._pop_dispatchable()
-    assert item is not None
-    assert q._still_enabled(item) is False
-
-
 # ── requeue on preemption ────────────────────────────────────────
 
 

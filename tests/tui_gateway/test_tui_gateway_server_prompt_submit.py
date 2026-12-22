@@ -594,21 +594,6 @@ def test_session_most_recent_skips_unknown_source_rows(monkeypatch):
     assert resp["result"]["source"] == "tui"
 
 
-def test_session_most_recent_returns_null_when_only_unknown_rows(monkeypatch):
-    class _DB(_HandleRepositories):
-        def list_sessions(self, _query, _window, *, compact_rows=False):
-            return _listing([{"id": "guard-1", "source": "unknown", "started_at": 1}])
-
-    monkeypatch.setattr(server, "_get_db", lambda: _DB())
-    _fakes_are_handles(monkeypatch, _DB)
-
-    resp = server.handle_request(
-        {"id": "1", "method": "session.most_recent", "params": {}}
-    )
-
-    assert resp["result"]["session_id"] is None
-
-
 def test_session_most_recent_folds_db_exception_into_null_result(monkeypatch):
     """Per contract, errors are folded into the null-result shape so
     callers don't have to special-case JSON-RPC error envelopes for

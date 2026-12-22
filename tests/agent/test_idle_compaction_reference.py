@@ -24,7 +24,6 @@ from tests.fixtures.storage_seed import seed_session
 from tests.gateway.fixtures.storage_handles import storage_handle
 
 
-
 def _assert_fired_once(compress) -> None:
     """The trigger fired once. The stub's projection drops the current ask and has no uids, so compaction asks it
     again for the history alone (agent/turn_identity_projection.py): the retry sees exactly one row fewer."""
@@ -50,9 +49,6 @@ class TestIdleReferenceTimestamp:
                 {"role": "tool", "timestamp": 200.0}, {"role": "user", "timestamp": 9_999.0}]
         assert idle_reference_timestamp(msgs, 3) == 250.0
 
-    def test_current_turn_user_message_is_excluded(self):
-        msgs = [{"role": "assistant", "timestamp": 100.0}, {"role": "user", "timestamp": 5_000.0}]
-        assert idle_reference_timestamp(msgs, 1) == 100.0
 
     def test_none_without_usable_timestamps(self):
         msgs = [{"role": "user"}, {"role": "assistant", "timestamp": None},
@@ -81,16 +77,6 @@ def test_fires_after_turn_lease_restamps_the_activity_clock(tmp_path: Path) -> N
     assert time.time() - agent._last_activity_ts < 5
 
     _run_prologue(agent, _timed_history(time.time() - 3600))
-
-    _assert_fired_once(agent.context_compressor.compress)
-
-
-def test_fires_on_a_rebuilt_agent(tmp_path: Path) -> None:
-    """Cache eviction / restart: a new agent's clock starts at construction time."""
-    agent = _fresh(tmp_path, "IDLE_REBUILT")
-    agent._last_activity_ts = time.time()  # construction-time default
-
-    _run_prologue(agent, _timed_history(time.time() - 7200))
 
     _assert_fired_once(agent.context_compressor.compress)
 

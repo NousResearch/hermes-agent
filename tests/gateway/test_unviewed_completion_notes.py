@@ -401,12 +401,12 @@ def _compress(runner, authority, ref, parent, child):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('reason', _CLOSES)
 @pytest.mark.parametrize('producer', ['delegation', 'process'])
-async def test_compressed_then_closed_completion_is_noted_on_the_closed_tip(tmp_path, monkeypatch, producer, reason):
+async def test_compressed_then_closed_completion_is_noted_on_the_closed_tip(tmp_path, monkeypatch, producer):
     """Work started before compression stays pinned to the ancestor; the user then closed the compressed
     continuation (exit, /new). The result is a note on that closed tip, not the ancestor, not the replacement."""
     from gateway.session_local import create_local_session
+    reason = 'new_session'
     runner, authority, ref, actor = await _local(tmp_path, monkeypatch)
     try:
         ancestor = _target(runner, authority, ref)

@@ -445,7 +445,7 @@ gateway:
         text_batch_split_delay_seconds: 1.0   # extended delay near the split threshold (max 4.0)
 ```
 
-Set `text_batch_delay_seconds: 0` to dispatch each message immediately (disables batching).
+Set `text_batch_delay_seconds: 0` to dispatch each message immediately (disables batching). Poll votes are never merged: each vote is dispatched on its own.
 
 ### Quoted Replies
 

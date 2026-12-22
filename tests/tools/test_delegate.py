@@ -1187,6 +1187,36 @@ class TestChildCredentialPoolResolution(unittest.TestCase):
             ["web", "browser"],
         )
 
+    @patch(
+        "agent.subagents.config._load_config",
+        return_value={"inherit_mcp_toolsets": False},
+    )
+    def test_full_inherit_strips_mcp_when_opted_out(self, mock_cfg):
+        """toolsets unset copies the parent's full set. false must still drop MCP."""
+        parent = _make_mock_parent()
+        parent.enabled_toolsets = ["web", "browser", "mcp-MiniMax"]
+
+        with patch("run_agent.AIAgent") as MockAgent:
+            MockAgent.return_value = MagicMock()
+            _build_child_agent(
+                task_index=0,
+                goal="Test full inherit",
+                context=None,
+                toolsets=None,
+                model=None,
+                max_iterations=10,
+                parent_agent=parent,
+                task_count=1,
+            )
+
+        enabled = MockAgent.call_args[1]["enabled_toolsets"]
+        disabled = MockAgent.call_args[1]["disabled_toolsets"]
+        self.assertIn("web", enabled)
+        self.assertIn("browser", enabled)
+        self.assertNotIn("mcp-MiniMax", enabled)
+        self.assertIn("mcp-MiniMax", disabled)
+        self.assertEqual(parent.enabled_toolsets, ["web", "browser", "mcp-MiniMax"])
+
 
 class TestChildCredentialLeasing(unittest.TestCase):
     def test_run_single_child_acquires_and_releases_lease(self):

@@ -133,10 +133,10 @@ def pending_calls(history: list[dict[str, Any]]) -> Iterator[tuple[dict[str, Any
     reserved = {occ.base for occ in calls}
     repeats: Counter[str] = Counter()
     for occ in calls:
-        if occ.state == _DONE:
-            continue
         n = repeats[occ.base] + 1
         while n > 1 and f"{occ.base}#{n}" in reserved:
             n += 1
         repeats[occ.base] = n
+        if occ.state == _DONE:
+            continue
         yield occ.call, occ.base if n == 1 else f"{occ.base}#{n}"

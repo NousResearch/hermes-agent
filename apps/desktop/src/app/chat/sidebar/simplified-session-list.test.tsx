@@ -13,9 +13,10 @@ import { PROFILE_SWATCHES } from '@/lib/profile-color'
 import { setInterfaceMode } from '@/store/interface-mode'
 import { $liveWorkRoster } from '@/store/live-work-roster'
 import { $activeGatewayProfile } from '@/store/profile'
-import { $activeSessionId, $selectedStoredSessionId, $sessions, sessionPinId } from '@/store/session'
+import { $activeSessionId, $selectedStoredSessionId, $sessions, markSessionRead, sessionPinId } from '@/store/session'
 import { $sessionColorOverrides, setSessionColorOverride } from '@/store/session-color'
 import { $sessionTiles, clearAllSessionStates, publishSessionState } from '@/store/session-states'
+import { lightUnreadCompletion } from '@/store/session-unread'
 import { $subagentsBySession } from '@/store/subagents'
 import { makeCwdSession } from '@/test/session-info'
 
@@ -301,7 +302,10 @@ describe('active running indicators (HADESK-284)', () => {
     expect(runningRow.querySelector('[data-glyph="spinner"]')).toBeNull()
   })
 
-  it('shows an unread reply on a chat whose script is still running', () => {
+  it.each([
+    ['the backend marked unread', true],
+    ['this app just saw finish', false]
+  ])('shows a reply %s on a chat whose script is still running', (_source, saved) => {
     const chat: SessionInfo = {
       ...makeCwdSession('/www/app', {
         connection_id: 'local',
@@ -309,7 +313,7 @@ describe('active running indicators (HADESK-284)', () => {
         profile: 'default',
         title: 'Watched chat'
       }),
-      unread: true
+      unread: saved
     }
 
     $sessions.set([chat])
@@ -323,12 +327,23 @@ describe('active running indicators (HADESK-284)', () => {
 
     const { container } = mount([chat])
     const row = container.querySelector<HTMLElement>('.portal-session-row')!
+    const unreadDot = () => row.querySelector('.portal-row-mark[data-state="unread"] [data-glyph="dot"]')
 
-    expect(row.querySelector('.portal-row-mark[data-state="unread"] [data-glyph="dot"]')).not.toBeNull()
+    if (!saved) {
+      expect(unreadDot()).toBeNull()
+      act(() => lightUnreadCompletion('bg-unread', { connectionId: 'local', profile: 'default' }))
+    }
+
+    expect(unreadDot()).not.toBeNull()
     expect(row.querySelector('[data-slot="session-meta"]')?.textContent).toBe('Script running')
     expect(
       within(row).getByRole('button', { name: 'Watched chat, Script running, Finished — unread' })
     ).toBeTruthy()
+
+    if (!saved) {
+      act(() => markSessionRead('bg-unread'))
+      expect(unreadDot()).toBeNull()
+    }
   })
 
   it('renders Simple/Advanced labels for needs-input and background', () => {

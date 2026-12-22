@@ -12,14 +12,15 @@ It is exact for these forms, which cover every Desktop file in the catalog that 
   it), or any of these in parentheses or in ``Object.freeze(...)``
 - its ``id``: a string, a template without expressions, a top-level constant that holds one, a property of a
   constant object (``META.id``), the shorthand ``{ id }``, or an ``id`` that a spread of a constant object brings
-- the rest of the file: a constant on the way to the id is assigned once, and an object on the way is only
-  exported, copied or read by property
+- the rest of the file: a constant on the way to the id is assigned once, before the place that reads it, and an
+  object on the way is only exported, copied or read by property
 
 For anything it recognises as outside these forms the answer is an :class:`Unresolved` reason.
 
 The work is bounded: a file with more than ``MAX_TOKENS`` tokens, or one whose names take more than ``WORK_BUDGET``
-steps to follow, gets the reason ``TOO_MUCH_WORK``. The reader counts and never looks at a clock, so whether a
-text gets this answer does not depend on the machine.
+steps to follow, gets the reason ``TOO_MUCH_WORK``. Values nested in more than ``MAX_DEPTH`` others are "nested too
+deeply". The reader counts and never looks at a clock, so neither answer depends on the machine, and the second one
+does not depend on the caller either while that is at most 500 calls deep (at Python's default limit of 1,000).
 
 Known limits. For these shapes it can return a literal that running the file would not give:
 
@@ -71,10 +72,10 @@ def read_desktop_id(source: str) -> DesktopId:
     """The ``id`` of the default export of *source* (the text of a ``plugin.js``)."""
     try:
         module = _Module(_tokenize(source))
-        value = module.member(module.default_export(), "id", frozenset())
+        value = module.member(module.default_export(), "id", 0)
     except _Stop as stop:
         return DesktopId(unresolved=stop.reason, detail=stop.detail)
-    except RecursionError:
+    except RecursionError:                                   # raised at MAX_DEPTH, or by Python for a very deep caller
         return DesktopId(unresolved=Unresolved.UNREADABLE, detail="nested too deeply")
     if not value:
         return DesktopId(unresolved=Unresolved.NOT_FOUND, detail="the exported id is empty")
@@ -95,9 +96,11 @@ class _NoMember(_Stop):
         super().__init__(Unresolved.NOT_FOUND, f"the object has no {name!r} property")
 
 
-# When these were set, no file in the catalog reached a twentieth of either.
+# When these were set, no file in the catalog reached a twentieth of any of them.
 MAX_TOKENS = 60_000_000
 WORK_BUDGET = 10_000_000
+MAX_DEPTH = 200           # each level takes at most two Python calls
+
 
 # ── Tokens ───────────────────────────────────────────────────────────────────
 
@@ -298,8 +301,7 @@ class _Module:
         self.bindings: dict[str, tuple[int, _Span]] = {}     # the first one of each name; a later one is a write
         for name, at, value in self._declared(self.top):
             self.bindings.setdefault(name, (at, value))
-        self.members: dict[tuple[str, str], tuple[str | _Stop, set[str]]] = {}
-        self.followed: set[str] = set()                      # the names followed for the member being looked up
+        self.members: dict[tuple[str, str], str | _Stop] = {}
         # Every use of a name asks about the scopes around it, so each scope is worked out once.
         self.is_parameter_list = cache(self._is_parameter_list)
         self.parameters = cache(self._parameters)
@@ -447,52 +449,49 @@ class _Module:
                     raise _Stop(Unresolved.COMPUTED, "the default export comes from another module")
                 yield _Span(at - 2, at - 1)
 
-    # Values
+    # Values. *depth* counts the values around the current one.
 
-    def string(self, span: _Span, seen: frozenset[str]) -> str:
+    def string(self, span: _Span, depth: int) -> str:
         """The string *span* always evaluates to."""
+        self._check_depth(depth)
         span = self._unwrapped(span)
         first = self.tokens[span.start] if span.start < span.end else None
         if first is not None and span.end == span.start + 1:
             if first.kind == _STRING:
                 return first.text
             if first.kind == _WORD:
-                value, seen = self._binding(first.text, seen)
-                return self.string(value, seen)
+                return self.string(self._binding(span.start), depth + 1)
         if first is not None and self._is(span.start, "`") and first.pair == span.end - 1:
             raise _Stop(Unresolved.TEMPLATE, f"template with expressions: {self._text(span)}")
         owner = self._member_access(span)
         if owner is not None:
-            return self.member(owner, self.tokens[span.end - 1].text, seen)
+            return self.member(owner, self.tokens[span.end - 1].text, depth + 1)
         raise _Stop(Unresolved.COMPUTED, f"not a string literal: {self._text(span)}")
 
-    def member(self, span: _Span, name: str, seen: frozenset[str]) -> str:
+    def member(self, span: _Span, name: str, depth: int) -> str:
         """The string held by property *name* of the object *span* evaluates to."""
+        self._check_depth(depth)
         span = self._unwrapped(span)
         if self._is(span.start, "{") and self.tokens[span.start].pair == span.end - 1:
-            return self._property(span, name, seen)
+            return self._property(span, name, depth + 1)
         if span.end == span.start + 1 and self.tokens[span.start].kind == _WORD:
             holder = self.tokens[span.start].text
-            value, seen = self._binding(holder, seen)
+            value = self._binding(span.start)
             self._refuse_other_uses(holder, span.start)
-            # Looked up once, however often the object is spread. The answer is the same wherever none of the names
-            # behind it is in *seen*; where one is, that name would refer to itself.
-            known = self.members.get((holder, name))
-            if known is None or not known[1].isdisjoint(seen):
-                outer, self.followed = self.followed, set()
+            if (holder, name) not in self.members:           # looked up once, however often the object is spread
                 try:
-                    found: str | _Stop = self.member(value, name, seen)
+                    self.members[holder, name] = self.member(value, name, depth + 1)
                 except _Stop as stop:
-                    found = stop
-                known, self.followed = (found, self.followed), outer
-                if known[1].isdisjoint(seen):
-                    self.members[holder, name] = known
-            found, followed = known
-            self.followed |= followed
+                    self.members[holder, name] = stop
+            found = self.members[holder, name]
             if isinstance(found, _Stop):
                 raise found.with_traceback(None)
             return found
         raise _Stop(Unresolved.COMPUTED, f"not an object literal: {self._text(span)}")
+
+    def _check_depth(self, depth: int) -> None:
+        if depth > MAX_DEPTH:
+            raise RecursionError
 
     def _unwrapped(self, span: _Span) -> _Span:
         """*span* without enclosing parentheses or an ``Object.freeze``, which returns its argument."""
@@ -517,7 +516,7 @@ class _Module:
 
     # Object literals
 
-    def _property(self, span: _Span, name: str, seen: frozenset[str]) -> str:
+    def _property(self, span: _Span, name: str, depth: int) -> str:
         """Property *name* of an object literal. Later entries win, as they do at run time."""
         found: str | _Stop = _NoMember(name)
         at, end = span.start + 1, span.end - 1
@@ -525,9 +524,9 @@ class _Module:
             stop = self._entry_end(at, end)
             try:
                 if self._is(at, "..."):
-                    found = self.member(_Span(at + 1, stop), name, seen)
-                elif self._entry_key(at, stop, seen) == name:
-                    found = self._entry_value(at, stop, seen)
+                    found = self.member(_Span(at + 1, stop), name, depth)
+                elif self._entry_key(at, stop, depth) == name:
+                    found = self._entry_value(at, stop, depth)
             except _NoMember as missing:
                 if not self._is(at, "..."):                  # what the entry refers to is missing, not the entry
                     found = _Stop(missing.reason, missing.detail)
@@ -541,40 +540,47 @@ class _Module:
     def _entry_end(self, at: int, end: int) -> int:
         return next((i for i in self._level(at, end) if self._is(i, ",")), end)
 
-    def _entry_key(self, at: int, stop: int, seen: frozenset[str]) -> str:
+    def _entry_key(self, at: int, stop: int, depth: int) -> str:
         while at + 1 < stop and (self._is(at, "*") or (
                 self._is(at, "get", "set", "async") and not self._is(at + 1, ":", "(", ","))):
             at += 1
         if self._is(at, "["):
-            return self.string(_Span(at + 1, self.tokens[at].pair), seen)
-        if self.tokens[at].kind == _WORD and "\\" in self.tokens[at].text:
-            raise _Stop(Unresolved.COMPUTED, f"a key is written with an escape: {self.tokens[at].text}")
-        return self.tokens[at].text
+            return self.string(_Span(at + 1, self.tokens[at].pair), depth)
+        key = self.tokens[at].text
+        if self.tokens[at].kind == _WORD and "\\" in key:
+            raise _Stop(Unresolved.COMPUTED, f"a key is written with an escape: {key}")
+        return key
 
-    def _entry_value(self, at: int, stop: int, seen: frozenset[str]) -> str:
+    def _entry_value(self, at: int, stop: int, depth: int) -> str:
         after_key = self._after(at)
         if stop == at + 1:
-            return self.string(_Span(at, stop), seen)
+            return self.string(_Span(at, stop), depth)
         if self._is(after_key, ":"):
-            return self.string(_Span(after_key + 1, stop), seen)
+            return self.string(_Span(after_key + 1, stop), depth)
         raise _Stop(Unresolved.COMPUTED, f"the property is a method: {self._text(_Span(at, stop))}")
 
     # What a name is bound to
 
-    def _binding(self, name: str, seen: frozenset[str]) -> tuple[_Span, frozenset[str]]:
-        """The one value top-level *name* ever has, and *seen* with the name added."""
+    def _binding(self, read_at: int) -> _Span:
+        """The one value the top-level name read at *read_at* ever has. It stands before that place, so following names
+        only leads backwards and always ends."""
+        name = self.tokens[read_at].text
         if "\\" in name:
             raise _Stop(Unresolved.COMPUTED, f"a name is written with an escape: {name}")
-        self.followed.add(name)
-        bound = self.bindings.get(name)
-        if name in seen:
-            raise _Stop(Unresolved.COMPUTED, f"{name} refers to itself")
-        if bound is None or bound[1] is _OPAQUE:
+        declared_at, value = self.bindings.get(name, (-1, _OPAQUE))
+        if value is _OPAQUE:
             raise _Stop(Unresolved.COMPUTED, f"{name} is not a top-level constant with a value")
-        if any(at != bound[0] and self._is_written(at) and not self._is_shadowed(name, at)
+        if read_at < value.end and not self._is_exported_name(read_at):
+            raise _Stop(Unresolved.COMPUTED, f"{name} is read before it has its value")
+        if any(at != declared_at and self._is_written(at) and not self._is_shadowed(name, at)
                for at in self.words[name]):
             raise _Stop(Unresolved.SEVERAL, f"{name} is assigned more than once")
-        return bound[1], seen | {name}
+        return value
+
+    def _is_exported_name(self, at: int) -> bool:
+        """Whether *at* is in an ``export { ... }`` list, which may stand before the declarations it names."""
+        opener = self.tokens[at].parent
+        return self._is(opener, "{") and self._is(opener - 1, "export")
 
     def _is_written(self, at: int) -> bool:
         if self._is(at - 1, ".", "?.") or self._is(at + 1, ".", "?.", "[") or self._is_key(at):
@@ -627,7 +633,7 @@ class _Module:
             return None                                      # the same word, but not this name
         opener = self.tokens[at].parent
         is_copy = self._is(at - 1, "...") and self._is(at + 1, ",", "}")
-        if self._is(opener, "{") and (self._is(opener - 1, "export") or is_copy):
+        if self._is_exported_name(at) or (self._is(opener, "{") and is_copy):
             return None                                      # an export list, or a copy of the properties
         if self._is(at + 1, "["):
             end = self._after(at + 1)

@@ -137,7 +137,7 @@ def _replay_start(monkeypatch, tty, *, before, during, gap, after, raw):
     probed = (done + unfinished + "".join(during) + "\x1b]11;rgb:1e/1e/2e\x07\x1b[?62c").encode()
     if gap:
         tty.send_text("".join(gap))  # not line mode yet: queued as it is, out of reach of later erase keys
-    cli_typeahead.end_probe(tty.fileno(), [], probed)  # the pipe has no termios to restore
+    cli_typeahead.end_probe(tty.fileno(), [0] * 6 + [[b"\0"] * 32], probed)  # a pipe: no termios to restore
     done, unfinished = _line_mode(after)
     if waiting := done + unfinished + "".join(raw):
         tty.send_text(waiting)

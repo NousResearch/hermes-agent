@@ -159,3 +159,34 @@ def test_a_result_the_gateway_discards_is_not_reported_as_compressed(chat):
     result = server._compress_live(1, "sid", session, "")["result"]
     assert result["removed"] == 0 and result["after_messages"] == 61
     assert result["summary"]["noop"] and not result["summary"]["headline"].startswith("Compressed")
+
+
+@pytest.mark.parametrize("route", ["rpc", "slash"])
+def test_a_saved_summary_the_session_kept_out_is_reported_as_saved(chat, route):
+    """The switch lands while the summary is written: the store keeps the summary, the open session keeps its
+    newer history with the pivot, and the report says both instead of "No changes from compression"."""
+    import threading
+
+    from tui_gateway import server
+
+    session = {"history_lock": threading.RLock(), "history": copy.deepcopy(chat.before), "agent": chat.agent,
+               "history_version": 0, "session_key": SID, "running": False, "cwd": str(Path.cwd())}
+
+    def switch_then_summarize(*_a, **_kw):
+        server._apply_personality_to_session("sid", session, "terse", "terse")
+        return _good_summary()
+
+    stored = conversation(chat.store, SID)
+    with patch.dict(server._sessions, {"sid": session}), patch.object(server, "_emit", lambda *_a, **_k: None), \
+            patch.object(server, "_restart_slash_worker", lambda *_a, **_k: None), \
+            patch("agent.context_compressor.call_llm", switch_then_summarize):
+        if route == "rpc":
+            summary = server._compress_live(1, "sid", session, "")["result"]["summary"]
+            assert not summary["noop"] and not summary["aborted"]
+            text = "\n".join(filter(None, [summary["headline"], summary["note"]]))
+        else:
+            text = server._compress_live_with_feedback("sid", session, chat.agent, "", snapshot_kwargs=True)
+    saved = conversation(chat.store, chat.agent.session_id)
+    assert saved != stored and any("stub summary" in m["content"] for m in saved)
+    assert len(session["history"]) == 61 and session["history"][-1]["display_kind"] == "personality_switch"
+    assert text.startswith("Compressed and saved: 60 → ") and "kept its 61 messages" in text

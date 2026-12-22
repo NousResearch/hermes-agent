@@ -33,6 +33,7 @@ from tools.mcp import runtime as _loop
 from tools.mcp.models import (
     _AdmissionLapsed, _call_admission, _caller_policy_key, _check_call_admission, _foreign_admission,
     _resolve_server_key, _server_key)
+from tools.mcp.sign_in import note_requester
 from tools.mcp.schema import (
     _MCP_HARD_RESULT_CAP_CHARS, _UndeliveredContent, _cache_mcp_audio_block, _cache_mcp_image_block,
     _mcp_result_with_native_images, _render_mcp_dropped_block_notice, _render_mcp_resource_block, _strip_reserved_meta_keys,
@@ -860,6 +861,7 @@ async def _tool_call_scope(server, parallel: bool, turn_callbacks: tuple, script
     ordinary call's, whatever else is open on the server. An ``attended`` read's elicitation is served too.
     """
     async with server._rpc_lock:
+        note_requester(server, shared=bool(getattr(server, "_inflight_tasks", None)))
         shared = (parallel and server._is_http() is True
                   and server._config.get("transport") != "sse" and not server._sse_fallback
                   and server._elicitation is None and server._sampling is None)
@@ -884,6 +886,7 @@ async def _ordinary_rpc_scope(server: "MCPServerTask") -> AsyncIterator[None]:
     """The RPC lock for a utility request. A script read never runs one, so the server's sampling and
     elicitation requests during it are answered as usual even while a script read waits its turn."""
     async with server._rpc_lock:
+        note_requester(server, shared=bool(getattr(server, "_inflight_tasks", None)))
         server._pending_call_script_read = False
         try:
             yield

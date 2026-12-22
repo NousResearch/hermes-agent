@@ -35,6 +35,7 @@ logger = logging.getLogger("tools.mcp.client")
 from tools.mcp.models import get_runtime_store
 _store = get_runtime_store()
 from tools.mcp import models as _models
+from tools.mcp import sign_in as _sign_in
 
 _stdio_pids: dict[int, str] = {}
 _orphan_stdio_pids: set[int] = set()
@@ -153,15 +154,27 @@ def _run_on_mcp_loop(coro_or_factory, timeout: float = 30):
                 return future.result()
 
 
+def _note_reconnect_requester(server: Any) -> None:
+    """Call it in the requester's context (``call_soon_threadsafe`` copies it), before setting the event."""
+    event = getattr(server, "_reconnect_event", None)
+    _sign_in.note_requester(server, shared=getattr(server, "_in_connect_attempt", False) is True
+                            or (isinstance(event, asyncio.Event) and event.is_set()))
+
+
 def _signal_reconnect(server: Any) -> bool:
     event = getattr(server, "_reconnect_event", None)
     if event is None:
         return False
+
+    def _set() -> None:
+        _note_reconnect_requester(server)
+        event.set()
+
     loop = _store.loop
     if isinstance(event, asyncio.Event) and loop is not None and loop.is_running():
-        loop.call_soon_threadsafe(event.set)
+        loop.call_soon_threadsafe(_set)
     else:
-        event.set()
+        _set()
     return True
 
 
@@ -169,7 +182,7 @@ def _can_proactively_wake(server: Any) -> bool:
     if getattr(server, "_in_connect_attempt", False) is True:
         return False
     if isinstance(getattr(server, "_auth_park", None), tuple):
-        return False
+        return _sign_in.can_ask_now(server)
     if isinstance(getattr(server, "_header_auth_park", None), str):
         return False
     if getattr(server, "_park_quiet", False) is True:
@@ -189,6 +202,7 @@ def _wake_if_disconnected(server: Any) -> bool:
             return
         if not _can_proactively_wake(server):
             return
+        _note_reconnect_requester(server)
         event.set()
 
     loop = _store.loop
@@ -289,10 +303,12 @@ def _wake_if_disconnected_and_wait(
         if getattr(srv, "session", None) is not None and _server_is_ready(srv):
             return
         if getattr(srv, "_in_connect_attempt", False) is True:
+            _note_reconnect_requester(srv)
             return
         if not _can_proactively_wake(srv):
             blocked.set()
             return
+        _note_reconnect_requester(srv)
         reconnect_event = getattr(srv, "_reconnect_event", None)
         if hasattr(reconnect_event, "set"):
             reconnect_event.set()
@@ -329,10 +345,12 @@ def _signal_reconnect_and_wait(
 
     def _request_reconnect() -> None:
         if getattr(srv, "_in_connect_attempt", False) is True:
+            _note_reconnect_requester(srv)
             return
         cur_session = getattr(srv, "session", None)
         if cur_session is not None and cur_session is not old_session and _server_is_ready(srv):
             return
+        _note_reconnect_requester(srv)
         ready = getattr(srv, "_ready", None)
         if hasattr(ready, "clear"):
             ready.clear()

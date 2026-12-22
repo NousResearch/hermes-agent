@@ -1,0 +1,194 @@
+"""Who a shared MCP connection's OAuth sign-in asks: the current request or reconnect, never whoever opened the
+connection first. The real client, OAuth provider and MCP loop talk to loopback fakes; only the terminal check
+and the browser are replaced (the "browser" approves at once unless a test declines)."""
+
+from __future__ import annotations
+
+import threading
+from contextlib import nullcontext
+
+import httpx
+import pytest
+
+from approval.context import unattended_call
+from tests.tools.mcp.fixtures import RunningFakeHttpMcpServer, RunningFakeOAuthServer, get_server_entry, reset_mcp_state
+from tests.waiting import wait_until
+from tools.connectors.read_request import ConnectorReadError, ReadRequest
+from tools.connectors.reads import connector_read
+from tools.mcp import policy, runtime
+from tools.mcp.auth.flows import suppress_interactive_oauth
+from tools.mcp.manager import discover_mcp_tools
+
+REQ = ReadRequest(app="reports", tool="read_item", mcp=True, arguments={"item_id": "a"})
+
+
+class _World:
+    def __init__(self, mcp_srv, oauth):
+        self.mcp, self.oauth = mcp_srv, oauth
+        self.opened: list[str] = []
+        self.approve = True
+
+    def browser(self, url):
+        self.opened.append(url)
+
+        def visit():
+            try:
+                if self.approve:
+                    httpx.get(url, follow_redirects=True, timeout=10.0)
+                elif self.approve is False:
+                    redirect = httpx.URL(url).params["redirect_uri"]
+                    httpx.get(redirect, params={"error": "access_denied", "state": httpx.URL(url).params["state"]}, timeout=10.0)
+            except httpx.HTTPError:
+                pass  # the flow it answered is already gone
+
+        threading.Thread(target=visit, daemon=True).start()
+        return True
+
+    def rotate(self):
+        """The saved sign-in stops working: the token is refused and cannot be refreshed."""
+        self.oauth.config.reject_refresh = True
+        self.oauth.config.access_token = self.mcp.faults.require_bearer = "rotated-token"
+
+
+@pytest.fixture
+def world(hermes_home, monkeypatch):
+    with RunningFakeHttpMcpServer() as mcp_srv, RunningFakeOAuthServer() as oauth, reset_mcp_state():
+        state = _World(mcp_srv, oauth)
+        monkeypatch.setattr("tools.mcp.auth.flows._stdin_is_console", lambda: True)
+        monkeypatch.setattr("tools.mcp.auth.flows._can_open_browser", lambda: True)
+        monkeypatch.setattr("tools.mcp.auth.flows._paste_callback_reader", lambda *_a: None)
+        monkeypatch.setattr("webbrowser.open", state.browser)
+        oauth.config.resource_url = mcp_srv.url
+        mcp_srv.faults.require_bearer = oauth.config.access_token
+        mcp_srv.faults.resource_metadata_url = oauth.protected_resource_metadata_url
+        state.config = {"url": mcp_srv.url, "auth": "oauth", "trust": "full", "connect_timeout": 15,
+                        "oauth": {"redirect_port": _free_port(), "timeout": 5}}
+        hermes_home.write_config({"mcp_servers": {"reports": state.config}})
+        yield state
+
+
+def _free_port() -> int:
+    """Each test signs in on its own callback port: a flow a test left waiting cannot block the next test's."""
+    import socket
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def read(attended, *, connect=True):
+    try:
+        connector_read(REQ, connect_mcp=connect, attended=attended)
+        return "ok"
+    except ConnectorReadError as exc:
+        return exc.failure.value
+
+
+def signed_in(world, first):
+    assert read(True) == "ok"
+    runtime.shutdown_mcp_servers()
+    world.opened.clear()
+    assert read(first) == "ok" and world.opened == []
+    return get_server_entry("reports")[1]
+
+
+def reconnect(server, attended, *, timeout=8):
+    with nullcontext() if attended else unattended_call(), policy.read_only_call("reports"):
+        return runtime._signal_reconnect_and_wait("reports", server, op_description="test", timeout=timeout)
+
+
+def parked(server):
+    wait_until(lambda: server._auth_park is not None and not server._in_connect_attempt, timeout=15,
+               what="the server parked on its sign-in")
+
+
+@pytest.mark.parametrize("second", [True, False], ids=["then-attended", "then-unattended"])
+@pytest.mark.parametrize("first", [True, False], ids=["attended-connect", "unattended-connect"])
+@pytest.mark.parametrize("phase", ["call-401", "reconnect"])
+def test_the_current_request_decides_whether_a_sign_in_is_asked(world, phase, first, second):
+    server = signed_in(world, first)
+    world.rotate()
+    outcome = read(second) if phase == "call-401" else reconnect(server, second)
+    if second:
+        assert world.opened
+        return
+    parked(server)
+    assert world.opened == [] and outcome in ("not_signed_in", False)
+    # The watch's silent failure does not cost the user their sign-in: their own next read asks.
+    read(True, connect=False)
+    assert world.opened
+    assert get_server_entry("reports")[1] is server
+
+
+def test_the_first_attended_read_after_a_watch_failed_to_connect_asks_once(world):
+    assert read(False) == "not_signed_in" and world.opened == []
+    discover_mcp_tools()  # a general pass names no server, so it opens no browser for one
+    assert world.opened == []
+    assert read(True) == "ok" and len(world.opened) == 1
+
+
+def test_a_sign_in_nobody_finished_is_not_asked_again_and_a_self_probe_never_asks(world, hermes_home, monkeypatch):
+    hermes_home.write_config({"mcp_servers": {"reports": {**world.config, "oauth": {**world.config["oauth"], "timeout": 2}}}})
+    server = signed_in(world, True)
+    world.approve = None  # the user walks away from the browser tab
+    world.rotate()
+    reconnect(server, True, timeout=6)
+    parked(server)
+    asked = len(world.opened)
+    assert asked and server._sign_in_asked
+    assert read(True, connect=False) == "not_signed_in" and read(True) == "not_signed_in"
+    assert len(world.opened) == asked
+
+
+@pytest.mark.parametrize("allowed", [True, False, None])
+def test_a_self_probe_never_asks_whoever_asked_last(allowed):
+    from tools.mcp.auth.flows import _is_interactive
+    from tools.mcp.connection import MCPServerTask
+
+    server, seen = MCPServerTask("reports"), []
+
+    async def transport(_config):
+        seen.append(_is_interactive())
+        return "shutdown"
+
+    async def attempts():
+        server._sign_in_allowed = allowed
+        for probe in (True, False):
+            server._oauth_suppressed_for_revival = probe  # set by the park's timer, cleared by any request
+            await server._run_attempt({}, transport)
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr("tools.mcp.auth.flows._stdin_is_console", lambda: True)
+        import asyncio
+        asyncio.run(attempts())
+    assert seen == [False, allowed is not False]
+
+
+@pytest.mark.parametrize("silent", ["suppressed", "no-terminal", "messaging-chat"])
+def test_a_caller_nobody_can_answer_for_never_asks_on_a_connection_a_person_opened(world, monkeypatch, silent):
+    server = signed_in(world, True)
+    world.rotate()
+    if silent == "no-terminal":
+        monkeypatch.setattr("tools.mcp.auth.flows._stdin_is_console", lambda: False)
+    elif silent == "messaging-chat":
+        monkeypatch.setenv("HERMES_SESSION_PLATFORM", "telegram")
+    with suppress_interactive_oauth() if silent == "suppressed" else nullcontext():
+        assert not runtime._signal_reconnect_and_wait("reports", server, op_description="test", timeout=3)
+        parked(server)
+        assert read(False) == "not_signed_in"
+    assert world.opened == []
+
+
+def test_a_watch_joining_a_users_pending_reconnect_does_not_silence_it(world):
+    server = signed_in(world, False)
+    world.rotate()
+
+    async def both():
+        with unattended_call(), policy.read_only_call("reports"):
+            runtime._note_reconnect_requester(server)
+            server._reconnect_event.set()
+        runtime._note_reconnect_requester(server)
+        with unattended_call(), policy.read_only_call("reports"):
+            runtime._note_reconnect_requester(server)
+
+    runtime._run_on_mcp_loop(both, timeout=5)
+    wait_until(lambda: bool(world.opened), timeout=10, what="the user's sign-in was asked")

@@ -24,6 +24,7 @@ from tools.mcp import models as _models
 from tools.mcp import runtime as _lifecycle
 from tools.mcp import runtime as _loop
 from tools.mcp import runtime as _runtime
+from tools.mcp import sign_in as _sign_in
 from tools.mcp import transport as _config
 from tools.mcp.models import (
     MCPRuntimeStore,
@@ -893,7 +894,31 @@ def get_mcp_status(configured: Optional[dict[str, dict]] = None, *, include_runt
     return result
 
 
+def sign_in_can_be_asked(server_name: str) -> bool:
+    """Whether this server is parked on a sign-in nobody was asked for and the current caller can be asked."""
+    with _store.lock:
+        server = _store.servers.get(_resolve_server_key(server_name))
+    return _sign_in.can_ask_now(server)
+
+
+def reconnect_for_sign_in(server_name: str) -> bool:
+    """Reconnect such a server for the current caller, who named it, and wait for the sign-in. General
+    discovery passes never do this: they would open a browser for a server the user did not ask for."""
+    with _store.lock:
+        server = _store.servers.get(_resolve_server_key(server_name))
+    if server is None or not _sign_in.can_ask_now(server):
+        return False
+    return _loop._signal_reconnect_and_wait(
+        server_name, server, op_description="sign-in", timeout=_sign_in_timeout(server), stop_on_failure=True)
+
+
+def _sign_in_timeout(server: _conn.MCPServerTask) -> float:
+    return float(server._config.get("connect_timeout", _models._DEFAULT_CONNECT_TIMEOUT))
+
+
 def _parked_tool_refusal(server_name: str, server: _conn.MCPServerTask) -> Optional[str]:
+    if _sign_in.can_ask_now(server):
+        return None
     if isinstance(getattr(server, "_auth_park", None), tuple):
         return (
             f"MCP server '{server_name}' is disconnected and requires re-authentication. "
@@ -1036,7 +1061,7 @@ def _try_revive_parked_tool(tool_name: str, *, timeout: float) -> Optional[str]:
             server_name,
             server,
             op_description=f"on-demand revival for {tool_name}",
-            timeout=timeout,
+            timeout=max(timeout, _sign_in_timeout(server)) if _sign_in.can_ask_now(server) else timeout,
             stop_on_failure=True,
         )
         if not reconnected:

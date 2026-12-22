@@ -12,7 +12,7 @@ import os
 import sys
 import threading
 import time
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, Iterable, List, Optional, Set
 
@@ -30,7 +30,7 @@ from tools.mcp import runtime as _lifecycle
 from tools.mcp import transport as _mcp_config
 from tools.mcp import transport as _transport
 from tools.mcp.auth import HermesTokenStorage, _oauth_interactive_enabled
-from tools.mcp.auth.flows import contextvar_set
+from tools.mcp.auth.flows import _is_interactive, contextvar_set
 from tools.mcp.elicitation import ElicitationHandler, SamplingHandler
 from tools.mcp.structured_output import install_lenient_output_validation
 from tools.mcp.errors import (
@@ -125,6 +125,11 @@ class MCPServerTask:
         self.name = name
         self._generation: int = 0
         self._oauth_suppressed_for_revival: bool = False
+        # Whether the latest request may be asked to sign in (``sign_in.note_requester``); None before any
+        # request, when the opener's context decides.
+        self._sign_in_allowed: Optional[bool] = None
+        self._attempt_could_ask: bool = False
+        self._sign_in_asked: bool = False  # someone was asked since the last session, and it still failed
         self.session: Optional[Any] = None
         self.tool_timeout: float = _DEFAULT_TOOL_TIMEOUT
         self._task: Optional[asyncio.Task] = None
@@ -711,10 +716,10 @@ class MCPServerTask:
         return fresh
 
     async def _run_attempt(self, config: dict, run_transport) -> str:
-        if getattr(self, "_oauth_suppressed_for_revival", False):
-            with contextvar_set(_oauth_interactive_enabled, False):
-                return await run_transport(config)
-        return await run_transport(config)
+        allowed = False if self._oauth_suppressed_for_revival else self._sign_in_allowed
+        with nullcontext() if allowed is None else contextvar_set(_oauth_interactive_enabled, allowed):
+            self._attempt_could_ask = _is_interactive()
+            return await run_transport(config)
 
     async def run(self, config: dict):
         from tools.mcp import manager as _manager  # health: allow PLC0415 -- avoid connection<->manager cycle
@@ -967,6 +972,7 @@ class MCPServerTask:
         if self._auth_type == "oauth" and _errors._is_auth_error(root):
             storage = HermesTokenStorage(self.name, hermes_home=get_hermes_home())
             self._auth_park = (storage, storage.credential_stamp())
+            self._sign_in_asked = self._sign_in_asked or self._attempt_could_ask
 
     def _arm_header_auth_park(self, root: BaseException) -> None:
         if self._auth_type != "oauth" and isinstance(root, _errors.McpCredentialsRejectedError):
@@ -1117,6 +1123,7 @@ class MCPServerTask:
         self._reconnect_event.clear()
         self._ready.set()
         self._ever_connected = True
+        self._sign_in_asked = False
         _models._reset_server_error(self.name)
         self._session_proven = False
         events_task = _events.start_refresh_task(self)

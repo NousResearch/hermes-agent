@@ -193,8 +193,11 @@ def _mcp_read(request: ReadRequest, *, connect: bool, identity: ReadIdentity) ->
                           f"MCP server {request.app!r} is disabled. Enable it: hermes mcp enable {request.app}")
         if connect and server.get("status") not in ("connected", "lazy"):
             mcp_manager.discover_mcp_tools(allowed_mcp_names=[request.app])
+            mcp_manager.reconnect_for_sign_in(request.app)
             server, owner = _mcp_status_row(request.app) or server, _mcp_tool_owner(name)
-        _raise_if_sign_in_failed(request.app, server)
+        # Parked because a watch could not be asked: this caller can, so the call itself asks.
+        if owner is None or not mcp_manager.sign_in_can_be_asked(request.app):
+            _raise_if_sign_in_failed(request.app, server)
     # A parked server's tools leave the registry; the normal call path revives them after hooks
     # (tools.calls -> try_revive_parked_tool), so a known parked tool goes to dispatch like any call.
     if owner is None:

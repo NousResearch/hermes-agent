@@ -142,10 +142,11 @@ def _resolve_webhook_public_url() -> str:
          ``dashboard.public_url`` in ``config.yaml`` (used by Hermes Cloud and reverse-proxied installs
          where ``/webhooks/*`` and ``/p/<profile>/webhooks/*`` share the public HTTPS origin).
     """
-    from hermes_cli.dashboard_auth.prefix import _normalise_public_url, resolve_public_url
+    from hermes_cli.dashboard_auth.prefix import _normalise_public_url, resolve_public_url  # health: allow PLC0415 -- avoid importing dashboard_auth at CLI module load
 
     cfg = _get_webhook_config()
-    extra = cfg.get("extra") if isinstance(cfg.get("extra"), dict) else {}
+    raw_extra = cfg.get("extra")
+    extra: dict = raw_extra if isinstance(raw_extra, dict) else {}
     for candidate in (extra.get("public_url"), extra.get("public_base_url"), cfg.get("public_url")):
         if isinstance(candidate, str) and (clean := _normalise_public_url(candidate)):
             return clean

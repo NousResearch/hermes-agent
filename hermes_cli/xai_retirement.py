@@ -98,10 +98,26 @@ def find_retired_xai_refs(config: dict[str, Any]) -> list[RetirementIssue]:
     return issues
 
 
+def _written_model(issue: RetirementIssue) -> str:
+    """The id the migration writes: the main model keeps an explicit provider prefix
+    (OpenRouter's ``x-ai/grok-3`` must stay routable); other slots get the bare replacement."""
+    if not _is_main_slot(issue.config_path):
+        return issue.replacement
+    current = issue.current_model.strip()
+    return current[: len(current) - len(_normalize(current))] + issue.replacement
+
+
 def format_issue(issue: RetirementIssue) -> str:
     """One-line human-readable rendering of a retirement issue."""
-    parts = [f"{issue.config_path}: {issue.current_model!r} → use {issue.replacement!r}"]
-    if issue.reasoning_effort:
+    written = _written_model(issue)
+    parts = [f"{issue.config_path}: {issue.current_model!r} → use {written!r}"]
+    if issue.reasoning_effort and _is_main_slot(issue.config_path):
+        # Main-model reasoning is read from agent.reasoning_overrides; the migration writes none.
+        parts.append(
+            f"({written} reasons by default; to keep reasoning off for it add "
+            f"agent.reasoning_overrides: {{{written}: {issue.reasoning_effort}}} "
+            f"(this also applies to any other use of {written}))")
+    elif issue.reasoning_effort:
         parts.append(f'(set reasoning_effort: "{issue.reasoning_effort}")')
     if issue.note:
         parts.append(f"[note: {issue.note}]")
@@ -116,14 +132,39 @@ class ApplyResult:
     backup_path: Optional[Path]
     issues_resolved: list[RetirementIssue]
     config_changed: bool
+    notes: tuple[str, ...] = ()  # slots left as-is, with what the user should do instead
+
+
+def _env_var_name(raw: str) -> str:
+    """``VAR`` from a ``${VAR}`` / ``${VAR:-x}`` reference (load_config expands these)."""
+    ref = raw[raw.index("${") + 2:]
+    return ref.split("}")[0].split(":")[0].strip() or raw
+
+
+def _is_main_slot(dotted_path: str) -> bool:
+    return dotted_path.split(".")[0] == "model"
 
 
 def _walk_to_parent(yaml_doc: Any, dotted_path: str) -> tuple[Any, str]:
-    """Resolve a dotted slot path to (parent_mapping, leaf_key); a root key's parent is the doc."""
+    """Resolve a dotted slot path to (parent_mapping, leaf_key) in the raw file.
+
+    The main model is reported as load_config normalizes it (``model.default``); its raw home is a
+    root ``model: <id>`` string, else the first set of ``default``/``model``/``name`` (the order
+    config_model_section's alias normalization reads).
+    """
+    if not isinstance(yaml_doc, dict):
+        raise KeyError(f"Root document is not a mapping: {dotted_path!r}")
+    if _is_main_slot(dotted_path):
+        raw = yaml_doc.get("model")
+        if isinstance(raw, str):
+            return yaml_doc, "model"
+        if isinstance(raw, dict):
+            for key in ("default", "model", "name"):
+                if raw.get(key):
+                    return raw, key
+        raise KeyError(f"No main model in the file for {dotted_path!r}")
     *parents, leaf = dotted_path.split(".")
     node = yaml_doc
-    if not isinstance(node, dict):
-        raise KeyError(f"Root document is not a mapping: {dotted_path!r}")
     for segment in parents:
         if not isinstance(node, dict) or segment not in node:
             raise KeyError(f"Path segment {segment!r} missing in {dotted_path!r}")
@@ -158,24 +199,27 @@ def apply_migration(
         return unchanged
 
     resolved: list[RetirementIssue] = []
+    notes: list[str] = []
     for issue in issues:
         try:
             parent, leaf = _walk_to_parent(doc, issue.config_path)
         except KeyError:
             continue  # slot vanished between scan and apply
-        # Keep an explicit provider prefix (OpenRouter's ``x-ai/grok-3`` must stay routable).
-        current = issue.current_model.strip()
-        prefix = current[: len(current) - len(_normalize(current))]
-        parent[leaf] = prefix + issue.replacement
-        if issue.reasoning_effort and issue.config_path.split(".")[0] == "model":
-            # The main model's effort is read from agent.reasoning_overrides, never model.*.
-            agent = doc.setdefault("agent", {})
-            agent.setdefault("reasoning_overrides", {})[parent[leaf]] = issue.reasoning_effort
-        elif issue.reasoning_effort:
+        raw = parent.get(leaf) if isinstance(parent, dict) else None
+        if isinstance(raw, str) and "${" in raw:
+            # The file reads an env var: rewriting the literal would drop that indirection.
+            notes.append(f"{issue.config_path} reads {raw} (= {issue.current_model}): "
+                         f"set {_env_var_name(raw)}={_written_model(issue)}")
+            continue
+        if _is_main_slot(issue.config_path) and raw != issue.current_model:
+            continue  # the scanned main model is not this file's (a managed overlay supplies it)
+        parent[leaf] = _written_model(issue)
+        if issue.reasoning_effort and not _is_main_slot(issue.config_path):
             parent["reasoning_effort"] = issue.reasoning_effort
         resolved.append(issue)
     if not resolved:
-        return unchanged
+        return ApplyResult(file_path=config_path, backup_path=None, issues_resolved=[],
+                           config_changed=False, notes=tuple(notes))
 
     backup_path: Optional[Path] = None
     if backup:
@@ -195,4 +239,5 @@ def apply_migration(
     atomic_write_text(config_path, buf.getvalue(), preserve_mode=True)  # config-reader: ok — file tooling (gated above)
     from hermes_cli.config_backend import drop_other_access
     drop_other_access(config_path)
-    return ApplyResult(file_path=config_path, backup_path=backup_path, issues_resolved=resolved, config_changed=True)
+    return ApplyResult(file_path=config_path, backup_path=backup_path, issues_resolved=resolved, config_changed=True,
+                       notes=tuple(notes))

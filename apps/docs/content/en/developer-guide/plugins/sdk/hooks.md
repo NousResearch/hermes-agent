@@ -15,9 +15,13 @@ The first argument to `Hook` or `OutputHook` is the name in `provides_hooks`. Th
 
 ## approval [#approval]
 
+Approval prompts and their outcomes.
+
 `from hermes_sdk import approval` or `from hermes_sdk.hooks import approval`
 
 ### approval.requested [#approval-requested]
+
+Fires before Hermes asks for an approval decision, including smart decisions made without a person.
 
 Subscribe with `@plugin.on(approval.requested)`.
 
@@ -30,6 +34,8 @@ See [`Hook`](./hook-types.md#hook), [`ApprovalRequested`](./hook-types.md#approv
 
 ### approval.resolved [#approval-resolved]
 
+Fires after an approval is decided, times out, is withdrawn or cannot be delivered.
+
 Subscribe with `@plugin.on(approval.resolved)`.
 
 ```python
@@ -41,9 +47,14 @@ See [`Hook`](./hook-types.md#hook), [`ApprovalReported`](./hook-types.md#approva
 
 ## command [#command]
 
+Slash commands.
+
 `from hermes_sdk import command` or `from hermes_sdk.hooks import command`
 
 ### command.before_dispatch [#command-before_dispatch]
+
+Fires before the handler of a recognized slash command runs. Commands that act on a running gateway
+turn, such as `/stop`, are not reported.
 
 Subscribe with `@plugin.on(command.before_dispatch)`.
 
@@ -56,9 +67,13 @@ See [`Hook`](./hook-types.md#hook), [`CommandSeen`](./hook-types.md#command-seen
 
 ## curator [#curator]
 
+Skill curator runs.
+
 `from hermes_sdk import curator` or `from hermes_sdk.hooks import curator`
 
 ### curator.finished [#curator-finished]
+
+Fires after a curator pass writes its report.
 
 Subscribe with `@plugin.on(curator.finished)`.
 
@@ -71,9 +86,13 @@ See [`Hook`](./hook-types.md#hook), [`CuratorFinished`](./hook-types.md#curator-
 
 ## gateway [#gateway]
 
+Messages and events from messaging platforms.
+
 `from hermes_sdk import gateway` or `from hermes_sdk.hooks import gateway`
 
 ### gateway.admitted [#gateway-admitted]
+
+Fires once per authorized message before its agent turn. Return `Handled` to skip the turn.
 
 Subscribe with `@plugin.on(gateway.admitted)`.
 
@@ -86,6 +105,8 @@ See [`Hook`](./hook-types.md#hook), [`Admitted`](./hook-types.md#admitted), [`Ha
 
 ### gateway.before_dispatch [#gateway-before_dispatch]
 
+Fires once per incoming message before it is admitted. Return `Skip`, `RewriteText` or `Allow`.
+
 Subscribe with `@plugin.on(gateway.before_dispatch)`.
 
 ```python
@@ -96,6 +117,8 @@ handler(ctx: HookContext, event: Inbound) -> Skip | RewriteText | Allow | None
 See [`Hook`](./hook-types.md#hook), [`Inbound`](./hook-types.md#inbound), [`GatewayAction`](./hook-types.md#gateway-action), [`Skip`](./hook-types.md#skip), [`RewriteText`](./hook-types.md#rewrite-text), [`Allow`](./hook-types.md#allow), [`HookContext`](./plugin.md#hook-context).
 
 ### gateway.platform_event [#gateway-platform_event]
+
+Fires for an authorized platform event other than a message, such as a reaction or an edit.
 
 Subscribe with `@plugin.on(gateway.platform_event)`.
 
@@ -108,6 +131,8 @@ See [`Hook`](./hook-types.md#hook), [`PlatformEvent`](./hook-types.md#platform-e
 
 ### gateway.room.member_activity [#gateway-room-member_activity]
 
+Fires for tool, approval, text and error activity while a Group Chat member's turn runs.
+
 Subscribe with `@plugin.on(gateway.room.member_activity)`.
 
 ```python
@@ -119,9 +144,13 @@ See [`Hook`](./hook-types.md#hook), [`RoomActivity`](./hook-types.md#room-activi
 
 ## input [#input]
 
+Waits for a person to type or choose something.
+
 `from hermes_sdk import input` or `from hermes_sdk.hooks import input`
 
 ### input.requested [#input-requested]
+
+Fires before Hermes blocks on a person: a sudo password, a clarify question or an approval.
 
 Subscribe with `@plugin.on(input.requested)`.
 
@@ -134,6 +163,8 @@ See [`Hook`](./hook-types.md#hook), [`HumanWaitStarted`](./hook-types.md#human-w
 
 ### input.resolved [#input-resolved]
 
+Fires once when that wait ends, with the same `request_id` and its `outcome`.
+
 Subscribe with `@plugin.on(input.resolved)`.
 
 ```python
@@ -145,9 +176,13 @@ See [`Hook`](./hook-types.md#hook), [`HumanWaitEnded`](./hook-types.md#human-wai
 
 ## kanban [#kanban]
 
+Kanban dispatch, tasks and workers.
+
 `from hermes_sdk import kanban` or `from hermes_sdk.hooks import kanban`
 
 ### kanban.dispatch.tick [#kanban-dispatch-tick]
+
+Fires once per dispatcher tick after the dispatch lock is released, including idle ticks.
 
 Subscribe with `@plugin.on(kanban.dispatch.tick)`.
 
@@ -160,6 +195,8 @@ See [`Hook`](./hook-types.md#hook), [`DispatchTick`](./hook-types.md#dispatch-ti
 
 ### kanban.task.blocked [#kanban-task-blocked]
 
+Fires after a task is committed as blocked.
+
 Subscribe with `@plugin.on(kanban.task.blocked)`.
 
 ```python
@@ -170,6 +207,8 @@ handler(ctx: HookContext, event: TaskBlocked) -> None
 See [`Hook`](./hook-types.md#hook), [`TaskBlocked`](./hook-types.md#task-blocked), [`HookContext`](./plugin.md#hook-context).
 
 ### kanban.task.claimed [#kanban-task-claimed]
+
+Fires in the dispatcher after a claim commits and before the worker starts.
 
 Subscribe with `@plugin.on(kanban.task.claimed)`.
 
@@ -182,6 +221,8 @@ See [`Hook`](./hook-types.md#hook), [`TaskClaimed`](./hook-types.md#task-claimed
 
 ### kanban.task.completed [#kanban-task-completed]
 
+Fires after a task completes, usually in the worker process.
+
 Subscribe with `@plugin.on(kanban.task.completed)`.
 
 ```python
@@ -192,6 +233,8 @@ handler(ctx: HookContext, event: TaskCompleted) -> None
 See [`Hook`](./hook-types.md#hook), [`TaskCompleted`](./hook-types.md#task-completed), [`HookContext`](./plugin.md#hook-context).
 
 ### kanban.task.updated [#kanban-task-updated]
+
+Fires after a task field changes outside claim, complete and block. Carries field names, not values.
 
 Subscribe with `@plugin.on(kanban.task.updated)`.
 
@@ -204,6 +247,8 @@ See [`Hook`](./hook-types.md#hook), [`TaskUpdated`](./hook-types.md#task-updated
 
 ### kanban.worker.claim_reclaimed [#kanban-worker-claim_reclaimed]
 
+Fires after the dispatcher reclaims a task whose claim expired.
+
 Subscribe with `@plugin.on(kanban.worker.claim_reclaimed)`.
 
 ```python
@@ -214,6 +259,8 @@ handler(ctx: HookContext, event: StaleClaim) -> None
 See [`Hook`](./hook-types.md#hook), [`StaleClaim`](./hook-types.md#stale-claim), [`HookContext`](./plugin.md#hook-context).
 
 ### kanban.worker.exited [#kanban-worker-exited]
+
+Fires after the dispatcher reclaims a task whose worker process is gone.
 
 Subscribe with `@plugin.on(kanban.worker.exited)`.
 
@@ -226,6 +273,9 @@ See [`Hook`](./hook-types.md#hook), [`WorkerExited`](./hook-types.md#worker-exit
 
 ### kanban.worker.spawned [#kanban-worker-spawned]
 
+Fires after a worker starts and its process ID is saved. Keep the handler fast: it runs under the
+dispatch lock.
+
 Subscribe with `@plugin.on(kanban.worker.spawned)`.
 
 ```python
@@ -237,9 +287,13 @@ See [`Hook`](./hook-types.md#hook), [`WorkerSpawned`](./hook-types.md#worker-spa
 
 ## model [#model]
 
+Model requests, errors and replies.
+
 `from hermes_sdk import model` or `from hermes_sdk.hooks import model`
 
 ### model.classify_error [#model-classify_error]
+
+Fires once per failed model call before Hermes classifies it. The first valid `Classification` wins.
 
 Subscribe with `@plugin.on(model.classify_error)`.
 
@@ -252,6 +306,9 @@ See [`Hook`](./hook-types.md#hook), [`ClassifyFailure`](./hook-types.md#classify
 
 ### model.output [#model-output]
 
+Fires once per turn with the final reply, before Hermes stores it. Return text to replace it; pass
+`hold_stream=True` to rewrite before delivery.
+
 Subscribe with `@plugin.on(model.output)`.
 
 ```python
@@ -262,6 +319,8 @@ handler(ctx: HookContext, event: ModelOutput) -> str | None
 See [`OutputHook`](./hook-types.md#output-hook), [`ModelOutput`](./hook-types.md#model-output), [`HookContext`](./plugin.md#hook-context).
 
 ### model.auxiliary.finished [#model-auxiliary-finished]
+
+Fires when an auxiliary model attempt returns or raises.
 
 Subscribe with `@plugin.on(model.auxiliary.finished)`.
 
@@ -274,6 +333,8 @@ See [`Hook`](./hook-types.md#hook), [`AuxFinished`](./hook-types.md#aux-finished
 
 ### model.auxiliary.started [#model-auxiliary-started]
 
+Fires before each attempt of a side-task model call, such as titling, compression or vision.
+
 Subscribe with `@plugin.on(model.auxiliary.started)`.
 
 ```python
@@ -284,6 +345,8 @@ handler(ctx: HookContext, event: AuxSending) -> None
 See [`Hook`](./hook-types.md#hook), [`AuxSending`](./hook-types.md#aux-sending), [`HookContext`](./plugin.md#hook-context).
 
 ### model.request.failed [#model-request-failed]
+
+Fires when a provider attempt in the main turn fails.
 
 Subscribe with `@plugin.on(model.request.failed)`.
 
@@ -296,6 +359,8 @@ See [`Hook`](./hook-types.md#hook), [`ApiFailed`](./hook-types.md#api-failed), [
 
 ### model.request.finished [#model-request-finished]
 
+Fires after a provider response in the main turn is received and normalized.
+
 Subscribe with `@plugin.on(model.request.finished)`.
 
 ```python
@@ -306,6 +371,8 @@ handler(ctx: HookContext, event: ApiReceived) -> None
 See [`Hook`](./hook-types.md#hook), [`ApiReceived`](./hook-types.md#api-received), [`HookContext`](./plugin.md#hook-context).
 
 ### model.request.started [#model-request-started]
+
+Fires before each provider attempt in the main turn. A turn that calls tools makes several.
 
 Subscribe with `@plugin.on(model.request.started)`.
 
@@ -318,9 +385,14 @@ See [`Hook`](./hook-types.md#hook), [`ApiSending`](./hook-types.md#api-sending),
 
 ## review [#review]
 
+Automatic memory and skill reviews.
+
 `from hermes_sdk import review` or `from hermes_sdk.hooks import review`
 
 ### review.before_start [#review-before_start]
+
+Fires before an automatic background review sends its first request. Return `SkipSkills` to drop its
+skill work.
 
 Subscribe with `@plugin.on(review.before_start)`.
 
@@ -333,9 +405,13 @@ See [`Hook`](./hook-types.md#hook), [`BackgroundReview`](./hook-types.md#backgro
 
 ## session [#session]
 
+Conversation lifecycle.
+
 `from hermes_sdk import session` or `from hermes_sdk.hooks import session`
 
 ### session.close [#session-close]
+
+Fires when Hermes tears down a whole conversation. Return `Notice` to show the user a message.
 
 Subscribe with `@plugin.on(session.close)`.
 
@@ -348,6 +424,8 @@ See [`Hook`](./hook-types.md#hook), [`SessionClosing`](./hook-types.md#session-c
 
 ### session.compacted [#session-compacted]
 
+Fires once after each committed compaction.
+
 Subscribe with `@plugin.on(session.compacted)`.
 
 ```python
@@ -358,6 +436,8 @@ handler(ctx: HookContext, event: Compacted) -> None
 See [`Hook`](./hook-types.md#hook), [`Compacted`](./hook-types.md#compacted), [`HookContext`](./plugin.md#hook-context).
 
 ### session.deleted [#session-deleted]
+
+Fires after a session is deleted or deliberately archived.
 
 Subscribe with `@plugin.on(session.deleted)`.
 
@@ -370,6 +450,8 @@ See [`Hook`](./hook-types.md#hook), [`SessionsDeleted`](./hook-types.md#sessions
 
 ### session.opened [#session-opened]
 
+Fires when a client creates a local session or reopens a stored one, before any turn.
+
 Subscribe with `@plugin.on(session.opened)`.
 
 ```python
@@ -380,6 +462,8 @@ handler(ctx: HookContext, event: SessionOpened) -> None
 See [`Hook`](./hook-types.md#hook), [`SessionOpened`](./hook-types.md#session-opened), [`HookContext`](./plugin.md#hook-context).
 
 ### session.reset [#session-reset]
+
+Fires when a chat switches to a new session, such as after `/new`.
 
 Subscribe with `@plugin.on(session.reset)`.
 
@@ -392,6 +476,8 @@ See [`Hook`](./hook-types.md#hook), [`SessionReset`](./hook-types.md#session-res
 
 ### session.started [#session-started]
 
+Fires during the first turn of a new session, never when one is reopened.
+
 Subscribe with `@plugin.on(session.started)`.
 
 ```python
@@ -402,6 +488,8 @@ handler(ctx: HookContext, event: SessionStarted) -> None
 See [`Hook`](./hook-types.md#hook), [`SessionStarted`](./hook-types.md#session-started), [`HookContext`](./plugin.md#hook-context).
 
 ### session.prompt.opened [#session-prompt-opened]
+
+Fires when a session opens a prompt for its viewers, with the ID that answers it.
 
 Subscribe with `@plugin.on(session.prompt.opened)`.
 
@@ -414,6 +502,8 @@ See [`Hook`](./hook-types.md#hook), [`PromptOpened`](./hook-types.md#prompt-open
 
 ### session.prompt.settled [#session-prompt-settled]
 
+Fires once when that prompt is answered, times out or is withdrawn. Never carries the answer.
+
 Subscribe with `@plugin.on(session.prompt.settled)`.
 
 ```python
@@ -425,9 +515,13 @@ See [`Hook`](./hook-types.md#hook), [`PromptSettled`](./hook-types.md#prompt-set
 
 ## skill [#skill]
 
+Skill usage.
+
 `from hermes_sdk import skill` or `from hermes_sdk.hooks import skill`
 
 ### skill.lifecycle [#skill-lifecycle]
+
+Fires after Hermes records a change in a skill's usage state.
 
 Subscribe with `@plugin.on(skill.lifecycle)`.
 
@@ -440,9 +534,13 @@ See [`Hook`](./hook-types.md#hook), [`SkillChanged`](./hook-types.md#skill-chang
 
 ## stream [#stream]
 
+Streaming model output. Slow handlers lose their oldest events instead of delaying the stream.
+
 `from hermes_sdk import stream` or `from hermes_sdk.hooks import stream`
 
 ### stream.delta [#stream-delta]
+
+Fires for each streamed piece of text. Reasoning pieces need `plugins.stream_reasoning_deltas`.
 
 Subscribe with `@plugin.on(stream.delta)`.
 
@@ -455,6 +553,8 @@ See [`Hook`](./hook-types.md#hook), [`StreamDelta`](./hook-types.md#stream-delta
 
 ### stream.ended [#stream-ended]
 
+Fires when a streamed response finishes or fails, with its full text.
+
 Subscribe with `@plugin.on(stream.ended)`.
 
 ```python
@@ -465,6 +565,8 @@ handler(ctx: HookContext, event: StreamEnded) -> None
 See [`Hook`](./hook-types.md#hook), [`StreamEnded`](./hook-types.md#stream-ended), [`HookContext`](./plugin.md#hook-context).
 
 ### stream.started [#stream-started]
+
+Fires when a streamed response begins.
 
 Subscribe with `@plugin.on(stream.started)`.
 
@@ -477,9 +579,13 @@ See [`Hook`](./hook-types.md#hook), [`StreamStarted`](./hook-types.md#stream-sta
 
 ## subagent [#subagent]
 
+Delegated child agents.
+
 `from hermes_sdk import subagent` or `from hermes_sdk.hooks import subagent`
 
 ### subagent.started [#subagent-started]
+
+Fires once per child after it is built and before it runs.
 
 Subscribe with `@plugin.on(subagent.started)`.
 
@@ -492,6 +598,8 @@ See [`Hook`](./hook-types.md#hook), [`ChildRequested`](./hook-types.md#child-req
 
 ### subagent.stopped [#subagent-stopped]
 
+Fires once per child after it finishes, with its summary and status.
+
 Subscribe with `@plugin.on(subagent.stopped)`.
 
 ```python
@@ -503,9 +611,13 @@ See [`Hook`](./hook-types.md#hook), [`ChildFinished`](./hook-types.md#child-fini
 
 ## tool [#tool]
 
+Tool calls, from proposal to result.
+
 `from hermes_sdk import tool` or `from hermes_sdk.hooks import tool`
 
 ### tool.observe_call [#tool-observe_call]
+
+Fires for each proposed tool call. Observes only and never vetoes the call.
 
 Subscribe with `@plugin.on(tool.observe_call)`.
 
@@ -518,6 +630,8 @@ See [`Hook`](./hook-types.md#hook), [`ToolProposed`](./hook-types.md#tool-propos
 
 ### tool.before_call [#tool-before_call]
 
+Fires after argument edits and validation. Return `ToolBlock` or `RequestApproval` to stop or gate the call.
+
 Subscribe with `@plugin.on(tool.before_call)`.
 
 ```python
@@ -528,6 +642,8 @@ handler(ctx: HookContext, event: ToolProposed) -> ToolBlock | RequestApproval | 
 See [`Hook`](./hook-types.md#hook), [`ToolProposed`](./hook-types.md#tool-proposed), [`ToolDecision`](./hook-types.md#tool-decision), [`ToolBlock`](./hook-types.md#tool-block), [`RequestApproval`](./hook-types.md#request-approval), [`HookContext`](./plugin.md#hook-context).
 
 ### tool.edit_args [#tool-edit_args]
+
+Fires before validation. Return `ModifyArgs` to patch individual arguments.
 
 Subscribe with `@plugin.on(tool.edit_args)`.
 
@@ -540,6 +656,8 @@ See [`Hook`](./hook-types.md#hook), [`ToolProposed`](./hook-types.md#tool-propos
 
 ### tool.finished [#tool-finished]
 
+Fires after a tool call returns, fails or is blocked.
+
 Subscribe with `@plugin.on(tool.finished)`.
 
 ```python
@@ -550,6 +668,8 @@ handler(ctx: HookContext, event: ToolFinished) -> None
 See [`Hook`](./hook-types.md#hook), [`ToolFinished`](./hook-types.md#tool-finished), [`HookContext`](./plugin.md#hook-context).
 
 ### tool.started [#tool-started]
+
+Fires after checks and approvals pass, immediately before the tool runs.
 
 Subscribe with `@plugin.on(tool.started)`.
 
@@ -562,6 +682,8 @@ See [`Hook`](./hook-types.md#hook), [`ToolStarted`](./hook-types.md#tool-started
 
 ### tool.transform_result [#tool-transform_result]
 
+Fires before a tool result joins the conversation. Return `ReplaceResult` to change it.
+
 Subscribe with `@plugin.on(tool.transform_result)`.
 
 ```python
@@ -573,9 +695,14 @@ See [`Hook`](./hook-types.md#hook), [`ToolResultReady`](./hook-types.md#tool-res
 
 ## transcription [#transcription]
 
+Speech-to-text requests.
+
 `from hermes_sdk import transcription` or `from hermes_sdk.hooks import transcription`
 
 ### transcription.before_start [#transcription-before_start]
+
+Fires after the speech provider is chosen and before it runs. Return `TranscriptionOverrides` to
+adjust the request.
 
 Subscribe with `@plugin.on(transcription.before_start)`.
 
@@ -588,9 +715,13 @@ See [`Hook`](./hook-types.md#hook), [`Transcribing`](./hook-types.md#transcribin
 
 ## turn [#turn]
 
+One user message and the agent's work on it.
+
 `from hermes_sdk import turn` or `from hermes_sdk.hooks import turn`
 
 ### turn.before_start [#turn-before_start]
+
+Fires once per turn before the first model request. Return `AddContext` or `BlockTurn`.
 
 Subscribe with `@plugin.on(turn.before_start)`.
 
@@ -603,6 +734,8 @@ See [`Hook`](./hook-types.md#hook), [`TurnInput`](./hook-types.md#turn-input), [
 
 ### turn.before_verify [#turn-before_verify]
 
+Fires when a turn that edited code is about to finish. Return `ContinueTurn` to keep it working.
+
 Subscribe with `@plugin.on(turn.before_verify)`.
 
 ```python
@@ -613,6 +746,8 @@ handler(ctx: HookContext, event: VerifyStop) -> ContinueTurn | None
 See [`Hook`](./hook-types.md#hook), [`VerifyStop`](./hook-types.md#verify-stop), [`ContinueTurn`](./hook-types.md#continue-turn), [`HookContext`](./plugin.md#hook-context).
 
 ### turn.end [#turn-end]
+
+Fires when a turn ends, whatever the outcome. Use it for per-turn cleanup.
 
 Subscribe with `@plugin.on(turn.end)`.
 
@@ -625,6 +760,8 @@ See [`Hook`](./hook-types.md#hook), [`TurnEnded`](./hook-types.md#turn-ended), [
 
 ### turn.interim_message [#turn-interim_message]
 
+Fires when the assistant shows text mid-turn, before the final reply.
+
 Subscribe with `@plugin.on(turn.interim_message)`.
 
 ```python
@@ -635,6 +772,8 @@ handler(ctx: HookContext, event: InterimMessage) -> None
 See [`Hook`](./hook-types.md#hook), [`InterimMessage`](./hook-types.md#interim-message), [`HookContext`](./plugin.md#hook-context).
 
 ### turn.interrupted [#turn-interrupted]
+
+Fires when a running turn is interrupted by `/stop`, `/new` or a client's stop button.
 
 Subscribe with `@plugin.on(turn.interrupted)`.
 
@@ -647,6 +786,8 @@ See [`Hook`](./hook-types.md#hook), [`LoopStopped`](./hook-types.md#loop-stopped
 
 ### turn.reply_ready [#turn-reply_ready]
 
+Fires after a successful turn has its final reply.
+
 Subscribe with `@plugin.on(turn.reply_ready)`.
 
 ```python
@@ -657,6 +798,8 @@ handler(ctx: HookContext, event: TurnReply) -> None
 See [`Hook`](./hook-types.md#hook), [`TurnReply`](./hook-types.md#turn-reply), [`HookContext`](./plugin.md#hook-context).
 
 ### turn.steer_drained [#turn-steer_drained]
+
+Fires when the running turn takes in queued `/steer` text.
 
 Subscribe with `@plugin.on(turn.steer_drained)`.
 
@@ -669,9 +812,14 @@ See [`Hook`](./hook-types.md#hook), [`SteerDrained`](./hook-types.md#steer-drain
 
 ## terminal [#terminal]
 
+Terminal output.
+
 `from hermes_sdk.hooks import terminal`
 
 ### terminal.transform_output [#terminal-transform_output]
+
+Fires on captured command output before secret redaction and the final size limit. Return
+`ReplaceOutput` to change it.
 
 Subscribe with `@plugin.on(terminal.transform_output)`.
 

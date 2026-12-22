@@ -532,6 +532,8 @@ See [`ExternalLogins`](./models.md#external-logins).
 
 ## DEFAULT_ASPECT_RATIO [#default-aspect-ratio]
 
+The aspect ratio used when a request names none or an unknown one.
+
 `from hermes_sdk.providers import DEFAULT_ASPECT_RATIO`
 
 ```python
@@ -575,17 +577,23 @@ class BrowserBackend(Protocol): ...
 
 ### BrowserBackend.name [#browser-backend-name]
 
+The backend's name.
+
 ```python
 BrowserBackend.name: str
 ```
 
 ### BrowserBackend.has_page [#browser-backend-has-page]
 
+Whether this task already has a live page.
+
 ```python
 BrowserBackend.has_page(task_id: str) -> bool
 ```
 
 ### BrowserBackend.evaluate [#browser-backend-evaluate]
+
+Evaluate JavaScript on the task's current page. `secret` marks an expression that holds a credential.
 
 ```python
 BrowserBackend.evaluate(task_id: str, expression: str, *, secret: bool) -> PageValue
@@ -774,6 +782,8 @@ See [`InputTarget`](./providers.md#input-target).
 
 ### ComputerUseBackend.start [#computer-use-backend-start]
 
+Prepare the driver. Called before first use.
+
 Required in subclasses.
 
 ```python
@@ -781,6 +791,8 @@ ComputerUseBackend.start() -> None
 ```
 
 ### ComputerUseBackend.stop [#computer-use-backend-stop]
+
+Release the driver at shutdown.
 
 Required in subclasses.
 
@@ -790,6 +802,8 @@ ComputerUseBackend.stop() -> None
 
 ### ComputerUseBackend.is_available [#computer-use-backend-is-available]
 
+Whether the driver can run on this host now.
+
 Required in subclasses.
 
 ```python
@@ -797,6 +811,8 @@ ComputerUseBackend.is_available() -> bool
 ```
 
 ### ComputerUseBackend.capture [#computer-use-backend-capture]
+
+Capture the screen, an application or one window.
 
 Required in subclasses.
 
@@ -808,6 +824,8 @@ See [`CaptureResult`](./providers.md#capture-result).
 
 ### ComputerUseBackend.click [#computer-use-backend-click]
 
+Click an element from a prior capture, or a point.
+
 Required in subclasses.
 
 ```python
@@ -817,6 +835,8 @@ ComputerUseBackend.click(*, element: Optional[int] = None, x: Optional[int] = No
 See [`ActionResult`](./providers.md#action-result).
 
 ### ComputerUseBackend.drag [#computer-use-backend-drag]
+
+Drag between two elements or points.
 
 Required in subclasses.
 
@@ -828,6 +848,8 @@ See [`ActionResult`](./providers.md#action-result).
 
 ### ComputerUseBackend.scroll [#computer-use-backend-scroll]
 
+Scroll by `amount` wheel ticks at an element or a point.
+
 Required in subclasses.
 
 ```python
@@ -837,6 +859,8 @@ ComputerUseBackend.scroll(*, direction: str, amount: int = 3, element: Optional[
 See [`ActionResult`](./providers.md#action-result).
 
 ### ComputerUseBackend.type_text [#computer-use-backend-type-text]
+
+Type text into the current input target.
 
 Required in subclasses.
 
@@ -848,6 +872,8 @@ See [`ActionResult`](./providers.md#action-result).
 
 ### ComputerUseBackend.key [#computer-use-backend-key]
 
+Press a key or key combination.
+
 Required in subclasses.
 
 ```python
@@ -857,6 +883,8 @@ ComputerUseBackend.key(keys: str, *, delivery_mode: Optional[str] = None, bring_
 See [`ActionResult`](./providers.md#action-result).
 
 ### ComputerUseBackend.list_apps [#computer-use-backend-list-apps]
+
+List running applications with their bundle IDs, process IDs and window counts.
 
 Required in subclasses.
 
@@ -874,6 +902,8 @@ ComputerUseBackend.list_windows() -> list[dict[str, Any]]
 
 ### ComputerUseBackend.focus_app [#computer-use-backend-focus-app]
 
+Route input to an application by name or bundle ID.
+
 Required in subclasses.
 
 ```python
@@ -884,6 +914,8 @@ See [`ActionResult`](./providers.md#action-result).
 
 ### ComputerUseBackend.set_value [#computer-use-backend-set-value]
 
+Set an element's value directly, such as a pop-up menu selection.
+
 Required in subclasses.
 
 ```python
@@ -893,6 +925,8 @@ ComputerUseBackend.set_value(value: str, element: Optional[int] = None) -> Actio
 See [`ActionResult`](./providers.md#action-result).
 
 ### ComputerUseBackend.wait [#computer-use-backend-wait]
+
+Sleep for up to 30 seconds.
 
 ```python
 ComputerUseBackend.wait(seconds: float) -> ActionResult
@@ -1154,11 +1188,15 @@ See [`ErrorKind`](./providers.md#error-kind).
 
 ### FetchResult.ok [#fetch-result-ok]
 
+Whether the fetch finished without an error.
+
 ```python
 FetchResult.ok: bool
 ```
 
 ### FetchResult.fail [#fetch-result-fail]
+
+Record an error and return this result.
 
 ```python
 FetchResult.fail(error: str, kind: ErrorKind) -> FetchResult
@@ -1248,6 +1286,8 @@ See [`DEFAULT_ASPECT_RATIO`](./providers.md#default-aspect-ratio).
 
 ## InputTarget [#input-target]
 
+The application and window that receive input. `None` means unknown.
+
 `from hermes_sdk.providers import InputTarget`
 
 ```python
@@ -1258,6 +1298,8 @@ class InputTarget(TypedDict):
 ```
 
 ## PageValue [#page-value]
+
+A plain JSON value returned from page JavaScript.
 
 `from hermes_sdk.providers import PageValue`
 
@@ -1309,6 +1351,8 @@ SecretSource.fetch(cfg: dict, home_path: Path) -> FetchResult
 See [`FetchResult`](./providers.md#fetch-result).
 
 ### SecretSource.is_enabled [#secret-source-is-enabled]
+
+Whether the source's config section turns it on.
 
 ```python
 SecretSource.is_enabled(cfg: dict) -> bool

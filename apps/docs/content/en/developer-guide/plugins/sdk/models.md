@@ -67,11 +67,15 @@ See [`Completions`](./models.md#completions).
 
 ### AsyncCompletions.create [#async-completions-create]
 
+Send one chat completion request.
+
 ```python
 AsyncCompletions.create(**kwargs: object) -> object
 ```
 
 ### AsyncCompletions.acreate [#async-completions-acreate]
+
+Send one chat completion request without blocking the event loop.
 
 ```python
 AsyncCompletions.acreate(**kwargs: object) -> object
@@ -99,6 +103,8 @@ CallUsage(
 
 ## ClientFactory [#client-factory]
 
+Builds a `ProcessClient` for an `ExternalProcess`.
+
 `from hermes_sdk.models import ClientFactory`
 
 ```python
@@ -107,6 +113,8 @@ class ClientFactory(Protocol): ...
 
 ### ClientFactory.__call__ [#client-factory-call]
 
+Build a client. Hermes supplies only the options that apply.
+
 ```python
 ClientFactory.__call__(**kwargs: Unpack[ClientOptions]) -> ProcessClient
 ```
@@ -114,6 +122,8 @@ ClientFactory.__call__(**kwargs: Unpack[ClientOptions]) -> ProcessClient
 See [`ClientOptions`](./models.md#client-options), [`ProcessClient`](./models.md#process-client).
 
 ## ClientOptions [#client-options]
+
+Keyword arguments Hermes can pass to a client factory.
 
 `from hermes_sdk.models import ClientOptions`
 
@@ -141,6 +151,8 @@ class Completions(Protocol): ...
 ```
 
 ### Completions.create [#completions-create]
+
+Send one chat completion request.
 
 ```python
 Completions.create(**kwargs: object) -> object
@@ -177,6 +189,8 @@ ExternalLogins(provider: str)
 
 ### ExternalLogins.logins [#external-logins-logins]
 
+Every pooled login with its current state.
+
 ```python
 ExternalLogins.logins() -> tuple[ExternalLogin, ...]
 ```
@@ -185,6 +199,8 @@ See [`ExternalLogin`](./models.md#external-login).
 
 ### ExternalLogins.find [#external-logins-find]
 
+Return the login with this ID, or `None`.
+
 ```python
 ExternalLogins.find(login_id: str) -> ExternalLogin | None
 ```
@@ -192,6 +208,8 @@ ExternalLogins.find(login_id: str) -> ExternalLogin | None
 See [`ExternalLogin`](./models.md#external-login).
 
 ### ExternalLogins.add [#external-logins-add]
+
+Add a login the CLI already holds. `priority` sets its place in the rotation.
 
 ```python
 ExternalLogins.add(reference: str, *, label: str, kind: str, login_dir: str = '', priority: int | None = None) -> ExternalLogin
@@ -209,11 +227,15 @@ ExternalLogins.sign_out(login_id: str, message: str) -> None
 
 ### ExternalLogins.reinstate [#external-logins-reinstate]
 
+Return a login to rotation. `False` when the ID is unknown.
+
 ```python
 ExternalLogins.reinstate(login_id: str) -> bool
 ```
 
 ### ExternalLogins.record_login_dir [#external-logins-record-login-dir]
+
+Save the CLI's config folder for a login. `False` when the ID is unknown.
 
 ```python
 ExternalLogins.record_login_dir(login_id: str, login_dir: str) -> bool
@@ -243,6 +265,8 @@ ExternalProcess(
 See [`ClientFactory`](./models.md#client-factory), [`AcpOptions`](./models.md#acp-options).
 
 ## LoginState [#login-state]
+
+Whether a pooled login is in use, ready, rate limited or signed out.
 
 `from hermes_sdk.models import LoginState`
 
@@ -330,6 +354,8 @@ ModelRoute(provider: str, model: str)
 
 ## ProcessClient [#process-client]
 
+The client an `ExternalProcess` factory returns.
+
 `from hermes_sdk.models import ProcessClient`
 
 ```python
@@ -338,11 +364,15 @@ class ProcessClient(Protocol): ...
 
 ### ProcessClient.chat [#process-client-chat]
 
+The object that holds `completions`.
+
 ```python
 ProcessClient.chat: Chat
 ```
 
 ### ProcessClient.close [#process-client-close]
+
+Release the client's process and connections.
 
 ```python
 ProcessClient.close() -> None

@@ -16,6 +16,8 @@ Synchronous request rewrites and execution wrappers, in registration order.
 Request handlers receive (ctx, event). Execution handlers also receive a single-use
 next_call. Return its exact Forward to preserve even a provider-owned stream.
 
+Every event except `ModelOutput` also has `present` and `empty_ids`. See [`Event`](./hook-types.md#event).
+
 ## BlockRequest [#block-request]
 
 Refuse this model request before any provider attempt, including fallback.
@@ -38,6 +40,8 @@ class DownstreamFailed(Exception): ...
 
 ## Effort [#effort]
 
+Reasoning levels a request can ask for.
+
 `from hermes_sdk.middleware import Effort`
 
 ```python
@@ -45,6 +49,8 @@ Effort = Literal['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
 ```
 
 ## EffortCarrier [#effort-carrier]
+
+The request field that holds the reasoning level.
 
 `from hermes_sdk.middleware import EffortCarrier`
 
@@ -111,8 +117,6 @@ One physical model attempt, including the request rewrite trace.
 ```python
 ModelExecution(
     *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
     request: Arguments,
     original_request: Arguments,
     has_private_fields: bool = False,
@@ -148,8 +152,6 @@ Remote routes have no visible URL.
 ```python
 ModelRequest(
     *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
     request: Arguments,
     original_request: Arguments,
     has_private_fields: bool = False,
@@ -184,6 +186,8 @@ class Next(Protocol): ...
 ```
 
 ### Next.__call__ [#next-call]
+
+Continue the call. `None` keeps the current input; a mapping replaces every visible field.
 
 ```python
 Next.__call__(replacement: Mapping[str, InputJson] | None = None, /) -> Forward
@@ -255,8 +259,6 @@ A dispatch through the tool's authorization and execution chain.
 ```python
 ToolExecution(
     *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
     tool_name: str,
     args: Arguments,
     task_id: TaskId | None = None,
@@ -282,8 +284,6 @@ Effective arguments before checks, alongside the model's original arguments.
 ```python
 ToolRequest(
     *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
     tool_name: str,
     args: Arguments,
     task_id: TaskId | None = None,

@@ -35,6 +35,7 @@ __all__ = [
 ]
 
 transform_output = _hooks.transform_output
+"""The `terminal.transform_output` hook target. Return `ReplaceOutput` to change captured command output."""
 
 
 def __getattr__(name: str) -> object:

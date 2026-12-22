@@ -3,6 +3,7 @@
 import contextlib
 import json
 import re
+import sqlite3
 import sys
 from datetime import timezone, UTC
 from pathlib import Path
@@ -403,6 +404,33 @@ _INCIDENT_STATE_COLORS = {"detected": Colors.RED, "alerted": Colors.YELLOW, "res
                           "closed": Colors.DIM}
 
 
+def _missed_slot_findings() -> Optional[dict[str, tuple[str, str]]]:
+    from cron.executions import recent_missed_slots
+
+    try:
+        totals = recent_missed_slots()
+    except (OSError, sqlite3.Error) as exc:
+        print(color(f"Could not check missed cron slots: {exc}", Colors.YELLOW))
+        return None
+    findings = {}
+    for job_id, (slots, records, latest) in totals.items():
+        detail = (f"at least {slots} missed slot{'s' if slots != 1 else ''} "
+                  f"({records} record{'s' if records != 1 else ''} in the last 24h)")
+        findings[job_id] = (detail, latest)
+    return findings
+
+
+def _on_time_since(job: dict[str, Any], stamp: str) -> bool:
+    from cron.jobs import _parse_aware
+
+    dispatch = job.get("last_dispatch")
+    if not isinstance(dispatch, dict) or dispatch.get("kind") != "on_time":
+        return False
+    fired = _parse_aware(dispatch.get("dispatched_at"))
+    booked = _parse_aware(stamp)
+    return fired is not None and booked is not None and fired.timestamp() > booked.timestamp()
+
+
 def cron_incidents(args) -> int:
     """List (``[--state <s>]``) or ``ack <id>`` durable cron failure incidents.
 
@@ -422,7 +450,17 @@ def cron_incidents(args) -> int:
         return 0
 
     state = getattr(args, "state", None)
+    # Misses have no failure lifecycle: never offer them for acknowledgement.
+    missed = {} if state else _missed_slot_findings()
+    if missed is None:
+        return 1
     incidents = list_incidents(state=state)
+    if missed:
+        _print_banner("Missed Cron Slots")
+        for job_id, (detail, _) in sorted(missed.items()):
+            print(f"  {job_id}: {detail}")
+        if not incidents:
+            return 0
     if not incidents:
         print(color("No cron failure incidents recorded.", Colors.DIM))
         if state:
@@ -806,18 +844,36 @@ def _cron_doctor_issues_for_job(job: dict[str, Any]) -> list[str]:
 def cron_doctor() -> int:
     """Run read-only cron health checks and return a shell-friendly status."""
     from cron.jobs import list_jobs
-    jobs = list_jobs(include_disabled=False)
-    findings = [(job, issues) for job in jobs if (issues := _cron_doctor_issues_for_job(job))]
+    missed = _missed_slot_findings()
+    if missed is None:
+        return 1
+    jobs = [job for job in list_jobs(include_disabled=True)
+            if job.get("enabled", True) or job.get("state") == "paused"]
+    findings = []
+    for job in jobs:
+        issues = _cron_doctor_issues_for_job(job)
+        if gap := missed.get(job.get("id", "")):
+            detail, latest = gap
+            if _on_time_since(job, latest):
+                print(color(f"  {job['id']}: {detail}; dispatched on time since.", Colors.DIM))
+            else:
+                issues.append(detail)
+        if issues:
+            findings.append((job, issues))
     if not findings:
+        if not jobs:
+            print(color("No active or paused jobs configured.", Colors.DIM))
+            return 0
+        paused = sum(job.get("state") == "paused" for job in jobs)
         print(color("✓ Cron doctor found no issues", Colors.GREEN))
-        note = f"  Checked {len(jobs)} active job(s)." if jobs else "  No active jobs configured."
-        print(color(note, Colors.DIM))
+        print(color(f"  Checked {len(jobs) - paused} active job(s), {paused} paused.", Colors.DIM))
         return 0
     issue_count = sum(len(issues) for _, issues in findings)
     print(color(f"Cron doctor found {issue_count} issue(s) across {len(findings)} job(s):", Colors.YELLOW))
     print()
     for job, issues in findings:
-        print(f"  {color(job.get('id', '?'), Colors.YELLOW)} {job.get('name', '(unnamed)')}")
+        label = " [paused]" if job.get("state") == "paused" else ""
+        print(f"  {color(job.get('id', '?'), Colors.YELLOW)} {job.get('name', '(unnamed)')}{label}")
         for issue in issues:
             print(f"    - {issue}")
     print()

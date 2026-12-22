@@ -707,7 +707,9 @@ text is secret-redacted and truncated before it is written.
 
 ### Fleet health check: `hermes cron doctor`
 
-`hermes cron doctor` is a read-only health check over every active job. It prints grouped, per-job issues and exits `1` while any finding stands, including historical late or catch-up dispatches (`0` when no findings remain).
+`hermes cron doctor` checks active and paused jobs in the current profile. It reports findings by job and exits `1` if it finds a problem. Pausing a job doesn't erase its history, but a paused job isn't expected to have an upcoming run.
+
+Both `doctor` and unfiltered `hermes cron incidents` report missed slots recorded in the last 24 hours. A single ledger entry can represent many skipped runs. The count is a minimum because the scheduler caps its count during long outages and the ledger retains limited history. The window starts from when the scheduler **recorded** the gap, not when the first run was due. Missed slots aren't failed attempts: they have no incident ID, don't appear under `--state`, and can't be acknowledged.
 
 A successful catch-up does not clear the lateness warning; the next on-time dispatch does. A watchdog such as `hermes cron doctor || alert` can therefore keep alerting for a full schedule interval after the host wakes, even if the catch-up succeeds.
 
@@ -715,13 +717,15 @@ A successful catch-up does not clear the lateness warning; the next on-time disp
 hermes cron doctor
 ```
 
-Checks per active job:
+After a later on-time dispatch, `doctor` still shows the recent gap as history, but the gap no longer makes the command exit `1`.
+
+Checks per active or paused job:
 
 - last run failed (`last_status` not ok, with the recorded error),
 - last delivery failed (the output was produced but never reached you),
 - last dispatch was late or caught up after a missed schedule (`last_dispatch`); this warning clears at the next on-time fire,
 - a scheduled fire could not reach the runner (`last_fire_error`), with the recorded timestamp and a shortened reason; this warning clears after a successful run,
-- `next_run_at` missing, or parked in the past beyond a 15-minute ticker
+- for active jobs, `next_run_at` missing, or parked in the past beyond a 15-minute ticker
   grace window — the "job is silently not firing" signal (scheduler dead,
   gateway down, or a wedged fire-claim),
 - script missing, not a file, or resolving outside `HERMES_HOME/scripts`,

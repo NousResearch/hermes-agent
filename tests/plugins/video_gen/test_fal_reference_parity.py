@@ -202,7 +202,7 @@ def test_seedance_26_every_operation_reaches_its_endpoint_with_the_callers_choic
         body = _upstream(endpoint, payload) if managed else payload
         assert _schema_errors(endpoint, body) == [] and {k: body.get(k) for k in want} == want, (label, body)
     assert (result["seed"], result["last_frame_url"]) == (7, "https://example.org/last.png")
-    assert "default" not in schema["aspect_ratio"]  # omitted follows the picture or clip
+    assert "default" not in schema["aspect_ratio"]  # omitted: the start image sets it, or the model decides
     assert schema["resolution"]["enum"] == ["720p", "1080p", "4k"] and "draft" not in schema["model_options"]["properties"]
 
 
@@ -241,6 +241,7 @@ def test_seedance_26_never_turns_a_setting_into_a_different_paid_job(seedance_26
     settings = [{"duration": d} for d in (0, 3, 31, 45, -8, 4.5, "4.5", True, False, "abc", "8s", [8], float("inf"))]
     settings += [{"resolution": r} for r in ("480p", "2k", "abc", 720, False)] + [{"aspect_ratio": a} for a in ("2:1", "abc", 1, False)]
     settings += [{"audio": "loud"}, {"upscale": "maybe"}, {"negative_prompt": "blur"}, {"seed": 4.5}, {"seed": "abc"}, {"seed": True}]
+    settings += [{name: blank} for name in ("duration", "seed", "audio", "upscale", "resolution", "aspect_ratio") for blank in ("", "  ")]
     cases = [{**job, **setting} for job in jobs for setting in settings]
     cases += [{**job, "seed": 7} for job in jobs[:3]]  # only the reference endpoint takes a seed
     cases += [{**job, "aspect_ratio": a} for job in jobs[1:3] for a in ("16:9", "9:16", "1:1")]  # a picture sets the framing
@@ -258,3 +259,12 @@ def test_seedance_26_never_turns_a_setting_into_a_different_paid_job(seedance_26
                 payload = sent.pop()[1]
                 assert (payload.get("duration"), payload["resolution"]) == (None if seconds is None else str(int(seconds)), "4k"), args
                 assert payload.get("aspect_ratio") == (None if job else "16:9"), args
+
+
+@pytest.mark.parametrize("seedance_26", [False, True], ids=["direct", "managed"], indirect=True)
+def test_a_numeric_resolution_beside_references_is_an_error_result_not_an_exception(seedance_26):
+    _tool, sent, _managed = seedance_26
+    for model in ("seedance-2.5", "seedance-2.6"):
+        result = fal_plugin.FALVideoGenProvider().generate(
+            "go", model=model, reference_image_urls=["https://example.org/a.png"], resolution=720)
+        assert (result["success"], sent) == (False, []) and "resolution" in result["error"], model

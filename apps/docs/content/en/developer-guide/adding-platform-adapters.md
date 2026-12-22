@@ -609,7 +609,8 @@ from gateway.platforms._shared import apply_yaml_bridge
 
 # (yaml key, ENV_VAR, kind). "lower" bridges whenever the key is present
 # (booleans become "true"/"false"); "str" skips null/blank; "csv" comma-joins
-# lists; "json" dumps the value.
+# lists; "json" dumps the value; "reply_mode" is "lower" with a bare YAML
+# `off` (read as False) exported as "off".
 _YAML_BRIDGE = (
     ("require_mention", "MY_PLATFORM_REQUIRE_MENTION", "lower"),
     ("allowed_channels", "MY_PLATFORM_ALLOWED_CHANNELS", "csv"),
@@ -624,9 +625,12 @@ def _apply_yaml_config(yaml_cfg: dict, platform_cfg: dict) -> dict | None:
 
     apply_yaml_bridge writes each env var only when it is unset (env > YAML)
     and NEVER while a multiplexed secondary profile's config is loading — a
-    write there would pin that profile's policy process-wide. It returns the
-    same values for PlatformConfig.extra, so read `extra` first in the adapter
-    and fall back to the env var (`_shared.extra_or_secret`).
+    write there would pin that profile's policy process-wide. There it records
+    the value for that profile instead, and the scope-aware env reads
+    (`get_scoped_secret`, `platform_gate_env`) return it after the profile's
+    own `.env`, so an env-only reader sees the same settings on every profile.
+    It returns the same values for PlatformConfig.extra, so read `extra` first
+    in the adapter and fall back to the env var (`_shared.extra_or_secret`).
     """
     return apply_yaml_bridge(platform_cfg, _YAML_BRIDGE)
 

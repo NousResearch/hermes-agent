@@ -8,9 +8,12 @@ post-update restart path, which must import nothing heavy (``hermes_cli.update_c
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import hashlib
 import os
 import threading
+from collections.abc import Iterator
 from typing import Any, Optional
 
 BRIDGED_ENV_MARKER_PREFIX = "HERMES_BRIDGED_"
@@ -101,3 +104,92 @@ def follow_bridged_env(scope: dict) -> None:
     for name, marker in retracted:
         scope.pop(name, None)
         scope.pop(marker, None)
+
+
+# --------------------------------------------------------------------------- skipped-bridge shadow
+# A load that may not write ``os.environ`` (a multiplexed secondary's scope, or another home's load:
+# ``bridge_env_skipped``) still runs every hook's ``set_env``. The launch profile's env-only readers see
+# what those writes would have exported; without a record of them a secondary's env-only readers see
+# nothing, so a root-level ``reply_to_mode`` or a YAML allowlist works on the launch profile and is
+# silently dropped on a secondary. The shadow keeps, per home, exactly what its last load would have
+# bridged, and the scope-aware readers consult it after a scope miss: the profile's own ``.env`` and
+# secret sources still win, as an operator value wins over the bridge on the launch profile.
+# The process's own home is never recorded: its bridge writes ``os.environ`` itself.
+
+_SKIPPED_BRIDGE: dict[str, dict[str, str]] = {}  # home key -> {ENV_NAME: bridged text}
+
+
+class _ShadowLoad:
+    __slots__ = ("aborted", "failed", "home", "values")
+
+    def __init__(self, home: str) -> None:
+        self.home = home
+        self.values: dict[str, str] = {}
+        self.failed = False  # a hook/discovery failure: publish writes, retract nothing (as the bridge does)
+        self.aborted = False  # the load fell back to an env-only config: publish nothing
+
+
+_SHADOW_LOAD: contextvars.ContextVar[Optional[_ShadowLoad]] = contextvars.ContextVar("_SHADOW_LOAD", default=None)
+
+
+def _home_key(home: Any = None) -> Optional[str]:
+    """*home*'s key (default: the active home), or None for the process's own home."""
+    from hermes_constants import get_hermes_home, get_routing_process_hermes_home, hermes_home_key
+    key = hermes_home_key(get_hermes_home() if home is None else home)
+    return None if key == hermes_home_key(get_routing_process_hermes_home()) else key
+
+
+@contextlib.contextmanager
+def skipped_bridge_load(home: Any = None) -> Iterator[None]:
+    """Record one skipped-bridge load of *home* and publish it as that home's shadow when it completes.
+    A nested load joins the outer one; a load that raises keeps the last good shadow."""
+    if _SHADOW_LOAD.get() is not None:
+        yield
+        return
+    key = _home_key(home)
+    if key is None:
+        yield
+        return
+    load = _ShadowLoad(key)
+    token = _SHADOW_LOAD.set(load)
+    try:
+        yield
+    finally:
+        _SHADOW_LOAD.reset(token)
+    if load.aborted:
+        return
+    with YAML_ENV_LOCK:
+        values = {**_SKIPPED_BRIDGE.get(key, {}), **load.values} if load.failed else load.values
+        _SKIPPED_BRIDGE[key] = values
+
+
+def record_skipped_bridge(name: str, value: Any, *, fallback: bool = False) -> None:
+    """``set_env``'s skipped write of *value* to *name*. ``fallback`` keeps an earlier write this load,
+    as the bridge's ``seen`` set does."""
+    load = _SHADOW_LOAD.get()
+    if load is None or value is None or (fallback and name in load.values):
+        return
+    load.values[name] = bridged_text(value)
+
+
+def mark_skipped_bridge_load(*, aborted: bool) -> None:
+    """The bridge's ``cancel_yaml_env_refresh`` (``aborted=False``) / ``abort_yaml_env_refresh``."""
+    load = _SHADOW_LOAD.get()
+    if load is not None:
+        load.failed = True
+        load.aborted = load.aborted or aborted
+
+
+def skipped_bridge_value(name: str) -> Optional[str]:
+    """What the active home's YAML bridge would have exported to *name* (None: nothing, or the active
+    home is the process's own). During a load this is that load's own record."""
+    load = _SHADOW_LOAD.get()
+    key = _home_key()
+    if key is None:
+        return None
+    published = _SKIPPED_BRIDGE.get(key, {})
+    if load is None or load.home != key or load.aborted:
+        return published.get(name)  # an aborted load's writes were rolled back: the last good ones stand
+    if name in load.values or not load.failed:
+        return load.values.get(name)
+    return published.get(name)  # a partial load retracts nothing

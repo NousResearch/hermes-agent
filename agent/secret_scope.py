@@ -245,8 +245,9 @@ def _environ_or(name: str, default: Optional[str]) -> Optional[str]:
 def get_secret(name: str, default: Optional[str] = None) -> Optional[str]:
     """Resolve a credential by env-var name, honoring the active profile scope.
 
-    Global vars always read ``os.environ``. With a scope installed, a miss returns
-    ``default`` under multiplexing (never another profile's ``os.environ`` value)
+    Global vars always read ``os.environ``. With a scope installed, a miss returns what the
+    profile's own config.yaml bridges to *name* (``gateway.bridged_env.skipped_bridge_value``), else
+    ``default``, under multiplexing (never another profile's ``os.environ`` value)
     but falls through to ``os.environ`` otherwise — single-profile deployments
     inject credentials via the process env (systemd, ``op run``), so the scope
     must stay a ``.env`` overlay, not a blindfold (otherwise cron 401s). With no
@@ -259,7 +260,13 @@ def get_secret(name: str, default: Optional[str] = None) -> Optional[str]:
         val = bound.mapping.get(name)
         if val is not None:
             return val
-        return default if serves_routed_profile() else _environ_or(name, default)
+        if not serves_routed_profile():
+            return _environ_or(name, default)
+        # A routed profile's YAML→env bridge never writes os.environ; what it would have exported
+        # stands in, as the bridged env does for the launch profile (its own .env still wins above).
+        from gateway.bridged_env import skipped_bridge_value
+        bridged = skipped_bridge_value(name)
+        return default if bridged is None else bridged
     if is_multiplex_active():
         launch_scope = _LAUNCH_BODY_SCOPE.get()
         if launch_scope is not None:

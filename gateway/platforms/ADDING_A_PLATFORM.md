@@ -30,9 +30,11 @@ status display, gateway setup, and more.
   growing core `gateway/config.py` boilerplate per platform.  Declare a
   `(yaml_key, ENV_VAR, kind)` table and return
   `_shared.apply_yaml_bridge(platform_cfg, TABLE)`: it writes env only when
-  unset (env > YAML), never under a multiplexed secondary profile's scope,
-  and returns the same values for `extra` (read `extra` first in the adapter
-  via `_shared.extra_or_secret`).  Called during `load_gateway_config()`
+  unset (env > YAML), never under a multiplexed secondary profile's scope
+  (there it records the value for that profile instead: its scope-aware env
+  reads return it after the profile's own `.env`), and returns the same
+  values for `extra` (read `extra` first in the adapter via
+  `_shared.extra_or_secret`).  Called during `load_gateway_config()`
   after the generic shared-key loop and before `_apply_env_overrides()`.
 - `is_connected: (config) -> bool` — for env-only platforms use
   `_shared.env_is_connected("YOUR_TOKEN_VAR", ...)` instead of a hand-rolled

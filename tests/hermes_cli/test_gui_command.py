@@ -397,8 +397,12 @@ def _make_signable_app(desktop_dir: Path) -> Path:
 
     native_dir = app / "Contents" / "Resources" / "app.asar.unpacked" / "node_modules" / "pty"
     native_dir.mkdir(parents=True)
-    (native_dir / "pty.node").write_text("", encoding="utf-8")
-    (app / "Contents" / "Frameworks" / "chrome_crashpad_handler").write_text("", encoding="utf-8")
+    macho_64_le = b"\xcf\xfa\xed\xfe\x07\x00\x00\x01" + b"\x00" * 16
+    (native_dir / "pty.node").write_bytes(macho_64_le)
+    (app / "Contents" / "Frameworks" / "chrome_crashpad_handler").write_bytes(macho_64_le)
+    helpers = framework / "Versions" / "A" / "Helpers"
+    helpers.mkdir(parents=True)
+    (helpers / "app_shim_loader").write_bytes(macho_64_le)
     return app
 
 
@@ -432,6 +436,89 @@ def test_desktop_macos_local_codesign_signs_native_binaries(tmp_path, monkeypatc
     signed = [c[-1] for c in calls if c[:3] == ["/usr/bin/codesign", "--force", "--sign"]]
     assert str(app / "Contents" / "Resources" / "app.asar.unpacked" / "node_modules" / "pty" / "pty.node") in signed
     assert str(app / "Contents" / "Frameworks" / "chrome_crashpad_handler") in signed
+    assert str(
+        app / "Contents" / "Frameworks" / "Electron Framework.framework" / "Versions" / "A" / "Helpers" / "app_shim_loader"
+    ) in signed
+
+
+def test_desktop_macos_local_codesign_detects_macho_by_magic(tmp_path, monkeypatch):
+    """Step 1 signs every standalone Mach-O binary by magic header and skips non-Mach-O / symlinks."""
+    desktop_dir = tmp_path / "apps" / "desktop"
+    app = _make_signable_app(desktop_dir)
+    helpers = app / "Contents" / "Frameworks" / "Electron Framework.framework" / "Versions" / "A" / "Helpers"
+    expected = []
+    for name, header in (
+        ("thin_32_be", b"\xfe\xed\xfa\xce\x00\x00\x00\x00"),
+        ("thin_32_le", b"\xce\xfa\xed\xfe\x00\x00\x00\x00"),
+        ("thin_64_be", b"\xfe\xed\xfa\xcf\x00\x00\x00\x00"),
+        ("thin_64_le", b"\xcf\xfa\xed\xfe\x07\x00\x00\x01"),
+        ("fat_32_be", b"\xca\xfe\xba\xbe\x00\x00\x00\x02"),
+        ("fat_32_le", b"\xbe\xba\xfe\xca\x02\x00\x00\x00"),
+        ("fat_64_be", b"\xca\xfe\xba\xbf\x00\x00\x00\x02"),
+        ("fat_64_le", b"\xbf\xba\xfe\xca\x02\x00\x00\x00"),
+    ):
+        fp = helpers / name
+        fp.write_bytes(header)
+        expected.append(fp)
+
+    skipped = []
+    for name, data in (
+        ("Helper.class", b"\xca\xfe\xba\xbe\x00\x00\x00\x3d"),  # Java class file (major 61)
+        ("linux_helper", b"\x7fELF\x02\x01\x01\x00"),
+        ("script", b"#!/bin/sh\necho hi\n"),
+        ("tiny", b"\xcf\xfa"),
+        ("empty.dylib", b""),
+    ):
+        fp = helpers / name
+        fp.write_bytes(data)
+        skipped.append(fp)
+
+    nested_helper_bin = app / "Contents" / "Frameworks" / "Hermes Helper.app" / "Contents" / "MacOS" / "Hermes Helper"
+    nested_helper_bin.parent.mkdir(parents=True)
+    nested_helper_bin.write_bytes(b"\xcf\xfa\xed\xfe\x07\x00\x00\x01")
+    skipped.append(nested_helper_bin)
+
+    symlink_bin = helpers / "shim_link"
+    symlink_bin.symlink_to(helpers / "app_shim_loader")
+    skipped.append(symlink_bin)
+
+    calls = _collect_codesign_calls(monkeypatch)
+    assert main_desktop._desktop_macos_local_codesign(app, desktop_dir=desktop_dir) is True
+
+    signed = {c[-1] for c in calls if c[:3] == ["/usr/bin/codesign", "--force", "--sign"]}
+    for fp in expected:
+        assert str(fp) in signed, f"expected Mach-O file to be signed: {fp}"
+    for fp in skipped:
+        assert str(fp) not in signed, f"expected non-standalone/non-Mach-O file to be skipped: {fp}"
+
+
+def test_desktop_macos_local_codesign_surfaces_codesign_stderr(tmp_path, monkeypatch):
+    """Signing and verification failures include codesign stderr in the raised exception."""
+    desktop_dir = tmp_path / "apps" / "desktop"
+    app = _make_signable_app(desktop_dir)
+    monkeypatch.setattr(
+        cli_main.shutil, "which", lambda name: "/usr/bin/codesign" if name == "codesign" else None
+    )
+
+    def fail_framework(cmd, **kwargs):
+        if str(cmd[-1]).endswith("Electron Framework.framework"):
+            return subprocess.CompletedProcess(
+                cmd, 1, stdout="", stderr="code object is not signed at all\nIn subcomponent: app_shim_loader\n"
+            )
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(cli_main.subprocess, "run", fail_framework)
+    with pytest.raises(RuntimeError, match=r"(?s)code object is not signed at all.*app_shim_loader"):
+        main_desktop._desktop_macos_local_codesign(app, desktop_dir=desktop_dir)
+
+    def fail_verify(cmd, **kwargs):
+        if "--verify" in cmd:
+            return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="invalid signature (code or signature have been modified)")
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(cli_main.subprocess, "run", fail_verify)
+    with pytest.raises(RuntimeError, match="invalid signature"):
+        main_desktop._desktop_macos_local_codesign(app, desktop_dir=desktop_dir)
 
 
 def test_desktop_macos_local_codesign_preserves_framework_entitlements(tmp_path, monkeypatch):

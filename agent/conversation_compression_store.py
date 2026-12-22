@@ -227,15 +227,11 @@ def _adopted_head(adopted: list, verbatim_tail: Optional[list], parent_session_i
     if not (cut := min(at[u] for uids in named for u in uids)):
         return adopted
     owned = {c.get("id") for row in verbatim_tail for c in row.get("tool_calls") or () if isinstance(c, dict)}
-    # Project only through the last kept constituent: a user row appended later would merge into a trailing kept
-    # user row on replay and make the kept rows look edited. Later rows are projected on their own; a receipt among
-    # them for a kept call changes what the kept rows replay as (its UNKNOWN notice), so it keeps the parent whole.
+    # Compare the held snapshot before adding late rows. A late user turn would otherwise merge
+    # into the unanswered prompt; a receipt would replace its call's projected UNKNOWN notice.
     last = max(at[u] for uids in named for u in uids) + 1
-    if any(row.get("role") == "tool" and row.get("tool_call_id") in owned for row in adopted[last:]):
-        return adopted
-    projected, later = copy.deepcopy(adopted[cut:last]), copy.deepcopy(adopted[last:])
-    for rows in (projected, later):
-        repair_message_sequence(None, rows, store_read=True)
+    projected = copy.deepcopy(adopted[cut:last])
+    repair_message_sequence(None, projected, store_read=True)
 
     def _views(rows: list) -> list:
         return [(row, view) for row in rows if (view := _replay_view(row, owned)) is not None]
@@ -255,6 +251,15 @@ def _adopted_head(adopted: list, verbatim_tail: Optional[list], parent_session_i
     verbatim_tail.live_media = {
         _row_identity(saved): copy.deepcopy(live["content"])
         for (live, _), (saved, _) in zip(held, stored) if not isinstance(live.get("content"), (str, type(None)))}
+    # Resolve a contiguous receipt run together with its calls. The ordinary replay code owns
+    # alias matching, occurrence IDs and result ordering; repairing the run alone loses receipts.
+    from session_rules.recovery import tool_run_end, without_projected_orphans
+    end = tool_run_end(adopted, last)
+    if end != last:
+        projected = [*without_projected_orphans(projected), *copy.deepcopy(adopted[last:end])]
+        repair_message_sequence(None, projected, store_read=True)
+    later = copy.deepcopy(adopted[end:])
+    repair_message_sequence(None, later, store_read=True)
     verbatim_tail[:] = [*projected, *later]
     verbatim_tail.adopted_parent = parent_session_id
     return adopted[:cut]

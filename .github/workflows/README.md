@@ -33,6 +33,7 @@ pull_request / push main
  │                             ├─ remote-backends.yml, bootstrap-installer.yml, docs-site-checks.yml
  │                             ├─ e2e-desktop-core.yml (full: release/dispatch; deflake: PRs touching core specs)
  │                             ├─ e2e-desktop-update.yml (release/dispatch only)
+ │                             ├─ desktop-perf.yml (release/dispatch only; advisory, not in all-checks-pass)
  │                             ├─ repo-guards.yml (one job: every cheap guard as a lane-gated step)
  │                             └─ all-checks-pass  ← the ONLY required branch-protection check
  │                                                   (+ the CI timing report steps)
@@ -243,6 +244,7 @@ Then a gate step in `ci.yaml` rewrites the result:
 | `docker_meta` | Dockerfiles and Docker scripts |
 | `docker`, `nix` | slow lanes, read by `docker.yml` and `nix.yml` (not by `ci.yaml`) |
 | `e2e`, `e2e_upgrade`, `e2e_desktop_core`, `e2e_desktop_update` | computed, then forced off except on release or dispatch |
+| `e2e_desktop_perf` | not from the diff: set by `detect` itself: on for a release run or a dispatch, off otherwise |
 | `desktop_core_deflake`, `desktop_core_deflake_specs` | PR-only: 1–6 added, modified or renamed `apps/desktop/e2e/core/*.spec.ts` files and fewer than 300 changed files overall. Off on push, dispatch and release. |
 
 A cross-language fixture (`_SHARED_FIXTURE_CONSUMERS`) also turns on the lanes
@@ -275,6 +277,7 @@ of every suite that reads it.
 | ↳ `Desktop core E2E (Linux, 1/10 … 10/10)` | | `e2e_desktop_core` (release or dispatch; one shard for a direct dispatch with selected specs) | PRs and pushes |
 | ↳ `Desktop core E2E deflake (Linux)` | | `desktop_core_deflake` (PRs adding, modifying or renaming 1–6 `apps/desktop/e2e/core/*.spec.ts` files; `--repeat-each=5 --retries=0`) | PRs with no eligible specs, more than 6 specs or 300+ changed files; pushes, dispatches and releases |
 | Desktop update E2E | `e2e-desktop-update.yml` | `e2e_desktop_update` (release or dispatch) | PRs and pushes |
+| Desktop perf (advisory) | `desktop-perf.yml` | `e2e_desktop_perf` (release or dispatch). Never required: not in `all-checks-pass`, and its job is `continue-on-error`, so a regression shows red without failing the release's `ci` result. Compares the commit under test with the previous canary/stable tag on the same VM; table in the step summary, JSON + Markdown in the `desktop-perf-<sha>` artifact | PRs and pushes |
 | Docs Site | `docs-site-checks.yml` | `site` | no site change |
 | Repository guards | `repo-guards.yml` (one job) | **always** | never |
 | ↳ No committed infographics / profile archives / case collisions / large blobs / lazy_deps imports / stale icons (steps) | | always | never |
@@ -857,6 +860,7 @@ gh workflow run windows-install-update-e2e.yml --ref <branch> -f strict_acceptan
 | `desktop-bundled-release.yml` | Desktop Bundled Release | dispatch, call | stable; commit/channel builds (dispatch) |
 | `desktop-bundle-smoke.yml` | Desktop bundle smoke | dispatch, call | desktop-bundled-release |
 | `desktop-deps-warm.yml` | Desktop dependency cache warm | cron 6 h, main (paths), dispatch | none |
+| `desktop-perf.yml` | Desktop perf | dispatch, call | ci |
 | `docker-preview.yml` | Docker preview image | issue_comment (created) | none |
 | `docker.yml` | Docker Build, Test, and Publish | PR, main, call | stable |
 | `docs-search-monitor.yml` | Docs Search Monitor | cron 6 h, workflow_run(Deploy Site, Deploy Docs (Vercel)), dispatch | none |

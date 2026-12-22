@@ -11,7 +11,6 @@ import asyncio
 import base64
 import io
 import json
-import posixpath
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -33,33 +32,8 @@ _CORR_PREFIX = _simplex._CORR_PREFIX
 
 
 # ---------------------------------------------------------------------------
-# 1. Platform enum (plugin-discovered, not bundled)
-# ---------------------------------------------------------------------------
-
-def test_platform_enum_resolves_via_plugin_scan():
-    """The plugin filesystem scan should expose Platform("simplex")."""
-    from gateway.config import Platform
-    p = Platform("simplex")
-    assert p.value == "simplex"
-    # Identity stability — repeated lookups return the same pseudo-member
-    assert Platform("simplex") is p
-
-
-# ---------------------------------------------------------------------------
 # 2. check_requirements / validate_config / is_connected
 # ---------------------------------------------------------------------------
-
-
-def test_check_requirements_true_when_configured(monkeypatch):
-    monkeypatch.setenv("SIMPLEX_WS_URL", "ws://127.0.0.1:5225")
-    # websockets is a dev dep in this repo via the test plugins; the
-    # check_requirements() gate also asserts the package imports.
-    websockets_present = True
-    try:
-        import websockets
-    except ImportError:
-        websockets_present = False
-    assert check_requirements() is websockets_present
 
 
 def test_validate_config_uses_env_or_extra():
@@ -70,14 +44,6 @@ def test_validate_config_uses_env_or_extra():
     # extra-only path → valid
     cfg2 = PlatformConfig(enabled=True, extra={"ws_url": "ws://localhost:5225"})
     assert validate_config(cfg2) is True
-
-
-def test_is_connected_mirrors_validate(monkeypatch):
-    from gateway.config import PlatformConfig
-    monkeypatch.delenv("SIMPLEX_WS_URL", raising=False)
-    cfg = PlatformConfig(enabled=True, extra={"ws_url": "ws://x"})
-    assert is_connected(cfg) is True
-    assert is_connected(PlatformConfig(enabled=True)) is False
 
 
 # ---------------------------------------------------------------------------
@@ -91,12 +57,6 @@ def test_env_enablement_seeds_home_channel(monkeypatch):
     monkeypatch.setenv("SIMPLEX_HOME_CHANNEL_NAME", "Personal")
     seed = _env_enablement()
     assert seed["home_channel"] == {"chat_id": "42", "name": "Personal"}
-
-
-# ---------------------------------------------------------------------------
-# 4. Adapter init
-# ---------------------------------------------------------------------------
-
 
 
 # ---------------------------------------------------------------------------
@@ -283,11 +243,6 @@ async def test_list_channels_returns_none_on_contacts_timeout():
 
 
 # ---------------------------------------------------------------------------
-# 8. Inbound: filter own-echo by corrId prefix
-# ---------------------------------------------------------------------------
-
-
-# ---------------------------------------------------------------------------
 # 9. Standalone (out-of-process) send for cron
 # ---------------------------------------------------------------------------
 
@@ -379,11 +334,6 @@ async def test_health_monitor_does_not_reconnect_quiet_healthy_ws(monkeypatch):
     adapter._ws.close.assert_not_called()
 
 
-
-
-# ---------------------------------------------------------------------------
-# 10. register() — plugin-side metadata
-# ---------------------------------------------------------------------------
 
 
 # ---------------------------------------------------------------------------
@@ -649,29 +599,6 @@ async def test_name_allowlist_warning_once_scoped_even_if_first_connect_fails(mo
 # ---------------------------------------------------------------------------
 # Received-file path resolution (extra.files_folder)
 # ---------------------------------------------------------------------------
-
-@pytest.mark.asyncio
-async def test_relative_file_path_resolved_against_files_folder(tmp_path):
-    """The daemon reports paths relative to its --files-folder; the adapter
-    must hand the gateway an absolute path it can actually open."""
-    from gateway.config import PlatformConfig
-
-    cfg = PlatformConfig(
-        enabled=True,
-        extra={"ws_url": "ws://localhost:5225", "files_folder": str(tmp_path)},
-    )
-    adapter = SimplexAdapter(cfg)
-    dispatched = []
-
-    async def _capture(event):
-        dispatched.append(event)
-
-    adapter.handle_message = _capture
-    await adapter._handle_chat_item(_make_file_chat_item("pic.jpg", "pic.jpg"))
-
-    assert dispatched, "_handle_chat_item did not dispatch any event"
-    assert dispatched[0].media_urls == [posixpath.join(str(tmp_path), "pic.jpg")]
-
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(

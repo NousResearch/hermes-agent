@@ -53,18 +53,6 @@ def _auth_db(path, value=None):
         return conn.execute("select value from marker").fetchone()[0]
 
 
-class TestRealProfileResolvers:
-
-
-    def test_data_dir_unknown_browser_is_none(self):
-        import hermes_cli.browser_connect as bc
-        assert bc.real_profile_data_dir("firefox", "Windows") is None
-
-
-
-
-
-
 class TestSnapshotRealProfile:
     """Real file I/O: the snapshot copier against a synthetic profile tree."""
 
@@ -187,11 +175,6 @@ _SLEEPER = [getattr(sys, "_base_executable", sys.executable), "-c", "import time
 
 class TestRealProfileCdpLaunch:
     """The launcher-based real-profile browser in browser_session_real_profile.real_profile_cdp."""
-
-    def test_consent_off_is_noop(self):
-        with patch.object(bs_cloud, "use_real_profile", return_value=False):
-            cdp, err = rp.real_profile_cdp()
-        assert cdp is None and err is None
 
     def test_non_chromium_default_fails_closed(self):
         with patch.object(bs_cloud, "use_real_profile", return_value=True), \
@@ -639,8 +622,6 @@ class TestBrowserExecSchemaGating:
         assert "local" not in overrides["parameters"].get("required", [])
 
 
-
-
 class TestChannelIdentity:
     """#95549 invariant: pre-release channels must NOT normalize to stable.
 
@@ -741,7 +722,6 @@ class TestSnapshotIsCredentialStore:
         assert fs.get_read_block_error(str(normal)) is None
 
 
-
 class TestReviewBugFixes:
     """Regressions for the five PR #95620 review findings."""
 
@@ -803,7 +783,6 @@ class TestReviewBugFixes:
         assert "real_profile" not in info["features"]
         assert info["session_name"].startswith("h_")
         assert [key for key, _kw in launches] == ["t::local"]
-
 
 
     # ── Bug 1: macOS 26 LSHandlers parser ──

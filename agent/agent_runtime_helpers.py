@@ -17,6 +17,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from hermes_cli.runtime_provider_missing_key import NO_KEY_PLACEHOLDER
+from agent.served_model import install_llm_response_hook
 from hermes_cli.timeouts import get_provider_request_timeout
 from hermes_cli.auth_xai import apply_xai_grok_proxy_headers
 from agent.message_sanitization import _FULL_ARGS_LOG_BOUND, coerce_tool_name
@@ -1038,15 +1039,8 @@ def extract_reasoning(agent, assistant_message) -> Optional[str]:
     # Fall back to reasoning embedded in content only when no structured field was found.
     content = getattr(assistant_message, "content", None)
     if not parts and isinstance(content, list):
-        # DeepSeek V4 Pro returns typed content blocks ({"type": "thinking", ...}); dropping them
-        # makes the next turn fail with HTTP 400 "thinking must be passed back".
-        # Refs #21944.
-        for block in content:
-            if isinstance(block, dict) and block.get("type") == "thinking":
-                # Non-strict OpenAI-compatible backends (Mistral via custom provider)
-                # deliver the thinking value as a JSON array, not a string (#106006);
-                # flatten first so .strip() never sees a list.
-                _add(flatten_message_text(block.get("thinking") or block.get("text") or "", sep="").strip())
+        from agent.reasoning_carriers import typed_block_reasoning
+        return typed_block_reasoning(content, include_signed=True) or None
     if not parts and isinstance(content, str) and content:
         for pattern in _INLINE_REASONING_PATTERNS:
             for block in pattern.findall(content):
@@ -1481,12 +1475,6 @@ def create_openai_client(agent, client_kwargs: dict, *, reason: str, shared: boo
     from agent.ssl_verify import resolve_httpx_verify
     # Treat client_kwargs as read-only: callers pass agent._client_kwargs, and in-place mutation
     # leaks into later requests (a torn-down httpx transport got reused).
-    # Callers pass agent._client_kwargs (or shallow copies of it) in; any in-place mutation leaks back into
-    # the stored dict and is reused on subsequent requests. #10933 hit this by injecting an httpx.Client
-    # transport that was torn down after the first request, so the next request wrapped a closed transport
-    # and raised "Cannot send a request, as the client has been closed" on every retry. The revert resolved
-    # that specific path; this copy locks the contract so future transport/keepalive work can't reintroduce
-    # the same class of bug.
     client_kwargs = dict(client_kwargs)
     if client_kwargs.get("base_url"):
         client_kwargs["base_url"] = _to_openai_base_url(client_kwargs["base_url"])
@@ -1530,7 +1518,7 @@ def create_openai_client(agent, client_kwargs: dict, *, reason: str, shared: boo
             "%s client created from provider profile (%s, shared=%s) %s",
             agent.provider, reason, shared, agent._client_log_context(),
         )
-        return provider_client
+        return install_llm_response_hook(provider_client)
     # TCP keepalives so dead provider connections are detected (~60s) instead of hanging in
     # CLOSE-WAIT. Injected into the local copy only, so each client gets its own httpx.Client;
     # pinned by tests/agent/test_create_openai_client_reuse.py. What IS shared across those per-client wrappers is the
@@ -1578,7 +1566,7 @@ def create_openai_client(agent, client_kwargs: dict, *, reason: str, shared: boo
     from agent.served_model import install_served_model_capture
     install_served_model_capture(agent, client)
     _ra().logger.info("OpenAI client created (%s, shared=%s) %s", reason, shared, agent._client_log_context())
-    return client
+    return install_llm_response_hook(client)
 
 
 def _apply_switched_provider_request_overrides(agent, new_provider):
@@ -2051,15 +2039,15 @@ def invoke_tool(agent, function_name: str, function_args: dict, effective_task_i
                 disabled_toolsets=getattr(agent, "disabled_toolsets", None),
                 tool_request_middleware_trace=list(_tool_middleware_trace),
             )
-            if skip_tool_execution_middleware:
-                dispatch_kwargs["skip_tool_execution_middleware"] = True
+            # This path is already inside the execution wrapper or its caller explicitly skipped it.
+            dispatch_kwargs["skip_tool_execution_middleware"] = True
             from tools import calls as call_path
             return call_path.handle_function_call(function_name, next_args, effective_task_id, **dispatch_kwargs)
-    from hermes_cli.middleware import run_tool_execution_middleware
+    from hermes_cli.middleware import run_checked_tool_execution
     with enforcing(approved):
         if skip_tool_execution_middleware:
             return _execute(function_args)
-        return run_tool_execution_middleware(function_name, function_args, lambda next_args: _execute(
+        return run_checked_tool_execution(function_name, function_args, lambda next_args: _execute(
             next_args if isinstance(next_args, dict) else function_args), original_args=function_args, **hook_ids)
 
 
@@ -3127,9 +3115,7 @@ def apply_pending_steer_to_tool_results(agent, messages: list, num_tool_msgs: in
     tail = range(len(messages) - 1, max(len(messages) - num_tool_msgs - 1, -1), -1)
     target = next((messages[j] for j in tail if isinstance(messages[j], dict) and messages[j].get("role") == "tool"), None)
     if target is None:
-        # No tool result in this batch (e.g. all skipped by interrupt);
-        # requeue so the fallback path delivers it as a normal next-turn
-        # user message (which persists like any other user turn).
+        # Without a tool result, the next turn must still deliver the steer.
         _requeue_pending_steer(agent, steer_text)
         return
     messages.append(spoken_steer_row(agent, steer_text))
@@ -3137,6 +3123,8 @@ def apply_pending_steer_to_tool_results(agent, messages: list, num_tool_msgs: in
         "Delivered /steer to agent after tool batch (%d chars) as new user message: %s", len(steer_text),
         steer_text[:120] + ("..." if len(steer_text) > 120 else ""),
     )
+    from agent.interrupt_control import notify_steer_drained
+    notify_steer_drained(agent, steer_text, "after_tools")
 
 
 def _shutdown_socket(sock: Any) -> None:

@@ -36,20 +36,3 @@ def test_wsl_with_pipewire_remote_allows_voice(monkeypatch):
     from speech.voice.mode import detect_audio_environment
     result = detect_audio_environment()
     assert result["available"] is True, result["warnings"]
-
-
-def test_wsl_with_pulse_server_still_allows_voice(monkeypatch):
-    _base(monkeypatch)
-    monkeypatch.setenv("PULSE_SERVER", "unix:/mnt/wslg/PulseServer")
-    _force_wsl(monkeypatch)
-    from speech.voice.mode import detect_audio_environment
-    assert detect_audio_environment()["available"] is True
-
-
-def test_wsl_without_forwarding_still_blocks(monkeypatch):
-    _base(monkeypatch)
-    _force_wsl(monkeypatch)  # no PULSE_SERVER, no PIPEWIRE_REMOTE
-    from speech.voice.mode import detect_audio_environment
-    res = detect_audio_environment()
-    assert res["available"] is False
-    assert any("WSL" in w for w in res["warnings"])

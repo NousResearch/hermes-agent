@@ -22,6 +22,7 @@ from pathlib import Path
 from agent.runtime_cwd import process_cwd
 from agent.runtime_scope import bind_state, scope_for_profile
 from agent.secret_scope import current_secret_scope, current_secret_scope_home
+from agent.terminal_env_provider import HostLaunch
 from agent.turn_lineage import mark_turn_child_env
 from hermes_constants import get_hermes_home_override, get_process_hermes_home
 from hermes_constants_scratch import subtree_touched_since, written_since
@@ -1425,8 +1426,8 @@ def _foreground_scope_argv(args: list[str], run_env: dict) -> "tuple[list[str], 
     # Random, not a counter: a scope leaked past a restart must not collide with a later
     # gateway that reuses the same PID ("Unit ... already exists").
     suffix = f"{os.getpid()}-{uuid.uuid4().hex[:8]}"
-    # Own cgroup only, no worker MemoryMax: a foreground build may legitimately need
-    # more than the background cap; the isolation alone protects the gateway.
+    # Own cgroup, no worker MemoryMax. When the whole host runs out of memory the cgroup alone
+    # does not protect the gateway; the raised OOM score the builder adds does (#170213).
     scoped = systemd_scope._build_systemd_scope_argv(inner, unit_suffix=suffix, prefix=_FOREGROUND_SCOPE_PREFIX,
                                                      memory_max=False)
     if scoped == inner:
@@ -1625,6 +1626,9 @@ class LocalEnvironment(BaseEnvironment):
         and read a different file. On Windows ``_resolve_safe_cwd`` also normalises ``/c/...``."""
         return _resolve_safe_cwd(self.cwd)
 
+    def _launch_prefix(self, launch: HostLaunch) -> tuple[str, ...]:
+        return ()
+
     def _run_bash(self, cmd_string: str, *, login: bool = False, timeout: int = 120,
                   stdin_data: str | None = None) -> subprocess.Popen:
         bash = _find_bash()
@@ -1658,7 +1662,9 @@ class LocalEnvironment(BaseEnvironment):
             # Leave some headroom and count the complete script, including login init.
             if _IS_WINDOWS and len(cmd_string) > 8_000:
                 command_file, cmd_string = _stage_bash_command(cmd_string, self.get_temp_dir())
-            args = [bash, *(["-l"] if login else []), "-c", cmd_string]
+            spawn_cwd = self._spawn_cwd()
+            launch = HostLaunch(spawn_cwd, "login" if login else "command", secret_fd >= 0)
+            args = [*self._launch_prefix(launch), bash, *(["-l"] if login else []), "-c", cmd_string]
             # Not spawn_owned: an awaited command needs no spawn-ledger entry; own_process_groups below hands
             # its group to the owner-death supervisor and _wait_for_process releases it.
             # Foreground parity with the background scope: an OOM/limit breach inside the
@@ -1670,7 +1676,7 @@ class LocalEnvironment(BaseEnvironment):
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                 stdin=subprocess.PIPE if stdin_data is not None else subprocess.DEVNULL,
                 # detached-spawn: ok — owned via own_process_groups right below
-                start_new_session=True, cwd=self._spawn_cwd(),
+                start_new_session=True, cwd=spawn_cwd,
                 pass_fds=tuple(fd for fd in (secret_fd, source_fd, restore_fd) if fd >= 0),
                 creationflags=windows_hide_flags() if _IS_WINDOWS else 0)
         except BaseException:  # a ValueError/KeyboardInterrupt from Popen strands the file too
@@ -1728,9 +1734,11 @@ class LocalEnvironment(BaseEnvironment):
         its group die with Hermes however Hermes dies (``spawn_owned``), stdin/stdout as byte pipes.
         ``_stop_long_lived`` kills the group and releases it."""
         from hermes_cli.process_identity import spawn_owned
+        cwd = self.cwd
+        prefix = self._launch_prefix(HostLaunch(cwd, "service", False))
         proc = spawn_owned(  # windows-footgun: ok — argv list, no shell; group kill gated on _IS_WINDOWS
-            list(argv), purpose="long-lived environment process",
-            env=_make_run_env({**self.env, **(child_env or {})}), cwd=self.cwd,
+            [*prefix, *argv], purpose="long-lived environment process",
+            env=_make_run_env({**self.env, **(child_env or {})}), cwd=cwd,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             **({"creationflags": windows_hide_flags()} if _IS_WINDOWS else {}))
         if not _IS_WINDOWS:

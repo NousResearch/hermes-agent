@@ -142,6 +142,24 @@ describe('the settled row mark', () => {
     expect(idleMark(container).childElementCount).toBe(0)
   })
 
+  it('selects a compressed chat through a previous tip only on its own connection', () => {
+    const row = makeCwdSession('/www/app', {
+      _lineage_ids: ['root', 'previous', 'current'],
+      _lineage_root_id: 'root',
+      connection_id: 'local',
+      id: 'current',
+      profile: 'default',
+      title: 'Current chat'
+    })
+    const other = { ...row, connection_id: 'other', id: 'other-tip', title: 'Other machine' }
+    $sessions.set([row, other])
+    const { container } = mount([row, other], 'previous')
+    const selected = container.querySelectorAll('.portal-session-row[aria-current="page"]')
+
+    expect(selected).toHaveLength(1)
+    expect(selected[0].textContent).toContain('Current chat')
+  })
+
   it('colors a row whose color was picked under its durable lineage id', () => {
     // The row menu writes `sessionPinId(row)`, which is the lineage ROOT once
     // auto-compression has rotated the live id. The paint must resolve through
@@ -325,22 +343,22 @@ describe('active running indicators (HADESK-284)', () => {
 
     expect(bgRow.querySelector('.arc-border.arc-row')).toBeNull()
     expect(bgRow.querySelector('.portal-row-mark[data-state="background"] [data-glyph="orbit"]')).not.toBeNull()
-    expect(bgRow.querySelector('[data-slot="session-meta"]')?.textContent).toBe('Running')
+    expect(bgRow.querySelector('[data-slot="session-meta"]')?.textContent).toBe('Working')
 
     // A running row's accessible name repeats its status label; a waiting one says what every
     // status dot says.
     expect(within(waitRow).getByRole('button', { name: 'Waiting chat, Needs your input' })).toBeTruthy()
-    expect(within(bgRow).getByRole('button', { name: 'Background job chat, Running' })).toBeTruthy()
+    expect(within(bgRow).getByRole('button', { name: 'Background job chat, Working' })).toBeTruthy()
 
     act(() => setInterfaceMode('advanced'))
     expect(waitRow.querySelector('.portal-type-new, .portal-type-cur')?.textContent?.replace(/\u00A0/g, ' ')).toBe(
       'Needs input'
     )
     expect(bgRow.querySelector('.portal-type-new, .portal-type-cur')?.textContent?.replace(/\u00A0/g, ' ')).toBe(
-      'Background job'
+      'Working'
     )
     expect(within(waitRow).getByRole('button', { name: 'Waiting chat, Needs your input' })).toBeTruthy()
-    expect(within(bgRow).getByRole('button', { name: 'Background job chat, Background job' })).toBeTruthy()
+    expect(within(bgRow).getByRole('button', { name: 'Background job chat, Working' })).toBeTruthy()
   })
 
   it('names a delegating row by the count its status label shows', () => {
@@ -463,6 +481,11 @@ describe('active running indicators (HADESK-284)', () => {
       act(() => vi.advanceTimersByTime(400))
       expect(screen.queryByRole('tooltip')).toBeNull()
 
+      // The popover covers the row's overflow tooltip, so a truncated title rides along in it.
+      const delegatedTitle = delegatedRow.querySelector<HTMLElement>('[data-slot="session-title"]')!
+      Object.defineProperty(delegatedTitle, 'scrollWidth', { configurable: true, value: 400 })
+      Object.defineProperty(delegatedTitle, 'clientWidth', { configurable: true, value: 120 })
+
       // Delegated working chat opens after the ~280ms hover delay in Simple mode.
       fireEvent.mouseEnter(delegatedRow)
       act(() => vi.advanceTimersByTime(100))
@@ -471,6 +494,7 @@ describe('active running indicators (HADESK-284)', () => {
 
       const popover = screen.getByRole('tooltip')
       expect(popover.textContent).toContain('Writing reply · 1 task running')
+      expect(popover.querySelector('.portal-subagent-popover-title')?.textContent).toBe('Refactor auth middleware')
       expect(popover.textContent).toContain('Checking contrast on 14 screens')
       expect(popover.textContent).toContain('Done item')
       expect(popover.textContent).not.toContain('contrast-audit')
@@ -491,7 +515,7 @@ describe('active running indicators (HADESK-284)', () => {
       expect(screen.queryByRole('tooltip')).toBeNull()
 
       // Keyboard focus opens with zero delay and sets aria-describedby.
-      const rowButton = within(delegatedRow).getByRole('button', { name: 'Refactor auth middleware, Working' })
+      const rowButton = within(delegatedRow).getByRole('button', { name: 'Refactor auth middleware, 1 subagent' })
       fireEvent.focus(rowButton)
       const focusedPopover = screen.getByRole('tooltip')
       expect(rowButton.getAttribute('aria-describedby')).toBe(focusedPopover.id)
@@ -584,7 +608,7 @@ describe('active running indicators (HADESK-284)', () => {
           el.textContent?.includes(`Chat ${id}`)
         )!
 
-        return { row, rowButton: within(row).getByRole('button', { name: `Chat ${id}, Working` }) }
+        return { row, rowButton: within(row).getByRole('button', { name: new RegExp(`^Chat ${id}, \\d+ running$`) }) }
       }
 
       return { controls, rowOf }

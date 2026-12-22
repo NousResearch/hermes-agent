@@ -14,12 +14,14 @@ from typing import Any
 
 from agent.message_metadata import MERGED_TURN_PREFIX
 from gateway.message_timestamps import strip_leading_message_timestamps
+from session_rules.turns import HOOK_WAKE_PREFIX
 from tools.todo_tool import TODO_INJECTION_FOOTER, TODO_INJECTION_HEADER
 
 _SYNTHETIC_USER_PREFIXES = (
     "[System: Your previous response was truncated", "[System: The previous response was cut off",
     "[System: Your previous tool call",
     "[IMPORTANT: Background process ",
+    HOOK_WAKE_PREFIX,
 )
 
 
@@ -120,6 +122,18 @@ def _strip_stale_todo_snapshot_from_row(message: dict) -> Any:
     ):
         return _join_kept_text(_strip_snapshot_text(prefix), content[len(prefix):])
     return _strip_stale_todo_snapshot(content)
+
+
+def without_merged_todo_snapshot(message: dict) -> dict:
+    """Read the human text around a closed snapshot joined to a later turn, without changing replay."""
+    content, prefix = message.get("content"), message.get(MERGED_TURN_PREFIX)
+    if not (isinstance(prefix, str) and isinstance(content, str) and content.startswith(prefix + "\n\n")
+            and (prefix.startswith(TODO_INJECTION_HEADER + "\n") or "\n\n" + TODO_INJECTION_HEADER + "\n" in prefix)
+            and _TODO_FOOTER_LINE.search(prefix)):
+        return message
+    view = {**message, "content": _strip_snapshot_text(content)}
+    view.pop("_todo_snapshot_synthetic", None)
+    return view
 
 
 def strip_stale_todo_snapshot_from_merge_prefix(message: dict) -> None:

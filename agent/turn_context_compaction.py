@@ -110,7 +110,9 @@ def _refund_api_call(agent: Any, api_call_count: int) -> int:
     # compression again on the same transcript with the wait budget already spent.
     api_call_count -= 1
     agent._api_call_count = api_call_count
-    agent.iteration_budget.refund()
+    # begin_iteration counted a grace call without charging the iteration budget.
+    if getattr(agent, "_current_call_is_grace", False) is not True:
+        agent.iteration_budget.refund()
     return api_call_count
 
 
@@ -119,7 +121,9 @@ def _reanchor(agent: Any, messages: list[Any], user_message: Any) -> int:
     api_content stamp, injection site and persist-override row hit the same dict."""
     from agent.turn_context import reanchor_current_turn_user_idx
 
-    idx = reanchor_current_turn_user_idx(messages, user_message)
+    # The staged uid is immutable: a projection without it (a context engine that rebuilt the rows) leaves the
+    # turn unproven (-1), so no override lands; build_api_messages still sends the turn's context on the wire.
+    idx = reanchor_current_turn_user_idx(messages, user_message, agent._current_turn_message_uid)
     agent._persist_user_message_idx = idx
     return idx
 

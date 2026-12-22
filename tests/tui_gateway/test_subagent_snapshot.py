@@ -150,6 +150,18 @@ def test_live_tail_and_steer_share_exact_owner_and_end_with_child(runtime):
 
 
 
+def test_interrupt_rechecks_owner_after_claim_lookup(runtime, monkeypatch):
+    server, owner, _, call = runtime
+
+    def rotate(parent, sid):
+        server._sessions["ui-owner"] = {**owner}
+        return True
+
+    monkeypatch.setattr("agent.subagents.auto_resume.stop_unregistered_continue", rotate)
+    reply = call("subagent.interrupt", subagent_id="pending")
+    assert "error" in reply
+
+
 def test_interrupt_requires_exact_live_owner_but_direct_helper_stays_legacy(runtime):
     from agent.subagents.child_run import _register_child
     from agent.subagents.registry import interrupt_subagent, _unregister_subagent

@@ -28,16 +28,26 @@ import threading
 import types
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional
+
+if TYPE_CHECKING:
+    from cron.execution_identity import CronExecution
+    from hermes_cli.plugin_events import PluginInventory, SubagentEvent
 
 from hermes_cli.plugin_host_wire import (
     Channel, HostCallableReleased, Opaque, PROTOCOL_VERSION, PluginHostUnsupported, bind_serving_request,
-    declared_member, decode, describe_signature, encode, is_async_callable, restore_arguments, serving_request,
+    declared_member, declared_return, decode, describe_signature, encode, is_async_callable, restore, restore_arguments,
+    serving_request,
 )
+from hermes_cli.skill_catalog.provider import SkillCatalogProvider
+from hermes_cli.skill_catalog.validation import CatalogError
 
 logger = logging.getLogger("hermes_cli.plugin_host_child")
 
 _ENTRY_POINTS_GROUP = "hermes_agent.plugins"
+
+# A timed-out parent stops waiting, not the callback running in this process.
+_catalog_calls = threading.BoundedSemaphore(4)
 
 # The plugin whose code this request runs (its ``plugin_key``) and the load it runs in: bound per incoming
 # request, so it follows that code onto the host loop's tasks; a thread the plugin starts itself has none.
@@ -132,6 +142,25 @@ class RemotePluginContext:
         with self._runtime._lock:
             if self._runtime.loads.get(self._plugin_key) == self._load:
                 self._runtime.unload_callbacks.setdefault(self._plugin_key, []).append(callback)
+
+    def current_cron_execution(self) -> CronExecution | None:
+        from cron.execution_identity import CronExecution
+        return restore(self._runtime.ctx_call(self._plugin_key, self._load, "current_cron_execution"), CronExecution)
+
+    def inventory(self) -> PluginInventory:
+        from hermes_cli.plugin_events import PluginInventory
+        value = self._runtime.ctx_call(self._plugin_key, self._load, "inventory")
+        if value is None:
+            raise RuntimeError("The plugin is no longer loaded")
+        return restore(value, PluginInventory)
+
+    def register_subagent_observer(self, callback: Callable[[SubagentEvent], None]) -> None:
+        from hermes_cli.plugin_events import SubagentEvent
+
+        def receive(event: object) -> None:
+            callback(restore(event, SubagentEvent))
+
+        self._runtime.ctx_call(self._plugin_key, self._load, "register_subagent_observer", receive)
 
     def cron_delivery_platforms(self, job_id: Optional[str] = None) -> Optional[tuple[str, ...]]:
         result = self._runtime.ctx_call(self._plugin_key, self._load, "cron_delivery_platforms", job_id)
@@ -245,13 +274,39 @@ class HostRuntime:
 
     def ctx_call(self, plugin_key: str, load: Optional[int], method: str, /, *args: Any, **kwargs: Any) -> Any:
         from hermes_cli.plugin_isolation import HOST_OBJECT_BASES
+        if method == "register_skill_catalog":
+            from hermes_cli.skill_catalog.identity import describe
+            provider, = args
+            args = ({"catalog_descriptor": describe(provider).to_wire(), "object_ref": provider},)
         return self._send_call("ctx", plugin_key, {"load": load, "method": method, "args": args, "kwargs": kwargs},
                                allow_objects=method in HOST_OBJECT_BASES)
 
     def facade_call(self, plugin_key: str, facade: str, method: str, *args: Any, _probe: bool = False,
                     **kwargs: Any) -> Any:
-        return self._send_call("facade", plugin_key, {"facade": facade, "method": method, "probe": _probe,
-                                                      "args": args, "kwargs": kwargs}, allow_objects=False)
+        payload = {"facade": facade, "method": method, "probe": _probe, "args": args, "kwargs": kwargs}
+        if facade != "media" or _probe:
+            return self._send_call("facade", plugin_key, payload, allow_objects=False)
+        from hermes_cli.plugin_media import PluginMedia
+
+        refs: list[int] = []
+
+        def receiver(value: object) -> dict[str, object] | None:
+            if not callable(value):
+                return None
+            if is_async_callable(value):
+                raise TypeError("Expected a synchronous receiver")
+            refs.append(self._remember(plugin_key, value))
+            return {"__callable__": refs[-1]}
+
+        try:
+            result = self.channel.call("facade", {**payload, "plugin": plugin_key,
+                                                  "args": encode(list(args), receiver), "kwargs": encode(kwargs, receiver)})
+            return restore(decode(result, self.resolve_from_parent), declared_return(PluginMedia, method))
+        finally:
+            with self._lock:
+                for ref in refs:
+                    self.refs.pop(ref, None)
+                    self.owners.pop(ref, None)
 
     def session_event(self, plugin_id: str, session_id: str, event: str, payload: dict) -> Any:
         """``emit_plugin_session_event`` in the gateway process, which holds the sessions, sent as the
@@ -452,9 +507,8 @@ class HostRuntime:
         module = importlib.util.module_from_spec(spec)
         sys.modules[module_name] = module
         spec.loader.exec_module(module)
-        router = getattr(module, "router", None)
-        if router is None:
-            raise AttributeError(f"dashboard api {api_path.name} has no 'router'")
+        from hermes_cli.plugin_events import dashboard_router
+        router = dashboard_router(module, str(params["plugin"]))
         app = FastAPI()
         app.include_router(router)
         return app
@@ -503,7 +557,14 @@ class HostRuntime:
         base = _provider_base(obj)
         if base is not None:  # the ABC's annotations say what Hermes passed (``home_path: Path``)
             args, kwargs = restore_arguments(declared_member(base, method), args, kwargs)
-        return self._encode_result(self.owners.get(ref, ""), self._run(getattr(obj, method)(*args, **kwargs)))
+        catalog = issubclass(type(obj), SkillCatalogProvider)
+        if catalog and not _catalog_calls.acquire(blocking=False):
+            return encode(CatalogError("busy", "Catalog providers are busy. Try again later.").payload)
+        try:
+            return self._encode_result(self.owners.get(ref, ""), self._run(getattr(obj, method)(*args, **kwargs)))
+        finally:
+            if catalog:
+                _catalog_calls.release()
 
     def op_obj_getattr(self, params: dict[str, Any]) -> Any:
         obj = self.refs.get(int(params["ref"]))

@@ -1,16 +1,16 @@
-import { JsonRpcGatewayError } from '@hermes/shared'
-import type { GatewayEventName } from '@hermes/shared'
+import { type GatewayEventName, JsonRpcGatewayError } from '@hermes/shared'
 import { act, cleanup, render, waitFor } from '@testing-library/react'
 import type { MutableRefObject } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { USER_STOP } from '@/api/pending-stops'
 import { getLatestSessionMessages, getSession } from '@/hermes'
 import { en } from '@/i18n/en'
 import { textPart } from '@/lib/chat-messages'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { $compactingSessions, setSessionCompacting } from '@/store/compaction'
 import { $composerAttachments, $composerDraft, type ComposerAttachment, setComposerDraft } from '@/store/composer'
-import { $queuedPromptsBySession, getQueuedPrompts } from '@/store/composer-queue'
+import { $queuedPromptsBySession, getQueuedPrompts, reconcileOwnerQueueHold } from '@/store/composer-queue'
 import { $confirmRequest, settleConfirm } from '@/store/confirm'
 import { requestGatewayForAgent } from '@/store/gateway'
 import { $goalsBySession, setSessionGoal } from '@/store/goals'
@@ -392,7 +392,7 @@ describe('Stop and shared-owner execution', () => {
     send('message.start')
     expect(handle!.state().busy).toBe(true)
     await handle!.cancelRun()
-    expect(requestGateway).toHaveBeenCalledWith('session.interrupt', { session_id: RUNTIME_SESSION_ID })
+    expect(requestGateway).toHaveBeenCalledWith('session.interrupt', { session_id: RUNTIME_SESSION_ID, [USER_STOP]: true })
     send('message.start')
     send('message.delta', 1, 4, { text: 'stopped tail' })
     expect(handle!.state()).toMatchObject({ interrupted: true, busy: false })
@@ -523,11 +523,11 @@ describe('usePromptActions /stop', () => {
     await actRender(
       <Harness onReady={h => (handle = h)} refreshSessions={async () => undefined} requestGateway={requestGateway} />
     )
-
+    reconcileOwnerQueueHold('rt-target-session', false)
     await handle!.submitText('/stop', { sessionId: 'rt-target-session' })
 
     expect(calls).toEqual([
-      { method: 'session.interrupt', params: { session_id: 'rt-target-session' } },
+      { method: 'session.interrupt', params: { session_id: 'rt-target-session', hold_queue: false } },
       { method: 'process.stop', params: { session_id: 'rt-target-session' } }
     ])
     expect(requestGateway).not.toHaveBeenCalledWith('slash.exec', expect.anything())
@@ -5089,7 +5089,7 @@ describe('usePromptActions cancelRun', () => {
     await handle!.cancelRun()
 
     expect($compactingSessions.get()[RUNTIME_SESSION_ID]).toBeUndefined()
-    expect(requestGateway).toHaveBeenCalledWith('session.interrupt', { session_id: RUNTIME_SESSION_ID })
+    expect(requestGateway).toHaveBeenCalledWith('session.interrupt', { session_id: RUNTIME_SESSION_ID, [USER_STOP]: true })
   })
 })
 

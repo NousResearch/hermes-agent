@@ -35,6 +35,7 @@ Hermes has several distinct pluggable interfaces — some use Python `register_*
 | **Gateway event hooks** (fire on startup, session events, commands) | [Event Hooks](../../user-guide/features/hooks.md#gateway-event-hooks) — drop `HOOK.yaml` + `handler.py` into `~/.hermes/hooks/<name>/` |
 | **Shell hooks** (run a shell command on events) | [Shell Hooks](../../user-guide/features/hooks.md#shell-hooks) — declare under `hooks:` in `config.yaml` |
 | **Additional skill sources** (custom GitHub repos, private skill indexes) | [Skills](../../user-guide/features/skills.md) — `hermes skills tap add <repo>` · [Publishing a tap](../../user-guide/features/skills.md#publishing-a-custom-skill-tap) |
+| A **plugin-served skill catalog** with provider-owned review and installation | [Skill catalog providers](../skill-catalog-provider.md), experimental `ctx.register_skill_catalog` |
 | A first-class **core** inference provider (not a plugin) | [Adding Providers](../adding-providers.md) |
 
 See the full [Pluggable interfaces table](../../user-guide/features/plugins.md#pluggable-interfaces--where-to-go-for-each) for a consolidated view of every extension surface including config-driven (TTS, STT, MCP, shell hooks) and drop-in directory (gateway hooks) styles.
@@ -1167,6 +1168,62 @@ def register(ctx):
 - `ctx.get_config()` / `ctx.set_config()` access only this plugin's settings namespace; `ctx.state` stores plugin-owned runtime data under the active agent.
 - If this function crashes, the plugin is disabled but Hermes continues fine
 
+### Inspect a profile and follow delegated work
+
+`ctx.inventory()` returns a frozen `PluginInventory` with two tuples. `plugins` lists discovered
+plugins by registry key, including disabled ones. `tools` lists registered tools by name, with
+their toolset and description. This includes global tools and this profile's registrations,
+not a session's temporary tools. The inventory does not run availability checks or grant
+permission to call a tool. Use `ctx.dispatch_tool()` for a call.
+
+`ctx.register_subagent_observer()` delivers a `SubagentEvent` when Hermes announces a child
+and when it reports the result. The event contains IDs and the role, not the goal, summary
+or tool arguments. A stop also carries the status and elapsed milliseconds. Hermes removes
+both subscriptions on unload. The callback is synchronous and its return value is ignored.
+
+```python
+from hermes_cli.plugin_events import SubagentEvent
+
+
+def register(ctx):
+    def observe(event: SubagentEvent) -> None:
+        if event.phase == "stop":
+            ctx.state.set("last_status", event.status)
+
+    ctx.register_subagent_observer(observe)
+```
+
+`ctx.current_cron_execution()` returns the same frozen `CronExecution` in both isolation
+modes. Outside the firing profile, after the run, or in delegated work it returns `None`.
+
+### Use speech and media from a plugin
+
+`ctx.media` runs in the profile that owns the plugin, even under `plugins.isolation: host`.
+Hermes selects the provider and resolves credentials. Calls from a different profile fail
+rather than borrowing its credentials. The records returned by the service are immutable.
+
+```python
+def repeat_recording(ctx, path: str) -> tuple[str, ...]:
+    if not ctx.media.settings().transcription_enabled:
+        return ()
+    transcript = ctx.media.transcribe(path)
+    return ctx.media.synthesize(transcript.text).paths
+```
+
+- `settings()` reports the transcription provider and language, synthesis provider and voice,
+  and the wake phrase and eligible surfaces. It never opens a microphone.
+- `transcribe(path, model=...)` uses the configured speech recognizer. `transcribe_local(path)`
+  only tries installed local recognizers. Neither overrides disabled transcription.
+- `synthesize(text)` returns the provider, all output paths and whether the files can be sent
+  as voice messages. `stream_pcm(text, receive)` calls `receive(chunk, sample_rate)` with mono
+  signed 16-bit little-endian audio. Return `False` to stop. If the method returns `False`,
+  no audio was delivered. The plugin decides whether to request file synthesis instead.
+- `cache("image", url)` and `cache("video", url)` store generated media under the profile
+  cache with the same URL, redirect and size checks as the native providers.
+- `accepts_images()` checks the current model route. `await ctx.media.native_image(source, question)`
+  returns text, an image data URL and a summary for that route. A refused route never triggers
+  an auxiliary model call.
+
 **`dispatch_tool` example — a slash command that runs a tool:**
 
 ```python
@@ -1495,6 +1552,10 @@ skill_view("my-workflow")              # → built-in version (unchanged)
 :::tip[Legacy pattern]
 The old `shutil.copy2` pattern (copying a skill into `~/.hermes/skills/`) still works but creates name collision risk with built-in skills. Prefer `ctx.register_skill()` for new plugins.
 :::
+
+### Serve a skill catalog (experimental)
+
+For valid JSON, requests with a provider identifier and requests to the review or confirm endpoints return HTTP 413 when the body exceeds 256 KiB, even if no provider is registered. Ordinary Hub identifiers keep the stock request handling and size limits.
 
 ### Read the skill catalog
 
@@ -1938,6 +1999,7 @@ Each hook is documented in full on the **[Event Hooks reference](../../user-guid
 | `pre_api_request` | Before each raw provider API request (several per turn when the model calls tools) | `session_id: str, model: str, provider: str, base_url: str, api_mode: str, api_call_count: int, message_count: int, tool_count: int, approx_input_tokens: int, max_tokens: int, request: dict` | ignored |
 | `post_api_request` | After each raw provider API request returns | `pre_api_request` fields plus `api_duration: float, finish_reason: str, response_model: str \| None, usage: dict, response: dict, assistant_content_chars: int, assistant_tool_call_count: int` | ignored |
 | `api_request_error` | A provider API call raised | correlation fields plus `status_code: int \| None, retry_count: int \| None, max_retries: int \| None, retryable: bool \| None, reason: str \| None, error: dict, request: dict` | ignored |
+| `llm_http_response` | Model HTTP response headers arrive, before SDK parsing or body consumption | `status_code: int, get_header: Callable[[str], str \| None]` | ignored |
 | `pre_auxiliary_call` | Before each provider attempt of an auxiliary LLM call (titling, compression, MoA, vision, approval, ...); not a `pre_api_request` | `aux_task: str` plus the `pre_api_request` fields (`session_id`/`task_id`/`turn_id` are the parent turn's or empty, `api_request_id: str`, `retry_count: int`, `streaming: bool`, `request: dict`) | ignored |
 | `post_auxiliary_call` | After that attempt returns or raises | `pre_auxiliary_call` fields plus `api_duration: float, finish_reason, response_model, usage: dict \| None, response: dict \| None, error: str \| None, error_type: str \| None` | ignored |
 | [`on_session_start`](../../user-guide/features/hooks.md#on_session_start) | New session created (first turn only) | `session_id: str, model: str, platform: str` | ignored |
@@ -1961,6 +2023,17 @@ The kanban lifecycle hooks fire **after** the board DB change commits, so a call
 
 The **API request hooks** are observers for the raw provider request, one level below the per-turn `pre_llm_call` / `post_llm_call` pair: a single turn that calls tools makes several API requests, and these hooks fire around each one. They exist for observability plugins (tracing, cost accounting, latency dashboards). The `request` and `response` kwargs are sanitized, size-capped JSON views of the provider payload (sensitive keys redacted, long strings truncated, SDK objects normalized), and `usage` is a plain token-summary dict. Every payload carries the correlation fields `turn_id`, `api_request_id`, `task_id`, `session_id`, and `api_call_count`, so a plugin can stitch requests, tool calls, and turns together. `api_request_error` fires when a provider call raises and adds `status_code`, `retry_count` / `max_retries`, `retryable`, `reason`, and an `error` dict with `type` and `message`.
 
+`llm_http_response` is an in-process Python observer for primary OpenAI-compatible and Anthropic
+clients and HTTPX-backed auxiliary clients. Register it with `ctx.register_hook`; shell hooks and
+`plugins.isolation: host` are not supported. It runs in the active model-call context, including
+error responses and each HTTP retry, before streaming starts. Call `get_header(name)` only during
+the callback; it returns a single value or `None` for missing, repeated or oversized values
+(header names up to 128 ASCII characters, values up to 4096 characters). No header collection,
+body, URL or client is supplied. Callbacks must be synchronous, short and nonblocking; results are ignored and
+exceptions do not change the HTTP result. Capture selected identifiers, not credentials. A
+response receipt does not establish successful body delivery. Non-HTTP clients and arbitrary
+tool subprocess requests do not emit this hook.
+
 ### Where each hook fires [#hook-fire-sites]
 
 Every name in `hermes_cli.plugins.VALID_HOOKS` has at least one core fire site. This table names the function that fires each one, so you can read the exact call and payload. Paths are relative to the repository root. When you add a hook, add its row here in the same change.
@@ -1982,6 +2055,7 @@ Every name in `hermes_cli.plugins.VALID_HOOKS` has at least one core fire site. 
 | `pre_api_request` | `agent/turn_api_request.py` `_fire_pre_api_request_hook` |
 | `post_api_request` | `agent/turn_response_intake.py` `_fire_post_api_request_hook` |
 | `api_request_error` | `agent/api_request_hooks.py` `ApiRequestHooksMixin._invoke_api_request_error_hook` |
+| `llm_http_response` | `agent/served_model.py` `_notify_response` / `_anotify_response` |
 | `pre_auxiliary_call` / `post_auxiliary_call` | `agent/auxiliary_hooks.py` `_AuxCallHooks.pre` / `_AuxCallHooks.post` |
 | `transform_api_error_classification` | `hermes_cli/plugins.py` `get_plugin_error_classification`, called from `agent/error_classifier.py` `_plugin_verdict` |
 | `on_session_start` | `agent/conversation_loop.py` `_restore_or_build_system_prompt` |
@@ -2619,6 +2693,23 @@ from hermes_cli.config_effective import load_root_config
 callback_url = cfg_get(load_root_config(), "myplugin", "callback_url", default="")
 ```
 
+### Hold new work while Hermes is paused
+
+`hermes pause` (or `/pause`) holds new work until `hermes resume`: cron, Kanban, `/loop` and new gateway turns stop starting it, and work already running is left alone. A plugin that starts agent work on its own, from a webhook, a poller or a platform event outside the normal message path, checks `agent.estop.check_paused(component, logger)` before it starts. It returns `True` while the pause is on, for the agent's own home or the root home. It logs one line to `logger` the first time `component` (a short name for your plugin's trigger) sees the pause, and logs again only after a call with that `component` has seen Hermes unpaused. Nothing is cached, so call it per event rather than once at startup.
+
+```python
+import logging
+
+from agent.estop import check_paused
+
+logger = logging.getLogger(__name__)
+
+def on_comment_event(event):
+    if check_paused("myplugin-comments", logger):
+        return  # paused: drop it, or keep it and retry after `hermes resume`
+    start_agent_turn(event)
+```
+
 ### Schedule a job once and read where cron delivers it
 
 `cron.plugin_api` is for plugin code that works with cron jobs directly, including code with no `ctx` (a dashboard route, a standalone process). Its functions call the code cron itself runs.
@@ -2726,7 +2817,7 @@ def register(ctx):
 **Runtime behavior:**
 
 - The handler is queued at plugin-load time and wired into the adapter's `slack_bolt.AsyncApp` when the Slack platform connects.
-- Each callback is wrapped defensively: if your handler raises, the gateway logs the error and best-effort-acks the click so Slack stops retrying.
+- Each callback is wrapped: a click from a user the gateway's allowlist does not admit (the same check as the built-in approval buttons) is acked and never reaches your handler; if your handler raises, the gateway logs the error and best-effort-acks the click so Slack stops retrying.
 - Standard slack_bolt rules apply — `await ack()` within 3 seconds, then do longer work.
 - For multi-workspace deployments the handler fires for clicks from any connected workspace; use `body["team"]["id"]` if you need to scope behaviour.
 

@@ -12,6 +12,7 @@ import os
 import re
 import shutil
 import subprocess
+import time
 from contextlib import suppress
 from copy import copy as _shallow_copy
 from typing import Any, Dict, List, Optional
@@ -32,6 +33,7 @@ from agent.errors import EmptyStreamError, RedirectRefusedError
 from agent.tool_history_as_text import tool_history_for_request
 
 from hermes_cli.version_info import get_version_info
+from agent.served_model import install_llm_response_hook
 
 
 # ``import anthropic`` is deliberately NOT at module top: the SDK costs ~220 ms of imports and
@@ -103,7 +105,10 @@ _NO_XHIGH_CLAUDE_SUBSTRINGS = ("claude-opus-4-6", "claude-opus-4.6", "claude-son
 # Adaptive families where thinking is mandatory: ``thinking: {"type": "disabled"}`` answers HTTP
 # 400 (Portal flags them ``reasoning.mandatory``). The failure is asymmetric — a missing entry
 # 400s the turn, a spurious one only leaves thinking on — so when in doubt, add the family.
-_MANDATORY_THINKING_CLAUDE_SUBSTRINGS = ("claude-fable", "claude-mythos", "claude-opus-5-5", "claude-opus-5.5")
+_MANDATORY_THINKING_CLAUDE_SUBSTRINGS = (
+    "claude-fable", "claude-mythos", "claude-opus-5-5", "claude-opus-5.5",
+    "claude-opus-5-6", "claude-opus-5.6", "claude-sonnet-5-6", "claude-sonnet-5.6",
+)
 # Families whose documented "off" is ``thinking: {"type": "between_tools"}`` (no up-front thinking,
 # short notes between tool calls): ``disabled`` 400s there with a message pointing at it.
 _BETWEEN_TOOLS_OFF_CLAUDE_SUBSTRINGS = ("claude-sonnet-5-5", "claude-sonnet-5.5")
@@ -533,9 +538,10 @@ def _new_sdk_client(sdk, kwargs: dict[str, Any], headers: dict[str, str], route:
     merged.update(_custom_provider_extra_headers(route or kwargs.get("base_url"), *identity, kwargs.get("api_key") or kwargs.get("auth_token")))
     if merged:
         kwargs["default_headers"] = merged
+    client = install_llm_response_hook(sdk.Anthropic(**kwargs))
     if "http_client" in kwargs:  # the caller's transport (Entra bearer) keeps its own redirect policy
-        return sdk.Anthropic(**kwargs)
-    return _refuse_cross_origin_redirects(sdk.Anthropic(**kwargs))
+        return client
+    return _refuse_cross_origin_redirects(client)
 
 
 def _custom_provider_extra_headers(base_url, provider=None, requested_provider=None, api_key=None) -> dict[str, str]:
@@ -659,7 +665,7 @@ def _pin_bedrock_auth(client: Any, auth: dict[str, Any], sdk_copy: Any) -> Any:
         return _pin_bedrock_auth(_refuse_cross_origin_redirects(sdk_copy(template, **overrides)), auth, sdk_copy)
 
     client.copy = client.with_options = copy
-    return client
+    return install_llm_response_hook(client)
 
 
 def _normalize_to_mcp_wire(name: str) -> str:
@@ -876,8 +882,86 @@ def buffer_anthropic_tool_input(api_kwargs: dict[str, Any], base_url: str | None
         tool["eager_input_streaming"] = False
 
 
+_POST_STOP_EOF_DRAIN_SECONDS = 0.05
+
+
+def _raw_stream_conn_and_releaser(inner: Any) -> tuple[Any, Any]:
+    """Return ``(httpcore_conn, stream_with_close)`` for a sync httpx/httpcore stream, if present.
+    ``stream_with_close`` is the outermost httpcore stream whose ``close()`` returns the connection
+    to the pool."""
+    obj = getattr(getattr(inner, "response", None), "stream", None)
+    releaser = None
+    for _ in range(6):
+        if obj is None:
+            return None, None
+        if releaser is None and getattr(obj, "_pool", None) is not None and callable(getattr(obj, "close", None)):
+            releaser = obj
+        conn = getattr(obj, "_connection", None)
+        if conn is not None:
+            return conn, releaser or obj
+        nxt = None
+        for attr in ("_httpcore_stream", "_stream"):
+            candidate = getattr(obj, attr, None)
+            if candidate is not None and candidate is not obj:
+                nxt = candidate
+                break
+        obj = nxt
+    return None, None
+
+
+def _drain_eof_briefly(inner: Any, iterator: Any) -> None:
+    """Finish reading a compliant HTTP/1.1 server's trailing EOF/zero-chunk so httpx returns the
+    socket to the keep-alive pool, enforcing a hard ~50 ms total deadline across every underlying
+    read so a proxy that withholds the terminating chunk (or sends heartbeats) never stalls.
+    Skipped for HTTP/2 or non-h11 transports so multiplexed streams are never affected."""
+    conn, releaser = _raw_stream_conn_and_releaser(inner)
+    h11_state = getattr(conn, "_h11_state", None)
+    net = getattr(conn, "_network_stream", None)
+    orig_read = getattr(net, "read", None)
+    if h11_state is None or net is None or not callable(orig_read):
+        return
+    deadline = time.monotonic() + _POST_STOP_EOF_DRAIN_SECONDS
+
+    def _restore() -> None:
+        if net.read is _bounded_read:
+            net.read = orig_read
+
+    def _bounded_read(max_bytes: int, timeout: float | None = None) -> bytes:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            _restore()
+            raise TimeoutError("post-message_stop EOF drain deadline expired")
+        bounded = remaining if timeout is None else min(timeout, remaining)
+        return orig_read(max_bytes, timeout=bounded)
+
+    # Restore net.read BEFORE httpcore's stream close() releases the connection back to the pool,
+    # even if a buffered zero-chunk finishes without calling _bounded_read.
+    orig_close = getattr(releaser, "close", None) if releaser is not None else None
+    if callable(orig_close):
+        def _close_then_release() -> None:
+            _restore()
+            releaser.close = orig_close
+            orig_close()
+        releaser.close = _close_then_release
+
+    net.read = _bounded_read
+    try:
+        for _ in iterator:
+            if time.monotonic() >= deadline:
+                break
+    except Exception:
+        logger.debug("Anthropic stream held open after message_stop; closing without waiting for EOF", exc_info=True)
+    finally:
+        _restore()
+        if callable(orig_close) and getattr(releaser, "close", None) is not orig_close:
+            releaser.close = orig_close
+
+
 class _UsageNormalizingStream:
-    """Raw SSE iterator proxy that fills ``usage: null`` before the SDK accumulates it (#60683)."""
+    """Raw SSE iterator proxy that fills ``usage: null`` before the SDK accumulates it (#60683)
+    and ends promptly at ``message_stop``: the message is complete there, so an endpoint that
+    holds the body open cannot stall a finished reply until a read/stale timeout fires, while a
+    brief EOF drain preserves HTTP keep-alive reuse for compliant servers."""
 
     def __init__(self, inner):
         self._inner = inner
@@ -889,7 +973,8 @@ class _UsageNormalizingStream:
         # Lazy: the SDK import is deliberately kept off module import (see _anthropic_sdk).
         from anthropic.types import MessageDeltaUsage, Usage
         output_tokens = 0
-        for event in self._inner:
+        it = iter(self._inner)
+        for event in it:
             etype = getattr(event, "type", None)
             if etype == "message_start":
                 message = getattr(event, "message", None)
@@ -903,14 +988,18 @@ class _UsageNormalizingStream:
                 # message_start's count forward instead of clobbering it with 0.
                 event.usage = MessageDeltaUsage(output_tokens=output_tokens)
             yield event
+            if etype == "message_stop":
+                _drain_eof_briefly(self._inner, it)
+                return
 
 
 def normalize_stream_usage(message_stream: Any) -> Any:
-    """Patch ``usage: null`` on raw SSE events before the SDK accumulates them.
+    """Normalize ``usage: null`` events (#60683) and end promptly at ``message_stop``.
 
     Anthropic-compatible providers (MiniMax) send ``usage: null`` on message_start and/or
     message_delta; the SDK's accumulate_event() then dies on ``usage.output_tokens`` mid-
-    iteration (#60683). Wraps ``MessageStream._raw_stream`` in place; no-op for other shapes."""
+    iteration. Also ends iteration after ``message_stop`` with a brief EOF drain for keep-alive
+    reuse (see ``_UsageNormalizingStream``). Wraps ``MessageStream._raw_stream`` in place."""
     raw = getattr(message_stream, "_raw_stream", None)
     if raw is None or not hasattr(raw, "__iter__"):
         return message_stream

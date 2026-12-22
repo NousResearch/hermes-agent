@@ -1156,8 +1156,8 @@ describe('Portal sidebar', () => {
       ]
     })
     mount()
-    const alpha = screen.getByRole('group', { name: 'Alpha' })
-    const beta = screen.getByRole('group', { name: 'Beta' })
+    const alpha = window.document.querySelector<HTMLElement>('[data-slot="gateway-heading"][aria-label="Alpha"]')!
+    const beta = window.document.querySelector<HTMLElement>('[data-slot="gateway-heading"][aria-label="Beta"]')!
     expect(alpha.textContent).not.toContain('secret')
     expect(alpha.textContent).not.toContain('hidden')
     expect(alpha.getAttribute('aria-current')).toBe('true')
@@ -1372,11 +1372,11 @@ describe('Portal sidebar', () => {
     })
     mount()
 
-    const agent = screen.getByRole('group', { name: 'Hermes · Alpha' })
+    const agent = window.document.querySelector<HTMLElement>('[data-slot="agent-group"][aria-label="Alpha"]')!
     expect(within(agent).getByText('Served chat')).toBeTruthy()
-    expect(screen.getAllByRole('group', { name: / · Alpha$/ })).toHaveLength(1)
+    expect(window.document.querySelectorAll('[data-slot="agent-group"][aria-label="Alpha"]')).toHaveLength(1)
 
-    fireEvent.click(within(agent).getByRole('button', { name: 'Collapse: Hermes' }))
+    fireEvent.click(within(agent).getByRole('button', { name: 'Collapse: Alpha' }))
     expect($sidebarAgentExpanded.get()).toEqual({ [agentSidebarKey({ connectionId: 'alpha', profile: 'research' })]: false })
   })
 

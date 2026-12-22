@@ -33,7 +33,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from agent.replay_cleanup import _DANGLING_NOTICES
+from session_rules.recovery import DANGLING_NOTICES
 from gateway.config import GatewayConfig, HomeChannel, Platform
 from gateway.platforms.base import SendResult
 from gateway.platforms.event import MessageEvent, MessageType
@@ -396,23 +396,30 @@ class TestResumePendingSystemNote:
     # answers = stored results (read first, then write); named = calls the note must list;
     # shown = tool results the model-facing history keeps.
     @pytest.mark.parametrize(('case', 'answers', 'text', 'named', 'shown'), [
-        pytest.param('plain', 0, '', {'call_read', 'call_write'}, [], id='no-result'),
-        pytest.param('plain', 1, '', {'call_write'}, ['read data'], id='read-result-only'),
-        pytest.param('plain', 1, 'continue', {'call_write'}, ['read data'], id='read-result-only-user-text'),
+        pytest.param('plain', 0, '', {'call_read', 'call_write'}, [DANGLING_NOTICES[0]], id='no-result'),
+        pytest.param('started', 0, '', {'call_read', 'call_write'}, [DANGLING_NOTICES[0]], id='read-dispatch-recorded'),
+        # The replay's projected warning for the write is not its result, so the recorded dispatch stays named.
+        pytest.param('started_write', 1, '', {'call_write'}, ['read data', DANGLING_NOTICES[0]],
+                     id='write-dispatch-recorded-read-result-only'),
+        pytest.param('started_write', 2, '', set(), ['read data', 'saved'], id='write-dispatch-recorded-both-results'),
+        pytest.param('plain', 1, '', {'call_write'}, ['read data', DANGLING_NOTICES[0]], id='read-result-only'),
+        pytest.param('plain', 1, 'continue', {'call_write'}, ['read data', DANGLING_NOTICES[0]], id='read-result-only-user-text'),
         pytest.param('plain', 2, '', set(), ['read data', 'saved'], id='both-results'),
         pytest.param('cached', 1, '', set(), ['read data', 'saved'], id='newer-live-history-has-write'),
-        pytest.param('cached_dangling', 0, '', {'call_write'}, ['read data', _DANGLING_NOTICES[0]],
+        pytest.param('cached_dangling', 0, '', {'call_write'}, ['read data', DANGLING_NOTICES[0]],
                      id='newer-live-history-ends-in-unanswered-write'),
-        pytest.param('merged', 1, '', {'call_write'}, ['read data'], id='merged-request'),
-        pytest.param('observed', 1, '', {'call_write'}, ['read data'], id='observed-chatter-after-results'),
-        pytest.param('addressed', 1, '', set(), ['read data'], id='later-addressed-message'),
-        pytest.param('mismatched', 1, '', set(), ['read data'], id='last-user-mismatch'),
-        pytest.param('read_failure', 1, '', set(), ['read data'], id='evidence-read-fails'),
+        pytest.param('merged', 1, '', {'call_write'}, ['read data', DANGLING_NOTICES[0]], id='merged-request'),
+        pytest.param('observed', 1, '', {'call_write'}, ['read data', DANGLING_NOTICES[0]], id='observed-chatter-after-results'),
+        pytest.param('addressed', 1, '', set(), ['read data', DANGLING_NOTICES[0]], id='later-addressed-message'),
+        # A mismatched fresh read falls back to the snapshot, which now retains the unanswered
+        # write. Name that action, never the newer turn's call_late (late_addressed below).
+        pytest.param('mismatched', 1, '', {'call_write'}, ['read data', DANGLING_NOTICES[0]], id='last-user-mismatch'),
+        pytest.param('read_failure', 1, '', set(), ['read data', DANGLING_NOTICES[0]], id='evidence-read-fails'),
         pytest.param('split_calls', 2, '', set(), ['read data', 'saved'], id='one-call-per-assistant-row'),
-        pytest.param('chatter_between', 2, '', {'call_write'}, ['read data'], id='observed-chatter-between-results'),
-        pytest.param('reused_id', 0, '', {'call_write'}, ['read data'], id='reused-id-second-round-unanswered'),
-        pytest.param('late_chatter', 1, '', {'call_write'}, ['read data'], id='observed-chatter-after-initial-load'),
-        pytest.param('late_addressed', 1, '', set(), ['read data'], id='newer-addressed-call-then-chatter-after-load'),
+        pytest.param('chatter_between', 2, '', {'call_write'}, ['read data', DANGLING_NOTICES[0]], id='observed-chatter-between-results'),
+        pytest.param('reused_id', 0, '', {'call_write'}, ['read data', DANGLING_NOTICES[0]], id='reused-id-second-round-unanswered'),
+        pytest.param('late_chatter', 1, '', {'call_write'}, ['read data', DANGLING_NOTICES[0]], id='observed-chatter-after-initial-load'),
+        pytest.param('late_addressed', 1, '', {'call_write'}, ['read data', DANGLING_NOTICES[0]], id='newer-addressed-call-then-chatter-after-load'),
     ])
     def test_reopened_transcript_names_only_missing_results(self, tmp_path, caplog, case, answers, text, named, shown):
         from gateway.run_turn_runner import TurnRunner
@@ -438,6 +445,16 @@ class TestResumePendingSystemNote:
             calls = calls[1:]
         for row_calls in {'split_calls': [calls[:1], calls[1:]], 'cached_dangling': []}.get(case, [calls]):
             store.append_to_transcript(sid, {'role': 'assistant', 'content': '', 'tool_calls': row_calls})
+        started = {'started': 'call_read', 'started_write': 'call_write'}.get(case)
+        if started:
+            owner = store._persistence_for_session_id(sid)
+            request = store.load_transcript(sid, repair_alternation=False)[-1]
+            assert owner.coordination.try_acquire_turn_lease(session_id=sid, holder='turn', ttl_seconds=300.0)
+            assert owner.messages.record_tool_attempt(
+                sid, message_uid=request['message_uid'], call_id=started, call_uid=request['_tool_call_uids'][started],
+                attempt_uid='first', turn_lease_holder='turn',
+            )
+            owner.coordination.release_turn_lease(session_id=sid, holder='turn')
         results = [('call_read', 'read data'), ('call_write', 'saved')][:answers]
         for n, (call_id, result) in enumerate(results):
             if case == 'chatter_between' and n:
@@ -494,12 +511,61 @@ class TestResumePendingSystemNote:
                 assert (f'call id {call_id})' in ctx.message) == (call_id in named)
             assert ('write_file' in ctx.message and 'target.txt' in ctx.message) == ('call_write' in named)
             assert ctx.message.count('(call id ') == len(named)
+            for call_id in ('call_read', 'call_write'):
+                marked = f'call id {call_id}) — dispatch recorded' in ctx.message
+                assert marked == (call_id == started and call_id in named)
             assert ('outcome UNKNOWN' in ctx.message) == bool(named)
             assert ('could not be read back' in ctx.message) == (case == 'read_failure')
             assert [m['content'] for m in history if m['role'] == 'tool'] == shown
             assert persist == (text or ctx.message)
         finally:
             reopened.close_all_db_handles()
+
+    def test_unreadable_dispatch_evidence_still_names_the_call_and_is_logged(self, caplog):
+        """Evidence that could not be read leaves the call named as UNKNOWN, unmarked, and says so in the log."""
+        from types import SimpleNamespace
+        from gateway.run_resume_evidence import resume_evidence_history, unanswered_tool_calls_record
+
+        user = {'role': 'user', 'content': 'read it', 'message_uid': 'u1'}
+        request = {'role': 'assistant', 'content': '', 'message_uid': 'a1', '_tool_call_uids': {'call_read': 'cu1'},
+                   'tool_calls': [{'id': 'call_read', 'type': 'function', 'function': {'name': 'read_file', 'arguments': '{}'}}]}
+        store = MagicMock()
+        store.load_transcript.return_value = [user, request]
+        store.tool_attempt_counts.side_effect = OSError('disk I/O error')
+        ctx = SimpleNamespace(history=[user], session_id='s1')
+        with caplog.at_level(logging.WARNING, logger='gateway.run_resume_evidence'):
+            found = resume_evidence_history(store, SimpleNamespace(session_id='s1'), ctx, [user], separate_observed=False)
+        record = unanswered_tool_calls_record(found, [user])
+        assert 'call id call_read)' in record and 'dispatch recorded' not in record
+        assert any('dispatch evidence' in r.getMessage() for r in caplog.records)
+
+    def test_folded_list_tool_call_uids_preserve_dispatch_recorded_marker(self):
+        """Folded assistant rows map a repeated provider call id to a list of occurrence uids;
+        unanswered_tool_calls_record must resolve each occurrence via ordered_tool_call_uids."""
+        from gateway.run_resume_evidence import ResumeEvidence, unanswered_tool_calls_record
+
+        user = {'role': 'user', 'content': 'run both', 'message_uid': 'u1'}
+        request = {
+            'role': 'assistant', 'content': '', 'message_uid': 'a1',
+            '_tool_call_uids': {'call_0': ['cu1', 'cu2']},
+            'tool_calls': [
+                {'id': 'call_0', 'type': 'function', 'function': {'name': 'read_file', 'arguments': '{"path":"a"}'}},
+                {'id': 'call_0', 'type': 'function', 'function': {'name': 'write_file', 'arguments': '{"path":"b"}'}},
+            ],
+        }
+        record = unanswered_tool_calls_record(ResumeEvidence([user, request], dispatched=frozenset({'cu2'})), [user])
+        lines = [line for line in record.splitlines() if line.startswith('- ')]
+        assert len(lines) == 2
+        assert 'read_file' in lines[0] and 'dispatch recorded' not in lines[0]
+        assert 'write_file' in lines[1] and 'dispatch recorded; may have run, completion unconfirmed' in lines[1]
+
+    def test_dispatch_evidence_with_no_store_to_read_is_a_read_failure(self, tmp_path):
+        """No persistence behind the session must read as "could not read" (the note's WARNING path), never as
+        "nothing was recorded"."""
+        from gateway.session_transcript import TranscriptReadError
+        store = _make_store(tmp_path)
+        with patch.object(store, '_persistence_for_session_id', return_value=None), pytest.raises(TranscriptReadError):
+            store.tool_attempt_counts('s1', 'a1')
 
     def test_webhook_event_never_selects_ask_the_user(self):
         """A non-interactive adapter's event carries text too; nobody is there to answer."""
@@ -1600,4 +1666,3 @@ async def test_startup_boot_sends_still_run_when_they_finish_quickly(monkeypatch
     runner._send_restart_notification.assert_awaited_once()
     runner._claim_pending_obligations.assert_awaited_once()
     runner._redeliver_claimed_obligations.assert_awaited_once()
-

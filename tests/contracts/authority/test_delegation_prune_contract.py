@@ -1,5 +1,7 @@
-"""Delegation pruning protects routes for claimed children and outstanding reports from age and terminal-cap pruning;
-the pending cap still counts and deletes them."""
+"""Contract cases for ``prune_delegation_ledger`` keeping the report routes still protected.
+
+A unit's route is protected while one of its children's subagent records names it as its ``unit_id`` and is claimed, or is ``resumable`` or ``expired`` and owed its one report (``auto_promised`` set, no ``auto_gave_up``): the give-up failure is routed through that unit row, and a refused continue can restore the promise, so neither the retention delete nor the settled cap may remove it. No pending row is ever pruned: outstanding report promises are bounded at dispatch. The clock is pinned through ``time.time``.
+"""
 
 from __future__ import annotations
 
@@ -7,7 +9,6 @@ import pytest
 
 from persistence import DelegationId, SessionId
 from persistence.authority.coordination import (
-    DELEGATION_MAX_DURABLE_PENDING,
     DELEGATION_MAX_RETAINED_TERMINAL,
     DELEGATION_RETENTION_SECONDS,
 )
@@ -111,16 +112,20 @@ def test_terminal_cap_neither_counts_nor_deletes_kept_units(backend, scope_a, cl
     assert all(coord.get_delegation(delegation_id=did) is not None for did in kept)
 
 
-def test_pending_cap_is_not_narrowed_by_the_kept_units(backend, scope_a, clock):
+def test_prune_never_deletes_a_pending_promise(backend, scope_a, clock):
+    """54 finished, undelivered completions beside the 50-row settled cap: every one survives the prune and is replayed
+    after it, kept unit or not."""
     coord = backend.open(scope_a).coordination
+    settled = _delivered(coord, "s-0000")
     units = []
-    for i in range(DELEGATION_MAX_DURABLE_PENDING + 1):
+    for i in range(DELEGATION_MAX_RETAINED_TERMINAL + 4):
         clock[0] += 0.001
         did = dispatch(coord, f"p-{i:04d}")
         complete(coord, did)
-        _child(coord, f"c-{i:04d}", str(did), auto_promised=True)
+        if i < 2:
+            _child(coord, f"c-{i:04d}", str(did), auto_promised=True)
         units.append(did)
     coord.prune_delegation_ledger()
-    # CONTRACT: the pending cap counts and deletes kept units too: the oldest pending row goes.
-    assert coord.get_delegation(delegation_id=units[0]) is None
-    assert all(coord.get_delegation(delegation_id=did) is not None for did in units[1:])
+    # CONTRACT: the settled cap counts and deletes settled rows only; a pending row is an outstanding promise.
+    assert coord.get_delegation(delegation_id=settled) is not None
+    assert [c.delegation_id for c in coord.take_replayable_completions()] == units

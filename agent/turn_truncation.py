@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
 from agent.error_classifier import FailoverReason
+from agent.interrupt_control import note_model_response
 from agent.message_metadata import append_message
 from agent.message_sanitization import close_interrupted_tool_sequence
 from agent.repetition_guard import is_repetition_dominated
@@ -323,6 +324,10 @@ def _continue_text(st: _Trunc, _retry: TurnRetryState, assistant_message: Any) -
         interim_msg["_length_continuation_fragment"] = True  # ceiling exit drops these
         append_message(messages, interim_msg)
         st.truncated_response_parts.append((_interim_content, st.is_stub))
+        if not st.is_stub and str(agent._strip_think_blocks(_interim_content)).strip():
+            # This path skips the response intake: a real partial reply is the response boundary for
+            # every correction its request carried, even if the continuation then stalls (EDGE-031).
+            note_model_response(agent)
 
     filled = st.window_filled
     if n < 4 and filled is None:
@@ -828,8 +833,8 @@ def handle_content_policy_refusal(
     # even after the owner cleans the durable transcript (#149708 review). Build it from the real
     # turn boundary, and carry the refused run's durable boundary row so the owner drops the exact turn.
     from agent.turn_context import history_before_current_turn, refused_turn_boundary_row_id
-    clean_history = history_before_current_turn(messages, current_turn_user_idx, conversation_history)
-    _boundary_row_id = refused_turn_boundary_row_id(messages, current_turn_user_idx)
+    clean_history = history_before_current_turn(messages, current_turn_user_idx, conversation_history, agent=agent)
+    _boundary_row_id = refused_turn_boundary_row_id(messages, current_turn_user_idx, agent=agent)
     return RefusalVerdict("return", _content_policy_blocked_result(
         clean_history, api_call_count, final_response=_refusal_response,
         error_detail=_refusal_text or "model declined (content_filter)",

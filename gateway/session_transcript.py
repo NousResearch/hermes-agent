@@ -526,6 +526,14 @@ class SessionTranscriptMixin(SessionStoreHost):
             logger.debug("has_platform_message_id lookup failed", exc_info=True)
             return False
 
+    def tool_attempt_counts(self, session_id: str, message_uid: str) -> dict[str, int]:
+        tip = self._compression_tip_for_session_id(self._follow_reroutes(session_id))
+        store = self._persistence_for_session_id(tip) if tip else None
+        if not tip or store is None:
+            # No store to ask is "could not read", never "nothing recorded".
+            raise TranscriptReadError(session_id)
+        return store.messages.tool_attempt_counts(tip, message_uid)
+
     def transcript_tail_role(self, session_id: str) -> Optional[str]:
         """Role of the newest live conversation row on the route ``load_transcript`` reads (``None``
         when empty, no DB, or the read fails — the boundary write would fail the same way)."""
@@ -568,15 +576,17 @@ class SessionTranscriptMixin(SessionStoreHost):
                 # into the destructive replace on any DB error and can race a concurrent archive_and_compact
                 # — the same probe failure mode #80216's /retry fix (gateway/slash_commands.py) deliberately
                 # avoids.
+                from session_rules.recovery import without_projected_orphans
+                durable = without_projected_orphans(messages)
                 replaced = store.messages.replace_transcript(
-                    session_id, [NewMessage.from_live(message) for message in messages],
+                    session_id, [NewMessage.from_live(message) for message in durable],
                     ReplaceMode.PRESERVE_EXISTING_ARCHIVE if active_only else ReplaceMode.DESTRUCTIVE,
                     reject_active_turn_lease=reject_active_turn_lease)
             except Exception as e:
                 logger.debug("Failed to rewrite transcript in DB: %s", e)
                 return False
             # Each written row's identity goes back onto its message dict, as a stored insert stamps it.
-            for message, row in zip(messages, replaced.rows):
+            for message, row in zip(durable, replaced.rows):
                 message["message_uid"] = row.message_uid
                 if row.tool_call_uids:
                     message["_tool_call_uids"] = dict(row.tool_call_uids)

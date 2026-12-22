@@ -58,7 +58,7 @@ def probe(surface, scenario, directory):
     cli._print_user_message_preview = lambda _text: None
     cli._turn_summary_begin = lambda: None
     cli._app = SimpleNamespace(invalidate=lambda: None)
-    cli._tui_after_turn = lambda: None
+    cli._tui_after_turn = lambda **kwargs: None
 
     def submit(text):
         request = Request(f'http://127.0.0.1:{wire.server_port}/turn',

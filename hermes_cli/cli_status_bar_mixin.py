@@ -243,7 +243,8 @@ class CLIStatusBarMixin:
         from cli import _reverse_alias_for_display, datetime, format_duration_compact
         agent = getattr(self, "agent", None)
         # Prefer the agent's model name — it updates on fallback; self.model never changes.
-        model_name = (getattr(agent, "model", None) or self.model or t("cli.shared.unknown"))
+        from hermes_cli.cli_info_mixin import startup_info
+        model_name = getattr(agent, "model", None) or startup_info(self).get("model") or self.model or t("cli.shared.unknown")
         # Friendly display: reverse-alias from config ``model_aliases:`` first (turns long
         # Palantir RIDs into the user's short name), else slash/length truncation.
         model_short = _reverse_alias_for_display(model_name)
@@ -360,20 +361,17 @@ class CLIStatusBarMixin:
             # Anchor on the turn's FIRST response plus a delta estimate of appended messages.
             # The compression trigger keeps using real last-request usage.
             try:
-                from agent.usage_anchor import anchored_context_tokens
+                from agent.usage_anchor import anchored_context_tokens, unpriced_delta
 
                 _msgs = getattr(agent, "_session_messages", None)
+                _msgs = _msgs if isinstance(_msgs, list) else []
                 _anchored = anchored_context_tokens(
-                    _msgs if isinstance(_msgs, list) else [],
+                    _msgs,
                     getattr(agent, "_turn_base_usage_anchor", None),
                     charge_stale_thinking=False)
                 if _anchored is not None and _anchored > 0:
                     context_tokens = _anchored
-                    anchor = agent._turn_base_usage_anchor
-                    delta = _msgs[int(anchor["base_count"]):] if isinstance(_msgs, list) and isinstance(anchor, dict) else []
-                    if delta and delta[0].get("role") == "assistant":
-                        delta = delta[1:]
-                    snapshot["context_estimated"] = bool(delta)
+                    snapshot["context_estimated"] = bool(unpriced_delta(_msgs, agent._turn_base_usage_anchor))
             except Exception:
                 pass
             context_length = max(0, getattr(compressor, "context_length", 0) or 0)

@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeAll, expect, it, vi } from 'vitest'
 
@@ -7,10 +7,19 @@ import { $workspaceIsPage } from '@/app/routes'
 import { $openSheet, closeOpenSheet } from '@/app/shell/shell-sheet'
 import { PANE_TOGGLE_REVEAL_EVENT } from '@/components/pane-shell'
 import { $narrowOverlayPaneIds } from '@/components/pane-shell/narrow-overlay-state'
-import { group, split } from '@/components/pane-shell/tree/model'
+import { findGroupOfPane, group, split } from '@/components/pane-shell/tree/model'
+import { LayoutTreeRoot } from '@/components/pane-shell/tree/renderer'
 import { TreeGroup } from '@/components/pane-shell/tree/renderer/tree-group'
 import { provideZoneHeader } from '@/components/pane-shell/tree/renderer/zone-header-provider'
-import { $hiddenTreePanes, $layoutTree, $narrowViewport, $newSessionTabAction } from '@/components/pane-shell/tree/store'
+import {
+  $activeTreeGroup,
+  $hiddenTreePanes,
+  $layoutTree,
+  $narrowViewport,
+  $newSessionTabAction,
+  moveTreePane,
+  registerPaneCloser
+} from '@/components/pane-shell/tree/store'
 import { registry } from '@/contrib/registry'
 import type { HermesConnection } from '@/global'
 import { en } from '@/i18n/en'
@@ -28,6 +37,7 @@ import { OVERVIEW_PANE_ID } from '@/store/overview-pane'
 import { $previewTabs, closeRightRail, newBrowserTab } from '@/store/preview'
 import { PREVIEW_TILE_PREFIX } from '@/store/preview-explicit'
 import { $connection } from '@/store/session'
+import { $sessionTiles, discardSessionTile } from '@/store/session-states'
 import { $shellChoice } from '@/store/shell-variant'
 import { $tabStripDefault, setTabStripDefault } from '@/store/tabstrip-prefs'
 import { stubMenuDomApis, stubResizeObserver } from '@/test/jsdom'
@@ -187,7 +197,7 @@ it('Simple mode below wide: the chats toggle opens the left sheet (HADESK-318, H
   }
 })
 
-it('Simple mode at compact keeps the menu glyph for the combined nav + chats drawer', () => {
+it('Simple mode at compact leads with the one navigation button before the chat identity chip', () => {
   const dispose = panes()
   $shellChoice.set(true)
   $widthClass.set('compact')
@@ -197,12 +207,22 @@ it('Simple mode at compact keeps the menu glyph for the combined nav + chats dra
 
   try {
     const { container } = renderZone()
-    const chats = container.querySelector<HTMLButtonElement>('[data-slot="portal-simple-chats-toggle"]')!
+    const band = container.querySelector<HTMLElement>('[data-slot="portal-simple-panel-toggle"]')!
+    const nav = band.querySelector<HTMLButtonElement>('[data-slot="compact-nav-toggle"]')!
+    const chip = band.querySelector<HTMLElement>('[data-slot="portal-simple-chip-host"]')!
 
-    expect(chats).not.toBeNull()
-    expect(chats.querySelector('.codicon-menu')).not.toBeNull()
-    expect(chats.getAttribute('aria-label')).toBe(en.simplifiedAgents.showChats)
-    expect(chats.getAttribute('aria-expanded')).toBe('false')
+    // One trigger, before the identity chip, and no second pill-style toggle beside it.
+    expect(band.querySelectorAll('[data-slot="compact-nav-toggle"]')).toHaveLength(1)
+    expect(nav).not.toBeNull()
+    expect(nav.querySelector('.codicon-menu')).not.toBeNull()
+    expect(nav.getAttribute('aria-label')).toBe(en.simplifiedAgents.showChats)
+    expect(nav.getAttribute('aria-expanded')).toBe('false')
+    expect(nav.compareDocumentPosition(chip) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(band.querySelector('[data-slot="portal-simple-chats-toggle"]')).toBeNull()
+
+    act(() => $narrowOverlayPaneIds.set(new Set([CHAT_SIDEBAR_PANE_ID])))
+    expect(nav.getAttribute('aria-label')).toBe(en.simplifiedAgents.hideChats)
+    expect(nav.getAttribute('aria-expanded')).toBe('true')
   } finally {
     act(() => $narrowOverlayPaneIds.set(new Set()))
     dispose()
@@ -393,7 +413,7 @@ it('Engineer mode at compact: leading left Menu button replaces trailing sidebar
   try {
     const { container } = renderZone()
     const bar = header(container)!
-    const leading = bar.querySelector<HTMLButtonElement>('[data-slot="portal-compact-nav-toggle"]')
+    const leading = bar.querySelector<HTMLButtonElement>('[data-slot="compact-nav-toggle"]')
     const strip = bar.querySelector('[data-zone-tabstrip]')
     const tools = bar.querySelector('[data-slot="portal-chat-bar-tools"]')
 
@@ -420,11 +440,12 @@ it('Engineer mode at compact: leading left Menu button replaces trailing sidebar
     // Compact View menu hides desktop-only Layout editor.
     const viewTrigger = screen.getByRole('button', { name: en.keybinds.categories.view })
     fireEvent.pointerDown(viewTrigger, { button: 0, ctrlKey: false, pointerType: 'mouse' })
+    expect(screen.getByRole('menuitem', { name: en.rightSidebar.aria })).toBeTruthy()
     expect(screen.queryByRole('menuitem', { name: en.titlebar.layoutEditor })).toBeNull()
 
     // Crossing back to medium restores the trailing chats toggle and removes leading compact Menu.
     act(() => $widthClass.set('medium'))
-    expect(bar.querySelector('[data-slot="portal-compact-nav-toggle"]')).toBeNull()
+    expect(bar.querySelector('[data-slot="compact-nav-toggle"]')).toBeNull()
     expect(bar.querySelector('[data-slot="portal-chat-bar-tools"] [data-slot="portal-chats-toggle"]')).not.toBeNull()
   } finally {
     window.removeEventListener(PANE_TOGGLE_REVEAL_EVENT, onReveal)
@@ -432,7 +453,7 @@ it('Engineer mode at compact: leading left Menu button replaces trailing sidebar
   }
 })
 
-it('compact workspace pages without PageStickyBar (e.g. /kanban) expose a leading Menu toggle without duplicating PageStickyBar (HADESK-367)', () => {
+it('every compact workspace page opens with one navigation row, with or without PageStickyBar (HADESK-367, HADESK-999)', () => {
   const disposeKanban = registry.register({
     area: 'panes',
     data: {
@@ -458,7 +479,7 @@ it('compact workspace pages without PageStickyBar (e.g. /kanban) expose a leadin
       </MemoryRouter>
     )
     const bar = header(container)!
-    const toggle = bar.querySelector<HTMLButtonElement>('[data-slot="portal-workspace-page-nav-toggle"]')
+    const toggle = bar.querySelector<HTMLButtonElement>('[data-slot="compact-nav-toggle"]')
     const pageHdr = bar.querySelector('[data-panel-page-header]')
 
     expect(toggle).not.toBeNull()
@@ -468,7 +489,7 @@ it('compact workspace pages without PageStickyBar (e.g. /kanban) expose a leadin
     fireEvent.click(toggle!)
     expect($openSheet.get()).toBe('nav')
 
-    // A workspace page with PageStickyBar already owns its compact nav button: never render a second one.
+    // A workspace page that scrolls its own title does not add a second trigger: the zone row is it.
     rerender(
       <MemoryRouter initialEntries={['/capabilities']}>
         <TreeGroup node={group(['workspace'], { id: 'main' })} parentAxis="column" topEdge />
@@ -477,10 +498,10 @@ it('compact workspace pages without PageStickyBar (e.g. /kanban) expose a leadin
         </WorkspacePageHeaderHostContext.Provider>
       </MemoryRouter>
     )
-    expect(container.querySelector('[data-slot="portal-workspace-page-nav-toggle"]')).toBeNull()
-    expect(container.querySelector('[data-slot="page-nav-toggle"]')).not.toBeNull()
+    expect(container.querySelectorAll('[data-slot="compact-nav-toggle"]')).toHaveLength(1)
+    expect(container.querySelector('[data-slot="page-nav-toggle"]')).toBeNull()
 
-    // Wide widths never show the compact workspace page toggle.
+    // Medium and wide widths keep the rail and never draw a compact row.
     rerender(
       <MemoryRouter initialEntries={['/kanban']}>
         <TreeGroup node={group(['workspace'], { id: 'main' })} parentAxis="column" topEdge />
@@ -490,13 +511,13 @@ it('compact workspace pages without PageStickyBar (e.g. /kanban) expose a leadin
       $widthClass.set('wide')
       $narrowViewport.set(false)
     })
-    expect(container.querySelector('[data-slot="portal-workspace-page-nav-toggle"]')).toBeNull()
+    expect(container.querySelector('[data-slot="compact-nav-toggle"]')).toBeNull()
   } finally {
     act(() => disposeKanban())
   }
 })
 
-it('a route tile kept mounted behind the workspace does not take the compact page Menu toggle away (HADESK-367)', () => {
+it('a route tile kept mounted behind the workspace leaves the active page its compact navigation row (HADESK-367)', () => {
   const disposers = [
     registry.register({
       area: 'panes',
@@ -537,7 +558,7 @@ it('a route tile kept mounted behind the workspace does not take the compact pag
     rerender(zone('workspace'))
 
     expect(container.querySelector('[data-slot="page-sticky-bar"]')).not.toBeNull()
-    expect(container.querySelector('[data-slot="portal-workspace-page-nav-toggle"]')).not.toBeNull()
+    expect(container.querySelectorAll('[data-slot="compact-nav-toggle"]')).toHaveLength(1)
   } finally {
     act(() => disposers.forEach(dispose => dispose()))
   }
@@ -563,7 +584,7 @@ it('compact workspace pages with neither headerContent nor PageStickyBar still r
         <TreeGroup node={group(['workspace'], { id: 'main' })} parentAxis="column" topEdge />
       </MemoryRouter>
     )
-    const toggle = container.querySelector<HTMLButtonElement>('[data-slot="portal-workspace-page-nav-toggle"]')
+    const toggle = container.querySelector<HTMLButtonElement>('[data-slot="compact-nav-toggle"]')
 
     expect(toggle).not.toBeNull()
     fireEvent.click(toggle!)
@@ -1022,14 +1043,15 @@ it('opens a second Browser from Engineer "+ → Browser" while Overview is the a
   }
 })
 
-// With Overview the only tab on the strip there is nothing to close, hide or
-// minimize from its empty space: the right-click opened an empty menu, or,
-// with the default layout's tool tabs toggled off but still in the group,
-// one "Close all" row for tabs nobody could see.
+// The side panel's empty header is the shell's, not the zone's: with Overview
+// the only tab on the strip there is nothing to close, hide or minimize from
+// its empty space (the right-click used to open an empty or dead menu), so the
+// gap press now serves the panel's OWN shared rows — the ⋮ menu's Hide/Show
+// right sidebar and Layout editor — and no tab verbs ride along.
 it.each([
   ['Overview alone', [OVERVIEW_PANE_ID]],
   ['a hidden tool tab beside it', [OVERVIEW_PANE_ID, 'test-tool']]
-])('opens no zone menu from the Engineer side panel strip gap with %s', (_label, sidePanes) => {
+])('opens the panel menu, not the zone menu, from the Engineer side panel strip gap with %s', (_label, sidePanes) => {
   const dispose = panes()
   const disposeTools = registry.registerMany([
     { area: 'panes', data: { placement: 'right', uncloseable: true }, id: OVERVIEW_PANE_ID, render: () => null, title: 'Overview' }
@@ -1042,12 +1064,19 @@ it.each([
   $layoutTree.set(split('row', [group(['workspace'], { id: 'grp-main' }), side]))
 
   try {
+    stubMenuDomApis()
     const { container } = renderZone(side)
     const strip = container.querySelector('[data-zone-tabstrip]')!
 
     expect(strip).not.toBeNull()
     fireEvent.contextMenu(strip, { button: 2 })
-    expect(screen.queryByRole('menu')).toBeNull()
+
+    const rows = screen.getAllByRole('menuitem').map(row => row.textContent ?? '')
+    expect(rows.some(row => /right sidebar/i.test(row))).toBe(true)
+    expect(rows.some(row => /layout editor/i.test(row))).toBe(true)
+    // The zone's own tab verbs stay off the empty header.
+    expect(rows.some(row => /close/i.test(row))).toBe(false)
+    expect(rows.some(row => /reload/i.test(row))).toBe(false)
   } finally {
     $hiddenTreePanes.set(new Set())
     $layoutTree.set(null)
@@ -1164,6 +1193,73 @@ it('Simple mode: both panes of a split chat show their closeable tab; the window
   } finally {
     $layoutTree.set(null)
     disposeTile()
+    dispose()
+  }
+})
+
+it.each(['simple', 'advanced'] as const)('%s: closes split panes back to one stack without closing any chat', mode => {
+  stubMenuDomApis()
+  stubResizeObserver()
+  $shellChoice.set(true)
+  setInterfaceMode(mode)
+  const first = 'session-tile:first'
+  const second = 'session-tile:second'
+  const closeTab = vi.fn()
+  const dispose = registry.registerMany([
+    { area: 'panes', data: { placement: 'main', uncloseable: true }, id: 'workspace', render: () => null, title: 'Main' },
+    { area: 'panes', data: { placement: 'main' }, id: first, render: () => null, title: 'First' },
+    { area: 'panes', data: { placement: 'main' }, id: second, render: () => null, title: 'Second' }
+  ])
+  registerPaneCloser(first, closeTab)
+  registerPaneCloser(second, closeTab)
+  $sessionTiles.set([
+    { anchor: 'workspace', dir: 'right', runtimeId: 'live-1', storedSessionId: 'first' },
+    { anchor: first, dir: 'bottom', runtimeId: 'live-2', storedSessionId: 'second' }
+  ])
+  $layoutTree.set(group(['workspace', first, second], { id: 'main' }))
+  moveTreePane(first, { groupId: 'main', pos: 'right' })
+  moveTreePane(second, { groupId: findGroupOfPane($layoutTree.get()!, first)!.id, pos: 'bottom' })
+
+  try {
+    render(
+      <MemoryRouter>
+        <LayoutTreeRoot titlebar />
+      </MemoryRouter>
+    )
+    const buttons = () => screen.queryAllByRole('button', { name: en.zones.closePane })
+
+    expect(buttons()).toHaveLength(3)
+    // Close both dragged-out panes in Simple. In Engineer close main itself,
+    // then the resulting two-tab stack. The destination always keeps its chat.
+    const closeMain = mode === 'advanced'
+    fireEvent.click(buttons()[closeMain ? 0 : 1])
+    expect(buttons()).toHaveLength(2)
+    const stack = findGroupOfPane($layoutTree.get()!, first)!
+    expect(stack).toMatchObject({ active: closeMain ? first : 'workspace', panes: ['workspace', first] })
+    expect($activeTreeGroup.get()).toBe(stack.id)
+
+    fireEvent.click(buttons()[closeMain ? 0 : 1])
+    expect(buttons()).toHaveLength(0)
+    expect($layoutTree.get()).toMatchObject({
+      type: 'group',
+      active: closeMain ? second : 'workspace',
+      panes: ['workspace', first, second]
+    })
+    expect($sessionTiles.get()).toMatchObject([
+      { anchor: 'workspace', dir: 'center', runtimeId: 'live-1', storedSessionId: 'first' },
+      { anchor: 'workspace', dir: 'center', runtimeId: 'live-2', storedSessionId: 'second' }
+    ])
+    expect(closeTab).not.toHaveBeenCalled()
+    fireEvent.click(within(screen.getByRole('tab', { name: 'First' })).getByRole('button', { name: en.common.close }))
+    expect(closeTab).toHaveBeenCalledTimes(1)
+  } finally {
+    cleanup()
+    registerPaneCloser(first)
+    registerPaneCloser(second)
+    discardSessionTile('first')
+    discardSessionTile('second')
+    $activeTreeGroup.set(null)
+    $layoutTree.set(null)
     dispose()
   }
 })

@@ -1,12 +1,14 @@
 """Authenticated WS projection of the gateway authority; no TUI execution fallback."""
 import asyncio
 import contextlib
+from contextvars import copy_context
 import logging
 import re
 from dataclasses import asdict
 from functools import partial
 from pathlib import Path
 import sqlite3
+import time
 import uuid
 
 from gateway.config import Platform
@@ -15,6 +17,7 @@ from gateway.session_contract import (
 )
 from gateway.session_llm_oneshot import DeferredReply
 from gateway.session_persistence import authority_persistence
+from gateway.session_runtime_workers import cancel_turn_warmup
 from hermes_constants import profile_name_for_home
 from persistence.core.errors import STORE_FAILURES, AuthorityRefusal, PersistenceError
 from storage_errors import is_disk_full_error
@@ -34,7 +37,7 @@ def _refusal_data(exc: AuthorityRefusal) -> dict:
     """The ``error.data`` for one ``AuthorityRefusal``: always the reason, plus the field and the
     detail when the raiser named them."""
     data = _storage_failure_data(exc.__cause__) if exc.reason == 'storage_unavailable' else {'reason': exc.reason}
-    for key in ('field', 'detail'):
+    for key in ('field', 'detail', 'model_reasoning_effort'):
         value = getattr(exc, key, None)
         if value:
             data[key] = value
@@ -69,7 +72,8 @@ def _log_refusal(profile, method, exc: AuthorityRefusal) -> None:
     the client's own state: ``permission_denied`` on a submit, ``not_found``, ``session_busy`` are
     routine, and a retrying client must not be able to flood the gateway log, so those stay at debug
     where they were silent before. ``admission_conflict field=request_id`` is a client's explicit retry of
-    a send already admitted (the dedupe working), so it is info: expected, never in errors.log. Any other
+    a send already admitted (the dedupe working), so it is info: expected, never in errors.log; so is
+    ``admission_started field=admission_id``, an exact steer retry after its turn ended. Any other
     reason tagged ``field=request_id`` (session.create's ``invalid_params``) is a real refusal: warning.
     Repeated ``storage_unavailable`` or ``field=subscription`` refusals for the same ``(method, profile)``
     warn once so operators see the failure without letting a retry loop rotate ``errors.log``. The shape
@@ -82,7 +86,7 @@ def _log_refusal(profile, method, exc: AuthorityRefusal) -> None:
     field = getattr(exc, 'field', None)
     if exc.reason == 'session_busy' or not (field or getattr(exc, 'detail', None)):
         logger.debug(line, *args)
-    elif field == 'request_id' and exc.reason == 'admission_conflict':
+    elif (field, exc.reason) in (('request_id', 'admission_conflict'), ('admission_id', 'admission_started')):
         logger.info(line, *args)
     elif (exc.reason == 'storage_unavailable' or field == 'subscription') and _seen_storage_refusal((method, *args[1:])):
         # A stored receipt or an un-resumed client refuses the same way on every retry (Desktop
@@ -130,10 +134,20 @@ _END_REASON = re.compile(r'[a-z][a-z_]{0,31}')
 # Verbs whose param sets are closed and never carried a ``profile`` key.
 _PROFILE_IMPLICIT = frozenset({'session.create', 'session.list', 'session.info', 'session.resume', 'session.detach',
                                'prompt.submit', 'prompt.receipt', 'prompt.cancel', 'prompt.resolve_unknown',
+                               'prompt.recheck_detached_hold',
                                'prompt.steer_queued', 'prompt.replace_queued', 'prompt.resume_queue',
                                'session.interrupt', 'session.events.since', 'session.mutate', 'session.stats',
                                'session.account_usage',
                                'approval.respond', 'clarify.respond'})
+# Connection-local verbs touch only ``self.transport`` and need no off-loop profile-scope hop.
+_CONNECTION_LOCAL_METHODS = frozenset({'client.capabilities', 'client.activity'})
+
+
+def _dispatch_scope(authority, method):
+    if method in _CONNECTION_LOCAL_METHODS:
+        return contextlib.nullcontext()
+    from gateway.session_authorities import async_owner_scope
+    return async_owner_scope(authority)
 
 
 def display_projection(history, profile_home, image_urls=True):
@@ -148,7 +162,7 @@ def display_projection(history, profile_home, image_urls=True):
 
 def model_only(row):
     """A live row the model reads but nobody typed as one message (a micro-compaction merge): never rendered."""
-    from agent.context_compressor import MODEL_ONLY_DISPLAY_METADATA_KEY
+    from session_rules.turns import MODEL_ONLY_DISPLAY_METADATA_KEY
     metadata = row.get('display_metadata')
     return isinstance(metadata, dict) and bool(metadata.get(MODEL_ONLY_DISPLAY_METADATA_KEY))
 
@@ -176,6 +190,75 @@ _TEARDOWNS: set = set()  # running connection teardowns; one whose caller was ca
 def _log_abandoned_teardown(task):
     if not task.cancelled() and task.exception() is not None:
         logging.getLogger(__name__).error('connection teardown failed', exc_info=task.exception())
+
+
+def _retire_sibling(old):
+    """Release a replaced sibling connection so stale entries do not linger in its authority's events."""
+    from gateway.session_llm_oneshot import forget
+    forget(old)
+    retired = getattr(getattr(old, 'authority', None), 'retired', False) is True
+    if retired or not (getattr(old, '_siblings', None) or getattr(old, 'subscriptions', None)
+                       or getattr(old, 'handed_back', None)):
+        old._release()
+        return
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        old._release()
+        return
+    task = loop.create_task(old.close())
+    _TEARDOWNS.add(task)
+    task.add_done_callback(_TEARDOWNS.discard)
+    task.add_done_callback(_log_abandoned_teardown)
+
+
+def _stopping(runner):
+    # Draining resets after teardown, but the runner is no longer running.
+    return (getattr(runner, '_turn_warmup_cancelled', False) or getattr(runner, '_draining', False)
+            or not getattr(runner, '_running', True))
+
+
+def _warm_turn_modules(stopping, skills):
+    """No agent, credentials, plugins or workspace snapshot. The turn owns all live decisions."""
+    import importlib
+
+    for name in ("gateway.stream_consumer", "agent.tool_executor", "agent.chat_completion_helpers",
+                 "agent.system_prompt"):
+        if stopping():
+            return
+        try:
+            importlib.import_module(name)
+        except Exception:
+            logger.debug("Deferring first-turn import: %s", name, exc_info=True)
+    if skills and not stopping():
+        try:
+            from agent.prompt_builder import warm_skill_headers
+            warm_skill_headers(stopping)
+        except Exception:
+            logger.debug("Deferring skill index to first turn", exc_info=True)
+
+
+def _warm_if_idle(authority, session_id):
+    runner = authority.runner
+    live = authority.sessions.get(session_id)
+    if live is None or not live.subscribers or live.task is not None or _stopping(runner):
+        return
+    try:
+        if runner._active_work_count():
+            return
+        # A submitted turn can still be awaiting its admission read, before the work count sees it.
+        from gateway.session_authorities import all_authorities
+        if any(session.task is not None and not session.task.done()
+               for owner in all_authorities(runner) for session in owner.sessions.values()):
+            return
+        from gateway.session_policy import policy_for_source
+        policy = policy_for_source(runner, live.source)
+        skills = (policy is not None and not policy.ignore_user_config and not policy.safe_mode
+                  and 'skills' in policy.toolsets and not getattr(runner.config, 'multiplex_profiles', False))
+        asyncio.get_running_loop().run_in_executor(
+            None, copy_context().run, _warm_turn_modules, lambda: _stopping(runner) or not live.subscribers, skills)
+    except Exception:
+        logger.debug("First-turn preparation skipped", exc_info=True)
 
 
 class AuthorityConnection:
@@ -258,9 +341,12 @@ class AuthorityConnection:
                 # A re-served profile is a new authority under the same id: never keep routing to
                 # the retired one (it refuses every admission for the rest of this socket's life).
                 if connection is None or connection.authority is not sibling:
+                    previous = connection
                     identity = dict(self._identity, profile_id=sibling.profile_id, instance_id=sibling.instance_id)
                     connection = AuthorityConnection(sibling, self.transport, identity, operator=self._operator)
                     self._siblings[sibling.profile_id] = connection
+                    if previous is not None:
+                        _retire_sibling(previous)
                 return connection
         if registry is not None and registry.starting(profile) is not None:
             # Hot-serve is still building it: retryable, not the final verdict for an unserved profile.
@@ -393,6 +479,12 @@ class AuthorityConnection:
             return {'jsonrpc': '2.0', 'id': rid, 'error': {
                 'code': 4001, 'message': 'invalid_params', 'data': {'reason': 'invalid_params'}}}
         from gateway.drain_control import ws_method_refused_while_draining
+        from tui_gateway.connection_capabilities import owner_draining
+        with owner_draining(bool(getattr(getattr(self.authority, 'runner', None), '_draining', False))):
+            return await self._dispatch_checked(request, rid, method, params)
+
+    async def _dispatch_checked(self, request, rid, method, params):
+        from gateway.drain_control import ws_method_refused_while_draining
         if self._operator is True and ws_method_refused_while_draining(getattr(self.authority, 'runner', None), method):
             # An interactive socket reaches a draining owner only in a restart's after-turn wait:
             # it may answer the parked turn and queue input, never change this owner's state.
@@ -431,6 +523,9 @@ class AuthorityConnection:
             unknown_method_message,
         )
         contract = CANONICAL_METHODS.get(method)
+        if method == 'session.create' and isinstance(params.get('source'), str):
+            from gateway.session_policy import CREATE_SOURCE_ALIASES
+            params = {**params, 'source': CREATE_SOURCE_ALIASES.get(params['source'], params['source'])}
         if contract is not None and (problems := canonical_param_problems(contract, params)):
             # The declared wire contract (``tui_gateway/contracts/canonical.py``) is the closed
             # key set: an unknown or missing key never reaches the handler.
@@ -439,6 +534,8 @@ class AuthorityConnection:
         original_params = dict(params)
         contract = contract or METHODS.get(method)
         authority = self.authority
+        if method == 'prompt.submit':  # Cold adoption and profile setup can both suspend.
+            cancel_turn_warmup(getattr(authority, 'runner', None))
         if (isinstance(ref.session_id, str) and ref.session_id and not getattr(authority, 'retiring', False)
                 and ref.profile_id == getattr(authority, 'profile_id', None)
                 and ref.session_id not in getattr(authority, 'sessions', {ref.session_id: None})):
@@ -453,10 +550,9 @@ class AuthorityConnection:
             # ``_load_gateway_config`` / ``build_policy(get_hermes_home())`` never snapshot the
             # launch profile's config into a served secondary's session. Under a single profile
             # the scope is that profile's own home, so behaviour is unchanged.
-            from gateway.session_authorities import async_owner_scope
             from gateway.session_connections import METHODS as CONNECTION_METHODS, session_owned
             from gateway.session_plugin_rpc import call_plugin_rpc, resolve_plugin_rpc
-            async with async_owner_scope(self.authority):
+            async with _dispatch_scope(self.authority, method):
                 if getattr(self.authority, 'retired', False):
                     raise AuthorityRefusal('runtime_retired')
                 if method in GROUP_METHODS or method == 'profiles.list':
@@ -585,6 +681,9 @@ class AuthorityConnection:
     async def create(self, ref, params):
         from gateway.session_local_title import validate_title
         title = validate_title(params.pop('title')) if 'title' in params else None
+        # The client's terminal width (typed by the contract) is ignored as session.resume ignores it: it is
+        # never part of the frozen launch request (#143653: the Hermes-Relay app sends it on every create).
+        params.pop('cols', None)
         if title is None:
             return await self._create(params, None)
         # ``-c <title> --create-if-missing``: resolve -> create -> title is one owner step per
@@ -598,7 +697,7 @@ class AuthorityConnection:
     async def _create(self, params, title):
         from gateway.session_local import commit_local_session, stage_local_session, staged_creation_follows
         from gateway.session_local_recovery import restore_local_session
-        from gateway.session_local_title import resolve_titled_session, title_new_session
+        from gateway.session_local_title import resolve_settled_title, title_new_session
         from gateway.session_policy import BYPASS_FIELDS
         from gateway.session_runtime_workers import tracked_write
         store = authority_persistence(self.authority)
@@ -609,7 +708,7 @@ class AuthorityConnection:
             raise AuthorityRefusal('invalid_params', field='hidden', detail='must be a boolean')
         held = None
         try:
-            ref = title and resolve_titled_session(self.authority, self.actor, title, missing_ok=True)
+            ref = title and await resolve_settled_title(self.authority, self.actor, title, missing_ok=True)
         except AuthorityRefusal as exc:
             from gateway.session_bot import unadoptable_bot_chat
             if exc.reason != 'not_found' or (held := unadoptable_bot_chat(self.authority, self.actor, title)) is None:
@@ -659,7 +758,15 @@ class AuthorityConnection:
                 await tracked_write(self.authority, partial(title_new_session, self.authority, ref, title))
             if hidden:
                 await tracked_write(self.authority, partial(store.sessions.set_hidden, ref.session_id, True))
-        return await self.resume(ref, {})
+        snapshot = await self.resume(ref, {})
+        # One opportunity per gateway. Give immediate submissions priority over speculative imports.
+        runner = self.authority.runner
+        if (self.native_owner and not hidden and not title and params.get('source') in ('cli', 'tui')
+                and not any(params.get(name) for name in BYPASS_FIELDS)
+                and not getattr(runner, '_turn_imports_scheduled', False)):
+            runner._turn_imports_scheduled = True
+            asyncio.get_running_loop().call_later(0.25, _warm_if_idle, self.authority, ref.session_id)
+        return snapshot
 
     async def ping(self, ref, params):
         if not self.actor.capabilities:
@@ -717,9 +824,9 @@ class AuthorityConnection:
             # instead of being re-minted. Never confirms another principal's titles.
             # A deliberately archived Bot Chat is skipped inside sessions.get_by_title /
             # resolve_by_title (#139779); recoverable auto-archives still resolve.
-            from gateway.session_local_title import resolve_titled_session
+            from gateway.session_local_title import resolve_settled_title
             try:
-                found = resolve_titled_session(self.authority, self.actor, params['title'], missing_ok=True)
+                found = await resolve_settled_title(self.authority, self.actor, params['title'], missing_ok=True)
             except AuthorityRefusal as exc:
                 from gateway.session_bot import unadoptable_bot_chat
                 if exc.reason != 'not_found' or unadoptable_bot_chat(self.authority, self.actor, params['title']) is None:
@@ -732,10 +839,19 @@ class AuthorityConnection:
             root = store.sessions.get(store.sessions.resolve_by_title(params['title']) or found.session_id) or row
             # Count the segment a resume serves: after a /new reset, the receipt's fresh child, not the ended row.
             sid = found.session_id
-            served = store.sessions.get(store.lineage.current_segments([sid]).get(sid, sid)) or row
+            if params['title'] == 'Bot Chat':
+                from bots.live_delivery import bot_chat_target
+                head = bot_chat_target(store, sid)
+                session_id, resolved = head.owner, head.tip
+                served = store.sessions.get(head.tip) or row
+            else:
+                session_id = root.session_id if root else sid
+                resolved = sid
+                served = store.sessions.get(store.lineage.current_segments([sid]).get(sid, sid)) or row
             return {'sessions': [{'session_id': found.session_id,
-                                  'id': (root.session_id if root is not None else None) or found.session_id,
-                                  'resolved_id': found.session_id, 'title': (row.title if row is not None else None) or '',
+                                  'id': session_id,
+                                  'resolved_id': resolved,
+                                  'title': (row.title if row is not None else None) or '',
                                   'root_title': (root.title if root is not None else None) or '',
                                   'source': row.source if row is not None else None,
                                   'started_at': row.started_at if row is not None else None,
@@ -793,8 +909,8 @@ class AuthorityConnection:
             from gateway.session_local_title import resolve_latest_session
             ref = resolve_latest_session(self.authority, self.actor, params['latest'], params.get('workspace'))
         elif 'title' in params:
-            from gateway.session_local_title import resolve_titled_session
-            ref = resolve_titled_session(self.authority, self.actor, params['title'])
+            from gateway.session_local_title import resolve_settled_title
+            ref = await resolve_settled_title(self.authority, self.actor, params['title'])
         else:
             # The TUI exit hint abbreviates canonical local IDs to ``local-`` plus 16 hex
             # characters. Resolve only that family before authorization so a unique hint reaches
@@ -958,6 +1074,7 @@ class AuthorityConnection:
         return {**replay, 'open_requests': open_requests(stream, ref.session_id)}
 
     async def submit(self, ref, params):
+        cancel_turn_warmup(self.authority.runner)
         if self._voice_stop_replay(ref, params) or await self._typed_voice_stop(ref, params):
             self._record_voice_stop(ref, params)
             return {'voice_stopped': True}
@@ -1052,9 +1169,9 @@ class AuthorityConnection:
             raise AuthorityRefusal('permission_denied', **SUBSCRIPTION_REQUIRED)
         forbidden = set(params) - {'session_id', 'text', 'submission_id', 'input_id', 'queued', 'attachments', 'finite', 'unattended',
                                    'hermes_launched', 'surface', 'voice_context', 'interrupted', 'voice_turn', 'voice_aside',
-                                   'display_kind', 'title_preview',
-                                   'turn_author', 'api_text', 'model_override', 'clarify_batch'}
-        if forbidden:
+                                   'display_kind', 'title_preview', 'reply_to',
+                                   'turn_author', 'api_text', 'goal_resume', 'model_override', 'clarify_batch', 'observe_computer'}
+        if forbidden or (params.get('observe_computer') and not self.native_owner):
             raise AuthorityRefusal('invalid_params')
         request_id = params.get('submission_id') or params.get('input_id')
         if not isinstance(request_id, str) or not request_id:
@@ -1104,6 +1221,10 @@ class AuthorityConnection:
     async def receipt(self, ref, params):
         receipt = await self.authority.receipt(self.actor, ref, params.get('admission_id'))
         out = asdict(receipt)
+        from gateway.session_queued_controls import interrupted_steer_evidence
+        evidence = await interrupted_steer_evidence(self.authority, receipt)
+        if evidence is not None:
+            out['steer_evidence'] = evidence
         if params.get('include_result') is True and receipt.status == 'terminal':
             # The exact structured result the turn committed with settlement (`finish_result`):
             # a finite viewer reads its ledger (tokens, cost, model, exit reason) from here, the same
@@ -1124,6 +1245,25 @@ class AuthorityConnection:
 
     async def cancel(self, ref, params):
         admission_id = params.get('admission_id')
+        input_id = params.get('input_id')
+        admission_ids = params.get('admission_ids')
+        input_ids = params.get('input_ids')
+        if admission_ids is not None or input_ids is not None:
+            if admission_id is not None or input_id is not None:
+                raise AuthorityRefusal('invalid_params')
+            if not admission_ids and not input_ids:
+                raise AuthorityRefusal('invalid_params')
+            from gateway.session_input_cancel import cancel_batch
+            return await cancel_batch(self, ref, list(input_ids or ()), list(admission_ids or ()))
+        if (admission_id is None) == (input_id is None):
+            raise AuthorityRefusal('invalid_params')
+        if admission_id is None:
+            from gateway.session_input_cancel import resolve_or_tombstone_input
+            admission_id, tombstone = await resolve_or_tombstone_input(
+                self.authority, self.actor, ref, input_id,
+            )
+            if tombstone is not None:
+                return asdict(tombstone)
         receipt = await self.authority.receipt(self.actor, ref, admission_id)
         # A transferred steer also reads started (as its receiving claim): only its own claim is stopped here;
         # the transfer is refused below and settles with that claim.
@@ -1153,17 +1293,45 @@ class AuthorityConnection:
             self.actor, ref, params['admission_id'], params['execution_generation']))
 
     async def interrupt(self, ref, params):
+        interrupted_at = time.time()
         from gateway.session_managed_worker import interrupt_managed
-        from gateway.session_queue_hold import hold
-        if interrupt_managed(self.authority, self.actor, ref, params.get('execution_generation')):
+        from gateway.session_queue_hold import hold, store_hold
+        generation = params.get('execution_generation')
+        hold_queue = params.get('hold_queue') is True
+        store_task = None
+
+        def arm_hold():
+            nonlocal store_task
+            queued = hold(self.authority, ref, generation)
+            if queued:
+                # Start the ordered hold write as a tracked mutation in the same loop step as hold()
+                # so caller cancellation or wait_for_hold_stop errors never drop the durable hold.
+                from gateway.session_runtime_workers import track_mutation
+                store_task = track_mutation(self.authority, store_hold(self.authority, ref, queued))
+
+        if interrupt_managed(self.authority, self.actor, ref, generation):
             handle = self.authority._handle(ref)
+            if hold_queue:
+                arm_hold()
+        elif hold_queue:
+            try:
+                handle = await self.authority.interrupt(self.actor, ref, generation, on_stopped=arm_hold)
+            except BaseException:
+                if store_task is not None:
+                    await asyncio.shield(store_task)
+                raise
         else:
-            handle = await self.authority.interrupt(self.actor, ref, params.get('execution_generation'))
-        # ``hold_queue``: a person's Stop, not an interrupt that exists to reach the queue (send-now).
-        # Held in the same loop step the turn was stopped in: its drain cannot claim the next row first.
-        if params.get('hold_queue') is True:
-            hold(self.authority, ref, params.get('execution_generation'))
-        return asdict(handle)
+            handle = await self.authority.interrupt(self.actor, ref, generation)
+        result = asdict(handle)
+        if store_task is not None and not await asyncio.shield(store_task):
+            result['hold_stored'] = False
+        # A person can also stop without parking anything (explicit false). Send now, rewind and
+        # other internal interrupts omit the flag. Idle replays can still match the last generation.
+        if (isinstance(params.get('hold_queue'), bool) and handle.execution_state == 'running'
+                and handle.execution_generation == generation):
+            from gateway.session_control_actions import pause_interrupted_goal
+            await pause_interrupted_goal(self.authority, ref, interrupted_at)
+        return result
 
     def _resolve_response(self, frame):
         from gateway.session_presence import seen

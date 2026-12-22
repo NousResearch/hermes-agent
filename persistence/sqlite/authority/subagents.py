@@ -380,12 +380,15 @@ class SubagentLedgerVerbs:
     # ── continue ─────────────────────────────────────────────────────────
 
     def claim_subagent(self, *, subagent_id: str, expected_state: SubagentState, owner_pid: int,
-                       owner_started_at: Optional[int], now: Optional[float] = None) -> bool:
+                       owner_started_at: Optional[int], expected_promised: Optional[bool] = None,
+                       now: Optional[float] = None) -> bool:
         at = _at(now)
         return self._subagent_write(lambda conn: conn.execute(
             f"UPDATE resumable_subagents SET state='claimed', owner_pid=?, owner_started_at=?, updated_at=?, "
-            f"record_json=json_set(record_json, {CANCEL_DEBT}) WHERE subagent_id=? AND state=?",
-            (owner_pid, owner_started_at, at, subagent_id, SubagentState(expected_state).value)).rowcount, 0) == 1
+            f"record_json=json_set(record_json, {CANCEL_DEBT}) WHERE subagent_id=? AND state=? "
+            "AND (? IS NULL OR COALESCE(json_extract(record_json, '$.auto_promised'), 0) = ?)",
+            (owner_pid, owner_started_at, at, subagent_id, SubagentState(expected_state).value,
+             expected_promised, expected_promised)).rowcount, 0) == 1
 
     def hand_back_subagent(self, *, subagent_id: str, state: SubagentState, promised: Optional[bool] = None,
                            owner_pid: Optional[int] = None) -> None:

@@ -5,7 +5,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, TypeVar, get_args
 from urllib.parse import unquote
 
-from .adapters import _rebuilt
+from .adapters import _public_url, _rebuilt
+from .backends import reserved_names
 
 if TYPE_CHECKING:
     from hermes_cli.plugins_context import PluginContext
@@ -14,9 +15,32 @@ if TYPE_CHECKING:
     from .activation import Registrar
 
 _INVALID_URL = "Blocked: invalid URL"
-HOST_SETTINGS = ("display.language", "terminal.backend")
+# Named one by one, so a credential added to a section later stays unreadable. `browser.cdp_url` is left
+# out on purpose: hosted browsers put their API key in it.
+HOST_SETTINGS = (
+    "display.language", "terminal.backend", "terminal.cwd", "terminal.home_mode",
+    *(f"browser.{key}" for key in (
+        "cloud_provider", "engine", "headed", "command_timeout", "inactivity_timeout", "allow_private_urls",
+        "auto_local_for_private_urls", "use_real_profile", "dialog_policy", "dialog_timeout_s",
+        "restrict_evaluate", "allow_unsafe_evaluate", "snapshot_threshold")),
+    *(f"web.{key}" for key in (
+        "backend", "search_backend", "extract_backend", "extract_char_limit", "keyless_fallback",
+        "keyless_rescue", "cache_enabled", "cache_ttl_minutes")),
+    "gateway.trust_env", "gateway.max_inbound_media_bytes",
+    "voice.silence_threshold", "voice.voice_chat_mode",
+    *(f"auxiliary.vision.{key}" for key in ("provider", "model", "base_url", "timeout", "temperature")),
+)
 
 _Value = TypeVar("_Value")
+
+
+def _bare_id(plugin_id: str) -> str:
+    """A plugin id without its category folder."""
+    return plugin_id.rpartition("/")[2]
+
+
+def _terminal_prefix(plugin_id: str) -> str:
+    return _bare_id(plugin_id).lower().replace("-", "_") + "_"
 
 
 class HostPolicy:
@@ -89,6 +113,9 @@ class HostPolicy:
     def set_declared_secret(self, name: str, value: str) -> None:
         self._in_owner_home(lambda: self._require_ctx().set_declared_secret(name, value))
 
+    def delete_declared_secret(self, name: str) -> None:
+        self._in_owner_home(lambda: self._require_ctx().delete_declared_secret(name))
+
     def secret_location(self) -> str:
         return self._in_owner_home(lambda: self._require_ctx().secret_location())
 
@@ -150,15 +177,46 @@ class HostPolicy:
         return None
 
     def host_setting(self, key: str) -> "HostSetting":
-        """One `HOST_SETTINGS` value of this profile's config, Hermes' default when unset."""
+        """One `HOST_SETTINGS` value, or a setting named after this plugin, from this profile's config;
+        Hermes' default when unset."""
         from hermes_cli.config_store import ConfigLayer, ConfigStore
 
-        if key not in HOST_SETTINGS:
-            raise ValueError(f"Plugins can read only these host settings: {', '.join(HOST_SETTINGS)}")
-        value: object = ConfigStore.for_home(self._home()).read(ConfigLayer.MERGED, readonly=True)
+        config = ConfigStore.for_home(self._home()).read(ConfigLayer.MERGED, readonly=True)
+        if key not in HOST_SETTINGS and not self._own_setting(key, config):
+            raise ValueError(f"Plugins cannot read the host setting {key!r}, only: {', '.join(HOST_SETTINGS)}")
+        value: object = config
         for part in key.split("."):
             value = value.get(part) if isinstance(value, Mapping) else None
+        if key == "auxiliary.vision.base_url":
+            return _public_url(value)
         return value if isinstance(value, (str, int, float, bool)) else None
+
+    def _own_setting(self, key: object, config: Mapping[str, object]) -> bool:
+        """Whether *key* is a non-secret `terminal.<plugin>_*` or `browser.<plugin>.*` setting of this plugin alone."""
+        from agent.redact import is_secret_field_name
+
+        parts = key.split(".") if isinstance(key, str) else []
+        if self._ctx is None or not all(parts) or any(map(is_secret_field_name, parts)):
+            return False
+        name = _bare_id(self._ctx.plugin_id)
+        match parts:
+            case ["browser", section, _]:
+                return section == name and name not in reserved_names("browser")
+            case ["terminal", leaf]:
+                return self._owns_terminal_key(leaf, name, config)
+        return False
+
+    def _owns_terminal_key(self, leaf: str, name: str, config: Mapping[str, object]) -> bool:
+        own = _terminal_prefix(name)
+        if not leaf.startswith(own) or leaf == own or any(k.startswith(own) for k in reserved_names("terminal")):
+            return False
+        # Plugin `foo` must not read `terminal.foo_bar_*` of plugin `foo-bar`, which may not have loaded yet.
+        plugins = config.get("plugins")
+        enabled = plugins.get("enabled") if isinstance(plugins, Mapping) else None
+        known = {_bare_id(str(plugin)) for plugin in (
+            *list(self._require_ctx()._manager._plugins), *(enabled if isinstance(enabled, list) else ()))}
+        rivals = (_terminal_prefix(other) for other in known - {name})
+        return not any(leaf.startswith(rival) and rival.startswith(own) for rival in rivals)
 
     def skills(self) -> list[dict[str, object]]:
         """Loadable skills in this profile's skill folders, each with whether the user enabled it."""
@@ -271,6 +329,10 @@ class _Secrets:
     def set(self, name: str, value: str) -> None:
         self._check()
         self._ctx.policy.set_declared_secret(name, value)
+
+    def delete(self, name: str) -> None:
+        self._check()
+        self._ctx.policy.delete_declared_secret(name)
 
     def location(self) -> str:
         self._check()

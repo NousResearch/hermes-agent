@@ -364,6 +364,11 @@ def _bound_grant(grant: _ToolGrant) -> Generator[None, None, None]:
         _grant.reset(token)
 
 
+def in_tool_call() -> bool:
+    """Whether this context belongs to a tool invocation, or to work one started and left running."""
+    return _grant.get() is not None
+
+
 def call_nested_tool(name: str, args: dict[str, object], scope: str) -> object:
     """Only registered tools in this live call's selection can be called by a plugin."""
     grant = _grant.get()

@@ -889,7 +889,7 @@ def build_execute_code_schema(enabled_sandbox_tools: AbstractSet[str] | None = N
     tool_lines = "\n".join(doc for name, doc in _TOOL_DOC_LINES if name in enabled_sandbox_tools)
     web_tools = " or ".join(name for name in ("web_search", "web_extract") if name in enabled_sandbox_tools)
     web_hint = (
-        f" For concurrency, send independent {web_tools} calls directly in one assistant turn."
+        f", sending independent {web_tools} calls in one assistant turn for concurrency"
         if web_tools else ""
     )
     if mode == "strict":
@@ -912,9 +912,9 @@ def build_execute_code_schema(enabled_sandbox_tools: AbstractSet[str] | None = N
     # description, not a bolt-on paragraph behind a dead conditional.
     description = (
         "Run Python for loops, branching and dependent calls, or to filter, aggregate "
-        "or transform large outputs locally. Calls via hermes_tools run serially even "
-        "in Python threads. Use direct tools for single calls, user interaction or "
-        f"results you need in full.{web_hint}\n\n"
+        "or transform large outputs locally. hermes_tools calls run serially even "
+        "in threads. Use direct tools for single calls, user interaction or "
+        f"full results{web_hint}.\n\n"
         "Calls run in a persistent session kernel: variables, imports, and "
         "loaded data survive across execute_code calls, so build on earlier "
         "work instead of re-loading it. A timed-out or interrupted call loses that state.\n\n"

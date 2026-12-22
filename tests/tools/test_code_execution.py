@@ -616,12 +616,15 @@ class TestBuildExecuteCodeSchema(unittest.TestCase):
         self.assertNotIn("write_file(", desc)
 
     def test_web_guidance_only_recommends_available_direct_tools(self):
+        from tools.schemas import _rewrite_execute_code
+
         web = {"web_search", "web_extract"}
         for enabled in (set(), {"web_search"}, {"web_extract"}, web):
             with self.subTest(enabled=enabled):
-                desc = build_execute_code_schema(enabled | {"read_file"})["description"]
+                definition = _rewrite_execute_code({}, enabled | {"read_file"})
+                assert definition is not None
                 # Check the routing advice separately from the Python signatures.
-                guidance = desc.partition("\n\n")[0]
+                guidance = definition["function"]["description"].partition("\n\n")[0]
                 self.assertEqual({name for name in web if name in guidance}, enabled)
 
 # ---------------------------------------------------------------------------

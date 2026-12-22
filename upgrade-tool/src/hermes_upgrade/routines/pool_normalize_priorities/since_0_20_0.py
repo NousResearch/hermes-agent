@@ -1,6 +1,26 @@
 from dataclasses import replace
 
-from hermes_upgrade.passes.pool_open_memory import State, Work, manual
+from hermes_upgrade.passes.pool_open_memory import State, Work, manual, stop_damaged
+
+# Copied from hermes-agent v2026.8.3 agent/credential_pool.py:2303-2334 (unchanged through
+# v2026.9.24 P:2445-2451); changes: a lookup function.
+RANK = {
+    name: i
+    for i, name in enumerate(
+        (
+            "env:ANTHROPIC_TOKEN",
+            "env:CLAUDE_CODE_OAUTH_TOKEN",
+            "hermes_pkce",
+            "claude_code",
+            "env:ANTHROPIC_API_KEY",
+        )
+    )
+}
+
+
+# Original: the source rank of a seeded Anthropic row; unknown sources sort last together.
+def rank_of(source: object) -> int:
+    return RANK.get(source, len(RANK)) if isinstance(source, str) else len(RANK)
 
 
 # Separate read-only projection; missing dry-run IDs identify original row slots.
@@ -8,25 +28,13 @@ from hermes_upgrade.passes.pool_open_memory import State, Work, manual
 def replacements(work: Work) -> list[tuple[int, dict]]:
     if work.provider != "anthropic":
         return []
-    rank = {
-        name: i
-        for i, name in enumerate(
-            (
-                "env:ANTHROPIC_TOKEN",
-                "env:CLAUDE_CODE_OAUTH_TOKEN",
-                "hermes_pkce",
-                "claude_code",
-                "env:ANTHROPIC_API_KEY",
-            )
-        )
-    }
     rows = list(enumerate(work.rows))
     manuals = sorted(
         (item for item in rows if manual(item[1]["source"])), key=lambda item: item[1]["priority"]
     )
     seeds = sorted(
         (item for item in rows if not manual(item[1]["source"])),
-        key=lambda item: (rank.get(item[1]["source"], len(rank)), item[1]["priority"], item[1]["label"]),
+        key=lambda item: (RANK.get(item[1]["source"], len(RANK)), item[1]["priority"], item[1]["label"]),
     )
     index = {row.get("id", (i,)): i for i, row in rows}
     return [
@@ -36,9 +44,22 @@ def replacements(work: Work) -> list[tuple[int, dict]]:
     ]
 
 
-# Original: probe for a rank change without reordering raw rows.
+# The tagged pool is constructed after every load, saved or not, and its constructor sorts the
+# entries by priority (v2026.8.13 P:633-636; v2026.9.7 P:919-922; v2026.9.21 P:982-985; the
+# save path sorts first, v2026.9.21 P:3045-3051). Incomparable stored priorities (an integer
+# and a string, or None) raise out of load_pool after the raw heal has committed (P4-04 (a)).
+# Original: the sort the constructor performs, as a predicate.
+def sortable(rows: list[dict]) -> bool:
+    try:
+        sorted(rows, key=lambda row: row["priority"])
+    except TypeError:
+        return False
+    return True
+
+
+# Original: probe for a rank change without reordering raw rows, or a load that cannot complete.
 def pending(work: Work, state: State) -> bool:
-    return bool(replacements(work))
+    return bool(replacements(work)) or not sortable(work.rows)
 
 
 # Original: compare the row multiset modulo the one field this routine can change.
@@ -67,6 +88,8 @@ def run(work: Work, state: State) -> None:
     for i, row in updates:
         work.rows[i] = row
         work.dirty = True
+    if not sortable(work.rows):
+        stop_damaged(state)  # No typed save; the committed raw heal stays (N3).
 
 
 ROUTINE = "pool-normalize-priorities"

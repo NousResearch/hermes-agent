@@ -181,3 +181,84 @@ def test_raw_round(tmp_path, source, target, provider, homes, monkeypatch):
         if predicted == homes:
             assert before == after
         homes = predicted
+
+
+# P4-03 / P4-08: two grants of one provider whose profile copies never meet. Strict matching
+# (0.21.2 onward; v2026.9.11 G:270-292) gives each grant its own component, so the release's
+# result for one grant is published even where the other one is order-dependent and withheld.
+# Expected values come from the independent model, run on each grant's sub-installation.
+# (0.21.1 is excluded: its broad fallback can match any OAuth row, v2026.9.7 G:186-221.)
+def split_installation(rng, provider, number):
+    def copy(name, ident, score):
+        # Each grant has its own material (distinct sign-ins never share tokens); copies of one
+        # grant may or may not share it.
+        item = row(rng, ident)
+        for field in ("expires_at", "expires_at_ms"):
+            item.pop(field, None)
+        item.update(label=f"{name}-{number}", last_refresh=score)
+        item.update({key: f"{item[key]}-{ident}" for key in ("access_token", "refresh_token")})
+        return item
+
+    suppress = ["device_code", "model_config"]
+    if provider == "anthropic":
+        suppress += ["hermes_pkce", "claude_code", "env:ANTHROPIC_API_KEY", "env:ANTHROPIC_TOKEN",
+                     "env:CLAUDE_CODE_OAUTH_TOKEN"]
+
+    def doc(rows):
+        return {"auth.json": {"version": 1, "credential_pool": {provider: rows} if rows else {},
+                              "providers": {}, "suppressed_sources": {provider: suppress}}}
+
+    first, second = copy("root", "first", 10), {**copy("root", "second", 10), "priority": 1}
+    first_homes = {f"a{i}": doc([copy(f"a{i}", "first", rng.choice((5, 10, 20, 30)))])
+                   for i in range(rng.randint(2, 3))}
+    second_homes = {"b0": doc([copy("b0", "second", rng.choice((5, 10, 20, 30)))])}
+    return (
+        {"root": doc([first, second]), **first_homes, **second_homes},
+        {"root": doc([first]), **first_homes},
+        {"root": doc([second]), **second_homes},
+    )
+
+
+def split_cases():
+    for minor in range(2, 6):
+        target = f"0.21.{minor}"
+        rng = Random(f"P4-03-{target}")
+        for number in range(30):
+            provider = PROVIDERS[number % 3]
+            yield pytest.param(
+                f"0.21.{minor - 1}", target, provider, *split_installation(rng, provider, number),
+                id=f"{target}-{provider}-{number:03}",
+            )
+
+
+@pytest.mark.parametrize("source,target,provider,homes,first,second", list(split_cases()))
+def test_independent_grant_proceeds(tmp_path, source, target, provider, homes, first, second, monkeypatch):
+    monkeypatch.setattr("os.fsync", lambda fd: None)
+    paths = {name: tmp_path if name == "root" else tmp_path / "profiles" / name for name in homes}
+    for name, files in homes.items():
+        for file, payload in files.items():
+            put(paths[name] / file, payload)
+    first_outcomes, (second_outcome,) = outcomes(first, provider, target), outcomes(second, provider, target)
+    held = len(first_outcomes) > 1
+    expected = {name: files for name, files in (first if held else first_outcomes[0]).items()}
+    expected.update({name: files for name, files in second_outcome.items() if name != "root"})
+    root_doc = second_outcome["root"]["auth.json"]
+    rows = [*expected["root"]["auth.json"]["credential_pool"][provider],
+            *root_doc["credential_pool"][provider]]
+    expected["root"] = {"auth.json": {**root_doc, "credential_pool": {provider: rows}}}
+    machine = replace(
+        Machine.current(), now=lambda: datetime(2026, 10, 1, tzinfo=UTC), new_uuid_hex=lambda: "a" * 32
+    )
+    result, _ = execute(tmp_path, source, target, machine=machine)
+    messages = [item.message for item in result.owed]
+    if held:
+        names = ", ".join(["root", *(f"profile:{name}" for name in sorted(first) if name != "root")])
+        assert messages == [f"auth.json#{provider}: Withheld cross-home grant changes ({names})."]
+    else:
+        assert not messages
+    actual = {}
+    for name, path in paths.items():
+        payload = view(path / "auth.json")
+        payload.pop("updated_at", None)
+        actual[name] = {"auth.json": payload}
+    assert actual == expected

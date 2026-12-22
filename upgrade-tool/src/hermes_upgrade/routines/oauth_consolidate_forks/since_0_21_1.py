@@ -2,7 +2,6 @@
 
 import base64
 import json
-from copy import deepcopy
 
 from hermes_upgrade.engine.api import HomeView
 from hermes_upgrade.engine.versions import index_of
@@ -18,6 +17,7 @@ from hermes_upgrade.passes.pool_open_memory import (
     persisted_status_fields,
     read_pkce,
     save_auth,
+    stop_damaged,
     text,
     timestamp,
 )
@@ -139,6 +139,9 @@ def heal_block(fork: Fork, provider: str, state: State, dated: bool, lineage: bo
         if not (dated or shared or (pi and pi == ri)):
             fork.ambiguous = True
             return
+        # A32: two blocks with distinct material and one account identity are two sign-ins of
+        # one account; v2026.9.7 G:274-300,379-387 folds them like rows (P4-06 (b)).
+        fork.account_fold |= not shared and bool(pi) and pi == ri
     if freshness(p, state) > freshness(r, state):
         root[provider] = left.copy()
         fork.root_changed = fork.block_adopted = True
@@ -192,6 +195,22 @@ def _same_account_only(row: dict, root: dict) -> bool:
     return bool(identity(row)) and identity(row) == identity(root)
 
 
+# The tag loads the document and edits the relevant provider (v2026.9.21 G:414-427,608-635); it
+# never clones unrelated stored values, so neither does the projection: a deeply nested opaque
+# field must not stop the heal (P4-02).
+# Original: copy only the containers the in-memory visit replaces (document, pool, provider maps, row list).
+def _detached(document: dict, provider: str) -> dict:
+    result = dict(document)
+    pool = document.get("credential_pool")
+    if isinstance(pool, dict):
+        result["credential_pool"] = pool = dict(pool)
+        if isinstance(pool.get(provider), list):
+            pool[provider] = list(pool[provider])
+    if isinstance(document.get("providers"), dict):
+        result["providers"] = dict(document["providers"])
+    return result
+
+
 # Copied from hermes-agent v2026.9.21 hermes_cli/auth_oauth_grants.py:608-635; changes: in-memory visit.
 def visit(
     local: dict, root: dict, provider: str, state: State,
@@ -201,7 +220,7 @@ def visit(
     if withheld_aux:
         single = local_single = None
     home, root_home = state.home, state.ctx.root
-    fork = Fork(deepcopy(local), deepcopy(root))
+    fork = Fork(_detached(local, provider), _detached(root, provider))
     root = fork.root
     r_rows, p_rows = rows(root, provider), rows(fork.local, provider)
     initial_root_grant = any(map(oauth, r_rows))
@@ -275,10 +294,13 @@ def pending(work: Work, state: State) -> bool:
     return state.extra.fork is not None and state.extra.fork.pending
 
 
+# A03 is one receipt per physical store (PC-6): the root's own open and every dependent's
+# projection that stop on the same unreadable root store give the same canonical message, so
+# the obligation coalesces into one (P4-04).
 # Original: reject unreadable participating stores before the later slots run.
 def run(work: Work, state: State) -> None:
     if state.extra.fork is not None and state.extra.fork.damaged:
-        state.stop("A03", "Credential fork cannot be read safely; consolidation withheld.")
+        stop_damaged(state)
 
 
 # Copied from hermes-agent v2026.9.7 hermes_cli/auth_oauth_grants.py:514-529; changes: overlay writes.

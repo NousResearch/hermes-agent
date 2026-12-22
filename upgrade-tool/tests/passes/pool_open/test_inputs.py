@@ -4,6 +4,7 @@ import json
 from os import utime
 from pathlib import Path
 
+import pytest
 from test_pool_open import execute
 
 
@@ -74,7 +75,13 @@ def test_custom_seed_prunes_only_inactive_evidenced_config_sources(tmp_path: Pat
     assert execute(tmp_path)[1] == [True]
 
 
-def test_borrowing_profile_does_not_copy_the_root_pool(tmp_path: Path):
+@pytest.mark.parametrize("store", [False, True])
+def test_borrowing_profile_saves_the_root_rows_with_its_seed(tmp_path: Path, store: bool):
+    # P4-06 (a): a profile without rows of its own loads the root's rows (v2026.8.13
+    # hermes_cli/auth.py:1574-1618), seeds its dotenv key into that list and saves the
+    # changed list to the profile's own store (agent/credential_pool.py:3115-3177,
+    # hermes_cli/auth.py:1688-1752). An absent profile store is only created on a proved
+    # start (A31); otherwise the seed is owed by name.
     auth = tmp_path / "auth.json"
     auth.write_text(
         json.dumps(
@@ -89,12 +96,27 @@ def test_borrowing_profile_does_not_copy_the_root_pool(tmp_path: Path):
         ),
         encoding="utf-8",
     )
+    before = auth.read_bytes()
     child = tmp_path / "profiles" / "named"
     child.mkdir(parents=True)
     (child / "config.yaml").write_text("{}\n", encoding="utf-8")
     (child / ".env").write_text("OPENAI_API_KEY=fixture-not-a-token\n", encoding="utf-8")
-    assert execute(tmp_path)[1] == [True]
-    assert not (child / "auth.json").exists()
+    if store:
+        empty = {"providers": {}, "credential_pool": {}}
+        (child / "auth.json").write_text(json.dumps(empty), encoding="utf-8")
+    result, skipped = execute(tmp_path)
+    assert skipped == [False]
+    assert auth.read_bytes() == before
+    if not store:
+        assert not (child / "auth.json").exists()
+        assert [item.message for item in result.owed] == [
+            "profile:named/auth.json: Hermes will seed openai-api at its next start."
+        ]
+        return
+    assert not result.owed
+    rows = json.loads((child / "auth.json").read_bytes())["credential_pool"]["openai-api"]
+    assert [(row["id"], row["source"], row["priority"]) for row in rows[:1]] == [("root-manual", "manual", 0)]
+    assert [(row["source"], row["priority"]) for row in rows[1:]] == [("env:OPENAI_API_KEY", 1)]
 
 
 def test_corrupt_auth_never_becomes_an_empty_auth_save(tmp_path: Path):

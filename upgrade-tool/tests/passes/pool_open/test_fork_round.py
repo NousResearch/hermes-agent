@@ -219,7 +219,12 @@ def test_disjoint_grant_proceeds_with_ambiguous_grant_in_same_provider(tmp_path)
 
 
 @pytest.mark.parametrize("count", [1, 5, 20, 60, 200])
-def test_ordinary_clone_round_has_linear_cost(tmp_path, count):
+def test_ordinary_clone_round_has_linear_cost(tmp_path, count, monkeypatch):
+    # P4-07: the bound asserted here is the ORDER ANALYSIS (PC-2's analyzer): time and traced
+    # memory for 1..200 profiles. The whole release pair (detection, staging, publication) runs
+    # at every count below for its outcome only: its time is dominated by the engine's staged
+    # lookups and fsyncs, outside this pass, and is measured and reported, not gated (P4-07 is
+    # closed under owner ruling A).
     # F2: the ordinary cloned grant matches by copied ID and cannot replace
     # an equally fresh root (v2026.9.21:hermes_cli/auth_oauth_grants.py:272-307,441-466).
     root, *profiles = stage_graph(tmp_path, CODEX, (("PLACEHOLDER-A", "PLACEHOLDER-B", 10),) * count)
@@ -244,12 +249,13 @@ def test_ordinary_clone_round_has_linear_cost(tmp_path, count):
         _, peak = get_traced_memory()
     finally:
         stop()
-    print(f"clone profiles={count} order analysis={elapsed:.3f}s peak traced bytes={peak}")
     assert elapsed < min(2, 0.25 + 0.008 * count)
     assert peak < 16_384 + count * 5_000
-    if count > 5:
-        return  # Time the order analyzer, not filesystem-specific transaction fsyncs.
+    monkeypatch.setattr("os.fsync", lambda fd: None)  # durability is the engine tests' concern
+    clock = perf_counter()
     result, _ = execute(tmp_path, "0.21.3", "0.21.4")
+    print(f"clone profiles={count} order analysis={elapsed:.3f}s peak traced bytes={peak} "
+          f"whole pair (fsync stubbed)={perf_counter() - clock:.3f}s")
     assert not result.owed
     assert all(CODEX not in view(path)["credential_pool"] for path in profiles)
     assert (root.stat().st_ino, root.stat().st_mtime_ns) == (before.st_ino, before.st_mtime_ns)

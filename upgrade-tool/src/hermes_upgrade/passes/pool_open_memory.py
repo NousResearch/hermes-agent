@@ -7,7 +7,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import PurePosixPath
-from typing import Any
+from typing import Any, Never
 from urllib.parse import urlparse
 
 from ruamel.yaml.error import YAMLError as RuamelError
@@ -273,9 +273,31 @@ class Memory:
     custom_candidates: bool = False
     modeled_start: bool | None = None
     defer_creation: bool = False
+    store: str = AUTH  # The physical store whose rows the typed opener loads, by home name.
+    borrowed_copy: bool = False  # Root rows loaded by a profile that saves them to its own store.
 
 
 type State = PassState[Memory]
+
+UNREADABLE = "Credential store could not be opened safely; pool changes withheld."
+
+
+# Original: A03 names the physical store whose content stops the open (one report per store;
+# a borrower names the root store it reads, so its report coincides with the root's) (P4-04).
+# The receipt is a function of the store alone: every opener that stops on one store (typed
+# open, fork projection, typed save) owes the identical item, which the engine coalesces.
+def damaged_receipt(state: State) -> str:
+    return f"{state.extra.store}: {UNREADABLE}"
+
+
+# Original: stop the member with the store's canonical receipt.
+def stop_damaged(state: State) -> Never:
+    state.stop("A03", damaged_receipt(state))
+
+
+# Original: the same named report as a hold, for a failure after the committed raw prefix.
+def hold_damaged(state: State) -> None:
+    state.hold("A03", damaged_receipt(state))
 
 
 def mapping(value: Any) -> dict:
@@ -511,7 +533,9 @@ def reconcile(work: Work, state: State, *, apply: bool, fingerprint_rotation: bo
         updated["auth_type"] = auth_type(work.provider, updated)
         new_disk = export(updated, work.provider, state.target)
         # The release's writer merge can restore still-binding status even without a competing writer.
-        original = next((row for row in reversed(work.raw_rows) if row.get("id") == existing.get("id")), {})
+        original = {} if state.extra.borrowed_copy else next(
+            (row for row in reversed(work.raw_rows) if row.get("id") == existing.get("id")), {}
+        )
         if work.dirty or duplicates or new_disk != export(existing, work.provider, state.target):
             new_disk = merge_status(new_disk, original, state)
         if state.extra.fallback_update_only and state.extra.fork is not None:
@@ -811,6 +835,11 @@ def singleton_sources(work: Work, state: State) -> tuple[list[dict], set[str], s
         oauth_names = ANTHROPIC_ENV[:2]
         api_key = env_value(memory.env, "ANTHROPIC_API_KEY")
         scoped_unknown = not any(env_value(memory.env, name) for name in oauth_names)
+        # v2026.9.21 P:2545-2553 (same at v2026.9.24) with agent/credential_sources.py:32-49.
+        auth_cfg = mapping(memory.cfg).get("auth")
+        external_disabled = index_of(state.target) >= index_of("0.21.4") and not (
+            not isinstance(auth_cfg, dict) or bool(auth_cfg.get("adopt_external_logins", True))
+        )
         if api_key and scoped_unknown:
             # Every tag reads `_env_file.get(key) or _get_secret(key, "")`, and
             # get_secret falls through to the process environment:
@@ -818,11 +847,14 @@ def singleton_sources(work: Work, state: State) -> tuple[list[dict], set[str], s
             # v2026.9.7 P:2318-2321, secret_scope.py:106-116; v2026.9.14 P:2292-2295;
             # v2026.9.21 P:2531-2534. A dotenv miss (or empty assignment) is
             # therefore unknown, never an opt-out: no prune and no material
-            # replacement on it, at any target (PC-4).
+            # replacement on it, at any target (PC-4). Both tagged branches drop
+            # `claude_code` under an explicit opt-out (the API-key branch drops both
+            # sources at P:2535-2539, the other at P:2547-2553), so that deletion is
+            # determined whichever way the unknown value falls (P4-05); `hermes_pkce`
+            # is not: only the API-key branch drops it.
+            if external_disabled:
+                return [], {"hermes_pkce"}, {"claude_code"}
             return [], {"hermes_pkce", "claude_code"}, set()
-        external_disabled = index_of(state.target) >= index_of("0.21.4") and not bool(
-            mapping(mapping(memory.cfg).get("auth")).get("adopt_external_logins", True)
-        )
         keep = set() if external_disabled else {"claude_code"}
         deleted = {"claude_code"} if external_disabled else set()
         local = memory.singleton
@@ -1061,8 +1093,12 @@ def sources(work: Work, state: State) -> tuple[list[dict], set[str], set[str]]:
         protected_sources = {row.get("source", "manual") for row in memory.fork.protected_rows}
         seeds = [seed for seed in seeds if seed["source"] not in protected_sources]
     if memory.fallback_update_only:
+        # A borrower upserts every seed into the rows it loaded (v2026.9.21 P:2393-2405): a new
+        # source becomes an in-memory row that takes part in the rank (P:2454-2475) and is
+        # dropped by the update-only write-through (P:857-893, by ID). It is not a stored row,
+        # but the priorities it shifts on borrowed rows are written through.
         inherited = {
             source for row in work.rows if row.get("id") and isinstance(source := row.get("source"), str)
         }
-        return [seed for seed in seeds if seed["source"] in inherited], protected | inherited, set()
+        return seeds, protected | inherited, set()
     return seeds, protected, deleted

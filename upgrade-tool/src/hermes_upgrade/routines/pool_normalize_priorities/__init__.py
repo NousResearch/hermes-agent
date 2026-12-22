@@ -3,6 +3,9 @@
 from hermes_upgrade.passes.api import Deviation, Variant
 
 from . import since_0_20_0 as entry
+from .since_0_20_0 import rank_of
+
+__all__ = ["VARIANTS", "rank_of"]
 
 VARIANTS = (
     Variant(

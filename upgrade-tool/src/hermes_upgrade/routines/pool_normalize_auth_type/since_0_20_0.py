@@ -1,9 +1,13 @@
-from hermes_upgrade.passes.pool_open_memory import State, Work, auth_type, stage_diagnostic
+from hermes_upgrade.passes.pool_open_memory import State, Work, auth_type, stage_diagnostic, stop_damaged
 
 
+# A profile loading the root's rows does not count their type normalization as a change
+# (v2026.8.13 P:3136-3142; v2026.9.21 P:3000-3011).
 # Copied from hermes-agent v2026.8.13 agent/credential_pool.py:3128-3144; changes: owned rows only.
 def pending(work: Work, state: State) -> bool:
-    return state.extra.damage or any(
+    if state.extra.damage:
+        return True
+    return not state.extra.borrowed_copy and any(
         auth_type(work.provider, row) != row.get("auth_type", "api_key") for row in work.raw_rows
     )
 
@@ -13,7 +17,7 @@ def run(work: Work, state: State) -> None:
     if state.extra.damage:
         if state.extra.diagnostic:
             stage_diagnostic(state)
-        state.stop("A03", "Credential store could not be opened safely; pool changes withheld.")
+        stop_damaged(state)
     work.dirty |= pending(work, state)
     for row in work.rows:
         row["auth_type"] = auth_type(work.provider, row)

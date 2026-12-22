@@ -77,7 +77,9 @@ def test_b2_b4_generated_ids_and_falsey_ids(tmp_path):
     assert not result.owed
     ids = [row["id"] for row in view(auth)["credential_pool"]["openrouter"]]
     assert ids[1:3] == ["", 0]
-    assert sorted(ids[::3]) == ["012345", "fedcba"]  # N-1: allocation order is a declared deviation
+    # N-1: the stored id-less row takes its ID when the pool loads (P:267), before the
+    # dotenv seed allocates one (P:2399).
+    assert ids[::3] == ["012345", "fedcba"]
 
 
 def test_c10_equal_freshness_does_not_adopt_different_material(tmp_path):

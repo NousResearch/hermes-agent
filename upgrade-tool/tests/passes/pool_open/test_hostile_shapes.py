@@ -102,6 +102,11 @@ def test_hostile_installation_never_rolls_back(tmp_path, source, target, spec, m
         except UpgradeError as exc:  # a rolled-back pair is exactly what PC-6 rules out
             pytest.fail(f"{type(exc).__name__}: {exc}")
         assert all("PLACEHOLDER" not in item.message for item in result.owed)
+        # P4-04: one damage report per physical store, naming that store and nothing else.
+        stores = {"root" if name is None else f"profile:{name}" for name in spec["homes"]}
+        named = [item.message.split("/auth.json: ")[0].removeprefix("A03: ")
+                 for item in result.owed if item.message.startswith("A03: ")]
+        assert set(named) <= stores and len(named) == len(set(named))
 
 
 @pytest.mark.parametrize("pair", [("0.20.6", "0.21.0"), ("0.21.0", "0.21.1"), ("0.21.1", "0.21.2"),

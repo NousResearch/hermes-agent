@@ -80,7 +80,7 @@ provider blocks (v2026.9.21 A:741-765; v1.0.2 hermes_cli/auth_xai.py:44-68).
 """
 
 import json
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
@@ -97,11 +97,13 @@ from hermes_upgrade.passes.pool_open_memory import (
     Memory,
     Work,
     auth_document,
+    borrowed,
     custom_entries,
     diagnostic_copy_needed,
     env_candidates,
     env_value,
     export,
+    hold_damaged,
     manual,
     mapping,
     merge_status,
@@ -110,7 +112,10 @@ from hermes_upgrade.passes.pool_open_memory import (
     read_env,
     read_pkce,
     reconcile,
+    sanitize,
     save_auth,
+    sources,
+    stop_damaged,
     typed,
 )
 from hermes_upgrade.routines import (
@@ -203,8 +208,9 @@ def _writes(ctx: StepContext, member: Member) -> Iterator[Member]:
 # prefix published, other stores and the release pair proceed. Where the tool
 # raises on a value the tag would tolerate, the result is this conservative stop
 # (declared in the PC-8 list), never a rollback of the pair.
-_HOSTILE = (TypeError, ValueError, AttributeError, KeyError, IndexError, OverflowError)
-_UNREADABLE = "Credential store could not be opened safely; pool changes withheld."
+# RecursionError: a stored value nested beyond what a recursive conversion (str() of a field,
+# hashing) can walk is stored content too; it stops that member, never the release pair (P4-02).
+_HOSTILE = (TypeError, ValueError, AttributeError, KeyError, IndexError, OverflowError, RecursionError)
 _ACCOUNT_FOLD = (
     "Two sign-ins of one account were joined into the main profile's sign-in, as Hermes 0.21.1 does."
 )
@@ -221,7 +227,7 @@ def _guarded(action):
         try:
             action.run(work, state)
         except _HOSTILE:
-            state.stop("A03", _UNREADABLE)
+            stop_damaged(state)
 
     return replace(action, pending=pending, run=run)
 
@@ -252,11 +258,12 @@ def _open(ctx: StepContext, member: Member, write: bool, machine: Machine) -> It
     home = member.home
     provider = member.key.partition("#")[2]
     doc = auth_document(home, ctx.target)
+    own_store, root_store = f"{home.id}/{AUTH}", f"{ctx.root.id}/{AUTH}"
     if doc is None:
         yield (
             Work(provider, {}, [], []),
             Memory(damage=True, diagnostic=diagnostic_copy_needed(home, ctx.target),
-                   modeled_start=_MODELED_START.get()),
+                   modeled_start=_MODELED_START.get(), store=own_store),
         )
         return
     pool = mapping(doc.get("credential_pool"))
@@ -272,20 +279,34 @@ def _open(ctx: StepContext, member: Member, write: bool, machine: Machine) -> It
     else:
         singleton = read_pkce(home) if provider == "anthropic" else effective_block(doc, root_doc, provider)
     work = Work(provider, doc, raw, [])
+    # A profile with no rows of its own loads the root's rows (v2026.8.13 A:1574-1618; v2026.9.21
+    # A:870-894). Without a root write-through (before 0.21.1, or a provider that is not single-use,
+    # v2026.9.21 P:905-929), the load seeds, prunes and ranks those rows like its own and saves the
+    # changed list to the PROFILE's store (v2026.8.13 P:3115-3177; v2026.9.21 P:2985-3051) (P4-06 (a)).
+    borrowed_copy = bool(isinstance(fallback, list) and fallback) and not (
+        ctx.target in FORK_TARGETS and provider in fork_0211.SINGLE_USE
+    )
     memory = Memory(
         cfg,
         read_env(home),
         custom_entries(cfg, ctx.target),
         singleton if isinstance(singleton, dict) else None,
-        bool(isinstance(fallback, list) and fallback),
+        bool(isinstance(fallback, list) and fallback) and not borrowed_copy,
         env_inputs=provider_env_inputs(ctx.target),
         modeled_start=_MODELED_START.get(),
+        store=own_store,
+        borrowed_copy=borrowed_copy,
     )
+    if borrowed_copy:
+        work.raw_rows = list(cast(list, fallback))
+        memory.store = root_store  # The loaded rows are the root store's content.
     state = PassState(ctx.target, home, member.key, memory, ctx, machine)
     borrowed_rows = None
     if ctx.target in FORK_TARGETS:
         try:
             fork = fork_0211.project(work, state, withheld=held.rows, withheld_aux=held.aux)
+            if fork is not None and fork.damaged:
+                memory.store = root_store  # project() reports the root store it cannot read.
         except _HOSTILE:
             fork = Fork(work.doc, {}, damaged=True)  # The heal raised: nothing of it is committed.
         memory.fork = fork
@@ -306,6 +327,8 @@ def _open(ctx: StepContext, member: Member, write: bool, machine: Machine) -> It
                 memory.singleton = effective_block(doc, fork.root, provider)
     # The raw healer commits before from_dict consumes the surviving rows.
     typed_input = work.raw_rows if borrowed_rows is None else borrowed_rows
+    if borrowed_rows is not None:
+        memory.store = root_store
     memory.damage = not all(map(_row_supported, typed_input))
     if not memory.damage:
         try:
@@ -326,6 +349,8 @@ def _save(work: Work, state: PassState[Memory], stopped: bool) -> None:
         return
     home, memory = state.home, state.extra
     provider, doc, raw = work.provider, work.doc, work.raw_rows
+    if memory.borrowed_copy:
+        raw = []  # The profile's own slice is empty; its save merges against nothing.
     pool = mapping(doc.get("credential_pool"))
     if memory.fork is not None and not memory.fork.damaged:
         raw = fork_0211.rows(memory.fork.root if memory.fallback_update_only else doc, provider)
@@ -339,7 +364,7 @@ def _save(work: Work, state: PassState[Memory], stopped: bool) -> None:
     try:
         _save_typed(work, state, raw, pool, doc, home)
     except _HOSTILE:
-        state.hold("A03", _UNREADABLE)
+        hold_damaged(state)
 
 
 def _save_typed(
@@ -410,11 +435,20 @@ class _ForkInput:
     home: HomeView
     doc: dict
     single: dict | None
+    # Sources of root rows that this home's typed load may rewrite through the borrowed-root
+    # write-through, where the writers of that source do not provably agree (P4-01).
+    writes: frozenset[str] = frozenset()
+    # Root row slots whose strict-match material this home's borrowed-root save may change while
+    # another home's row reads that material (P4-03, borrowed-root write-through).
+    reach: frozenset[int] = frozenset()
+    # Local row slots the strict heal keeps in every order (`_borrowers`): a trial of any
+    # component carries them, so a home that never borrows never borrows in a trial (P4-03b).
+    kept: frozenset[int] = frozenset()
 
     def slice(self, provider: str, slots: tuple[int, ...], *, auxiliary: bool) -> dict:
         full = fork_0211.rows(self.doc, provider)
         return {
-            "credential_pool": {provider: [full[slot] for slot in slots]},
+            "credential_pool": {provider: [full[slot] for slot in sorted({*slots, *self.kept})]},
             "providers": (
                 {provider: mapping(self.doc.get("providers"))[provider]}
                 if auxiliary and provider in mapping(self.doc.get("providers")) else {}
@@ -424,8 +458,397 @@ class _ForkInput:
         }
 
 
-def _graph_inputs(ctx: StepContext, provider: str) -> list[_ForkInput]:
-    found = []
+# A profile whose slice the strict heal empties loads the root's rows, and its typed load writes
+# changed rows back to the root BY ID (v2026.9.21 P:858-929,3018-3057). Its seed upserts (dotenv
+# keys, the effective block) are therefore cross-home writes on the root rows of the same source
+# (P4-01). Writers that all apply one payload computed from data no visit of the round changes
+# (a dotenv value; the root block when no profile block can be adopted into it) commute: the row
+# ends with that payload in every order, and the root's own reseed of the same payload is the
+# same write. Any other writer set is order-dependent in general and enters the component
+# analysis. Only the borrowers (`_borrowers`) write through.
+# A write-through target need not be stored yet: the root's own visit upserts its seeds as new
+# rows (P:2391-2447), and every profile visiting after it updates that row by ID while one
+# visiting before it cannot insert it (P4-01). No other visit introduces a root row: the heal
+# adopts into existing root rows only (G:186-233) and the write-through is update-only. So the
+# targets are the stored root sources plus the sources of the root's own seed payloads.
+# Original: the cross-home seed writers of one provider and the root row sources they disagree on.
+def _writers(
+    provider: str, root_doc: dict, root_seeds: list[dict], seeds_of: dict[str, list[dict]],
+    moving_block: bool,
+) -> dict[str, frozenset[str]]:
+    root_sources = _root_sources(provider, root_doc, root_seeds)
+    if not root_sources:
+        return {}  # No stored row has a source a seed could upsert.
+    digests: dict[str, set[str | None]] = {}
+    writes: dict[str, set[str]] = {}
+
+    def record(home_id: str | None, seeds: list[dict]) -> None:
+        for seed in seeds:
+            source = seed.get("source")
+            if source not in root_sources:
+                continue  # A new source is not written through (update-only by ID).
+            static = source.startswith("env:") or not (moving_block or provider == "anthropic")
+            digest = json.dumps(seed, sort_keys=True, default=repr) if static else None
+            digests.setdefault(source, set()).add(digest)
+            if home_id is not None:
+                writes.setdefault(home_id, set()).add(source)
+
+    record(None, root_seeds)
+    stored = {
+        source for row in fork_0211.rows(root_doc, provider)
+        if isinstance(row, dict) and isinstance(source := row.get("source"), str)
+    }
+    for home_id, seeds in seeds_of.items():
+        record(home_id, seeds)
+        for source in _rank_shifted(provider, stored, root_sources, seeds):
+            digests.setdefault(source, set()).add(None)  # View-dependent: never static.
+            writes.setdefault(home_id, set()).add(source)
+    disputed = {source for source, seen in digests.items() if len(seen) > 1 or None in seen}
+    return {
+        home_id: frozenset(sources & disputed) for home_id, sources in writes.items() if sources & disputed
+    }
+
+
+# Original: the root row sources a seed upsert can update by source (stored, or the root's own seeds).
+def _root_sources(provider: str, root_doc: dict, root_seeds: list[dict]) -> set[str]:
+    return {
+        source for row in [*fork_0211.rows(root_doc, provider), *root_seeds]
+        if isinstance(row, dict) and isinstance(source := row.get("source"), str)
+    }
+
+
+# P4-03b: the tagged load takes the root fallback ONLY when no profile row survives the strict
+# heal (v2026.9.21 P:2985-2990, A:870-894), and the steps of one visit run in this order:
+# 1. the strict heal strips an OAuth row that matches a PERSISTED root OAuth row by ID, else by
+#    refresh or access token (G:272-294), and, for Anthropic, a bare `hermes_pkce` row adopted
+#    into the root singleton (G:441-466); every other row is kept;
+# 2. only then the fallback decision (A:890-894): a surviving local row blocks it, and the
+#    visit's seeds are upserted into its own slice (P:898-922), never into the root;
+# 3. only then the dotenv / singleton upserts (P:2893-2906,2985-3027), into whichever rows the
+#    load holds.
+# So a profile's OWN seeds never decide its own heal: they are computed after it and, unless the
+# profile borrows, stay local. What a heal can match is therefore what an earlier save of
+# ANOTHER visit leaves in the persisted root: the stored root OAuth rows (and the stored rows of
+# a source the root's own visit reseeds), the root's own seeds as persisted, the root rows a
+# genuine borrower's save changes (`adds`: its own replay, `_Replayer`), and the material a heal
+# adoption copies into a root row (G:297-307: the tokens of any profile row that itself can
+# match). A seed or row of a borrowed source is persisted disk-safe (D:99-116): its raw tokens
+# never reach the file, only its ID does. Borrowers are found as a least fixed point: a profile
+# becomes one only on material that excludes its own seeds, and only borrowers found so far
+# contribute their saves; the result is a superset of what any order produces, so a profile
+# outside it provably keeps a row in every order and never borrows.
+# 0.21.1 broad matching pairs rows by account or by last-resort inference (G:186-221): there
+# every all-OAuth slice is taken as a possible borrower.
+# Original: the profiles whose strict heal can empty their slice in some visit order.
+def _borrowers(
+    provider: str, candidates: list[tuple[HomeView, dict]], root_doc: dict, root_seeds: list[dict],
+    adds: Callable[[str], set[tuple[str, object]]], root_single: bool, broad: bool,
+) -> tuple[set[str], dict[str, frozenset[int]]]:
+    slices = [(home, fork_0211.rows(doc, provider)) for home, doc in candidates]
+    kept: dict[str, frozenset[int]] = {}  # Only homes with a kept row (memory stays per distinct row).
+    for home, own in slices:
+        if not all(map(fork_0211.oauth, own)):
+            kept[home.id] = frozenset(slot for slot, row in enumerate(own) if not fork_0211.oauth(row))
+    if broad or len(kept) == len(slices):
+        return {home.id for home, _ in slices if home.id not in kept}, kept
+    stored = fork_0211.rows(root_doc, provider)
+    root_seeds = [seed for seed in root_seeds if isinstance(seed, dict)]
+    reseeded = {seed.get("source") for seed in root_seeds}
+    material: set[tuple[str, object]] = set()
+    for row in stored:
+        if fork_0211.oauth(row) or (isinstance(row, dict) and row.get("source") in reseeded):
+            material.update(_signatures(row, False))
+    for seed in root_seeds:
+        material.update(_signatures(sanitize({**seed, "id": None}, provider), False))
+    profile_rows = {
+        frozenset(_signatures(row, False)) for _, own in slices for row in own if fork_0211.oauth(row)
+    }
+
+    def close() -> None:
+        grown = True
+        while grown:
+            grown = False
+            for signatures in profile_rows:
+                if signatures & material:
+                    tokens = {item for item in signatures if item[0] != "id"}
+                    if not tokens <= material:
+                        material.update(tokens)
+                        grown = True
+
+    def strippable(row: dict) -> bool:
+        if not material.isdisjoint(_signatures(row, False)):
+            return True
+        # G:441-466 adopts a bare `hermes_pkce` row into the root singleton (G:46-47 suffix test).
+        pkce = str(row.get("source") or "").endswith("hermes_pkce")
+        return provider == "anthropic" and root_single and pkce
+
+    def survivors(own: list) -> frozenset[int]:
+        return frozenset(
+            slot for slot, row in enumerate(own) if not fork_0211.oauth(row) or not strippable(row)
+        )
+
+    lenders: set[str] = set()
+    close()
+    while True:
+        found = [home.id for home, own in slices if home.id not in kept and home.id not in lenders
+                 and not survivors(own)]
+        if not found:
+            break
+        lenders.update(found)
+        for home_id in found:  # Their saves reach the root: material for every OTHER profile.
+            material.update(adds(home_id))
+        close()
+    for home, own in slices:
+        if home.id not in kept and home.id not in lenders:
+            kept[home.id] = survivors(own)
+    return lenders, kept
+
+
+# A typed load that stops on stored content (A03) writes nothing through. A borrower's seeds
+# include sources it has no row of: the release upserts them as in-memory rows the update-only
+# write-through drops (pool_open_memory.sources); `_writers` keeps the reachable ones.
+# Original: the seed payloads one home's typed opener would upsert (read-only; no IDs allocated).
+def _seed_payloads(ctx: StepContext, home: HomeView, provider: str, machine: Machine) -> list[dict]:
+    member = Member(home, f"{AUTH}#{provider}")
+    with _open(ctx, member, False, machine) as (work, memory):
+        if memory.damage:
+            return []
+        state = PassState(ctx.target, home, member.key, memory, ctx, machine)
+        try:
+            return sources(work, state)[0]
+        except _HOSTILE:
+            return []
+
+
+# A borrower's seed of a source without a stored root row is an in-memory row of its load: the
+# Anthropic rank (v2026.9.21 P:2454-2475; manual rows first, then seeded rows by source rank,
+# priority, label) places it before every seeded row of an equal or later source rank, so those
+# borrowed rows get new priorities, which the update-only write-through stores by ID
+# (P:857-893, 3045-3051). The root's own load ranks without that row and renumbers them back,
+# so the priorities depend on whether the root visits last. Such a borrower is a writer of those
+# sources; the order analysis decides (its trials run the same typed load).
+# Original: the borrowed root row sources one borrower's in-memory seed rows may re-rank.
+def _rank_shifted(provider: str, stored: set[str], targets: set[str], seeds: list[dict]) -> set[str]:
+    if provider != "anthropic":
+        return set()
+    rank_of = pool_normalize_priorities.rank_of
+    added = [
+        rank_of(source) for seed in seeds
+        if isinstance(source := seed.get("source"), str) and source not in stored
+    ]
+    if not added:
+        return set()
+    return {source for source in targets if not manual(source) and min(added) <= rank_of(source)}
+
+
+# Original: what a strict grant match (v2026.9.21 G:36-44,272-294) can read of a stored row
+# that changed: every signature when the row enters or leaves the OAuth candidates (or the row
+# is not a mapping), otherwise the ID or token material present on one side only. Priorities,
+# labels, status and fingerprints are not read by a match.
+def _match_change(old: object, new: object, broad: bool) -> frozenset[tuple[str, object]]:
+    before = frozenset(_signatures(old, broad)) if isinstance(old, dict) else frozenset()
+    after = frozenset(_signatures(new, broad)) if isinstance(new, dict) else frozenset()
+    if not isinstance(old, dict) or not isinstance(new, dict) or fork_0211.oauth(old) != fork_0211.oauth(new):
+        return before | after
+    return before ^ after
+
+
+# P4-03a: what one borrower's save writes to the root is replayed with the tag's own sequence
+# on its typed input (v2026.9.21 P:2985-3051): its slice as the strict heal leaves it when it
+# borrows (empty), the root's rows as the fallback (A:870-894), the scrub test on exactly those
+# rows (P:2991-2996; a row that is not disk-safe, D:99-116, makes the load changed whatever the
+# rank does), its own seeds and the rank (P:2391-2475), then the update-only save by ID
+# (P:857-922). The replay is one read-only trial visit of the borrower's own home (its dotenv,
+# config, singleton and block; scratch images, no staging) over the stored root image.
+# Borrowers whose visit inputs are identical share one replay. A replay is run only for a
+# profile `_borrowers` has already found to borrow on other visits' material (P4-03b): its own
+# seeds never empty its own slice.
+# Original: per borrower visit input, the root rows its read-only replay leaves (None: unknown).
+class _Replayer:
+    def __init__(self, ctx: StepContext, provider: str, machine: Machine, actions, root_doc: dict):
+        self.ctx, self.provider, self.machine, self.actions = ctx, provider, machine, actions
+        self.stored = fork_0211.rows(root_doc, provider)
+        self.clean: bool | None = None  # Computed where a hostile shape is caught.
+        self.slots = {action.name: action.variant.publishes for action in actions or ()}
+        self.cache: dict[tuple, list | None] = {}
+
+    def inert(self, seeds: list[dict]) -> bool:
+        # Without the Anthropic rank (P:2454-2475) and without a seed, only a stored row that
+        # is not disk-safe makes the borrowed load changed (P:2993-2996); none is: no save.
+        if self.provider == "anthropic" or seeds:
+            return False
+        if self.clean is None:
+            self.clean = all(
+                not isinstance(row, dict) or sanitize(row, self.provider) == row for row in self.stored
+            )
+        return self.clean
+
+    def after(self, home: HomeView, doc: dict) -> list | None:
+        healed = dict(doc)
+        pools = mapping(doc.get("credential_pool"))
+        healed["credential_pool"] = {name: value for name, value in pools.items() if name != self.provider}
+        inputs = (
+            _encode_image(healed),
+            json.dumps(read_env(home), sort_keys=True, default=repr),
+            json.dumps(read_config(home, self.ctx.target), sort_keys=True, default=repr),
+            json.dumps(read_pkce(home), sort_keys=True, default=repr),
+            self.ctx.evidence.level(home.id, f"{AUTH}#{self.provider}"),
+        )
+        if inputs not in self.cache:
+            self.cache[inputs] = self._run(home, inputs[0])
+        return self.cache[inputs]
+
+    def _run(self, home: HomeView, image: bytes) -> list | None:
+        ctx, provider = self.ctx, self.provider
+        borrower = _TrialHome(home, {AUTH: image})
+        root = _TrialHome(ctx.root, {})
+        issued = iter(f"ff{j:04x}" for j in range(65536))
+        try:
+            _apply_member(_TrialContext(ctx, root), Member(cast(HomeView, borrower), f"{AUTH}#{provider}"),
+                          replace(self.machine, new_uuid_hex=issued.__next__), self.actions, self.slots)
+            after = fork_0211.rows(auth_document(cast(HomeView, root), ctx.target) or {}, provider)
+        except _HOSTILE:
+            return None  # Not provably inert.
+        if len(after) != len(self.stored):  # The write-through is update-only; anything else is unknown.
+            return None
+        return after
+
+
+# P4-03b: the match material one borrower's save leaves in the persisted root, for the heals of
+# the OTHER profiles: the OAuth rows of its replay over the stored image; plus, for a seed of a
+# source only the root's own seed introduces this round (no stored row: the replay cannot show
+# the write-through onto it), that seed as persisted (D:99-116). Unknown replays take every
+# stored row and every seed as persisted.
+# Original: the strict-match material one borrower's root save can store.
+def _saved_material(
+    replayer: _Replayer, home: HomeView, doc: dict, seeds: list[dict], introduced: set,
+) -> set[tuple[str, object]]:
+    provider = replayer.provider
+    seeds = [seed for seed in seeds if isinstance(seed, dict)]
+    material = {
+        signature for seed in seeds if seed.get("source") in introduced
+        for signature in _signatures(sanitize({**seed, "id": None}, provider), False)
+    }
+    if not replayer.stored or replayer.inert(seeds):
+        return material  # Nothing stored to write through, or no save.
+    after = replayer.after(home, doc) if replayer.actions is not None else None
+    if after is None:
+        for row in [*replayer.stored, *(sanitize({**seed, "id": None}, provider) for seed in seeds)]:
+            if isinstance(row, dict):
+                material.update(_signatures(row, False))
+        return material
+    for row in after:
+        if fork_0211.oauth(row):
+            material.update(_signatures(row, False))
+    return material
+
+
+# Original: per borrower, the match signatures its borrowed-root save changes, per root slot.
+def _replayed_reach(
+    replayer: _Replayer, borrowers: list[tuple[HomeView, dict]], seeds_of: dict[str, list[dict]], broad: bool,
+) -> dict[str, dict[int, frozenset[tuple[str, object]]]]:
+    stored = replayer.stored
+    if not stored or replayer.actions is None:
+        return {}
+    everything = {slot: _match_change(row, None, broad) for slot, row in enumerate(stored)}
+    result = {}
+    for home, doc in borrowers:
+        if replayer.inert(seeds_of.get(home.id, [])):
+            continue
+        after = replayer.after(home, doc)
+        if after is None:
+            changes = everything  # Not provably inert: every row is a write target.
+        else:
+            pairs = enumerate(zip(stored, after, strict=True))
+            changes = {slot: _match_change(old, new, broad) for slot, (old, new) in pairs}
+        changes = {slot: change for slot, change in changes.items() if change}
+        if changes:
+            result[home.id] = changes
+    return result
+
+
+# P4-03: a borrower's save is a cross-home write on the root rows it changes, and it is a real
+# dependency exactly where another profile's strict match (G:272-294,441-466) reads what it
+# changes. Per write path of one borrower visit (v2026.9.21 P:2985-3051):
+# - heal (G:441-466): adopts into root rows that share an ID or token material with the
+#   borrower's rows; those already join through the row signatures in `_components`;
+# - fallback borrow (A:870-894): a read, taken only by a borrower (`_borrowers`);
+# - rank (P:2454-2475): changes priorities only, which no match reads; a seed-driven rank
+#   shift is `_rank_shifted`;
+# - the by-ID save of the changed load (P:857-922, D:99-116): what `_replayed_reach` finds the
+#   borrower's own replay changes on the stored image (scrub, seeds, rank); for every
+#   borrowed-source row, the material a heal adoption can store in it before the borrower
+#   visits (the adopter's tokens, G:297-307), which the next scrub strips again; and for every
+#   stored row of a source the borrower seeds, everything (its upsert rewrites the row whatever
+#   another visit stored there, P:2391-2447). The last two are state-dependent and taken
+#   whenever reachable (hold, never a silent publish).
+# A row joins its writer only when a profile row other than the writer's own (and other than
+# the adopter whose material it is) reads what changes; a write nobody else reads is the same
+# in every order and reaches no other home.
+# Original: per home, the root slots its borrowed-root save may change for another home's match.
+def _reach(
+    provider: str, candidates: list[tuple[HomeView, dict]], root_doc: dict,
+    seeded: dict[str, frozenset], replayed: dict[str, dict[int, frozenset]], broad: bool,
+) -> dict[str, frozenset[int]]:
+    if not seeded:
+        return {}
+    stored = fork_0211.rows(root_doc, provider)
+    any_seeded = set().union(*seeded.values())
+    targets = set().union(*map(set, replayed.values())) | {
+        slot for slot, row in enumerate(stored)
+        if isinstance(row, dict) and isinstance(source := row.get("source"), str)
+        and (borrowed(source, provider) or source in any_seeded)
+    }
+    if not targets:
+        return {}  # No borrowed-root save can change a match: nothing to index.
+    readers: dict[tuple[str, object], set[str]] = {}
+    own: list[tuple[str, frozenset]] = []
+    for home, doc in candidates:
+        for row in fork_0211.rows(doc, provider):
+            if fork_0211.oauth(row):
+                signatures = frozenset(_signatures(row, broad))
+                own.append((home.id, signatures))
+                for signature in signatures:
+                    readers.setdefault(signature, set()).add(home.id)
+    if not readers:
+        return {}
+
+    def read(signatures) -> set[str]:
+        return set().union(*(readers.get(signature, ()) for signature in signatures))
+
+    # Per slot, (homes the write never reaches, signatures whose change other homes may read).
+    exposures: dict[int, list[tuple[frozenset[str], frozenset]]] = {}
+    for slot, row in enumerate(stored):
+        source = row.get("source") if isinstance(row, dict) else None
+        if not isinstance(source, str) or not borrowed(source, provider):
+            continue
+        signatures = frozenset(_signatures(row, broad))
+        for adopter, theirs in own:
+            if theirs & signatures:  # A possible adoption: the adopter's tokens enter the row.
+                material = frozenset(item for item in theirs if item[0] != "id")
+                exposures.setdefault(slot, []).append((frozenset({adopter}), material))
+    reach = {}
+    for home_id, own_sources in seeded.items():
+        found = {slot for slot, change in replayed.get(home_id, {}).items() if read(change) - {home_id}}
+        found |= {
+            slot for slot, items in exposures.items()
+            if any(read(change) - excluded - {home_id} for excluded, change in items)
+        }
+        found |= {
+            slot for slot, row in enumerate(stored)
+            if isinstance(row, dict) and isinstance(source := row.get("source"), str)
+            and source in own_sources and read(_match_change(row, None, broad)) - {home_id}
+        }
+        if found:
+            reach[home_id] = frozenset(found)
+    return reach
+
+
+def _graph_inputs(
+    ctx: StepContext, provider: str, machine: Machine, root_doc: dict, root_seeds: list[dict],
+    actions=None,
+) -> list[_ForkInput]:
+    candidates = []
     seen = set()
     key = f"{AUTH}#{provider}"
     for home in ctx.homes[1:]:
@@ -442,17 +865,64 @@ def _graph_inputs(ctx: StepContext, provider: str) -> list[_ForkInput]:
             if identity in seen:
                 continue
             seen.add(identity)
+        candidates.append((home, doc))
+    broad = ctx.target == "0.21.1"
+    root_single = provider == "anthropic" and fork_0211.singleton_row(ctx.root) is not None
+    # Only a slice the strict heal can empty can borrow: an API-key or other non-OAuth row is
+    # always kept (G:441-466), so the seeds of the other profiles are never computed.
+    maybe = [home for home, doc in candidates if all(map(fork_0211.oauth, fork_0211.rows(doc, provider)))]
+    seeds_of = {}
+    if maybe and _root_sources(provider, root_doc, root_seeds):
+        seeds_of = {home.id: _seed_payloads(ctx, home, provider, machine) for home in maybe}
+    replayer = _Replayer(ctx, provider, machine, actions, root_doc)
+    docs = {home.id: (home, doc) for home, doc in candidates}
+    introduced = _root_sources(provider, {}, root_seeds) - _root_sources(provider, root_doc, [])
+
+    def adds(home_id: str) -> set[tuple[str, object]]:
+        home, doc = docs[home_id]
+        return _saved_material(replayer, home, doc, seeds_of.get(home_id, []), introduced)
+
+    try:
+        lenders, kept = _borrowers(provider, candidates, root_doc, root_seeds, adds, root_single, broad)
+    except _HOSTILE:
+        lenders, kept = {home.id for home in maybe}, {}  # Not provably kept: may borrow.
+    seeds_of = {home_id: seeds for home_id, seeds in seeds_of.items() if home_id in lenders}
+    # The homes that borrow, with the sources they seed.
+    seeded = {
+        home_id: frozenset(seed.get("source") for seed in seeds_of.get(home_id, ())) for home_id in lenders
+    }
+    moving_block = provider != "anthropic" and any(
+        mapping(doc.get("providers")).get(provider) for _, doc in candidates
+    )
+    writes = _writers(provider, root_doc, root_seeds, seeds_of, moving_block)
+    borrowers = [(home, doc) for home, doc in candidates if home.id in lenders]
+    try:
+        replayed = _replayed_reach(replayer, borrowers, seeds_of, broad)
+        reach = _reach(provider, candidates, root_doc, seeded, replayed, broad)
+    except _HOSTILE:
+        # A stored shape the derivation cannot read proves no write inert: every borrower may
+        # write every root row (hold, never a silent publish; PC-2 (d), PC-6).
+        everything = frozenset(range(len(fork_0211.rows(root_doc, provider))))
+        reach = {home_id: everything for home_id in seeded} if everything else {}
+
+    found = []
+    for home, doc in candidates:
         single = (
             fork_0211.singleton_row(home)
             if provider == "anthropic" and not fork_0211.same_file(home, ctx.root, ANTHROPIC)
             else None
         )
-        if fork_0211.rows(doc, provider) or mapping(doc.get("providers")).get(provider) or single:
-            found.append(_ForkInput(home, doc, single))
+        written = writes.get(home.id, frozenset())
+        reached = reach.get(home.id, frozenset())
+        if fork_0211.rows(doc, provider) or mapping(doc.get("providers")).get(provider) or single or written \
+                or reached:
+            found.append(_ForkInput(home, doc, single, written, reached, kept.get(home.id, frozenset())))
     return found
 
 
-type _Node = tuple[int, int]  # home index, row index (-1 denotes a block/singleton)
+# home index, row index; -1 denotes a block/singleton, -2 a typed write-through writer; for the
+# root, -3 - k a row the root's own seed of the k-th such source introduces this round.
+type _Node = tuple[int, int]
 
 
 def _signatures(row: dict, broad: bool) -> Iterator[tuple[str, object]]:
@@ -468,25 +938,36 @@ def _signatures(row: dict, broad: bool) -> Iterator[tuple[str, object]]:
 
 
 def _couples_typed_slices(provider: str, inputs: list[_ForkInput]) -> bool:
-    # The only separable shape is a device-provider pool of manual rows with
-    # no usable block. It has no env/singleton upsert or stale-source pruning,
-    # no Anthropic ranking, and no borrowed sanitization/write-through.
-    if provider == "anthropic":
-        return True
+    # Without a usable block or singleton (`shared_aux`) a home's rows interact with another
+    # home's only through what the tag acts on (P4-03 ruling: join on a real dependency only):
+    # - strict heal (v2026.9.21 G:272-294) pairs a profile OAuth row with a root OAuth row by
+    #   equal ID, else equal refresh/access token: the row signatures `_components` indexes;
+    # - adoption copies token fields only (G:297-307), so it never moves a rank (P:2454-2475
+    #   renumbers one slice from source, priority and label);
+    # - a home's own typed load (seed upsert, pruning P:2910-2934, rank) runs once per order
+    #   on its own file; it reaches another home only through the borrowed-root write-through
+    #   (P:858-929,3018-3057: `_writers`, explicit writer nodes) or a root reseed whose material
+    #   a later profile matches (the root-seed edges);
+    # - the remaining heal reach, a bare `hermes_pkce` row adopted into the root singleton only
+    #   when root holds no OAuth row (G:441-466), needs a singleton: `shared_aux`.
+    # So an OAuth row of any source that shares no ID or token material with another home's
+    # row and that no writer or root seed reaches stays its own component, whether a seed of
+    # its source would keep, prune or never touch it: the same in every visit order. A non-OAuth
+    # row (G:35-47) takes part in no grant join at all. A row of an unknown auth type is not
+    # classified here and keeps the coarse slice-wide component.
     for item in inputs:
         blocks = mapping(item.doc.get("providers"))
         if provider in blocks:
             return True
-        if any(
-            not isinstance(row, dict) or not manual(row.get("source"))
-            or row.get("auth_type") not in ("oauth", "api_key")
-            for row in fork_0211.rows(item.doc, provider)
-        ):
-            return True
+        for row in fork_0211.rows(item.doc, provider):
+            if not isinstance(row, dict) or row.get("auth_type") not in ("oauth", "api_key"):
+                return True
     return False
 
 
-def _components(provider: str, inputs: list[_ForkInput], broad: bool) -> list[list[_Node]]:
+def _components(
+    provider: str, inputs: list[_ForkInput], broad: bool, root_seeds: list[dict] | None = None,
+) -> list[list[_Node]]:
     parent: dict[_Node, _Node] = {}
     index: dict[tuple[str, object], _Node] = {}
     shared_aux = []
@@ -519,6 +1000,52 @@ def _components(provider: str, inputs: list[_ForkInput], broad: bool) -> list[li
                 node = home, slot
                 parent.setdefault(node, node)
                 join(aux, node)
+    root_rows = fork_0211.rows(inputs[0].doc, provider)
+    virtual: dict[object, _Node] = {}
+
+    def root_rows_of(source: object) -> list[_Node]:
+        # The stored root rows of a source, else one node per source for the row the root's own
+        # seed introduces this round (P4-01); never one node shared by unrelated sources.
+        nodes = []
+        for slot, row in enumerate(root_rows):
+            if isinstance(row, dict) and row.get("source") == source:
+                node = 0, slot
+                parent.setdefault(node, node)
+                nodes.append(node)
+        if not nodes:
+            node = virtual.setdefault(source, (0, -3 - len(virtual)))
+            parent.setdefault(node, node)
+            nodes.append(node)
+        return nodes
+
+    for home, item in enumerate(inputs):
+        if not item.writes and not item.reach:
+            continue
+        writer = home, -2
+        parent[writer] = writer
+        for slot in range(len(fork_0211.rows(item.doc, provider))):
+            node = home, slot
+            parent.setdefault(node, node)
+            join(writer, node)
+        for source in item.writes:
+            for node in root_rows_of(source):
+                join(writer, node)
+        for slot in item.reach:  # P4-03: root rows its borrowed-root save changes for a reader.
+            node = 0, slot
+            parent.setdefault(node, node)
+            join(writer, node)
+    # Root reseeding can add or rewrite a root row whose material a profile row then matches
+    # (v2026.9.21 P:2391-2447 before G:186-221 on a later profile visit). The upsert acts on
+    # every stored row of its source (the first is updated, later duplicates are removed,
+    # P:2393-2399) whatever their auth type, so those rows are one dependency.
+    for seed in root_seeds or ():
+        targets = root_rows_of(seed.get("source"))
+        for node in targets:
+            join(node, targets[0])
+        if not fork_0211.oauth(seed):
+            continue
+        for signature in _signatures({**seed, "id": None}, False):
+            join(targets[0], index.setdefault(signature, targets[0]))
     # Singleton synchronization, block fallback and broad fallback can connect
     # otherwise unrelated credentials. Include every candidate, not just the
     # row that matches before the first adoption.
@@ -539,8 +1066,7 @@ def _components(provider: str, inputs: list[_ForkInput], broad: bool) -> list[li
         grouped.setdefault(find(node), []).append(node)
     result = []
     for nodes in grouped.values():
-        if coupled:
-            nodes.sort()
+        nodes.sort()
         if nodes[0][0] == 0 and nodes[-1][0] != 0:
             result.append(nodes)
     return result
@@ -694,11 +1220,17 @@ def _fork_holds(ctx: StepContext, machine: Machine, actions) -> dict[tuple[str, 
         if ctx.evidence.later_than(ctx.root.id, f"{AUTH}#{provider}", ctx.target):
             continue
         single = fork_0211.singleton_row(ctx.root) if provider == "anthropic" else None
-        inputs = [_ForkInput(ctx.root, doc, single), *_graph_inputs(ctx, provider)]
+        root_seeds = _seed_payloads(ctx, ctx.root, provider, machine)
+        inputs = [
+            _ForkInput(ctx.root, doc, single),
+            *_graph_inputs(ctx, provider, machine, doc, root_seeds, actions),
+        ]
+        if len(inputs) < 3:
+            continue  # PC-2 (a): one non-root member is determined.
         try:
             ambiguous = [
                 component
-                for component in _components(provider, inputs, ctx.target == "0.21.1")
+                for component in _components(provider, inputs, ctx.target == "0.21.1", root_seeds)
                 if not _clone_witness(ctx, provider, inputs, component, machine, actions)
                 and _order_ambiguous(ctx, provider, inputs, component, machine, actions)
             ]
@@ -708,7 +1240,7 @@ def _fork_holds(ctx: StepContext, machine: Machine, actions) -> dict[tuple[str, 
             ambiguous = [[(0, -1)] + [
                 (home, slot)
                 for home, item in enumerate(inputs[1:], 1)
-                for slot in (-1, *range(len(fork_0211.rows(item.doc, provider))))
+                for slot in (-2, -1, *range(len(fork_0211.rows(item.doc, provider))))
             ]]
         for component in ambiguous:
             aux = any(slot == -1 for _, slot in component)
@@ -716,7 +1248,10 @@ def _fork_holds(ctx: StepContext, machine: Machine, actions) -> dict[tuple[str, 
                 if home:
                     key = inputs[home].home.id, provider
                     prior = holds.get(key, _ForkHold())
-                    holds[key] = _ForkHold(prior.rows | ({slot} if slot >= 0 else set()), prior.aux or aux)
+                    # A held writer (-2) loads the borrowed rows but writes nothing through.
+                    holds[key] = _ForkHold(
+                        prior.rows | ({slot} if slot >= 0 else set()), prior.aux or aux or slot == -2,
+                    )
     return holds
 
 
@@ -769,7 +1304,7 @@ class _PoolBinding(Binding):
                 for home, provider in holds:
                     by_provider.setdefault(provider, {ctx.root.id}).add(home)
                 for provider, homes in sorted(by_provider.items()):
-                    names = ", ".join(sorted(homes))
+                    names = ", ".join([ctx.root.id, *sorted(homes - {ctx.root.id})])  # Root first.
                     ctx.owe("pool-open", f"{AUTH}#{provider}: Withheld cross-home grant changes ({names}).")
                 with _FORK_HOLDS.set(holds):
                     _apply_round(ctx, machine, actions)
@@ -802,6 +1337,11 @@ def _apply_member(ctx, member, machine, actions, slots) -> None:
             ctx.owe("pool-open", f"pool-open: dependent data held or newer than {ctx.target}")
             return
         state._slots = slots
+        # v2026.9.21 P:267 (`from_dict`) gives every id-less stored row its ID as the pool loads,
+        # before any seed allocates one (P:2399): the machine issues them in that order (N-1).
+        for row in work.rows:
+            if "id" not in row:
+                row["id"] = machine.new_uuid_hex()[:6]
         stopped = False
         try:
             for action in actions:

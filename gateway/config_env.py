@@ -11,6 +11,8 @@ import copy
 import logging
 import os
 from contextvars import ContextVar
+from dataclasses import replace
+from pathlib import Path
 from typing import Optional
 
 from gateway.config import (
@@ -171,13 +173,19 @@ def _plugin_probe_seed(entry) -> Optional[dict]:
     return seed if isinstance(seed, dict) and seed else None
 
 
-def _plugin_is_configured(entry, existing_extra: dict, seed: Optional[dict]) -> bool:
+def _plugin_is_configured(entry, saved: Optional[PlatformConfig], seed: Optional[dict]) -> bool:
     """``entry.is_connected`` on a transient ``enabled=True`` view seeded with env extras (never the real config)."""
     try:
-        for k, v in (seed or {}).items():
-            if k != "home_channel":
-                existing_extra.setdefault(k, v)
-        configured = bool(entry.is_connected(PlatformConfig(enabled=True, extra=existing_extra)))
+        extra = dict(saved.extra or {}) if saved is not None else {}
+        if entry.is_connected_reads_config:
+            view = replace(saved or PlatformConfig(), enabled=True, extra=extra)
+            _commit_seed(Platform(entry.name), view, seed)  # as the adapter will get it
+        else:
+            for k, v in (seed or {}).items():
+                if k != "home_channel":
+                    extra.setdefault(k, v)
+            view = PlatformConfig(enabled=True, extra=extra)
+        configured = bool(entry.is_connected(view))
     except Exception as exc:
         logger.debug("is_connected for %s raised: %s — skipping enablement", entry.name, exc)
         return False
@@ -204,7 +212,7 @@ def _enable_plugin_platform(config: GatewayConfig, entry) -> None:
         return
     seed = _plugin_probe_seed(entry)
     # is_connected gates only platforms not already enabled by YAML/env.
-    if not already_enabled and entry.is_connected is not None and not _plugin_is_configured(entry, existing_extra, seed):
+    if not already_enabled and entry.is_connected is not None and not _plugin_is_configured(entry, existing_cfg, seed):
         return
     # Dependencies LAST — only for platforms already enabled or past the credential gate.
     try:
@@ -224,15 +232,18 @@ def _enable_plugin_platform(config: GatewayConfig, entry) -> None:
         return
     platform_config = config.platforms.setdefault(platform, PlatformConfig())
     platform_config.enabled = True
-    if seed:  # commit the probe's env-seeded extras (env_enablement_fn is never called twice)
-        seed = dict(seed)
-        home = seed.pop("home_channel", None)
-        platform_config.extra.update(seed)
-        if isinstance(home, dict) and home.get("chat_id"):
-            platform_config.home_channel = HomeChannel(
-                platform=platform, chat_id=str(home["chat_id"]), name=str(home.get("name") or "Home"),
-                thread_id=str(home["thread_id"]) if home.get("thread_id") else None,
-            )
+    _commit_seed(platform, platform_config, seed)  # the probe's (env_enablement_fn is never called twice)
+
+
+def _commit_seed(platform: Platform, platform_config: PlatformConfig, seed: Optional[dict]) -> None:
+    seed = dict(seed or {})
+    home = seed.pop("home_channel", None)
+    platform_config.extra.update(seed)
+    if isinstance(home, dict) and home.get("chat_id"):
+        platform_config.home_channel = HomeChannel(
+            platform=platform, chat_id=str(home["chat_id"]), name=str(home.get("name") or "Home"),
+            thread_id=str(home["thread_id"]) if home.get("thread_id") else None,
+        )
 
 
 def _configured_plugin_entries(config: GatewayConfig) -> list:
@@ -436,6 +447,37 @@ def builtin_platform_status(platform_id: str, yaml_cfg: dict) -> Optional[tuple[
         return bool(platform_config.enabled), config._is_platform_connected(platform, platform_config)
     finally:
         _STATUS_READ.reset(token)
+
+
+# The config a plugin's own-settings read has resolved so far, while the entry's hooks run for it: a hook
+# that reads the same settings gets that instead of starting the hooks again.
+_OWN_CONFIG: ContextVar[Optional[tuple]] = ContextVar("gateway_own_platform_config", default=None)
+
+
+def own_platform_config(home: Path, entry) -> PlatformConfig:
+    """The config the gateway resolves for *entry*'s platform in the profile at *home*: its saved block, then
+    the entry's environment values. For the plugin that registered *entry* (the block can hold a token); call
+    it inside that profile's scope. It writes nothing, runs no other platform's hooks and skips the
+    requirements probe, which may itself read these settings."""
+    from gateway.config_loader import platform_blocks
+
+    resolving = _OWN_CONFIG.get()
+    if resolving is not None and resolving[0] is entry:
+        return resolving[1]
+    platform = Platform(entry.name)
+    block = dict(platform_blocks(home, also=frozenset({entry.name})).get(entry.name) or {})
+    if isinstance(home_channel := block.pop("home_channel", None), dict) and home_channel.get("chat_id"):
+        block["home_channel"] = {**home_channel, "platform": platform.value}
+    config = PlatformConfig.from_dict(block)
+    token = _OWN_CONFIG.set((entry, config))
+    try:
+        seed = _plugin_probe_seed(entry)
+        _commit_seed(platform, config, seed)
+        if not config.enabled and not config.extra.get("_enabled_explicit"):
+            config.enabled = entry.is_connected is None or _plugin_is_configured(entry, config, None)
+    finally:
+        _OWN_CONFIG.reset(token)
+    return config
 
 
 def _platform_layers(yaml_cfg: dict, names: set) -> tuple[dict, dict]:

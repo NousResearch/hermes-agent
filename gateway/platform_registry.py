@@ -187,6 +187,9 @@ class PlatformEntry:
     # the predicate refuses, catching credentials pasted into the wrong field.
     env_value_rules: dict = field(default_factory=dict)
     # --- env ---
+    # True: the automatic-enable probe hands ``is_connected`` the whole saved block plus the env seed (an
+    # SDK ``configured``). False: only ``extra``, so a saved token alone never turns the platform on.
+    is_connected_reads_config: bool = False
     # Ordered ``step(GatewayConfig) -> None`` env->config bridge run by ``_apply_env_overrides`` for a
     # platform with activation evidence (``gateway.platform_env.EnvCred`` / ``home_step`` /
     # ``reply_mode_step``); () = none. Unlike ``env_enablement_fn`` it runs whether or not deps are

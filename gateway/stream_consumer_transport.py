@@ -660,6 +660,10 @@ class StreamTransportMixin:
                 self._fallback_preserve_partial_messages = text.startswith(delivered_prefix)
                 self._enter_fallback_mode(delivered_prefix)
             else:
+                if raw_response.get("ambiguous"):
+                    # The edit may have replaced the whole message: count ``text`` as shown, so its tail is
+                    # not posted beside it. The ledger's marked redelivery covers an edit that never landed.
+                    self._last_sent_text = text
                 self._fallback_preserve_partial_messages = False
                 self._enter_fallback_mode(self._visible_prefix())
             if getattr(result, "continuation_message_ids", ()):

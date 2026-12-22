@@ -50,7 +50,8 @@ def hosted(monkeypatch):
     reply: dict = {"response": {"messages": [{"id": "m1"}]}, "account": "work"}
     tools = [SimpleNamespace(slug="GMAIL_FETCH_EMAILS", facet="read"),
              SimpleNamespace(slug="GMAIL_SEND_EMAIL", facet="write")]
-    monkeypatch.setattr(reads.gateway_config, "connectors_available", lambda: True)
+    monkeypatch.setattr(reads.gateway_config, "connectors_availability",
+                        lambda: reads.gateway_config.Availability(True))
     monkeypatch.setattr(reads.gateway_config, "guest_identity_pending", lambda: False)
     monkeypatch.setattr(reads.portal_client, "PortalConnectorClient", lambda: object())
     listed: list[dict] = []
@@ -201,6 +202,38 @@ def test_hosted_call_errors_keep_their_class(hosted, code, failure, fix):
     if fix:
         assert fix in str(raised.value)
         assert ("connectors connect" in str(raised.value)) == ("connectors connect" in fix)
+
+
+@pytest.mark.parametrize(("lookup", "exit_status"), [
+    ("retryable", 1),  # /api/oauth/account outage or timeout: try again later, not "sign in again"
+    ("auth_rejected", 3),  # the credential itself was refused: sign in again
+])
+def test_account_lookup_outage_is_a_failed_call_not_a_broken_sign_in(monkeypatch, capsys, lookup, exit_status):
+    from hermes_cli import anon_auth, nous_account
+    from hermes_cli.nous_billing import BillingLookupFailure
+    from tools import managed_tool_gateway
+
+    lookups: list[dict] = []
+
+    def account_info(**kw):
+        lookups.append(kw)
+        return nous_account._error_info(error="lookup failed", logged_in=True, failure=BillingLookupFailure(lookup))
+
+    def no_mint(*_a, **_kw):
+        raise AssertionError("a read never creates an identity")
+
+    monkeypatch.setattr(reads.gateway_config, "guest_identity_pending", lambda: False)
+    monkeypatch.setattr(managed_tool_gateway, "_read_nous_provider_state", lambda: None)
+    monkeypatch.setattr(nous_account, "get_nous_portal_account_info", account_info)
+    monkeypatch.setattr(anon_auth, "ensure_portal_identity", no_mint)
+    monkeypatch.setattr(reads.tools_cache, "read_tools", no_mint)
+    monkeypatch.setattr(tool_calls, "handle_function_call", no_mint)
+
+    assert cmd_connectors(_parse("connectors", "call", "gmail", "GMAIL_FETCH_EMAILS")) == exit_status
+    assert ("auth upgrade" in capsys.readouterr().err) == (exit_status == 3)
+    assert len(lookups) == 1
+    # Everything else keeps the plain bool: a failed lookup is still "not available".
+    assert reads.gateway_config.connectors_available() is False
 
 
 @pytest.mark.parametrize(("listing", "failure"), [

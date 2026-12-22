@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from typing import Any, Callable, Optional
+from typing import Any, Callable, NamedTuple, Optional
 
 from hermes_cli.config_store import ConfigStore
 
@@ -15,7 +15,9 @@ logger = logging.getLogger(__name__)
 
 __all__ = [
     "MAX_CALLS_PER_DISPATCH",
+    "Availability",
     "ConnectorConfig",
+    "connectors_availability",
     "connectors_available",
     "ensure_guest_identity",
     "guest_identity_pending",
@@ -131,6 +133,41 @@ def managed_tools_rolled_out() -> bool:
     return bool(account_info.logged_in) and account_info.managed_tools_rolled_out
 
 
+class Availability(NamedTuple):
+    """:func:`connectors_available`'s answer plus, when the account lookup itself failed, why
+    (a ``BillingLookupFailure``): an outage is not a broken sign-in."""
+
+    available: bool
+    lookup_failure: Any = None
+
+
+def connectors_availability(
+    config_loader: Optional[Callable[[], ConnectorConfig]] = None,
+    entitlement_check: Optional[Callable[[], bool]] = None,
+) -> Availability:
+    """:func:`connectors_available` with the lookup's failure reason kept, from the same one lookup."""
+    try:
+        resolved_loader = config_loader or load_config
+        if not resolved_loader().enabled:
+            return Availability(False)
+        if entitlement_check is not None:
+            return Availability(bool(entitlement_check()))
+        from hermes_cli.anon_auth import is_guest_state  # health: allow PLC0415 -- moved from connectors_available: auth state stays off this module's import path
+        from hermes_cli.nous_account import get_nous_portal_account_info  # health: allow PLC0415 -- moved from connectors_available: auth state stays off this module's import path
+        from tools.managed_tool_gateway import _read_nous_provider_state  # health: allow PLC0415 -- moved from connectors_available: auth state stays off this module's import path
+
+        # Availability must not mint or refresh an identity.
+        if is_guest_state(_read_nous_provider_state()) or guest_identity_pending():
+            return Availability(True)
+        account_info = get_nous_portal_account_info()
+        if account_info.failure is not None:
+            return Availability(False, account_info.failure)
+        return Availability(bool(account_info.logged_in) and account_info.managed_tools_rolled_out)
+    except Exception as e:
+        logger.debug("Connector availability check failed: %s", e, exc_info=True)
+        return Availability(False)
+
+
 def connectors_available(
     config_loader: Optional[Callable[[], ConnectorConfig]] = None,
     entitlement_check: Optional[Callable[[], bool]] = None,
@@ -141,23 +178,7 @@ def connectors_available(
     not in the schema at all, so the model never narrates a gateway 404 to a user the portal has
     not enabled. Free-tier identities are always in, and so is a user with no identity who may get
     one; accounts are in only when the portal says so via the token claim."""
-    try:
-        resolved_loader = config_loader or load_config
-        if not resolved_loader().enabled:
-            return False
-        if entitlement_check is None:
-            from hermes_cli.anon_auth import is_guest_state
-            from tools.managed_tool_gateway import _read_nous_provider_state
-
-            # Availability must not mint or refresh an identity.
-            if is_guest_state(_read_nous_provider_state()) or guest_identity_pending():
-                return True
-
-            entitlement_check = managed_tools_rolled_out
-        return bool(entitlement_check())
-    except Exception as e:
-        logger.debug("Connector availability check failed: %s", e)
-        return False
+    return connectors_availability(config_loader, entitlement_check).available
 
 
 def guest_identity_pending() -> bool:

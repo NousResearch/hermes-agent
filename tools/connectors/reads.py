@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 from typing import Any, Mapping, Optional
 
+from hermes_cli.nous_billing import BillingLookupFailure
 from tools.connectors.gateway import config as gateway_config
 from tools.connectors.gateway.bridge import gateway_auth_code
 from tools.connectors.gateway.errors import GatewayAuthError, GatewayUnavailable, ToolGatewayError
@@ -66,7 +67,13 @@ def _hosted_read(request: ReadRequest, *, identity: Mapping[str, Any]) -> dict[s
     # The per-agent switch (hermes connectors disable APP) refuses here too, before any Portal I/O.
     if not gateway_config.connector_allowed(app):
         raise_failure(Failure.refused, f"The {app} app is turned off for this agent.")
-    if gateway_config.guest_identity_pending() or not gateway_config.connectors_available():
+    if gateway_config.guest_identity_pending():
+        raise_failure(Failure.not_signed_in, f"Hosted connectors are not set up for this profile. {_SIGN_IN}")
+    availability = gateway_config.connectors_availability()
+    if availability.lookup_failure is BillingLookupFailure.RETRYABLE:
+        # The account lookup failed (outage, timeout): that says nothing about the sign-in.
+        raise_failure(Failure.failed, "Could not check this profile's Nous Portal account; try again later.")
+    if not availability.available:
         raise_failure(Failure.not_signed_in, f"Hosted connectors are not set up for this profile. {_SIGN_IN}")
     slug = _hosted_read_slug(app, request.tool)
     arguments = dict(request.arguments)

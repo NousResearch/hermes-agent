@@ -420,6 +420,7 @@ def _maybe_fire_tui_loop_tick(sid: str, session: dict) -> None:
         else:
             _emit("message.start", sid)
             if not _run_prompt_submit(rid, sid, session, wakeup):
+                # Refused at admission (another surface owns the chat): no turn will settle this tick. Admission
                 # already released ``running``; only the loop state rolls back here.
                 _notif_abandon_loop_tick(sid, session, mgr)
     except Exception as exc:

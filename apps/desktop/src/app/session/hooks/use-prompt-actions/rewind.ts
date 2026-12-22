@@ -1046,6 +1046,7 @@ export interface EditPlan {
   sourceIndex: number
   /** Original persisted text of the edited turn — the durable-row-id content key. */
   sourceText: string
+  submissionId?: string
   text: string
   truncateOrdinal: number | undefined
   truncateMessageId?: string
@@ -1076,13 +1077,19 @@ export function planEdit(messages: ChatMessage[], edited: AppendMessage): EditPl
   // Failed turn: the optimistic user msg never reached the gateway, so a
   // truncate-by-ordinal would 422 — resubmit plainly instead.
   const isFailedTurn = isFailedUserTurn(messages, sourceIndex)
+  const submissionId = source.rowId === undefined ? randomUuid() : undefined
 
   return {
     ...sourceAttachmentRefs(source),
-    editedMessage: { ...source, parts: [textPart(text)] },
+    editedMessage: {
+      ...source,
+      ...(submissionId ? { id: `user-${submissionId}`, submissionId } : {}),
+      parts: [textPart(text)]
+    },
     isFailedTurn,
     sourceIndex,
     sourceText: chatMessageText(source).trim(),
+    ...(submissionId ? { submissionId } : {}),
     text,
     truncateOrdinal: isFailedTurn ? undefined : visibleUserOrdinal(messages, sourceIndex),
     truncateMessageId: isFailedTurn ? undefined : source.id,

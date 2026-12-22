@@ -172,16 +172,18 @@ def _media_refs_from_payload(payload: dict) -> list[str]:
     return refs
 
 
-def _native_event_needs_post_admission_enrichment(event: dict) -> bool:
+def _native_payload_needs_post_admission_enrichment(native: dict) -> bool:
     """True when ``_prepare_inbound_message_text`` rewrites a native messaging event after
     admission (voice transcription, reply quotes, shared-group sender labels, channel context).
-    Deferring lets Desktop hydrate the canonical stored row at turn settle instead of pinning
-    un-enriched text onto its stored row id."""
+    Inspects ``_snapshot_native``'s top-level keys (``message_type``, ``source``) as well as
+    nested ``event`` fields so Desktop hydrates the canonical stored row at turn settle."""
+    raw_event = native.get('event')
+    event: dict[str, object] = raw_event if isinstance(raw_event, dict) else {}
     if event.get('reply_to_text') and event.get('reply_to_message_id'):
         return True
     if event.get('channel_context'):
         return True
-    if event.get('message_type') in ('voice', 'audio', 'video'):
+    if (native.get('message_type') or event.get('message_type')) in ('voice', 'audio', 'video'):
         return True
     media_types = event.get('media_types')
     if isinstance(media_types, list) and any(
@@ -189,7 +191,7 @@ def _native_event_needs_post_admission_enrichment(event: dict) -> bool:
         for mt in media_types
     ):
         return True
-    source = event.get('source')
+    source = native.get('source') if isinstance(native.get('source'), dict) else event.get('source')
     if isinstance(source, dict):
         chat_type = str(source.get('chat_type') or '').strip().lower()
         if chat_type and chat_type not in ('dm', 'direct', 'private'):
@@ -223,12 +225,13 @@ def start_user_prompt_payload(row: dict) -> dict:
     if row.get('batch_ids'):
         out['user_prompt_deferred'] = True
         return out
+    native = payload.get('native_text_v1')
+    if isinstance(native, dict) and _native_payload_needs_post_admission_enrichment(native):
+        out['user_prompt_deferred'] = True
+        return out
     text = payload.get('text')
     if text is None:
-        native_event = (payload.get('native_text_v1') or {}).get('event')
-        if isinstance(native_event, dict) and _native_event_needs_post_admission_enrichment(native_event):
-            out['user_prompt_deferred'] = True
-            return out
+        native_event = native.get('event') if isinstance(native, dict) else None
         text = native_event.get('text', '') if isinstance(native_event, dict) else ''
     text = text if isinstance(text, str) else ''
     projected = describe_skill_invocation(text, separator=' ')

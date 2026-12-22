@@ -66,22 +66,8 @@ export function bindReceiptUserRows(messages: ChatMessage[], receipt: PersistedT
         }) + 1
 
   const receiptSub = typeof receipt.submission_id === 'string' ? receipt.submission_id : ''
-  const belongsToOtherSubmission = (message: ChatMessage) => {
-    if (anchor >= 0 || !receiptSub) {
-      return false
-    }
-    const own =
-      message.submissionId ||
-      (message.pending &&
-      message.id.startsWith('user-') &&
-      !message.id.startsWith('user-peer') &&
-      !message.id.startsWith('user-queued-') &&
-      !message.id.startsWith('user-inflight-')
-        ? message.id.slice(5)
-        : '')
-
-    return Boolean(own && own !== receiptSub)
-  }
+  const belongsToOtherSubmission = (message: ChatMessage) =>
+    anchor < 0 && Boolean(receiptSub && message.submissionId && message.submissionId !== receiptSub)
   const candidates = messages.flatMap((message, index) =>
     index >= start && isTurnUserBubble(message) && !belongsToOtherSubmission(message) ? [index] : []
   )

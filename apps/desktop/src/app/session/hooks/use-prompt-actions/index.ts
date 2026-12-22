@@ -1557,7 +1557,7 @@ export function usePromptActions({
           retryPlan.sourceText,
           durableRowIdsForRebind(target),
           surfacedConfirmed,
-          undefined,
+          retryPlan.submissionId,
           retryPlan.attachmentRefs
         )
 
@@ -1650,7 +1650,7 @@ export function usePromptActions({
           plan.sourceText,
           durableRowIdsForRebind(messages),
           plan.confirmDeepTruncate,
-          undefined,
+          plan.submissionId,
           plan.attachmentRefs
         )
 

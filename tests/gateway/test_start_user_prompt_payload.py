@@ -150,40 +150,41 @@ def test_start_user_prompt_payload_projects_expanded_skill_invocations(tmp_path,
 
 
 def test_start_user_prompt_payload_defers_native_messages_enriched_after_admission():
+    # Match ``gateway/session_envelope._snapshot_native``'s real payload schema: top-level
+    # ``text``, top-level ``native_text_v1['message_type']`` and ``native_text_v1['source']``.
     voice_row = {
         "request_id": "tg-msg-42",
         "payload": {
+            "text": "",
             "native_text_v1": {
-                "event": {
-                    "text": "",
-                    "message_type": "voice",
-                    "media_types": ["audio/ogg"],
-                },
+                "message_type": "voice",
+                "source": {"chat_type": "dm"},
+                "event": {"media_types": ["audio/ogg"]},
                 "media": [{"path": "/tmp/voice_42.ogg"}],
-            }
+            },
         },
     }
     reply_row = {
         "request_id": "tg-msg-43",
         "payload": {
+            "text": "Yes, please",
             "native_text_v1": {
+                "source": {"chat_type": "dm"},
                 "event": {
-                    "text": "Yes, please",
                     "reply_to_message_id": "10",
                     "reply_to_text": "Can you check the deploy logs?",
-                }
-            }
+                },
+            },
         },
     }
     group_row = {
         "request_id": "tg-msg-44",
         "payload": {
+            "text": "Deploy now",
             "native_text_v1": {
-                "event": {
-                    "text": "Deploy now",
-                    "source": {"chat_type": "group", "user_name": "Alice"},
-                }
-            }
+                "source": {"chat_type": "group", "user_name": "Alice"},
+                "event": {},
+            },
         },
     }
     assert start_user_prompt_payload(voice_row) == {

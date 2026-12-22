@@ -436,7 +436,7 @@ describe('peer client user messages on an open Desktop session', () => {
 
   it('appends a Mobile prompt that starts ahead of a pending Desktop send without stealing the Desktop bubble rowId', () => {
     const states = seededState([
-      { id: 'user-desk', role: 'user', pending: true, parts: [textPart('Desktop draft')] }
+      { id: 'user-desk', submissionId: 'desk', role: 'user', parts: [textPart('Desktop draft')] }
     ])
     const seeded = states.get(SID)
     if (seeded) {
@@ -476,5 +476,46 @@ describe('peer client user messages on an open Desktop session', () => {
     expect(users[0].rowId).toBeUndefined()
     expect(users[1].id).toBe('user-mob-first')
     expect(users[1].rowId).toBe(3)
+  })
+
+  it('does not bind a deferred peer turn rowId onto an unrelated local optimistic Desktop bubble', () => {
+    const hydrate = vi.fn(async () => undefined)
+    const states = seededState([
+      { id: 'user-desk', submissionId: 'desk', role: 'user', parts: [textPart('Desktop draft')] }
+    ])
+    const seeded = states.get(SID)
+    if (seeded) {
+      states.set(SID, { ...seeded, awaitingResponse: true, turnLive: false })
+    }
+    const h = renderMessageStream(SID, { hydrateFromStoredSession: hydrate, states })
+
+    h.handleEvent({
+      session_id: SID,
+      type: 'message.start',
+      payload: {
+        turn_id: 'turn-mob-deferred',
+        user_submission_id: 'mob-deferred',
+        user_prompt_deferred: true
+      }
+    })
+    h.handleEvent({ session_id: SID, type: 'message.delta', payload: { text: 'Deferred reply' } })
+    h.handleEvent({
+      session_id: SID,
+      type: 'message.complete',
+      payload: {
+        text: 'Deferred reply',
+        persisted_turn: {
+          complete: true,
+          final_assistant_row_id: 6,
+          row_ids: [5, 6],
+          submission_id: 'mob-deferred',
+          user_row_id: 5,
+          user_row_ids: [5]
+        }
+      }
+    })
+
+    expect(h.state().messages.find(m => m.id === 'user-desk')?.rowId).toBeUndefined()
+    expect(hydrate).toHaveBeenCalledTimes(1)
   })
 })

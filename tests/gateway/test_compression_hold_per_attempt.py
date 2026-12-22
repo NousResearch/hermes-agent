@@ -542,7 +542,7 @@ class _YieldingCleanup:
         return await asyncio.gather(*aws, **kwargs)
 
 
-@pytest.mark.parametrize("window", [None, "probe-to-outer", "cleanup"])
+@pytest.mark.parametrize("window", [None, "probe-to-outer", "cleanup", "log"])
 def test_credit_handoff_to_rotating_successor_keeps_the_original_deadline(vt, monkeypatch, in_place_holders,
                                                                          window):
     credit, lead = BUDGET * 0.75, BUDGET * 0.25  # A's credit is used up after `lead` more seconds
@@ -572,6 +572,11 @@ def test_credit_handoff_to_rotating_successor_keeps_the_original_deadline(vt, mo
 
     monkeypatch.setattr(hold_mod, "is_in_place_fenced", fenced)
     monkeypatch.setattr(hold_mod, "asyncio", _YieldingCleanup(during_cleanup))
+    if window == "log":
+        def log(message, *args):
+            if "budget already observed" in message and state.handoff_at is None:
+                handoff()
+        monkeypatch.setattr(hold_mod.logger, "info", log)
 
     ok, waited = _hold(vt, runner)
 

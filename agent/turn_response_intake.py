@@ -77,9 +77,10 @@ class ResponseIntakeVerdict:
     active_system_prompt: Any = None
 
 
-def _coerce_content_text(raw: Any) -> str:
+def coerce_content_text(raw: Any) -> str:
     """Some OpenAI-compatible servers (llama-server) return content as dict/list, which
-    crashes downstream ``.strip()``; normalize to str (multimodal lists → text parts)."""
+    crashes downstream ``.strip()``; normalize to str (multimodal lists → text parts). The stored
+    answer's decoder: a 5xx probe replay shows exactly this text (``replay_message_parts``)."""
     if isinstance(raw, dict):
         return raw.get("text", "") or raw.get("content", "") or json.dumps(raw)
     if isinstance(raw, list):
@@ -221,7 +222,7 @@ def normalize_model_response(
         )
 
     if assistant_message.content is not None and not isinstance(assistant_message.content, str):
-        assistant_message.content = _coerce_content_text(assistant_message.content)
+        assistant_message.content = coerce_content_text(assistant_message.content)
 
     # Agent-as-provider projection: splice the provider-agent's own tool work in as
     # call/result rows before this turn's assistant message; no-op for ordinary providers.

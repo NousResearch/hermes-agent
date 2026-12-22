@@ -19,6 +19,8 @@ Gating invariants (from cross-vendor review):
 """
 from types import SimpleNamespace
 
+import pytest
+
 from agent import chat_completion_helpers as h
 
 
@@ -103,3 +105,129 @@ def test_stream_5xx_unmasked_by_probe_4xx(monkeypatch):
     assert not handled  # loop stops, error propagates
     assert call.result["error"] is real  # the REAL validation error replaces the opaque 500
     assert call.result["response"] is None
+
+
+def _probe_turn(fake_llm, caplog, message, finish, *after):
+    """One real turn whose stream dies on a 5xx and whose non-streaming probe answers with ``message``
+    verbatim; returns the turn result, visible deltas, reasoning deltas and the turn timing line."""
+    import json
+    import logging
+    from agent.stream_diag import TURN_TRACE, TurnTrace
+    from run_agent import AIAgent
+    from tests.fakes.fake_llm_provider import Error, Raw
+    body = {"id": "probe", "object": "chat.completion", "created": 1, "model": "fake-model",
+            "choices": [{"index": 0, "message": {"role": "assistant", **message}, "finish_reason": finish}],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}}
+    fake_llm.push(Error(status=500), Raw(body=json.dumps(body)), *after)
+    deltas, thoughts = [], []
+    agent = AIAgent(base_url=fake_llm.base_url, api_key="sk-fake-test", provider="custom", model="fake-model",
+                    quiet_mode=True, skip_context_files=True, skip_memory=True, enabled_toolsets=["todo"],
+                    save_trajectories=False, stream_delta_callback=deltas.append, reasoning_callback=thoughts.append)
+    agent._api_max_retries = 2
+    token = TURN_TRACE.set(TurnTrace(session_id="s"))
+    try:
+        with caplog.at_level(logging.INFO, logger="agent.stream_diag"):
+            result = agent.run_conversation("hi")
+    finally:
+        TURN_TRACE.reset(token)
+        agent.close()
+    line = next(r.getMessage() for r in caplog.records if r.getMessage().startswith("Turn timing:"))
+    visible, reasoning = ("".join(d for d in seen if isinstance(d, str)) for seen in (deltas, thoughts))
+    return result, visible, reasoning, line  # None deltas are the stream-end signals
+
+
+def _assistant_rows(result):
+    return [m for m in result["messages"] if m.get("role") == "assistant"]
+
+
+_THOUGHT = {"google": {"thought": True, "thought_signature": "SIG"}}
+_TODO = [{"id": "call_1", "type": "function", "function": {"name": "todo", "arguments": "{}"}}]
+
+
+@pytest.mark.parametrize("content, thought", [
+    ("secret plan", "own; secret plan"),
+    ([{"type": "text", "text": "secret"}, {"type": "text", "text": "plan"}], "own; secret\nplan"),
+], ids=["string", "blocks"])
+def test_probe_google_thought_with_tool_stays_reasoning_in_history(fake_llm, caplog, content, thought):
+    """A thought-flagged probe reply that also calls a tool: the thought is the row's reasoning (after the
+    reply's own reasoning, decoded as intake decodes content), never its content, the answer or a visible delta."""
+    from tests.fakes.fake_llm_provider import Text
+    result, visible, thoughts, line = _probe_turn(
+        fake_llm, caplog, {"content": content, "reasoning_content": "own; ", "extra_content": _THOUGHT,
+                           "tool_calls": _TODO}, "tool_calls", Text(text="done", chunk_chars=64))
+    assert result["final_response"] == "done"
+    tool_row = next(m for m in _assistant_rows(result) if m.get("tool_calls"))
+    assert not tool_row.get("content") and tool_row["reasoning"] == thought, tool_row
+    assert "secret" not in visible and thought in thoughts, (visible, thoughts)
+    assert all("secret" not in (m.get("content") or "") for m in _assistant_rows(result))
+    assert " first_output=reasoning " in line, line
+
+
+def test_probe_google_thought_only_reply_never_becomes_the_answer(fake_llm, caplog):
+    from tests.fakes.fake_llm_provider import Text
+    after = [Text(text="real answer", chunk_chars=64)] * 4
+    result, visible, thoughts, _ = _probe_turn(
+        fake_llm, caplog, {"content": "secret plan", "extra_content": _THOUGHT}, "stop", *after)
+    assert "secret" not in (result["final_response"] or "") and "secret" not in visible, result["final_response"]
+    assert all("secret" not in (m.get("content") or "") for m in _assistant_rows(result)), _assistant_rows(result)
+    assert thoughts.startswith("secret plan"), thoughts
+
+
+@pytest.mark.parametrize("tools", [None, _TODO], ids=["text", "mixed-tool"])
+def test_probe_blank_text_blocks_replay_as_history_stores_them(fake_llm, caplog, tools):
+    """Text blocks [A, "", B] are shown exactly as the stored row and the answer read them (A\\n\\nB)."""
+    from tests.fakes.fake_llm_provider import Text
+    blocks = [{"type": "text", "text": t} for t in ("A", "", "B")]
+    message = {"content": blocks, **({"tool_calls": tools} if tools else {})}
+    after = [Text(text="done", chunk_chars=64)] if tools else []
+    result, visible, _, line = _probe_turn(fake_llm, caplog, message, "tool_calls" if tools else "stop", *after)
+    row = _assistant_rows(result)[0]
+    assert row["content"] == "A\n\nB" and visible.startswith("A\n\nB"), (row, visible)
+    if not tools:
+        assert result["final_response"] == visible == "A\n\nB"
+    assert " first_output=text " in line, line
+
+
+def test_probe_summary_only_block_is_not_text_before_a_tool_call(fake_llm, caplog):
+    """A summary_text-only block is no visible content in history, so it is not replayed and the valid tool
+    call is the probe's first output."""
+    from tests.fakes.fake_llm_provider import Text
+    message = {"content": [{"type": "summary_text", "summary_text": "recap"}], "tool_calls": _TODO}
+    result, visible, _, line = _probe_turn(fake_llm, caplog, message, "tool_calls", Text(text="done", chunk_chars=64))
+    assert "recap" not in visible and not _assistant_rows(result)[0].get("content"), visible
+    assert " first_output=tool " in line, line
+
+
+_REFUSAL = "I can't help with that."
+
+
+@pytest.mark.parametrize("content", [[{"type": "text", "text": "partial"}], "   "], ids=["blocks", "blank-string"])
+def test_probe_content_the_transport_replaces_with_a_refusal_is_not_replayed(fake_llm, caplog, content):
+    """List (or blank) content beside a structured refusal and no tool call: intake keeps only the refusal, so
+    the replay shows none of the content and the refusal is the probe's first output."""
+    result, visible, _, line = _probe_turn(fake_llm, caplog, {"content": content, "refusal": _REFUSAL}, "stop")
+    assert " first_output=refusal " in line, line
+    assert "partial" not in visible and not visible.strip(), visible
+    assert all("partial" not in (m.get("content") or "") for m in _assistant_rows(result)), _assistant_rows(result)
+    assert _REFUSAL in (result["final_response"] or ""), result["final_response"]
+
+
+def test_probe_list_text_beside_a_refusal_and_a_tool_call_stays_visible(fake_llm, caplog):
+    """A kept tool call stops the refusal promotion: the text blocks are the stored content and the first output."""
+    from tests.fakes.fake_llm_provider import Text
+    message = {"content": [{"type": "text", "text": "partial"}], "refusal": _REFUSAL, "tool_calls": _TODO}
+    result, visible, _, line = _probe_turn(fake_llm, caplog, message, "tool_calls", Text(text="done", chunk_chars=64))
+    tool_row = next(m for m in _assistant_rows(result) if m.get("tool_calls"))
+    assert tool_row["content"] == "partial" and visible.startswith("partial"), (tool_row, visible)
+    assert result["final_response"] == "done" and " first_output=text " in line, line
+
+
+def test_probe_google_thought_beside_a_refusal_stays_reasoning_before_the_refusal(fake_llm, caplog):
+    """A thought-flagged list reply with a refusal: the thought is reasoning (shown first), the refusal the answer.
+    A refused turn is never persisted (``turn_truncation`` refusal path), so history must not carry either."""
+    message = {"content": [{"type": "text", "text": "secret plan"}], "refusal": _REFUSAL, "extra_content": _THOUGHT}
+    result, visible, thoughts, line = _probe_turn(fake_llm, caplog, message, "stop")
+    assert "secret" not in visible and thoughts == "secret plan", (visible, thoughts)
+    assert _REFUSAL in (result["final_response"] or "") and "secret" not in result["final_response"]
+    assert not _assistant_rows(result), _assistant_rows(result)
+    assert " first_output=reasoning " in line, line

@@ -265,6 +265,13 @@ def _attr_or_model_extra(obj: Any, name: str) -> Any:
     return value
 
 
+def refusal_replaces_content(content: Any, refusal: Any, has_tool_calls: bool) -> bool:
+    """A nonblank structured refusal is the reply when no nonblank string content and no kept tool call
+    came with it (list content counts as none); ``normalize_response`` and the 5xx replay share this."""
+    return (isinstance(refusal, str) and bool(refusal.strip()) and not has_tool_calls
+            and not (isinstance(content, str) and content.strip()))
+
+
 def is_metered_empty_completion(response: Any) -> bool:
     """A completed Chat reply with no choices, not a nonempty router timeout shim."""
     return _attr_or_model_extra(response, "choices") == [] and bool(_attr_or_model_extra(response, "usage"))
@@ -726,7 +733,7 @@ class ChatCompletionsTransport(ProviderTransport):
         if isinstance(refusal, str) and refusal.strip():
             provider_data["refusal"] = refusal
             # Terminal ``content_filter`` only when the refusal is the sole payload.
-            if not (isinstance(content, str) and content.strip()) and not tool_calls:
+            if refusal_replaces_content(content, refusal, bool(tool_calls)):
                 content = refusal
                 if finish_reason in (None, "stop"):
                     finish_reason = "content_filter"

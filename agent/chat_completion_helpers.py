@@ -57,10 +57,10 @@ from agent.reasoning_summaries import (append_streamed_reasoning_detail, redact_
     separate_glued_reasoning_blocks, streamed_reasoning_detail_text)
 from agent.local_prompt_progress import prompt_progress, with_prompt_progress
 from agent.repetition_guard import RunawayStreamWatch, is_repetition_dominated
-from agent.stream_single_writer import claim_stream_writer, stream_writer_is_current
+from agent.stream_single_writer import claim_stream_writer, stream_writer_is_current, stream_writer_superseded
 from agent.codex_persistent_turn import apply_codex_persistent_turn
 from agent.codex_responses_adapter import classify_responses_route, downgrade_persistent_reasoning_for_toolless_request
-from agent.stream_diag import api_timed_open, api_timing_mark, note_first_output, note_refusal
+from agent.stream_diag import api_timed_open, api_timing_mark, note_first_output, note_refusal, note_replayed_tool
 from terminal_backends.lifecycle import is_persistent_env
 from utils import base_url_host_matches, base_url_hostname, env_float, env_int
 from session_rules.turns import _IMAGE_PART_TYPES
@@ -3176,19 +3176,23 @@ class _StreamingCall(StreamingWaitMonitor):
         return self._replay_final_response(final_response)
 
     def _replay_final_response(self, final_response):
-        """Replay a completed chat-completions response's reasoning/content as deltas."""
-        choices = final_response.choices
-        message = getattr(choices[0] if isinstance(choices, (list, tuple)) and choices else None, "message", None)
+        """Replay a completed chat response's reasoning/content as deltas; a tool call or refusal is first output too."""
+        choices = final_response.choices  # missing choices must still fail replay and preserve the original 5xx
+        choice = choices[0] if isinstance(choices, (list, tuple)) and choices else None
+        message = getattr(choice, "message", None)
         if message is not None:
-            reasoning_text = getattr(message, "reasoning_content", None) or getattr(message, "reasoning", None)
-            if reasoning_text is None and isinstance(getattr(message, "model_extra", None), dict):
-                reasoning_text = message.model_extra.get("reasoning_content") or message.model_extra.get("reasoning")
-            if isinstance(reasoning_text, str) and reasoning_text:
+            from agent.reasoning_carriers import replay_message_parts
+            text, reasoning_text = replay_message_parts(message)
+            if reasoning_text:
                 self._emit_reasoning(reasoning_text)
-            content = getattr(message, "content", None)
-            if isinstance(content, str) and content:
+            if text:
                 self._fire_first_delta()
-                self.agent._fire_stream_delta(content)  # not _emit_text: deltas_were_sent stays False here
+                self.agent._fire_stream_delta(text)  # not _emit_text: deltas_were_sent stays False here
+        if not stream_writer_superseded(self.agent):  # a newer attempt owns the sink: fenced like the deltas above
+            note_replayed_tool(self.agent, getattr(message, "tool_calls", None))  # earlier text/reasoning wins
+            if (refusal := _StreamingCall._delta_refusal(message)) and refusal.strip():  # static: stub-safe
+                note_first_output(self.agent, "refusal")
+            note_refusal(self.agent, stop_reason=_normalize_finish_reason(getattr(choice, "finish_reason", None)))
         return final_response
 
     @staticmethod
@@ -3244,10 +3248,8 @@ class _StreamingCall(StreamingWaitMonitor):
     def _finish_chat_stream(self, stream, role, content_parts, reasoning_parts, tool_calls_acc, finish_reason,
         model_name, usage_obj, *, flush_pending, response_id=None, upstream_provider=None, reasoning_details=None,
         refusal_parts=None):
-        """Assemble the non-streaming-shaped response after the chunk loop. A
-        stream ending with no finish_reason is a drop, not a completion: return a
-        partial-stream stub so the loop fails fast instead of executing empty
-        args or stamping "stop"."""
+        """Assemble the non-streaming-shaped response after the chunk loop. No finish_reason is a drop, not a
+        completion: return a partial-stream stub so the loop fails fast, not running empty args or stamping "stop"."""
         full_content = "".join(content_parts) or None
         full_reasoning = "".join(reasoning_parts) or None
         if not full_reasoning and full_content:
@@ -3274,10 +3276,8 @@ class _StreamingCall(StreamingWaitMonitor):
                 role, full_content, full_reasoning, model_name, usage_obj, dropped_tool_names=_dropped_names or None,
                 clean_eof=True)
         if finish_reason is None and (content_parts or reasoning_parts) and not tool_calls_acc and usage_obj is None:
-            # Text-only (or reasoning-only) drop: otherwise the partial text is stamped "stop"
-            # and the next step is lost — for reasoning-only, the clean-stop promotion in
-            # finish_text_response would then surface a truncated thought as the answer.
-            # A usage object proves the provider finished (include_usage's final chunk).
+            # Text/reasoning-only drop: else the partial is stamped "stop" and the next step lost (reasoning-only:
+            # finish_text_response would surface a truncated thought). Usage proves a finish (include_usage chunk).
             logger.warning(
                 "Clean EOF, no finish_reason: server ended the stream (no transport exception) after delivering "
                 "text with no tool calls. The server or a proxy closed the stream cleanly.")

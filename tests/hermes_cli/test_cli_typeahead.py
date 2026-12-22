@@ -35,7 +35,18 @@ def on_app_built():  # the last startup step before the app runs
     shell._app.after_render += lambda app: drawn.set()
 
 shell._claim_active_session = lambda *a, **k: True
-shell._tui_print_startup = lambda: os.environ["START"] == "question" and _prompt_and_record("e", "c", accept_hooks=False)
+def startup():
+    if os.environ["START"] == "question":
+        _prompt_and_record("e", "c", accept_hooks=False)
+    elif os.environ["START"] == "menu":  # curses fails, so the menu falls back to numbered input
+        import curses
+        from hermes_cli.curses_ui import curses_radiolist
+        def no_curses(*a):
+            raise curses.error("no terminal")
+        curses.wrapper = no_curses
+        curses_radiolist("Pick one", ["a", "b"])
+
+shell._tui_print_startup = startup
 shell._tui_process_one_input = submit
 shell._tui_install_signal_handlers = on_app_built
 shell._tui_idle_tick = lambda: None
@@ -81,8 +92,8 @@ def _launch_and_type(typed: bytes, start: str) -> str:
                 break  # the child is gone
             if not colour_answered and b"\x1b]11;?" in out:
                 colour_answered = os.write(master, b"\x1b]11;rgb:1e1e/1e1e/2e2e\x1b\\\x1b[?62;22c")
-            if not question_answered and b"[y/N]" in out:
-                question_answered = os.write(master, b"n\r")
+            if not question_answered and (b"[y/N]" in out or b"Choice [" in out):
+                question_answered = os.write(master, b"n\r" if b"[y/N]" in out else b"1\r")
     finally:
         os.close(master)
         os.waitpid(pid, 0)
@@ -97,6 +108,7 @@ def _launch_and_type(typed: bytes, start: str) -> str:
     pytest.param(b"!touch x\r", "plain", "[]|'!touch x'", id="shell-command-stays-a-draft"),
     pytest.param(b"one\rtwo\rthree\r", "plain", r"[]|'one\ntwo\nthree'", id="multi-line-paste-stays-a-draft"),
     pytest.param(b"fix the tests\r", "question", "[]|'fix the tests'", id="typed-before-a-startup-question-stays-a-draft"),
+    pytest.param(b"fix the tests\r", "menu", "[]|'fix the tests'", id="typed-before-a-numbered-fallback-menu-stays-a-draft"),
     pytest.param(b"fix the tests\r", "seeded", "['hello']|'fix the tests'", id="never-interrupts-the-q-message"),
 ])
 def test_keys_typed_during_launch_reach_the_prompt(typed, start, result):

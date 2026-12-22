@@ -857,6 +857,7 @@ this Hermes understands still loads with a warning.
 | `python_runtime` | str | `external` — the plugin manages its own interpreter/venv (sidecar pattern); Hermes installs nothing and leaves any `pyproject.toml` alone. |
 | `config_schema` | mapping | JSON-schema-ish description of keys under `plugins.entries.<id>.settings`: `api_url: {type: str, default: "", description: "...", required: false}`. Validated at load; mismatches log actionable warnings naming the key and expected type — never load failures. Types: `str`, `int`, `float`, `bool`, `list`, `dict` (plus JSON-schema aliases) and `secret`. Also drives the settings form in the Desktop Plugins tab — see [Settings form in the Desktop](#settings-form-in-the-desktop). |
 | `config_keys` | list | Dotted paths in Hermes' own config sections that your code reads (e.g. `memory.mem0`). Each path covers itself and everything below it, so `hermes config get/set` recognizes those keys instead of warning "not a recognized config key", but only while the plugin is active (enabled, or the selected `memory.provider`). A path must be at least two segments deep, and paths Hermes already defines are ignored, so a declaration never hides a typo elsewhere in the section. Settings for your plugin alone belong in `config_schema`; use this only for a core section your plugin reads. Portable `plugin.json` packages put it under `extensions."com.nousresearch.hermes".config_keys`. |
+| `aliases` | mapping | Old names of the plugin, so that a rename does not break existing setups: `names` (earlier manifest or folder names) and `desktop_ids` (earlier ids of its Desktop part). See [Rename a plugin](#rename-a-plugin). |
 | `license` | str | SPDX-style license id (e.g. `MIT`). |
 | `homepage` | str | Project URL. |
 | `tags` | list of str | Free-form discovery tags (e.g. `[gateway, telegram]`). |
@@ -881,6 +882,47 @@ python_dependencies:
 config_schema:
   api_url: {type: str, default: "", description: "Service endpoint"}
 ```
+
+### Rename a plugin
+
+Users have your plugin's name in `plugins.enabled`, in scripts and in packs. When you rename it, list the old
+name under `aliases`, and keep it there:
+
+```yaml
+name: foo-bar
+aliases:
+  names: ["foo.bar"]          # earlier manifest or folder names
+  desktop_ids: ["foo-panel"]  # earlier ids exported by desktop/plugin.js
+```
+
+A portable `plugin.json` declares the same mapping under the Hermes vendor namespace:
+
+```json
+{
+  "name": "foo-bar",
+  "extensions": {
+    "com.nousresearch.hermes": {
+      "aliases": { "names": ["foo.bar"], "desktop_ids": ["foo-panel"] }
+    }
+  }
+}
+```
+
+An entry `foo.bar` in `plugins.enabled` or `plugins.disabled` then still names the plugin, and Hermes logs once per
+process which name to use instead. `hermes plugins enable|disable|show foo.bar`, `requires_plugins` and
+`ctx.has_plugin("foo.bar")` find it too, and commands save the current name. `hermes plugins show` lists the old names.
+
+- **An old name never takes a name away from another plugin.** A name another installed plugin uses still means that
+  plugin.
+- **An old name that could mean two plugins turns neither of them on**, and the log says which names to choose from. In
+  `plugins.disabled` it keeps both off.
+- **Only the two lists and the commands use old names.** Settings and grants under `plugins.entries.<id>`,
+  `memory.provider` and similar selections, and saved Desktop choices are not looked up by an old name.
+- **`desktop_ids` is a record only.** Hermes shows it in `hermes plugins show` and does not act on it yet.
+- Each list holds up to 16 texts. An old name is up to 64 letters, digits, `.`, `_` and `-`. Put a value such as `on`,
+  `1.10` or `001` in quotes, because YAML reads it as something other than text. A wrong item is ignored with a
+  warning, and the plugin still loads.
+- A Hermes version that does not know the field ignores it, so users of that version have to change the name themselves.
 
 :::note[Shared dependency admission]
 Plugin installation requests Python dependency consent. Enabling the plugin

@@ -279,3 +279,40 @@ def test_an_interrupted_run_can_be_continued(interrupted, publish, tmp_path, mon
     cache.mkdir()
     interrupted(cache, url)
     assert PinnedRepo(url, cache).read(sha, "", ["plugin.yaml"]) == {"plugin.yaml": b"name: hello"}
+
+
+@pytest.fixture
+def linked_row(publish, tmp_path):
+    """The census row of the plugin in folder ``plugin`` of a repository with these files and links."""
+    def row(files, links):
+        url, sha = publish(files, links)
+        (tmp_path / "x.yaml").write_text(_entry("x", sha=sha, subdir="plugin"), encoding="utf-8")
+        [item] = catalog_files(tmp_path)
+        return census_row(item, {item.entry.repo: PinnedRepo(url, tmp_path / "cache")})
+    return row
+
+
+DESKTOP = "export default { id: 'x' }"
+
+
+@pytest.mark.parametrize(("files", "links"), [
+    ({"plugin/plugin.yaml": "name: x", "plugin/desktop/plugin.js": DESKTOP}, {"plugin/docs": "../elsewhere"}),
+    ({"plugin/plugin.yaml": "name: x", "plugin/plugin.js": DESKTOP}, {"plugin/__pycache__/x": "../elsewhere"}),
+    ({"real/place/plugin.yaml": "name: x", "real/place/desktop/plugin.js": DESKTOP}, {"plugin": "real/place"}),
+], ids=["link beside the Desktop part", "link in a folder that is not copied", "plugin folder is a link"])
+def test_a_plugin_is_read_through_links_the_installers_accept(files, links, linked_row):
+    row = linked_row(files, links)
+    assert row["failure"] is None
+    assert (package_name(row), row["desktop"]["id"], row["errors"]) == ("x", "x", [])
+
+
+@pytest.mark.parametrize(("files", "links"), [
+    ({"shared/plugin.js": DESKTOP}, {"plugin/desktop": "../shared"}),
+    ({"shared/plugin.js": DESKTOP}, {"plugin/desktop/plugin.js": "../../shared/plugin.js"}),
+    ({"plugin/desktop/plugin.js": DESKTOP}, {"plugin/desktop/style.css": "../../style.css"}),
+    ({"plugin/plugin.js": DESKTOP}, {"plugin/docs": "../elsewhere"}),
+], ids=["folder", "entry", "file beside the entry", "file in a root part"])
+def test_a_desktop_part_with_a_link_is_reported_as_not_installed(files, links, linked_row):
+    row = linked_row({"plugin/plugin.yaml": "name: x", **files}, links)
+    assert (package_name(row), row["desktop"]) == ("x", None)
+    assert "symbolic link" in row["errors"][0]

@@ -82,9 +82,10 @@ Light uses Git Bash and `cua-driver` from the computer when it finds them. When
 it does not, Safety offers `cua-driver` as a download once access is on, at the
 version and hash PM pins. The Windows build carries PM's Git, still packed, and
 unpacks it (374 MB, under `%LOCALAPPDATA%`) when access is turned on or a plugin
-cannot be read without Git. The tools can be removed with access on or off, and
-having them grants no access. On macOS and Linux, private and uncatalogued
-desktop plugins still need the computer's own Git.
+cannot be read without Git. Having them grants no access. They can be removed
+with access off, or with it on once nothing is missing; until then Safety offers
+the missing tool instead. On macOS and Linux, private and uncatalogued desktop
+plugins still need the computer's own Git.
 
 To exercise the Linux unpacked build above, run this in `apps/desktop` with
 an isolated test interpreter that can run the checkout's gateway:

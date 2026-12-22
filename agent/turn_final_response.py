@@ -11,6 +11,7 @@ from dataclasses import dataclass
 import logging
 from typing import Any, Callable, Dict, Literal, Optional
 
+from agent import turn_retry_receipt
 from agent.message_metadata import append_message
 from agent.reasoning_promotion import answer_in_reasoning_capability
 from agent.repetition_guard import STOP_PATH_MIN_CHARS, is_runaway_repetition
@@ -21,6 +22,7 @@ from agent.turn_empty_response import (
 )
 from agent.turn_stop_gates import apply_stop_gates
 from agent.turn_truncation import partial_result, repetition_copy
+from agent.usage_anchor import release_discarded_reply
 from session_rules.turns import _MERGED_PRIOR_CONTEXT_HEADER, classify_summary_content
 
 _REPETITION_STOPPED = repetition_copy(
@@ -213,6 +215,7 @@ def finish_text_response(
     # empty-response warnings on the final response path.
     agent._mute_post_response = False
     if (_echo := _handoff_echo_action(agent, final_response)) == "retry":
+        release_discarded_reply(agent, messages)
         final_response = None
         return _verdict("continue")
     if _echo == "empty":
@@ -237,6 +240,7 @@ def finish_text_response(
     agent._empty_content_retries = 0
     agent._thinking_prefill_retries = 0
     agent._clear_status_buffer()
+    turn_retry_receipt.resolve(agent, "provider_delay", turn_retry_receipt.REPAIRED)
 
     if marker_verdict := _recover_marker_reply(
             agent, final_response, _verdict, truncated_parts=truncated_response_parts, promoted=_promoted):

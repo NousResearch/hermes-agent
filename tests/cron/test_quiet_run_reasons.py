@@ -43,6 +43,11 @@ def _save(job_id, execution_id, output, code=None, *, stem):
     ("`[SILENT]` No new releases", "agent replied [SILENT]: No new releases"),
     ("`[SILENT]` see `v2.1` notes", "agent replied [SILENT]: see `v2.1` notes"),
     ("`[SILENT] nothing new`\nchecked 4 feeds", "agent replied [SILENT]: nothing new checked 4 feeds"),
+    ("`[SILENT] No new releases` Checked 4 feeds", "agent replied [SILENT]: No new releases Checked 4 feeds"),
+    ("\u200b`[SILENT]` note", "agent replied [SILENT]: note"),
+    ("\u200b```\n[SILENT]\n```\u200b", "agent replied [SILENT]"),
+    ("[SILENT] flags \U0001f3f4\U000e0067\U000e0062\U000e0065\U000e006e\U000e0067\U000e007f",
+     "agent replied [SILENT]: flags \U0001f3f4\U000e0067\U000e0062\U000e0065\U000e006e\U000e0067\U000e007f"),
 ])
 def test_agent_note_uses_the_delivery_matcher_and_is_terminal_safe(tmp_path, response, reason):
     from cron.scheduler import _is_cron_silence_response
@@ -56,6 +61,36 @@ def test_agent_note_uses_the_delivery_matcher_and_is_terminal_safe(tmp_path, res
     else:
         assert got.startswith("agent replied [SILENT]: red")
         assert "\x1b" not in got and "\x07" not in got and "sk-abcdefghijklmnop" not in got
+
+
+@pytest.mark.parametrize("line", [
+    "password=MySuperSecretPass99",
+    "password: MySuperSecretPass99",
+    "export password=MySuperSecretPass99",
+    "\u200bpassword=MySuperSecretPass99",
+    "-----BEGIN OPENSSH " + "PRIVATE KEY-----\nMySuperSecretPass99MySuperSecretPass99\nMySuperSecretPass99",
+    "api_key=sk-abcdefghijkl\x0cmnopMySuperSecretPass99",  # a control character inside the token
+])
+def test_a_secret_on_its_own_line_is_redacted_before_the_note_is_flattened(tmp_path, line):
+    """The redactor's config, YAML and private-key rules read line by line."""
+    with jobs.use_cron_store(tmp_path):
+        _save("abc", "a" * 32, _agent_doc(f"[SILENT] saw error\n{line}"), "agent_silent", stem="2026-12-07_08-00-00")
+        got = quiet_reason(jobs.get_cron_output_dir() / "abc", "a" * 32)
+    assert got.startswith("agent replied [SILENT]: saw error ")
+    assert "MySuperSecretPass99" not in got and "\n" not in got
+
+
+def test_the_trailer_never_reaches_dashboard_previews_or_manual_run_output(tmp_path):
+    from hermes_cli.web_routers.cron import _cron_output_run_preview
+    from tools.cronjob_tools import _latest_job_output_excerpt
+
+    output = "# Cron Job: w\n**Mode:** no_agent (script)\n**Status:** silent (empty output)\n"
+    with jobs.use_cron_store(tmp_path):
+        plain = _save("plain", "a" * 32, output, stem="2026-12-07_08-00-00")
+        stamped = _save("stamped", "b" * 32, output, "script_empty", stem="2026-12-07_08-00-00")
+        assert "hermes-cron-run" in stamped.read_text(encoding="utf-8-sig")
+        assert _cron_output_run_preview(stamped) == _cron_output_run_preview(plain) != ""
+        assert _latest_job_output_excerpt("stamped") == _latest_job_output_excerpt("plain") == output.strip()
 
 
 def test_reason_comes_only_from_the_runs_own_stamp(tmp_path):

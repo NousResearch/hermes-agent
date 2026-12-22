@@ -19,6 +19,7 @@ from uuid import UUID
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
 
+from cron.scheduler_quiet import strip_quiet_trailer
 from hermes_cli.web_deps import late
 from hermes_cli.isolated_scope import scope_to_launch_profile
 from hermes_cli.web_server_cron import (
@@ -267,7 +268,7 @@ def _cron_output_run_timestamp(path: Path) -> Optional[float]:
 
 def _cron_output_run_preview(path: Path, max_chars: int = 180) -> str:
     try:
-        raw = path.read_text(encoding="utf-8-sig", errors="replace")
+        raw = strip_quiet_trailer(path.read_text(encoding="utf-8-sig", errors="replace"))
     except OSError:
         return ""
     preview = re.sub(r"\s+", " ", raw).strip()

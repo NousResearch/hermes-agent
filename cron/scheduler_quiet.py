@@ -13,6 +13,7 @@ one, which ``context_from`` already skips, so continuity reads exactly what it r
 from __future__ import annotations
 
 import re
+import unicodedata
 from pathlib import Path
 from typing import Optional
 
@@ -48,6 +49,11 @@ def stamp_output(job: dict, output: str, *, success: bool) -> str:
     return body + _TRAILER.format(execution_id=execution_id, code=code) + "\n"
 
 
+def strip_quiet_trailer(doc: str) -> str:
+    """*doc* as the run wrote it, for readers that show its text. Call before stripping whitespace."""
+    return _TRAILER_RE.sub("\n", doc)
+
+
 def _trailer(path: Path) -> Optional[tuple[str, str]]:
     try:
         with path.open("rb") as handle:
@@ -80,13 +86,20 @@ def _framed_response(doc: str) -> Optional[str]:
     return tail[: -len(_RESPONSE_TERMINATOR)]
 
 
+def _trim_invisible(text: str) -> str:
+    """*text* without edge whitespace and format characters (zero-width space, BOM), which the
+    delivery matcher ignores too. Tag characters stay: they close a flag emoji."""
+    return text.strip("".join(ch for ch in set(text) if ch.isspace() or (
+        unicodedata.category(ch) == "Cf" and not "\U000e0000" <= ch <= "\U000e007f")))
+
+
 def _unwrap_whole(text: str) -> str:
     """*text* with its code wrapping peeled by the delivery lane's ``_strip_code_wrap``, but only
     when ONE fence or ONE inline span wraps all of it; a marker span followed by another span
     (backticked marker, then "see", then a backticked version) is two spans and stays as written."""
     from gateway.response_filters import _strip_code_wrap
 
-    text = text.strip()
+    text = _trim_invisible(text)
     if text.startswith("```") and text.endswith("```") and len(text) >= 6:
         return _strip_code_wrap(text)
     run = len(text) - len(text.lstrip("`"))
@@ -104,10 +117,11 @@ def _marker_free_line(line: str) -> str:
         return ""
     lead = rf._strip_leading_code_span(stripped)
     if rf._canonical_silence_candidate(lead).startswith(rf._BRACKETED_SILENCE_MARKERS):
-        if stripped.startswith("`"):  # `[SILENT]` note
+        rest = lead[lead.find("]") + 1:]
+        if stripped.startswith("`"):  # `[SILENT] words` more words: keep both parts
             run = len(stripped) - len(stripped.lstrip("`"))
-            return stripped[stripped.find("`" * run, run) + run:].strip()
-        return stripped[stripped.find("]") + 1:].lstrip(" :")
+            rest += stripped[stripped.find("`" * run, run) + run:]
+        return rest.lstrip(" :")
     return stripped
 
 
@@ -119,10 +133,10 @@ def _agent_note(doc: str) -> str:
     response = _framed_response(doc)
     if not response:
         return ""
-    text = _unwrap_whole(response)
-    note = " ".join(part for part in map(_marker_free_line, text.splitlines()) if part)
-    # Terminal controls first (so an escape cannot split a secret), then the store redactor.
-    note = strip_unicode_tags(sanitize_display_text(note))
+    # Terminal controls first (so one cannot split a secret), then the store redactor while the note
+    # still has its lines (config, YAML and private-key rules are line-anchored), then flatten.
+    text = _unwrap_whole(strip_unicode_tags(sanitize_display_text(response)))
+    note = "\n".join(part for part in map(_marker_free_line, text.splitlines()) if part)
     note = " ".join((sanitize_persisted_error(note) or "").split())
     if len(note) > _NOTE_MAX_CHARS:
         note = note[: _NOTE_MAX_CHARS - 1].rstrip() + "…"

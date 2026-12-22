@@ -257,25 +257,20 @@ async def hold_for_inflight_compression(runner: Any, session_key: str, run_gener
             probe.cancel()
             await asyncio.gather(settings, probe, return_exceptions=True)
         finished = time.monotonic()
-        # A stop can also arrive while cancelled reads unwind.
+        if spent is not None:
+            logger.info("Compression hold budget already observed; checking holder (session=%s)",
+                        hash_for_log(session_key))
+        # Logging can block and let a worker release the lock. Recheck after all callbacks.
         current = runner._is_session_run_current(session_key, run_generation)
-        # Credit releases the turn only if its holder is still attested now, with no await left
-        # before the return: the holder withdraws before it deletes its lock row, and its attestation
-        # lapses before that row's first expiry, so a successor that acquired (or reclaimed by TTL)
-        # after the probe decided, or during cleanup, never inherits this credit.
+        if commit and current and is_in_place_fenced(stretch.holder):
+            # A later read must confirm the pending tail. Unknown reads break continuity.
+            span = stretch.observed()._replace(pending_to=0.0 if stretch.broken else finished)
+            bounded_put(_spent_ledger(runner), session_key, span, _SPENT_LEDGER_MAX)
+        # Make the holder check the last operation before early admission, including after
+        # ledger maintenance. Withdrawal or lease expiry invalidates the probe's decision.
         if spent is None or not current or spent - stretch.credit() <= 0:
-            break
+            return current
         logger.info("Compression wait credit lost its holder before release; holding (session=%s)",
                     hash_for_log(session_key))
         probe = asyncio.create_task(wait_until_clear())
         timeout = max(0.0, min(_POLL_SECONDS, spent - (finished - started)))  # same deadline as before
-    if spent is not None and current:
-        logger.info("Compression hold budget already observed behind this attempt; proceeding "
-                    "(session=%s)", hash_for_log(session_key))
-    if commit and current and is_in_place_fenced(stretch.holder):
-        # Counted: the proven span. Pending: the waited tail after the last read, proven only if a
-        # later read sees this holder again. A displaced or cancelled hold commits nothing.
-        # After an unknown last read the tail is unobserved, so nothing is pending.
-        span = stretch.observed()._replace(pending_to=0.0 if stretch.broken else finished)
-        bounded_put(_spent_ledger(runner), session_key, span, _SPENT_LEDGER_MAX)
-    return current

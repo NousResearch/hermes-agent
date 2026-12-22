@@ -69,12 +69,16 @@ class Tab:
 @pytest.mark.platforms("posix")
 @pytest.mark.asyncio
 @pytest.mark.parametrize("watcher", ["python", "node"])
-async def test_a_resize_back_waits_until_the_program_answered_the_step(tmp_path, watcher):
+async def test_a_resize_back_waits_until_the_program_answered_the_step(tmp_path, watcher, monkeypatch):
     """After a trimmed replay the browser steps the size one row away and back (browser-terminal.ts)
     so the foreground program redraws. Applied back to back, both SIGWINCHes can reach the program
     after the size is back where it was: it sees no change and does not redraw. The step back waits
     until the program has answered the first step, so a real program sees both sizes."""
     from hermes_cli.pty_bridge import PtyBridge
+
+    # The step back stops waiting after this long for a program that never answers. A child the
+    # runner stalls past it would see only the restored size; here the answer must be what ends the wait.
+    monkeypatch.setattr(web_host_terminal_sessions, "_RESIZE_ANSWER_SECONDS", 60)
 
     if watcher == "node":
         node = shutil.which("node")

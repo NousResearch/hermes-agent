@@ -12,6 +12,7 @@ import {
   openNewWindow,
   openSessionInNewWindow,
   openSessionInTerminal,
+  reloadWithoutLaunchRoute,
   secondaryWindowOwnerRoute
 } from './windows'
 
@@ -248,5 +249,32 @@ describe('secondaryWindowOwnerRoute', () => {
       delete document.documentElement.dataset.hermesDesktopHost
       $connection.set(null)
     }
+  })
+})
+
+describe('reloadWithoutLaunchRoute', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  function restart(href: string) {
+    const location = { href, reload: vi.fn(), replace: vi.fn() }
+    const setActiveConnectionRoute = vi.fn()
+    vi.stubGlobal('location', location)
+    desktopWindow.hermesDesktop = { setActiveConnectionRoute } as unknown as Window['hermesDesktop']
+    reloadWithoutLaunchRoute()
+    expect(setActiveConnectionRoute).toHaveBeenCalledExactlyOnceWith(null)
+
+    return location
+  }
+
+  it('drops the gateway the window was opened on and keeps the rest of its address', () => {
+    const location = restart('file:///app/index.html?peer=1&profile=default&connectionId=a&profileWindow=1#/')
+    expect(String(location.replace.mock.calls[0]?.[0])).toBe('file:///app/index.html?peer=1#/')
+    expect(location.reload).not.toHaveBeenCalled()
+  })
+
+  it('still reloads a window with no launch route left, where replacing the same #address does nothing', () => {
+    const location = restart('file:///app/index.html?peer=1#/')
+    expect(location.reload).toHaveBeenCalledOnce()
+    expect(location.replace).not.toHaveBeenCalled()
   })
 })

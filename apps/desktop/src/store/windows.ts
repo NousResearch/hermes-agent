@@ -183,7 +183,12 @@ export function reloadWithoutLaunchRoute(): void {
     url.searchParams.delete(param)
   }
 
-  window.location.replace(url)
+  // Replacing an address that already ends in a #route with itself never leaves the page.
+  if (url.href === window.location.href) {
+    window.location.reload()
+  } else {
+    window.location.replace(url)
+  }
 }
 
 // Explicit (connectionId, profile) owner route carried by a secondary session

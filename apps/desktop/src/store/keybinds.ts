@@ -133,6 +133,7 @@ declareKeybindAvailability('view.toggleProfileRail', $profileRailAvailable)
 declareKeybindAvailability('nav.back', $portalPreferred)
 declareKeybindAvailability('nav.forward', $portalPreferred)
 // "New agent" is the redesign's Agents-page button; classic has no such action, so ⌘N stays New chat.
+declareKeybindAvailability('workspace.newProject', $portalPreferred)
 declareKeybindAvailability('agents.new', $portalPreferred)
 // The redesigned shell has no Command Center overlay; its chord would open nothing.
 declareKeybindAvailability('nav.commandCenter', computed([$portalShell], portal => !portal))

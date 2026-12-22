@@ -657,6 +657,7 @@ export const en: Translations = {
       'conversation.scrollPageUp': 'Scroll conversation up one page',
       'conversation.scrollPageDown': 'Scroll conversation down one page',
       'workspace.newWorktree': 'New worktree',
+      'workspace.newProject': 'New project',
       'workspace.openFolder': 'Open folder as project',
       'composer.focus': 'Focus composer',
       'composer.modelPicker': 'Open model picker',

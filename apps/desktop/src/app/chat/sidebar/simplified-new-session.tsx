@@ -20,7 +20,7 @@ import { $defaultProfileRoute } from '@/store/default-profile'
 import { recordAction } from '@/store/desktop-metrics'
 import { recordIaAction } from '@/store/ia-metrics'
 import { $bindings, bindingsFor } from '@/store/keybinds'
-import { clearPendingPortalProjectNewChat } from '@/store/portal-projects'
+import { $portalCreateProjectDialog, clearPendingPortalProjectNewChat, openPortalCreateProjectDialog } from '@/store/portal-projects'
 import { $activeGatewayProfile, $newChatRoute, $profiles } from '@/store/profile'
 import { knownSessionOwner } from '@/store/session'
 import { $focusedStoredSessionId } from '@/store/session-focus'
@@ -39,7 +39,7 @@ import {
   startSimplifiedAgentSession
 } from './simplified-new-session-model'
 import { CONTEXT_SPLIT_KIT, SplitSubmenu } from './split-submenu'
-import { agentKey, useSimplifiedAgents } from './use-simplified-agents'
+import { agentKey, agentOwner, useSimplifiedAgents } from './use-simplified-agents'
 
 /** Classic's New session split affordances on the row: right-click "Open in split ▸", and a drag onto
  *  a chat zone's strip or edge that creates the chat there. A sub-threshold release stays the row's
@@ -92,12 +92,14 @@ interface ClickModifiers {
 
 export function SimplifiedNewSession({
   hidden = false,
+  showNewProject = false,
   sessions,
   onFallback,
   onSplit
 }: {
   /** Render nothing while keeping the shortcut claim mounted (e.g. while sidebar search owns the slot). */
   hidden?: boolean
+  showNewProject?: boolean
   sessions: SessionInfo[]
   /** The host's own fresh-draft action, run when this row has no agent to start. A host that mounts
    *  the row purely as a picker omits it — the row then declines the shortcut rather than swallowing
@@ -133,6 +135,7 @@ export function SimplifiedNewSession({
   })
   const bindings = useStore($bindings)
   const shortcut = bindingsFor('session.new', bindings)[0]
+  const projectShortcut = bindingsFor('workspace.newProject', bindings)[0]
   const [open, setOpen] = useState(false)
   const splitButton = useRef<HTMLDivElement>(null)
   const [pickerWidth, setPickerWidth] = useState<number>()
@@ -245,6 +248,16 @@ export function SimplifiedNewSession({
     }
   }
 
+  function requestNewProject(): boolean {
+    if (!showNewProject || !selected || $portalCreateProjectDialog.get()) {
+      return false
+    }
+
+    openPortalCreateProjectDialog({ agentLabel: selected.label, owner: agentOwner(selected) })
+    return true
+  }
+
+  const onProjectCommand = useEffectEvent(() => requestNewProject())
   const onCommand = useEffectEvent(() => {
     recordIaAction('ia.new_session.command')
 
@@ -254,7 +267,7 @@ export function SimplifiedNewSession({
   // The claim answers the shortcut: a row with no agent to start and no fresh-draft action of its own
   // (a picker-only mount) returns false, so `session.new` runs the shell's own draft instead of
   // swallowing the chord on a row the user cannot reach.
-  useEffect(() => claimSimplifiedNewSession(() => onCommand()), [])
+  useEffect(() => claimSimplifiedNewSession(() => onCommand(), () => onProjectCommand()), [])
 
   if (hidden) {
     return null
@@ -278,65 +291,80 @@ export function SimplifiedNewSession({
   )
 
   return (
-    <div className="portal-new-session" data-slot="new-session-split" ref={splitButton}>
-      <NewSessionSplitSource
-        label={t.sidebar.nav['new-session']}
-        onSplit={onSplit}
-        target={newSessionSplitTarget(selected)}
-      >
-        {button}
-      </NewSessionSplitSource>
-      {agents.length > 1 && (
-        <Select
-          onOpenChange={changeOpen}
-          onValueChange={pick}
-          open={open}
-          // Never a held selection: picking the button's current agent must fire too.
-          value=""
+    <>
+      <div className="portal-new-session" data-slot="new-session-split" ref={splitButton}>
+        <NewSessionSplitSource
+          label={t.sidebar.nav['new-session']}
+          onSplit={onSplit}
+          target={newSessionSplitTarget(selected)}
         >
-          <Tip className={open ? 'hidden' : undefined} label={`${c.newSessionIn}: ${targetLabel}`}>
-            <SelectPrimitive.Trigger asChild>
-              <Button
-                aria-label={`${c.newSessionIn}: ${targetLabel}`}
-                className="portal-new-session-picker"
-                variant="ghost"
-              >
-                {selected && <AgentOrb connectionId={selected.connectionId} profile={selected.profile} size={20} />}
-                <ChevronDown aria-hidden className="portal-section-chevron" />
-              </Button>
-            </SelectPrimitive.Trigger>
-          </Tip>
-          <SelectContent align="end" className="new-session-picker" style={{ width: pickerWidth }}>
-            <SelectGroup>
-              <SelectLabel className="new-session-picker-label">{c.newSessionIn}</SelectLabel>
-              {ranked.map(agent => (
-                <SelectItem
-                  aria-label={qualifiedAgentLabel(agent.label, agent.gateway)}
-                  aria-labelledby={undefined}
-                  className="new-session-option"
-                  key={agent.id}
-                  textValue={agent.label}
-                  value={agent.id}
+          {button}
+        </NewSessionSplitSource>
+        {agents.length > 1 && (
+          <Select
+            onOpenChange={changeOpen}
+            onValueChange={pick}
+            open={open}
+            // Never a held selection: picking the button's current agent must fire too.
+            value=""
+          >
+            <Tip className={open ? 'hidden' : undefined} label={`${c.newSessionIn}: ${targetLabel}`}>
+              <SelectPrimitive.Trigger asChild>
+                <Button
+                  aria-label={`${c.newSessionIn}: ${targetLabel}`}
+                  className="portal-new-session-picker"
+                  variant="ghost"
                 >
-                  <AgentOrb connectionId={agent.connectionId} profile={agent.profile} size={22} />
-                  <span className="new-session-option-name">{agent.label}</span>
-                  {agent.label === agent.gateway ? null : <span className="new-session-option-meta">{agent.gateway}</span>}
+                  {selected && <AgentOrb connectionId={selected.connectionId} profile={selected.profile} size={20} />}
+                  <ChevronDown aria-hidden className="portal-section-chevron" />
+                </Button>
+              </SelectPrimitive.Trigger>
+            </Tip>
+            <SelectContent align="end" className="new-session-picker" style={{ width: pickerWidth }}>
+              <SelectGroup>
+                <SelectLabel className="new-session-picker-label">{c.newSessionIn}</SelectLabel>
+                {ranked.map(agent => (
+                  <SelectItem
+                    aria-label={qualifiedAgentLabel(agent.label, agent.gateway)}
+                    aria-labelledby={undefined}
+                    className="new-session-option"
+                    key={agent.id}
+                    textValue={agent.label}
+                    value={agent.id}
+                  >
+                    <AgentOrb connectionId={agent.connectionId} profile={agent.profile} size={22} />
+                    <span className="new-session-option-name">{agent.label}</span>
+                    {agent.label === agent.gateway ? null : <span className="new-session-option-meta">{agent.gateway}</span>}
+                  </SelectItem>
+                ))}
+                <SelectSeparator />
+                <SelectItem className="new-session-option" textValue={c.blank} value="blank">
+                  <span aria-hidden className="new-session-option-tile">
+                    <Codicon name="circle-outline" />
+                  </span>
+                  <span className="new-session-option-name">
+                    {c.blank}
+                    <span className="new-session-option-hint">{c.blankHint}</span>
+                  </span>
                 </SelectItem>
-              ))}
-              <SelectSeparator />
-              <SelectItem className="new-session-option" textValue={c.blank} value="blank">
-                <span aria-hidden className="new-session-option-tile">
-                  <Codicon name="circle-outline" />
-                </span>
-                <span className="new-session-option-name">
-                  {c.blank}
-                  <span className="new-session-option-hint">{c.blankHint}</span>
-                </span>
-              </SelectItem>
-            </SelectGroup>
-          </SelectContent>
-        </Select>
+              </SelectGroup>
+            </SelectContent>
+          </Select>
+        )}
+      </div>
+      {showNewProject && selected && (
+        <div className="portal-new-session">
+          <Button
+            className="portal-new-session-main"
+            onClick={requestNewProject}
+            variant="ghost"
+          >
+            <Codicon aria-hidden className="portal-new-session-icon" name="folder" />
+            <span className="portal-new-session-label">{t.sidebar.projects.newButton}</span>
+            {projectShortcut && <KbdCombo aria-hidden className="portal-kbd" combo={projectShortcut} />}
+          </Button>
+        </div>
       )}
-    </div>
+    </>
   )
 }

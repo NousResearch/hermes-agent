@@ -15,13 +15,18 @@ import { $fleetRoster } from '@/store/fleet-roster'
 import * as metrics from '@/store/ia-metrics'
 import { previewInterfaceMode } from '@/store/interface-mode'
 import { $portalAgentAvatars, setPortalAgentAvatar } from '@/store/portal-agent-avatar'
-import { $pendingPortalProjectForNewChat, armPortalProjectNewChat, clearPendingPortalProjectNewChat } from '@/store/portal-projects'
+import {
+  $pendingPortalProjectForNewChat,
+  $portalCreateProjectDialog,
+  armPortalProjectNewChat,
+  clearPendingPortalProjectNewChat
+} from '@/store/portal-projects'
 import * as profile from '@/store/profile'
 import { $selectedStoredSessionId } from '@/store/session'
 import { _resetUserSessionOpenForTests } from '@/store/session-open-intent'
 import { $sessionTiles } from '@/store/session-states'
 import { $shellChoice } from '@/store/shell-variant'
-import { requestSimplifiedNewSession } from '@/store/simplified-new-session'
+import { requestSimplifiedNewProject, requestSimplifiedNewSession } from '@/store/simplified-new-session'
 import { stubResizeObserver } from '@/test/jsdom'
 import { makeSessionInfo } from '@/test/session-info'
 
@@ -65,6 +70,21 @@ afterEach(() => {
 function openPicker() {
   fireEvent.keyDown(screen.getByRole('combobox'), { key: 'Enter' })
 }
+
+it('opens New project for the same agent as the New session button', () => {
+  onTestFinished(() => $portalCreateProjectDialog.set(null))
+  render(<SimplifiedNewSession sessions={[]} showNewProject />)
+
+  fireEvent.click(screen.getByRole('button', { name: 'New project' }))
+
+  expect($portalCreateProjectDialog.get()?.owner).toEqual({ connectionId: 'alpha', profile: 'research' })
+  $portalCreateProjectDialog.set(null)
+  act(() => {
+    expect(requestSimplifiedNewProject()).toBe(true)
+  })
+  expect($portalCreateProjectDialog.get()?.owner).toEqual({ connectionId: 'alpha', profile: 'research' })
+  expect(profile.newSessionInAgent).not.toHaveBeenCalled()
+})
 
 it('starts directly with the sole agent, without a picker', () => {
   profile.$profiles.set([{ name: 'research', is_default: false }] as typeof profile.$profiles.value)

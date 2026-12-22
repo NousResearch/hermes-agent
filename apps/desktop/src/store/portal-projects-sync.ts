@@ -1350,6 +1350,24 @@ export function renamePortalProjectSynced(
   return true
 }
 
+export async function updatePortalProjectContext(
+  owner: AgentSidebarOwner,
+  project: Pick<PortalProject, 'id'>,
+  description: string
+): Promise<void> {
+  await requestGatewayForAgent(
+    owner.connectionId,
+    owner.profile,
+    'projects.update',
+    { description, id: project.id, profile: owner.profile },
+    SYNC_TIMEOUT_MS,
+    undefined,
+    { spawnPriority: 'foreground' }
+  )
+  patchPortalProject(owner, project.id, { description })
+  refreshActiveProjectStores(owner)
+}
+
 export function setPortalProjectAppearanceSynced(
   owner: AgentSidebarOwner,
   project: Pick<PortalProject, 'agents' | 'backend' | 'id'>,

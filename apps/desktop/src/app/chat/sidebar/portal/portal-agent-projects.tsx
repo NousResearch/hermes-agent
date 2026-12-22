@@ -62,11 +62,13 @@ import {
   removePortalProjectAgentSynced,
   renamePortalProjectSynced,
   setPortalProjectAgentsSynced,
-  setPortalProjectAppearanceSynced
+  setPortalProjectAppearanceSynced,
+  updatePortalProjectContext
 } from '@/store/portal-projects-sync'
 import {
   $activeProjectId,
   copyPath,
+  openProjectContext,
   pickProjectFolder,
   requestStartWorkSession,
   revealPath,
@@ -230,6 +232,20 @@ function PortalProjectMenuItems({
           {p.shareAgents}
         </kit.Item>
       ) : null}
+      {project.backend && (
+        <kit.Item
+          onSelect={() =>
+            openProjectContext(project, {
+              description: project.description,
+              owner,
+              save: description => updatePortalProjectContext(owner, project, description)
+            })
+          }
+        >
+          <Codicon aria-hidden name="note" size="0.875rem" />
+          {p.menuContext}
+        </kit.Item>
+      )}
       {project.backend ? (
         activeProjectId === project.id ? (
           <kit.Item onSelect={() => void setActiveProject(null)}>

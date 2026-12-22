@@ -2,6 +2,9 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import type * as Nanostores from 'nanostores'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { TooltipProvider } from '@/components/ui/tooltip'
+import * as projectSources from '@/store/project-sources'
+
 import { ProjectDialog } from './project-dialog'
 
 afterEach(cleanup)
@@ -12,7 +15,14 @@ vi.mock('@/i18n', () => ({
       common: { cancel: 'Cancel', save: 'Save' },
       sidebar: {
         projects: {
+          addFiles: 'Add files',
           addFolder: 'Add folder',
+          addLink: 'Add link',
+          addLinkConfirm: 'Confirm link',
+          removeSource: 'Remove source',
+          contextDesc: 'Context for new chats',
+          contextPlaceholder: 'Project notes',
+          contextTitle: 'Project context',
           create: 'Create',
           createDesc: 'Create a new project',
           createFailed: 'Failed to create project',
@@ -46,7 +56,13 @@ const { $newProjectDropPlacement, $projectDialog, addProjectFolders, createProje
     return {
       // Where a "New project" DRAG armed its drop (null = plain click).
       $newProjectDropPlacement: atom<{ anchor: string; before?: null | string; dir: string } | null>(null),
-      $projectDialog: atom<{ mode: 'create' | 'rename' | 'add-folder'; name?: string; projectId?: string } | null>({
+      $projectDialog: atom<{
+        description?: string
+        mode: 'create' | 'rename' | 'add-folder' | 'edit-context'
+        name?: string
+        projectId?: string
+        saveContext?: (description: string) => Promise<void>
+      } | null>({
         mode: 'create'
       }),
       addProjectFolders: vi.fn(),
@@ -213,4 +229,55 @@ describe('ProjectDialog add-folder mode (#68741)', () => {
     expect(addProjectFolders).not.toHaveBeenCalled()
     expect(closeProjectDialog).not.toHaveBeenCalled()
   })
+})
+
+it('clears the existing project note through the shared editor', async () => {
+  const saveContext = vi.fn(async () => {})
+  $projectDialog.set({ description: 'Old notes', mode: 'edit-context', projectId: 'project', saveContext })
+
+  try {
+    render(<ProjectDialog />)
+
+    const note = screen.getByRole('textbox', { name: 'Project context' })
+    expect((note as HTMLTextAreaElement).value).toBe('Old notes')
+    fireEvent.change(note, { target: { value: '' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(saveContext).toHaveBeenCalledWith(''))
+  } finally {
+    cleanup()
+    $projectDialog.set(null)
+  }
+})
+
+
+it('adds Word, Excel and a link to project context and restores them when reopened', async () => {
+  const pick = vi.spyOn(projectSources, 'pickProjectSourceFiles').mockResolvedValue(['/work/spec.docx', '/work/estimate.xlsx'])
+  const saveContext = vi.fn(async () => {})
+  const open = () => $projectDialog.set({ description: 'Project rules', mode: 'edit-context', projectId: 'sources-demo', saveContext })
+  projectSources.setProjectSources('sources-demo', [])
+
+  try {
+    open()
+    const view = render(<TooltipProvider><ProjectDialog /></TooltipProvider>)
+    fireEvent.click(screen.getByRole('button', { name: 'Add files' }))
+    await screen.findByText('spec.docx')
+    await screen.findByText('estimate.xlsx')
+    fireEvent.click(screen.getByRole('button', { name: 'Add link' }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'Add link' }), { target: { value: 'https://github.com/example/project' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm link' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    await waitFor(() => expect(projectSources.projectSourcesFor('sources-demo')).toHaveLength(3))
+    expect(saveContext).toHaveBeenCalledWith('Project rules')
+    view.unmount()
+    open()
+    render(<TooltipProvider><ProjectDialog /></TooltipProvider>)
+    await screen.findByText('estimate.xlsx')
+    expect(screen.getByText('github.com/example/project')).toBeTruthy()
+  } finally {
+    cleanup()
+    $projectDialog.set(null)
+    projectSources.setProjectSources('sources-demo', [])
+    pick.mockRestore()
+  }
 })

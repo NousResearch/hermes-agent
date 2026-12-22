@@ -35,7 +35,13 @@ import {
 } from '@/store/portal-projects'
 import { portalProjectSessionsEntry } from '@/store/portal-projects-local'
 import { syncPortalAgentProjects } from '@/store/portal-projects-sync'
-import { $activeProjectId, $projectTree, $startWorkSessionRequest, setActiveProject } from '@/store/projects'
+import {
+  $activeProjectId,
+  $projectDialog,
+  $projectTree,
+  $startWorkSessionRequest,
+  setActiveProject
+} from '@/store/projects'
 import type * as ProjectsStore from '@/store/projects'
 import { $activeSessionId, $selectedStoredSessionId } from '@/store/session'
 import { $userSessionOpenRevision, _resetUserSessionOpenForTests } from '@/store/session-open-intent'
@@ -210,10 +216,44 @@ afterEach(() => {
   $selectedStoredSessionId.set(null)
   $startWorkSessionRequest.set(null)
   $confirmRequest.set(null)
+  $projectDialog.set(null)
   _resetUserSessionOpenForTests()
 })
 
 describe('PortalAgentProjects (HADESK-230)', () => {
+  it('opens and saves a project context note on the row owner gateway', async () => {
+    const owner = { connectionId: 'ham', profile: 'reviewer' }
+    const otherOwner = { connectionId: 'other', profile: 'default' }
+    mergeBackendPortalProjects(owner, [{ description: 'Review notes', id: 'shared-id', name: 'Review' }])
+    mergeBackendPortalProjects(otherOwner, [{ description: 'Other notes', id: 'shared-id', name: 'Other' }])
+    requestGatewayForAgent.mockResolvedValue({})
+
+    renderProjectList({ agent: { ...remoteAgent, profile: owner.profile }, owner })
+    const trigger = screen.getByRole('button', { name: 'Project actions: Review' })
+    fireEvent.pointerDown(trigger, { button: 0, pointerType: 'mouse' })
+    fireEvent.pointerUp(trigger, { button: 0, pointerType: 'mouse' })
+    fireEvent.click(trigger)
+    fireEvent.click(await screen.findByRole('menuitem', { name: /^Context/ }))
+
+    const opened = $projectDialog.get()
+    expect(opened).toMatchObject({ description: 'Review notes', mode: 'edit-context', projectId: 'shared-id' })
+    await act(async () => opened?.saveContext?.('Updated review notes'))
+
+    expect(requestGatewayForAgent).toHaveBeenCalledWith(
+      owner.connectionId,
+      owner.profile,
+      'projects.update',
+      { description: 'Updated review notes', id: 'shared-id', profile: owner.profile },
+      expect.any(Number),
+      undefined,
+      { spawnPriority: 'foreground' }
+    )
+    expect(agentPortalProjectsFor($portalAgentProjects.get(), owner).projects[0]?.description).toBe(
+      'Updated review notes'
+    )
+    expect(agentPortalProjectsFor($portalAgentProjects.get(), otherOwner).projects[0]?.description).toBe('Other notes')
+  })
+
   it('shows real backend count before expand, shows loading while fetching, then lists older sessions with owner tags', async () => {
     let resolveSessions!: (value: unknown) => void
     const pendingSessions = new Promise(resolve => {

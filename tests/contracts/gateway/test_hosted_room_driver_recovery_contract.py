@@ -326,6 +326,34 @@ def _publish(store, n: int, seq: int, kind: str = "turn.settled") -> None:
     store.hosted_room_policy.snapshot(placement="profile", room_id=ROOM, latest_seq=seq)
 
 
+def test_unpublished_tasks_match_terminal_receipts_and_exact_deferral_generation(backend, scope_a):
+    store = backend.open(scope_a)
+    lease = _indeterminate(store)
+    driver = store.hosted_room_driver
+    driver.defer_indeterminate_task(_identity(), lease, placement="profile", expected_execution_generation=1,
+                                    expected_cancel_generation=0, reason="peer-unreachable", now=210.0)
+    for n in (2, 3, 4):
+        _admit(store, n, now=211.0)
+    for n in (3, 2):
+        driver.cancel_task(_identity(n), placement="profile", cancel_id=f"cancel-{n}", expected_cancel_generation=0, now=212.0)
+
+    def pending():
+        return [task["identity"].task_id for task in driver.unpublished_tasks(placement="profile", room_id=ROOM)]
+
+    # A fresh room may not have a checkpoint yet. Queued tasks never need publication.
+    assert pending() == ["task-1", "task-2", "task-3"]
+    _publish(store, 1, 1, "turn.deferred")  # generation 0 cannot hide generation 1
+    _publish(store, 2, 2, "turn.failed")  # any terminal receipt covers a cancelled task
+    _publish(store, 3, 3, "turn.deferred")
+    assert pending() == ["task-1", "task-3"]
+    store.hosted_rooms.append_event(
+        placement="profile", room_id=ROOM, event_id="deferred-1", kind="turn.deferred", actor={"kind": "system", "id": "driver"},
+        payload={"task_id": "task-1", "thread_id": "thread-1", "discussion_event_id": "d-1", "execution_generation": 1},
+        authority_gateway_id="gw", authority_epoch=1, now=215.0)
+    store.hosted_room_policy.snapshot(placement="profile", room_id=ROOM, latest_seq=4)
+    assert pending() == ["task-3"]
+
+
 def test_prune_published_terminal_tasks_drops_only_published_outcomes_past_the_bounds(backend, scope_a):
     store = backend.open(scope_a)
     lease, attempt = _running(store)

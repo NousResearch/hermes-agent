@@ -862,6 +862,11 @@ class HostedRoomDriverRepository(Protocol):
         """The room's tasks in ``(source_event_seq, created_at, task_id)`` order, optionally of one status."""
         ...
 
+    def unpublished_tasks(self, *, placement: HostedPlacement, room_id: str) -> tuple[Mapping[str, JsonValue], ...]:
+        """Deferred and terminal tasks in admission order without a matching publication in this room.
+        Deferrals match only their execution generation. Any terminal receipt covers every terminal status."""
+        ...
+
     def room_task_summary(self, *, placement: HostedPlacement, room_id: str, statuses: Collection[str]) -> tuple[Mapping[str, int], tuple[Mapping[str, JsonValue], ...]]:
         """``({status: count}, the tasks in ``statuses`` in ``list_tasks`` order)`` for one room from one read: every status is counted, only the asked ones are read as task views."""
         ...

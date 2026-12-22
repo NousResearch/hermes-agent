@@ -15,6 +15,7 @@ from typing import Any
 from persistence import JsonValue
 from persistence.gateway.hosted_rooms import (
     SHOWN_TASK_STATUSES,
+    TERMINAL_STATUSES,
     DriverLease,
     HostedPlacement,
     HostedTaskIdentity,
@@ -166,6 +167,18 @@ class InMemoryHostedRoomDriverRepository(DriverTaskMixin):
 
     def list_tasks(self, *, placement: HostedPlacement, room_id: str, status: TaskStatus | None = None) -> tuple[Mapping[str, JsonValue], ...]:
         return tuple(task_view(row) for row in tasks_in_order(read_tables(self._store, placement), room_id, status))
+
+    def unpublished_tasks(self, *, placement: HostedPlacement, room_id: str) -> tuple[Mapping[str, JsonValue], ...]:
+        tables = read_tables(self._store, placement)
+        receipts = tables["hosted_room_policy_publications"].get(room_id, {})
+        published = {key[0] for key in receipts if key[1] in _TERMINAL_PUBLICATIONS}
+
+        def pending(row: Row) -> bool:
+            if row["status"] == "deferred":
+                return (row["task_id"], "turn.deferred", row["execution_generation"]) not in receipts
+            return row["status"] in TERMINAL_STATUSES and row["task_id"] not in published
+
+        return tuple(task_view(row) for row in tasks_in_order(tables, room_id) if pending(row))
 
     def room_task_summary(self, *, placement: HostedPlacement, room_id: str, statuses: Collection[str]) -> tuple[Mapping[str, int], tuple[Mapping[str, JsonValue], ...]]:
         tables = read_tables(self._store, placement)

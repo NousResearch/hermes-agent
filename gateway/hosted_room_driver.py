@@ -389,6 +389,12 @@ def list_tasks(
     return list(store.hosted_room_driver.list_tasks(placement=placement, room_id=room_id, status=status))
 
 
+def unpublished_tasks(store, *, placement: HostedPlacement, room_id: Any) -> list[dict[str, Any]]:
+    """Return only room tasks still due for publication, in admission order."""
+    room_id = _identifier(room_id, label="room_id")
+    return list(store.hosted_room_driver.unpublished_tasks(placement=placement, room_id=room_id))
+
+
 def room_task_summary(
     store, *, placement: HostedPlacement, room_id: Any, statuses: Iterable[str],
 ) -> tuple[dict[str, int], list[dict[str, Any]]]:

@@ -238,6 +238,9 @@ def _idle_compaction(
     admitted = idle_compaction_admission(agent, messages, out.active_system_prompt or "", _idle_gap)
     if admitted is None:
         return False
+    from agent.turn_context import save_input_before_compaction
+    if not save_input_before_compaction(agent, messages, out.conversation_history):
+        return False
     _compressor = agent.context_compressor
     _idle_tokens = admitted.tokens
     logger.info(
@@ -258,8 +261,6 @@ def _idle_compaction(
     )
     if _idle_status:
         agent._emit_status(_idle_status)
-    from agent.turn_context import save_input_before_compaction
-    save_input_before_compaction(agent, messages, out.conversation_history)
     out.messages, out.active_system_prompt = agent._compress_context(
         messages, system_message, approx_tokens=_idle_tokens, task_id=effective_task_id, trigger="idle",
     )
@@ -416,6 +417,8 @@ def _run_preflight_passes(
     the loop's sites, default 3)."""
     from agent import turn_context as _tc
 
+    if not _tc.save_input_before_compaction(agent, out.messages, out.conversation_history):
+        return  # a deferral, like a held compression lock: later passes this turn stay available
     out.compressed = True
     # Compression is actually running — reset the dedup so a future blocked turn can
     # warn again.
@@ -443,7 +446,6 @@ def _run_preflight_passes(
         _preflight_input = out.messages
         _orig_len = len(_preflight_input)
         _orig_tokens = _preflight_tokens
-        _tc.save_input_before_compaction(agent, _preflight_input, out.conversation_history)
         out.messages, out.active_system_prompt = agent._compress_context(
             _preflight_input, system_message, approx_tokens=_preflight_tokens,
             task_id=effective_task_id, trigger="turn_start_threshold",
@@ -529,7 +531,8 @@ def _engine_preflight_maintenance(
     )
     _engine_input = out.messages
     from agent.turn_context import save_input_before_compaction
-    save_input_before_compaction(agent, _engine_input, out.conversation_history)
+    if not save_input_before_compaction(agent, _engine_input, out.conversation_history):
+        return
     out.messages, out.active_system_prompt = agent._compress_context(
         _engine_input, system_message, approx_tokens=_preflight_tokens, task_id=effective_task_id,
         trigger="engine_preflight",

@@ -204,11 +204,10 @@ def _stored_closed(authority, actor, owner):
     The stored receipt is judged by the checks a restore runs on it (``restorable_receipt``); the
     restore's live route check (another session on its route) stays the restore's.
 
-    A row still open (``ended_at`` NULL) is listed too: a viewer that vanished without its
-    ``session.detach`` (a killed terminal, a dropped socket, a stop before the orphan sweep stamped
-    it) leaves the row unstamped, and with no live runtime it is in neither feed — not live, not
-    stored history — so the picker stops offering it. No live entry and no pending admission means
-    nothing is using it; a resume adopts it exactly as it adopts an ended row."""
+    A session this gateway retired from memory with its row still open counts too (``retired_local``):
+    a background result ran as its turn after the viewer vanished, which reopened the row, and it idled
+    out again with no new stamp. The live feed walks only memory, so no other listing offers it. An open
+    row this gateway never let go (refused at boot, held elsewhere) stays out: a resume may not take it."""
     from gateway.session_local_recovery import restorable_receipt
     if actor.profile_id != authority.profile_id or 'session:read' not in actor.capabilities:
         return False
@@ -219,5 +218,5 @@ def _stored_closed(authority, actor, owner):
     except (KeyError, TypeError, ValueError, AttributeError):
         return False
     return ((same_owner(receipt['principal_id'], actor.subject) or 'session:operator' in actor.capabilities)
-            and row is not None
+            and row is not None and (row.ended_at is not None or owner in authority.retired_local)
             and not store.admissions.list(session_id=owner))

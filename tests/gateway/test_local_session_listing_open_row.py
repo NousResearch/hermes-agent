@@ -1,76 +1,58 @@
-"""A local (tui) session whose row stayed open (``ended_at`` NULL) after its viewer vanished is
-listed as resumable by the stored picker.
+"""A local chat whose viewer vanished stays in ``session.list`` once it leaves memory with its row open.
 
-An unclean viewer exit (a killed terminal, a dropped socket, a stop before the orphan sweep stamped
-the row) leaves the row open with no live runtime: it is in neither feed — not live, and the stored
-picker's ``_stored_closed`` required ``ended_at IS NOT NULL`` — so the switcher stopped offering it.
+After the viewer is gone a background result runs as the chat's turn, which reopens the row, and the chat
+idles out of memory with no new ``ended_at``: neither the live nor the stored scope offered it.
 """
+from types import SimpleNamespace
 
 import pytest
 
-from gateway.session_contract import SessionActor
-from gateway.session_persistence import authority_persistence
 from tests.fixtures.storage_read import session_row
 
-_CAPS = frozenset({"session:create", "session:submit", "session:read", "session:control"})
 
-
-async def _owner(tmp_path, monkeypatch):
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("authority_cwd_in_tmp")
+async def test_a_chat_retired_with_its_row_open_is_listed_once_and_resumes(tmp_path, monkeypatch):
     from gateway.config import GatewayConfig
     from gateway.run import GatewayRunner
     from gateway.session_authority import initialize_session_authority
+    from gateway.session_controls import AuthorityConnection
+    from gateway.session_local import create_local_session
+    from gateway.session_retirement import retire_idle
+    from gateway.session_viewer_close import _physical_target
     from persistence_assembly import open_persistence, profile_scope
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    runner = GatewayRunner(GatewayConfig(sessions_dir=tmp_path / "sessions"))
     db = open_persistence(profile_scope(home=tmp_path))
-    authority = await initialize_session_authority(runner, profile_id="default", instance_id="owner", persistence=db)
-    return runner, authority, db
+    authority = await initialize_session_authority(
+        GatewayRunner(GatewayConfig(sessions_dir=tmp_path / "sessions")), profile_id="default",
+        instance_id="owner", persistence=db)
+    client = AuthorityConnection(authority, SimpleNamespace(write=lambda frame: None), {
+        "provider": "local", "user_id": "owner", "profile_id": "default", "instance_id": "owner"})
 
+    async def call(method, **params):
+        reply = await client.dispatch({"id": 1, "method": method, "params": params})
+        assert "result" in reply, reply
+        return reply["result"]
 
-def _viewer():
-    return SessionActor("test-owner", "default", _CAPS, "viewer")
+    async def listed():
+        return [[row["id"] for row in (await call("session.list", scope=scope))["sessions"]]
+                for scope in ("live", "stored")]
 
-
-def _create(authority, request_id="r"):
-    from gateway.session_local import create_local_session
-    return create_local_session(authority, _viewer(),
-                                dict(request_id=request_id, source="tui", model="fixture", toolsets=[]))
-
-
-def _store_records(authority, session_id):
-    store = authority_persistence(authority)
-    return store.sessions.get(session_id), store.sessions.list_row(session_id)
-
-
-@pytest.mark.asyncio
-async def test_open_local_row_without_a_live_runtime_is_resumable_in_the_stored_picker(tmp_path, monkeypatch):
-    _runner, authority, db = await _owner(tmp_path, monkeypatch)
     try:
-        ref = _create(authority)
-        assert session_row(db, ref.session_id)["ended_at"] is None
-        # The viewer vanished without its session.detach: the runtime is gone, the row was never stamped.
-        authority.sessions.pop(ref.session_id, None)
+        lost, hidden, held = [create_local_session(authority, client.actor, dict(
+            request_id=name, source="tui", model="fixture", toolsets=[])).session_id
+            for name in ("lost", "hidden", "held")]
+        db.sessions.set_hidden(hidden, True)
+        for sid in (lost, hidden):
+            assert retire_idle(authority, sid, authority.sessions[sid], _physical_target(authority, sid))
+        # Open and not in memory, but this gateway never let it go: another owner may still hold it.
+        del authority.sessions[held]
+        assert session_row(db, lost)["ended_at"] is None
 
-        from gateway.session_listing import _stored_closed
-        assert _stored_closed(authority, _viewer(), ref.session_id) is True
-
-        from gateway.session_listing import _closed_local_session
-        tip, row = _store_records(authority, ref.session_id)
-        picked = _closed_local_session(authority, _viewer(), row, tip)
-        assert picked is not None and picked["id"] == ref.session_id
+        assert await listed() == [[], [lost]]
+        await call("session.resume", session_id=lost)
+        assert await listed() == [[lost], []]
     finally:
-        db.close()
-
-
-@pytest.mark.asyncio
-async def test_open_local_row_with_a_live_viewer_stays_out_of_the_stored_picker(tmp_path, monkeypatch):
-    """The stored feed only lists what has no viewer: a still-live session is the live feed's."""
-    _runner, authority, db = await _owner(tmp_path, monkeypatch)
-    try:
-        ref = _create(authority)
-        from gateway.session_listing import _closed_local_session
-        tip, row = _store_records(authority, ref.session_id)
-        assert _closed_local_session(authority, _viewer(), row, tip) is None
-    finally:
+        await client.close()
         db.close()

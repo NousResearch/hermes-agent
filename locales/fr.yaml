@@ -852,6 +852,7 @@ gateway:
     previous_turn_cleanup: "⚠️ Votre message n'a pas été traité (le tour précédent était encore en cours de nettoyage). Veuillez le renvoyer."
     unexpected_silence: "⚠️ Le modèle n'a renvoyé qu'un marqueur de silence pour un message qui attendait une réponse. Réessayez ou reformulez."
     empty_response_model_label: "Le modèle"
+    empty_response_final: "{model} n'a produit aucune réponse finale, même après plusieurs tentatives. Envoyez `continue` pour réessayer, ou changez de modèle avec /model."
     hint_auth: " Votre connexion au service de modèle IA a expiré ou la clé API est incorrecte. Utilisez /login ici, ou lancez `{relogin}` sur l'hôte."
     hint_quota: " Le solde ou le quota de votre service de modèle IA est épuisé. Rechargez-le sur le site du service, ou utilisez /model pour changer de modèle."
     hint_overloaded: " Le service de modèle IA est temporairement surchargé. Patientez un instant, puis utilisez /retry."

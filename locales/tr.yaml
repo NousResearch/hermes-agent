@@ -746,6 +746,7 @@ gateway:
     previous_turn_cleanup: "⚠️ Mesajınız işlenmedi (önceki turun temizliği hâlâ sürüyordu). Lütfen yeniden gönderin."
     unexpected_silence: "⚠️ Model, yanıt gerektiren bir mesaja yalnızca sessizlik işareti döndürdü. Yeniden deneyin veya farklı ifade edin."
     empty_response_model_label: "Model"
+    empty_response_final: "{model} bu kez, yeniden denemelere rağmen nihai bir yanıt üretmedi. Tekrar denemek için `continue` gönderin veya /model ile model değiştirin."
     hint_auth: " Yapay zekâ model servisi girişinizin süresi dolmuş veya API anahtarı hatalı. Burada /login kullanın ya da ana makinede `{relogin}` çalıştırın."
     hint_quota: " Yapay zekâ model servisi bakiyeniz veya kotanız tükenmiş. Servisin web sitesinden bakiye yükleyin veya model değiştirmek için /model kullanın."
     hint_overloaded: " Yapay zekâ model servisi geçici olarak aşırı yüklü. Biraz bekleyin, ardından /retry kullanın."

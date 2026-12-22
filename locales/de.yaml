@@ -746,6 +746,7 @@ gateway:
     previous_turn_cleanup: "⚠️ Ihre Nachricht wurde nicht verarbeitet (der vorherige Zug wurde noch aufgeräumt). Bitte senden Sie sie erneut."
     unexpected_silence: "⚠️ Das Modell hat für eine Nachricht, die eine Antwort brauchte, nur einen Stille-Marker zurückgegeben. Versuchen Sie es erneut oder formulieren Sie um."
     empty_response_model_label: "Das Modell"
+    empty_response_final: "{model} hat diesmal auch nach mehreren Versuchen keine abschließende Antwort erzeugt. Senden Sie `continue`, um es erneut zu versuchen, oder wechseln Sie das Modell mit /model."
     hint_auth: " Ihre Anmeldung beim KI-Modelldienst ist abgelaufen oder der API-Schlüssel ist falsch. Verwenden Sie hier /login oder führen Sie `{relogin}` auf dem Host aus."
     hint_quota: " Ihr Guthaben oder Kontingent beim KI-Modelldienst ist aufgebraucht. Laden Sie es auf der Website des Dienstes auf oder wechseln Sie das Modell mit /model."
     hint_overloaded: " Der KI-Modelldienst ist vorübergehend überlastet. Warten Sie einen Moment und verwenden Sie dann /retry."

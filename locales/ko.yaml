@@ -746,6 +746,7 @@ gateway:
     previous_turn_cleanup: "⚠️ 메시지가 처리되지 않았어요 (이전 턴이 아직 정리 중이었어요). 다시 보내 주세요."
     unexpected_silence: "⚠️ 답변이 필요한 메시지에 모델이 무응답 표시만 반환했어요. 다시 시도하거나 다르게 표현해 보세요."
     empty_response_model_label: "모델"
+    empty_response_final: "{model}이(가) 다시 시도했지만 최종 답변을 만들지 못했어요. `continue`를 보내 다시 시도하거나 /model로 모델을 바꿔 보세요."
     hint_auth: " AI 모델 서비스 로그인이 만료되었거나 API 키가 잘못되었어요. 여기서 /login을 사용하거나, 호스트에서 `{relogin}`을 실행하세요."
     hint_quota: " AI 모델 서비스의 잔액이나 한도를 모두 사용했어요. 서비스 웹사이트에서 충전하거나, /model로 모델을 바꾸세요."
     hint_overloaded: " AI 모델 서비스가 일시적으로 과부하 상태예요. 잠시 기다린 뒤 /retry를 사용하세요."

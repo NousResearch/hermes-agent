@@ -754,6 +754,7 @@ gateway:
     previous_turn_cleanup: "⚠️ Your message wasn't processed (the previous turn was still being cleaned up). Please send it again."
     unexpected_silence: "⚠️ The model returned only a silence marker for a message that needed a reply. Try again or rephrase."
     empty_response_model_label: "The model"
+    empty_response_final: "{model} didn't produce a final reply, even after retries. Send `continue` to try again, or switch models with /model."
     hint_auth: " Your sign-in to the AI model service has expired or the API key is wrong. Use /login here, or run `{relogin}` on the host."
     hint_quota: " Your AI model service balance or quota is used up. Top it up on the service's website, or use /model to switch models."
     hint_overloaded: " The AI model service is temporarily overloaded. Wait a moment, then use /retry."

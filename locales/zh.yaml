@@ -746,6 +746,7 @@ gateway:
     previous_turn_cleanup: "⚠️ 你的消息未被处理（上一回合仍在清理中）。请重新发送。"
     unexpected_silence: "⚠️ 对于一条需要回复的消息，模型只返回了静默标记。请重试或换种说法。"
     empty_response_model_label: "模型"
+    empty_response_final: "{model} 这次即使重试后也没有生成最终回复。发送 `continue` 重试，或用 /model 切换模型。"
     hint_auth: " 你在 AI 模型服务的登录已过期，或 API 密钥有误。请在此使用 /login，或在主机上运行 `{relogin}`。"
     hint_quota: " 你的 AI 模型服务余额或配额已用尽。请到该服务的网站充值，或用 /model 切换模型。"
     hint_overloaded: " AI 模型服务暂时过载。请稍等片刻，然后使用 /retry。"

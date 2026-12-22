@@ -24,6 +24,7 @@ from agent.i18n import t
 from agent.interrupt_compat import _accepts_keyword
 from agent.replay_cleanup import canonicalize_replay_history
 from agent.stream_diag import turn_trace_begin, turn_trace_mark, turn_trace_span
+from gateway.bot_peer_notices import reply_for_author
 from gateway.config import Platform
 from gateway.media_repair import repair_explicit_computer_use_media_paths
 from gateway.platforms.base import _AUDIO_EXTS, BasePlatformAdapter
@@ -1347,8 +1348,10 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             and result.get("completed") is not False
         ):
             fr = result.get("final_response")
+            # The stream shows what final shaping would: the author-aware presented text, never
+            # runtime copy to a bot peer (#137027). ``result`` keeps the agent's own text.
             if isinstance(fr, str) and fr.strip() and fr != "(empty)":
-                _final_for_stream = fr
+                _final_for_stream = reply_for_author(ctx.source, result, fr) or None
         if _final_for_stream is None:
             stream_consumer.finish()
             return
@@ -1496,7 +1499,10 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         if not media_tags:
             return final_response
         unique_tags = (["[[audio_as_voice]]"] if has_voice_directive else []) + list(dict.fromkeys(media_tags))
-        return final_response + "\n" + "\n".join(unique_tags)
+        # Provenance, recorded before the tags join the text: only these runtime-added tags are split off
+        # again to judge the reply's own words (``present_reply``); tags the model wrote stay authored.
+        result["auto_media_suffix"] = "\n" + "\n".join(unique_tags)
+        return final_response + result["auto_media_suffix"]
 
     def run_sync(self):
         from contextlib import ExitStack
@@ -1796,10 +1802,11 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             return {"final_response": final_response, **common,
                     "agent_persisted": _agent_persisted_flag(result, agent)}
         final_response = self._append_auto_media_tags(final_response, result, agent_history, history_media_paths)
+        media_meta = {"auto_media_suffix": result["auto_media_suffix"]} if "auto_media_suffix" in result else {}
         # Auto-titling runs at TURN START (agent/turn_context.py) from the user's message alone, so a
         # failed/interrupted turn is still titled.
         return {
-            "final_response": final_response, "last_reasoning": result.get("last_reasoning"), **common, **viewer_meta,
+            "final_response": final_response, "last_reasoning": result.get("last_reasoning"), **common, **viewer_meta, **media_meta,
             "response_previewed": previewed,
             "response_transformed": result.get("response_transformed", False),
             "response_reused": result.get("response_reused", False),

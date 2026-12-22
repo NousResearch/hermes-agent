@@ -746,6 +746,7 @@ gateway:
     previous_turn_cleanup: "⚠️ Jou boodskap is nie verwerk nie (die vorige beurt was nog besig om opgeruim te word). Stuur dit asseblief weer."
     unexpected_silence: "⚠️ Die model het slegs 'n stilte-merker teruggestuur vir 'n boodskap wat 'n antwoord nodig gehad het. Probeer weer of herformuleer."
     empty_response_model_label: "Die model"
+    empty_response_final: "{model} het hierdie keer geen finale antwoord gelewer nie, selfs na herpogings. Stuur `continue` om weer te probeer, of verander modelle met /model."
     hint_auth: " Jou aanmelding by die KI-modeldiens het verval of die API-sleutel is verkeerd. Gebruik /login hier, of voer `{relogin}` op die gasheer uit."
     hint_quota: " Jou KI-modeldiens se saldo of kwota is opgebruik. Laai dit op die diens se webwerf op, of gebruik /model om modelle te wissel."
     hint_overloaded: " Die KI-modeldiens is tydelik oorlaai. Wag 'n oomblik en gebruik dan /retry."

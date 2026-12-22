@@ -107,15 +107,16 @@ class ExecutionProgressStamper:
         self._every = every_seconds
         self._last = time.monotonic()
 
-    def tick(self) -> None:
+    def tick(self, *, wait_budget_s: Optional[float] = None) -> None:
         if not self._execution_id:
             return
         now = time.monotonic()
         if now - self._last < self._every:
             return
-        # Idle past the cadence means the agent itself stopped: no stamp, so the ledger goes
-        # quiet exactly when the watchdog would.
-        if self._idle_seconds() >= self._every:
+        # A queued background response can outlive the external worker's stale-run
+        # bound. Keep the existing ledger cadence only within the allowed wait,
+        # without touching the agent activity clock used by either watchdog.
+        if self._idle_seconds() >= (wait_budget_s or self._every):
             return
         self._last = now
         owner_progress[self._execution_id] = time.time()

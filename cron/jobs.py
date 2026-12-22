@@ -1740,6 +1740,7 @@ _CREATE_FIELD_NORMALIZERS: dict[str, Callable[[Any], Any]] = {
     "timezone": jobs_time.normalize_timezone,
     "grace_minutes": jobs_time.normalize_grace_minutes,
     "jitter_seconds": jobs_time.normalize_jitter_seconds,
+    "openai_background": jobs_time.normalize_openai_background,
     "catch_up": _normalize_catch_up,
     "wrap_response": normalize_wrap_response,
 }
@@ -1756,6 +1757,7 @@ _UPDATE_FIELD_NORMALIZERS: dict[str, Callable[[Any], Any]] = {
     "timezone": jobs_time.normalize_timezone,
     "grace_minutes": jobs_time.normalize_grace_minutes,
     "jitter_seconds": jobs_time.normalize_jitter_seconds,
+    "openai_background": jobs_time.normalize_openai_background,
     "catch_up": _normalize_catch_up,
     "wrap_response": normalize_wrap_response,
 }
@@ -1815,6 +1817,7 @@ def create_job(
     jitter_seconds: Optional[int] = None,
     wrap_response: Optional[bool] = None,
     _paused_draft: Optional[dict[str, str]] = None,
+    openai_background: Optional[str] = None,
 ) -> dict[str, Any]:
     """Create a new cron job and return the stored record.
 
@@ -1832,9 +1835,7 @@ def create_job(
     cron.wrap_response, a bool overrides it."""
     validate_pause_options(paused, paused_reason)
     parsed_schedule = parse_schedule(schedule, timezone=jobs_time.normalize_timezone(timezone))
-    # Normalize repeat: treat 0 or negative values as None (infinite). String forms
-    # ('forever'/'once'/numeric) coerce via normalize_repeat_value — the shared chokepoint with update paths
-    # (#66824/#64520/#7142/#71987/#95706).
+    # Same coercion as updates: 0 or negative means unlimited.
     repeat = normalize_repeat_value(repeat)
     if parsed_schedule["kind"] == "once" and repeat is None:
         repeat = 1
@@ -1908,14 +1909,13 @@ def create_job(
         "enabled_toolsets": f["enabled_toolsets"],
         "workdir": f["workdir"],
     }
-    # Optional keys are persisted only when explicitly set: an absent key falls back to global
-    # config (attach/reasoning) or to ``deliver`` (failure_deliver), byte-identical to pre-feature
-    # jobs.
+    # Omit unset keys to preserve inherited defaults and the existing job format.
     for key, value in (
         ("attach_to_session", normalized_attach), ("reasoning_effort", normalized_reasoning_effort),
         ("failure_deliver", f["failure_deliver"]), ("interpreter", f["interpreter"]),
         ("timezone", f["timezone"]), ("grace_minutes", f["grace_minutes"]),
         ("jitter_seconds", f["jitter_seconds"]), ("catch_up", f["catch_up"]), ("wrap_response", f["wrap_response"]),
+        ("openai_background", f["openai_background"]),
         ("paused_draft", _paused_draft),
     ):
         if value is not None:
@@ -2122,7 +2122,7 @@ def update_job(job_id: str, updates: dict[str, Any]) -> Optional[dict[str, Any]]
                 updated.get("schedule") or {}, updated.get("timezone"),
                 updated.get("grace_minutes"))
             jobs_time.prune_inherited_knobs(updated)
-        if "jitter_seconds" in updates:
+        if {"jitter_seconds", "openai_background"}.intersection(updates):
             jobs_time.prune_inherited_knobs(updated)
         if "schedule" in updates:
             _apply_schedule_update(updated, updates, job_id)

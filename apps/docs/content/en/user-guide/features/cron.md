@@ -285,6 +285,24 @@ The delay is never early and never moves the schedule: the 09:00 run is still th
 
 The agent sets the same thing with the `jitter_seconds` field of the `cronjob` tool. Only cron-expression schedules are spread: one-shot reminders and `every` intervals run exactly, manual runs (`hermes cron run`, Run now) start immediately, and a job fired by an external scheduler provider is not delayed again.
 
+## OpenAI background requests
+
+For reports that can wait, choose an [OpenAI Responses completion window](https://developers.openai.com/api/docs/guides/background). OpenAI targets the first response within `2h` or `8h` at 30% or 40% below Standard model token rates, respectively. Tool calls can extend the total run time.
+
+```bash
+hermes cron create "0 22 * * *" "Review today's reports" --name nightly-review --provider openai-api --model gpt-6.2-astra --openai-background 8h
+hermes cron edit nightly-review --openai-background 2h
+hermes cron edit nightly-review --openai-background off
+```
+
+The `cronjob_manage` tool accepts the same values in `openai_background`. Scheduled runs use Standard processing without streaming on the OpenAI API with GPT-6.3 Astra, GPT-6.2 Astra or Sol, GPT-6.1 Terra, or GPT-6 Luna. Other routes, including Codex subscriptions, ignore the option. Manual runs use the normal request path.
+
+For an eligible scheduled run, the cron and turn idle limits each default to the selected window plus 10 minutes: **2h 10m** or **8h 10m**. Polling holds a worker but does not reset either timer. Manual runs, unsupported routes and jobs without a window keep the usual 600-second defaults.
+
+An explicit `HERMES_CRON_TIMEOUT` overrides only the cron limit. An explicit `agent.turn_liveness.timeout_s` overrides only the turn limit. Both use seconds. Setting either to `0` disables that timer, while `600` enforces ten minutes even on an `8h` job. If either timer expires, Hermes fails the run and tries to cancel the pending response. A gateway restart does not resume it.
+
+OpenAI temporarily stores background responses even with `store: false`. Hermes counts reported tokens but its cost estimates do not include the window discount.
+
 ## Editing jobs
 
 You do not need to delete and recreate jobs just to change them.

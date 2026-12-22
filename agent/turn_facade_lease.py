@@ -71,15 +71,18 @@ class DurableTurnLease:
     def build_threads(self) -> None:
         """Create (not schedule) the liveness watchdog when configured: lease renewal is NOT
         evidence of progress; a silently stalled turn would renew forever."""
-        try:
-            from hermes_cli.config import load_config_readonly
-
-            liveness_config = load_config_readonly() or {}
-        except Exception:
-            liveness_config = {}
         from agent import turn_liveness
 
-        timeout_s, poll_s = turn_liveness.resolve_turn_liveness_settings(liveness_config)
+        settings = getattr(self.agent, "_turn_liveness_settings", None)
+        if not isinstance(settings, tuple):
+            try:
+                from hermes_cli.config import load_config_readonly
+
+                liveness_config = load_config_readonly() or {}
+            except Exception:
+                liveness_config = {}
+            settings = turn_liveness.resolve_turn_liveness_settings(liveness_config)
+        timeout_s, poll_s = settings
         if timeout_s is not None:
             self.watchdog = turn_liveness.TurnLivenessWatchdog(
                 self.agent, session_id=self._current_session_id(), timeout_s=timeout_s,

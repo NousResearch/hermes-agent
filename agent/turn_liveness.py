@@ -59,6 +59,7 @@ def _resolve_finite_seconds(raw: Any, *, default: float, key: str) -> float:
 
 def resolve_turn_liveness_settings(
     config: Optional[dict[str, Any]] = None,
+    *, default_timeout_s: float = DEFAULT_TURN_LIVENESS_TIMEOUT_S,
 ) -> tuple[Optional[float], float]:
     """Resolve ``(timeout_s, poll_s)``; ``timeout_s <= 0`` opts out (``None``).
 
@@ -69,11 +70,11 @@ def resolve_turn_liveness_settings(
     raw_section = agent_cfg.get("turn_liveness") if isinstance(agent_cfg, dict) else None
     section: dict[str, Any] = raw_section if isinstance(raw_section, dict) else {}
     if raw_section is not None and not isinstance(raw_section, dict):
-        _warn_invalid_value("agent.turn_liveness", raw_section, DEFAULT_TURN_LIVENESS_TIMEOUT_S)
+        _warn_invalid_value("agent.turn_liveness", raw_section, default_timeout_s)
 
     timeout_s = _resolve_finite_seconds(
-        section.get("timeout_s", DEFAULT_TURN_LIVENESS_TIMEOUT_S),
-        default=DEFAULT_TURN_LIVENESS_TIMEOUT_S, key=_CONFIG_TIMEOUT_KEY,
+        section.get("timeout_s", default_timeout_s),
+        default=default_timeout_s, key=_CONFIG_TIMEOUT_KEY,
     )
     poll_s = _resolve_finite_seconds(
         section.get("poll_s", DEFAULT_TURN_LIVENESS_POLL_S), default=DEFAULT_TURN_LIVENESS_POLL_S,

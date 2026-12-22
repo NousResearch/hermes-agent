@@ -115,6 +115,15 @@ def normalize_grace_minutes(value: Any) -> Optional[int]:
     return minutes
 
 
+def normalize_openai_background(value: Any) -> Optional[str]:
+    """Optional Responses completion window, never a schedule offset."""
+    if value in (None, "off", ""):
+        return None
+    if value not in ("2h", "8h"):
+        raise ValueError("openai_background must be 2h, 8h or off.")
+    return value
+
+
 def normalize_jitter_seconds(value: Any) -> Optional[int]:
     """Validate a job's ``jitter_seconds``: the longest random delay before a scheduled run starts.
 
@@ -191,6 +200,8 @@ def prune_inherited_knobs(record: dict[str, Any]) -> None:
         record.pop(GRACE_KEY, None)
     if JITTER_KEY in record and not record.get(JITTER_KEY):
         record.pop(JITTER_KEY, None)
+    if record.get("openai_background") is None:
+        record.pop("openai_background", None)
 
 
 def oneshot_instant(value: Any, zone: Optional[ZoneInfo] = None) -> Optional[datetime]:

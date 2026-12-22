@@ -65,8 +65,9 @@ class ProfileModelHost:
         from hermes_cli.plugins_state import _plugin_data_namespace
         from hermes_constants import get_hermes_home
 
-        name, key = self._manifest.name, self._manifest.key
-        return get_hermes_home() / CLI_LOGIN_DIRS / (name if key == name else _plugin_data_namespace(key, ""))
+        key = self._manifest.key  # the package's own name, unless scoped to the plugin that ships it
+        folder = _plugin_data_namespace(key, "") if "/" in key or "\\" in key else key
+        return get_hermes_home() / CLI_LOGIN_DIRS / folder
 
     def owner_setting(self, key: str) -> tuple[object, ...]:
         return owner_setting(self._manifest.key, key)

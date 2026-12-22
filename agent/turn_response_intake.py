@@ -89,7 +89,9 @@ def coerce_content_text(raw: Any) -> str:
             if isinstance(part, str):
                 parts.append(part)
             elif isinstance(part, dict) and part.get("type") == "text":
-                parts.append(part.get("text", ""))
+                # A null text block must not discard a valid structured refusal during replay.
+                if isinstance(text := part.get("text", ""), str):
+                    parts.append(text)
             elif isinstance(part, dict) and "text" in part:
                 parts.append(str(part["text"]))
         return "\n".join(parts)

@@ -26,6 +26,12 @@ _ATTACHMENT_REF_RE = re.compile(r"^(?:@(?:image|file|url):[^\n]+\n?)+", re.IGNOR
 
 _MAX_FILENAME_CHARS = 255
 
+# Per-event asyncio.Event the adapter arms before running the handler and sets once the final
+# reply text is on its way (or no text will follow from the adapter). The runner's detached
+# voice reply (gateway/run_voice.py) waits on it so synthesis starts after the text, never
+# before it. Assigned fresh per processing pass: a re-queued event is processed again.
+FINAL_TEXT_DELIVERED_ATTR = "_final_text_delivered"
+
 
 def clean_attachment_filename(name: object) -> str:
     """An untrusted attachment filename reduced to a display-safe basename; ``""`` when unusable.

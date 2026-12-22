@@ -6,7 +6,8 @@ from contextvars import ContextVar
 from contextlib import AsyncExitStack, asynccontextmanager, nullcontext
 from dataclasses import replace
 
-from gateway.platforms.event import MessageEvent, ProcessingOutcome
+from gateway.platforms.event import (
+    FINAL_TEXT_DELIVERED_ATTR, MessageEvent, ProcessingOutcome)
 from gateway.run_turn_setup_guard import TURN_MARKER_ATTRS
 from gateway.session_envelope import restore_native
 from gateway.session_identity import replace_source
@@ -710,6 +711,9 @@ async def dispatch_shared_busy(adapter, event, session_key, *, durable=False):
         # Like the first message's lifecycle, this sender adopts the turn's crash marker and
         # releases it only once the reply is ledgered (the marker moves onto ``event``).
         event._turn_marker_handoff = getattr(adapter, 'gateway_runner', None) is not None
+        # Same text-first contract as _process_message_in_task: a detached voice reply spawned
+        # by the handler waits for the ledgered send below; released on every exit of this task.
+        setattr(event, FINAL_TEXT_DELIVERED_ATTR, asyncio.Event())
         delivered = False
         try:
             response = await adapter._message_handler(event)
@@ -725,6 +729,7 @@ async def dispatch_shared_busy(adapter, event, session_key, *, durable=False):
             logger.error('[%s] Queued busy follow-up failed: %s', adapter.name, exc, exc_info=True)
             await adapter._notify_turn_error(delivery_event, exc)
         finally:
+            getattr(event, FINAL_TEXT_DELIVERED_ATTR).set()
             settle_busy_arrival(event)
             await close_observed_turn(event, delivered)
             # Clears the marker if no ledgered send did, then wakes the drain's bounded wait,

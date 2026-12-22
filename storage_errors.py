@@ -12,6 +12,7 @@ from persistence.core.errors import PERSISTENCE_ERROR_CAUSES, DiskFull, Persiste
 __all__ = [
     "PERSISTENCE_ERROR_CAUSES",
     "classify_persistence_error",
+    "fts_index_in_finding",
     "is_disk_full_error",
     "is_fts_scoped_corruption_error",
     "is_lock_contention",
@@ -137,6 +138,19 @@ def is_fts_scoped_corruption_error(exc_or_str) -> bool:
     if text.startswith("fts5:") and "corrupt" in text:
         return True
     return any(marker in text for marker in _DB_CORRUPTION_MARKERS)
+
+
+# How an integrity check reports a damaged FTS5 index: the table's own verdict, or FTS5's own diagnostic naming the
+# table (a blob it could not read, a checksum mismatch, a corrupt structure record).
+_FTS_INDEX_FINDING_RE = re.compile(
+    r'(?:malformed inverted index for FTS5 table \w+\.|fts5: [^"]* table ")(messages_fts(?:_trigram)?)"?'
+)
+
+
+def fts_index_in_finding(finding: str) -> str | None:
+    """The search index an integrity check finding reports as damaged, or None for any other finding."""
+    match = _FTS_INDEX_FINDING_RE.fullmatch(finding) if isinstance(finding, str) else None
+    return match.group(1) if match else None
 
 
 _PERSISTENCE_CAUSE_BY_PHRASE = (

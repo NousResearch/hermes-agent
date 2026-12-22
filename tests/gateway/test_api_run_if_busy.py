@@ -352,8 +352,9 @@ async def test_interrupt_when_head_already_completed_in_idle_gap_never_reports_i
     async def interrupt_after_head_completes(adapter, auth, ref, row, head, launch):
         # Take the FIFO claim gate (as /compress does) so the live drain cannot claim this run once
         # head settles: the session sits idle at head's generation, the gap under test.
-        held["gate"] = gate = auth.sessions[ref.session_id].claim_gate
+        gate = auth.sessions[ref.session_id].claim_gate
         await gate.acquire()
+        held["gate"] = gate  # only once held: the finally must never release an unheld lock
         env.release.set()
         await _status(env, env.head_id, {"completed"})
         return await real_interrupt(adapter, auth, ref, row, head, launch)

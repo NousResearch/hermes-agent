@@ -7,8 +7,10 @@ startup dotenv load does, or the backend silently falls back to ``local``.
 """
 
 import os
+import subprocess
 import sys
 import types
+from pathlib import Path
 
 import pytest
 
@@ -90,6 +92,92 @@ def test_reload_env_still_applies_a_terminal_cwd_line_in_dotenv(monkeypatch):
     reload_env()
 
     assert os.environ["TERMINAL_CWD"] == "/srv/from-dotenv"
+
+
+@pytest.mark.parametrize("runner", [None, object], ids=["cli", "gateway"])
+def test_a_session_folder_survives_later_dotenv_loads_and_the_terminal_bridge(monkeypatch, tmp_path, runner):
+    """``terminal.cwd`` is the launch default: the launch .env load bridges it, but a folder the session
+    claimed afterwards (``-w``, ``/resume``) survives every later .env load (MCP startup, ``/reload mcp``) and
+    the terminal tool's first-use bridge. A process running a gateway runner never claims, so it keeps
+    following config.yaml."""
+    from hermes_cli.terminal_env import claim_session_cwd
+
+    monkeypatch.setitem(sys.modules, "gateway.run", types.SimpleNamespace(_gateway_runner_ref=lambda: runner))
+    monkeypatch.setenv("TERMINAL_CWD", "")
+    monkeypatch.delenv("TERMINAL_CWD")  # restored to unset after the test
+    env_path = get_env_path()
+    (env_path.parent / "config.yaml").write_text("terminal:\n  backend: local\n  cwd: /srv/workdir\n", encoding="utf-8")
+    env_path.write_text("", encoding="utf-8")
+    env_loader.load_hermes_dotenv(hermes_home=env_path.parent)
+    assert os.environ["TERMINAL_CWD"] == "/srv/workdir"  # the launch load applies config.yaml's default
+
+    worktree = str(tmp_path / "worktree")
+    claim_session_cwd(worktree)  # what `hermes chat -w` does once the worktree exists
+    env_loader.load_hermes_dotenv(hermes_home=env_path.parent)
+    terminal_tool._ensure_terminal_env_bridged()
+
+    assert os.environ["TERMINAL_CWD"] == (worktree if runner is None else "/srv/workdir")
+
+
+_PROCESS_SCRIPT = """
+import os, sys
+sys.path.insert(0, sys.argv[1])
+for step in sys.argv[2:]:
+    verb, _, arg = step.partition("=")
+    if verb in ("launch", "reload"):  # hermes_cli.main's launch load; MCP startup, /reload mcp, run_agent import
+        from hermes_cli.env_loader import load_hermes_dotenv
+        load_hermes_dotenv()
+    elif verb == "claim":  # `hermes chat -w` publishing its worktree
+        from hermes_cli.terminal_env import claim_session_cwd
+        claim_session_cwd(arg)
+    elif verb == "cli_config":  # cli.py's import-time load_cli_config()
+        from hermes_cli.cli_config_load import load_cli_config
+        load_cli_config()
+    elif verb == "config":
+        open(os.path.join(os.environ["HERMES_HOME"], "config.yaml"), "w").write(arg)
+    elif verb == "route":  # a multiplexed backend inside a routed profile's turn
+        from hermes_constants import set_hermes_home_override
+        set_hermes_home_override(arg)
+    elif verb == "gateway_import":  # `hermes gateway run`, `cli.py --gateway`, or a CLI's first chat turn
+        from gateway import run  # noqa: F401
+print("TERMINAL_CWD=" + os.environ.get("TERMINAL_CWD", ""))
+"""
+
+
+@pytest.mark.parametrize("case", [
+    "claimed-worktree-beats-a-dotenv-line",  # a stale .env TERMINAL_CWD line cannot move a -w session
+    "gateway-run-with-a-dotenv-line",  # `hermes gateway run` starts in terminal.cwd, as on main
+    "backend-switch-drops-the-claim",  # the new backend gets its own configured folder
+    "cli-gateway-local-launch-dir",  # `cli.py --gateway`: the import bridges terminal.cwd over the launch dir
+    "routed-first-import-bridges-the-launch-home",  # multiplexed lazy import inside a routed turn
+])
+def test_whose_folder_wins_across_launch_reload_and_gateway_import(tmp_path, case):
+    """Real processes, real import order. A claimed session folder wins over every later bridge and .env load
+    while its backend holds; every unclaimed path (gateway startup, routed overrides, backend switches) ends
+    where main does."""
+    home, routed, launch_dir, wt = (tmp_path / n for n in ("home", "routed", "launch", "wt"))
+    for d in (home, routed, launch_dir, wt):
+        d.mkdir()
+    local_cfg = f"terminal:\n  backend: local\n  cwd: {home / 'cfg'}\n"
+    (home / "config.yaml").write_text(local_cfg, encoding="utf-8")
+    (home / ".env").write_text(f"TERMINAL_CWD={home / 'old'}\n" if "dotenv" in case else "", encoding="utf-8")
+    (routed / "config.yaml").write_text(f"terminal:\n  cwd: {routed / 'work'}\n", encoding="utf-8")
+    docker_cfg = "terminal:\n  backend: docker\n  cwd: /workspace/project\n"
+    steps, expected = {
+        "claimed-worktree-beats-a-dotenv-line": (["launch", f"claim={wt}", "reload", "gateway_import"], wt),
+        "gateway-run-with-a-dotenv-line": (["launch", "gateway_import"], home / "cfg"),
+        "backend-switch-drops-the-claim": (["launch", f"claim={wt}", f"config={docker_cfg}", "reload"],
+                                           "/workspace/project"),
+        "cli-gateway-local-launch-dir": (["launch", "cli_config", "gateway_import"], home / "cfg"),
+        "routed-first-import-bridges-the-launch-home": ([f"route={routed}", "gateway_import"], home / "cfg"),
+    }[case]
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("TERMINAL_", "HERMES_"))}
+    env.update(HERMES_HOME=str(home), HOME=str(tmp_path))
+    root = str(Path(__file__).resolve().parents[2])
+    result = subprocess.run([sys.executable, "-c", _PROCESS_SCRIPT, root, *steps], cwd=launch_dir, env=env,
+                            capture_output=True, text=True, timeout=120, check=False)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip().splitlines()[-1] == f"TERMINAL_CWD={expected}"
 
 
 def test_reload_env_under_a_routed_home_does_not_bridge_that_profile_into_process_env(tmp_path):

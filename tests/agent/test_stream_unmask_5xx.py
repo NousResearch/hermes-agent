@@ -358,6 +358,17 @@ def test_probe_reasoning_field_beside_a_refusal_still_replays(fake_llm, caplog):
     assert _REFUSAL in (result["final_response"] or ""), result["final_response"]
 
 
+@pytest.mark.parametrize("extra", [{}, {"reasoning_content": "private notes"}, {"reasoning": "private notes"}])
+def test_probe_google_thought_retains_signed_veto(fake_llm, caplog, extra):
+    from tests.fakes.fake_llm_provider import Text
+    message = {"content": [_SIGNED, {"type": "text", "text": "private thought"}], "extra_content": _THOUGHT, **extra}
+    after = [Text(text="real answer", chunk_chars=64)] * 4
+    result, visible, _, _ = _probe_turn(fake_llm, caplog, message, "stop", *after, answer_in_reasoning=True)
+    assert result["final_response"] == "real answer"
+    assert "private" not in visible and "signed plan" not in visible
+    assert all("private" not in (row.get("content") or "") for row in _assistant_rows(result))
+
+
 def test_probe_google_thought_with_typed_thinking_beside_a_refusal_keeps_both_as_reasoning(fake_llm, caplog):
     """Google: a thought-flagged reply is reasoning before the refusal decision, typed thinking first."""
     message = {"content": [{"type": "thinking", "thinking": "typed "}, {"type": "text", "text": "secret plan"}],

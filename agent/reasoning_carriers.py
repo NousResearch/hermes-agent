@@ -118,7 +118,10 @@ def replay_message_parts(message: Any) -> tuple[str, str]:
     if text and is_google_thought_delta(message):
         reasoning = (reasoning or typed_block_reasoning(content)) + text
         setattr(message, name, reasoning)
-        message.content = None
+        # Clear replayed text but keep signed blocks until intake records the promotion veto.
+        from agent.reasoning_promotion import is_signed_thinking_block
+        signed = list(filter(is_signed_thinking_block, content)) if isinstance(content, list) else []
+        message.content = signed or None
         return "", reasoning
     if refusal_replaces_content(content, _attr_or_model_extra(message, "refusal"),
                                 has_kept_tool_call(getattr(message, "tool_calls", None))):

@@ -632,6 +632,13 @@ async def test_older_owner_fallback_scopes_deferred_cancel_to_stopped_input_id(
     async def slow(event):
         if event.text == 'A':
             await hold.wait()
+            # A's deferred cancel can land after the drain already claimed A: the owner then latches the
+            # Stop for that claim (no agent yet), and the agent this turn adopts obeys it (adopt_agent).
+            authority = owner.authority
+            if authority.pending_stops.get(owner.sid) == authority.executing[owner.sid]:
+                from gateway.session_results import execution_result
+                execution_result.get()['result'] = {'final_response': '', 'messages': [], 'interrupted': True}
+                return None
         return await handle(event)
 
     async def fast(*args, **kw):

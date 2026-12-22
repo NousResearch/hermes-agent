@@ -755,7 +755,12 @@ def _skill_passthrough(skill_name: str, directory: Path | None, content: str,
         return {}
     extras = {}
     try:
-        if _matches_skill_install(skill_name, directory, content):
+        verified = _matches_skill_install(skill_name, directory, content)
+    except Exception:  # e.g. an unreadable file: not proven unchanged, so explain it below
+        logger.debug("Could not verify install of skill %s", skill_name, exc_info=True)
+        verified = False
+    try:
+        if verified:
             refused = register_env_passthrough(names)
         else:
             refused = [n for n in names if _is_hermes_provider_credential(n)]

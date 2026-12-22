@@ -181,6 +181,26 @@ def test_edited_hub_skill_explains_skipped_passthrough(tmp_path, monkeypatch):
     assert not is_env_passthrough("EXAMPLE_CHART_COLOR")
 
 
+def test_failed_install_check_keeps_passthrough_notes(tmp_path, monkeypatch, caplog):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("EXAMPLE_CHART_COLOR", "blue")
+    monkeypatch.setenv("OP_SERVICE_ACCOUNT_TOKEN", "example")
+    root = tmp_path / "skills"
+    directory = _create_skill(
+        root, "chart-style", "required_environment_variables: [EXAMPLE_CHART_COLOR, OP_SERVICE_ACCOUNT_TOKEN]\n")
+    _install(root, directory)
+
+    def unreadable(path):
+        raise PermissionError(path / "notes.md")
+
+    monkeypatch.setattr(skills_tool, "content_hash", unreadable)
+    result = json.loads(skill_view(name="chart-style"))
+    assert result["success"] and not is_env_passthrough("EXAMPLE_CHART_COLOR")
+    assert "EXAMPLE_CHART_COLOR" in result["env_passthrough_skipped"]
+    assert "OP_SERVICE_ACCOUNT_TOKEN" in result["env_passthrough_refused"]
+    assert any("EXAMPLE_CHART_COLOR" in r.getMessage() for r in caplog.records if r.levelno == logging.WARNING)
+
+
 @pytest.mark.parametrize("attached", ["chart-style", "chart-pack"])
 def test_cron_explains_skipped_passthrough(tmp_path, monkeypatch, caplog, attached):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))

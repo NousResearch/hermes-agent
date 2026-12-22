@@ -322,7 +322,9 @@ def _continue_text(st: _Trunc, _retry: TurnRetryState, assistant_message: Any) -
         interim_msg = agent._build_assistant_message(assistant_message, st.finish_reason)
         interim_msg["_length_continuation_fragment"] = True  # ceiling exit drops these
         append_message(messages, interim_msg)
-        st.truncated_response_parts.append((_interim_content, st.is_stub))
+        # The flag marks a loose seam for _join_truncated_parts: the next piece won't resume at the cut.
+        loose_seam = st.is_stub or getattr(st.response, "_stop_read_as_length", False) is True
+        st.truncated_response_parts.append((_interim_content, loose_seam))
 
     filled = st.window_filled
     if n < 4 and filled is None:

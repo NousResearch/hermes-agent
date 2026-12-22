@@ -9,6 +9,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -188,6 +189,7 @@ def test_a_catalog_file_that_cannot_be_read_is_an_invalid_entry(tmp_path):
 # Fetching
 
 BUSY = 120
+BUSY_TEXT = "remote: You have exceeded a secondary rate limit."
 REFUSED = "fatal: unable to access 'https://example.invalid/x/': The requested URL returned error: 403"
 
 
@@ -209,12 +211,14 @@ def _fetch(monkeypatch, answers):
 
 
 @pytest.mark.parametrize(("answer", "wait"), [
-    (f"remote: You have exceeded a secondary rate limit.\n{REFUSED}", BUSY),
+    (f"{BUSY_TEXT}\n{REFUSED}", BUSY),
+    (f"remote: API Rate Limit Exceeded\n{REFUSED}", BUSY),
+    (f"remote: Too Many Requests\n{REFUSED}", BUSY),
     ("fatal: unable to access 'https://example.invalid/x/': The requested URL returned error: 429", BUSY),
     ("remote: API rate limit exceeded\nfatal: repository 'https://example.invalid/x/' not found", BUSY),
     (REFUSED, 5),
     ("fatal: unable to access 'https://example.invalid/x/': Could not resolve proxy: proxy host not found", 5),
-], ids=["rate limit", "429", "rate limit as 404", "403", "proxy"])
+], ids=["rate limit", "rate limit in capitals", "too many requests", "429", "rate limit as 404", "403", "proxy"])
 def test_a_temporary_fetch_error_is_tried_again(answer, wait, monkeypatch):
     assert _fetch(monkeypatch, [answer]) == ([wait], None)
 
@@ -231,6 +235,24 @@ def test_an_answer_about_the_repository_is_final(answer, kind, monkeypatch):
 def test_only_a_refusal_that_lasts_makes_a_repository_unavailable(monkeypatch):
     assert _fetch(monkeypatch, [REFUSED] * 9)[1] == "repo_unavailable"
     assert _fetch(monkeypatch, [f"remote: rate limit\n{REFUSED}"] * 99)[1] == "fetch_failed"
+
+
+@pytest.mark.platforms("posix")
+def test_a_long_error_text_is_read_in_full_and_stored_in_part(tmp_path, monkeypatch):
+    """A stand-in ``git`` refuses every fetch, and says why at the start of a long answer."""
+    (tmp_path / "answer").write_text(f"{BUSY_TEXT}\n" + "remote: more\n" * 100 + REFUSED, encoding="utf-8")
+    git = tmp_path / "git"
+    git.write_text(f"#!/bin/sh\ncase \"$*\" in *' fetch '*) cat '{tmp_path}/answer' >&2; exit 128;; esac\n",
+                   encoding="utf-8")
+    git.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path), prepend=os.pathsep)
+    waits = []
+    monkeypatch.setattr(census_catalog, "time", SimpleNamespace(sleep=waits.append))   # ``subprocess`` keeps the real one
+    (tmp_path / "x.yaml").write_text(_entry("x"), encoding="utf-8")
+    [item] = catalog_files(tmp_path)
+    failure = census_row(item, {item.entry.repo: PinnedRepo(item.entry.repo, tmp_path / "cache")})["failure"]
+    assert (waits[0], failure["kind"]) == (BUSY, "fetch_failed")
+    assert failure["detail"].endswith(REFUSED) and len(failure["detail"]) < 1000
 
 
 # Git repositories

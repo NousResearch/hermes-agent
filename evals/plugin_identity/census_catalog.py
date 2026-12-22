@@ -70,6 +70,7 @@ _PERMANENT_FETCH_ERRORS = {
 }
 # A host refuses a blocked repository and a busy client alike, so only a refusal that lasts counts.
 _REFUSED = "returned error: 403"
+_STORED_DETAIL = 400   # characters of an error text kept in the report, from its end
 
 
 class CensusError(Exception):
@@ -235,7 +236,7 @@ class PinnedRepo:
         except subprocess.TimeoutExpired as exc:
             raise CensusError("git_timeout", f"git {args[0]} did not finish in {exc.timeout:.0f}s") from exc
         if check and done.returncode:
-            raise CensusError("git_failed", done.stderr.decode("utf-8", "replace").strip()[-400:])
+            raise CensusError("git_failed", done.stderr.decode("utf-8", "replace").strip())
         return done.stdout
 
 
@@ -296,7 +297,7 @@ def census_row(item: CatalogFile, repos: dict[str, PinnedRepo]) -> dict[str, Any
         desktop = read_desktop_part(files)
         link = desktop and repo.desktop_link(entry.sha, folder, desktop["entry"])
     except CensusError as exc:
-        return {**row, "failure": {"kind": exc.kind, "detail": exc.detail}}
+        return {**row, "failure": {"kind": exc.kind, "detail": exc.detail[-_STORED_DETAIL:]}}
     manifests = {name: read_manifest(name, files[name]) for name in (*MANIFEST_FILES, DASHBOARD_MANIFEST)
                  if name in files}
     errors = [f"{name}: {found['error']}" for name, found in manifests.items() if "error" in found]

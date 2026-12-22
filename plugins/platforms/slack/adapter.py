@@ -74,6 +74,9 @@ try:  # sibling modules; support both package and flat plugin-dir import
     from .adapter_socket_lifecycle import SlackSocketLifecycleMixin
     from .adapter_vault_code import SlackVaultCodeMixin
     from .adapter_image_batch import collect_image_uploads
+    from .adapter_standalone_wire import (
+        _WRONG_WORKSPACE_TOKEN_ERRORS, _post_refused, _slack_json_post, _slack_response_payload, _standalone_post_kwargs,
+        _standalone_post_text, _standalone_upload_file)
     from .file_urls import is_slack_file_url, is_slack_signin_redirect
     from .adapter_authorship import (
         USER_MENTION_RE, attachment_label, inert_special_labels, not_senders_file, splice_mentions, unfurl_part)
@@ -96,6 +99,9 @@ except ImportError:  # pragma: no cover - plugin loaded outside package context
     from adapter_socket_lifecycle import SlackSocketLifecycleMixin  # type: ignore
     from adapter_vault_code import SlackVaultCodeMixin  # type: ignore
     from adapter_image_batch import collect_image_uploads  # type: ignore
+    from adapter_standalone_wire import (  # type: ignore
+        _WRONG_WORKSPACE_TOKEN_ERRORS, _post_refused, _slack_json_post, _slack_response_payload, _standalone_post_kwargs,
+        _standalone_post_text, _standalone_upload_file)
     from file_urls import is_slack_file_url, is_slack_signin_redirect  # type: ignore
 
 
@@ -190,16 +196,6 @@ async def _read_slack_download_body(response: Any, html_label: str, max_bytes: O
         return await read_httpx_body_with_limit(response, media_type="attachment", max_bytes=limit)
     except ValueError as exc:
         raise _SlackFileTooLarge(exc, limit) from exc
-
-
-def _slack_response_payload(response: Any) -> dict[str, Any]:
-    """Return a Slack Web API response as a plain dict (``{}`` for unknown shapes).
-    ``SlackResponse`` is mapping-like but not a ``dict``, so an ``isinstance(resp, dict)`` gate is
-    always False at runtime and silently degrades results; normalize here instead."""
-    if isinstance(response, dict):
-        return response
-    data = getattr(response, "data", None)
-    return data if isinstance(data, dict) else {}
 
 
 _SLACK_SPECIAL_MENTION_RE = re.compile(r"<!(?:everyone|channel|here)(?:\|[^>\n]*)?>", re.IGNORECASE)
@@ -6654,21 +6650,6 @@ def _trim_slack_dm_cache() -> None:
         _slack_dm_cache.pop(next(iter(_slack_dm_cache)))
 
 
-# "Wrong workspace token for this channel" errors: worth retrying with the next token.
-_WRONG_WORKSPACE_TOKEN_ERRORS = frozenset(
-    {
-        "invalid_auth", "not_authed", "token_revoked", "account_inactive", "not_in_channel",
-        "channel_not_found"})
-
-
-def _post_refused(answer: Any) -> bool:
-    """A ``chat.postMessage`` answer (or a ``SlackApiError`` carrying one) that refused the token or
-    channel outright: Slack posted nothing. Any other failure (``internal_error``, ``fatal_error``,
-    no error code) may have acted before failing, so it does not qualify."""
-    payload = _slack_response_payload(getattr(answer, "response", answer))
-    return payload.get("ok") is False and payload.get("error") in _WRONG_WORKSPACE_TOKEN_ERRORS
-
-
 def _load_slack_bot_tokens(raw_token: str, *, quiet: bool) -> list[str]:
     """Comma-separated ``raw_token`` plus saved ``slack_tokens.json`` OAuth tokens (deduped, file
     order). ``quiet`` (standalone): no permission warning / per-token INFO; failures swallowed."""
@@ -6709,14 +6690,6 @@ def _standalone_proxy_kwargs() -> tuple[dict[str, Any], dict[str, Any]]:
     return proxy_kwargs_for_aiohttp(resolve_proxy_url())
 
 
-async def _slack_json_post(session, token: str, method: str, payload: dict, req_kw: dict) -> dict:
-    """POST ``payload`` to ``https://slack.com/api/<method>`` with a bearer token; JSON body."""
-    headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
-    async with session.post(
-        f"https://slack.com/api/{method}", headers=headers, json=payload, **req_kw) as resp:
-        return await resp.json()
-
-
 async def _resolve_slack_user_dm(token: str, user_id: str) -> Optional[str]:
     """Resolve a user ID (U.../W...) to a DM conversation ID (D...) via ``conversations.open``;
     cached per (token, user). None on failure (e.g. missing ``im:write``)."""
@@ -6745,54 +6718,6 @@ async def _resolve_slack_user_dm(token: str, user_id: str) -> Optional[str]:
     except Exception as e:
         logger.warning("[Slack] conversations.open exception for %s: %s", user_id, describe_proxy_error(e, resolve_proxy_url()) or e)
         return None
-
-
-def _standalone_post_kwargs(
-    chat_id: str, text: Any, unfurl_kwargs: dict[str, Any], thread_id: Optional[str]
-) -> dict[str, Any]:
-    """``chat.postMessage`` kwargs for the standalone senders (key order is the wire order)."""
-    kwargs: dict[str, Any] = {"channel": chat_id, "text": text, "mrkdwn": True, **unfurl_kwargs}
-    if thread_id:
-        kwargs["thread_ts"] = thread_id
-    return kwargs
-
-
-async def _standalone_post_text(
-    client, chat_id: str, text: Any, unfurl_kwargs: dict[str, Any], thread_id: Optional[str]
-) -> dict[str, Any]:
-    """``chat.postMessage`` via the SDK client; returns the response as a plain dict."""
-    kwargs = _standalone_post_kwargs(chat_id, text, unfurl_kwargs, thread_id)
-    return _slack_response_payload(await client.chat_postMessage(**kwargs))
-
-
-async def _standalone_upload_file(
-    client, chat_id: str, media_path: str, *, initial_comment: str = "",
-    thread_id: Optional[str] = None) -> dict[str, Any]:
-    """Upload one local file via ``files_upload_v2`` (same API as the live adapter)."""
-    kwargs: dict[str, Any] = {
-        "channel": chat_id, "file": media_path, "filename": os.path.basename(media_path),
-        "initial_comment": initial_comment or ""}
-    if thread_id:
-        kwargs["thread_ts"] = thread_id
-    result = await client.files_upload_v2(**kwargs)
-    payload = _slack_response_payload(result)
-    if payload.get("ok") is False:
-        return send_error(f"Slack API error: {payload.get('error', 'unknown')}")
-    # files_upload_v2 responses vary by sdk version; prefer file timestamp when present.
-    message_id = None
-    if payload:
-        file_obj = payload.get("file") or {}
-        shares = file_obj.get("shares") or {}
-        for share_bucket in shares.values():
-            if isinstance(share_bucket, dict):
-                for entries in share_bucket.values():
-                    if isinstance(entries, list) and entries:
-                        message_id = entries[0].get("ts") or message_id
-                        break
-            if message_id:
-                break
-        message_id = message_id or file_obj.get("timestamp") or payload.get("ts")
-    return {"success": True, "message_id": message_id, "raw": result}
 
 
 async def _standalone_send_media(

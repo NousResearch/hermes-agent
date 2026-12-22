@@ -140,6 +140,7 @@ def compress_now(
                     absorbed.append(dropped)
                 row["_absorbed_row_ids"] = absorbed
         tail_rows.append(row)
+    own_tail, session_before = list(map(id, tail_rows)), getattr(agent, "session_id", None)
     try:
         compressed, _ = agent._compress_context(
             head, system_message, approx_tokens=before_tokens, focus_topic=request.focus_topic, force=trigger is None,
@@ -161,6 +162,10 @@ def compress_now(
     # A no-op or a rolled-back commit leaves them unstamped, and the tail is then only in the caller's dicts.
     if tail and not all(row.get(_DB_PERSISTED_MARKER) is True for row in tail_rows):
         compressed = rejoin_compressed_head_and_tail(compressed, tail)
+    elif list(map(id, tail_rows)) != own_tail and agent.session_id == session_before:
+        # A rotation that adopted the grown parent re-cut the tail from its stored rows (late appends included) and
+        # then published nothing: those rows, not the caller's, follow the head it handed back.
+        compressed = rejoin_compressed_head_and_tail(compressed, tail_rows)
     after_tokens = estimate_request_tokens(agent, compressed)
     # A gateway-backed agent compresses on its owner, whose compressor holds the abort/refusal/reason
     # flags: the owner's report is the result. Type-pinned (dict) for the MagicMock reason above.

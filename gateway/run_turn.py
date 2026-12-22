@@ -34,12 +34,12 @@ from gateway.response_filters import (
 )
 from gateway.warning_notifications import diagnostic_metadata, diagnostic_turn_muted, diagnostic_wake_muted
 from gateway.session import (
-    SessionSource, _session_key_namespace, build_channel_continuity_note,
-    build_session_context,
+    SessionSource, _session_key_namespace, build_channel_continuity_note, build_session_context,
 )
 from gateway.session_transcript import TranscriptReadError
 from gateway.run_turn_bubble_cleanup import register_bubble_cleanup, settle_turn_senders
 from gateway.turn_context import TurnContext
+from gateway.turn_setup_io import read_display_settings
 from gateway.turn_lease import DEFAULT_LEASE_WAIT, TurnLeaseTimeoutError
 from gateway.run_turn_runner import run_turn_stream_consumer
 from hermes_constants import get_hermes_home_override
@@ -1553,12 +1553,8 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
     ) -> Any:
         """Run the queued / interrupting follow-up as the next turn (recursive ``_run_agent``)."""
         from gateway.run import _preserve_queued_followup_history_offset
-        source, session_id, session_key, run_generation = (
-            turn_ctx.source, turn_ctx.session_id, turn_ctx.session_key, turn_ctx.run_generation,
-        )
-        _interrupt_depth, history, _status_thread_metadata = (
-            turn_ctx._interrupt_depth, turn_ctx.history, turn_ctx._status_thread_metadata,
-        )
+        source, session_id, session_key, run_generation = (turn_ctx.source, turn_ctx.session_id, turn_ctx.session_key, turn_ctx.run_generation)
+        _interrupt_depth, history, _status_thread_metadata = (turn_ctx._interrupt_depth, turn_ctx.history, turn_ctx._status_thread_metadata)
         logger.debug("Processing pending message: '%s...'", (pending or "")[:40])
 
         # Clear the interrupt event so the recursive _run_agent isn't re-interrupted (infinite loop).
@@ -1650,19 +1646,21 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                 await _clear_adapter.send_typing(source.chat_id, metadata=typing_metadata_for_turn(
                     _clear_adapter, source.chat_id, next_message_id, _status_thread_metadata))
 
+        if self._followup_superseded(session_key, run_generation, source, pending_event, pending):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            return result
         _private = self._reply_is_private(_turn_event)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         if not await self._rotate_durable_active_turn(session_key, _private, source, _turn_event, pending):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
             return result
         # Acknowledge the follow-up like an idle-session message (base.py's hook site never sees an in-band
         # drain), via the adapter of its OWN source: only that profile's instance holds its reaction state.
-        from gateway.run_turn_followup_ack import _followup_cancel_outcome, _run_followup_processing_hook
+        from gateway.run_turn_followup_ack import _close_superseded_followup, _followup_cancel_outcome, _run_followup_processing_hook
         await _run_followup_processing_hook(_hook_adapter, _turn_event, "on_processing_start")
         # The re-baseline sits inside the try: a /stop landing on its DB await must still close the marker.
         try:
-            # The outer handler refreshes only after recursion. Re-baseline this session now so
-            # the coherence guard (#45966) won't mistake our own writes for another process's
-            # and rebuild the cached agent, losing the prompt prefix (#46237).
+            # Re-baseline now (the outer handler refreshes only after recursion): else the coherence guard (#45966) takes our own writes for another process's and rebuilds the cached agent (#46237).
             await self._refresh_agent_cache_message_count(session_key, session_id)
+            if self._followup_superseded(session_key, run_generation, source, pending_event, pending):  # ty: ignore[missing-attribute]  # recheck after the hook and refresh awaits
+                return await _close_superseded_followup(_hook_adapter, _turn_event, result)
             # The follow-up is its own sender's turn: approvals it raises name that sender, not the opener.
             with self._follow_up_turn_scope(session_key, source, _turn_event, pending, private=_private):
                 # A late /steer shares the admission. The first reply can keep streaming after
@@ -1977,7 +1975,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
 
         from run_agent import AIAgent
 
-        disp = await asyncio.to_thread(self._run_agent_display_settings, source)  # auth lock + config I/O; scope rides the copied context
+        disp = await read_display_settings(self, source)
         if scheduled_heartbeat:
             # A heartbeat is proactive work: tool chrome, drafts, thinking and periodic
             # liveness notices would create a user-visible ping before its final result is known.

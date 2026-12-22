@@ -8,6 +8,16 @@ approval:
   prompt_smart_deny: "      选择 [o/D]: "
   smart_deny_once_inputs: "o,once,一次,仅此一次"
   smart_deny_deny_inputs: "d,deny,拒绝"
+  why:
+    manual: "之所以询问，是因为审批设为手动，且此聊天或配置文件没有已保存的审批涵盖此项。会话审批只适用于给出它的那个聊天。"
+    smart_escalated: "之所以询问，是因为智能审查无法自行放行，且此聊天或配置文件没有已保存的审批涵盖它。会话审批只适用于给出它的那个聊天。"
+    smart_denied: "之所以询问，是因为智能审查判定其有风险，因此只提供一次性回答。"
+    one_run: "之所以询问，是因为此类命令每次运行都需单独审批，已保存的审批永远不会涵盖它。"
+    partial: "已保存的审批已涵盖 {covered}，但不涵盖 {pending}。"
+    near_rule: "此配置文件已保存的规则 `{rule}` 与此命令不完全匹配。"
+    chained: "此配置文件已保存的规则 `{rule}` 无法匹配：已保存的命令规则从不适用于用 shell 运算符连接的命令。"
+    scope_session: "会话审批，仅限此聊天"
+    scope_permanent: "始终允许审批，此配置文件"
   timeout: "      ⏱ {waited} 内没有回应——未执行该命令。再次请求即可重试，或提高上限：hermes config set approvals.timeout {suggested}"
   allowed_once: "      ✓ 本次允许"
   allowed_session: "      ✓ 本次会话内允许"
@@ -29,6 +39,7 @@ approval:
     notify_failed: "审批请求无法送达——{noun}未执行。"
     cancelled: "审批提示已撤回或未送达给你——{noun}未执行。"
     blocked: "无人值守会话中不允许此{noun}——它未执行。"
+    preapproved: "此对话只执行预先批准的操作 — 已跳过此{noun}。"
     default: "此{noun}未执行。"
   noun:
     command: "命令"
@@ -479,6 +490,8 @@ gateway:
     state_yes: "是 ⚡"
     state_no: "否"
     queued: "**排队的后续：** {count}"
+    network_wait: "**网络等待记录：** {since}；原定期限 {deadline}。"
+    network_wait_interrupted: "**尚未解决的回合：** 于 {since} 记录了网络等待。"
     platforms: "**已连接平台：** {platforms}"
   discard:
     nothing: "没有可丢弃的内容：此聊天没有在重启时丢失的回合。"
@@ -589,6 +602,8 @@ gateway:
     no_data: "此会话暂无使用数据。"
     unknown_subcommand: "未知的 /usage 子命令：`{args}`。请尝试 `/usage` 或 `/usage reset [--force]`。"
     reset_wrong_provider: "存储的用量重置仅在 openai-codex 提供商上可用。请先使用 `/model` 切换。"
+    private_only: "🔒 账户用量（套餐、支出和重置）仅在私聊中向所有者显示。请在私信中向我发送 {command} 查看。"
+    account_unknown: "📈 账户用量：未知（{provider} 未报告套餐、支出或重置时间）。"
   credits:
     not_logged_in: "未登录 Nous Portal。登录后即可查看额度余额并充值。"
   verbose:
@@ -664,6 +679,9 @@ gateway:
     deadline: "如果你在 {window} 内未回应，它将不会运行。"
     not_requester: "只有 {requester} 可以回应此审批请求。"
     not_requester_admins_only: "只有管理员或列出的审批人可以回应此审批请求。"
+    audience_requester: "可回应者：{requester}、列出的审批人或管理员。"
+    audience_listed: "可回应者：列出的审批人或管理员。"
+    audience_reviewer: "可批准者：列出的审批人或管理员。这里的任何人都可以拒绝。"
     text_choice_once: "回复 `{prefix}approve` 运行一次"
     text_choice_session: "`{prefix}approve session` 在本会话剩余时间内允许此模式"
     text_choice_always: "`{prefix}approve always` 永久允许"
@@ -2486,6 +2504,7 @@ cli:
     failed: "引导失败：{error}"
     queued: "⏩ 引导已排队——将在下一次工具调用后送达：{preview}"
     rejected_empty: "引导已拒绝（内容为空）。"
+    unconfirmed: "无法确认该调整是否已送达；为避免重复未重新发送。如需取回文本，请按上方向键。"
     no_agent_queued: "没有正在运行的代理；已排为下一回合：{preview}"
   title:
     session_id: "会话 ID：{session_id}"

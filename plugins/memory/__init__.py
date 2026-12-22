@@ -17,13 +17,15 @@ import logging
 import sys
 from pathlib import Path
 from types import SimpleNamespace
-from typing import List, Optional, Tuple, TYPE_CHECKING
+from typing import Callable, List, Optional, Tuple, TYPE_CHECKING
 
 from hermes_cli.config import cfg_get
 from plugins import plugin_loader as _loader
 
 if TYPE_CHECKING:
     from agent.memory_provider import MemoryProvider
+    from cron.execution_identity import CronExecution
+    from hermes_cli.plugin_events import PluginInventory, SubagentEvent
 
 logger = logging.getLogger(__name__)
 
@@ -484,6 +486,16 @@ class _ProviderCollector:
             provider_dir, module_name=module_name, capture="register_memory_provider",
             base_ref="agent.memory_provider:MemoryProvider", ctx=self, before_reload=drop_hooks)
         return self.provider
+
+    def current_cron_execution(self) -> CronExecution | None:
+        return self._plugin_context().current_cron_execution()
+
+    def inventory(self) -> PluginInventory:
+        return self._plugin_context().inventory()
+
+    def register_subagent_observer(self, callback: Callable[[SubagentEvent], None]) -> None:
+        from hermes_cli.plugin_events import _Observer
+        _Observer(callback).attach(self.register_hook)
 
     def register_hook(self, hook_name, callback, *, hold_stream=False):
         context = self._plugin_context()

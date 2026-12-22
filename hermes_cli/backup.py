@@ -1610,36 +1610,36 @@ def restore_cron_jobs_if_emptied(
     return {"restored": True, "job_count": snap_count, "snapshot_id": snapshot_id}
 
 
-def _sibling_profile_homes(invoking_home: Path) -> list[tuple[str, Path]]:
-    """(name, home) for every OTHER profile on this install. Never raises.
+def _sibling_profile_homes(invoking_home: Path, *, strict: bool = False) -> list[tuple[str, Path]]:
+    """Other profiles on this install. Best-effort for snapshots; ``strict=True`` raises on probe errors."""
+    def directory(path: Path, *, allow_non_dir: bool = False) -> bool:
+        if not strict:
+            return path.is_dir()
+        try:
+            lst = path.lstat()
+        except FileNotFoundError:
+            return False
+        st = path.stat() if stat.S_ISLNK(lst.st_mode) else lst
+        if not stat.S_ISDIR(st.st_mode) and not allow_non_dir:
+            raise NotADirectoryError(f"{path} is not a directory")
+        return stat.S_ISDIR(st.st_mode)
 
-    The update's code swap and gateway fleet restart touch every profile,
-    so the pre-update snapshot must too (#66140). The invoking profile is
-    excluded — its snapshot is taken by the existing call.
-    """
     homes: list[tuple[str, Path]] = []
     try:
-        from hermes_cli.profiles import (
-            _get_default_hermes_home,
-            _get_profiles_root,
-            _PROFILE_ID_RE,
-        )
-
-        invoking = invoking_home.resolve()
-        default_home = _get_default_hermes_home()
-        if default_home.is_dir() and default_home.resolve() != invoking:
+        from hermes_cli.profiles import _PROFILE_ID_RE, _get_default_hermes_home, _get_profiles_root
+        invoking, default_home = invoking_home.resolve(), _get_default_hermes_home()
+        if directory(default_home) and default_home.resolve() != invoking:
             homes.append(("default", default_home))
         root = _get_profiles_root()
-        if root.is_dir():
+        if directory(root):
             for entry in sorted(root.iterdir()):
-                if (
-                    entry.is_dir()
-                    and entry.name != "default"
-                    and _PROFILE_ID_RE.match(entry.name)
-                    and entry.resolve() != invoking
-                ):
+                if entry.name == "default" or not _PROFILE_ID_RE.match(entry.name):
+                    continue
+                if directory(entry, allow_non_dir=True) and entry.resolve() != invoking:
                     homes.append((entry.name, entry))
     except Exception as exc:
+        if strict:
+            raise
         logger.debug("Sibling profile enumeration failed: %s", exc)
     return homes
 

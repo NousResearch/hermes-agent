@@ -18,8 +18,10 @@ import pytest
 
 from tests.gateway.test_slack_ignore_other_user_mentions import CHANNEL_ID, _redirect_cache, adapter
 
-SLOW_S = 2.0
-MAX_LAG_S = 0.2
+SLOW_S = 4.0
+# Half the stall (2 s, the tests/AGENTS.md floor): an on-loop call blocks the loop the whole
+# SLOW_S, while a loaded runner's own scheduling jitter (0.4 s seen on CI) stays well under it.
+MAX_LAG_S = SLOW_S / 2
 THREAD = '1700000000.000010'
 __all__ = ['_redirect_cache', 'adapter']  # imported pytest fixtures (``_redirect_cache`` is autouse)
 

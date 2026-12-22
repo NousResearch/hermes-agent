@@ -14,6 +14,7 @@ import textwrap
 import time
 
 from contextlib import contextmanager
+from io import StringIO
 from pathlib import Path
 from rich.markup import escape as _escape
 
@@ -364,6 +365,15 @@ class CLIStreamMixin:
         if not getattr(self, "_stream_box_live", False):
             self._release_held_status_lines()
 
+    @property
+    def _streamed_text_this_turn(self) -> str:
+        return self._turn_stream.getvalue()
+
+    @_streamed_text_this_turn.setter
+    def _streamed_text_this_turn(self, value: str) -> None:
+        self._turn_stream = StringIO()
+        self._turn_stream.write(value)
+
     def _stream_delta(self, text) -> None:
         """Line-buffered streaming callback for real-time token rendering.
 
@@ -534,10 +544,17 @@ class CLIStreamMixin:
 
         # Turn-level record of what actually reached the screen; survives _reset_stream_state at
         # tool-call boundaries so an interrupted reply isn't re-rendered as a Panel (#65666).
-        self._streamed_text_this_turn = getattr(self, "_streamed_text_this_turn", "") + text
+        # Append without copying the entire reply for each token. Only the
+        # interruption check needs to materialize the accumulated text.
+        if not hasattr(self, "_turn_stream"):
+            self._turn_stream = StringIO()
+        self._turn_stream.write(text)
         self._stream_buf += text
         while "\n" in self._stream_buf:
             line, self._stream_buf = self._stream_buf.split("\n", 1)
+            # The preview mirrored this line; drop it before anything prints (printing above the
+            # prompt repaints the spinner, so no separate invalidate).
+            blanked = self._drop_stream_preview()
             # Table rows are held and re-padded as a block once it ends (already-printed rows
             # can't be re-aligned), so a table appears in one batch when the block closes.
             if self._in_stream_table:
@@ -548,6 +565,9 @@ class CLIStreamMixin:
             elif looks_like_table_row(line):
                 self._stream_table_buf.append(line)
                 self._in_stream_table = True
+                # Nothing prints while a table buffers: repaint once if a preview was just blanked.
+                if blanked:
+                    self._invalidate(min_interval=0.0)  # ty: ignore[missing-attribute]
                 continue
             source = line
             if self.final_response_markdown == "strip":
@@ -556,22 +576,35 @@ class CLIStreamMixin:
 
         # Partial lines are emitted ONLY at real newlines, so a completed row is word-wrapped whole
         # (display.answer_wrap: word, see _emit_stream_line) or, with "terminal", left for the
-        # terminal to soft-wrap. For TTFT perception, mirror
-        # the tail of a long unfinished paragraph into the status-bar spinner.
-        if (
-            self._stream_buf
+        # terminal to soft-wrap. For TTFT perception, mirror the unfinished line's tail into the
+        # status-bar spinner. Repaints are bounded: a segment's first preview and a table's start
+        # (above) skip the 0.25 s throttle; every other preview update keeps it.
+        if not (
+            self._stream_buf.strip()
             and not self._in_stream_table
-            and not self._stream_buf.lstrip().startswith("|")
-            and len(self._stream_buf) >= 80):
-            preview = self._stream_buf[-int(_STREAM_PARTIAL_PREVIEW_LEN):]
-            cut = preview.find(" ")
-            if 0 < cut < len(preview) - 1:
-                preview = preview[cut + 1:]
-            try:
-                self._spinner_text = f"… {preview}"
-                self._invalidate()
-            except Exception:
-                pass
+            and not self._stream_buf.lstrip().startswith("|")):
+            return
+        preview = self._stream_buf[-int(_STREAM_PARTIAL_PREVIEW_LEN):]
+        # The window split a word only when neither side of its left edge is whitespace (any
+        # str.isspace() character: tab, U+3000 too); then drop up to the first such boundary.
+        cut = next((i for i, ch in enumerate(preview) if ch.isspace()), -1)
+        split_word = len(self._stream_buf) > len(preview) and not self._stream_buf[-len(preview) - 1].isspace()
+        if split_word and 0 < cut < len(preview) - 1:
+            preview = preview[cut + 1:]  # drop the word the window cut in half
+        first = not getattr(self, "_stream_preview_painted", False)
+        self._spinner_text = self._stream_preview = f"… {preview.lstrip()}"
+        self._stream_preview_painted = True
+        self._invalidate(min_interval=0.0 if first else 0.25)  # ty: ignore[missing-attribute]
+
+    def _drop_stream_preview(self) -> bool:
+        """Forget the partial-line preview, and blank the spinner only if it still shows that text.
+        No repaint: callers drop it right before printing, which repaints. True if it blanked."""
+        owned = getattr(self, "_stream_preview", None)
+        self._stream_preview = None
+        if owned and getattr(self, "_spinner_text", None) == owned:
+            self._spinner_text = ""
+            return True
+        return False
 
     def _flush_stream(self) -> None:
         """Emit any remaining partial line from the stream buffer and close the box."""
@@ -584,6 +617,7 @@ class CLIStreamMixin:
             self._emit_stream_text(self._stream_prefilt)
             self._stream_prefilt = ""
         self._close_reasoning_box()  # in case no content tokens arrived
+        self._drop_stream_preview()  # before the rest prints (that repaint clears it)
         # A trailing partial table row joins the table buffer so the whole block is re-aligned
         # together (else the final row prints under-padded).
         if (
@@ -626,6 +660,8 @@ class CLIStreamMixin:
         self._stream_table_buf = []
         self._in_stream_table = False
         self._stream_box_live = False
+        self._stream_preview = None  # the spinner text this segment's partial-line preview set
+        self._stream_preview_painted = False  # a segment's first preview skips the repaint throttle
         self._wrap_in_fence = None  # display.answer_wrap: the open ``` fence of this answer, if any
 
     def _slow_command_status(self, command: str) -> str:

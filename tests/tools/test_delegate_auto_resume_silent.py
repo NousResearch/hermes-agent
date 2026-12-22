@@ -681,11 +681,11 @@ def test_a_refused_manual_dispatch_whose_hand_back_was_busy_still_reports_once(t
     sid, unit = _silent_stop(tmp_path, parent)
     real, busy = dr._write, []
 
-    def write(path, fn):  # the refused claim's first hand-back hits the busy timeout
+    def write(path, fn, **kwargs):  # the refused claim's first hand-back hits the busy timeout
         if fn.__qualname__.startswith("_hand_back_pending.") and not busy:
             busy.append(sid)
             return None
-        return real(path, fn)
+        return real(path, fn, **kwargs)
 
     model = _ScriptedModel()
     with patch.object(dr, "_write", write), patch("run_agent.AIAgent", side_effect=model), \
@@ -770,11 +770,11 @@ def test_a_stop_racing_the_refused_continues_hand_back_is_never_lost(tmp_path):
     assert record and not err
     real, calls = res._write, []
 
-    def hand_back_first(path, fn):  # the refused continue's hand-back reaches the store just before the stop does
+    def hand_back_first(path, fn, **kwargs):  # the refused continue's hand-back reaches the store just before the stop does
         calls.append(1)
         if len(calls) == 1:
             res.release(parent, sid, record)
-        return real(path, fn)
+        return real(path, fn, **kwargs)
     with patch.object(res, "_write", side_effect=hand_back_first):
         out = json.loads(delegate_task(action="stop", subagent_id=sid, parent_agent=parent))
     assert out.get("status") == "dismissed", out
@@ -859,11 +859,11 @@ def test_a_failed_start_whose_hand_back_also_failed_still_reports_once_after_the
     sid, unit = _silent_stop(tmp_path, parent)
     real = dr._write
 
-    def busy(path, fn):  # the run record and the claim's hand-back both hit the busy timeout
+    def busy(path, fn, **kwargs):  # the run record and the claim's hand-back both hit the busy timeout
         if fn.__qualname__ == "record_start.<locals>._do" or fn.__qualname__.startswith(
                 ("release_unstarted.", "_hand_back_pending.")):
             return None
-        return real(path, fn)
+        return real(path, fn, **kwargs)
     with patch.object(dr, "_write", busy), patch("run_agent.AIAgent", side_effect=_ScriptedModel()):
         tick(_scheduler(parent, dispatched), capacity=3)
         _settled(dispatched[0])

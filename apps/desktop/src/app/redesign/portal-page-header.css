@@ -754,8 +754,98 @@
   pointer-events: none;
 }
 
-/* OverlayView already renders a compact sheet toggle in PortalOverlayChrome; avoid a duplicate
-   toggle inside PageStickyBar when mounted on Agents/Routines overlays. */
-:where(:root[data-shell='portal']) [data-overlay-surface] [data-slot='page-nav-toggle'] {
-  display: none;
+/* ── The compact window's one navigation row (HADESK-999) ──
+   Every page opens with the same 48px row above its title: the menu glyph sits in a 44px target,
+   centred, so 14px of the row stands above and below the 20px icon. The target's leading edge is
+   pulled back by half its own slack so the VISIBLE glyph lines up with the page title below it. */
+:where(:root[data-shell='portal']) .portal-compact-nav-row {
+  display: flex;
+  min-inline-size: 0;
+  align-items: center;
+  gap: 0.5rem;
+  inline-size: 100%;
+  block-size: 3rem;
+  flex: none;
+  padding-inline: var(--page-content-inset);
+}
+
+/* The zone's own 8px padding belongs to its tabs; the row carries the page inset instead. */
+:root[data-shell='portal'] [data-tree-group] > [data-panel-header]:has(> [data-slot='compact-nav-row']) {
+  padding-inline: 0;
+}
+
+/* A plugin page that already renders its own header row (a board switcher) shares the row with the
+   menu instead of stacking a second one above it. */
+:root[data-shell='portal']
+  [data-tree-group]
+  > [data-panel-header]:has([data-panel-page-header])
+  > .portal-compact-nav-row {
+  inline-size: auto;
+  padding-inline: 0.5rem;
+}
+
+:root[data-shell='portal']
+  [data-tree-group]
+  > [data-panel-header]:has([data-panel-page-header])
+  > .portal-compact-nav-row
+  .portal-compact-nav-button {
+  margin-inline-start: 0;
+}
+
+/* A navigation row carries no divider: only the tabs below a title draw that hairline. */
+:root[data-shell='portal'] [data-tree-group] > [data-panel-header]:has(> [data-slot='compact-nav-row'])::after {
+  content: none;
+}
+
+:where(:root[data-shell='portal']) .portal-compact-nav-button {
+  display: grid;
+  inline-size: 2.75rem;
+  block-size: 2.75rem;
+  flex: none;
+  place-items: center;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--portal-radius-control);
+  background: transparent;
+  color: var(--portal-text-chrome);
+  font-size: var(--portal-chrome-glyph);
+  line-height: 1;
+  cursor: pointer;
+  -webkit-app-region: no-drag;
+  transition:
+    background-color var(--portal-motion-fast) var(--portal-ease),
+    color var(--portal-motion-fast) var(--portal-ease);
+}
+
+/* In a page row the target is pulled back by half its own slack, so the 20px glyph — not the 44px
+   target — meets the title's leading edge. */
+:where(:root[data-shell='portal']) .portal-compact-nav-row > .portal-compact-nav-button {
+  margin-inline-start: -0.75rem;
+}
+
+:where(:root[data-shell='portal']) .portal-compact-nav-button:hover {
+  background-color: var(--portal-surface-chrome-hover);
+  color: var(--portal-text-primary);
+}
+
+:where(:root[data-shell='portal']) .portal-compact-nav-button:focus-visible {
+  outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
+  outline-offset: var(--portal-focus-ring-outset);
+}
+
+/* Inside a page overlay the row is in flow at the card's top: 8 below it, then the page's title. */
+:where(:root[data-shell='portal']) .portal-compact-nav-header {
+  position: relative;
+  flex: none;
+}
+
+:where(:root[data-shell='portal']) .portal-compact-nav-header .portal-compact-nav-row {
+  margin-block-end: 0.5rem;
+}
+
+/* Compact page headers start 8 under the navigation row: one gap, never the page top again. */
+@media (max-width: 639.98px) {
+  :root[data-shell='portal'] .page-header {
+    padding-block-start: 0.5rem;
+  }
 }

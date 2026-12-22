@@ -22,6 +22,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Callable, Iterable
 
+from agent.terminal_env_provider import ShellPolicy
 from hermes_constants import get_hermes_home
 from terminal_backends.teardown_scope import finalizer_must_hand_off, owner_scope, start_finalizer_worker
 from tools.context import consume_yield, is_interrupted, is_thread_interrupted
@@ -260,6 +261,7 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
 
     # Per-session PIPESTATUS marker set in __init__; empty means the wrapper emits none.
     _pipe_marker: str = ""
+    _shell_policy: ShellPolicy | None = None
     # Per-session marker the wrapper prints after falling back from a dead cwd; empty = refuse.
     _cwd_fallback_marker: str = ""
 
@@ -637,7 +639,10 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
         poller) must never expose ``/`` to a concurrent file op, even briefly."""
         self._parse_cwd_marker(result)
         if move_session and result.get("cwd_observed"):
-            self.cwd = result["cwd"]
+            accepted = self._shell_policy is None or self._shell_policy.accept_cwd(result["cwd"])
+            result["cwd_accepted"] = accepted
+            if accepted:
+                self.cwd = result["cwd"]
 
     def _parse_cwd_marker(self, result: dict):
         """Strip the ``__HERMES_CWD_{session}__`` (and PIPESTATUS) marker lines from
@@ -743,6 +748,8 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
             exec_command = self._embed_stdin_heredoc(exec_command, effective_stdin)
             effective_stdin = None
 
+        if self._shell_policy is not None:
+            exec_command = self._shell_policy.prepare(exec_command, effective_cwd)
         wrapped = self._wrap_command(exec_command, effective_cwd, cwd_fallback=allow_cwd_fallback)
 
         # Login shell if the snapshot failed (so the user's profile still

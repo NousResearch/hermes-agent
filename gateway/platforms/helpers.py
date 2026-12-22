@@ -654,14 +654,29 @@ def _gate_stt_scope(adapter: Any, source: Any) -> Any:
     return enter(source)
 
 
-def _sender_may_use_bot(adapter: Any, source: Any) -> bool:
+async def authorization_ready(adapter: Any) -> bool:
+    """Wait, off the loop, for the runner-registered authorization check's transport policy
+    (``check.prepare``: a cold or reloading secret-source pull) before an async adapter entry calls
+    the synchronous predicate, so a button tap or inline query is judged on the loaded policy
+    (#152902). Always True: it only waits; a failed pull leaves the predicate to answer as before."""
+    prepare = getattr(getattr(adapter, "_authorization_check", None), "prepare", None)
+    if callable(prepare):
+        with contextlib.suppress(Exception):  # health: allow BLE001 -- the predicate meets it
+            await prepare()
+    return True
+
+
+async def _sender_may_use_bot(adapter: Any, source: Any) -> bool:
     """The runner's own allowlist verdict for *source*, checked BEFORE gate STT: a sender the turn
-    would refuse must not spend the operator's STT provider. True outside a runner."""
-    authorize = getattr(getattr(adapter, "gateway_runner", None), "_is_user_authorized_for_source", None)
+    would refuse must not spend the operator's STT provider. True outside a runner. Waits for the
+    transport profile's scope off the loop when the runner offers that (#152902)."""
+    runner = getattr(adapter, "gateway_runner", None)
+    authorize = getattr(runner, "_is_user_authorized_for_source", None)
     if source is None or not callable(authorize):
         return True
     adapter._canonicalize(source)
-    return bool(authorize(source))
+    prepared = getattr(runner, "_authorize_source_prepared", None)
+    return bool(await prepared(source) if callable(prepared) else authorize(source))
 
 
 def bypasses_chat_order(text: Any) -> bool:
@@ -692,7 +707,7 @@ async def spoken_mention_clips(paths: list[str], patterns, *, adapter: Any = Non
         async with _gate_stt_scope(adapter, source):
             from speech.transcription.transcriber import is_stt_enabled
             enabled = stt_enabled_for_turn(getattr(adapter, "gateway_runner", None)) \
-                and _sender_may_use_bot(adapter, source) and await asyncio.to_thread(is_stt_enabled)
+                and await _sender_may_use_bot(adapter, source) and await asyncio.to_thread(is_stt_enabled)
             for path in paths if enabled else ():
                 try:
                     results[path] = await transcribe_one_clip(path)

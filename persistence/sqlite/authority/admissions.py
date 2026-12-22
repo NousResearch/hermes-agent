@@ -25,6 +25,7 @@ from persistence.authority.admissions import (
     TurnBoundary,
     UnheldMedia,
 )
+from persistence.authority.admissions import AdmissionWait
 from persistence.core.errors import PermanentStoreError
 
 from .._backend import SQLiteStore, register_repository
@@ -141,6 +142,18 @@ class SQLiteAdmissionRepository:
             return owner._mark_unknown(self._store.holder(), epoch=epoch, admission_id=admission_id,
                                        generation=generation, transfers=transfers)
 
+    def record_wait(self, *, epoch: int, admission_id: str, generation: int, first_observed_at: float,
+                    deadline_at: float) -> AdmissionWait:
+        with refused():
+            return store.record_session_wait(self._store.holder(), epoch=epoch, admission_id=admission_id,
+                                             generation=generation, first_observed_at=first_observed_at,
+                                             deadline_at=deadline_at)
+
+    def clear_wait(self, *, epoch: int, admission_id: str, generation: int) -> bool:
+        with refused():
+            return store.clear_session_wait(self._store.holder(), epoch=epoch, admission_id=admission_id,
+                                            generation=generation)
+
     def rehome_queued(self, *, epoch: int, old_session_id: str, new_session_id: str, principal_prefix: str) -> builtins.list[str]:
         with refused():
             return store.rehome_queued_inputs(self._store.holder(), epoch=epoch, old_session_id=old_session_id,
@@ -158,11 +171,12 @@ class SQLiteAdmissionRepository:
             return store.recover_session_inputs(self._store.holder(), epoch=epoch)
 
     def resolve_unknown(self, *, epoch: int, admission_id: str, generation: int, notice: str | None = None,
-                        captured: CapturedResult | None = None) -> AdmissionRecord:
+                        captured: CapturedResult | None = None, owner_settle: bool = False) -> AdmissionRecord:
         with refused():
             return _record(store.resolve_unknown_session_input(
                 self._store.holder(), epoch=epoch, admission_id=admission_id, generation=generation, notice=notice,
-                _captured=None if captured is None else (captured.outcome, dict(captured.result))))
+                _captured=None if captured is None else (captured.outcome, dict(captured.result)),
+                owner_settle=owner_settle))
 
     def compact_api_payloads(self, *, admission_ids: Sequence[str]) -> int:
         with refused():
@@ -212,6 +226,10 @@ class SQLiteAdmissionRepository:
     def queue_hold(self, *, session_id: str) -> frozenset[str]:
         with refused():
             return store.queue_hold(self._store.holder(), session_id=session_id)
+
+    def wait(self, *, admission_id: str) -> AdmissionWait | None:
+        with refused():
+            return store.read_session_wait(self._store.holder(), admission_id=admission_id)
 
     def latest_admission(self, *, session_id: str, payload_marker: str) -> AdmissionRecord | None:
         with refused():

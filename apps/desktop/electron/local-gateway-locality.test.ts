@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
+import { resolveProfileApiRequest, resolveProfileBackendRoute } from './connection-config'
 import {
   assertLocalGatewayAction,
   createStaleGatewayRestarter,
@@ -13,6 +14,7 @@ import {
   routedGatewayEndpoint,
   routedTicketEndpoint
 } from './local-gateway'
+import { PrimaryProfilePin } from './primary-profile-pin'
 
 // An endpoint another host advertised over SSH: its paths and origin are that host's. Every
 // local-only action must refuse it before touching this machine (socket, disk, owner restart).
@@ -28,6 +30,27 @@ const local: GatewayEndpoint = {
 
 const remote: GatewayEndpoint = { ...local, transport: 'ssh' }
 const REFUSED = /not on this machine/
+
+test('default uses its own gateway when a named primary owns its socket', () => {
+  const pin = new PrimaryProfilePin()
+  const named = { ...local, profile_id: local.profile_id + '/profiles/work' }
+  const options = () => ({ primaryProfile: pin.booted, localPrimaryOwner: pin.localOwner })
+  pin.pin('work', gatewayOwnerProfile(named))
+
+  for (const path of ['/api/config', '/api/local-models/hardware']) {
+    expect(resolveProfileApiRequest('default', path, options())).toEqual({ backendProfile: 'default', requestPath: path })
+  }
+  expect(resolveProfileBackendRoute('default', options()).backend).toBe('pool')
+  expect(resolveProfileBackendRoute('work', options()).backend).toBe('primary')
+  expect(resolveProfileBackendRoute(null, options()).backend).toBe('primary')
+
+  // The same launch profile served by the root multiplexer shares its socket.
+  pin.pin('work', gatewayOwnerProfile({ ...named, control_home: local.profile_id }))
+  expect(resolveProfileBackendRoute('default', options()).backend).toBe('primary')
+  expect(resolveProfileApiRequest('default', '/api/config', options()).backendProfile).toBeNull()
+  pin.clear()
+  expect(pin.localOwner).toBeNull()
+})
 
 afterEach(() => {
   vi.restoreAllMocks()

@@ -617,10 +617,10 @@ def goal_wake_round(request_id):
     return True, head if sep else None
 
 
-def queued_goal_wakes(rows, route):
+def queued_goal_wakes(rows, route, round_key=None):
     """The route's still-queued /goal continuation rows (never a user's input or another producer's)."""
     return [row for row in rows if row.status == 'queued' and row.principal_id == 'automation:' + route
-            and goal_wake_round(row.request_id) == (True, None)]
+            and goal_wake_round(row.request_id) == (True, round_key)]
 
 
 def restore_origin(event, descriptor):

@@ -79,6 +79,24 @@
       }
     },
     {
+      "name": "approval.save_rule",
+      "summary": "Save an expired approval's proposed rule for next time; never runs the expired action.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/ApprovalSaveRuleParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ApprovalSaveRuleResult"
+        }
+      }
+    },
+    {
       "name": "billing.auto_reload",
       "summary": "Enable/disable auto top-up with its threshold and reload amount (billing:manage).",
       "params": [
@@ -3049,6 +3067,24 @@
       }
     },
     {
+      "name": "projects.set_agents",
+      "summary": "Share a project with exactly these agents, or unshare it from the omitted ones.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/ProjectsSetAgentsParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ProjectResult"
+        }
+      }
+    },
+    {
       "name": "projects.set_primary",
       "summary": "Make one attached folder the project's primary path.",
       "params": [
@@ -3153,6 +3189,42 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/PromptSubmitResult"
+        }
+      }
+    },
+    {
+      "name": "provider.auth.refresh",
+      "summary": "Re-read, verify, and hot-swap OAuth credentials for a provider, broadcasting the updated health.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/ProviderAuthRefreshParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ProviderAuthRefreshResult"
+        }
+      }
+    },
+    {
+      "name": "provider.auth.status",
+      "summary": "Current OAuth auth-health snapshots for watched providers in the active profile.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/ProviderAuthStatusParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ProviderAuthStatusResult"
         }
       }
     },
@@ -4976,6 +5048,36 @@
             ],
             "title": "Execution Generation"
           },
+          "cancelled_input_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Cancelled Input Ids"
+          },
+          "terminal_input_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Terminal Input Ids"
+          },
           "session_id": {
             "title": "Session Id",
             "type": "string"
@@ -5211,6 +5313,36 @@
               }
             ],
             "title": "Execution Generation"
+          },
+          "cancelled_input_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Cancelled Input Ids"
+          },
+          "terminal_input_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Terminal Input Ids"
           }
         },
         "required": [
@@ -5295,6 +5427,18 @@
             ],
             "default": null,
             "title": "Catalog Tier"
+          },
+          "catalog_default": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Catalog Default"
           },
           "installed_sha": {
             "anyOf": [
@@ -5491,6 +5635,132 @@
         "title": "ApprovalAccessLevel",
         "type": "string"
       },
+      "ApprovalBoundary": {
+        "additionalProperties": true,
+        "description": "``approval/boundary.py::boundary_facts``: where a command runs and how Hermes knows it.",
+        "properties": {
+          "host": {
+            "enum": [
+              "tool_host",
+              "device"
+            ],
+            "title": "Host",
+            "type": "string"
+          },
+          "availability": {
+            "enum": [
+              "verified",
+              "configured",
+              "unavailable",
+              "unknown"
+            ],
+            "title": "Availability",
+            "type": "string"
+          },
+          "mounts": {
+            "$ref": "#/components/schemas/ApprovalBoundaryMounts"
+          },
+          "network": {
+            "$ref": "#/components/schemas/ApprovalBoundaryNetwork"
+          }
+        },
+        "required": [
+          "host",
+          "availability",
+          "mounts",
+          "network"
+        ],
+        "title": "ApprovalBoundary",
+        "type": "object"
+      },
+      "ApprovalBoundaryMounts": {
+        "additionalProperties": true,
+        "description": "What the command's backend can see on disk: ``host``/``device`` (everything there), ``listed``\n(``paths``: container-side targets only) or ``unknown``.",
+        "properties": {
+          "scope": {
+            "enum": [
+              "host",
+              "device",
+              "listed",
+              "unknown"
+            ],
+            "title": "Scope",
+            "type": "string"
+          },
+          "source": {
+            "enum": [
+              "verified",
+              "configured",
+              "unknown"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "paths": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Paths"
+          },
+          "host_access": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Host Access"
+          }
+        },
+        "required": [
+          "scope",
+          "source"
+        ],
+        "title": "ApprovalBoundaryMounts",
+        "type": "object"
+      },
+      "ApprovalBoundaryNetwork": {
+        "additionalProperties": true,
+        "properties": {
+          "policy": {
+            "enum": [
+              "unrestricted",
+              "on",
+              "off",
+              "unknown"
+            ],
+            "title": "Policy",
+            "type": "string"
+          },
+          "source": {
+            "enum": [
+              "verified",
+              "configured",
+              "unknown"
+            ],
+            "title": "Source",
+            "type": "string"
+          }
+        },
+        "required": [
+          "policy",
+          "source"
+        ],
+        "title": "ApprovalBoundaryNetwork",
+        "type": "object"
+      },
       "ApprovalCancelledPayload": {
         "additionalProperties": false,
         "description": "``session_lifecycle._announce_cancelled_gateway_approvals`` (broadcast).\n\nOne frame for every pending approval dropped by an interrupt / reap / teardown (#106678) \u2014 the\ndeny-resolve is silent without it, so a reconnecting client's prompt looks lost rather than cancelled.\n``cancelled_count`` is the number of dropped entries; ``request_ids`` omits empty/missing ids, so the\ntwo can disagree when an entry has no request_id.",
@@ -5537,6 +5807,67 @@
           "deny"
         ],
         "title": "ApprovalChoice",
+        "type": "string"
+      },
+      "ApprovalEffect": {
+        "additionalProperties": false,
+        "description": "What a connector call will do, read from its own arguments (``tools/connectors/effects.py``):\nwho receives it, the signed-in account that acts (null until a call on that connector has\nreported one), whether it can be undone (null when unknown), and what the card did not read.",
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/ApprovalEffectAction"
+          },
+          "recipients": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Recipients",
+            "type": "array"
+          },
+          "account": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Account"
+          },
+          "reversible": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reversible"
+          },
+          "unreadable": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Unreadable",
+            "type": "array"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "title": "ApprovalEffect",
+        "type": "object"
+      },
+      "ApprovalEffectAction": {
+        "enum": [
+          "send",
+          "draft",
+          "delete"
+        ],
+        "title": "ApprovalEffectAction",
         "type": "string"
       },
       "ApprovalKind": {
@@ -5794,6 +6125,63 @@
             ],
             "default": null,
             "title": "Risk"
+          },
+          "runs_on": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Runs On"
+          },
+          "boundary": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ApprovalBoundary"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "why": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Why"
+          },
+          "rule_proposal": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RuleProposal"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "effect": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ApprovalEffect"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "required": [
@@ -5929,6 +6317,79 @@
         ],
         "title": "ApprovalResult",
         "type": "object"
+      },
+      "ApprovalSaveRuleParams": {
+        "additionalProperties": false,
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "request_id": {
+            "title": "Request Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "request_id"
+        ],
+        "title": "ApprovalSaveRuleParams",
+        "type": "object"
+      },
+      "ApprovalSaveRuleResult": {
+        "additionalProperties": false,
+        "properties": {
+          "status": {
+            "$ref": "#/components/schemas/ApprovalSaveRuleStatus"
+          },
+          "pattern_keys": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Pattern Keys"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "title": "ApprovalSaveRuleResult",
+        "type": "object"
+      },
+      "ApprovalSaveRuleStatus": {
+        "enum": [
+          "saved",
+          "already_covered",
+          "already_saved",
+          "pending",
+          "unknown",
+          "not_allowed",
+          "profile_gone",
+          "not_saved"
+        ],
+        "title": "ApprovalSaveRuleStatus",
+        "type": "string"
       },
       "ArgumentMode": {
         "enum": [
@@ -9511,9 +9972,46 @@
               }
             ],
             "default": null
+          },
+          "cols": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Cols"
           }
         },
         "title": "CanonicalCreateParams",
+        "type": "object"
+      },
+      "CanonicalDetachedHold": {
+        "additionalProperties": false,
+        "description": "Epoch seconds and time left on the owner clock. Expiry ends checks, not the hold.",
+        "properties": {
+          "first_detected_at": {
+            "title": "First Detected At",
+            "type": "number"
+          },
+          "check_deadline_at": {
+            "title": "Check Deadline At",
+            "type": "number"
+          },
+          "remaining_s": {
+            "title": "Remaining S",
+            "type": "number"
+          }
+        },
+        "required": [
+          "first_detected_at",
+          "check_deadline_at",
+          "remaining_s"
+        ],
+        "title": "CanonicalDetachedHold",
         "type": "object"
       },
       "CanonicalEventsParams": {
@@ -10082,6 +10580,47 @@
             ],
             "title": "Execution Generation"
           },
+          "cancelled_input_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Cancelled Input Ids"
+          },
+          "terminal_input_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Terminal Input Ids"
+          },
+          "detached_hold": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CanonicalDetachedHold"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "input_id": {
             "title": "Input Id",
             "type": "string"
@@ -10318,6 +10857,31 @@
             ],
             "default": null,
             "title": "Restored"
+          },
+          "why": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Why"
+          },
+          "effect": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Effect"
           }
         },
         "required": [
@@ -10378,6 +10942,11 @@
             "default": "",
             "title": "Display Name",
             "type": "string"
+          },
+          "display_name_from_machine": {
+            "default": false,
+            "title": "Display Name From Machine",
+            "type": "boolean"
           },
           "skill_count": {
             "default": 0,
@@ -10596,6 +11165,19 @@
             ],
             "default": null,
             "title": "Title Preview"
+          },
+          "reply_to": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reply To"
           }
         },
         "required": [
@@ -12638,6 +13220,19 @@
             "default": null,
             "title": "Title Preview"
           },
+          "reply_to": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reply To"
+          },
           "turn_author": {
             "anyOf": [
               {
@@ -12661,6 +13256,18 @@
             "default": null,
             "title": "Api Text"
           },
+          "goal_resume": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Goal Resume"
+          },
           "model_override": {
             "anyOf": [
               {
@@ -12675,6 +13282,11 @@
           "clarify_batch": {
             "default": false,
             "title": "Clarify Batch",
+            "type": "boolean"
+          },
+          "observe_computer": {
+            "default": false,
+            "title": "Observe Computer",
             "type": "boolean"
           }
         },
@@ -13269,9 +13881,16 @@
             "type": "string"
           },
           "can_alert": {
-            "default": true,
-            "title": "Can Alert",
-            "type": "boolean"
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Can Alert"
           },
           "away": {
             "default": false,
@@ -13653,6 +14272,18 @@
             ],
             "default": null,
             "title": "Notice"
+          },
+          "goal_resume": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Goal Resume"
           },
           "display": {
             "anyOf": [
@@ -18085,6 +18716,18 @@
             ],
             "default": null,
             "title": "Job"
+          },
+          "consumes_prepared": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Consumes Prepared"
           }
         },
         "required": [
@@ -20639,6 +21282,204 @@
         "title": "FreeTierClaimNudgeResult",
         "type": "object"
       },
+      "FreeTierNotice": {
+        "additionalProperties": false,
+        "description": "One backend-authored free-tier announcement (trial heads-up, trial ended, payment\nconfirmed). Desktop drops a malformed entry and any link off the Portal origin.",
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "placement": {
+            "$ref": "#/components/schemas/FreeTierNoticePlacement"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "body": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Body"
+          },
+          "compact_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Compact Title"
+          },
+          "compact_body": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Compact Body"
+          },
+          "badge": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Badge"
+          },
+          "tone": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FreeTierNoticeTone"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "cta_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Cta Label"
+          },
+          "cta_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Cta Url"
+          },
+          "secondary_cta_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Secondary Cta Label"
+          },
+          "secondary_cta_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Secondary Cta Url"
+          },
+          "dismissible": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Dismissible"
+          },
+          "expires_at": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Expires At"
+          },
+          "experiment": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Experiment"
+          },
+          "experiment_variant": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Experiment Variant"
+          }
+        },
+        "required": [
+          "id",
+          "placement",
+          "title"
+        ],
+        "title": "FreeTierNotice",
+        "type": "object"
+      },
+      "FreeTierNoticePlacement": {
+        "description": "Where Desktop draws a free-tier notice: the rail's Notifications popover, or in the\ncomposer's place on a chat owned by the connection that sent it.",
+        "enum": [
+          "limit_card",
+          "tray"
+        ],
+        "title": "FreeTierNoticePlacement",
+        "type": "string"
+      },
+      "FreeTierNoticeTone": {
+        "enum": [
+          "neutral",
+          "warning",
+          "danger",
+          "success"
+        ],
+        "title": "FreeTierNoticeTone",
+        "type": "string"
+      },
       "FreeTierProvisionResult": {
         "additionalProperties": false,
         "properties": {
@@ -20816,6 +21657,21 @@
             ],
             "default": null,
             "title": "Connector Nudge Due In"
+          },
+          "notices": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/FreeTierNotice"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Notices"
           }
         },
         "required": [
@@ -20898,6 +21754,18 @@
             ],
             "default": null,
             "title": "Reply Surface"
+          },
+          "observe_computer": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Observe Computer"
           },
           "skin_etag": {
             "default": "",
@@ -29071,6 +29939,52 @@
             ],
             "default": null,
             "title": "Tool Name"
+          },
+          "runs_on": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Runs On"
+          },
+          "boundary": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ApprovalBoundary"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "why": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Why"
+          },
+          "rule_proposal": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RuleProposal"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "title": "PendingApproval",
@@ -33668,6 +34582,11 @@
             "title": "Display Name",
             "type": "string"
           },
+          "display_name_from_machine": {
+            "default": false,
+            "title": "Display Name From Machine",
+            "type": "boolean"
+          },
           "skill_count": {
             "default": 0,
             "title": "Skill Count",
@@ -35126,6 +36045,21 @@
             },
             "title": "Folders",
             "type": "array"
+          },
+          "agents": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Agents"
           }
         },
         "required": [
@@ -36028,6 +36962,21 @@
             "default": false,
             "title": "Use",
             "type": "boolean"
+          },
+          "agents": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Agents"
           }
         },
         "required": [
@@ -36394,6 +37343,41 @@
         "title": "ProjectsSetActiveParams",
         "type": "object"
       },
+      "ProjectsSetAgentsParams": {
+        "additionalProperties": false,
+        "description": "The full set of agents (profiles) the project should be shared with; never empty.",
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "agents": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Agents",
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "agents"
+        ],
+        "title": "ProjectsSetAgentsParams",
+        "type": "object"
+      },
       "ProjectsTreeParams": {
         "additionalProperties": false,
         "properties": {
@@ -36693,13 +37677,62 @@
             "type": "string"
           },
           "admission_id": {
-            "title": "Admission Id",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Admission Id"
+          },
+          "input_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Input Id"
+          },
+          "admission_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Admission Ids"
+          },
+          "input_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Input Ids"
           }
         },
         "required": [
-          "session_id",
-          "admission_id"
+          "session_id"
         ],
         "title": "PromptCancelParams",
         "type": "object"
@@ -36849,6 +37882,36 @@
             ],
             "title": "Execution Generation"
           },
+          "cancelled_input_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Cancelled Input Ids"
+          },
+          "terminal_input_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Terminal Input Ids"
+          },
           "result": {
             "anyOf": [
               {},
@@ -36883,6 +37946,25 @@
           "execution_generation"
         ],
         "title": "PromptReceiptResult",
+        "type": "object"
+      },
+      "PromptRecheckDetachedHoldResult": {
+        "additionalProperties": false,
+        "properties": {
+          "status": {
+            "enum": [
+              "alive",
+              "dead",
+              "unverified"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "title": "PromptRecheckDetachedHoldResult",
         "type": "object"
       },
       "PromptResolveUnknownParams": {
@@ -36955,6 +38037,18 @@
           "text": {
             "default": "",
             "title": "Text"
+          },
+          "goal_resume": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Goal Resume"
           },
           "display_kind": {
             "anyOf": [
@@ -37050,6 +38144,19 @@
             ],
             "default": null,
             "title": "Title Preview"
+          },
+          "reply_to": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reply To"
           },
           "truncate_before_user_ordinal": {
             "anyOf": [
@@ -37273,7 +38380,8 @@
           "streaming",
           "queued",
           "steered",
-          "redirected"
+          "redirected",
+          "cancelled"
         ],
         "title": "PromptSubmitStatus",
         "type": "string"
@@ -37296,6 +38404,157 @@
           "turn_id"
         ],
         "title": "PromptSuggestionPayload",
+        "type": "object"
+      },
+      "ProviderAuthChangedPayload": {
+        "additionalProperties": false,
+        "description": "``tui_gateway/methods_provider_auth.py``: live OAuth provider auth-health snapshot/transition.",
+        "properties": {
+          "provider": {
+            "title": "Provider",
+            "type": "string"
+          },
+          "provider_label": {
+            "title": "Provider Label",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "healthy",
+              "stale",
+              "absent"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "cli_command": {
+            "title": "Cli Command",
+            "type": "string"
+          },
+          "checked_at": {
+            "title": "Checked At",
+            "type": "number"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reason"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Detail"
+          },
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          }
+        },
+        "required": [
+          "provider",
+          "provider_label",
+          "status",
+          "cli_command",
+          "checked_at"
+        ],
+        "title": "ProviderAuthChangedPayload",
+        "type": "object"
+      },
+      "ProviderAuthRefreshParams": {
+        "additionalProperties": false,
+        "properties": {
+          "provider": {
+            "title": "Provider",
+            "type": "string"
+          },
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          }
+        },
+        "required": [
+          "provider"
+        ],
+        "title": "ProviderAuthRefreshParams",
+        "type": "object"
+      },
+      "ProviderAuthRefreshResult": {
+        "additionalProperties": false,
+        "properties": {
+          "health": {
+            "$ref": "#/components/schemas/ProviderAuthChangedPayload"
+          }
+        },
+        "required": [
+          "health"
+        ],
+        "title": "ProviderAuthRefreshResult",
+        "type": "object"
+      },
+      "ProviderAuthStatusParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          }
+        },
+        "title": "ProviderAuthStatusParams",
+        "type": "object"
+      },
+      "ProviderAuthStatusResult": {
+        "additionalProperties": false,
+        "properties": {
+          "providers": {
+            "items": {
+              "$ref": "#/components/schemas/ProviderAuthChangedPayload"
+            },
+            "title": "Providers",
+            "type": "array"
+          }
+        },
+        "required": [
+          "providers"
+        ],
+        "title": "ProviderAuthStatusResult",
         "type": "object"
       },
       "ProviderLimit": {
@@ -39902,6 +41161,36 @@
         "title": "RoomTombstone",
         "type": "object"
       },
+      "RuleProposal": {
+        "additionalProperties": false,
+        "description": "The narrow rule an ``always`` answer would save (``approval/expired_rules.py::rule_proposal``):\nthis profile's ``command_allowlist`` entries for these detector keys. Present only when saving\none is safe, so a client offers \"save a rule for next time\" on an expired card only then.",
+        "properties": {
+          "kind": {
+            "const": "command_patterns",
+            "title": "Kind",
+            "type": "string"
+          },
+          "scope": {
+            "const": "profile",
+            "title": "Scope",
+            "type": "string"
+          },
+          "pattern_keys": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Pattern Keys",
+            "type": "array"
+          }
+        },
+        "required": [
+          "kind",
+          "scope",
+          "pattern_keys"
+        ],
+        "title": "RuleProposal",
+        "type": "object"
+      },
       "RuntimeDescribeParams": {
         "additionalProperties": false,
         "properties": {},
@@ -41346,8 +42635,32 @@
       },
       "SessionControlArgs": {
         "additionalProperties": false,
-        "description": "``subgoal.add`` reads ``text``; ``subgoal.remove`` reads the 1-based ``index``.",
+        "description": "Goal edits compare the original title before applying text; subgoal indices are 1-based.\n``expected_created_at`` names the goal round (a goal set again with the same text is another).",
         "properties": {
+          "expected_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Expected Title"
+          },
+          "expected_created_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Expected Created At"
+          },
           "text": {
             "anyOf": [
               {
@@ -41536,6 +42849,18 @@
           },
           "dispatch": {
             "$ref": "#/components/schemas/SessionControlDispatch"
+          },
+          "goal_resume": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Goal Resume"
           }
         },
         "required": [
@@ -46250,7 +47575,7 @@
       },
       "SharedMetricsDesktopConnectionInventory": {
         "additionalProperties": false,
-        "description": "Counts read from the saved-connection registry when the day is reported; no label, host, URL or id.",
+        "description": "Saved connection counts and optional layout at report time; no label, host, URL or id.",
         "properties": {
           "saved_ssh": {
             "default": 0,
@@ -46318,6 +47643,72 @@
             "default": 0,
             "title": "Access Headers",
             "type": "integer"
+          },
+          "sidebar_style": {
+            "anyOf": [
+              {
+                "enum": [
+                  "cards",
+                  "slim",
+                  "rows"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Sidebar Style"
+          },
+          "portal_density": {
+            "anyOf": [
+              {
+                "enum": [
+                  "comfortable",
+                  "compact"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Portal Density"
+          },
+          "session_list_density": {
+            "anyOf": [
+              {
+                "enum": [
+                  "compact",
+                  "comfortable",
+                  "detailed"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Session List Density"
+          },
+          "shell": {
+            "anyOf": [
+              {
+                "enum": [
+                  "redesign",
+                  "classic"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Shell"
           }
         },
         "title": "SharedMetricsDesktopConnectionInventory",
@@ -47828,6 +49219,18 @@
             ],
             "default": null,
             "title": "Notice"
+          },
+          "goal_resume": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Goal Resume"
           },
           "display": {
             "anyOf": [
@@ -55497,6 +56900,24 @@
       }
     },
     {
+      "name": "prompt.recheck_detached_hold",
+      "summary": "Check a held execution after automatic checks end. Never discard or retry its input.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/PromptResolveUnknownParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/PromptRecheckDetachedHoldResult"
+        }
+      }
+    },
+    {
       "name": "prompt.replace_queued",
       "summary": "Cancel a still-queued admission and admit the edited prompt as a new admission at the back of the FIFO, in one write bound to the replaced admission. Refusals: admission_started, admission_conflict (the submission_id replaced another admission), queue_full, unsupported_control, not_found.",
       "params": [
@@ -56950,6 +58371,18 @@
           "name": "payload",
           "schema": {
             "$ref": "#/components/schemas/PromptSuggestionPayload"
+          }
+        }
+      ]
+    },
+    {
+      "name": "provider.auth.changed",
+      "summary": "An OAuth provider's auth health changed (stale, refreshing, or restored to healthy).",
+      "params": [
+        {
+          "name": "payload",
+          "schema": {
+            "$ref": "#/components/schemas/ProviderAuthChangedPayload"
           }
         }
       ]

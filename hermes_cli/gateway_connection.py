@@ -252,6 +252,7 @@ class GatewayConnection:
         self._connect = connect
         self.events: queue.Queue = queue.Queue()
         self.states: dict[str, SessionState] = {}
+        self.provider_auth_listeners: list = []
         self.client = None
         # (client, epoch) of the open socket, swapped as one: a caller never pairs a socket with
         # another life's epoch (``call_tagged``).
@@ -434,6 +435,15 @@ class GatewayConnection:
                 continue
             if await self._decline_window_request(client, frame):
                 continue
+            if isinstance(params, dict) and params.get("type") == "provider.auth.changed":
+                payload = params.get("payload")
+                if isinstance(payload, dict):
+                    for listener in list(self.provider_auth_listeners):
+                        try:
+                            listener(payload)
+                        except Exception:
+                            logger.debug("provider auth listener failed", exc_info=True)
+                continue
             if isinstance(params, dict):
                 sid = params.get("session_id")
                 if sid in self.states:
@@ -552,6 +562,8 @@ class GatewayConnection:
         client, epoch = live
         if method in ("prompt.submit", "prompt.replace_queued") and not params.get("finite"):
             params = {**cli_reply_surface(client), **params}  # Explicit voice delegation wins.
+            if getattr(client, "observe_computer_supported", False) is not True:
+                params.pop("observe_computer", None)  # older or remote owner: remain manual
         return asyncio.run_coroutine_threadsafe(client.rpc(method, _timeout=budget, **params), loop), epoch
 
     def call_until(self, method, wake, **params):

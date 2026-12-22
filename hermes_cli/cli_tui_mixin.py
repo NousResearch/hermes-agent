@@ -1453,13 +1453,13 @@ class CLITuiMixin:
     def _tui_submit_buffer(self, event, buf):
         """Submit the composer: inline commands, busy routing or ``_pending_input``."""
         from cli import _looks_like_slash_command
-        text = buf.text.strip()
+        from hermes_cli.cli_loops_mixin import SubmittedPrompt
+        text = SubmittedPrompt(buf.text.strip())
         has_images = bool(self._attached_images)
         if not (text or has_images):
             return
         if self._tui_enter_inline_command(event, text, has_images):
             return
-        # Snapshot and clear attached images; bundle text + images as a tuple when present.
         images = list(self._attached_images)
         self._attached_images.clear()
         event.app.invalidate()
@@ -1482,12 +1482,10 @@ class CLITuiMixin:
         return enter_inline_command(self, event, text, has_images)
 
     def _tui_enter_while_busy(self, text: str, images: list, payload, mode: str | None = None) -> None:
-        """Route a submission typed while the agent runs, per ``busy_input_mode``.
-
-        steer → agent.steer(text) mid-run (images can't ride along; a missing/rejecting steer() falls back
-        to queue). interrupt → agent.redirect() when supported, else the legacy interrupt queue. queue →
-        next turn: text-only on the gateway's session is a ``/queue`` FIFO admission (#134889 N5)."""
+        """Route busy input per ``busy_input_mode``: steer (provably undelivered falls back to queue;
+        consumed/unconfirmed never re-queue), interrupt (redirect or interrupt queue), or queue (#134889 N5)."""
         from cli import CLI_CONFIG, _ACCENT, _DIM, _RST, _cprint, _hermes_home
+        from hermes_cli.gateway_agent import CONSUMED_CORRECTIONS
         _effective_mode = mode or self.busy_input_mode
         redirected = False
         if _effective_mode == "steer":
@@ -1501,7 +1499,7 @@ class CLITuiMixin:
                 except Exception as exc:
                     _cprint(f"  {_DIM}{t('cli.tui.steer_failed_queued', error=exc)}{_RST}")
                     accepted = False
-                if accepted == "voice_stopped":  # TUI-26: consumed as a voice stop; nothing to queue
+                if accepted in CONSUMED_CORRECTIONS:  # consumed or outcome unknown; never re-queue
                     return
                 if accepted:
                     preview = text[:80] + ("..." if len(text) > 80 else "")
@@ -1525,7 +1523,7 @@ class CLITuiMixin:
                         redirected = self.agent.redirect(text)
                 except Exception:
                     redirected = False
-            if redirected == "voice_stopped":  # TUI-26: consumed as a voice stop; nothing to queue
+            if redirected in CONSUMED_CORRECTIONS:  # consumed or outcome unknown; never re-queue
                 return
             if redirected:
                 preview = text[:80] + ("..." if len(text) > 80 else "")

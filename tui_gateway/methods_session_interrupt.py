@@ -158,8 +158,10 @@ def _queue_correction(rid, session: dict, text: str) -> dict:
     with session["history_lock"]:
         if not session.get("running"):
             return _ok(rid, {"status": "rejected", "text": text})
+        submitted_at = time.time()  # ty: ignore[unresolved-reference]  # server globals
         envelope = _enqueue_prompt(session, text, current_transport() or _stdio_transport)
         if envelope is not None:
+            envelope.setdefault("_goal_replies", []).append((submitted_at, text))
             _persist_queued_user_row(session, envelope, display_kind=None)
         session["last_active"] = time.time()
     return _ok(rid, {"status": "queued", "text": text})

@@ -516,6 +516,58 @@ function submissionMeta(message: ChatMessage): { submissionId?: string; voiceAsi
   }
 }
 
+/** The prompt row's runtime shape: its text parts, attachments, reactions and send identity. */
+function userRuntimeMessage(
+  message: ChatMessage,
+  parts: ChatMessagePart[],
+  createdAt: Date,
+  reactionMeta: { reactions?: ChatMessage['reactions']; rowId?: ChatMessage['rowId'] },
+  timelineMeta: { timelineTimestamp?: number }
+): ThreadMessage {
+  return {
+    id: message.id,
+    role: 'user',
+    content: parts.filter((part): part is Extract<ChatMessagePart, { type: 'text' }> => part.type === 'text'),
+    attachments: [],
+    createdAt,
+    metadata: {
+      custom: {
+        attachmentRefs: message.attachmentRefs ?? [],
+        ...reactionMeta,
+        ...timelineMeta,
+        ...submissionMeta(message),
+        ...(message.replyTo ? { replyTo: message.replyTo } : {})
+      }
+    }
+  } as ThreadMessage
+}
+
+/** The system row's runtime shape: its text plus the notice flags that ride custom. */
+function systemRuntimeMessage(
+  message: ChatMessage,
+  parts: ChatMessagePart[],
+  createdAt: Date,
+  timelineMeta: { timelineTimestamp?: number }
+): ThreadMessage {
+  return {
+    id: message.id,
+    role: 'system',
+    content: [textPart(partsText(parts))],
+    createdAt,
+    metadata: {
+      custom: {
+        ...timelineMeta,
+        ...(message.asyncResult ? { asyncResult: message.asyncResult } : {}),
+        ...(message.asyncResultKind ? { asyncResultKind: message.asyncResultKind } : {}),
+        ...(message.scheduledReport ? { scheduledReport: message.scheduledReport } : {}),
+        ...pluginCardMeta(message),
+        ...contentRefusedMeta(message),
+        ...failedTurnRetryMeta(message)
+      }
+    }
+  } as ThreadMessage
+}
+
 export function toRuntimeMessage(message: ChatMessage): ThreadMessage {
   const role =
     message.role === 'user' || message.role === 'assistant' || message.role === 'system' ? message.role : 'assistant'
@@ -540,40 +592,11 @@ export function toRuntimeMessage(message: ChatMessage): ThreadMessage {
       : {}
 
   if (role === 'user') {
-    return {
-      id: message.id,
-      role,
-      content: parts.filter((part): part is Extract<ChatMessagePart, { type: 'text' }> => part.type === 'text'),
-      attachments: [],
-      createdAt,
-      metadata: {
-        custom: {
-          attachmentRefs: message.attachmentRefs ?? [],
-          ...reactionMeta,
-          ...timelineMeta,
-          ...submissionMeta(message)
-        }
-      }
-    } as ThreadMessage
+    return userRuntimeMessage(message, parts, createdAt, reactionMeta, timelineMeta)
   }
 
   if (role === 'system') {
-    return {
-      id: message.id,
-      role,
-      content: [textPart(partsText(parts))],
-      createdAt,
-      metadata: {
-        custom: {
-          ...timelineMeta,
-          ...(message.asyncResult ? { asyncResult: message.asyncResult } : {}),
-          ...(message.asyncResultKind ? { asyncResultKind: message.asyncResultKind } : {}),
-          ...pluginCardMeta(message),
-          ...contentRefusedMeta(message),
-          ...failedTurnRetryMeta(message)
-        }
-      }
-    } as ThreadMessage
+    return systemRuntimeMessage(message, parts, createdAt, timelineMeta)
   }
 
   return {
@@ -687,7 +710,16 @@ export function coalesceToolOnlyAssistants(messages: ChatMessage[], cache: ToolM
   for (const message of messages) {
     const prev = out.at(-1)
 
-    if (prev && prev.role === 'assistant' && !prev.pending && !prev.hidden && isToolOnlyAssistant(message)) {
+    // A bubble that starts another turn (afterHiddenPrompt) keeps its own row: merged, its calls
+    // read as the earlier reply's and folded under that reply's "Worked for" line.
+    if (
+      prev &&
+      prev.role === 'assistant' &&
+      !prev.pending &&
+      !prev.hidden &&
+      !message.afterHiddenPrompt &&
+      isToolOnlyAssistant(message)
+    ) {
       const cached = cache.get(message)
 
       const merged =

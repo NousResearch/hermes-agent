@@ -8,6 +8,16 @@ approval:
   prompt_smart_deny: "      Choix [o/R] : "
   smart_deny_once_inputs: "o,once,fois"
   smart_deny_deny_inputs: "d,deny,r,refuser"
+  why:
+    manual: "Demandé parce que les approbations sont en mode Manuel et qu'aucune approbation enregistrée pour cette conversation ou ce profil ne couvre cela. Une approbation de session ne couvre que la conversation où elle a été donnée."
+    smart_escalated: "Demandé parce que la revue intelligente n'a pas pu l'approuver seule et qu'aucune approbation enregistrée pour cette conversation ou ce profil ne la couvre. Une approbation de session ne couvre que la conversation où elle a été donnée."
+    smart_denied: "Demandé parce que la revue intelligente l'a jugé risqué ; seule une réponse ponctuelle est proposée."
+    one_run: "Demandé parce que ce type de commande est approuvé une exécution à la fois ; les approbations enregistrées ne la couvrent jamais."
+    partial: "Une approbation enregistrée couvre déjà {covered}, mais pas {pending}."
+    near_rule: "La règle enregistrée `{rule}` de ce profil ne correspond pas exactement à cette commande."
+    chained: "La règle enregistrée `{rule}` de ce profil ne peut pas correspondre : les règles de commande enregistrées ne s'appliquent jamais aux commandes reliées par des opérateurs shell."
+    scope_session: "approbation de session, ce chat uniquement"
+    scope_permanent: "approbation Toujours, ce profil"
   timeout: "      ⏱ Aucune réponse en {waited} — la commande n'a pas été exécutée. Redemandez pour réessayer, ou augmentez la limite : hermes config set approvals.timeout {suggested}"
   allowed_once: "      ✓ Autorisé une fois"
   allowed_session: "      ✓ Autorisé pour cette session"
@@ -29,6 +39,7 @@ approval:
     notify_failed: "La demande d'approbation n'a pas pu être transmise — la {noun} n'a pas été exécutée."
     cancelled: "La demande d'approbation a été retirée ou ne vous est jamais parvenue — la {noun} n'a pas été exécutée."
     blocked: "Cette {noun} n'est pas autorisée dans une session sans supervision — elle n'a pas été exécutée."
+    preapproved: "Ce chat n’exécute que les actions préapprouvées — {noun} a été ignoré."
     default: "Cette {noun} n'a pas été exécutée."
   noun:
     command: "commande"
@@ -519,6 +530,8 @@ gateway:
     state_yes: "Oui ⚡"
     state_no: "Non"
     queued: "**Suivis en file :** {count}"
+    network_wait: "**Attente réseau enregistrée :** {since} ; échéance initiale : {deadline}."
+    network_wait_interrupted: "**Tour non résolu :** attente réseau enregistrée à {since}."
     platforms: "**Plateformes connectées :** {platforms}"
   discard:
     nothing: "Rien à ignorer : ce chat n'a aucun tour perdu lors d'un redémarrage."
@@ -676,6 +689,8 @@ gateway:
     no_data: "Aucune donnée d'utilisation disponible pour cette session."
     unknown_subcommand: "Sous-commande /usage inconnue : `{args}`. Essayez `/usage` ou `/usage reset [--force]`."
     reset_wrong_provider: "Les réinitialisations de limite en réserve ne sont disponibles qu'avec le fournisseur openai-codex. Changez d'abord avec `/model`."
+    private_only: "🔒 L'utilisation du compte (forfait, dépenses et réinitialisations) n'est affichée qu'au propriétaire dans une conversation privée. Envoyez-moi {command} en message direct pour la voir."
+    account_unknown: "📈 Utilisation du compte : inconnue ({provider} n'a indiqué ni forfait, ni dépenses, ni réinitialisations)."
   credits:
     not_logged_in: "Non connecté à Nous Portal. Connecte-toi pour voir ton solde de crédits et recharger."
   verbose:
@@ -757,6 +772,9 @@ gateway:
     deadline: "Sans réponse de votre part dans {window}, elle ne sera PAS exécutée."
     not_requester: "Seul {requester} peut répondre à cette demande d'approbation."
     not_requester_admins_only: "Seul un administrateur ou un approbateur listé peut répondre à cette demande d'approbation."
+    audience_requester: "Peuvent répondre : {requester}, un approbateur listé ou un administrateur."
+    audience_listed: "Peuvent répondre : un approbateur listé ou un administrateur."
+    audience_reviewer: "Peuvent approuver : un approbateur listé ou un administrateur. Tout le monde ici peut refuser."
     text_choice_once: "Répondez `{prefix}approve` pour l'exécuter une fois"
     text_choice_session: "`{prefix}approve session` pour autoriser ce motif jusqu'à la fin de cette session"
     text_choice_always: "`{prefix}approve always` pour l'autoriser définitivement"
@@ -2747,6 +2765,7 @@ cli:
     failed: "Échec de l'orientation : {error}"
     queued: "⏩ Consigne mise en file — transmise après le prochain appel d'outil : {preview}"
     rejected_empty: "Consigne refusée (contenu vide)."
+    unconfirmed: "La livraison de la correction n'a pas pu être confirmée ; elle n'a pas été renvoyée pour éviter les doublons. Appuyez sur Flèche haut pour rappeler votre texte si besoin."
     no_agent_queued: "Aucun agent en cours ; mis en file pour le prochain tour : {preview}"
   title:
     session_id: "ID de session : {session_id}"

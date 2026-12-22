@@ -1,3 +1,4 @@
+from argparse import Namespace
 from io import StringIO
 from unittest.mock import patch
 
@@ -500,6 +501,9 @@ def _make_url_bundle_fetcher(name="", awaiting_name=True, url="https://example.c
     URL-sourced skill whose name hasn't been auto-resolved."""
 
     class _UrlSource:
+        def source_id(self):
+            return "url"
+
         def inspect(self, identifier):
             return type("Meta", (), {
                 "extra": {"url": url, "awaiting_name": awaiting_name},
@@ -549,13 +553,171 @@ def _install_mocks(monkeypatch, tmp_path, source_factory, category_hint=""):
     )
     monkeypatch.setattr(
         guard, "scan_skill",
-        lambda skill_path, source="community": guard.ScanResult(
+        lambda skill_path, source="community", *, trust_level=None: guard.ScanResult(
             skill_name="pending", source=source, trust_level="community", verdict="safe",
         ),
     )
     monkeypatch.setattr(guard, "format_scan_report", lambda result: "scan ok")
     monkeypatch.setattr(guard, "should_allow_install", lambda result, force=False: (True, "ok"))
     return install_calls
+
+
+@pytest.mark.platforms("linux", "macos")
+@pytest.mark.parametrize("command", ["audit", "publish"])
+def test_scan_distinguishes_controls_from_literal_escapes(monkeypatch, tmp_path, hub_env, command):
+    from hermes_cli import skills_hub as cli
+    from tools import skills_hub as hub
+
+    root = tmp_path / "skills" / "demo"
+    root.mkdir(parents=True)
+    (root / "SKILL.md").write_text("---\nname: demo\ndescription: Hello\n---\n", encoding="utf-8")
+    for suffix in ("\n", r"\n", "\t", r"\t", "\x07", r"\x07"):
+        (root / f"a{suffix}b.py").write_text("eval('1 + 1')\n", encoding="utf-8")
+    monkeypatch.setattr(hub, "HubLockFile", lambda: _DummyLockFile([
+        {"name": "demo", "install_path": "demo", "source": "github"},
+    ]))
+    sink = StringIO()
+    console = Console(file=sink, width=240, color_system=None)
+    if command == "audit":
+        cli.do_audit(console=console)
+    else:
+        cli.do_publish(str(root), target="clawhub", console=console)
+    for suffix in (r"\n", r"\\n", r"\t", r"\\t", r"\x07", r"\\x07"):
+        assert sink.getvalue().count(f"a{suffix}b.py:1") == 1
+
+
+@pytest.mark.parametrize("value", ["demo:[red]:rocket:", "demo:[red]🚀", r"file\[1].py"])
+def test_install_confirmation_keeps_literal_values(monkeypatch, value):
+    from hermes_cli import skills_hub as hub
+    from tools.skills_hub_models import SkillBundle
+
+    bundle = SkillBundle(value, {}, "official", "official/demo", "trusted", {"upstream_repo": f"owner/{value}"})
+    monkeypatch.setattr(hub, "_confirm", lambda: False)
+    sink = StringIO()
+    hub._confirm_install(Console(file=sink, width=200, color_system=None), bundle, "", True)
+    expected = value.replace("\\", "\\\\")
+    assert f"https://github.com/owner/{expected} " in sink.getvalue()
+    assert f"/skills/{expected}/" in sink.getvalue()
+    assert f"Install '{expected}'?" in sink.getvalue()
+
+
+@given(st.sampled_from(["/data/notes:one", "C:/home", "/home"]), _fields)
+@example("/data/notes:one", "q::rocket:z")
+@example("/data/notes:one", "q:🚀z")
+def test_install_composed_path(home, category):
+    from hermes_cli import skills_hub as hub
+    from tools.skills_hub_models import SkillBundle
+
+    expected = "".join(c if c.isprintable() and c != "\\" else repr(c)[1:-1] for c in category)
+    bundle = SkillBundle("demo", {}, "official", "official/demo", "trusted")
+    sink = StringIO()
+    console = Console(file=sink, width=200 + 2 * len(expected), color_system=None)
+    with patch.object(hub, "display_hermes_home", return_value=home), patch.object(hub, "_confirm", return_value=False):
+        hub._confirm_install(console, bundle, category, True)
+    assert f"Files will be at: {home}/skills/{expected + '/' if category else ''}demo/" in sink.getvalue()
+
+
+@pytest.mark.parametrize("query, official", [("demo", False), ("other", False), ("demo", True)])
+def test_short_name_resolution_shows_literal_identifiers(monkeypatch, query, official):
+    from hermes_cli import skills_hub as hub
+
+    identifier = "owner/repo/[one:rocket:]/demo"
+    name = "[bold]demo[/bold]" if query == "other" else "demo"
+    matches = [_meta(name, identifier, "official" if official else "github")]
+    if official:
+        matches.append(_meta("demo", "other/demo"))
+    _stub_search(monkeypatch, matches)
+    console, sink = _sink_console()
+    assert hub._resolve_short_name(query, [], console) == (identifier if query == "demo" else "")
+    assert identifier in sink.getvalue()
+    if query == "other":
+        assert name in sink.getvalue()
+
+
+def test_ambiguous_install_keeps_shortcodes_in_table(monkeypatch, hub_env):
+    from hermes_cli import skills_hub as hub
+    from tools import skills_hub_search
+    from tools.skills_hub_models import SkillMeta
+    from tools.skills_hub_official import OptionalSkillSource
+
+    identifiers = ("a/:rocket:", "b/q::rocket:z", "owner/repo/[one:rocket:]/demo", "owner/repo/[two]/demo")
+    matches = [SkillMeta("demo", "d", "github", key, "community") for key in identifiers]
+    monkeypatch.setattr(hub, "_sources", lambda: [OptionalSkillSource()])
+    monkeypatch.setattr(skills_hub_search, "unified_search", lambda *a, **kw: matches)
+    sink = StringIO()
+    console = Console(file=sink, width=160, color_system=None, emoji=True)
+    hub.do_install("demo", console=console)
+    assert "Multiple skills" in sink.getvalue()
+    assert all(match.identifier in sink.getvalue() for match in matches)
+    console.print(":rocket:")
+    assert sink.getvalue().endswith("🚀\n")
+
+
+def test_install_preserves_backslash_before_closing_tag(monkeypatch):
+    from hermes_cli import skills_hub as hub
+    from tools.skills_hub_models import SkillBundle
+
+    bundle = SkillBundle("demo", {}, "official", "official/demo", "trusted", {"upstream_repo": "owner/demo\\"})
+    monkeypatch.setattr(hub, "_confirm", lambda: False)
+    sink = StringIO()
+    hub._confirm_install(Console(file=sink, width=240, color_system=None), bundle, "", True)
+    assert r"https://github.com/owner/demo\\ (live default branch)" in sink.getvalue()
+
+
+def test_do_install_prints_scan_report_as_plain_text(monkeypatch, tmp_path, hub_env):
+    import tools.skills_guard as guard
+
+    installs = _install_mocks(monkeypatch, tmp_path, _make_url_bundle_fetcher())
+    report = 'finding matched "[/private/repo/skills/example]:rocket:"'
+    monkeypatch.setattr(guard, "format_scan_report", lambda result: report)
+
+    sink = StringIO()
+    console = Console(file=sink, force_terminal=False, color_system=None)
+
+    do_install(
+        "https://example.com/SKILL.md",
+        console=console,
+        skip_confirm=True,
+        name_override="example",
+    )
+
+    assert installs == [{"name": "example", "category": ""}]
+    assert report in sink.getvalue()
+
+
+@pytest.mark.parametrize("command", ["audit", "publish"])
+def test_scan_findings_render_literally(monkeypatch, tmp_path, hub_env, command):
+    import hermes_cli.skills_hub as cli_hub
+    import tools.skills_guard as guard
+    import tools.skills_hub as hub
+
+    skill_path = tmp_path / "skills" / "example"
+    skill_path.mkdir(parents=True)
+    (skill_path / "SKILL.md").write_text(
+        "---\nname: example\ndescription: Test skill\n---\n", encoding="utf-8"
+    )
+    match = '[/private/repo/skills/example]:rocket: [bold]literal[/bold]'
+    result = guard.ScanResult(
+        skill_name="example", source="self", trust_level="community", verdict="dangerous",
+        findings=[guard.Finding("test", "critical", "execution", "[job:rocket:].py", 4, match, "test finding")],
+    )
+    monkeypatch.setattr(guard, "scan_skill", lambda *args, **kwargs: result)
+    monkeypatch.setattr(hub, "HubLockFile", lambda: _DummyLockFile([
+        {"name": "example", "install_path": "example", "source": "github"},
+    ]))
+    sink = StringIO()
+    console = Console(file=sink, force_terminal=False, color_system=None, width=200)
+
+    if command == "audit":
+        cli_hub.do_audit(console=console)
+    else:
+        cli_hub.do_publish(str(skill_path), console=console)
+
+    output = sink.getvalue()
+    assert match in output and "[job:rocket:].py" in output
+    assert "Decision: BLOCKED" in output
+    if command == "publish":
+        assert "Cannot publish a skill with DANGEROUS verdict." in output
 
 
 
@@ -723,6 +885,20 @@ def _stale_env(monkeypatch):
     sink = StringIO()
     console = Console(file=sink, force_terminal=False, color_system=None)
     return console, sink
+
+
+@pytest.mark.parametrize("failure", ["stale_index", "fetch_failed"])
+@pytest.mark.parametrize("name, shown", [("[one]:rocket:\\", r"[one]:rocket:\\"), ("demo", "demo")])
+def test_fetch_failure_keeps_the_resolved_identifier(failure, name, shown):
+    from hermes_cli.skills_hub import _print_fetch_failure
+
+    sink = StringIO()
+    console = Console(file=sink, width=200, color_system=None)
+    meta = object() if failure == "stale_index" else None
+    assert _print_fetch_failure(console, [], f"owner/repo/[one]/{name}", meta=meta) == failure
+    assert f"'owner/repo/[one]/{shown}'" in sink.getvalue()
+    if failure == "fetch_failed":
+        assert f"hermes skills search {shown} and check" in sink.getvalue()
 
 
 def test_do_install_stale_index_names_the_problem(monkeypatch):
@@ -967,6 +1143,55 @@ def test_inspect_literal_values(monkeypatch, tag):
     assert r"[dim]:rocket:[/dim]\t\x07" in sink.getvalue()
 
 
+@pytest.mark.parametrize("name, displayed", [
+    ("on", "True"), ("123", "123"), ("2025-01-02", "2025-01-02"),
+    (r'"[dim]:rocket:[/dim]\n\t\r\x1b"', r"[dim]:rocket:[/dim]\n\t\r\x1b"),
+])
+def test_publish_yaml_scalar(tmp_path, name, displayed):
+    from hermes_cli import skills_hub as hub
+
+    (tmp_path / "SKILL.md").write_text(f"---\nname: {name}\ndescription: Hello\n---\nBody\n", encoding="utf-8")
+    sink = StringIO()
+    hub.do_publish(str(tmp_path), target="clawhub", console=Console(file=sink, width=140, color_system=None))
+    assert f"Scanning '{displayed}' before publish" in sink.getvalue()
+
+
+@pytest.mark.parametrize("width", [80, 160])
+def test_scan_output_styles_and_literal_values(monkeypatch, tmp_path, width):
+    from hermes_cli import plugins_cmd, plugins_cmd_install, skills_hub as hub
+    from tools import skills_guard as guard
+    from tools.skills_hub_models import SkillBundle, SkillMeta
+
+    console = Console(file=StringIO(), record=True, force_terminal=True, color_system="standard", width=width)
+    body = "---\nname: demo\ndescription: Hello\n---\nHello world"
+    meta = SkillMeta("demo", "Demo", "official", "owner/demo", "trusted")
+    bundle = SkillBundle("demo", {"SKILL.md": body}, "official", meta.identifier, "trusted")
+    monkeypatch.setattr(hub, "_confirm", lambda: False)
+    hub._confirm_install(console, bundle, "notes", True)
+    assert "\x1b[1;96mThis is an official optional skill" in console.export_text(styles=True)
+
+    skill = tmp_path / "demo"
+    skill.mkdir()
+    (skill / "SKILL.md").write_text(body, encoding="utf-8")
+    hub.do_publish(str(skill), target="clawhub", console=console)
+    assert "\x1b[1mScanning " in console.export_text(styles=True, clear=False)
+    assert "Scanning 'demo' before publish..." in console.export_text()
+
+    report = guard.ScanResult("demo", "github", "community", "caution", findings=[
+        guard.Finding("x", "medium", "execution", "[demo:rocket:].py", 3, "run()", "test")])
+    provenance = dict(fresh=True, scanner_version="1.0", bundle_hash="abc123",
+                      source_url="https://example.com/SKILL.md", scanned_at="2026-01-02T03:04:05Z", rules=[])
+    monkeypatch.setattr(guard, "scan_skill_cached", lambda *a, **kw: (report, provenance))
+    hub._scan_quarantined(console, tmp_path, bundle, meta, meta.identifier)
+    assert "\x1b[2mScan provenance: fresh" in console.export_text(styles=True, clear=False)
+    assert "[demo:rocket:].py:3" in console.export_text()
+
+    monkeypatch.setattr(plugins_cmd, "_is_tty", lambda: False)
+    assert not plugins_cmd_install.interactive_scan_decision(console, "Install")(report)
+    assert "\x1b[33m⚠" in console.export_text(styles=True, clear=False)
+    assert "[demo:rocket:].py:3" in console.export_text()
+
+
 def test_inspect_normalizes_only_crlf_for_display(monkeypatch):
     from hermes_cli import skills_hub as hub
     from tools.skills_hub_models import SkillBundle, SkillMeta
@@ -1017,3 +1242,131 @@ def test_inspect_styles_label_and_trust(monkeypatch, width):
     assert "SKILL.md (first 50 lines)" in plain and "Hello world" in plain
     assert "\x1b[1mTrust:\x1b[0m" in styled
     assert "\x1b[32mofficial\x1b[0m" in styled
+
+
+def test_install_keeps_a_skill_the_hub_does_not_own(hub_env, monkeypatch, tmp_path):
+    """The lock-file check sees only hub installs; an edited copy of a formerly bundled skill
+    (now an official optional one) sits at the install path with no lock entry. Installing
+    over it without --force must leave it intact; --force still replaces it."""
+    import hermes_cli.skills_hub as cli_hub
+    from tools.skills_hub import HubLockFile
+    from tools.skills_hub_official import OptionalSkillSource
+
+    official = tmp_path / "optional-skills" / "notes" / "note-taker"
+    official.mkdir(parents=True)
+    (official / "SKILL.md").write_text(
+        "---\nname: note-taker\ndescription: Take notes.\n---\n# upstream\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_OPTIONAL_SKILLS", str(tmp_path / "optional-skills"))
+    monkeypatch.setattr(cli_hub, "_sources", lambda: [OptionalSkillSource()])
+    mine = tmp_path / "skills" / "notes" / "note-taker"
+    (mine / "references").mkdir(parents=True)
+    edited = "---\nname: note-taker\ndescription: My notes.\n---\n# weeks of edits\n"
+    (mine / "SKILL.md").write_text(edited, encoding="utf-8")
+    (mine / "references" / "deck.md").write_text("mine\n", encoding="utf-8")
+
+    sink = StringIO()
+    monkeypatch.setattr(cli_hub, "_console", Console(file=sink, width=300, color_system=None))
+    args = Namespace(skills_action="install", identifier="official/notes/note-taker",
+                     category="", force=False, yes=True)
+    assert cli_hub.skills_command(args) == 1
+    assert (mine / "SKILL.md").read_text(encoding="utf-8") == edited
+    assert (mine / "references" / "deck.md").read_text(encoding="utf-8") == "mine\n"
+    assert HubLockFile().get_installed("note-taker") is None
+    assert "notes/note-taker" in sink.getvalue() and "--force" in sink.getvalue()
+
+    args.force = True
+    assert cli_hub.skills_command(args) is None
+    assert "# upstream" in (mine / "SKILL.md").read_text(encoding="utf-8")
+    assert HubLockFile().get_installed("note-taker")["install_path"] == "notes/note-taker"
+
+    # Update permission follows the recorded destination, not just the name.
+    other = tmp_path / "skills" / "personal" / "note-taker"
+    other.mkdir(parents=True)
+    (other / "SKILL.md").write_text(edited, encoding="utf-8")
+    assert do_install(args.identifier, category="notes", reinstall_existing=True, skip_confirm=True) is True
+    assert do_install(args.identifier, category="personal", reinstall_existing=True, skip_confirm=True) is False
+    assert (other / "SKILL.md").read_text(encoding="utf-8") == edited
+
+
+def _browse_notes(monkeypatch, name):
+    from hermes_cli import skills_hub as hub
+    from tools import skills_hub_search, skills_hub_sources
+
+    source = skills_hub_sources.BrowseShSource()
+    monkeypatch.setattr(hub, "_sources", lambda: [source])
+    monkeypatch.setattr(skills_hub_search, "create_source_router", lambda auth: [source])
+    monkeypatch.setattr(source, "_fetch_catalog", lambda: [{"slug": "notes", "name": name}])
+    monkeypatch.setattr(source, "_resolve_skill_md_url", lambda *_: "https://example.org/notes")
+    monkeypatch.setattr(skills_hub_sources, "_get_text", lambda _: "# Notes version one")
+    return Namespace(skills_action="install", identifier="browse-sh/notes", category="notes", force=False, yes=True)
+
+
+def _unmanaged_notes(hub_env, monkeypatch, name):
+    args = _browse_notes(monkeypatch, name)
+    mine = hub_env.parent / name
+    mine.mkdir(parents=True)
+    (mine / "SKILL.md").write_text("My notes")
+    return args.identifier
+
+
+def _install_error(query, surface):
+    if surface == "connector":
+        from tools.connectors.catalog import HostInstaller
+
+        with pytest.raises(RuntimeError) as exc:
+            HostInstaller().install_skill(query, force=False)
+        return str(exc.value)
+
+    from tui_gateway import server
+
+    reply = server._methods["skills.manage"](1, {"action": "install", "query": query})
+    return reply["error"]["message"]
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("surface", ["connector", "tui"])
+def test_install_refusal_quotes_control_characters(hub_env, monkeypatch, surface):
+    query = _unmanaged_notes(hub_env, monkeypatch, "[draft]daily\nnotes\there")
+    message = _install_error(query, surface)
+    assert "Hub does not manage" in message
+    assert r"[draft]daily\nnotes\there" in message
+    assert "--force" in message
+
+
+@pytest.mark.parametrize("surface", ["connector", "tui"])
+def test_install_refusal_keeps_long_path(hub_env, monkeypatch, surface):
+    name = "some" + "-more" * 22 + "-notes"
+    query = _unmanaged_notes(hub_env, monkeypatch, name)
+    message = _install_error(query, surface)
+    assert "Hub does not manage" in message
+    assert repr(name) in message
+    assert "--force" in message
+
+
+def test_install_resolves_catalog_name_once(hub_env, monkeypatch):
+    from hermes_cli import skills_hub as hub
+    from tools.skills_hub import HubLockFile
+
+    args = _browse_notes(monkeypatch, "./ note-taker")
+    mine = hub_env.parent / "notes" / "note-taker"
+    (mine / "references").mkdir(parents=True)
+    (mine / "SKILL.md").write_text("My notes")
+    (mine / "references" / "mine.md").write_text("Keep me")
+    assert hub.skills_command(args) == 1
+    assert (mine / "SKILL.md").read_text() == "My notes"
+    assert (mine / "references" / "mine.md").read_text() == "Keep me"
+    assert HubLockFile().get_installed("note-taker") is None
+
+
+def test_update_uses_recorded_directory_name(hub_env, monkeypatch):
+    from hermes_cli import skills_hub as hub
+    from tools import skills_hub_sources
+    from tools.skills_hub import HubLockFile
+
+    args = _browse_notes(monkeypatch, "note-taker ")
+    assert hub.skills_command(args) is None
+    entry = HubLockFile().get_installed("note-taker")
+    assert entry and entry["install_path"] == "notes/note-taker"
+    monkeypatch.setattr(skills_hub_sources, "_get_text", lambda _: "# Notes version two")
+    assert hub.skills_command(Namespace(skills_action="update", name="note-taker", force=False)) is None
+    assert (hub_env.parent / "notes/note-taker/SKILL.md").read_text() == "# Notes version two"

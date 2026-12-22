@@ -8,6 +8,16 @@ approval:
   prompt_smart_deny: "      Keuse [o/D]: "
   smart_deny_once_inputs: "o,once,e,eenmalig"
   smart_deny_deny_inputs: "d,deny,w,weier"
+  why:
+    manual: "Gevra omdat goedkeurings op Handmatig gestel is en geen gestoorde goedkeuring vir hierdie klets of profiel dit dek nie. 'n Sessiegoedkeuring geld net vir die klets waarin dit gegee is."
+    smart_escalated: "Gevra omdat slim hersiening dit nie self kon goedkeur nie en geen gestoorde goedkeuring vir hierdie klets of profiel dit dek nie. 'n Sessiegoedkeuring geld net vir die klets waarin dit gegee is."
+    smart_denied: "Gevra omdat slim hersiening dit as riskant beoordeel het, dus word net 'n eenmalige antwoord aangebied."
+    one_run: "Gevra omdat hierdie soort opdrag een uitvoering op 'n slag goedgekeur word, dus dek gestoorde goedkeurings dit nooit nie."
+    partial: "'n Gestoorde goedkeuring dek reeds {covered}, maar nie {pending} nie."
+    near_rule: "Hierdie profiel se gestoorde reël `{rule}` pas nie by hierdie presiese opdrag nie."
+    chained: "Hierdie profiel se gestoorde reël `{rule}` kan dit nie pas nie: gestoorde opdragreëls geld nooit vir opdragte wat met dop-operateurs saamgevoeg is nie."
+    scope_session: "sessie-goedkeuring, slegs hierdie klets"
+    scope_permanent: "Altyd-goedkeuring, hierdie profiel"
   timeout: "      ⏱ Geen antwoord binne {waited} — die opdrag is nie uitgevoer nie. Vra weer om te herprobeer, of verhoog die limiet: hermes config set approvals.timeout {suggested}"
   allowed_once: "      ✓ Eenmalig toegelaat"
   allowed_session: "      ✓ Vir hierdie sessie toegelaat"
@@ -29,6 +39,7 @@ approval:
     notify_failed: "Die goedkeuringsversoek kon nie afgelewer word nie — die {noun} is nie uitgevoer nie."
     cancelled: "Die goedkeuringsprompt is teruggetrek of het jou nooit bereik nie — die {noun} is nie uitgevoer nie."
     blocked: "Hierdie {noun} word nie in 'n onbewaakte sessie toegelaat nie — dit is nie uitgevoer nie."
+    preapproved: "Hierdie klets voer net vooraf goedgekeurde aksies uit — die {noun} is oorgeslaan."
     default: "Hierdie {noun} is nie uitgevoer nie."
   noun:
     command: "opdrag"
@@ -479,6 +490,8 @@ gateway:
     state_yes: "Ja ⚡"
     state_no: "Nee"
     queued: "**Opgehoopte opvolge:** {count}"
+    network_wait: "**Netwerkwag aangeteken:** {since}; oorspronklike limiet {deadline}."
+    network_wait_interrupted: "**Onopgeloste beurt:** netwerkwag om {since} aangeteken."
     platforms: "**Verbinde Platforms:** {platforms}"
   discard:
     nothing: "Niks om weg te gooi nie: hierdie klets het geen beurt wat in 'n herbegin verlore is nie."
@@ -589,6 +602,8 @@ gateway:
     no_data: "Geen gebruiksdata beskikbaar vir hierdie sessie nie."
     unknown_subcommand: "Onbekende /usage subopdrag: `{args}`. Probeer `/usage` of `/usage reset [--force]`."
     reset_wrong_provider: "Gebankte gebruikslimiet-terugstellings is slegs beskikbaar op die openai-codex verskaffer. Skakel eers oor met `/model`."
+    private_only: "🔒 Rekeninggebruik (plan, besteding en terugstellings) word slegs aan die eienaar in 'n privaat klets gewys. Stuur {command} aan my in 'n direkte boodskap om dit te sien."
+    account_unknown: "📈 Rekeninggebruik: onbekend ({provider} het nie plan, besteding of terugsteltye gerapporteer nie)."
   credits:
     not_logged_in: "Nie by Nous Portal aangemeld nie. Meld aan om jou kredietsaldo te sien en op te laai."
   verbose:
@@ -664,6 +679,9 @@ gateway:
     deadline: "As jy nie binne {window} antwoord nie, sal dit NIE uitgevoer word nie."
     not_requester: "Slegs {requester} kan hierdie goedkeuring beantwoord."
     not_requester_admins_only: "Slegs 'n admin of 'n gelyste goedkeurder kan hierdie goedkeuring beantwoord."
+    audience_requester: "Wie kan antwoord: {requester}, 'n gelyste goedkeurder of 'n admin."
+    audience_listed: "Wie kan antwoord: 'n gelyste goedkeurder of 'n admin."
+    audience_reviewer: "Wie kan goedkeur: 'n gelyste goedkeurder of 'n admin. Enigiemand hier kan weier."
     text_choice_once: "Antwoord `{prefix}approve` om dit eenmalig uit te voer"
     text_choice_session: "`{prefix}approve session` om hierdie patroon vir die res van hierdie sessie toe te laat"
     text_choice_always: "`{prefix}approve always` om dit permanent toe te laat"
@@ -2486,6 +2504,7 @@ cli:
     failed: "Stuur het misluk: {error}"
     queued: "⏩ Stuur in tou geplaas — kom na die volgende gereedskapsoproep aan: {preview}"
     rejected_empty: "Stuur verwerp (leë inhoud)."
+    unconfirmed: "Aflewering van die regstelling kon nie bevestig word nie; nie weer gestuur om duplikate te vermy nie. Druk Op om jou teks terug te roep indien nodig."
     no_agent_queued: "Geen agent loop nie; as volgende beurt in tou geplaas: {preview}"
   title:
     session_id: "Sessie-ID: {session_id}"

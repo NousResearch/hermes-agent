@@ -8,12 +8,24 @@ import contextvars
 import logging
 import queue
 import threading
+import time
 from contextlib import suppress
 
 logger = logging.getLogger(__name__)
 
 # A parked worker exits after this long without work, so a burst's threads do not outlive it by much.
 _IDLE_TIMEOUT_S = 60.0
+
+
+def drain_workers(workers, drain_timeout: float) -> int:
+    """Share one shutdown deadline across all pools; count workers still using session state."""
+    deadline = time.monotonic() + max(float(drain_timeout or 0.0), 0.0)
+    for worker in workers:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        worker.join(remaining)
+    return sum(1 for worker in workers if worker.is_alive())
 
 
 def _on_event_loop() -> bool:

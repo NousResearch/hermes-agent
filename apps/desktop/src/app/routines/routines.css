@@ -22,10 +22,20 @@
   padding-block: var(--portal-page-top) var(--portal-page-end-space);
 }
 
+
 /* A routine's detail opens with its breadcrumb, which sits inside the page top band: the stage
    gives that band back so the H1 lands at the same y as the list's (HADESK-387). */
 .routines-stage:has(.routines-detail > .portal-page-header[data-breadcrumb]) {
   padding-block-start: var(--portal-page-top-breadcrumb);
+}
+
+/* Compact Routines (list and detail) opens under the overlay's 48px navigation row: the row owns
+   the top band, including detail pages carrying a breadcrumb. */
+@media (max-width: 639.98px) {
+  .routines-stage,
+  .routines-stage:has(.routines-detail > .portal-page-header[data-breadcrumb]) {
+    padding-block-start: 0;
+  }
 }
 
 .routines-detail {

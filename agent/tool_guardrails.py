@@ -517,13 +517,7 @@ class ToolCallGuardrailController:
         only identical-result evidence may stop them.
         """
         if tool_name == "browser_exec":
-            # A silent script can scroll or type on every run. For scripts that print a result,
-            # even a changed URL or id can mean progress, so compare the entire response (#173680).
-            data = safe_json_loads(result) if isinstance(result, str) else None
-            if not isinstance(data, dict) or data.get("success") is not True:
-                return None
-            output = data.get("output")
-            return _sha256(result) if isinstance(output, str) and output.strip() else None
+            return _browser_replay_hash(result)
         action = args.get("action")
         if (
             self._is_idempotent(tool_name)
@@ -774,6 +768,20 @@ def _without_identifiers(value: Any) -> Any:
     if isinstance(value, list):
         return [_without_identifiers(v) for v in value]
     return value
+
+
+def _browser_replay_hash(result: Any) -> str | None:
+    """Count printed successes only. A silent script can scroll or type on every run (#173680)."""
+    # Native vision puts the same JSON in text_summary. Compare the full response:
+    # even a changed URL, id or new image at the same screenshot path can mean progress.
+    summary = result.get("text_summary") if isinstance(result, dict) and result.get("_multimodal") else result
+    data = safe_json_loads(summary) if isinstance(summary, str) else None
+    if not isinstance(data, dict) or data.get("success") is not True:
+        return None
+    output = data.get("output")
+    if not isinstance(output, str) or not output.strip():
+        return None
+    return _sha256(result if isinstance(result, str) else _canonical_json(result))
 
 
 def _replay_result_hash(result: Any) -> str:

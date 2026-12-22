@@ -209,6 +209,20 @@ When the primary model fails (429 rate limit, 5xx server error, 401/403 auth err
 
 The fallback system also covers auxiliary tasks independently — vision, compression, and title generation each have their own fallback chain configurable via the `auxiliary.*` config section.
 
+### Retry Receipts
+
+Each recovery episode in a turn gets one receipt, even when the internal retry counters reset between rounds. Three causes are tracked: invalid tool-call arguments, unknown tool names, and provider retry waits. When the episode ends, the CLI and the `status_callback` print one line, for example `↻ Retry repaired: invalid tool arguments (2 attempts, 40 chars discarded, 0 already shown)`. The turn result lists every receipt under `retry_receipts`:
+
+| Field | Meaning |
+|-------|---------|
+| `cause` | `invalid_tool_args`, `invalid_tool_name` or `provider_delay` |
+| `attempts` | Number of retries in this episode |
+| `discarded_chars` / `delivered_chars` | Visible text in thrown-away responses that never reached the user, and text that was already streamed to them. Receipts hold counts only, never the text. |
+| `waited_s` | Seconds spent in provider backoff |
+| `resolution` | `repaired` (a later attempt went through), `exhausted` (the budget ran out and the turn failed) or `stopped` (an interrupt ended the wait or turn) |
+
+A model that keeps sending tool arguments that are not a JSON object gets two recovery rounds, which is nine responses. After that the turn ends with `failure_reason: malformed_tool_call` and the receipt reads `exhausted`.
+
 ## Compression and Persistence
 
 ### When Compression Triggers

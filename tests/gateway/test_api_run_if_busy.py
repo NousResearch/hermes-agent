@@ -46,6 +46,8 @@ async def _busy_session(tmp_path, monkeypatch):
             adopted.set()
             await asyncio.to_thread(release.wait, 10)
             seen["steers"].append(agent._drain_pending_steer())
+            if seen.get("head_raises"):
+                raise RuntimeError("the head turn failed")
         result = {"final_response": "ACK_" + event.text, "messages": []}
         if agent._interrupt_requested and len(seen["texts"]) == 1:
             result = {"final_response": "", "interrupted": True, "completed": False, "messages": []}
@@ -75,7 +77,7 @@ async def _busy_session(tmp_path, monkeypatch):
         store.close_all_db_handles()
 
     return SimpleNamespace(client=client, adapter=adapter, agent=agent, release=release, seen=seen, db=db,
-                           head_id=(await head.json())["run_id"], close=close)
+                           head_id=(await head.json())["run_id"], close=close, runner=runner)
 
 
 async def _post(env, if_busy, text, extra=None, **headers):
@@ -379,4 +381,202 @@ async def test_interrupt_when_head_already_completed_in_idle_gap_never_reports_i
     finally:
         if "gate" in held:
             held.pop("gate").release()
+        await env.close()
+
+
+def _park_after_the_head_returns(monkeypatch, seam):
+    """Hold the head once its execution returned and stored its result, before it settles: at
+    the drain's settlement write, or while the turn hands its crash marker over (``executing`` is
+    still set there)."""
+    from gateway import session_ingress, session_settlement_recovery
+    module, name = {"settlement": (session_settlement_recovery, "settle_with_retry"),
+                    "marker_handover": (session_ingress, "_hand_over_turn_marker")}[seam]
+    real, returned, proceed = getattr(module, name), asyncio.Event(), asyncio.Event()
+
+    async def parked(*args, **kwargs):
+        if not returned.is_set():
+            returned.set()
+            await asyncio.wait_for(proceed.wait(), 10)
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(module, name, parked)
+    return returned, proceed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("via", ["if_busy_interrupt", "stop", "if_busy_steer"])
+@pytest.mark.parametrize("seam", ["settlement", "marker_handover"])
+async def test_a_stop_for_a_head_that_already_returned_spares_it_but_not_its_children(
+        tmp_path, monkeypatch, seam, via):
+    """A head whose execution returned (its result stored, only settlement left) has nothing to stop:
+    an if_busy=interrupt then answers 'queued' and POST /stop reports the run as it is, neither
+    interrupts the finished agent or marks its answered run stopping. A background review or plugin
+    fork it registered can outlive the turn, so the Stop still reaches that child. An if_busy=steer
+    then reaches no agent either: the run is answered 'queued' and runs as its own turn."""
+    from gateway.platforms import api_server_run_busy
+
+    env = await _busy_session(tmp_path, monkeypatch)
+    child = Agent()
+    env.agent._active_children = [child]
+    returned, proceed = _park_after_the_head_returns(monkeypatch, seam)
+
+    def once_returned(action):
+        async def act(adapter, auth, ref, row, head, launch):
+            env.release.set()
+            await asyncio.wait_for(returned.wait(), 10)
+            return await action(adapter, auth, ref, row, head, launch)
+        return act
+
+    monkeypatch.setattr(api_server_run_busy, "_BUSY_ACTIONS", {
+        name: once_returned(action) for name, action in api_server_run_busy._BUSY_ACTIONS.items()})
+    try:
+        if via.startswith("if_busy_"):
+            status, run = await _post(env, via.removeprefix("if_busy_"), "replacement after return")
+            assert (status, run["delivery"]) == (202, "queued")
+        else:
+            env.release.set()
+            await asyncio.wait_for(returned.wait(), 10)
+            stop = await env.client.post(f"/v1/runs/{env.head_id}/stop", headers=_AUTH_HEADERS)
+            assert stop.status == 200, await stop.text()
+            assert (await stop.json())["status"] == "running"
+        stopped = via != "if_busy_steer"
+        assert (env.agent._interrupt_requested, child._interrupt_requested) == (False, stopped)
+        assert env.agent._pending_steer is None
+        assert env.head_id not in env.adapter._stopping_run_ids
+        proceed.set()
+        assert (await _status(env, env.head_id, {"completed", "cancelled"}))["status"] == "completed"
+        if via != "stop":
+            assert (await _status(env, run["run_id"], {"completed"}))["output"] == "ACK_replacement after return"
+    finally:
+        proceed.set()
+        await env.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("seam", ["settlement", "marker_handover", "raised"])
+async def test_a_steer_for_a_head_that_already_returned_reaches_no_agent(tmp_path, monkeypatch, seam):
+    """The finished head keeps its adoption until settlement, and an own-agent /v1/runs route may
+    already hold the next run's agent: a steer in that gap reaches neither and is refused, so
+    the caller sends it as its own run. ``raised``: the head failed (``executing`` cleared, no result
+    stored) and its settlement already copied the steer transfers; a queued run steered then must be
+    refused (``steer_unavailable``) and run as its own turn, never strand at ``steering``."""
+    import threading
+    from gateway import session_settlement_recovery
+    from gateway.platforms import api_server_run_busy
+
+    env = await _busy_session(tmp_path, monkeypatch)
+    authority, next_agent = env.runner.session_authority, Agent()
+    # The next run's agent already installed on the route, as own-agent runs do before their claim.
+    monkeypatch.setattr(authority, "agent", lambda ref: next_agent)
+    monkeypatch.setattr(authority, "_runs_own_agent", lambda ref: True)
+    if seam != "raised":
+        returned, proceed = _park_after_the_head_returns(monkeypatch, seam)
+        try:
+            env.release.set()
+            await asyncio.wait_for(returned.wait(), 10)
+            steer = await env.client.post(f"/v1/runs/{env.head_id}/steer", json={"input": "late note"},
+                                          headers=_AUTH_HEADERS)
+            assert steer.status == 409, await steer.text()
+            assert (env.agent._pending_steer, next_agent._pending_steer) == (None, None)
+            proceed.set()
+            assert (await _status(env, env.head_id, {"completed"}))["output"] == "ACK_long task"
+        finally:
+            proceed.set()
+            await env.close()
+        return
+    loop, copied, proceed = asyncio.get_running_loop(), asyncio.Event(), threading.Event()
+    real_transfers, real_transfer = session_settlement_recovery._transfers, api_server_run_busy.transfer_to_running
+    refusals = []
+
+    def parked_after_the_copy(*args):  # the settlement worker thread, once it read the transfers
+        transfers = real_transfers(*args)
+        loop.call_soon_threadsafe(copied.set)
+        assert proceed.wait(10)
+        return transfers
+
+    async def spied_transfer(*args, **kwargs):  # the queued-steer path prompt.steer_queued also takes
+        try:
+            return await real_transfer(*args, **kwargs)
+        except Exception as exc:
+            refusals.append(getattr(exc, "reason", exc))
+            raise
+
+    monkeypatch.setattr(session_settlement_recovery, "_transfers", parked_after_the_copy)
+    monkeypatch.setattr(api_server_run_busy, "transfer_to_running", spied_transfer)
+    env.seen["head_raises"] = True
+    try:
+        env.release.set()
+        await asyncio.wait_for(copied.wait(), 10)
+        status, run = await _post(env, "steer", "steered into a failed turn")
+        assert (status, run["delivery"], refusals) == (202, "queued", ["steer_unavailable"])
+        assert (env.agent._pending_steer, next_agent._pending_steer) == (None, None)
+        proceed.set()
+        assert (await _status(env, env.head_id, {"failed", "cancelled", "completed"}))["status"] == "failed"
+        assert (await _status(env, run["run_id"], {"completed"}))["output"] == "ACK_steered into a failed turn"
+    finally:
+        proceed.set()
+        await env.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("verb", ["stop", "steer"])
+async def test_a_turn_whose_drain_was_cancelled_mid_worker_still_takes_stop_and_steer(tmp_path, monkeypatch, verb):
+    """A drain cancelled while its worker runs clears ``executing`` but stores no result: that turn
+    has not returned, so a Stop interrupts and a steer reaches the agent still running it."""
+    env = await _busy_session(tmp_path, monkeypatch)
+    live = next(iter(env.runner.session_authority.sessions.values()))
+    try:
+        live.task.cancel()
+        await asyncio.wait({live.task}, timeout=5)
+        assert live.task.cancelled()
+        if verb == "stop":
+            stop = await env.client.post(f"/v1/runs/{env.head_id}/stop", headers=_AUTH_HEADERS)
+            assert (stop.status, (await stop.json())["status"]) == (200, "stopping")
+            assert env.agent._interrupt_requested is True
+        else:
+            steer = await env.client.post(f"/v1/runs/{env.head_id}/steer", json={"input": "still there?"},
+                                          headers=_AUTH_HEADERS)
+            assert steer.status == 200, await steer.text()
+            assert env.agent._pending_steer == "still there?"
+    finally:
+        await env.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("via", ["stop", "if_busy_interrupt"])
+async def test_a_stop_latched_before_adoption_reports_stopping_though_adoption_consumes_it(
+        tmp_path, monkeypatch, via):
+    """A Stop for a claim that has not adopted its agent yet is latched; the turn's executor thread can
+    adopt (consuming the latch and firing the Stop) right after interrupt releases the stream lock.
+    Whether the Stop landed is decided under that lock, so the caller is still told 'stopping'
+    ('interrupted' for if_busy) and the run is marked stopping."""
+    import threading
+    from gateway import run_plugin_injection
+    from gateway.platforms import api_server_run_busy
+
+    env = await _busy_session(tmp_path, monkeypatch)
+    authority = env.runner.session_authority
+    sid = next(iter(authority.sessions))
+    generation, agent = authority.adopted.pop(sid)  # the claim is still building its agent
+    real_wake, adopted = run_plugin_injection.wake_background_wait, threading.Event()
+
+    def adopt_between_the_lock_and_on_stopped(auth, ref, **kwargs):
+        if auth.pending_stops.get(sid) == generation and not adopted.is_set():
+            # The executor thread adopts now, as interrupt has just released event_stream.lock.
+            threading.Thread(target=lambda: (auth.adopt_agent(sid, generation, agent), adopted.set())).start()
+            assert adopted.wait(5)
+            assert sid not in auth.pending_stops and sid not in auth.delivered_stops
+        return real_wake(auth, ref, **kwargs)
+
+    monkeypatch.setattr(run_plugin_injection, "wake_background_wait", adopt_between_the_lock_and_on_stopped)
+    try:
+        if via == "stop":
+            stop = await env.client.post(f"/v1/runs/{env.head_id}/stop", headers=_AUTH_HEADERS)
+            assert (stop.status, (await stop.json())["status"]) == (200, "stopping")
+        else:
+            status, run = await _post(env, "interrupt", "replacement after the stop")
+            assert (status, run["delivery"]) == (202, "interrupted")
+        assert adopted.is_set() and agent._interrupt_requested is True
+        assert env.head_id in env.adapter._stopping_run_ids
+    finally:
         await env.close()

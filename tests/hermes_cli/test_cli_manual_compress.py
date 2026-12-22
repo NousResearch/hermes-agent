@@ -118,3 +118,32 @@ def test_manual_compress_flush_failure_discards_notification(monkeypatch):
     assert len(cli.agent.flush_calls) == 1
     assert cli.agent.host_events == ["persist"]
     assert cli.agent.boundary_calls == []
+
+
+def test_manual_compress_hands_exit_memory_the_compressed_history(monkeypatch):
+    """Exiting right after /compress gives memory providers the live (compressed) history, not the stale
+    pre-compress list; a failed compression leaves the agent's list alone."""
+    image = {"role": "user", "content": [{"type": "text", "text": "see"},
+                                         {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}]}
+    live = [{"role": "user", "content": "one"}, {"role": "assistant", "content": "two"}, image,
+            {"role": "assistant", "content": "four"}]
+    monkeypatch.setattr("agent.manual_compression_feedback.summarize_manual_compression",
+                        lambda *a, **k: {"noop": False, "headline": "h", "token_line": "t", "note": ""})
+    for fail in (False, True):
+        cli = HermesCLI.__new__(HermesCLI)
+        cli.conversation_history = list(live)
+        cli.agent = DummyAgent()
+        cli.agent._session_messages = live
+        if fail:
+            cli.agent._compress_context = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("refused"))
+        cli.session_id, cli._pending_title = "old-session", None
+        cli._busy_command = lambda _message, **_kwargs: nullcontext()
+        cli._write_terminal_breadcrumb = lambda: None
+
+        cli._manual_compress("/compress")
+
+        if fail:
+            assert cli.agent._session_messages is live and live[2] is image
+        else:
+            assert cli.agent._session_messages is cli.conversation_history
+            assert cli.agent._session_messages == [{"role": "user", "content": "[CONTEXT SUMMARY]: compacted"}]

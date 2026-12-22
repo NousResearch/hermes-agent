@@ -1034,6 +1034,10 @@ class CLISessionMixin:
                         print(f"  {line}")
                     return
                 self.conversation_history = result.after_messages
+                # Exit before the next turn hands this list to memory on_session_end; the stale one is the
+                # parent transcript the rotation already delivered.
+                if hasattr(self.agent, "_session_messages"):
+                    self.agent._session_messages = self.conversation_history
                 # _compress_context ends the old session and creates a child session on the
                 # agent. Sync the CLI's session_id so /status, /resume, exit summary and title
                 # generation point at the live continuation, not the ended parent.

@@ -175,8 +175,9 @@ PATCH_DROP_HINT = "To drop text inside an entry, patch a longer span that contai
 
 
 def _provider_hint() -> str:
-    # health: allow PLC0415 -- tools.memory_tool imports this module at load (cycle)
+    # health: allow PLC0415 -- defer provider initialization until oversized-entry guidance is needed
     from agent.memory_provider import is_core_memory_provider
+    # health: allow PLC0415 -- tools.memory_tool imports this module at load (cycle)
     from tools.memory_tool import get_builtin_memory_config  # config read failures already return {}
     provider = get_builtin_memory_config().get("provider")
     if not isinstance(provider, str) or is_core_memory_provider(provider):

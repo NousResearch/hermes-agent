@@ -14,6 +14,7 @@ import shlex
 import socket
 import threading
 import time
+from collections.abc import Callable
 
 from agent.session_worktrees import note_nested_tool_call
 from agent.thread_scoped_output import thread_scoped_silence
@@ -172,11 +173,15 @@ def tool_errors_since(tool_call_log: list, start: int = 0) -> list:
 
 def _rpc_server_loop(server_sock: socket.socket, task_id: str, tool_call_log: list,
                      tool_call_counter: list, max_tool_calls: int, allowed_tools: frozenset,
-                     stop_event: threading.Event, rpc_token: str, dispatch=None):
+                     stop_event: threading.Event, rpc_token: str, dispatch=None,
+                     current_allowed: Callable[[], frozenset] | None = None):
     """Accept one client and serve newline-delimited JSON requests until it disconnects, idles
     300s, or the call limit is reached. ``tool_call_counter`` is a mutable ``[int]``. ``dispatch``
     overrides how an allowed, budgeted call runs: per-call sandboxes use the default (the thread
     carries the cell's context); session kernels rebind each call to the CURRENT cell's authority.
+    ``current_allowed``, when given, replaces ``allowed_tools`` and is read once per request: a
+    session kernel's allow-list is the current cell's, since connector grants change with the
+    session's MCP tools.
     """
     if dispatch is None:
         dispatch = _default_dispatch(task_id)
@@ -213,7 +218,8 @@ def _rpc_server_loop(server_sock: socket.socket, task_id: str, tool_call_log: li
                     resp = tool_error(f"Invalid RPC request: {exc}")
                 else:
                     resp = _handle_rpc_request(
-                        request, allowed_tools=allowed_tools, tool_call_counter=tool_call_counter,
+                        request, allowed_tools=current_allowed() if current_allowed else allowed_tools,
+                        tool_call_counter=tool_call_counter,
                         max_tool_calls=max_tool_calls, dispatch=dispatch, tool_call_log=tool_call_log,
                         call_start=call_start, where="sandbox",
                     ) if _rpc_token_ok(request, rpc_token) else tool_error("Unauthorized RPC request")

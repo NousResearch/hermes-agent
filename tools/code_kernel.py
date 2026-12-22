@@ -40,6 +40,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple, TypedDict
 from agent import deadline as agent_deadline
 from agent.delegation_context import current_delegation_id, is_delegated_child_context
 from tools.code_execution_rpc import RpcLog, dispatch_sandbox_call
+from tools.connectors.read_request import CONNECTOR_CALL, cell_tools, kernel_tools
 from tools.context import prompt_callback_accessors
 from tools.terminal_tool_result import _cwd_fallback_note
 
@@ -348,16 +349,18 @@ class CellAuthority:
     fresh authority captured from the CALLING thread at cell start (what
     ``propagate_context_to_thread`` captures for a per-call RPC thread) and retires it when
     the cell settles, so a late tool call (leaked background thread, raced client write) is
-    refused instead of running under a stale approval/session/turn identity.
+    refused instead of running under a stale approval/session/turn identity. ``allowed_tools`` is
+    this cell's RPC allow-list: connector grants follow the session's MCP tools cell by cell.
     """
 
     def __init__(self, task_id: str, session_id: str | None = None, turn_id: str | None = None,
-                 conversation_id: str | None = None):
+                 conversation_id: str | None = None, allowed_tools: frozenset = frozenset()):
         import contextvars
         self.task_id = task_id
         self.session_id = session_id
         self.turn_id = turn_id
         self.conversation_id = conversation_id
+        self.allowed_tools = allowed_tools
         self.ctx = contextvars.copy_context()
         self.active = True
         # ((getter, setter), captured value) per thread-local prompt callback (approval, sudo, vault unlock…)
@@ -682,11 +685,17 @@ def _rpc_forever(kernel: SessionKernel, max_tool_calls: int,
     """Serve tool RPC for the kernel's whole life: ``_rpc_server_loop`` returns on disconnect or
     its 300s idle timeout, and a kernel idles longer between cells, so re-accept until teardown
     (the client stub reconnects: HERMES_RPC_PERSISTENT). The serving thread carries NO frozen
-    authority — every dispatch routes through the CURRENT cell's ``CellAuthority``."""
+    authority — every request is checked against, and dispatched under, the CURRENT cell's
+    ``CellAuthority`` (one read per request, so the check and the dispatch see the same cell)."""
     from tools.code_execution_rpc import _rpc_server_loop
     from tools.registry import tool_error
+    current: list[Optional[CellAuthority]] = [None]
+    def _allowed() -> frozenset:
+        current[0] = authority = kernel.cell_authority
+        # No cell yet: the kernel's own tools, so a call is refused by the dispatch below by name.
+        return authority.allowed_tools if authority is not None else sandbox_tools
     def _dispatch(tool_name: str, tool_args: dict) -> str:
-        authority = kernel.cell_authority
+        authority = current[0]
         if authority is None:
             return tool_error("No active execute_code cell: this kernel has no cell authority installed.")
         return authority.dispatch(tool_name, tool_args)
@@ -696,7 +705,7 @@ def _rpc_forever(kernel: SessionKernel, max_tool_calls: int,
     while not kernel.stop_event.is_set():
         _rpc_server_loop(sock, "", kernel.tool_call_log, kernel.tool_call_counter,
                          max_tool_calls, sandbox_tools, kernel.stop_event, kernel.rpc_token,
-                         dispatch=_dispatch)
+                         dispatch=_dispatch, current_allowed=_allowed)
 
 
 def _stdout_reader(kernel: SessionKernel) -> None:
@@ -823,7 +832,8 @@ def _spawn(kernel: SessionKernel, *, child_python: str, child_cwd: str,
     kernel.rpc_token = secrets.token_urlsafe(32)
     kernel.sentinel = "@@HERMES-KERNEL-" + secrets.token_urlsafe(16) + "@@"
     rpc_endpoint = _bind_rpc_socket(kernel)
-    for name, src in (("hermes_tools.py", generate_hermes_tools_module(list(sandbox_tools))),
+    # The helper is always generated: connector grants are bound per cell while the kernel lives.
+    for name, src in (("hermes_tools.py", generate_hermes_tools_module([*sandbox_tools, CONNECTOR_CALL])),
                       ("hermes_kernel_runner.py", KERNEL_RUNNER_SOURCE)):
         Path(kernel.tmpdir, name).write_text(src, encoding="utf-8")
     child_env = _build_child_env(rpc_endpoint=rpc_endpoint, rpc_token=kernel.rpc_token,
@@ -1185,7 +1195,7 @@ def execute_in_session_kernel(
     # executable is NOT realpath'd: venv pythons are symlinks to one shared base interpreter.
     if not os.path.isabs(child_python):
         child_python = os.path.join(child_cwd or os.getcwd(), child_python)
-    key = (_resolve_owner(task_id) or "", mode, child_python, tuple(sorted(sandbox_tools)))
+    key = (_resolve_owner(task_id) or "", mode, child_python, tuple(sorted(kernel_tools(sandbox_tools))))
     exec_start = time.monotonic()
     kernel, state_reset = _acquire_kernel(key, reset, pinned=is_delegated_child_context())
     try:
@@ -1213,14 +1223,14 @@ def _run_cell(kernel: SessionKernel, key: tuple, code: str, *, task_id: str, chi
     reused, lost_why = True, ""
     # Captured on the calling thread BEFORE the cell runs (the snapshot a per-call RPC thread
     # would get) and installed on the kernel so RPC dispatches under THIS cell's identity.
-    authority = CellAuthority(task_id, session_id, turn_id, conversation_id)
+    authority = CellAuthority(task_id, session_id, turn_id, conversation_id, allowed_tools=cell_tools(sandbox_tools))
     with kernel.lock:
         try:
             if kernel.proc is None:
                 # The spawning cell owns the report, so it always rides on a reused=false result.
                 reused, lost_why, kernel.lost_why = False, kernel.lost_why, ""
                 _spawn(kernel, task_id=task_id, child_python=child_python, child_cwd=child_cwd,
-                       sandbox_tools=sandbox_tools, max_tool_calls=max_tool_calls)
+                       sandbox_tools=kernel_tools(sandbox_tools), max_tool_calls=max_tool_calls)
             assert kernel.proc is not None and kernel.proc.stdin is not None
             staging_dir = kernel.tmpdir  # read before the result is assembled: a timeout tears the kernel down
             # Per-cell tool budget: the RPC loop enforces counter < max; reset without restarting.

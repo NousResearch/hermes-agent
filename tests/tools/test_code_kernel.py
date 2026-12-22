@@ -875,6 +875,33 @@ class TestPerCellRpcAuthority(unittest.TestCase):
             self.assertIsNot(kernel.cell_authority, first_authority)
             self.assertFalse(kernel.cell_authority.active)
 
+    def test_mcp_tool_changes_keep_state_and_bind_each_cells_grants(self):
+        """An MCP refresh between cells changes only the connector grants: the kernel (and `x`)
+        stays, a newly added tool is readable at once, and a removed one is refused at once."""
+        reads = []
+
+        def _read(tool_args, task_id=None, **_identity):
+            reads.append(tool_args["tool"])
+            return json.dumps({"response": tool_args["tool"]})
+
+        read = ("print(x)\nimport hermes_tools\ntry:\n"
+                "    print(hermes_tools.connector_call('inbox', 'list', mcp=True)['response'])\n"
+                "except hermes_tools.ConnectorRefused:\n    print('refused')\n"
+                # The granted MCP tool itself is still not a script tool.
+                "print('error' in hermes_tools._call('mcp__inbox__list', {}))\n")
+        with _kernel_config(), patch("tools.code_execution_rpc.rpc_read", new=_read):
+            first = _run("x = 1", enabled_tools=["terminal"])  # no MCP tool yet
+            added = _run(read, enabled_tools=["terminal", "mcp__inbox__list"])
+            removed = _run(read, enabled_tools=["terminal", "mcp__inbox__other"])
+        self.assertEqual(first["status"], "success", first)
+        self.assertEqual(added["output"].split(), ["1", "list", "True"], added)
+        self.assertEqual(removed["output"].split(), ["1", "refused", "True"], removed)
+        for result in (added, removed):
+            self.assertTrue(result["kernel"]["reused"], result)
+            self.assertFalse(result["kernel"]["state_reset"], result)
+        self.assertEqual(reads, ["list"])
+        self.assertEqual(len(_KERNELS), 1)
+
 
 class TestBackgroundIdleReaper(unittest.TestCase):
     """#117169: the idle sweep must not depend on the next kernel acquire — a host

@@ -77,9 +77,10 @@ class WorkerCompressionPublication:
     lease_ttl_seconds: float = 300.0
     watermark: int | None = None
     watermark_ceiling: int | None = None
+    excluded_tail_ids: tuple[int, ...] | None = None
 
     def payload(self) -> dict[str, Any]:
-        return {
+        body: dict[str, Any] = {
             "child_session_id": self.child_session_id, "source": self.source, "messages": _rows(self.messages),
             "model": self.model, "model_config": None if self.model_config is None else dict(self.model_config),
             "system_prompt": self.system_prompt, "cwd": self.cwd, "profile_name": self.profile_name,
@@ -87,6 +88,9 @@ class WorkerCompressionPublication:
             "require_lease_refresh": self.require_lease_refresh, "lease_ttl_seconds": self.lease_ttl_seconds,
             "watermark": self.watermark, "watermark_ceiling": self.watermark_ceiling,
         }
+        if self.excluded_tail_ids is not None:
+            body["excluded_tail_ids"] = list(self.excluded_tail_ids)
+        return body
 
 
 @dataclass(frozen=True, slots=True)

@@ -76,7 +76,7 @@ def test_provider_pin_is_kept_and_test_signs_with_the_provider_scheme(monkeypatc
     assert _adapter_accepts(route, req)
 
 
-@pytest.mark.parametrize("pin", ["generic", "github", "gitlab", "linear"])
+@pytest.mark.parametrize("pin", ["generic", "github", "gitlab", "linear", "sentry"])
 def test_webhook_test_signs_so_the_pinned_route_accepts_it(monkeypatch, pin):
     webhook_command(_args(signature=pin))
     route = _load_subscriptions()["hook"]

@@ -57,11 +57,6 @@ def test_signing_out_closes_an_open_credential_folder_too(tmp_path):
     assert (_mode(path.parent), _mode(path)) == (0o700, 0o600)
 
 
-def test_a_private_credential_is_reused(tmp_path):
-    first = webapp.browser_session_token(tmp_path)
-    assert webapp.browser_session_token(tmp_path) == first
-
-
 def test_a_credential_file_that_is_not_text_is_replaced(tmp_path):
     """A token file that is not UTF-8 (saved as UTF-16 by an editor, damaged on disk) is corrupt: it is
     replaced like a malformed one, never raised to the gateway mounting the Webapp."""

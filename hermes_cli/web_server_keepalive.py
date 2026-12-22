@@ -23,9 +23,10 @@ drift apart:
 
 3. **Drain guard** (``listener_ws_protocol``, what both builders hand uvicorn): on every bind,
    loopback included, a connection whose gateway-side TCP writes are stalled (bytes owed, and the
-   peer acknowledged none of them for ``WS_WRITE_STALL_ABORT_S``) is reset, and so is one another
-   path closes while such a stall is in progress or right after the keepalive failed the peer
-   (the kernel would otherwise keep the unread backlog as a FIN-WAIT orphan). A frozen client
+   peer acknowledged none of them for ``WS_WRITE_STALL_ABORT_S``) is reset. That periodic verdict
+   is the only reset rule; a connection another path closes first stays on the same clock until
+   its kernel queue drains (the kernel would otherwise keep a frozen peer's unread backlog as a
+   FIN-WAIT orphan). A frozen client
    (SIGSTOP, a suspended terminal) sends no FIN, and no close can be written to it, so without
    this its socket and session are held indefinitely. Linux only: elsewhere the kernel send queue
    is not a proven progress measure, so a slow reader cannot be told from a frozen one and the
@@ -47,6 +48,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import os
 import socket
 import struct
 import sys
@@ -243,10 +245,10 @@ _TCP_INFO_BYTES_ACKED = 120
 _DRAIN_GUARDED: dict[Any, type[Any]] = {}
 
 
-def _drain_state(transport: Any) -> Optional[tuple[int, int]]:
-    """``(outstanding, acked)`` for the peer: bytes sent and not yet acknowledged (the transport's
-    buffer plus the kernel send queue, ``SIOCOUTQ``) and the kernel's running count of bytes it
-    acknowledged. ``None`` off Linux, or when either cannot be read.
+def _sock_counters(sock: Any) -> Optional[tuple[int, int]]:
+    """``(unsent, acked)`` for one TCP socket: the kernel send queue (``SIOCOUTQ``: bytes not yet
+    acknowledged) and the kernel's running count of bytes the peer acknowledged. ``None`` off
+    Linux, or when either cannot be read.
 
     The kernel's ACK counter is the progress measure because nothing above it sees a slow reader
     reliably: a selector transport only hands the kernel more once its queue drops under the
@@ -260,12 +262,69 @@ def _drain_state(transport: Any) -> Optional[tuple[int, int]]:
     with contextlib.suppress(OSError, AttributeError, TypeError, ValueError, ImportError, struct.error):
         import fcntl
         import termios
-        sock = transport.get_extra_info("socket")
         unsent = struct.unpack("i", fcntl.ioctl(sock.fileno(), termios.TIOCOUTQ, b"\0" * 4))[0]
         info = sock.getsockopt(socket.IPPROTO_TCP, socket.TCP_INFO, 256)
-        acked = struct.unpack_from("Q", info, _TCP_INFO_BYTES_ACKED)[0]
-        return transport.get_write_buffer_size() + unsent, acked
+        return unsent, struct.unpack_from("Q", info, _TCP_INFO_BYTES_ACKED)[0]
     return None
+
+
+def _drain_state(transport: Any) -> Optional[tuple[int, int]]:
+    """``(outstanding, acked)`` for a live connection: the transport's own buffer plus the kernel
+    send queue, and the kernel's ACK count (``_sock_counters``)."""
+    with contextlib.suppress(AttributeError, TypeError):
+        counters = _sock_counters(transport.get_extra_info("socket"))
+        if counters is not None:
+            return transport.get_write_buffer_size() + counters[0], counters[1]
+    return None
+
+
+def _zero_linger(sock: Any) -> None:
+    """Make the next close reset the connection. Without it the kernel keeps the megabytes the peer
+    never read, as a FIN-WAIT orphan still probing a zero window."""
+    with contextlib.suppress(OSError, AttributeError, TypeError):
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+
+
+class _StallClock:
+    """The guard's ONE reset rule, fed by its periodic samples (every half window): a stall is
+    confirmed when bytes are outstanding at two samples a full ``WS_WRITE_STALL_ABORT_S`` apart and
+    the peer acknowledged nothing between them. Any ACK progress, or nothing owed, restarts it.
+    Nothing else (a close, a missed pong, bytes written at close time) is evidence."""
+
+    __slots__ = ("acked", "since")
+
+    def __init__(self) -> None:
+        self.acked: Optional[int] = None  # the ACK count when the current stall began
+        self.since: Optional[float] = None
+
+    def confirmed(self, outstanding: int, acked: int, now: float) -> bool:
+        if outstanding == 0 or acked != self.acked or self.since is None:
+            self.acked = acked
+            self.since = None if outstanding == 0 else now
+            return False
+        return now - self.since >= WS_WRITE_STALL_ABORT_S
+
+
+def _watch_after_close(held: socket.socket, clock: _StallClock, client: Any) -> None:
+    """Keep sampling a closed connection's kernel socket on the same clock until its queue drains
+    (then release it: its FIN is already queued, exactly as an unguarded close leaves it) or the
+    stall is confirmed (then reset it)."""
+    loop = asyncio.get_running_loop()
+
+    def sample() -> None:
+        counters = _sock_counters(held)
+        if counters is None or counters[0] == 0:
+            held.close()
+            return
+        if clock.confirmed(counters[0], counters[1], loop.time()):
+            _log.warning("ws peer %s acknowledged nothing for %.0fs after its close (%d bytes outstanding): "
+                         "resetting the connection", client, WS_WRITE_STALL_ABORT_S, counters[0])
+            _zero_linger(held)
+            held.close()
+            return
+        loop.call_later(WS_WRITE_STALL_ABORT_S / 2, sample)
+
+    loop.call_later(WS_WRITE_STALL_ABORT_S / 2, sample)
 
 
 def _make_drain_guard_protocol(base: type) -> type:
@@ -276,9 +335,15 @@ def _make_drain_guard_protocol(base: type) -> type:
         ``send`` (``websocket.close`` included) waits for writing to resume, and asyncio's
         ``close`` waits for the buffer to flush, so the socket, its buffers and the app's session
         stay held for as long as the peer stays frozen. So each connection is sampled twice per
-        window: while anything is outstanding, the peer must have acknowledged something within
-        the last window, or the transport is aborted with zero linger. The app sees an ordinary
-        disconnect. An idle peer has nothing outstanding; a reading one keeps acknowledging.
+        window, and a stall ``_StallClock`` confirms resets it with zero linger. The app sees an
+        ordinary disconnect. An idle peer has nothing outstanding; a reading one keeps
+        acknowledging.
+
+        A close another path starts first (a LAN bind's missed-pong close, an app or shutdown
+        close) does not end the sampling while the kernel still holds unacknowledged bytes: the
+        guard keeps its own reference to the kernel socket, queues the FIN the close would have
+        sent, and goes on sampling on the same clock. A peer that drains gets every byte and the
+        FIN; only a confirmed stall is reset.
 
         Scope: a directly connected peer with queued output. A proxied client's frozen state is
         invisible here (the proxy is the TCP peer and keeps reading), as is a frozen client owed
@@ -286,54 +351,34 @@ def _make_drain_guard_protocol(base: type) -> type:
         """
 
         _drain_timer: Any = None
-        _drain_acked: Optional[int] = None  # the ACK count when the current stall began
-        _drain_stalled_at: Optional[float] = None
-        _drain_peer_gone = False  # the keepalive failed this peer for missed pongs
+        _drain_clock: Optional[_StallClock] = None
 
         def connection_made(self, transport: Any) -> None:
             super().connection_made(transport)
             if _drain_state(transport) is not None:
+                self._drain_clock = _StallClock()
                 self._schedule_drain_check()
 
         def connection_lost(self, exc: Optional[Exception]) -> None:
             if self._drain_timer is not None:
                 self._drain_timer.cancel()
                 self._drain_timer = None
-                self._reset_if_stalled()
+                self._keep_sampling_after_close()
             super().connection_lost(exc)
 
-        def keepalive_timeout(self) -> None:
-            # Sansio transports only (the hook is never called on a base without it). A strike
-            # that did not end the connection re-pings; one that did means the peer answered no
-            # pong for a whole detection budget, i.e. it is not reading.
-            super().keepalive_timeout()
-            if self.transport.is_closing():
-                self._drain_peer_gone = True
-
-        def _reset_if_stalled(self) -> None:
-            """Another path ended the connection first (a missed-pong close on a LAN bind, an app
-            close): the transport's buffer is flushed, but the kernel still holds what the peer
-            never acknowledged and keeps it as a FIN-WAIT orphan probing a zero window (a 400 KiB
-            backlog sat there past 96 s). This runs before the socket is closed, and resets it
-            instead when bytes are still owed AND the peer is known not to be reading: the
-            keepalive just failed it, or the guard's stall is in progress with no ACK since. A
-            peer still acknowledging gets its ordinary graceful close."""
+        def _keep_sampling_after_close(self) -> None:
+            # Runs before the transport closes its socket. Nothing owed: the close proceeds as is.
             state = _drain_state(self.transport)
-            if state is None:
+            if state is None or state[0] == 0 or self._drain_clock is None:
                 return
-            outstanding, acked = state
-            stalled = self._drain_stalled_at is not None and acked == self._drain_acked
-            if outstanding and (stalled or self._drain_peer_gone):
-                _log.warning("ws peer %s closed with %d bytes it never acknowledged: resetting the connection",
-                             getattr(self, "client", None), outstanding)
-                self._set_zero_linger()
-
-        def _set_zero_linger(self) -> None:
-            # Zero linger: the close resets the connection. Without it the kernel keeps the
-            # megabytes the peer never read, as an orphan still probing a zero window.
-            with contextlib.suppress(OSError, AttributeError, TypeError):
-                sock = self.transport.get_extra_info("socket")
-                sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+            held = None
+            try:
+                held = socket.socket(fileno=os.dup(self.transport.get_extra_info("socket").fileno()))
+                held.shutdown(socket.SHUT_WR)  # the FIN the close sends, still behind the backlog
+                _watch_after_close(held, self._drain_clock, getattr(self, "client", None))
+            except (OSError, AttributeError, TypeError, ValueError, RuntimeError):
+                if held is not None:
+                    held.close()
 
         def _schedule_drain_check(self) -> None:
             self._drain_timer = asyncio.get_running_loop().call_later(
@@ -342,24 +387,16 @@ def _make_drain_guard_protocol(base: type) -> type:
         def _check_drain(self) -> None:
             self._drain_timer = None
             state = _drain_state(self.transport)
-            if state is None:  # the socket went away under us
+            if state is None or self._drain_clock is None:  # the socket went away under us
                 return
             outstanding, acked = state
-            now = asyncio.get_running_loop().time()
-            if outstanding == 0 or acked != self._drain_acked or self._drain_stalled_at is None:
-                # Nothing owed, or the peer took something since the last sample: (re)start.
-                self._drain_acked = acked
-                self._drain_stalled_at = None if outstanding == 0 else now
-            elif now - self._drain_stalled_at >= WS_WRITE_STALL_ABORT_S:
-                self._abort_stalled(outstanding)
+            if self._drain_clock.confirmed(outstanding, acked, asyncio.get_running_loop().time()):
+                _log.warning("ws peer %s acknowledged nothing for %.0fs (%d bytes outstanding): resetting the connection",
+                             getattr(self, "client", None), WS_WRITE_STALL_ABORT_S, outstanding)
+                _zero_linger(self.transport.get_extra_info("socket"))
+                self.transport.abort()
                 return
             self._schedule_drain_check()
-
-        def _abort_stalled(self, outstanding: int) -> None:
-            _log.warning("ws peer %s acknowledged nothing for %.0fs (%d bytes outstanding): resetting the connection",
-                         getattr(self, "client", None), WS_WRITE_STALL_ABORT_S, outstanding)
-            self._set_zero_linger()
-            self.transport.abort()
 
     return DrainGuardProtocol
 

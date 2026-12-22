@@ -508,8 +508,8 @@ def _site_versions(search_paths: list[str]) -> Iterable[tuple[str, str]]:
         else:
             loose.append(entry)
     for dist in importlib.metadata.distributions(path=loose):
-        if dist.metadata is not None:
-            yield dist.metadata.get("Name", ""), dist.version
+        if (metadata := dist.metadata) is not None:  # each access reads and parses the file again
+            yield metadata.get("Name", ""), metadata.get("Version", "")
 
 
 def _search_path_stamp(entry: str) -> tuple:

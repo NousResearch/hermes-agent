@@ -2853,25 +2853,6 @@ class _StreamingCall(StreamingWaitMonitor):
         self._writer_token = claim_stream_writer(self.agent)
         self._reabort_if_cancelled(response)
 
-    def _reabort_if_cancelled(self, response: Any) -> None:
-        """Interrupt/stale abort that raced ``create()``: the one-shot pool sweep ran while
-        the connect/TLS window held no socket yet (``tcp_force_closed=0``), so nothing stopped
-        the request once it came up and the serve kept generating into a dropped consumer
-        (#98974). Response headers prove the socket exists now — shut it down (shutdown-only,
-        never a cross-thread close) so the worker unwinds as after a stale kill."""
-        with self.stream_attempt_lock:
-            current = int(self.stream_attempt_state["current"])
-            cancelled = self._request_cancelled["value"] or current in self.stream_attempt_state["cancelled"]
-        if not cancelled:
-            return
-        self._shutdown_stale_attempt_socket(response)
-        if self._attempt_request_client is not None:
-            # Kind-aware: the anthropic_messages wire (incl. anthropic-compatible custom endpoints)
-            # runs on a request-local Anthropic client with its own slot sweep.
-            abort = (self.agent._abort_request_anthropic_client if self.agent.api_mode == "anthropic_messages"
-                     else self.agent._abort_request_openai_client)
-            abort(self._attempt_request_client, reason="cancelled_attempt_late_connect")
-
     def _accept_chat_chunk(self, stream_attempt_id: int, chunk: Any) -> bool:
         with contextlib.suppress(Exception):
             choices = getattr(chunk, "choices", None)
@@ -2967,20 +2948,10 @@ class _StreamingCall(StreamingWaitMonitor):
             # Hermes interrupts the managed stream; Relay alone closes the provider stream.
             self.clients.set_stream_handle(stream)
 
-        def _close_half_read_stream(reason: str) -> None:
-            # A half-read SSE response stays checked out of the httpx pool and the finally
-            # would cache the client WITH the leaked connection: close on the owner first.
-            try:
-                stream.close()
-            except Exception:
-                # Still checked out: poison the slot so the finally really closes the pool.
-                if self._attempt_request_client is not None:
-                    self.agent._abort_request_openai_client(self._attempt_request_client, reason=reason)
-
         for chunk in _iter_provider_stream_chunks(stream, response=lambda: self._attempt_stream_response):
             is_progress = self._take_chunk(_diag, chunk, llamacpp)
             if self.agent._interrupt_requested:
-                _close_half_read_stream("interrupt_stream_close_failed")
+                self._close_half_read_stream(stream, "interrupt_stream_close_failed")
                 break
             if not self._stream_attempt_is_active(stream_attempt_id):
                 self._discard_stale_stream_chunk(stream_attempt_id, chunk)
@@ -3088,7 +3059,7 @@ class _StreamingCall(StreamingWaitMonitor):
                         self.result["partial_tool_names"].append(name)
 
         if runaway:
-            _close_half_read_stream("runaway_stream_close_failed")
+            self._close_half_read_stream(stream, "runaway_stream_close_failed")
             self._log_runaway_cut(runaway)
         tool_calls.materialize()
         self._close_managed_stream()

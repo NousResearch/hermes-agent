@@ -93,13 +93,18 @@ class _NoMember(_Stop):
     """The object is fully known and does not have the property."""
 
     def __init__(self, name: str) -> None:
-        super().__init__(Unresolved.NOT_FOUND, f"the object has no {name!r} property")
+        super().__init__(Unresolved.NOT_FOUND, f"the object has no {_shown(name)!r} property")
 
 
 # When these were set, no file in the catalog reached a twentieth of any of them.
-MAX_TOKENS = 60_000_000
-WORK_BUDGET = 10_000_000
+MAX_TOKENS = 60_000_000   # for the work done once for every token
+WORK_BUDGET = 3_000_000   # for the work that can come back to the same tokens
 MAX_DEPTH = 200           # each level takes at most two Python calls
+
+
+def _shown(text: str) -> str:
+    """The start of *text*, for a detail."""
+    return text[:80]
 
 
 # ── Tokens ───────────────────────────────────────────────────────────────────
@@ -141,7 +146,7 @@ def _unescape(text: str) -> str:
         point = match[1] or match[2] or match[3]
         if point:
             if int(point, 16) > sys.maxunicode:
-                raise _Stop(Unresolved.UNREADABLE, f"no such character: {match[0]}")
+                raise _Stop(Unresolved.UNREADABLE, f"no such character: {_shown(match[0])}")
             return chr(int(point, 16))
         return _SIMPLE_ESCAPES.get(match[4], match[4])
     if "\\" not in text:
@@ -284,6 +289,7 @@ class _Span:
     end: int
 
 
+_LONG = 1_000           # characters of a name that are looked at in about the time of one step
 _OPAQUE = _Span(0, 0)   # a declaration without a readable value: a function, class, import or pattern
 
 
@@ -316,7 +322,8 @@ class _Module:
             raise _Stop(Unresolved.TOO_MUCH_WORK, f"it takes more than {WORK_BUDGET} steps")
 
     def _is(self, index: int, *texts: str) -> bool:
-        """Whether the token at *index* is one of *texts*. Every search asks this, so it is what the budget counts."""
+        """Whether the token at *index* is one of *texts*. Every search asks this, so it counts as a step. What takes
+        time without asking it and can come back to the same tokens counts its own steps."""
         self._spend(1)
         return (0 <= index < len(self.tokens) and self.tokens[index].text in texts
                 and self.tokens[index].kind in (_PUNCT, _WORD))
@@ -412,16 +419,20 @@ class _Module:
 
     def _targets(self, start: int, end: int) -> Iterator[tuple[str, int]]:
         """``(name, index)`` for each name a parameter list or pattern binds; keys and default values are not."""
-        while start < end:
+        left = [(start, end)]                                # the rest of each pattern around the current entry
+        while left:
+            start, end = left.pop()
+            if start >= end:
+                continue
             stop = self._entry_end(start, end)
+            left.append((stop + 1, end))
             at = start + 1 if self._is(start, "...") else start
             if at < stop and self._is(self._after(at), ":"):
                 at = self._after(at) + 1
             if at < stop and self._is(at, "[", "{"):
-                yield from self._targets(at + 1, self.tokens[at].pair)
+                left.append((at + 1, self.tokens[at].pair))
             elif at < stop and self.tokens[at].kind == _WORD:
                 yield self.tokens[at].text, at
-            start = stop + 1
 
     # The default export
 
@@ -497,10 +508,10 @@ class _Module:
         """*span* without enclosing parentheses or an ``Object.freeze``, which returns its argument."""
         while span.end - span.start > 1 and self._is(span.end - 1, ")"):
             start = self.tokens[span.end - 1].pair
-            called = [self.tokens[i].text for i in range(span.start, start)]
             inner = _Span(start + 1, span.end - 1)
-            is_freeze = called == ["Object", ".", "freeze"] and not self._is_replaced("Object")
-            if (called and not is_freeze) or self._expression(*_ends(inner)) != inner:
+            is_freeze = (start == span.start + 3 and self._is(span.start, "Object") and self._is(span.start + 1, ".")
+                         and self._is(span.start + 2, "freeze") and not self._is_replaced("Object"))
+            if (start > span.start and not is_freeze) or self._expression(*_ends(inner)) != inner:
                 break
             span = inner
         return span
@@ -511,8 +522,8 @@ class _Module:
         return _Span(span.start, span.end - 2) if is_access else None
 
     def _text(self, span: _Span) -> str:
-        shown = " ".join(token.text for token in self.tokens[span.start:min(span.end, span.start + 12)])
-        return shown[:80] or "nothing"
+        shown = " ".join(_shown(token.text) for token in self.tokens[span.start:min(span.end, span.start + 12)])
+        return _shown(shown) or "nothing"
 
     # Object literals
 
@@ -547,8 +558,9 @@ class _Module:
         if self._is(at, "["):
             return self.string(_Span(at + 1, self.tokens[at].pair), depth)
         key = self.tokens[at].text
+        self._spend(len(key) // _LONG)
         if self.tokens[at].kind == _WORD and "\\" in key:
-            raise _Stop(Unresolved.COMPUTED, f"a key is written with an escape: {key}")
+            raise _Stop(Unresolved.COMPUTED, f"a key is written with an escape: {_shown(key)}")
         return key
 
     def _entry_value(self, at: int, stop: int, depth: int) -> str:
@@ -565,16 +577,17 @@ class _Module:
         """The one value the top-level name read at *read_at* ever has. It stands before that place, so following names
         only leads backwards and always ends."""
         name = self.tokens[read_at].text
+        self._spend(len(name) // _LONG)
         if "\\" in name:
-            raise _Stop(Unresolved.COMPUTED, f"a name is written with an escape: {name}")
+            raise _Stop(Unresolved.COMPUTED, f"a name is written with an escape: {_shown(name)}")
         declared_at, value = self.bindings.get(name, (-1, _OPAQUE))
         if value is _OPAQUE:
-            raise _Stop(Unresolved.COMPUTED, f"{name} is not a top-level constant with a value")
+            raise _Stop(Unresolved.COMPUTED, f"{_shown(name)} is not a top-level constant with a value")
         if read_at < value.end and not self._is_exported_name(read_at):
-            raise _Stop(Unresolved.COMPUTED, f"{name} is read before it has its value")
+            raise _Stop(Unresolved.COMPUTED, f"{_shown(name)} is read before it has its value")
         if any(at != declared_at and self._is_written(at) and not self._is_shadowed(name, at)
                for at in self.words[name]):
-            raise _Stop(Unresolved.SEVERAL, f"{name} is assigned more than once")
+            raise _Stop(Unresolved.SEVERAL, f"{_shown(name)} is assigned more than once")
         return value
 
     def _is_exported_name(self, at: int) -> bool:
@@ -625,7 +638,7 @@ class _Module:
             use = self._changing_use(at)
             if use:
                 shown = self._text(_Span(max(at - 3, 0), min(at + 5, len(self.tokens))))
-                raise _Stop(Unresolved.COMPUTED, f"{holder} {use}: {shown}")
+                raise _Stop(Unresolved.COMPUTED, f"{_shown(holder)} {use}: {shown}")
 
     def _changing_use(self, at: int) -> str | None:
         """What the use of an object's name at *at* does that could change the object, if anything."""
@@ -738,6 +751,7 @@ class _Module:
         arrows: list[tuple[int, set[str]]] = []              # where each body ends, and its parameters
         names: frozenset[str] = frozenset()
         for at in self._level(parent + 1, self.tokens[parent].pair if parent >= 0 else len(self.tokens)):
+            self._spend(len(arrows))
             held = [arrow for arrow in arrows if arrow[0] > at]
             if len(held) < len(arrows):
                 arrows, names = held, frozenset().union(*(own for _, own in held))

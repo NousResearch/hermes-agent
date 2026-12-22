@@ -1,24 +1,27 @@
 name: hermes-organizer
+title: Hermes Organizer
 repo: https://github.com/tradersurfer/hermes-organizer
 sha: a55f0169ab703f32585f64b9bdf9a0f4283a8655
 subdir: hermes-plugin
-title: Hermes Organizer
-description: >-
-  Finds unnamed images in Google Drive, reads them with on-device OCR
-  (and an optional vision model), and proposes a clean name and folder
-  for each. Nothing is renamed or moved until you approve that exact
-  file; every change is logged, checked against Drive, and can be
-  undone, and nothing is ever deleted. Includes a live Hermes Desktop
-  pane to approve, watch and undo. Google sign-in runs through Hermes
-  (hermes auth add hermes-organizer:google-drive); the plugin never
-  sees the token. Vision keys are optional — OCR-only scanning works
-  with no credentials at all.
+description: "Hermes Organizer cleans up the unnamed images in your Google Drive. It reads each one on your own machine, suggests a clear name and the right folder, and shows you every change first. Nothing moves until you approve that exact file. After each run it checks Drive to make sure, and one undo puts everything back. It never deletes anything in your Drive. Comes with a live pane for Hermes Desktop where you approve, watch and undo, and a demo Drive to try it with no Google account. Disclosure: it asks for full Google Drive access through Hermes's own sign-in, because Google's narrower permission cannot rename files you already have; you bring your own Google OAuth client, and the plugin never sees the token. If you add a Cloudflare or Gemini key, images that need a second look are sent to that provider; without a key none are. For Cloudflare it can also read your account ID (not a secret) from ~/.config/hermes-organizer/cloudflare_account_id. Your model provider sees a short excerpt of the text read from each image. Scan reports hold the full text and stay on your machine. No telemetry."
 maintainer: tradersurfer93
 tier: community
 category: tools
 requires_hermes: ">=0.22.3"
-docs_url: https://github.com/tradersurfer/hermes-organizer/tree/main/hermes-plugin
 version: "0.2.0"
+docs_url: https://github.com/tradersurfer/hermes-organizer/blob/a55f0169ab703f32585f64b9bdf9a0f4283a8655/hermes-plugin/README.md
+image: https://raw.githubusercontent.com/tradersurfer/hermes-organizer/a55f0169ab703f32585f64b9bdf9a0f4283a8655/docs/images/cover.png
+screenshots:
+  - https://raw.githubusercontent.com/tradersurfer/hermes-organizer/a55f0169ab703f32585f64b9bdf9a0f4283a8655/docs/images/pane-review.png
+  - https://raw.githubusercontent.com/tradersurfer/hermes-organizer/a55f0169ab703f32585f64b9bdf9a0f4283a8655/docs/images/pane-preview.png
+  - https://raw.githubusercontent.com/tradersurfer/hermes-organizer/a55f0169ab703f32585f64b9bdf9a0f4283a8655/docs/images/pane-done.png
+readme: true
+platforms: []
+known_issues:
+  - "Restart the gateway after enabling: Hermes loads the OCR package only when it starts."
+  - "Two switches, both off at first: enable the plugin for the tools, then turn on its pane in Hermes Desktop."
+  - "Only Google Drive images can be renamed. Local folders can be scanned and reported on."
+  - "The pane was tested in Hermes Desktop on Linux. Windows and macOS are not tested yet."
 capabilities:
   provides_tools:
     - organizer_scan

@@ -522,7 +522,8 @@ function routePatchedSessionRow(
   existing: SessionInfo | undefined,
   hidden: boolean,
   allow: AllowedDeltaTargets,
-  activeConnectionId: null | string
+  activeConnectionId: null | string,
+  subagentVisibleInSidebar = false
 ): SessionDeltaPatchResult {
   const touchedArchived = reconcileArchivedForDelta(owner, row, allow.archived)
 
@@ -534,7 +535,7 @@ function routePatchedSessionRow(
 
   const source = normalizeSessionSource(row.source ?? '')
 
-  if (source && NON_SIDEBAR_LOCAL_SOURCES.has(source)) {
+  if (source && NON_SIDEBAR_LOCAL_SOURCES.has(source) && !subagentVisibleInSidebar) {
     const projectSync = routeNonSidebarLocalSource(owner, row, source, allow, activeConnectionId)
 
     return {
@@ -544,7 +545,6 @@ function routePatchedSessionRow(
       touchedArchived
     }
   }
-
   const destination: 'cron' | 'messaging' | 'recents' =
     source === 'cron' ? 'cron' : isMessagingSource(source) ? 'messaging' : 'recents'
 
@@ -643,9 +643,24 @@ async function applySingleSessionDelta(
       return emptyDeltaPatchResult({ fallbackToFullRefresh: anyListTargetAllowed(allow) })
     }
 
-    const raw = fetched as SessionInfo & { end_reason?: null | string; hidden?: boolean | number }
+    const raw = fetched as SessionInfo & {
+      end_reason?: null | string
+      hidden?: boolean | number
+      show_subagents?: boolean
+    }
+    const source = normalizeSessionSource(fetched.source ?? '')
+    const subagentVisibleInSidebar =
+      source === 'subagent' &&
+      (Boolean(raw.show_subagents) ||
+        $sessions.get().some(entry => normalizeSessionSource(entry.source ?? '') === 'subagent' && rowMatchesOwner(entry, owner)))
+    const isNonSidebarSource = Boolean(source && NON_SIDEBAR_LOCAL_SOURCES.has(source) && !subagentVisibleInSidebar)
 
-    if (raw.end_reason === 'compression' || (fetched.parent_session_id && !existing)) {
+    // Subagents and other worker rows carry parent_session_id for delegation, not
+    // compression lineage rotation — never trigger a full sidebar reload for them.
+    if (
+      raw.end_reason === 'compression' ||
+      (fetched.parent_session_id && !existing && !isNonSidebarSource && !subagentVisibleInSidebar)
+    ) {
       return emptyDeltaPatchResult({ fallbackToFullRefresh: anyListTargetAllowed(allow) })
     }
 
@@ -657,7 +672,15 @@ async function applySingleSessionDelta(
 
     const [row] = keepLandedPortalMemberships([normalized], membershipEpoch)
 
-    return routePatchedSessionRow(owner, row, existing, Boolean(raw.hidden), allow, activeConnectionId)
+    return routePatchedSessionRow(
+      owner,
+      row,
+      existing,
+      Boolean(raw.hidden),
+      allow,
+      activeConnectionId,
+      subagentVisibleInSidebar
+    )
   } finally {
     endDeltaFenceRead(startedAt)
   }

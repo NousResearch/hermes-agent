@@ -32,7 +32,9 @@ MAX_TRACKED_ROWS = 10_000
 MAX_DELTA_SESSION_IDS = 64
 
 _MTIME_FALLBACK_TAG = "mtime-fallback"
-
+# Worker/internal sources that are never compression-lineage rotations and never
+# appear in the project tree (mirrors tui_gateway/methods_projects.py:_PROJECT_TREE_EXCLUDED_SOURCES).
+_NON_LINEAGE_WORKER_SOURCES = frozenset({"kanban", "oneshot", "subagent", "tool"})
 
 @dataclass(slots=True)
 class ProfileSessionSig:
@@ -144,10 +146,23 @@ def _has_lineage_transition(
         before_fp = before_fps.get(sid)
         if after_fp.end_reason == "compression" and (before_fp is None or before_fp.end_reason != "compression"):
             return True
-        if before_fp is None and after_fp.parent_session_id:
+        if before_fp is None and after_fp.parent_session_id and after_fp.source not in _NON_LINEAGE_WORKER_SOURCES:
             return True
     return False
 
+
+def _affects_project_tree(
+    sid: str,
+    before_fps: Mapping[str, SessionFingerprint],
+    current: Mapping[str, SessionFingerprint],
+) -> bool:
+    after_fp = current[sid]
+    before_fp = before_fps.get(sid)
+    if after_fp.source in _NON_LINEAGE_WORKER_SOURCES and (
+        before_fp is None or before_fp.source in _NON_LINEAGE_WORKER_SOURCES
+    ):
+        return False
+    return before_fp is None or before_fp.placement != after_fp.placement
 
 class ChangeNoticeLog:
     """Thread-safe per-profile monotonic sequence counters.
@@ -234,10 +249,10 @@ def diff_profile_sessions(
     ):
         return {**full_refresh, "seq": log.next_sessions_seq(profile)}
 
-    tree_changed = bool(deleted_ids) or any(
-        sid not in before_fps or before_fps[sid].placement != current[sid].placement
-        for sid in changed_ids
-    )
+    tree_changed = any(
+        (fp := before_fps.get(sid)) is None or fp.source not in _NON_LINEAGE_WORKER_SOURCES
+        for sid in deleted_ids
+    ) or any(_affects_project_tree(sid, before_fps, current) for sid in changed_ids)
     entry: dict[str, Any] = {
         "profile": profile,
         "seq": log.next_sessions_seq(profile),

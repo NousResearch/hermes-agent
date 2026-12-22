@@ -45,7 +45,6 @@ export interface ScopedSessionsChangeSyncParams {
   gatewayState: string
   isTypingBurstActive: (nowMs: number) => boolean
   reconcileTiles: (tiles?: SessionTile[]) => void
-  refreshMessagingSessions: () => Promise<unknown> | unknown
   refreshSessions: () => Promise<unknown> | unknown
   remainingTypingQuietMs: (nowMs: number) => number
   requestActiveTranscriptRefresh: (preservePending: boolean) => void
@@ -135,8 +134,9 @@ function executeScopedSessionsChangeBatch(
   ctx: ScopedSessionsChangeSyncParams
 ): void {
   const runFullListRefresh = () => {
+    // refreshSessions() already fetches and publishes the messaging slice via
+    // listSidebarSessions with identical limits/filters; do not double-fetch it.
     void ctx.refreshSessions()
-    void ctx.refreshMessagingSessions()
 
     if ($sidebarShowArchived.get()) {
       refreshArchivedSessionsSoon()

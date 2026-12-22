@@ -123,7 +123,7 @@ class SessionFingerprint:
     placement: bytes
     end_reason: str = ""
     parent_session_id: str = ""
-
+    source: str = ""
 
 def _digest_values(values: tuple[Any, ...]) -> bytes:
     h = hashlib.blake2b(digest_size=12)
@@ -138,6 +138,7 @@ def session_fingerprints(rows: Iterable[Sequence[Any]], fields: Sequence[str]) -
     msg_idx = fields.index("message_count") if "message_count" in fields else -1
     end_idx = fields.index("end_reason") if "end_reason" in fields else -1
     parent_idx = fields.index("parent_session_id") if "parent_session_id" in fields else -1
+    source_idx = fields.index("source") if "source" in fields else -1
 
     result: dict[str, SessionFingerprint] = {}
     for row in rows:
@@ -153,6 +154,7 @@ def session_fingerprints(rows: Iterable[Sequence[Any]], fields: Sequence[str]) -
             placement=_digest_values(placement_vals),
             end_reason=str(row[end_idx] or "") if end_idx >= 0 else "",
             parent_session_id=str(row[parent_idx] or "") if parent_idx >= 0 else "",
+            source=str(row[source_idx] or "").strip().lower() if source_idx >= 0 else "",
         )
     return result
 

@@ -1581,7 +1581,6 @@ export function useBackgroundSync({
         updateSessionState
       })
     },
-    refreshMessagingSessions,
     refreshSessions,
     remainingTypingQuietMs,
     requestActiveTranscriptRefresh,

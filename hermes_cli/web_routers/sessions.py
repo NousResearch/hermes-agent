@@ -812,8 +812,12 @@ async def get_session_detail(session_id: str, profile: Optional[str] = None):
         owned = cron_run_scheduler_owned(session, profile)
         if owned is not None:
             session["scheduler_owned"] = owned
-        return session
+        if session.get("source") == "subagent":
+            from hermes_cli.session_listing import show_subagent_sessions
 
+            if show_subagent_sessions(_history_profile_home(profile)):
+                session["show_subagents"] = True
+        return session
     def _detail_with_repo_root():
         session = _with_db(profile, _detail, read_only=True)
         cwd = (session.get("cwd") or "").strip()

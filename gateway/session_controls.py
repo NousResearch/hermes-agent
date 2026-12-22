@@ -900,6 +900,11 @@ class AuthorityConnection:
         return await snapshot_info(self.authority, ref, live_reconnect=live_reconnect, resume=True)
 
     async def resume(self, ref, params):
+        from persistence.core.answering import answering_client
+        with answering_client():
+            return await self._resume(ref, params)
+
+    async def _resume(self, ref, params):
         requested = ref.session_id
         replay_from = self.replay_cursors.get(requested)
         reconnect = requested in self.reconnects

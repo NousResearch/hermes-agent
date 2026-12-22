@@ -107,7 +107,10 @@ function sweepSettledSubmissions(now = Date.now()): void {
 
   const since = untimedLeft ? untimedSince : null
 
-  if (since !== stored) { submissionJournal.write(UNTIMED_SINCE_KEY, since === null ? null : String(since)) }
+  // Also retry a time a full store refused, or every launch would start the day again.
+  if (since !== stored || submissionJournal.needsMirror(UNTIMED_SINCE_KEY)) {
+    submissionJournal.write(UNTIMED_SINCE_KEY, since === null ? null : String(since))
+  }
 }
 
 /** Forget every record of deleted chats: their text must not outlive the chat. */

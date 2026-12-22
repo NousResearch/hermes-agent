@@ -243,7 +243,8 @@ function ownerScopedDeletion(
   const removeRows = (storedSessionId: string, removed: SessionInfo | undefined): SessionRemoval => {
     const matchesRemoved = (row: SessionInfo) => sessionMatchesStoredId(row, storedSessionId) && ownsRow(row)
     const removedIds = [storedSessionId, removed?.id, removed?._lineage_root_id]
-    lineageIds = removed?._lineage_ids ?? []
+    // A search-result row carries no lineage ids; the loaded row does.
+    lineageIds = removed?._lineage_ids ?? rowsAtStart.find(matchesRemoved)?._lineage_ids ?? []
     // Taken before the request: the journal is shared across profiles and revisions, so only the
     // edit this deletion saw is its own to drop once the RPC lands. The route the DELETE uses names
     // the owner, which a listed/search row can omit.
@@ -411,7 +412,8 @@ function idScopedDeletion(profile: string | undefined, listed: ListedSession): S
     // live tip after compression. Drop both so the pin can't linger.
     const removedPinId = removed ? sessionPinId(removed) : storedSessionId
     const removedIds = [storedSessionId, removed?.id, removed?._lineage_root_id]
-    lineageIds = removed?._lineage_ids ?? []
+    // A search-result row carries no lineage ids; the loaded row does.
+    lineageIds = removed?._lineage_ids ?? listed?.session._lineage_ids ?? []
 
     dropListedSession(storedSessionId)
     $archivedSessions.set(previousArchived.filter(session => !sessionMatchesStoredId(session, storedSessionId)))

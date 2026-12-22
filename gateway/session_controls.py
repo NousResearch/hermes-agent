@@ -533,6 +533,8 @@ class AuthorityConnection:
         original_params = dict(params)
         contract = contract or METHODS.get(method)
         authority = self.authority
+        if method == 'prompt.submit':  # Cold adoption and profile setup can both suspend.
+            cancel_turn_warmup(getattr(authority, 'runner', None))
         if (isinstance(ref.session_id, str) and ref.session_id and not getattr(authority, 'retiring', False)
                 and ref.profile_id == getattr(authority, 'profile_id', None)
                 and ref.session_id not in getattr(authority, 'sessions', {ref.session_id: None})):

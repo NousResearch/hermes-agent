@@ -1972,7 +1972,9 @@ def _load_config_impl(
         if fast_key in _LOAD_CONFIG_CACHE:
             _, fast_sig = _load_config_cache_sig(fast_path, ignore_user=ignored)
             if (hit := _usable_load_hit(fast_key, fast_sig, fail_closed)) is not None:
-                return copy_config(hit) if want_deepcopy or private_default_read(hit, fast_sig) else hit
+                if not (private := private_default_read(hit, fast_sig)) or explicit:
+                    return copy_config(hit) if want_deepcopy or private else hit
+                # The active home's no-file defaults: the locked path checks/creates the home and notes its policy.
     except Exception:
         pass
 
@@ -1983,7 +1985,9 @@ def _load_config_impl(
         path_key = f"{target_path}\0ignored" if ignored else str(target_path)
         user_sig, cache_sig = _load_config_cache_sig(target_path, ignore_user=ignored)
         if (hit := _usable_load_hit(path_key, cache_sig, fail_closed)) is not None:
-            return copy_config(hit) if want_deepcopy or private_default_read(hit, cache_sig) else hit
+            if (private := private_default_read(hit, cache_sig)) and not explicit:
+                _note_policy("note_config_policy", (hit.get("security") or {}).get("redact_secrets"))
+            return copy_config(hit) if want_deepcopy or private else hit
         config, user_config = copy.deepcopy(DEFAULT_CONFIG), {}
         if user_sig is not None:
             try:

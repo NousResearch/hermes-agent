@@ -1191,9 +1191,9 @@ class ShellFileOperations(FileOperations):
                     digest.update(chunk)
                     last_byte = chunk[-1:]
                     pos, n = 0, len(chunk)
-                    if lineno < offset:
-                        # A chunk ending before the page is only counted: no line in
-                        # it is printed, so walking it line by line is wasted work.
+                    # Sample density before paying for a full count: find() is
+                    # cheaper for sparse records. Only the exact count may skip.
+                    if lineno < offset and chunk.count(b"\n", 0, 4096) >= 8:
                         cnt = chunk.count(b"\n")
                         if lineno + cnt < offset:
                             total_lines += cnt

@@ -139,15 +139,21 @@ def test_pagination_reconstructs_file_across_transports(tmp_path_factory, lines,
     assert reconstructed == expected_lines
 
 
-def test_native_deep_page_skips_whole_chunks_and_matches_shell(tmp_path, monkeypatch):
+def test_native_deep_page_skips_whole_chunks_and_matches_shell(tmp_path):
     """A page deep in a big file must not walk every earlier line one ``find`` at a
     time, and skipping whole chunks must keep the page, counts and snapshot equal to
     the ``sed | cut`` transport around chunk edges and lines spanning chunks."""
     from tools.builtin.files import operations as ops_mod
 
     finds = [0]
+    full_counts = []
 
     class _Counted(bytes):
+        def count(self, sub, *args):
+            if not args:
+                full_counts.append(len(self))
+            return super().count(sub, *args)
+
         def find(self, *a):
             finds[0] += 1
             return super().find(*a)
@@ -175,10 +181,14 @@ def test_native_deep_page_skips_whole_chunks_and_matches_shell(tmp_path, monkeyp
     short = tmp_path / "short.txt"  # 3 MiB of 2-byte lines: 1.5M lines, newline on each chunk edge
     short.write_bytes(b"x\n" * (3 * mib // 2) + b"tail")
     ops = ShellFileOperations(LocalEnvironment(cwd=str(tmp_path)), cwd=str(tmp_path))
-    with patch.object(ops.shell, "native_read_enabled", return_value=True):
-        monkeypatch.setattr(ops_mod, "open", counting_open, raising=False)
+    with patch.object(ops.shell, "native_read_enabled", return_value=True), \
+            patch.object(ops_mod, "open", counting_open, create=True):
         deep = ops.read_file(str(short), offset=mib + 7, limit=10)
-        monkeypatch.undo()
+        full_counts.clear()
+        sparse = tmp_path / "sparse.txt"
+        sparse.write_bytes((b"a" * 8191 + b"\n") * 256 + b"answer")
+        assert ops.read_file(str(sparse), offset=257, limit=1).content.startswith("257|answer")
+        assert mib not in full_counts
     assert deep.total_lines == 3 * mib // 2 + 1 and deep.content.startswith(f"{mib + 7}|x")
     assert finds[0] < mib // 4, finds[0]  # per-line walk would be ~1M finds
 

@@ -492,9 +492,10 @@ def enabled_plugin_dirs(*, proposed_home=None, enabled=None, disabled=None,
 
 
 def plugin_dir_selected(target: Path, selected: Iterable[Path]) -> bool:
-    """Whether *target* is one of the *selected* plugin dirs (:func:`enabled_plugin_dirs`). Both sides are
-    resolved: a selected dir keeps the spelling of its home, whose ``plugins/`` (or itself) may be a link."""
-    return target.resolve() in {path.resolve() for path in selected}
+    """Whether *target* is one of the *selected* plugin dirs (:func:`enabled_plugin_dirs`), which keep the
+    spelling of their home: it or its ``plugins/`` may be a link, so both sides are resolved. A selected dir
+    that is a link itself is not followed: the plugin it leads to is not that home's, nor active by its config."""
+    return target.resolve() in {path.parent.resolve() / path.name for path in selected}
 
 
 def staged_plugin_active(staged: Path, target: Path) -> bool:

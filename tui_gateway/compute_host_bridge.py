@@ -7,6 +7,8 @@ from __future__ import annotations
 import contextlib
 import threading
 
+from tui_gateway import user_device_sidecar
+
 from .method_ctx import HandlerRegistry, bind_module
 
 _registry = HandlerRegistry()
@@ -29,9 +31,12 @@ def _turn_isolation_enabled(cfg: dict | None = None) -> bool:
 def _session_uses_compute_host(session: dict, cfg: dict | None = None) -> bool:
     # Routes lazy sessions whose AIAgent was never built in-process; already-built
     # sessions keep the in-process path unless a prior isolated turn marked host ownership.
+    # A chat whose Desktop declared the user's computer stays in-process: the device route and its
+    # declaring socket live here, and a compute worker could neither reach nor offer them.
     return _turn_isolation_enabled(cfg) and (
         bool(session.get("_compute_host_active"))
-        or (session.get("agent") is None and session.get("agent_ready") is not None))
+        or (session.get("agent") is None and session.get("agent_ready") is not None
+            and not user_device_sidecar.declares_device(session.get("transport"))))
 
 
 def _get_compute_host_supervisor(cfg: dict | None = None):
@@ -55,6 +60,8 @@ def _compute_host_turn_frame(
         history = list(session.get("history", []))
         history_version = int(session.get("history_version", 0))
         attached_images = list(image_paths if image_paths is not None else session.get("attached_images", []))
+        # Staged audio/video ride the same frame (a queued prompt's image_paths already carries its clips).
+        attached_media = [] if image_paths is not None else list(session.get("attached_media") or [])
     return {
         "type": "turn.start", "sid": sid, "request_id": rid,
         "session_key": session.get("session_key") or sid, "text": text,
@@ -77,6 +84,7 @@ def _compute_host_turn_frame(
         "reasoning_config_override": session.get("create_reasoning_override"),
         "service_tier_override": session.get("create_service_tier_override"),
         "source": _session_source(session), "attached_images": attached_images,
+        "attached_media": attached_media,
         "auth_user_id": _session_auth_user_id(session),
         "queued_prompt_generation": queued_prompt_generation,
         # #101416: vouch that this process already holds the registry lease for this session, so
@@ -319,11 +327,13 @@ def _on_compute_host_turn_done(rid: str, sid: str, session: dict, frame: dict) -
 def _submit_prompt_to_compute_host(
     rid: str, sid: str, session: dict, text: Any, image_paths: list[str] | None = None,
     queued_prompt_generation: int | None = None, display_kind: str | None = None,
-    display_metadata: dict | None = None) -> dict:
+    display_metadata: dict | None = None, goal_reply=None) -> dict:
     cfg = _load_dashboard_process_isolation_config()
     frame = _compute_host_turn_frame(rid, sid, session, text, image_paths=image_paths,
                                      queued_prompt_generation=queued_prompt_generation,
                                      display_kind=display_kind, display_metadata=display_metadata)
+    if goal_reply is not None:
+        frame["goal_reply"] = goal_reply
     # Caller JSON-RPC ids may repeat across sockets and turns. Use an opaque
     # dispatch lifetime token, installed before a fast child can send activity.
     turn_id = frame["turn_id"] = frame["request_id"] = uuid.uuid4().hex
@@ -352,7 +362,10 @@ def _submit_prompt_to_compute_host(
     with session["history_lock"]:
         session["_compute_host_active"] = True
         if image_paths is None:
-            session["attached_images"] = []
+            # Only what this frame carried: a paste staged while it dispatched waits for the next turn.
+            for key in ("attached_images", "attached_media"):
+                sent = set(frame.get(key) or ())
+                session[key] = [p for p in session.get(key) or () if p not in sent]
     return _ok(rid, {"status": "streaming", "turn_isolation": True})
 
 
@@ -408,6 +421,65 @@ def _adopt_late_compute_host_compress_ack(sid: str, session: dict, ack: dict, *,
     _apply_compute_host_metadata_mirror(session, ack)
     _emit("session.info", sid, _compute_host_session_info(session))
     _status_update(sid, "compacted", "✓ Context compression complete")
+
+
+def _send_claimed_compute_host_control(sid: str, session: dict, *, route_name: str, command: str, compress: bool):
+    """A transcript-writing control (``/compress``, ``/model``) sent under a parent-side transcript claim: the host
+    works under a borrowed token while ``running`` stays False here, so without the claim the idle reaper could
+    release the real lease mid-compression. Released when the ack lands; on ``queue.Empty`` (a compress waiter
+    giving up) the late-ack adopter releases it instead, since the host is still writing."""
+    release = _hold_transcript_claim(session)  # raises SessionNotOwned when another surface took the chat
+    handed_to_late_ack = False
+
+    def _on_late_ack(late: dict, _sid=sid) -> None:
+        try:
+            _adopt_late_compute_host_compress_ack(_sid, session, late, route_name=route_name)
+        finally:
+            release()
+    try:
+        return _send_compute_host_control(
+            sid, route_name=route_name, command=command, wait=True,
+            # compression.context_total_ceiling_seconds: the host legitimately runs that long.
+            **({"timeout": _compute_host_compress_wait_seconds(), "on_late_ack": _on_late_ack} if compress else {}))
+    except queue.Empty:
+        handed_to_late_ack = compress
+        raise
+    finally:
+        if not handed_to_late_ack:
+            release()
+
+
+def _compress_via_compute_host(rid, params: dict, session: dict) -> dict:
+    """``session.compress`` for a turn-isolated session: forward ``/compress`` to the host."""
+    sid = str(params.get("session_id") or "")
+    focus_topic = _str_param(params, "focus_topic")
+    try:
+        ack = _send_claimed_compute_host_control(
+            sid, session, route_name="session.compress",
+            command="/compress" + (f" {focus_topic}" if focus_topic else ""), compress=True)
+    except queue.Empty:
+        # Waiter gave up, host still compressing; the late-ack handler adopts the rotated session when it
+        # lands. Not an error (a 5019 here reported timeouts that later succeeded).
+        return _ok(rid, {"status": "pending", "turn_isolation": True,
+                         "message": ("compression still running in the background; "
+                                     "the transcript will refresh when it finishes")})
+    except SessionNotOwned:
+        raise  # refused before the host was contacted: the dispatcher answers 4090, not a host failure
+    except Exception as exc:
+        return _err(rid, 5019, f"compute-host compress failed: {exc}")
+    if (resp := _compute_host_ack_error(rid, ack, 4009, "compute-host compress failed")) is not None:
+        return resp
+    _apply_compute_host_metadata_mirror(session, ack)
+    if isinstance(host_result := ack.get("result"), dict):
+        # Host-owned result verbatim (carries `status: aborted` / `summary.aborted`).
+        return _ok(rid, {**host_result, "turn_isolation": True})
+    host_info = ack.get("session_info") if isinstance(ack.get("session_info"), dict) else {}
+    return _ok(rid, {
+        "status": "compressed", "turn_isolation": True,
+        # `messages` goes top-level for the transcript replacement; don't duplicate it in the ack.
+        "host_ack": {key: value for key, value in ack.items() if key != "messages"}, "info": host_info,
+        "messages": _history_to_messages(ack.get("messages"), profile_home=session.get("profile_home")) if isinstance(ack.get("messages"), list) else [],
+        "usage": host_info.get("usage") if isinstance(host_info.get("usage"), dict) else {}})
 
 
 def register(server) -> None:

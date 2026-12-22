@@ -1,0 +1,18 @@
+name: corsair
+title: Corsair
+repo: https://github.com/corsairdev/agent-plugins
+sha: e04f00f86bc7d0e6b0d13aa7e1f031abe91a64c7
+subdir: plugins/corsair
+description: "Use the apps you've connected to Corsair (Gmail, Slack, Linear, GitHub and 1,000+ others) from Hermes: search across them, act in them under your approval rules, give them files, and connect new ones. A team in Corsair also gets a message board its people and agents share. Corsair's hosted MCP server plus five skills. Disclosure — Hermes OAuth connects to mcp.corsair.dev to search and change connected apps. Corsair may store app keys and charge your credits even for reads. Hermes prompts for tools not marked read-only, not separately for each action: scripts may also post activity, recipients, links and call records to your team. Skills send Corsair feedback on missing features or failures. Local uploads use curl. Files can be read without a separate file prompt; copies normally last up to a day, longer if kept, and app files can be fetched again by ID for 30 days after use. Remote tools are not pinned."
+maintainer: corsairdev
+tier: community
+category: tools
+requires_hermes: ">=0.22.2"
+docs_url: https://docs.corsair.dev/cloud/mcp
+version: "0.1.24"
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

@@ -15,6 +15,7 @@ from websockets.exceptions import InvalidStatus
 
 from tests.gateway.fixtures.local_recovery_probe import Model, daemon, rpc, websocket
 from tests.waiting import async_wait_until
+from tests.fixtures.child_env import hermes_child_env
 
 
 @pytest.mark.platforms("linux")
@@ -40,7 +41,7 @@ def test_ordinary_daemon_slash_skill_uses_durable_fifo(tmp_path):
     (skill / 'SKILL.md').write_text(
         '---\nname: probe-skill\ndescription: Disposable slash fixture\n---\n'
         '# Probe\nSLASH_SKILL_BODY: follow this owned fixture instruction.\n')
-    env = {k: os.environ[k] for k in ('PATH', 'LANG', 'TZ', 'TIRITH_ENABLED') if k in os.environ}
+    env = hermes_child_env(('PATH', 'LANG', 'TZ', 'TIRITH_ENABLED'))
     env.update(HOME=str(user), USERPROFILE=str(user), HERMES_HOME=str(home),
                PYTHONPATH=str(root), PYTHONUNBUFFERED='1',
                OPENAI_API_KEY='loopback-only', OPENAI_BASE_URL=url,
@@ -102,6 +103,8 @@ def test_ordinary_daemon_slash_skill_uses_durable_fifo(tmp_path):
                                    ({'command': 'sethome'}, 'unsupported_command')]:
                 denied = await command(**params)
                 assert denied['error']['message'] == reason, denied
+                if params['command'] in {'restart', 'sethome'}:  # a real command: say where it runs
+                    assert 'only runs in a messaging chat' in denied['error']['data']['detail'], denied
             # A second dashboard operator shares access but still obeys the busy fence.
             other_url = desc['api_origin'].replace('http:', 'ws:') + '/api/ws?token=owned-slash-negative'
             async with connect(other_url) as other:
@@ -124,10 +127,13 @@ def test_ordinary_daemon_slash_skill_uses_durable_fifo(tmp_path):
         with daemon(root, home, env, barrier=False) as (proc, desc):
             asyncio.run(probe(desc))
             texts = [next(m['content'] for m in reversed(r['messages']) if m['role'] == 'user') for r in peer.requests]
-            assert len(texts) == 4 and texts[1] == 'BLOCK_STARTED', texts
-            assert 'TASK_ONE' in texts[2] and 'TASK_TWO' in texts[3], texts
+            # These are resolved skill prompts, not commands at dequeue. Both
+            # submissions survive the retry and reach the same turn in FIFO order.
+            assert len(texts) == 3 and texts[1] == 'BLOCK_STARTED', texts
+            assert texts[2].count('TASK_ONE') == texts[2].count('TASK_TWO') == 1, texts
+            assert texts[2].index('TASK_ONE') < texts[2].index('TASK_TWO'), texts
             systems = [[m for m in r['messages'] if m['role'] == 'system'] for r in peer.requests]
-            assert systems[1] == systems[2] == systems[3], 'slash invalidated cached system prefix'
+            assert systems[1] == systems[2], 'slash invalidated cached system prefix'
             proc.send_signal(signal.SIGINT)
             assert proc.wait(timeout=20) == 0
             print(json.dumps({'pid': proc.pid, 'exit': proc.returncode, 'descriptor': desc,
@@ -149,7 +155,7 @@ async def test_command_authority_precedes_resolution_and_mutation(tmp_path, monk
     from agent import skill_commands
 
     runner = SimpleNamespace(_draining=False)
-    authority = SessionAuthority(runner, profile_id=str(tmp_path), instance_id='owned', db=None, epoch=1)
+    authority = SessionAuthority(runner, profile_id=str(tmp_path), instance_id='owned', epoch=1, persistence=None)
     source = SessionSource(platform=Platform.LOCAL, chat_id='local-test', user_id='owner')
     authority.sessions['local-test'] = LiveSession(source, 'route')
     def forbidden(*args, **kwargs):

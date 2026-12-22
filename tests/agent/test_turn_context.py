@@ -73,7 +73,7 @@ class _FakeAgent:
 
         self.context_compressor.should_compress = _fake_should_compress
         self.context_compressor.should_compress_info = _fake_should_compress_info
-        self._cached_system_prompt = "SYSTEM"
+        self._cached_system_prompt: str | None = "SYSTEM"
         self._memory_store = None
         self._memory_manager = None
         self._memory_nudge_interval = 0
@@ -184,6 +184,71 @@ def test_returns_turn_context_with_user_message_appended():
     assert isinstance(ctx.messages[-1]["timestamp"], float)
     assert ctx.current_turn_user_idx == len(ctx.messages) - 1
     assert ctx.active_system_prompt == "SYSTEM"
+
+
+def test_warm_agent_returns_to_terminal_after_a_long_desktop_turn():
+    from gateway.session_surface import arm_surface_turn, surface_turn_scope
+
+    agent = _FakeAgent()
+    agent._cached_system_prompt = "SYSTEM\n\nPlatform: cli"
+    with surface_turn_scope({"surface": "desktop"}):
+        arm_surface_turn(agent)
+    web = _build(agent, user_message="Show the report")
+    assert web.messages[-1]["content"] == "Show the report"
+    assert "MEDIA:/absolute/path/to/file" in web.messages[-1]["api_content"]
+    # A tool-heavy turn can leave the last user message far behind the tail.
+    history = web.messages + [{"role": "assistant", "content": "progress"} for _ in range(220)]
+    arm_surface_turn(agent)  # An older client: default to the launch interface.
+    terminal = _build(agent, user_message="Explain", conversation_history=history)
+    assert "superseded" in terminal.messages[-1]["api_content"]
+    assert terminal.active_system_prompt == web.active_system_prompt
+
+
+def test_cold_restore_rechecks_the_surface_when_compaction_drops_the_notice(monkeypatch):
+    from agent.surface_switch import stage_surface_switch_note
+    from agent.turn_context_compaction import CompactionOutcome
+    from gateway.session_surface import arm_surface_turn, surface_turn_scope
+
+    agent = _FakeAgent()
+    prompt = "SYSTEM\n\nPlatform: cli"
+    agent._cached_system_prompt = prompt
+    with surface_turn_scope({"surface": "desktop"}):
+        arm_surface_turn(agent)
+        history = _build(agent, user_message="Get the report").messages
+        arm_surface_turn(agent)
+    assert "MEDIA:/absolute/path/to/file" in history[-1]["api_content"]
+
+    def restore(agent, system_message, conversation_history):
+        agent._cached_system_prompt = prompt
+        assert not stage_surface_switch_note(agent, prompt, conversation_history)
+
+    def compress(agent, *, messages, **_):
+        return CompactionOutcome(messages=messages[-1:], active_system_prompt=prompt, conversation_history=None,
+                                 current_turn_user_idx=0, compressed=True)
+
+    agent._cached_system_prompt = None
+    monkeypatch.setattr("agent.turn_context_compaction.run_turn_start_compaction", compress)
+    ctx = _build(agent, user_message="Send it", conversation_history=history, restore_or_build_system_prompt=restore)
+    assert "MEDIA:/absolute/path/to/file" in ctx.messages[-1]["api_content"]
+
+
+@pytest.mark.parametrize("surface, expected", [("hud", "HUD mode"), ("voice-live", "spoken aloud")])
+def test_special_turn_after_handoff_is_not_overridden_by_a_terminal_note(surface, expected):
+    from agent.surface_switch import stage_surface_switch_note
+    from gateway.session_surface import arm_surface_turn, surface_turn_scope
+
+    agent = _FakeAgent()
+    agent.valid_tool_names = {"read_window_below"}
+    agent._cached_system_prompt = "SYSTEM\n\nPlatform: cli"
+    with surface_turn_scope({"surface": "desktop"}):
+        arm_surface_turn(agent)
+    history = _build(agent, user_message="Show the report").messages
+    with surface_turn_scope({"surface": surface}):
+        arm_surface_turn(agent)
+    stage_surface_switch_note(agent, agent._cached_system_prompt, history)
+    ctx = _build(agent, conversation_history=history)
+    note = ctx.messages[-1]["api_content"]
+    assert expected in note and "superseded" not in note
 
 
 def test_preflight_timeout_stops_turn_before_provider_boundary():
@@ -404,7 +469,7 @@ def test_gateway_notes_on_a_multimodal_turn_stamp_the_persisted_ask():
                                            {"type": "text", "text": "[barge-in note]"}, image] if override else
                [{"type": "text", "text": "what is this"}, image]}
         agent = SimpleNamespace(_gateway_turn_context_notes="GATEWAY NOTE", _persist_user_message_override=override)
-        _merge_gateway_notes(agent, [row], 0, "")
+        _merge_gateway_notes(agent, [row], 0, "", "")
 
         assert row["content"][-1] == {"type": "text", "text": "GATEWAY NOTE"}
         assert _previous_user_message_text([row, {"role": "assistant", "content": "x"}]) == expected
@@ -428,23 +493,25 @@ def test_a_row_rewrite_keeps_a_reaction_another_writer_added(tmp_path, vetoed):
     """A TUI submit row exists before the prologue, so a reaction can land on it while the agent builds;
     the in-place rewrite (stamp backfill or veto) must merge its metadata, not replace the row's."""
     import threading
-    from hermes_state import SessionDB
+    from persistence_assembly import open_persistence, profile_scope
     from agent.turn_context import _append_multimodal_context, _withhold_blocked_prompt
+    from tests.fixtures.storage_read import conversation
+    from tests.fixtures.storage_seed import seed_messages, seed_session
 
-    db = SessionDB(tmp_path / "state.db")
-    db.create_session("s", "cli")
+    db = open_persistence(profile_scope(home=tmp_path))
+    seed_session(db, "s", "cli")
     image = {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}
     row = {"role": "user", "content": [{"type": "text", "text": "secret plan"}, image]}
-    row["_row_id"] = db.append_message("s", "user", "secret plan")
-    db.set_message_reaction("s", row["_row_id"], "👍")
-    agent = types.SimpleNamespace(_session_db=db, session_id="s", _session_persist_lock=threading.Lock(),
+    [row["_row_id"]] = seed_messages(db, "s", {"role": "user", "content": "secret plan"})
+    db.messages.set_reaction("s", row["_row_id"], "👍", author="user")
+    agent = types.SimpleNamespace(_session_db=db, _current_turn_message_uid=None, persistence=db, session_id="s", _session_persist_lock=threading.Lock(),
                                   _persist_user_message_override=None, _last_compaction_in_place=False)
     _append_multimodal_context(agent, row, "", "PLUGIN NOTE", preflight_compressed=False)
     if vetoed:
         _withhold_blocked_prompt(agent, row, row["content"])
 
-    stored = db.get_messages_as_conversation("s")[-1]["display_metadata"]
-    assert [r["emoji"] for r in stored[db.REACTIONS_METADATA_KEY]] == ["👍"]
+    stored = conversation(db, "s")[-1]["display_metadata"]
+    assert [r["emoji"] for r in stored["reactions"]] == ["👍"]
     assert (TYPED_ASK in stored) is not vetoed  # a veto removes the backfilled stamp from the row too
 
 
@@ -452,21 +519,23 @@ def test_gateway_notes_alone_on_a_stored_image_turn_backfill_the_row(tmp_path):
     """Only gateway notes landed on an already-stored image turn (no memory, no hook context): the row
     still gets the notes and the stamp, or a restart would read the notes back as the ask."""
     import threading
-    from hermes_state import SessionDB
+    from persistence_assembly import open_persistence, profile_scope
     from agent.turn_context import _append_multimodal_context, _merge_gateway_notes, _previous_user_message_text
+    from tests.fixtures.storage_read import conversation
+    from tests.fixtures.storage_seed import seed_messages, seed_session
 
-    db = SessionDB(tmp_path / "state.db")
-    db.create_session("s", "cli")
+    db = open_persistence(profile_scope(home=tmp_path))
+    seed_session(db, "s", "cli")
     image = {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}
     row = {"role": "user", "content": [{"type": "text", "text": "look"}, image]}
-    row["_row_id"] = db.append_message("s", "user", "look")
-    agent = types.SimpleNamespace(_session_db=db, session_id="s", _session_persist_lock=threading.Lock(),
+    [row["_row_id"]] = seed_messages(db, "s", {"role": "user", "content": "look"})
+    agent = types.SimpleNamespace(_session_db=db, persistence=db, session_id="s", _session_persist_lock=threading.Lock(),
                                   _persist_user_message_override=None, _last_compaction_in_place=False,
                                   _gateway_turn_context_notes="GATEWAY NOTE")
-    plugin_user_context = _merge_gateway_notes(agent, [row], 0, "")
+    plugin_user_context = _merge_gateway_notes(agent, [row], 0, "", "")
     _append_multimodal_context(agent, row, "", plugin_user_context, preflight_compressed=False)
 
-    reloaded = db.get_messages_as_conversation("s")
+    reloaded = conversation(db, "s")
     assert "GATEWAY NOTE" in reloaded[-1]["content"]
     assert _previous_user_message_text([*reloaded, {"role": "assistant", "content": "x"}]) == "look"
 
@@ -479,7 +548,7 @@ def test_a_vetoed_turn_drops_its_typed_ask_stamp():
 
     row = {"role": "user", "content": [{"type": "text", "text": "secret plan"}],
            "display_metadata": {TYPED_ASK: "secret plan"}}
-    _withhold_blocked_prompt(SimpleNamespace(_session_db=None), row, row["content"])
+    _withhold_blocked_prompt(SimpleNamespace(_session_db=None, _current_turn_message_uid=None), row, row["content"])
 
     assert TYPED_ASK not in row["display_metadata"]
     assert "secret plan" not in _previous_user_message_text([row, {"role": "assistant", "content": "x"}])
@@ -512,7 +581,7 @@ def test_turn_author_reaches_the_agent_through_the_real_facade(monkeypatch):
 
     monkeypatch.setattr("agent.process_bootstrap.OpenAI",
                         lambda **_kw: SimpleNamespace(chat=SimpleNamespace(completions=_Completions())))
-    monkeypatch.setattr("model_tools.get_tool_definitions", lambda *a, **k: [])
+    monkeypatch.setattr("tools.schemas.get_tool_definitions", lambda *a, **k: [])
     agent = AIAgent(model="test-model", api_key="k", base_url="http://localhost:1/v1", platform="cli",
                     max_iterations=2, quiet_mode=True, skip_memory=True)
     agent._disable_streaming = True
@@ -685,10 +754,10 @@ def test_between_turns_refresh_adds_late_tool_when_servers_registered():
 
     new_def = {"type": "function", "function": {"name": "mcp_x_tool", "description": "", "parameters": {}}}
 
-    import model_tools
-    import tools.mcp_tool
-    with patch("tools.mcp_tool_discovery.has_registered_mcp_tools", return_value=True), \
-         patch.object(model_tools, "get_tool_definitions", return_value=[new_def]):
+    from tools import schemas as tool_schemas
+    import tools.mcp.manager
+    with patch("tools.mcp.manager.has_registered_mcp_tools", return_value=True), \
+         patch.object(tool_schemas, "get_tool_definitions", return_value=[new_def]):
         _build(agent)
 
     assert "mcp_x_tool" in agent.valid_tool_names
@@ -772,3 +841,26 @@ def test_prologue_forwards_the_submit_title_preview_to_the_titler():
               "display_metadata": {"title_preview": "Pasted 5000 chars"}}],
         )
     assert titler.call_args.kwargs["title_preview"] == "Pasted 5000 chars"
+
+
+def test_prologue_hands_the_titler_the_agents_writer_handle():
+    from agent import turn_context
+
+    agent = _TitlingAgent("desktop")
+    agent.persistence = types.SimpleNamespace(read_only=False)
+    with patch("agent.title_generator.maybe_auto_title") as titler:
+        turn_context._maybe_title_session_at_turn_start(agent, [{"role": "user", "content": "Fix the login button"}])
+    assert titler.call_args.kwargs["persistence"] is agent.persistence
+
+
+def test_prologue_names_a_subagent_run_through_the_writer_handle():
+    from agent import turn_context
+    from persistence.conversation.sessions import TitleSource
+
+    agent = _TitlingAgent("subagent")
+    agent.persistence = types.SimpleNamespace(read_only=False, sessions=MagicMock())
+    agent.persistence.sessions.set_auto_title.return_value = True
+    turn_context._maybe_title_session_at_turn_start(agent, [{"role": "user", "content": "Audit the billing module"}])
+    agent.persistence.sessions.set_auto_title.assert_called_once_with(
+        "sess-1", "Subagent: Audit the billing module", source=TitleSource.DERIVED)
+    assert not agent._session_db.set_auto_title.called

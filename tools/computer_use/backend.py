@@ -8,9 +8,15 @@ from __future__ import annotations
 import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from agent.provider_base import ProviderBase
+
+
+# Exact capture note for a local macOS window that yielded no pixels and no elements (no probe ran).
+MAC_EMPTY_CAPTURE_HINT = ("macOS returned no pixels or elements for this window; CuaDriver may be missing Accessibility "
+                          "or Screen Recording permission. Check CuaDriver under System Settings > Privacy & Security "
+                          "> Accessibility and Screen Recording, then run `hermes computer-use doctor`")
 
 
 @dataclass
@@ -91,6 +97,10 @@ class ComputerUseBackend(ABC):
     are 1-based SOM indices from a prior capture. `direction` is up | down | left | right and
     `amount` is wheel ticks; `keys` is a combo such as 'cmd+s', 'ctrl+alt+t', 'return'."""
 
+    # The screen-lease fence for the input action in flight (set by the dispatcher for that call only); backends
+    # call it after any device read or focus change they make before input.
+    input_fence: Optional[Callable[[], None]] = None
+
     @abstractmethod
     def start(self) -> None: ...
 
@@ -142,8 +152,9 @@ class ComputerUseBackend(ABC):
     def set_value(self, value: str, element: Optional[int] = None) -> ActionResult: ...  # e.g. AXPopUpButton selection
 
     def wait(self, seconds: float) -> ActionResult:  # default implementation
-        time.sleep(max(0.0, min(seconds, 30.0)))
-        return ActionResult(ok=True, action="wait", message=f"waited {seconds:.2f}s")
+        slept = max(0.0, min(seconds, 30.0))
+        time.sleep(slept)
+        return ActionResult(ok=True, action="wait", message=f"waited {slept:.2f}s")
 
 
 class ComputerUseProvider(ProviderBase):

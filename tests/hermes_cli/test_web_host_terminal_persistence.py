@@ -72,7 +72,7 @@ def test_shell_scopes_passthrough_after_eager_activation(
 ):
     from agent import secret_scope
     from hermes_constants import get_hermes_home_override
-    from tools.terminal_scope import get_terminal_scope
+    from terminal_backends.terminal_scope import get_terminal_scope
     from tui_gateway import launch_profile_policy
 
     root = tmp_path / ".hermes"
@@ -165,12 +165,18 @@ def test_real_shell_survives_disconnect_and_explicit_close(host_app, tmp_path):
             assert closed.value.code == 1000
             assert not bridge.is_alive()
             import psutil
-            try:
-                child_process = psutil.Process(foreground_pid)
-            except psutil.NoSuchProcess:
-                pass
-            else:
-                assert child_process.status() == psutil.STATUS_ZOMBIE
+
+            def foreground_exited():
+                # The foreground job runs in its own process group, so the close's group signals
+                # miss it: it dies from the terminal hangup, which the kernel delivers and the job
+                # acts on asynchronously. Gone, or a zombie/dead entry awaiting its reaper, is exited.
+                try:
+                    return psutil.Process(foreground_pid).status() in (psutil.STATUS_ZOMBIE, psutil.STATUS_DEAD)
+                except psutil.NoSuchProcess:
+                    return True
+
+            # It sleeps 120 s, so one the close really missed still fails here.
+            wait_until(foreground_exited, timeout=10, what="the foreground program exited after close")
         with client.websocket_connect(url("&attach=" + token)) as ws:
             with pytest.raises(WebSocketDisconnect) as expired:
                 ws.receive_bytes()

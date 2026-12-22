@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional, TYPE_CHECKING
 
 from hermes_cli._subprocess_compat import windows_hide_flags
+from hermes_cli._startup_fast import project_root_str
 
 if TYPE_CHECKING:
     from cron.cancellation import _CancelEventLike
@@ -94,6 +95,19 @@ def _get_media_send_timeout() -> int:
     return _DEFAULT_MEDIA_SEND_TIMEOUT if resolved is None else resolved
 
 
+def _media_scaled_timeout(base: float, media_files) -> float:
+    """``base`` widened for the on-disk ``(path, is_voice)`` attachments the way the gateway's own
+    upload deadline grows (``gateway.platforms.helpers.scaled_upload_deadline``): a platform answers
+    an upload only once the file arrived, so a fixed cap reported a delivered file as failed."""
+    from gateway.platforms.helpers import media_upload_seconds, scaled_upload_deadline
+    return scaled_upload_deadline(base, media_upload_seconds(path for path, _voice in media_files or ()))
+
+
+def _media_send_timeout_for(media_path) -> float:
+    """``_get_media_send_timeout()`` for one attachment, widened by its upload time."""
+    return _media_scaled_timeout(_get_media_send_timeout(), [(media_path, False)])
+
+
 def _get_session_db_timeout() -> float:
     """Bound on run_job's SessionDB init: HERMES_CRON_SESSION_DB_TIMEOUT env, then
     ``cron.session_db_timeout_seconds`` (in DEFAULT_CONFIG), then 10s. Unlike sibling timeouts,
@@ -150,7 +164,7 @@ def _posix_cron_script_argv(script: Path) -> tuple[list[str], dict[str, str]]:
     from hermes_cli._launchers import resolve_store_python
     from pm.environments import project_python
 
-    repo = Path(__file__).resolve().parents[1]
+    repo = Path(project_root_str())
     if resolve_store_python(repo) is None:
         return [sys.executable, str(script)], {}
     # project_python, not committed_venv as on Windows: a pre-PM venv selected before the first
@@ -182,7 +196,7 @@ def _windows_cron_python_invocation(python_exe: str) -> tuple[str, dict[str, str
     from hermes_cli._launchers import resolve_store_python
     from pm.environments import committed_venv, site_packages as dependency_site
 
-    repo = Path(__file__).resolve().parents[1]
+    repo = Path(project_root_str())
     managed_python = resolve_store_python(repo)
     if managed_python is not None:
         # Only the committed generation may overlay the store Python: ``selected_venv``
@@ -203,7 +217,7 @@ def _windows_cron_python_invocation(python_exe: str) -> tuple[str, dict[str, str
             interpreter = base_python
             env_overlay["VIRTUAL_ENV"] = str(venv_dir)
             pythonpath_entries = [
-                str(_sched.Path(__file__).resolve().parents[1]), str(site_packages)]
+                project_root_str(), str(site_packages)]
             existing_pythonpath = os.environ.get("PYTHONPATH", "")
             if existing_pythonpath:
                 pythonpath_entries.append(existing_pythonpath)
@@ -353,7 +367,13 @@ def _resolve_script_path(script_path: str) -> tuple[Optional[Path], Optional[str
             f"Blocked: script path resolves outside the scripts directory "
             f"({scripts_dir_resolved}): {script_path!r}"
         )
-    if not path.exists():
+    try:
+        exists = path.exists()
+    except OSError:
+        # Before Python 3.14, Path.exists() raises ENAMETOOLONG instead of returning False — a script
+        # body stored as the path (#99988) then escaped every caller unprefixed, body included.
+        exists = False
+    if not exists:
         # Scripts resolve against THIS profile's scripts/ dir by design (profiles never share files),
         # which is the usual reason a copied job cannot find a script that exists elsewhere (#94821).
         return None, (
@@ -444,15 +464,18 @@ def _run_job_script(
     instead of the scripts-dir parent. See #69396. interpreter: the job's optional Python for
     ``.py`` scripts (#8714).
     """
+    from tools.context import host_feature_refusal
+    if refusal := host_feature_refusal("cron_scripts", "A cron script"):
+        return False, refusal
     path, err = _resolve_script_path(script_path)
     if path is None:
-        return False, err
+        return False, err or "invalid script path"
     script_timeout = _get_script_timeout()
     try:
         argv, env_overlay, err = _script_argv(path, interpreter)
         if argv is None:
-            return False, err
-        from tools.environments.local import build_subprocess_env
+            return False, err or "invalid script command"
+        from terminal_backends.local import build_subprocess_env
         # Lossy decode only: keep the platform-default (locale) encoding — gating ``encoding=``
         # to win32 was deliberate (#66566: unconditional UTF-8 leaked into POSIX) — but
         # ``errors=`` must not stay 'strict': one stray non-UTF-8 byte in the script's stdout
@@ -540,14 +563,13 @@ def _run_job_script(
 
 def _start_heartbeat_thread(loop_fn, name: str, fail_log) -> Optional[threading.Thread]:
     """Start ``loop_fn`` on a daemon thread inside a copy of the current context (multiplexed
-    profile ContextVars). On failure calls ``fail_log()`` inside the except (traceback intact) and
-    returns None."""
+    profile ContextVars). On failure calls ``fail_log(exc)`` and returns None."""
     thread = threading.Thread(
         target=contextvars.copy_context().run, args=(loop_fn,), name=name, daemon=True)
     try:
         thread.start()
-    except Exception:
-        fail_log()
+    except Exception as exc:  # health: allow BLE001 -- RuntimeError or MemoryError: no heartbeat, so the caller must not run; fail_log logs the traceback
+        fail_log(exc)
         return None
     return thread
 
@@ -582,8 +604,8 @@ def _run_job_script_with_claim_heartbeat(
 
     heartbeat_thread = _start_heartbeat_thread(
         _heartbeat_loop, "cron-script-claim-heartbeat",
-        lambda: logger.debug(
-            "Job '%s': could not start script run_claim heartbeat", job_id, exc_info=True),
+        lambda exc: logger.debug(
+            "Job '%s': could not start script run_claim heartbeat", job_id, exc_info=exc),
     )
     if heartbeat_thread is None:
         return run()

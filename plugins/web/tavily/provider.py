@@ -121,4 +121,5 @@ class TavilyWebSearchProvider(BaseWebSearchProvider):
         return setup_schema(
             "Tavily", "free · key optional", "Search + extract. Opt-in keyless; set TAVILY_API_KEY for higher limits.",
             "TAVILY_API_KEY", "Tavily API key (optional — keyless works when Tavily is selected)", "https://app.tavily.com/home",
+            optional=True,
         )

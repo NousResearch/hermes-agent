@@ -1,4 +1,8 @@
-"""Unit tests for manual /compress native compaction via Responses compaction_trigger."""
+"""Unit tests for manual /compress native compaction via Responses compaction_trigger.
+
+The usage tests pin #172378's native-compaction gap: the full-transcript compaction request is billed
+like any compression call, so it reports through ``pre/post_auxiliary_call`` and the session ledger.
+"""
 
 from __future__ import annotations
 
@@ -9,6 +13,8 @@ from typing import Any
 
 import pytest
 
+from agent.api_request_hooks import ApiRequestHooksMixin
+from agent.aux_accounting import reset_accounting_context, set_accounting_context
 from agent.auxiliary_client import AuxiliaryExplicitCancellation, aux_interrupt_protection
 from agent.context_compressor import ContextCompressor
 from agent.conversation_compression import (
@@ -22,6 +28,8 @@ from agent.native_manual_compaction import (
     wrap_compress_with_native_manual,
 )
 from agent.transports.codex import ResponsesApiTransport
+from hermes_cli import plugins as plugins_mod
+from hermes_cli.plugins import PluginContext, PluginManager, PluginManifest
 
 
 def _make_agent(
@@ -48,7 +56,7 @@ def _make_agent(
     client = SimpleNamespace(
         responses=SimpleNamespace(create=responses_create or (lambda **kw: SimpleNamespace(output=[]))),
     )
-    return SimpleNamespace(
+    agent = SimpleNamespace(
         model=model,
         provider=provider,
         base_url=base_url,
@@ -84,6 +92,10 @@ def _make_agent(
         _db_message_count=0,
         _last_flushed_message_count=0,
     )
+    # The real agent's normalized usage view (provider/api_mode-shaped), as hook payloads carry it.
+    agent._usage_summary_for_api_request_hook = (
+        lambda response: ApiRequestHooksMixin._usage_summary_for_api_request_hook(agent, response))
+    return agent
 
 
 def _sample_messages() -> list[dict[str, Any]]:
@@ -440,3 +452,207 @@ def test_manual_native_compaction_rejects_truncated_stream_and_missing_status():
     assert try_native_manual_compaction(
         agent_no_status, _sample_messages(), system_message="Sys", force=True, focus_topic=None,
     ) is None
+
+
+# --- usage observability -------------------------------------------------------------------------
+
+# Responses-shaped usage: input_tokens INCLUDES the 800 cached tokens; 30 of the 50 output are reasoning.
+_USAGE = SimpleNamespace(
+    input_tokens=1000, output_tokens=50, total_tokens=1050,
+    input_tokens_details=SimpleNamespace(cached_tokens=800),
+    output_tokens_details=SimpleNamespace(reasoning_tokens=30),
+)
+_EXPECTED_TOKENS = {"input_tokens": 200, "cache_read_tokens": 800, "output_tokens": 50, "reasoning_tokens": 30}
+
+
+def _completed(*, checkpoint: bool = True) -> SimpleNamespace:
+    output = [SimpleNamespace(type="compaction", id="cmp_u", encrypted_content="enc_usage_blob")] if checkpoint else []
+    return SimpleNamespace(status="completed", model="gpt-6.3-astra", output=output, usage=_USAGE)
+
+
+@pytest.fixture
+def observer(monkeypatch):
+    """Every model-call event a plugin can subscribe to, in firing order."""
+    mgr = PluginManager()
+    monkeypatch.setattr(plugins_mod, "_plugin_manager", mgr)
+    monkeypatch.setattr(plugins_mod, "_plugin_managers_by_home", {})
+    ctx = PluginContext(PluginManifest(name="usage-observer", source="user"), mgr)
+    fired: list[tuple[str, dict[str, Any]]] = []
+    for name in ("pre_auxiliary_call", "post_auxiliary_call", "pre_api_request", "post_api_request"):
+        ctx.register_hook(name, lambda _name=name, **kw: fired.append((_name, kw)))
+    return fired
+
+
+@pytest.mark.parametrize("checkpoint", [True, False], ids=["checkpoint", "no_checkpoint_fallback"])
+def test_native_compaction_reports_one_compression_aux_call(observer, checkpoint):
+    """The billed attempt is reported once, as ``compression``, with Responses usage buckets intact, and
+    no opaque checkpoint in the payload; an attempt that yields no checkpoint was still billed."""
+    agent = _make_agent(responses_create=lambda **_kw: _completed(checkpoint=checkpoint))
+
+    result = try_native_manual_compaction(agent, _sample_messages(), system_message="Sys", force=True, focus_topic=None)
+
+    assert (result is not None) is checkpoint
+    assert [name for name, _ in observer] == ["pre_auxiliary_call", "post_auxiliary_call"]
+    pre, post = observer[0][1], observer[1][1]
+    assert pre["aux_task"] == post["aux_task"] == "compression"
+    assert pre["api_request_id"].startswith("aux-") and post["api_request_id"] == pre["api_request_id"]
+    assert pre["api_mode"] == "codex_responses" and pre["provider"] == "openai-codex"
+    assert pre["request_messages"][-1] == {"type": "compaction_trigger"}  # the native compaction request itself
+    assert post["outcome"] == "success" and post["error"] is None
+    assert {k: post["usage"][k] for k in _EXPECTED_TOKENS} == _EXPECTED_TOKENS
+    assert "enc_usage_blob" not in repr(post)
+
+
+@pytest.mark.parametrize(("create", "outcome"), [
+    (lambda **_kw: (_ for _ in ()).throw(RuntimeError("503 upstream")), "failed"),
+    (lambda **_kw: iter([SimpleNamespace(type="response.output_item.done", item=SimpleNamespace(type="message"))]),
+     "failed"),
+    (lambda **_kw: SimpleNamespace(model="gpt-6.3-astra", output=[], usage=_USAGE), "failed"),
+], ids=["provider_error", "stream_ended_before_completed", "response_without_status"])
+def test_native_compaction_failed_attempt_reports_unknown_usage(observer, create, outcome):
+    """A failed or truncated attempt, or a reply with no terminal status, closes its pair with the error and
+    ``usage=None`` (unknown, never 0)."""
+    agent = _make_agent(responses_create=create)
+
+    assert try_native_manual_compaction(
+        agent, _sample_messages(), system_message="Sys", force=True, focus_topic=None) is None
+
+    assert [name for name, _ in observer] == ["pre_auxiliary_call", "post_auxiliary_call"]
+    post = observer[1][1]
+    assert post["outcome"] == outcome and post["error"] and post["usage"] is None
+
+
+def test_native_compaction_cancellation_closes_the_attempt_as_cancelled(observer):
+    cancel = threading.Event()
+
+    def create(**_kw):
+        cancel.set()
+        return iter(())
+
+    agent = _make_agent(responses_create=create)
+    with aux_interrupt_protection(cancel_check=cancel.is_set):
+        with pytest.raises(AuxiliaryExplicitCancellation):
+            try_native_manual_compaction(agent, _sample_messages(), system_message="Sys", force=True, focus_topic=None)
+
+    assert [name for name, _ in observer] == ["pre_auxiliary_call", "post_auxiliary_call"]
+    assert observer[1][1]["outcome"] == "cancelled" and observer[1][1]["usage"] is None
+
+
+def test_raising_usage_observer_does_not_change_native_compaction(monkeypatch):
+    mgr = PluginManager()
+    monkeypatch.setattr(plugins_mod, "_plugin_manager", mgr)
+    monkeypatch.setattr(plugins_mod, "_plugin_managers_by_home", {})
+    ctx = PluginContext(PluginManifest(name="broken-observer", source="user"), mgr)
+
+    def boom(**_kw):
+        raise RuntimeError("observer exploded")
+
+    ctx.register_hook("pre_auxiliary_call", boom)
+    ctx.register_hook("post_auxiliary_call", boom)
+    agent = _make_agent(responses_create=lambda **_kw: _completed())
+
+    compacted = try_native_manual_compaction(
+        agent, _sample_messages(), system_message="Sys", force=True, focus_topic=None)
+
+    assert compacted is not None and compacted[-1]["codex_reasoning_items"][0]["encrypted_content"] == "enc_usage_blob"
+
+
+def _usage_store(tmp_path):
+    from persistence_assembly import open_persistence, profile_scope
+
+    return open_persistence(profile_scope(home=tmp_path))
+
+
+@pytest.mark.parametrize("checkpoint", [True, False], ids=["checkpoint", "no_checkpoint_fallback"])
+def test_native_compaction_records_billed_usage_in_the_session_ledger(tmp_path, checkpoint):
+    from tests.fixtures.storage_seed import seed_session
+
+    with _usage_store(tmp_path) as store:
+        seed_session(store, "s-native", "cli", model="gpt-6.3-astra")
+        agent = _make_agent(responses_create=lambda **_kw: _completed(checkpoint=checkpoint))
+        token = set_accounting_context(store, "s-native", persistence=store)
+        try:
+            try_native_manual_compaction(agent, _sample_messages(), system_message="Sys", force=True, focus_topic=None)
+        finally:
+            reset_accounting_context(token)
+
+        row = store.usage.auxiliary_usage_by_task("s-native")["compression"]
+    assert row.api_call_count == 1
+    assert {k: getattr(row.tokens, k) for k in _EXPECTED_TOKENS} == _EXPECTED_TOKENS
+
+
+def test_manual_compress_outside_a_turn_records_its_usage(tmp_path):
+    """``/compress`` runs from a slash command, outside any agent turn: the session it compresses is
+    still the one billed for the summary call."""
+    from tests.fixtures.storage_seed import seed_messages, seed_session
+
+    from agent.conversation_compression_manual import CompressRequest, compress_now
+
+    with _usage_store(tmp_path) as store:
+        sid = "s-manual"
+        seed_session(store, sid, "cli", model="gpt-6.3-astra")
+        msgs = _sample_messages()
+        seed_messages(store, sid, *msgs)
+        agent = _make_agent(responses_create=lambda **_kw: _completed())
+        agent.session_id = sid
+        agent._session_db = agent.persistence = store
+        agent._compress_context = lambda m, system_message, **kw: compress_context(agent, m, system_message, **kw)
+
+        result = compress_now(agent, msgs, CompressRequest(), system_message="Sys")
+
+        assert result.status == "compressed"
+        row = store.usage.auxiliary_usage_by_task(sid)["compression"]
+    assert {k: getattr(row.tokens, k) for k in _EXPECTED_TOKENS} == _EXPECTED_TOKENS
+
+
+def _terminal_stream(status: str):
+    item = SimpleNamespace(type="compaction", id="cmp_t", encrypted_content="enc_partial_blob")
+    return iter([
+        SimpleNamespace(type="response.output_item.done", item=item),
+        SimpleNamespace(type=f"response.{status}", response=SimpleNamespace(status=status, usage=_USAGE, id="resp_t")),
+    ])
+
+
+def _terminal_object(status: str) -> SimpleNamespace:
+    item = SimpleNamespace(type="compaction", id="cmp_t", encrypted_content="enc_partial_blob")
+    return SimpleNamespace(status=status, model="gpt-6.3-astra", output=[item], usage=_USAGE)
+
+
+@pytest.mark.parametrize("status", ["incomplete", "failed"])
+@pytest.mark.parametrize("shape", [_terminal_stream, _terminal_object], ids=["streamed", "materialized"])
+def test_uncompleted_terminal_response_rejects_its_checkpoint_but_records_its_usage(tmp_path, observer, shape, status):
+    """A response the provider ended ``incomplete``/``failed`` was billed and reported its usage: its checkpoint
+    is rejected (local fallback) but the usage is not, and the streamed and materialized shapes agree."""
+    from tests.fixtures.storage_seed import seed_session
+
+    with _usage_store(tmp_path) as store:
+        seed_session(store, "s-terminal", "cli", model="gpt-6.3-astra")
+        agent = _make_agent(responses_create=lambda **_kw: shape(status))
+        token = set_accounting_context(store, "s-terminal", persistence=store)
+        try:
+            result = try_native_manual_compaction(
+                agent, _sample_messages(), system_message="Sys", force=True, focus_topic=None)
+        finally:
+            reset_accounting_context(token)
+        row = store.usage.auxiliary_usage_by_task("s-terminal").get("compression")
+
+    assert result is None
+    assert [name for name, _ in observer] == ["pre_auxiliary_call", "post_auxiliary_call"]
+    post = observer[1][1]
+    assert post["outcome"] == "failed" and status in post["error"]
+    assert {k: post["usage"][k] for k in _EXPECTED_TOKENS} == _EXPECTED_TOKENS
+    assert "enc_partial_blob" not in repr(post)
+    assert row is not None and row.api_call_count == 1
+    assert {k: getattr(row.tokens, k) for k in _EXPECTED_TOKENS} == _EXPECTED_TOKENS
+
+
+def test_unrecognized_response_status_never_reaches_the_hook_error(observer):
+    """A materialized reply's ``status`` is provider text: the post hook's error names only known statuses."""
+    agent = _make_agent(responses_create=lambda **_kw: _terminal_object("queued\nINJECTED"))
+
+    assert try_native_manual_compaction(
+        agent, _sample_messages(), system_message="Sys", force=True, focus_topic=None) is None
+
+    post = observer[1][1]
+    assert post["outcome"] == "failed" and post["error"].endswith("not completed")
+    assert "INJECTED" not in repr(post)

@@ -265,6 +265,7 @@ class SlashCommandsMixin:
 
     def _cmd_compress(self, args: str, state: SessionState) -> str:
         """``/compress [here [N] | <focus>] [--preview] [--aggressive]`` through the shared core."""
+        from agent.aux_accounting import SessionAccounting
         from agent.conversation_compression import finalize_context_engine_compression_notification
         from agent.conversation_compression_manual import (
             AGGRESSIVE_UNSUPPORTED, compress_now, parse_compress_args, render_compress_result)
@@ -280,12 +281,14 @@ class SlashCommandsMixin:
             return AGGRESSIVE_UNSUPPORTED
         original_session_db = getattr(agent, "_session_db", None)
         original_persistence = getattr(agent, "persistence", None)
+        # Captured before the blanking below: the summary call is still billed to this session.
+        accounting = SessionAccounting.of(agent)
         try:
             # Stable ACP session id: suppress _compress_context's SQLite session split.
             agent._session_db = agent.persistence = None
             result = compress_now(
                 agent, state.history, request, system_message=getattr(agent, "_cached_system_prompt", "") or "",
-                task_id=state.session_id)
+                task_id=state.session_id, accounting=accounting)
         except Exception as e:
             return f"Compression failed: {e}"
         finally:

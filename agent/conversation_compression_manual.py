@@ -11,6 +11,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
+from agent.aux_accounting import SessionAccounting, reset_accounting_context
+
 #: Every surface renders the same refusal; hard truncation has no persistence path outside the guarded
 #: ``_compress_context`` rotation, so ``--aggressive`` is refused rather than mis-parsed as a focus topic.
 AGGRESSIVE_UNSUPPORTED = (
@@ -81,6 +83,7 @@ def compress_now(
     agent: Any, history: Sequence[dict[str, Any]], request: CompressRequest, *,
     system_message: Any = None, task_id: str = "default", skip_without_window: bool = False,
     snapshot_is_current: Optional[Callable[[], bool]] = None, trigger: Optional[str] = None,
+    accounting: Optional[SessionAccounting] = None,
 ) -> CompressResult:
     """Run one manual compression of ``history`` on ``agent`` and return the outcome; the caller installs
     ``after_messages`` (and re-anchors session ids) — history is never mutated here.
@@ -100,7 +103,8 @@ def compress_now(
     when the local compressor sees no summarizable middle; the in-process surfaces leave it off because
     ``_compress_context`` still does useful work there — codex_app_server native compaction, and the
     phase-1 tool-result prune / blank-echo drop that ``ContextCompressor.compress`` commits even when no
-    summary window exists."""
+    summary window exists. ``accounting`` names the session the summary call is billed to (default: the
+    agent's own); a caller that blanks the agent's store for the run (ACP) passes the handles it captured."""
     from agent.context_compressor import _DB_PERSISTED_MARKER, _fresh_compaction_message_copy
     from agent.conversation_compression import finalize_context_engine_compression_notification
     from agent.manual_compression_feedback import summarize_manual_compression
@@ -140,6 +144,9 @@ def compress_now(
                     absorbed.append(dropped)
                 row["_absorbed_row_ids"] = absorbed
         tail_rows.append(row)
+    # Slash commands run outside a turn, where nothing publishes the session's accounting handles: without
+    # them the summary call (local or native) is billed but never recorded against this session.
+    accounting_token = (accounting or SessionAccounting.of(agent)).publish()
     try:
         compressed, _ = agent._compress_context(
             head, system_message, approx_tokens=before_tokens, focus_topic=request.focus_topic, force=trigger is None,
@@ -150,6 +157,8 @@ def compress_now(
     except Exception:
         finalize_context_engine_compression_notification(agent, committed=False)
         raise
+    finally:
+        reset_accounting_context(accounting_token)
     # Type-pinned (is True / str): bare truthiness is fooled by MagicMock auto-attributes on test doubles.
     lock_signal = getattr(agent, "_compression_skipped_due_to_lock", None)
     if lock_signal is True or isinstance(lock_signal, str):

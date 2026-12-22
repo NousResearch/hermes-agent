@@ -142,3 +142,21 @@ def test_worker_names_the_refused_row_for_its_owner():
                             _input_saved_for_compaction=("sid", 7))
     _withdraw_refused_input(agent, exc, None)
     assert exc.unsent_row_id == 7
+
+
+@pytest.mark.parametrize("chat", [True], indirect=True)
+def test_owner_drops_only_the_refused_row_of_a_managed_worker(chat):
+    import asyncio
+
+    from gateway.session_managed_worker import _finalize_managed_refusal
+    from tests.fixtures.storage_seed import seed_messages
+
+    before = [r["id"] for r in transcript_rows(chat.db, "sid")]
+    seed_messages(chat.db, "sid", {"role": "user", "content": "LIVE ASK"})
+    row_id = transcript_rows(chat.db, "sid")[-1]["id"]
+    owner = SimpleNamespace(persistence=chat.db)
+    accepted = {"turn_exit_reason": "context_compression_timeout"}
+    asyncio.run(_finalize_managed_refusal(owner, "sid", accepted))  # nothing was saved early: nothing to drop
+    assert _saved(chat, "LIVE ASK") == ["LIVE ASK"]
+    asyncio.run(_finalize_managed_refusal(owner, "sid", {**accepted, "refused_turn_boundary_row_id": row_id}))
+    assert [r["id"] for r in transcript_rows(chat.db, "sid")] == before

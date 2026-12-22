@@ -605,3 +605,19 @@ def ox_alpha_reasoning_extras(reasoning_config: Optional[dict], model: Optional[
     effort = requested_effort(reasoning_config)
     clamped = clamp_effort(None if effort == "none" else effort, OX_ALPHA_EFFORTS, OX_ALPHA_OVERRIDES)
     return ({}, {"reasoning_effort": clamped}) if clamped in OX_ALPHA_EFFORTS else ({}, {})
+
+
+def result_effort_fields(agent: Any) -> dict[str, Optional[str]]:
+    """``reasoning_effort`` for the turn result: the level the turn ran with.
+
+    Mirrors ``agent.served_model.result_model_fields`` for the gateway runtime footer's
+    ``effort`` field. ``None`` when the profile leaves effort unset (provider default),
+    ``"none"`` when thinking is explicitly disabled, otherwise the resolved level
+    (per-model override > global ``agent.reasoning_effort``) the agent actually holds.
+    """
+    config = getattr(agent, "reasoning_config", None)
+    if not isinstance(config, dict):
+        return {"reasoning_effort": None}
+    if config.get("enabled") is False:
+        return {"reasoning_effort": "none"}
+    return {"reasoning_effort": requested_effort(config)}

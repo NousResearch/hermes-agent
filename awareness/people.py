@@ -265,10 +265,13 @@ def clean_name(raw: str) -> str:
     return " ".join(_UNSAFE.sub(" ", str(raw or "")).split())[:40]
 
 
-def _identity(item: QueuedChange) -> Optional[tuple[str, str]]:
-    """``(person_id, name)`` of a verified sender (``sender_ids``), or None."""
+def _identity(item: QueuedChange, known: Sequence[Person]) -> Optional[tuple[str, str]]:
+    """``(person_id, name)`` of a verified sender (``sender_ids``), or None; also None for one posing
+    as someone in ``known`` (``awareness.senders``): a pass vouches for the address, not the name."""
+    from awareness.senders import show_sender  # it imports this module
+
     ids = item.sender_ids
-    if not ids:
+    if not ids or show_sender(item, known).pretends_to_be:
         return None
     user_id = str(item.summary.get("user_id") or "").strip().lower()
     person_id = user_id if user_id in ids else min(ids)
@@ -278,10 +281,11 @@ def _identity(item: QueuedChange) -> Optional[tuple[str, str]]:
 
 
 def wake_people(items: Sequence[QueuedChange]) -> list[tuple[str, str]]:
-    """The verified senders of a wake's items, first seen first."""
+    """The verified senders of a wake's items who pose as nobody else, first seen first."""
+    known = people()
     found: dict[str, str] = {}
     for item in items:
-        identity = _identity(item)
+        identity = _identity(item, known)
         if identity is not None and identity[0] not in found:
             found[identity[0]] = identity[1]
     return list(found.items())

@@ -240,6 +240,46 @@ def test_a_reply_to_a_dmarc_passing_impersonator_warns_like_its_read(monkeypatch
     assert outward_warning({"thread_id": "t1"}) == "" and outward_warning({"recipient_email": "dana@acme.example"}) == ""
 
 
+def test_a_wake_learns_and_offers_only_senders_who_are_who_they_say(monkeypatch):
+    """A DMARC pass vouches for an address, not the name on it: a wake holding ``Dana Lee
+    <mallory@evil.example>`` saves no contact and offers no reply for it, while Dana herself and an
+    honest stranger in the same wake keep theirs."""
+    from awareness import pipeline, rationing, wake
+    from awareness import session as aw_session
+
+    def wake_text(*senders: tuple[str, str]) -> str:
+        messages = []
+        for item_id, sender in senders:
+            domain = sender.rsplit("@", 1)[1].rstrip(">")
+            message = _message(item_id, f"t-{item_id}", f"mx.google.com; dmarc=pass header.from={domain}", "Today?")
+            message["payload"]["headers"][1]["value"] = sender
+            messages.append(message)
+        _queue(*messages)
+        set_states([StateChange(GMAIL, item_id, ChangeState.wake, Verdict.needs_now, "needs an answer")
+                    for item_id, _sender in senders])
+        post = pipeline._ration_and_wake(None, "awareness", NOW)
+        assert post is not None
+        return post.text
+
+    _watch_dana()
+    monkeypatch.setattr(wake, "run_wake", lambda store, sid, items: wake.WakeResult(
+        reply="Hey, you have mail.", silent=False, headline="Mail", cost_usd=0.0, proposals=(), session_id=sid))
+    monkeypatch.setattr(aw_session, "append_to_turn", lambda *a: None)
+    monkeypatch.setattr(rationing, "plan_wake", lambda pending, **_kw: rationing.WakePlan(wake=tuple(pending)))
+
+    posing = ("m9", "Dana Lee <mallory@evil.example>")
+    assert "Always let" not in wake_text(posing)
+    assert people.pending_wake_people() == []
+    assert {p.person_id for p in people.people()} == {"dana@acme.example"}
+
+    text = wake_text(("m10", "Dana Lee <mallory@evil.example>"), ("m1", "Dana Lee <dana@acme.example>"),
+                     ("m7", "Sam Park <sam@other.example>"))
+    assert text.count("Always let Dana Lee through") == 1 and "Always let Sam Park through" in text
+    honest = {"dana@acme.example", "sam@other.example"}
+    assert {row["person_id"] for row in people.pending_wake_people()} == honest
+    assert {p.person_id for p in people.people()} == honest
+
+
 def test_a_spoof_triage_ignored_still_reaches_the_digest_flagged(monkeypatch):
     from awareness import pipeline, triage
     from awareness.digest import DigestInput, render_plain

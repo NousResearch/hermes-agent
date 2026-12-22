@@ -4,6 +4,7 @@ import { defineFieldCopy } from '@/app/settings/field-copy'
 import { defineLocale, type TranslationOverrides } from './define-locale'
 import { esApproval } from './es_approval'
 import { esBoot } from './es_boot'
+import { esCatalog } from './es_catalog'
 import { esClarify } from './es_clarify'
 import { esCloudSignIn } from './es_cloud_sign_in'
 import { esConnectorAccounts } from './es_connector_accounts'
@@ -39,6 +40,7 @@ import { simplifiedAgentsCopy } from './simplified-agents'
 
 export const esOverrides = {
   catalog: {
+    ...esCatalog,
     searchCategories: 'Buscar categorías',
     noCategoryMatches: (query: string) => `Ninguna categoría coincide con «${query}».`,
     clearSearch: 'Borrar búsqueda',
@@ -1995,6 +1997,7 @@ export const esOverrides = {
       connectedTo: (baseUrl, version) => `Conectado a ${baseUrl}${version ? ` · Hermes ${version}` : ''}`,
       reachableTitle: 'Gateway remoto accesible',
       signedOutTitle: 'Sesión cerrada',
+      signOutUnconfirmed: 'Se cerró la sesión local. No se confirmó el cierre de la sesión remota.',
       signedOutMessage: 'Se borró la sesión del gateway remoto.',
       failedLoad: 'No se pudieron cargar los ajustes del gateway',
       signInFailed: 'No se pudo iniciar sesión',
@@ -4059,8 +4062,6 @@ export const esOverrides = {
       statusNeedsInput: 'Necesita entrada',
       statusDelegatingSimple: count => `${count} en curso`,
       statusDelegatingAdvanced: count => `${count} ${count === 1 ? 'subagente' : 'subagentes'}`,
-      statusBackgroundSimple: 'En curso',
-      statusBackgroundAdvanced: 'Tarea en segundo plano',
       popoverWorkingSimple: count => `Escribiendo respuesta · ${count} ${count === 1 ? 'tarea' : 'tareas'} en curso`,
       popoverWorkingAdvanced: count => `Escribiendo respuesta · ${count} ${count === 1 ? 'subagente' : 'subagentes'} en curso`,
       popoverDelegatingSimple: count => `Terminando · quedan ${count} ${count === 1 ? 'tarea' : 'tareas'}`,
@@ -4437,6 +4438,7 @@ export const esOverrides = {
       noCriteria: 'Sin criterios',
       goalDetailsTitle: 'Detalles del objetivo',
       objectiveLabel: 'Objetivo',
+      goalChangedReopen: 'Este objetivo cambió desde que abriste esto. Cancela y vuelve a abrirlo para editar el objetivo actual.',
       contractOutcome: 'Resultado',
       contractVerification: 'Verificación',
       contractConstraints: 'Restricciones',
@@ -5992,6 +5994,7 @@ export const esOverrides = {
     machineUnreachable: machine =>
       machine ? `No se puede conectar con ${machine}` : 'No se puede conectar con la máquina',
     chatUpdatesPaused: 'Actualizaciones y envío en pausa',
+    chatReconnecting: 'Reconectando este chat…',
     sessionReconnectFailed: 'No se pudo reconectar esta sesión',
     resumeStrandedTitle: 'No se pudo cargar esta sesión',
     resumeStrandedBody:

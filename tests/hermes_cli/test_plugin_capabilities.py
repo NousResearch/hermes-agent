@@ -43,8 +43,14 @@ def _read_cfg(home):
 
 class TestRegistry:
     def test_every_capability_has_legacy_gate(self):
-        # Consent-only capabilities postdate the consent flow: declare + consent is their only gate.
-        consent_only = {"llm.side_question", "llm.session_fork", "conversation.cards", "delegated_runtime"}
+        # These capabilities postdate consent: declaration + consent is their only gate.
+        consent_only = {
+            "llm.side_question",
+            "llm.session_fork",
+            "skills.catalog",
+            "conversation.cards",
+            "delegated_runtime",
+        }
         for spec in CAPABILITY_REGISTRY.values():
             assert bool(spec.legacy_path) is (spec.id not in consent_only), spec.id
             assert spec.description

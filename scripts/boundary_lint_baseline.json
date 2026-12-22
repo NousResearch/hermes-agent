@@ -739,6 +739,7 @@
     "hermes_cli/plugin_host_wire.py inspect.getattr_static": 1,
     "hermes_cli/plugin_host_wire.py inspect.signature": 3,
     "hermes_cli/plugins_dispatch.py inspect.signature": 1,
+    "hermes_cli/skill_catalog/identity.py inspect.getattr_static": 1,
     "hermes_cli/web_read_coalescing.py inspect.signature": 1,
     "hermes_cli/web_routers/profiles.py inspect.signature": 1,
     "providers/__init__.py inspect.signature": 1,

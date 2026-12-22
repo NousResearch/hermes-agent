@@ -21,7 +21,8 @@ def _start_deferred_state_db_integrity_check(evidence: dict) -> None:
 
     On the event loop it held every local listener open but unanswered for the whole
     ``quick_check`` (minutes on a multi-GB ``state.db``), so local clients hung instead of being
-    refused. A daemon thread nothing waits on; it only appends the forensic exit-diag record.
+    refused. A daemon thread nothing waits on; it appends the forensic exit-diag record and, when the
+    only damage is in search indexes, rebuilds them in short transactions.
     """
     from agent.memory_provider import spawn_context_thread
     from gateway.lifecycle_ledger import STATE_DB_INTEGRITY_DEADLINE_S, run_deferred_integrity_check
@@ -29,6 +30,14 @@ def _start_deferred_state_db_integrity_check(evidence: dict) -> None:
     spawn_context_thread(
         run_deferred_integrity_check, args=(evidence,),
         kwargs={"deadline_s": STATE_DB_INTEGRITY_DEADLINE_S}, name="state-db-integrity-check").start()
+
+
+def _start_search_index_rebuild_resume() -> None:
+    """After a clean exit, resume a search index rebuild an earlier life did not finish (after an unclean exit
+    the deferred scan does it). A daemon thread nothing waits on."""
+    from agent.memory_provider import spawn_context_thread
+    from gateway.lifecycle_ledger import resume_interrupted_search_index_rebuild
+    spawn_context_thread(resume_interrupted_search_index_rebuild, name="state-db-search-index-resume").start()
 
 # Log-record parity with the origin module.
 logger = logging.getLogger("gateway.run")
@@ -506,8 +515,11 @@ async def _start_gateway_start_control_socket(runner):
         # The Webapp's verbs answer from the socket's first moment ("starting" until the listener
         # settles): a client polling a restarting gateway must never read "unknown verb" as a failure.
         from gateway.webapp_listener import register_control_verbs
+        from gateway.drain_control import drain_control_handlers
         from hermes_constants import get_hermes_home
-        register_control_verbs(runner, get_hermes_home(), server=_control_server)
+        home = get_hermes_home()
+        register_control_verbs(runner, home, server=_control_server)
+        _control_server.private_handlers.update(drain_control_handlers(home))
         if not await _control_server.start():
             _control_server = None
         else:
@@ -1185,6 +1197,8 @@ async def _start_gateway_runtime(config: Optional[GatewayConfig] = None, replace
             return _early_verdict
         if _unclean_exit is not None:
             _start_deferred_state_db_integrity_check(_unclean_exit)
+        else:
+            _start_search_index_rebuild_resume()
 
         cron_stop, cron_provider, cron_thread, housekeeping_thread = (
             _start_gateway_start_cron_and_housekeeping(runner))

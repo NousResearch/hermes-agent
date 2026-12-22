@@ -24,6 +24,7 @@ from typing import Any, Literal, Optional
 
 from agent.i18n import t
 from agent.stream_diag import turn_trace_begin, turn_trace_mark
+from gateway.turn_setup_io import run_store_setup
 
 logger = logging.getLogger("gateway.run")
 
@@ -273,7 +274,8 @@ async def mark_durable_active_turn(
     event._gateway_marker_cancel = cancel
     token = None
     try:
-        token = await runner.async_session_store.mark_turn_active(
+        token = await run_store_setup(
+            runner, runner.async_session_store.mark_turn_active,
             session_key, token=pending, expected_session_id=expected_session_id, cancel_event=cancel,
         )
     except Exception as exc:

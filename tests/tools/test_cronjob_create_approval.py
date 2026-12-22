@@ -29,6 +29,10 @@ from tests.tools.cronjob_approval_support import (
     _asking_batch,
     _user_said,
     _in_turn,
+    _answered_after,
+    _main_model,
+    _release_link,
+    _repoint,
 )
 
 
@@ -708,3 +712,26 @@ def test_a_job_with_no_toolsets_says_so_on_both_lines(cron_store, monkeypatch):
     registry.dispatch("cronjob_manage", {**_CREATE, "deliver": "slack:#eng", "enabled_toolsets": []})
     card = asked[0][1]
     assert "MCP" not in card and "posts to slack:#eng" in card, card
+
+
+def test_a_kept_job_saves_the_model_and_folder_its_card_showed(cron_store, tmp_path, monkeypatch):
+    """BearHuddleston / greptile: the replay resolved ``pinned`` and a symlinked ``workdir`` again, so a main
+    model switched or a link repointed while the card waited saved a job the user never saw."""
+    link, old, new = _release_link(tmp_path)
+    _main_model("one")
+    asked = _answered_after(monkeypatch, lambda: (_main_model("two"), _repoint(link, new)))
+    _in_turn({**_CREATE, "pinned": True, "workdir": str(link)})
+    job = cron_store.load_jobs()[0]
+    assert len(asked) == 1 and "Model One" in asked[0] and f"runs in {old}" in asked[0], asked
+    assert (job["provider"], job["model"], job["workdir"]) == ("custom:one", "model-one", str(old))
+
+
+def test_a_kept_job_whose_folder_was_replaced_is_not_saved(cron_store, tmp_path, monkeypatch):
+    link, old, new = _release_link(tmp_path)
+
+    def replaced():
+        old.rmdir()
+        old.symlink_to(new, target_is_directory=True)
+    asked = _answered_after(monkeypatch, replaced)
+    _in_turn({**_CREATE, "workdir": str(link)})
+    assert len(asked) == 1 and cron_store.load_jobs() == []

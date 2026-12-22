@@ -142,6 +142,18 @@ SCRIPT_CHANGED = ("A script this job runs was changed after its card was shown; 
                   "again so the user sees the code it would run now.")
 
 
+WORKDIR_MOVED = ("The folder this job would run in was removed or replaced after its card was shown; nothing was "
+                 "saved. Offer it again so the user sees where it would run now.")
+
+
+def workdir_moved(job: dict[str, Any]) -> bool:
+    """Whether the resolved folder a card showed is no longer that folder: gone, or now a link elsewhere."""
+    try:
+        return cron_jobs._normalize_workdir(job.get("workdir")) != (job.get("workdir") or None)
+    except ValueError:
+        return True
+
+
 def _script_shown(job: dict[str, Any], key: str = "script") -> str:
     """The script a job runs, with its first lines when it can be read: a card never hides code."""
     script = job.get(key) or ""
@@ -502,6 +514,8 @@ class NewJobConsent:
             # The code its card showed, by content (taken when the turn-end card was drawn).
             if scripts_seen(job) != shown.get(turn_proposals.SCRIPTS_SEEN, ()):
                 raise _declined(SCRIPT_CHANGED)
+            if workdir_moved(job):
+                raise _declined(WORKDIR_MOVED)
         outward = outward_reasons(job)
         request = turn_user_request() if shown is None else shown.get(turn_proposals.REQUEST)
         if outward:
@@ -646,6 +660,8 @@ def save_edit(job: dict[str, Any], updates: dict[str, Any], *, asked: bool, resu
     if asked and _edit_fingerprint(current) != _edit_fingerprint(job):
         return None, ("That job was changed while this card waited (paused, resumed or edited elsewhere); "
                       "nothing was saved. Look at the job again before offering the change.")
+    if asked and "workdir" in updates and workdir_moved(updates):  # before a merge, which raises on a missing folder
+        return None, WORKDIR_MOVED
     # The code the card showed, by content, against the code the saved job would run now: never two
     # re-renders of the same (possibly replaced) file.
     if shown_scripts is not None and scripts_seen(merged_edit(current, updates)) != shown_scripts:
@@ -729,3 +745,14 @@ def approve_job_edit(job: dict[str, Any], after: dict[str, Any], updates: dict[s
 
 def merged_edit(job: dict[str, Any], updates: dict[str, Any]) -> dict[str, Any]:
     return cron_jobs.merge_job_update(copy.deepcopy(job), copy.deepcopy(updates))
+
+
+def updates_as_shown(updates: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
+    """*updates* with ``pinned`` and ``workdir`` replaced by what they resolved to in *after*, the record the
+    card was built from: resolved again at save, they follow a main model or a link changed while it waited."""
+    resolved = {key: value for key, value in updates.items() if key != "pinned"}
+    if "pinned" in updates:
+        resolved.update(model=after.get("model"), provider=after.get("provider"))
+    if "workdir" in updates:
+        resolved["workdir"] = after.get("workdir")
+    return resolved

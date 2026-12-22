@@ -83,13 +83,14 @@ def replaying() -> Optional[dict]:
 
 
 def keep_shown_run(job: dict[str, Any], shown: dict[str, Any]) -> None:
-    """Give the replayed *job* the run time, toolsets and delivery its card showed. A relative schedule
-    ("in 3h") parsed again at save would move by the whole wait, a rebuilt job can lose the read-only pin the
-    card listed, and the replay runs without the tool call's dispatch context, so where results go ("this
+    """Give the replayed *job* the run time, toolsets, model, folder and delivery its card showed. A relative
+    schedule ("in 3h") parsed again at save would move by the whole wait, a rebuilt job can lose the read-only
+    pin the card listed, ``pinned`` and a symlinked ``workdir`` resolve to whatever the main model and the link
+    are by then, and the replay runs without the tool call's dispatch context, so where results go ("this
     chat") is taken from the record the card listed, the one the user kept. The caller re-checks the
-    result's reach (``outward_reasons``) after this."""
-    for key in ("schedule", "schedule_display", "next_run_at", "enabled_toolsets", "origin", "deliver",
-                "failure_deliver"):
+    result's reach (``outward_reasons``) and folder (``workdir_moved``) after this."""
+    for key in ("schedule", "schedule_display", "next_run_at", "enabled_toolsets", "model", "provider", "workdir",
+                "origin", "deliver", "failure_deliver"):
         if key in shown:
             job[key] = shown[key]
 

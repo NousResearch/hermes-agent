@@ -134,6 +134,42 @@ def _replacing(monkeypatch, path, code, answer="once"):
     return asked
 
 
+def _answered_after(monkeypatch, change):
+    """A card allowed once *change* has run while it waited."""
+    asked = []
+    monkeypatch.setenv("HERMES_INTERACTIVE", "1")
+
+    def callback(command, description, **_):
+        asked.append(description)
+        change()
+        return "once"
+    terminal_tool.set_approval_callback(callback)
+    return asked
+
+
+def _main_model(name):
+    """Make ``model-<name>`` on its own named endpoint the main model, in the profile's real config.yaml."""
+    from hermes_constants import get_hermes_home
+    endpoints = [{"name": n, "base_url": f"http://{n}.invalid/v1", "api_key": "test-key"} for n in ("one", "two")]
+    (get_hermes_home() / "config.yaml").write_text(json.dumps({
+        "model": {"default": f"model-{name}", "provider": f"custom:{name}"}, "custom_providers": endpoints}),
+        encoding="utf-8")
+
+
+def _release_link(tmp_path):
+    """``current -> release1`` beside ``release2``: ``(link, release1, release2)``."""
+    old, new, link = tmp_path / "release1", tmp_path / "release2", tmp_path / "current"
+    old.mkdir()
+    new.mkdir()
+    link.symlink_to(old, target_is_directory=True)
+    return link, old, new
+
+
+def _repoint(link, target):
+    link.unlink()
+    link.symlink_to(target, target_is_directory=True)
+
+
 def _script(code="print(1)\n"):
     from hermes_constants import get_hermes_home
     (get_hermes_home() / "scripts").mkdir(parents=True, exist_ok=True)

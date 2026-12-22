@@ -22,6 +22,10 @@ from tests.tools.cronjob_approval_support import (
     _replacing,
     _script,
     _edit_answered_after,
+    _answered_after,
+    _main_model,
+    _release_link,
+    _repoint,
 )
 
 
@@ -429,3 +433,33 @@ def test_an_edit_fingerprint_reads_no_script_file(cron_store, monkeypatch):
     from tools import cronjob_consent
     monkeypatch.setattr(cronjob_consent, "_script_shown", lambda *a, **k: pytest.fail("read under the jobs lock"))
     cronjob_consent._edit_fingerprint({"script": "check.py", "monitor_script": "m.py", "schedule": {}})
+
+
+def test_an_allowed_edit_saves_the_model_and_folder_its_card_showed(cron_store, tmp_path, monkeypatch):
+    """BearHuddleston: the save resolved ``pinned`` and the raw ``workdir`` again after the card was allowed."""
+    link, old, new = _release_link(tmp_path)
+    _main_model("one")
+    job = _existing_job(cron_store)
+    asked = _answered_after(monkeypatch, lambda: (_main_model("two"), _repoint(link, new)))
+    result = json.loads(registry.dispatch("cronjob_manage", {
+        "action": "update", "job_id": job["id"], "pinned": True, "workdir": str(link)}))
+    saved = cron_store.get_job(job["id"])
+    assert result["success"] is True and len(asked) == 1, result
+    assert "model: (none) -> custom:one/model-one" in asked[0] and f"workdir: (none) -> {old}" in asked[0], asked
+    assert (saved["provider"], saved["model"], saved["workdir"]) == ("custom:one", "model-one", str(old))
+
+
+@pytest.mark.parametrize("linked", [True, False])
+def test_an_edit_whose_folder_was_replaced_while_its_card_waited_saves_nothing(cron_store, tmp_path, monkeypatch, linked):
+    link, old, new = _release_link(tmp_path)
+    job = _existing_job(cron_store)
+
+    def replaced():
+        old.rmdir()
+        if linked:
+            old.symlink_to(new, target_is_directory=True)
+    _answered_after(monkeypatch, replaced)
+    result = json.loads(registry.dispatch("cronjob_manage", {
+        "action": "update", "job_id": job["id"], "workdir": str(link)}))
+    assert result["success"] is False and "after its card was shown" in result["error"], result
+    assert cron_store.get_job(job["id"])["workdir"] is None

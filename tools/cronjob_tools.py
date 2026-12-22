@@ -1096,7 +1096,9 @@ def _action_update(job: dict[str, Any], a: dict[str, Any]) -> str:
     shown_next_run = shown_scripts = None
     if a["approve"]:
         try:
-            shown_next_run, shown_scripts = consent.approve_job_edit(job, consent.merged_edit(job, updates), updates)
+            after = consent.merged_edit(job, updates)
+            updates = consent.updates_as_shown(updates, after)
+            shown_next_run, shown_scripts = consent.approve_job_edit(job, after, updates)
         except consent.ScheduleDeclined as declined:
             return declined.args[0]
     with cron_jobs._jobs_lock():  # the job checked is the job saved: no pause or delete slips in between

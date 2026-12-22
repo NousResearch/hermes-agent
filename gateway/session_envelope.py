@@ -295,8 +295,8 @@ def _snapshot_native(runner, event, provenance, fresh_roles=False, encoded_sourc
     # its fingerprint. Explicit context (including an empty skill list) is exact.
     envelope['event'].update({name: deepcopy(getattr(event, name)) for name in _CONTEXT_FIELDS
                               if getattr(event, name) is not None})
-    if event.reply_to_context_explicit is False:
-        envelope['event']['reply_to_context_explicit'] = False
+    if event.reply_to_message_id and not event.reply_to_text:
+        envelope['event']['reply_to_context_explicit'] = event.reply_to_context_explicit
     if event.inherit_channel_pin is True:  # synthetic goal/resume turn reuses the session's pins (#126109)
         envelope['event']['inherit_channel_pin'] = True
         if event._goal_round:
@@ -327,7 +327,11 @@ def _snapshot_native(runner, event, provenance, fresh_roles=False, encoded_sourc
             legacy = deepcopy(payload)
             legacy['native_text_v1'].pop('provenance')
             legacy_without_reply_anchor = deepcopy(legacy)
-            legacy_without_reply_anchor['native_text_v1']['event'].pop('reply_to_context_explicit', None)
+            legacy_envelope = legacy_without_reply_anchor.get('native_text_v1')
+            if isinstance(legacy_envelope, dict):
+                legacy_event = legacy_envelope.get('event')
+                if isinstance(legacy_event, dict):
+                    legacy_event.pop('reply_to_context_explicit', None)
             for row in authority_persistence(authority).admissions.list(session_id=entry.session_id, pending_only=False):
                 if row.request_id == event.message_id and row.payload in (legacy, legacy_without_reply_anchor):
                     return row.payload
@@ -362,6 +366,10 @@ def restore_native(payload, runner=None):
                         message_type=MessageType(envelope.get('message_type', 'text')),
                         media_urls=restore_native_media(envelope.get('media', [])),
                         **deepcopy(envelope['event']))
+    if ('reply_to_context_explicit' not in envelope['event']
+            and event.reply_to_message_id and not event.reply_to_text):
+        # Rows written before the explicit-anchor field existed never injected an ID-only note.
+        event.reply_to_context_explicit = False
     from gateway.session_moa_turn import restore_moa_turn
     restore_moa_turn(envelope, event)
     if 'webhook_delivery' in envelope:

@@ -266,6 +266,36 @@ def test_search_distinguishes_personal_results_from_another_service():
         registry.deregister(name)
 
 
+def test_search_prefers_a_loaded_name_over_a_unique_mcp_suffix():
+    from tools.calls import handle_function_call
+    from tools.registry import registry
+
+    name = "mcp__archive__read_file"
+    registry.register(name, "mcp-archive", _td(name, "Read a remote file")["function"], lambda **kw: "{}")
+    try:
+        local, qualified = json.loads(handle_function_call(
+            "tool_search", {"queries": ["read_file", name]}, enabled_toolsets=["file", "mcp-archive"]))["results"]
+        assert local.get("loaded") == ["read_file"]
+        assert qualified["matches"] == [name]
+
+        suffix, missing = json.loads(handle_function_call(
+            "tool_search", {"queries": ["read_file", "mcp__my__read_file"]},
+            enabled_toolsets=["mcp-archive"]))["results"]
+        assert suffix["matches"] == [name]
+        assert missing["outcome"] == "none"
+    finally:
+        registry.deregister(name)
+
+
+def test_search_does_not_substitute_a_local_tool_for_a_missing_qualified_name():
+    from tools.deferral import dispatch_tool_search
+
+    groups = json.loads(dispatch_tool_search(
+        {"queries": ["mcp__missing__read_file", "connectors__missing__read_file"]},
+        current_tool_defs=[_td("read_file", "Read a local file")]))["results"]
+    assert [g["outcome"] for g in groups] == ["none", "none"]
+
+
 def test_search_combines_native_hints_with_vendor_rank_and_connection_status():
     from tools.connectors.gateway.bridge import ConnectorLeg
     from tools.connectors.gateway.wire import ConnectorSearchResponse

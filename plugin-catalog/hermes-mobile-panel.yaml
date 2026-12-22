@@ -1,0 +1,31 @@
+name: hermes-mobile-panel
+title: Hermes Mobile Panel
+repo: https://github.com/jdaugaard/hermes-mobile-panel
+sha: 38df5be5a3398abb659a656e7054d9acbb79adc9
+description: "Live Android screen mirroring, interactive mouse/keyboard control, and enforced Private Mode human-agent handover directly inside Hermes Desktop and Webapp — for mobile app development/QA, APK testing, and human-in-the-loop phone workflows. Disclosure — runs local adb commands on the Hermes host (list devices, battery/device health, ephemeral loopback port forwarding); downloads SHA-256-verified scrcpy-server-v5.1 from official Genymobile GitHub Releases on first stream unless scrcpy_server_path is configured, pushing it to /data/local/tmp/hermes-mobile-panel-scrcpy.jar; streams H.264 video and control frames over the authenticated Hermes gateway WebSocket with zero telemetry, zero video recording, and zero input logging; registers a global pre_tool_call lockout hook during Takeover and Private modes."
+maintainer: jdaugaard
+tier: community
+category: desktop
+requires_hermes: ">=0.21.6"
+docs_url: https://github.com/jdaugaard/hermes-mobile-panel#readme
+version: "0.3.0"
+screenshots:
+  - https://raw.githubusercontent.com/jdaugaard/hermes-mobile-panel/38df5be5a3398abb659a656e7054d9acbb79adc9/docs/assets/mobile-panel-live.png
+  - https://raw.githubusercontent.com/jdaugaard/hermes-mobile-panel/38df5be5a3398abb659a656e7054d9acbb79adc9/docs/assets/handover-card.png
+readme: true
+platforms: []
+known_issues:
+  - "Android apps that set FLAG_SECURE (banking, password managers, DRM) render black by OS design; Hermes Mobile Panel never bypasses FLAG_SECURE."
+  - "On split-host setups (remote Hermes gateway + local Hermes Desktop), desktop/plugin.js must be copied to the Desktop workstation's desktop-plugins/hermes-mobile-panel/plugin.js folder; Hermes Webapp serves it automatically."
+capabilities:
+  provides_tools:
+    - phone_view_open
+    - phone_view_close
+    - phone_get_control_state
+    - phone_request_handover
+    - phone_cancel_handover
+    - phone_resume
+  provides_hooks:
+    - pre_tool_call
+  provides_middleware: []
+  requires_env: []

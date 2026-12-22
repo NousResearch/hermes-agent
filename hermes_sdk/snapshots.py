@@ -33,6 +33,8 @@ class ModelOutput:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Call(Event):
+    """Fields shared by tool call events."""
+
     tool_name: str
     args: Arguments
     task_id: TaskId | None = None
@@ -45,21 +47,25 @@ class Call(Event):
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class TracedCall(Call):
+    """A tool call with the middleware edits applied to it."""
+
     middleware_trace: list[Arguments] | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ToolProposed(TracedCall):
-    pass
+    """A tool call the model asked for, before it runs."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ToolStarted(TracedCall):
-    pass
+    """A tool call that passed its checks and is about to run."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ToolFinished(TracedCall):
+    """A completed, failed or blocked tool call with its result."""
+
     result: Json
     duration_ms: int | float | None = None
     status: str | None = None
@@ -69,6 +75,8 @@ class ToolFinished(TracedCall):
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ToolResultReady(Call):
+    """A tool result before it joins the conversation."""
+
     result: Json
     duration_ms: int | float | None = None
     status: str | None = None
@@ -78,6 +86,8 @@ class ToolResultReady(Call):
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class TerminalOutput(Event):
+    """Captured command output. `returncode` is `None` while a background process still runs."""
+
     command: str
     output: str
     returncode: int | None = None
@@ -88,6 +98,8 @@ class TerminalOutput(Event):
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Turn(Event):
+    """Fields shared by turn events."""
+
     session_id: SessionId | None = None
     task_id: TaskId | None = None
     turn_id: TurnId | None = None
@@ -97,6 +109,8 @@ class Turn(Event):
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class TurnInput(Turn):
+    """The user's message and history at the start of a turn."""
+
     user_message: Json
     conversation_history: list[Json]
     is_first_turn: bool
@@ -106,6 +120,8 @@ class TurnInput(Turn):
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class TurnReply(Turn):
+    """The user's message and the assistant's final reply."""
+
     user_message: Json
     assistant_response: str
     conversation_history: list[Json]
@@ -114,6 +130,8 @@ class TurnReply(Turn):
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Stream(Event):
+    """Fields shared by streaming events."""
+
     session_id: SessionId | None = None
     turn_id: TurnId | None = None
     iteration: int
@@ -124,17 +142,21 @@ class Stream(Event):
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class StreamStarted(Stream):
-    pass
+    """A streamed model response began."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class StreamDelta(Stream):
+    """One piece of streamed text or reasoning."""
+
     kind: Literal["text", "reasoning"]
     delta: str
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class StreamEnded(Stream):
+    """The full text of a streamed response, or the error that ended it."""
+
     final_text: str
     finished: bool
     error: str | None = None
@@ -142,6 +164,8 @@ class StreamEnded(Stream):
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class InterimMessage(Stream):
+    """Assistant text shown before the final reply."""
+
     text: str
     already_streamed: bool
 
@@ -160,6 +184,8 @@ class SteerDrained(Event):
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class VerifyStop(Event):
+    """A turn that edited files and is about to finish. `attempt` counts earlier continuations."""
+
     session_id: SessionId | None = None
     platform: str | None = None
     model: str | None = None
@@ -183,6 +209,8 @@ class Attempt(Turn):
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ApiSending(Attempt):
+    """A model request about to be sent. Prefer `request_preview`, which is sanitized, to the raw messages."""
+
     user_message: Json
     conversation_history: list[Json]
     retry_count: int
@@ -199,6 +227,8 @@ class ApiSending(Attempt):
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ApiReceived(Attempt):
+    """A model response with timing, usage and cost."""
+
     ended_at: int | float
     first_chunk_at: int | float | None = None
     api_duration: int | float
@@ -218,6 +248,8 @@ class ApiReceived(Attempt):
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ApiFailed(Attempt):
+    """A failed model attempt with its error and retry state."""
+
     ended_at: int | float
     api_duration: int | float
     status_code: int | None = None
@@ -231,6 +263,8 @@ class ApiFailed(Attempt):
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Aux(Attempt):
+    """Fields shared by auxiliary model events. `aux_task` names the side task."""
+
     aux_task: str
     retry_count: int
     streaming: bool
@@ -240,6 +274,8 @@ class Aux(Attempt):
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class AuxSending(Aux):
+    """An auxiliary model request about to be sent."""
+
     request_messages: list[Json]
     system_prompt: Json = None
     tool_count: int
@@ -251,6 +287,8 @@ class AuxSending(Aux):
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class AuxFinished(Aux):
+    """An auxiliary model attempt that returned or raised."""
+
     ended_at: int | float
     api_duration: int | float
     error: str | None = None
@@ -267,6 +305,8 @@ class AuxFinished(Aux):
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ClassifyFailure(Event):
+    """The parsed error of a failed model call. The message and body can contain unredacted provider data."""
+
     provider: str
     model: str
     status_code: int | None = None
@@ -281,6 +321,8 @@ class ClassifyFailure(Event):
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class SessionStarted(Event):
+    """A new session's first turn."""
+
     session_id: SessionId | None = None
     model: str
     platform: str
@@ -288,6 +330,8 @@ class SessionStarted(Event):
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class TurnEnded(Turn):
+    """How a turn ended: completed, failed or interrupted."""
+
     completed: bool | None = None
     failed: bool | None = None
     interrupted: bool | None = None
@@ -301,7 +345,7 @@ class TurnEnded(Turn):
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class InterruptedCleanup(TurnEnded):
-    pass
+    """A `TurnEnded` from an interrupted exit that supplied no turn ID or exit reason."""
 
 
 CloseReason: TypeAlias = Literal["shutdown", "new_session", "expired", "closed"]
@@ -312,6 +356,8 @@ a transport dropped, a resume replaced it)."""
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class SessionClosing(Event):
+    """The conversation being torn down and why."""
+
     session_id: SessionId | None = None
     platform: str = ""
     reason: CloseReason | None = None
@@ -319,12 +365,16 @@ class SessionClosing(Event):
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class SessionReset(SessionClosing):
+    """The old and new session IDs of a reset chat."""
+
     old_session_id: SessionId | None = None
     new_session_id: SessionId | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class SessionsDeleted(Event):
+    """The deleted or archived session and the IDs removed with it."""
+
     session_id: SessionId
     reason: str
     profile: str | None = None
@@ -333,6 +383,8 @@ class SessionsDeleted(Event):
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class SessionOpened(Event):
+    """A session a client created or resumed."""
+
     session_id: SessionId
     platform: str
     reason: Literal["create", "resume"]
@@ -340,6 +392,8 @@ class SessionOpened(Event):
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class SkillChanged(Event):
+    """A recorded change in one skill's usage."""
+
     action: str
     skill_name: str
     provenance: Json
@@ -352,6 +406,8 @@ class SkillChanged(Event):
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Child(Event):
+    """Fields shared by subagent events."""
+
     parent_session_id: SessionId | None = None
     parent_turn_id: TurnId | None = None
     child_session_id: SessionId | None = None
@@ -360,6 +416,8 @@ class Child(Event):
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ChildRequested(Child):
+    """A child agent about to run its goal."""
+
     parent_subagent_id: SubagentId | None = None
     child_subagent_id: SubagentId
     child_goal: str
@@ -367,6 +425,8 @@ class ChildRequested(Child):
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ChildFinished(Child):
+    """A finished child agent's summary, status and tool calls."""
+
     child_summary: Json = None
     child_status: str | None = None
     tool_call_history: list[Arguments]
@@ -374,6 +434,8 @@ class ChildFinished(Child):
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Compacted(Event):
+    """A committed compaction with its token counts, where known."""
+
     session_id: SessionId
     old_session_id: SessionId | None = None
     kind: str | None = None
@@ -385,11 +447,15 @@ class Compacted(Event):
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class CuratorFinished(Event):
+    """A finished curator pass."""
+
     dry_run: bool
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class BackgroundReview(Event):
+    """An automatic review about to run, with its own model and the parent's."""
+
     model: str | None
     provider: str | None
     routed: bool

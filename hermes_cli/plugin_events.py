@@ -117,6 +117,8 @@ def dashboard_router(module: ModuleType, plugin_id: str) -> APIRouter:
 
 @dataclass(frozen=True, slots=True)
 class RegisteredTool:
+    """One registered tool and its toolset."""
+
     name: str
     toolset: str
     description: str
@@ -124,6 +126,8 @@ class RegisteredTool:
 
 @dataclass(frozen=True, slots=True)
 class RegisteredPlugin:
+    """One discovered plugin and whether it is enabled."""
+
     key: str
     name: str
     version: str

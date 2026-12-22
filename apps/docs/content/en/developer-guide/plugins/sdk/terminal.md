@@ -62,11 +62,15 @@ TerminalEnvironmentProvider.description: str
 
 ### TerminalEnvironmentProvider.skip_container_guards [#terminal-environment-provider-skip-container-guards]
 
+Whether the sandbox is disposable enough to skip dangerous-command approval.
+
 ```python
 TerminalEnvironmentProvider.skip_container_guards: bool
 ```
 
 ### TerminalEnvironmentProvider.cache_path_base [#terminal-environment-provider-cache-path-base]
+
+Where synced cache files land in the backend, or `None` when host paths apply.
 
 ```python
 TerminalEnvironmentProvider.cache_path_base: str | None
@@ -74,11 +78,15 @@ TerminalEnvironmentProvider.cache_path_base: str | None
 
 ### TerminalEnvironmentProvider.default_cwd [#terminal-environment-provider-default-cwd]
 
+Where commands start when `terminal.cwd` is unset. `None` means `/root`.
+
 ```python
 TerminalEnvironmentProvider.default_cwd: str | None
 ```
 
 ### TerminalEnvironmentProvider.strip_env_keys [#terminal-environment-provider-strip-env-keys]
+
+Vendor credential variables removed from every subprocess the agent starts.
 
 ```python
 TerminalEnvironmentProvider.strip_env_keys: frozenset[str]
@@ -234,11 +242,15 @@ class ProcessHandle(Protocol): ...
 
 ### ProcessHandle.poll [#process-handle-poll]
 
+Return the exit status, or `None` while the script runs.
+
 ```python
 ProcessHandle.poll() -> int | None
 ```
 
 ### ProcessHandle.kill [#process-handle-kill]
+
+Stop the script.
 
 ```python
 ProcessHandle.kill() -> None
@@ -246,17 +258,23 @@ ProcessHandle.kill() -> None
 
 ### ProcessHandle.wait [#process-handle-wait]
 
+Wait for the script to exit and return its status.
+
 ```python
 ProcessHandle.wait(timeout: float | None = None) -> int
 ```
 
 ### ProcessHandle.stdout [#process-handle-stdout]
 
+The script's output stream, if captured.
+
 ```python
 ProcessHandle.stdout: IO[str] | None
 ```
 
 ### ProcessHandle.returncode [#process-handle-returncode]
+
+The exit status, or `None` while the script runs.
 
 ```python
 ProcessHandle.returncode: int | None
@@ -381,11 +399,15 @@ class TerminalEnvironment(Protocol): ...
 
 ### TerminalEnvironment.cwd [#terminal-environment-cwd]
 
+The session's current working directory.
+
 ```python
 TerminalEnvironment.cwd: str
 ```
 
 ### TerminalEnvironment.execute [#terminal-environment-execute]
+
+Run one command and return its result.
 
 ```python
 TerminalEnvironment.execute(command: str, cwd: str = '', *, timeout: int | None = None, stdin_data: str | None = None, rewrite_compound_background: bool = True, bounded_capture: bool = False, yield_handler: Callable[[ProcessHandle, str, str], dict[str, object]] | None = None, allow_cwd_fallback: bool = False) -> dict[str, object]
@@ -395,17 +417,23 @@ See [`ProcessHandle`](./terminal.md#process-handle).
 
 ### TerminalEnvironment.get_temp_dir [#terminal-environment-get-temp-dir]
 
+Return a temporary directory inside the environment.
+
 ```python
 TerminalEnvironment.get_temp_dir() -> str
 ```
 
 ### TerminalEnvironment.cleanup [#terminal-environment-cleanup]
 
+Release the environment's resources.
+
 ```python
 TerminalEnvironment.cleanup() -> None
 ```
 
 ## transform_output [#transform_output]
+
+The `terminal.transform_output` hook target. Return `ReplaceOutput` to change captured command output.
 
 `from hermes_sdk.terminal import transform_output`
 

@@ -2,7 +2,7 @@
 
 Covers:
   A. _emit_notice / _emit_notice_clear emitter behaviour (bare AIAgent via
-     object.__new__ — same pattern as test_steer.py and test_file_mutation_verifier.py).
+     object.__new__ — same pattern as test_steer.py and test_file_mutation_bookkeeping.py).
   B. Constructor / init_agent signature threading.
   C. TUI _agent_cbs notice binding — mirrors the status_callback tests already
      in tests/tui_gateway/test_tui_gateway_server.py.

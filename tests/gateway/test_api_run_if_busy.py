@@ -347,25 +347,18 @@ async def test_interrupt_when_head_already_completed_in_idle_gap_never_reports_i
 
     env = await _busy_session(tmp_path, monkeypatch)
     real_interrupt = api_server_run_busy._interrupt
-    hold_next_claim = asyncio.Event()
-    authority = env.adapter.gateway_runner.session_authority
-    real_schedule = authority._schedule
-    captured_ref = {}
-
-    def held_schedule(ref):
-        if hold_next_claim.is_set():
-            return None
-        return real_schedule(ref)
+    held = {}
 
     async def interrupt_after_head_completes(adapter, auth, ref, row, head, launch):
-        # Hold the next FIFO claim so the session sits idle at head's generation after head finishes.
-        captured_ref["ref"] = ref
-        hold_next_claim.set()
+        # Take the FIFO claim gate (as /compress does) so the live drain cannot claim this run once
+        # head settles: the session sits idle at head's generation, the gap under test.
+        gate = auth.sessions[ref.session_id].claim_gate
+        await gate.acquire()
+        held["gate"] = gate  # only once held: the finally must never release an unheld lock
         env.release.set()
         await _status(env, env.head_id, {"completed"})
         return await real_interrupt(adapter, auth, ref, row, head, launch)
 
-    monkeypatch.setattr(authority, "_schedule", held_schedule)
     monkeypatch.setattr(api_server_run_busy, "_BUSY_ACTIONS", {
         **api_server_run_busy._BUSY_ACTIONS,
         "interrupt": interrupt_after_head_completes,
@@ -380,10 +373,10 @@ async def test_interrupt_when_head_already_completed_in_idle_gap_never_reports_i
         retry_status, retry = await _post(env, "interrupt", "replacement after natural finish",
                                           **{"Idempotency-Key": "idle-gap-interrupt-key"})
         assert (retry_status, retry["delivery"], retry["replayed"]) == (202, "queued", True)
-        # Release the drain and verify the replacement runs cleanly.
-        hold_next_claim.clear()
-        real_schedule(captured_ref["ref"])
+        # Open the gate and verify the replacement runs cleanly.
+        held.pop("gate").release()
         assert (await _status(env, run["run_id"], {"completed"}))["output"] == "ACK_replacement after natural finish"
     finally:
-        hold_next_claim.clear()
+        if "gate" in held:
+            held.pop("gate").release()
         await env.close()

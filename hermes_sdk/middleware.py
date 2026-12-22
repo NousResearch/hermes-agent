@@ -62,9 +62,11 @@ class ToolExecution(ToolRequest):
 
 
 Effort = Literal["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+"""Reasoning levels a request can ask for."""
 EffortCarrier = Literal[
     "reasoning_effort", "reasoning", "output_config", "extra_body.reasoning_effort", "extra_body.reasoning"
 ]
+"""The request field that holds the reasoning level."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -178,7 +180,9 @@ class Next(Protocol):
 
     def __call__(
         self, replacement: Mapping[str, InputJson] | None = None, /
-    ) -> Forward: ...
+    ) -> Forward:
+        """Continue the call. `None` keeps the current input; a mapping replaces every visible field."""
+        ...
 
 
 class DownstreamFailed(Exception):

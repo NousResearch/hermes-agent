@@ -110,6 +110,8 @@ See [`AcpOptions`](./models.md#acp-options).
 
 ### ProviderProfile.supports_callable_usage_key [#provider-profile-supports-callable-usage-key]
 
+Whether `fetch_account_usage` accepts a callable API key.
+
 ```python
 ProviderProfile.supports_callable_usage_key: bool = False
 ```

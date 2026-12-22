@@ -91,6 +91,8 @@ class ActionResult:
 
 
 class InputTarget(TypedDict):
+    """The application and window that receive input. `None` means unknown."""
+
     app: str | None
     pid: int | None
     window_id: int | None
@@ -113,43 +115,63 @@ class ComputerUseBackend(ABC):
         return {"app": getattr(self, "_last_app", None), "pid": target.get("pid"), "window_id": target.get("window_id")}
 
     @abstractmethod
-    def start(self) -> None: ...
+    def start(self) -> None:
+        """Prepare the driver. Called before first use."""
+        ...
 
     @abstractmethod
-    def stop(self) -> None: ...
+    def stop(self) -> None:
+        """Release the driver at shutdown."""
+        ...
 
     @abstractmethod
-    def is_available(self) -> bool: ...  # usable on this host right now (check_fn gating, setup wizard)
+    def is_available(self) -> bool:  # usable on this host right now (check_fn gating, setup wizard)
+        """Whether the driver can run on this host now."""
+        ...
 
     @abstractmethod
     def capture(self, mode: str = "som", app: Optional[str] = None, pid: Optional[int] = None,
-                window_id: Optional[int] = None) -> CaptureResult: ...
+                window_id: Optional[int] = None) -> CaptureResult:
+        """Capture the screen, an application or one window."""
+        ...
 
     @abstractmethod
     def click(self, *, element: Optional[int] = None, x: Optional[int] = None, y: Optional[int] = None,
               button: str = "left", click_count: int = 1, modifiers: Optional[list[str]] = None,
-              delivery_mode: Optional[str] = None, bring_to_front: bool = False) -> ActionResult: ...
+              delivery_mode: Optional[str] = None, bring_to_front: bool = False) -> ActionResult:
+        """Click an element from a prior capture, or a point."""
+        ...
 
     @abstractmethod
     def drag(self, *, from_element: Optional[int] = None, to_element: Optional[int] = None,
              from_xy: Optional[tuple[int, int]] = None, to_xy: Optional[tuple[int, int]] = None,
              button: str = "left", modifiers: Optional[list[str]] = None,
-             delivery_mode: Optional[str] = None, bring_to_front: bool = False) -> ActionResult: ...
+             delivery_mode: Optional[str] = None, bring_to_front: bool = False) -> ActionResult:
+        """Drag between two elements or points."""
+        ...
 
     @abstractmethod
     def scroll(self, *, direction: str, amount: int = 3, element: Optional[int] = None,
                x: Optional[int] = None, y: Optional[int] = None, modifiers: Optional[list[str]] = None,
-               delivery_mode: Optional[str] = None, bring_to_front: bool = False) -> ActionResult: ...
+               delivery_mode: Optional[str] = None, bring_to_front: bool = False) -> ActionResult:
+        """Scroll by `amount` wheel ticks at an element or a point."""
+        ...
 
     @abstractmethod
     def type_text(self, text: str, *, delivery_mode: Optional[str] = None,
-                  bring_to_front: bool = False) -> ActionResult: ...
+                  bring_to_front: bool = False) -> ActionResult:
+        """Type text into the current input target."""
+        ...
 
     @abstractmethod
-    def key(self, keys: str, *, delivery_mode: Optional[str] = None, bring_to_front: bool = False) -> ActionResult: ...
+    def key(self, keys: str, *, delivery_mode: Optional[str] = None, bring_to_front: bool = False) -> ActionResult:
+        """Press a key or key combination."""
+        ...
 
     @abstractmethod
-    def list_apps(self) -> list[dict[str, Any]]: ...  # running apps with bundle IDs, PIDs, window counts
+    def list_apps(self) -> list[dict[str, Any]]:
+        """List running applications with their bundle IDs, process IDs and window counts."""
+        ...
 
     def list_windows(self) -> list[dict[str, Any]]:
         """Visible native windows with PID and window identifiers. Optional compatibility hook: backends that
@@ -157,12 +179,17 @@ class ComputerUseBackend(ABC):
         return []
 
     @abstractmethod
-    def focus_app(self, app: str, raise_window: bool = False) -> ActionResult: ...  # route input to `app` (name / bundle ID)
+    def focus_app(self, app: str, raise_window: bool = False) -> ActionResult:
+        """Route input to an application by name or bundle ID."""
+        ...
 
     @abstractmethod
-    def set_value(self, value: str, element: Optional[int] = None) -> ActionResult: ...  # e.g. AXPopUpButton selection
+    def set_value(self, value: str, element: Optional[int] = None) -> ActionResult:  # e.g. AXPopUpButton selection
+        """Set an element's value directly, such as a pop-up menu selection."""
+        ...
 
     def wait(self, seconds: float) -> ActionResult:  # default implementation
+        """Sleep for up to 30 seconds."""
         slept = max(0.0, min(seconds, 30.0))
         time.sleep(slept)
         return ActionResult(ok=True, action="wait", message=f"waited {slept:.2f}s")

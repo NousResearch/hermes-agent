@@ -78,9 +78,32 @@ def test_unknown_fallback_never_leaks_session_id_or_log():
     assert "session_id" not in inspect.signature(ensure_interrupt_result_text).parameters
 
 
-def test_format_prefers_existing_reasoned_response():
-    existing = "Operation interrupted: user interrupt."
+def test_format_preserves_existing_reasoned_response_without_attribution():
+    existing = "Operation interrupted: stopped by user."
     assert format_interrupt_user_text(final_response=existing) == existing
+
+
+def test_format_drops_raw_internal_reason_line_without_attribution():
+    assert format_interrupt_user_text(
+        final_response="Operation interrupted: user interrupt."
+    ) == UNKNOWN_LINE
+
+
+def test_format_drops_raw_internal_reason_code_without_attribution():
+    assert format_interrupt_user_text(final_response="explicit stop requested") == UNKNOWN_LINE
+
+
+def test_format_drops_stale_site_copy_without_attribution():
+    stale = "Operation interrupted: retrying API call after error (retry 1/3)."
+    assert format_interrupt_user_text(final_response=stale) == UNKNOWN_LINE
+
+
+def test_system_attribution_overrides_stale_user_stop_copy():
+    text = format_interrupt_user_text(
+        final_response="Operation interrupted: stopped by user.",
+        turn_exit_reason="interrupted_by_system(gateway_shutdown)",
+    )
+    assert text == "Operation interrupted: system stop (gateway shutdown)."
 
 
 def test_system_attribution_replaces_stale_site_synthetic_copy():

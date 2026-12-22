@@ -231,3 +231,32 @@ class TestInterruptedTurnReason:
             "tool_interrupt_reason": "explicit stop requested",
         }
         assert _normalize_empty_agent_response(result, stale, history_len=5) == ""
+
+    def test_system_stop_zero_api_calls_surfaces_reason(self):
+        result = self._system(api_calls=0, final_response=self._SYSTEM_LINE, error=None)
+        response = _normalize_empty_agent_response(result, self._SYSTEM_LINE, history_len=5)
+        assert response == self._SYSTEM_LINE
+        assert "interrupted before processing started" not in response
+
+    def test_system_stop_zero_api_calls_empty_response_surfaces_reason(self):
+        result = self._system(api_calls=0, error=None)
+        assert _normalize_empty_agent_response(result, "", history_len=5) == self._SYSTEM_LINE
+
+    def test_zero_call_lease_not_acquired_keeps_its_message(self):
+        waited = (
+            "Stopped waiting for another Hermes process on this session. "
+            "Your message was not processed."
+        )
+        result = {
+            "interrupted": True, "final_response": waited, "messages": [],
+            "api_calls": 0, "completed": False,
+        }
+        assert _normalize_empty_agent_response(result, waited, history_len=5) == waited
+
+    def test_zero_call_stopped_before_start_keeps_its_message(self):
+        text = "Stopped before this turn started. Your message was not processed."
+        result = {
+            "interrupted": True, "final_response": text, "messages": [],
+            "api_calls": 0, "completed": False,
+        }
+        assert _normalize_empty_agent_response(result, text, history_len=5) == text

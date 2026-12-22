@@ -95,6 +95,21 @@ def test_waiting_sentinel_closes_hidden_like_the_bare_placeholder():
     assert sentinel not in messages[-1]["content"]
 
 
+def test_synthetic_site_line_closes_hidden_while_reasoned_system_line_stays_visible():
+    site = "Operation interrupted: retrying API call after error (retry 1/3)."
+    messages = _tool_tail()
+    assert close_interrupted_tool_sequence(messages, site, stopped=True) is True
+    assert messages[-1]["content"] == ""
+    assert messages[-1]["display_kind"] == "hidden"
+    assert site not in messages[-1]["content"]
+
+    reasoned = _tool_tail()
+    line = "Operation interrupted: system stop (gateway shutdown)."
+    assert close_interrupted_tool_sequence(reasoned, line, stopped=True) is True
+    assert reasoned[-1]["content"] == line
+    assert "display_kind" not in reasoned[-1]
+
+
 def test_turn_tail_close_persists_non_tool_stop_text_once():
     """A system stop during the first model call has no tool tail; the closing row still persists."""
     messages = [{"role": "user", "content": "hi"}]

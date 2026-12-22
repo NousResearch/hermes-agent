@@ -50,3 +50,20 @@ it('accepts a versioned terminal snapshot before optimistic pre-start grace expi
   expect(stream.state().busy).toBe(false)
   expect(stream.state().awaitingResponse).toBe(false)
 })
+
+it('clears the stopped latch when a newer execution event is admitted', () => {
+  const stream = renderMessageStream('admit-session')
+  const send = (type: GatewayEventName, authorityEpoch: number, generation: number, payload: Record<string, unknown> = {}) =>
+    act(() => stream.handleEvent({ type, session_id: 'admit-session', authority_epoch: authorityEpoch, execution_generation: generation, payload }))
+
+  send('message.start', 2, 4)
+  send('message.complete', 2, 4, { text: 'stopped' })
+  stream.states.set('admit-session', { ...stream.state(), interrupted: true, interruptedByUser: true })
+  expect(stream.state().interrupted).toBe(true)
+  expect(stream.state().interruptedByUser).toBe(true)
+
+  send('message.start', 2, 5)
+  expect(stream.state().interrupted).toBe(false)
+  expect(stream.state().interruptedByUser).toBe(false)
+  expect(stream.state().busy).toBe(true)
+})

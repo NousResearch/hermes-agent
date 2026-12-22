@@ -96,3 +96,36 @@ export function gatewayCloseLine({ connectionId, profile, reason, role, sessions
 
   return `[gateway-close win=${escapeControl(windowTraceTag())}] ${fields.join(' ')}`
 }
+
+const ROUTINE_CLOSE = /^disposeSecondary: one-off request \S+ finished$/
+const ROUTINE_CLOSE_WINDOW_MS = 30 * 60_000
+const routineCloses = new Map<string, { count: number; since: number }>()
+
+/** The close line to write, or null: a one-off request socket closing after its reply is routine
+ *  (Bot Mode's roster sync does it every minute per isolated profile), so each route and method
+ *  logs once, then at most once per 30 minutes with the count it absorbed. Every other close logs. */
+export function coalescedCloseLine(fields: GatewayCloseFields, now = Date.now()): null | string {
+  if (!ROUTINE_CLOSE.test(fields.reason)) {
+    return gatewayCloseLine(fields)
+  }
+
+  const key = `${fields.connectionId ?? ''}\u0000${fields.profile ?? ''}\u0000${fields.reason}`
+  const seen = routineCloses.get(key)
+
+  if (!seen) {
+    routineCloses.set(key, { count: 0, since: now })
+
+    return gatewayCloseLine(fields)
+  }
+
+  seen.count += 1
+
+  if (now - seen.since < ROUTINE_CLOSE_WINDOW_MS) {
+    return null
+  }
+
+  const absorbed = seen.count
+  routineCloses.set(key, { count: 0, since: now })
+
+  return gatewayCloseLine({ ...fields, reason: `${fields.reason} (x${absorbed} since last line)` })
+}

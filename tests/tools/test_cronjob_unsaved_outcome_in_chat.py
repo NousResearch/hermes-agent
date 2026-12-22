@@ -36,12 +36,15 @@ def chat(tmp_path, monkeypatch):
     store = next(env)
     monkeypatch.setenv("HERMES_GATEWAY_SESSION", "1")
     monkeypatch.setenv("HERMES_SESSION_PLATFORM", "telegram")
-    sent = []
+    sent, attempts, faults = [], [], []
 
     class Adapter:
         splits_long_messages = True
 
         async def send(self, chat_id, text, metadata=None):
+            if faults and (refusal := faults[0](text)) is not None:
+                attempts.append(text)
+                return refusal
             sent.append((chat_id, (metadata or {}).get("thread_id"), text))
             return SimpleNamespace(success=True, message_id=str(len(sent)), raw_response=None)
 
@@ -75,7 +78,7 @@ def chat(tmp_path, monkeypatch):
         note = wait_until(lambda: pop_session_notes("sess-chat"), what="the note for the model's next turn")
         wait_until(lambda: "chat" not in turn._waiting, what="the suggestion to finish")
         return note
-    yield SimpleNamespace(store=store, sent=sent, propose=propose, answer=answer, settled=settled)
+    yield SimpleNamespace(store=store, sent=sent, attempts=attempts, faults=faults, propose=propose, answer=answer, settled=settled)
     gate.clear_session("chat")
     next(env, None)
 
@@ -148,3 +151,30 @@ def test_a_chat_reset_while_the_job_was_saving_gets_no_late_line(chat, monkeypat
     chat.answer()
     chat.settled()
     assert len(chat.sent) == 1
+
+
+@pytest.mark.parametrize("ending, told", [("failed", True), ("destination_refused", False), ("reset", False)])
+def test_a_kept_job_whose_own_card_never_arrived_is_reported_where_the_chat_can_still_be_reached(
+        chat, monkeypatch, ending, told):
+    """The person allowed the job and saw nothing after it: not a decline, not a timeout. A destination the
+    connector refused gets nothing more, and a chat reset meanwhile belongs to a newer conversation."""
+    from approval import gate
+    from tools import cronjob_consent
+
+    def fault(text):
+        if ending != "destination_refused" and "Asks every time" not in text:
+            return None  # only the card is rejected: a later short line gets through
+        if ending == "reset":
+            gate.clear_session("chat")
+        raw = {"success": False, "code": "egress_declined"} if ending == "destination_refused" else None
+        return SimpleNamespace(success=False, error="rejected", raw_response=raw)
+    chat.propose(_SOON)
+    wait_until(lambda: chat.sent, what="the card's text")
+    monkeypatch.setattr(cronjob_consent, "outward_reasons", lambda job: ["it posts to #eng"])
+    chat.faults.append(fault)
+    chat.answer()
+    assert "not saved" in chat.settled()
+    assert chat.store.load_jobs() == []
+    assert len(chat.attempts) == 1 and "Asks every time" in chat.attempts[0]  # the card, tried once
+    assert [text for _chat, _thread, text in chat.sent[1:]] == (
+        ['Could not be saved (its first run passed, or it was refused): "Check-in"'] if told else [])

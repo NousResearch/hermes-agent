@@ -136,7 +136,8 @@ def _save(proposal: _Proposal) -> Optional[str]:
         _replaying.reset(token)
     # Saved but its external scheduler refused it (``job_saved``): the job exists, so it is not "unsaved".
     proposal.unregistered = not result.get("success") and bool(result.get("job_saved"))
-    proposal.answered = bool(result.get("user_summary"))  # only a card's own outcome carries one (``ask_card``)
+    # A second card that never arrived did not tell the chat what happened.
+    proposal.answered = bool(result.get("user_summary")) and not result.get("notify_failed")
     return result.get("job_id") if result.get("success") or result.get("job_saved") else None
 
 

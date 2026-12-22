@@ -435,7 +435,8 @@ def ask_card(*, action: str, name: str, description: str, display_target: str, k
     deny_reason = result.get("deny_reason")
     if deny_reason:  # ``/deny <reason>``: the user's own words, so the model can adapt instead of guessing
         message += f' Reason given by the user: "{deny_reason}".'
-    raise _declined(message, **({"deny_reason": deny_reason} if deny_reason else {}),
+    raise _declined(message, **({"notify_failed": True} if result.get("outcome") == "notify_failed" else {}),
+                    **({"deny_reason": deny_reason} if deny_reason else {}),
                     **({"user_summary": result["user_summary"]} if result.get("user_summary") else {}))
 
 

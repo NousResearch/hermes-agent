@@ -1051,7 +1051,8 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 register_timeout_notice(self, approval_data, command=cmd, card_message_id=None)
             if background and outcome not in ("sent", "ambiguous"):
                 # Nobody else can still show a background child's prompt: undelivered fails it closed.
-                raise RuntimeError("Approval notification was not delivered")
+                raise (_ExecApprovalDeclined if outcome == "declined" else RuntimeError)(
+                    "Approval notification was not delivered")
         except Exception as e:
             logger.error("Failed to send approval request: %s", e)
             if background:

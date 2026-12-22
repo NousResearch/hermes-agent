@@ -8,7 +8,7 @@ resolver), never through the finished turn's stream or typing state, and never p
 canonical execution generation, which has settled by then and would refuse it.
 
 ``background_notify.tell`` sends one plain line to the same chat: what became of jobs a card allowed
-(``tools/cronjob_turn_proposals.py::_tell_user``).
+(``tools/cronjob_turn_proposals.py::_tell_user``). A destination the connector refused gets no such line.
 """
 import logging
 from typing import Any
@@ -37,7 +37,7 @@ async def _send_line(ctx, text: str) -> None:
 def approval_transport(turn):
     from gateway.run_turn_progress import local_viewer_turn
     from gateway.session_context import NON_MESSAGING_SESSION_SURFACES
-    from gateway.run_turn_runner import TurnRunner
+    from gateway.run_turn_runner import TurnRunner, _ExecApprovalDeclined
     # The closure below must not keep the finished turn alive: capture what it needs, not the turn.
     ctx, runner = turn._ctx, getattr(turn, "_runner", None)
     origin = TurnContext(
@@ -57,13 +57,21 @@ def approval_transport(turn):
     def notify(data):
         turn._approval_notify_sync(data)
 
+    refused = False
+
     def background_notify(data):
+        nonlocal refused
         if origin._status_adapter is None:
             raise RuntimeError("Approval notification unavailable: no chat can show this prompt")
-        presenter._render_approval_sync(data, background=True)
+        try:
+            presenter._render_approval_sync(data, background=True)
+        except _ExecApprovalDeclined:
+            refused = True
+            raise
 
     def tell(text):
-        presenter._schedule(_send_line(origin, text), "Job outcome line scheduling error")
+        if not refused:
+            presenter._schedule(_send_line(origin, text), "Job outcome line scheduling error")
     background_notify.tell = tell  # ty: ignore[unresolved-attribute]  # read by tools/cronjob_turn_proposals.py
 
     generation, route = getattr(ctx, "run_generation", None), ctx.session_key or ""

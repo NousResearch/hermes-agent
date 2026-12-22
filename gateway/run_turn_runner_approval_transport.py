@@ -6,10 +6,32 @@ unregisters the session's notifier (#133514). ``approval.notify_lease.acquire`` 
 rendered through the adapter that answers that chat when the prompt is raised (the turn's own
 resolver), never through the finished turn's stream or typing state, and never projected onto its
 canonical execution generation, which has settled by then and would refuse it.
+
+``background_notify.tell`` sends one plain line to the same chat: what became of jobs a card allowed
+(``tools/cronjob_turn_proposals.py::_tell_user``).
 """
+import logging
 from typing import Any
 
 from gateway.turn_context import TurnContext
+
+logger = logging.getLogger(__name__)
+
+
+async def _send_line(ctx, text: str) -> None:
+    """One display-only line to the chat of *ctx*: no turn, no transcript row."""
+    from gateway.bot_peer_notices import automatic_notices_allowed  # health: allow PLC0415 -- loads with the gateway
+    from gateway.run import _interim_metadata, _redact_approval_command  # health: allow PLC0415 -- run imports us
+    adapter = ctx._status_adapter
+    if adapter is None or not automatic_notices_allowed(ctx.source):
+        return
+    try:
+        result = await adapter.send(ctx._status_chat_id, _redact_approval_command(text),
+                                    metadata=_interim_metadata(ctx._status_thread_metadata))
+        if not result.success:
+            logger.warning("Job outcome line was not delivered to the chat: %s", result.error)
+    except Exception:  # health: allow BLE001 -- the jobs are settled either way, and the model's note says so
+        logger.warning("Job outcome line was not delivered to the chat", exc_info=True)
 
 
 def approval_transport(turn):
@@ -39,6 +61,10 @@ def approval_transport(turn):
         if origin._status_adapter is None:
             raise RuntimeError("Approval notification unavailable: no chat can show this prompt")
         presenter._render_approval_sync(data, background=True)
+
+    def tell(text):
+        presenter._schedule(_send_line(origin, text), "Job outcome line scheduling error")
+    background_notify.tell = tell  # ty: ignore[unresolved-attribute]  # read by tools/cronjob_turn_proposals.py
 
     generation, route = getattr(ctx, "run_generation", None), ctx.session_key or ""
 

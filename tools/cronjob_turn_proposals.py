@@ -21,7 +21,8 @@ person withdraws it (``approval.schedule_card.dismiss_optional_cards``): nothing
 Input that came first does too: a queued message as the card opens
 (``gateway/session_busy_controls.py::dismiss_if_input_waits``), a steer the turn never read before it does.
 Once a card at the turn's end is settled, its chat shows one line saying what was saved, left out or could
-not be saved (``_tell_user``): the model only hears it at the next message.
+not be saved (``_tell_user``): the model only hears it at the next message. A messaging chat already got a
+reply naming what was allowed, so it gets that line only when an allowed job was not simply saved.
 """
 
 from __future__ import annotations
@@ -42,6 +43,7 @@ class _Proposal:
     args: dict[str, Any]
     job: dict[str, Any]
     unregistered: bool = False  # saved, but its external scheduler refused it: it may not run yet
+    answered: bool = False  # its save asked on the job's own card, and that card's outcome was already shown
 
 
 @dataclass
@@ -134,6 +136,7 @@ def _save(proposal: _Proposal) -> Optional[str]:
         _replaying.reset(token)
     # Saved but its external scheduler refused it (``job_saved``): the job exists, so it is not "unsaved".
     proposal.unregistered = not result.get("success") and bool(result.get("job_saved"))
+    proposal.answered = bool(result.get("user_summary"))  # only a card's own outcome carries one (``ask_card``)
     return result.get("job_id") if result.get("success") or result.get("job_saved") else None
 
 
@@ -239,17 +242,27 @@ OUTCOME_STATUS_KIND = "schedule_outcome"
 
 def _tell_user(agent: Any, outcomes: list[tuple[str, list[_Proposal]]]) -> None:
     """One display-only line in the turn's own chat saying what became of each job, from what the saves
-    returned. It rides the turn's status line (local viewers only: a messaging chat's typed answer or
-    button already replies, and its card can settle after the turn), so no other chat sees it and the
-    model's history is untouched."""
+    returned; no other chat sees it and the model's history is untouched. A local viewer reads it on the
+    turn's status line. A messaging chat's typed answer or button already replied, so its line goes out,
+    through the transport its card used, only when a job it allowed was not simply saved."""
     from agent.i18n import t  # health: allow PLC0415 -- loaded only when a card settled
-    from approval import gate  # health: allow PLC0415 -- the gate loads on first use
-    notify = gate._gateway_notify_cbs.get(gate.get_current_session_key(default=""))
-    if agent is None or getattr(notify, "background_notify", None) is not None:
+    from approval import gate, notify_lease  # health: allow PLC0415 -- the gate loads on first use
+    route = gate.get_current_session_key(default="")
+    lease = notify_lease.current(route)
+    # A lease revoked meanwhile (/new) has no transport: the chat belongs to a newer conversation.
+    chat = lease.callback if lease is not None else getattr(gate._gateway_notify_cbs.get(route), "background_notify", None)
+    if chat is None and agent is None:
         return
+    if chat is not None:  # a job answered on its own card was already told so there
+        outcomes = [(key, [p for p in jobs if not p.answered or p.unregistered]) for key, jobs in outcomes]
+        if not any(jobs for key, jobs in outcomes if key in ("jobs_unregistered", "jobs_not_saved")):
+            return
     line = " · ".join(t(f"display.notice.{key}", names=" ".join(_names(jobs).split())) for key, jobs in outcomes if jobs)
     try:
-        agent._emit_status_kind(OUTCOME_STATUS_KIND, line, origin="cronjob_turn_proposals")
+        if chat is None:
+            agent._emit_status_kind(OUTCOME_STATUS_KIND, line, origin="cronjob_turn_proposals")
+        else:
+            chat.tell(line)
     except Exception:  # the jobs are settled either way
         logger.debug("could not show the schedule outcome", exc_info=True)
 

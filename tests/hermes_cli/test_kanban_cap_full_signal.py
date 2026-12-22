@@ -361,3 +361,31 @@ def test_cli_text_output_mentions_slot_wait(monkeypatch, capsys):
     out = capsys.readouterr().out
     assert "Waiting for a concurrency slot" in out
     assert "max_in_progress:3/running:3" in out
+
+
+def test_daemon_logs_waiting_for_a_slot(monkeypatch, capsys):
+    """The standalone daemon must say it is waiting for a slot, not stay silent."""
+    import argparse
+    import contextlib
+
+    from hermes_cli import kanban_ops
+
+    res = kbd.DispatchResult(slot_wait="max_in_progress:3/running:3")
+    monkeypatch.setattr(kb, "init_db", lambda *a, **k: None)
+    monkeypatch.setattr(
+        kbc, "connect_closing", lambda *a, **k: contextlib.nullcontext(None)
+    )
+    monkeypatch.setattr(kbd, "has_spawnable_ready", lambda conn: True)
+
+    def _run_daemon(*, interval, max_spawn, failure_limit, on_tick):
+        on_tick(res)
+
+    monkeypatch.setattr(kbd, "run_daemon", _run_daemon)
+    args = argparse.Namespace(
+        force=True, interval=5.0, pidfile=None, max=None, failure_limit=None, verbose=False,
+    )
+
+    assert kanban_ops._cmd_daemon(args) == 0
+    err = capsys.readouterr().err
+    assert "waiting for a free slot" in err
+    assert "max_in_progress:3/running:3" in err

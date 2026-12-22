@@ -433,4 +433,48 @@ describe('peer client user messages on an open Desktop session', () => {
     expect(users[1].id).toBe('user-new-sub')
     expect(users[1].rowId).toBe(3)
   })
+
+  it('appends a Mobile prompt that starts ahead of a pending Desktop send without stealing the Desktop bubble rowId', () => {
+    const states = seededState([
+      { id: 'user-desk', role: 'user', pending: true, parts: [textPart('Desktop draft')] }
+    ])
+    const seeded = states.get(SID)
+    if (seeded) {
+      states.set(SID, { ...seeded, awaitingResponse: true, turnLive: false })
+    }
+    const h = renderMessageStream(SID, { states })
+
+    h.handleEvent({
+      session_id: SID,
+      type: 'message.start',
+      payload: {
+        turn_id: 'turn-mob-first',
+        user_submission_id: 'mob-first',
+        user_text: 'Mobile landed first'
+      }
+    })
+    h.handleEvent({ session_id: SID, type: 'message.delta', payload: { text: 'Mobile reply' } })
+    h.handleEvent({
+      session_id: SID,
+      type: 'message.complete',
+      payload: {
+        text: 'Mobile reply',
+        persisted_turn: {
+          complete: true,
+          final_assistant_row_id: 4,
+          row_ids: [3, 4],
+          submission_id: 'mob-first',
+          user_row_id: 3,
+          user_row_ids: [3]
+        }
+      }
+    })
+
+    const users = h.state().messages.filter(m => m.role === 'user')
+    expect(users).toHaveLength(2)
+    expect(users[0].id).toBe('user-desk')
+    expect(users[0].rowId).toBeUndefined()
+    expect(users[1].id).toBe('user-mob-first')
+    expect(users[1].rowId).toBe(3)
+  })
 })

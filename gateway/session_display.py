@@ -87,7 +87,9 @@ def submission_turn_scope(admission_id, submission_id, submission_ids=None):
 def admission_submission(event):
     """``{'submission_id': ...}`` for the admission ``event`` executes, ``{}`` for any other event."""
     bound = _submission_turn.get()
-    if bound is None or event is None or getattr(event, 'message_id', None) != bound[0]:
+    if bound is None or event is None:
+        return {}
+    if getattr(event, '_admission_id', None) != bound[0] and getattr(event, 'message_id', None) != bound[0]:
         return {}
     return dict(bound[1])
 

@@ -65,7 +65,26 @@ export function bindReceiptUserRows(messages: ChatMessage[], receipt: PersistedT
           return rows.length > 0 && !rows.some(id => turnRows.has(id))
         }) + 1
 
-  const candidates = messages.flatMap((message, index) => (index >= start && isTurnUserBubble(message) ? [index] : []))
+  const receiptSub = typeof receipt.submission_id === 'string' ? receipt.submission_id : ''
+  const belongsToOtherSubmission = (message: ChatMessage) => {
+    if (anchor >= 0 || !receiptSub) {
+      return false
+    }
+    const own =
+      message.submissionId ||
+      (message.pending &&
+      message.id.startsWith('user-') &&
+      !message.id.startsWith('user-peer') &&
+      !message.id.startsWith('user-queued-') &&
+      !message.id.startsWith('user-inflight-')
+        ? message.id.slice(5)
+        : '')
+
+    return Boolean(own && own !== receiptSub)
+  }
+  const candidates = messages.flatMap((message, index) =>
+    index >= start && isTurnUserBubble(message) && !belongsToOtherSubmission(message) ? [index] : []
+  )
 
   // Unanchored, a missing bubble makes every later pairing ambiguous. Anchored,
   // the prompt is still certain even when a later bubble is absent.

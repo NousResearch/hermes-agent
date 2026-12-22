@@ -233,3 +233,57 @@ def test_tui_run_prompt_submit_omits_start_fields_for_synthesized_turns_only(mon
         {"user_text": "direct human prompt"},
     ]
     assert "_start_user_text" not in mixed_session
+
+
+def test_queued_hidden_prompt_forwards_display_kind_and_omits_user_text(monkeypatch):
+    import threading
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+    from tui_gateway import server
+
+    emitted: list[tuple[str, dict | None]] = []
+    monkeypatch.setattr(server, "_session_turn_admission", lambda _s: nullcontext(True))
+    monkeypatch.setattr(server, "_session_uses_compute_host", lambda _s: False)
+    monkeypatch.setattr(server, "_ac_resolve_batch", lambda _s, b: (b, [e["text"] for e in b]))
+    monkeypatch.setattr(server, "_notif_take_for_turn", lambda _sid, _s: ("bg note", lambda _ok: None))
+    monkeypatch.setattr(server, "_replace_batch_user_rows", lambda *_a, **_kw: None)
+    monkeypatch.setattr(server, "_replace_queued_user_row_for_turn", lambda *_a, **_kw: None)
+    monkeypatch.setattr(server, "_ensure_session_db_row", lambda _s: True)
+    monkeypatch.setattr(server, "_admit_prompt_turn", lambda *_a, **_kw: ([], SimpleNamespace(session_id="s1")))
+    monkeypatch.setattr(server, "_session_profile_runtime_scope", lambda _s: nullcontext())
+    monkeypatch.setattr(server, "_emit", lambda event, _sid, payload=None: emitted.append((event, payload)))
+    monkeypatch.setattr(server, "_routing_provenance_db", lambda _s: nullcontext(None))
+    monkeypatch.setattr(server, "_start_session_work", lambda *_a, **_kw: object())
+
+    hidden_session = {
+        "session_key": "s1",
+        "history_lock": threading.RLock(),
+        "running": False,
+        "queued_prompt": {"text": "secret hidden prompt", "_queued_display_kind": "hidden"},
+        "queued_prompts": [],
+        "_queued_prompt_generation": 1,
+    }
+    visible_session = {
+        "session_key": "s1",
+        "history_lock": threading.RLock(),
+        "running": False,
+        "queued_prompt": {"text": "Go"},
+        "queued_prompts": [],
+        "_queued_prompt_generation": 1,
+    }
+    server._drain_queued_prompt("r-hid", "s1", hidden_session)
+    server._drain_queued_prompt("r-vis", "s1", visible_session)
+
+    start_payloads = [payload for event, payload in emitted if event == "message.start"]
+    assert start_payloads == [None, {"user_text": "Go"}]
+
+
+def test_admission_submission_matches_native_event_via_admission_id():
+    from types import SimpleNamespace
+    from gateway.session_display import admission_submission, submission_turn_scope
+
+    native_event = SimpleNamespace(message_id="telegram-provider-msg-99", _admission_id="adm-1")
+    other_event = SimpleNamespace(message_id="other-msg")
+    with submission_turn_scope("adm-1", "req-mobile-1"):
+        assert admission_submission(native_event) == {"submission_id": "req-mobile-1"}
+        assert admission_submission(other_event) == {}

@@ -402,9 +402,14 @@ async def send_full_command(adapter: Any, chat_id: str, command: str, metadata: 
     """Send the whole command as a fenced block (the adapter's ``send`` splits it to fit) before a
     card whose preview is truncated. False when it cannot be shown verbatim and whole, or a chunk failed."""
     if "```" in command:  # it would close the fence early and the rest would render as markdown
-        return False
+        if not is_schedule_kind():  # a command is copied and compared by the character: never altered
+            return False
+        # A job is prose, often with a fenced example. Most formatters and the splitter know only the ``` fence,
+        # not a longer one, so its own runs are split by an invisible U+200C (WhatsApp strips U+200B).
+        command = re.sub(r"`{3,}", lambda run: "\u200c".join(run.group()), command)
     content = f"```\n{command}\n```"
-    if send_cannot_prove_whole(adapter, chat_id, content):
+    # More fences than ours once formatted: this platform dropped the split, so the block would close early.
+    if adapter.format_message(content).count("```") > 2 or send_cannot_prove_whole(adapter, chat_id, content):
         return False
     # A mid-turn send: unmarked, a stream-is-the-message adapter seals the live response with it.
     result = await adapter.send(chat_id, content, metadata={**(metadata or {}), "_interim_send": True})

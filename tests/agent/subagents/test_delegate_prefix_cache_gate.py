@@ -101,7 +101,7 @@ def test_background_siblings_ignore_a_parent_stop_and_a_sibling_stopped_while_wa
 
 def test_a_non_streamed_first_response_or_a_failed_leader_releases_siblings_before_the_cap():
     leader, sibling = _child(), _child()
-    gate = PrefixCacheGate(leader, max_wait_s=30)
+    gate = PrefixCacheGate([leader], max_wait_s=30)
     sibling_ran = threading.Event()
 
     def leader_run():
@@ -114,7 +114,7 @@ def test_a_non_streamed_first_response_or_a_failed_leader_releases_siblings_befo
     assert time.monotonic() - t0 < 10  # released by the API-call count, not by the leader exiting
 
     leader, sibling = _child(), _child()
-    gate = PrefixCacheGate(leader, max_wait_s=30)
+    gate = PrefixCacheGate([leader], max_wait_s=30)
 
     def leader_fails():
         raise RuntimeError("provider 500 before any chunk")
@@ -156,34 +156,36 @@ def test_queued_children_cancelled_by_a_parent_stop_are_detached_and_closed():
 
 
 def test_each_cache_sharing_cohort_waits_only_for_its_own_leader():
-    # Task 0 is uncached, tasks 1-3 share one route, 4-5 share another; task 6 is route A under another profile.
+    # Task 0 is uncached, tasks 1-3 share one route, 4-5 share another; tasks 6-7 are route A under another profile.
     uncached, a1, a2, a3 = _child(_use_prompt_caching=False), _child(), _child(), _child()
     b1, b2 = _child(model="b"), _child(model="b")
-    a_other_profile = _child(_delegate_profile_home="/profiles/work")
-    kids = [uncached, a1, a2, a3, b1, b2, a_other_profile]
+    work = dict(_delegate_profile_home="/profiles/work")
+    a_other_profile, p2 = _child(**work), _child(**work)
+    kids = [uncached, a1, a2, a3, b1, b2, a_other_profile, p2]
     children = [(i, {}, c) for i, c in enumerate(kids)]
     assert PrefixCacheGate.for_children(children, 30) is not None  # main: an uncached task 0 left it all ungated
     frozen = iter(int, 1)  # an injected clock that never advances: only a leader's first chunk can open a gate
     gate = PrefixCacheGate.for_children(children, 30, clock=lambda: next(frozen))
-    assert [c for _, _, c in gate.submission_order(children)][:3] == [a1, b1, a_other_profile]
-    started, release = set(), threading.Event()
+    started, release, p_exit = set(), threading.Event(), threading.Event()
 
     def leader(c, name):
         def body():
             started.add(name)
-            release.wait(5)
+            (p_exit if c is a_other_profile else release).wait(5)
         return body
 
-    threads = [threading.Thread(target=gate.run, args=(c, leader(c, n)))
+    threads = [threading.Thread(target=gate.run, args=(c, leader(c, n)), daemon=True)
                for c, n in ((a1, "a1"), (b1, "b1"), (a_other_profile, "a_other_profile"))]
-    threads += [threading.Thread(target=gate.run, args=(c, lambda n=n: started.add(n)))
-                for c, n in ((uncached, "uncached"), (a2, "a2"), (a3, "a3"), (b2, "b2"))]
+    threads += [threading.Thread(target=gate.run, args=(c, lambda n=n: started.add(n)), daemon=True)
+                for c, n in ((uncached, "uncached"), (a2, "a2"), (a3, "a3"), (b2, "b2"), (p2, "p2"))]
     for t in threads:
         t.start()
     wait_until(lambda: {"a1", "b1", "a_other_profile", "uncached"} <= started, timeout=5)  # leaders never wait
     b1._last_activity_desc = "receiving stream response"  # only cohort B's leader starts streaming
     wait_until(lambda: "b2" in started, timeout=5)
-    assert not {"a2", "a3"} & started  # cohort A still waits on ITS leader, not on B's
+    p_exit.set()  # the other profile's leader exits (e.g. failed before any chunk): only its own gate opens
+    wait_until(lambda: "p2" in started, timeout=5)
+    assert not {"a2", "a3"} & started  # cohort A still waits on ITS leader, not on B's or the profile's
     a1.session_api_calls = 1
     wait_until(lambda: {"a2", "a3"} <= started, timeout=5)
     release.set()
@@ -191,27 +193,18 @@ def test_each_cache_sharing_cohort_waits_only_for_its_own_leader():
         t.join(5)
 
 
-def test_followers_never_take_the_worker_another_cohorts_leader_needs():
-    (get_hermes_home() / "config.yaml").write_text("delegation:\n  prefix_stagger_seconds: 30\n", encoding="utf-8")
-    parent = SimpleNamespace(_interrupt_requested=False, _delegate_spinner=None, _delegate_depth=0,
-                             _active_children=[], _active_children_lock=threading.Lock())
-    kids = [_child(name="a1"), _child(name="a2"), _child(name="b1", model="b"), _child(name="b2", model="b")]
-    ran, b_ran = [], threading.Event()
+_TOOLS = [{"type": "function", "function": {"name": "read_file"}}, {"type": "function", "function": {"name": "terminal"}}]
 
-    def run_child(i, task, c):
-        ran.append(c.name)
-        if c.name == "a1":
-            b_ran.wait(10)  # A's first response does not start until cohort B's leader has run
-            c.session_api_calls = 1
-        if c.name == "b1":
-            b_ran.set()
-            c.session_api_calls = 1
-        return {"task_index": i, "status": "completed", "summary": "x", "api_calls": 1, "duration_seconds": 0}
 
-    batch = _gated_batch(parent, kids, run_child)
-    batch.max_children = 2  # main: a2 takes the second worker and holds it for the full 30 s cap
-    t0, results = time.monotonic(), []
-    delegate_tool_dispatch._run_children_parallel(batch, results, honor_parent_interrupt=True)
-    assert time.monotonic() - t0 < 5
-    assert ran[:2] == ["a1", "b1"] or ran[:2] == ["b1", "a1"]  # both leaders before any follower
-    assert [r["task_index"] for r in results] == [0, 1, 2, 3]  # result order is the task order
+@pytest.mark.parametrize("field, value", [
+    ("api_key", "sk-other-account"), ("ephemeral_system_prompt", "You are a reviewer."),
+    ("tools", _TOOLS[:1]), ("base_url", "https://proxy.example/v1"), ("api_mode", "chat_completions"),
+    ("_delegate_profile_home", "/profiles/work"),
+])
+def test_a_child_differing_in_one_cache_identity_field_leads_its_own_cohort(field, value):
+    shared = dict(api_key="sk-main", ephemeral_system_prompt="You are a worker.", tools=_TOOLS)
+    a1, a2 = _child(**shared), _child(**shared)
+    v1, v2 = _child(**{**shared, field: value}), _child(**{**shared, field: value})
+    gate = PrefixCacheGate.for_children([(i, {}, c) for i, c in enumerate((a1, a2, v1, v2))], 30)
+    assert gate.leader_of(a2) is a1 and gate.leader_of(v2) is v1
+    assert gate.leader_of(v1) is None  # leads its own cohort: never waits on a1's cache entry

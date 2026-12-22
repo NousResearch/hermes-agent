@@ -31,6 +31,7 @@ from pathlib import Path
 from agent.subagent_lifecycle import get_active_subagent_parent
 from approval import context as approval_context, gate, schedule_card, smart
 from cron import jobs as cron_jobs
+from cron.missed_runs import job_catches_up
 from cron.suggestions import suggestion_policy
 from hermes_cli.config import load_config_readonly
 from hermes_constants import get_hermes_home
@@ -637,11 +638,59 @@ def save_edit(job: dict[str, Any], updates: dict[str, Any], *, asked: bool, appl
     return saved, None
 
 
-def approve_job_edit(job: dict[str, Any], after: dict[str, Any], updates: dict[str, Any]) -> tuple:
+@dataclass(frozen=True)
+class ResumePlan:
+    """What ``resume_job`` would do with a paused job, for its card."""
+    after: dict[str, Any]  # the job as it would be stored
+    next_run: Optional[str] = None  # the card's words when the stored run time has already passed
+    answer_by: Optional[str] = None  # an overdue one-shot: an answer after this instant resumes nothing
+
+
+def plan_resume(job: dict[str, Any]) -> ResumePlan:
+    """Mirror ``resume_job``'s choice of next run, and the due scan's of whether an overdue one runs, so
+    the card says what happens. Raises ``ValueError`` where resume refuses an expired one-shot."""
+    schedule, now = job.get("schedule") or {}, cron_jobs._hermes_now()
+    skip_missed = bool(job.get(cron_jobs.SKIP_MISSED_ON_RESUME))
+    after = {**job, "enabled": True, "state": "scheduled", "paused_at": None}
+    fresh = cron_jobs.compute_next_run(schedule, timezone=job.get("timezone"))
+    once = schedule.get("kind") == "once"
+    stored = fresh if once else job.get("next_run_at")
+    due = cron_jobs._parse_aware(stored) if stored else None
+    overdue = due is not None and cron_jobs._instant_at_or_before(due, now)
+    if once:
+        grace = 0 if skip_missed else cron_jobs.ONESHOT_GRACE_SECONDS
+        if due is None or (skip_missed and overdue):
+            raise ValueError(f"Cannot resume: one-shot time {schedule.get('run_at', 'unknown')} is in the past "
+                             f"(grace window: {grace}s) and will never fire.")
+        after["next_run_at"] = stored
+        if not overdue:
+            return ResumePlan(after)
+        last = cron_jobs._seconds_after(due, grace).isoformat()
+        return ResumePlan(after, f"next run right away: its time, {_local(due.isoformat())}, has just passed (answer "
+                                 f"before {_local(last, '%H:%M:%S %Z')}, or nothing is saved)", last)
+    if due is None or (overdue and skip_missed):
+        after["next_run_at"] = fresh
+        return ResumePlan(after)
+    after["next_run_at"] = stored
+    if not overdue:
+        return ResumePlan(after)
+    missed = _local(due.isoformat())
+    if job.get("manual_run_at") == stored or job_catches_up(job):
+        return ResumePlan(after, f"next run right away, once, for the run missed at {missed}")
+    grace = cron_jobs._compute_grace_seconds(schedule, job.get("grace_minutes"))
+    if cron_jobs._elapsed_seconds(now, due) > grace:
+        return ResumePlan(after, f"the run missed at {missed} is skipped" + (f", next run {_local(fresh)}" if fresh else ""))
+    last = cron_jobs._seconds_after(due, grace).isoformat()
+    return ResumePlan(after, f"next run right away, for the run missed at {missed} (skipped if you answer after "
+                             f"{_local(last, '%H:%M:%S %Z')})")
+
+
+def approve_job_edit(job: dict[str, Any], after: dict[str, Any], updates: dict[str, Any], *,
+                     resume: Optional[ResumePlan] = None) -> tuple:
     """Show a model-initiated update (or resume) on a "Change this job?" card before it is saved: each
     changed field as old -> new, from the merged record that would be stored. Returns the next run the
     card previewed (None when no card showed one) and the scripts it showed (``scripts_seen``; None with no
-    card), for ``save_edit`` to keep and re-check. Raises
+    card), for ``save_edit`` to keep and re-check. ``resume`` words a run that is already overdue. Raises
     ``ScheduleDeclined`` when the user does not approve, or when a one-shot's new time passed while the
     card waited (a decline, never an error after consent)."""
     changes = [f"{label}: {show(job) or '(none)'} -> {show(after) or '(none)'}"
@@ -654,15 +703,16 @@ def approve_job_edit(job: dict[str, Any], after: dict[str, Any], updates: dict[s
     seen = scripts_seen(after)  # read with the card: the code it shows is the code that may be saved
     previewed = after.get("next_run_at") if cron_jobs.effective_job_state(after) != "paused" else None
     if previewed:
-        changes.append(f"next run {_local(previewed)}")
+        changes.append(resume.next_run if resume and resume.next_run else f"next run {_local(previewed)}")
+    answer_by = resume.answer_by if resume else None
     name = job.get("name") or job["id"]
     moved_once = bool({"schedule", "state", "enabled"} & set(updates)) and (after.get("schedule") or {}).get("kind") == "once"
     # Its own key, never persisted (once_only): an "Always allow new jobs" grant does not cover an edit.
     shown = ask_card(action="update", name=name, kind="schedule_edit", once_only=True, pattern_key=_EDIT_KEY,
                      description=f"Change \"{name}\": " + "; ".join(changes) + f"\n{_why(turn_user_request())}"
-                                 + (_answer_by(after.get("next_run_at")) if moved_once else ""),
+                                 + (_answer_by(after.get("next_run_at")) if moved_once and not answer_by else ""),
                      display_target=f"<cronjob_manage> (change \"{name}\")")
-    if shown is not None and moved_once and _passed_while_waiting(after.get("next_run_at")):
+    if shown is not None and moved_once and _passed_while_waiting(answer_by or after.get("next_run_at")):
         raise _declined("The change card was answered after the new run time it showed had passed; nothing "
                         "was saved. Offer the change again with a later time if it is still wanted.")
     if shown is not None and scripts_seen(after) != seen:  # replaced while the card was being drawn

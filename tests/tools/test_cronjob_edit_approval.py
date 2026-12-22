@@ -18,6 +18,7 @@ from tests.tools.cronjob_approval_support import (
     cron_store_env,
     _asking,
     _existing_job,
+    _local,
     _replacing,
     _script,
     _edit_answered_after,
@@ -207,6 +208,65 @@ def test_resuming_a_job_the_user_paused_asks_first(cron_store, monkeypatch):
     result = json.loads(registry.dispatch("cronjob_manage", {"action": "resume", "job_id": job["id"]}))
     assert result["declined"] is True and asked[0][0] == "schedule_edit" and "state: paused -> active" in asked[0][1]
     assert cron_store.effective_job_state(cron_store.load_jobs()[0]) == "paused"
+
+
+def _paused(cron_store, monkeypatch, schedule, late, **fields):
+    """A job paused before its next run, looked at *late* after that run's time; ``(job, now)``."""
+    job = cron_store.create_job(prompt="Drink water.", schedule=schedule, name="Water")
+    skip_missed = fields.pop("skip_missed", False)
+    if fields:
+        cron_store.update_job(job["id"], fields)
+    cron_store.pause_job(job["id"], skip_missed=skip_missed)
+    now = cron_store._parse_aware(job["next_run_at"]) + late
+    monkeypatch.setattr(cron_store, "_hermes_now", lambda: now)
+    return cron_store.get_job(job["id"]), now
+
+
+@pytest.mark.parametrize("fields, late, words, fires", [
+    ({}, timedelta(hours=5), "next run right away, once, for the run missed at ", True),
+    ({"catch_up": False}, timedelta(minutes=10), "next run right away, for the run missed at ", True),
+    ({"catch_up": False}, timedelta(hours=5), " is skipped, next run ", False),
+    ({"skip_missed": True}, timedelta(hours=5), "; next run ", False),
+])
+def test_a_resume_card_says_what_an_overdue_run_does(cron_store, monkeypatch, fields, late, words, fires):
+    """The card printed the past time as the next run; what it says now is what the next tick does."""
+    job, now = _paused(cron_store, monkeypatch, "every 24h", late, **fields)
+    asked = _asking(monkeypatch, "once")
+    result = json.loads(registry.dispatch("cronjob_manage", {"action": "resume", "job_id": job["id"]}))
+    assert result["success"] is True, result
+    card = asked[0][1]
+    assert words in card and ("right away" in card) is fires, card
+    if not fires:
+        assert f"next run {_local((now + timedelta(hours=24)).isoformat())}" in card, card
+    assert [j["id"] for j in cron_store.get_due_jobs()] == ([job["id"]] if fires else [])
+
+
+@pytest.mark.parametrize("late, skip_missed", [(timedelta(hours=1), False), (timedelta(seconds=30), True)])
+def test_resuming_an_expired_one_shot_is_refused_before_asking(cron_store, monkeypatch, late, skip_missed):
+    job, _now = _paused(cron_store, monkeypatch, "in 1h", late, skip_missed=skip_missed)
+    asked = _asking(monkeypatch, "once")
+    result = json.loads(registry.dispatch("cronjob_manage", {"action": "resume", "job_id": job["id"]}))
+    with pytest.raises(ValueError) as refused:
+        cron_store.resume_job(job["id"])
+    assert asked == [] and result["success"] is False and str(refused.value) in result["error"], result
+    assert cron_store.get_job(job["id"]) == job
+
+
+@pytest.mark.parametrize("answered_after, saved", [(30, True), (180, False)])
+def test_a_one_shot_resumed_inside_its_grace_window_runs_only_if_answered_in_it(
+        cron_store, monkeypatch, answered_after, saved):
+    job, now = _paused(cron_store, monkeypatch, "in 1h", timedelta(seconds=30))
+    cards = []
+    monkeypatch.setenv("HERMES_INTERACTIVE", "1")
+
+    def answer(_command, description, **_k):
+        cards.append(description)
+        monkeypatch.setattr(cron_store, "_hermes_now", lambda: now + timedelta(seconds=answered_after))
+        return "once"
+    terminal_tool.set_approval_callback(answer)
+    result = json.loads(registry.dispatch("cronjob_manage", {"action": "resume", "job_id": job["id"]}))
+    assert "next run right away" in cards[0] and result["success"] is saved, (cards, result)
+    assert [j["id"] for j in cron_store.get_due_jobs()] == ([job["id"]] if saved else [])
 
 
 def test_a_jitter_delay_is_on_the_card_and_an_edit_to_it_asks(cron_store, monkeypatch):

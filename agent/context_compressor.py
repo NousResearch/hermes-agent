@@ -745,6 +745,33 @@ def _next_timeout_cooldown(compressor: Any, counter: str = "_consecutive_timeout
     return _TIMEOUT_COOLDOWN_LADDER[min(n, len(_TIMEOUT_COOLDOWN_LADDER)) - 1]
 
 
+# ``record_timeout_failure`` stamps the ladder rung into the durable cooldown row's error text
+# (``backoff:<kind>:streak=<n>:strategy=...``); this reads it back for a freshly bound compressor.
+_TIMEOUT_STREAK_MARK = re.compile(r"^backoff:[^:\s]+:streak=(\d{1,5}):")
+
+
+def _restore_timeout_streak(compressor: Any, error: Optional[str]) -> None:
+    """Restore the timeout ladder rung from a durable cooldown row (#173101).
+
+    The gateway binds a fresh compressor every turn / cache eviction, and a memory-only counter
+    restarts at zero, so deterministic stall-fallback escalation (``_prior_timeout_failures``)
+    never survived: a session that kept timing out re-armed from rung one forever. Only raises
+    the local counter, never lowers it; rows without the stamp (hygiene writers, pre-fix stamps,
+    transient-class errors) leave it untouched. Module-level like ``_next_timeout_cooldown`` so
+    stub-bound callers exercise the same path."""
+    if not error:
+        return
+    match = _TIMEOUT_STREAK_MARK.match(str(error))
+    if match is None:
+        return
+    streak = int(match.group(1))
+    current = getattr(compressor, "_consecutive_timeout_failures", 0)
+    if not isinstance(current, int) or isinstance(current, bool):
+        current = 0
+    if 0 < streak < 10_000 and streak > current:
+        compressor._consecutive_timeout_failures = streak
+
+
 _MIN_SUMMARY_TOKENS = 2000
 _SUMMARY_RATIO = 0.20
 # Summaries above ~10K tokens are themselves a context-pressure source.
@@ -2421,6 +2448,9 @@ class ContextCompressor(
         self._summary_failure_cooldown_until = now_mono + remaining_seconds
         self._last_summary_error = state.get("error")
         self._cooldown_persist_failed = False
+        # A durable timeout-class row is evidence this session already burned ladder rungs:
+        # restore the counter so escalation survives fresh-compressor binds (#173101).
+        _restore_timeout_streak(self, self._last_summary_error)
         return {
             "cooldown_until": float(state.get("cooldown_until") or 0.0), "remaining_seconds": remaining_seconds,
             "error": self._last_summary_error,
@@ -2441,9 +2471,14 @@ class ContextCompressor(
         )
 
     def record_timeout_failure(self, error: str, failure_kind: str = "timeout") -> None:
-        """Consecutive timeout/stall via the ladder; error persisted as ``backoff:<kind>:strategy=<tail_mode>`` for restarts."""
-        stamped = f"backoff:{failure_kind or 'timeout'}:strategy={getattr(self, 'tail_mode', None) or 'unknown'}: {error}"
+        """Consecutive timeout/stall via the ladder; error persisted as ``backoff:<kind>:streak=<n>:strategy=<tail_mode>`` for restarts.
+
+        The streak rides in the durable cooldown row: the gateway binds a fresh compressor every
+        turn / cache eviction, and a memory-only counter restarts at zero, so a session that keeps
+        timing out never earns a rung of the deterministic stall fallback (#173101)."""
         seconds = float(_next_timeout_cooldown(self))
+        streak = getattr(self, "_consecutive_timeout_failures", 0)
+        stamped = f"backoff:{failure_kind or 'timeout'}:streak={streak}:strategy={getattr(self, 'tail_mode', None) or 'unknown'}: {error}"
         # The first rung (60s) is shorter than the default idle stall window (120s): the next oversized turn
         # re-entered the same silent route ~1 min after burning the full window (#112420). A stall cooldown
         # can never be shorter than the window that just failed to show progress.

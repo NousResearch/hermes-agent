@@ -1274,7 +1274,7 @@ def warm_skill_headers(stopping) -> None:
                 continue
             header, _ = parse_frontmatter(raw)
             digest = hashlib.sha256(raw.encode()).digest()
-        except Exception:
+        except (OSError, UnicodeError):
             continue  # Let the real scan report unreadable files.
         with _SKILLS_PROMPT_CACHE_LOCK:
             if _BOOT_HEADERS.get(root) is not headers:

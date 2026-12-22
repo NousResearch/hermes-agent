@@ -70,13 +70,16 @@ def _clear_probe_cache():
 # ── permission + fs bridge ──────────────────────────────────────────────────────────────────
 
 
-def test_agent_permission_request_is_answered_cancelled_never_granted(client, tmp_path):
+def test_agent_permission_request_is_answered_cancelled_never_granted(client, tmp_path, caplog):
+    caplog.set_level("INFO", logger="agent.acp_client")
     response = _dispatch(client, _request("session/request_permission", {
         "sessionId": "s1", "toolCall": {"toolCallId": "tc1", "title": "rm -rf /", "kind": "execute"},
         "options": [{"optionId": "allow-always", "name": "Always", "kind": "allow_always"},
                     {"optionId": "allow-once", "name": "Allow", "kind": "allow_once"}]}), cwd=str(tmp_path))
     assert response["id"] == 7
     assert response["result"]["outcome"] == {"outcome": "cancelled"}, response
+    assert "ACP permission request cancelled for execute" in caplog.text
+    assert "rm -rf" not in caplog.text
 
 
 @pytest.mark.parametrize("redact_toggle", [True, False], ids=["redaction-on", "redaction-off"])

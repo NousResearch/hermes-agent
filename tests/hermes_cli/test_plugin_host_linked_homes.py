@@ -864,3 +864,100 @@ def test_a_running_hosts_plugin_keeps_its_state_and_settings_when_its_linked_pro
         manager.unload()
         host.shutdown()
         plugins_mod._reset_plugin_managers_for_tests()
+
+
+_LATE_NOTICE_PROVIDER = """
+import threading
+from agent.credits_tracker import AgentNotice
+from agent.memory_provider import MemoryProvider
+
+class Probe(MemoryProvider):
+    @property
+    def name(self): return "latenotice"
+    def is_available(self): return True
+    def initialize(self, session_id, **kw): self.notify = kw["notice_callback"]
+    def get_tool_schemas(self): return []
+    def emit(self, text):
+        try:
+            self.notify(AgentNotice(text=text, level="info", kind="sticky", key="probe", id="probe"))
+        except Exception as exc:
+            return type(exc).__name__ + ": " + str(exc)
+        return ""
+    def emit_from_a_thread(self, text):  # no request of Hermes' is behind a new thread's call
+        out = []
+        worker = threading.Thread(target=lambda: out.append(self.emit(text)))
+        worker.start()
+        worker.join()
+        return out[0]
+
+def register(ctx):
+    ctx.register_memory_provider(Probe())
+"""
+
+
+@pytest.mark.platforms("posix")  # a directory symlink
+@pytest.mark.parametrize("multiplex", [False, True])
+def test_a_callback_from_a_plugins_own_thread_runs_under_its_linked_profiles_current_name(
+        multiplex, tmp_path, monkeypatch):
+    """A stored callback called with no Hermes request behind it runs under the profile's current name, with that
+    profile's secrets when multiplexing; once no name leads to the profile it is refused, like the plugin's other
+    requests. A callback made while Hermes waits on the plugin keeps that caller's own context."""
+    from agent import secret_scope
+    from hermes_cli.plugin_host_wire import serving_request
+    from hermes_constants import get_hermes_home, reset_hermes_home_override, set_hermes_home_override
+    from plugins.memory import load_memory_provider
+
+    target = _home_with_plugins(tmp_path / "outside", monkeypatch, {"latenotice": _LATE_NOTICE_PROVIDER})
+    (target / ".env").write_text("LATENOTICE_KEY=first\n", encoding="utf-8")
+    profiles, unrelated = tmp_path / "root" / "profiles", tmp_path / "unrelated"
+    profiles.mkdir(parents=True)
+    unrelated.mkdir()
+    (profiles / "ops").symlink_to(target, target_is_directory=True)
+    monkeypatch.setenv("HERMES_HOME", str(profiles / "ops"))
+    monkeypatch.setattr(secret_scope, "_MULTIPLEX_ACTIVE", multiplex)
+    plugins_mod._reset_plugin_managers_for_tests()
+    seen = []
+
+    class Sink:
+        def notice(self, notice):
+            home = get_hermes_home()
+            (home / "notices").mkdir(parents=True, exist_ok=True)
+            bound = secret_scope.current_secret_scope()
+            assert serving_request() is not None  # what it asks the plugin still names this request
+            seen.append((home, None if bound is None else bound.get("LATENOTICE_KEY")))
+
+    def secret(value):
+        return value if multiplex else None
+
+    sink = Sink()
+    token = set_hermes_home_override(profiles / "ops")
+    scope = secret_scope.set_secret_scope({}, profile_home=str(profiles / "ops")) if multiplex else None
+    host = plugins_mod.get_plugin_manager()._plugin_host()
+    try:
+        provider = load_memory_provider("latenotice")
+        provider.initialize("s1", notice_callback=sink.notice)
+        assert provider.emit_from_a_thread("before") == ""
+        assert seen.pop() == (profiles / "ops", secret("first"))
+
+        (profiles / "ops").rename(profiles / "ops2")
+        (target / ".env").write_text("LATENOTICE_KEY=second\n", encoding="utf-8")
+        monkeypatch.setenv("HERMES_HOME", str(profiles / "ops2"))
+        assert provider.emit_from_a_thread("renamed") == ""
+        assert seen.pop() == (profiles / "ops2", secret("second")) and not (profiles / "ops").exists()
+
+        caller = set_hermes_home_override(unrelated)
+        try:
+            assert provider.emit("in a call") == ""
+        finally:
+            reset_hermes_home_override(caller)
+        assert seen.pop()[0] == unrelated
+
+        (profiles / "ops2").unlink()
+        assert "no profile name leads to" in provider.emit_from_a_thread("gone")
+        assert not seen and not list(profiles.iterdir())
+    finally:
+        if scope is not None:
+            secret_scope.reset_secret_scope(scope)
+        reset_hermes_home_override(token)
+        host.shutdown()
+        plugins_mod._reset_plugin_managers_for_tests()

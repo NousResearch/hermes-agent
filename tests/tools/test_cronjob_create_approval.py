@@ -493,6 +493,48 @@ def test_a_kept_job_that_can_now_act_outward_gets_its_own_card(cron_store, monke
     assert "MCP server web" in asked[1][1] and not cron_store.load_jobs()
 
 
+def _cron_toolsets(value):
+    """Save ``platform_toolsets.cron`` in the profile's real config.yaml."""
+    from hermes_constants import get_hermes_home
+    (get_hermes_home() / "config.yaml").write_text(json.dumps({"platform_toolsets": {"cron": value}}), encoding="utf-8")
+
+
+@pytest.mark.parametrize("configured, extra, saved", [
+    ([], {}, []),
+    (["web"], {}, ["web", "search", "no_mcp"]),  # ``search`` is a part of ``web``, not a widening
+    (["search"], {}, ["search", "no_mcp"]),
+    (["vision", "terminal"], {}, ["vision", "no_mcp"]),  # the read-only bound still holds
+    (["terminal"], {}, []),
+    (["web"], {"enabled_toolsets": ["vision", "no_mcp"]}, ["vision", "no_mcp"]),  # named: kept as named
+    (["web"], {"enabled_toolsets": []}, []),
+])
+def test_an_unnamed_toolset_job_never_gets_more_than_cron_is_configured_for(cron_store, monkeypatch, configured, extra, saved):
+    _cron_toolsets(configured)
+    asked = _asking_batch(monkeypatch, "once")
+    _in_turn({**_CREATE, **extra})
+    job = cron_store.load_jobs()[0]
+    assert len(asked) == 1 and job["enabled_toolsets"] == saved
+
+
+@pytest.mark.parametrize("extra, saved", [
+    ({}, ["web", "no_mcp"]),
+    ({"enabled_toolsets": ["web", "vision", "no_mcp"]}, ["web", "vision", "no_mcp"]),
+])
+def test_cron_toolsets_narrowed_while_the_card_waits_bound_the_kept_job(cron_store, monkeypatch, extra, saved):
+    """The replay restores the toolsets its card showed; it must not restore ones cron lost meanwhile,
+    nor add ones cron gained, and a list the model named is the one the user approved."""
+    _cron_toolsets(["web", "vision"])
+    monkeypatch.setenv("HERMES_INTERACTIVE", "1")
+
+    def narrowed(*_a, **_k):
+        _cron_toolsets(["web", "session_search"])
+        return "once"
+    terminal_tool.set_approval_callback(narrowed)
+    _in_turn({**_CREATE, **extra})
+    got = cron_store.load_jobs()[0]["enabled_toolsets"]
+    assert [t for t in got if t != "search"] == saved
+
+
 def test_a_kept_job_keeps_the_read_only_toolsets_its_card_showed(cron_store, monkeypatch):
     from tools import cronjob_turn_proposals as turn
     job = {"schedule": {"kind": "once"}, "enabled_toolsets": None}

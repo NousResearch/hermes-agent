@@ -14,6 +14,7 @@ from typing import Any, Dict, Optional
 
 from agent.interrupt_control import note_model_response
 from agent.provider_projection import splice_provider_projection
+from agent.reasoning_promotion import is_signed_thinking_block
 from agent.think_scrubber import THINK_TAG_NAMES
 from agent.trajectory import has_incomplete_scratchpad
 from agent.turn_truncation import (
@@ -115,7 +116,6 @@ def typed_block_reasoning(content: Any) -> str:
     """Readable reasoning of typed thinking blocks in list ``content`` (``extract_reasoning``'s block
     reader, never its structured fields or inline tags), or ``""``. ``""`` when any block is signed:
     plain reasoning would drop the signature that keeps it from promotion and non-Claude replay."""
-    from agent.reasoning_promotion import is_signed_thinking_block
     if not isinstance(content, list) or any(map(is_signed_thinking_block, content)):
         return ""
     from types import SimpleNamespace
@@ -249,6 +249,9 @@ def normalize_model_response(
         )
 
     if assistant_message.content is not None and not isinstance(assistant_message.content, str):
+        # Coercion drops signed thinking blocks: their veto on reasoning promotion survives it.
+        if isinstance(assistant_message.content, list) and any(map(is_signed_thinking_block, assistant_message.content)):
+            assistant_message.signed_thinking_veto = True
         # Coercion drops typed thinking blocks: keep their readable text as the reasoning first, so
         # history (and the thinking-mode ``reasoning_content`` echo) still carries it.
         if typed := typed_block_reasoning(assistant_message.content):

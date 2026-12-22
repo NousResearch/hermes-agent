@@ -65,6 +65,22 @@ async def test_a_minted_bot_chat_is_born_hidden_and_opens_with_the_intro(authori
 
 
 @pytest.mark.asyncio
+async def test_automatic_bot_chat_does_not_divert_alerts_from_a_later_home(authority, monkeypatch):
+    from awareness.session import resolve_target
+    from gateway.session_cron import _canonical_bot_chat_tip
+    from persistence.conversation.sessions import NewSession
+    from persistence.core.identity import SessionId
+
+    store = authority.persistence
+    assert await _canonical_bot_chat_tip(authority)
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123:abc")
+    monkeypatch.setenv("TELEGRAM_HOME_CHANNEL", "4242")
+    assert resolve_target(store).platform == "telegram"
+    store.sessions.create(NewSession(session_id=SessionId("real-desktop"), source="gui"))
+    assert resolve_target(store).chat
+
+
+@pytest.mark.asyncio
 async def test_a_bot_chat_title_held_by_an_unadoptable_api_row_is_moved_aside(authority):
     """An ``api_`` row an older gateway minted holds the title: like the Bot Chat door
     (``session_bot._target``), the awareness path moves it aside and mints a fresh hidden chat

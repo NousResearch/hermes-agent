@@ -174,7 +174,8 @@ def _has_inbox_client(store: Any) -> bool:
     # A chat of an Inbox surface: the canonical gateway stores Desktop's chats as ``source='local'``
     # with ``created_source='desktop'``, so the surface's labels match the creating surface too.
     surfaces = tuple(sorted({name for label in INBOX_DEFAULT_SOURCES for name in SURFACE_GROUPS.get(label, {label})}))
-    query = SessionCountQuery(sources=(*surfaces, "local"), local_created_sources=surfaces)
+    # An automatically created, hidden Bot Chat is not evidence that anyone opened Desktop.
+    query = SessionCountQuery(sources=(*surfaces, "local"), local_created_sources=surfaces, include_hidden=False)
     return store.sessions.count_sessions(query) > 0
 
 

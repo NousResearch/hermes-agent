@@ -1,4 +1,4 @@
-import type { BundledLocale } from '@/i18n'
+import type { CopyLocale } from '@/i18n'
 import { redesignCopy } from '@/i18n/redesign-copy'
 
 type Row = readonly [title: string, description: string]
@@ -23,7 +23,7 @@ export interface AppearanceAdvancedCopy {
   welcome: Row
 }
 
-const COPY: Record<BundledLocale, AppearanceAdvancedCopy> = {
+const COPY: Record<CopyLocale, AppearanceAdvancedCopy> = {
   en: {
     groups: { text: 'Text', chat: 'Chat', layout: 'Layout', device: 'This device' },
     interfaceScale: ['Interface scale', 'Sizes menus and controls. Ctrl/Cmd + and − work too.'],
@@ -217,7 +217,7 @@ const COPY: Record<BundledLocale, AppearanceAdvancedCopy> = {
 
 export const appearanceAdvancedCopy = redesignCopy('appearanceAdvanced', COPY)
 
-const READING_WIDTH_LABELS: Record<BundledLocale, { comfortable: string; wide: string; full: string }> = {
+const READING_WIDTH_LABELS: Record<CopyLocale, { comfortable: string; wide: string; full: string }> = {
   en: { comfortable: 'Comfortable', wide: 'Wide', full: 'Full' },
   fr: { comfortable: 'Confortable', wide: 'Large', full: 'Plein' },
   de: { comfortable: 'Komfortabel', wide: 'Breit', full: 'Voll' },

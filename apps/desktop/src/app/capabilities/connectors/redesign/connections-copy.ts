@@ -1,6 +1,6 @@
 import { useI18n } from '@/i18n'
 import { redesignCopy } from '@/i18n/redesign-copy'
-import type { BundledLocale } from '@/i18n/types'
+import type { CopyLocale } from '@/i18n/types'
 
 import { ar, ja, ru, zh, zhHant } from './connections-copy-intl'
 import { de, es, fr } from './connections-copy-latin'
@@ -481,7 +481,7 @@ export const en: ConnectionsCopy = {
   }
 }
 
-const COPY: Record<BundledLocale, ConnectionsCopy> = {
+const COPY: Record<CopyLocale, ConnectionsCopy> = {
   ar,
   de,
   en,

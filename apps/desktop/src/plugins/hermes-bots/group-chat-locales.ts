@@ -470,4 +470,4 @@ export const GROUP_CHAT_LOCALES = {
     groupPinned: group => `Grupo «${group}» fijado arriba`,
     groupUnpinned: group => `Grupo «${group}» ya no está fijado`
   }
-} satisfies Record<keyof typeof CANONICAL_GROUP_LOCALES, GroupChatMessages>
+} satisfies Record<Exclude<keyof typeof CANONICAL_GROUP_LOCALES, 'tr'>, GroupChatMessages>

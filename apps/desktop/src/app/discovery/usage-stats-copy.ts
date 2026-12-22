@@ -1,6 +1,6 @@
 import { useI18n } from '@/i18n'
 import { redesignCopy } from '@/i18n/redesign-copy'
-import type { BundledLocale } from '@/i18n/types'
+import type { CopyLocale } from '@/i18n/types'
 
 /** The redesign's usage-stats offer (Figma 1335:32952, 1365:34379): the sidebar card, its short
  *  dialog and its tray entry. Classic keeps the composer strip and the long dialog
@@ -273,7 +273,7 @@ const ar: UsageStatsCopy = {
   }
 }
 
-const COPY: Record<BundledLocale, UsageStatsCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar }
+const COPY: Record<CopyLocale, UsageStatsCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar }
 
 export const usageStatsCopy = redesignCopy('usageStats', COPY)
 

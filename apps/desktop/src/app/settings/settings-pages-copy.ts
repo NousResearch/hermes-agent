@@ -1,4 +1,4 @@
-import { type BundledLocale, useI18n } from '@/i18n'
+import { type CopyLocale, useI18n } from '@/i18n'
 import { redesignCopy } from '@/i18n/redesign-copy'
 import { RU_PLURAL } from '@/i18n/ru_plural'
 import { hostHas } from '@/lib/host-capabilities'
@@ -69,7 +69,7 @@ export function forHost(wording: HostWording): string {
   return hostHas('webappCopy') ? wording.browser : wording.device
 }
 
-const COPY: Record<BundledLocale, SettingsPagesCopy> = {
+const COPY: Record<CopyLocale, SettingsPagesCopy> = {
   en: {
     archive: 'Archive',
     newSessions: 'New chats',

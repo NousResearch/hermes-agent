@@ -1,6 +1,6 @@
 import { useI18n } from '@/i18n'
 import { redesignCopy } from '@/i18n/redesign-copy'
-import type { BundledLocale } from '@/i18n/types'
+import type { CopyLocale } from '@/i18n/types'
 
 /** Agent › Settings › Tools / Skills / Connectors & MCP / Plugins (Figma 895:13886, 895:14967,
  *  895:15892, 895:16810): the page summary, the catalog banner and each section's one-line note. */
@@ -51,7 +51,7 @@ export interface AgentCapabilityCopy {
   }
 }
 
-const COPY: Record<BundledLocale, AgentCapabilityCopy> = {
+const COPY: Record<CopyLocale, AgentCapabilityCopy> = {
   en: {
     showAll: count => `Show all ${count}`,
     moreTools: count => `+${count} more`,

@@ -1,7 +1,7 @@
 import { useI18n } from '@/i18n'
 import { BUNDLED_LOCALES } from '@/i18n/catalog'
 import { redesignCopy } from '@/i18n/redesign-copy'
-import type { BundledLocale } from '@/i18n/types'
+import type { CopyLocale } from '@/i18n/types'
 
 import type { AgentSettingsSection } from './settings-routes'
 
@@ -439,7 +439,7 @@ const copy = {
       limits: 'مكان تنفيذ أوامر هذا الوكيل وحدود كل تشغيل.'
     }
   }
-} satisfies Record<BundledLocale, EditorCopy>
+} satisfies Record<CopyLocale, EditorCopy>
 
 const duplicate = {
   en: 'Duplicate',
@@ -451,7 +451,7 @@ const duplicate = {
   'zh-hant': '複製',
   ru: 'Дублировать',
   ar: 'تكرار'
-} satisfies Record<BundledLocale, string>
+} satisfies Record<CopyLocale, string>
 
 interface GeneralCopy {
   identity: string
@@ -662,9 +662,9 @@ const general = {
     defaultAgentDescription: 'يُستخدم في المحادثات الجديدة عندما لا تختار وكيلًا.',
     isDefaultAgentDescription: 'يُستخدم في المحادثات الجديدة عندما لا تختار وكيلًا. لتغييره، اجعل وكيلًا آخر هو الافتراضي.'
   }
-} satisfies Record<BundledLocale, GeneralCopy>
+} satisfies Record<CopyLocale, GeneralCopy>
 
-const editorCopy = (locale: BundledLocale) => ({
+const editorCopy = (locale: CopyLocale) => ({
   ...copy[locale],
   duplicate: duplicate[locale],
   generalPage: general[locale]
@@ -672,8 +672,8 @@ const editorCopy = (locale: BundledLocale) => ({
 
 export const agentSettingsEditorCopy = redesignCopy(
   'agentSettingsEditor',
-  Object.fromEntries(BUNDLED_LOCALES.map(locale => [locale, editorCopy(locale)])) as Record<
-    BundledLocale,
+  Object.fromEntries(BUNDLED_LOCALES.filter((locale): locale is CopyLocale => locale !== 'tr').map(locale => [locale, editorCopy(locale)])) as Record<
+    CopyLocale,
     ReturnType<typeof editorCopy>
   >
 )

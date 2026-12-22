@@ -92,4 +92,4 @@ export const GROUP_CHAT_ERRORS = {
     attachmentFallback: "مرفق",
     pastedImage: "صورة ملصقة"
   },
-} satisfies Record<keyof typeof CANONICAL_GROUP_LOCALES, GroupChatErrorMessages>
+} satisfies Record<Exclude<keyof typeof CANONICAL_GROUP_LOCALES, 'tr'>, GroupChatErrorMessages>

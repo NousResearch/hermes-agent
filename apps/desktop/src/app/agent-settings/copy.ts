@@ -1,6 +1,6 @@
 import { useI18n } from '@/i18n'
 import { redesignCopy } from '@/i18n/redesign-copy'
-import type { BundledLocale } from '@/i18n/types'
+import type { CopyLocale } from '@/i18n/types'
 
 const copy = {
   en: {
@@ -282,7 +282,7 @@ const copy = {
     connected: 'متصل',
     disconnected: 'غير متصل'
   }
-} satisfies Record<BundledLocale, Record<string, string>>
+} satisfies Record<CopyLocale, Record<string, string>>
 
 export const agentSettingsCopy = redesignCopy('agentSettings', copy)
 

@@ -112,4 +112,4 @@ export const ROSTER_CHROME = {
     currentGateway: "البوابة الحالية",
     hidden: "مخفي"
   },
-} satisfies Record<keyof typeof CANONICAL_GROUP_LOCALES, RosterChromeMessages>
+} satisfies Record<Exclude<keyof typeof CANONICAL_GROUP_LOCALES, 'tr'>, RosterChromeMessages>

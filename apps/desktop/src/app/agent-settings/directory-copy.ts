@@ -1,6 +1,6 @@
 import { useI18n } from '@/i18n'
 import { redesignCopy } from '@/i18n/redesign-copy'
-import type { BundledLocale } from '@/i18n/types'
+import type { CopyLocale } from '@/i18n/types'
 
 interface AgentDirectoryCopy {
   addSection: string
@@ -14,7 +14,7 @@ interface AgentDirectoryCopy {
   }
 }
 
-const COPY: Record<BundledLocale, AgentDirectoryCopy> = {
+const COPY: Record<CopyLocale, AgentDirectoryCopy> = {
   en: {
     addSection: 'Add section',
     importAgent: 'Import agent from file…',

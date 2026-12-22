@@ -46,4 +46,4 @@ export {
   unregisterAppLocaleSource
 } from './registry'
 export { runtimeTranslations, setRuntimeI18nLocale, translateNow } from './runtime'
-export type { BundledLocale, Locale, ToolTitleKey, Translations } from './types'
+export type { BundledLocale, CopyLocale, Locale, ToolTitleKey, Translations } from './types'

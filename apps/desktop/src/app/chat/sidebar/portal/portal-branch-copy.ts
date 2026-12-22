@@ -1,4 +1,4 @@
-import { type BundledLocale, useI18n } from '@/i18n'
+import { type CopyLocale, useI18n } from '@/i18n'
 import { redesignCopy } from '@/i18n/redesign-copy'
 import { RU_NOUN } from '@/i18n/ru_plural'
 
@@ -16,7 +16,7 @@ export interface PortalBranchCopy {
   untitledChat: string
 }
 
-const COPY: Record<BundledLocale, PortalBranchCopy> = {
+const COPY: Record<CopyLocale, PortalBranchCopy> = {
   en: {
     moreBranches: count => (count === 1 ? '1 more branch' : `${count} more branches`),
     branchOf: parentTitle => `branch of ${parentTitle}`,

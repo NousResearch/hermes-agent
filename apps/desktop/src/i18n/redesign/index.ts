@@ -13,7 +13,7 @@
 import { isRecord, mergeTranslations } from '@hermes/shared/i18n'
 
 import { isBundledLocale, TRANSLATIONS } from '../catalog'
-import type { BundledLocale, Locale, Translations } from '../types'
+import type { CopyLocale, Locale, Translations } from '../types'
 
 import { arRedesign } from './ar'
 import { deRedesign } from './de'
@@ -28,7 +28,7 @@ import { zhHantRedesign } from './zh-hant'
 
 export type { RedesignOverlay } from './types'
 
-export const REDESIGN_OVERLAYS: Record<BundledLocale, RedesignOverlay> = {
+export const REDESIGN_OVERLAYS: Record<CopyLocale, RedesignOverlay> = {
   en: enRedesign,
   zh: zhRedesign,
   'zh-hant': zhHantRedesign,
@@ -75,7 +75,7 @@ export function redesignCatalog(locale: Locale, base: Translations): Translation
   }
 
   const english = locale === 'en' ? enRedesign : untranslatedSlice(enRedesign, TRANSLATIONS.en, base)
-  const own = locale !== 'en' && isBundledLocale(locale) ? REDESIGN_OVERLAYS[locale] : undefined
+  const own = locale !== 'en' && isBundledLocale(locale) && locale !== 'tr' ? REDESIGN_OVERLAYS[locale] : undefined
 
   const value = mergeTranslations<Translations>(
     mergeTranslations<Translations>(base, english as RedesignOverlay | undefined),

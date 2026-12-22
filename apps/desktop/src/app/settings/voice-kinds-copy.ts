@@ -1,6 +1,6 @@
 import { useI18n } from '@/i18n'
 import { redesignCopy } from '@/i18n/redesign-copy'
-import type { BundledLocale } from '@/i18n/types'
+import type { CopyLocale } from '@/i18n/types'
 
 /**
  * The two kinds of voice call, named the same on every surface that picks or reports one:
@@ -174,7 +174,7 @@ const copy = {
     menuChat: 'تستخدم المكالمات Voice Chat (غير مباشر)',
     menuLiveHint: 'يحتاج الصوت المباشر إلى حساب Nous بوصول مدفوع، أو تسجيل الدخول باستخدام ChatGPT، أو مفتاح OpenAI أو xAI أو Gemini'
   }
-} satisfies Record<BundledLocale, VoiceKindsCopy>
+} satisfies Record<CopyLocale, VoiceKindsCopy>
 
 export const voiceKindsCopy = redesignCopy('voiceKinds', copy)
 

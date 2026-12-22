@@ -292,4 +292,4 @@ export const GROUP_CHAT_CHROME = {
     activityHeld: "متوقف مؤقتًا بأمرك — أشر إليه أو اطلب الاستئناف",
     activityStopped: "أوقف محادثة المجموعة — الأدوار المتبقية متوقفة مؤقتًا"
   },
-} satisfies Record<keyof typeof CANONICAL_GROUP_LOCALES, GroupChatChromeMessages>
+} satisfies Record<Exclude<keyof typeof CANONICAL_GROUP_LOCALES, 'tr'>, GroupChatChromeMessages>

@@ -1,4 +1,4 @@
-import type { BundledLocale } from '@/i18n'
+import type { CopyLocale } from '@/i18n'
 import { redesignCopy } from '@/i18n/redesign-copy'
 
 interface AppearanceOverviewCopy {
@@ -16,7 +16,7 @@ interface AppearanceOverviewCopy {
   switchToPortal: string
 }
 
-const COPY: Record<BundledLocale, AppearanceOverviewCopy> = {
+const COPY: Record<CopyLocale, AppearanceOverviewCopy> = {
   en: {
     intro: 'Choose how Hermes looks. Every appearance setting is on this page.',
     reading: 'Reading & display',

@@ -1,4 +1,4 @@
-import { type BundledLocale, useI18n } from '@/i18n'
+import { type CopyLocale, useI18n } from '@/i18n'
 import { redesignCopy } from '@/i18n/redesign-copy'
 
 /** Copy for the Hermes Cloud machines surfaces (the Machines page's Hermes Cloud section, the add
@@ -916,7 +916,7 @@ const ar: CloudMachinesCopy = {
   }
 }
 
-const COPY: Record<BundledLocale, CloudMachinesCopy> = { en, de, es, fr, ja, zh, 'zh-hant': zhHant, ru, ar }
+const COPY: Record<CopyLocale, CloudMachinesCopy> = { en, de, es, fr, ja, zh, 'zh-hant': zhHant, ru, ar }
 
 export const cloudMachinesCopy = redesignCopy('cloudMachines', COPY)
 

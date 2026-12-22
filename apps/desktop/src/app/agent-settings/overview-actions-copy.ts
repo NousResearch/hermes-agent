@@ -1,6 +1,6 @@
 import { useI18n } from '@/i18n'
 import { redesignCopy } from '@/i18n/redesign-copy'
-import type { BundledLocale } from '@/i18n/types'
+import type { CopyLocale } from '@/i18n/types'
 
 const copy = {
   en: {
@@ -86,7 +86,7 @@ const copy = {
     copyPath: 'نسخ مسار مجلد الوكيل',
     defaultUnavailable: 'تعيين وكيل افتراضي غير متاح لهذا الجهاز في هذا التطبيق.'
   }
-} satisfies Record<BundledLocale, Record<string, string>>
+} satisfies Record<CopyLocale, Record<string, string>>
 
 export const overviewActionsCopy = redesignCopy('overviewActions', copy)
 

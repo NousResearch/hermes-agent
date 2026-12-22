@@ -53,7 +53,11 @@ import type { UpdateChannelCopy } from './types_update_channel'
 import type { UpdateWaitCopy } from './types_update_wait'
 
 /** The locales compiled into the app (`TRANSLATIONS`). */
-export type BundledLocale = 'en' | 'zh' | 'zh-hant' | 'ja' | 'ar' | 'ru' | 'fr' | 'de' | 'es'
+export type BundledLocale = 'en' | 'zh' | 'zh-hant' | 'ja' | 'ar' | 'ru' | 'fr' | 'de' | 'es' | 'tr'
+
+/** Locales whose per-feature copy modules (`*-copy.ts`, `redesignCopy`) carry a full dictionary. A
+ *  bundled locale outside this set resolves those modules from English. */
+export type CopyLocale = Exclude<BundledLocale, 'tr'>
 
 /** Any language id the app can render: a bundled locale, or one a plugin /
  *  the backend registered at runtime (`registerAppLocale`). Lowercase

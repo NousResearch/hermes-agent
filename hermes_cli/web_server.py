@@ -1130,7 +1130,7 @@ def _build_uvicorn_server(host: str, port: int, *, ssh_isolated: bool = False, e
     # (#165247); an explicit null/0 turns it off for a local-only 0.0.0.0 bind
     # (#88617). Both rules live in web_server_keepalive, shared with
     # web_server_lifecycle.build_listener_server.
-    from hermes_cli.web_server_keepalive import listener_ws_ping, strike_keepalive_protocol
+    from hermes_cli.web_server_keepalive import listener_ws_ping, listener_ws_protocol
 
     _is_loopback = host in _LOOPBACK_HOST_VALUES
     try:
@@ -1167,9 +1167,10 @@ def _build_uvicorn_server(host: str, port: int, *, ssh_isolated: bool = False, e
         # spoofed X-Forwarded-* from arbitrary callers is never honoured.
         forwarded_allow_ips=_dashboard_forwarded_allow_ips(_dash_cfg),
         # Two-strike policy (web_server_keepalive): fails a non-ponging peer only after two
-        # consecutive missed cycles when that still detects inside the tunnel idle cap; "auto"
-        # otherwise (pings off; the SSH-tunnel 60/600 cycle already owns its budget).
-        ws=strike_keepalive_protocol((ping_interval, ping_timeout)),
+        # consecutive missed cycles when that still detects inside the tunnel idle cap; uvicorn's
+        # own transport otherwise (pings off; the SSH-tunnel 60/600 cycle already owns its
+        # budget). Either way the drain guard aborts a peer that stopped reading.
+        ws=listener_ws_protocol((ping_interval, ping_timeout)),
         ws_ping_interval=ping_interval,
         ws_ping_timeout=ping_timeout,
         # Per-frame zlib on the loop buys nothing for a local client (build_listener_server); a peer

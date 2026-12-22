@@ -2981,7 +2981,7 @@ class _StreamingCall(StreamingWaitMonitor):
             is_progress = self._take_chunk(_diag, chunk, llamacpp)
             if self.agent._interrupt_requested:
                 _close_half_read_stream("interrupt_stream_close_failed")
-                break
+                raise InterruptedError("Agent interrupted during chat completion stream")
             if not self._stream_attempt_is_active(stream_attempt_id):
                 self._discard_stale_stream_chunk(stream_attempt_id, chunk)
                 continue
@@ -3627,6 +3627,8 @@ class _StreamingCall(StreamingWaitMonitor):
                 except Exception as e:
                     self._released_attempt = stream_attempt_id  # unwound: kills during the backoff are not wedge kills
                     self._close_managed_stream()
+                    if isinstance(e, InterruptedError) and self.agent._interrupt_requested:
+                        raise  # The outer handler reports a local cancellation without a provider retry.
                     if not self._handle_stream_error(e, _stream_attempt, _max_stream_retries):
                         return
                     if self._route_switched_under_request():

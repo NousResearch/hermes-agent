@@ -83,10 +83,10 @@ def test_report_follows_the_store(chat, summarizer):
         saved = _compress(chat)
 
     assert not failed.committed and failed.removed == 0
-    # A rotation adopted the 61-row stored history: the report counts what the session now holds.
-    held = len(failed.after_messages)
-    assert held == (60 if chat.agent.compression_in_place else 61)
-    assert failed.summary["headline"] == f"Compression failed: {held} messages preserved"
+    # A rollback restores the store, which other surfaces may have grown meanwhile: the attempt only knows
+    # its own snapshot, so the headline names no count that could disagree with the stored transcript.
+    assert len(failed.after_messages) == (60 if chat.agent.compression_in_place else 61)
+    assert failed.summary["headline"] == "Compression failed: no messages were removed"
     # ``aborted`` + ``noop``: every surface already shows these as a failure that removed nothing.
     assert failed.summary["aborted"] and failed.summary["noop"] and not failed.summary["fallback_used"]
     assert "could not be saved" in failed.summary["note"] and "Summary generation failed" not in failed.summary["note"]
@@ -125,3 +125,37 @@ def test_an_engine_that_changed_nothing_is_not_a_success_or_a_failure(chat):
     assert not result.committed
     assert result.summary["headline"] == f"No changes from compression: {len(result.after_messages)} messages"
     assert result.summary["noop"] and not result.summary["aborted"]
+
+
+def test_an_engine_that_edits_its_input_list_is_reported_as_the_commit_it_made(chat):
+    """With the deadline wrapper off the engine gets the caller's list itself; editing it must not edit the
+    snapshot the report compares against."""
+    def edit(messages, **_kw):
+        del messages[2:40]
+        return messages
+
+    chat.agent.context_compressor.compress = edit
+    with patch("agent.conversation_compression.resolve_context_compression_timeouts", return_value=(0.0, 600.0)):
+        result = _compress(chat)
+    assert chat.agent._last_compression_outcome.status == "committed"
+    assert len(result.before_messages) == 60 and result.committed and result.removed > 0
+    assert result.summary["headline"] == f"Compressed: 60 → {len(result.after_messages)} messages"
+
+
+def test_a_result_the_gateway_discards_is_not_reported_as_compressed(chat):
+    """A personality switch lands mid-compression: the gateway keeps its newer history and drops the result."""
+    import threading
+
+    from tui_gateway import server
+
+    session = {"history_lock": threading.RLock(), "history": copy.deepcopy(chat.before), "agent": chat.agent,
+               "history_version": 0, "session_key": SID, "running": True, "_manual_compress_active": True}
+
+    def switch_personality(messages, **_kw):
+        server._apply_personality_to_session("sid", session, "terse", "terse")
+        return messages
+
+    chat.agent.context_compressor.compress = switch_personality
+    result = server._compress_live(1, "sid", session, "")["result"]
+    assert result["removed"] == 0 and result["after_messages"] == 61
+    assert result["summary"]["noop"] and not result["summary"]["headline"].startswith("Compressed")

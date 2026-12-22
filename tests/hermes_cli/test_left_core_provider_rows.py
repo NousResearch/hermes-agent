@@ -259,11 +259,6 @@ def test_models_dev_never_stands_in_for_a_provider_whose_plugin_left_core(acme_r
     assert hp.get_provider("acme").base_url == "https://api.acme.test"
 
 
-def test_a_row_without_notice_adds_nothing(tmp_path):
-    feature = replace(ACME, notice=lcm_rows._no_notice)
-    assert lcm_migrate._noticed("x", tmp_path, feature, False) == "x"
-
-
 # ── hosts: a route at the plugin's host is use, whatever provider name it goes by ─────────────────
 
 

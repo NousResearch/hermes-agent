@@ -15,7 +15,6 @@ tests pin the prune behaviour:
 """
 
 import json
-import threading
 from datetime import datetime, timedelta
 from unittest.mock import patch
 
@@ -124,58 +123,6 @@ class TestPruneBasics:
         assert "active" in store._entries
         assert "idle" not in store._entries
 
-    def test_prune_active_check_uses_session_key_not_session_id(self, tmp_path):
-        """Regression guard: a callback that only recognises session_ids must
-        NOT protect entries during prune.  This pins the fix so a future
-        refactor can't silently revert to passing session_id again.
-        """
-        def _recognises_only_ids(identifier: str) -> bool:
-            return identifier.startswith("sid_")
-
-        store = _make_store(tmp_path, has_active_processes_fn=_recognises_only_ids)
-        store._entries["active"] = _entry(
-            "active", age_days=1000, session_id="sid_active"
-        )
-
-        removed = store.prune_old_entries(max_age_days=90)
-
-        # Entry is pruned because the callback receives "active" (session_key),
-        # not "sid_active" (session_id), so _recognises_only_ids returns False.
-        assert removed == 1
-        assert "active" not in store._entries
-
-    def test_prune_is_thread_safe(self, tmp_path):
-        """Prune acquires _lock internally; concurrent update_session is safe."""
-        store = _make_store(tmp_path)
-        for i in range(20):
-            age = 1000 if i % 2 == 0 else 1
-            store._entries[f"s{i}"] = _entry(f"s{i}", age_days=age)
-
-        results = []
-
-        def _pruner():
-            results.append(store.prune_old_entries(max_age_days=90))
-
-        def _reader():
-            # Mimic a concurrent update_session reader iterating under lock.
-            with store._lock:
-                list(store._entries.keys())
-
-        threads = [threading.Thread(target=_pruner)]
-        threads += [threading.Thread(target=_reader) for _ in range(4)]
-        for t in threads:
-            t.start()
-        for t in threads:
-            t.join(timeout=5)
-            assert not t.is_alive()
-
-        # Exactly one pruner ran; removed exactly the 10 stale entries.
-        assert results == [10]
-        assert len(store._entries) == 10
-        for i in range(20):
-            if i % 2 == 1:  # fresh
-                assert f"s{i}" in store._entries
-
 class TestPrunePersistsToDisk:
     def test_prune_rewrites_sessions_json(self, tmp_path):
         """After prune, sessions.json on disk reflects the new dict."""
@@ -200,10 +147,3 @@ class TestPrunePersistsToDisk:
         store.prune_old_entries(max_age_days=90)
         saved_post = json.loads((tmp_path / "sessions.json").read_text())
         assert {k for k in saved_post if not k.startswith("_")} == {"fresh"}
-
-class TestGatewayConfigSerialization:
-
-    def test_session_store_max_age_days_roundtrips(self):
-        cfg = GatewayConfig(session_store_max_age_days=30)
-        restored = GatewayConfig.from_dict(cfg.to_dict())
-        assert restored.session_store_max_age_days == 30

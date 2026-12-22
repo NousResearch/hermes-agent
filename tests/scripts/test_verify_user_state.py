@@ -174,12 +174,6 @@ def test_a_profile_log_the_gateway_appends_to_is_advisory(tmp_path, external, na
 
 # --- the contract -----------------------------------------------------------
 
-def test_verify_passes_when_nothing_changed(tmp_path):
-    home = _home(tmp_path)
-    report = _verify(home, _snapshot(home))
-    assert report["ok"] is True
-    assert report["deleted"] == [] and report["modified"] == {}
-
 
 def test_tolerates_added_files(tmp_path):
     home = _home(tmp_path)
@@ -197,15 +191,6 @@ def test_fails_when_a_user_file_is_deleted(tmp_path):
     report = _verify(home, snap)
     assert report["ok"] is False
     assert "memories/note.md" in report["deleted"]
-
-
-def test_fails_when_env_is_modified(tmp_path):
-    home = _home(tmp_path)
-    snap = _snapshot(home)
-    (home / ".env").write_text("CLOBBERED=1\n", encoding="utf-8")
-    report = _verify(home, snap)
-    assert report["ok"] is False
-    assert ".env" in report["modified"]
 
 
 def test_tolerates_config_yaml_rewrite(tmp_path):

@@ -165,9 +165,8 @@ def build_request_payload(
     if agent._empty_content_retries > 0 and agent._is_openrouter_url():
         _set_extra_header(api_kwargs, "X-OpenRouter-Cache", "false")
     _apply_user_turn_request_headers(agent, api_kwargs)
+    from hermes_cli.middleware import RequestBlocked, SdkMiddlewareError, apply_llm_request_middleware
     try:
-        from hermes_cli.middleware import apply_llm_request_middleware
-
         _llm_request_mw = apply_llm_request_middleware(
             api_kwargs, task_id=effective_task_id, turn_id=turn_id, api_request_id=api_request_id,
             session_id=agent.session_id or "", platform=agent.platform or "", model=agent.model,
@@ -177,6 +176,8 @@ def build_request_payload(
         api_kwargs = _llm_request_mw.payload
         _original_api_kwargs = _llm_request_mw.original_payload
         _llm_middleware_trace = _llm_request_mw.trace
+    except (RequestBlocked, SdkMiddlewareError):
+        raise
     except Exception:
         logger.warning("LLM request middleware failed; sending the request unmodified", exc_info=True)
         _original_api_kwargs = dict(api_kwargs)
@@ -233,3 +234,35 @@ def build_api_request(
                 type(agent.client).__name__,
             )
     return built
+
+
+def refund_unsent_api_attempt(agent: Any, state: Any) -> None:
+    """Undo one unsent iteration's API counter and budget charge (never a retry or grace call)."""
+    if state.retry_count:
+        return
+    state.api_call_count = max(0, state.api_call_count - 1)
+    agent._api_call_count = state.api_call_count
+    if not state._iteration_budget_charged:
+        return
+    if agent.iteration_budget is not None:
+        agent.iteration_budget.refund()
+    state._iteration_budget_charged = False
+
+
+def handle_refused_api_attempt(agent: Any, state: Any, exc: BaseException) -> dict[str, Any] | None:
+    """Withhold the first blocked user prompt, refund the unsent attempt, and end the turn.
+    A policy veto is a completed turn; a crashed plugin wrapper is a failed one."""
+    from agent.conversation_loop import _turn_without_loop
+    from hermes_cli.middleware import RequestBlocked, SdkMiddlewareError
+
+    if isinstance(exc, SdkMiddlewareError):
+        state.failed = True
+
+    if isinstance(exc, RequestBlocked) and state.api_call_count <= 1 and state.retry_count == 0:
+        from agent.turn_context import _withhold_blocked_prompt
+
+        index = state.current_turn_user_idx
+        if 0 <= index < len(state.messages) and state.messages[index].get("role") == "user":
+            _withhold_blocked_prompt(agent, state.messages[index], state.original_user_message)
+    refund_unsent_api_attempt(agent, state)
+    return _turn_without_loop(agent, state, str(exc))

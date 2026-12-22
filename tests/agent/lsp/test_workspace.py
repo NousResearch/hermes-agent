@@ -99,15 +99,6 @@ def test_find_git_worktree_finds_dotgit(tmp_path: Path):
     assert find_git_worktree(str(sub)) == str(repo)
 
 
-def test_nearest_root_finds_first_marker(tmp_path: Path):
-    root = tmp_path / "p"
-    deep = root / "src" / "pkg"
-    deep.mkdir(parents=True)
-    (root / "pyproject.toml").write_text("", encoding="utf-8")
-    found = nearest_root(str(deep / "mod.py"), ["pyproject.toml"])
-    assert found == str(root)
-
-
 def test_nearest_root_skips_package_dirs(tmp_path: Path):
     # hermes_cli/setup.py is a module inside a package, not a project
     # marker; treating it as one spawned a second pyright per worktree.

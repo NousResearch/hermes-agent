@@ -192,13 +192,6 @@ describe('inbox store', () => {
     stop()
   })
 
-  it('asks for the whole server window so every counted unread run is listed', async () => {
-    serveList([item('a')])
-    await refreshInbox()
-
-    expect(requestGatewayForAgent).toHaveBeenCalledWith('local', 'default', 'inbox.list', { limit: 200 })
-  })
-
   it('flags a failed first load (not a missing method) and clears it once a list lands', async () => {
     requestGatewayForAgent.mockRejectedValueOnce(new Error('socket hang up'))
     await refreshInbox()

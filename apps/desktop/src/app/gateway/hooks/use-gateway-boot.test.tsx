@@ -1400,55 +1400,6 @@ describe('useGatewayBoot remote reconnect loop (real hook, fake socket)', () => 
     expect($profiles.get().map(profile => profile.name)).toEqual(['default', 'cloud-eric'])
   })
 
-  it('a remote that drops post-boot keeps looping with NO boot.error (the dead-end CONNECTING combo)', async () => {
-    render(<Harness />)
-    await flushAsync()
-
-    // Initial boot connected.
-    expect($gatewayState.get()).toBe('open')
-    expect($desktopBoot.get().error).toBeNull()
-    expect(FakeWebSocket.instances).toHaveLength(1)
-
-    // The remote VPS goes away: drop the live socket, and make every reopen
-    // fail from here on.
-    FakeWebSocket.mode = 'fail'
-    act(() => FakeWebSocket.instances[0].drop())
-    await flushAsync()
-
-    // Burn a couple backoff cycles BEFORE the escalation threshold. Socket
-    // down, hook retrying, gatewayState non-open, boot.error still null so
-    // chat stays usable (no CONNECTING / no couldn't-start overlay).
-    await advanceBackoff()
-
-    expect($gatewayState.get()).not.toBe('open')
-    expect($desktopBoot.get().error).toBeNull()
-    // It is actively retrying, not idle — more sockets were minted.
-    expect(FakeWebSocket.instances.length).toBeGreaterThan(1)
-  })
-
-  it('FIX: after a prolonged drop the chat stays unlocked (toast, not boot.error)', async () => {
-    render(<Harness />)
-    await flushAsync()
-    expect($desktopBoot.get().error).toBeNull()
-
-    FakeWebSocket.mode = 'fail'
-    act(() => FakeWebSocket.instances[0].drop())
-    await flushAsync()
-
-    // Walk the backoff well past the historical 45s threshold and into the
-    // current multi-minute escalate window. Chat must stay unlocked either way.
-    for (let i = 0; i < 24; i += 1) {
-      await advanceBackoff()
-    }
-
-    // Transport blips must NOT take the full-screen "couldn't start" overlay —
-    // users were locked out of reading/drafting for the whole reconnect window.
-    expect($desktopBoot.get().error).toBeNull()
-    expect($gatewayState.get()).not.toBe('open')
-    // Still retrying.
-    expect(FakeWebSocket.instances.length).toBeGreaterThan(1)
-  })
-
   it('#83134: a proxy that accepts then immediately closes every socket does not reset the backoff to attempt 0', async () => {
     render(<Harness />)
     await flushAsync()

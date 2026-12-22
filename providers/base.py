@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any, Callable, ClassVar, Mapping, Protocol, Re
 
 if TYPE_CHECKING:
     from agent.account_usage import AccountUsageSnapshot
+    from providers.model import AcpOptions, EnvBuilder
 
 logger = logging.getLogger(__name__)
 
@@ -312,6 +313,9 @@ class ProviderProfile:
     # Keyword-only so a plugin subclass's own positional option keeps its slot.
     login_args: tuple = field(default=(), kw_only=True)
     use_builtin_acp: bool = field(default=False, kw_only=True)
+    acp_options: AcpOptions | None = field(default=None, kw_only=True)
+    acp_keep_env: tuple[str, ...] = field(default=(), kw_only=True)
+    _acp_env: EnvBuilder | None = field(default=None, init=False, kw_only=True, repr=False, compare=False)
     # The env var naming a separate directory the CLI keeps one login in (e.g. "CLAUDE_CONFIG_DIR"). Declaring
     # it lets the app add accounts: the login runs against a fresh directory under the profile's home, and the
     # profile's ``auth_handler("add")`` gets that directory as the typed value (the `hermes auth add` row).
@@ -400,6 +404,7 @@ class ProviderProfile:
     # String-only hooks must not coerce a command-backed key or fall back to
     # another login. Only hooks accepting the callable itself may opt in.
     supports_callable_usage_key: ClassVar[bool] = False
+    """Whether `fetch_account_usage` accepts a callable API key."""
 
     def fetch_account_usage(
         self, *, base_url: str | None = None, api_key: str | None = None
@@ -645,6 +650,13 @@ class ProviderProfile:
                 client_kwargs["command"] = self.process_command
             if client_kwargs.get("args") is None:
                 client_kwargs["args"] = list(self.process_args)
+            if self.acp_options is not None:
+                from functools import partial
+                from providers.model import acp_environment
+
+                client_kwargs["process_env"] = partial(acp_environment, self)
+                client_kwargs["select_model"] = self.acp_options.select_model
+                client_kwargs["timeout_cap"] = self.acp_options.timeout
             return ACPClient(**client_kwargs)
         return None
 

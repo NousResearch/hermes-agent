@@ -22,7 +22,10 @@ import threading
 import types
 import weakref
 from pathlib import Path
-from typing import Any, Callable, Dict, Optional
+from typing import TYPE_CHECKING, Any, Callable, Dict, Optional
+
+if TYPE_CHECKING:
+    from hermes_cli.plugins import LoadedPlugin
 
 logger = logging.getLogger(__name__)
 
@@ -257,29 +260,29 @@ def _retire_native_handlers(cleanup: Optional[Callable[[], None]], adapter: Any,
 
 
 def snapshot_platform_factories(manager: Any, platform: str) -> list[tuple]:
-    """``(factory, plugin_name, owner_module)`` read under the discovery lock, so a sweep finishing
-    between the registry read and the owner lookup cannot pair an old factory with the new module."""
+    """``(factory, plugin_name, owner)`` read under the discovery lock, so a sweep finishing between
+    the registry read and the owner lookup cannot pair an old factory with the new activation."""
     with getattr(manager, "_discovery_lock", None) or contextlib.nullcontext():
-        return [(factory, name, factory_owner_module(factory, manager, name))
+        return [(factory, name, factory_owner(factory, manager, name))
                 for factory, name in manager.get_platform_handler_factories(platform)]
 
 
 def wire_platform_handlers(adapter: Any, native: Any, factories: list[tuple]) -> None:
     """Wire *factories* onto *native* for *adapter*, retiring any previous generation's native
-    handlers before re-wiring a reloaded directory plugin or dropping a removed factory (#166360)."""
+    handlers before re-wiring a reloaded plugin or dropping a removed factory (#166360)."""
     wired = adapter._plugin_handlers_wired
     active_keys = {
         (plugin_name, getattr(factory, "__qualname__", None) or repr(factory))
-        for factory, plugin_name, _mod in factories
+        for factory, plugin_name, _owner in factories
     }
     for stale_key in [k for k in wired if k not in active_keys]:
-        _prev_mod, prev_cleanup = wired.pop(stale_key)
+        _prev_owner, prev_cleanup = wired.pop(stale_key)
         _retire_native_handlers(prev_cleanup, adapter, stale_key[0])
-    for factory, plugin_name, mod in factories:
+    for factory, plugin_name, owner in factories:
         key = (plugin_name, getattr(factory, "__qualname__", None) or repr(factory))
         if key in wired:
-            prev_mod, prev_cleanup = wired[key]
-            if mod is None or (prev_mod is not None and prev_mod() is mod):
+            prev_owner, prev_cleanup = wired[key]
+            if owner is None or (prev_owner is not None and prev_owner() is owner):
                 continue
             _retire_native_handlers(prev_cleanup, adapter, plugin_name)
         before = _snapshot_native_handlers(native)
@@ -290,13 +293,13 @@ def wire_platform_handlers(adapter: Any, native: Any, factories: list[tuple]) ->
             logger.error("[%s] Plugin '%s' handler factory raised: %s", adapter.name, plugin_name,
                          exc, exc_info=True)
         cleanup = _build_native_handler_cleanup(native, before)
-        wired[key] = (weakref.ref(mod) if mod is not None else None, cleanup)
+        wired[key] = (weakref.ref(owner) if owner is not None else None, cleanup)
 
 
-def factory_owner_module(factory: Any, manager: Any, plugin_name: str) -> Optional[types.ModuleType]:
-    """Return the owning module for *factory* so a re-imported directory plugin's fresh module
-    instance re-wires against the live native client while repeated re-wires of the same module stay
-    idempotent (#166360)."""
+def factory_owner(factory: Any, manager: Any, plugin_name: str) -> Optional[LoadedPlugin | types.ModuleType]:
+    """Return the activation that registered *factory*: its plugin's ``LoadedPlugin`` record, new on every
+    load even when the module is reused or lives in the plugin host, so a reload re-wires the live native
+    client while repeated re-wires stay idempotent (#166360). Without a record, the defining module."""
     plugins = getattr(manager, "_plugins", None)
     if isinstance(plugins, dict):
         loaded = plugins.get(plugin_name)
@@ -306,9 +309,8 @@ def factory_owner_module(factory: Any, manager: Any, plugin_name: str) -> Option
                  if getattr(getattr(p, "manifest", None), "name", None) == plugin_name),
                 None,
             )
-        mod = getattr(loaded, "module", None)
-        if isinstance(mod, types.ModuleType):
-            return mod
+        if loaded is not None:
+            return loaded
     target = factory
     seen: set[int] = set()
     while isinstance(target, functools.partial) or (

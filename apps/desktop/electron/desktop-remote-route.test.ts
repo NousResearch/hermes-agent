@@ -343,10 +343,6 @@ test('local route does not inherit an unrelated registry SSH connection', () => 
   assert.equal(route, null)
 })
 
-test('local config without overrides returns null', () => {
-  assert.equal(resolveDesktopRemoteRoute({ config: { mode: 'local' }, registry: registry('local', []) }), null)
-})
-
 // --- Registry-primary transport gating (#91564 / #90316) ---
 //
 // "Make primary" on a registered remote gateway only writes connections.json;

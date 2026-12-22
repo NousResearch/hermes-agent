@@ -252,6 +252,7 @@ class GatewayConnection:
         self._connect = connect
         self.events: queue.Queue = queue.Queue()
         self.states: dict[str, SessionState] = {}
+        self.provider_auth_listeners: list = []
         self.client = None
         # (client, epoch) of the open socket, swapped as one: a caller never pairs a socket with
         # another life's epoch (``call_tagged``).
@@ -433,6 +434,15 @@ class GatewayConnection:
             if isinstance(params, dict) and (self._take_owned(frame, params) or self._take_side(params)):
                 continue
             if await self._decline_window_request(client, frame):
+                continue
+            if isinstance(params, dict) and params.get("type") == "provider.auth.changed":
+                payload = params.get("payload")
+                if isinstance(payload, dict):
+                    for listener in list(self.provider_auth_listeners):
+                        try:
+                            listener(payload)
+                        except Exception:
+                            logger.debug("provider auth listener failed", exc_info=True)
                 continue
             if isinstance(params, dict):
                 sid = params.get("session_id")

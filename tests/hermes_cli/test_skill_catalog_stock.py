@@ -66,3 +66,31 @@ def test_provider_shaped_identifiers_never_use_stock_routes(monkeypatch):
             for route in ('preview', 'scan'):
                 assert client.get(hub + route, params={'identifier': value}).status_code == code
         assert not calls
+
+
+def test_null_disabled_list_keeps_consented_provider_on_hub_sources(monkeypatch):
+    """``plugins.disabled: null`` means no deny-list, as in plugin discovery, not a 500."""
+    from hermes_cli import plugins, web_server
+    from hermes_cli.config import atomic_config_write, load_config_readonly
+    from hermes_cli.plugins import PluginManager
+    from hermes_cli.skill_catalog.identity import source_id
+    from hermes_cli.web_routers import skills
+    from tests.hermes_cli.test_skill_catalog_slim import make_plugin
+
+    monkeypatch.setattr(skills, '_hub_sources', lambda profile: [])
+    home = get_hermes_home()
+    make_plugin(home, isolation='in_process')
+    config = load_config_readonly()
+    config['plugins']['disabled'] = None
+    atomic_config_write(home / 'config.yaml', config)
+    assert load_config_readonly()['plugins']['disabled'] is None
+    manager = PluginManager(scope_key=str(home))
+    monkeypatch.setattr(plugins, 'get_plugin_manager', lambda: manager)
+    try:
+        with TestClient(web_server.app) as client:
+            client.headers[web_server._SESSION_HEADER_NAME] = web_server._SESSION_TOKEN
+            response = client.get('/api/skills/hub/sources')
+        assert response.status_code == 200, response.text
+        assert source_id('fixture-catalog', 'team') in response.text
+    finally:
+        manager.unload()

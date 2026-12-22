@@ -31,7 +31,7 @@ class Entry:
             with _plugin_home_scope(Path(self.scope)):
                 cfg = load_config_readonly()
                 section = cfg.get('plugins') or {}
-                enabled, disabled = section.get('enabled'), section.get('disabled', [])
+                enabled, disabled = section.get('enabled'), section.get('disabled') or []
                 verdict = gate_manifest(self.manifest, set(disabled), set(enabled) if enabled is not None else None)
                 plugin = (section.get('entries') or {}).get(self.plugin_key) or {}
                 return (verdict.action in ('load', 'load_now') and plugin.get('enabled') is not False

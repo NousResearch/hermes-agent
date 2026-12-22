@@ -590,7 +590,7 @@ class PluginHost:
 
     def _serve_ctx(self, params: dict[str, Any]) -> Any:
         from hermes_cli.plugin_isolation import (
-            HOST_OBJECT_BASES, HOST_SKIPPED_CTX_METHODS, HOST_UNSUPPORTED_CTX_METHODS,
+            HOST_OBJECT_BASES, HOST_SKIPPED_CTX_METHODS, HOST_UNSUPPORTED_CTX_METHODS, HOST_UNSUPPORTED_HOOKS,
         )
         ctx = self._plugin_ctx(params)
         # register() may already be running when its deadline expires. Its remote context
@@ -614,6 +614,11 @@ class PluginHost:
                 raise ValueError("Invalid catalog reference.")
             object.__setattr__(provider, "_skill_catalog_descriptor", descriptor)
             args = [provider]
+        if method == "register_hook":
+            hook = args[0] if args else kwargs.get("hook_name")
+            reason = HOST_UNSUPPORTED_HOOKS.get(hook)
+            if reason:
+                raise PluginHostUnsupported(f"Hook {hook!r} cannot run in the plugin host: {reason}")
         result = getattr(ctx, method)(*args, **kwargs)
         return self._encode_for_host(result)
 

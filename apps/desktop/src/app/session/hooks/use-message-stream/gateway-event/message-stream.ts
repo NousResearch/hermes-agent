@@ -1,5 +1,6 @@
 import { type BillingBlock, mergeUsage, registryBackendScopeKey } from '@hermes/shared'
 
+import { routeSessionId, routeSessionOwnerFromHash, sessionRoute } from '@/app/routes'
 import { noteTurnSettled } from '@/app/session/hooks/use-session-actions/settled-turns'
 import type { ClientSessionState } from '@/app/types'
 import { burstVibeHearts } from '@/components/chat/vibe-hearts'
@@ -34,6 +35,7 @@ import { continueReplyPause, endContinuedReplyPause, markReplyPaused } from '@/s
 import { flashPetActivity, markPetUnread, setPetActivity } from '@/store/pet'
 import { clearAllPrompts } from '@/store/prompts'
 import { providerWaitText, setSessionFinishing, setSessionModelThinking, setSessionProviderWait } from '@/store/provider-wait'
+import { requestRoute } from '@/store/recovery-requests'
 import { setCurrentUsage, setTurnStartedAt } from '@/store/session'
 import { refreshSupportedSessionControlAfterTurn } from '@/store/session-control'
 import { $focusedStoredSessionId } from '@/store/session-focus'
@@ -205,6 +207,14 @@ function withoutStreamedThought(state: ClientSessionState): ClientSessionState {
 function lightOwnMessagingTurn(runtimeId: string, admissionId: string | undefined, profile?: string) {
   const storedId = $sessionStates.get()[runtimeId]?.storedSessionId ?? runtimeId
   lightDesktopMessagingCompletion(storedId, admissionId, storedId === $focusedStoredSessionId.get(), profile)
+}
+
+/** A reply typed into a scheduled job's chat runs in a new one: follow it there. Only while the
+ *  job's chat is what the window shows, never out of Settings or another page. */
+function followContinuedChat(continuedSessionId: string | null | undefined): void {
+  if (continuedSessionId && routeSessionId(window.location.hash.replace(/^#/, ''))) {
+    requestRoute(sessionRoute(continuedSessionId, routeSessionOwnerFromHash()))
+  }
 }
 
 /** The stored chat a runtime session shows (store/paused-replies.ts is keyed by it: a backend restart changes the
@@ -777,6 +787,8 @@ export function handleMessageStreamEvent(ctx: GatewayEventContext): boolean {
       if (typeof document !== 'undefined' && !document.hasFocus()) {
         markPetUnread()
       }
+
+      followContinuedChat(payload?.continued_session_id)
     }
 
     if (payload?.usage) {

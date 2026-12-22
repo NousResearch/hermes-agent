@@ -511,6 +511,7 @@ function rebaseDisconnectedCloudMachines(
  * Re-apply what a caller changed (`base` → `next`) on top of a store another
  * writer moved meanwhile (`disk`): changed/added entries upsert, entries the
  * caller removed go, scalars the caller changed win, everything else is disk's.
+ * Rows the caller put in another order trade the places they hold on disk.
  */
 export function rebaseRegistry(
   base: ConnectionRegistry,
@@ -533,6 +534,18 @@ export function rebaseRegistry(
         ? connections.map(c => (c.id === entry.id ? merged : c))
         : [...connections, merged]
     }
+  }
+
+  const order = next.connections.map(c => c.id)
+  const keptOrder = [
+    ...base.connections.map(c => c.id).filter(id => nextIds.has(id)),
+    ...order.filter(id => !baseById.has(id))
+  ]
+
+  if (!sameJson(order, keptOrder)) {
+    const rows = new Map(connections.map(c => [c.id, c]))
+    const queue = order.flatMap(id => rows.get(id) ?? [])
+    connections = connections.map(c => (nextIds.has(c.id) ? queue.shift()! : c))
   }
 
   const pick = <K extends 'lastUsed' | 'launchMode' | 'primary' | 'quarantined'>(key: K) =>

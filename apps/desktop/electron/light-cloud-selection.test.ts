@@ -40,26 +40,36 @@ it('preflights every selected agent and restores the first selection after a reg
   expect(apply(restored).connections).toEqual(restored.connections)
 })
 
-it('saves agents picked again in their new order, so removing the first opens the second', async () => {
-  const agents = ['a', 'b', 'c'].map(id => ({ id, name: id, dashboardUrl: `https://${id}.example/` }))
-  const pick = async (cloudSelection: typeof agents) =>
-    prepareCloudSelection(
-      { ...request, cloudName: cloudSelection[0].name, cloudSelection, remoteUrl: cloudSelection[0].dashboardUrl },
-      current,
-      vi.fn()
-    )
-  const names = (saved: typeof registry) => saved.connections.filter(row => row.kind === 'cloud').map(row => row.name)
-  const first = normalizeRegistry((await pick(agents))(registry))
-  const again = normalizeRegistry((await pick([...agents].reverse()))(first))
+it('saves agents picked again in their new order, so removing the first opens the second', async ({ onTestFinished }) => {
+  const root = mkdtempSync(path.join(tmpdir(), 'light-order-'))
+  onTestFinished(() => rmSync(root, { force: true, recursive: true }))
+  const open = () =>
+    createGatewayConnectionsStore({ root, userData: root, legacyRegistry: () => registry, decrypt: () => '' })
+  const store = open()
+  // As Apply does: read, let another app save, then write what was picked against the list it read.
+  const pick = async (order: string, meanwhile?: string) => {
+    const cloudSelection = [...order].map(id => ({ id, name: id, dashboardUrl: `https://${id}.example/` }))
+    const input = { ...request, cloudName: order[0], cloudSelection, remoteUrl: cloudSelection[0].dashboardUrl }
+    const apply = await prepareCloudSelection(input, current, vi.fn())
+    const base = store.read()
+    if (meanwhile) {
+      const other = open()
+      const row = { id: meanwhile, kind: 'ssh' as const, label: meanwhile, host: 'h' }
+      other.write({ ...other.read(), connections: [...other.read().connections, row] })
+    }
+    store.write(apply(base), base)
+    return open().read()
+  }
+  const names = (saved: typeof registry) => saved.connections.map(row => row.name || row.id)
+  const before = names(store.read())
 
-  expect(names(first)).toEqual(['a', 'b', 'c'])
-  expect(names(again)).toEqual(['c', 'b', 'a'])
-  // The rows are the same ones, and what was not picked stays where it was.
-  expect(new Set(again.connections.map(row => row.id))).toEqual(new Set(first.connections.map(row => row.id)))
-  expect(again.connections.findIndex(row => row.id === registry.primary)).toBe(
-    first.connections.findIndex(row => row.id === registry.primary)
-  )
-  expect(names(removeConnection(again, again.primary))).toEqual(['b', 'a'])
+  expect(names(await pick('abc'))).toEqual([...before, 'a', 'b', 'c'])
+  // Only the picks trade places: what was not picked, and what another app just added, stay put.
+  const again = await pick('cba', 'desk')
+  expect(names(again)).toEqual([...before, 'c', 'b', 'a', 'desk'])
+  expect(names(removeConnection(again, again.primary))).toEqual([...before, 'b', 'a', 'desk'])
+  // A new agent picked ahead of a saved one goes ahead of it.
+  expect(names(await pick('xb', 'web'))).toEqual([...before, 'c', 'x', 'a', 'desk', 'web', 'b'])
 })
 
 it('requires fresh device consent when Portal replaces an agent at the same URL in the same org', async () => {

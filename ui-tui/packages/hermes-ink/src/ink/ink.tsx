@@ -160,10 +160,10 @@ export type Options = {
    * plain-text URL detected by findPlainTextUrlAt). The host is responsible
    * for opening the URL — `child_process.spawn` with an argv array (NOT
    * shell-mode) to the platform's native opener: `open` on macOS,
-   * `xdg-open` on Linux/BSD, `explorer.exe` on Windows. Avoid
-   * `cmd.exe /c start` — `start` is a cmd builtin that reparses the URL
-   * through cmd's tokenizer (`&` / `|` / `^` / `<` / `>` get split or
-   * reinterpreted), which both breaks plain URLs with `&` in query
+   * `xdg-open` on Linux/BSD, `rundll32.exe url.dll,FileProtocolHandler` on
+   * Windows. Avoid `cmd.exe /c start` — `start` is a cmd builtin that
+   * reparses the URL through cmd's tokenizer (`&` / `|` / `^` / `<` / `>`
+   * get split or reinterpreted), which both breaks plain URLs with `&` in query
    * strings and undermines any caller-side protocol allowlist. Without
    * this wired up, links rendered by `<Link>` look underlined but do
    * nothing on click in any terminal where mouse tracking is on

@@ -56,7 +56,7 @@ export function openExternalUrl(rawUrl: string, dependencies: OpenDependencies =
     } satisfies SpawnOptions)
 
     // Async failure path: spawn returns a ChildProcess synchronously even
-    // when the binary is missing (ENOENT on `xdg-open` / `explorer.exe`),
+    // when the binary is missing (ENOENT on `xdg-open` / `rundll32.exe`),
     // unreachable (EACCES), or otherwise unusable — the failure surfaces
     // later as an 'error' event. Without a handler, an unhandled 'error'
     // on an EventEmitter crashes Node, which would tear down the whole
@@ -127,9 +127,11 @@ type OpenCommand = { command: string; args: readonly string[] }
  * characters like `&`, `|`, `^`, `<`, `>` either break the command or get
  * interpreted as additional commands. That undermines the protocol
  * allowlist's safety story and also breaks plain http(s) URLs with `&` in
- * query strings. `explorer.exe <url>` is the safe, non-shell alternative —
- * it invokes the registered protocol handler for http(s) without going
- * through cmd. Linux/BSD use `xdg-open` directly with no shell wrapping.
+ * query strings. `rundll32.exe url.dll,FileProtocolHandler <url>` invokes the
+ * registered protocol handler for http(s) without a shell. `explorer.exe <url>`
+ * is not a substitute: when the URL has a query string it can open a Documents
+ * window instead of the browser (#172476). Linux/BSD use `xdg-open` directly
+ * with no shell wrapping.
  *
  * Returns null for platforms where we don't know a safe opener (e.g. `aix`,
  * `sunos`, `cygwin`). The caller's `if (!command) return false` path then
@@ -142,7 +144,7 @@ export function openCommand(platformId: string): OpenCommand | null {
   }
 
   if (platformId === 'win32') {
-    return { command: 'explorer.exe', args: [] }
+    return { command: 'rundll32.exe', args: ['url.dll,FileProtocolHandler'] }
   }
 
   // Linux + the BSD family ship xdg-open via xdg-utils. Everything else

@@ -187,6 +187,102 @@ def test_auxiliary_call_converse_uses_the_models_timeout(config, botocore_calls)
     assert [(op, timeout) for op, _c, timeout, _m in botocore_calls] == [("Converse", 120)]
 
 
+@pytest.mark.parametrize("caller, budget, expected", [("sync", None, 300), ("async", 450, 450)])
+def test_compression_stream_uses_own_idle_budget(config, monkeypatch, caller, budget, expected):
+    import asyncio
+    from agent import auxiliary_client as aux
+
+    chat = _get_bedrock_runtime_client(REGION, NOVA)
+    client = aux.BedrockAuxiliaryClient(REGION, NOVA)
+    monkeypatch.setattr(aux, "_get_auxiliary_task_config",
+                        lambda task: {"provider": "bedrock", "model": NOVA, "timeout": 120})
+    monkeypatch.setattr(aux, "_get_cached_client", lambda *a, async_mode=False, **k:
+                        (aux.AsyncBedrockAuxiliaryClient(client) if async_mode else client, NOVA))
+    ticks = []
+    closed = []
+    calls = []
+
+    def events():
+        try:
+            yield {"messageStart": {"role": "assistant"}}
+            assert not ticks
+            yield {"contentBlockDelta": {"contentBlockIndex": 0, "delta": {"reasoningContent": {"text": "thinking"}}}}
+            yield {"contentBlockStop": {"contentBlockIndex": 0}}
+            yield {"contentBlockDelta": {"contentBlockIndex": 1, "delta": {"text": ""}}}
+            yield {"contentBlockDelta": {"contentBlockIndex": 1, "delta": {"text": "handoff"}}}
+            assert len(ticks) == 2  # progress before the response completes, not on framing
+            yield {"contentBlockStop": {"contentBlockIndex": 1}}
+            yield {"messageStop": {"stopReason": "end_turn"}}
+            yield {"metadata": {"usage": {"inputTokens": 100, "outputTokens": 5}}}
+        finally:
+            closed.append(True)
+
+    def dispatch(sdk, operation, params):
+        calls.append((operation, sdk.meta.config.read_timeout, sdk.meta.config.retries["total_max_attempts"]))
+        assert "timeout" not in params
+        return {"stream": events()}
+
+    monkeypatch.setattr(botocore.client.BaseClient, "_make_api_call", dispatch)
+    messages = [{"role": "user", "content": "summarize"}]
+    with aux.aux_progress_hook(lambda: ticks.append(True)):
+        if caller == "sync":
+            response = aux.call_llm("compression", messages=messages, timeout=budget)
+        else:
+            response = asyncio.run(aux.async_call_llm("compression", messages=messages, timeout=budget))
+    assert calls == [("ConverseStream", expected, 1)]
+    assert response.choices[0].message.content == "handoff"
+    assert response.usage.total_tokens == 105
+    assert closed == [True]
+    assert _get_bedrock_runtime_client(REGION, NOVA) is chat
+    assert chat.meta.config.read_timeout == BOTOCORE_DEFAULT_TIMEOUT
+
+
+def test_stream_permission_fallback_keeps_summary_timeout(config, monkeypatch):
+    from botocore.exceptions import ClientError
+    calls = []
+
+    def dispatch(sdk, operation, params):
+        calls.append((operation, sdk.meta.config.read_timeout))
+        if operation == "ConverseStream":
+            raise ClientError({"Error": {"Code": "AccessDeniedException", "Message":
+                               "Not authorized: bedrock:InvokeModelWithResponseStream"}}, operation)
+        return {"output": {"message": {"content": [{"text": "complete"}]}}, "stopReason": "end_turn"}
+
+    monkeypatch.setattr(botocore.client.BaseClient, "_make_api_call", dispatch)
+    reply = bedrock_adapter.call_converse(REGION, NOVA, [{"role": "user", "content": "hi"}],
+                                          on_progress=lambda _: None, read_timeout=300)
+    assert reply.choices[0].message.content == "complete"
+    assert calls == [("ConverseStream", 300), ("Converse", 300)]
+
+
+@pytest.mark.parametrize("mode", ["deadline", "cancel", "incomplete"])
+def test_summary_aborts_without_returning_partial_text(config, monkeypatch, mode):
+    from agent import auxiliary_client as aux
+    from agent.errors import EmptyStreamError
+    calls, closed = [], []
+
+    def events():
+        try:
+            yield {"contentBlockDelta": {"delta": {"text": "partial"}}}
+            yield {"contentBlockStop": {"contentBlockIndex": 0}}
+        finally:
+            closed.append(True)
+
+    def dispatch(sdk, operation, params):
+        calls.append(operation)
+        return {"stream": events()}
+
+    monkeypatch.setattr(botocore.client.BaseClient, "_make_api_call", dispatch)
+    expected = {"deadline": TimeoutError, "cancel": aux.AuxiliaryExplicitCancellation, "incomplete": EmptyStreamError}
+    with (aux.aux_stream_deadline(0 if mode == "deadline" else None),
+          aux.aux_interrupt_protection(cancel_check=lambda: mode == "cancel"),
+          pytest.raises(expected[mode])):
+        bedrock_adapter.call_converse(REGION, NOVA, [{"role": "user", "content": "hi"}],
+                                      on_progress=aux._bedrock_aux_progress, read_timeout=300)
+    assert closed == [True]
+    assert calls == ["ConverseStream"]
+
+
 def _agent():
     from agent.context_compressor import ContextCompressor
     from run_agent import AIAgent

@@ -30,6 +30,7 @@ POSIX only (fcntl, pwd: the `windows-footgun: ok` marks); callers skip the pool 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import errno
 import fcntl  # windows-footgun: ok
 import os
@@ -143,21 +144,27 @@ def _scan(pool_dir: Path, size: int, ceiling: int, owner: str) -> list[int]:
     """Take this run's share of the free slots now; empty when every slot is held."""
     held: list[int] = []
     busy = 0
-    for index in range(size):
-        fd = _try_lock(pool_dir / f"slot-{index}")
-        if fd is None:
-            busy += 1
-        else:
-            held.append(fd)
-    if not held:
-        return held
-    keep = _target(len(held), busy, size, ceiling)
-    for fd in held[keep:]:
-        os.close(fd)
-    for fd in held[:keep]:
-        os.ftruncate(fd, 0)
-        os.pwrite(fd, owner.encode(), 0)
-    return held[:keep]
+    try:  # never keep a slot this scan locked when any step of it fails
+        for index in range(size):
+            fd = _try_lock(pool_dir / f"slot-{index}")
+            if fd is None:
+                busy += 1
+            else:
+                held.append(fd)
+        if not held:
+            return held
+        keep = _target(len(held), busy, size, ceiling)
+        while len(held) > keep:  # pop first: a failed close is never retried
+            os.close(held.pop())
+        for fd in held:
+            os.ftruncate(fd, 0)
+            os.pwrite(fd, owner.encode("utf-8", errors="replace"), 0)  # a label: never fail on it
+    except BaseException:
+        for fd in held:
+            with contextlib.suppress(OSError):
+                os.close(fd)
+        raise
+    return held
 
 
 def _pause(stdin_fd: int | None, has_turn: bool, stop: threading.Event | None) -> None:

@@ -1580,7 +1580,9 @@ class GatewayAgent:
         stored = dict(receipt.get("result") or {})
         usage = dict(receipt.get("usage") or {})
         status = (complete or {}).get("status") or (complete or {}).get("outcome")
-        out = {**_RESULT_DEFAULTS, **stored}
+        # The gateway records why it stopped, not what the user typed. Only the CLI's
+        # local interrupt queue holds follow-up input (see interrupt()).
+        out = {**_RESULT_DEFAULTS, **stored, "interrupt_message": None}
         for key in ("unsaved", "warning"):  # live frame first: a full disk may keep the stored result from landing
             out[key] = (complete or {}).get(key) or out[key]
         if "final_response" not in stored:
@@ -1588,6 +1590,10 @@ class GatewayAgent:
         if status in {"interrupted", "cancelled"} or (complete or {}).get("outcome") == "cancelled":
             out["interrupted"] = True
             out["completed"] = False
+            # A recovered ``/queue`` admission another client steered into a turn that then stalled:
+            # say what its delivery reached instead of a bare interrupted turn inviting a resend.
+            from agent.turn_liveness import steer_evidence_notice
+            out["steer_notice"] = steer_evidence_notice(receipt.get("steer_evidence"))
         elif status in {"error", "failed"} and not stored:
             out.update(failed=True, completed=False)
         suffix = stored.get("messages") if isinstance(stored.get("messages"), list) else None

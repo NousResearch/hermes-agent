@@ -17,6 +17,7 @@ import {
 import { $notifications } from '@/store/notifications'
 import { __resetNativeNotifyBaselineForTests } from '@/store/notify-baseline'
 import { $cronRunReadOnlyVerdicts, recordCronRunVerdict } from '@/store/read-only-transcript'
+import { $releasedTranscripts, clearTranscriptReleased, markTranscriptReleased } from '@/store/released-transcripts'
 import { $activeSessionId, setSessionOwnerHint, setSessions } from '@/store/session'
 import { $sessionTiles, sessionTileDelegate } from '@/store/session-states'
 import type { SessionInfo } from '@/types/hermes'
@@ -527,6 +528,59 @@ describe('useSessionTileDelegate resumeTile', () => {
     $sessionTiles.set([])
   })
 
+  it('fails the reopen of a dropped chat whose history cannot be read, so the tab offers Retry', async () => {
+    // Only a turn that ran after the memory cap dropped the history is cached.
+    const partial = { busy: false, messages: [{ id: 'late', role: 'user' }], storedSessionId: 'stored-dropped' }
+    const updateSessionState = vi.fn()
+    $sessionTiles.set([{ runtimeId: 'runtime-dropped', storedSessionId: 'stored-dropped' }])
+    markTranscriptReleased('runtime-dropped')
+    vi.mocked(getLatestSessionMessages).mockRejectedValueOnce(new Error('timeout after 30000ms'))
+
+    renderTile(vi.fn(), {
+      runtimeIdByStoredSessionIdRef: { current: new Map([['stored-dropped', 'runtime-dropped']]) },
+      sessionStateByRuntimeIdRef: { current: new Map([['runtime-dropped', partial]]) },
+      updateSessionState
+    })
+
+    await expect(
+      sessionTileDelegate()!.resumeTile('stored-dropped', { refreshTranscript: true, requireTranscript: true })
+    ).rejects.toThrow('timeout after 30000ms')
+    expect(updateSessionState).not.toHaveBeenCalled()
+    expect($releasedTranscripts.get().has('runtime-dropped')).toBe(true)
+
+    // A later successful refresh, from any caller, restores the history and clears the mark.
+    vi.mocked(getLatestSessionMessages).mockResolvedValueOnce({
+      messages: [{ id: 'early', content: 'early', role: 'user' }],
+      session_id: 'stored-dropped'
+    } as never)
+    await sessionTileDelegate()!.resumeTile('stored-dropped', { refreshTranscript: true })
+    expect($releasedTranscripts.get().has('runtime-dropped')).toBe(false)
+    clearTranscriptReleased('runtime-dropped')
+    $sessionTiles.set([])
+  })
+
+  it('keeps a mark set by an eviction that the refreshed publish triggers', async () => {
+    const partial = { busy: false, messages: [{ id: 'late', role: 'user' }], storedSessionId: 'stored-big' }
+    $sessionTiles.set([{ runtimeId: 'runtime-big', storedSessionId: 'stored-big' }])
+    markTranscriptReleased('runtime-big')
+    vi.mocked(getLatestSessionMessages).mockResolvedValueOnce({
+      messages: [{ id: 'early', content: 'early', role: 'user' }],
+      session_id: 'stored-big'
+    } as never)
+
+    // The merged transcript is over budget: publishing it evicts the chat again.
+    renderTile(vi.fn(), {
+      runtimeIdByStoredSessionIdRef: { current: new Map([['stored-big', 'runtime-big']]) },
+      sessionStateByRuntimeIdRef: { current: new Map([['runtime-big', partial]]) },
+      updateSessionState: vi.fn(() => markTranscriptReleased('runtime-big'))
+    })
+
+    await sessionTileDelegate()!.resumeTile('stored-big', { refreshTranscript: true })
+    expect($releasedTranscripts.get().has('runtime-big')).toBe(true)
+    clearTranscriptReleased('runtime-big')
+    $sessionTiles.set([])
+  })
+
   it('merges persisted messages into a warm tile on explicit reopen (#96183)', async () => {
     const stateA = {
       busy: false,
@@ -835,6 +889,35 @@ describe('useSessionTileDelegate resumeTile', () => {
       undefined,
       undefined
     )
+  })
+
+  it('clears a dropped chat\'s mark before the cold reload publishes, so an eviction it triggers re-marks it', async () => {
+    setSessions([row({ id: 'stored-cold', profile: 'default' })])
+    $sessionTiles.set([{ runtimeId: 'runtime-cold', storedSessionId: 'stored-cold' }])
+    markTranscriptReleased('runtime-cold')
+    vi.mocked(requestGatewayForProfile).mockResolvedValueOnce({
+      messages: [{ id: 'early', content: 'early', role: 'user' }],
+      session_id: 'runtime-cold'
+    } as never)
+    let markedAtPublish: boolean | undefined
+
+    renderTile(vi.fn(), {
+      updateSessionState: vi.fn(() => {
+        markedAtPublish ??= $releasedTranscripts.get().has('runtime-cold')
+      })
+    })
+
+    await sessionTileDelegate()!.resumeTile('stored-cold')
+    expect(markedAtPublish).toBe(false)
+
+    // A resume that recovers no history (REST timed out, messages omitted) keeps the mark.
+    markTranscriptReleased('runtime-cold')
+    vi.mocked(getLatestSessionMessages).mockRejectedValueOnce(new Error('timeout after 30000ms'))
+    vi.mocked(requestGatewayForProfile).mockResolvedValueOnce({ session_id: 'runtime-cold' } as never)
+    await sessionTileDelegate()!.resumeTile('stored-cold')
+    expect($releasedTranscripts.get().has('runtime-cold')).toBe(true)
+    clearTranscriptReleased('runtime-cold')
+    $sessionTiles.set([])
   })
 
   it('hydrates the tile model and provider from resume info', async () => {

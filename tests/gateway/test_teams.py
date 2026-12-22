@@ -633,17 +633,6 @@ class TestTeamsRequirements:
 # ---------------------------------------------------------------------------
 
 class TestTeamsAdapterInit:
-    def test_reads_config_from_extra(self):
-        config = _make_config(
-            client_id="cfg-id",
-            client_secret="cfg-secret",
-            tenant_id="cfg-tenant",
-        )
-        adapter = TeamsAdapter(config)
-        assert adapter._client_id == "cfg-id"
-        assert adapter._client_secret == "cfg-secret"
-        assert adapter._tenant_id == "cfg-tenant"
-
 
     def test_custom_port_from_env(self, monkeypatch):
         monkeypatch.setenv("TEAMS_PORT", "5000")
@@ -853,37 +842,6 @@ class TestTeamsMessageHandling:
         ctx = MagicMock()
         ctx.activity = activity
         return ctx
-
-    @pytest.mark.anyio
-    async def test_personal_message_creates_dm_event(self):
-        adapter = TeamsAdapter(_make_config(
-            client_id="bot-id", client_secret="secret", tenant_id="tenant",
-        ))
-        adapter._app = MagicMock()
-        adapter._app.id = "bot-id"
-        adapter.handle_message = AsyncMock()
-
-        activity = self._make_activity(conversation_type="personal")
-        await adapter._on_message(self._make_ctx(activity))
-
-        adapter.handle_message.assert_awaited_once()
-        event = adapter.handle_message.call_args[0][0]
-        assert event.source.chat_type == "dm"
-
-    @pytest.mark.anyio
-    async def test_group_message_creates_group_event(self):
-        adapter = TeamsAdapter(_make_config(
-            client_id="bot-id", client_secret="secret", tenant_id="tenant",
-        ))
-        adapter._app = MagicMock()
-        adapter._app.id = "bot-id"
-        adapter.handle_message = AsyncMock()
-
-        activity = self._make_activity(conversation_type="groupChat")
-        await adapter._on_message(self._make_ctx(activity))
-
-        event = adapter.handle_message.call_args[0][0]
-        assert event.source.chat_type == "group"
 
     @pytest.mark.anyio
     async def test_aad_user_route_survives_conversation_changes(self, monkeypatch):

@@ -632,3 +632,25 @@ describe('toolCallFailed on delegate_task result shapes', () => {
     expect(toolCallFailed({ result: { results: [{ status: 'failed', error: 'boom' }] } })).toBe(false)
   })
 })
+
+describe('connector call outcomes', () => {
+  const failure = (code: string) =>
+    part({
+      isError: true,
+      result: JSON.stringify({ error: { code, message: 'STOPPED: this call was sent.' } }),
+      toolName: 'connectors__notion__UPDATE_PAGE'
+    })
+
+  // A lost reply may have run in the app: the row never paints it like a call that plainly failed.
+  it('labels a call that may have run apart from one that failed', () => {
+    const unknown = buildToolView(failure('OUTCOME_UNKNOWN'), '')
+    const failed = buildToolView(failure('TOOL_NOT_ALLOWED'), '')
+
+    expect([unknown.status, unknown.outcomeLabel]).toEqual(['warning', 'Outcome unknown'])
+    expect(unknown.detail).toMatch(/^No answer came back, so this may already have happened/)
+    // Hosted tools carry no read-only flag, so the check is asked for only when the call changes something.
+    expect(unknown.detail).toMatch(/If it changes something there, check before trying again\./)
+    expect([failed.status, failed.outcomeLabel]).toEqual(['error', undefined])
+    expect(buildToolView(part({ result: { error: 'boom' }, toolName: 'terminal' }), '').outcomeLabel).toBeUndefined()
+  })
+})

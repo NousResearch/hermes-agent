@@ -105,20 +105,26 @@ def test_killed_runner_frees_its_slot(tmp_path):
         assert "holder" in _slots_module().describe_holders(pool, 1)
 
         # Ctrl-C on a run whose workers wait for a slot: it exits now and starts nothing.
+        # The signal goes out only once every job is queued, so it lands in the slot wait,
+        # not inside executor startup (Thread.start), and the check reads whole output lines
+        # because a traceback through threading.py names `self._started`.
         queued = _runner(pool, 1, """
             def work(_):
                 print("waiting", flush=True)
                 with slots.worker_slot("queued"):
-                    print("started", flush=True)
+                    print("SLOT-TAKEN", flush=True)
             with slots.executor(2) as ex:
                 futures = [ex.submit(work, i) for i in range(4)]
+                print("submitted", flush=True)
                 for future in futures:
                     future.result()
         """)
-        assert [queued.stdout.readline().strip() for _ in range(2)] == ["waiting", "waiting"]
+        ready = sorted(queued.stdout.readline().strip() for _ in range(3))
+        assert ready == ["submitted", "waiting", "waiting"], ready
         queued.send_signal(signal.SIGINT)
         output = queued.communicate(timeout=10)[0]
-        assert "KeyboardInterrupt" in output and "started" not in output, output
+        assert "KeyboardInterrupt" in output, output
+        assert "SLOT-TAKEN" not in output.splitlines(), output
 
         waiter = _runner(pool, 1, """
             with slots.worker_slot("waiter"):
@@ -137,6 +143,35 @@ def test_killed_runner_frees_its_slot(tmp_path):
     finally:
         holder.kill()
         holder.wait()
+
+
+@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root opens a mode-000 file anyway")
+def test_a_scan_that_fails_midway_keeps_no_slot(tmp_path, monkeypatch):
+    mod = _slots_module()
+    pool = tmp_path / "pool"
+    pool.mkdir(mode=0o700)
+    (pool / "slot-2").touch(mode=0o000)
+    with pytest.raises(PermissionError):
+        mod._scan(pool, 4, 4, "scanner")
+    # flock conflicts across open file descriptions, in this process too.
+    for index in (0, 1):
+        fd = mod._try_lock(pool / f"slot-{index}")
+        assert fd is not None, f"slot-{index} is still locked by the failed scan"
+        os.close(fd)
+    # A full pool filesystem while recording the owner frees the kept slots too.
+    (pool / "slot-2").chmod(0o600)
+
+    def full_disk(*_args):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(mod.os, "pwrite", full_disk)
+    with pytest.raises(OSError):
+        mod._scan(pool, 4, 2, "scanner")
+    monkeypatch.undo()
+    for index in range(4):
+        fd = mod._try_lock(pool / f"slot-{index}")
+        assert fd is not None, f"slot-{index} is still locked after a failed owner write"
+        os.close(fd)
 
 
 def _slots_module():

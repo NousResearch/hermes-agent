@@ -131,6 +131,10 @@ _DEFAULT_PAYLOADS = {
         "completed": True, "failed": False, "interrupted": False,
         "turn_exit_reason": "text_response(stop)", "model": "gpt-4", "platform": "cli",
     },
+    "on_steer_drained": {
+        "session_id": "test-session", "turn_id": "test-turn", "platform": "cli",
+        "text": "use the staging database", "stage": "after_tools",
+    },
     "on_session_finalize": {"session_id": "test-session"},
     "on_session_reset": {"session_id": "test-session"},
     "on_session_delete": {"session_id": "test-session", "reason": "delete", "profile": "default"},

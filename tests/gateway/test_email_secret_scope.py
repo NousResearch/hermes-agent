@@ -76,10 +76,10 @@ class TestEmailAdapterSecretScope(unittest.TestCase):
         self.assertEqual(adapter._smtp_host, "smtp.default.com")
 
     @patch.dict(os.environ, {
-        "EMAIL_ADDRESS": "alpha@test.invalid",
-        "EMAIL_PASSWORD": "default-pw",
-        "EMAIL_IMAP_HOST": "imap.default.com",
-        "EMAIL_SMTP_HOST": "smtp.default.com",
+        "EMAIL_ADDRESS": "",
+        "EMAIL_PASSWORD": "",
+        "EMAIL_IMAP_HOST": "",
+        "EMAIL_SMTP_HOST": "",
     }, clear=False)
     def test_check_email_requirements_uses_scope(self):
         """check_email_requirements must also honor the secret scope so that

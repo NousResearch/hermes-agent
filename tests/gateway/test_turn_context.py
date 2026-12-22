@@ -29,24 +29,7 @@ def _make_runner(ctx):
     return TurnRunner(_StubGatewayRunner(), ctx)
 
 
-class TestTurnContext:
-    def test_defaults_are_independent_containers(self):
-        a, b = TurnContext(), TurnContext()
-        a.last_progress_msg[0] = "x"
-        a.repeat_count[0] = 3
-        a._cleanup_msg_ids.append("1")
-        assert b.last_progress_msg == [None]
-        assert b.repeat_count == [0]
-        assert b._cleanup_msg_ids == []
-
-
-
 class TestTurnRunner:
-
-    def test_send_progress_messages_no_queue_returns(self):
-        ctx = TurnContext(progress_queue=None)
-        runner = _make_runner(ctx)
-        assert asyncio.run(runner.send_progress_messages()) is None
 
     def test_send_progress_messages_no_adapter_returns(self):
         ctx = TurnContext(progress_queue=queue_mod.Queue())

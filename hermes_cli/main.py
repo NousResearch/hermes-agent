@@ -1313,17 +1313,16 @@ def _start_chat_background_prefetch() -> None:
     foreground and competes for CPU on single-core devices). The skills sync
     is idempotent and hash-gated (~120-170ms of rglob/hashing) so it normally
     runs in a daemon thread — skill loading happens at agent init, long after.
-    The ONE exception is an unseeded ~/.hermes/skills: there the banner
-    prefetch races the sync and caches an empty index ("No skills installed"
-    on the very first launch), so the first run syncs in the foreground and
-    drops the banner's skills cache.
+    The ONE exception is an unseeded ~/.hermes/skills: there the first run
+    syncs in the foreground, so nothing lists skills ("No skills installed" on
+    the very first launch) before they exist, and drops the banner's skills cache.
     """
     if _termux_should_prefetch_update_check():
         try:
             from hermes_cli.banner import prefetch_banner_data, prefetch_update_check
 
             prefetch_update_check()
-            prefetch_banner_data()  # git banner state + skills index off-thread
+            prefetch_banner_data()  # the banner title's git facts, off-thread
         except Exception:
             pass
 
@@ -2313,13 +2312,13 @@ def cmd_dashboard(args):
     _attach_to_host_backend(args, _headless_backend)
     _route_named_profile_dashboard(args, _headless_backend, _ssh_owner_nonce, _token_file)
 
-    # Apply the final process/profile policy after dashboard routing, but before
-    # importing the web server or opening dashboard state. Applying it before a
-    # named-profile re-exec could leak that profile's higher limit into the
-    # machine/default dashboard, whose lower policy intentionally cannot undo it.
-    # This also covers Desktop SSH's isolated `serve` child, which does not route.
+    # Final process/profile policy: after dashboard routing (a named-profile re-exec could leak its higher
+    # limit into the machine dashboard, whose lower policy cannot undo it), before the web server import,
+    # dashboard state or any child. Covers Desktop SSH's isolated `serve` child, which does not route.
+    from gateway.systemd_scope import drop_inherited_oom_preference
     from hermes_cli.resource_limits import apply_nofile_soft_limit
 
+    drop_inherited_oom_preference()
     apply_nofile_soft_limit()
 
     _ssh_session_token = _read_ssh_session_token_file(_token_file) if _token_file else None

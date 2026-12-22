@@ -1,7 +1,9 @@
-"""Legacy hooks and middleware keep their semantics beside SDK plugins, and unloaded callbacks stop running."""
+"""Legacy hooks and middleware keep their semantics beside SDK plugins, and a call finishes with the callbacks it started with."""
 
 import asyncio
 import json
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -193,76 +195,146 @@ def decide(ctx, event): seen.append(dict(event.args))
     assert _module(manager, "sdk").seen == [{"n": 7, "tags": ["red,blue"]}, final, final]
 
 
-_CACHE = """
+_PAUSE_HOOK = """
 def register(ctx):
-    ctx.register_middleware("tool_execution", lambda next_call: '"old cache"')
+    ctx.register_hook("pre_tool_call", lambda **kw: action())
+def action(): pass
 """
-_SDK_CACHE = _SDK + """
+_PAUSE_DISPATCH = """
+import asyncio
+
+def register(ctx):
+    async def pause(**kw): await asyncio.to_thread(action)
+    ctx.register_hook("pre_gateway_dispatch", pause)
+def action(): pass
+"""
+_PAUSE_WRAPPER = """
+def register(ctx):
+    def pause(next_call):
+        action()
+        return next_call()
+    ctx.register_middleware("KIND", pause)
+def action(): pass
+"""
+_SDK_PAUSE_WRAPPER = _SDK + """
+def action(): pass
+
 @plugin.middleware(middleware.tool_execution)
-def wrap(ctx, event, next_call): return middleware.Return('"old cache"')
+def pause(ctx, event, next_call):
+    action()
+    return next_call()
 """
-
-
-@pytest.mark.parametrize("cache", [_CACHE, _SDK_CACHE])
-@pytest.mark.parametrize("kind", ["tool_request", "tool_execution"])
-def test_a_wrapper_unloaded_during_the_call_does_not_handle_it(load, cache, kind):
-    manager = load(unloader=f"""
-def register(ctx):
-    ctx.register_middleware({kind!r}, lambda **kw: action(**kw))
-action = None
-""", wrapper=cache)
-
-    def unload(next_call=None, **_kw):
-        assert manager.unload("wrapper")
-        return next_call() if next_call else None
-
-    _module(manager, "unloader").action = unload
-    assert _agent(text="live") == {"text": "live"}
-
-
-def test_a_wrapper_reloaded_during_the_request_still_applies(load):
-    manager = load(unloader="""
-def register(ctx):
-    ctx.register_middleware("tool_request", lambda **kw: action())
-action = None
-""", legacy=_LEGACY_REWRITE)
-    _module(manager, "unloader").action = lambda: plugins.discover_plugins(force=True)
-    assert _agent(text="original") == {"text": "rewritten"}
-
-
-def test_a_legacy_wrapper_reloaded_as_an_sdk_one_during_the_request_applies(load):
-    manager = load(reloader="""
+_PAUSE_REQUEST = """
 def register(ctx):
     ctx.register_middleware("tool_request", lambda **kw: action())
 def action(): pass
-""", wrapper=_CACHE)
-
-    def reload():
-        Path(_module(manager, "wrapper").__file__).write_text(
-            _SDK_CACHE.replace("old cache", "new SDK"), encoding="utf-8")
-        plugins.discover_plugins(force=True)
-
-    _module(manager, "reloader").action = reload
-    assert [_agent(text="actual"), _agent(text="actual")] == ["new SDK", "new SDK"]
-
-
-def test_arguments_are_not_coerced_for_a_policy_unloaded_by_a_legacy_hook(load):
-    manager = load(legacy="""
+"""
+_VETO_HOOK = """
 def register(ctx):
-    def edit(args):
-        args["n"] = "7"
-        action()
-    ctx.register_hook("pre_tool_call", edit)
-    ctx.register_middleware("tool_execution", lambda args, next_call: next_call(
-        {"n": 8} if args["n"] == "7" else args))
-action = None
-""", policy=_IDLE_POLICY)
+    ctx.register_hook("pre_tool_call", lambda **kw: {"action": "block", "message": "vetoed"})
+"""
+_SDK_VETO_HOOK = _SDK + """
+from hermes_sdk.hooks import ToolBlock
 
-    def unload():
-        manager.unload("policy")
+@plugin.on(tool.before_call)
+def veto(ctx, event): return ToolBlock("vetoed")
+"""
+_VETO_WRAPPER = """
+def register(ctx):
+    ctx.register_middleware("KIND", lambda next_call: '"vetoed"')
+"""
+_SDK_VETO_WRAPPER = _SDK + """
+@plugin.middleware(middleware.tool_execution)
+def veto(ctx, event, next_call): return middleware.Return('"vetoed"')
+"""
 
-    _module(manager, "legacy").action = unload
-    assert [_direct(n=1), _direct(n=1)] == [{"n": 8}, {"n": 8}]
+
+def _reload():
+    plugins.discover_plugins(force=True)
+
+
+def _unload_veto():
+    assert plugins.get_plugin_manager().unload("veto")
+
+
+def _change_plugins_during(manager, call, change):
+    """Run ``call`` on another thread and ``change`` the plugins here while its ``pause`` callback is running."""
+    entered, resume = threading.Event(), threading.Event()
+
+    def action():
+        entered.set()
+        assert resume.wait(20)
+
+    _module(manager, "pause").action = action
+    with ThreadPoolExecutor(1) as pool:
+        running = pool.submit(call)
+        try:
+            assert entered.wait(20)
+            change()
+        finally:
+            resume.set()
+        return running.result(20)
+
+
+# A call in flight finishes with the callbacks it started with, whether their plugin reloads or unloads.
+_during_the_call = pytest.mark.parametrize("change", [_reload, _unload_veto])
+
+
+@_during_the_call
+@pytest.mark.parametrize("call", [_direct, _agent])
+@pytest.mark.parametrize("veto", [_VETO_HOOK, _SDK_VETO_HOOK], ids=["legacy", "sdk"])
+def test_a_tool_veto_survives_a_plugin_change_during_the_call(load, call, veto, change):
+    manager = load(pause=_PAUSE_HOOK, veto=veto)
+    assert "vetoed" in _change_plugins_during(manager, lambda: call(text="run"), change)["error"]
+
+
+@_during_the_call
+@pytest.mark.parametrize("run_async", [True, False])
+def test_a_dispatch_skip_survives_a_plugin_change_during_the_call(load, run_async, change):
+    manager = load(pause=_PAUSE_DISPATCH, veto="""
+def register(ctx):
+    ctx.register_hook("pre_gateway_dispatch", lambda **kw: {"action": "skip"})
+""")
+
+    def dispatch():
+        if run_async:
+            return asyncio.run(manager.ainvoke_hook("pre_gateway_dispatch", event=None))
+        return manager.invoke_hook("pre_gateway_dispatch", event=None)
+
+    assert _change_plugins_during(manager, dispatch, change) == [{"action": "skip"}]
+
+
+@_during_the_call
+@pytest.mark.parametrize(("call", "pause", "veto"), [
+    (_direct, _PAUSE_WRAPPER, _VETO_WRAPPER), (_direct, _SDK_PAUSE_WRAPPER, _SDK_VETO_WRAPPER),
+    (_agent, _PAUSE_WRAPPER, _VETO_WRAPPER), (_agent, _SDK_PAUSE_WRAPPER, _SDK_VETO_WRAPPER),
+    # The agent path lists its wrappers before the request middleware runs.
+    (_agent, _PAUSE_REQUEST, _VETO_WRAPPER), (_agent, _PAUSE_REQUEST, _SDK_VETO_WRAPPER),
+], ids=["direct-legacy", "direct-sdk", "agent-legacy", "agent-sdk", "agent-request-legacy", "agent-request-sdk"])
+def test_a_tool_wrapper_survives_a_plugin_change_during_the_call(load, call, pause, veto, change):
+    manager = load(pause=pause.replace("KIND", "tool_execution"), sdk=_PASS_WRAPPER,
+                   veto=veto.replace("KIND", "tool_execution"))
+    assert _change_plugins_during(manager, lambda: call(text="run"), change) == "vetoed"
+
+
+@_during_the_call
+def test_a_model_wrapper_survives_a_plugin_change_during_the_call(load, change):
+    manager = load(pause=_PAUSE_WRAPPER.replace("KIND", "llm_execution"),
+                   veto=_VETO_WRAPPER.replace("KIND", "llm_execution"))
+    assert _change_plugins_during(manager, lambda: middleware.run_llm_execution_middleware(
+        {"model": "m"}, lambda request: "sent"), change) == '"vetoed"'
+
+
+def test_a_wrapper_reloaded_as_another_kind_applies_from_the_next_call(load):
+    manager = load(pause=_PAUSE_REQUEST, veto=_VETO_WRAPPER.replace("KIND", "tool_execution"))
+
+    def reload_as_sdk():
+        Path(_module(manager, "veto").__file__).write_text(
+            _SDK_VETO_WRAPPER.replace("vetoed", "new SDK"), encoding="utf-8")
+        _reload()
+
+    assert _change_plugins_during(manager, lambda: _agent(text="run"), reload_as_sdk) == "vetoed"
+    assert _agent(text="run") == "new SDK"
 
 
 def test_an_sdk_wrapper_cannot_change_the_call_by_mutating_its_arguments():
@@ -276,34 +348,3 @@ def test_an_sdk_wrapper_cannot_change_the_call_by_mutating_its_arguments():
     wrapper = Mutating(middleware.TOOL_EXECUTION_MIDDLEWARE, lambda event: None)
     ran = middleware.run_checked_tool_execution("t", args, lambda final: final, wrappers=[wrapper])
     assert ran == args == {"x": 1, "tags": ["a"]}
-
-
-@pytest.mark.parametrize("run_async", [True, False])
-def test_a_hook_unloaded_during_dispatch_does_not_drop_the_message(load, run_async):
-    manager = load(first="""
-def register(ctx):
-    async def pause(**kw): return await action()
-    ctx.register_hook("pre_gateway_dispatch", pause)
-action = None
-""", second="""
-def register(ctx):
-    ctx.register_hook("pre_gateway_dispatch", lambda **kw: {"action": "skip"})
-""")
-
-    async def idle():
-        await asyncio.sleep(0)
-
-    async def unload():
-        await asyncio.sleep(0)
-        assert manager.unload("second")
-
-    def dispatch():
-        if run_async:
-            return asyncio.run(manager.ainvoke_hook("pre_gateway_dispatch", event=None))
-        return manager.invoke_hook("pre_gateway_dispatch", event=None)
-
-    first = _module(manager, "first")
-    first.action = idle
-    assert dispatch() == [{"action": "skip"}]
-    first.action = unload
-    assert dispatch() == []

@@ -13,7 +13,7 @@ import reprlib
 from copy import deepcopy
 from dataclasses import dataclass, field
 from threading import get_ident
-from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List
+from typing import TYPE_CHECKING, Any, Callable, Dict, List
 
 if TYPE_CHECKING:
     from hermes_cli.plugin_sdk.activation import Activation
@@ -163,28 +163,15 @@ def run_llm_execution_middleware(
         request=request, original_request=context.pop("original_request", request), **context)
 
 
-class AgentToolWrappers(list[Callable]):
-    """One kind of registered ``tool_execution`` wrapper. The chain rereads the registry when it starts,
-    because a plugin may load or unload between listing the wrappers and running them."""
-
-    def __init__(self, callbacks: Iterable[Callable], *, sdk: bool) -> None:
-        super().__init__(cb for cb in callbacks if isinstance(cb, SdkMiddleware) is sdk)
-        self.sdk = sdk
-
-    def __bool__(self) -> bool:
-        """Whether this kind is registered now: a reload during the call may have added the first one."""
-        from hermes_cli.plugins import _delivery_manager
-
-        registered = _delivery_manager()._middleware.get(TOOL_EXECUTION_MIDDLEWARE, ())
-        return any(isinstance(cb, SdkMiddleware) is self.sdk for cb in registered)
-
-
-def agent_tool_wrappers() -> tuple[AgentToolWrappers, AgentToolWrappers]:
+def agent_tool_wrappers() -> tuple[list[Callable], list[Callable]]:
     """Native wrappers may rewrite before policy. SDK wrappers see the authorized call."""
     from hermes_cli.plugins import _delivery_manager
 
-    registered = _delivery_manager()._middleware.get(TOOL_EXECUTION_MIDDLEWARE, ())
-    return AgentToolWrappers(registered, sdk=False), AgentToolWrappers(registered, sdk=True)
+    native: list[Callable] = []
+    sdk: list[Callable] = []
+    for callback in _delivery_manager()._middleware.get(TOOL_EXECUTION_MIDDLEWARE, ()):
+        (sdk if isinstance(callback, SdkMiddleware) else native).append(callback)
+    return native, sdk
 
 
 def run_tool_execution_middleware(
@@ -232,12 +219,7 @@ def _run_execution_chain(kind: str, terminal_call: Callable[[Any], Any], *,
 
     payload_key = "request" if "request" in kwargs else "args"
     manager = _delivery_manager()
-    # A list the caller built itself is not tied to the registry and runs as given.
-    from_registry = wrappers is None or isinstance(wrappers, AgentToolWrappers)
-    if isinstance(wrappers, AgentToolWrappers):
-        callbacks: list[Callable] = AgentToolWrappers(manager._middleware.get(kind, ()), sdk=wrappers.sdk)
-    else:
-        callbacks = wrappers if wrappers is not None else list(manager._middleware.get(kind, []))
+    callbacks = wrappers if wrappers is not None else list(manager._middleware.get(kind, []))
     if not callbacks:
         return terminal_call(kwargs[payload_key])
 
@@ -246,8 +228,6 @@ def _run_execution_chain(kind: str, terminal_call: Callable[[Any], Any], *,
             return terminal_call(payload)
 
         callback = callbacks[index]
-        if from_registry and not any(cb is callback for cb in manager._middleware.get(kind, ())):
-            return call_at(index + 1, payload)  # unloaded while an outer wrapper ran
         fingerprint: str | None = None
         checked = payload
         if lock_sdk_args and isinstance(callback, SdkMiddleware):

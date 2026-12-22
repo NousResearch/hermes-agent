@@ -1852,8 +1852,7 @@ class SessionAuthority:
             self.adopted.pop(ref.session_id, None)
             # An automation turn nobody waits on settles here, at the exit that fenced it (GW-10),
             # so the followers already queued run in this drain; a person's turn still pauses.
-            # A /discard can resolve the row first, and its wake only marks this still-running drain:
-            # pausing then would strand them, so the row is read again before the pause.
+            # A /discard can resolve the row first; its wake only marks this still-running drain.
             from gateway.session_unattended_unknown import unknown_refusal_cleared
             cleared, _ = await unknown_refusal_cleared(self, ref, False)
             if cleared:

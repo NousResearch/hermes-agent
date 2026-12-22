@@ -136,25 +136,50 @@ def _read_conversation(store: Any, session_id: str, *, include_row_ids: bool = F
         session_id, ConversationRequest(include_row_ids=include_row_ids))]
 
 
-def _adopted_head(adopted: list, verbatim_tail: Optional[list]) -> list:
+class RetainedTail(list):
+    """The exchanges ``/compress here N`` keeps verbatim, as ``compress_now`` hands them to ``_compress_context``.
+    ``adopted_parent`` is the explicit adoption state: ``None`` while the list holds the caller's copies, else the
+    session whose stored rows a rotation re-cut it from (``_adopted_head``). While the agent is still on that session
+    nothing was published, and the list, not the caller's tail, follows the head handed back."""
+    adopted_parent: Optional[str] = None
+
+
+_PAYLOAD_FIELDS = ("role", "content", "tool_call_id")
+
+
+def _adopted_head(adopted: list, verbatim_tail: Optional[list], parent_session_id: str) -> list:
     """The part of an adopted durable parent to summarize. ``/compress here N`` hands rotation only the head, so the
     parent always looks grown and also carries the kept exchanges: cut it at the earliest row naming a kept row by
     ``message_uid`` or an absorbed uid (a resume merge may sit on either side) and make everything from there, later
-    appends included, the tail. A tail the parent cannot name in full leaves it whole: a repeat beats a lost row.
-    The new tail rows keep their stored markers (they are the parent's rows), so an exit that publishes nothing hands
-    them back once, never beside the caller's copies."""
-    if not verbatim_tail:
+    appends included, the tail. Only when the parent holds every kept row whole: each of its identities stored, and
+    an unmerged row's payload unchanged. A merge naming a row never stored, an edit, or a row with no identity
+    leaves the parent whole (a repeat beats a lost row). Replay-only interrupted-tool notices are never stored, so
+    they neither block the cut nor survive it. The new tail rows keep their stored markers (they are the parent's
+    rows), so an exit that publishes nothing hands them back once, never beside the caller's copies."""
+    if not isinstance(verbatim_tail, RetainedTail) or not verbatim_tail:
         return adopted
+    from session_rules.recovery import is_projected_orphan
     from session_rules.turns import ABSORBED_MESSAGE_UIDS, message_uid_or_none, uid_list
 
     def _uids(row: dict) -> set:
         return {message_uid_or_none(row), *uid_list(row.get(ABSORBED_MESSAGE_UIDS))} - {None}
 
     at = {uid: i for i, row in reversed(list(enumerate(adopted))) for uid in _uids(row)}
-    held = [_uids(row) & at.keys() for row in verbatim_tail]
-    if not all(held) or not (cut := min(at[uid] for uids in held for uid in uids)):
+
+    def _stored_whole(row: dict) -> bool:
+        uids = _uids(row)
+        if not uids or not uids <= at.keys():
+            return False
+        if uid_list(row.get(ABSORBED_MESSAGE_UIDS)):  # a merge: its text is its stored parts joined
+            return True
+        own = adopted[at[message_uid_or_none(row)]]
+        return all(row.get(key) == own.get(key) for key in _PAYLOAD_FIELDS)
+
+    kept = [row for row in verbatim_tail if not is_projected_orphan(row)]
+    if not kept or not all(map(_stored_whole, kept)) or not (cut := min(at[u] for row in kept for u in _uids(row))):
         return adopted
     verbatim_tail[:] = copy.deepcopy(adopted[cut:])
+    verbatim_tail.adopted_parent = parent_session_id
     return adopted[:cut]
 
 

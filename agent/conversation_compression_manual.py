@@ -103,6 +103,7 @@ def compress_now(
     summary window exists."""
     from agent.context_compressor import _DB_PERSISTED_MARKER, _fresh_compaction_message_copy
     from agent.conversation_compression import finalize_context_engine_compression_notification
+    from agent.conversation_compression_store import RetainedTail
     from agent.manual_compression_feedback import summarize_manual_compression
     from hermes_cli.partial_compress import (
         rejoin_compressed_head_and_tail, split_history_for_partial_compress, summarize_compress_preview)
@@ -140,9 +141,8 @@ def compress_now(
                     absorbed.append(dropped)
                 row["_absorbed_row_ids"] = absorbed
         tail_rows.append(row)
+    tail_rows = RetainedTail(tail_rows)
     try:
-        original_first = tail_rows[0] if tail_rows else None
-        session_before = agent.session_id if tail_rows else None
         compressed, _ = agent._compress_context(
             head, system_message, approx_tokens=before_tokens, focus_topic=request.focus_topic, force=trigger is None,
             defer_context_engine_notification=True, **({"trigger": trigger} if trigger else {}),
@@ -163,7 +163,7 @@ def compress_now(
     # A no-op or a rolled-back commit leaves them unstamped, and the tail is then only in the caller's dicts.
     if tail and not all(row.get(_DB_PERSISTED_MARKER) is True for row in tail_rows):
         compressed = rejoin_compressed_head_and_tail(compressed, tail)
-    elif tail_rows and tail_rows[0] is not original_first and agent.session_id == session_before:
+    elif tail_rows.adopted_parent is not None and agent.session_id == tail_rows.adopted_parent:
         # A rotation that adopted the grown parent re-cut the tail from its stored rows (late appends included) and
         # then published nothing: those rows, not the caller's, follow the head it handed back.
         compressed = rejoin_compressed_head_and_tail(compressed, tail_rows)

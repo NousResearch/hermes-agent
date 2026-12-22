@@ -3649,7 +3649,7 @@ def _run_summary_phase(
         if not in_place:
             _adopted_parent = _adopt_grown_durable_parent(agent, lease, messages)
             if _adopted_parent is not None:
-                messages = _adopted_head(_adopted_parent, verbatim_tail)  # ``here N``: the kept tail is not head
+                messages = _adopted_head(_adopted_parent, verbatim_tail, lease.sid)  # ``here N``: the kept tail is not head
                 pre_msg_count = len(messages)
                 # Estimate was for the stale snapshot; force re-derivation from adopted rows.
                 approx_tokens = 0

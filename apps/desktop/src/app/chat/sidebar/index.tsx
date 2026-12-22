@@ -186,7 +186,7 @@ import { CONTEXT_SPLIT_KIT, SplitSubmenu } from './split-submenu'
 import { useEnteredProjectSessions } from './use-entered-project-sessions'
 import { useServerSessionSearch } from './use-server-session-search'
 import { mergeWithProjectShelf, useClassicMessagingFilter } from './use-sidebar-messaging'
-import { isWorkflowSession, recentsSpace } from './workflow-sessions'
+import { isWorkflowSession, recentsSpace, splitUnpinnedSessions } from './workflow-sessions'
 
 export { searchResultToSession, stripFtsMarkers } from './search-result-to-session'
 
@@ -660,13 +660,8 @@ export function ChatSidebar({
     [filterRows, sortedSessions, trimmedQuery, serverMatches, sessionByAnyId, searchPending]
   )
 
-  const unpinnedAgentSessions = useMemo(
-    () => sortedSessions.filter(s => !isWorkflowSession(s) && !isPinnedSession(s)),
-    [sortedSessions, isPinnedSession]
-  )
-
-  const workflowChats = useMemo(
-    () => sortedSessions.filter(session => isWorkflowSession(session) && !isPinnedSession(session)),
+  const { unpinnedAgentSessions, workflowChats } = useMemo(
+    () => splitUnpinnedSessions(sortedSessions, isPinnedSession),
     [sortedSessions, isPinnedSession]
   )
 

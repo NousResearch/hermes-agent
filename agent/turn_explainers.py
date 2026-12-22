@@ -147,6 +147,7 @@ class TurnExplainersMixin:
         targets = _extract_file_mutation_targets(tool_name, args)
         if not targets:
             return
+        self._turn_file_mutation_attempts = getattr(self, "_turn_file_mutation_attempts", 0) + 1
         landed = file_mutation_result_landed(tool_name, result)
         if landed:
             landed_paths = _extract_landed_file_mutation_paths(tool_name, args, result)

@@ -98,6 +98,7 @@ def _bare_agent() -> AIAgent:
     agent = object.__new__(AIAgent)
     agent._turn_failed_file_mutations = {}
     agent._turn_file_mutation_paths = set()
+    agent._turn_file_mutation_attempts = 0
     return agent
 
 class TestRecordFileMutationResult:
@@ -249,6 +250,64 @@ class TestRecordFileMutationResult:
         os.utime(changed, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000_000))
         still_failed = agent._file_mutations_still_failed(agent._turn_failed_file_mutations)
         assert list(still_failed) == [str(untouched)]
+
+    def test_mutating_attempts_count_success_and_failure(self):
+        """A turn's verifier gate counts every mutating dispatch, including a successful
+        write; non-mutating and target-less calls do not count."""
+        agent = _bare_agent()
+        agent._record_file_mutation_result(
+            "read_file", {"path": "/tmp/a.md"}, "{}", is_error=False,
+        )
+        agent._record_file_mutation_result(
+            "patch", {"mode": "replace"}, "{}", is_error=True,
+        )
+        assert agent._turn_file_mutation_attempts == 0
+        agent._record_file_mutation_result(
+            "patch", {"mode": "replace", "path": "/tmp/a.md", "old_string": "x", "new_string": "y"},
+            json.dumps({"error": "Could not find old_string"}), is_error=True,
+        )
+        agent._record_file_mutation_result(
+            "write_file", {"path": "/tmp/b.md", "content": "hello"},
+            json.dumps({"bytes_written": 5, "files_modified": ["/tmp/b.md"]}), is_error=False,
+        )
+        assert agent._turn_file_mutation_attempts == 2
+
+
+class TestAppendFooterGate:
+    def _footer(self, agent, text="I edited it."):
+        import logging
+        from agent.turn_finalizer import _append_file_mutation_footer
+        return _append_file_mutation_footer(agent, text, logging.getLogger("test"))
+
+    def test_no_footer_when_no_mutation_attempt_this_turn(self):
+        """A leftover failure dict with zero mutating calls in this turn must not render the
+        advisory on an unrelated reply (#155880)."""
+        agent = _bare_agent()
+        agent._turn_failed_file_mutations = {
+            "/tmp/a.md": {"tool": "patch", "error_preview": "Could not find old_string"},
+        }
+        agent._file_mutation_verifier_enabled = lambda: True
+        assert self._footer(agent) == "I edited it."
+
+    def test_no_footer_when_attempt_counter_absent(self):
+        agent = _bare_agent()
+        agent._turn_failed_file_mutations = {
+            "/tmp/a.md": {"tool": "patch", "error_preview": "Could not find old_string"},
+        }
+        del agent._turn_file_mutation_attempts
+        agent._file_mutation_verifier_enabled = lambda: True
+        assert self._footer(agent) == "I edited it."
+
+    def test_footer_rendered_after_a_failed_attempt_this_turn(self):
+        agent = _bare_agent()
+        agent._record_file_mutation_result(
+            "patch", {"mode": "replace", "path": "/tmp/a.md", "old_string": "x", "new_string": "y"},
+            json.dumps({"error": "Could not find old_string"}), is_error=True,
+        )
+        agent._file_mutation_verifier_enabled = lambda: True
+        out = self._footer(agent)
+        assert "/tmp/a.md" in out
+        assert "Could not find old_string" in out
 
 # ---------------------------------------------------------------------------
 # _format_file_mutation_failure_footer

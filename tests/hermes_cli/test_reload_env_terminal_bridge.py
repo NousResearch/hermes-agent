@@ -140,6 +140,13 @@ for step in sys.argv[2:]:
         set_hermes_home_override(arg)
     elif verb == "gateway_import":  # `hermes gateway run`, `cli.py --gateway`, or a CLI's first chat turn
         from gateway import run  # noqa: F401
+    elif verb == "reload_env":  # /reload
+        from hermes_cli.config import reload_env
+        reload_env()
+    elif verb == "foreign":  # another profile's child env (web_server_chat._resolve_chat_argv)
+        from hermes_cli.config import apply_terminal_config_to_env
+        child = apply_terminal_config_to_env(env={}, config={"terminal": {"backend": arg, "cwd": "/" + arg}}, override=True)
+        print("FOREIGN=" + child.get("TERMINAL_CWD", ""))
 print("TERMINAL_CWD=" + os.environ.get("TERMINAL_CWD", ""))
 """
 
@@ -150,6 +157,8 @@ print("TERMINAL_CWD=" + os.environ.get("TERMINAL_CWD", ""))
     "backend-switch-drops-the-claim",  # the new backend gets its own configured folder
     "cli-gateway-local-launch-dir",  # `cli.py --gateway`: the import bridges terminal.cwd over the launch dir
     "routed-first-import-bridges-the-launch-home",  # multiplexed lazy import inside a routed turn
+    "foreign-profile-envs-keep-their-folder-and-the-claim-survives",  # serve spawning other profiles' chats
+    "reload-env-keeps-the-claim-over-a-dotenv-line",  # /reload under a claim
 ])
 def test_whose_folder_wins_across_launch_reload_and_gateway_import(tmp_path, case):
     """Real processes, real import order. A claimed session folder wins over every later bridge and .env load
@@ -170,6 +179,9 @@ def test_whose_folder_wins_across_launch_reload_and_gateway_import(tmp_path, cas
                                            "/workspace/project"),
         "cli-gateway-local-launch-dir": (["launch", "cli_config", "gateway_import"], home / "cfg"),
         "routed-first-import-bridges-the-launch-home": ([f"route={routed}", "gateway_import"], home / "cfg"),
+        "foreign-profile-envs-keep-their-folder-and-the-claim-survives": (
+            ["launch", f"claim={wt}", "foreign=local", "foreign=docker", "reload"], wt),
+        "reload-env-keeps-the-claim-over-a-dotenv-line": (["launch", f"claim={wt}", "reload_env"], wt),
     }[case]
     env = {k: v for k, v in os.environ.items() if not k.startswith(("TERMINAL_", "HERMES_"))}
     env.update(HERMES_HOME=str(home), HOME=str(tmp_path))
@@ -177,7 +189,10 @@ def test_whose_folder_wins_across_launch_reload_and_gateway_import(tmp_path, cas
     result = subprocess.run([sys.executable, "-c", _PROCESS_SCRIPT, root, *steps], cwd=launch_dir, env=env,
                             capture_output=True, text=True, timeout=120, check=False)
     assert result.returncode == 0, result.stderr
-    assert result.stdout.strip().splitlines()[-1] == f"TERMINAL_CWD={expected}"
+    lines = result.stdout.strip().splitlines()
+    assert [line for line in lines if line.startswith("FOREIGN=")] == (
+        ["FOREIGN=/local", "FOREIGN=/docker"] if "foreign" in case else [])
+    assert lines[-1] == f"TERMINAL_CWD={expected}"
 
 
 def test_reload_env_under_a_routed_home_does_not_bridge_that_profile_into_process_env(tmp_path):

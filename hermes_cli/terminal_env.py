@@ -227,10 +227,12 @@ def claim_session_cwd(path: str) -> None:
         _SESSION_CWD_CLAIM = (path, os.environ.get("TERMINAL_ENV") or "local")
 
 
-def reapply_session_cwd_claim(target: MutableMapping[str, str]) -> None:
-    """Put the claimed folder back into *target* while its backend is the claim's; a switch drops the claim."""
+def reapply_session_cwd_claim(target: MutableMapping[str, str], *, staged_process_env: bool = False) -> None:
+    """Put the claimed folder back into *target* while its backend is the claim's; a switch drops the claim.
+    Only this process's own environment: ``os.environ``, or (*staged_process_env*) a copy about to be published
+    into it (``reload_env``). Any other mapping, e.g. another profile's child env, is left as main leaves it."""
     global _SESSION_CWD_CLAIM
-    if _SESSION_CWD_CLAIM is None:
+    if _SESSION_CWD_CLAIM is None or (target is not os.environ and not staged_process_env):
         return
     path, backend = _SESSION_CWD_CLAIM
     if (target.get("TERMINAL_ENV") or "local") != backend:

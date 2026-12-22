@@ -1033,6 +1033,18 @@ def resolve_auto_load_skills(user_config: dict | None = None) -> list[str]:
     return list(dict.fromkeys(names))
 
 
+def warm_auto_load_lookup() -> None:
+    """Gateway boot: parse the skill names an auto-load lookup compares, for the launch profile. Fills only the
+    content-digest memo (``skills_tool._memo_parse``): the lookup still reads every file, so an edit shows up on
+    the next chat. Loads no skill and records no use."""
+    if not can_read_skills() or not resolve_auto_load_skills():
+        return
+    from agent.skill_utils import iter_skill_index_files
+    from tools.skills_tool import _declared_skill_name, _skills_dir
+    for skill_md in iter_skill_index_files(_skills_dir(), "SKILL.md"):
+        _declared_skill_name(skill_md)
+
+
 def build_auto_load_prompt(
     task_id: str | None = None, user_config: dict | None = None, home_override: Path | None = None,
 ) -> tuple[str, list[str], list[str]]:

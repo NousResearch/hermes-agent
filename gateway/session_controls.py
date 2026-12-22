@@ -802,6 +802,7 @@ class AuthorityConnection:
         await self.authority.resolve(self.actor, ref)
         return await snapshot_info(self.authority, ref)
 
+    @answers_client
     async def list_sessions(self, ref, params):
         if 'session:read' not in self.actor.capabilities:
             raise AuthorityRefusal('permission_denied')
@@ -817,7 +818,7 @@ class AuthorityConnection:
         from gateway.session_listing import check_page_params, stored_picker_sessions
         check_page_params(params)
         if params.get('scope') == 'stored':
-            return await asyncio.to_thread(stored_picker_sessions, self.authority, self.actor,
+            return await to_thread(stored_picker_sessions, self.authority, self.actor,
                 limit=limit, include_hidden=params.get('include_hidden', False), workspace=workspace, picker=picker,
                 query=params.get('query'), cursor=params.get('cursor'))
         if 'title' in params:

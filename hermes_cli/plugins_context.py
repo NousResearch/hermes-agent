@@ -149,30 +149,50 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         require_declared_env(self.manifest, name)
         return get_secret(name)
 
-    def set_declared_secret(self, name: str, value: str) -> None:
-        """Save a ``requires_env`` value to this plugin's profile ``.env``. Refuses any other name,
-        reserved Hermes/runtime env vars, credentials core or another platform or provider plugin
-        reads, and names the administrator pins (``ValueError``)."""
-        from hermes_cli.config import require_env_writable, save_env_value
+    def _require_own_secret(self, name: str, action: str) -> None:
+        """Refuse a ``.env`` change to any name but a declared one this plugin alone owns (``ValueError``).
+        Call it in the owner's home scope."""
+        from hermes_cli.config import require_env_writable
         from hermes_cli.config_env_routing import is_env_owned_elsewhere
+
+        if not isinstance(name, str) or name.strip().upper() in _BLOCKED_SECRET_ENV_VARS:
+            raise ValueError(f"{self.plugin_id}: {name!r} is a reserved Hermes/runtime environment variable")
+        declared = (*self.manifest.requires_env, *self.manifest.optional_env)
+        if not any(name == (v.get("name") if isinstance(v, dict) else v) for v in declared):
+            raise ValueError(f"{self.plugin_id}: only names in requires_env or optional_env can be changed; "
+                             f"{name!r} is not one")
+        # Upper-cased: Windows environment names ignore case.
+        if is_env_owned_elsewhere(name.strip().upper(), Path(self.manifest.path) if self.manifest.path else None):
+            raise ValueError(f"{self.plugin_id}: {name!r} is a Hermes provider or platform credential; "
+                             "change it with `hermes setup` or `hermes config set`")
+        require_env_writable(name, action)
+
+    def set_declared_secret(self, name: str, value: str) -> None:
+        """Save a ``requires_env`` or ``optional_env`` value to this plugin's profile ``.env``. Refuses any
+        other name, reserved Hermes/runtime env vars, credentials core or another platform or provider plugin
+        reads, and names the administrator pins (``ValueError``)."""
+        from hermes_cli.config import save_env_value
         from hermes_cli.plugins_loader import _plugin_home_scope
 
         if not isinstance(value, str):
             raise TypeError("A secret value must be a string")
-        if not isinstance(name, str) or name.strip().upper() in _BLOCKED_SECRET_ENV_VARS:
-            raise ValueError(f"{self.plugin_id}: {name!r} is a reserved Hermes/runtime environment variable")
-        if not any(name == (v.get("name") if isinstance(v, dict) else v) for v in self.manifest.requires_env):
-            raise ValueError(f"{self.plugin_id}: only names in requires_env can be saved; {name!r} is not one")
         with _plugin_home_scope(self._manager.owner_home):
-            # Upper-cased: Windows environment names ignore case.
-            if is_env_owned_elsewhere(name.strip().upper(), Path(self.manifest.path) if self.manifest.path else None):
-                raise ValueError(f"{self.plugin_id}: {name!r} is a Hermes provider or platform credential; "
-                                 "set it with `hermes setup` or `hermes config set`")
-            require_env_writable(name, "set")
+            self._require_own_secret(name, "set")
             save_env_value(name, value)
 
+    def delete_declared_secret(self, name: str) -> None:
+        """Remove a declared value from this plugin's profile ``.env``, under the rules of
+        :meth:`set_declared_secret`. A name that is not set stays that way."""
+        from hermes_cli.config import remove_env_value
+        from hermes_cli.plugins_loader import _plugin_home_scope
+
+        with _plugin_home_scope(self._manager.owner_home):
+            self._require_own_secret(name, "remove")
+            remove_env_value(name)
+
     def get_config(self, key: str, default: Any = None) -> Any:
-        """Prefer per-entry settings, then entry config, then the plugin's original section."""
+        """Prefer per-entry settings, then entry config, then the plugin's original section, then the
+        top-level section its manifest declares as ``legacy_config_key``."""
         from hermes_cli.config_defaults import DEFAULT_CONFIG
 
         segments = self._segments(key)
@@ -183,14 +203,25 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
             if value is not _facade()._UNSET:
                 return value
         # Future mapping-valued ``plugins.*`` keys must stay in DEFAULT_CONFIG["plugins"] to stay fenced here.
-        if (self.plugin_id in DEFAULT_CONFIG["plugins"]
+        if not (self.plugin_id in DEFAULT_CONFIG["plugins"]
                 or self.plugin_id in {"entries", "enabled", "disabled"}
                 or self.plugin_id in _PLUGIN_CATEGORY_ROOTS):
-            return default
-        legacy = _facade()._nested_plugin_value(config, ("plugins", self.plugin_id), {})
-        if not isinstance(legacy, Mapping):
-            return default
-        return _facade()._nested_plugin_value(legacy, segments, default)
+            value = _facade()._nested_plugin_value(
+                config, ("plugins", self.plugin_id, *segments), _facade()._UNSET)
+            if value is not _facade()._UNSET:
+                return value
+        section = self._legacy_section()
+        return _facade()._nested_plugin_value(config, (section, *segments), default) if section else default
+
+    def _legacy_section(self) -> str:
+        """The manifest's ``legacy_config_key``, checked again: a manifest object need not come from the parser."""
+        from hermes_cli.plugins_manifest import legacy_config_key
+
+        try:
+            return legacy_config_key(self.manifest.legacy_config_key, self.plugin_id)
+        except ValueError as exc:
+            _facade().logger.warning("Plugin %s: %s; ignoring it", self.plugin_id, exc)
+            return ""
 
     def _owns_provider(self, kind: str, key: str) -> bool:
         """Whether this plugin holds the current active ``kind`` registration of ``key``."""
@@ -206,8 +237,9 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
             raise ValueError("Expected a public media setting: api, key_env or model")
         if not self._owns_provider(f"{family}_provider", name):
             raise ValueError("This plugin does not own the provider")
+        section = "stt" if family == "transcription" else family
         with _plugin_home_scope(self._manager.owner_home):
-            value = _facade()._nested_plugin_value(_facade().load_config_readonly(), (family, name, key), None)
+            value = _facade()._nested_plugin_value(_facade().load_config_readonly(), (section, name, key), None)
         return value if isinstance(value, str) else default
 
     def set_config(self, key: str, value: Any) -> None:

@@ -155,9 +155,23 @@ class HostSettings(Protocol):
     """Hermes' own choices in the serving profile, read-only, from a list Hermes keeps."""
 
     def get(self, key: str) -> HostSetting:
-        """`display.language` or `terminal.backend`, as config.yaml sets it or Hermes' default.
+        """One setting as config.yaml has it, or Hermes' default. `None` when unset or not a scalar.
 
-        Any other key raises `ValueError`.
+        - `display.language`
+        - `terminal`: `backend`, `cwd`, `home_mode`
+        - `browser`: `cloud_provider`, `engine`, `headed`, `command_timeout`, `inactivity_timeout`,
+          `allow_private_urls`, `auto_local_for_private_urls`, `use_real_profile`, `dialog_policy`,
+          `dialog_timeout_s`, `restrict_evaluate`, `allow_unsafe_evaluate`, `snapshot_threshold`
+        - `web`: `backend`, `search_backend`, `extract_backend`, `extract_char_limit`,
+          `keyless_fallback`, `keyless_rescue`, `cache_enabled`, `cache_ttl_minutes`
+        - `gateway`: `trust_env`, `max_inbound_media_bytes`
+        - `voice`: `silence_threshold`, `voice_chat_mode`
+        - `auxiliary.vision`: `provider`, `model`, `base_url` (without credentials), `timeout`,
+          `temperature`
+
+        A plugin also reads the keys named after itself: `terminal.<plugin>_*` (dashes become
+        underscores) and `browser.<plugin>.*`, except names that hold a credential. Any other
+        key raises `ValueError`.
         """
         ...
 
@@ -222,13 +236,18 @@ class SecretsReader(Protocol):
 
 
 class SecretsService(SecretsReader, Protocol):
-    """Declared secrets of the active profile, readable and, for `requires_env` names, writable."""
+    """Declared secrets of the active profile, readable and writable."""
 
     def set(self, name: str, value: str) -> None:
-        """Save a `requires_env` value to the active profile's environment file.
+        """Save a `requires_env` or `optional_env` value to the active profile's environment file.
 
-        Raises `ValueError` for any other name and for a name the administrator pins.
+        Raises `ValueError` for any other name, a credential Hermes or another plugin reads, and a
+        name the administrator pins.
         """
+        ...
+
+    def delete(self, name: str) -> None:
+        """Remove a declared value from that file, under the same rules. Unset names are ignored."""
         ...
 
 
@@ -779,9 +798,18 @@ class BackendInfo:
 class Backends(Protocol):
     """The backend families' selection, and the settings of the plugin's own backends.
 
-    The family is `delegation` (`delegation.backend`); another family raises `ValueError`. Every
-    write goes to the active profile's config.yaml in one locked transaction and raises
-    `PermissionError` on a package-manager-managed install.
+    Each family keeps its selection and each backend's own settings in config.yaml:
+
+    - `delegation`: `delegation.backend` and `delegation.backends.<name>`
+    - `tts`: `tts.provider` and `tts.<name>`
+    - `transcription`: `stt.provider` and `stt.<name>`
+    - `web`: `web.backend` and `web.<name>`
+    - `browser`: `browser.cloud_provider` and `browser.<name>`
+
+    `list` and `section` answer for `delegation` only; an unsupported family raises `ValueError`.
+    Every write goes to the active profile's config.yaml in one locked transaction and raises
+    `PermissionError` on a package-manager-managed install. Outside `delegation`, changing a value
+    the administrator pins raises it too.
     """
 
     def list(self, family: str) -> tuple[BackendInfo, ...]:
@@ -790,7 +818,8 @@ class Backends(Protocol):
         ...
 
     def selected(self, family: str) -> str:
-        """The family's saved choice (Hermes' default when unset)."""
+        """The family's saved choice. Unset is `default` for `delegation` and empty for the others,
+        where Hermes picks one itself."""
         ...
 
     def select(self, family: str, name: str, *, now: "CommandContext | None" = None) -> None:
@@ -800,6 +829,11 @@ class Backends(Protocol):
         `now` (the command being run) rebuilds that conversation's tools at its next turn instead
         (one prompt-cache break; never a fork's or a subagent's). Raises `ValueError` for a backend
         that cannot run, before anything is written, and when `now` names no conversation.
+
+        Outside `delegation`, *name* must be a provider this plugin registered (a web provider's
+        keyless tier counts as able to run), `now` raises `ValueError`, and a call during a
+        model's turn or tool call raises `PermissionError`: only the user's own command, CLI,
+        dashboard or setup action may change the choice.
         """
         ...
 
@@ -807,15 +841,25 @@ class Backends(Protocol):
         """Public routing defaults and only the settings of backends this plugin owns."""
         ...
 
-    def config(self, name: str) -> Mapping[str, Json]:
-        """The settings block of backend *name*, one this plugin registered (a delegation backend's
-        is `delegation.backends.<name>`), as config.yaml has it now; empty when unset."""
+    def config(self, name: str, *, family: str = "delegation") -> Mapping[str, Json]:
+        """The settings block of backend *name*, one this plugin registered, as config.yaml has it
+        now; empty when unset."""
         ...
 
-    def update_config(self, name: str, change: Callable[[dict[str, Json]], None]) -> None:
+    def update_config(
+        self,
+        name: str,
+        change: Callable[[dict[str, Json]], None],
+        *,
+        family: str = "delegation",
+        select: bool = False,
+    ) -> None:
         """Read-modify-write that block: *change* edits a copy in place and the result is saved in
         one transaction. When config.yaml changes in between, *change* runs again on the new
-        block. A backend this plugin did not register raises `ValueError`."""
+        block. A backend this plugin did not register raises `ValueError`.
+
+        `select=True` also makes *name* the family's choice in that transaction, under the rules
+        of `select`."""
         ...
 
 

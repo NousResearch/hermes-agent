@@ -23,9 +23,9 @@ def trap_config(tmp_path: Path) -> Path:
     p = tmp_path / "config.yaml"
     p.write_text(
         "# Hermes config (sample)\n"
-        "principal:\n"
+        "model:\n"
         "  provider: xai             # the main model\n"
-        "  model: grok-4-1-fast-non-reasoning  # retiring May 15\n"
+        "  default: grok-4-1-fast-non-reasoning  # retiring May 15\n"
         "  temperature: 0.5\n"
         "auxiliary:\n"
         "  vision:\n"
@@ -49,9 +49,9 @@ def trap_config(tmp_path: Path) -> Path:
 def clean_config(tmp_path: Path) -> Path:
     p = tmp_path / "config.yaml"
     p.write_text(
-        "principal:\n"
+        "model:\n"
         "  provider: xai\n"
-        "  model: grok-4.3\n",
+        "  default: grok-4.3\n",
         encoding="utf-8",
     )
     return p
@@ -89,7 +89,7 @@ class TestNoOpPaths:
         with pytest.raises(FileNotFoundError):
             apply_migration(tmp_path / "absent.yaml", issues=[
                 RetirementIssue(
-                    config_path="principal.model",
+                    config_path="model.default",
                     current_model="grok-3",
                     replacement="grok-4.3",
                 )
@@ -101,16 +101,25 @@ class TestNoOpPaths:
 # ---------------------------------------------------------------------------
 
 class TestApplyReplacement:
-    def test_replaces_principal_model(self, trap_config: Path):
-        issues = find_retired_xai_refs(_parse(trap_config))
-        result = apply_migration(trap_config, issues)
-        assert result.config_changed is True
-        cfg = _parse(trap_config)
-        assert cfg["principal"]["model"] == "grok-4.3"
+    @pytest.mark.parametrize("raw, expected", [
+        ("model:\n  provider: openrouter\n  default: x-ai/grok-4-fast-non-reasoning\n",
+         "x-ai/grok-4.3"),
+        ("model: xai/grok-3\n", "xai/grok-4.3"),
+    ])
+    def test_main_model_migrates_to_what_runtime_resolves(self, tmp_path: Path, raw, expected):
+        """The rewritten main model is what the resolver reads (provider prefix kept), and a
+        non-reasoning variant's effort lands where main-model reasoning is read."""
+        from hermes_constants import resolve_reasoning_config
 
-
-
-
+        path = tmp_path / "config.yaml"
+        path.write_text(raw, encoding="utf-8")
+        apply_migration(path, find_retired_xai_refs(_parse(path)), backup=False)
+        cfg = _parse(path)
+        main = cfg["model"]["default"] if isinstance(cfg["model"], dict) else cfg["model"]
+        assert main == expected
+        assert find_retired_xai_refs(cfg) == []
+        if "non-reasoning" in raw:
+            assert resolve_reasoning_config(cfg) == {"enabled": False}
 
     def test_does_not_touch_unrelated_slots(self, trap_config: Path):
         issues = find_retired_xai_refs(_parse(trap_config))
@@ -119,8 +128,8 @@ class TestApplyReplacement:
         # auxiliary.compression was never xAI, must remain untouched
         assert cfg["auxiliary"]["compression"]["model"] == "gpt-4o-mini"
         assert cfg["auxiliary"]["compression"]["provider"] == "openai"
-        # principal.temperature must survive
-        assert cfg["principal"]["temperature"] == 0.5
+        # model.temperature must survive
+        assert cfg["model"]["temperature"] == 0.5
 
 
 # ---------------------------------------------------------------------------
@@ -135,7 +144,7 @@ class TestRoundTripPreservation:
         apply_migration(trap_config, issues)
         text = trap_config.read_text(encoding="utf-8")
         order = [
-            text.index("principal:"),
+            text.index("model:"),
             text.index("auxiliary:"),
             text.index("delegation:"),
             text.index("plugins:"),
@@ -255,9 +264,9 @@ class TestCrashDurability:
         real_dir.mkdir()
         real = real_dir / "hermes-config.yaml"
         real.write_text(
-            "principal:\n"
+            "model:\n"
             "  provider: xai\n"
-            "  model: grok-3\n",
+            "  default: grok-3\n",
             encoding="utf-8",
         )
         link = tmp_path / "config.yaml"

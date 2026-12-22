@@ -29,7 +29,7 @@ _RETIRED_MODELS: dict[str, dict[str, Optional[str]]] = {
 class RetirementIssue:
     """A reference to a retired xAI model found in a Hermes config."""
 
-    config_path: str            # e.g. "principal.model" or "auxiliary.vision.model"
+    config_path: str            # e.g. "model.default" or "auxiliary.vision.model"
     current_model: str          # exact value found in config (preserves casing/prefix)
     replacement: str
     reasoning_effort: Optional[str] = None  # set for non-reasoning variant migration
@@ -167,7 +167,11 @@ def apply_migration(
         current = issue.current_model.strip()
         prefix = current[: len(current) - len(_normalize(current))]
         parent[leaf] = prefix + issue.replacement
-        if issue.reasoning_effort:
+        if issue.reasoning_effort and issue.config_path.split(".")[0] == "model":
+            # The main model's effort is read from agent.reasoning_overrides, never model.*.
+            agent = doc.setdefault("agent", {})
+            agent.setdefault("reasoning_overrides", {})[parent[leaf]] = issue.reasoning_effort
+        elif issue.reasoning_effort:
             parent["reasoning_effort"] = issue.reasoning_effort
         resolved.append(issue)
     if not resolved:

@@ -25,10 +25,10 @@ _COLD_CACHE_MIN_RECLAIM_TOKENS = 16_000
 
 
 def _json_dict(text: Any) -> dict:
-    """Parse ``text`` as a JSON object; ``{}`` for empty, invalid, or non-object input."""
+    """Parse ``text`` as a JSON object; ``{}`` for empty, invalid, non-object, too-deep or oversized-integer input."""
     try:
         parsed = json.loads(text) if text else {}
-    except (json.JSONDecodeError, TypeError):
+    except (ValueError, TypeError, RecursionError):
         return {}
     return parsed if isinstance(parsed, dict) else {}
 

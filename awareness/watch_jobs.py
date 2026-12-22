@@ -118,12 +118,12 @@ def start_watching(account: WatchAccount) -> tuple[dict[str, Any], Optional[str]
         stop_watching(replaced, exact=True)  # the user chose the new connection under this name; the gone one stops
     from awareness.comeback import seed_last_seen
 
-    seed_last_seen()
     # Consent and its local jobs as one step under the lock every process of the profile takes: two
     # opt-ins at once (the same account or two) never both find a shared job missing and each create it,
     # and a stop's cleanup sees the watch and its jobs together or not at all. The Portal request
     # (``mirror_watch``) stays outside the lock; it saves its own intent under it.
     with watch_change_lock():
+        seed_last_seen()  # First use opens the profile databases; only one opt-in may initialize them.
         set_watching(account, True)
         cancel_withdrawal(account)  # watched again before the Portal confirmed the stop: the new choice wins
         job = ensure_watcher_job(account)

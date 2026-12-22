@@ -30,6 +30,24 @@ def test_concurrent_opt_ins_create_each_job_once(monkeypatch, keys):
     from cron import jobs
     from hermes_scope import carry
 
+    from awareness import queue
+
+    # Both opt-ins used to initialize the same fresh profile before either held the lock.
+    # Hold the first seed just before it writes, so any concurrent initializer also sees no seed.
+    seeds = []
+    both_seeding = threading.Barrier(2, timeout=2.0)
+    write = queue.write_state
+
+    def record_seed(key, value):
+        if key == queue.STATE_LAST_SEEN:
+            seeds.append(value)
+            try:
+                both_seeding.wait()
+            except threading.BrokenBarrierError:
+                pass  # the other opt-in waits outside the initialization step
+        return write(key, value)
+
+    monkeypatch.setattr(queue, "write_state", record_seed)
     real_create, tick = jobs.create_job, builtin_script("awareness-tick", "")
     both_creating, held = threading.Barrier(2, timeout=3.0), []
 
@@ -56,7 +74,10 @@ def test_concurrent_opt_ins_create_each_job_once(monkeypatch, keys):
         thread.start()
     for thread in threads:
         thread.join(timeout=60)
-    assert errors == [] and not any(thread.is_alive() for thread in threads)
+    if errors:
+        raise errors[0]
+    assert not any(thread.is_alive() for thread in threads)
+    assert len(seeds) == 1
     assert {runner: _copies(builtin_script(runner, "")) for runner in _SHARED} == dict.fromkeys(_SHARED, 1)
     assert {key: _copies(builtin_script("awareness-watch", key)) for key in keys} == dict.fromkeys(keys, 1)
 

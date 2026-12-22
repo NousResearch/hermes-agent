@@ -105,24 +105,68 @@ function ownName(node) {
 
 // The file's code tokens in order (comments, whitespace and JSDoc excluded), collected once:
 // a function's hash input is its slice of them, so a comment edit is not a code edit.
+// Uses forEachChild + one reused scanner for punctuation/keyword gaps instead of getChildren(),
+// avoiding SyntaxList and token-node allocation across the whole file.
+const gapScanner = ts.createScanner(ts.ScriptTarget.Latest, true)
 function fileTokens(sf) {
   const starts = []
   const texts = []
   const src = sf.text
-  const visit = n => {
-    if (n.kind >= K.FirstJSDocNode && n.kind <= K.LastJSDocNode) return
-    const children = n.getChildren(sf)
-    if (children.length === 0) {
-      const start = n.getStart(sf)
-      const raw = src.slice(start, n.end)
-      const text = ts.isJsxText(n) ? raw.replace(/\s+/g, ' ').trim() : raw
-      if (text) {
-        starts.push(start)
-        texts.push(text)
+  gapScanner.setText(src)
+  const scanGap = (pos, end) => {
+    if (pos >= end) return
+    gapScanner.resetTokenState(pos)
+    while (pos < end) {
+      const token = gapScanner.scan()
+      const tokenEnd = gapScanner.getTokenEnd()
+      if (tokenEnd <= end) {
+        const start = gapScanner.getTokenStart()
+        const raw = src.slice(start, tokenEnd)
+        if (raw) {
+          starts.push(start)
+          texts.push(raw)
+        }
       }
-      return
+      pos = tokenEnd
+      if (token === K.EndOfFileToken) break
     }
-    for (const child of children) visit(child)
+  }
+  const visit = n => {
+    let pos = n.pos
+    let any = false
+    if (n.kind >= K.FirstNode) {
+      ts.forEachChild(
+        n,
+        c => {
+          any = true
+          scanGap(pos, c.pos)
+          visit(c)
+          pos = c.end
+        },
+        list => {
+          any = true
+          scanGap(pos, list.pos)
+          pos = list.pos
+          for (const c of list) {
+            scanGap(pos, c.pos)
+            visit(c)
+            pos = c.end
+          }
+          scanGap(pos, list.end)
+          pos = list.end
+        }
+      )
+      const before = starts.length
+      scanGap(pos, n.end)
+      if (any || starts.length > before) return
+    }
+    const start = n.getStart(sf)
+    const raw = src.slice(start, n.end)
+    const text = ts.isJsxText(n) ? raw.replace(/\s+/g, ' ').trim() : raw
+    if (text) {
+      starts.push(start)
+      texts.push(text)
+    }
   }
   visit(sf)
   return { starts, texts }

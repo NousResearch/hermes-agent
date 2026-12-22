@@ -6,6 +6,7 @@ repo-specific remedy rather than restating the rule.
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from fnmatch import fnmatch
 
@@ -222,3 +223,15 @@ def in_scope(path: str) -> str | None:
     if path.endswith((".ts", ".tsx", ".mts", ".cts")):
         return None if _matches(path, TS_EXCLUDE) else "ts"
     return None
+
+
+def available_cpus() -> int:
+    """Usable CPU count respecting CPU affinity on Python 3.11+."""
+    if hasattr(os, "process_cpu_count"):
+        return os.process_cpu_count() or 1
+    if hasattr(os, "sched_getaffinity"):
+        try:
+            return len(os.sched_getaffinity(0)) or 1
+        except OSError:
+            pass
+    return os.cpu_count() or 1

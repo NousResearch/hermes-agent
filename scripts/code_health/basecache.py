@@ -17,7 +17,7 @@ import shutil
 import sys
 import tempfile
 from collections import Counter
-from collections.abc import Callable, Iterable
+from collections.abc import Iterable
 from pathlib import Path
 
 from scripts.code_health import gitio
@@ -166,18 +166,3 @@ def store_base(base_dir: Path | None, key: str, measured: dict[str, FileMeasure]
             except OSError:
                 break
     _prune(base_dir)
-
-
-def measure_base(repo: Path, base_sha: str, paths: list[str], key: str,
-                 measure: Callable[[list[str]], dict[str, FileMeasure]]) -> dict[str, FileMeasure]:
-    """``measure(paths)`` for the base side, measuring only the files not cached under ``key``."""
-    base_dir, found, missing = load_base(repo, base_sha, paths, key)
-    if base_dir is None:
-        return measure(paths)
-    if missing:
-        measured = measure(missing)
-        store_base(base_dir, key, measured)
-        found.update(measured)
-    else:
-        _prune(base_dir)
-    return {rel: found[rel] for rel in paths if rel in found}

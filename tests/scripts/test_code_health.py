@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import ast
+from difflib import SequenceMatcher
 import json
+import random
 import shutil
 import subprocess
 import sys
@@ -13,9 +15,14 @@ import pytest
 
 from scripts.code_health import basecache, gitio, replay, ruff_runner, ts_measure
 from scripts.code_health.cli import run
-from scripts.code_health.compare import compare, module_renames
+from scripts.code_health.compare import _matching_blocks_for_hits, compare, module_renames
 from scripts.code_health.config import RULES, rule_applies
-from scripts.code_health.measure import Measurer, _executable_lines, _scan_python_comments
+from scripts.code_health.measure import (
+    Measurer,
+    _base_applies,
+    _executable_lines,
+    _scan_python_comments,
+)
 from scripts.code_health.report import apply_allows
 from scripts.code_health.ruff_runner import resolve_ruff
 
@@ -334,7 +341,7 @@ def test_measure_pair_matches_serial_measure_and_active_rule_filter(tmp_path):
     head_paths = sorted({c.new for c in changes if c.new})
     head_rules = {r.id for r in RULES if any(rule_applies(r, p) for p in head_paths)}
 
-    s_base = measurer.measure_base(base, base_paths)
+    s_base = measurer._measure(base, base_paths, _base_applies(None))
     s_head = measurer.measure(head, head_paths)
     p_base, p_head = measurer.measure_pair(base, base_paths, head, head_paths, active_rules=head_rules)
 
@@ -362,8 +369,8 @@ def test_parallel_ruff_chunks_and_ts_shards_match_single_batch(tmp_path, monkeyp
         _commit(repo, {**ts_files, "package.json": json.dumps(manifest)})
         ts_paths = sorted(ts_files)
         single_ts = ts_measure.measure_ts(repo, repo, ts_paths)
-        monkeypatch.setattr(ts_measure, "_SHARD_MIN_FILES", 2)
-        monkeypatch.setattr(ts_measure, "_SHARD_TARGET_FILES", 1)
+        monkeypatch.setattr(ts_measure, "_SHARD_MIN_BYTES", 1)
+        monkeypatch.setattr(ts_measure, "_SHARD_TARGET_BYTES", 1)
         sharded_ts = ts_measure.measure_ts(repo, repo, ts_paths)
         assert sharded_ts == single_ts
 
@@ -453,3 +460,144 @@ def test_cli_basecache_reuses_complete_base_without_narrow_rule_poisoning(tmp_pa
     assert run(repo, base, head_prod, as_json=True) == 0
     assert json.loads(capsys.readouterr().out) == []
     assert pair_calls == []
+
+
+def test_kgram_matching_blocks_matches_difflib_sequence_matcher():
+    def expand(blocks):
+        return sorted((i + k, j + k) for i, j, size in blocks for k in range(size))
+
+    # Tricky repeated-line tie-breaking + randomized edits.
+    cases = [
+        (["C", "A"], ["A", "A"]),
+        (["", "pass", "", "pass", "x"], ["pass", "", "pass", ""]),
+    ]
+    rng = random.Random(42)
+    for _ in range(500):
+        old = [rng.choice(("a", "b", "c", "d", "", "pass")) for _ in range(rng.randrange(50))]
+        new = old[:]
+        for _ in range(rng.randrange(6)):
+            pos = rng.randrange(len(new) + 1)
+            new[pos : pos + rng.randrange(6)] = [
+                rng.choice(("a", "b", "c", "d", "", "pass")) for _ in range(rng.randrange(6))
+            ]
+        cases.append((old, new))
+
+    for old, new in cases:
+        ref = expand(SequenceMatcher(None, old, new, autojunk=False).get_matching_blocks())
+        assert expand(_matching_blocks_for_hits(old, new)) == ref
+        # Hit-range pruning must preserve kept/survived membership for every hit index.
+        if old and new:
+            old_hits = sorted({rng.randrange(len(old)) for _ in range(max(1, len(old) // 5))})
+            new_hits = sorted({rng.randrange(len(new)) for _ in range(max(1, len(new) // 5))})
+            pruned = _matching_blocks_for_hits(old, new, old_hits, new_hits)
+            ref_old = {i for i, _ in ref}
+            ref_new = {j for _, j in ref}
+            pruned_old = {i + k for i, _, s in pruned for k in range(s)}
+            pruned_new = {j + k for _, j, s in pruned for k in range(s)}
+            assert {h for h in old_hits if h in pruned_old} == {h for h in old_hits if h in ref_old}
+            assert {h for h in new_hits if h in pruned_new} == {h for h in new_hits if h in ref_new}
+
+
+def test_first_party_names_matches_full_tree_for_rev_and_worktree(tmp_path):
+    repo, _ = _repo(tmp_path)
+    rev = _commit(repo, {
+        "root_mod.py": "x = 1\n",
+        "pkg_a/__init__.py": "",
+        "pkg_a/sub/__init__.py": "",
+        "pkg_a/sub/leaf.py": "y = 2\n",
+        "no_init/mod.py": "z = 3\n",
+        "README.md": "hi\n",
+    })
+    for tree in (rev, None):
+        assert gitio.first_party_names(repo, tree) == frozenset({"root_mod", "pkg_a"})
+
+
+def test_ts_file_tokens_handles_jsx_regex_templates_and_jsdoc(tmp_path):
+    if shutil.which("node") is None:
+        pytest.skip("node not available")
+    repo, _ = _repo(tmp_path)
+    manifest = {"devDependencies": {"typescript": ts_measure.pinned_typescript(REPO)}}
+    base_tsx = (
+        "/** JSDoc comment */\n"
+        "export function View(x: string) {\n"
+        "  const re = /foo\\/bar/gi;\n"
+        "  const tpl = `a ${x} b`;\n"
+        "  if (re.test(tpl)) {}\n"
+        "  return <div>  hello   {x}  </div>;\n"
+        "}\n"
+    )
+    comment_edited = (
+        "/** Different JSDoc */\n"
+        "export function View(x: string) {\n"
+        "  // inline comment\n"
+        "  const re = /foo\\/bar/gi;\n"
+        "  const tpl = `a ${x} b`;\n"
+        "  if (re.test(tpl)) {}\n"
+        "  return <div>  hello   {x}  </div>;\n"
+        "}\n"
+    )
+    _commit(repo, {
+        "package.json": json.dumps(manifest),
+        "web/a.tsx": base_tsx,
+        "web/b.tsx": comment_edited,
+    })
+    out = ts_measure.measure_ts(repo, repo, ["web/a.tsx", "web/b.tsx"])
+    assert out["web/a.tsx"]["units"][0]["hash"] == out["web/b.tsx"]["units"][0]["hash"]
+
+
+@pytest.mark.platforms("linux")
+def test_fork_worker_death_fails_cleanly_without_hanging(tmp_path):
+    repo, _ = _repo(tmp_path)
+    script = (
+        f"import os, signal, subprocess, sys\n"
+        f"sys.path.insert(0, {str(REPO)!r})\n"
+        "from pathlib import Path\n"
+        "from scripts.code_health import measure\n"
+        f"repo = Path({str(repo)!r})\n"
+        "m = measure.Measurer(repo, [], known_env=set(), first_party=frozenset())\n"
+        "orig = measure._fork_py_worker\n"
+        "def dying_worker(idx):\n"
+        "    if idx == 0:\n"
+        "        os.kill(os.getpid(), signal.SIGKILL)\n"
+        "    return orig(idx)\n"
+        "measure._fork_py_worker = dying_worker\n"
+        "py_tasks = [(0, f'pkg/f{i}.py', f'def fn{i}(x): return x + {i}\\n', lambda r, p: True) for i in range(24)]\n"
+        "def ext(job):\n"
+        "    subprocess.run([sys.executable, '-c', 'import time; time.sleep(0.2)'], capture_output=True, check=True)\n"
+        "    return ('ruff', 0, {})\n"
+        "try:\n"
+        "    m._run_forked(py_tasks, [('ruff', 0, repo, [])], ext, {}, {})\n"
+        "    sys.exit(9)\n"
+        "except RuntimeError:\n"
+        "    print('CLEAN_RUNTIME_ERROR')\n"
+    )
+    proc = subprocess.run([sys.executable, "-c", script], cwd=repo, capture_output=True, text=True, timeout=15, check=False)
+    assert proc.returncode == 0 and proc.stdout.strip() == "CLEAN_RUNTIME_ERROR", proc.stdout + proc.stderr
+
+
+@pytest.mark.platforms("linux")
+def test_fork_worker_timeout_terminates_wedged_workers_promptly(tmp_path):
+    repo, _ = _repo(tmp_path)
+    script = (
+        f"import sys, time\n"
+        f"sys.path.insert(0, {str(REPO)!r})\n"
+        "from pathlib import Path\n"
+        "from scripts.code_health import measure\n"
+        f"repo = Path({str(repo)!r})\n"
+        "m = measure.Measurer(repo, [], known_env=set(), first_party=frozenset())\n"
+        "measure._FORK_TIMEOUT_S = 0.5\n"
+        "def slow_worker(idx):\n"
+        "    time.sleep(30)\n"
+        "measure._fork_py_worker = slow_worker\n"
+        "py_tasks = [(0, f'pkg/f{i}.py', f'def fn{i}(x): return x + {i}\\n', lambda r, p: True) for i in range(24)]\n"
+        "t0 = time.monotonic()\n"
+        "try:\n"
+        "    m._run_forked(py_tasks, [], lambda job: ('ruff', 0, {}), {}, {})\n"
+        "    sys.exit(9)\n"
+        "except RuntimeError as exc:\n"
+        "    dt = time.monotonic() - t0\n"
+        "    assert 'timed out' in str(exc) and dt < 5.0, (exc, dt)\n"
+        "    print('CLEAN_TIMEOUT')\n"
+    )
+    proc = subprocess.run([sys.executable, "-c", script], cwd=repo, capture_output=True, text=True, timeout=15, check=False)
+    assert proc.returncode == 0 and proc.stdout.strip() == "CLEAN_TIMEOUT", proc.stdout + proc.stderr

@@ -16,6 +16,7 @@ import pytest
 
 from agent import chat_completion_helpers as cch
 from agent.bedrock_adapter import build_converse_kwargs, call_converse
+from agent.tool_history_as_text import tool_history_for_request
 from agent.transports.bedrock import BedrockTransport
 
 ClientError = pytest.importorskip("botocore.exceptions").ClientError
@@ -136,7 +137,7 @@ def _run(route, client, kwargs=None, model=ADAPTIVE):
     with patch("agent.bedrock_adapter._get_bedrock_runtime_client", return_value=client):
         if route == "aux":
             call_converse("us-east-1", model, _history())
-            return build_converse_kwargs(model, _history())
+            return build_converse_kwargs(model, tool_history_for_request(_history(), False))  # tools-free aux: history as text
         kwargs = kwargs if kwargs is not None else _main_kwargs({"effort": "high"}, model=model)
         built = copy.deepcopy(_wire(kwargs))
         if route == "stream":
@@ -191,7 +192,7 @@ def test_iam_denied_stream_fallback_recovers_binding_once(retry_fails):
     agent = _StreamAgent()
     regions = []
 
-    def runtime(region):
+    def runtime(region, model=None):
         regions.append(region)
         return client
 

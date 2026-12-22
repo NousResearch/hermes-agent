@@ -55,7 +55,11 @@ def _rebound(before: dict[str, Any], after: dict[str, Any]) -> bool:
 
 
 class Delivery:
-    """One emission. All-native lists retain their existing first-result and merge rules."""
+    """One emission. All-native lists retain their existing first-result and merge rules.
+
+    It finishes with the callbacks it started with. During a plugin reload, a callback that is no longer
+    registered may belong to a plugin about to register again, so skipping it could bypass a veto.
+    """
 
     def __init__(
         self,
@@ -64,12 +68,8 @@ class Delivery:
         payload: dict[str, Any],
         *,
         held: bool = False,
-        registered: Callable[[], Iterable[Callable]] | None = None,
     ) -> None:
-        """``registered`` reads the live registrations: a callback its plugin has since removed is
-        skipped. Without it the given callbacks all run (a held turn keeps its set across a reload)."""
         self.name = name
-        self.registered = registered
         self.callbacks = tuple(callbacks)
         self.payload = payload
         self.results: list[Any] = []
@@ -78,15 +78,6 @@ class Delivery:
             self.field = None
 
     def calls(self) -> Iterator[tuple[Callable, dict[str, Any]]]:
-        # Checked just before each call: a plugin can unload while an earlier callback runs or is awaited.
-        for callback, payload in self._ordered():
-            if self._is_live(callback):
-                yield callback, payload
-
-    def _is_live(self, callback: Callable) -> bool:
-        return self.registered is None or any(cb is callback for cb in self.registered())
-
-    def _ordered(self) -> Iterator[tuple[Callable, dict[str, Any]]]:
         if self.field:
             for callback in self.callbacks:
                 if not isinstance(callback, SdkCallback):
@@ -133,7 +124,7 @@ class Delivery:
             self.results[:start] = [r for r in self.results[:start] if not _is_edit(r)]
         for answer in answers:
             self._apply_edit(answer)
-        decisions = [cb for cb in subscribers if cb.hook.phase == "decide" and self._is_live(cb)]
+        decisions = [cb for cb in subscribers if cb.hook.phase == "decide"]
         typed = self._typed()
         if (edited or decisions) and typed is not self.payload:
             self.results.append({"action": "modify", "args": typed["args"]})  # run what the policies judge

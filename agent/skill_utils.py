@@ -640,15 +640,13 @@ def _project_quarantine_key(skill_dir: Path) -> str:
 def scan_matches_manifest(root: Path, manifest: dict, read: dict, tier: Optional[int] = None) -> bool:
     """True when the scan read exactly the SKILL.md bytes *manifest* lists for *root*. Rows cached under a
     manifest must come from those bytes: a directory moved out (or in) after the manifest and restored
-    after the scan leaves the same manifest over rows that do not match it."""
-    real = os.path.realpath
-    want = {real(os.path.join(root, rel)): version[-1] for rel, version in manifest.items()
-            if os.path.basename(rel) == "SKILL.md"}
-    got = {real(path): digest for path, digest in read.items()}
-    unread = want.keys() - got.keys()
+    after the scan leaves the same manifest over rows that do not match it. Paths compare as listed, not
+    resolved: each link to a skill is its own index row."""
+    want = {str(root / rel): version[-1] for rel, version in manifest.items() if os.path.basename(rel) == "SKILL.md"}
+    unread = want.keys() - read.keys()
     if tier == TIER_PROJECT:  # quarantined project skills are listed but deliberately never read
         unread = {p for p in unread if not known_project_skill_quarantine(p)}
-    return not unread and got.keys() <= want.keys() and all(want[p] == d for p, d in got.items())
+    return not unread and all(want.get(p) == d for p, d in read.items())
 
 
 def known_project_skill_quarantine(skill_md) -> Optional[bool]:
@@ -952,9 +950,9 @@ def _bounded_skill_walk(root: str, budget: int, stopping):
         pending.extend(os.path.join(current, name) for name in reversed(dirs))
 
 
-def iter_skill_index_files(skills_dir: Path, filename: str, *, limit: int | None = None,
+def iter_skill_index_files(skills_dir: Path, *filenames: str, limit: int | None = None,
                            stopping: Callable[[], bool] | None = None):
-    """Walk skills_dir yielding sorted paths matching *filename*; prunes
+    """Walk skills_dir yielding sorted paths matching any of *filenames*; prunes
     EXCLUDED_SKILL_DIRS, support dirs of skill roots, and symlink/junction loops."""
     # Budget child directories too: a sparse tree may never hit the file limit.
     remaining = None if limit is None else 4 * limit
@@ -993,10 +991,9 @@ def iter_skill_index_files(skills_dir: Path, filename: str, *, limit: int | None
                 ancestors[child] = chain
             kept.append(d)
         dirs[:] = kept
-        if filename in files:
-            matches.append(os.path.join(root, filename))
-            if limit is not None and len(matches) >= limit:
-                break  # Only speculative callers may accept a partial index.
+        matches += [os.path.join(root, name) for name in filenames if name in files]
+        if limit is not None and len(matches) >= limit:
+            break  # Only speculative callers may accept a partial index.
     yield from map(Path, sorted(matches))
 
 

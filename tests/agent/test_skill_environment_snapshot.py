@@ -55,44 +55,92 @@ def test_edit_while_scanning_does_not_stamp_old_conditions_as_current(tmp_path, 
         pb.clear_skills_system_prompt_cache(clear_snapshot=True)
 
 
-@pytest.mark.parametrize("tier", ["local", "external", "project"])
-@pytest.mark.parametrize("present_at_manifest", [True, False])
-def test_skill_moved_during_scan_and_restored_is_not_cached(tmp_path, monkeypatch, tier, present_at_manifest):
-    """A skill directory moved out (or in) after the file versions were read and put back after the
-    build leaves the same versions as before. Neither cache may keep the index the scan saw."""
-    pb, skills, _ = _setup(tmp_path, monkeypatch, "kanban")
+def _roots(tier, tmp_path, skills):
+    """``(root, extra_roots)`` for a skill tier; only the local tier is the skills dir itself."""
     root = skills if tier == "local" else tmp_path / f"{tier}-skills"
+    return root, {"local": [], "external": [(skill_utils.TIER_EXTERNAL, root)],
+                  "project": [(skill_utils.TIER_PROJECT, root)]}[tier]
+
+
+@pytest.mark.parametrize("present_at_manifest", [True, False])
+@pytest.mark.parametrize("what, tier", [
+    *(("skill", tier) for tier in ("local", "external", "project")), ("root", "external"), ("root", "project"),
+    *(pytest.param("alias", tier, marks=pytest.mark.require_symlinks) for tier in ("local", "external", "project")),
+])
+def test_path_moved_during_scan_and_restored_is_not_cached(tmp_path, monkeypatch, tier, present_at_manifest, what):
+    """A skill directory, a whole root, or a second link to a listed skill, moved out (or in) after the
+    file versions were read and put back after the build, leaves the same versions as before. Neither
+    cache may keep the index the scan saw."""
+    pb, skills, _ = _setup(tmp_path, monkeypatch, "kanban")
+    root, roots = _roots(tier, tmp_path, skills)
     _write_skill(root, "moved-guide")
-    roots = {"local": [], "external": [(skill_utils.TIER_EXTERNAL, root)],
-             "project": [(skill_utils.TIER_PROJECT, root)]}[tier]
-    slot, parked = root / "devops" / "moved-guide", tmp_path / "parked"
+    skill = root / "devops" / "moved-guide"
+    slot, parked = {"skill": skill, "root": root, "alias": root / "other" / "alias"}[what], tmp_path / "parked"
+    if what == "alias":
+        slot.parent.mkdir()
+        slot.symlink_to(skill, target_is_directory=True)
 
     def move():
         src, dst = (slot, parked) if slot.exists() else (parked, slot)
         src.rename(dst)
 
+    def build():
+        return pb._build_skills_system_prompt_inner(skills, roots, None, None, None)
+
     if not present_at_manifest:
         move()
+    expected = build()
+    pb.clear_skills_system_prompt_cache(clear_snapshot=True)
     manifest, fired = pb._build_skills_manifest, []
 
     def move_after_manifest(path):
         result = manifest(path)
         if path == root and not fired:
-            fired.append(move())
+            fired.append(True)
+            move()
         return result
-
-    def build():
-        return "moved-guide: " in pb._build_skills_system_prompt_inner(skills, roots, None, None, None)
 
     try:
         monkeypatch.setattr(pb, "_build_skills_manifest", move_after_manifest)
-        build()
+        assert build() != expected
         assert fired
         move()  # restore the tree the versions describe
-        expected = present_at_manifest
-        assert build() is expected  # same process: LRU
+        assert build() == expected  # same process: LRU
         pb.clear_skills_system_prompt_cache()
-        assert build() is expected  # restart: disk snapshot
+        assert build() == expected  # restart: disk snapshot
+    finally:
+        pb.clear_skills_system_prompt_cache(clear_snapshot=True)
+
+
+@pytest.mark.require_symlinks
+@pytest.mark.parametrize("tier", ["local", "external", "project"])
+@pytest.mark.parametrize("link", ["dangling", "upward"])
+def test_unchanged_tree_with_an_odd_link_is_still_cached(tmp_path, monkeypatch, tier, link):
+    """A SKILL.md link whose target is gone, or a link to an enclosing directory that also holds
+    skills, is a steady state: the second build parses nothing."""
+    pb, skills, _ = _setup(tmp_path, monkeypatch, "kanban")
+    root, roots = _roots(tier, tmp_path, skills)
+    _write_skill(root, "guide")
+    if link == "dangling":
+        (root / "devops" / "gone").mkdir()
+        (root / "devops" / "gone" / "SKILL.md").symlink_to(tmp_path / "deleted" / "SKILL.md")
+    else:
+        _write_skill(tmp_path / "sibling", "outside-guide")
+        (root / "up").symlink_to(tmp_path, target_is_directory=True)
+    parse, parsed = pb._parse_skill_file, []
+    monkeypatch.setattr(pb, "_parse_skill_file", lambda path, *args: parsed.append(path) or parse(path, *args))
+
+    def build():
+        return pb._build_skills_system_prompt_inner(skills, roots, None, None, None)
+
+    try:
+        first = build()
+        assert parsed
+        parsed.clear()
+        assert build() == first and not parsed  # LRU
+        pb.clear_skills_system_prompt_cache()
+        assert build() == first
+        assert not [path for path in parsed if path.is_relative_to(skills)]  # disk snapshot
     finally:
         pb.clear_skills_system_prompt_cache(clear_snapshot=True)
 

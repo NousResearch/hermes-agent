@@ -1,6 +1,7 @@
 """A turn reports each retry episode once, with its final outcome: repaired, exhausted or stopped."""
 
 import threading
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -56,17 +57,35 @@ def test_invalid_tool_json_receipt_survives_counter_resets(agent, bad_rounds, re
 
 
 def test_cancelled_provider_wait_is_stopped_with_time_waited(agent):
-    turn_retry_receipt.reset(agent)
     agent._interrupt_requested = False
     threading.Timer(0.5, lambda: setattr(agent, "_interrupt_requested", True)).start()
-    with patch.object(agent, "_persist_session"):
+    with turn_retry_receipt.turn_scope(agent), patch.object(agent, "_persist_session"):
         out = interruptible_backoff_sleep(
             agent, 30.0, None, messages=[{"role": "user", "content": "hi"}], conversation_history=[],
             api_call_count=1, abort_message="stop", interrupt_text="Operation interrupted.",
             activity_label="error retry backoff",
         )
-    assert out["interrupted"] is True
-    turn_retry_receipt.export(agent, out)
+        assert out["interrupted"] is True
+        turn_retry_receipt.export(agent, out)
     (receipt,) = out["retry_receipts"]
     assert (receipt["cause"], receipt["resolution"], receipt["attempts"]) == ("provider_delay", "stopped", 1)
     assert 0.3 <= receipt["waited_s"] < 5
+
+
+def test_receipts_belong_to_the_agent_whose_turn_runs():
+    """Any agent shape books into its own turn (a SimpleNamespace takes no weakref); another agent,
+    or the same agent outside its turn, books nothing."""
+    turn_agent = SimpleNamespace(_emit_diagnostic_status=lambda _line: None)
+    other = SimpleNamespace(_emit_diagnostic_status=lambda _line: None)
+    with turn_retry_receipt.turn_scope(turn_agent):
+        turn_retry_receipt.note_attempt(turn_agent, "invalid_tool_name")
+        turn_retry_receipt.note_attempt(other, "invalid_tool_name")
+        assert turn_retry_receipt.resolve(other, "invalid_tool_name", turn_retry_receipt.REPAIRED) is None
+        result = {"completed": True}
+        turn_retry_receipt.export(turn_agent, result)
+    assert [(r["cause"], r["resolution"], r["attempts"]) for r in result["retry_receipts"]] == [
+        ("invalid_tool_name", "repaired", 1)]
+    turn_retry_receipt.note_attempt(turn_agent, "invalid_tool_name")
+    outside = {"completed": True}
+    turn_retry_receipt.export(turn_agent, outside)
+    assert "retry_receipts" not in outside

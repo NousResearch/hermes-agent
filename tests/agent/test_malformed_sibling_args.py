@@ -35,7 +35,8 @@ def _call(call_id, name, arguments):
 def _agent(retries=0):
     return SimpleNamespace(
         valid_tool_names={"read_file", "write_file"}, log_prefix="", _invalid_tool_retries=0,
-        _invalid_json_retries=retries, _uniquify_tool_call_ids=lambda calls, taken=(): None,
+        _invalid_json_retries=retries, _malformed_args_recoveries=0,
+        _uniquify_tool_call_ids=lambda calls, taken=(): None,
         _repair_tool_call=lambda name: None,
         _vprint=lambda *a, **k: None, _buffer_vprint=lambda *a, **k: None, _flush_status_buffer=lambda: None,
         _build_assistant_message=lambda message, finish_reason: {"role": "assistant", "content": ""},

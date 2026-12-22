@@ -25,7 +25,7 @@ def _agent():
     agent._base_url = ""
     agent.valid_tool_names = {"read_file"}
     agent.log_prefix = ""
-    agent._invalid_tool_retries = agent._invalid_json_retries = 0
+    agent._invalid_tool_retries = agent._invalid_json_retries = agent._malformed_args_recoveries = 0
     return agent
 
 

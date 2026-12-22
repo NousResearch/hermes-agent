@@ -1,6 +1,6 @@
 name: storm-fusion-research
 repo: https://github.com/bmtrnavsky/storm-fusion-research-pipeline
-sha: 45bed7b23b8f3cbf66e685b53cea0334bb7324c8
+sha: 69a93324c1b2b476aea686fe885c74b28ce44394
 description: "Human-gated perspective-panel research. One question, several seats, one judge, one human. Solo, native subagent panel, or per-seat MoA/Fusion fanout via the storm_run_panel tool. Disclosure — every seat/judge call runs through Hermes's plugin LLM lane on your own credentials; with llm.allow_provider_override / allow_model_override enabled the agent picks provider and model per seat and spend follows that choice. The human gates are skill instructions to the agent, not enforced by the tool."
 maintainer: bmtrnavsky
 tier: community
@@ -8,7 +8,7 @@ category: tools
 version: "0.6.3"
 requires_hermes: ">=0.21.0"
 docs_url: https://github.com/bmtrnavsky/storm-fusion-research-pipeline#readme
-image: https://raw.githubusercontent.com/bmtrnavsky/storm-fusion-research-pipeline/45bed7b23b8f3cbf66e685b53cea0334bb7324c8/docs/social-preview.png
+image: https://raw.githubusercontent.com/bmtrnavsky/storm-fusion-research-pipeline/69a93324c1b2b476aea686fe885c74b28ce44394/docs/social-preview.png
 capabilities:
   provides_tools: [storm_run_panel]
   provides_hooks: []

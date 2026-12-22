@@ -5,6 +5,7 @@ import time
 from functools import partial
 from pathlib import Path
 
+from gateway.session_operator import is_viewer_input
 from persistence.core.errors import AuthorityRefusal
 
 logger = logging.getLogger(__name__)
@@ -47,22 +48,23 @@ def dismiss_if_input_waits(authority, ref) -> int:
     turn. That message's own commit found no card to dismiss. Called once the card is registered, so input
     committed after this read finds it there. The queue is only read. Reads storage: never on the loop or
     under the stream lock."""
-    from gateway.session_operator import is_viewer_input
     if any(row['status'] == 'queued' and is_viewer_input(row) for row in authority._pending_rows(ref)):
         return dismiss_job_suggestions(authority, ref)
     return 0
 
 
-async def accept_person_input(authority, actor, request, *, stops, kept, resumed=True):
+async def accept_person_input(authority, actor, request, row, *, stops, kept, resumed=True):
     """Only a new commit can lift a Stop or interrupt. Never cancel a successor after upload. The
     view follows the commit's own decision: ``kept`` when the store kept its hold (an ``unknown`` turn
     or worker fences the FIFO, ``resumes_hold``). ``stops`` is the view's Stop count when the write
     was enqueued: a Stop since then is newer than this input, so its hold stands (its own write
-    stores it after this commit). Every new input also dismisses a waiting job suggestion
-    (``dismiss_job_suggestions``); only ``resumed`` input (``resumes_hold``) touches the hold."""
+    stores it after this commit). A viewer's own input also dismisses a waiting job suggestion, by the
+    rule ``dismiss_if_input_waits`` reads: a hosted room's task shares this path but waits its turn.
+    Only ``resumed`` input (``resumes_hold``) touches the hold."""
     from gateway.session_queue_hold import lift
     ref = request.ref
-    dismiss_job_suggestions(authority, ref)
+    if is_viewer_input(row):
+        dismiss_job_suggestions(authority, ref)
     if not resumed:
         return
     live = authority.sessions[ref.session_id]

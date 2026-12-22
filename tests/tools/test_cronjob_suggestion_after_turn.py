@@ -359,6 +359,42 @@ async def test_a_follow_up_queued_before_the_card_opens_dismisses_the_suggestion
         gate._gateway_queues.pop("route", None)
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sender", ["person", "hosted_room"])
+@pytest.mark.parametrize("order", ["card_first", "input_first"])
+async def test_only_a_persons_message_dismisses_the_suggestion_whichever_came_first(
+        tmp_path, monkeypatch, order, sender):
+    """A hosted room's task goes through the same ``submit`` as a typed message, but nobody moved on from the
+    card: it waits its turn, and the card stays answerable, whether the task or the card came first."""
+    import asyncio
+    from approval import gate
+    from approval.gateway_wait import _ApprovalEntry
+    from tests.gateway.test_session_authority_cancel_settlement import _authority, _submit
+    db, authority = _authority(tmp_path, monkeypatch)
+    monkeypatch.setattr(authority, "_schedule", lambda ref: None)
+    suggestion, outward = _ApprovalEntry(_card("jobs")), _ApprovalEntry(_card("outward", optional=False))
+    request_id = "typed" if sender == "person" else 'hosted:[{"task_id": "t"}, 1]'
+
+    async def show_cards():
+        gate._gateway_queues["route"] = [suggestion, outward]
+        for entry in (outward, suggestion):  # the agent thread, inside the gate's notify
+            await asyncio.to_thread(authority.register_approval, "s", 1, "route", entry.data)
+    try:
+        with db:
+            authority.executing["s"] = 1  # the turn that proposed the jobs still runs
+            if order == "card_first":
+                await show_cards()
+            receipt = await _submit(authority, request_id, "next piece of work")
+            if order == "input_first":
+                await show_cards()
+            assert suggestion.event.is_set() is (sender == "person") and suggestion.result is None
+            assert not outward.event.is_set() and outward.data in gate.list_gateway_approvals("route")
+            rows = authority.persistence.admissions.list(session_id="s")
+            assert [(row.admission_id, row.status) for row in rows] == [(receipt.admission_id, "queued")]
+    finally:
+        gate._gateway_queues.pop("route", None)
+
+
 @pytest.mark.parametrize("leftover", ["result", "buffer"])
 def test_a_steer_the_turn_never_read_runs_next_instead_of_waiting_behind_a_card(tmp_path, monkeypatch, leftover):
     """A steer that landed on the final answer is handed back as the next turn (``pending_steer``), or stays

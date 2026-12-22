@@ -333,6 +333,9 @@ def refresh_checkout_bytecode(
     ):
         return sys.platform != "win32"
 
+    # Drop any prior compiled stamp before mutating __pycache__ so a failed,
+    # timed-out, or interrupted sweep never leaves a stale stamp behind.
+    clear_compiled_stamp(root)
     targets: list[str] | None = None
     already_swept_for_head = bool(current and not dirty and recorded_swept == current)
     if not already_swept_for_head:
@@ -343,7 +346,6 @@ def refresh_checkout_bytecode(
         )
         changes = changed_fn(root, recorded_swept) if can_incremental else None
         if changes is None:
-            clear_compiled_stamp(root)
             removed = clear_fn(root)
             if removed:
                 print(f"  ✓ Cleared {removed} stale __pycache__ director{'y' if removed == 1 else 'ies'}")
@@ -364,10 +366,6 @@ def refresh_checkout_bytecode(
         if compiled_stamp and not dirty:
             with suppress(OSError):
                 write_stamp(root, BYTECODE_COMPILED_FILE, compiled_stamp)
-        elif dirty:
-            clear_compiled_stamp(root)
-    elif dirty:
-        clear_compiled_stamp(root)
     return compiled_ok
 
 

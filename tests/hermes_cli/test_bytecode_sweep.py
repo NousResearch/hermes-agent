@@ -395,14 +395,14 @@ def test_launch_sweep_or_failed_compile_does_not_skip_updater_precompile(tmp_pat
     assert mod_pyc.is_file()
     assert (tmp_path / sweep.BYTECODE_COMPILED_FILE).is_file()
 
-    # A failed compile leaves .bytecode-compiled stale so a retry still compiles.
+    # A failed incremental compile removes any prior .bytecode-compiled stamp so neither
+    # bundle handoff nor a subsequent retry sees a stale commit in it.
     broken = pkg / "broken.py"
     broken.write_text("def broken(:\n", encoding="utf-8")
     git("add", ".")
     git("commit", "-qm", "add broken")
     maint._refresh_checkout_bytecode(tmp_path)
-    head_broken = subprocess.run(["git", "rev-parse", "HEAD"], cwd=tmp_path, check=True, capture_output=True, text=True).stdout.strip()
-    assert not (tmp_path / sweep.BYTECODE_COMPILED_FILE).read_text(encoding="utf-8").endswith(head_broken)
+    assert not (tmp_path / sweep.BYTECODE_COMPILED_FILE).exists()
 
     broken.write_text("def fixed(): return 1\n", encoding="utf-8")
     git("add", ".")

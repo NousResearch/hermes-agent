@@ -45,7 +45,9 @@ from the repository root, substituting the full checked-out commit. These
 commands package the commit, **not** uncommitted changes. For a working-tree
 smoke test, run `HERMES_DESKTOP_VARIANT=light pnpm run pack` in `apps/desktop`
 with the desktop dependencies installed. That produces an unpacked app, not a
-release installer.
+release installer. On Windows it also needs `build/portable-git.sfx`, which
+`python scripts/bundles/desktop.py --variant=light --commit=FULL_SHA
+--prepare-only` fetches; packaging stops without it.
 
 Check `resources/install-stamp.json` for `payload: light` and confirm that
 `resources/agent-payload` is absent. Start with a fresh OS user or isolated
@@ -75,6 +77,14 @@ Installing the optional, checksum-verified ripgrep utility does not grant
 command access. It can be cancelled, retried and removed independently.
 Windows ARM64 does not offer the utility because its PM build needs a runtime
 DLL that Light does not ship.
+
+Light uses Git Bash and `cua-driver` from the computer when it finds them. When
+it does not, Safety offers `cua-driver` as a download once access is on, at the
+version and hash PM pins. The Windows build carries PM's Git, still packed, and
+unpacks it (374 MB, under `%LOCALAPPDATA%`) when access is turned on or a plugin
+cannot be read without Git. The tools can be removed with access on or off, and
+having them grants no access. On macOS and Linux, private and uncatalogued
+desktop plugins still need the computer's own Git.
 
 To exercise the Linux unpacked build above, run this in `apps/desktop` with
 an isolated test interpreter that can run the checkout's gateway:

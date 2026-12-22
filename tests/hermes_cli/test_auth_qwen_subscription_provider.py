@@ -1,4 +1,4 @@
-"""Tests for the Qwen Plus subscription provider (hermes_cli/auth_qwen_subscription.py).
+"""Tests for the Qwen Plus/Pro subscription provider (hermes_cli/auth_qwen_subscription.py).
 
 Covers: credential file read/validation, CLI-protocol refresh (form fields, write-back,
 invalid_grant, 429 cooldown), runtime resolution, status, cached models, and the
@@ -6,10 +6,10 @@ device-code login Hermes runs when no Qwen CLI login exists (#156945).
 """
 
 import json
-import sys
 import time
 from unittest.mock import patch
 
+import httpx
 import pytest
 
 from hermes_cli.auth import AuthError
@@ -251,7 +251,7 @@ def test_refresh_http_error_surfaces_body(sub_env):
 
 
 def test_refresh_network_failure(sub_env):
-    with patch("hermes_cli.auth_qwen_subscription.httpx.post", side_effect=RuntimeError("conn reset")):
+    with patch("hermes_cli.auth_qwen_subscription.httpx.post", side_effect=httpx.ConnectError("conn reset")):
         with pytest.raises(AuthError) as exc:
             _refresh_qwen_subscription_tokens(_make_subscription_creds())
     assert exc.value.code == "qwen_subscription_refresh_failed"
@@ -401,20 +401,16 @@ def test_device_login_writes_cli_compatible_file(device_env):
     assert _read_qwen_subscription_credentials()["tokens"]["access_token"] == "device-at"
 
 
-def test_device_login_slow_down_raises_interval(device_env):
+def test_device_login_slow_down_raises_interval(device_env, monkeypatch):
     sleeps = []
     import hermes_cli.auth_qwen_subscription as mod
-    original = mod.time.sleep
-    mod.time.sleep = lambda s: sleeps.append(s)
-    try:
-        responses = [_Response(payload={**_DEVICE_PAYLOAD, "interval": 5}),
-                     _Response(400, {"error": "slow_down"}),
-                     _Response(400, {"error": "authorization_pending"}),
-                     _Response(payload=_token_payload())]
-        with patch("hermes_cli.auth_qwen_subscription.httpx.post", side_effect=responses):
-            _qwen_subscription_device_code_login(open_browser=False)
-    finally:
-        mod.time.sleep = original
+    monkeypatch.setattr(mod.time, "sleep", lambda s: sleeps.append(s))
+    responses = [_Response(payload={**_DEVICE_PAYLOAD, "interval": 5}),
+                 _Response(400, {"error": "slow_down"}),
+                 _Response(400, {"error": "authorization_pending"}),
+                 _Response(payload=_token_payload())]
+    with patch("hermes_cli.auth_qwen_subscription.httpx.post", side_effect=responses):
+        _qwen_subscription_device_code_login(open_browser=False)
     # interval 5 -> slow_down adds 5 -> next waits are >= 10s.
     assert sleeps[0] == pytest.approx(5)
     assert sleeps[1] >= 10
@@ -560,38 +556,30 @@ def test_device_requires_url_verification_uris(device_env):
     assert exc.value.code == "qwen_subscription_device_invalid_response"
 
 
-def test_device_login_429_backs_off(device_env):
+def test_device_login_429_backs_off(device_env, monkeypatch):
     import hermes_cli.auth_qwen_subscription as mod
     sleeps = []
-    original = mod.time.sleep
-    mod.time.sleep = lambda s: sleeps.append(s)
-    try:
-        responses = [_Response(payload=_DEVICE_PAYLOAD),
-                     _Response(429, {"error": "rate_limited"}, headers={"Retry-After": "30"}),
-                     _Response(payload=_token_payload())]
-        with patch("hermes_cli.auth_qwen_subscription.httpx.post", side_effect=responses) as post:
-            creds = _qwen_subscription_device_code_login(open_browser=False)
-    finally:
-        mod.time.sleep = original
+    monkeypatch.setattr(mod.time, "sleep", lambda s: sleeps.append(s))
+    responses = [_Response(payload=_DEVICE_PAYLOAD),
+                 _Response(429, {"error": "rate_limited"}, headers={"Retry-After": "30"}),
+                 _Response(payload=_token_payload())]
+    with patch("hermes_cli.auth_qwen_subscription.httpx.post", side_effect=responses) as post:
+        creds = _qwen_subscription_device_code_login(open_browser=False)
     assert post.call_count == 3
     assert creds["api_key"] == "refreshed-at"
     # The wait after the 429 honors Retry-After (30s), not just interval doubling.
     assert sleeps[1] >= 30
 
 
-def test_device_login_5xx_backs_off(device_env):
+def test_device_login_5xx_backs_off(device_env, monkeypatch):
     import hermes_cli.auth_qwen_subscription as mod
     sleeps = []
-    original = mod.time.sleep
-    mod.time.sleep = lambda s: sleeps.append(s)
-    try:
-        responses = [_Response(payload=_DEVICE_PAYLOAD),
-                     _Response(503, {"error": "server_error"}),
-                     _Response(payload=_token_payload())]
-        with patch("hermes_cli.auth_qwen_subscription.httpx.post", side_effect=responses) as post:
-            creds = _qwen_subscription_device_code_login(open_browser=False)
-    finally:
-        mod.time.sleep = original
+    monkeypatch.setattr(mod.time, "sleep", lambda s: sleeps.append(s))
+    responses = [_Response(payload=_DEVICE_PAYLOAD),
+                 _Response(503, {"error": "server_error"}),
+                 _Response(payload=_token_payload())]
+    with patch("hermes_cli.auth_qwen_subscription.httpx.post", side_effect=responses) as post:
+        creds = _qwen_subscription_device_code_login(open_browser=False)
     assert post.call_count == 3
     assert creds["api_key"] == "refreshed-at"
     # A 5xx backs off by interval doubling (5 -> 10) like the CLI, with no Retry-After present.
@@ -701,7 +689,7 @@ def test_device_code_429_records_cooldown(device_env):
 def test_device_code_network_failure_wraps_autherror(device_env):
     # A non-HTTPError transport failure on device/code is wrapped as AuthError (refresh parity),
     # not leaked raw to the interactive caller.
-    with patch("hermes_cli.auth_qwen_subscription.httpx.post", side_effect=RuntimeError("transport down")):
+    with patch("hermes_cli.auth_qwen_subscription.httpx.post", side_effect=httpx.ConnectError("transport down")):
         with pytest.raises(AuthError) as exc:
             _qwen_subscription_device_code_login(open_browser=False)
     assert exc.value.code == "qwen_subscription_device_failed"
@@ -842,7 +830,7 @@ def test_whitespace_token_rejected():
 # scene-tagged authorize URL
 # ---------------------------------------------------------------------------
 
-@pytest.mark.skipif(sys.platform == "win32", reason="Symlinks require elevated privileges on Windows")
+@pytest.mark.platforms("posix")  # symlinks require elevated privileges on Windows
 def test_read_gate_refuses_symlink(sub_env, tmp_path):
     target = tmp_path / "elsewhere.json"
     target.write_text(json.dumps(_make_subscription_creds(access_token="symlink-at")), encoding="utf-8")

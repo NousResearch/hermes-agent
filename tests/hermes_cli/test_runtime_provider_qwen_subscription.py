@@ -1,4 +1,4 @@
-"""Runtime resolution for the Qwen Plus subscription provider (#156945)."""
+"""Runtime resolution for the Qwen Plus/Pro subscription provider (#156945)."""
 
 import json
 import time

@@ -838,19 +838,16 @@ class RemoteBackend:
                 _READ_BASE.set(held)
 
     def doctor_warnings(self, home: Path) -> tuple:
-        managed = managed_config_file()
-        if managed is None:
-            return ()
-        return ((f"{managed} exists but is ignored in remote config mode", "(remove it)",
-                 f"Remove {managed}: remote config mode takes config and locks only from Remote Config"),)
+        return tuple((f"{managed} exists but is ignored in remote config mode", "(remove it)",
+                      f"Remove {managed}: remote config mode takes config and locks only from Remote Config")
+                     for managed in managed_config_paths())
 
     def boot(self, home: Path) -> None:
         """Design §4.4 steps 2-4: fetch this home's layer (fail closed) and flag a managed file."""
         self._state(home)
         if not self._managed_warned:
             self._managed_warned = True
-            path = managed_config_file()
-            if path is not None:
+            for path in managed_config_paths():
                 msg = (f"WARNING: {path} exists but is IGNORED: HERMES_CONFIG_BACKEND=remote takes config "
                        "and locks only from Remote Config (D18). Remove the file.")
                 logger.warning(msg)
@@ -919,13 +916,10 @@ class RemoteBackend:
             self.poll_one(st)
 
 
-def managed_config_file() -> Optional[Path]:
+def managed_config_paths() -> list[Path]:
+    """Managed ``config.yaml`` and ``config.d`` fragments present on disk, to warn they are ignored (D18)."""
     from hermes_cli import managed_scope
-    managed_dir = managed_scope.get_managed_dir()
-    path = managed_dir / "config.yaml" if managed_dir else None
-    if path is None:
-        return None
-    return path if path.exists() else None  # config-reader: ok — existence only, to warn it is ignored (D18)
+    return managed_scope.managed_config_files()  # config-reader: ok — existence only, never parsed here
 
 
 def _first_change(path: KeyPath, sent: Any, found: bool, got: Any) -> Optional[KeyPath]:

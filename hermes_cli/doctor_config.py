@@ -138,10 +138,19 @@ def managed_scope_check() -> None:
         managed_dir = managed_scope.get_managed_dir()
     if managed_dir is None:
         return
-    n_cfg, n_env = len(managed_scope.managed_config_keys()), len(managed_scope.load_managed_env())
+    report = managed_scope.managed_config_report()
+    n_cfg, n_env = len(report.origins), len(managed_scope.load_managed_env())
     check_ok(f"Managed scope active: {n_cfg} config key(s), {n_env} env key(s) pinned by {managed_dir}")
     if os.environ.get("HERMES_MANAGED_DIR", "").strip():
         check_info(f"managed dir set via HERMES_MANAGED_DIR={managed_dir}")
+    if len(report.sources) > 1:
+        check_info("managed config files, later wins: " + ", ".join(
+            str(p.relative_to(managed_dir)) for p in report.sources))
+    for key, winner, lost in report.conflicts:
+        check_info(f"{key}: {winner.relative_to(managed_dir)} overrides "
+                   + ", ".join(str(p.relative_to(managed_dir)) for p in lost))
+    for path, error in report.problems:
+        check_fail(f"Managed policy file {path} is NOT applied", f"({error.splitlines()[0] if error else 'unreadable'})")
 
 
 @doctor_check("MCP security check failed: {e}")

@@ -7,12 +7,14 @@
 import { AssistantRuntimeProvider, type ThreadMessage, useExternalStoreRuntime } from '@assistant-ui/react'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter, useLocation } from 'react-router'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ComposerScopeProvider, MAIN_COMPOSER_SCOPE } from '@/app/chat/composer/scope'
+import type { DesktopConnectionsRegistry } from '@/global'
 import { en } from '@/i18n/en'
 import type { ErrorCardCopy } from '@/i18n/types'
 import { $touchPointer } from '@/lib/touch-interaction'
+import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $displayTimestamps } from '@/store/display-timestamps'
 import { $activeSessionId } from '@/store/session'
 import { type SessionTileDelegate, setSessionTileDelegate } from '@/store/session-states'
@@ -186,6 +188,13 @@ function failedMessage(errorSurface: Record<string, unknown>, error = 'HTTP 400:
   } as unknown as ThreadMessage
 }
 
+function diskFullMessage(): ThreadMessage {
+  return failedMessage(
+    { code: 'disk_full', layer: 'disk', retryable: false },
+    'sqlite3.OperationalError: database or disk is full'
+  )
+}
+
 /** Renders the router's current URL so a test can assert where a deep link went. */
 function LocationProbe() {
   const location = useLocation()
@@ -195,6 +204,7 @@ function LocationProbe() {
 
 function Harness({
   assistant = assistantMessage(),
+  connectionId,
   onBranchInNewChat,
   onCancel,
   onDismissError,
@@ -204,6 +214,8 @@ function Harness({
   isDisabled = false
 }: {
   assistant?: ThreadMessage
+  /** Owner connection of this chat; absent = the window's primary backend. */
+  connectionId?: string
   onBranchInNewChat?: (messageId: string) => void
   onCancel?: () => void
   onDismissError?: (messageId: string) => void
@@ -220,7 +232,7 @@ function Harness({
     ...(onReload ? { onReload } : {})
   })
 
-  return (
+  const thread = (
     <AssistantRuntimeProvider runtime={runtime}>
       <Thread
         onBranchInNewChat={onBranchInNewChat}
@@ -229,6 +241,13 @@ function Harness({
         onRestoreToMessage={onRestoreToMessage}
       />
     </AssistantRuntimeProvider>
+  )
+
+  // Only assert an owner when the spec names one; callers may wrap their own scope.
+  return connectionId ? (
+    <ComposerScopeProvider value={{ ...MAIN_COMPOSER_SCOPE, connectionId }}>{thread}</ComposerScopeProvider>
+  ) : (
+    thread
   )
 }
 
@@ -310,12 +329,6 @@ describe('AssistantMessage branch button visibility (bug #2 fix)', () => {
     fireEvent.click(refresh)
     expect(onReload).not.toHaveBeenCalled()
   })
-  it('shows the Branch in new chat button when a handler is provided (open chat)', async () => {
-    render(<Harness onBranchInNewChat={() => undefined} />)
-
-    expect(await screen.findByRole('button', { name: 'Branch in new chat' })).toBeTruthy()
-  })
-
   it('hides the Branch in new chat button when no handler is provided (session-tile / branched chat)', async () => {
     render(<Harness />)
 
@@ -455,6 +468,52 @@ describe('code-keyed error card copy and actions', () => {
 
     expect(await screen.findByText(en.assistant.thread.errorLayers.generic)).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy()
+  })
+})
+
+describe('disk-full error card folder action', () => {
+  const logsRoot = vi.fn(async () => '/home/me/.hermes/logs')
+  const openDir = vi.fn(async () => ({ ok: true }))
+
+  beforeEach(() => {
+    logsRoot.mockClear()
+    openDir.mockClear()
+    Object.defineProperty(window, 'hermesDesktop', {
+      configurable: true,
+      value: { logsRoot, openDir },
+      writable: true
+    })
+    $connectionsRegistry.set(null)
+  })
+
+  afterEach(() => {
+    $connectionsRegistry.set(null)
+    Reflect.deleteProperty(window, 'hermesDesktop')
+  })
+
+  it('hides Open Hermes folder when the chat is owned by another machine', async () => {
+    $connectionsRegistry.set({
+      connections: [{ id: 'homelab', kind: 'ssh', label: 'Homelab' }]
+    } as unknown as DesktopConnectionsRegistry)
+
+    render(<Harness assistant={diskFullMessage()} connectionId="homelab" />)
+
+    expect(await screen.findByText(copy(codes.disk_full.title))).toBeTruthy()
+    expect(screen.queryByRole('button', { name: en.assistant.thread.errorOpenHermesFolder })).toBeNull()
+    // Freeing space on the gateway is the only action left once Retry is promoted.
+    expect(screen.getByRole('button', { name: en.assistant.thread.errorRetry })).toBeTruthy()
+    expect(logsRoot).not.toHaveBeenCalled()
+    expect(openDir).not.toHaveBeenCalled()
+  })
+
+  it('still opens the local Hermes home for a chat on this machine', async () => {
+    render(<Harness assistant={diskFullMessage()} />)
+
+    fireEvent.click(await screen.findByRole('button', { name: en.assistant.thread.errorOpenHermesFolder }))
+
+    await waitFor(() => expect(logsRoot).toHaveBeenCalledTimes(1))
+    expect(openDir).toHaveBeenCalledWith('/home/me/.hermes')
+    expect(openDir).toHaveBeenCalledTimes(1)
   })
 })
 

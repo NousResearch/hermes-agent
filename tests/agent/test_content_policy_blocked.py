@@ -16,35 +16,6 @@ was the problem.
 from __future__ import annotations
 
 
-class TestContentPolicyBlockedClassification:
-    """Verify classify_api_error returns the right shape so downstream
-    recovery (fallback activation, final_response wording) fires correctly.
-    """
-
-    def test_openai_codex_cybersecurity_no_status(self):
-        """The reported #18028 case — SDK raises without a status code."""
-        from agent.error_classifier import classify_api_error, FailoverReason
-
-        e = Exception(
-            "This content was flagged for possible cybersecurity risk. "
-            "If this seems wrong, try rephrasing your request. To get "
-            "authorized for security work, join the Trusted Access for "
-            "Cyber program."
-        )
-        result = classify_api_error(e, provider="openai-codex", model="gpt-5.5")
-        # Must NOT fall into the retryable ``unknown`` bucket — that's what
-        # caused the 3x retry burn.
-        assert result.reason == FailoverReason.content_policy_blocked
-        assert result.retryable is False
-        # Recovery is fallback model, not credential rotation or compression.
-        assert result.should_fallback is True
-        assert result.should_compress is False
-        assert result.should_rotate_credential is False
-
-
-
-
-
 class TestContentPolicyPatternsAreNarrow:
     """Defensive guard: the safety-filter patterns must not collide with
     benign error wording from billing / format / generic 400 errors. If

@@ -1,5 +1,6 @@
 import type { Unstable_TriggerAdapter, Unstable_TriggerItem } from '@assistant-ui/core'
 import { ComposerPrimitive, useAui, useAuiState } from '@assistant-ui/react'
+import { isRedoShortcut, isUndoShortcut } from '@hermes/shared/undo-shortcuts'
 import { useStore } from '@nanostores/react'
 import {
   type ClipboardEvent,
@@ -52,7 +53,6 @@ import {
 import { detectTrigger, openDirectiveScope, textBeforeCaret, type TriggerState } from '@/app/chat/composer/text-utils'
 import { composerTextEntryProps, touchTapFocusHandlers } from '@/app/chat/composer/touch-text-entry'
 import { ComposerTriggerPopover } from '@/app/chat/composer/trigger-popover'
-import { isRedoShortcut, isUndoShortcut } from '@hermes/shared/undo-shortcuts'
 import { chipTypedUrlOnSpace, linkifyUrls } from '@/app/chat/composer/url-refs'
 import { type DropFailure, dropWarning } from '@/app/chat/hooks/drop-warning'
 import {
@@ -67,11 +67,10 @@ import { hermesDirectiveFormatter } from '@/components/assistant-ui/directive-te
 import {
   StickyHumanMessageContainer,
   StopGlyph,
-  USER_ACTION_ICON_BUTTON_CLASS,
-  USER_ACTION_ICON_SIZE,
   USER_BUBBLE_BASE_CLASS,
   userBubbleDragClass
 } from '@/components/assistant-ui/thread/user-message'
+import { USER_ACTION_ICON_BUTTON_CLASS, USER_ACTION_ICON_SIZE } from '@/components/assistant-ui/thread/user-reply-header'
 import { Codicon } from '@/components/ui/codicon'
 import type { HermesGateway } from '@/hermes'
 import { useI18n } from '@/i18n'

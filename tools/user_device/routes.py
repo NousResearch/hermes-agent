@@ -11,7 +11,27 @@ from __future__ import annotations
 import contextvars
 import threading
 import time
+from dataclasses import dataclass
 from typing import Any, Callable, Optional, Protocol
+
+
+@dataclass(frozen=True)
+class MachineShell:
+    """One named-machine call: shared SSH environment, caller-specific state."""
+
+    env_task: str
+    chain: tuple[str, ...]
+    cwd: str
+    record_cwd: Callable[[str, str], None]
+
+
+current_machine_shell: contextvars.ContextVar[Optional[MachineShell]] = contextvars.ContextVar(
+    "current_machine_shell", default=None)
+
+
+def machine_shell_chain(task_id: Optional[str]) -> tuple[str, ...]:
+    shell = current_machine_shell.get()
+    return shell.chain if shell and shell.env_task == task_id else ()
 
 
 class DeviceRequestError(Exception):
@@ -106,9 +126,13 @@ class CallGrant:
     work runs on the route's standing grant instead."""
 
     def __init__(self, grant: str,
-                 reauthorize: Optional[Callable[[Callable[[], bool]], Optional[str]]] = None) -> None:
+                 reauthorize: Optional[Callable[[Callable[[], bool]], Optional[str]]] = None,
+                 route: Optional[DeviceRoute] = None, *, owner_task_id: Optional[str] = None) -> None:
+        self.owner_task_id = owner_task_id
+        self.background_id: Optional[str] = None
         self.grant = grant
         self.active = True
+        self.route = route  # what an approval card checks live (approval.gate._device_availability)
         self._reauthorize = reauthorize
 
     def current(self) -> Optional[str]:

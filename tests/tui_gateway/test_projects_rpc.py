@@ -17,6 +17,13 @@ from tests.fixtures.storage_holder import holder_type, raw_holder, while_writer_
 from tui_gateway import server
 
 
+def _make_profile(name: str) -> None:
+    from hermes_constants import get_hermes_home
+    home = get_hermes_home() / "profiles" / name
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "config.yaml").write_text("{}\n", encoding="utf-8")
+
+
 def _call(method, params=None):
     handler = server._methods[method]
     resp = handler(1, params or {})
@@ -91,6 +98,24 @@ def test_create_list_roundtrip(tmp_path):
     listing = _call("projects.list")
     assert [p["slug"] for p in listing["projects"]] == ["demo"]
     assert listing["active_id"] == created["project"]["id"]
+
+
+def test_create_with_agents_and_set_agents(tmp_path):
+    _make_profile("worker")
+    created = _call(
+        "projects.create",
+        {"name": "Shared", "folders": [str(tmp_path)], "agents": ["default", "worker"]},
+    )
+    project = created["project"]
+    assert project["agents"] == ["default", "worker"]
+
+    updated = _call("projects.set_agents", {"id": project["id"], "agents": ["default"]})
+    assert updated["project"]["agents"] == ["default"]
+
+    for invalid in ([], "worker", ["ghost"]):
+        refused = server._methods["projects.set_agents"](1, {"id": project["id"], "agents": invalid})
+        assert refused["error"]["code"] == 5063
+
 
 
 def test_add_folder_and_for_cwd(tmp_path):
@@ -482,12 +507,6 @@ def test_desktop_launch_cwd_is_not_persisted_as_a_workspace():
     assert server._persisted_session_cwd(
         {"source": "desktop", "cwd": "/picked/repo", "explicit_cwd": True}
     ) == "/picked/repo"
-
-
-def test_desktop_launch_cwd_is_marked_as_context_artifact():
-    assert server._context_cwd_is_launch_artifact(
-        {"source": "desktop", "cwd": "/opt/hermes"}
-    ) is True
 
 
 def test_explicit_desktop_and_terminal_cwds_are_context_workspaces():

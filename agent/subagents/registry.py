@@ -4,10 +4,14 @@ from __future__ import annotations
 
 import logging
 import json
+from pathlib import Path
 import threading
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterator, List, Optional
+from agent.agent_init_session import agent_interface
 from agent.interrupt_compat import request_hard_interrupt
+from agent.runtime_session_store import call_off_event_loop
+from agent.subagents.live_log import show_transcript_paths
 from tools.registry import tool_error
 
 logger = logging.getLogger("agent.subagents.spawn")  # log-record parity with the origin module
@@ -25,6 +29,25 @@ _active_subagents: dict[str, dict[str, Any]] = {}
 # and need delegation attribution even though the live registry entry is gone.
 _RECENT_SUBAGENTS_CAP = 200
 _recent_subagents: dict[str, dict[str, Any]] = {}
+
+MAX_ANCESTOR_HOPS = 8  # spawn-tree depth every ancestor walk stops at
+
+
+def ancestors(agent: Any) -> Iterator[Any]:
+    """*agent*'s live spawn-tree ancestors, nearest first, over the ``_delegate_parent_ref`` weakref chain stamped at
+    build time; stops at a dead or missing parent or after :data:`MAX_ANCESTOR_HOPS`."""
+    cur = agent
+    for _ in range(MAX_ANCESTOR_HOPS):
+        ref = getattr(cur, "_delegate_parent_ref", None)
+        cur = ref() if callable(ref) else None
+        if cur is None:
+            return
+        yield cur
+
+
+def ancestor_session_ids(agent: Any) -> set[str]:
+    """Session ids of *agent*'s live spawn-tree ancestors (see :func:`ancestors`)."""
+    return {sid for a in ancestors(agent) if isinstance(sid := getattr(a, "session_id", None), str) and sid}
 
 def get_subagent_attribution(task_id: Optional[str]) -> Optional[dict[str, Any]]:
     """``{subagent_id, goal, delegation_id}`` for a process task_id that belongs to a live or recently-finished child
@@ -73,15 +96,7 @@ def _unregister_subagent(subagent_id: str, *, agent: Any = None, stopping: bool 
             owners.update(owner for owner in prev.get("ancestor_owner_session_ids", ()) if owner)
             if prev.get("owner_agent_session_id"):
                 owners.add(prev["owner_agent_session_id"])
-        cur = record.get("agent")
-        for _ in range(8):
-            ref = getattr(cur, "_delegate_parent_ref", None)
-            cur = ref() if callable(ref) else None
-            if cur is None:
-                break
-            owner_sid = getattr(cur, "session_id", None)
-            if isinstance(owner_sid, str) and owner_sid:
-                owners.add(owner_sid)
+        owners |= ancestor_session_ids(record.get("agent"))
         retained["ancestor_owner_session_ids"] = owners
         retained["state"] = "stopping" if stopping else "resumable"
         _recent_subagents[sid] = retained
@@ -137,13 +152,18 @@ def interrupt_subagent(subagent_id: str) -> bool:
     with _active_subagents_lock:
         record = _active_subagents.get(subagent_id)
     agent = record.get("agent") if record else None
+    return interrupt_child(agent, subagent_id)
+
+
+def interrupt_child(agent: Any, subagent_id: str, *, source: str = "TUI") -> bool:
+    """Stop the authorized child object even if its public id is reassigned."""
     if agent is None:
         return False
     agent._delegate_stop_requested = True  # read where a run that never started settles its record
     try:
-        return bool(request_hard_interrupt(agent, f"Interrupted via TUI ({subagent_id})"))
-    except Exception as exc:
-        logger.debug("interrupt_subagent(%s) failed: %s", subagent_id, exc)
+        return bool(request_hard_interrupt(agent, f"Interrupted via {source} ({subagent_id})"))
+    except Exception:
+        logger.debug("interrupt_child(%s) failed", subagent_id, exc_info=True)
         return False
 
 def _subagent_transport_matches(record, transport) -> bool:
@@ -221,22 +241,10 @@ def list_active_subagents() -> list[dict[str, Any]]:
     with _active_subagents_lock:
         return [{k: v for k, v in r.items() if k not in _PRIVATE_RECORD_KEYS} for r in _active_subagents.values()]
 
-def _is_descendant_of(child_agent: Any, parent_agent: Any, max_hops: int = 8) -> bool:
-    """True when *child_agent* sits below *parent_agent* in the spawn tree (walks the ``_delegate_parent_ref`` weakref
-    chain stamped at build time). Identity only — a parent may steer/stop its own children and grandchildren, never
-    a sibling tree owned by another conversation."""
-    if child_agent is None or parent_agent is None:
-        return False
-    cur = child_agent
-    for _ in range(max_hops):
-        ref = getattr(cur, "_delegate_parent_ref", None)
-        ancestor = ref() if callable(ref) else None
-        if ancestor is None:
-            return False
-        if ancestor is parent_agent:
-            return True
-        cur = ancestor
-    return False
+def _is_descendant_of(child_agent: Any, parent_agent: Any) -> bool:
+    """True when *child_agent* sits below *parent_agent* in the spawn tree (:func:`ancestors`). Identity only — a
+    parent may steer/stop its own children and grandchildren, never a sibling tree owned by another conversation."""
+    return parent_agent is not None and any(a is parent_agent for a in ancestors(child_agent))
 
 # Model-facing control actions accepted by delegate_task(action=...).
 # "spawn" (or omitted) keeps the historical spawn semantics.
@@ -253,6 +261,55 @@ def _resolve_session_lineage(session_id: Optional[str], parent_agent: Any) -> st
         resolved = persistence.lineage.resolve_resume_target(sid)
         return str(resolved) if resolved else sid
     except Exception:
+        return sid
+
+def profile_home(parent_agent: Any, store: Any = None) -> Optional[Path]:
+    """Resolve the owning profile home from bound persistence/store state rather than ambient env."""
+    for candidate in (store, getattr(parent_agent, "persistence", None)):
+        prof_dir = getattr(getattr(candidate, "scope", None), "profile_dir", None)
+        if isinstance(prof_dir, (str, Path)):
+            return Path(prof_dir)
+    db = getattr(parent_agent, "_session_db", None)
+    db_path = getattr(db, "db_path", None)
+    if isinstance(db_path, (str, Path)):
+        return Path(db_path).parent
+    return None
+
+
+def durable_owner_id(
+    session_id: Optional[str], parent_agent: Any, store: Any = None, *, strict: bool = False,
+) -> str:
+    """The durable identity of the conversation *session_id* belongs to: the root of its compression chain
+    (including tool-source rotations), read from *store*, the parent's storage handle, or legacy ``_session_db``.
+    Only validated compression hops are walked, so a fork, branch, delegate child or another conversation is its
+    own root and never inherits this one's children. When ``strict=True``, lookup failures raise instead of
+    falling back to *session_id*."""
+    sid = str(session_id or "")
+    if not sid:
+        return ""
+    try:
+        if store is None:
+            store = agent_interface(parent_agent)
+        if store is not None:
+            chain = tuple(call_off_event_loop(store.lineage.lineage, sid))
+            root = str(chain[0]) if chain else sid
+            if root == sid:
+                tool_root = call_off_event_loop(store.lineage.tool_rotation_root, sid)
+                if tool_root:
+                    root = str(tool_root)
+            return root
+        db = getattr(parent_agent, "_session_db", None)
+        chain = tuple(call_off_event_loop(db.get_compression_lineage, sid)) if db is not None else ()
+        root = str(chain[0]) if chain else sid
+        if root == sid and db is not None and hasattr(db, "get_tool_rotation_root"):
+            tool_root = call_off_event_loop(db.get_tool_rotation_root, sid)
+            if tool_root:
+                root = str(tool_root)
+        return root
+    except Exception:
+        logger.debug("compression lineage lookup failed for %s", sid, exc_info=True)
+        if strict:
+            raise
         return sid
 
 def _owns_subagent_record(record: dict[str, Any], parent_agent: Any) -> bool:
@@ -285,6 +342,7 @@ def _owns_subagent_record(record: dict[str, Any], parent_agent: Any) -> bool:
 def _list_payload(parent_agent: Any) -> dict[str, Any]:
     with _active_subagents_lock:
         records = list(_active_subagents.values())
+    show_paths = show_transcript_paths()
     entries = []
     for r in records:
         if not _owns_subagent_record(r, parent_agent):
@@ -298,7 +356,7 @@ def _list_payload(parent_agent: Any) -> dict[str, Any]:
             "status": r.get("status"),
             "running_seconds": round(time.time() - started, 1) if isinstance(started, (int, float)) else None,
             "accepting_steer": bool(r.get("accepting_steer", False)),
-            "live_transcript": getattr(r.get("agent"), "_live_transcript_path", None),
+            "live_transcript": getattr(r.get("agent"), "_live_transcript_path", None) if show_paths else None,
         })
     from agent.subagents.auto_resume import waiting_entries
     live = {e["subagent_id"] for e in entries}
@@ -332,8 +390,12 @@ def _handle_control_action(action: str, subagent_id: Optional[str], message: Opt
                                "note": "It will not resume automatically; its worktree is no longer kept."})
         if dismissed == "recorded":  # this conversation's own continue holds it and has not started it yet
             return json.dumps({"action": "stop", "subagent_id": sid, "status": "stop_recorded",
-                               "note": "Your continue of it is starting: if that continue is refused it ends "
-                                       "stopped and never resumes automatically; if it starts, stop it again."})
+                               "note": "Your continue of it had not started: it will not run and "
+                                       "never resumes automatically. That continue reports that it did not run."})
+        with _active_subagents_lock:  # it attached while its row was read: stop the running child itself
+            record = _active_subagents.get(sid)
+        if record is None and dismissed == "unavailable":
+            return tool_error("Could not confirm Stop in the session store. The child may still run.")
     if record is None or not _owns_subagent_record(record, parent_agent):
         return tool_error(
             f"No live subagent '{sid}' in this conversation's spawn tree. It "
@@ -346,7 +408,7 @@ def _handle_control_action(action: str, subagent_id: Optional[str], message: Opt
     if outcome is None:
         return tool_error(f"Unknown action '{action}'. Use spawn, list, steer, stop, or continue.")
     status, note, failure = outcome
-    ok = interrupt_subagent(sid) if action == "stop" else steer_subagent(sid, message.strip())
+    ok = interrupt_child(record.get("agent"), sid) if action == "stop" else steer_subagent(sid, message.strip())
     if ok:
         return json.dumps({"action": action, "subagent_id": sid, "status": status, "note": note}, ensure_ascii=False)
     return tool_error(failure.format(sid=sid))

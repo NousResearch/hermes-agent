@@ -53,6 +53,7 @@ export const approval: Handler = ctx => {
     serverRequestId: request.id,
     sessionId: sessionId || null,
     smartDenied: p.smart_denied === true,
+    why: str(p.why) || undefined,
     ...kindFields
   }
 

@@ -22,7 +22,7 @@ import { AgentDeliveryNotice, deliveryTargetFromCommand } from '@/components/ass
 import { rememberDisclosure, rememberedDisclosure } from '@/components/assistant-ui/thread/reasoning-disclosure-memory'
 import { TranscriptRowKeysContext } from '@/components/assistant-ui/thread/row-keys'
 import { TimelineTimestamp } from '@/components/assistant-ui/thread/timeline-timestamp'
-import { useTextPartFolded, useWorkFolded } from '@/components/assistant-ui/thread/turn-work-fold'
+import { TurnWorkFoldContext, useWorkFolded } from '@/components/assistant-ui/thread/turn-work-fold'
 import { DelegateTool } from '@/components/assistant-ui/tool/delegate'
 import { ToolFallback, ToolGroupSlot } from '@/components/assistant-ui/tool/fallback'
 import { parseMaybeObject, toolCallFailed } from '@/components/assistant-ui/tool/fallback-model'
@@ -154,6 +154,15 @@ const failedCallNeedsUser = (part: TimelineToolCallProps): boolean => {
 
 const ChainToolFallback: FC<TimelineToolCallProps> = props => {
   const showToolActivity = useStore($showToolActivity)
+  const summaryOwned = use(TurnWorkFoldContext)?.summaryOwned
+
+  // A settled delegation is drawn by the turn's work summary, task by task.
+  // The original card would list the same children a second time beside the
+  // answer, so opening the summary never reveals it (`custom: true` in the
+  // summary's own model).
+  if (props.toolName === 'delegate_task' && summaryOwned?.has(props.toolCallId ?? '')) {
+    return null
+  }
 
   // todo parts are hoisted to a dedicated panel above the message content.
   if (isTodoToolName(props.toolName)) {
@@ -209,22 +218,25 @@ const PREVIEW_RELOCK_THRESHOLD_PX = 24
 
 type TimelineTextPartProps = TextMessagePartProps & { completedAt?: number; timestamp?: number }
 
+// Quoting is prose-only: the markdown surface carries the reply-content marker, not the message
+// container that also wraps tool drawers, reasoning accordions and stopped/error notices.
+const REPLY_CONTENT_CONTAINER_PROPS = { 'data-reply-content': '' } as ComponentProps<'div'>
+
 const TimelineMarkdownText: FC<TimelineTextPartProps> = ({ completedAt, timestamp }) => {
   const { text } = useMessagePartText()
-  const messageId = useAuiState(s => s.message.id)
-  // What the agent said between steps is part of the work a finished turn folds away.
-  const folded = useTextPartFolded(messageId)
 
   // assistant-ui adds an empty continuation after a tool starts. It is not
   // prose yet and must not create paragraph spacing above pending approvals.
-  if (!text.trim() || folded) {
+  // Prose never folds: what the agent wrote for the user stays where it was
+  // written, even when a later step closes the turn under "Worked for".
+  if (!text.trim()) {
     return null
   }
 
   return (
     <>
       <TimelineTimestamp className="mb-0.5 block" completedAt={completedAt} timestamp={timestamp} />
-      <MarkdownText />
+      <MarkdownText containerProps={REPLY_CONTENT_CONTAINER_PROPS} />
     </>
   )
 }
@@ -368,11 +380,7 @@ const ThinkingDisclosure: FC<{
         }
       >
         <span className={cn(SCAFFOLD_LABEL_CLASS, 'shrink-0', pending && 'shimmer')}>{thoughtLabel}</span>
-        {snippet && !open && (
-          <span className={cn(SCAFFOLD_LABEL_CLASS, 'min-w-0 truncate')} data-slot="aui_thinking-snippet">
-            {snippet}
-          </span>
-        )}
+        {snippet && !open && <ThinkingSnippet live={pending} snippet={snippet} />}
       </ScaffoldRow>
       {open && (
         <div
@@ -394,6 +402,18 @@ const ThinkingDisclosure: FC<{
     </div>
   )
 }
+
+// Live, the snippet is the newest words: clip the row's START, not its end, so a narrow pane still
+// shows the tokens that just arrived (rtl box, ltr-isolated text).
+const ThinkingSnippet: FC<{ live: boolean; snippet: string }> = ({ live, snippet }) => (
+  <span
+    className={cn(SCAFFOLD_LABEL_CLASS, 'min-w-0 truncate')}
+    data-slot="aui_thinking-snippet"
+    dir={live ? 'rtl' : undefined}
+  >
+    {live ? <bdi dir="ltr">{snippet}</bdi> : snippet}
+  </span>
+)
 
 // Self-gate "Thinking…" on this message's own reasoning parts. Reading
 // `thread.isRunning` directly would flicker shimmer/timer on every old
@@ -487,7 +507,44 @@ const ReasoningAccordionGroup: FC<{ children?: ReactNode; endIndex: number; star
 
 const SNIPPET_MAX_CHARS = 160
 
-/** One readable line of reasoning: markdown markers stripped, the newest line while it streams. */
+const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+
+// At most `max` UTF-16 units from one end, cut between graphemes: a plain slice can split a
+// surrogate pair (an emoji, a rare CJK character) and leave a lone half in the snippet. Only a
+// window a little wider than the cut is segmented, never the whole line: this runs per streamed
+// token. The window's far edge may split a cluster, but that piece always lies past the cut.
+const CLIP_WINDOW_SLACK = 32
+
+function clipGraphemes(text: string, max: number, end: 'head' | 'tail'): string {
+  if (end === 'head') {
+    let cut = 0
+
+    for (const { index, segment } of graphemes.segment(text.slice(0, max + CLIP_WINDOW_SLACK))) {
+      if (index + segment.length > max) {
+        break
+      }
+
+      cut = index + segment.length
+    }
+
+    return text.slice(0, cut)
+  }
+
+  const window = text.slice(Math.max(0, text.length - max - CLIP_WINDOW_SLACK))
+
+  for (const { index } of graphemes.segment(window)) {
+    if (window.length - index <= max) {
+      return window.slice(index)
+    }
+  }
+
+  return ''
+}
+
+
+/** One readable line of reasoning: markdown markers stripped. Settled, the opening of its first
+ *  line; live, the TAIL of its newest line, so a model reasoning in one long paragraph visibly
+ *  moves as tokens stream instead of freezing on that paragraph's first words. */
 export function reasoningSnippet(text: string, live: boolean): string {
   const lines = text
     .split('\n')
@@ -501,7 +558,19 @@ export function reasoningSnippet(text: string, live: boolean): string {
 
   const line = (live ? lines.at(-1) : lines[0]) ?? ''
 
-  return line.length > SNIPPET_MAX_CHARS ? `${line.slice(0, SNIPPET_MAX_CHARS)}…` : line
+  if (line.length <= SNIPPET_MAX_CHARS) {
+    return line
+  }
+
+  if (!live) {
+    return `${clipGraphemes(line, SNIPPET_MAX_CHARS, 'head')}…`
+  }
+
+  // Start the tail on a word boundary when one is near, never mid-word.
+  const tail = clipGraphemes(line, SNIPPET_MAX_CHARS, 'tail')
+  const boundary = tail.search(/\s\S/)
+
+  return `…${boundary >= 0 && boundary < 24 ? tail.slice(boundary + 1) : tail}`
 }
 
 // Read the part from context, same contract as MarkdownText's

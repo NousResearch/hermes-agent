@@ -87,7 +87,9 @@ def _closed_schema_refusal(entry: Optional[ToolEntry], args: Any) -> Optional[st
     if unknown and entry.dynamic_schema_overrides is not None:
         # A name the served (dynamic) schema adds was offered to the model: never refuse it.
         served = _served_parameters(entry, {**params, "properties": properties})
-        if served is None:
+        # A dynamic schema can also open the object or move properties into branches.
+        if (served is None or served.get("additionalProperties", False) is not False
+                or any(key in served for key in _OPEN_ROOT_KEYWORDS)):
             return None
         properties = served["properties"]
         unknown = [key for key in unknown if key not in properties]
@@ -96,8 +98,9 @@ def _closed_schema_refusal(entry: Optional[ToolEntry], args: Any) -> Optional[st
     valid = ", ".join(properties) or "none"
     unwrap = (" Do not wrap the arguments in an \"arguments\" field (that shape is only for tool_call);"
               " pass each one at the top level." if "arguments" in unknown else "")
-    return tool_error(f"{', '.join(unknown)}: not a parameter of {entry.name}. The tool was NOT invoked. "
-                      f"Valid parameters: {valid}.{unwrap}")
+    message = (f"{', '.join(unknown)}: not a parameter of {entry.name}. The tool was NOT invoked. "
+               f"Valid parameters: {valid}.{unwrap}")
+    return tool_error(message, error_type="invalid_arguments") if entry.strict_args else tool_error(message)
 
 
 def check_tool_args(entry: Optional[ToolEntry], args: Any) -> tuple[Optional[str], list[str], str]:

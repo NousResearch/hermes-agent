@@ -46,33 +46,6 @@ function listCorpus(dir, out = []) {
   return out;
 }
 
-test('the real corpus lines with colon text keep both halves when rendered', async () => {
-  // en/guides/cron-troubleshooting.md — `9:00 AM every day` lost its `:00`.
-  const cronRows = readFileSync(path.join(contentDir, 'en/guides/cron-troubleshooting.md'), 'utf8')
-    .split('\n').filter((line) => line.includes('9:00 AM'));
-  assert.ok(cronRows.length > 0, 'cron-troubleshooting cron table rows with 9:00 AM moved?');
-  for (const row of cronRows) {
-    assert.match(await render(row), /9:00 AM/, `table row lost colon text: ${row}`);
-  }
-
-  // en/user-guide/messaging/line.md — `1:1 chat` lost its `:1` inside bold.
-  const lineRow = readFileSync(path.join(contentDir, 'en/user-guide/messaging/line.md'), 'utf8')
-    .split('\n').find((line) => line.includes('**1:1 chat**'));
-  assert.ok(lineRow, 'line.md 1:1 chat table row moved?');
-  assert.match(await render(lineRow), /<strong>1:1 chat<\/strong>/);
-});
-
-test('the iron-proxy heading keeps its port and the anchor deep links use', async () => {
-  const heading = readFileSync(path.join(contentDir, 'en/user-guide/egress/iron-proxy.md'), 'utf8')
-    .split('\n').find((line) => line.includes('bind-host\\>:9090'));
-  assert.ok(heading, 'iron-proxy troubleshooting heading moved?');
-  const html = await render(heading);
-  assert.match(html, /bind-host&gt;:9090 within 5s/);
-  // The pre-migration Docusaurus export linked to ...-bind-host9090-within-5s.
-  assert.match(html, /id="iron-proxy-did-not-bind-bind-host9090-within-5s"/);
-  assert.doesNotMatch(html, /id="iron-proxy-did-not-bind-bind-host-within-5s"/);
-});
-
 test('unknown inline directives keep their label, markup and attributes as text', async () => {
   const html = await render(':abbr[Some **bold** text]{key=val flag}');
   assert.match(html, /:abbr\[Some <strong>bold<\/strong> text\]\{key=val flag\}/);

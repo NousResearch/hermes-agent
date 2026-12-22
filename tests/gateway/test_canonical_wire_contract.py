@@ -43,7 +43,7 @@ async def test_declared_params_gate_canonical_verbs_before_their_handlers(owner)
     try:
         for method, params, field in (
                 ('prompt.receipt', {'session_id': 's', 'admission_id': 'a', 'bogus': 1}, 'bogus'),
-                ('prompt.cancel', {'session_id': 's'}, 'admission_id'),
+                ('prompt.cancel', {'session_id': 's', 'bogus': 1}, 'bogus'),
                 ('session.mutate', {**mutate, 'expected_revison': revision}, 'expected_revison')):
             response = await connection.dispatch({'id': 1, 'method': method, 'params': params})
             assert response['error']['code'] == 4001, (method, response)

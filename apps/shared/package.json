@@ -20,6 +20,7 @@
     "./gateway-canonical": "./src/gateway-canonical.ts",
     "./gateway-client": "./src/node/gateway-client.ts",
     "./gateway-events": "./src/gateway-events.ts",
+    "./gateway-failure": "./src/gateway-failure.ts",
     "./gateway-text": "./src/gateway-text.ts",
     "./gateway-types": "./src/gateway-types.ts",
     "./i18n": "./src/i18n.ts",
@@ -30,6 +31,8 @@
     "./portal-shell-flag": "./src/portal-shell-flag.ts",
     "./profile-id": "./src/profile-id.ts",
     "./prompt-history": "./src/node/prompt-history.ts",
+    "./prompt-suggestion": "./src/prompt-suggestion.ts",
+    "./provider-auth-health": "./src/provider-auth-health.ts",
     "./provider-names": "./src/provider-names.ts",
     "./reasoning-effort": "./src/reasoning-effort.ts",
     "./reconnect-backoff": "./src/reconnect-backoff.ts",
@@ -55,20 +58,20 @@
     "test": "vitest run"
   },
   "devDependencies": {
-    "@types/node": "22.20.5",
+    "@types/node": "22.20.7",
+    "@types/react": "19.3.3",
     "typescript": "6.0.3",
-    "vitest": "4.1.12",
-    "@types/react": "19.3.0"
+    "vitest": "4.1.12"
   },
   "dependencies": {
     "@codemirror/language": "6.13.1",
     "@codemirror/state": "6.7.6",
-    "@codemirror/view": "6.43.14",
+    "@codemirror/view": "6.44.2",
     "@lezer/highlight": "1.2.5",
-    "@tanstack/react-query": "5.104.1",
+    "@tanstack/react-query": "5.108.4",
     "@wasm-fmt/ruff_fmt": "0.15.20",
     "prettier": "3.10.1",
-    "radix-ui": "1.7.0",
-    "react": "19.3.0"
+    "radix-ui": "1.8.1",
+    "react": "19.3.1"
   }
 }

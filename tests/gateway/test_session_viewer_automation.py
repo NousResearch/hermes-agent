@@ -77,7 +77,7 @@ async def test_the_goal_judge_runs_on_the_owner(owner, monkeypatch):
     decision = reply['value']
     assert seen == [('write the report', 'drafted the outline')]
     assert decision['should_continue'] is True
-    assert decision['message'] == '↻ Continuing toward goal (1/20): only the outline exists'
+    assert decision['message'] == '↻ Continuing toward goal (1/250): only the outline exists'
     assert decision['continuation_prompt'].startswith('[Continuing toward your standing goal]')
     assert json.loads(owner.db.state_meta.get('goal:' + owner.target))['turns_used'] == 1
 

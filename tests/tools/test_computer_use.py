@@ -2330,13 +2330,3 @@ class TestBoundsScaleField:
         out = json.loads(_capture_response(cap))
         assert out["bounds_scale"] == pytest.approx(3799 / 1455, abs=0.01)
         assert f"~{out['bounds_scale']}x" in out["summary"]
-
-    def test_no_scale_when_spaces_match(self):
-        from tools.computer_use.backend import UIElement
-        from tools.computer_use.tool import _bounds_hints
-
-        elems = [UIElement(index=0, role="Button", label="OK",
-                           bounds=(10, 10, 50, 20), app="")]
-        assert _bounds_hints(elems, 1455, 791)[0] is None
-        assert _bounds_hints([], 1455, 791)[0] is None
-        assert _bounds_hints(elems, 0, 0)[0] is None

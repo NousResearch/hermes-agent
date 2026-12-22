@@ -227,4 +227,54 @@ describe('backend roster feeds rows no mounted tile speaks for', () => {
     expect($backgroundRunningSessionIds.get()).toContain('owned-a')
     expect($sessionSubagentSummaryById.get()['unowned-row']).toEqual({ activeCount: 2, tasks: [] })
   })
+
+  it('skips mutating $liveWorkRoster on unchanged idle polls, but still advances watermark after event-fed work', () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(1_000)
+    setLiveWorkRosterSource('primary', [], 1_000, ['s1', 's2'])
+
+    const mutations = vi.fn()
+    const off = $liveWorkRoster.listen(mutations)
+
+    try {
+      // 6 identical idle 10s polls: 0 store mutations (was 6).
+      for (let i = 1; i <= 6; i += 1) {
+        setLiveWorkRosterSource('primary', [], 1_000 + i * 10_000, ['s1', 's2'])
+      }
+
+      expect(mutations).toHaveBeenCalledTimes(0)
+
+      // Event-fed work arrives at t = 75_000 -> next empty roster at t = 80_000 must advance `at` to prove idle.
+      vi.setSystemTime(75_000)
+      reconcileBackgroundProcesses('s1', [{ command: 'sleep 10', session_id: 'bg-stale', status: 'running' }])
+      expect($backgroundRunningSessionIds.get()).toContain('s1')
+
+      setLiveWorkRosterSource('primary', [], 80_000, ['s1', 's2'])
+      expect(mutations).toHaveBeenCalledTimes(1)
+      expect($backgroundRunningSessionIds.get()).not.toContain('s1')
+
+      // Subsequent unchanged idle polls skip again.
+      setLiveWorkRosterSource('primary', [], 90_000, ['s1', 's2'])
+      expect(mutations).toHaveBeenCalledTimes(1)
+    } finally {
+      off()
+    }
+  })
+
+  it('publishes identical active snapshots so missing-detail consumers can retry after transient failures', () => {
+    setLiveWorkRosterSource('primary', [{ background: 1, session_id: 's1', subagents: 0 }], 1_000, ['s1'])
+
+    const mutations = vi.fn()
+    const off = $liveWorkRoster.listen(mutations)
+
+    try {
+      setLiveWorkRosterSource('primary', [{ background: 1, session_id: 's1', subagents: 0 }], 11_000, ['s1'])
+      setLiveWorkRosterSource('primary', [{ background: 1, session_id: 's1', subagents: 0 }], 21_000, ['s1'])
+
+      expect(mutations).toHaveBeenCalledTimes(2)
+      expect($liveWorkRoster.get().primary?.at).toBe(21_000)
+    } finally {
+      off()
+    }
+  })
 })

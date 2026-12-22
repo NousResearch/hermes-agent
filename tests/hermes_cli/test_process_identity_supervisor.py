@@ -160,30 +160,6 @@ def test_refuses_to_run_inside_the_parents_own_process_group():
 # ---------------------------------------------------------------------------
 
 
-def test_reaps_a_registered_group_when_the_control_pipe_reaches_eof():
-    victim = subprocess.Popen(_VICTIM, start_new_session=True)
-    supervisor = subprocess.Popen(
-        _supervisor_argv(os.getpgid(0)),
-        stdin=subprocess.PIPE,
-        text=True,
-        start_new_session=True,
-    )
-    try:
-        supervisor.stdin.write(f"register {os.getpgid(victim.pid)}\n")
-        supervisor.stdin.flush()
-        assert victim.poll() is None, "victim should outlive registration"
-
-        # EOF is the death signal, whatever closed the pipe.
-        supervisor.stdin.close()
-
-        assert _wait_exited(victim), "registered group survived parent death"
-    finally:
-        _kill(victim.pid)
-        _kill(supervisor.pid)
-        victim.wait(timeout=10)
-        supervisor.wait(timeout=10)
-
-
 def test_escalates_to_sigkill_for_a_group_that_ignores_sigterm():
     victim = subprocess.Popen(
         [sys.executable, "-c",

@@ -48,7 +48,7 @@ def test_deploy_reuses_the_cache_without_any_github_call(mod, tmp_path, monkeypa
     monkeypatch.setattr(mod, "_graphql", boom)
     monkeypatch.setattr(mod, "_http_json", boom)
 
-    assert mod.main(catalog_dir=cat, output=out, probe=False, live_url=None) == 0
+    assert mod.main(catalog_dir=cat, output=out, probe=False, live_urls=()) == 0
     assert json.loads(out.read_text())["stars"] == {"a/one": 7}
 
 
@@ -66,7 +66,7 @@ def test_probe_is_one_graphql_request_for_a_small_catalog_and_a_failure_keeps_pr
                 "errors": [{"message": "Could not resolve to a Repository"}]}
     monkeypatch.setattr(mod, "_graphql", one_request)
 
-    assert mod.main(catalog_dir=cat, output=out, probe=True, live_url=None, token="t") == 0
+    assert mod.main(catalog_dir=cat, output=out, probe=True, live_urls=(), token="t") == 0
     data = json.loads(out.read_text())
     assert data["stars"] == {"a/one": 42, "b/two": 9}
     assert len(calls) == 1 and "gitlab" not in calls[0] and 'owner: "a"' in calls[0] and 'owner: "b"' in calls[0]
@@ -76,7 +76,7 @@ def test_probe_is_one_graphql_request_for_a_small_catalog_and_a_failure_keeps_pr
     def limited(query, token):
         raise urllib.error.HTTPError("u", 403, "rate limited", hdrs=None, fp=None)
     monkeypatch.setattr(mod, "_graphql", limited)
-    assert mod.main(catalog_dir=cat, output=out, probe=True, live_url=None, token="t") == 0
+    assert mod.main(catalog_dir=cat, output=out, probe=True, live_urls=(), token="t") == 0
     assert json.loads(out.read_text())["stars"] == {"a/one": 42, "b/two": 9}
 
 
@@ -91,7 +91,7 @@ def test_failed_probe_keeps_the_previous_timestamp_and_warns(mod, tmp_path, monk
         raise urllib.error.HTTPError("u", 401, "Unauthorized", hdrs=None, fp=None)
     monkeypatch.setattr(mod, "_graphql", unauthorized)
 
-    assert mod.main(catalog_dir=cat, output=out, probe=True, live_url=None, token="expired") == 0
+    assert mod.main(catalog_dir=cat, output=out, probe=True, live_urls=(), token="expired") == 0
     data = json.loads(out.read_text())
     assert data == {"fetched_at": "2026-09-16T18:40:16+00:00", "stars": {"a/one": 7}}
     assert "::warning::" in capsys.readouterr().out
@@ -114,3 +114,20 @@ def test_probe_batches_large_catalogs_and_every_repo_gets_a_count(mod, monkeypat
     assert probed and len(stars) == len(slugs)
     assert seen == [mod._BATCH, mod._BATCH, 5]
     assert stars[f"o/r{mod._BATCH}"] == 0 and stars[f"o/r{mod._BATCH + 1}"] == 1
+
+
+def test_a_mirror_outage_keeps_the_docs_copy_of_the_counts(mod, tmp_path, monkeypatch):
+    """A deploy has no local copy; with the mirror down the docs copy must still supply the counts,
+    since empty counts with ``fetched_at: null`` fail the feed checks and stop the deploy."""
+    cat = _catalog(tmp_path, "https://github.com/a/one")
+    out = tmp_path / "plugin-stars.json"
+    published = {"fetched_at": "2026-12-16T06:00:00+00:00", "stars": {"a/one": 7}}
+
+    def http_json(url, headers, timeout=15.0):
+        if "hermes-assets" in url:
+            raise urllib.error.URLError("mirror down")
+        return published
+    monkeypatch.setattr(mod, "_http_json", http_json)
+
+    assert mod.main(catalog_dir=cat, output=out, probe=False, live_urls=mod.LIVE_URLS) == 0
+    assert json.loads(out.read_text()) == published

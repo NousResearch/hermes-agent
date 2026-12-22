@@ -140,8 +140,13 @@ class RetainedTail(list):
     """The exchanges ``/compress here N`` keeps verbatim, as ``compress_now`` hands them to ``_compress_context``.
     ``adopted_parent`` is the explicit adoption state: ``None`` while the list holds the caller's copies, else the
     session whose stored rows a rotation re-cut it from (``_adopted_head``). While the agent is still on that session
-    nothing was published, and the list, not the caller's tail, follows the head handed back."""
+    nothing was published, and the list, not the caller's tail, follows the head handed back.
+
+    A re-cut list holds stored rows, so its media are the stored text markers: that is what the child stores, a
+    resume replays and the memory commit reads. ``live_media`` keeps the caller's attachments by row identity, and
+    only ``with_live_media`` puts them back, on the history ``compress_now`` returns to the open chat."""
     adopted_parent: Optional[str] = None
+    live_media: Optional[dict] = None
 
     @staticmethod
     def memory_input(head: list, tail: Optional[list]) -> list:
@@ -150,12 +155,33 @@ class RetainedTail(list):
             return [*head, *copy.deepcopy(tail)]
         return head
 
+    def with_live_media(self, rows: list) -> list:
+        """``rows`` with each kept row's original attachment in place of its stored marker, once per row."""
+        pending = dict(self.live_media or {})
+        restored = []
+        for row in rows:
+            key = _row_identity(row) if isinstance(row, dict) else None
+            if key in pending:
+                row = {**row, "content": copy.deepcopy(pending.pop(key))}
+            restored.append(row)
+        return restored
+
+
+def _row_identity(row: dict) -> tuple:
+    from session_rules.turns import ABSORBED_MESSAGE_UIDS, message_uid_or_none, uid_list
+    return row.get("role"), message_uid_or_none(row), tuple(uid_list(row.get(ABSORBED_MESSAGE_UIDS)))
+
 
 def _stored_form(role: Any, content: Any) -> Any:
-    """``content`` as storing it and reading it back yields: images and audio become their text markers, and
-    user/assistant text is sanitized and stripped on load. A live row the session flushed unedited equals its row."""
+    """``content`` as storing it and reading it back yields: images and audio become their text markers, lone
+    surrogates become U+FFFD, and user/assistant text is sanitized and stripped on load. A live row the session
+    flushed unedited equals its row."""
+    from agent.message_sanitization import _sanitize_surrogates
     from session_rules.turns import _durable_content, _loaded_view_content, decode_content
-    return _loaded_view_content(role, decode_content(_durable_content(content)))
+    durable = _durable_content(content)
+    if isinstance(durable, str):
+        durable = _sanitize_surrogates(durable)
+    return _loaded_view_content(role, decode_content(durable))
 
 
 def _replay_view(row: dict, owned_calls: set, content: Any = None) -> Optional[tuple]:
@@ -223,11 +249,12 @@ def _adopted_head(adopted: list, verbatim_tail: Optional[list], parent_session_i
     stored = _views(projected)
     if len(stored) != len(held) or not all(_same(view, entry) for (_, view), entry in zip(held, stored)):
         return adopted
-    # Storage replaces media with text markers. A matching marker proves the cut, not that the
-    # open chat should discard the original attachment. Keep the projected row's storage identity.
-    for (live, _), (saved, _) in zip(held, stored):
-        if isinstance(live.get("content"), list):
-            saved["content"] = copy.deepcopy(live["content"])
+    # Storage replaces media with text markers. A matching marker proves the cut, not that the open chat should
+    # discard the original attachment, but the re-cut rows are what the child stores and memory reads: keep the
+    # markers here and the live attachment (a part list or a tool's ``_multimodal`` envelope) beside them.
+    verbatim_tail.live_media = {
+        _row_identity(saved): copy.deepcopy(live["content"])
+        for (live, _), (saved, _) in zip(held, stored) if not isinstance(live.get("content"), (str, type(None)))}
     verbatim_tail[:] = [*projected, *later]
     verbatim_tail.adopted_parent = parent_session_id
     return adopted[:cut]

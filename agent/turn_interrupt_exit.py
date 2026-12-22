@@ -39,6 +39,8 @@ def abort_turn_on_interrupt(
     # closing, so this exit owner can persist its specific interrupt reason.
     agent._drop_trailing_empty_response_scaffolding(messages)
     close_interrupted_tool_sequence(messages, interrupt_text, stopped=True)
+    from agent.turn_usage import flush_pending_moa_usage
+    flush_pending_moa_usage(agent, interrupt=True)
     agent._persist_session(messages, conversation_history)
     result = {
         "final_response": interrupt_text, "messages": messages, "api_calls": api_call_count,
@@ -72,6 +74,8 @@ def end_turn_on_interrupt(
     """A pending interrupt's exit: ``None`` with ``_retry.restart_with_redirected_messages`` armed
     when it carries a redirect, else the ``interrupted`` result dict."""
     if _retry is not None and agent.clear_interrupt(preserve_redirect=True):
+        from agent.turn_usage import flush_pending_moa_usage
+        flush_pending_moa_usage(agent, interrupt=True)
         _retry.restart_with_redirected_messages = True
         return None
     return abort_turn_on_interrupt(

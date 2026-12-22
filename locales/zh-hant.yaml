@@ -2504,6 +2504,7 @@ cli:
     failed: "引導失敗：{error}"
     queued: "⏩ 引導已排入佇列 — 將在下一次工具呼叫後送達：{preview}"
     rejected_empty: "引導已拒絕（內容為空）。"
+    unconfirmed: "無法確認該調整是否已送達；為避免重複未重新傳送。如需取回文字，請按上方向鍵。"
     no_agent_queued: "沒有執行中的代理；已排入下一輪：{preview}"
   title:
     session_id: "工作階段 ID：{session_id}"

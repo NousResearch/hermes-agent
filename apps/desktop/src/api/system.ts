@@ -311,14 +311,18 @@ export const AUDIO_TTS_LEASE_REQUEST_TIMEOUT_MS = 180_000
  * (`active: true`) or release it once no surface needs it (`active: false`).
  * `lease` names the toggle — `desktop:read-aloud`, `desktop:conversation`.
  */
-export function setTtsLease(lease: string, active: boolean): Promise<AudioTtsLeaseResponse> {
-  return hermesApi<AudioTtsLeaseResponse>({
-    ...profileScoped(),
+/** `owner`: the agent whose engine the lease warms (a call's pinned agent); omitted, the active route. */
+export function setTtsLease(lease: string, active: boolean, owner?: ResolvedOwner): Promise<AudioTtsLeaseResponse> {
+  const request = {
     path: '/api/audio/tts-lease',
     method: 'POST',
     body: { active, lease },
     timeoutMs: AUDIO_TTS_LEASE_REQUEST_TIMEOUT_MS
-  })
+  }
+
+  return owner
+    ? hermesApiAs<AudioTtsLeaseResponse>(owner, request)
+    : hermesApi<AudioTtsLeaseResponse>({ ...profileScoped(), ...request })
 }
 
 // Same cold-start class as TTS: acquiring a lease pre-loads the local STT

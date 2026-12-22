@@ -536,6 +536,25 @@ export async function respondToConnectionRequest(
 export const skipConnectionTarget = (request: ConnectionRequest, name: string): Promise<boolean> =>
   respondToConnectionRequest(request, { targets: [{ name, status: 'skipped' }] })
 
+/** An explicit decline is not Continue. Leave approved installs running while skipping other rows. */
+export function skipRemainingTargets(request: ConnectionRequest): Promise<boolean> {
+  const targets = request.targets
+    .filter(target => {
+      if (target.catalog) {
+        return target.state === 'pending'
+      }
+
+      if (target.state === 'initiated') {
+        return target.kind === 'connector' || Boolean(target.connectUrl)
+      }
+
+      return target.state === 'pending' || target.state === 'failed' || target.state === 'expired'
+    })
+    .map(({ name }) => ({ name, status: 'skipped' as const }))
+
+  return targets.length ? respondToConnectionRequest(request, { targets }) : continueConnectionRequest(request)
+}
+
 /** Continue: end the operation now with whatever is unresolved. */
 export const continueConnectionRequest = (request: ConnectionRequest): Promise<boolean> =>
   respondToConnectionRequest(request, { settled_by: 'continue' })

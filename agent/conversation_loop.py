@@ -1864,6 +1864,8 @@ def run_conversation(
                 prelude=prelude,
             )
         finally:
+            from agent.turn_usage import flush_pending_moa_usage
+            flush_pending_moa_usage(agent)
             end_voice_turn_route(agent)
             # Every turn exit (early returns included): a machine session stops warming; a chat a
             # person types into keeps its budget of keep-alives while idle (prompt_cache_lifecycle).

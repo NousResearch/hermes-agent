@@ -4,6 +4,7 @@ import { defineFieldCopy } from '@/app/settings/field-copy'
 import { defineLocale, type TranslationOverrides } from './define-locale'
 import { frApproval } from './fr_approval'
 import { frBoot } from './fr_boot'
+import { frCatalog } from './fr_catalog'
 import { frClarify } from './fr_clarify'
 import { frCloudSignIn } from './fr_cloud_sign_in'
 import { frConnectorAccounts } from './fr_connector_accounts'
@@ -39,6 +40,7 @@ import { simplifiedAgentsCopy } from './simplified-agents'
 
 export const frOverrides = {
   catalog: {
+    ...frCatalog,
     searchCategories: 'Rechercher des catégories',
     noCategoryMatches: (query: string) => `Aucune catégorie ne correspond à « ${query} ».`,
     clearSearch: 'Effacer la recherche',
@@ -2005,6 +2007,7 @@ export const frOverrides = {
       connectedTo: (baseUrl, version) => `Connecté à ${baseUrl}${version ? ` · Hermes ${version}` : ''}`,
       reachableTitle: 'Gateway distant accessible',
       signedOutTitle: 'Déconnecté',
+      signOutUnconfirmed: 'Déconnexion locale effectuée. La déconnexion à distance n’a pas été confirmée.',
       signedOutMessage: 'Session du gateway distant effacée.',
       failedLoad: 'Échec du chargement des paramètres du gateway',
       signInFailed: 'Échec de la connexion',
@@ -4074,8 +4077,6 @@ export const frOverrides = {
       statusNeedsInput: 'Saisie requise',
       statusDelegatingSimple: count => `${count} en cours`,
       statusDelegatingAdvanced: count => `${count} ${count === 1 ? 'sous-agent' : 'sous-agents'}`,
-      statusBackgroundSimple: 'En cours',
-      statusBackgroundAdvanced: 'Tâche de fond',
       popoverWorkingSimple: count => `Rédaction · ${count} ${count === 1 ? 'tâche' : 'tâches'} en cours`,
       popoverWorkingAdvanced: count => `Rédaction · ${count} ${count === 1 ? 'sous-agent' : 'sous-agents'} en cours`,
       popoverDelegatingSimple: count => `Finalisation · ${count} ${count === 1 ? 'tâche restante' : 'tâches restantes'}`,
@@ -4454,6 +4455,7 @@ export const frOverrides = {
       noCriteria: 'Aucun critère',
       goalDetailsTitle: "Détails de l'objectif",
       objectiveLabel: 'Objectif',
+      goalChangedReopen: 'Cet objectif a changé depuis que vous avez ouvert cette fenêtre. Annulez et rouvrez-la pour modifier l’objectif actuel.',
       contractOutcome: 'Résultat attendu',
       contractVerification: 'Vérification',
       contractConstraints: 'Contraintes',
@@ -6017,6 +6019,7 @@ export const frOverrides = {
       "Cette conversation est ouverte comme transcription en lecture seule — l'envoi est désactivé.",
     machineUnreachable: machine => (machine ? `${machine} est injoignable` : 'Machine injoignable'),
     chatUpdatesPaused: 'Actualisation et envoi en pause',
+    chatReconnecting: 'Reconnexion de cette conversation…',
     sessionReconnectFailed: 'Impossible de reconnecter cette session',
     resumeStrandedTitle: 'Impossible de charger cette session',
     resumeStrandedBody:

@@ -61,7 +61,12 @@ from hermes_cli.urllib_security import open_credentialed_url
 from hermes_constants import get_hermes_home
 from speech.voice import live_auth
 from speech.voice.live_auth import LiveCredential
-from speech.voice.live_policy import LIVE_PERSONA, MissingLiveCredential, voice_section
+from speech.voice.live_policy import (
+    LIVE_PERSONA,
+    MissingLiveCredential,
+    voice_live_turn_note,  # re-exported: the tools.voice_live compat move resolves it here
+    voice_section,
+)
 from tools import managed_tool_gateway, tool_backend_helpers
 
 logger = logging.getLogger(__name__)
@@ -130,7 +135,12 @@ def _chatgpt_sign_in(read_only: bool) -> Optional[LiveCredential]:
         creds = auth_codex.resolve_codex_runtime_credentials(read_only=read_only)
     except (AuthError, httpx.HTTPError, OSError) as exc:
         # A refresh the login server cannot answer must not block a working API key (auto).
-        logger.warning("GPT-Live: the ChatGPT sign-in is unavailable (%s)", type(exc).__name__)
+        # The Desktop polls the live-status endpoint every few seconds and a profile with no
+        # ChatGPT sign-in is an expected state there — the status payload already reports it —
+        # so a read-only probe logs a sign-in it cannot use (AuthError) at DEBUG; a broken auth
+        # store (OSError) or a network failure (httpx) still warns, as does a real session attempt.
+        log = logger.debug if read_only and isinstance(exc, AuthError) else logger.warning
+        log("GPT-Live: the ChatGPT sign-in is unavailable (%s)", type(exc).__name__)
         return None
     token = str(creds.get("api_key") or "").strip()
     base = str(creds.get("base_url") or "").strip().rstrip("/")
@@ -253,8 +263,23 @@ def gpt_live_status(voice: dict[str, Any]) -> dict[str, Any]:
         # "refresh": an expired Nous login the next call refreshes; "ready": a verified one.
         "nous_login": ("refresh" if creds.nous.refresh else "ready") if creds.nous.credential else None,
         "model": live_model(live, first),
-        "voice": _chatgpt_voice(live) if subscription else str(live.get("voice") or DEFAULT_LIVE_VOICE),
+        "voice": _chatgpt_voice(live) if subscription else _api_voice(live),
     }
+
+
+def _api_voice(live: dict[str, Any]) -> str:
+    """The configured API/Nous voice, trimmed: what status reports and the session request sends."""
+    return str(live.get("voice") or "").strip() or DEFAULT_LIVE_VOICE
+
+
+def _voice_param(live: dict[str, Any]) -> Any:
+    """Session ``audio.output.voice``: a named voice as a string, a custom voice as ``{"id": ...}``.
+
+    OpenAI refuses a custom voice id (``voice_...``) sent as a bare string with 403
+    "Voice session access denied"; custom voices must be referenced by object.
+    """
+    voice = _api_voice(live)
+    return {"id": voice} if voice.startswith("voice_") else voice
 
 
 def build_session_config(history: Optional[list] = None, kind: Optional[str] = None) -> dict[str, Any]:
@@ -265,7 +290,7 @@ def build_session_config(history: Optional[list] = None, kind: Optional[str] = N
     config: dict[str, Any] = {
         "model": live_model(live, kind),
         "instructions": live_instructions(live, voice),
-        "audio": {"output": {"voice": str(live.get("voice") or DEFAULT_LIVE_VOICE)}},
+        "audio": {"output": {"voice": _voice_param(live)}},
         "delegation": {"type": "client"},
     }
     if history:

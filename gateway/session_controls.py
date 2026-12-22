@@ -1178,6 +1178,25 @@ class AuthorityConnection:
 
     async def cancel(self, ref, params):
         admission_id = params.get('admission_id')
+        input_id = params.get('input_id')
+        admission_ids = params.get('admission_ids')
+        input_ids = params.get('input_ids')
+        if admission_ids is not None or input_ids is not None:
+            if admission_id is not None or input_id is not None:
+                raise AuthorityRefusal('invalid_params')
+            if not admission_ids and not input_ids:
+                raise AuthorityRefusal('invalid_params')
+            from gateway.session_input_cancel import cancel_batch
+            return await cancel_batch(self, ref, list(input_ids or ()), list(admission_ids or ()))
+        if (admission_id is None) == (input_id is None):
+            raise AuthorityRefusal('invalid_params')
+        if admission_id is None:
+            from gateway.session_input_cancel import resolve_or_tombstone_input
+            admission_id, tombstone = await resolve_or_tombstone_input(
+                self.authority, self.actor, ref, input_id,
+            )
+            if tombstone is not None:
+                return asdict(tombstone)
         receipt = await self.authority.receipt(self.actor, ref, admission_id)
         # A transferred steer also reads started (as its receiving claim): only its own claim is stopped here;
         # the transfer is refused below and settles with that claim.
@@ -1211,19 +1230,34 @@ class AuthorityConnection:
         from gateway.session_managed_worker import interrupt_managed
         from gateway.session_queue_hold import hold, store_hold
         generation = params.get('execution_generation')
+        hold_queue = params.get('hold_queue') is True
+        store_task = None
+
+        def arm_hold():
+            nonlocal store_task
+            queued = hold(self.authority, ref, generation)
+            if queued:
+                # Start the ordered hold write as a tracked mutation in the same loop step as hold()
+                # so caller cancellation or wait_for_hold_stop errors never drop the durable hold.
+                from gateway.session_runtime_workers import track_mutation
+                store_task = track_mutation(self.authority, store_hold(self.authority, ref, queued))
+
         if interrupt_managed(self.authority, self.actor, ref, generation):
             handle = self.authority._handle(ref)
+            if hold_queue:
+                arm_hold()
+        elif hold_queue:
+            try:
+                handle = await self.authority.interrupt(self.actor, ref, generation, on_stopped=arm_hold)
+            except BaseException:
+                if store_task is not None:
+                    await asyncio.shield(store_task)
+                raise
         else:
             handle = await self.authority.interrupt(self.actor, ref, generation)
-        # ``hold_queue``: a person's Stop, not an interrupt that exists to reach the queue (send-now).
-        # Held in the same loop step the turn was stopped in: its drain cannot claim the next row first.
-        # Then stored, so the queue stays paused across an owner restart. A failed store keeps the Stop and
-        # this owner's hold, but says so (``hold_stored``): a restart would release that hold.
         result = asdict(handle)
-        if params.get('hold_queue') is True:
-            queued = hold(self.authority, ref, generation)
-            if queued and not await store_hold(self.authority, ref, queued):
-                result['hold_stored'] = False
+        if store_task is not None and not await asyncio.shield(store_task):
+            result['hold_stored'] = False
         # A person can also stop without parking anything (explicit false). Send now, rewind and
         # other internal interrupts omit the flag. Idle replays can still match the last generation.
         if (isinstance(params.get('hold_queue'), bool) and handle.execution_state == 'running'

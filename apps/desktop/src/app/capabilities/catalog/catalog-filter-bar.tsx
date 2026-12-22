@@ -5,7 +5,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { SearchField } from '@/components/ui/search-field'
 import { SegmentedControl } from '@/components/ui/segmented-control'
 import { Tip } from '@/components/ui/tooltip'
-import { useI18n } from '@/i18n'
+import { type Translations, useI18n } from '@/i18n'
 import {
   Category as IconCategory,
   Database as IconDatabase,
@@ -28,6 +28,7 @@ import { CatalogCategoryFacet } from './skills-category-menu'
 interface CatalogFilterBarProps {
   kind: CatalogKind
   sources: string[]
+  sourceLabels?: Record<string, string>
   categories: ReadonlyArray<readonly [string, { label: string; count: number }]>
   tags: FacetRow[]
   facets: CatalogFacets
@@ -46,6 +47,9 @@ interface CatalogFilterBarProps {
 
 /** Chips shown before the rest collapse behind "+N"; a selected chip always shows. */
 const VISIBLE_CHIPS = 3
+
+const sourceFacetLabel = (value: string, t: Translations, sourceLabels?: Record<string, string>) =>
+  sourceLabels?.[value] ?? catalogSourceLabel(value, t)
 
 /** The popover's "Sort by" field. The redesigned toolbar hides it because Sort owns its own icon
  *  control (HADESK-624). */
@@ -69,6 +73,7 @@ interface CatalogFacetFieldsProps {
   onTag: CatalogFilterBarProps['onTag']
   resultCount: number
   showInstalledToggle?: boolean
+  sourceLabels?: Record<string, string>
   sources: string[]
   tags: FacetRow[]
 }
@@ -86,6 +91,7 @@ function CatalogFacetFields({
   onTag,
   resultCount,
   showInstalledToggle = true,
+  sourceLabels,
   sources,
   tags
 }: CatalogFacetFieldsProps) {
@@ -93,7 +99,6 @@ function CatalogFacetFields({
   const c = t.catalog
   // Plugins file the source facet by trust tier; skills by registry.
   const tiers = kind === 'plugins'
-  const tierLabel = (value: string) => (tiers ? c.tierLabels[value as keyof typeof c.tierLabels] : undefined)
 
   // The grouped skills taxonomy is a redesign surface; classic keeps its chips.
   // Skills folds raw case/slug variants into one chip; Plugins keeps its exact
@@ -102,7 +107,7 @@ function CatalogFacetFields({
     if (!grouping) {
       return categories.map(([value, meta]) => ({
         value,
-        label: catalogLabel(meta.label),
+        label: (tiers && c.pluginCategories[value]?.label) || catalogLabel(meta.label),
         values: [value] as readonly string[]
       }))
     }
@@ -110,10 +115,10 @@ function CatalogFacetFields({
     return grouping.categories
       .map(category => ({ value: category.key, label: category.label, values: category.values }))
       .sort((a, b) => a.label.localeCompare(b.label))
-  }, [grouping, categories])
+  }, [c.pluginCategories, grouping, categories, tiers])
   const sourceRows = sources.map(value => ({
     value,
-    label: tierLabel(value) ?? catalogLabel(value),
+    label: sourceFacetLabel(value, t, tiers ? undefined : sourceLabels),
     values: [value] as readonly string[]
   }))
 
@@ -213,7 +218,7 @@ export function CatalogFilterBar(props: CatalogFilterBarProps) {
   }, [c.pluginCategories, grouping, props.categories, tiers])
   const sourceRows = props.sources.map(value => ({
     value,
-    label: catalogSourceLabel(value, t),
+    label: sourceFacetLabel(value, t, tiers ? undefined : props.sourceLabels),
     values: [value] as readonly string[]
   }))
   const rows = mode === 'categories' ? categoryRows : sourceRows
@@ -361,6 +366,7 @@ export function CatalogFilterBar(props: CatalogFilterBarProps) {
                   onSource={props.onSource}
                   onTag={props.onTag}
                   resultCount={props.resultCount}
+                  sourceLabels={props.sourceLabels}
                   sources={props.sources}
                   tags={props.tags}
                 />
@@ -457,6 +463,7 @@ interface CatalogToolbarProps {
   sortActive: boolean
   sortLabel: string
   sortMenu: ReactNode
+  sourceLabels?: Record<string, string>
   sources: string[]
   tags: FacetRow[]
   updateAllRunning?: boolean
@@ -489,6 +496,7 @@ export function CatalogToolbar({
   sortActive,
   sortLabel,
   sortMenu,
+  sourceLabels,
   sources,
   tags,
   updateAllRunning,
@@ -499,9 +507,7 @@ export function CatalogToolbar({
   const [filtersOpen, setFiltersOpen] = useState(false)
   const tiers = kind === 'plugins'
   const facetLabel = (value: string) =>
-    tiers
-      ? (c.tierLabels[value as keyof typeof c.tierLabels] ?? catalogLabel(value))
-      : catalogLabel(value)
+    sourceFacetLabel(value, t, tiers ? undefined : sourceLabels)
 
   // A merged skills category folds several raw keys; the badge counts the points the user picked,
   // not the keys behind them (the same rule as the classic bar's).
@@ -629,6 +635,7 @@ export function CatalogToolbar({
                   onTag={onTag}
                   resultCount={resultCount}
                   showInstalledToggle={false}
+                  sourceLabels={sourceLabels}
                   sources={sources}
                   tags={tags}
                 />

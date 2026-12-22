@@ -1,6 +1,6 @@
 export interface CatalogTranslations {
   builtinToolsets: Record<string, { label: string; description: string }>
-  sourceLabels: Record<'local' | 'optional', string>
+  sourceLabels: Record<'builtIn' | 'local' | 'optional', string>
   pluginCategories: Record<string, { label: string; blurb: string }>
   add: string
   added: string
@@ -96,6 +96,26 @@ export interface CatalogTranslations {
     pitchFollowUp: string
     submit: string
     docs: string
+  }
+  provider: {
+    review: (action: string) => string
+    confirm: (action: string) => string
+    actions: Record<'install' | 'update' | 'uninstall', string>
+    managed: string
+    loading: string
+    empty: string
+    signIn: string
+    unavailable: string
+    incomplete: string
+    changed: string
+    unknown: string
+    recover: string
+    setup: string
+    more: (source: string) => string
+    scanVerdict: string
+    verdicts: Record<'safe' | 'caution' | 'dangerous' | 'unknown', string>
+    preview: string
+    status: Record<'not_installed' | 'installed' | 'removed' | 'unmanaged_local' | 'pending' | 'unavailable' | 'unknown' | 'completed' | 'failed', string>
   }
   toolsets: {
     mostUsed: string

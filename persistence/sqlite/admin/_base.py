@@ -29,11 +29,16 @@ class AdminFile:
             raise PermanentStoreError(f"{operation} needs a writable store admin for {self.db_path}")
 
     @contextmanager
-    def _writer(self, operation: str) -> Generator[StoreHolder, None, None]:
+    def _writer(
+        self, operation: str, *, fts_repair_identity: tuple[int, int] | None = None,
+    ) -> Generator[StoreHolder, None, None]:
         """The registry's writer for the file, with store failures raised as the contract's errors."""
         self._require_writable(operation)
         with translated():
-            holder = _registry.acquire(self.db_path)
+            if fts_repair_identity is None:
+                holder = _registry.acquire(self.db_path)
+            else:
+                holder = _registry.acquire(self.db_path, fts_repair_identity=fts_repair_identity)
             try:
                 yield holder
             finally:

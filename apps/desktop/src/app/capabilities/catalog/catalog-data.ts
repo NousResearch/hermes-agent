@@ -4,6 +4,7 @@ import { queryOptions, useQuery } from '@tanstack/react-query'
 import type { Translations } from '@/i18n/types'
 import { CATALOG_ORIGIN } from '@/lib/plugin-catalog'
 import { queryClient } from '@/lib/query-client'
+import type { CatalogManagedInstallation, CatalogProvider } from '@/types/skill-catalog'
 
 import { curatedFeaturedRank, curationOwnsArtwork, officialCatalogArtwork } from './catalog-curation'
 
@@ -17,6 +18,8 @@ export interface CatalogEntry {
   category: string
   categoryLabel: string
   source: string
+  provider?: CatalogProvider
+  management?: CatalogManagedInstallation
   author: string
   identifier: string
   installIdentifier?: string | null
@@ -93,7 +96,7 @@ export const catalogLabel = (value: string) =>
 
 export function catalogSourceLabel(source: string, t: Translations): string {
   if (source === 'built-in' || source === 'bundled') {
-    return t.skills.provenance.bundled
+    return t.catalog.sourceLabels.builtIn
   }
 
   if (source === 'hub') {
@@ -111,9 +114,13 @@ export function catalogSourceLabel(source: string, t: Translations): string {
   return catalogLabel(source)
 }
 
-/** The author line beside the source badge: empty when there is no author or it would only repeat the badge. */
-export const catalogAuthor = ({ author, source }: Pick<CatalogEntry, 'author' | 'source'>) =>
-  author.toLowerCase() === catalogLabel(source).toLowerCase() ? '' : author
+/** The author line beside the source badge: empty when there is no author or it would only repeat the badge.
+ *  A provider row's badge is its provider label (`catalog-metadata.tsx`), so that label counts as the badge too. */
+export const catalogAuthor = ({ author, source, provider }: Pick<CatalogEntry, 'author' | 'source'> & Partial<Pick<CatalogEntry, 'provider'>>) => {
+  const badge = (provider?.label ?? catalogLabel(source)).toLowerCase()
+
+  return author.toLowerCase() === badge || author.toLowerCase() === catalogLabel(source).toLowerCase() ? '' : author
+}
 
 const isoDate = (value: unknown) => (Number.isFinite(Date.parse(text(value))) ? text(value) : undefined)
 
@@ -189,7 +196,8 @@ function catalogEntry(kind: CatalogKind, row: any): CatalogEntry {
   const description = text(row.description)
 
   return {
-    id: `${source}:${identifier}`,
+    ...(row.provider ? { provider: row.provider as CatalogProvider } : {}),
+    id: row.provider ? identifier : `${source}:${identifier}`,
     name,
     description,
     overview: text(row.overview),

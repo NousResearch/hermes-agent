@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 import { $shellChoice } from '@/store/shell-variant'
 
-import { CatalogFilterBar } from './catalog-filter-bar'
+import { CatalogFilterBar, CatalogToolbar } from './catalog-filter-bar'
 import { EMPTY_FACETS } from './catalog-query'
 
 const renderBar = (sources: string[], onSource = vi.fn(), updateCount = 0) => {
@@ -322,5 +322,41 @@ describe('plugins category group stays untouched', () => {
 
     expect(screen.queryByRole('textbox', { name: 'Search categories' })).toBeNull()
     expect(screen.queryByRole('checkbox', { name: 'AI' })).toBeNull()
+  })
+})
+
+describe('registered source labels on the redesigned toolbar', () => {
+  const sourceId = 'plugin.0123456789abcdef.team'
+
+  it('names a registered source by its provider label in the constraint chip and the facet picker', () => {
+    render(
+      <CatalogToolbar
+        categories={[]}
+        facets={{ ...EMPTY_FACETS, sources: [sourceId] }}
+        installedCount={0}
+        kind="skills"
+        onCategory={vi.fn()}
+        onClear={vi.fn()}
+        onClearSort={vi.fn()}
+        onInstalled={vi.fn()}
+        onSource={vi.fn()}
+        onTag={vi.fn()}
+        onUpdates={vi.fn()}
+        resultCount={0}
+        sortActive={false}
+        sortLabel="Relevance"
+        sortMenu={null}
+        sourceLabels={{ [sourceId]: 'Team skills' }}
+        sources={[sourceId, 'official']}
+        tags={[]}
+        updateCount={0}
+      />
+    )
+
+    expect(screen.getByRole('button', { name: 'Remove: Team skills' })).toBeTruthy()
+    expect(screen.queryByText(sourceId)).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: /^filters/i }))
+    expect(screen.getByRole('button', { name: 'Team skills', pressed: true })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Official', pressed: false })).toBeTruthy()
   })
 })

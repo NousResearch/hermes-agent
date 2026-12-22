@@ -478,8 +478,6 @@
   "catalog.sortBy": ["de","es","fr"],
   "catalog.sortedBy": ["ar","de","es","fr","ja","ru","zh","zh-hant"],
   "catalog.source": ["de","es","fr"],
-  "catalog.sourceLabels.local": ["ar","de","es","fr","ja","zh","zh-hant"],
-  "catalog.sourceLabels.optional": ["ar","de","es","fr","ja","zh","zh-hant"],
   "catalog.tags": ["de","es","fr"],
   "catalog.thisComputer": ["de","es","fr"],
   "catalog.tier": ["ar","de","es","fr","ja","zh","zh-hant"],

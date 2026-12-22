@@ -27,6 +27,7 @@ from hermes_cli import web_server
 import plugins.dashboard_auth.session_token as session_token_plugin
 from hermes_cli.dashboard_auth import ProviderError, TokenPrincipal, clear_providers, register_provider
 from hermes_cli.profiles import get_profile_dir
+from hermes_cli.sqlite_safe_read import connect_tracked
 from hermes_cli.web_routers import peer as peer_routes
 from hermes_constants import get_hermes_home
 from tests.hermes_cli.conftest_dashboard_auth import StubAuthProvider, _sign
@@ -577,9 +578,11 @@ def _file(peer, path, data=None, token="pass-files"):
                                files=None if data is None else {"file": data})
 
 
-@pytest.mark.parametrize("prefix", ["", "p/work/"])
-def test_a_files_pass_uploads_lists_and_downloads_in_the_profiles_workspace(peer, prefix):
-    home = get_profile_dir("work") if prefix else get_hermes_home()
+@pytest.mark.parametrize("profile", [None, "work", "current"])
+def test_a_files_pass_uploads_lists_and_downloads_in_the_profiles_workspace(peer, profile):
+    prefix, home = (f"p/{profile}/", get_profile_dir(profile)) if profile else ("", get_hermes_home())
+    home.mkdir(exist_ok=True)
+    (home / "config.yaml").touch()  # what makes a directory a profile
     saved = home / "workspace" / "build" / "data.bin"
     assert _file(peer, f"{prefix}files/build/data.bin", b"old").status_code == 200
     put = _file(peer, f"{prefix}files/build/data.bin", b"\x00\xff")
@@ -601,6 +604,18 @@ def test_a_files_pass_reads_nothing_outside_the_workspace_and_no_credential(peer
     assert _file(peer, f"files/{path}").status_code in {403, 404}
     assert _file(peer, f"files/{path}", b"x").status_code in {403, 404}
     assert (home / "state.db").read_text(encoding="utf-8") == "db"
+
+
+def test_a_database_this_process_has_open_is_not_downloaded(peer):
+    """Closing a raw read of it would drop the locks SQLite holds on it."""
+    path = get_hermes_home() / "workspace" / "kanban.db"
+    path.parent.mkdir()
+    conn = connect_tracked(path)
+    try:
+        conn.execute("CREATE TABLE t (x)")
+        assert _file(peer, "files/kanban.db").status_code == 409
+    finally:
+        conn.close()
 
 
 def test_only_a_files_pass_opens_files_and_it_opens_nothing_else(peer):

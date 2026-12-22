@@ -590,6 +590,7 @@ def _deliver(store: Any, job: Optional[dict], home: Optional[Home]) -> str:
     itself. The saved job keeps the destination in force (``_route``)."""
     if home is None:
         flush_posts(store)
+    check_run()  # A stopped worker cannot hand any claimed text back to the scheduler.
     text, channel = home_output(job, home)
     if text and job is not None and channel is not None:
         job["deliver"] = channel.deliver

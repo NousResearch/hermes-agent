@@ -155,6 +155,41 @@ def test_a_home_channel_post_whose_send_provably_failed_is_sent_again_by_the_nex
     assert len(send.sent) == 2  # delivered: never again
 
 
+def test_a_failed_failure_notice_keeps_the_original_delivery_evidence(monkeypatch):
+    from awareness.posts import NOTHING_SENT
+    from cron import scheduler
+    from cron.jobs import get_job
+
+    _home(monkeypatch)
+    pipeline.ensure_pipeline_jobs()
+    _digest(monkeypatch)
+    send = _Telegram(OFFLINE, OFFLINE)
+    job = _fire(pipeline.DIGEST_RUNNER, send)
+    original = job[NOTHING_SENT]
+    notice = dict(job, execution_id=f"{original}:delivery-failure", failure_deliver="telegram:9999")
+    with patch("gateway.outbound.send._send_to_platform", new=send):
+        assert scheduler._deliver_result(notice, "Could not deliver", for_failure=True)
+    assert get_job(job["id"])[NOTHING_SENT] == original
+
+
+def test_a_cancelled_tick_cannot_take_a_waiting_home_post():
+    from awareness import posts
+    from cron import builtin_jobs
+
+    home = posts.Home("telegram")
+    with queue.transaction() as conn:
+        posts.enqueue_in(conn, [posts.Post("Still waiting")], home)
+    control = builtin_jobs._RunControl()
+    token = builtin_jobs._control.set(control)
+    try:
+        control.stop()
+        with pytest.raises(builtin_jobs.BuiltinStopped):
+            pipeline._deliver(None, {"execution_id": "cancelled"}, home)
+    finally:
+        builtin_jobs._control.reset(token)
+    assert posts.home_output(None, home) == ("Still waiting", home)
+
+
 def test_a_home_channel_send_that_may_have_landed_is_never_sent_again(monkeypatch):
     _home(monkeypatch)
     pipeline.ensure_pipeline_jobs()

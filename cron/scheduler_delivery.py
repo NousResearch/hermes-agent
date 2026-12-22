@@ -1821,8 +1821,8 @@ def _deliver_result(
     skipped: list = []
     targets = list(with_existing_bot_chats(job, _resolve_delivery_targets(job, for_failure=for_failure, skipped=skipped), _resolve_single_delivery_target))
     if not targets:
-        job["_delivery_reached_none"] = job["_delivery_nothing_sent"] = (
-            outcome := _unresolved_delivery_outcome(job, for_failure, skipped)) is not None
+        job["_delivery_reached_none"] = (outcome := _unresolved_delivery_outcome(job, for_failure, skipped)) is not None
+        job["_delivery_nothing_sent"] = not for_failure
         _record_delivery_verification(job, [])
         return outcome
 
@@ -1981,7 +1981,7 @@ def _deliver_result(
     else:
         delivery_errors.extend(policy_drop_errors)
     job["_delivery_reached_none"] = bool(delivery_errors) and not reached
-    job["_delivery_nothing_sent"] = not unsure
+    job["_delivery_nothing_sent"] = not for_failure and not unsure
     _record_delivery_verification(job, unverified_targets)
     return "; ".join(delivery_errors) if delivery_errors else None
 

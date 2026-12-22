@@ -1414,6 +1414,9 @@ function presetTitle(part: ToolPart, args: Record<string, unknown>): ToolTitlePa
 
 const CRON_ROW_ACTIONS: ReadonlySet<string> = new Set(['create', 'pause', 'remove', 'resume', 'update'])
 
+/** The failed twin of each action; pausing and resuming are updates to the job. */
+const CRON_ROW_FAILED: Record<string, string> = { create: 'cron.failedSave', remove: 'cron.failedDelete' }
+
 /** The one label a cron row gets, direct or through the tool_call bridge (whose gateway label would
  *  otherwise read "Scheduling  create"): never the raw action verb. Other actions (list, run, ...)
  *  keep the tool's own title. */
@@ -1442,6 +1445,11 @@ function cronRowTitle(part: ToolPart, args: Record<string, unknown>): ToolTitleP
         ? translateNow('assistant.tool.cronRow.leftOut', name)
         : translateNow('assistant.tool.cronRow.leftOutUnnamed')
     }
+  }
+
+  // The row's own status decides, so the title and the error mark never disagree.
+  if (toolStatus(part, result) !== 'success') {
+    return { title: translateNow(CRON_ROW_FAILED[action] ?? 'cron.failedUpdate') }
   }
 
   // Kept for the turn-end card, not saved: never "Scheduled" before (or after a Deny of) the card.

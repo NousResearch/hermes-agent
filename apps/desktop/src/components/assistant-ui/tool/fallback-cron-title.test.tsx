@@ -66,6 +66,33 @@ describe.each(['direct', 'bridged'] as const)('the cron row title (%s)', path =>
     expect(screen.queryByText('Scheduled "Pack"')).toBeNull()
   })
 
+  it.each([
+    ['create', 'Failed to save cron job'],
+    ['update', 'Failed to update cron job'],
+    ['remove', 'Failed to delete cron job'],
+    ['pause', 'Failed to update cron job'],
+    ['resume', 'Failed to update cron job']
+  ])('reads a failed %s as failed, never as done', (action, title) => {
+    const part = { args: { action, name: 'Water' }, toolCallId: 'f', type: 'tool-call', ...PATHS[path] }
+
+    const failures = [
+      { result: { success: false, error: 'Invalid schedule' } },
+      { result: JSON.stringify({ success: false, error: 'Invalid schedule' }) },
+      { isError: true, result: 'Tool crashed' }
+    ]
+
+    for (const failure of failures) {
+      const view = buildToolView({ ...part, ...failure } as ToolPart, '')
+      expect(view).toMatchObject({ status: 'error', title })
+    }
+
+    // A real success outranks a stale error flag, in the title as in the row's status.
+    expect(buildToolView({ ...part, isError: true, result: { success: true } } as ToolPart, '')).toMatchObject({
+      status: 'success',
+      title: expect.not.stringContaining('Failed')
+    })
+  })
+
   it('shows a job left out on a batched card neutrally: "Left out", no error mark', () => {
     const { container } = renderRow(path, { action: 'create', name: 'Pack' }, LEFT_OUT)
     expect(screen.getByText('Left out "Pack"')).toBeTruthy()

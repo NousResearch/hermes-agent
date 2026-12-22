@@ -25,8 +25,9 @@ drift apart:
    loopback included, a peer that drains nothing of a paused write queue for
    ``WS_WRITE_STALL_ABORT_S`` has its transport reset. A frozen client (SIGSTOP, a suspended
    terminal) sends no FIN, and no close can be written to it, so without this its socket and
-   session are held indefinitely. Linux and macOS only: elsewhere the kernel send queue cannot be
-   read, so a slow reader cannot be told from a frozen one and the transport is left as it was.
+   session are held indefinitely. Linux only: elsewhere the kernel send queue is not a proven
+   progress measure, so a slow reader cannot be told from a frozen one and the transport is left
+   as it was.
 
 The strike policy overrides the sansio keepalive, so it applies only while uvicorn's own
 ``ws="auto"`` transport is a sansio that HAS that keepalive: on an older uvicorn there is nothing
@@ -240,30 +241,24 @@ _WRITE_STALL_SETTLE_S = 2.0
 
 _DRAIN_GUARDED: dict[Any, type[Any]] = {}
 
-#: ``SO_NWRITE`` (macOS): bytes still in a socket's send buffer. Not exported by ``socket``.
-_SO_NWRITE = 0x1024
-
-
 def _queued_bytes(transport: Any) -> Optional[int]:
     """Bytes sent to the peer and not yet taken by it: the transport's buffer plus the kernel send
-    queue, or ``None`` where the kernel queue cannot be read (Windows, a closed socket).
+    queue (``SIOCOUTQ``: unsent plus unacknowledged), or ``None`` off Linux or for a closed socket.
 
     The kernel half is what makes progress visible. A selector transport only hands the kernel
     more once its queue drops under the writable threshold, so a peer reading a few KB/s drains
     the kernel for minutes while the transport's buffer never moves; a Proactor transport reports
     one pending overlapped send at full length until it completes. Without the kernel half a
-    slow reader is indistinguishable from a frozen one, so the guard stays off.
+    slow reader is indistinguishable from a frozen one, so the guard stays off. macOS is off too:
+    its CI lane showed ``SO_NWRITE`` not moving for a steady ~128 KB/s reader within a window.
     """
     with contextlib.suppress(OSError, AttributeError, TypeError, ValueError, ImportError):
         sock = transport.get_extra_info("socket")
-        if sys.platform == "linux":
-            import fcntl
-            import termios
-            kernel = struct.unpack("i", fcntl.ioctl(sock.fileno(), termios.TIOCOUTQ, b"\0" * 4))[0]
-        elif sys.platform == "darwin":
-            kernel = sock.getsockopt(socket.SOL_SOCKET, _SO_NWRITE)
-        else:
+        if sys.platform != "linux":
             return None
+        import fcntl
+        import termios
+        kernel = struct.unpack("i", fcntl.ioctl(sock.fileno(), termios.TIOCOUTQ, b"\0" * 4))[0]
         return transport.get_write_buffer_size() + kernel
     return None
 

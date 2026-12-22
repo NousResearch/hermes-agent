@@ -165,7 +165,7 @@ def _stream(transport, limit: int) -> None:
         sent += len(FRAME_PAYLOAD)
 
 
-@pytest.mark.platforms("posix")  # the guard reads the kernel send queue: Linux and macOS only
+@pytest.mark.platforms("linux")  # the guard reads the kernel send queue (SIOCOUTQ): Linux only
 def test_a_frozen_client_is_disconnected_and_an_idle_healthy_one_is_kept(listener):
     port, lines, clients = listener
     frozen, healthy, crawling = _upgrade(port), _upgrade(port), _upgrade(port)

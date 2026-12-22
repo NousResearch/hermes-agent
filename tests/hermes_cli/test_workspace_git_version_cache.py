@@ -25,19 +25,18 @@ def stub_path_git(tmp_path, monkeypatch):
     return str(git), reads
 
 
-@pytest.mark.parametrize("platform", ["linux", "win32"])
-def test_stub_path_off_macos_is_cached_like_any_binary(stub_path_git, monkeypatch, platform):
+@pytest.mark.platforms("not macos")
+def test_stub_path_off_macos_is_cached_like_any_binary(stub_path_git):
     git, reads = stub_path_git
-    monkeypatch.setattr(sc.sys, "platform", platform)
     env = {"PATH": os.path.dirname(git)}
     assert sc._workspace_git(env) == (git, (2, 45, 2))
     assert sc._workspace_git(env) == (git, (2, 45, 2))
     assert reads == [git]
 
 
-def test_stub_path_off_macos_rereads_after_binary_replaced(stub_path_git, monkeypatch):
+@pytest.mark.platforms("not macos")
+def test_stub_path_off_macos_rereads_after_binary_replaced(stub_path_git):
     git, reads = stub_path_git
-    monkeypatch.setattr(sc.sys, "platform", "linux")
     env = {"PATH": os.path.dirname(git)}
     sc._workspace_git(env)
     os.replace(shutil.copy(git, git + ".new"), git)  # new inode: a package upgrade swaps the file
@@ -45,9 +44,9 @@ def test_stub_path_off_macos_rereads_after_binary_replaced(stub_path_git, monkey
     assert reads == [git, git]
 
 
-def test_macos_shim_is_reread_every_call(stub_path_git, monkeypatch):
+@pytest.mark.platforms("macos")
+def test_macos_shim_is_reread_every_call(stub_path_git):
     git, reads = stub_path_git
-    monkeypatch.setattr(sc.sys, "platform", "darwin")
     env = {"PATH": os.path.dirname(git)}
     sc._workspace_git(env)
     sc._workspace_git(env)
@@ -55,9 +54,9 @@ def test_macos_shim_is_reread_every_call(stub_path_git, monkeypatch):
     assert sc._GIT_VERSIONS == {}
 
 
-def test_macos_developer_dir_shim_is_cached(stub_path_git, monkeypatch):
+@pytest.mark.platforms("macos")
+def test_macos_developer_dir_shim_is_cached(stub_path_git):
     git, reads = stub_path_git
-    monkeypatch.setattr(sc.sys, "platform", "darwin")
     env = {"PATH": os.path.dirname(git), "DEVELOPER_DIR": "/Applications/Xcode.app/Contents/Developer"}
     sc._workspace_git(env)
     sc._workspace_git(env)

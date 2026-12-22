@@ -30,6 +30,7 @@ from hermes_cli.config import DEFAULT_CONFIG, OPTIONAL_ENV_VARS, read_raw_config
 from hermes_cli.config_providers import (
     _CAMEL_ALIASES, ENDPOINT_ADDRESS_FIELDS, _canonical_api_mode, _custom_provider_entry_to_provider_config,
 )
+from hermes_cli.provider_import import ProviderImport, fetch_catalog, plan_import
 from hermes_cli.web_models import ConfigUpdate, EnvVarUpdate, EnvVarDelete, EnvVarReveal, CustomEndpointUpdate
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -516,7 +517,7 @@ def _config_api_key_is_env_ref(endpoint_id: str) -> bool:
     return bool(isinstance(raw_key, str) and re.search(r"\$\{[^}]+\}", raw_key))
 
 
-_DESKTOP_API_MODES = {"chat_completions", "codex_responses", "anthropic_messages"}
+_DESKTOP_API_MODES = {"chat_completions", "codex_responses", "anthropic_messages", "gemini_generate_content"}
 
 
 def _endpoint_api_mode(entry: dict[str, Any]) -> str:
@@ -966,6 +967,48 @@ def list_custom_endpoints(profile: Optional[str] = None):
     with http_failure("GET /api/providers/custom-endpoints failed", 500, detail="Failed to list custom endpoints"):
         with _config_profile_scope(profile):
             return _custom_endpoint_response(load_config())
+
+
+@router.post("/api/providers/custom-endpoints/import")
+def import_custom_endpoints(body: ProviderImport, profile: Optional[str] = None):
+    """Create only. A repeated link cannot rotate a key or change the active model."""
+    from hermes_cli.config import get_env_value, remove_env_value
+    from hermes_cli.config_secret_refs import dashboard_endpoint_key_env, refs_supported
+    from hermes_constants import get_hermes_home
+
+    with _config_profile_scope(profile):
+        config_write_allowed_or_409("import custom endpoints")
+        if not refs_supported():
+            raise HTTPException(409, "Import requires local file-backed profiles")
+        # Never hold the config lock across the model-list request.
+        plans = plan_import(body, fetch_catalog(body))
+        with CONFIG_MUTATION_LOCK, refusing_locked_omissions("providers"):
+            config_write_allowed_or_409("import custom endpoints")
+            cfg = load_config()
+            providers = cfg.get("providers") or {}
+            legacy = get_compatible_custom_providers(cfg)
+            secrets = []
+            for plan in plans:
+                env = dashboard_endpoint_key_env({}, plan.id)
+                env_write_allowed_or_409(env, "set")
+                if (get_env_value(env) is not None
+                        or _resolve_custom_endpoint_entry(providers, plan.id)[1] is not None
+                        or any(_custom_endpoint_id(str(row.get("name") or "")) == plan.id for row in legacy)):
+                    raise HTTPException(409, "An imported endpoint already exists")
+                secrets.append(env)
+            try:
+                for plan in plans:
+                    _write_custom_endpoint(cfg, plan)
+                save_config(cfg)
+            except Exception:
+                # All names were unoccupied under the same mutation lock.
+                for env in secrets:
+                    if get_env_value(env) == body.api_key.get_secret_value():
+                        remove_env_value(env)
+                raise
+            home = get_hermes_home()
+        _record_custom_endpoint_setup(home)
+    return {"names": [plan.name for plan in plans]}
 
 
 @router.post("/api/providers/custom-endpoints")

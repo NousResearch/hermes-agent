@@ -58,7 +58,8 @@ const API_MODE_OPTIONS: readonly { id: CustomEndpointApiMode; label: string }[] 
   { id: '', label: 'Auto-detect' },
   { id: 'chat_completions', label: 'Chat Completions' },
   { id: 'codex_responses', label: 'Responses API' },
-  { id: 'anthropic_messages', label: 'Anthropic Messages' }
+  { id: 'anthropic_messages', label: 'Anthropic Messages' },
+  { id: 'gemini_generate_content', label: 'Gemini generateContent' }
 ]
 
 const EMPTY_FORM: EndpointForm = {

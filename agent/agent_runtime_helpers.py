@@ -1476,7 +1476,8 @@ def create_openai_client(agent, client_kwargs: dict, *, reason: str, shared: boo
     # Treat client_kwargs as read-only: callers pass agent._client_kwargs, and in-place mutation
     # leaks into later requests (a torn-down httpx transport got reused).
     client_kwargs = dict(client_kwargs)
-    if client_kwargs.get("base_url"):
+    native_gemini = getattr(agent, "api_mode", None) == "gemini_generate_content"
+    if client_kwargs.get("base_url") and not native_gemini:
         client_kwargs["base_url"] = _to_openai_base_url(client_kwargs["base_url"])
     try:
         from providers import get_provider_profile
@@ -1507,6 +1508,14 @@ def create_openai_client(agent, client_kwargs: dict, *, reason: str, shared: boo
     )
     _validate_proxy_env_urls()
     _validate_base_url(client_kwargs.get("base_url"))
+    if native_gemini:
+        from agent.transports.chat_completions import native_gateway_client
+        if "http_client" not in client_kwargs:
+            from agent.process_bootstrap import build_keepalive_http_client
+            client_kwargs["http_client"] = build_keepalive_http_client(
+                str(client_kwargs.get("base_url") or ""), verify=httpx_verify,
+            )
+        return install_llm_response_hook(native_gateway_client(**client_kwargs))
     # Provider-supplied client (registration seam): a provider whose wire protocol is not
     # OpenAI-over-HTTP supplies its own client from ProviderProfile.create_client(). Consulted
     # before the built-in ladder so a profile registered from ~/.hermes/plugins/ or a pip entry

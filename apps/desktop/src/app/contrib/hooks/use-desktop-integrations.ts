@@ -477,6 +477,16 @@ export function useDesktopIntegrations({
         return
       }
 
+      if (payload.kind === 'provider') {
+        if (payload.name === 'import') {
+          void import('@/store/provider-import-action').then(({ requestProviderImport }) =>
+            requestProviderImport(payload.params?.data ?? '')
+          )
+        }
+
+        return
+      }
+
       if (payload.kind === 'mcp' && payload.name === 'install') {
         requestMcpInstallFromDeepLink(payload.params || {})
 

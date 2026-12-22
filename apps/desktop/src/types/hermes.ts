@@ -344,7 +344,7 @@ export interface MemoryProviderConfig {
 
 /** Transport pinned on a custom endpoint; `''` = let the runtime auto-detect. Same
  * choices as `hermes model`'s custom-provider setup (#93622). */
-export type CustomEndpointApiMode = '' | 'anthropic_messages' | 'chat_completions' | 'codex_responses'
+export type CustomEndpointApiMode = '' | 'anthropic_messages' | 'chat_completions' | 'codex_responses' | 'gemini_generate_content'
 
 /** One `/v1/models` row; a gateway may advertise a reasoning alias
  * (`gpt-5.6-sol-high` → `gpt-5.6-sol` @ `high`) that the bare id list flattens. */

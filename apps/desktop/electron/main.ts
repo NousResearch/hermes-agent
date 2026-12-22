@@ -16568,7 +16568,7 @@ function handleDeepLink(url) {
   try {
     parsed = new URL(url)
   } catch {
-    rememberLog(`[deeplink] ignoring malformed url: ${url}`)
+    rememberLog('[deeplink] ignoring malformed URL')
 
     return
   }
@@ -16584,10 +16584,19 @@ function handleDeepLink(url) {
   // hermes://blueprint/<key>?slot=val  -> host="blueprint", path="/<key>"
   const kind = parsed.hostname || ''
   const name = decodeURIComponent((parsed.pathname || '').replace(/^\//, ''))
-  const params = {}
+  const params: Record<string, string> = Object.create(null)
   parsed.searchParams.forEach((v, k) => {
     params[k] = v
   })
+  // A credential draft belongs exclusively to the provider handler. Do not forward
+  // a provider URL to plugin navigation or log its path, query or fragment.
+  if (kind === 'provider') {
+    if (name !== 'import' || parsed.username || parsed.password || parsed.port ||
+      parsed.search !== '?v=1' || !/^#[A-Za-z0-9_-]{1,4096}$/.test(parsed.hash)) {
+      return
+    }
+    params.data = parsed.hash.slice(1)
+  }
   const payload = { kind, name, params }
 
   // Route the Windows Copilot hardware key (registered by the MSIX
@@ -16631,6 +16640,11 @@ function handleDeepLink(url) {
     return
   }
 
+  deliverDeepLink(payload)
+}
+
+function deliverDeepLink(payload: { kind: string; name: string; params: Record<string, string> }) {
+  const { kind, name } = payload
   if (!_rendererReadyForDeepLink || !mainWindow || mainWindow.isDestroyed()) {
     _pendingDeepLink = payload
 
@@ -16663,10 +16677,9 @@ ipcMain.handle('hermes:deep-link-ready', () => {
   if (_pendingDeepLink) {
     const queued = _pendingDeepLink
     _pendingDeepLink = null
-    handleDeepLink(
-      `${HERMES_PROTOCOL}://${queued.kind}/${encodeURIComponent(queued.name)}` +
-        (Object.keys(queued.params).length ? '?' + new URLSearchParams(queued.params).toString() : '')
-    )
+    // Keep the validated payload intact on cold start. Rebuilding a URL here
+    // would move a sensitive fragment into the query and lose its version.
+    deliverDeepLink(queued)
   }
 
   return { ok: true }

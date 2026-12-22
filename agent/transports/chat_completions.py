@@ -792,3 +792,34 @@ class ChatCompletionsTransport(ProviderTransport):
 from agent.transports import register_transport
 
 register_transport("chat_completions", ChatCompletionsTransport)
+
+
+def native_gateway_client(**kwargs: Any) -> Any:
+    """Use the installed Google plugin's generateContent adapter on an explicit gateway."""
+    from importlib import import_module
+    from urllib.parse import urlsplit
+
+    from providers import get_provider_profile
+
+    url = str(kwargs.get("base_url") or "")
+    if not urlsplit(url).hostname or urlsplit(url).scheme not in ("http", "https"):
+        raise ValueError("Gemini generateContent requires a gateway base URL")
+    profile = get_provider_profile("gemini")
+    if profile is None:
+        raise RuntimeError("Gemini generateContent requires the Google plugin: hermes plugins install google")
+    try:
+        adapter = import_module(".native_adapter", type(profile).__module__.rpartition(".")[0])
+    except (ImportError, TypeError) as exc:
+        raise RuntimeError("The installed Google plugin lacks the native Gemini adapter") from exc
+    return adapter.GeminiNativeClient(**kwargs)
+
+
+class GeminiGenerateContentTransport(ChatCompletionsTransport):
+    """The Google plugin maps internal chat messages to generateContent and back."""
+
+    @property
+    def api_mode(self) -> str:
+        return "gemini_generate_content"
+
+
+register_transport("gemini_generate_content", GeminiGenerateContentTransport)

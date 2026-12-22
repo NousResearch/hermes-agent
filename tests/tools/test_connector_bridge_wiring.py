@@ -20,7 +20,7 @@ from tools.deferral import (
     dispatch_tool_search,
     resolve_underlying_call,
 )
-from session_rules.recovery import normalize_tool_call_entries
+from session_rules.tool_call_entries import normalize_tool_call_entries
 
 
 def _tool_search_description(tool_defs):

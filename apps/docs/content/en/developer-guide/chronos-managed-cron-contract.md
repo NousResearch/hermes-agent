@@ -219,6 +219,12 @@ Reconcile arms missing/changed-time jobs and cancels orphans. A missed
 provision (transient NAS error) self-heals on the next reconcile. There is **no
 periodic wake** of a sleeping agent — that would negate scale-to-zero.
 
+The agent keeps no record of what NAS holds. It asks for the full armed list only
+from a cold provider, before that reconcile arms anything, and the provider's own
+map is per process. `GET /api/cron/jobs` therefore only marks who starts the jobs
+(`external_scheduler: true`), from config and the built-in ticker's heartbeat. It
+loads no provider and makes no NAS call.
+
 ## Config (agent side)
 
 All non-secret (`cron.chronos.*` in `config.yaml`); the agent holds no scheduler

@@ -304,6 +304,20 @@ describe('the Routines page', () => {
     expect(heading().textContent).toContain(en.cron.title)
   })
 
+  it('groups a routine an external scheduler starts under its name, with no warning, and explains it in detail', () => {
+    setCronJobs([review, { ...brief, external_scheduler: true }])
+    renderPage()
+
+    const section = screen.getByRole('heading', { level: 2, name: copy.groups.external }).closest('section')
+    expect(section?.textContent).toContain('Daily brief')
+    expect(section?.textContent).not.toContain('Weekly review')
+    expect(screen.queryByRole('heading', { level: 2, name: copy.groups.attention })).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: /Daily brief/ }))
+    expect(screen.getByText(copy.externalSchedulerHint)).toBeTruthy()
+    expect(screen.queryByRole('status')).toBeNull()
+  })
+
   it('opens the routine a link picked, and lands on the list when Routines is visited again later', async () => {
     // A link selects its routine before navigating; React's development remount check keeps it.
     selectRoutine({ id: brief.id, profile: 'default' })

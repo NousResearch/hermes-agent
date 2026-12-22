@@ -11,10 +11,12 @@ endpoint ``hermes plugins update`` calls from another process.
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 import json
 import shutil
 import sys
 import threading
+import types
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -377,12 +379,25 @@ def test_a_module_inside_the_dashboard_directory_is_reloaded_with_the_api(backen
         _enable("connector", "steady", "inner")
         assert client.get("/api/plugins/inner/v").json() == "v1"
         _write_plugin(home, "inner", {"plugin_api.py": api, "inside_helper_probe.py": "V = 'v2'\n"})
+        # The agent half's loader imported a store from dashboard/: it stays shared. An unrelated lazily
+        # loaded module that fails on access stays unloaded and stops nothing.
+        store = types.ModuleType("hermes_plugins.inner.dashboard.store")
+        store.__file__ = str(home / "plugins" / "inner" / "dashboard" / "store.py")
+        lazy = importlib.util._LazyModule("lazy_broken_probe")
+        lazy.__spec__ = SimpleNamespace(loader_state={"__dict__": {}, "__class__": types.ModuleType},
+                                        loader=SimpleNamespace(exec_module=lambda m: (_ for _ in ()).throw(ImportError("x"))),
+                                        name="lazy_broken_probe")
+        sys.modules.update({store.__name__: store, "lazy_broken_probe": lazy})
+        assert sorted(web_server_plugin_remount.api_module_names("inner", home / "plugins" / "inner" / "dashboard")) == [
+            "hermes_dashboard_plugin_inner", "inside_helper_probe"]
 
         activation = client.post(ACTIVATE, json={"name": "inner", "home": str(home)}).json()["activation"]
 
         assert client.get("/api/plugins/inner/v").json() == "v2"
         assert "inner" not in (activation.get("dashboard_api_kept_modules") or {}), activation
     finally:
+        sys.modules.pop("hermes_plugins.inner.dashboard.store", None)
+        sys.modules.pop("lazy_broken_probe", None)
         sys.path[:] = path
         for name in [n for n in sys.modules if n.startswith(("inside_helper_probe", "hermes_dashboard_plugin_inner"))]:
             sys.modules.pop(name, None)

@@ -58,12 +58,27 @@ def mounted_api_revision(name: str) -> str:
     return _mounted_revisions.get(name, "")
 
 
+# Module names Hermes' own loaders give plugin code (the agent half's); those loaders replace them.
+_HERMES_LOADED = (_MODULE_PREFIX, "hermes_plugins.", "plugins.", "_hermes_")
+
+
+def _module_paths(module: Any) -> list:
+    """Its file, or every directory of a package without ``__init__.py``, read from the module's own
+    namespace: attribute access would run a lazily loaded module's import."""
+    try:
+        namespace = object.__getattribute__(module, "__dict__")
+        file = namespace.get("__file__")
+        return [file] if file else list(namespace.get("__path__") or ())
+    except (Exception, SystemExit):  # health: allow BLE001 -- an arbitrary sys.modules entry; it is not ours
+        return []
+
+
 def _in_dashboard_dir(module: Any, base: Path) -> bool:
     """Whether ``module`` was loaded from the plugin's own source under ``base`` (its dashboard
     directory): its file, or every directory of a package without ``__init__.py``. Installed packages
     and hidden directories there are not the plugin's source."""
     try:
-        paths = [module.__file__] if getattr(module, "__file__", None) else list(getattr(module, "__path__", None) or ())
+        paths = _module_paths(module)
         inside = [Path(str(p)).resolve().relative_to(base) for p in paths]
     except (Exception, SystemExit):  # health: allow BLE001 -- outside base, or a path that no longer resolves
         return False
@@ -75,7 +90,8 @@ def api_module_names(name: str, dashboard_dir: Any) -> list[str]:
     """``sys.modules`` names holding plugin ``name``'s dashboard API: its own module and every module
     loaded from a file inside its dashboard directory, whatever its name (a sibling loaded by path or
     imported through ``sys.path``). They are the API's and are reloaded with it; code elsewhere in the
-    plugin is not (:func:`kept_modules`)."""
+    plugin is not (:func:`kept_modules`), nor what the agent half's loader imported from ``dashboard/``
+    (it shares that module with the API)."""
     own = f"{_MODULE_PREFIX}{name}"
     try:
         base = Path(str(dashboard_dir)).resolve()
@@ -83,7 +99,8 @@ def api_module_names(name: str, dashboard_dir: Any) -> list[str]:
         return [own] if own in sys.modules else []
     # A plugin called ``<name>_x`` has its own dashboard directory, so the file check keeps it out.
     return [module_name for module_name, module in list(sys.modules.items())  # snapshot: imports run concurrently
-            if module_name == own or _in_dashboard_dir(module, base)]
+            if module_name == own or (module_name.startswith(own + "_") and _in_dashboard_dir(module, base))
+            or (not module_name.startswith(_HERMES_LOADED) and _in_dashboard_dir(module, base))]
 
 
 def plugin_modules(dashboard_dir: Any) -> dict[str, Any]:
@@ -96,9 +113,10 @@ def plugin_modules(dashboard_dir: Any) -> dict[str, Any]:
         return {}
     found = {}
     for name, module in list(sys.modules.items()):  # snapshot: imports run concurrently
-        path = Path(str(getattr(module, "__file__", None) or ""))
-        root = next((r for r in roots if path.is_relative_to(r)), None)
-        if root is None or name.startswith((_MODULE_PREFIX, "hermes_plugins.", "plugins.", "_hermes_")):
+        files = _module_paths(module)
+        path = Path(str(files[0])) if files else Path()
+        root = next((r for r in roots if files and path.is_relative_to(r)), None)
+        if root is None or name.startswith(_HERMES_LOADED):
             continue
         parts = path.relative_to(root).parts
         if not any(part in ("venv", "site-packages") or part.startswith(".") for part in parts):
@@ -193,10 +211,12 @@ def _remount_one(app: Any, plugin: dict, enabled_set: set, disabled_set: set) ->
 def _api_gone(name: str, plugin: Optional[dict]) -> bool:
     """Whether a fresh discovery confirms that mounted plugin ``name`` has no dashboard API any more: its
     manifest dropped ``api``, the file it names is gone, or its dashboard directory has no manifest.
-    A plugin that is only refused now, or whose new code fails to import, is not gone."""
+    A plugin that is only refused now, or whose new code fails to import, is not gone; nor one whose
+    directory is missing (a publication swaps whole plugin directories, so it may be mid-swap)."""
     if plugin is None:
         recorded = _mounted_dirs.get(name)
-        return recorded is not None and not (recorded / "manifest.json").is_file()
+        return (recorded is not None and recorded.parent.is_dir()
+                and not (recorded / "manifest.json").is_file())
     return not plugin.get("_api_file") or not (Path(str(plugin["_dir"])) / plugin["_api_file"]).is_file()
 
 

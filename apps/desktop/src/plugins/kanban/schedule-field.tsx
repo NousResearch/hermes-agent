@@ -3,9 +3,9 @@
  *
  * `scheduled` is a locked lane — a park only makes sense with a deadline, so a
  * drag can't carry one. This is the board's half of `hermes kanban schedule
- * --until`: it shows a parked card's wake time and lets the user set, move or
- * clear it, and PATCHes `status: 'scheduled'` with an ISO `scheduled_until`
- * (the plugin API hands it to `schedule_task(until=…)`, the same parser the CLI
+ * --until`: it shows a parked card's wake time and lets the user set or move
+ * it, and PATCHes `status: 'scheduled'` with an ISO `scheduled_until` (the
+ * plugin API hands it to `schedule_task(until=…)`, the same parser the CLI
  * uses). "Wake now" unblocks through the ordinary `ready` transition.
  */
 
@@ -46,6 +46,33 @@ export function wakeLabel(scheduledUntil: null | number | undefined, k: KanbanTe
   return when ? k.wakesIn(when) : null
 }
 
+/** Board-tile footer chip on a parked card: its wake time, or "No wake time"
+ *  for an event-park. Renders nothing for any other column. */
+export function WakeChip({
+  scheduledUntil,
+  status,
+  tone
+}: {
+  scheduledUntil?: null | number
+  status: string
+  tone?: string
+}) {
+  const k = useKanban()
+
+  if (status !== 'scheduled') {
+    return null
+  }
+
+  return (
+    <Tip label={scheduledUntil ? k.wakesInTip : k.noWakeTime}>
+      <span className="inline-flex shrink-0 cursor-help items-center gap-1" style={{ color: tone }}>
+        <Codicon name="watch" size="0.7rem" />
+        {wakeLabel(scheduledUntil, k) ?? k.wakesNone}
+      </span>
+    </Tip>
+  )
+}
+
 export function ScheduleField({
   onSchedule,
   onWake,
@@ -53,8 +80,9 @@ export function ScheduleField({
   scheduledUntil,
   status
 }: {
-  /** `untilISO` is a UTC ISO 8601 stamp derived from the local picker value. */
-  onSchedule: (untilISO: string, reason: string) => void
+  /** `untilISO` is a UTC ISO 8601 stamp derived from the local picker value.
+   *  Return the PATCH promise so the form can stay open until it settles. */
+  onSchedule: (untilISO: string, reason: string) => Promise<unknown> | void
   onWake: () => void
   pending?: boolean
   scheduledUntil?: null | number
@@ -65,6 +93,7 @@ export function ScheduleField({
   const [value, setValue] = useState(defaultWakeInput)
   const [reason, setReason] = useState('')
   const [error, setError] = useState<null | string>(null)
+  const [busy, setBusy] = useState(false)
 
   if (!canSchedule(status)) {
     return null
@@ -80,7 +109,7 @@ export function ScheduleField({
     setOpen(true)
   }
 
-  const submit = () => {
+  const submit = async () => {
     const picked = new Date(value)
 
     // An empty or garbled picker value parses to NaN; a past time would wake on
@@ -92,8 +121,20 @@ export function ScheduleField({
       return
     }
 
-    onSchedule(picked.toISOString(), reason.trim())
-    setOpen(false)
+    setError(null)
+    setBusy(true)
+
+    try {
+      // Close only once the PATCH settles: a rejected deadline (the backend's
+      // 400 toasts from the mutation) leaves the form open with the picked
+      // value so the user can fix it.
+      await onSchedule(picked.toISOString(), reason.trim())
+      setOpen(false)
+    } catch {
+      // The caller's mutation already surfaced the failure.
+    } finally {
+      setBusy(false)
+    }
   }
 
   return (
@@ -141,7 +182,7 @@ export function ScheduleField({
           />
           {error && <span className="text-[0.6875rem] text-destructive">{error}</span>}
           <div className="flex items-center gap-1">
-            <Button disabled={pending} onClick={submit} size="xs" variant="secondary">
+            <Button disabled={pending || busy} onClick={() => void submit()} size="xs" variant="secondary">
               {k.scheduleSubmit}
             </Button>
             <Button onClick={() => setOpen(false)} size="xs" variant="ghost">

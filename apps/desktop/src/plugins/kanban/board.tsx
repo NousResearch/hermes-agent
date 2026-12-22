@@ -86,7 +86,7 @@ import { BoardSwitcher } from './board-switcher'
 import { TaskDrawer } from './drawer'
 import { EMPTY_OVERRIDE, ModelOverrideField, overrideCreateFields, type TaskModelOverride } from './model-override'
 import { OrchestrationPanel } from './orchestration'
-import { wakeLabel } from './schedule-field'
+import { WakeChip } from './schedule-field'
 import { columnMeta, type KanbanBoard, type KanbanTask, type TaskEstimate } from './types'
 import {
   $newTaskLane,
@@ -207,16 +207,7 @@ function CardFooter({ arc, task }: { arc: ArcState | null; task: KanbanTask }) {
           <span className="shrink-0 cursor-help font-medium text-ds-warning">{k.noHeartbeat}</span>
         </Tip>
       )}
-      {task.status === 'scheduled' && (
-        // A parked card's wake time is the one thing the column can't show on
-        // its own: the deadline is on every task payload, so read it here.
-        <Tip label={task.scheduled_until ? k.wakesInTip : k.noWakeTime}>
-          <span className="inline-flex shrink-0 cursor-help items-center gap-1" style={{ color: meta.tone }}>
-            <Codicon name="watch" size="0.7rem" />
-            {wakeLabel(task.scheduled_until, k) ?? k.wakesNone}
-          </span>
-        </Tip>
-      )}
+      <WakeChip scheduledUntil={task.scheduled_until} status={task.status} tone={meta.tone} />
       {task.status === 'blocked' && task.block_kind && (
         // #124391: say WHY the card is blocked — the kind arrives on every
         // card payload; without it every blocked card reads identically.

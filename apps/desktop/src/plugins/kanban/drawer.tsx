@@ -207,6 +207,41 @@ function MetaRow({ children, label }: { children: ReactNode; label: string }) {
   )
 }
 
+// Wake-time row in the sidebar: the Scheduled lane is locked to drag — a park
+// needs a wake time. This is where one is set, read and changed; the row hides
+// itself on cards the backend will not park.
+function WakeTimeRow({
+  onSchedule,
+  onWake,
+  pending,
+  scheduledUntil,
+  status
+}: {
+  onSchedule: (untilISO: string, reason: string) => Promise<unknown> | void
+  onWake: () => void
+  pending?: boolean
+  scheduledUntil?: null | number
+  status: string
+}) {
+  const k = useKanban()
+
+  if (!canSchedule(status)) {
+    return null
+  }
+
+  return (
+    <MetaRow label={k.wakeTime}>
+      <ScheduleField
+        onSchedule={onSchedule}
+        onWake={onWake}
+        pending={pending}
+        scheduledUntil={scheduledUntil}
+        status={status}
+      />
+    </MetaRow>
+  )
+}
+
 // The task's workspace: the kind as a badge when it says more than "a
 // directory", the path in mono (wrapping), and a copy affordance.
 function WorkspaceValue({ kind, path }: { kind: null | string | undefined; path: string }) {
@@ -1124,23 +1159,19 @@ export function TaskDrawer({
                 {task.tenant && <MetaRow label={k.metaTenant}>{task.tenant}</MetaRow>}
                 {/* The Scheduled lane is locked to drag — a park needs a wake
                     time. This is where one is set, read and changed. */}
-                {canSchedule(task.status) && (
-                  <MetaRow label={k.wakeTime}>
-                    <ScheduleField
-                      onSchedule={(untilISO, reason) =>
-                        scheduleMut.mutate({
-                          status: 'scheduled',
-                          scheduled_until: untilISO,
-                          ...(reason ? { block_reason: reason } : {})
-                        })
-                      }
-                      onWake={() => scheduleMut.mutate({ status: 'ready' })}
-                      pending={scheduleMut.isPending}
-                      scheduledUntil={task.scheduled_until}
-                      status={task.status}
-                    />
-                  </MetaRow>
-                )}
+                <WakeTimeRow
+                  onSchedule={async (untilISO, reason) => {
+                    await scheduleMut.mutateAsync({
+                      status: 'scheduled',
+                      scheduled_until: untilISO,
+                      ...(reason ? { block_reason: reason } : {})
+                    })
+                  }}
+                  onWake={() => scheduleMut.mutate({ status: 'ready' })}
+                  pending={scheduleMut.isPending}
+                  scheduledUntil={task.scheduled_until}
+                  status={task.status}
+                />
                 {/* #124391 — block detail the API already returns. The kind is
                     retained across unblock, so present it as CURRENT only
                     while the card sits in the blocked column. */}

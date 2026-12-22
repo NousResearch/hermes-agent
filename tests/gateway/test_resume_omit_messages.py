@@ -14,7 +14,7 @@ from agent.context_compressor import SUMMARY_PREFIX
 from persistence.conversation.lineage import CompressionChild
 from persistence.conversation.messages import NewMessage
 from tests.fixtures.storage_read import session_row, transcript_rows
-from tests.fixtures.storage_seed import seed_messages
+from tests.fixtures.storage_seed import seed_messages, seed_session
 from tests.waiting import async_wait_until
 
 pytestmark = pytest.mark.usefixtures("authority_cwd_in_tmp")  # symbolic profile ids are relative homes
@@ -187,6 +187,20 @@ def _connection(authority, actor):
     return conn
 
 
+async def _stored_list(authority, actor, ref):
+    """Desktop's stored picker as the native transport sees it: an old local GUI row is listed (one session read
+    per listed row). The reply must still carry it."""
+    from gateway.session_local_migration import bind_native_transport
+    seed_session(authority.persistence, 'legacy-gui', 'gui', model='m')
+    seed_messages(authority.persistence, 'legacy-gui', {'role': 'user', 'content': 'old question'},
+                  {'role': 'assistant', 'content': 'old answer'})
+    bind_native_transport(authority, actor, {'provider': 'local', 'profile_id': authority.profile_id,
+                                             'instance_id': authority.instance_id})
+    reply = await _connection(authority, actor).list_sessions(ref, {'scope': 'stored'})
+    assert 'legacy-gui' in {row['id'] for row in reply['sessions']}, reply
+    return reply
+
+
 async def _subagent_list(authority, actor, ref):
     from gateway.session_ancillary import read
     return await read(_connection(authority, actor), ref, {'session_id': ref.session_id}, kind='subagents')
@@ -205,8 +219,7 @@ async def _reload_mcp(authority, actor, ref):
     pytest.param(lambda authority, actor, ref: _connection(authority, actor).info(ref, {'session_id': ref.session_id}),
                  id='session-info'),
     pytest.param(_reload_mcp, id='mcp-reload'),
-    pytest.param(lambda authority, actor, ref: _connection(authority, actor).list_sessions(ref, {'scope': 'stored'}),
-                 id='session-list-stored'),
+    pytest.param(lambda authority, actor, ref: _stored_list(authority, actor, ref), id='session-list-stored'),
     pytest.param(lambda authority, actor, ref: _subagent_list(authority, actor, ref), id='subagent-list')])
 async def test_a_waiting_client_never_waits_for_queued_token_totals(tmp_path, monkeypatch, call):
     """A gateway running many agents keeps the token writer busy. These calls make up to ten store reads; when each

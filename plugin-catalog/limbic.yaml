@@ -7,7 +7,7 @@ tier: community
 category: memory
 requires_hermes: ">=0.21.4"
 docs_url: https://github.com/dyiapanis/limbic#readme
-version: "0.9.14"
+version: "0.9.13"
 image: https://raw.githubusercontent.com/dyiapanis/limbic/03ae74f6e1a1f323e65d8aed1c6f12cdcc8b3300/assets/banner.png
 readme: true
 platforms: [linux, macos, windows]

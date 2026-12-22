@@ -3,7 +3,7 @@ title: Clermes
 repo: https://github.com/michaelandrewgamble/clermes
 sha: e99456e1a35f159a25a7f19889fe5ae4f468ddef
 requires_hermes: ">=1.0.7"
-description: "Unofficial Claude-inspired theme for Hermes Desktop and the Webapp, in light and dark: neutral grey surfaces, a sparing clay accent, softer rounded shapes, thin outline icons and calm motion. Not affiliated with, endorsed by, or sponsored by Anthropic. Disclosure — unofficial Claude lookalike theme; registers one theme through THEMES_AREA and never selects itself; its stylesheet restyles native Desktop surfaces (sidebar rows, composer, menus, dialogs, tooltips) and masks the pixel icon set with Lucide outline icons (ISC); no network calls, no settings changes, no bundled fonts."
+description: "Unofficial Claude-inspired theme for Hermes Desktop and the Webapp, in light and dark: neutral grey surfaces, a sparing clay accent, softer rounded shapes, thin outline icons and calm motion. Not affiliated with, endorsed by, or sponsored by Anthropic. Disclosure — unofficial Claude lookalike theme, not affiliated with Anthropic; registers one theme and never selects itself; its stylesheet restyles native Desktop surfaces (sidebar, composer, menus, dialogs, tooltips), replaces the pixel icons with Lucide outline icons (ISC), and hides some native controls, including the sidebar header with its search button and collapse control, the composer's voice-options button, the context section of the reasoning menu and sidebar counts; no network calls, no settings changes, no bundled fonts."
 maintainer: michaelandrewgamble
 tier: community
 category: desktop

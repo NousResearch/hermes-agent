@@ -197,7 +197,9 @@ type KanbanMessages = {
   deleteBoardConfirm: string
   boardArchived: (path: string) => string
   boardSettingsFor: (name: string) => string
-  projectOwnerMissing: (agent: string) => string
+  projectOwnerMissing: (agent: string) => string;
+  decisionLog: string;
+  decisionLogHint: string
   name: string
   boardNamePlaceholder: string
   slug: (slug: string) => string
@@ -432,6 +434,9 @@ export const en: KanbanMessages = {
   boardArchived: path => `Board archived to ${path}`,
   boardSettingsFor: name => `Board settings — ${name}`,
   projectOwnerMissing: agent => `This board's project belonged to agent “${agent}”, which no longer has it. New tasks are refused until you pick a project here.`,
+  decisionLog: 'Decision log',
+  decisionLogHint:
+    'Workers comment each decision as they make it: what they chose, what they considered, and the sources. Applies to runs that start after saving.',
   name: 'Name',
   boardNamePlaceholder: 'Board name',
   slug: slug => `slug: ${slug}`,
@@ -664,6 +669,9 @@ const ja: KanbanMessages = {
   boardArchived: path => `ボードを ${path} にアーカイブしました`,
   boardSettingsFor: name => `ボード設定 — ${name}`,
   projectOwnerMissing: agent => `このボードのプロジェクトはエージェント「${agent}」のものでしたが、そのエージェントにはもうありません。ここでプロジェクトを選び直すまで新しいタスクは作成できません。`,
+  decisionLog: '判断ログ',
+  decisionLogHint:
+    'ワーカーが判断のたびに、選んだ内容・検討した代替案・根拠となる情報源をコメントします。保存後に開始する実行から適用されます。',
   name: '名前',
   boardNamePlaceholder: 'ボード名',
   slug: slug => `slug: ${slug}`,
@@ -894,6 +902,8 @@ const zh: KanbanMessages = {
   boardArchived: path => `面板已归档至 ${path}`,
   boardSettingsFor: name => `面板设置 — ${name}`,
   projectOwnerMissing: agent => `此面板的项目属于智能体“${agent}”，但该智能体已不再拥有它。在此重新选择项目之前，无法新建任务。`,
+  decisionLog: '决策日志',
+  decisionLogHint: '工作者每做一个决策就发表评论：选择了什么、考虑过哪些方案以及依据的来源。对保存后开始的运行生效。',
   name: '名称',
   boardNamePlaceholder: '面板名称',
   slug: slug => `slug: ${slug}`,
@@ -1123,6 +1133,8 @@ const zhHant: KanbanMessages = {
   boardArchived: path => `面板已封存至 ${path}`,
   boardSettingsFor: name => `面板設定 — ${name}`,
   projectOwnerMissing: agent => `此面板的專案屬於代理「${agent}」，但該代理已不再擁有它。在此重新選擇專案之前，無法新增任務。`,
+  decisionLog: '決策日誌',
+  decisionLogHint: '工作者每做一個決策就發表留言：選擇了什麼、考慮過哪些方案以及依據的來源。對儲存後開始的執行生效。',
   name: '名稱',
   boardNamePlaceholder: '面板名稱',
   slug: slug => `slug: ${slug}`,

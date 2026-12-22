@@ -1,16 +1,16 @@
 name: simurgh
 title: Simurgh
 repo: https://github.com/NikolayGusev-astra/simurgh-hermes
-sha: 51deabbb4bfd179dfc002a745ea2aecf8f57cf13
-version: "0.1.10"
+sha: 5c3baa1bb0ef521317a713a7f17768f9707d22d4
+version: "0.1.11"
 description: "Explore local Hermes Desktop profiles, projects and sessions in one pane. See activity, open a source chat from recent media and inbox runs, and confirm cron pause or resume. Shared chat themes. English, Russian, Arabic and Persian."
 maintainer: NikolayGusev-astra
 tier: community
 category: desktop
 platforms: []
 screenshots:
-  - https://raw.githubusercontent.com/NikolayGusev-astra/simurgh-hermes/51deabbb4bfd179dfc002a745ea2aecf8f57cf13/docs/overview.png
-  - https://raw.githubusercontent.com/NikolayGusev-astra/simurgh-hermes/51deabbb4bfd179dfc002a745ea2aecf8f57cf13/docs/rtl.png
+  - https://raw.githubusercontent.com/NikolayGusev-astra/simurgh-hermes/5c3baa1bb0ef521317a713a7f17768f9707d22d4/docs/overview.png
+  - https://raw.githubusercontent.com/NikolayGusev-astra/simurgh-hermes/5c3baa1bb0ef521317a713a7f17768f9707d22d4/docs/rtl.png
 capabilities:
   provides_tools: []
   provides_hooks: []

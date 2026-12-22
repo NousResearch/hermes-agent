@@ -129,9 +129,11 @@ class DeliverySendError(RuntimeError):
     must not re-derive that verdict from the string, so it rides the exception.
     """
 
-    def __init__(self, message: str, *, retryable: bool = False):
+    def __init__(self, message: str, *, retryable: bool = False, nothing_sent: bool = False):
         super().__init__(message)
         self.send_retryable = retryable
+        # The adapter proved the chat got none of the text (``raw_response["delivery"] == "none"``).
+        self.send_nothing_sent = nothing_sent
 
 
 @dataclass
@@ -370,7 +372,9 @@ class DeliveryRouter:
             from gateway.platforms.base import BasePlatformAdapter
             if BasePlatformAdapter._is_partial_delivery(result):
                 raise PartialDeliveryError(error, result)
+            raw = _result_field(result, "raw_response")
             raise DeliverySendError(
                 error or f"{target.platform.value} delivery failed",
-                retryable=_result_field(result, "retryable") is True)
+                retryable=_result_field(result, "retryable") is True,
+                nothing_sent=isinstance(raw, dict) and raw.get("delivery") == "none")
         return result

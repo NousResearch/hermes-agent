@@ -1174,11 +1174,11 @@ class _TargetDelivery:
     live_adapter_ready: bool = False
     force_document: bool = False  # [[as_document]]: images go unrecompressed
     live_error: Optional[str] = None  # the live lane's own rejection string, e.g. "send_path_degraded"
-    # The adapter's SendResult.retryable verdict for live_error (carried by DeliverySendError on the
-    # exception arm, read off the SendResult on the unconfirmed arm). The string alone is ambiguous —
-    # Telegram's "Not connected" is retryable while the bot client rebuilds, permanent when the fatal
-    # is not — so the queue gate keys on this flag, not on widening a string set.
+    # The adapter's SendResult.retryable verdict for live_error (DeliverySendError on the exception arm,
+    # the SendResult on the unconfirmed arm). The string alone is ambiguous (Telegram's "Not connected"
+    # is retryable mid-rebuild, permanent when fatal), so the queue gate keys on this flag.
     live_retryable: Optional[bool] = None
+    live_nothing_sent: bool = False  # the live adapter proved none of the text reached the chat
     standalone_in_flight: bool = False  # the standalone send may have delivered (timeout, lost answer, partial)
     run_session_id: Optional[str] = None  # the agent run's own session when this send is its answer (#165500)
     shared_routes: bool = False
@@ -1406,7 +1406,7 @@ def _live_send_text(
         # a failed SendResult's error string, so this is where send_path_degraded arrives. The
         # adapter's retryable verdict rides DeliverySendError.send_retryable (None if it didn't).
         t.live_error = str(ex)
-        t.live_retryable = getattr(ex, "send_retryable", None)
+        t.live_retryable, t.live_nothing_sent = getattr(ex, "send_retryable", None), getattr(ex, "send_nothing_sent", False)
         target_errors.append(f"live adapter send failed: {ex}")
         raise
 

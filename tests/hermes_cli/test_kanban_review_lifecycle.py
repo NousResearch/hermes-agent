@@ -120,6 +120,49 @@ def test_request_review_transitions_running_to_review(kanban_home: Path) -> None
         assert _events(conn, tid, kind="block_loop_detected") == []
 
 
+@pytest.mark.parametrize("reviewer", [None, "reviewer"])
+def test_unclaimed_review_verdict_points_to_operator_reopen(
+    kanban_home: Path, reviewer: str | None,
+) -> None:
+    with kbc.connect() as conn:
+        tid = kb.create_task(conn, title="awaiting review", assignee="worker")
+        claimed = kb.claim_task(conn, tid)
+        assert claimed is not None
+        assert kb.request_review(
+            conn, tid, summary="Implementation complete", reviewer=reviewer,
+            expected_run_id=claimed.current_run_id,
+        )
+        task = kb.get_task(conn, tid)
+        assert task is not None
+        assert task.status == "review"
+        assert task.current_run_id is None
+        runs = kb.list_runs(conn, tid)
+        events = _events(conn, tid)
+
+        ok, detail = kb.request_changes(conn, tid, reason="Fix one finding")
+
+        assert ok is False
+        assert detail is not None
+        assert "dispatched reviewer" in detail
+        assert "operator" in detail and "comment" in detail
+        assert "hermes kanban --board <board> reopen-review <task-id>" in detail
+        assert kb.get_task(conn, tid) == task
+        assert kb.list_runs(conn, tid) == runs
+        assert _events(conn, tid) == events
+
+
+def test_non_review_verdict_refusal_reports_status(kanban_home: Path) -> None:
+    with kbc.connect() as conn:
+        tid = kb.create_task(conn, title="not reviewed", assignee="worker")
+
+        ok, detail = kb.request_changes(conn, tid, reason="Fix one finding")
+
+        assert ok is False
+        assert detail is not None
+        assert "status is 'ready'" in detail
+        assert "reopen-review" not in detail
+
+
 # ---------------------------------------------------------------------------
 # Core regression: repeated review requests never escalate to triage
 # ---------------------------------------------------------------------------

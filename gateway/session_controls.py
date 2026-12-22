@@ -19,6 +19,7 @@ from gateway.session_llm_oneshot import DeferredReply
 from gateway.session_persistence import authority_persistence
 from gateway.session_runtime_workers import cancel_turn_warmup
 from hermes_constants import profile_name_for_home
+from persistence.core.answering import answers_client, detached
 from persistence.core.errors import STORE_FAILURES, AuthorityRefusal, PersistenceError
 from storage_errors import is_disk_full_error
 
@@ -793,6 +794,7 @@ class AuthorityConnection:
                 # Main's ``gateway.ready.skin``: the canonical client's own ready carries it.
                 'skin': await asyncio.to_thread(resolved_skin)}
 
+    @answers_client
     async def info(self, ref, params):
         from gateway.session_local_inventory import snapshot_info
         if set(params) != {'session_id'}:
@@ -899,12 +901,8 @@ class AuthorityConnection:
         from gateway.session_local_inventory import snapshot_info
         return await snapshot_info(self.authority, ref, live_reconnect=live_reconnect, resume=True)
 
+    @answers_client
     async def resume(self, ref, params):
-        from persistence.core.answering import answering_client
-        with answering_client():
-            return await self._resume(ref, params)
-
-    async def _resume(self, ref, params):
         requested = ref.session_id
         replay_from = self.replay_cursors.get(requested)
         reconnect = requested in self.reconnects
@@ -1019,7 +1017,7 @@ class AuthorityConnection:
     def _spawn_notice(self, ref):
         """Low-disk auto-prune question for this viewer, off the resume reply's path."""
         from gateway.run_housekeeping_disk import publish_local_auto_prune_notice
-        task = asyncio.get_running_loop().create_task(publish_local_auto_prune_notice(self.authority, ref))
+        task = detached(asyncio.create_task)(publish_local_auto_prune_notice(self.authority, ref))
         tasks = self.__dict__.setdefault('_notice_tasks', set())
         tasks.add(task)
         task.add_done_callback(tasks.discard)

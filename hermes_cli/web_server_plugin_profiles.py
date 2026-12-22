@@ -160,7 +160,7 @@ def _in_process_api_file(name: str) -> Optional[Path]:
         return plugin_api_path(_named(_get_dashboard_plugins(), name))
 
 
-def _runs_in_process(plugin: Optional[dict]) -> bool:
+def runs_in_process(plugin: Optional[dict]) -> bool:
     """Whether a secondary profile's entry may use this process's router: only its bundled copy,
     and only when that router runs that very file (a launch-profile user plugin can shadow the
     bundled name, or a disabled one hide it)."""
@@ -178,13 +178,13 @@ def _secondary_hosted_plugin(name: str) -> Optional[dict]:
     """The active secondary profile's own entry for ``name`` when its plugin host serves it, or None:
     the launch profile's scope, an unknown name, or the bundled copy this process runs."""
     plugin = secondary_plugin(name)
-    return None if plugin is None or _runs_in_process(plugin) else plugin
+    return None if plugin is None or runs_in_process(plugin) else plugin
 
 
 def in_process_router_refused(name: str) -> bool:
     """Whether this process's ``/api/plugins/<name>/`` router (the launch profile's copy) must not
     serve the active scope: a secondary profile runs only its own bundled copy here."""
-    return secondary_profile_home() is not None and not _runs_in_process(secondary_plugin(name))
+    return secondary_profile_home() is not None and not runs_in_process(secondary_plugin(name))
 
 
 @contextmanager
@@ -257,15 +257,39 @@ async def run_hosted_request(home: Path, name: str, call: Callable[[float], dict
         return JSONResponse({"detail": f"plugin {name!r} did not answer within {timeout:g}s"}, status_code=504)
 
 
+def _forward_target(home: Path, name: str) -> Optional[tuple]:
+    """Where a secondary profile's ``/api/plugins/<name>/`` request goes, by
+    :func:`hermes_cli.web_server_plugin_remount.slot_action` over what its plugin host serves (the
+    slot) and its fresh discovery entry: ``(dashboard dir, api file, wanted revision, serving revision)``,
+    ``()`` for a 404, None when this process's router answers (an unknown name, its bundled copy)."""
+    from hermes_cli.plugins_revision import source_digest
+    from hermes_cli.web_server_plugin_remount import CLEAR, KEEP, forget_slot, slot, slot_action
+    plugin, recorded = secondary_plugin(name), slot(name, home)
+    if recorded is None and (plugin is None or runs_in_process(plugin)):
+        return None
+    action = slot_action(recorded, plugin)
+    if action == CLEAR or (action != KEEP and runs_in_process(plugin)):
+        forget_slot(name, home)
+        return () if action == CLEAR else None
+    serving = recorded.revision if recorded is not None else ""
+    if action == KEEP:  # the host keeps serving what it has, from wherever that came
+        return str(recorded.dashboard_dir), str((plugin or {}).get("_api_file") or ""), serving, serving
+    return str(plugin["_dir"]), str(plugin.get("_api_file") or ""), source_digest(plugin["_dir"]), serving
+
+
 async def forward_secondary_plugin_request(request, name: str) -> Optional[Response]:
     """Serve ``/api/plugins/<name>/`` for a secondary profile through its own plugin host, or None
     when the in-process router answers (the launch profile, or a bundled plugin). Consent has been
-    checked in the request's scope already."""
-    plugin, home = _secondary_hosted_plugin(name), secondary_profile_home()
-    if plugin is None or home is None:
+    checked in the request's scope already. The host is sent the copy's revision as it is on disk
+    (it re-imports the API after an update) and the one serving now, which it keeps serving when the
+    new one does not import; the revision it answered with is recorded as serving."""
+    home = secondary_profile_home()
+    target = None if home is None else _forward_target(home, name)
+    if target is None:
         return None
-    if not plugin.get("_api_file"):
+    if not target:
         return JSONResponse({"detail": "Not Found"}, status_code=404)
+    dashboard_dir, api_file, wanted, serving = target
     rest = get_route_path(request.scope).split("/", 4)
     path = "/" + (rest[4] if len(rest) > 4 else "")
     query = urlencode([(k, v) for k, v in parse_qsl(request.url.query, keep_blank_values=True)
@@ -277,13 +301,13 @@ async def forward_secondary_plugin_request(request, name: str) -> Optional[Respo
 
     def call(timeout: float) -> dict[str, Any]:
         from hermes_cli.plugin_isolation import requested_plugin_host
-        from hermes_cli.plugins_revision import source_digest
+        from hermes_cli.web_server_plugin_remount import note_slot
         host = requested_plugin_host()  # the active (secondary) profile's own host
-        # This profile's own copy has no mount in this process to record a revision at, so its code
-        # as it is now is sent: the host re-imports the API on the request after an update.
-        return host.asgi_request(name, str(plugin["_dir"]), str(plugin["_api_file"]), request.method, path,
-                                 query, headers, body, timeout=timeout, authenticated=authenticated,
-                                 revision=source_digest(plugin["_dir"]))
+        result = host.asgi_request(name, dashboard_dir, api_file, request.method, path, query, headers, body,
+                                   timeout=timeout, authenticated=authenticated, revision=wanted, serving=serving)
+        if result.get("revision") == wanted != serving:
+            note_slot(name, dashboard_dir, wanted, home)
+        return result
 
     try:
         return await run_hosted_request(home, name, call)

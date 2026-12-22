@@ -1313,6 +1313,8 @@ def _mount_hosted_plugin_api(app, plugin: dict, api_file_name: str) -> None:
         if target is None:
             return JSONResponse({"detail": f"plugin {name!r} is not enabled in this profile"}, status_code=404)
         host, dashboard_dir, api_file = target
+        # The revision the launch profile's slot serves: an update is sent only once the host loaded it.
+        revision = mounted_api_revision(name)
         from hermes_cli.web_server_plugin_profiles import run_hosted_request
         query, headers = request.url.query, [(k, v) for k, v in request.headers.items() if k.lower() != "host"]
         body = await request.body()
@@ -1320,7 +1322,7 @@ def _mount_hosted_plugin_api(app, plugin: dict, api_file_name: str) -> None:
         authenticated = admitted_for_sensitive_route(request)
         return await run_hosted_request(host.home, name, lambda timeout: host.asgi_request(
             name, dashboard_dir, api_file, request.method, "/" + path, query, headers, body,
-            timeout=timeout, authenticated=authenticated, revision=mounted_api_revision(name)))
+            timeout=timeout, authenticated=authenticated, revision=revision, serving=revision))
 
     app.add_api_route(f"/api/plugins/{name}/{{path:path}}", forward, include_in_schema=False,
                       methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"],
@@ -1335,26 +1337,35 @@ def _hosted_plugin_for_request(name: str) -> Optional[tuple]:
     The plugin list is the launch profile's cached discovery (the copy the route was mounted from),
     rescanned once when it has no user copy of ``name`` or that copy's manifest files changed since
     the scan (installed again or updated); the enable check reads the requesting profile's lists on
-    every request."""
+    every request. :func:`hermes_cli.web_server_plugin_remount.slot_action` decides over the mounted
+    slot: while its plugin directory is missing the host keeps serving it, whatever copy shows meanwhile."""
     from hermes_cli.plugin_isolation import refuse_moved_plugin_dir, requested_plugin_host
     from hermes_cli.plugins_cmd import _get_disabled_set, _get_enabled_set
     from hermes_cli.web_server import _get_dashboard_plugins
+    from hermes_cli.web_server_plugin_remount import CLEAR, KEEP, slot, slot_action
 
-    def hosted_copy(plugins: list) -> Optional[dict]:
-        return next((p for p in plugins if p.get("name") == name and p.get("_api_file")
-                     and p.get("source") == "user"), None)
+    def named(plugins: list) -> Optional[dict]:
+        return next((p for p in plugins if p.get("name") == name), None)
 
     with _launch_profile_scope():
-        plugin = hosted_copy(_get_dashboard_plugins())
+        plugin = named(_get_dashboard_plugins())
         if plugin is None or plugin.get("_stamp") != _dashboard_stamp(Path(plugin["_dir"]).parent):
-            plugin = hosted_copy(_get_dashboard_plugins(force_rescan=True))
-    if plugin is None or _plugin_api_mount_skip_reason(plugin, _get_enabled_set(), _get_disabled_set()):
+            plugin = named(_get_dashboard_plugins(force_rescan=True))
+    recorded = slot(name)
+    action = slot_action(recorded, plugin)
+    if action == KEEP:
+        dashboard_dir, api_file = recorded.dashboard_dir, (plugin or {}).get("_api_file") or ""
+    elif action == CLEAR or plugin.get("source") != "user":
+        return None
+    else:
+        dashboard_dir, api_file = plugin["_dir"], plugin.get("_api_file") or ""
+    if _plugin_api_mount_skip_reason(plugin or {"name": name, "source": "user"}, _get_enabled_set(), _get_disabled_set()):
         return None
     # A profile-local copy was read through the process's own home name. Once that name leads elsewhere (the launch
     # profile renamed and its old name reused, or repointed while this lookup read through it), it is another
     # directory's plugin, whichever name the request came through: checked after the lookup's last read.
-    refuse_moved_plugin_dir(plugin["_dir"])
-    return requested_plugin_host(), str(plugin["_dir"]), str(plugin["_api_file"])
+    refuse_moved_plugin_dir(dashboard_dir)
+    return requested_plugin_host(), str(dashboard_dir), str(api_file)
 
 
 def _mount_plugin_api_routes():
@@ -1494,11 +1505,6 @@ def _mount_one_plugin_api(app, plugin: dict[str, Any], enabled_set: set, disable
     if skip:
         _log.debug("Plugin %s: skipping API mount (%s)", plugin.get("name", ""), skip)
         return False
-    if plugin.get("source") not in ("bundled", "project"):
-        from hermes_cli.plugin_isolation import ISOLATION_HOST, isolation_mode
-        if isolation_mode() == ISOLATION_HOST:
-            _mount_hosted_plugin_api(app, plugin, api_file_name)
-            return True
     if plugin.get("source") == "project":
         _log.warning(
             "Plugin %s: ignoring backend api=%s (project plugins may "
@@ -1519,10 +1525,15 @@ def _mount_one_plugin_api(app, plugin: dict[str, Any], enabled_set: set, disable
             "dashboard directory (%s)", plugin["name"], api_path,
         )
         return False
-    if not api_path.exists():
+    if not api_path.exists():  # no API, whichever process would run it
         _log.warning("Plugin %s declares api=%s but file not found", plugin["name"], api_file_name)
         _warn_if_override(plugin)
         return False
+    if plugin.get("source") != "bundled":
+        from hermes_cli.plugin_isolation import ISOLATION_HOST, isolation_mode
+        if isolation_mode() == ISOLATION_HOST:
+            _mount_hosted_plugin_api(app, plugin, api_file_name)
+            return True
     try:
         from hermes_cli.plugin_isolation import import_user_code
         from hermes_cli.web_server_plugin_remount import note_api_mounted

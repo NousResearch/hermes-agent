@@ -455,36 +455,48 @@ class HostRuntime:
         return encode(self._run(target(*args, **kwargs)))
 
     def _asgi_app(self, params: dict[str, Any], *, strict: bool = False) -> Any:
-        """Stage validated updates separately until a request carries the new revision.
-        Delayed requests can still use the previous app without republishing it."""
-        key = str(Path(str(params["dashboard_dir"])) / str(params["api_file"]))
-        revision = str(params.get("revision") or "")
+        return self._asgi_revision(params, strict=strict).app
+
+    def _asgi_revision(self, params: dict[str, Any], *, strict: bool = False) -> _ApiRevision:
+        """The API serving ``params["revision"]``, staging validated updates separately until a request
+        carries the new revision; delayed requests can still use the previous app without republishing
+        it. One slot per plugin (this host serves one profile), whatever file or directory its API
+        comes from: a renamed API file is the same plugin's update. An update that does not import
+        falls back on the revision named ``serving`` (any active one when the caller names none)."""
+        key = str(params["plugin"])
+        revision, serving = str(params.get("revision") or ""), params.get("serving")
         cache = self.asgi_apps.get(key) or self.asgi_apps.setdefault(key, _ApiCache())
         active = cache.active
         if active and (not revision or revision == active.revision):
-            return active.app
+            return active
         with cache.lock:
             active = cache.active
             if active and (not revision or revision == active.revision):
-                return active.app
+                return active
             candidate = cache.candidate
             if not candidate or candidate.revision != revision:
                 if not strict and cache.previous and cache.previous.revision == revision:
-                    return cache.previous.app
+                    return cache.previous
                 try:
                     candidate = self._stage_asgi_app(params, revision)
                 except Exception:
-                    if not active or strict:
+                    if strict or serving == revision:
+                        raise
+                    fallback = next((r for r in (active, cache.candidate, cache.previous)
+                                     if r and (serving is None or r.revision == serving)), None)
+                    if fallback is None:
                         raise
                     logger.warning("Updated dashboard api %s failed to load; keeping previous app", key, exc_info=True)
-                    return active.app
+                    if fallback is not cache.candidate:
+                        return fallback
+                    candidate = fallback  # validated earlier: promoted below
             if strict:
                 cache.candidate = candidate
             else:
                 _take_api_modules(params)
                 sys.modules.update(candidate.modules)
                 cache.previous, cache.active, cache.candidate = active, candidate, None
-            return candidate.app
+            return candidate
 
     def _stage_asgi_app(self, params: dict, revision: str) -> _ApiRevision:
         """Keep candidate modules off the active import path until promotion."""
@@ -524,7 +536,8 @@ class HostRuntime:
 
     def op_asgi(self, params: dict[str, Any]) -> Any:
         """Serve one dashboard API request with the plugin's FastAPI ``router``."""
-        app = self._asgi_app(params)
+        served = self._asgi_revision(params)
+        app = served.app
 
         async def request() -> dict[str, Any]:
             import httpx
@@ -536,7 +549,7 @@ class HostRuntime:
                     headers=[tuple(h) for h in params.get("headers") or []],
                     content=decode(params.get("body")) or b"")
             return {"status": response.status_code, "headers": list(response.headers.multi_items()),
-                    "body": response.content}
+                    "body": response.content, "revision": served.revision}
 
         return encode(self._run(request()))
 

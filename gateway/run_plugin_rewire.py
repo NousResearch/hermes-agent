@@ -163,7 +163,8 @@ def reload_plugins_verb(runner: Any, loop: asyncio.AbstractEventLoop) -> Callabl
             from hermes_cli.web_server_plugin_profiles import profile_dashboard_plugins
             profile_dashboard_plugins(requested, force_rescan=True)
         return {"reloaded": True, "home": str(requested), "plugins": names, "activations": activations,
-                "dashboard_apis": _remount_dashboard_apis(), **_settle_platforms(runner, loop, profile_name, before)}
+                "dashboard_apis": _remount_dashboard_apis(requested if profile_name else None),
+                **_settle_platforms(runner, loop, profile_name, before)}
 
     return _handler
 
@@ -369,13 +370,22 @@ def _reconcile_plugin_mcp_servers(runner: Any, home: Path) -> None:
 _DASHBOARD_REMOUNT_WAIT_S = 15.0
 
 
-def _remount_dashboard_apis() -> dict:
+def _remount_dashboard_apis(profile_home: Optional[Path] = None) -> dict:
     """:func:`hermes_cli.plugins_activation.remount_dashboard_apis` on its own thread, so slow plugin
-    code cannot outlast the caller's socket timeout: ``{"pending": True}`` when it is still running."""
+    code cannot outlast the caller's socket timeout: ``{"pending": True}`` when it is still running.
+    ``profile_home``: a served secondary profile, whose scope the remount runs in, so the APIs its own
+    plugin host serves are covered too."""
     from hermes_cli.plugins_activation import remount_dashboard_apis
+
+    def remount() -> None:
+        from gateway.run import _profile_runtime_scope
+        scope = (_profile_runtime_scope(profile_home, hydrate_secrets=False) if profile_home is not None
+                 else contextlib.nullcontext())
+        with scope:
+            result.update(remount_dashboard_apis())
+
     result: dict = {}
-    thread = threading.Thread(target=lambda: result.update(remount_dashboard_apis()),
-                              name="reload-plugins-dashboard-apis", daemon=True)
+    thread = threading.Thread(target=remount, name="reload-plugins-dashboard-apis", daemon=True)
     thread.start()
     thread.join(timeout=_DASHBOARD_REMOUNT_WAIT_S)
     return {"pending": True} if thread.is_alive() else result

@@ -419,11 +419,14 @@ class PluginHost:
 
     def asgi_request(self, plugin_name: str, dashboard_dir: str, api_file: str, method: str, path: str,
                      query: str, headers: list, body: bytes, *, timeout: Optional[float] = None,
-                     authenticated: bool = False, revision: str = "") -> dict[str, Any]:
+                     authenticated: bool = False, revision: str = "",
+                     serving: Optional[str] = None) -> dict[str, Any]:
         """One dashboard ``/api/plugins/<name>/`` request, served by the plugin's router in the host;
         ``TimeoutError`` when no answer comes within ``timeout`` seconds (the host is left running).
-        ``revision``: the code revision the dashboard mounted; the host re-imports the API when it
-        loaded another one (the plugin was updated)."""
+        ``revision``: the code revision to serve; the host re-imports the API when it loaded another
+        one (the plugin was updated). ``serving``: the revision serving the plugin's slot now, the only
+        one the host may fall back on when ``revision`` does not import ("" for none; None, any it has).
+        The answer's ``revision`` is the one that served."""
         from hermes_cli.plugin_isolation import refuse_moved_plugin_dir
         self.ensure_started()
         # The request waited in its profile's queue, and the host may have just started or have releases to flush
@@ -431,7 +434,7 @@ class PluginHost:
         return self._call("asgi", {"plugin": plugin_name, "dashboard_dir": dashboard_dir, "api_file": api_file,
                                    "method": method, "path": path, "query": query,
                                    "authenticated": authenticated is True, "revision": revision,
-                                   "headers": [list(h) for h in headers], "body": encode(body)},
+                                   "serving": serving, "headers": [list(h) for h in headers], "body": encode(body)},
                           timeout=timeout, before_send=lambda: refuse_moved_plugin_dir(dashboard_dir))
 
     def asgi_load(self, plugin_name: str, dashboard_dir: str, api_file: str, revision: str, *,

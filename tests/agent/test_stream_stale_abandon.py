@@ -191,9 +191,9 @@ def test_wedged_inline_call_stops_reporting_activity(wedged, monkeypatch, caplog
 
     held_from = []  # len(touches) right after the kill that started the hold
 
-    def _rearm(self, elapsed):
+    def _rearm(self, elapsed, **kw):
         calls.append(self)
-        real_rearm(self, elapsed)
+        real_rearm(self, elapsed, **kw)
         if self._liveness_withheld_at is not None and not held_from:
             held_from.append(len(touches))
 

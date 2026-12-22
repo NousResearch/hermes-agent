@@ -21,6 +21,7 @@ from agent.process_transport import is_local_server
 from agent.proxy_bypass import is_loopback_host
 from agent.sleep_clock import SleepWatch
 from agent.stream_max_lifetime import StreamLifetime, StreamLifetimeExceeded, resolve_stream_max_lifetime
+from agent.stream_single_writer import AttemptState, admit_attempt_headers, attempt_still_admitted, claim_replay_writer, claim_writer_for_attempt, stream_writer_is_current, supersede_stream_writer
 from agent.usage_pricing import has_chat_usage_counts
 from hermes_constants import PARTIAL_STREAM_STUB_ID
 logger = logging.getLogger(__name__)
@@ -53,19 +54,19 @@ class StreamingWaitMonitor:
     worker: Any
     deltas_were_sent: dict
     stream_attempt_lock: Any
-    stream_attempt_state: dict
+    stream_attempt_state: AttemptState
     _attempt_stream_response: Any
     _monitor_interrupted: dict
     _request_cancelled: dict
     _stale_counted_attempts: set
     result: dict
     _quiet: Any
-    _replay_final_response: Any
     _request_route: tuple
     _receipt_task: str
     _receipt_lock: Any
     _ledger_closed: bool
     _booked_attempts: set
+    last_chunk_time: dict
     _owned_receipts: dict
     _probe_receipt_key: ProbeReceiptKey | None = None  # set once the unmask probe is decided
     # Stale-kill bookkeeping: consecutive kills of the SAME dispatched attempt, and the error
@@ -168,27 +169,28 @@ class StreamingWaitMonitor:
         since = self._liveness_withheld_at
         return since is None or self.last_chunk_time["t"] > since
 
-    def _rearm_or_abandon_after_kill(self, elapsed: float) -> None:
+    def _rearm_or_abandon_after_kill(self, elapsed: float, attempt: int | None = None) -> None:
         """After a stale kill: re-arm the stale timer and announce the reconnect, unless the
         kill bookkeeping gave up on a wedged attempt (see ``_note_attempt_kill``)."""
-        # Reset the timer so we don't kill repeatedly while the worker unwinds; the cap clock
-        # too, so a cap at the stale timeout does not cut (and count) the same window again.
-        self.last_chunk_time["t"] = self._lifetime.started = time.time()
-        if self._note_attempt_kill(elapsed, "stale"):
+        with self.stream_attempt_lock:  # ty: ignore[missing-attribute]
+            if attempt is None or int(self.stream_attempt_state["current"]) == attempt:  # ty: ignore[missing-attribute]
+                self.last_chunk_time["t"] = self._lifetime.started = time.time()  # ty: ignore[missing-attribute]
+        if self._note_attempt_kill(elapsed, "stale", attempt=attempt):
             return
         if self._claims_liveness():  # the reconnect notice touches activity too (_emit_wait_notice)
             self.agent._emit_diagnostic_wait(f"⚠ no output from provider for {int(elapsed)}s — reconnecting...")
             self.agent._touch_activity(f"stale stream detected after {int(elapsed)}s, reconnecting")
 
-    def _note_attempt_kill(self, elapsed: float, kind: str) -> bool:
+    def _note_attempt_kill(self, elapsed: float, kind: str, attempt: int | None = None) -> bool:
         """Count a stale or ``stream_max_lifetime`` kill of the current attempt. Once the same
         dispatched attempt has been killed ``_STALE_ABANDON_KILLS`` times without unwinding,
         the request is parked where a socket shutdown cannot reach it, and re-killing it every
         window would stall the turn forever: a worker thread is abandoned (returns True); an
         inline call (cron, delegated children) runs on the caller's thread and cannot be, so
         the monitor stops touching activity and the owner's inactivity watchdog ends it."""
-        with self.stream_attempt_lock:
-            attempt = int(self.stream_attempt_state["current"])
+        if attempt is None:
+            with self.stream_attempt_lock:
+                attempt = int(self.stream_attempt_state["current"])
         if attempt == self._released_attempt:  # retry backoff: only set during _wait_stream_retry_backoff
             return False
         rekill = bool(attempt) and attempt == self._last_killed_attempt
@@ -199,8 +201,7 @@ class StreamingWaitMonitor:
         if not attempt or self._same_attempt_kills < _STALE_ABANDON_KILLS:
             return False
         if self.worker is not None:
-            self._abandon_wedged_worker(elapsed, attempt, kind)
-            return True
+            return self._abandon_wedged_worker(elapsed, attempt, kind)
         if self._liveness_withheld_at is None:
             logger.error(
                 "Inline streaming call did not unwind after %d %s kills of attempt %s; no longer "
@@ -209,7 +210,182 @@ class StreamingWaitMonitor:
         self._liveness_withheld_at = self.last_chunk_time["t"]
         return False
 
-    def _forget_invisible_deltas(self, exc) -> bool:
+    def _writer_owned(self) -> bool:
+        tok = getattr(self, "_writer_token", None)
+        return True if not isinstance(tok, int) else stream_writer_is_current(self.agent, tok)  # ty: ignore[missing-attribute]
+
+    def _writer_owned_or_self_cancelled(self) -> bool:
+        """True while this attempt still owns the writer OR was cancelled by our own watchdog with
+        no replacement writer installed (synchronized with _cancel_warning_token publication)."""
+        if self._writer_owned():
+            return True
+        with self.stream_attempt_lock:  # ty: ignore[missing-attribute]
+            cancel_tok = getattr(self, "_cancel_warning_token", None)
+        return isinstance(cancel_tok, int) and stream_writer_is_current(self.agent, cancel_tok)  # ty: ignore[missing-attribute]
+
+    def _explicit_pinned_token(self) -> int | None:
+        """Return an explicit writer token (positive or REFUSED_WRITER_TOKEN), else None for unfenced 0/None."""
+        tok = getattr(self, "_writer_token", None)
+        return tok if isinstance(tok, int) and tok != 0 else None
+
+    def _deliver_suppressed_clean(self, cb: object, clean: str) -> None:
+        """Deliver scrubbed tool-turn text, keeping attempt-local receipt independent of reentrant claims."""
+        pinned = self._explicit_pinned_token()
+        def _run() -> None:
+            cb(clean)  # ty: ignore[call-non-callable]
+            self.__dict__.setdefault("_delivered_text_parts", []).append(clean)
+            self.deltas_were_sent["yes"] = True  # ty: ignore[missing-attribute]
+            if pinned is not None:
+                self.agent._record_streamed_assistant_text(clean, pinned_token=pinned)  # ty: ignore[missing-attribute]
+            else:
+                self.agent._record_streamed_assistant_text(clean)  # ty: ignore[missing-attribute]
+        self._quiet(_run)  # ty: ignore[missing-attribute]
+
+    def _capture_streamed_cursor(self) -> tuple[str, object, int]:
+        """O(1) pre-emit cursor: pins this attempt's own parts list so a replacement writer's
+        fresh list is never read, and avoids joining _current_streamed_assistant_text per token."""
+        parts = getattr(self.agent, "_streamed_assistant_text_parts", None)  # ty: ignore[missing-attribute]
+        if isinstance(parts, list):
+            return ("parts", parts, len(parts))
+        return ("str", None, len(getattr(self.agent, "_current_streamed_assistant_text", "") or ""))  # ty: ignore[missing-attribute]
+
+    def _record_delivered_part(self, delivered: object, cursor: tuple[str, object, int]) -> None:
+        """Record attempt-local visible text (handling both modern str and legacy None return contracts)."""
+        if isinstance(delivered, str):
+            if delivered:
+                self.__dict__.setdefault("_delivered_text_parts", []).append(delivered)
+            return
+        if delivered is None:
+            kind, container, start = cursor
+            if kind == "parts" and isinstance(container, list):
+                added = "".join(p for p in container[start:] if isinstance(p, str))
+                if not added:
+                    cur = getattr(self.agent, "_streamed_assistant_text_parts", None)  # ty: ignore[missing-attribute]
+                    if isinstance(cur, list) and cur is not container and self._writer_owned_or_self_cancelled():
+                        full = "".join(p for p in cur if isinstance(p, str))
+                        pre = "".join(p for p in container[:start] if isinstance(p, str))
+                        added = full.removeprefix(pre)
+            else:
+                after = getattr(self.agent, "_current_streamed_assistant_text", "") or ""  # ty: ignore[missing-attribute]
+                added = (after[start:] if len(after) > start else "") if self._writer_owned_or_self_cancelled() else ""
+            if added:
+                self.__dict__.setdefault("_delivered_text_parts", []).append(added)
+
+    def _delivered_visible_text(self) -> str:
+        parts = getattr(self, "_delivered_text_parts", None)
+        return "".join(parts).strip() if parts is not None else (getattr(self.agent, "_current_streamed_assistant_text", "") or "").strip()  # ty: ignore[missing-attribute]
+
+    def _visible_text_delivered(self) -> bool:
+        return bool(self._delivered_visible_text())
+
+    def _reset_attempt_delivery_tracking(self, *, discard_pending: bool = False) -> None:
+        """Reset shared stream delivery tracking only while THIS attempt still owns the writer."""
+        pinned = self._explicit_pinned_token()
+        if pinned is not None:
+            self._quiet(lambda: self.agent._reset_stream_delivery_tracking(discard_pending=discard_pending, pinned_token=pinned))  # ty: ignore[missing-attribute]
+        elif self._writer_owned():
+            self._quiet(lambda: self.agent._reset_stream_delivery_tracking(discard_pending=discard_pending))  # ty: ignore[missing-attribute]
+
+    def _drain_reconnect_marker(self, stream_attempt_id: int | None = None) -> None:
+        marker = getattr(self, "_pending_reconnect_marker", None)
+        if marker and attempt_still_admitted(self, stream_attempt_id) and self._writer_still_current("stream reconnect marker"):  # ty: ignore[missing-attribute]
+            self._pending_reconnect_marker = None
+            # Preserve attempt -> writer lock order (same order as _cancel_current_stream_attempt).
+            with admit_attempt_headers(self, stream_attempt_id) as admitted:
+                if not admitted:
+                    return
+                wlock = getattr(self.agent, "_stream_writer_lock", None)
+                if wlock is not None:
+                    with wlock:
+                        if not self._writer_owned():
+                            return
+                        self.agent._stream_needs_break = True  # ty: ignore[missing-attribute]
+                else:
+                    if not self._writer_owned():
+                        return
+                    self.agent._stream_needs_break = True  # ty: ignore[missing-attribute]
+            self._quiet(self.agent._fire_stream_delta, marker.lstrip("\n"))  # ty: ignore[missing-attribute]
+            if attempt_still_admitted(self, stream_attempt_id) and self._writer_owned():
+                self._reset_attempt_delivery_tracking()
+
+    def _claim_attempt_writer(self, stream_attempt_id: int | None) -> None:
+        self._writer_token = claim_writer_for_attempt(self, stream_attempt_id)
+        self._drain_reconnect_marker(stream_attempt_id)
+
+    def _reconcile_interrupted_receipt(self) -> None:
+        """Reconcile attempt-local accepted text into the shared interrupt transcript ONLY when
+        authorized by a genuine /stop interrupt and our cancellation token still owns the response
+        slate (no replacement writer has claimed since). Watchdog abandonment never sets this."""
+        if not getattr(self, "_interrupt_reconcile_authorized", False):
+            return
+        receipt = self._delivered_visible_text()
+        if not receipt:
+            return
+        attempt_lock = getattr(self, "stream_attempt_lock", None) or contextlib.nullcontext()
+        with attempt_lock:
+            cancel_tok = getattr(self, "_cancel_warning_token", None)
+        if not cancel_tok:
+            return
+        wlock = getattr(self.agent, "_stream_writer_lock", None) or contextlib.nullcontext()
+        with wlock:
+            if getattr(self.agent, "_stream_writer_token", 0) != cancel_tok:
+                return
+            current = (getattr(self.agent, "_current_streamed_assistant_text", "") or "").strip()
+            if not current or (len(receipt) > len(current) and receipt.startswith(current)):
+                self.agent._streamed_assistant_text_parts = [receipt]
+
+    def _emit_stream_text_delta(self, text: str, *, set_deltas_on_emit: bool = False) -> None:
+        """Emit visible stream text with immediate attempt-local receipt publication on first sink accept."""
+        cursor = self._capture_streamed_cursor()
+        recorded = [False]
+        tls = getattr(self.agent, "_stream_writer_tls", None)
+        prev = getattr(tls, "on_delivered", None) if tls is not None else None
+
+        def _on_first_sink(part: str) -> None:
+            if not recorded[0]:
+                recorded[0] = True
+                if part:
+                    self.__dict__.setdefault("_delivered_text_parts", []).append(part)
+                self.deltas_were_sent["yes"] = True
+
+        if tls is not None:
+            tls.on_delivered = _on_first_sink
+        try:
+            delivered = self.agent._fire_stream_delta(text)
+        finally:
+            if tls is not None:
+                tls.on_delivered = prev
+        if not recorded[0]:
+            self._record_delivered_part(delivered, cursor)
+            if set_deltas_on_emit or delivered or self._visible_text_delivered():
+                self.deltas_were_sent["yes"] = True
+        elif set_deltas_on_emit:
+            self.deltas_were_sent["yes"] = True
+
+    def _replay_final_response(self, final_response: Any, stream_attempt_id: int | None = None) -> Any:
+        """Replay a completed chat-completions response's reasoning/content as deltas (when admitted)."""
+        if stream_attempt_id is None:
+            stream_attempt_id = getattr(self, "_replay_attempt_id", None)
+        choices = final_response.choices
+        message = getattr(choices[0] if isinstance(choices, (list, tuple)) and choices else None, "message", None)
+        if message is not None and claim_replay_writer(self, stream_attempt_id):  # refused: receipt only, no display
+            self._drain_reconnect_marker(stream_attempt_id)
+            reasoning_text = getattr(message, "reasoning_content", None) or getattr(message, "reasoning", None)
+            if reasoning_text is None and isinstance(getattr(message, "model_extra", None), dict):
+                reasoning_text = message.model_extra.get("reasoning_content") or message.model_extra.get("reasoning")
+            content = getattr(message, "content", None)
+            for fire, text in (("_fire_reasoning_delta", reasoning_text), ("_fire_stream_delta", content)):
+                if not isinstance(text, str) or not text or not attempt_still_admitted(self, stream_attempt_id):
+                    continue
+                self._fire_first_delta()  # ty: ignore[missing-attribute]
+                if attempt_still_admitted(self, stream_attempt_id):
+                    if fire == "_fire_stream_delta":
+                        self._emit_stream_text_delta(text)
+                    else:
+                        getattr(self.agent, fire)(text)
+        return final_response
+
+    def _forget_invisible_deltas(self, exc: Exception) -> bool:
         """Deltas fired but nothing visible reached a consumer (whitespace/think-only deltas,
         or no display consumer at all) and no tool call is in flight: from the user's and the
         model's point of view NOTHING was delivered. The "partial delivery" stub would be
@@ -221,15 +397,18 @@ class StreamingWaitMonitor:
             logging.getLogger("agent.chat_completion_helpers").warning(
                 "Stream died after deltas but before any visible text was delivered (0 chars, "
                 "no tool call in flight); treating as an undelivered stream failure: %s", exc)
-            self._quiet(self.agent._reset_stream_delivery_tracking)
+            self._reset_attempt_delivery_tracking(discard_pending=True)
+            self._delivered_text_parts = []
             self.deltas_were_sent["yes"] = False
             self.first_delta_fired["done"] = False
         return tool_in_flight
 
-    def _issue_unmask_probe(self, e: Exception) -> bool:
+    def _issue_unmask_probe(self, e: Exception, stream_attempt_id: int | None = None) -> bool:
         """Send the non-streaming probe for a pre-delta stream 5xx (gates and booking: the
         host's ``_unmask_server_error_with_nonstreaming``). The stale check is suspended for
-        its duration (the probe has its own watchdog). True = handled; False = propagate ``e``."""
+        the provider probe only (the probe has its own watchdog); on return, both stale and
+        lifetime clocks are rebased atomically so replay has a fresh, finite watchdog budget.
+        True = handled; False = propagate ``e``."""
         h = _cch()
         if self._request_cancelled["value"] or self.agent._interrupt_requested:
             raise InterruptedError("Agent interrupted before stream unmask probe")
@@ -237,7 +416,6 @@ class StreamingWaitMonitor:
             return False
         probe_kwargs = {k: v for k, v in self.api_kwargs.items() if k not in ("stream", "stream_options")}
         stale_timeout = self._stream_stale_timeout
-        self._stream_stale_timeout = float("inf")  # no chunks arrive during the probe
         stamped = {"done": False}
         held = {"done": False}
         retired = {"done": False}
@@ -263,7 +441,10 @@ class StreamingWaitMonitor:
                 held["done"] = True
 
         guard_tok = h._NONSTREAM_DISPATCH_HOOKS.set((_before_dispatch, _after_response))
-        self._probe_in_flight = True
+        attempt_lock = getattr(self, "stream_attempt_lock", None) or contextlib.nullcontext()
+        with attempt_lock:
+            self._probe_in_flight = True
+            self._stream_stale_timeout = float("inf")  # no chunks arrive during the provider probe
         try:
             probe = h.interruptible_api_call(self.agent, probe_kwargs)
             _stamp()
@@ -282,10 +463,17 @@ class StreamingWaitMonitor:
             h.logger.info("Non-streaming unmask probe failed: %s", probe_err)
             return False
         finally:
-            self._probe_in_flight = False
             retired["done"] = True
             h._NONSTREAM_DISPATCH_HOOKS.reset(guard_tok)
-            self._stream_stale_timeout = stale_timeout
+            with attempt_lock:
+                now = time.time()
+                if isinstance(getattr(self, "last_chunk_time", None), dict):
+                    self.last_chunk_time["t"] = now
+                lt = getattr(self, "_lifetime", None)
+                if lt is not None and getattr(lt, "started", None) is not None:
+                    lt.started = now
+                self._probe_in_flight = False
+                self._stream_stale_timeout = stale_timeout
         # Hold the paid reply BEFORE the replay callbacks: an interrupt or failure there discards
         # it and the caller books it; ``run()`` drops the hold when it returns this reply.
         if self._probe_receipt_key is not None and not held["done"]:  # None on a partially built call
@@ -302,7 +490,8 @@ class StreamingWaitMonitor:
             # The failed attempt already emitted its terminal on_stream_end(finished=False),
             # so the recovered delivery opens and closes its OWN stream pair — consumers must
             # never see deltas after that error event.
-            h._with_stream_emitters(self.agent, lambda: self._replay_final_response(probe))
+            self._replay_attempt_id = stream_attempt_id
+            h._with_stream_emitters(self.agent, lambda: self._replay_final_response(probe))  # ty: ignore[missing-attribute]
         except Exception as replay_err:
             # A response we cannot replay must not escape into _call()'s except block.
             h.logger.exception("Non-streaming unmask probe response could not be replayed: %s", replay_err)
@@ -312,14 +501,20 @@ class StreamingWaitMonitor:
         self.result["response"] = probe
         return True
 
-    def _abandon_wedged_worker(self, elapsed: float, attempt: int, kind: str) -> None:
+    def _abandon_wedged_worker(self, elapsed: float, attempt: int, kind: str) -> bool:
         """Like the /stop path, leave the (daemon) worker behind and end this call with a
         retryable timeout; ``run()`` discards anything the worker writes later."""
+        with self.stream_attempt_lock:  # ty: ignore[missing-attribute]
+            if int(self.stream_attempt_state["current"]) != attempt or attempt == self._released_attempt:  # ty: ignore[missing-attribute]
+                return False
+            self._request_cancelled["value"] = True  # ty: ignore[missing-attribute]
+            self.stream_attempt_state["cancelled"].add(attempt)  # ty: ignore[missing-attribute]
+            cancelled_token = self.stream_attempt_state.get("writer_tokens", {}).get(attempt)  # ty: ignore[missing-attribute]
+            self._cancel_warning_token = supersede_stream_writer(self.agent, cancelled_token) or getattr(self, "_cancel_warning_token", None)  # ty: ignore[missing-attribute]
         logger.error(
             "Streaming worker did not unwind after %d %s kills of attempt %s (%.0fs); "
             "abandoning the request. model=%s", self._same_attempt_kills, kind, attempt, elapsed,
             self.api_kwargs.get("model", "unknown"))
-        self._request_cancelled["value"] = True
         if kind == "stale":
             self._abandon_error = TimeoutError(
                 f"Provider stream stalled: no chunks and the request worker did not unwind after "
@@ -327,6 +522,7 @@ class StreamingWaitMonitor:
         else:  # the copy names the setting, like a cap kill that did unwind
             self._abandon_error = StreamLifetimeExceeded(elapsed, self._lifetime.cap)
         self._call_done.set()
+        return True
 
     def _poll_local_load_notice(self, now: float) -> bool:
         """Managed local server: surface a cold model's weight-load progress
@@ -428,39 +624,47 @@ class StreamingWaitMonitor:
         and a streak of cap kills would refuse the next healthy request with nothing sent."""
         if not self._lifetime.cap or self._call_done.is_set() or getattr(self, "_probe_in_flight", False):  # off, call over, or unmask probe active
             return
+        killed = self._attempt_stream_response
         with self.stream_attempt_lock:
+            if getattr(self, "_probe_in_flight", False):
+                return
             attempt = int(self.stream_attempt_state["current"])
-        # A released attempt (only set while sleeping in _wait_stream_retry_backoff) has no stream left to cut.
-        elapsed = self._lifetime.exceeded(attempt) if attempt and attempt != self._released_attempt else None
-        if elapsed is None:
-            return
+            # A released attempt (only set while sleeping in _wait_stream_retry_backoff) has no stream left to cut.
+            elapsed = self._lifetime.exceeded(attempt) if attempt and attempt != self._released_attempt else None
+            if elapsed is None:
+                return
+            if not self._commit_attempt_cancel_locked("stream_max_lifetime_kill", attempt, lifetime_elapsed=elapsed):
+                return
+        logger.debug("Marked stream attempt %s cancelled: %s", attempt, "stream_max_lifetime_kill")
         model = self.api_kwargs.get("model", "unknown")
         logger.warning("Stream still running after %.0fs (stream_max_lifetime %.0fs) — killing connection. "
                        "model=%s", elapsed, self._lifetime.cap, model)
         self.agent._buffer_diagnostic_status(
             f"⚠️ Response still streaming after {int(elapsed)}s (stream_max_lifetime "
             f"{int(self._lifetime.cap)}s, model: {model}). Aborting...")
-        killed = self._attempt_stream_response
-        self._lifetime_kill = (attempt, elapsed)  # before the abort: the woken worker reads it at once
         with contextlib.suppress(Exception):
-            self._cancel_current_stream_attempt("stream_max_lifetime_kill")
-            self.clients.close_once("stream_max_lifetime_kill")
+            self.clients.close_once("stream_max_lifetime_kill", expected_attempt=attempt)
         self._shutdown_stale_attempt_socket(killed)
         # Accounted, never bumped: a stale re-kill or /stop while it unwinds must not strike it either.
         self._stale_counted_attempts.add(attempt)
-        self.last_chunk_time["t"] = time.time()  # the stale timer restarts with the kill
+        with self.stream_attempt_lock:  # ty: ignore[missing-attribute]
+            if int(self.stream_attempt_state["current"]) == attempt:  # ty: ignore[missing-attribute]
+                self.last_chunk_time["t"] = time.time()  # ty: ignore[missing-attribute]
         # A worker the abort cannot unwind would be re-cut every window forever (the stale
         # detector may be off): same give-up as a stale kill, without its reconnect notice.
-        self._note_attempt_kill(elapsed, "stream_max_lifetime")
+        self._note_attempt_kill(elapsed, "stream_max_lifetime", attempt=attempt)
 
     def _as_lifetime_error(self, e: Exception) -> Exception:
         """The worker's transport error for an attempt the cap killed, replaced by one that names
         ``agent.stream_max_lifetime`` (the retry, exhausted and partial-delivery lines show it)."""
-        kill = self._lifetime_kill
-        if kill is None or isinstance(e, StreamLifetimeExceeded):  # no cap kill: touch nothing else
+        if isinstance(e, StreamLifetimeExceeded):  # no cap kill: touch nothing else
             return e
-        with self.stream_attempt_lock:
-            if kill[0] != int(self.stream_attempt_state["current"]):
+        lock = getattr(self, "stream_attempt_lock", None)
+        if lock is None:
+            return e
+        with lock:
+            kill = self._lifetime_kill
+            if kill is None or kill[0] != int(self.stream_attempt_state["current"]):  # ty: ignore[missing-attribute]
                 return e
         err = StreamLifetimeExceeded(kill[1], self._lifetime.cap)
         err.__cause__ = e
@@ -508,11 +712,12 @@ class StreamingWaitMonitor:
             if _hb_now - self._mon.last_heartbeat >= _HEARTBEAT_INTERVAL:
                 self._mon.last_heartbeat = _hb_now
                 self._heartbeat(int(_hb_now - self.last_chunk_time["t"]))
+            _stale_attempt = int((getattr(self, "stream_attempt_state", None) or {}).get("current", 0))
             _stale_elapsed = time.time() - self.last_chunk_time["t"]
             if _stale_elapsed > self._stream_stale_timeout:
                 self._mon.wait_notice_started_ts = None  # Reconnect status has its own owner.
                 self._mon.wait_notice.reset()
-                self._kill_stale_stream(_stale_elapsed)
+                self._kill_stale_stream(_stale_elapsed, attempt=_stale_attempt)  # ty: ignore[missing-attribute]
             self._check_stream_lifetime()
             if self.agent._interrupt_requested:
                 self._abort_for_interrupt(_stale_elapsed)
@@ -533,13 +738,40 @@ class StreamingWaitMonitor:
             return
         self._stream_stale_timeout = _cch()._cloud_stale_timeout_for(self.agent, self.api_kwargs)
 
-    def _cancel_current_stream_attempt(self, reason: str) -> None:
+    def _commit_attempt_cancel_locked(
+        self, reason: str, expected_attempt: int | None = None, *, lifetime_elapsed: float | None = None,
+    ) -> int | None:
+        """Commit cancellation + writer supersede while holding stream_attempt_lock. Returns cancelled attempt id or None."""
+        current = int(self.stream_attempt_state["current"])
+        if expected_attempt is not None and current != expected_attempt:
+            return None
+        cancelled_token = self.stream_attempt_state.get("writer_tokens", {}).get(current) if current else None
+        if current:
+            self.stream_attempt_state["cancelled"].add(current)
+            if lifetime_elapsed is not None:
+                self._lifetime_kill = (current, lifetime_elapsed)
+        self._cancel_warning_token = (
+            supersede_stream_writer(self.agent, cancelled_token)
+            or getattr(self, "_cancel_warning_token", None)
+        )
+        return current
+
+    def _cancel_current_stream_attempt(
+        self, reason: str, expected_attempt: int | None = None, *, lifetime_elapsed: float | None = None,
+        require_stale: bool = False, reject_if_probe: bool = False,
+    ) -> bool:
         with self.stream_attempt_lock:
-            current = int(self.stream_attempt_state["current"])
-            if current:
-                self.stream_attempt_state["cancelled"].add(current)
+            if reject_if_probe and getattr(self, "_probe_in_flight", False):
+                return False
+            if require_stale and isinstance(getattr(self, "last_chunk_time", None), dict):
+                if (time.time() - self.last_chunk_time["t"]) < self._stream_stale_timeout:
+                    return False
+            current = self._commit_attempt_cancel_locked(reason, expected_attempt, lifetime_elapsed=lifetime_elapsed)
+            if current is None:
+                return False
         if current:
             logger.debug("Marked stream attempt %s cancelled: %s", current, reason)
+        return True
 
     def _shutdown_stale_attempt_socket(self, response: Any) -> None:
         """Best-effort ``shutdown()`` on the killed attempt's socket (monitor thread).
@@ -577,18 +809,30 @@ class StreamingWaitMonitor:
             attempt = int(self.stream_attempt_state["current"])
         return 0 if attempt in self._stale_counted_attempts else attempt
 
-    def _count_stale_attempt(self) -> None:
-        attempt = self._uncounted_stale_attempt()
+    def _count_stale_attempt(self, attempt: int | None = None) -> None:
+        if attempt is None:
+            attempt = self._uncounted_stale_attempt()
+        elif attempt in self._stale_counted_attempts:
+            return
         if attempt:
             self._stale_counted_attempts.add(attempt)
             _cch()._bump_stale_streak(self.agent)
 
-    def _kill_stale_stream(self, elapsed: float) -> None:
+    def _kill_stale_stream(self, elapsed: float, attempt: int | None = None) -> None:
         """SSE pings but no chunks: cancel the attempt and abort the request-local
         client so the retry loop opens a fresh one. The shared client is never
         closed from this (stranger) thread — earlier stale-killed workers may
         still be unwinding SSL BIOs (FD-recycle corruption); the OpenAI primary
         is replaced lazily."""
+        attempt = int(self.stream_attempt_state["current"]) if attempt is None else attempt
+        # Captured BEFORE the cancel/abort: the pool sweep can miss a checked-out
+        # connection, so shut down the killed attempt's own socket too — still
+        # shutdown-only, never close (see the helper).
+        _killed_response = self._attempt_stream_response
+        if not self._cancel_current_stream_attempt(
+            "stale_stream_kill", expected_attempt=attempt, require_stale=True, reject_if_probe=True,
+        ):
+            return
         _est_ctx = _cch().estimate_request_context_tokens(self.api_kwargs)
         logger.warning(
             "Stream stale for %.0fs (threshold %.0fs) — no chunks received. model=%s context=~%s tokens. Killing connection.",
@@ -597,16 +841,11 @@ class StreamingWaitMonitor:
         self.agent._buffer_diagnostic_status(
             f"⚠️ No response from provider for {int(elapsed)}s (model: {self.api_kwargs.get('model', 'unknown')}, "
             f"context: ~{_est_ctx:,} tokens). Reconnecting...")
-        # Captured BEFORE the cancel/abort: the pool sweep can miss a checked-out
-        # connection, so shut down the killed attempt's own socket too — still
-        # shutdown-only, never close (see the helper).
-        _killed_response = self._attempt_stream_response
         with contextlib.suppress(Exception):
-            self._cancel_current_stream_attempt("stale_stream_kill")
-            self.clients.close_once("stale_stream_kill")
+            self.clients.close_once("stale_stream_kill", expected_attempt=attempt)
         self._shutdown_stale_attempt_socket(_killed_response)
-        self._count_stale_attempt()
-        self._rearm_or_abandon_after_kill(elapsed)
+        self._count_stale_attempt(attempt)
+        self._rearm_or_abandon_after_kill(elapsed, attempt=attempt)
 
     def _abort_for_interrupt(self, stale_elapsed: float) -> None:
         """/stop seen by the monitor: mark cancelled, abort the request-local
@@ -617,21 +856,27 @@ class StreamingWaitMonitor:
                 self.agent, stale_elapsed, response_started=self.deltas_were_sent["yes"]):
             self._stale_counted_attempts.add(attempt)
         self._abort_stream_worker()
+        self._interrupt_reconcile_authorized = True
+        self._reconcile_interrupted_receipt()
         self._monitor_interrupted["yes"] = True
 
-    def _abort_stream_worker(self) -> None:
+    def _cancel_request(self, reason: str) -> None:
         # Mark cancelled BEFORE force-closing so the worker treats the forced
         # transport error as a cancel, not a network error (#6600).
-        self._request_cancelled["value"] = True
-        logger.debug("Force-closing streaming httpx client due to interrupt (not a network error).")
+        with self.stream_attempt_lock:
+            self._request_cancelled["value"] = True
         # Same as the stale kill: the pool sweep can miss the connection checked out for the
         # in-flight body read, so shut down the attempt's own socket too (#98974).
         _killed_response = self._attempt_stream_response
         with contextlib.suppress(Exception):
-            self._cancel_current_stream_attempt("stream_interrupt_abort")
+            self._cancel_current_stream_attempt(reason)
             # Kind-aware: only the request-local socket; the shared _anthropic_client is never closed here.
-            self.clients.close_once("stream_interrupt_abort")
+            self.clients.close_once(reason)
         self._shutdown_stale_attempt_socket(_killed_response)
+
+    def _abort_stream_worker(self) -> None:
+        logger.debug("Force-closing streaming httpx client due to interrupt (not a network error).")
+        self._cancel_request("stream_interrupt_abort")
         # Let the worker unwind Relay-managed scopes first; raising first lets
         # turn teardown race a still-open scope and corrupt the LIFO stack.
         if self.worker is not None:

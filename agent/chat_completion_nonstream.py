@@ -3,6 +3,8 @@
 from agent import chat_completion_helpers as h
 from agent import chat_completion_wait_notice as wn
 
+_CODEX_TOKEN_LOCK = h.threading.Lock()
+
 
 class _NonStreamRequest:
     """One non-streaming request on a worker thread, polled by the caller.
@@ -44,17 +46,23 @@ class _NonStreamRequest:
         self.wait_notice_started_ts = None
         self.wait_notice = wn.WaitNoticeState()
         self.thread = None
+        self._turn_generation: int | None = None
 
     def _install_codex_request_token(self) -> None:
-        if self.codex_token is not None and not self.codex_retired:  # retired before start: don't re-publish
+        with _CODEX_TOKEN_LOCK:
+            if self.codex_token is None or self.codex_retired or self.cancelled:
+                return
+            if self._turn_generation is not None and h.capture_turn_generation(self.agent) != self._turn_generation:
+                return
             self.agent._active_codex_stream_request_token = self.codex_token
 
     def _retire_codex_request_token(self) -> None:
         if self.codex_token is None:
             return
-        self.codex_retired = True
-        if getattr(self.agent, "_active_codex_stream_request_token", None) is self.codex_token:
-            self.agent._active_codex_stream_request_token = None
+        with _CODEX_TOKEN_LOCK:
+            self.codex_retired = True
+            if getattr(self.agent, "_active_codex_stream_request_token", None) is self.codex_token:
+                self.agent._active_codex_stream_request_token = None
 
     def _check_not_retired(self) -> None:
         if self.cancelled or self.retired:
@@ -81,12 +89,13 @@ class _NonStreamRequest:
 
                 watchdog_state_var = _codex_watchdog_state_var
                 watchdog_context_token = watchdog_state_var.set(self.codex_watchdog_state)
-            self.result["response"] = h._dispatch_nonstreaming_api_request(
-                self.agent,
-                self.api_kwargs,
-                make_client=self._make_client,
-                check_retired=self._check_not_retired,
-            )
+            with h.stream_hook_identity(self.agent, getattr(self, "_hook_identity", None)):
+                self.result["response"] = h._dispatch_nonstreaming_api_request(
+                    self.agent,
+                    self.api_kwargs,
+                    make_client=self._make_client,
+                    check_retired=self._check_not_retired,
+                )
         except Exception as e:
             # Our own force-close caused this error: swallow it, the main
             # thread raises InterruptedError (#6600). Retirement logs at info
@@ -118,9 +127,10 @@ class _NonStreamRequest:
         and retire the codex token; the worker sees its own forced close via
         the cancel flags."""
         self.retired = True
+        self._retire_codex_request_token()
+        h.supersede_stream_writer(self.agent, getattr(self.codex_watchdog_state, "writer_token", None))
         with h.contextlib.suppress(Exception):
             self.clients.close_once(reason)
-        self._retire_codex_request_token()
 
     def _await_worker_after_kill(self, timeout_message: str) -> None:
         # Wait briefly for the worker to notice the closed connection.
@@ -293,37 +303,47 @@ class _NonStreamRequest:
                 self.codex_watchdog_state.retry_started_ts = None
         agent._touch_activity("waiting for non-streaming API response")
 
+        self._hook_identity = h.capture_stream_hook_identity(agent)
+        self._turn_generation = h.capture_turn_generation(agent)
+        if self.codex_watchdog_state is not None:
+            self.codex_watchdog_state.turn_generation = self._turn_generation
         self.thread = t = h.threading.Thread(target=h._context_thread_target(self._call), daemon=True)
         t.start()
         poll_count = 0
-        while t.is_alive():
-            t.join(timeout=0.3)
-            poll_count += 1
-            # Keep the quiet gateway heartbeat; only silence warrants a notice.
-            # Resumed events clear our notice on the next poll, not 30s later.
-            now = h.time.time()
-            elapsed = now - self.call_start
-            self._emit_wait_notice(elapsed, heartbeat=poll_count % 100 == 0)
-            last_event_ts, last_progress_ts, retry_started_ts, attempt_started_ts = self._codex_watchdog_snapshot()
-            attempt_elapsed = now - attempt_started_ts
-            if (wd.ttfb_enabled and last_event_ts is None and attempt_elapsed > wd.ttfb_timeout):
-                self._ttfb_kill(attempt_elapsed)
-                break
-            if (self._pre_progress(last_event_ts, last_progress_ts)
-                    and attempt_elapsed > wd.progress_timeout):
-                self._progress_kill(attempt_elapsed)
-                break
-            idle_elapsed = now - last_event_ts if last_event_ts is not None else None
-            if (retry_started_ts is None and wd.idle_enabled and idle_elapsed is not None
-                    and (not wd.idle_requires_progress or last_progress_ts is not None)
-                    and idle_elapsed > wd.idle_timeout):
-                self._idle_kill(idle_elapsed)
-                break
-            if elapsed > wd.stale_timeout:
-                self._stale_kill(elapsed)
-                break
-            if agent._interrupt_requested:
-                self._interrupt(elapsed)
+        try:
+            while t.is_alive():
+                t.join(timeout=0.3)
+                poll_count += 1
+                # Keep the quiet gateway heartbeat; only silence warrants a notice.
+                # Resumed events clear our notice on the next poll, not 30s later.
+                now = h.time.time()
+                elapsed = now - self.call_start
+                self._emit_wait_notice(elapsed, heartbeat=poll_count % 100 == 0)
+                last_event_ts, last_progress_ts, retry_started_ts, attempt_started_ts = self._codex_watchdog_snapshot()
+                attempt_elapsed = now - attempt_started_ts
+                if (wd.ttfb_enabled and last_event_ts is None and attempt_elapsed > wd.ttfb_timeout):
+                    self._ttfb_kill(attempt_elapsed)
+                    break
+                if (self._pre_progress(last_event_ts, last_progress_ts)
+                        and attempt_elapsed > wd.progress_timeout):
+                    self._progress_kill(attempt_elapsed)
+                    break
+                idle_elapsed = now - last_event_ts if last_event_ts is not None else None
+                if (retry_started_ts is None and wd.idle_enabled and idle_elapsed is not None
+                        and (not wd.idle_requires_progress or last_progress_ts is not None)
+                        and idle_elapsed > wd.idle_timeout):
+                    self._idle_kill(idle_elapsed)
+                    break
+                if elapsed > wd.stale_timeout:
+                    self._stale_kill(elapsed)
+                    break
+                if agent._interrupt_requested:
+                    self._interrupt(elapsed)
+        except BaseException:
+            if not self.cancelled:
+                self.cancelled = True
+                self._abort_request("monitor_exception")
+            raise
         if self.result["error"] is not None:
             raise self.result["error"]
         # Success — the provider proved responsive: clear the breaker (#58962).

@@ -60,7 +60,7 @@ class TestOverflowTerminalStub:
         mock_create.return_value = mock_client
 
         agent = _make_agent()
-        agent._current_streamed_assistant_text = "Here's my long partial answer ..."
+        agent.stream_delta_callback = lambda _t: None
 
         monkeypatch.setenv("HERMES_STREAM_RETRIES", "0")
         response = agent._interruptible_streaming_api_call({})
@@ -90,7 +90,7 @@ class TestOverflowTerminalStub:
         mock_create.return_value = mock_client
 
         agent = _make_agent()
-        agent._current_streamed_assistant_text = "some media-heavy partial output ..."
+        agent.stream_delta_callback = lambda _t: None
 
         monkeypatch.setenv("HERMES_STREAM_RETRIES", "0")
         response = agent._interruptible_streaming_api_call({})

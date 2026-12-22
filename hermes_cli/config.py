@@ -1852,9 +1852,9 @@ def apply_terminal_config_to_env(
 
 def _load_config_cache_sig(config_path: Path, *, ignore_user: bool = False) -> tuple[Optional[tuple[Any, ...]], Optional[tuple[Any, ...]]]:
     """Return ``(user_sig, cache_sig)`` for ``_LOAD_CONFIG_CACHE`` (racy-clean guarded, see ``config_cache_version``).
-    The managed config file's signature is folded in (zeros = none) so editing it invalidates
-    the merged result. ``cache_sig`` is None only when neither file exists (nothing to cache on),
-    except for *ignore_user* (the ``--ignore-user-config`` defaults view), signed by the managed file alone."""
+    The managed config file's signature is folded in (zeros = none) so editing it invalidates the merged
+    result; neither file existing signs as ``_NO_CONFIG_SIG`` (cached defaults, #133709). *ignore_user*
+    (the ``--ignore-user-config`` defaults view) is signed by the managed file alone."""
     try:
         user_sig: Optional[tuple[Any, ...]] = None if ignore_user else config_cache_version(config_path)
     except FileNotFoundError:
@@ -1866,9 +1866,16 @@ def _load_config_cache_sig(config_path: Path, *, ignore_user: bool = False) -> t
         managed_sig = (0, 0, 0, 0, "")
     if ignore_user:
         return None, (0, 0, 0, 0, "", *managed_sig)
-    if user_sig is None and managed_sig == (0, 0, 0, 0, ""):
-        return None, None
     return user_sig, (*(user_sig or (0, 0, 0, 0, "")), *managed_sig)
+
+
+_NO_CONFIG_SIG = (0, 0, 0, 0, "") * 2
+
+
+def _private_read(hit: Any, cache_sig: Any) -> bool:
+    """Readonly callers share a cached result, except defaults built with no file at all: rebuilt per
+    call before they were cached (#133709), so they keep handing out private copies."""
+    return cache_sig == _NO_CONFIG_SIG and type(hit) is EmptyConfigRead
 
 
 def _last_known_good_fallback(config_path: Path, path_key: str, cache_sig, exc: Exception) -> Optional[dict[str, Any]]:
@@ -1974,7 +1981,7 @@ def _load_config_impl(
         if fast_key in _LOAD_CONFIG_CACHE:
             _, fast_sig = _load_config_cache_sig(fast_path, ignore_user=ignored)
             if (hit := _usable_load_hit(fast_key, fast_sig, fail_closed)) is not None:
-                return copy_config(hit) if want_deepcopy else hit
+                return copy_config(hit) if want_deepcopy or _private_read(hit, fast_sig) else hit
     except Exception:
         pass
 
@@ -1985,7 +1992,7 @@ def _load_config_impl(
         path_key = f"{target_path}\0ignored" if ignored else str(target_path)
         user_sig, cache_sig = _load_config_cache_sig(target_path, ignore_user=ignored)
         if (hit := _usable_load_hit(path_key, cache_sig, fail_closed)) is not None:
-            return copy_config(hit) if want_deepcopy else hit
+            return copy_config(hit) if want_deepcopy or _private_read(hit, cache_sig) else hit
         config, user_config = copy.deepcopy(DEFAULT_CONFIG), {}
         if user_sig is not None:
             try:
@@ -2015,9 +2022,7 @@ def _load_config_impl(
             if managed_config:
                 _env_ref_snapshot(managed_config, env_snapshot)
             _LOAD_CONFIG_CACHE[path_key] = (*cache_sig, cached_copy, env_snapshot)
-            return expanded if want_deepcopy else cached_copy
-        if cache_sig is None and backup:
-            _LOAD_CONFIG_CACHE.pop(path_key, None)
+            return expanded if want_deepcopy or _private_read(expanded, cache_sig) else cached_copy
         return expanded
 
 

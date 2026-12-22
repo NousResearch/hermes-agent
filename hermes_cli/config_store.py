@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Optional
 
 from hermes_cli.config_backend import PathLike
+from hermes_cli.config_read_errors import EmptyConfigRead
 
 if TYPE_CHECKING:
     from hermes_cli.home_layout import HomeLayout
@@ -230,13 +231,15 @@ _CONFIG_SCALARS = frozenset({str, int, float, bool, type(None)})
 
 def copy_config(value: Any) -> Any:
     """``copy.deepcopy`` for a loaded config, ~3x faster: a parsed config is plain dicts, lists and scalars, so
-    it needs no memo table. One new chat reads the config ~60 times; anything else (the ``FailedConfigRead`` /
-    ``EmptyConfigRead`` markers, YAML dates) still goes through ``deepcopy``."""
+    it needs no memo table. One new chat reads the config ~60 times. The ``EmptyConfigRead`` marker keeps its
+    type and ``_empty`` flag; anything else (``FailedConfigRead``, YAML dates) still goes through ``deepcopy``."""
     kind = type(value)
     if kind is dict:
         return {k: v if type(v) in _CONFIG_SCALARS else copy_config(v) for k, v in value.items()}
     if kind is list:
         return [v if type(v) in _CONFIG_SCALARS else copy_config(v) for v in value]
+    if kind is EmptyConfigRead:
+        return EmptyConfigRead(copy_config(dict(value)), empty=value._empty)
     return value if kind in _CONFIG_SCALARS else copy.deepcopy(value)
 
 

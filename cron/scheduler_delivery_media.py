@@ -14,7 +14,9 @@ _IMAGE_EXTS = frozenset({'.jpg', '.jpeg', '.png', '.webp', '.gif'})
 def delivery_parts(job: dict, content: str) -> tuple[list, str]:
     """Built-in watchers report external text. It never requests a local attachment."""
     if is_builtin_job(job):
-        return [], content
+        # Some adapters (SimpleX) parse attachment directives again after cron. Break the
+        # token with a word joiner while keeping the displayed subject and path intact.
+        return [], content.replace("MEDIA:", "MEDIA\u2060:")
     from gateway.platforms.base import BasePlatformAdapter
 
     return BasePlatformAdapter.extract_media(content)

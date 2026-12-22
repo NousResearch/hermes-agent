@@ -228,7 +228,10 @@ def test_home_digest_is_literal_text_not_attachment_instructions(monkeypatch):
         posts.enqueue_in(conn, [posts.Post(text)], home)
     send = _Telegram()
     assert _fire(pipeline.TICK_RUNNER, send)["last_status"] == "ok"
-    assert len(send.sent) == 1 and text in send.sent[0][1]
+    assert len(send.sent) == 1
+    delivered = send.sent[0][1]
+    assert "MEDIA:" not in delivered  # downstream text adapters may parse the directive again
+    assert text in delivered.replace("\u2060", "")
 
 
 def test_a_failed_failure_notice_keeps_the_original_delivery_evidence(monkeypatch):

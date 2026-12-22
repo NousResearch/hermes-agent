@@ -105,9 +105,10 @@ def _deliver(t, content, errors=None):
     return landed or sd._deliver_standalone(t, content, [], te, de)
 
 
-def test_both_lanes_refused_before_posting_is_provably_unsent(monkeypatch, loop):
+@pytest.mark.parametrize("error,unsent", [(_Refused, True), (ConnectionRefusedError, True), (TimeoutError, False)])
+def test_both_lanes_refused_before_posting_is_provably_unsent(monkeypatch, loop, error, unsent):
     async def refuse(**kw):
-        raise _Refused()
+        raise error()
 
     client = MagicMock()
     client.chat_postMessage = refuse
@@ -115,7 +116,7 @@ def test_both_lanes_refused_before_posting_is_provably_unsent(monkeypatch, loop)
     t = _target(loop, client)
     assert not _deliver(t, "the alert")
     assert standalone == ["the alert"]  # the standalone lane really ran and was refused too
-    assert sd.sent_nothing(t) is True
+    assert sd.sent_nothing(t) is unsent
 
 
 def test_a_refusal_after_a_landed_chunk_reports_partial_without_replay(monkeypatch, loop):

@@ -2253,7 +2253,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
             receipt = None
             if progress.get("delivered_chunks"):
                 receipt = {"partial_overflow": True, **progress}
-            elif progress and _post_refused(e):
+            elif progress and (_post_refused(e) or request_never_left(e)):
                 receipt = {"delivery": _SENT_NONE}
             return SendResult(
                 success=False, error=str(e), retryable=_retryable,

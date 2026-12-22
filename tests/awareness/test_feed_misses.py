@@ -32,17 +32,22 @@ _OLD = "2020-01-01T00:00:00+00:00"
 # --- Gmail: a message deleted between its history listing and its detail read -------------------
 
 def _gmail(fail: dict[str, str], *, deleted: frozenset[str] = frozenset(), expired_before: int = 0,
-           history_fails: str = "", profile: object = "1"):
+           history_fails: str = "", profile: object = "1", flaky: int = 0):
     """A Gmail account: history after ``start_history_id`` 0 adds m0 and m1 (and records ``deleted`` as
     deleted); a start id under ``expired_before`` is past the kept history (404); ``history_fails``
-    answers every history read; ``profile`` is the current history id, or an error message."""
+    answers every history read; ``profile`` is the current history id, or an error message; the first
+    ``flaky`` history reads from a start id under 1 answer a passing 404."""
     details: list[str] = []
     now_ms = int(pull._hermes_now().timestamp() * 1000)
+    passing = [flaky]
 
     def read(request: ReadRequest, *, connect_mcp: bool = False) -> dict:
         args = request.arguments
         if request.tool == "GMAIL_LIST_HISTORY":
             start = int(args["start_history_id"])
+            if start < 1 and passing[0] > 0:
+                passing[0] -= 1
+                raise ConnectorReadError(Failure.failed, _DELETED)
             if history_fails or start < expired_before:
                 raise ConnectorReadError(Failure.failed, history_fails or _DELETED)
             if args["history_types"] == ["messageDeleted"]:
@@ -103,18 +108,35 @@ def test_a_not_found_gmail_never_records_as_deleted_skips_nothing(gmail, monkeyp
     assert _queued() == [] and read_cursor("gmail") == "0" and notices.due_coverage_gaps() == []
 
 
-def test_an_expired_gmail_history_starts_over_from_the_recent_window_and_tells_the_user(gmail, monkeypatch):
-    saved = (pull._hermes_now() - timedelta(days=9)).isoformat()
+@pytest.mark.parametrize("age", [timedelta(days=9), timedelta(minutes=30)])
+def test_an_expired_gmail_history_starts_over_from_the_recent_window_and_tells_the_user(gmail, monkeypatch, age):
+    """The bootstrap reads only the newest INBOX mail (10 at most), so mail since the old cursor was
+    saved may be missed right up to the restart, however recent the cursor was."""
+    saved = (pull._hermes_now() - age).isoformat()
     with queue.transaction() as conn:
         conn.execute("UPDATE awareness_cursors SET updated_at=? WHERE account='gmail'", (saved,))
+    commit_tick("gmail", [], "0")  # a later tick that did not move the cursor: its history is still unread
     read, _ = _gmail({}, expired_before=40, profile="50")
     monkeypatch.setattr(pull, "connector_read", read)
+    restarted = pull._hermes_now() - timedelta(seconds=1)
     pull.run_watch_tick(gmail)
     assert _queued() == ["recent"] and read_cursor("gmail") == "50"  # the last two hours, as a new watch
     [gap] = notices.due_coverage_gaps()
-    assert gap.since == saved and datetime.fromisoformat(gap.until) < pull._hermes_now() - timedelta(hours=1)
+    assert gap.since == saved and datetime.fromisoformat(gap.until) >= restarted
     pull.run_watch_tick(gmail)  # reads on from the provider's cursor
     assert read_cursor("gmail") == "50"
+
+
+def test_a_passing_not_found_of_a_working_gmail_history_does_not_start_over(gmail, monkeypatch):
+    """The old cursor's 404 once, while the current one works: asked again, the old cursor works, so
+    nothing restarts and no gap is told; the tick keeps its cursor and the next reads the mail."""
+    read, _ = _gmail({}, profile="50", flaky=1)
+    monkeypatch.setattr(pull, "connector_read", read)
+    with pytest.raises(pull.WatcherBroken):
+        pull.run_watch_tick(gmail)
+    assert _queued() == [] and read_cursor("gmail") == "0" and notices.due_coverage_gaps() == []
+    pull.run_watch_tick(gmail)
+    assert _queued() == ["m0", "m1"] and read_cursor("gmail") == "1"
 
 
 def test_a_temporary_detail_failure_still_keeps_the_cursor_for_a_retry(gmail, monkeypatch):

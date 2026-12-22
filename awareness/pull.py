@@ -595,11 +595,12 @@ class _Rebaseline:
     """The feed's cursor (Gmail's ``startHistoryId``) is older than the history the provider keeps: the
     tick starts over the way a new watch does, from ``start_response`` (the provider's current cursor)
     and the recent window of the bootstrap listing, and the span from ``since`` (when the old cursor
-    was saved) to ``until`` (the window's start) is recorded for the user (``queue.note_coverage_gap``)."""
+    was saved) to ``until`` (the restart) is recorded for the user (``queue.note_coverage_gap``): the
+    bootstrap reads only a few of the newest inbox mails, so even the recent window may miss some."""
 
     start_response: Any
     bootstrap: Call
-    since: str  # "" when the old cursor was saved inside the recent window: nothing before it to tell
+    since: str
     until: str
 
 
@@ -614,9 +615,9 @@ def _expired_history(reader: _Reader, definition: WatcherDefinition, cursor: Opt
     """Whether the feed's "not found" (``exc``) refused only its old cursor: Gmail answers a
     ``startHistoryId`` past its kept history with the same 404 it gives for anything missing, so the
     reason alone does not tell. Confirmed by the provider itself: its current cursor (``start_cursor``)
-    is newer than the stored one, and the same feed read from that current cursor works. Anything else,
-    a temporary failure of either read included, raises (``exc`` when unconfirmed) so the tick keeps
-    its cursor for the retry."""
+    is newer than the stored one, the same feed read from that current cursor works, and the old cursor
+    asked once more still answers "not found". Anything else, a temporary failure of any read included,
+    raises (``exc`` when unconfirmed) so the tick keeps its cursor for the retry."""
     if cursor is None or definition.cursor_from is not CursorFrom.response or definition.start_cursor is None \
             or definition.bootstrap is None or not missing_item(exc):
         raise exc
@@ -630,14 +631,21 @@ def _expired_history(reader: _Reader, definition: WatcherDefinition, cursor: Opt
         raise
     except WatcherBroken:
         raise exc from None  # the feed fails from any cursor: the account's 404, not the cursor's
-    since, bound = _cursor_saved_at(reader.account.key), started - CATCH_UP
-    saved = _instant_or_none(since) if since else None
+    try:
+        reader.read(definition.feed, values)  # the old cursor again: a passing 404 is no expiry
+    except WatchPaused:
+        raise
+    except WatcherBroken as again:
+        if not missing_item(again):
+            raise
+    else:
+        raise exc  # it reads now: nothing restarts; the tick keeps its cursor and the next reads on
     logger.warning("Watcher %s: history cursor %s is older than the provider keeps; starting over from %s",
                    reader.account.key, cursor, current)
-    # The recent window is read again (the bootstrap's catch-up); only what lies before it was not.
+    # Only a few of the newest inbox mails are read again (the bootstrap), so the whole span from the
+    # old cursor to this restart may have been missed in part.
     return _Rebaseline(start_response=profile, bootstrap=definition.bootstrap,
-                       since=since if saved is not None and saved < bound else "",
-                       until=bound.isoformat(timespec="seconds"))
+                       since=_cursor_saved_at(reader.account.key), until=started.isoformat(timespec="seconds"))
 
 
 def _partial_cursor(definition: WatcherDefinition, items: list[Mapping[str, Any]], handled: int,

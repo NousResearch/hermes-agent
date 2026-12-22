@@ -1002,9 +1002,13 @@ def commit_tick(account: str, changes: Sequence[Change], cursor: Optional[str], 
                  json.dumps(summary, ensure_ascii=False), now, source.value))
             added += cur.rowcount or 0
         if cursor is not None:
+            # ``updated_at`` is when the cursor last moved (``awareness.pull`` dates an expired history's
+            # gap from it), so a tick that stored the same cursor again keeps the original time.
             conn.execute(
                 """INSERT INTO awareness_cursors (account, cursor, updated_at) VALUES (?, ?, ?)
-                   ON CONFLICT(account) DO UPDATE SET cursor=excluded.cursor, updated_at=excluded.updated_at""",
+                   ON CONFLICT(account) DO UPDATE SET cursor=excluded.cursor,
+                   updated_at=CASE WHEN awareness_cursors.cursor IS excluded.cursor
+                                   THEN awareness_cursors.updated_at ELSE excluded.updated_at END""",
                 (account, cursor, now))
         for key, value in state.items():
             if value is None:

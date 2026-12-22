@@ -18,6 +18,10 @@ from gateway.platforms.event import MessageEvent
 from tests.gateway.test_goal_busy_followup import _reply, _telegram_gateway
 
 
+# Cases that run _run_agent's own worker sequence (real start_turn_worker and worker await).
+LOCAL_WORKER = ("streaming_delivery", "follow_up_worker", "follow_up_decided")
+
+
 class _Agent:
     def __init__(self, children=()):
         self.interrupts, self.steers = [], []
@@ -32,7 +36,8 @@ class _Agent:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("worker", ["returned", "cancelled", "timed_out"])
+@pytest.mark.parametrize("worker", ["returned", "cancelled", "timed_out", "streaming_delivery", "follow_up_worker",
+                                    "follow_up_decided"])
 async def test_stop_and_steer_after_the_agent_run_returned_reach_only_its_children(tmp_path, monkeypatch, worker):
     from gateway import session_ingress
     from gateway.session_busy_controls import correct
@@ -61,20 +66,44 @@ async def test_stop_and_steer_after_the_agent_run_returned_reach_only_its_childr
                 stuck_released.wait(10)
                 stuck.worker_done.set()
             start_turn_worker(runner, stuck, [agent], run_sync)
+        if worker in LOCAL_WORKER:
+            # _run_agent's own sequence: a real turn worker finishes, the real await returns its result,
+            # then the turn still has delivery (or a follow-up) ahead before _run_agent returns.
+            from gateway.session_runtime_workers import start_turn_worker
+            finished = SimpleNamespace(worker_done=threading.Event(), agent_timeout=None)
+
+            def run_sync():
+                finished.worker_done.set()  # as _run_sync_with_timeout_lifecycle's finally
+                return _reply("the answer")
+            start_turn_worker(runner, finished, [agent], run_sync)
+            response = await runner._run_agent_await_turn_worker(
+                finished, SimpleNamespace(agent_holder=[agent]), asyncio.Event(), None)
+            if worker == "streaming_delivery":
+                await adapter.send("42", "the streamed answer")  # parked in the platform send
+            elif worker == "follow_up_worker":  # a queued follow-up's worker starts under the same claim
+                start_turn_worker(runner, SimpleNamespace(worker_done=threading.Event()), [agent],
+                                  lambda: stuck_released.wait(10))
+                await park()
+            else:  # the claim has decided to run a drained follow-up next
+                source = adapter.build_source(chat_id="42", chat_type="dm", user_id="42")
+                with runner._follow_up_turn_event(source, runner._session_key_for_source(source), source, None,
+                                                  "follow-up"):
+                    await park()
+            return response
         return _reply("the answer")
 
     async def park():
         parked.set()
         await asyncio.wait_for(release.wait(), 10)
 
-    if worker != "cancelled":
+    if worker in ("returned", "timed_out"):
         post_turn_hooks = runner._hmwa_post_turn_hooks
 
         async def parked_hooks(*args, **kwargs):  # a later step of the same turn
             await park()
             return await post_turn_hooks(*args, **kwargs)
         monkeypatch.setattr(runner, "_hmwa_post_turn_hooks", parked_hooks)
-    else:
+    elif worker == "cancelled":
         release_marker = session_ingress._release_turn_marker
 
         async def parked_unwind(*args):  # the claim unwinding from the cancelled await
@@ -85,6 +114,8 @@ async def test_stop_and_steer_after_the_agent_run_returned_reach_only_its_childr
     send = adapter.send
 
     async def recording_send(chat_id, content, reply_to=None, metadata=None):
+        if content == "the streamed answer":
+            await park()  # the stream consumer's platform send is slow
         result = await send(chat_id, content, reply_to, metadata)
         if content == "the answer":
             answered.set()
@@ -100,7 +131,7 @@ async def test_stop_and_steer_after_the_agent_run_returned_reach_only_its_childr
         await authority.interrupt(actor, ref, claim["generation"])
         steer = await correct(SimpleNamespace(authority=authority, actor=actor), ref, {
             "session_id": ref.session_id, "text": "also this", "execution_generation": claim["generation"]}, verb="steer")
-        if worker == "returned":
+        if worker in ("returned", "streaming_delivery"):
             assert agent.interrupts == [], "the Stop interrupted an agent whose run had already returned"
             assert agent.steers == [] and steer["status"] == "rejected", steer
             assert authority.delivered_stops.get(ref.session_id) != claim["generation"]

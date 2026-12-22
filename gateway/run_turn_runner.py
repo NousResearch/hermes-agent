@@ -29,7 +29,7 @@ from gateway.media_repair import repair_explicit_computer_use_media_paths
 from gateway.platforms.base import _AUDIO_EXTS, BasePlatformAdapter
 from gateway.platforms.base_exec_approval import card_reason_with_why, ea_default_reason_text
 from gateway.run_resume_evidence import ResumeEvidence, resume_evidence_history
-from gateway.turn_context import TurnContext
+from gateway.turn_context import TurnAbandoned, TurnContext, turn_abandoned
 from hermes_cli.config import cfg_get
 from hermes_cli.plugins_dispatch import stream_held
 from session_rules.recovery import trailing_tool_run_has_receipt
@@ -1306,6 +1306,8 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                         and ctx.source.platform == Platform.LOCAL and _accepts_keyword(agent.run_conversation, "hold_silence_reply")):
                     kwargs["hold_silence_reply"] = True
                 try:
+                    if turn_abandoned(ctx):  # history and attachment preparation can outlive the turn
+                        raise TurnAbandoned(ctx.session_key)
                     result = agent.run_conversation(api_message, **kwargs)
                 finally:
                     agent._silence_marker_needs_reply = False
@@ -1671,6 +1673,8 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         from agent.primary_auth_fallback import attach_primary_auth_failure
         attach_primary_auth_failure(agent, pending_primary_auth)
         self._wire_turn_agent_callbacks(agent, turn_route, reasoning_config, stream_delta_cb, interim_cb, want_interim)
+        if turn_abandoned(ctx):  # agent_holder[0] is published: a later close interrupts it instead
+            raise TurnAbandoned(ctx.session_key)
         from gateway.run_turn_progress import local_viewer_turn
         local_sinks = None
         if local_viewer_turn(self) and not ctx.mute_notification_reply:

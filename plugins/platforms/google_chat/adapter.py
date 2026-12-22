@@ -161,6 +161,8 @@ _TYPING_CONSUMED_SENTINEL = "<consumed>"
 # Per-user token key of the turn running in this context (``_turn_sender_bound``): ``None`` for no
 # Chat-message turn, ``""`` for one with no single sender key (legacy token / setup notice).
 _TURN_SENDER: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar("google_chat_turn_sender", default=None)
+# The turn whose typing-refresh task runs in this context: its ticks stop creating cards once abandoned.
+_TYPING_TURN: contextvars.ContextVar[Optional[MessageEvent]] = contextvars.ContextVar("google_chat_typing_turn", default=None)
 # SSRF guard: attachment download URIs must target a Google-owned https host
 # (else the SA bearer token could be sent to e.g. the GCE metadata service).
 _TRUSTED_ATTACHMENT_HOSTS = (
@@ -1406,6 +1408,8 @@ class GoogleChatAdapter(BasePlatformAdapter):
         key = _meta_card_key(chat_id, metadata)
         if key in self._typing_messages:
             return
+        if (turn := _TYPING_TURN.get()) is not None and self._typing_turns.get(_event_card_key(turn)) is not turn:
+            return  # a tick of an abandoned/superseded turn's refresh task: never start another card
         if key in self._typing_card_inflight:
             # Bounded wait for the running create so "the card is up when we return".
             with contextlib.suppress(asyncio.TimeoutError, KeyError):
@@ -1457,7 +1461,11 @@ class GoogleChatAdapter(BasePlatformAdapter):
         # queued completion before that delivery gets a chance to patch the answer.
         if (key := _event_card_key(event)) is not None:
             self._typing_turns[key] = event
-        return super()._start_typing_refresh(event, interrupt_event, metadata)
+        token = _TYPING_TURN.set(event if key is not None else None)  # copied into the task's context
+        try:
+            return super()._start_typing_refresh(event, interrupt_event, metadata)
+        finally:
+            _TYPING_TURN.reset(token)
 
     def on_processing_abandoned(self, event: MessageEvent) -> None:
         """Finalizer-safe (any thread, no IO): untrack the turn's cards now so the next reply cannot

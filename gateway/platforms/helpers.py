@@ -1434,7 +1434,7 @@ def defer_turn_cleanup(loop, adapter, key, guard, owner, typing_task, finish) ->
     def resume() -> None:
         current = adapter._session_tasks.get(key)
         owned = adapter._active_sessions.get(key) is guard and (current is None or current is owner)
-        if not owned and typing_task is not None:
+        if typing_task is not None:  # stop refresh before even a slow marker release can yield
             typing_task.cancel()
         task = loop.create_task(finish(owned))
         if owned and current is not None:

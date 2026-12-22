@@ -9,6 +9,8 @@ import pytest
 from agent.i18n import t
 from gateway.config import Platform
 from gateway.platforms.event import MessageEvent, MessageType
+from gateway.run import GatewayRunner
+import gateway.session_context_refs as refs
 from gateway.session import SessionSource, build_session_key
 from tests.gateway.test_google_chat import _base_config
 from plugins.platforms.google_chat.adapter import GoogleChatAdapter
@@ -152,3 +154,48 @@ async def test_late_card_of_an_abandoned_thread_is_retired_without_touching_the_
     await adapter.on_processing_complete(t1, ProcessingOutcome.CANCELLED)
     assert patched[-1] == ("spaces/S/messages/CARD_T1", t("platform.google_chat.typing.interrupted"))
     assert list(adapter._typing_messages.values()) == ["spaces/S/messages/CARD_T2"]
+
+
+@pytest.mark.asyncio
+async def test_abandoned_turns_typing_tick_creates_no_further_card(tmp_path):
+    """The refresh task outlives abandonment while finish() awaits marker cleanup: its ticks bail."""
+    adapter = _adapter(tmp_path)
+    adapter.config.typing_indicator = True
+    adapter._create_message = AsyncMock(return_value=MagicMock(success=True, message_id="spaces/S/messages/LATE"))
+    adapter._patch_message = AsyncMock()
+    tick = asyncio.Event()
+
+    async def keep_typing(chat_id, metadata=None, **_):
+        await tick.wait()  # a tick that lands after on_processing_abandoned
+        await adapter.send_typing(chat_id, metadata=metadata)
+
+    adapter._keep_typing = keep_typing
+    t1 = _thread_event(T1, "spaces/S/messages/IN1")
+    meta = {"thread_id": T1}
+    task = adapter._start_typing_refresh(t1, asyncio.Event(), meta)
+    assert task is not None
+    adapter.on_processing_abandoned(t1)
+    tick.set()
+    await task
+    await _settle()
+    adapter._create_message.assert_not_awaited()
+    assert adapter._typing_messages == {}
+    # Outside the abandoned turn's refresh task send_typing still creates the card.
+    await adapter.send_typing(CHAT, metadata=meta)
+    adapter._create_message.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_threaded_context_refusal_replaces_the_threads_card(tmp_path, monkeypatch):
+    adapter = _adapter(tmp_path)
+    (t1, _), patched = await _two_thread_turns(adapter)
+
+    async def refuse(runner, source, session_key, text):
+        return None, "refused"
+
+    monkeypatch.setattr(refs, "inbound_references", refuse)
+    runner = object.__new__(GatewayRunner)
+    runner._delivery_adapter_for = lambda source: adapter
+    assert await runner._expand_inbound_context_references(t1.source, "key", "look @file:x") is None
+    assert patched == [("spaces/S/messages/CARD_T1", "refused")]
+    assert adapter._create_message.await_count == 2  # the two thinking cards only: no new message

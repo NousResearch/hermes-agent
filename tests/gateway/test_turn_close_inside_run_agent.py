@@ -90,7 +90,8 @@ def test_closed_turn_stops_its_agent_before_the_session_can_reuse_it(monkeypatch
     cached agent) to the next message: the agent is interrupted, and slot + cache drop together on
     the owning loop, only while the closed run's generation is still current."""
     entered, release, agents, interrupts = threading.Event(), threading.Event(), [], []
-    active, peak = {}, {}
+    from hermes_constants import get_hermes_home, reset_hermes_home_override, set_hermes_home_override
+    active, peak, homes = {}, {}, []
 
     class _Agent:
         def __init__(self, **kwargs):
@@ -98,6 +99,7 @@ def test_closed_turn_stops_its_agent_before_the_session_can_reuse_it(monkeypatch
             agents.append(self)
 
         def hard_interrupt(self, message=None):
+            homes.append(get_hermes_home())
             interrupts.append((self, message))  # a wedged tool ignores it: the worker keeps running
 
         def run_conversation(self, message, conversation_history=None, task_id=None, **_kwargs):
@@ -130,7 +132,11 @@ def test_closed_turn_stops_its_agent_before_the_session_can_reuse_it(monkeypatch
         loop.run_until_complete(asyncio.wait_for(_drive_until(turn, entered.is_set), 30))
         cached = runner._agent_cache.get(SESSION_KEY)
         assert cached is not None and cached[0] is agents[0]
-        turn.close()  # off-loop finalizer must not invoke agent code or acquire cache locks
+        token = set_hermes_home_override(tmp_path / "foreign")
+        try:
+            turn.close()  # off-loop finalizer must not invoke agent code or acquire cache locks
+        finally:
+            reset_hermes_home_override(token)
         assert interrupts == []
         assert SESSION_KEY in runner._running_agents  # held until the cache drop runs on the loop
         if newer_run:  # /stop or /new took the session before the loop ran the drop
@@ -138,6 +144,7 @@ def test_closed_turn_stops_its_agent_before_the_session_can_reuse_it(monkeypatch
             newer = runner._running_agents[SESSION_KEY] = object()
         loop.run_until_complete(asyncio.sleep(0))
         assert interrupts == [(agents[0], "Session ended while the turn was running")]
+        assert homes == [get_hermes_home()]
         if newer_run:
             assert runner._running_agents[SESSION_KEY] is newer
             assert runner._agent_cache[SESSION_KEY] is cached

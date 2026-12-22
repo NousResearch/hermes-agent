@@ -11,7 +11,9 @@ from tests.gateway.test_turn_close_inside_run_agent import _drive_until
 
 
 @pytest.mark.parametrize("bind_during_command", [False, True])
-def test_abandoned_turn_cleans_its_event_under_a_command_guard(bind_during_command):
+def test_abandoned_turn_cleans_its_event_under_a_command_guard(bind_during_command, tmp_path):
+    from hermes_constants import get_hermes_home, reset_hermes_home_override, set_hermes_home_override
+    original_home = get_hermes_home()
     adapter, seen, entered = HookRecordingAdapter(), [], []
     fired, released = asyncio.Event(), asyncio.Event()
     event = MessageEvent(text="one", message_type=MessageType.TEXT, source=_source(), message_id="one")
@@ -22,7 +24,7 @@ def test_abandoned_turn_cleans_its_event_under_a_command_guard(bind_during_comma
         if not bind_during_command:
             adapter._active_sessions[SESSION_KEY]._hermes_run_generation = 7  # ty: ignore[missing-attribute]  # dynamic generation on the session guard
         def callback():
-            seen.append("callback")
+            seen.append(get_hermes_home())
             fired.set()
         adapter.register_post_delivery_callback(SESSION_KEY, callback, generation=7)
         evt._gateway_marker_released = released
@@ -39,10 +41,14 @@ def test_abandoned_turn_cleans_its_event_under_a_command_guard(bind_during_comma
             entered[0]._hermes_run_generation = 7
             command_guard._hermes_run_generation = 7  # ty: ignore[missing-attribute]  # generation bound after /stop
         adapter._pending_messages[SESSION_KEY] = pending
-        turn.close()
+        token = set_hermes_home_override(tmp_path / "other")
+        try:
+            turn.close()
+        finally:
+            reset_hermes_home_override(token)
         loop.run_until_complete(asyncio.wait_for(fired.wait(), timeout=5))
         assert released.is_set()
-        assert seen == ["callback"]
+        assert seen == [original_home]
         assert adapter._active_sessions[SESSION_KEY] is command_guard
         assert adapter._pending_messages.get(SESSION_KEY) is pending
         assert SESSION_KEY not in adapter._session_tasks

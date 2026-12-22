@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import threading
 
+from agent.redact_secret_sources import redact_secret_source_values
+
 # ---------------------------------------------------------------------------
 # Vault-value redaction registry (profile-scoped, bounded)
 # ---------------------------------------------------------------------------
@@ -70,3 +72,18 @@ def redact_registered_vault_values(text: str) -> str:
         if value in text:
             text = text.replace(value, REDACTED_VAULT_VALUE)
     return text
+
+
+def redact_registered_values(text: str) -> str:
+    """Scrub only exact values registered in the vault or secret-source registries.
+
+    Never the credential-shape classifier: example tokens, test tallies and
+    doc-bearing lines survive byte-exact. For authored-artifact persist
+    boundaries (kanban comment bodies, review summaries, stored turn results),
+    where shape matching corrupts content the operator wrote (#167124).
+    Registered values are a hard boundary: scrubbed regardless of the
+    redact_secrets preference, exactly as redact_sensitive_text does first.
+    """
+    if not text:
+        return text
+    return redact_secret_source_values(redact_registered_vault_values(text))

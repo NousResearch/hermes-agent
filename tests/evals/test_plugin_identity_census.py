@@ -298,7 +298,12 @@ def _stopped_during_a_fetch(cache, url):
     (cache / "shallow.lock").touch()
 
 
-@pytest.mark.parametrize("interrupted", [_stopped_before_origin, _stopped_during_a_fetch])
+def _stopped_while_adding_origin(cache, url):
+    _git(cache, "init", "-q", "--bare")
+    (cache / "config.lock").touch()
+
+
+@pytest.mark.parametrize("interrupted", [_stopped_before_origin, _stopped_while_adding_origin, _stopped_during_a_fetch])
 def test_an_interrupted_run_can_be_continued(interrupted, publish, tmp_path, monkeypatch):
     monkeypatch.setattr(census_catalog.time, "sleep", lambda seconds: None)
     url, sha = publish({"plugin.yaml": "name: hello"})

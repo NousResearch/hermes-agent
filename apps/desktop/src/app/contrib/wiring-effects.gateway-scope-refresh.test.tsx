@@ -238,4 +238,39 @@ describe('useGatewayScopeRefresh model pick preservation', () => {
     expect($currentProvider.get()).toBe('openai-codex')
     expect(getCurrentModelSource()).toBe('manual')
   })
+
+  it('force-reseeds on same-connection profile swap from registry local/default into bare-scope local/work', async () => {
+    // Stale manual pick left in shared bare scope '' from an earlier local profile.
+    setCurrentModel('gpt-6.3-astra')
+    setCurrentProvider('openai-codex')
+    setCurrentModelSource('manual')
+    vi.mocked(getGlobalModelInfo).mockResolvedValue({ model: 'claude-sonnet-4-6', provider: 'anthropic' })
+
+    // Active route is local/default under registry scope (.registry.local.default).
+    setComposerSelectionOwner('local', 'default')
+
+    const queryClient = new QueryClient()
+    const refreshHermesConfig = vi.fn().mockResolvedValue(undefined)
+
+    const { rerender } = renderHook(
+      ({ connId, profile }: { connId: null | string; profile: string }) => {
+        const { refreshCurrentModel } = useModelControls({ queryClient, requestGateway: vi.fn() })
+        useGatewayScopeRefresh(connId, profile, refreshCurrentModel, refreshHermesConfig)
+      },
+      { initialProps: { connId: 'local' as null | string, profile: 'default' } }
+    )
+
+    // Switching to named local profile 'work' via legacy profile door sets bare scope '' on same connection 'local'.
+    setConnection({ baseUrl: 'http://127.0.0.1:9119', connectionId: 'local', isFullscreen: false, mode: 'local' } as HermesConnection)
+    $activeGatewayProfile.set('work')
+    await act(async () => {
+      rerender({ connId: 'local', profile: 'work' })
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect($currentModel.get()).toBe('claude-sonnet-4-6')
+    expect($currentProvider.get()).toBe('anthropic')
+    expect(getCurrentModelSource()).toBe('default')
+  })
 })

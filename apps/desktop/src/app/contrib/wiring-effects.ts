@@ -187,14 +187,14 @@ export function useGatewayScopeRefresh(
 
     // Initial cold-boot connection hydration (null -> resolved connection id, for
     // either default or remembered non-default local profiles) is not a backend swap.
-    // Per-owner scoped storage (.registry.<conn>.<profile> / .remote.*) and returns
-    // from a scoped backend back to bare-scope local also already own their sticky
-    // manual pick; only force-reseed when swapping profiles within the legacy shared
-    // bare composer scope ('' -> '').
+    // Per-owner scoped storage (.registry.<conn>.<profile> / .remote.*) and cross-
+    // connection returns back to bare-scope local also already own their sticky manual
+    // pick; force-reseed only when swapping profiles into the shared bare composer scope
+    // (either '' -> '' or a same-connection profile swap into bare '').
     const isInitialConnectionHydration = !prev.connectionId && Boolean(activeConnectionId)
-    const usesSharedBareComposerScope = prev.composerScope === '' && nextComposerScope === ''
+    const usesSharedBareComposerScope =
+      nextComposerScope === '' && (prev.composerScope === '' || prev.connectionId === activeConnectionId)
     const forceModelReseed = !isInitialConnectionHydration && usesSharedBareComposerScope
-
     void refreshCurrentModel(forceModelReseed)
     void refreshHermesConfig(true)
     void refreshActiveProfile()

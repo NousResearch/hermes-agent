@@ -248,16 +248,17 @@ def _event_type_config_error(name: str, route: dict) -> Optional[str]:
     return None
 
 
-def _extract_event_type(headers, payload: Any, route_config: dict) -> str:
+def _extract_event_type(headers, payload: Any, route_config: Optional[dict]) -> str:
     """Resolve the webhook event type using explicit per-route extractors first, then common defaults."""
-    ev_header = (route_config.get("event_type_header") or "").strip() if isinstance(
-        route_config.get("event_type_header"), str) else ""
+    cfg = route_config if isinstance(route_config, dict) else {}
+    ev_header = (cfg.get("event_type_header") or "").strip() if isinstance(
+        cfg.get("event_type_header"), str) else ""
     if ev_header:
         val = headers.get(ev_header, "") or headers.get(ev_header.lower(), "") or headers.get(ev_header.upper(), "")
         if isinstance(val, str) and val.strip():
             return val.strip()
-    ev_path = (route_config.get("event_type_path") or "").strip() if isinstance(
-        route_config.get("event_type_path"), str) else ""
+    ev_path = (cfg.get("event_type_path") or "").strip() if isinstance(
+        cfg.get("event_type_path"), str) else ""
     if ev_path and isinstance(payload, dict):
         cur: Any = payload
         for part in ev_path.split("."):

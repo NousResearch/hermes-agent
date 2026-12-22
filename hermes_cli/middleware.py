@@ -47,6 +47,145 @@ def middleware_payload(**kwargs: Any) -> dict[str, Any]:
     return kwargs
 
 
+PROVIDER_ID_BUILTIN = "builtin"
+PROVIDER_ID_ALIAS = "alias"
+PROVIDER_ID_CUSTOM = "custom"
+
+
+def _builtin_provider_id(name: str) -> str:
+    """The built-in provider id *name* normalises to, or "" when it is no registry provider.
+
+    A ``providers:`` entry (ProviderDef source ``user-config``) is a custom endpoint, not a built-in.
+    """
+    from hermes_cli.providers import get_provider, normalize_provider
+
+    canonical = normalize_provider(name)
+    pdef = get_provider(canonical, allow_network=False) if canonical else None
+    return canonical if pdef is not None and pdef.source != "user-config" else ""
+
+
+def _custom_namespace(name: Any) -> str:
+    """Canonical ``custom:<key>`` namespace for a custom provider name or identity."""
+    from hermes_cli.providers import custom_provider_slug
+
+    return custom_provider_slug(str(name or ""))
+
+
+def _configured_custom_identity(spelling: str) -> str:
+    """Canonical ``custom:<key>`` for a configured ``providers:`` / ``custom_providers:`` entry
+    matching *spelling*, else "".
+
+    Reuses the runtime resolver's configured-entry lookup (``providers:`` first, then the legacy
+    list) so a matching entry wins over a built-in name or alias of the same spelling and keeps
+    the canonical ``custom:<key>`` identity session persistence already stores.
+    """
+    name = str(spelling or "").strip()
+    if not name:
+        return ""
+    from hermes_cli import runtime_provider as rp
+    from hermes_cli.providers import custom_provider_slug
+
+    try:
+        entry = rp._get_named_custom_provider(name, resolve_credentials=False)
+    except Exception:
+        logger.debug("Configured custom provider lookup failed for %r", name, exc_info=True)
+        return ""
+    if not entry:
+        return ""
+    return custom_provider_slug(str(entry.get("name") or ""), str(entry.get("provider_key") or ""))
+
+
+def _identity_from_spelling(spelling: str) -> tuple[str, str]:
+    """Resolve one provider spelling through the canonical namespace rules.
+
+    Reached only after the configured-entry lookup, for resolved built-in ids/aliases and raw
+    ``custom:<name>`` spellings (e.g. one written by fallback activation).
+    """
+    low = spelling.strip().lower()
+    if low.startswith("custom:"):
+        name = low.split(":", 1)[1].strip()
+        if not name:
+            return PROVIDER_ID_CUSTOM, PROVIDER_ID_CUSTOM
+        builtin = _builtin_provider_id(name)
+        return (builtin, PROVIDER_ID_ALIAS) if builtin else (_custom_namespace(name), PROVIDER_ID_CUSTOM)
+    builtin = _builtin_provider_id(low)
+    return (builtin, PROVIDER_ID_BUILTIN) if builtin else (low, PROVIDER_ID_CUSTOM)
+
+
+def provider_identity(provider: Any, *, base_url: Any = "", model: Any = "",
+                      requested: Any = "") -> tuple[str, str]:
+    """Resolved ``(provider_id, provider_id_source)`` for the llm middleware context.
+
+    The context carries ``provider`` as the config spelling (``nous`` | ``custom`` | ``custom:<name>``).
+    Only the host can resolve what it means, so this reuses the runtime resolver's configured-entry
+    lookup and the canonical custom-identity helpers rather than inferring from the spelling alone:
+    a configured ``providers:`` / ``custom_providers:`` entry keeps its canonical ``custom:<key>``
+    identity (even when the key collides with a built-in name or alias), a bare ``custom`` is
+    identified by its requested provider or its endpoint/model, and ``custom:<builtin>`` without a
+    configured entry is an alias of the built-in provider.
+
+    ``source``: ``"builtin"`` (a built-in provider id), ``"alias"`` (``custom:<builtin>`` or an
+    endpoint-resolved built-in), or ``"custom"`` (a configured/named custom endpoint in the
+    ``custom:<key>`` namespace; bare ``custom`` when nothing identifies it).
+    """
+    low = str(provider or "").strip().lower()
+    req_low = str(requested or "").strip().lower()
+    url = str(base_url or "").strip()
+    mdl = str(model or "").strip()
+
+    if not low and not req_low:
+        return "", ""
+
+    # Host precedence: a configured entry named by the live provider or the requested spelling is
+    # the user's target, including a key that collides with a built-in alias/canonical name. Its
+    # canonical custom:<key> identity keeps it from collapsing onto that built-in's namespace.
+    for spelling in dict.fromkeys((low, req_low)):
+        if spelling and spelling != "auto":
+            identity = _configured_custom_identity(spelling)
+            if identity:
+                return identity, PROVIDER_ID_CUSTOM
+
+    if not low:
+        return _identity_from_spelling(req_low)
+
+    if low == "custom":
+        # Bare custom: requested may name a configured entry (handled above), a built-in alias,
+        # or nothing. Endpoint/model ownership goes through the canonical session-identity helper,
+        # which disambiguates entries sharing one URL by the model being served.
+        if req_low and req_low not in {"custom", "auto"}:
+            if req_low.startswith("custom:"):
+                return _identity_from_spelling(req_low)
+            builtin = _builtin_provider_id(req_low)
+            if builtin:
+                return builtin, PROVIDER_ID_BUILTIN
+            return _custom_namespace(req_low), PROVIDER_ID_CUSTOM
+        if url or mdl:
+            try:
+                from hermes_cli.runtime_provider import canonical_custom_identity
+
+                identity = canonical_custom_identity(
+                    base_url=url or None, model=mdl or None, requested="custom")
+            except Exception:
+                logger.debug("Canonical custom provider identity lookup failed", exc_info=True)
+                identity = None
+            if identity and identity.lower() != "custom":
+                return _custom_namespace(identity), PROVIDER_ID_CUSTOM
+            if url:
+                try:
+                    from agent.model_metadata import _infer_provider_from_url
+                    from hermes_cli.providers import normalize_provider
+
+                    inferred = _infer_provider_from_url(url, metadata=False)
+                except Exception:
+                    logger.debug("Endpoint provider inference failed", exc_info=True)
+                    inferred = ""
+                if inferred:
+                    return normalize_provider(inferred), PROVIDER_ID_ALIAS
+        return PROVIDER_ID_CUSTOM, PROVIDER_ID_CUSTOM
+
+    return _identity_from_spelling(low)
+
+
 def _safe_copy(payload: Any) -> Any:
     """Deep-copy a request payload, tolerating non-deepcopyable members.
 

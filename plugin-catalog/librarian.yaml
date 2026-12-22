@@ -1,7 +1,7 @@
 name: librarian
 title: The Librarian
 repo: https://github.com/code-ministry-ltd/the-librarian
-sha: e2fbd6ad7c13552dbc668d7bf11bc79ef5de5467
+sha: c30c6fe54f57cf8574ecbe29f1167814718ecdcc
 subdir: integrations/hermes/librarian
 version: "2.0.0"
 requires_hermes: ">=0.21.6"

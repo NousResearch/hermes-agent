@@ -1818,6 +1818,7 @@ def _deliver_result(
     ``failure_deliver`` override when present (NS-788). Returns None on success, else an error."""
     job.pop("_bot_chat_delivery_receipts", None)
     job.pop("_notification_all_targets_suppressed", None)
+    job[SEND_PROOF] = UNSENT  # this call's own verdict, until a send starts
     skipped: list = []
     targets = list(with_existing_bot_chats(job, _resolve_delivery_targets(job, for_failure=for_failure, skipped=skipped), _resolve_single_delivery_target))
     if not targets:
@@ -1837,6 +1838,7 @@ def _deliver_result(
             and any(target["platform"] not in (BOT_CHAT_PLATFORM, ROOM_PLATFORM, _inbox.INBOX_PLATFORM) for target in targets)):
         from cron.delivery_queue import enqueue_worker_delivery, get_status
         _record_delivery_verification(job, [])
+        job[SEND_PROOF] = UNCERTAIN
         error = enqueue_worker_delivery(
             external_execution, job, content, for_failure=for_failure, target_count=len(targets))
         delivery_status = get_status(external_execution)
@@ -1917,9 +1919,9 @@ def _deliver_result(
     for error in skipped:
         logger.warning("Job '%s': %s", job["id"], error)
     delivery_errors = list(skipped)
-    reached, unsure = 0, sum(  # Internal targets do not report definitive standalone send failures.
-        t["platform"] in (BOT_CHAT_PLATFORM, ROOM_PLATFORM, _inbox.INBOX_PLATFORM, "local") for t in targets)
-    suppressed_targets = 0  # local: `job` is snapshotted into durable deferred records mid-loop
+    # Internal targets do not report definitive standalone send failures.
+    internal = {BOT_CHAT_PLATFORM, ROOM_PLATFORM, _inbox.INBOX_PLATFORM, "local"} & {t["platform"] for t in targets}
+    reached = suppressed_targets = maybe_sent = 0  # local: `job` is snapshotted into durable deferred records mid-loop
     for target in targets:
         # A failure notice for a platform that hides warning notifications is a suppressed
         # disposition, not a send; requested (non-failure) results are never gated.
@@ -1928,6 +1930,8 @@ def _deliver_result(
                 and not warning_notifications_enabled(target["platform"], user_cfg)):
             suppressed_targets += 1
             continue
+        if target["platform"] != _inbox.INBOX_PLATFORM:  # filing marks this run's own row: safe to repeat
+            job[SEND_PROOF] = UNCERTAIN  # if the send raises
         # Bot Chat owns admission; never concurrently resume a live owner's transcript.
         if target["platform"] == BOT_CHAT_PLATFORM:
             bot_chat_error = _deliver_to_bot_chat(job, content, target["chat_id"], for_failure=for_failure)
@@ -1942,20 +1946,14 @@ def _deliver_result(
                     unverified_targets.append(bot_chat_error)
             # A queued, claimed or ambiguous send may still arrive; anything else reached nobody.
             reached += not bot_chat_error or bool(receipt and receipt["status"] in ("queued", "claimed", "ambiguous"))
+            maybe_sent += bool(bot_chat_error)
             continue
-        if target["platform"] in (ROOM_PLATFORM, _inbox.INBOX_PLATFORM):  # local stores, no adapter
-            store_error = (deliver_to_room(job, content, target["chat_id"], for_failure=for_failure)
-                           if target["platform"] == ROOM_PLATFORM else _inbox.file_run(job, mirror_text))
+        if target["platform"] in internal:  # local stores, no adapter
+            store_error, unsure = send_to_store(
+                job, target, content, cleaned_delivery_content, mirror_text, for_failure=for_failure)
             delivery_errors.extend([store_error] if store_error else [])
             reached += not store_error
-            continue
-        if target["platform"] == "local":
-            from gateway.session_cron import deliver_to_local_chat
-            from hermes_constants import get_hermes_home
-            local_error = deliver_to_local_chat(get_hermes_home(), target["chat_id"],
-                                                cleaned_delivery_content, diagnostic=for_failure)
-            delivery_errors.extend([local_error] if local_error else [])
-            reached += not local_error
+            maybe_sent += unsure
             continue
 
         t = _prepare_target_delivery(
@@ -1972,7 +1970,7 @@ def _deliver_result(
             delivery_errors=delivery_errors, unverified_targets=unverified_targets)
         landed = delivered or _deliver_standalone(t, cleaned_delivery_content, media_files, target_errors, delivery_errors)
         reached += bool(landed)
-        unsure += not landed and not sent_nothing(t)
+        maybe_sent += t.standalone_in_flight or (not landed and not sent_nothing(t))
 
     # Filter-time drops apply to every target; report them once. A run whose every target was
     # suppressed sent nothing, so there is no drop to report.
@@ -1981,7 +1979,8 @@ def _deliver_result(
     else:
         delivery_errors.extend(policy_drop_errors)
     job["_delivery_reached_none"] = bool(delivery_errors) and not reached
-    job["_delivery_nothing_sent"] = not for_failure and not unsure
+    job["_delivery_nothing_sent"] = not (for_failure or maybe_sent or internal)
+    job[SEND_PROOF] = UNCERTAIN if maybe_sent else REACHED if reached else UNSENT
     _record_delivery_verification(job, unverified_targets)
     return "; ".join(delivery_errors) if delivery_errors else None
 
@@ -1990,11 +1989,12 @@ def _deliver_result(
 # populated before ``scheduler`` re-exports from it.
 from cron import scheduler as _sched
 from cron.scheduler_delivery_room import (
-    ROOM_PLATFORM, deliver_to_room, parse_room_deliver_token, resolve_room_target)
+    ROOM_PLATFORM, parse_room_deliver_token, resolve_room_target)
 from cron import scheduler_delivery_origin as _origin
 from cron.scheduler_delivery_media import _send_media_via_adapter, delivery_parts
 from cron import scheduler_preflight as _preflight
 from cron import scheduler_script as _script
 from cron.scheduler_delivery_standalone import (
-    _queue_for_live_reconnect, _standalone_send, nothing_sent_record, sent_nothing)
+    REACHED, SEND_PROOF, UNCERTAIN, UNSENT, _queue_for_live_reconnect, _standalone_send, nothing_sent_record,
+    send_to_store, sent_nothing)
 from cron import scheduler_delivery_unloaded as _unloaded

@@ -197,12 +197,14 @@ def _bot_chat_gone(home: Path, key: str) -> bool:
 def _reroute(record: dict, for_failure: bool, adapters=None, loop=None) -> bool:
     """Deliver a parked routine result whose Bot Chat is gone where the scheduler sends a fire that finds
     none (``cron.bot_chat_fallback.fallback_deliver``), resolved in the job's own profile for this fire's
-    execution: its run session in the Inbox, its creating chat, or the home channel. False (stays queued,
-    backed off) when it reached nothing. Sent with the tick's live *adapters*/*loop*, as the fire itself
+    execution: its run session in the Inbox, its creating chat, or the home channel. It stays queued, backed off,
+    only when this attempt provably sent nothing (``SEND_PROOF``); a send that may have landed is kept
+    as ``ambiguous`` and never repeated. Sent with the tick's live *adapters*/*loop*, as the fire itself
     would be: a relay-served or E2EE home channel has no standalone transport."""
     from cron.bot_chat_fallback import fallback_deliver
     from cron.jobs import get_job
     from cron.scheduler_delivery import _deliver_result, _resolve_single_delivery_target
+    from cron.scheduler_delivery_standalone import SEND_PROOF, UNCERTAIN, UNSENT
 
     parked = record["job"]
     job = get_job(parked["id"]) if parked.get("id") else None
@@ -214,11 +216,22 @@ def _reroute(record: dict, for_failure: bool, adapters=None, loop=None) -> bool:
     job.update(deliver=deliver, **({"failure_deliver": deliver} if for_failure else {}))
     logger.warning("Job '%s': its Bot Chat is gone (a routine never creates one); delivering the parked "
                    "result to '%s' instead", job.get("id"), deliver)
-    error = _deliver_result(job, record["content"], adapters, loop, for_failure=for_failure)
-    # ``_deliver_result`` books whether this execution reached no target on the job (and pops its flag).
-    if error and job.get("last_delivery_reached_none") and \
-            job.get("last_delivery_reached_none_execution_id") == parked["execution_id"]:
+    try:
+        error = _deliver_result(job, record["content"], adapters, loop, for_failure=for_failure)
+    except Exception as exc:
+        if job.get(SEND_PROOF) != UNCERTAIN:
+            raise  # nothing left yet: the drain keeps the record queued
+        logger.warning("Job '%s': rerouted send broke off", job.get("id"), exc_info=True)
+        error = f"delivery to {deliver} broke off: {exc}"
+    # Not the job's ``last_delivery_reached_none``: that also covers a send whose answer was lost, and
+    # the stored copy may be an earlier attempt's.
+    proof = job.get(SEND_PROOF)
+    if error and proof == UNSENT:
         _retry(record, RuntimeError(error))
+        return True
+    if error and proof == UNCERTAIN:
+        record.update(status="ambiguous", error=f"may have been delivered, not sent again: {error}",
+                      rerouted_to=deliver)
         return True
     record.update(status="rerouted", error=error, rerouted_to=deliver)
     return True
@@ -236,7 +249,8 @@ def _settle_parked(record: dict, job: dict) -> None:
     try:
         full_job = get_job(job["id"])
         if full_job is not None:
-            record_delivery_result(full_job, execution_id, record.get("error"))
+            record_delivery_result(full_job, execution_id, record.get("error"),
+                                   uncertain=record["status"] == "ambiguous")
     except Exception:
         logger.warning("Cron delivery %s: incident update failed", execution_id, exc_info=True)
 
@@ -266,6 +280,6 @@ def drain_legacy_pending(adapters=None, loop=None) -> None:
             continue
         logger.info("Legacy Bot Chat pending record %s -> %s", path.name, record["status"])
         job = record.get("job") or {}
-        if record["status"] in ("transferred", "rerouted", "suppressed", "failed") and job.get("execution_id"):
+        if record["status"] in ("transferred", "rerouted", "suppressed", "failed", "ambiguous") and job.get("execution_id"):
             # The run was held at ``delivery_queued`` while parked; the hand-off is its outcome.
             _settle_parked(record, job)

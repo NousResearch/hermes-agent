@@ -29,6 +29,12 @@ logger = logging.getLogger("cron.scheduler")
 # Slack), so it never licenses a full replay by itself.
 _PRE_SEND_LIVE_REJECTIONS = frozenset({"Not connected"})
 
+# What the latest ``_deliver_result`` call proved about its own sends, left on the caller's job dict
+# under ``SEND_PROOF`` (never persisted by the scheduler; reset by every call, failure notices too).
+# Only UNSENT licenses sending the same text again. UNCERTAIN: a send may have landed.
+SEND_PROOF = "_delivery_send_proof"
+UNSENT, UNCERTAIN, REACHED = "unsent", "uncertain", "reached"
+
 
 @mask_session_context()
 def _standalone_send(
@@ -124,6 +130,28 @@ def sent_nothing(t: _TargetDelivery) -> bool:
     live_unsent = not t.live_adapter_ready or t.live_nothing_sent or is_reconnect_only(t.live_error) or (
         t.live_retryable is True and t.live_error in _PRE_SEND_LIVE_REJECTIONS)
     return not t.is_relay and not t.standalone_in_flight and live_unsent
+
+
+def send_to_store(job: dict, target: dict, content: str, cleaned: str, preview: str, *,
+                  for_failure: bool) -> tuple[Optional[str], bool]:
+    """Send to an internal target (a hosted room, the Inbox or a local chat): ``(error, unsure)``.
+    ``unsure``: it failed without proof that nothing was posted. An Inbox filing posts nothing (it marks
+    this run's own row), and a local chat's refusal is definitive; its owner not answering is not."""
+    from cron.inbox import INBOX_PLATFORM, file_run
+    from cron.scheduler_delivery_room import ROOM_PLATFORM, deliver_to_room
+
+    if target["platform"] == INBOX_PLATFORM:
+        return file_run(job, preview), False
+    if target["platform"] == ROOM_PLATFORM:
+        error = deliver_to_room(job, content, target["chat_id"], for_failure=for_failure)
+        return error, bool(error)
+    from gateway.session_cron import deliver_to_local_chat
+    from hermes_constants import get_hermes_home
+
+    refusals: list = []
+    error = deliver_to_local_chat(get_hermes_home(), target["chat_id"], cleaned, diagnostic=for_failure,
+                                  refused=lambda: refusals.append(True))
+    return error, bool(error) and not refusals
 
 
 def nothing_sent_record(job: dict, reached_none: bool) -> dict:

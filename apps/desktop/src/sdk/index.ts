@@ -225,6 +225,15 @@ export interface PluginOpenSessionOptions {
    *  requests as no-ops), so callers who know the user explicitly navigated
    *  here set this to guarantee freshness. Only honored with awaitHydration. */
   forceResume?: boolean
+  /** Other stored ids that name THIS conversation (e.g. a hidden Bot Chat's
+   *  registry/owner id beside the lineage tip being opened). After an
+   *  automatic reset the gateway's resume reply names the logical owner while
+   *  the caller opened the physical tip, and the selection/tile then rotates
+   *  onto the owner id. Hidden Bot Chats never reach `$sessions`, so lineage
+   *  lookups cannot bridge the two; hydration counts a surface holding any of
+   *  these ids as the target instead of waiting out the whole budget with the
+   *  transcript already painted. */
+  hydrationAliases?: readonly string[]
   hydrationTimeoutMs?: number
   intent?: OpenSessionIntent
   keepAllProfilesScope?: boolean
@@ -303,7 +312,24 @@ function beginHydrationBackgroundSync(profile: string): void {
   }, HYDRATION_SYNC_BADGE_TIMEOUT_MS)
 }
 
+/** The stored ids a hydration wait accepts as "this conversation": the opened
+ *  id first, then any caller-declared aliases (trimmed, deduplicated). */
+function hydrationTargetIds(storedSessionId: string, aliases?: readonly string[]): string[] {
+  const ids = [storedSessionId]
+
+  for (const alias of aliases ?? []) {
+    const id = typeof alias === 'string' ? alias.trim() : ''
+
+    if (id && !ids.includes(id)) {
+      ids.push(id)
+    }
+  }
+
+  return ids
+}
+
 function waitForFocusedSessionHydration({
+  aliases,
   expectHistory,
   generation,
   isCurrent,
@@ -312,6 +338,7 @@ function waitForFocusedSessionHydration({
   storedSessionId,
   timeoutMs
 }: {
+  aliases?: readonly string[]
   expectHistory: boolean
   generation: number
   isCurrent?: () => boolean
@@ -320,6 +347,9 @@ function waitForFocusedSessionHydration({
   storedSessionId: string
   timeoutMs: number
 }): Promise<void> {
+  const targetIds = hydrationTargetIds(storedSessionId, aliases)
+  const isTarget = (id: null | string | undefined) => Boolean(id) && targetIds.includes(id as string)
+
   return new Promise((resolve, reject) => {
     let settled = false
     const unbinds: Array<() => void> = []
@@ -355,10 +385,14 @@ function waitForFocusedSessionHydration({
       }
 
       const profileMatches = !requireActiveProfile || normalizeProfileKey($activeGatewayProfile.get()) === profile
-      const mainMatches = $selectedStoredSessionId.get() === storedSessionId
-      const storedTile = $sessionTiles.get().find(tile => tile.storedSessionId === storedSessionId)
-      const tileMatches = $focusedStoredSessionId.get() === storedSessionId || Boolean(storedTile)
-      const focusedTileMatches = $focusedStoredSessionId.get() === storedSessionId
+      const mainMatches = isTarget($selectedStoredSessionId.get())
+      // Exact id first, so an alias tile never shadows the opened one.
+      const tiles = $sessionTiles.get()
+      const storedTile =
+        tiles.find(tile => tile.storedSessionId === storedSessionId) ??
+        tiles.find(tile => isTarget(tile.storedSessionId))
+      const tileMatches = isTarget($focusedStoredSessionId.get()) || Boolean(storedTile)
+      const focusedTileMatches = isTarget($focusedStoredSessionId.get())
       const tileRuntimeId = focusedTileMatches ? $focusedRuntimeId.get() : (storedTile?.runtimeId ?? null)
 
       const tileState = focusedTileMatches
@@ -1031,6 +1065,7 @@ export const host = {
 
           if (options.awaitHydration) {
             await waitForFocusedSessionHydration({
+              aliases: options.hydrationAliases,
               expectHistory,
               generation,
               isCurrent: openingStillCurrent,
@@ -1089,7 +1124,10 @@ export const host = {
           profile: targetProfile,
           profileActivationMs: (wakePhase === 'activation' ? timedOutAt : profileActiveAt) - wakeStartedAt,
           runtimeBound: Boolean($activeSessionId.get()),
-          selectionSettled: $selectedStoredSessionId.get() === storedSessionId,
+          selectionSettled: hydrationTargetIds(storedSessionId, options.hydrationAliases).includes(
+            $selectedStoredSessionId.get() ?? ''
+          ),
+          selectedStoredSessionId: $selectedStoredSessionId.get() ?? '',
           storedSessionId,
           transcriptPainted: $messages.get().length > 0
         })

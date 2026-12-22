@@ -173,6 +173,10 @@ async function openStoredBotChat(
     awaitHydration: !background,
     expectHistory,
     forceResume: true,
+    // After an automatic reset the resume reply names the registry owner
+    // (summary.id) while we opened its tip, and the selection rotates onto
+    // the owner. Both are this Bot Chat, so either settles the wait.
+    hydrationAliases: canonicalIds,
     hydrationTimeoutMs,
     keepAllProfilesScope: true,
     ...(background ? { refreshInPlace: true } : {}),

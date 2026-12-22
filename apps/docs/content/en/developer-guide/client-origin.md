@@ -73,12 +73,11 @@ emit a marker from it. Replay preserves both `display_metadata.client_origin` an
 
 ## Sidecar fidelity
 
-The `api_content` sidecar records the exact wire bytes sent to the API. For a tagged current turn
-the marker is applied before the sidecar is stamped (and before mid-turn backfill), and marker
-plans are computed over the same canonicalized replay rows on every path, so `api_content` equals
-the wire content and replay is byte-stable. Historical tagged rows that replay a sidecar and then
-receive a canonical marker have that sidecar updated in the store (row-addressed CAS; a read-only
-or detached row with no durable address is left untouched) to the final wire bytes. Stored message
-`content` is never rewritten by markers; the sidecar update is the only persistence carve-out.
+The `api_content` sidecar records the exact wire bytes for rows written by this code. For a tagged
+current turn the marker is applied before the sidecar is stamped (and before mid-turn backfill), and
+marker plans are computed over the same canonicalized replay rows on every path, so new sidecars
+equal the wire content and replay is byte-stable. A historical tagged row whose persisted sidecar
+predates the marker replays the marker on the per-request wire copy in memory; building a request
+never writes to or mutates the store, and parity does not depend on a durable row id being loaded.
 Marker injection is idempotent, so a replayed sidecar that already begins with the marker is not
 marked twice.

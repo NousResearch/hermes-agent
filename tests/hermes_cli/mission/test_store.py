@@ -208,3 +208,34 @@ def test_promote_sanitizes_path_separators_in_titles(tmp_path):
     assert promoted.parent == store.directives
     assert promoted.name == "0018-m-red-p-green-re-verified-fresh-fix-delt.md"
     assert "/" not in promoted.name  # single filename component, always
+
+
+def test_partial_state_never_reaches_admission_or_persists(tmp_path):
+    """Regression (2026-12-22, P0 mission crash-loop): a partial state.json
+    (as first written by mission start's read-modify-write before any
+    supervisor save) must never (a) reach the supervisor via
+    admission_snapshot missing required keys, nor (b) persist as-partial
+    after a locked transition write."""
+    store = MissionStore.init("partial-regression", root=tmp_path)
+    # simulate the partial file exactly as the P0 mission had it
+    store.state_file.write_text(
+        json.dumps(
+            {
+                "eval_invocations": 0,
+                "pending_eval": None,
+                "profile": "default",
+                "spine": "systemd",
+            }
+        ),
+        encoding="utf-8",
+    )
+    # (a) admission snapshot carries the full schema
+    state, _sleep, _pause = store.admission_snapshot()
+    assert "cycle" in state, "admission_snapshot must merge default keys"
+    assert state["cycle"] == 0
+    # (b) a locked RMW transition heals the disk to the full schema
+    store.set_operator_transition({"last_stop": "resumed"})
+    disk = json.loads(store.state_file.read_text(encoding="utf-8"))
+    assert "cycle" in disk, "RMW write must converge partial disk to full schema"
+    assert "run_budget_seconds" in disk
+    assert disk["last_stop"] == "resumed"

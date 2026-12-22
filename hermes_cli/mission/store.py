@@ -302,7 +302,12 @@ class MissionStore:
                         if self.state_file.exists():
                             disk = self._read_state_locked()
                 if state is None:
-                    new = dict(disk)
+                    # RMW converges the disk to the full default schema: a
+                    # partial state (e.g. written by mission start before any
+                    # supervisor save) must never persist as-partial — later
+                    # readers (admission_snapshot feeding the supervisor's
+                    # self.state) index required keys like "cycle" directly.
+                    new = {**self.default_state(), **disk}
                     if updates:
                         new.update(updates)
                 else:
@@ -537,7 +542,7 @@ class MissionStore:
         apply `updates` atomically. The generation bump is what makes a
         supervisor's in-flight resolution of an OLDER request a no-op."""
         with self._state_lock():
-            disk = self._read_state_locked() or self.default_state()
+            disk = {**self.default_state(), **(self._read_state_locked() or {})}
             disk.update(updates)
             disk["pending_gen"] = int(disk.get("pending_gen", 0)) + 1
             self._write_state_locked(disk)
@@ -601,7 +606,10 @@ class MissionStore:
         lock: an operator pause/resume can never land between the state read
         and the flag checks that gate executor admission."""
         with self._state_lock():
-            state = self._read_state_locked() or self.default_state()
+            # Merge defaults: a partial-but-valid state on disk (missing
+            # file OR partial keys) must never reach the supervisor as
+            # self.state — run() indexes required keys directly.
+            state = {**self.default_state(), **(self._read_state_locked() or {})}
             return state, self.has_flag("SLEEP"), self.has_flag("PAUSE")
 
     def archive_escalation(self) -> None:

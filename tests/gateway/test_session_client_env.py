@@ -453,11 +453,9 @@ async def test_native_session_defers_one_idle_import_pass(tmp_path, monkeypatch)
         close_stores_under(owner.persistence.scope.profile_dir)
 
 
-@pytest.mark.asyncio
-async def test_idle_headers_require_local_skill_policy(monkeypatch):
-    import asyncio
-    from gateway import session_controls, session_policy
-
+@pytest.fixture
+def idle_owner(monkeypatch):
+    from gateway import session_policy
     from gateway.run_shutdown import GatewayShutdownMixin
 
     class Runner(GatewayShutdownMixin):
@@ -474,12 +472,57 @@ async def test_idle_headers_require_local_skill_policy(monkeypatch):
     owner = SimpleNamespace(sessions={'s': live}, runner=runner)
     policy = SimpleNamespace(safe_mode=False, ignore_user_config=False, toolsets=('skills',))
     monkeypatch.setattr(session_policy, 'policy_for_source', lambda *_: policy)
+    return owner, policy
+
+
+@pytest.mark.asyncio
+async def test_idle_imports_yield_to_pending_admission(monkeypatch, idle_owner):
+    import asyncio
+    from gateway.session_authority import LiveSession, SessionAuthority
+    from gateway.session_controls import _warm_if_idle
+
+    owner, _ = idle_owner
+    reading = asyncio.Event()
+
+    async def blocked_read(*, session_id):
+        reading.set()
+        await asyncio.Future()
+
+    pending = LiveSession(source=object(), route='other')
+    store = SimpleNamespace(aio=SimpleNamespace(admissions=SimpleNamespace(list=blocked_read)))
+    other = SessionAuthority(owner.runner, profile_id='other', instance_id='test', epoch=1, persistence=store)
+    other.sessions['other'] = pending
+    owner.runner.session_authorities = [owner, other]
+    ref = SimpleNamespace(session_id='other')
+    calls = []
+    monkeypatch.setattr(asyncio.get_running_loop(), 'run_in_executor', lambda *args: calls.append(args[-1]))
+    pending.task = asyncio.create_task(other._claim_next(ref, pending))
+    try:
+        await asyncio.wait_for(reading.wait(), timeout=5)
+        assert owner.runner._active_work_count() == 0  # No claim yet.
+        _warm_if_idle(owner, 's')
+        assert not calls
+    finally:
+        pending.task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await pending.task
+    _warm_if_idle(owner, 's')
+    assert calls == [True]
+
+
+@pytest.mark.asyncio
+async def test_idle_headers_require_local_skill_policy(monkeypatch, idle_owner):
+    import asyncio
+    from gateway import session_controls
+
+    owner, policy = idle_owner
+    runner = owner.runner
     calls = []
     with monkeypatch.context() as patch:
         patch.setattr(asyncio.get_running_loop(), 'run_in_executor', lambda *args: calls.append(args[-1]))
         # A managed turn on another authority is absent from the legacy agent map.
         closed = asyncio.Event()
-        other = SimpleNamespace(_managed_workers={'other': SimpleNamespace(closed=closed)})
+        other = SimpleNamespace(sessions={}, _managed_workers={'other': SimpleNamespace(closed=closed)})
         runner.session_authorities = [owner, other]
         session_controls._warm_if_idle(owner, 's')
         assert not calls

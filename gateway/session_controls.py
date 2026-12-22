@@ -243,6 +243,11 @@ def _warm_if_idle(authority, session_id):
     try:
         if runner._active_work_count():
             return
+        # A submitted turn can still be awaiting its admission read, before the work count sees it.
+        from gateway.session_authorities import all_authorities
+        if any(session.task is not None and not session.task.done()
+               for owner in all_authorities(runner) for session in owner.sessions.values()):
+            return
         from gateway.session_policy import policy_for_source
         policy = policy_for_source(runner, live.source)
         skills = (policy is not None and not policy.ignore_user_config and not policy.safe_mode

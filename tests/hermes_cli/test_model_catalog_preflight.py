@@ -242,6 +242,24 @@ def test_a_pre_upgrade_list_backs_off_per_profile_without_usable_live_rows(catal
     assert three_reads(other) == ([["vendor/a"]] * 3, 2)
 
 
+@pytest.mark.parametrize("outage", [False, True])
+def test_a_replaced_manifest_retries_at_once_after_a_disjoint_live_list_but_not_an_outage(catalog, outage):
+    """A live list missing every selected row only delays retries of that selection."""
+    from hermes_cli import model_catalog, models
+
+    assert model_catalog.get_curated_nous_models() == ["vendor/a"]
+    catalog.update(available="c", openrouter_down=outage)
+    assert [models.model_ids() for _ in range(3)] == [["vendor/a"]] * 3
+    assert catalog["openrouter_hits"] == 1
+    rows = {"models": [{"id": "vendor/c"}]}
+    model_catalog._write_disk_cache({"version": 1, "providers": {"nous": rows, "openrouter": rows}})
+    assert [models.model_ids() for _ in range(2)] == [["vendor/c"]] * 2
+    assert catalog["openrouter_hits"] == (1 if outage else 2)
+    catalog["openrouter_down"] = False
+    assert models.model_ids(force_refresh=True) == ["vendor/c"]
+    assert catalog["openrouter_hits"] == (2 if outage else 3)
+
+
 def test_the_cli_preflight_shows_a_quick_answer_and_draws_within_its_wait_when_the_host_is_slow(catalog, clock):
     """The classic CLI picker cannot redraw, so a stale open waits for the conditional request, but
     only up to ``wait``: a slower answer lands for the next open."""

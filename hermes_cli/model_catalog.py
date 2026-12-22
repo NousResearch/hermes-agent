@@ -57,8 +57,10 @@ _catalog_cache_source_path: str = ""
 # ``monotonic()`` deadline before which a failed fetch is not retried (see FETCH_RETRY_DELAY_SECONDS),
 # keyed by (profile home key, "manifest" | "override" | "openrouter", URL): one gateway process serves many profiles,
 # and a dead override must not skip the manifest's fallback chain when both share a URL. Pickers and
-# the background refresh thread touch it concurrently, hence the lock.
-_fetch_retry_after: dict[tuple[str, str, str], float] = {}
+# the background refresh thread touch it concurrently, hence the lock. Each value is ``(deadline,
+# source)``: ``None`` holds off every read (unreachable), else only reads of that same source (the
+# answer had nothing usable for it), so a replaced selection retries at once. One entry per key.
+_fetch_retry_after: dict[tuple[str, str, str], tuple[float, Any]] = {}
 _fetch_retry_lock = threading.Lock()
 
 
@@ -67,19 +69,20 @@ def _backoff_key(kind: str, url: str) -> tuple[str, str, str]:
     return (hermes_home_key(), kind, url)
 
 
-def _backing_off(kind: str, url: str) -> bool:
+def _backing_off(kind: str, url: str, source: Any = None) -> bool:
     key = _backoff_key(kind, url)
     with _fetch_retry_lock:
-        return time.monotonic() < _fetch_retry_after.get(key, 0.0)
+        deadline, scope = _fetch_retry_after.get(key, (0.0, None))
+        return time.monotonic() < deadline and scope in (None, source)
 
 
-def _note_fetch_result(kind: str, url: str, ok: bool) -> None:
+def _note_fetch_result(kind: str, url: str, ok: bool, source: Any = None) -> None:
     key = _backoff_key(kind, url)
     with _fetch_retry_lock:
         if ok:
             _fetch_retry_after.pop(key, None)
         else:
-            _fetch_retry_after[key] = time.monotonic() + FETCH_RETRY_DELAY_SECONDS
+            _fetch_retry_after[key] = (time.monotonic() + FETCH_RETRY_DELAY_SECONDS, source)
 
 
 def clear_fetch_backoff() -> None:

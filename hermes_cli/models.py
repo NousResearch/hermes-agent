@@ -668,7 +668,7 @@ def fetch_openrouter_models(
     previous = list(snapshot.curated) if snapshot is not None else None
 
     # Avoid a foreground timeout on every offline lookup of an older list.
-    if not force_refresh and model_catalog._backing_off("openrouter", _OPENROUTER_CATALOG_URL):
+    if not force_refresh and model_catalog._backing_off("openrouter", _OPENROUTER_CATALOG_URL, tuple(fallback)):
         return previous or fallback
     live = _fetch_live_catalog_index(_OPENROUTER_CATALOG_URL, timeout, _urlopen_model_catalog_request)
     if live is None:
@@ -693,7 +693,7 @@ def fetch_openrouter_models(
             desc = "free" if _openrouter_model_is_free(live_item.get("pricing")) else ""
         curated.append((preferred_id, desc))
 
-    model_catalog._note_fetch_result("openrouter", _OPENROUTER_CATALOG_URL, bool(curated))
+    model_catalog._note_fetch_result("openrouter", _OPENROUTER_CATALOG_URL, bool(curated), tuple(fallback))
     if not curated:
         return previous or fallback
     if not curated[0][1]:

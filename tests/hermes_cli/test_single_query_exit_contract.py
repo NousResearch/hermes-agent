@@ -88,6 +88,41 @@ def test_a_plain_one_shot_run_reports_its_outcome(monkeypatch, turn_result, expe
     assert _run_non_quiet(monkeypatch, turn_result) == expected
 
 
+@pytest.mark.parametrize("reason", ["content_policy_blocked", "data_policy_denied", "guardrail_blocked"])
+def test_cli_policy_refusal_is_distinct_from_credential_and_quota_failures(monkeypatch, reason):
+    monkeypatch.setenv("HERMES_KANBAN_TASK", "t_fixture")
+    assert _run_non_quiet(monkeypatch, {"failed": True, "failure_reason": reason}) == 77
+    monkeypatch.delenv("HERMES_KANBAN_TASK")
+    assert _run_non_quiet(monkeypatch, {"failed": True, "failure_reason": reason}) == 1
+
+
+@pytest.mark.parametrize("reason, expected", [("content_policy_blocked", 77), ("rate_limit", 75), ("unknown", 1)])
+def test_quiet_worker_reports_failure_from_goal_followup(monkeypatch, reason, expected):
+    from hermes_cli import quiet_single_query
+    monkeypatch.setenv("HERMES_KANBAN_TASK", "t_fixture")
+    monkeypatch.setenv("HERMES_KANBAN_GOAL_MODE", "1")
+    monkeypatch.setattr(quiet_single_query, "quiet_notify_linger_seconds", lambda: 0)
+    failure = {"failed": True, "failure_reason": reason, "error": "provider declined"}
+    def followup(driver, _response):
+        driver._last_turn_result = failure
+    monkeypatch.setattr(cli, "_run_kanban_goal_loop_q", followup)
+    agent = SimpleNamespace(session_id="fixture-session", provider="anthropic", model="fixture-model",
+                            run_conversation=lambda **_: {"completed": True, "final_response": "first turn"})
+    driver = SimpleNamespace(agent=agent, session_id=agent.session_id, conversation_history=[])
+    with pytest.raises(SystemExit) as exc:
+        cli._run_quiet_single_query(driver, "task")
+    assert exc.value.code == expected
+
+
+def test_nonquiet_goal_followup_preserves_failure_for_loop_stop(monkeypatch):
+    failure = {"failed": True, "failure_reason": "content_policy_blocked"}
+    driver = SimpleNamespace(_last_turn_result=failure, chat=lambda _: "refused")
+    def run_loop(_driver, _first, *, run_turn, log):
+        assert run_turn("continue") == {"response": "refused", **failure}
+    monkeypatch.setattr(cli, "_run_kanban_goal_loop_q", run_loop)
+    cli._run_kanban_goal_loop_chat(driver, "first turn")
+
+
 @pytest.mark.parametrize(("rate_limited", "expected"), [(True, KANBAN_RATE_LIMIT_EXIT_CODE), (False, 1)])
 def test_quiet_kanban_worker_exits_tempfail_when_credentials_are_rate_limited(monkeypatch, rate_limited, expected):
     """A 429 at startup never produces a turn result; the worker must still exit 75 (#117482).

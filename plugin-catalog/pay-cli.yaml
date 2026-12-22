@@ -1,6 +1,6 @@
 name: pay-cli
 repo: https://github.com/solana-foundation/pay
-sha: d76d57ddbce5f2338432d98cfc06240992d49097
+sha: e5782b1c25fc3007f0d81d84d655a24a56a4b90e
 subdir: agent-plugins/pay-cli
 title: Pay CLI
 description: 'Discover priced APIs and pay per request (HTTP 402, x402, MPP) in stablecoins from a

@@ -2898,6 +2898,7 @@ export const ruOverrides = {
       backgroundRunning: 'Фоновая задача выполняется',
       draftSession: 'Черновик — ещё ничего не отправлено',
       statusWorking: 'Работает',
+      statusBackground: 'Скрипт выполняется',
       statusNeedsYou: 'Ждёт вас',
       statusNeedsInput: 'Нужен ввод',
       statusDelegatingSimple: count => `${count} в работе`,

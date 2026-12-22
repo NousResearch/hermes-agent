@@ -1,5 +1,6 @@
 import { type CSSProperties, type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 
+import { sessionDotLabel } from '@/app/chat/session-status-dot'
 import type { Translations } from '@/i18n'
 import type { InterfaceMode } from '@/store/interface-mode'
 import type { SessionDotState } from '@/store/session-dot-state'
@@ -24,7 +25,8 @@ function reducedMotionActive(): boolean {
 
 /** What a running row (working, stalled, delegating, background) says about itself, in the copy its
  *  status label shows and its accessible name repeats; null for the states that show something else.
- *  Live subagents speak over everything else; a main turn or background job alone reads "Working". */
+ *  Live subagents speak over everything else. A script that outlived the turn is named as one: the
+ *  agent itself is no longer working. */
 export function rowRunningStatusText(
   state: SessionDotState,
   activeSubagents: number,
@@ -39,7 +41,26 @@ export function rowRunningStatusText(
     return mode === 'simple' ? r.statusDelegatingSimple(activeSubagents) : r.statusDelegatingAdvanced(activeSubagents)
   }
 
-  return r.statusWorking
+  return state === 'background' ? r.statusBackground : r.statusWorking
+}
+
+/** The state a row's leading mark draws. A script left running must not hide a reply nobody has read;
+ *  the label beside it still names the script. */
+export const rowMarkState = (state: SessionDotState, unread: boolean): SessionDotState =>
+  state === 'background' && unread ? 'unread' : state
+
+/** What the row's accessible name says about it: the status label, then anything only the mark shows. */
+export function rowStateLabel(
+  state: SessionDotState,
+  unread: boolean,
+  activeSubagents: number,
+  mode: InterfaceMode,
+  r: RowCopy
+): string | undefined {
+  const mark = rowMarkState(state, unread)
+  const label = rowRunningStatusText(state, activeSubagents, mode, r) ?? sessionDotLabel(state, r)
+
+  return mark === state ? label : `${label}, ${sessionDotLabel(mark, r)}`
 }
 
 /** Build the right-hand label segments for a Portal sidebar chat row (HADESK-284 § 1 & § 5). */

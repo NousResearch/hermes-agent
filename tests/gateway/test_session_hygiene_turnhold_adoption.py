@@ -34,6 +34,7 @@ from gateway.config import GatewayConfig, Platform, PlatformConfig
 from gateway.platforms.base import BasePlatformAdapter, SendResult
 from gateway.platforms.event import MessageEvent
 from gateway.session import SessionEntry, SessionSource
+from tests.waiting import async_wait_until
 
 
 def _make_history(n_messages: int, content_size: int = 100) -> list:
@@ -177,6 +178,8 @@ async def test_turn_hold_keeps_admission_and_adopts_watermark_fenced_summary(
     release_worker = threading.Event()
     committed = threading.Event()
     cleanup_done = threading.Event()
+    lock_wanted = threading.Event()
+    acquire_lock = threading.Event()
     fake_db = MagicMock()
     fake_db.get_compression_failure_cooldown.return_value = None
 
@@ -203,6 +206,12 @@ async def test_turn_hold_keeps_admission_and_adopts_watermark_fenced_summary(
             # the active-row watermark under the durable compression lock.
             if commit_fence is not None:
                 commit_fence.mark_commit_watermark_fenced()
+            # The durable lock is acquired only once the test lets it, strictly after the turn's
+            # hygiene wait began: the wait before it must not be charged to this holder.
+            lock_wanted.set()
+            acquire_lock.wait(10)
+            self._active_compression_lock_acquired_at = time.monotonic()
+            self._active_compression_lock_holder = "hyg-holder"
             worker_started.set()
             # Thinking-model shape: continuous progress, no commit yet —
             # only the turn-hold budget can release the waiting turn.
@@ -240,8 +249,19 @@ async def test_turn_hold_keeps_admission_and_adopts_watermark_fenced_summary(
     handle = _install_handle(monkeypatch, gateway_run, fake_db)
 
     started = time.monotonic()
-    result = await asyncio.wait_for(runner._handle_message(_make_event()), timeout=15)
+    turn = asyncio.ensure_future(asyncio.wait_for(runner._handle_message(_make_event()), timeout=15))
+    try:
+        await async_wait_until(lock_wanted.is_set, what="hygiene worker reached its lock acquire")
+    finally:
+        acquire_lock.set()
+    result = await turn
     elapsed = time.monotonic() - started
+    # The keep-admission branch charged this attempt only for the wait since it held the lock.
+    charged = runner._compression_hold_spent["agent:main:telegram:dm:12345"]
+    agent = FencedStreamingAgent.last_instance
+    assert charged.holder == "hyg-holder"
+    # Charged from the stamp taken after acquisition (strictly after the wait began) to expiry.
+    assert 0 < charged.seconds <= charged.until - agent._active_compression_lock_acquired_at
 
     # #90845/#92318 invariant intact: the turn is released at the budget.
     assert result == "ok"
@@ -399,6 +419,8 @@ async def test_turn_hold_without_watermark_fence_still_cancels(
             self, messages, *_args, commit_fence=None, **_kwargs
         ):
             # Deliberately NO mark_commit_watermark_fenced().
+            self._active_compression_lock_acquired_at = time.monotonic()
+            self._active_compression_lock_holder = "unfenced-holder"
             worker_started.set()
             _spin_started = time.monotonic()
             while not release_worker.is_set():
@@ -430,6 +452,8 @@ async def test_turn_hold_without_watermark_fence_still_cancels(
     result = await asyncio.wait_for(runner._handle_message(_make_event()), timeout=15)
     assert result == "ok"
     assert worker_started.is_set()
+    # The cancel path charges nothing: the next fresh turn keeps its full budget.
+    assert "agent:main:telegram:dm:12345" not in getattr(runner, "_compression_hold_spent", {})
 
     release_worker.set()
     await _drain_deferred(runner)

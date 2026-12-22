@@ -2628,7 +2628,7 @@ def _acquire_compression_lease(
                 agent, lease, lifecycle, system_message, approx_tokens, attempt
             )
     if lease.holder is not None:
-        agent._active_compression_lock_holder = lease.holder
+        agent._active_compression_lock_acquired_at, agent._active_compression_lock_holder = time.monotonic(), lease.holder  # stamped first: a reader of this holder gets a time no earlier than its acquire
         if commit_fence is not None and commit_fence.register_cancelled_lock_release(lease.release_holder_only):
             # Cancellation won during lock setup (hook ran synchronously, lease gone): abort before any summary work.
             logger.info(

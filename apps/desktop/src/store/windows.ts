@@ -173,6 +173,19 @@ export function windowConnectionOverride(): null | string {
   }
 }
 
+/** Reload this window without the gateway it was opened on. Electron keeps its own record of
+ *  that route, so clear both. `location.replace`, as a native window is file://. */
+export function reloadWithoutLaunchRoute(): void {
+  window.hermesDesktop?.setActiveConnectionRoute?.(null)
+  const url = new URL(window.location.href)
+
+  for (const param of ['profile', 'connectionId', 'profileWindow']) {
+    url.searchParams.delete(param)
+  }
+
+  window.location.replace(url)
+}
+
 // Explicit (connectionId, profile) owner route carried by a secondary session
 // pop-out URL (`?win=secondary&connectionId=<id>&profile=<profile>`). Cache-free
 // like windowProfileOverride() so tests and location changes stay honest.

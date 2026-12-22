@@ -14442,7 +14442,7 @@ ipcMain.handle('hermes:connection-config:apply', (event, payload) => applyDeskto
 async function applyDesktopConnectionConfig(payload: any, sender: Electron.WebContents) {
   assertCanMutateManagedPrimaryRouting()
   const selection = isLightVariant() && payload?.cloudSelection
-    ? await prepareCloudSelection(payload, hermesCloud.agentAuth.isBindingCurrent, testDesktopConnectionConfig)
+    ? await prepareCloudSelection(payload, hermesCloud.agentAuth.sessionBindings(), testDesktopConnectionConfig)
     : null
   if (selection) {
     assertCanMutateManagedPrimaryRouting()

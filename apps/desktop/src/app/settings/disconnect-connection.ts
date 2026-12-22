@@ -6,6 +6,7 @@ import { triggerInPlaceBootRetry } from '@/store/boot'
 import { selectConnection, setConnectionsRegistry } from '@/store/connections'
 import { refreshFleetRoster } from '@/store/fleet-roster'
 import { $newChatConnectionId, $newChatProfile, $newChatRoute, captureNewChatSource } from '@/store/profile'
+import { reloadWithoutLaunchRoute, windowConnectionOverride } from '@/store/windows'
 
 export interface DisconnectConnectionOptions {
   activeConnectionId: null | string
@@ -43,6 +44,9 @@ async function resumeAfterRemoval(registry: DesktopConnectionsRegistry): Promise
   // No primary to dial. Drop the old descriptor before asking startup to
   // present the same choice as a fresh install, not a non-existent local agent.
   const { ok } = await window.hermesDesktop.resetBootstrap()
+  if (windowConnectionOverride()) {
+    return reloadWithoutLaunchRoute()
+  }
   if (!ok || !triggerInPlaceBootRetry()) {
     window.location.reload()
   }

@@ -26,6 +26,12 @@ const { selectConnection, setConnectionsRegistry } = vi.hoisted(() => ({
 }))
 
 const { remoteCloseSaved } = vi.hoisted(() => ({ remoteCloseSaved: vi.fn() }))
+const { reloadWithoutLaunchRoute } = vi.hoisted(() => ({ reloadWithoutLaunchRoute: vi.fn() }))
+
+vi.mock('@/store/windows', async importOriginal => ({
+  ...(await importOriginal<object>()),
+  reloadWithoutLaunchRoute
+}))
 
 vi.mock('@/app/right-sidebar/terminal/remote-terminal-api', () => ({
   forgetRemoteTerminalApi: vi.fn(),
@@ -121,6 +127,27 @@ describe('disconnectSavedConnection', () => {
       expect(retry).toHaveBeenCalledOnce()
     } finally {
       unregister()
+    }
+  })
+
+  it('drops the removed gateway from a second window opened on it instead of dialing it again', async () => {
+    const registry = { version: 2, connections: [], primary: '' }
+    const remove = vi.fn().mockResolvedValue({ ok: true, registry })
+    const resetBootstrap = vi.fn().mockResolvedValue({ ok: true })
+    const retry = vi.fn()
+    Object.defineProperty(window, 'hermesDesktop', {
+      configurable: true,
+      value: { connections: { remove }, remoteOnlyBackend: true, resetBootstrap }
+    })
+    const unregister = registerBootRetry(retry)
+    window.history.replaceState(null, '', '/?peer=1&profile=default&connectionId=conn-a')
+    try {
+      await disconnectSavedConnection('conn-a', { activeConnectionId: 'conn-a' })
+      expect(reloadWithoutLaunchRoute).toHaveBeenCalledOnce()
+      expect(retry).not.toHaveBeenCalled()
+    } finally {
+      unregister()
+      window.history.replaceState(null, '', '/')
     }
   })
 

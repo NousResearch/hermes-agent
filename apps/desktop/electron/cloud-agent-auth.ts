@@ -439,6 +439,14 @@ export function createCloudAgentAuth(deps: CloudAgentAuthDeps) {
     return deps.registry.bindingFor(url)?.agentId === agentId
   }
 
+  /** Binding check for picks made in this session. A sign-out keeps the registry, so the
+   *  binding alone still reads current after the bearers behind it are gone. */
+  function sessionBindings(): (url: string, agentId: string) => boolean {
+    const generation = sessionGeneration
+
+    return (url, agentId) => generation === sessionGeneration && isBindingCurrent(url, agentId)
+  }
+
   function freshAgentIdFor(url: string): null | string {
     const binding = deps.registry.bindingFor(url)
 
@@ -604,6 +612,7 @@ export function createCloudAgentAuth(deps: CloudAgentAuthDeps) {
     reconcileDiscovered,
     confirmedAgentIdFor,
     isBindingCurrent,
+    sessionBindings,
     adoptSessionOrg,
     signIn,
     logout

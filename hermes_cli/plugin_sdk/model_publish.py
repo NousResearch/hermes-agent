@@ -40,10 +40,12 @@ class _GatedModelHost:
 def publish_profiles(
     module: object, publish: Callable[["ProviderProfile"], None], *,
     read_secret: Callable[[str], str | None] | None = None, host: "ModelHost | None" = None,
+    installed: Path | None = None,
 ) -> None:
     """Replay a model package into its caller's existing staging or capture layer.
 
     *host* answers the package's host facts; by default the profile scope of each calling thread does.
+    *installed* is the package's installed directory when *module* was imported from a copy.
     """
     declaration = _declaration(module)
     if declaration is None:
@@ -78,9 +80,9 @@ def publish_profiles(
 
         if not isinstance(module, ModuleType) or not module.__file__:
             raise ValueError("Model providers require a package directory")
-        manifest = model_manifest(Path(module.__file__).parent)
+        manifest = model_manifest(Path(module.__file__).parent, installed)
         host = host or ProfileModelHost(manifest)
-        state = PluginState(manifest.name)
+        state = PluginState(manifest.key)
         in_factory = True
         secret_reader = get_secret if read_secret is None else read_secret
 

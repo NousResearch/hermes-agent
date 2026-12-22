@@ -22,7 +22,7 @@ from agent.completion_notices.rendering import OPT_IN_WAKE_TYPES, WAKE_NOTICE_KI
 from agent.i18n import t
 from agent.retry_utils import jittered_backoff
 from gateway.config import Platform, _BUILTIN_PLATFORM_VALUES
-from gateway.media_policy import report_refused_attachments
+from gateway.media_policy import files_of_chat, report_refused_attachments
 from gateway.platforms.base import BasePlatformAdapter, _mark_notify_metadata
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.session import SessionEntry, SessionSource, SessionStore
@@ -33,7 +33,7 @@ from gateway.run_shutdown import _delivery_target_key, _log_suppressed, _notice_
 from gateway.run_notifications_update import GatewayUpdateNotificationsMixin
 from gateway.run_notifications_ownership import GatewayNotificationOwnershipMixin, _local_completion_card
 from gateway.run_notifications_restart import GatewayRestartNoticeMixin
-from gateway import run_notifications_ledger as _ledger, session_context
+from gateway import run_notifications_ledger as _ledger
 from session_rules.automation import process_completion_identity
 
 # Log-record parity with the origin module.
@@ -263,7 +263,7 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
             from gateway.platforms.base import BasePlatformAdapter, should_send_media_as_audio
             from gateway.platforms.docker_media_paths import stage_docker_media
             dropped: list[dict] = []
-            with session_context.scoped_session_key(session_key or session_context.bound_session_key()), self._media_delivery_scope_for_source(event.source):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            with files_of_chat(getattr(self, "session_store", None), session_key), self._media_delivery_scope_for_source(event.source):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
                 media_files, cleaned = adapter.extract_media(response)
                 media_files = media_files and await asyncio.to_thread(BasePlatformAdapter.filter_media_delivery_paths, media_files, session_key=session_key or "", dropped=dropped)
                 media_files, _ = await stage_docker_media(media_files, [], cleanup)

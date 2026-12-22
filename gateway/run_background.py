@@ -137,8 +137,9 @@ class GatewayBackgroundMixin:
             if response:
                 dropped: list[dict] = []
                 media_files, response = adapter.extract_media(response)
+                chat_key = self._session_key_for_source(source)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
                 with bind_terminal_task(task_id):
-                    media_files = BasePlatformAdapter.filter_media_delivery_paths(media_files, dropped=dropped)
+                    media_files = BasePlatformAdapter.filter_media_delivery_paths(media_files, session_key=chat_key, dropped=dropped)
                 await report_refused_attachments(adapter, source.chat_id, dropped, _thread_metadata)
                 from gateway.platforms.docker_media_paths import stage_docker_media
                 media_files, _ = await stage_docker_media(media_files, [], cleanup)

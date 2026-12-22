@@ -19,6 +19,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+from gateway.session_context import bound_session_key
 from terminal_backends.terminal_scope import bound_terminal_task
 
 logger = logging.getLogger(__name__)
@@ -262,7 +263,7 @@ def sandbox_host_roots(
         return None
     roots = [home / "cache" / "browser-use" / "workspace" for home in _credential_home_roots()]
     if _docker_env_active():
-        roots += [host for host, _ in docker_media_mounts(Path("/workspace"), session_key, "", "", terminal_task_id)]
+        roots += [host for host, _ in docker_media_mounts(Path("/workspace"), session_key or bound_session_key(), "", "", terminal_task_id)]
         roots += [host for host, _ in _skill_dir_roots("")]
         if _cwd_mount_enabled():  # bound beside a volume that owns /workspace, too
             roots += _task_cwd_mount(terminal_task_id or bound_terminal_task())

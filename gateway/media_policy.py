@@ -21,6 +21,8 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 
 from agent.i18n import t
+from gateway.session_context import bound_session_key, scoped_session_key
+from terminal_backends.terminal_scope import bind_terminal_task
 
 logger = logging.getLogger(__name__)
 
@@ -134,6 +136,17 @@ def host_named_files() -> Iterator[None]:
         yield
     finally:
         _host_named.reset(token)
+
+
+@contextmanager
+def files_of_chat(store: Any, session_key: Optional[str]) -> Iterator[None]:
+    """Look files up as the chat's turn did. Delivery runs after the turn, so this binds its session key and
+    its terminal task again: the session id (``TurnRunner.run_sync``), else the key itself."""
+    key = session_key or bound_session_key()
+    entry = getattr(store, "_entries", {}).get(key)  # not peek_session_id: it can do I/O, and this is the event loop
+    task = getattr(entry, "session_id", None) or key or None
+    with scoped_session_key(key), bind_terminal_task(task):
+        yield
 
 
 def in_allowed_root(resolved: Path) -> bool:

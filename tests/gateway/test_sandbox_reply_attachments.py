@@ -16,8 +16,12 @@ from gateway.kanban_watchers import GatewayKanbanWatchersMixin
 from gateway.platforms import base
 from gateway.platforms.base import BasePlatformAdapter, SendResult
 from gateway.platforms.event import MessageEvent
+from gateway.outbound import send as outbound_send
 from gateway.run import GatewayRunner
 from gateway.session import SessionSource
+from gateway.session_context import scoped_session_key
+from gateway.session_ingress import deliver_response
+from gateway.session_policy import bind_turn_workspace
 from hermes_cli import send_cmd
 from hermes_constants import get_default_hermes_root, reset_hermes_home_override, set_hermes_home_override
 from cron.scheduler import _CronRunScope, _deliver_result
@@ -162,6 +166,18 @@ async def test_unmounted_host_file_is_refused_and_reported(host, monkeypatch, ba
     assert (allowed.uploaded, allowed.sent) == (["document"], [])
 
 
+async def _background_reply(monkeypatch, text):
+    agent, adapter, runner = MagicMock(), _Adapter(), _make_runner()
+    agent.run_conversation.return_value = {"final_response": text, "messages": []}
+    monkeypatch.setattr("run_agent.AIAgent", lambda **_kw: agent)
+    monkeypatch.setattr("gateway.run._resolve_runtime_agent_kwargs", lambda **_kw: {"api_key": "test-key"})
+    monkeypatch.setattr("gateway.run._load_gateway_config", dict)
+    runner.session_store._generate_session_key.return_value = _SESSION_KEY
+    runner.adapters[Platform.TELEGRAM] = adapter
+    await runner._run_background_task("write it", _event().source, "bg_test")
+    return adapter
+
+
 @pytest.mark.asyncio
 async def test_background_reply_reports_a_refused_file(host, monkeypatch):
     monkeypatch.setenv("TERMINAL_ENV", "docker")
@@ -169,16 +185,16 @@ async def test_background_reply_reports_a_refused_file(host, monkeypatch):
     monkeypatch.setenv("TERMINAL_CONTAINER_PERSISTENT", "false")
     monkeypatch.setenv("TERMINAL_DOCKER_MOUNT_CWD_TO_WORKSPACE", "true")
     monkeypatch.setenv("TERMINAL_CWD", str(host.document.parent))
-    agent, adapter, runner = MagicMock(), _Adapter(), _make_runner()
-    agent.run_conversation.return_value = {"final_response": f"Done. MEDIA:{host.document}", "messages": []}
-    monkeypatch.setattr("run_agent.AIAgent", lambda **_kw: agent)
-    monkeypatch.setattr("gateway.run._resolve_runtime_agent_kwargs", lambda **_kw: {"api_key": "test-key"})
-    monkeypatch.setattr("gateway.run._load_gateway_config", dict)
-    runner.adapters[Platform.TELEGRAM] = adapter
-    await runner._run_background_task("write it", _event().source, "bg_test")
+    adapter = await _background_reply(monkeypatch, f"Done. MEDIA:{host.document}")
     assert adapter.uploaded == []
     [notice] = [text for text in adapter.sent if SETTING in text]
     assert "notes.txt" in notice
+
+
+@pytest.mark.asyncio
+async def test_background_reply_attaches_from_the_sandbox_folder_of_its_chat(host, monkeypatch, tmp_path):
+    made = _legacy_sandbox_file(monkeypatch, tmp_path)
+    assert (await _background_reply(monkeypatch, f"Done. MEDIA:{made}")).uploaded == ["made"]
 
 
 @pytest.mark.asyncio
@@ -412,13 +428,81 @@ async def test_the_backend_of_the_profile_serving_the_chat_decides(host, monkeyp
 @pytest.mark.asyncio
 @pytest.mark.parametrize("deliver", [_reply, _finished_stream, _queued_reply])
 async def test_per_session_sandbox_folder_is_attachable_by_its_host_path(host, monkeypatch, tmp_path, deliver):
+    made = _legacy_sandbox_file(monkeypatch, tmp_path)
+    assert (await deliver(f"MEDIA:{made}", _SESSION_KEY)).uploaded == ["made"]
+
+
+def _legacy_sandbox_file(monkeypatch, tmp_path):
+    """A file in the folder older versions gave each chat's container."""
     monkeypatch.setenv("TERMINAL_ENV", "docker")
     monkeypatch.setenv("TERMINAL_CONTAINER_PERSISTENT", "true")
     monkeypatch.setenv("TERMINAL_SANDBOX_DIR", str(tmp_path / "sandboxes"))
     made = tmp_path / "sandboxes" / "docker" / docker._sandbox_dir_name(f"session:{_SESSION_KEY}") / "workspace" / "made.txt"
     made.parent.mkdir(parents=True)
     made.write_text("made")
-    assert (await deliver(f"MEDIA:{made}", _SESSION_KEY)).uploaded == ["made"]
+    return made
+
+
+def test_send_tool_attaches_from_the_sandbox_folder_of_the_chat_that_calls_it(host, monkeypatch, tmp_path):
+    made = _legacy_sandbox_file(monkeypatch, tmp_path)
+    (host.home / ".hermes" / "config.yaml").write_text(json.dumps({"platforms": {"slack": {"enabled": True, "token": "xoxb-" + "test"}}}))
+    sent = []
+
+    def upload(call):
+        sent.extend(Path(path).read_text() for path, _voice in call["media_files"])
+        return {"success": True, "message_id": "1.2"}
+
+    _install_fake_slack_sender(monkeypatch, upload)
+
+    def send():
+        return json.loads(outbound_send.send_message_tool(
+            {"action": "send", "target": "slack:D0123456789", "message": f"Done. MEDIA:{made}"}))
+
+    with scoped_session_key("agent:main:telegram:dm:other"):
+        assert SETTING in send()["media_dropped"][0]["reason"]
+    assert sent == []
+    with scoped_session_key(_SESSION_KEY):
+        assert send()["success"] is True
+    assert sent == ["made"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("persistent", [True, False])
+@pytest.mark.parametrize("deliver", ["reply", "stream", "queued"])
+@pytest.mark.parametrize("task, sessions", [("s1", {_SESSION_KEY: "s1"}), (_SESSION_KEY, {})])
+async def test_chat_attaches_from_the_folder_its_own_session_mounts(host, monkeypatch, persistent, deliver, task, sessions):
+    """A chat that resumed a CLI session keeps that session's folder mounted, not the gateway's cwd."""
+    monkeypatch.setattr(terminal_tool, "_task_env_overrides", {})
+    monkeypatch.setattr(terminal_tool, "_session_cwd", {})
+    terminal = {"TERMINAL_ENV": "docker", "TERMINAL_CONTAINER_PERSISTENT": str(persistent).lower(),
+                "TERMINAL_DOCKER_MOUNT_CWD_TO_WORKSPACE": "true"}
+    for name, value in terminal.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setenv("TERMINAL_CWD", str(host.document.parent))
+    bind_turn_workspace(SimpleNamespace(cwd=str(host.project.parent), terminal_json=json.dumps(terminal)), task)
+    with scoped_session_key(_SESSION_KEY):
+        assert terminal_tool._resolve_task_host_cwd(terminal_tool._get_env_config(), task) == str(host.project.parent)
+
+    store = SimpleNamespace(_entries={key: SimpleNamespace(session_id=sid) for key, sid in sessions.items()})
+    runner = _runner()
+    runner.session_store = store
+
+    async def send(text):
+        adapter = _Adapter()
+        adapter.set_session_store(store)
+        if deliver == "reply":
+            await deliver_response(adapter, _event(), _SESSION_KEY, text)
+        elif deliver == "stream":
+            await runner._deliver_media_from_response(text, _event(), adapter, session_key=_SESSION_KEY)
+        else:
+            await runner._deliver_queued_first_response(
+                text, _event().source, adapter, metadata={}, text_already_delivered=True, session_key=_SESSION_KEY)
+        return adapter
+
+    assert (await send(f"MEDIA:{host.project}")).uploaded == ["project"]
+    _assert_refused(await send(f"MEDIA:{host.document}"))
+    if persistent:
+        assert (await send("MEDIA:/workspace/report.txt")).uploaded == ["project"]
 
 
 @pytest.mark.asyncio

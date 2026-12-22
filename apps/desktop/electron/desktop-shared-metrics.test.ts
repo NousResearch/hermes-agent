@@ -10,7 +10,16 @@ const sent: string[] = []
 
 vi.mock('electron', () => ({
   app: { getPath: () => userData, getVersion: () => '1.0.0' },
-  BrowserWindow: { getAllWindows: () => [{ webContents: { send: (channel: string) => sent.push(channel) } }] },
+  BrowserWindow: {
+    getAllWindows: () => [
+      { isDestroyed: () => true, webContents: { isDestroyed: () => false, send: () => sent.push('closed window') } },
+      { isDestroyed: () => false, webContents: { isDestroyed: () => true, send: () => sent.push('closed renderer') } },
+      {
+        isDestroyed: () => false,
+        webContents: { isDestroyed: () => false, send: (channel: string) => sent.push(channel) }
+      }
+    ]
+  },
   ipcMain: {
     handle: (channel: string, fn: (...args: unknown[]) => unknown) => {
       handlers.set(channel, fn)
@@ -29,14 +38,11 @@ const strategy = (mechanism: string) => ({ mechanism, apply: async () => ({ ok: 
 test('a packaged apply is reported once through the renderer IPC; a checkout hand-off never is', async () => {
   const metrics = registerDesktopSharedMetrics()
 
-  expect(handlers.has('hermes:startup-latency:claim')).toBe(true)
-  expect(handlers.has('hermes:desktop-metrics:crash:take')).toBe(true)
-
   await metrics.trackUpdateApply(null, strategy('checkout'))
   expect(handlers.get('hermes:updates:metric:take')!({})).toBeNull()
 
   await metrics.trackUpdateApply(strategy('electron-updater'), strategy('electron-updater'))
-  expect(sent).toContain('hermes:updates:metric:pending')
+  expect(sent).toEqual(['hermes:updates:metric:pending'])
   expect(handlers.get('hermes:updates:metric:take')!({})).toMatchObject({
     mechanism: 'electron-updater',
     outcome: 'noop',

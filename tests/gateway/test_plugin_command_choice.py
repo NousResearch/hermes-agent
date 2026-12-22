@@ -67,7 +67,7 @@ def _runner(adapter):
     runner.session_store.get_or_create_session.return_value = entry
     runner.session_store.load_transcript.return_value = []
     runner.session_store.has_any_sessions.return_value = True
-    runner._running_agents, runner._pending_messages, runner._pending_approvals = {}, {}, {}
+    runner._running_agents, runner._pending_messages = {}, {}
     runner._session_db = None
     runner._is_user_authorized = lambda _source: True
     runner._set_session_env = lambda _context: None
@@ -79,7 +79,7 @@ def _runner(adapter):
 async def test_a_chat_answers_the_plugin_command_choice_with_a_typed_number(monkeypatch):
     from hermes_cli import plugins as plugins_mod
     from hermes_cli.plugin_choices import ask_choice
-    from tools import clarify_gateway
+    from approval import clarify_gateway
 
     adapter = _TextAdapter()
     runner = _runner(adapter)

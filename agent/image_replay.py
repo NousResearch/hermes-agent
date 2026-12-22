@@ -1,6 +1,6 @@
 """Re-attach user images on turns whose history was rebuilt from the session DB.
 
-The DB stores user rows as text (``session_persistence._durable_content``): an image part becomes a
+The DB stores user rows as text (``session_rules.turns._durable_content``): an image part becomes a
 ``[screenshot]`` line at its position (``[screenshot detail=low]`` when the caller chose a detail).
 A turn rebuilt from the DB (every API-server request, ``--resume``, a gateway restart) therefore
 showed the model that placeholder instead of the photo the user asked about one message earlier.
@@ -27,14 +27,139 @@ import logging
 import re
 from pathlib import Path
 from typing import Any, Optional
+from session_rules.turns import _IMAGE_PART_TYPES
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_REPLAY_RECENT_IMAGES = 3
 _HINT_RE = re.compile(r"^\[Image attached(?P<local> at)?: (?P<ref>.+)\]$")
-# ``session_persistence._image_marker``: the live part's ``detail`` rides on its marker.
+# ``session_rules.turns._image_marker``: the live part's ``detail`` rides on its marker.
 _MARKER_RE = re.compile(r"^\[screenshot(?: detail=(?P<detail>low|high|auto))?\]$")
-_IMAGE_PART_TYPES = {"image", "image_url", "input_image"}
+
+
+# Only the generated media notes on the final send copy change. Authored paths, stored hints,
+# pixels, history ownership and the API's retry digest all keep their original representation.
+_ATTACHMENT_LOCATION = re.compile(
+    r"(?m)^(?P<label>\[Image attached at: |(?P<timed>\[(?:Audio|Video) attached at: |\[Video frames from )|"
+    r"\[The user attached (?:an audio file|a video) at: |\[User attached file: |"
+    r"\[User sent (?:audio|an image|a video|a file): |\[Shared attachment\] file: |"
+    r"\[If you need a closer look, use vision_analyze with image_url: |"
+    r"\[Examine it with the vision_analyze tool using image_url: |"
+    r"\[The user (?:sent|attached) an image but [^\n]*?vision_analyze using image_url: |"
+    r"\[The user (?:sent|attached) [^\n]*? saved at: |"
+    r"\[(?:Replied-to )?(?:image|audio|video|document) '[^\n]*?' saved at: |"
+    r"\[(?:audio|video) omitted: [^\n]*?; file at |"
+    r"\[voice message could not be transcribed automatically; the audio is available at: )"
+    r"(?P<location>(?P<root>[^\r\n\x00]{1,1024}?[/\\]native-inputs)[/\\](?P<digest>[a-f0-9]{64})[/\\]"
+    # Timed labels end in the last " | " separator, even if the name itself resembles metadata.
+    r"(?P<name>(?(timed)[^/\\\r\n\x00]{1,255}|[^/\\\r\n\x00]{1,255}?)))"
+    r"(?=(?(timed) \| |(?: ~\]|\](?:\n|$)|\. Its |\n|$)))"
+    # A steering note repeats the identical location as a tool argument on this line.
+    r"(?:(?P<repeat>\. Its content is not inlined here: look at it yourself with "
+    r"vision_analyze using image_url: )(?P=location)(?= instead of asking ))?")
+
+
+_FENCE_LINE = re.compile(r"(?m)^ {0,3}(`{3,}|~{3,})([^\n]*)$")
+
+
+def shorten_attachment_text(text: str, *, native_images: int | None) -> str:
+    if 'native-inputs' not in text:
+        return text
+    from gateway.session_ingress_media import native_inputs_root, short_media_path
+    from terminal_backends.credential_files import to_agent_visible_cache_path
+
+    def replace(match: re.Match) -> str:
+        if match['label'] == '[Image attached at: ' and (native_images is None or start + match.start() < native_images):
+            return match[0]
+        try:
+            root = native_inputs_root()
+            visible = to_agent_visible_cache_path(str(root))
+            if visible is not None and match['root'] in (str(root), visible) and match['name'] not in ('.', '..'):
+                path = root / match['digest'] / match['name']
+                alias = short_media_path(path)
+                if alias is not None and (shown := to_agent_visible_cache_path(str(alias))):
+                    # The native frame label is also the host video reader's file handle.
+                    if match['label'] == '[Video frames from ' and shown != str(alias):
+                        return match[0]
+                    return match['label'] + shown + (match['repeat'] + shown if match['repeat'] else '')
+        except (OSError, ValueError, RuntimeError):
+            pass
+        return match[0]
+
+    # Markdown examples are authored text, not attachment handles. Leave even unclosed
+    # blocks alone; only a matching fence at least as long as the opener ends the block.
+    pieces = []
+    fence = ''
+    start = 0
+    for marker in _FENCE_LINE.finditer(text):
+        if not fence:
+            pieces.append(_ATTACHMENT_LOCATION.sub(replace, text[start:marker.start()]))
+            start, fence = marker.start(), marker[1]
+        elif marker[1].startswith(fence) and not marker[2].strip():
+            pieces.append(text[start:marker.end()])
+            start, fence = marker.end(), ''
+    pieces.append(text[start:] if fence else _ATTACHMENT_LOCATION.sub(replace, text[start:]))
+    return ''.join(pieces)
+
+
+def native_image_handles(content: list) -> list[tuple[int, int, str]]:
+    """Match the last N hint lines to N images, never counting sampled video frames.
+
+    Both native builders append the handles after the caption. Keep their part and text
+    offsets so a quoted copy of the same path earlier in the caption stays untouched.
+    """
+    slots = []
+    hints = []
+    for index, part in enumerate(content):
+        if not isinstance(part, dict):
+            continue
+        if part.get('type') in _IMAGE_PART_TYPES:
+            slots.append(True)
+            continue
+        text = part.get('text')
+        if not isinstance(text, str):
+            continue
+        # Replay emits a standalone marker for each skipped image. Keep its position
+        # for pairing but never report its absent pixels to vision deduplication.
+        if _MARKER_RE.fullmatch(text):
+            slots.append(False)
+            continue
+        if text.startswith('[Video frames from ') and '\n' not in text and ' | ' in text:
+            break
+        # Both live producers put the entire generated hint block in one text part.
+        # Later API text parts are authored, even if they end in another plausible hint.
+        if hints:
+            continue
+        offset = 0
+        for line in text.split('\n'):
+            if hint := _HINT_RE.match(line):
+                hints.append((index, offset, hint['ref']))
+            offset += len(line) + 1
+    # _split_rebuilt_row only emits replay slots for an exact one-to-one match.
+    # Otherwise a standalone [screenshot] can only be authored text on a live turn.
+    if len(hints) != len(slots):
+        live = sum(slots)
+        return hints[-live:] if live else []
+    return [hint for hint, present in zip(hints, slots) if present]
+
+
+def shorten_attachment_notes(messages: list[dict[str, Any]]) -> None:
+    """Keep the long identity path off the wire, including after context engine selection."""
+    for row in messages:
+        if row.get('role') != 'user':
+            continue
+        content = row.get('content')
+        if isinstance(content, str) and 'native-inputs' in content:
+            row['content'] = shorten_attachment_text(content, native_images=0 if _split_rebuilt_row(content) else None)
+        elif isinstance(content, list) and any(
+            isinstance(p, dict) and isinstance(p.get('text'), str) and 'native-inputs' in p['text'] for p in content
+        ):
+            # As in replay, don't treat a pasted handle as an attachment without its media part.
+            paired = {i: start for i, start, _ in reversed(native_image_handles(content))}
+            row['content'] = [
+                {**part, 'text': shorten_attachment_text(part['text'], native_images=paired.get(i))}
+                if isinstance(part, dict) and isinstance(part.get('text'), str) else part for i, part in enumerate(content)
+            ]
 
 
 def resolve_replay_recent_images(cfg: dict) -> int:

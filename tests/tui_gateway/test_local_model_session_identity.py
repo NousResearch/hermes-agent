@@ -75,6 +75,55 @@ def test_resume_follows_live_managed_port_not_snapshot(local_route):
     assert restored["api_key"] == route["api_key"]
 
 
+def _alias_served_by_an_entry(monkeypatch) -> tuple[str, str]:
+    """(model, the entry's address): ``providers.llamacpp`` serves the alias with the key ``entry-key``,
+    and no managed server is visible."""
+    model, entry_url = "Local.Model-Q4_K_M", "http://llama.internal:18434/v1"
+    cfg = {"model": {"provider": "llamacpp", "default": model},
+           "providers": {"llamacpp": {"base_url": entry_url, "key_env": "LLAMA_ENTRY_KEY"}},
+           "local_runtime": {"enabled": False}}
+    monkeypatch.setenv("LLAMA_ENTRY_KEY", "entry-key")
+    monkeypatch.setattr(rp, "load_config", lambda: cfg)
+    monkeypatch.setattr(rp, "_get_model_config", lambda: cfg["model"])
+    monkeypatch.setattr("hermes_cli.config.load_config", lambda: cfg)
+    monkeypatch.setattr(server, "_load_cfg", lambda: cfg)
+    monkeypatch.setattr(endpoint, "_state_endpoint", lambda: None)
+    monkeypatch.setattr(endpoint, "resolve_llamacpp_endpoint", lambda **kw: None)
+    return model, entry_url
+
+
+def test_resume_follows_a_configured_llamacpp_entry_not_the_rows_loopback_url(monkeypatch):
+    """A ``providers.llamacpp`` entry serves the alias itself: a llama.cpp server of the user's own, or
+    an address that reaches the managed server from where this backend runs. A chat that stored the
+    managed server's loopback URL in an earlier boot follows the entry when it is resumed."""
+    model, entry_url = _alias_served_by_an_entry(monkeypatch)
+    row = {"model": model, "model_config": {"gateway_runtime": {
+        "model": model, "provider": "llamacpp", "base_url": "http://127.0.0.1:18434/v1",
+        "api_mode": "chat_completions"}}}
+
+    overrides = server._stored_session_runtime_overrides(row)
+    restored_model, restored = server._resolve_agent_model_runtime(
+        overrides["model_override"], overrides.get("provider_override"))
+
+    assert restored_model == model
+    assert restored["base_url"] == entry_url
+    assert restored["api_key"] == "entry-key"
+
+
+def test_a_rebuilt_pick_takes_the_entrys_key_with_the_entrys_address(monkeypatch):
+    """A ``/model`` pick keeps the address and the key it resolved, in the session. Once the
+    ``providers.llamacpp`` entry names another address and key, an agent rebuilt from that pick uses
+    the entry's pair: the pick's key belongs to the address the pick no longer decides."""
+    model, entry_url = _alias_served_by_an_entry(monkeypatch)
+    pick = {"model": model, "provider": "llamacpp", "base_url": "http://llama.earlier:18434/v1",
+            "api_key": "earlier-key", "api_mode": "chat_completions"}
+
+    restored_model, restored = server._resolve_agent_model_runtime(pick, None)
+
+    assert restored_model == model
+    assert (restored["base_url"], restored["api_key"]) == (entry_url, "entry-key")
+
+
 def test_session_info_recovers_identity_from_the_owning_profile(tmp_path, monkeypatch):
     import json
     from pathlib import Path

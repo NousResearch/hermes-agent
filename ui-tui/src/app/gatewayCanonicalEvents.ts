@@ -1,5 +1,7 @@
-import type { AnyGatewayEvent } from '../gatewayTypes.js'
-import type { SessionInfo } from '../types.js'
+import type {
+  AnyGatewayEvent,
+  SessionInfo
+} from '@hermes/shared/gateway-types'
 
 import { patchOverlayState } from './overlayStore.js'
 import { patchUiState } from './uiStore.js'
@@ -150,7 +152,8 @@ export function openCanonicalApproval(
       description: String(shared.description ?? 'dangerous command'),
       requestId: shared.prompt_id,
       sharedControl,
-      smartDenied: shared.smart_denied === true
+      smartDenied: shared.smart_denied === true,
+      why: typeof shared.why === 'string' && shared.why ? shared.why : undefined
     }
   })
   setStatus('approval needed')

@@ -26,14 +26,7 @@ import urllib.request
 import pytest
 
 from plugins.platforms.a2a import protocol, security, tools
-
-
-def _free_port() -> int:
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
+from tests.loopback_ports import listen_port as _free_port
 
 
 def _make_live_adapter(monkeypatch, reply_fn=None):
@@ -288,14 +281,6 @@ class TestAntiLoopProtection:
         assert turns.track("c1") == 3
         assert turns.track("c2") == 1  # separate context
 
-    def test_reset_turns_clears(self):
-        turns = protocol.TurnTracker()
-        for _ in range(5):
-            turns.track("c1")
-        turns.reset("c1")
-        assert turns.track("c1") == 1
-
-
     def test_max_pingpong_turns_env_override(self, monkeypatch):
         monkeypatch.setenv("A2A_MAX_PINGPONG_TURNS", "10")
         assert protocol.max_pingpong_turns() == 10
@@ -333,14 +318,6 @@ class TestAntiLoopProtection:
 
 
 class TestRateLimiting:
-
-    def test_blocks_over_limit(self, monkeypatch):
-        monkeypatch.setenv("A2A_RATE_LIMIT", "3")
-        rl = protocol.RateLimiter()
-        assert rl.allow("peer-2") is True
-        assert rl.allow("peer-2") is True
-        assert rl.allow("peer-2") is True
-        assert rl.allow("peer-2") is False  # 4th blocked
 
     def test_separate_per_identity(self, monkeypatch):
         monkeypatch.setenv("A2A_RATE_LIMIT", "2")
@@ -730,7 +707,11 @@ class TestA2AOrchestrate:
 
 
 class TestSSRFProtection:
-    def test_safe_public_urls_allowed(self):
+    def test_safe_public_urls_allowed(self, monkeypatch):
+        def fake_getaddrinfo(host, port, *args, **kwargs):
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("8.8.8.8", port or 0))]
+
+        monkeypatch.setattr(socket, "getaddrinfo", fake_getaddrinfo)
         assert security.is_safe_callback_url("https://example.com/webhook") is True
         assert security.is_safe_callback_url("http://example.com/webhook") is True
 

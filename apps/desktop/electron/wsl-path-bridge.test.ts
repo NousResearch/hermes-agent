@@ -1,9 +1,8 @@
 import assert from 'node:assert/strict'
 
-import { afterEach, test } from 'vitest'
+import { afterEach, test, vi } from 'vitest'
 
 import {
-  isWslBridgeActive,
   parseDefaultDistro,
   resolveLocalReadPath,
   resolvePickerDefaultPath,
@@ -11,6 +10,13 @@ import {
   shellDriveToNativePath,
   wslPosixToWindowsAccessible
 } from './wsl-path-bridge'
+
+// Pin a registered distribution so these tests do not depend on the host's
+// WSL install; the no-WSL cases live in wsl-path-bridge-availability.test.ts.
+vi.mock('node:child_process', () => ({
+  execFileSync: (exe: string, args: string[] = []) =>
+    exe === 'reg.exe' ? `${args[1]}\\{distribution-guid}\n    DistributionName    REG_SZ    Ubuntu\n` : 'Ubuntu\n'
+}))
 
 // ── helpers ──────────────────────────────────────────────────────────
 
@@ -73,10 +79,6 @@ test('resolvePickerDefaultPath bridges a WSL cwd but passes Windows paths and em
 
 // ── bridge active / inactive ─────────────────────────────────────────
 
-test('bridge defaults to active', () => {
-  assert.equal(isWslBridgeActive(), true)
-})
-
 test('setWslBridgeActive(false) → resolvePickerDefaultPath passes raw path through without bridging', () => {
   setWslBridgeActive(false)
   // Even a clear WSL POSIX path must pass through unchanged when the bridge
@@ -102,14 +104,6 @@ test('setWslBridgeActive(false) → resolveLocalReadPath passes raw path through
   assert.equal(resolveLocalReadPath(''), '')
 })
 
-test('setWslBridgeActive(true) restores picker bridging', () => {
-  setWslBridgeActive(false)
-  assert.equal(resolvePickerDefaultPath('/home/alex'), '/home/alex')
-
-  setWslBridgeActive(true)
-  assert.equal(resolvePickerDefaultPath('/home/alex', 'Ubuntu'), '\\\\wsl.localhost\\Ubuntu\\home\\alex')
-})
-
 test('shellDriveToNativePath maps Git Bash/Cygwin/drvfs drive paths only when the native file exists', () => {
   const existing = new Set(['C:/Users/alex/notes.txt', 'D:/x', 'C:/'])
   const exists = (path: string) => existing.has(path)
@@ -125,4 +119,41 @@ test('shellDriveToNativePath maps Git Bash/Cygwin/drvfs drive paths only when th
   assert.equal(shellDriveToNativePath('/home/alex/proj', exists), null)
   assert.equal(shellDriveToNativePath('/mnt/data/x', exists), null)
   assert.equal(shellDriveToNativePath('C:\\Users\\alex', exists), null)
+})
+
+test('shellDriveToNativePath accepts the /E:/ drive spelling instead of bridging it to WSL', () => {
+  const existing = new Set(['E:/Users/alex/notes.txt', 'E:/', 'E:/Users/x.txt'])
+  const exists = (path: string) => existing.has(path)
+
+  // `/E:/...` (drive letter, colon, slash) used to miss the spelling above, so
+  // the path fell through to the WSL bridge and became
+  // `\\wsl.localhost\<distro>\E:\Users\...` — a stat that can never succeed.
+  assert.equal(shellDriveToNativePath('/E:/Users/alex/notes.txt', exists), 'E:/Users/alex/notes.txt')
+  assert.equal(shellDriveToNativePath('/e:/Users/alex/notes.txt', exists), 'E:/Users/alex/notes.txt')
+  // Bare drive root, with and without the trailing slash.
+  assert.equal(shellDriveToNativePath('/E:', exists), 'E:/')
+  assert.equal(shellDriveToNativePath('/E:/', exists), 'E:/')
+  // A colon without a separator is a POSIX filename, not a drive path.
+  assert.equal(shellDriveToNativePath('/E:Users/alex/notes.txt', exists), null)
+  // Repeated separators still collapse into a single one.
+  assert.equal(shellDriveToNativePath('/E://Users/x.txt', exists), 'E:/Users/x.txt')
+  // Still gated by existence: no native twin means the path stays on the bridge.
+  assert.equal(shellDriveToNativePath('/Z:/nope/x.txt', exists), null)
+})
+
+test('shellDriveToNativePath keeps a colon behind /mnt/ or /cygdrive/ on the POSIX side', () => {
+  // The colon form is a drive spelling only directly after the letter.
+  // `/mnt/c:/notes.md` is a POSIX path whose directory is literally `c:`;
+  // reading it as `C:/notes.md` silently opens an unrelated Windows file
+  // whenever that twin exists, including on a remote profile.
+  const existing = new Set(['C:/notes.md', 'C:/'])
+  const exists = (path: string) => existing.has(path)
+
+  assert.equal(shellDriveToNativePath('/mnt/c:/notes.md', exists), null)
+  assert.equal(shellDriveToNativePath('/cygdrive/c:/notes.md', exists), null)
+  assert.equal(shellDriveToNativePath('/mnt/c:', exists), null)
+
+  // The prefix-less colon form and the slash spelling still resolve.
+  assert.equal(shellDriveToNativePath('/c:/notes.md', exists), 'C:/notes.md')
+  assert.equal(shellDriveToNativePath('/mnt/c/notes.md', exists), 'C:/notes.md')
 })

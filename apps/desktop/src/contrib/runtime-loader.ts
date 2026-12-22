@@ -2,7 +2,7 @@
  * Runtime plugin loader — plugins as CODE, not registry edits, loaded after
  * build time. The pipeline every non-bundled plugin takes:
  *
- *   source (plain ESM js) -> import allowlist (`@hermes/plugin-sdk` / `react*`
+ *   source (plain ESM js) -> import allowlist (SDK barrel, status and React
  *   only) -> bare-specifier rewrite to live shim blobs (see sdk/runtime.ts)
  *   -> blob `import()` -> validate default HermesPlugin -> register(ctx)
  *
@@ -27,11 +27,15 @@
  * and for catalog installs the trust comes from admission (human review of
  * an exact pinned SHA + the static lint in hermes_cli/plugin_validate_desktop.py),
  * not from this loader. The import allowlist below is the one runtime tripwire:
- * a plugin cannot pull a second stage from a URL. A remote source (https +
+ * a plugin cannot pull a second stage from a URL. The Webapp's HTTP door
+ * (`/api/desktop-plugins/*`, browser-desktop-plugins.ts) counts as local: it is
+ * same-origin, reads the serving host's own disk, and runs in a tab that holds no
+ * more authority than that host already grants it. A remote source (https +
  * allowlist) must NOT reuse this pipeline as-is: it needs a real boundary
  * (iframe/worker + CSP + capability gating) before it can land.
  */
 
+import { INSTALL_ORIGIN, PACKAGE_MARKER } from '@hermes/shared'
 import { atom } from 'nanostores'
 
 import { isReadFileErrorResult } from '@/lib/desktop-fs'
@@ -41,7 +45,14 @@ import { forgetPluginPreviewAccess } from '@/store/plugin-preview-grants'
 
 import { trackGatewayEventDisposers } from './events'
 import { createPluginContext, declaredCapabilities, type HermesPlugin } from './plugin'
-import { $pluginRecords, dropPlugin, pluginActive, type PluginKind, publishPlugin } from './plugins-store'
+import {
+  $pluginRecords,
+  dropPlugin,
+  type PackageOrigin,
+  pluginActive,
+  type PluginKind,
+  publishPlugin
+} from './plugins-store'
 
 interface LoadOptions {
   /** Root-level default-enable CAP: `false` ships the plugin opt-in (inventory
@@ -55,7 +66,8 @@ interface LoadOptions {
   kind?: PluginKind
   /** Agent package whose desktop half this is (unified packages). */
   packageName?: string
-  packageOrigin?: PackageMarker['origin']
+  packageOrigin?: PackageOrigin
+  packageVersion?: string
 }
 
 /** Live runtime plugins: id -> disposers (unload/reload support). */
@@ -319,19 +331,19 @@ function inCode(ranges: Array<[number, number]>, at: number): boolean {
   return false
 }
 
-/** Rewrite ONLY mapped import specifiers (@hermes/plugin-sdk, react*) to their
+/** Rewrite ONLY exact entries from sdkImportMap() to their
  *  live shim blob URLs — never occurrences inside strings/comments. */
 function rewriteSpecifiers(source: string): string {
   const map = sdkImportMap()
   const ranges = codeRanges(source)
 
   return source.replace(importSpecifierRe(), (whole, pre, quote, spec, offset) =>
-    map[spec] && inCode(ranges, Number(offset)) ? `${pre}${quote}${map[spec]}${quote}` : whole
+    Object.hasOwn(map, spec) && inCode(ranges, Number(offset)) ? `${pre}${quote}${map[spec]}${quote}` : whole
   )
 }
 
 /** Import specifiers outside the SDK map. Everything that is not
- *  `@hermes/plugin-sdk` / `react*` is refused up-front: a bare package would
+ *  explicitly mapped is refused up-front: a bare package would
  *  only fail later as a cryptic native "Failed to resolve module specifier",
  *  a relative path cannot resolve against the blob: base the module is
  *  evaluated from, and a URL scheme (`import 'https://…'`) is a second stage
@@ -350,7 +362,7 @@ function unsupportedImports(source: string): string[] {
       continue
     }
 
-    if (!map[spec]) {
+    if (!Object.hasOwn(map, spec)) {
       unsupported.add(spec)
     }
   }
@@ -392,7 +404,7 @@ export async function loadRuntimePlugin(
     if (unsupported.length > 0) {
       throw new Error(
         `unsupported import${unsupported.length > 1 ? 's' : ''}: ${unsupported.join(', ')} — ` +
-          `runtime plugins may only import @hermes/plugin-sdk and react`
+          `runtime plugins may only import ${Object.keys(sdkImportMap()).join(', ')}`
       )
     }
 
@@ -467,7 +479,8 @@ export async function loadRuntimePlugin(
       kind: options.kind ?? 'disk',
       file: options.file,
       packageName: options.packageName,
-      packageOrigin: options.packageOrigin
+      packageOrigin: options.packageOrigin,
+      packageVersion: options.packageVersion
     }
 
     const failRegistration = (error: unknown) => {
@@ -539,6 +552,7 @@ export async function loadRuntimePlugin(
       file: options.file,
       packageName: options.packageName,
       packageOrigin: options.packageOrigin,
+      packageVersion: options.packageVersion,
       status: 'error',
       error: error instanceof Error ? error.message : String(error)
     })
@@ -566,7 +580,7 @@ export async function loadRuntimePlugin(
 // collapse -> appear, never a placeholder flash.
 // ---------------------------------------------------------------------------
 
-const DISK_POLL_MS = 5_000
+const DISK_POLL_MS = 30_000
 
 interface DiskRoot {
   dir: string
@@ -583,55 +597,97 @@ async function diskRoots(): Promise<DiskRoot[]> {
   return root ? [{ dir: root, entrySegments: ['plugin.js'] }] : []
 }
 
-/** Marker Electron writes beside a materialized unified-package half. Its
- *  presence means: opt-in posture (the Python half is installed-but-inert
- *  until allowlisted — GHSA-mcfc-hp25-cjv7 — so the desktop half matches), and
- *  the record carries the package name so the Plugins page pairs it with the
- *  agent row. */
-const PACKAGE_MARKER = '.hermes-package.json'
-
+/** Marker Electron writes beside a materialized unified-package half (`PACKAGE_MARKER`). Its presence
+ *  means: opt-in posture (the Python half is installed-but-inert until allowlisted — GHSA-mcfc-hp25-cjv7 —
+ *  so the desktop half matches), and the record carries the package name so the Plugins page pairs it with
+ *  the agent row. A STANDALONE plugin installed from the catalog carries `INSTALL_ORIGIN` instead: its
+ *  catalog entry, so the card shows it installed, and no package, so the folder stays standalone. */
 interface PackageMarker {
   /** The package is a symlinked dev checkout; `source` is its `desktop/` dir. */
   linkedSource?: string
-  origin?: { catalogName?: string; repo?: string; sha?: string }
+  origin?: PackageOrigin
   package: string
+  version?: string
 }
 
-async function readPackageMarker(desktop: Window['hermesDesktop'], folder: string): Promise<null | PackageMarker> {
+/** The installer-written JSON files in a plugin folder, parsed (`null` when absent or unreadable), from one
+ *  listing of the folder. */
+async function readFolderJson(
+  desktop: Window['hermesDesktop'],
+  folder: string,
+  names: readonly string[]
+): Promise<(null | Record<string, unknown>)[]> {
+  let entries: Awaited<ReturnType<Window['hermesDesktop']['readDir']>>['entries']
+
   try {
-    const { entries } = await desktop.readDir(folder)
-    const marker = entries.find(entry => entry.name === PACKAGE_MARKER && !entry.isDirectory)
-
-    if (!marker) {
-      return null
-    }
-
-    const read = await desktop.readFileText(marker.path)
-
-    if (isReadFileErrorResult(read)) {
-      return null
-    }
-
-    const parsed = JSON.parse(read.text) as {
-      catalogName?: string
-      linked?: boolean
-      package?: string
-      repo?: string
-      sha?: string
-      source?: string
-    }
-
-    if (!parsed.package) {
-      return null
-    }
-
-    return {
-      linkedSource: parsed.linked && parsed.source ? parsed.source : undefined,
-      origin: parsed.repo ? { catalogName: parsed.catalogName, repo: parsed.repo, sha: parsed.sha } : undefined,
-      package: parsed.package
-    }
+    ;({ entries } = await desktop.readDir(folder))
   } catch {
-    return null
+    return names.map(() => null)
+  }
+
+  return Promise.all(
+    names.map(async name => {
+      const file = entries.find(entry => entry.name === name && !entry.isDirectory)
+
+      try {
+        const read = file ? await desktop.readFileText(file.path) : null
+
+        if (!read || isReadFileErrorResult(read)) {
+          return null
+        }
+
+        const parsed: unknown = JSON.parse(read.text)
+
+        return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null
+      } catch {
+        return null
+      }
+    })
+  )
+}
+
+const nonEmpty = (value: unknown) => (typeof value === 'string' && value ? value : undefined)
+
+function packageOrigin(parsed: Record<string, unknown>): PackageOrigin | undefined {
+  const repo = nonEmpty(parsed.repo)
+  const pin = nonEmpty(parsed.pin)
+
+  return repo
+    ? { catalogName: nonEmpty(parsed.catalogName), repo, sha: nonEmpty(parsed.sha), ...(pin ? { pin } : {}) }
+    : undefined
+}
+
+function packageMarker(parsed: null | Record<string, unknown>): null | PackageMarker {
+  const pkg = nonEmpty(parsed?.package)
+
+  return parsed && pkg
+    ? {
+        linkedSource: parsed.linked ? nonEmpty(parsed.source) : undefined,
+        origin: packageOrigin(parsed),
+        package: pkg,
+        version: nonEmpty(parsed.version)
+      }
+    : null
+}
+
+/** What a plugin folder is, from the files its installer wrote: a package's desktop half (the marker), or a
+ *  standalone plugin, which carries the catalog entry it was installed from, if any. A scan reads this for a
+ *  new folder and, on a reload, again for a known one: an install can change what a loaded folder is. */
+async function readFolderIdentity(
+  desktop: Window['hermesDesktop'],
+  folder: string
+): Promise<Pick<DiskPlugin, 'defaultEnabled' | 'packageName' | 'packageOrigin' | 'packageVersion' | 'sourceFile'>> {
+  const [markerJson, originJson] = await readFolderJson(desktop, folder, [PACKAGE_MARKER, INSTALL_ORIGIN])
+  const marker = packageMarker(markerJson)
+  const standalone = !marker && originJson ? packageOrigin(originJson) : undefined
+
+  return {
+    // A unified package's desktop half ships opt-in, like its agent half.
+    defaultEnabled: marker ? false : undefined,
+    packageName: marker?.package,
+    packageOrigin: marker ? marker.origin : standalone?.catalogName ? standalone : undefined,
+    packageVersion: marker?.version,
+    sourceFile: marker?.linkedSource ? `${marker.linkedSource}/plugin.js` : undefined
   }
 }
 
@@ -641,7 +697,8 @@ interface DiskPlugin {
   file: string
   /** Agent package this folder is the desktop half of (unified packages). */
   packageName?: string
-  packageOrigin?: PackageMarker['origin']
+  packageOrigin?: PackageOrigin
+  packageVersion?: string
   /** Loaded plugin id (null while broken — kept so a fixing save reloads). */
   id: null | string
   /** Origin label (folder name) — the toast/inventory name for load errors. */
@@ -650,6 +707,8 @@ interface DiskPlugin {
   sourceFile?: string
   /** Watch on `sourceFile` — a save re-syncs the copy, then reloads it. */
   sourceWatchId?: null | string
+  /** The `sourceFile` that watch is on: adopting another linked checkout moves `sourceFile`. */
+  sourceWatchFile?: string
   watchId: null | string
 }
 
@@ -657,7 +716,8 @@ interface DiskPlugin {
  *  (folder names alone can collide between them). */
 const disk = new Map<string, DiskPlugin>()
 let watching = false
-let scanning = false
+/** The scan in flight, if any. */
+let scanInFlight: null | Promise<void> = null
 
 /** Drop a folder-named error record — unless that name is the live plugin id
  *  of ANOTHER disk entry (two roots can carry same-named folders; a broken one
@@ -715,7 +775,8 @@ async function loadDiskPlugin(entry: DiskPlugin): Promise<boolean> {
       defaultEnabled: entry.defaultEnabled,
       file: entry.file,
       packageName: entry.packageName,
-      packageOrigin: entry.packageOrigin
+      packageOrigin: entry.packageOrigin,
+      packageVersion: entry.packageVersion
     })
 
     // loadRuntimePlugin only disposes the NEW id, so the previous incarnation
@@ -819,9 +880,21 @@ async function watchDiskPluginFile(desktop: NonNullable<Window['hermesDesktop']>
  *  edits their checkout while the app keeps running the copy in
  *  `desktop-plugins/` — the copy is only refreshed on Rescan or restart. */
 async function watchDiskPluginSource(desktop: NonNullable<Window['hermesDesktop']>, record: DiskPlugin): Promise<void> {
-  if (!record.sourceFile || record.sourceWatchId) {
+  if (record.sourceWatchId && record.sourceWatchFile === record.sourceFile) {
     return
   }
+
+  // A copy adopted from another checkout (or one no longer linked): its saves come from elsewhere now.
+  if (record.sourceWatchId) {
+    void desktop.stopPreviewFileWatch(record.sourceWatchId)
+    record.sourceWatchId = null
+  }
+
+  if (!record.sourceFile) {
+    return
+  }
+
+  record.sourceWatchFile = record.sourceFile
 
   try {
     const watch = await desktop.watchPreviewFile(record.sourceFile)
@@ -866,14 +939,29 @@ async function resyncLinkedDiskPlugins(): Promise<void> {
 async function scanDiskPlugins(reloadKnown = false): Promise<void> {
   const desktop = window.hermesDesktop
 
-  // Re-entrancy guard: the 5s poll must not overlap a slow in-flight scan
-  // (reads/loads can exceed the interval).
-  if (!desktop || scanning) {
+  if (!desktop) {
     return
   }
 
-  scanning = true
+  // Scans never overlap. A background tick (the 5s poll, a watch event) is dropped while one runs: the
+  // running scan covers it. A reload is waited for instead: its caller (an install that just landed or
+  // adopted a folder) reads the inventory straight after, which the running scan may have read too early.
+  while (scanInFlight) {
+    if (!reloadKnown) {
+      return
+    }
 
+    await scanInFlight
+  }
+
+  scanInFlight = scanOnce(desktop, reloadKnown).finally(() => {
+    scanInFlight = null
+  })
+
+  return scanInFlight
+}
+
+async function scanOnce(desktop: NonNullable<Window['hermesDesktop']>, reloadKnown: boolean): Promise<void> {
   try {
     const roots = await diskRoots()
 
@@ -914,24 +1002,26 @@ async function scanDiskPlugins(reloadKnown = false): Promise<void> {
         const known = disk.get(file)
 
         if (known) {
-          if (reloadKnown && (await loadDiskPlugin(known))) {
-            await watchDiskPluginFile(desktop, known)
+          if (reloadKnown) {
+            // An install can change what a loaded folder is after it loaded (a catalog install adopting a
+            // copy an older build left, a Force reinstall that makes it a package's half or a standalone
+            // plugin): re-read it, or the card keeps offering Install until restart.
+            Object.assign(known, await readFolderIdentity(desktop, dir.path))
+
+            if (await loadDiskPlugin(known)) {
+              await watchDiskPluginFile(desktop, known)
+              await watchDiskPluginSource(desktop, known)
+            }
           }
 
           continue
         }
 
-        const marker = await readPackageMarker(desktop, dir.path)
-
         const record: DiskPlugin = {
-          // A unified package's desktop half ships opt-in, like its agent half.
-          defaultEnabled: marker ? false : undefined,
           file,
           id: null,
           origin: dir.name,
-          packageName: marker?.package,
-          packageOrigin: marker?.origin,
-          sourceFile: marker?.linkedSource ? `${marker.linkedSource}/plugin.js` : undefined,
+          ...(await readFolderIdentity(desktop, dir.path)),
           sourceWatchId: null,
           watchId: null
         }
@@ -959,8 +1049,6 @@ async function scanDiskPlugins(reloadKnown = false): Promise<void> {
     }
   } catch {
     // No plugin roots (or no gateway yet) — nothing to reconcile.
-  } finally {
-    scanning = false
   }
 }
 
@@ -992,7 +1080,12 @@ function retireDiskPlugin(file: string, record: DiskPlugin): void {
  *  entry is retired here so the pane/commands vanish without waiting for the
  *  next scan. Unified-package halves are not addressable this way — the agent
  *  uninstall prunes them. Resolves with the failure reason instead of throwing. */
-export async function uninstallDiskPlugin(pluginId: string): Promise<{ ok: boolean; error?: string }> {
+export async function uninstallDiskPlugin(
+  pluginId: string,
+  /** How the folder goes away. Native Desktop deletes it in Electron; a browser-hosted tab has no disk
+   *  of its own and passes the backend that serves it (`plugins.manage remove_desktop`). */
+  removeDesktop?: (payload: { name: string }) => Promise<{ ok: boolean; error?: string }>
+): Promise<{ ok: boolean; error?: string }> {
   const found = [...disk.entries()].find(([, record]) => record.id === pluginId || record.origin === pluginId)
 
   if (!found) {
@@ -1000,7 +1093,7 @@ export async function uninstallDiskPlugin(pluginId: string): Promise<{ ok: boole
   }
 
   const [file, record] = found
-  const remove = window.hermesDesktop?.removeDesktopPlugin
+  const remove = removeDesktop ?? window.hermesDesktop?.removeDesktopPlugin
 
   if (!remove) {
     return { ok: false, error: 'this Hermes Desktop build cannot remove desktop plugins — delete the folder by hand' }
@@ -1114,26 +1207,57 @@ export function watchRuntimePlugins(): void {
     return all
   }
 
+  let lastPollAt = Date.now()
   void scanDiskPlugins().then(() => $diskPluginsScanPending.set(false))
   void startDirWatches().then(watched => {
     if (watched) {
       return
     }
 
-    const timer = window.setInterval(() => {
-      if (document.visibilityState !== 'visible') {
+    let retired = false
+    const retireFallbackPoll = () => {
+      if (retired) {
         return
       }
 
+      retired = true
+      window.clearInterval(timer)
+      window.removeEventListener('focus', onWindowReturn)
+      document.removeEventListener('visibilitychange', onWindowReturn)
+    }
+
+    const runFallbackPoll = () => {
+      // Older shells / Webapp without watchDirectory fall back to this poll.
+      // Skip while unfocused or hidden (macOS keeps a background BrowserWindow
+      // "visible") so an idle window does not issue root/list pairs for nothing.
+      if (document.visibilityState !== 'visible' || !document.hasFocus()) {
+        return
+      }
+
+      lastPollAt = Date.now()
       void scanDiskPlugins()
 
       // A root may have appeared since — upgrade to the watches and retire
       // this poll once every root is covered.
       void startDirWatches().then(upgraded => {
         if (upgraded) {
-          window.clearInterval(timer)
+          retireFallbackPoll()
         }
       })
-    }, DISK_POLL_MS)
+    }
+
+    // Catch up promptly when the user returns from dropping/installing a plugin
+    // externally, while coalescing rapid focus/blur flickers.
+    const onWindowReturn = () => {
+      if (Date.now() - lastPollAt < 5_000) {
+        return
+      }
+
+      runFallbackPoll()
+    }
+
+    const timer = window.setInterval(runFallbackPoll, DISK_POLL_MS)
+    window.addEventListener('focus', onWindowReturn)
+    document.addEventListener('visibilitychange', onWindowReturn)
   })
 }

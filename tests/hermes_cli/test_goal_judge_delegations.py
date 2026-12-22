@@ -1,40 +1,60 @@
-"""The goal judge knows about delegated subagents.
+"""Live subagents hold /goal deterministically.
 
 In a fan-out run 4 of 5 /goal nudges fired 6-153 s after a turn that had said "waiting on workers,
-nothing to dispatch": the judge prompt had no WAIT branch for delegated subagents (only for registry
-processes), so it returned CONTINUE and each nudge bought a status recap (19 API calls, ~$4.9).
+nothing to dispatch"; each bought a status recap (19 API calls, ~$4.9). A judge WAIT branch only
+lowered the odds. Now the manager itself holds the goal (no judge call, no turn counted) while the
+session owes a subagent result, and the turn that delivers the last result resumes it.
 """
-from types import SimpleNamespace
 from unittest.mock import patch
 
-from hermes_cli import goals
+from hermes_cli.goals import manager as goals
 
 
-def _resp(content):
-    return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=content))])
+def _hold_home(tmp_path, monkeypatch):
+    from pathlib import Path
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes")); (tmp_path / ".hermes").mkdir()
+    goals._DB_CACHE.clear()
 
 
-def test_judge_prompt_states_active_delegations_and_a_wait_branch_for_them():
-    seen = {}
+def test_live_subagents_hold_the_goal_until_the_last_result_is_delivered(tmp_path, monkeypatch):
+    from agent.subagents import background as ad
 
-    def fake_call_llm(*a, **kw):
-        seen["prompt"] = kw.get("messages") or a
-        return _resp('{"verdict": "wait", "wait_for_seconds": 900, "reason": "waiting on workers"}')
+    _hold_home(tmp_path, monkeypatch)
+    mgr = goals.GoalManager(session_id="root-hold", default_max_turns=5)
+    mgr.set("integrate the workers' output")
+    rec = {"status": "running", "parent_session_id": "root-hold", "session_key": "", "origin_ui_session_id": ""}
+    judge = patch.object(goals, "judge_goal", return_value=("continue", "more to do", False, None, False))
+    with patch.object(ad, "_records", {"d1": rec}), judge as j:
+        # The caller passing 0 (a surface that counted nothing) cannot defeat the hold.
+        for _ in range(3):
+            held = mgr.evaluate_after_turn("Waiting on workers; nothing to dispatch.", active_delegations=0)
+            assert (held["should_continue"], held["verdict"], held["continuation_prompt"]) == (False, "subagents", None)
+        assert j.call_count == 0 and mgr.state.turns_used == 0
+        # The last unit finalizes: its result is on the parent's queue while the record still reads
+        # "finalizing". The delivery turn must resume the goal, not wait for a wake already spent.
+        rec["status"] = "finalizing"
+        ad._records["d1"]["_result_published"] = False
+        assert mgr.evaluate_after_turn("still waiting")["verdict"] == "subagents"
+        ad._mark_result_published("d1")
+        resumed = mgr.evaluate_after_turn("Got the last worker's result.")
+        assert (resumed["should_continue"], resumed["verdict"]) == (True, "continue")
+        assert j.call_count == 1 and mgr.state.turns_used == 1
+    goals._DB_CACHE.clear()
 
-    with patch("agent.auxiliary_client.call_llm", side_effect=fake_call_llm):
-        verdict, _reason, parse_failed, directive, _transport = goals.judge_goal(
-            "refactor everything", "Waiting on 4 workers; nothing to dispatch.", active_delegations=4)
-    text = str(seen["prompt"])
-    assert "Active delegations" in text
-    assert (verdict, parse_failed) == ("wait", False) and directive.get("seconds") == 900
 
-    with patch("agent.auxiliary_client.call_llm", side_effect=fake_call_llm):
-        goals.judge_goal("g", "r", active_delegations=0)
-    assert "Active delegations" not in str(seen["prompt"])
+def test_an_explicit_wait_still_wins_over_the_subagent_hold(tmp_path, monkeypatch):
+    _hold_home(tmp_path, monkeypatch)
+    mgr = goals.GoalManager(session_id="root-explicit")
+    mgr.set("g")
+    mgr.wait_for_seconds(600, reason="user asked")
+    with patch.object(goals, "count_active_delegations", return_value=2):
+        assert mgr.evaluate_after_turn("r")["verdict"] == "waiting"
+    goals._DB_CACHE.clear()
 
 
 def test_count_active_delegations_is_scoped_to_the_spawning_session():
-    from tools import async_delegation as ad
+    from agent.subagents import background as ad
 
     fake = {
         "a": {"status": "running", "parent_session_id": "root", "session_key": "", "origin_ui_session_id": ""},

@@ -35,8 +35,11 @@ def test_latest_todo_result_preserves_lineage_and_pairing(backend, scope_a, scop
            .msg(CHILD, "tool", json.dumps(state), 6, tool_call_id="plan", tool_name="todo_list")).apply(backend, scope_a)
     assert json.loads(store_a.messages.latest_todo_result(CHILD, max_chars=MAX)) == empty
 
+    # A branch whose copied history carries no Todo row of its own reads its parent's pre-branch plan:
+    # the branch's visible projection has no tool rows, so a cold-resumed branch would otherwise open
+    # with an empty list (#136606). The parent's later writes still stay the parent's.
     Script().session(OTHER, parent=SESSION, branch=True).apply(backend, scope_a)
-    assert store_a.messages.latest_todo_result(OTHER, max_chars=MAX) is None
+    assert json.loads(store_a.messages.latest_todo_result(OTHER, max_chars=MAX)) == state
     todo(Script(), OTHER, "branch-plan", state, 7).apply(backend, scope_a)
     todo(Script(), OTHER, "invalid", {"todos": [], "revision": "invalid"}, 9).apply(backend, scope_a)
     assert json.loads(store_a.messages.latest_todo_result(OTHER, max_chars=MAX)) == state

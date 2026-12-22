@@ -222,3 +222,47 @@ def test_subagent_lifecycle_bypasses_tool_progress_off(monkeypatch):
     )
 
     assert events == ["subagent.start"]
+
+
+def test_branch_child_falls_back_to_parents_pre_branch_todo(tmp_path):
+    """A cold-resumed branch keeps the seeded list: the branch parent supplies the todo
+    snapshot when the child's copied (tool-row-free) history has none of its own (#136606).
+    Parent writes after the branch point must not leak; the child's own result always wins."""
+    import time
+
+    db = open_persistence(profile_scope(home=tmp_path))
+    pre = {"todos": [{"id": "a", "content": "Pre-branch plan", "status": "in_progress"}], "revision": 4}
+    post = {"todos": [{"id": "b", "content": "Post-branch parent plan", "status": "pending"}], "revision": 5}
+    own = {"todos": [{"id": "c", "content": "Child plan", "status": "pending"}], "revision": 6}
+    try:
+        seed_session(db, "bp", "desktop")
+        seed_messages(db, "bp", {"role": "assistant", "content": "", "tool_calls": [
+            {"id": "bp-call", "type": "function", "function": {"name": "todo_list", "arguments": "{}"}},
+        ]})
+        seed_messages(db, "bp", {"role": "tool", "content": json.dumps(pre), "tool_call_id": "bp-call",
+                                 "tool_name": "todo_list"})
+        time.sleep(0.02)
+        seed_session(db, "bc", "desktop", parent_session_id="bp", model_config={"_branched_from": "bp"})
+        # The branch copied only visible rows - no todo tool rows of its own.
+        seed_messages(db, "bc", {"role": "user", "content": "branch says hi"})
+        time.sleep(0.02)
+
+        assert json.loads(db.messages.latest_todo_result("bc", max_chars=MAX_TODO_RESULT_CHARS)) == pre
+
+        # Parent work after the branch point stays the parent's.
+        seed_messages(db, "bp", {"role": "assistant", "content": "", "tool_calls": [
+            {"id": "bp-new", "type": "function", "function": {"name": "todo_list", "arguments": "{}"}},
+        ]})
+        seed_messages(db, "bp", {"role": "tool", "content": json.dumps(post), "tool_call_id": "bp-new",
+                                 "tool_name": "todo_list"})
+        assert json.loads(db.messages.latest_todo_result("bc", max_chars=MAX_TODO_RESULT_CHARS)) == pre
+
+        # The child's own todo result always wins.
+        seed_messages(db, "bc", {"role": "assistant", "content": "", "tool_calls": [
+            {"id": "bc-call", "type": "function", "function": {"name": "todo_list", "arguments": "{}"}},
+        ]})
+        seed_messages(db, "bc", {"role": "tool", "content": json.dumps(own), "tool_call_id": "bc-call",
+                                 "tool_name": "todo_list"})
+        assert json.loads(db.messages.latest_todo_result("bc", max_chars=MAX_TODO_RESULT_CHARS)) == own
+    finally:
+        db.close()

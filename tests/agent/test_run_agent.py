@@ -1186,3 +1186,33 @@ class TestFormatToolsForSystemMessage:
         assert len(parsed) == 3
         names = {t["name"] for t in parsed}
         assert names == {"web_search", "terminal", "read_file"}
+
+
+class TestHydrateTodoStoreFromDb:
+    """A branch's copied history has no tool rows; the store falls back to the persisted
+    latest todo result (which itself falls back to the branch parent, #136606)."""
+
+    def test_hydrate_falls_back_to_persisted_snapshot(self, agent, tmp_path):
+        from persistence_assembly import open_persistence, profile_scope
+        from tests.fixtures.storage_seed import seed_messages, seed_session
+
+        todos = [{"id": "t", "content": "Seeded task", "status": "pending"}]
+        db = open_persistence(profile_scope(home=tmp_path))
+        seed_session(db, "br", "desktop")
+        seed_messages(db, "br", {"role": "assistant", "content": "", "tool_calls": [
+            {"id": "c1", "type": "function", "function": {"name": "todo_list", "arguments": "{}"}},
+        ]})
+        seed_messages(db, "br", {"role": "tool", "content": json.dumps({"todos": todos, "revision": 7}),
+                                 "tool_call_id": "c1", "tool_name": "todo_list"})
+        agent.session_id = "br"
+        agent._session_db = db
+        history = [
+            {"role": "user", "content": "branch visible row"},
+            {"role": "assistant", "content": "branch reply"},
+        ]
+        try:
+            with patch("run_agent._set_interrupt"), patch("agent.interrupt_control._set_interrupt"):
+                agent._hydrate_todo_store(history)
+            assert agent._todo_store.snapshot() == {"todos": todos, "revision": 7}
+        finally:
+            db.close()

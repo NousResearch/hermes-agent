@@ -7,14 +7,32 @@ from pathlib import Path
 from persistence.core.errors import AuthorityRefusal
 
 
-async def accept_person_input(authority, actor, request, *, stops, kept):
+def dismiss_job_suggestions(authority, ref) -> int:
+    """New input from the person while this session's running turn shows a job suggestion card (a local
+    viewer's turn-end card, which cannot outlive its turn): withdraw it so the turn ends now and the input
+    runs next. Nothing is saved, nothing typed is lost; required approvals, and a messaging chat's card
+    kept across turns (never a viewer prompt), stay open."""
+    from approval.schedule_card import dismiss_optional_cards
+    controls = getattr(authority.sessions.get(ref.session_id), 'controls', None)
+    shown: dict = {}
+    for prompt_id, entry in list(getattr(controls, 'pending', {}).items()):
+        if isinstance(entry, tuple) and entry and entry[0]:
+            shown.setdefault(entry[0], set()).add(prompt_id)
+    return sum(dismiss_optional_cards(route, ids) for route, ids in shown.items())
+
+
+async def accept_person_input(authority, actor, request, *, stops, kept, resumed=True):
     """Only a new commit can lift a Stop or interrupt. Never cancel a successor after upload. The
     view follows the commit's own decision: ``kept`` when the store kept its hold (an ``unknown`` turn
     or worker fences the FIFO, ``resumes_hold``). ``stops`` is the view's Stop count when the write
     was enqueued: a Stop since then is newer than this input, so its hold stands (its own write
-    stores it after this commit)."""
+    stores it after this commit). Every new input also dismisses a waiting job suggestion
+    (``dismiss_job_suggestions``); only ``resumed`` input (``resumes_hold``) touches the hold."""
     from gateway.session_queue_hold import lift
     ref = request.ref
+    dismiss_job_suggestions(authority, ref)
+    if not resumed:
+        return
     live = authority.sessions[ref.session_id]
     # A kept hold stays in the view too: an unread view still reads it before the head's preflight.
     # Otherwise even an empty view counts the lift, so a read in flight is discarded.
@@ -301,6 +319,7 @@ async def correct(connection, ref, params, *, verb):
         return {'voice_stopped': True}
     authority = connection.authority
     generation = params['execution_generation']
+    dismiss_job_suggestions(authority, ref)  # a steer or redirect is new input too: the turn ends, the text runs
     from gateway.session_control_actions import has_running_goal, pause_interrupted_goal
     yield_goal = verb == 'steer' and not voice and await asyncio.to_thread(has_running_goal, authority, ref)
     delivered_text = params['text']

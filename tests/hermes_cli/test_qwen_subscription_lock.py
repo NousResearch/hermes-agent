@@ -8,7 +8,6 @@ Token material enters the stub resolvers as variables (never literals under cred
 dict keys) so the fixtures stay intact and greppable.
 """
 
-import sys
 import threading
 import time
 
@@ -75,7 +74,7 @@ def test_eight_concurrent_401s_redeem_once(sub_env, monkeypatch):
     assert all(r == ("minted-1", QWEN_SUBSCRIPTION_BASE_URL) for r in results)
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="POSIX flock semantics for the simulated holder")
+@pytest.mark.platforms("posix")  # POSIX flock semantics for the simulated holder
 def test_refresh_waits_for_cross_process_lock_holder(sub_env, monkeypatch):
     import fcntl
 
@@ -134,7 +133,7 @@ def test_refresh_acquires_sibling_lockfile(sub_env, monkeypatch):
     assert lock_path.exists()
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="POSIX mode bits; Windows uses ACLs")
+@pytest.mark.platforms("posix")  # POSIX mode bits; Windows uses ACLs
 def test_lockfile_and_dir_are_private(sub_env, monkeypatch):
     import stat
 

@@ -473,7 +473,6 @@ def _model_flow_qwen_subscription(_config, current_model="", *, args=None):
         _note_setup_failure("auth")
         return
 
-    # Live catalog first, then the ids the CLI cached in the credentials file, then the default.
     models = None
     with contextlib.suppress(Exception):
         models = fetch_api_models(creds["api_key"], creds["base_url"])

@@ -1,4 +1,4 @@
-"""Pins for the Qwen Plus picker catalog.
+"""Pins for the Qwen Plus/Pro picker catalog.
 
 A catalog fetch must not redeem the rotating grant (force_refresh must not reach the
 credential layer); the credential fingerprint stays stable so the disk cache row serves.

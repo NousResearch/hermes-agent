@@ -67,6 +67,22 @@ def test_unchanged_content_with_a_newer_mtime_is_not_recopied(tmp_path):
     assert (app_root / "media" / PACKAGE_MARKER).read_bytes() == marker_before
 
 
+def test_a_file_the_plugin_saved_beside_its_code_does_not_recopy(tmp_path):
+    """Counting the saved file as a difference deleted it and reloaded the plugin, which saved it again."""
+    root, app_root = tmp_path / "hermes", tmp_path / "hermes" / "desktop-plugins"
+    entry = _package(root / "plugins" / "media")
+    assert reconcile_desktop_halves(root, app_root) == [str(app_root / "media")]
+    saved = app_root / "media" / "status-cache.json"
+    saved.write_text("{}", encoding="utf-8")
+
+    assert reconcile_desktop_halves(root, app_root) == []
+    assert saved.read_text(encoding="utf-8") == "{}"
+
+    entry.write_text("v2", encoding="utf-8")
+    assert reconcile_desktop_halves(root, app_root) == [str(app_root / "media")]
+    assert (app_root / "media" / "plugin.js").read_text(encoding="utf-8") == "v2"
+
+
 def test_a_legacy_marker_is_judged_by_content_not_by_its_timestamp(tmp_path):
     """A marker written before any content fix (package/source/mtime only) needs no migration:
     changed bytes pinned to the recorded mtime still re-copy."""

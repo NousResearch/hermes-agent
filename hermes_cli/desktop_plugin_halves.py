@@ -282,13 +282,14 @@ def _same_bytes(a: Path, b: Path) -> bool:
 
 
 def _copy_holds(source_dir: Path, target: Path, skip: tuple[str, ...], *, plain: bool) -> bool:
-    """True when the copy at *target* holds the whole half at *source_dir*: the same files and sizes, then the
-    same bytes. No clock is consulted: a network share's clock behind the client, a host clock stepped back or
+    """True when the copy at *target* holds the whole half at *source_dir*: each of its files and sizes, then
+    the same bytes. A file only the copy has is the plugin's own data (a cache it saved beside its code), not a
+    difference. No clock is consulted: a network share's clock behind the client, a host clock stepped back or
     a timestamp-preserving rewrite can each make a timestamp lie. A *plain* source (an installed package or a
     root-layout half, held to the plain-tree rule) with any link never holds, so its refusal is reported on
     every pass while the old copy stays; the link rules apply to a linked dev checkout only."""
-    listing = _tree_listing(source_dir, skip)
-    if listing is None or listing != _tree_listing(target, skip):
+    listing, copy = _tree_listing(source_dir, skip), _tree_listing(target, skip)
+    if listing is None or copy is None or not listing.items() <= copy.items():
         return False
     if plain and any(entry.kind == "link" for entry in listing.values()):
         return False

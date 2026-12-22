@@ -192,6 +192,26 @@ describe('reconcileUnifiedDesktopHalves', () => {
     expect(fs.readFileSync(path.join(appRoot, 'media', PACKAGE_MARKER), 'utf8')).toBe(markerBefore)
   })
 
+  it('keeps a copy that also holds a file the plugin saved beside its code', async () => {
+    // Counting the saved file as a difference deleted it, replaced plugin.js and so reloaded the
+    // plugin, which saved it again: an endless reload for a plugin that saves on a timer.
+    const home = makeHome()
+    const appRoot = path.join(home, 'desktop-plugins')
+    const source = path.join(home, 'plugins', 'media', 'desktop', 'plugin.js')
+    write(source, 'v1')
+    await reconcileUnifiedDesktopHalves(home, appRoot)
+    const saved = path.join(appRoot, 'media', 'status-cache.json')
+    write(saved, '{}')
+
+    expect(await reconcileUnifiedDesktopHalves(home, appRoot)).toEqual([])
+    expect(fs.readFileSync(saved, 'utf8')).toBe('{}')
+
+    // A changed half is still installed.
+    write(source, 'v2')
+    expect(await reconcileUnifiedDesktopHalves(home, appRoot)).toEqual([path.join(appRoot, 'media')])
+    expect(fs.readFileSync(path.join(appRoot, 'media', 'plugin.js'), 'utf8')).toBe('v2')
+  })
+
   it.each(['1.0.0', '1.1.0'])(
     'installs an update that changes only a stylesheet or chunk (version %s)',
     async version => {

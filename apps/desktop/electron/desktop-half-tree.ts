@@ -1,6 +1,6 @@
 /**
- * Whether a published desktop half still holds its source, judged by content alone: the same file set and
- * sizes, then the same bytes, and links by where they lead. No clock is consulted. The gateway's twin is
+ * Whether a published desktop half still holds its source, judged by content alone: every source file
+ * with its size, then the same bytes, and links by where they lead. No clock is consulted. The gateway's twin is
  * `_copy_holds` in `hermes_cli/desktop_plugin_halves.py`; both writers share the folder and this rule.
  */
 
@@ -90,7 +90,8 @@ async function sameBytes(a: string, b: string): Promise<boolean> {
   }
 }
 
-/** The copy at `target` holds the whole half at `sourceDir`: the same files and sizes, then the same bytes.
+/** The copy at `target` holds the whole half at `sourceDir`: each of its files and sizes, then the same bytes.
+ *  A file only the copy has is the plugin's own data (a cache it saved beside its code), not a difference.
  *  No clock is consulted: a network share's clock behind the client, a host clock stepped back or a
  *  timestamp-preserving rewrite can each make a timestamp lie. A `plain` source (an installed package or a
  *  root-layout half, held to the plain-tree rule) with any link never holds, so its refusal is reported on
@@ -107,7 +108,6 @@ export async function copyHolds(
   if (
     !listing ||
     !copy ||
-    copy.size !== listing.size ||
     [...listing].some(([rel, [kind, size]]) => copy.get(rel)?.[0] !== kind || copy.get(rel)?.[1] !== size) ||
     (plain && [...listing.values()].some(([kind]) => kind === 'link'))
   ) {

@@ -700,6 +700,7 @@ gateway:
       image: "beeld"
     media_delivery_failed: "⚠️ Kon nie die {kind}-aanhegsel aflewer nie."
     media_delivery_failed_with_name: "⚠️ Kon nie die {kind}-aanhegsel aflewer nie ({file_name})."
+    attachment_outside_sandbox: "⚠️ Nie aangeheg nie: {file_names}. Die agent loop in 'n sandbox, en hierdie lêer is buite die vouers waaruit hy mag aanheg. Om 'n vouer toe te laat, voeg dit by gateway.media_delivery_allow_dirs in config.yaml."
     delivery_failed_retry: "⚠️ Boodskapaflewering het na verskeie pogings misluk. Probeer asseblief weer — jou versoek is verwerk, maar die antwoord kon nie gestuur word nie."
     plain_fallback_prefix: "(Antwoordformatering het misluk, gewone teks:)\n\n{content}"
     turn_error: "Jammer, ek het 'n fout ondervind."

@@ -14,7 +14,13 @@ from __future__ import annotations
 
 import logging
 import os
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from pathlib import Path
 from typing import Any, Dict, Optional
+
+from agent.i18n import t
 
 logger = logging.getLogger(__name__)
 
@@ -112,6 +118,69 @@ def media_delivery_trust_recent_seconds() -> str:
         raw = cfg.get("trust_recent_files_seconds")
         return "" if raw is None else str(raw)
     return os.environ.get(_TRUST_RECENT_SECONDS_ENV, "")
+
+
+# The file was named by the operator (``hermes send``) or by Hermes itself, not by a reply.
+_host_named: ContextVar[bool] = ContextVar("host_named_files", default=False)
+_refused: ContextVar[Optional[dict[str, None]]] = ContextVar("refused_attachments", default=None)
+
+
+@contextmanager
+def host_named_files() -> Iterator[None]:
+    """Files sent in this block may be anywhere on this host, whatever the terminal backend."""
+    token = _host_named.set(True)
+    try:
+        yield
+    finally:
+        _host_named.reset(token)
+
+
+@contextmanager
+def collecting_refusals() -> Iterator[dict[str, None]]:
+    """Collect the names ``note_refused_attachment`` records, for ``report_refused_attachments``."""
+    refused: dict[str, None] = {}
+    token = _refused.set(refused)
+    try:
+        yield refused
+    finally:
+        _refused.reset(token)
+
+
+def in_allowed_root(resolved: Path) -> bool:
+    """Under a Hermes cache, a kanban attachments dir or ``gateway.media_delivery_allow_dirs``."""
+    from gateway.platforms import base
+    roots = (base._resolve_path(root, expand=True) for root in base._media_delivery_allowed_roots())
+    return any(root is not None and base._path_is_within(resolved, root) for root in roots)
+
+
+def host_only_attachment(resolved: Path, session_key: str = "", terminal_task_id: Optional[str] = None) -> bool:
+    """True when the terminal works on another filesystem and *resolved* is in no folder mounted there:
+    the agent cannot have made or read that file, so its reply may not attach it either."""
+    from gateway.platforms.base import _path_is_within
+    from gateway.platforms.docker_media_paths import sandbox_host_roots
+    if _host_named.get() or (roots := sandbox_host_roots(session_key, terminal_task_id)) is None:
+        return False
+    return not any(_path_is_within(resolved, root) for root in roots)
+
+
+def note_refused_attachment(raw: str) -> None:
+    """Record *raw* for the sender when only the sandbox rule keeps this host file from being attached."""
+    from gateway.platforms.base import _path_under_denied_prefix, _resolve_path
+    if (refused := _refused.get()) is None or (resolved := _resolve_path(Path(raw), strict=True, expand=True)) is None:
+        return
+    if resolved.is_file() and not _path_under_denied_prefix(resolved) and host_only_attachment(resolved):
+        refused[resolved.name] = None
+
+
+async def report_refused_attachments(adapter: Any, chat_id: str, refused: dict[str, None], metadata: Any = None) -> None:
+    """Tell the chat which files were not attached and which setting allows their folder."""
+    if not refused:
+        return
+    try:
+        await adapter.emit_warning(chat_id, t("gateway.notify.attachment_outside_sandbox", file_names=", ".join(refused)),
+                                   metadata=metadata)
+    except Exception:  # health: allow BLE001 -- any transport error; the reply itself was delivered
+        logger.warning("Could not report %d refused attachment(s)", len(refused), exc_info=True)
 
 
 def _load_gateway_cfg(config: Optional[dict[str, Any]] = None) -> dict[str, Any]:

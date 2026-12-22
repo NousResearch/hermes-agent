@@ -1,0 +1,224 @@
+"""With a sandboxed terminal a reply attaches a host file only from the Hermes caches, a mounted folder
+or ``gateway.media_delivery_allow_dirs``; any other path is the sandbox's, and a refusal is reported."""
+
+import argparse
+import json
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+import pytest
+
+from gateway import media_fetch
+from gateway.config import Platform, PlatformConfig
+from gateway.kanban_watchers import GatewayKanbanWatchersMixin
+from gateway.platforms import base
+from gateway.platforms.base import BasePlatformAdapter, SendResult
+from gateway.platforms.event import MessageEvent
+from gateway.run import GatewayRunner
+from gateway.session import SessionSource
+from hermes_cli import send_cmd
+from tests.gateway.test_background_command import _make_runner
+
+SETTING = "gateway.media_delivery_allow_dirs"
+
+
+class _Adapter(BasePlatformAdapter):
+    def __init__(self):
+        super().__init__(PlatformConfig(enabled=True, token="t"), Platform.TELEGRAM)
+        self.sent: list[str] = []
+        self.uploaded: list[str] = []
+
+    async def connect(self, *, is_reconnect=False):
+        return True
+
+    async def disconnect(self):
+        return None
+
+    async def send(self, chat_id, content, reply_to=None, metadata=None):
+        self.sent.append(content)
+        return SendResult(success=True, message_id="m")
+
+    async def send_document(self, chat_id, file_path, **_kw):
+        self.uploaded.append(Path(file_path).read_text())
+        return SendResult(success=True, message_id="d")
+
+    async def get_chat_info(self, chat_id):
+        return {"id": chat_id}
+
+
+@pytest.fixture
+def host(tmp_path, monkeypatch):
+    """A host with one old document, one file in the Hermes document cache and one project folder."""
+    home = tmp_path / "home"
+    hermes_home = home / ".hermes"
+    paths = {"document": home / "Documents" / "notes.txt", "cached": hermes_home / "cache" / "documents" / "made.txt",
+             "project": home / "project" / "report.txt"}
+    for name, path in paths.items():
+        path.parent.mkdir(parents=True)
+        path.write_text(name)
+    for var in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(var, str(home))
+    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+    monkeypatch.setattr(base, "_HERMES_HOME", hermes_home)
+    monkeypatch.setattr(base, "_HERMES_ROOT", hermes_home)
+    monkeypatch.setattr(base, "MEDIA_DELIVERY_SAFE_ROOTS", (paths["cached"].parent,))
+    monkeypatch.setattr(base, "DOCUMENT_CACHE_DIR", paths["cached"].parent)
+    for var in ("TERMINAL_DOCKER_VOLUMES", "TERMINAL_DOCKER_MOUNT_CWD_TO_WORKSPACE", "HERMES_MEDIA_ALLOW_DIRS",
+                "HERMES_MEDIA_DELIVERY_STRICT"):
+        monkeypatch.delenv(var, raising=False)
+    return SimpleNamespace(home=home, **paths)
+
+
+def _event():
+    return MessageEvent(text="hi", source=SessionSource(platform=Platform.TELEGRAM, chat_id="c"))
+
+
+async def _reply(text):
+    adapter = _Adapter()
+    out = await adapter._extract_response_content(text, _event(), "", is_ephemeral_response=False)
+    await adapter._deliver_attachments(_event(), out, {}, anything_sent=True, record_delivery=lambda _: None)
+    return adapter
+
+
+async def _streamed_reply(text):
+    adapter = _Adapter()
+    runner = SimpleNamespace(_thread_metadata_for_source=lambda *_a: {}, _reply_anchor_for_event=lambda _e: None)
+    await GatewayRunner._deliver_media_from_response(runner, text, _event(), adapter)
+    return adapter
+
+
+async def _kanban_artifact(text):
+    adapter = _Adapter()
+    await GatewayKanbanWatchersMixin()._deliver_kanban_artifacts(
+        adapter=adapter, chat_id="c", metadata={}, event_payload={"artifacts": [text.removeprefix("MEDIA:")]}, task=None)
+    return adapter
+
+
+def _assert_refused(adapter, name="notes.txt"):
+    assert adapter.uploaded == []
+    [notice] = adapter.sent
+    assert name in notice and SETTING in notice
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("deliver", [_reply, _streamed_reply, _kanban_artifact])
+@pytest.mark.parametrize("backend", ["docker", "ssh", "modal"])
+async def test_unmounted_host_file_is_refused_and_reported(host, monkeypatch, backend, deliver):
+    monkeypatch.setenv("TERMINAL_ENV", backend)
+    _assert_refused(await deliver(f"MEDIA:{host.document}"))
+    assert (await deliver(f"MEDIA:{host.cached}")).uploaded == ["cached"]
+
+    monkeypatch.setenv("HERMES_MEDIA_ALLOW_DIRS", str(host.document.parent))
+    allowed = await deliver(f"MEDIA:{host.document}")
+    assert (allowed.uploaded, allowed.sent) == (["document"], [])
+
+
+@pytest.mark.asyncio
+async def test_background_reply_reports_a_refused_file(host, monkeypatch):
+    monkeypatch.setenv("TERMINAL_ENV", "docker")
+    agent, adapter, runner = MagicMock(), _Adapter(), _make_runner()
+    agent.run_conversation.return_value = {"final_response": f"Done. MEDIA:{host.document}", "messages": []}
+    monkeypatch.setattr("run_agent.AIAgent", lambda **_kw: agent)
+    monkeypatch.setattr("gateway.run._resolve_runtime_agent_kwargs", lambda **_kw: {"api_key": "test-key"})
+    monkeypatch.setattr("gateway.run._load_gateway_config", dict)
+    runner.adapters[Platform.TELEGRAM] = adapter
+    await runner._run_background_task("write it", _event().source, "bg_test")
+    assert adapter.uploaded == []
+    [notice] = [text for text in adapter.sent if SETTING in text]
+    assert "notes.txt" in notice
+
+
+@pytest.mark.asyncio
+async def test_bare_path_and_unknown_extension_are_reported_too(host, monkeypatch):
+    monkeypatch.setenv("TERMINAL_ENV", "docker")
+    _assert_refused(await _reply(f"Saved to {host.document} for you."))
+    notes = host.document.with_name("notes.weird")
+    notes.write_text("x")
+    _assert_refused(await _reply(f"MEDIA:{notes}"), "notes.weird")
+
+
+@pytest.mark.asyncio
+async def test_local_backend_and_credential_paths_are_unchanged(host, monkeypatch):
+    monkeypatch.setenv("TERMINAL_ENV", "local")
+    assert (await _reply(f"MEDIA:{host.document}")).uploaded == ["document"]
+    # A denied path gets no advice to allow its folder.
+    monkeypatch.setenv("TERMINAL_ENV", "docker")
+    key = host.home / ".ssh" / "key.txt"
+    key.parent.mkdir()
+    key.write_text("x")
+    adapter = await _reply(f"MEDIA:{key}")
+    assert (adapter.uploaded, adapter.sent) == ([], [])
+
+
+@pytest.mark.asyncio
+async def test_strict_mode_does_not_trust_a_fresh_host_file(host, monkeypatch):
+    monkeypatch.setenv("HERMES_MEDIA_DELIVERY_STRICT", "1")
+    monkeypatch.setenv("TERMINAL_ENV", "local")
+    assert (await _reply(f"MEDIA:{host.document}")).uploaded == ["document"]
+    monkeypatch.setenv("TERMINAL_ENV", "docker")
+    _assert_refused(await _reply(f"MEDIA:{host.document}"))
+
+
+@pytest.mark.asyncio
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("persistent", ["true", "false"])
+@pytest.mark.parametrize("mount", ["volume", "cwd"])
+async def test_mounted_folder_is_attachable_by_its_host_path(host, monkeypatch, mount, persistent):
+    monkeypatch.setenv("TERMINAL_ENV", "docker")
+    monkeypatch.setenv("TERMINAL_CONTAINER_PERSISTENT", persistent)
+    if mount == "volume":
+        monkeypatch.setenv("TERMINAL_DOCKER_VOLUMES", json.dumps([f"{host.project.parent}:/data"]))
+        assert (await _reply("MEDIA:/data/report.txt")).uploaded == ["project"]
+    else:
+        monkeypatch.setenv("TERMINAL_DOCKER_MOUNT_CWD_TO_WORKSPACE", "true")
+        monkeypatch.setenv("TERMINAL_CWD", str(host.project.parent))
+    assert (await _reply(f"MEDIA:{host.project}")).uploaded == ["project"]
+    # Docker's mounts say nothing about another backend's filesystem.
+    monkeypatch.setenv("TERMINAL_ENV", "ssh")
+    _assert_refused(await _reply(f"MEDIA:{host.project}"), "report.txt")
+
+
+@pytest.mark.asyncio
+@pytest.mark.platforms("posix")
+async def test_same_path_is_read_from_the_sandbox(host, monkeypatch):
+    class Remote:
+        _remote_home = "/home/agent"
+
+        def fetch_realpath(self, path):
+            return path
+
+        def fetch_file(self, path, dest, *, max_bytes):
+            Path(dest).write_text(f"sandbox copy of {Path(path).name}")
+
+    monkeypatch.setenv("TERMINAL_ENV", "ssh")
+    monkeypatch.setattr(media_fetch, "_active_remote_env", Remote)
+    adapter = await _reply(f"MEDIA:{host.document}")
+    assert (adapter.uploaded, adapter.sent) == (["sandbox copy of notes.txt"], [])
+
+
+def test_hermes_send_attaches_the_file_the_user_names(host, monkeypatch):
+    monkeypatch.setenv("TERMINAL_ENV", "docker")
+    kept = []
+
+    def send_message_tool(args):
+        media, _text = BasePlatformAdapter.extract_media(args["message"])
+        kept.extend(path for path, _voice in BasePlatformAdapter.filter_media_delivery_paths(media))
+        return json.dumps({"success": True})
+
+    monkeypatch.setattr("gateway.outbound.send.send_message_tool", send_message_tool)
+    monkeypatch.setattr(send_cmd, "_load_hermes_env", lambda: None)
+    parser = argparse.ArgumentParser()
+    send_cmd.register_send_subparser(parser.add_subparsers())
+    args = parser.parse_args(["send", "--to", "telegram:1", f"MEDIA:{host.document}"])
+    with pytest.raises(SystemExit) as done:
+        send_cmd.cmd_send(args)
+    assert done.value.code == 0
+    assert kept == [str(host.document.resolve())]
+    assert base.validate_media_delivery_path(str(host.document)) is None  # only inside the command
+
+
+def test_adapter_recheck_keeps_files_hermes_made_itself(host, monkeypatch):
+    """Photon re-checks every upload, including a voice reply or a ``/save`` export in the temp dir."""
+    monkeypatch.setenv("TERMINAL_ENV", "docker")
+    assert BasePlatformAdapter.validate_media_delivery_path(str(host.document)) == str(host.document.resolve())

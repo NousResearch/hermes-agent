@@ -700,6 +700,7 @@ gateway:
       image: "immagine"
     media_delivery_failed: "⚠️ Impossibile recapitare l'allegato {kind}."
     media_delivery_failed_with_name: "⚠️ Impossibile recapitare l'allegato {kind} ({file_name})."
+    attachment_outside_sandbox: "⚠️ Non allegato: {file_names}. L'agente è in esecuzione in una sandbox e il file si trova fuori dalle cartelle da cui può allegare. Per consentire una cartella, aggiungila a gateway.media_delivery_allow_dirs in config.yaml."
     delivery_failed_retry: "⚠️ Invio del messaggio non riuscito dopo diversi tentativi. Riprova — la tua richiesta è stata elaborata ma la risposta non è stata inviata."
     plain_fallback_prefix: "(Formattazione della risposta non riuscita, testo semplice:)\n\n{content}"
     turn_error: "Mi dispiace, si è verificato un errore."

@@ -700,6 +700,7 @@ gateway:
       image: "이미지"
     media_delivery_failed: "⚠️ {kind} 첨부 파일을 전달하지 못했어요."
     media_delivery_failed_with_name: "⚠️ {kind} 첨부 파일({file_name})을 전달하지 못했어요."
+    attachment_outside_sandbox: "⚠️ 첨부하지 않았어요: {file_names}. 에이전트는 샌드박스에서 실행되며, 이 파일은 첨부가 허용된 폴더 밖에 있어요. 폴더를 허용하려면 config.yaml의 gateway.media_delivery_allow_dirs에 추가하세요."
     delivery_failed_retry: "⚠️ 여러 번 시도했지만 메시지 전달에 실패했어요. 요청은 처리됐지만 응답을 보낼 수 없었으니 다시 시도해 주세요."
     plain_fallback_prefix: "(응답 서식 지정에 실패해 일반 텍스트로 표시해요:)\n\n{content}"
     turn_error: "죄송해요, 오류가 발생했어요."

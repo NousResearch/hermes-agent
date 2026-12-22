@@ -700,6 +700,7 @@ gateway:
       image: "圖片"
     media_delivery_failed: "⚠️ 無法傳送{kind}附件。"
     media_delivery_failed_with_name: "⚠️ 無法傳送{kind}附件（{file_name}）。"
+    attachment_outside_sandbox: "⚠️ 未附加：{file_names}。代理在沙盒中執行，而該檔案不在允許附加的資料夾內。若要允許某個資料夾，請將其加入 config.yaml 的 gateway.media_delivery_allow_dirs。"
     delivery_failed_retry: "⚠️ 多次嘗試後訊息仍無法送達。請再試一次 — 你的請求已處理完成，但回應無法送出。"
     plain_fallback_prefix: "（回應格式化失敗，以純文字顯示：）\n\n{content}"
     turn_error: "抱歉，我遇到了錯誤。"

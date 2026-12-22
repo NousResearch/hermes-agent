@@ -700,6 +700,7 @@ gateway:
       image: "imagen"
     media_delivery_failed: "⚠️ No se pudo entregar el adjunto de {kind}."
     media_delivery_failed_with_name: "⚠️ No se pudo entregar el adjunto de {kind} ({file_name})."
+    attachment_outside_sandbox: "⚠️ No adjuntado: {file_names}. El agente se ejecuta en un entorno aislado y el archivo está fuera de las carpetas desde las que puede adjuntar. Para permitir una carpeta, añádela a gateway.media_delivery_allow_dirs en config.yaml."
     delivery_failed_retry: "⚠️ La entrega del mensaje falló tras varios intentos. Inténtalo de nuevo — tu solicitud se procesó, pero la respuesta no se pudo enviar."
     plain_fallback_prefix: "(Falló el formato de la respuesta, texto sin formato:)\n\n{content}"
     turn_error: "Lo siento, ocurrió un error."

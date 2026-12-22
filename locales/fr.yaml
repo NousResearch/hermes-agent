@@ -800,6 +800,7 @@ gateway:
       image: "image"
     media_delivery_failed: "⚠️ Impossible de livrer la pièce jointe ({kind})."
     media_delivery_failed_with_name: "⚠️ Impossible de livrer la pièce jointe ({kind}) ({file_name})."
+    attachment_outside_sandbox: "⚠️ Non joint : {file_names}. L'agent s'exécute dans un bac à sable et ce fichier se trouve hors des dossiers depuis lesquels il peut joindre des fichiers. Pour autoriser un dossier, ajoutez-le à gateway.media_delivery_allow_dirs dans config.yaml."
     delivery_failed_retry: "⚠️ La livraison du message a échoué après plusieurs tentatives. Veuillez réessayer — votre demande a été traitée mais la réponse n'a pas pu être envoyée."
     plain_fallback_prefix: |-
       (Échec du formatage de la réponse, texte brut :)

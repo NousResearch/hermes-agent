@@ -2164,7 +2164,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Extra roots (project/scratch dirs, mounted shares) from which bare file paths may be
         # uploaded; the Hermes cache is always trusted. List of absolute paths or one
         # os.pathsep-separated string; tildes expanded. Bridged to HERMES_MEDIA_ALLOW_DIRS. Honored
-        # in both modes.
+        # in both modes; required for other host folders when terminal.backend is not local.
         "media_delivery_allow_dirs": [],
         # Trust files whose mtime is within trust_recent_files_seconds even outside the cache/
         # allowlist (e.g. `pandoc -o /tmp/report.pdf`); system paths stay blocked. False =

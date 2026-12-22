@@ -1893,8 +1893,8 @@ def _deliver_result(
     _policy_dropped = requested_media - len(media_files)
     policy_drop_errors = [
         f"{_policy_dropped} media attachment(s) dropped by media path "
-        "policy (missing file, denied prefix, or strict-mode miss); "
-        "see gateway.strict / media_delivery_allow_dirs in config.yaml"
+        "policy (missing file, denied prefix, strict-mode miss, or a host file outside the sandboxed terminal); "
+        "see gateway.strict / gateway.media_delivery_allow_dirs in config.yaml"
     ] if _policy_dropped > 0 else []
 
     # Resolve the mirror gate ONCE (default off): successful deliveries are appended to the target

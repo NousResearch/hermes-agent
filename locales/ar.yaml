@@ -700,6 +700,7 @@ gateway:
       image: "صورة"
     media_delivery_failed: "⚠️ تعذّر إرسال المرفق من نوع {kind}."
     media_delivery_failed_with_name: "⚠️ تعذّر إرسال المرفق من نوع {kind} ({file_name})."
+    attachment_outside_sandbox: "⚠️ لم يتم الإرفاق: {file_names}. يعمل الوكيل في بيئة معزولة، وهذا الملف خارج المجلدات التي يمكنه الإرفاق منها. للسماح بمجلد، أضفه إلى gateway.media_delivery_allow_dirs في config.yaml."
     delivery_failed_retry: "⚠️ فشل إرسال الرسالة بعد محاولات متعددة. يُرجى المحاولة مجددًا — تمت معالجة طلبك لكن تعذّر إرسال الرد."
     plain_fallback_prefix: "(فشل تنسيق الرد، نص عادي:)\n\n{content}"
     turn_error: "عذرًا، واجهت خطأ."

@@ -700,6 +700,7 @@ gateway:
       image: "görsel"
     media_delivery_failed: "⚠️ {kind} eki iletilemedi."
     media_delivery_failed_with_name: "⚠️ {kind} eki iletilemedi ({file_name})."
+    attachment_outside_sandbox: "⚠️ Eklenmedi: {file_names}. Aracı bir korumalı alanda çalışıyor ve bu dosya, ek gönderebileceği klasörlerin dışında. Bir klasöre izin vermek için config.yaml içindeki gateway.media_delivery_allow_dirs ayarına ekleyin."
     delivery_failed_retry: "⚠️ Mesaj birkaç denemeye rağmen iletilemedi. Lütfen yeniden deneyin — isteğiniz işlendi ancak yanıt gönderilemedi."
     plain_fallback_prefix: "(Yanıt biçimlendirilemedi, düz metin:)\n\n{content}"
     turn_error: "Üzgünüm, bir hatayla karşılaştım."

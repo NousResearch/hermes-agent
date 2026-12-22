@@ -700,6 +700,7 @@ gateway:
       image: "Bild"
     media_delivery_failed: "⚠️ Der {kind}-Anhang konnte nicht zugestellt werden."
     media_delivery_failed_with_name: "⚠️ Der {kind}-Anhang ({file_name}) konnte nicht zugestellt werden."
+    attachment_outside_sandbox: "⚠️ Nicht angehängt: {file_names}. Der Agent läuft in einer Sandbox, und die Datei liegt außerhalb der Ordner, aus denen er anhängen darf. Um einen Ordner zu erlauben, fügen Sie ihn in config.yaml zu gateway.media_delivery_allow_dirs hinzu."
     delivery_failed_retry: "⚠️ Die Zustellung der Nachricht ist nach mehreren Versuchen fehlgeschlagen. Bitte versuchen Sie es erneut — Ihre Anfrage wurde verarbeitet, aber die Antwort konnte nicht gesendet werden."
     plain_fallback_prefix: "(Formatierung der Antwort fehlgeschlagen, Klartext:)\n\n{content}"
     turn_error: "Entschuldigung, es ist ein Fehler aufgetreten."

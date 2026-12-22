@@ -700,6 +700,7 @@ gateway:
       image: "画像"
     media_delivery_failed: "⚠️ {kind}の添付ファイルを配信できませんでした。"
     media_delivery_failed_with_name: "⚠️ {kind}の添付ファイル ({file_name}) を配信できませんでした。"
+    attachment_outside_sandbox: "⚠️ 添付しませんでした: {file_names}。エージェントはサンドボックスで動作しており、このファイルは添付が許可されたフォルダーの外にあります。フォルダーを許可するには、config.yaml の gateway.media_delivery_allow_dirs に追加してください。"
     delivery_failed_retry: "⚠️ 複数回試みましたがメッセージを配信できませんでした。もう一度お試しください — リクエストは処理されましたが、応答を送信できませんでした。"
     plain_fallback_prefix: "(応答の書式設定に失敗したため、プレーンテキストで表示します:)\n\n{content}"
     turn_error: "申し訳ありません。エラーが発生しました。"

@@ -232,17 +232,38 @@ def _default_docker_workspace_host_roots(
     return roots
 
 
+def _bridge_terminal_env() -> None:
+    """In-process gateways (Desktop, `hermes serve`) may not have bridged terminal.* config into
+    TERMINAL_* env yet; the bridge is idempotent."""
+    with contextlib.suppress(Exception):
+        from tools.terminal_tool import _ensure_terminal_env_bridged
+        _ensure_terminal_env_bridged()
+
+
+def sandbox_host_roots(session_key: str = "", terminal_task_id: str | None = None) -> list[Path] | None:
+    """Host folders the sandboxed terminal has mounted (only Docker mounts any), or None when the
+    terminal runs on this host."""
+    from gateway.platforms.base import _docker_env_active, _resolve_path
+
+    _bridge_terminal_env()
+    tenv, _persistent = _scope()
+    if tenv("TERMINAL_ENV", "").strip().lower() in ("", "local"):
+        return None
+    if not _docker_env_active():
+        return []
+    roots = [host for host, _ in docker_media_mounts(Path("/workspace"), session_key, "", "", terminal_task_id)]
+    if _cwd_mount_enabled() and not _workspace_volume_taken():
+        roots += _mounted_workspace_cwd()  # also bound by a container that is not persistent
+    return [root for host in roots if (root := _resolve_path(host)) is not None]
+
+
 def docker_media_mounts(
     candidate: Path, session_key: str, workspace_key: str, workspace_cwd: str, terminal_task_id: str | None,
 ) -> list[tuple[Path, Path]]:
     """Explicit and inferred host-to-container mounts, in lookup order."""
     from gateway.platforms.base import _cache_dir_container_mounts, _parse_docker_volume_mounts
 
-    # In-process gateways (Desktop, `hermes serve`) may not have bridged terminal.* config into
-    # TERMINAL_* env yet; the bridge is idempotent.
-    with contextlib.suppress(Exception):
-        from tools.terminal_tool import _ensure_terminal_env_bridged
-        _ensure_terminal_env_bridged()
+    _bridge_terminal_env()
     mounts = [*_parse_docker_volume_mounts(), *_cache_dir_container_mounts()]
     mounted = {c.as_posix() for _, c in mounts}
     # Synthetic /workspace mounts: in-turn MEDIA uses the terminal's own workspace.

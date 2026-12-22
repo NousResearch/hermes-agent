@@ -700,6 +700,7 @@ gateway:
       image: "íomhá"
     media_delivery_failed: "⚠️ Níorbh fhéidir an ceangaltán {kind} a sheachadadh."
     media_delivery_failed_with_name: "⚠️ Níorbh fhéidir an ceangaltán {kind} a sheachadadh ({file_name})."
+    attachment_outside_sandbox: "⚠️ Gan cheangal: {file_names}. Tá an gníomhaire ag rith i mbosca gainimh, agus tá an comhad seo lasmuigh de na fillteáin ar féidir leis ceangal astu. Chun fillteán a cheadú, cuir le gateway.media_delivery_allow_dirs in config.yaml é."
     delivery_failed_retry: "⚠️ Theip ar sheachadadh na teachtaireachta tar éis roinnt iarrachtaí. Bain triail eile as le do thoil — próiseáladh d'iarratas ach níorbh fhéidir an freagra a sheoladh."
     plain_fallback_prefix: "(Theip ar fhormáidiú an fhreagra, gnáth-théacs:)\n\n{content}"
     turn_error: "Ár leithscéal, tháinig earráid orm."

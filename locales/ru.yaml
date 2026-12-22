@@ -700,6 +700,7 @@ gateway:
       image: "изображение"
     media_delivery_failed: "⚠️ Не удалось доставить вложение ({kind})."
     media_delivery_failed_with_name: "⚠️ Не удалось доставить вложение ({kind}: {file_name})."
+    attachment_outside_sandbox: "⚠️ Не прикреплено: {file_names}. Агент работает в песочнице, а файл находится вне папок, из которых он может прикреплять файлы. Чтобы разрешить папку, добавьте её в gateway.media_delivery_allow_dirs в config.yaml."
     delivery_failed_retry: "⚠️ Не удалось доставить сообщение после нескольких попыток. Попробуйте ещё раз — ваш запрос был обработан, но ответ отправить не удалось."
     plain_fallback_prefix: "(Форматирование ответа не удалось, обычный текст:)\n\n{content}"
     turn_error: "Извините, произошла ошибка."

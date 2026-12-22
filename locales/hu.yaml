@@ -710,6 +710,7 @@ gateway:
       image: "kép"
     media_delivery_failed: "⚠️ Nem sikerült kézbesíteni a mellékletet ({kind})."
     media_delivery_failed_with_name: "⚠️ Nem sikerült kézbesíteni a mellékletet ({kind}: {file_name})."
+    attachment_outside_sandbox: "⚠️ Nem lett csatolva: {file_names}. Az ügynök homokozóban fut, és a fájl kívül esik azokon a mappákon, amelyekből csatolhat. Egy mappa engedélyezéséhez add hozzá a config.yaml gateway.media_delivery_allow_dirs beállításához."
     delivery_failed_retry: "⚠️ Az üzenet kézbesítése több próbálkozás után sem sikerült. Próbáld újra — a kérésed feldolgoztam, de a választ nem tudtam elküldeni."
     plain_fallback_prefix: "(A válasz formázása nem sikerült, egyszerű szöveg:)\n\n{content}"
     turn_error: "Sajnálom, hibába ütköztem."

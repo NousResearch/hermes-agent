@@ -123,11 +123,21 @@ def perform_api_call(
             defer_logical_completion=True,
         )
 
-    from hermes_cli.middleware import provider_identity, run_llm_execution_middleware
+    from hermes_cli.middleware import (
+        LLM_EXECUTION_MIDDLEWARE, provider_identity, run_llm_execution_middleware,
+    )
 
-    provider_id, provider_id_source = provider_identity(
-        agent.provider, base_url=agent.base_url, model=agent.model,
-        requested=getattr(agent, "requested_provider", ""))
+    provider_id, provider_id_source = "", ""
+    try:
+        from hermes_cli.plugins import has_middleware
+
+        if has_middleware(LLM_EXECUTION_MIDDLEWARE):
+            provider_id, provider_id_source = provider_identity(
+                agent.provider, base_url=agent.base_url, model=agent.model,
+                requested=getattr(agent, "requested_provider", ""))
+    except Exception:
+        logger.warning("LLM execution middleware provider identity failed; continuing without it",
+                       exc_info=True)
 
     # The ``_model_request_active`` bracket is taken under the redirect lock when one exists,
     # so redirect() can't observe a half-toggled flag.

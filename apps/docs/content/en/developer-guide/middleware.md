@@ -46,10 +46,15 @@ Every middleware callback receives:
   `tool_call_id` when applicable.
 - `provider_id` and `provider_id_source` on LLM middleware (`llm_request` /
   `llm_execution`): the resolved provider identity. `provider` is the config
-  spelling (`nous`, `custom`, `custom:<name>`); `provider_id` is the built-in
-  provider id after `custom:` alias resolution (or the named custom provider),
-  and `provider_id_source` says which: `builtin`, `alias` or `custom`. Key
-  per-provider state on `provider_id` — e.g. a rung table — never on `provider`.
+  spelling (`nous`, `custom`, `custom:<name>`), while `provider_id` is the
+  canonical identity: a built-in provider id for built-in routes; the
+  `custom:<key>` namespace for configured `providers:` / `custom_providers:`
+  endpoints (kept even when the key collides with a built-in name or alias);
+  the built-in id for an unconfigured `custom:<builtin>` alias or an
+  endpoint-resolved built-in; or bare `custom` when nothing identifies the
+  endpoint. `provider_id_source` says which: `builtin`, `alias` or `custom`.
+  Key per-provider state on `provider_id` — e.g. a rung table — never on
+  `provider`.
 
 Supported middleware kinds:
 

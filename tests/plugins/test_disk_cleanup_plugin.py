@@ -798,6 +798,9 @@ def test_pre_call_snapshot_never_looks_up_a_network_share(monkeypatch):
         pi._on_pre_tool_call(tool_name="write_file", args={"path": path}, tool_call_id=path)
     pi._on_pre_tool_call(tool_name="terminal", args={"command": "touch //files.example/team/test_x.py"}, tool_call_id="t")
     assert checked == ["C:\\work\\test_x.py"]
+    checked.clear()
+    pi._on_pre_tool_call(tool_name="write_file", args={"path": "\\\\?\\C:\\work\\test_x.py"}, tool_call_id="long")
+    assert checked == ["\\\\?\\C:\\work\\test_x.py"]  # the extended-length spelling of a local path
     monkeypatch.setattr(pi, "get_hermes_home", lambda: PureWindowsPath("//FILES.example/team/hermes"))
     pi._on_pre_tool_call(tool_name="write_file", args={"path": "//files.example/team/hermes/test_x.py"}, tool_call_id="home")
     assert checked[1:] == ["\\\\files.example\\team\\hermes\\test_x.py"]  # a Hermes home kept on a share

@@ -16,6 +16,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Dict, FrozenSet, List, Optional, Set, Tuple
 
+from agent.file_safety import names_network_share
 from hermes_constants import get_hermes_home, named_profile_home, named_profile_is_live
 
 from . import disk_cleanup as dg
@@ -71,7 +72,7 @@ _PRE_CALL_TTL_S = 3600.0  # a call whose post hook never fires (blocked) must no
 def _trackable(path: Path) -> bool:
     """Judged as text: only files in this host's Hermes home and temp folders are ever tracked, and looking
     up a ``\\\\server\\share`` path (Windows) contacts that server, even when the call runs in a sandbox."""
-    return not path.drive.startswith("\\\\") or path.drive.lower() == get_hermes_home().drive.lower()
+    return not names_network_share(str(path)) or path.drive.lower() == get_hermes_home().drive.lower()
 
 
 def _owner(task_id: str, session_id: str) -> str:

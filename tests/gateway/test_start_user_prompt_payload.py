@@ -147,3 +147,75 @@ def test_start_user_prompt_payload_projects_expanded_skill_invocations(tmp_path,
         "user_submission_id": "sub-work",
         "user_text": "/work fix it",
     }
+
+
+def test_start_user_prompt_payload_defers_native_messages_enriched_after_admission():
+    voice_row = {
+        "request_id": "tg-msg-42",
+        "payload": {
+            "native_text_v1": {
+                "event": {
+                    "text": "",
+                    "message_type": "voice",
+                    "media_types": ["audio/ogg"],
+                },
+                "media": [{"path": "/tmp/voice_42.ogg"}],
+            }
+        },
+    }
+    reply_row = {
+        "request_id": "tg-msg-43",
+        "payload": {
+            "native_text_v1": {
+                "event": {
+                    "text": "Yes, please",
+                    "reply_to_message_id": "10",
+                    "reply_to_text": "Can you check the deploy logs?",
+                }
+            }
+        },
+    }
+    group_row = {
+        "request_id": "tg-msg-44",
+        "payload": {
+            "native_text_v1": {
+                "event": {
+                    "text": "Deploy now",
+                    "source": {"chat_type": "group", "user_name": "Alice"},
+                }
+            }
+        },
+    }
+    assert start_user_prompt_payload(voice_row) == {
+        "user_submission_id": "tg-msg-42",
+        "user_prompt_deferred": True,
+    }
+    assert start_user_prompt_payload(reply_row) == {
+        "user_submission_id": "tg-msg-43",
+        "user_prompt_deferred": True,
+    }
+    assert start_user_prompt_payload(group_row) == {
+        "user_submission_id": "tg-msg-44",
+        "user_prompt_deferred": True,
+    }
+
+
+def test_tui_synthesized_followup_and_notification_turns_pass_human_prompt_false(monkeypatch):
+    from tui_gateway import server
+
+    captured: list[tuple[str, bool]] = []
+
+    def fake_submit(rid, sid, session, text, **kwargs):
+        captured.append((str(text), kwargs.get("human_prompt", True)))
+        return True
+
+    monkeypatch.setattr(server, "_emit", lambda *_a, **_kw: None)
+    monkeypatch.setattr(server, "_run_prompt_submit", fake_submit)
+
+    server._dispatch_followup_turn("r1", "s1", {"_notif_turn_claim": object()}, "[Continuing toward your standing goal]", "goal")
+    server._notif_submit("r2", "s1", {"_notif_turn_claim": object()}, "[Kanban batch]", "kanban")
+
+    assert captured == [
+        ("[Continuing toward your standing goal]", False),
+        ("[Kanban batch]", False),
+    ]

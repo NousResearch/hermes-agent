@@ -500,7 +500,7 @@ def _dispatch_followup_turn(rid, sid: str, session: dict, prompt: Any, what: str
     claim = session.get("_notif_turn_claim")
     try:
         _emit("message.start", sid)
-        _run_prompt_submit(rid, sid, session, prompt)
+        _run_prompt_submit(rid, sid, session, prompt, human_prompt=False)
         if on_done is not None:
             on_done()
     except Exception as exc:
@@ -1321,8 +1321,8 @@ def _run_prompt_submit(
     display_metadata: dict | None = None, image_paths: list[str] | None = None,
     queued_prompt_generation: int | None = None,
     terminal_callback: Callable[[dict[str, Any]], None] | None = None,
-    turn_author: dict | None = None, report_ownership_refusal: bool = True, goal_reply: Any = None) -> bool:
-    # Every dispatch binds the session's own row (session_key, real source) before the turn writes:
+    turn_author: dict | None = None, report_ownership_refusal: bool = True, goal_reply: Any = None,
+    human_prompt: bool = True) -> bool:
     # the synthesized turns that enter here directly (crash auto-continue, queued-prompt drain,
     # wake-ups) bypass prompt.submit's persist, and a row-less turn is otherwise materialized by
     # the token-accounting guard as an anonymous session (#111999).
@@ -1363,9 +1363,12 @@ def _run_prompt_submit(
     session[SESSION_KEY] = segments = TurnSegments()
     if not muted:
         from gateway.session_display import tui_start_user_prompt_payload
-        start_fields = tui_start_user_prompt_payload(text, images, display_kind, display_metadata)
+        start_fields = (
+            tui_start_user_prompt_payload(text, images, display_kind, display_metadata)
+            if human_prompt
+            else {}
+        )
         _emit("message.start", sid, start_fields or None)
-
     def run_body():
         # RPC-dispatcher ContextVars do not follow onto this thread: rebind the transport
         # before any tool can commission a child (delegate_task captures it as authority).

@@ -170,6 +170,31 @@ def _media_refs_from_payload(payload: dict) -> list[str]:
     return refs
 
 
+def _native_event_needs_post_admission_enrichment(event: dict) -> bool:
+    """True when ``_prepare_inbound_message_text`` rewrites a native messaging event after
+    admission (voice transcription, reply quotes, shared-group sender labels, channel context).
+    Deferring lets Desktop hydrate the canonical stored row at turn settle instead of pinning
+    un-enriched text onto its stored row id."""
+    if event.get('reply_to_text') and event.get('reply_to_message_id'):
+        return True
+    if event.get('channel_context'):
+        return True
+    if event.get('message_type') in ('voice', 'audio', 'video'):
+        return True
+    media_types = event.get('media_types')
+    if isinstance(media_types, list) and any(
+        isinstance(mt, str) and (mt.startswith('audio/') or mt.startswith('video/'))
+        for mt in media_types
+    ):
+        return True
+    source = event.get('source')
+    if isinstance(source, dict):
+        chat_type = str(source.get('chat_type') or '').strip().lower()
+        if chat_type and chat_type not in ('dm', 'direct', 'private'):
+            return True
+    return False
+
+
 def start_user_prompt_payload(row: dict) -> dict:
     """Public human-prompt fields for ``message.start`` so peer viewers (e.g. Desktop watching a
     session while Mobile sends into it) render the user's message and attachments live without
@@ -199,6 +224,9 @@ def start_user_prompt_payload(row: dict) -> dict:
     text = payload.get('text')
     if text is None:
         native_event = (payload.get('native_text_v1') or {}).get('event')
+        if isinstance(native_event, dict) and _native_event_needs_post_admission_enrichment(native_event):
+            out['user_prompt_deferred'] = True
+            return out
         text = native_event.get('text', '') if isinstance(native_event, dict) else ''
     text = text if isinstance(text, str) else ''
     projected = describe_skill_invocation(text, separator=' ')

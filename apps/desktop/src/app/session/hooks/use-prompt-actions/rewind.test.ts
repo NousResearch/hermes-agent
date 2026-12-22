@@ -870,18 +870,27 @@ describe('optimistic rewind/reload turn-clock seeding (#86795)', () => {
     ...extra
   })
 
-  it('applyRewindOptimistic arms busy with a fresh turn clock', () => {
+  it('applyRewindOptimistic arms busy with a fresh turn clock and clears the user-stop label', () => {
     const before = Date.now()
-    const next = applyRewindOptimistic(seeded({ turnLive: true, turnStartedAt: before - 60_000 }), 0)
+    const next = applyRewindOptimistic(
+      seeded({ turnLive: true, turnStartedAt: before - 60_000, interruptedByUser: true }),
+      0
+    )
 
     expect(next.busy).toBe(true)
     expect(next.awaitingResponse).toBe(true)
     expect(next.turnLive).toBe(false)
+    expect(next.interrupted).toBe(false)
+    expect(next.interruptedByUser).toBe(false)
     expect(next.turnStartedAt).toBeGreaterThanOrEqual(before)
   })
 
-  it('applyReloadOptimistic arms busy with a fresh turn clock', () => {
-    const state = seeded({ turnLive: true, turnStartedAt: Date.now() - 60_000 })
+  it('applyReloadOptimistic arms busy with a fresh turn clock and clears the user-stop label', () => {
+    const state = seeded({
+      turnLive: true,
+      turnStartedAt: Date.now() - 60_000,
+      interruptedByUser: true
+    })
     const plan = planReload(state.messages, null)
     const before = Date.now()
 
@@ -890,6 +899,8 @@ describe('optimistic rewind/reload turn-clock seeding (#86795)', () => {
     const next = applyReloadOptimistic(state, plan!)
 
     expect(next.busy).toBe(true)
+    expect(next.interrupted).toBe(false)
+    expect(next.interruptedByUser).toBe(false)
     expect(next.turnLive).toBe(false)
     expect(next.turnStartedAt).toBeGreaterThanOrEqual(before)
   })

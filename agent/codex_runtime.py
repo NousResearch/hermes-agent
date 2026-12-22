@@ -751,27 +751,32 @@ def _redact_projected_assistant_row(message: dict[str, Any]) -> None:
     redact_reasoning_fields(message)
 
 
-def _persist_projected_messages(agent, turn, messages: list[dict[str, Any]]) -> bool:
-    """Splice the projected messages into ``messages`` and flush them to the session DB; True when the
-    rows are durable in the session DB (the codex thread binding may then be published).
+def _persist_projected_messages(agent, turn, messages: list[dict[str, Any]], *, closing_text: Any = None) -> bool:
+    """Splice the projected messages into ``messages``, close an interrupted tail, and flush them
+    to the session DB; True when the rows are durable in the session DB (the codex thread binding
+    may then be published).
 
     Bypasses conversation_loop's per-step _persist_session(); the flush dedups via _DB_PERSISTED_MARKER so
     only the new codex rows are written. The agent stays the sole persister (agent_persisted=True): a
     gateway re-write would re-INSERT the user turn."""
-    if not turn.projected_messages:
-        return False
-    from agent.message_metadata import append_message
-    projected_messages = turn.projected_messages
-    # Turn-start persistence owns the accepted input. Codex's leading user item
-    # only echoes its coerced wire text; later/nonmatching events remain real.
-    submitted_user_text = getattr(turn, "submitted_user_text", None)
-    first = projected_messages[0]
-    if (submitted_user_text is not None and first.get("role") == "user"
-            and first.get("content") == submitted_user_text):
-        projected_messages = projected_messages[1:]
-    for projected_message in projected_messages:
-        _redact_projected_assistant_row(projected_message)
-        append_message(messages, projected_message)
+    projected_messages = list(turn.projected_messages or [])
+    if projected_messages:
+        from agent.message_metadata import append_message
+        # Turn-start persistence owns the accepted input. Codex's leading user item
+        # only echoes its coerced wire text; later/nonmatching events remain real.
+        submitted_user_text = getattr(turn, "submitted_user_text", None)
+        first = projected_messages[0]
+        if (submitted_user_text is not None and first.get("role") == "user"
+                and first.get("content") == submitted_user_text):
+            projected_messages = projected_messages[1:]
+        for projected_message in projected_messages:
+            _redact_projected_assistant_row(projected_message)
+            append_message(messages, projected_message)
+    if closing_text is not None:
+        # The surfaced stop line (reasoned system stop, or a real partial on a user stop) must
+        # be the durable closing assistant row, not only what the gateway delivers (ADR-002).
+        from agent.message_sanitization import close_interrupted_turn_tail
+        close_interrupted_turn_tail(messages, closing_text)
     if getattr(agent, "_session_db", None) is None:
         return False
     flush_ok = False
@@ -873,9 +878,21 @@ def run_codex_app_server_turn(agent, *, user_message: str, original_user_message
         logger.warning("codex app-server session retired (turn error: %s)", turn.error)
         _close_codex_session(agent)
     reply = _transform_codex_reply(agent, turn, turn_id)
+    closing_text = None
+    if turn.interrupted:
+        from agent.interrupt_control import interrupted_result_text
+        reply["final_response"] = interrupted_result_text(
+            reply.get("final_response") or "",
+            attribution.get("turn_exit_reason"),
+            attribution.get("tool_interrupt_reason"),
+            interrupt_message=interrupt[1],
+        )
+        closing_text = reply["final_response"]
     # The binding is published only once the transcript it belongs to is durable, and never for a
     # retired thread (the next agent would only resume into the same wedge).
-    if _persist_projected_messages(agent, turn, messages) and not getattr(turn, "should_retire", False):
+    if _persist_projected_messages(
+        agent, turn, messages, closing_text=closing_text,
+    ) and not getattr(turn, "should_retire", False):
         _store_codex_thread_id(agent, turn.thread_id)
     usage_result = _finish_codex_turn(
         agent, turn, messages, original_user_message=original_user_message, should_review_memory=should_review_memory,

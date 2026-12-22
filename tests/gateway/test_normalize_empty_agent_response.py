@@ -209,3 +209,25 @@ class TestInterruptedTurnReason:
         assert _normalize_empty_agent_response(result, "", history_len=5) == (
             "Operation interrupted: the turn stopped before a reason was recorded."
         )
+
+    def test_system_interrupted_stale_retry_copy_gets_reason(self):
+        stale = "Operation interrupted: retrying API call after error (retry 1/3)."
+        result = self._system(final_response=stale, error=stale)
+        response = _normalize_empty_agent_response(result, stale, history_len=5)
+        assert response == self._SYSTEM_LINE
+        assert "retrying API call" not in response
+
+    def test_system_interrupted_partial_prose_gets_reason(self):
+        partial = "Here is the partial answer before the stop."
+        result = self._system(final_response=partial, error=None)
+        response = _normalize_empty_agent_response(result, partial, history_len=5)
+        assert response == self._SYSTEM_LINE
+
+    def test_user_stop_during_retry_backoff_stays_silent(self):
+        stale = "Operation interrupted during retry (connection reset, attempt 1/3)."
+        result = {
+            "interrupted": True, "final_response": stale, "error": stale,
+            "api_calls": 2, "turn_exit_reason": "interrupted_by_user",
+            "tool_interrupt_reason": "explicit stop requested",
+        }
+        assert _normalize_empty_agent_response(result, stale, history_len=5) == ""

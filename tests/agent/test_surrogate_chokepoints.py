@@ -77,7 +77,7 @@ def test_finalize_turn_scrubs_lone_surrogate_from_final_response(monkeypatch):
     assert "answer " in final and " here" in final
 
 
-def test_finalize_turn_leaves_non_string_final_response_alone(monkeypatch):
+def test_finalize_turn_replaces_non_string_final_response_on_interrupt(monkeypatch):
     monkeypatch.setattr("hermes_cli.plugins.invoke_hook", lambda *_a, **_kw: [])
     agent = FakeAgent()
     result = finalize_turn(

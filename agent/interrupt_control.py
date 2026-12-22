@@ -34,6 +34,10 @@ INTERRUPT_USER_PREFIX = "Operation interrupted:"
 # prefix. Callers that hold only a result dict read this same owner.
 INTERRUPT_WAITING_FOR_MODEL_STEM = "Operation interrupted: waiting for model response"
 INTERRUPT_WAITING_FOR_MODEL_PREFIX = f"{INTERRUPT_WAITING_FOR_MODEL_STEM} ("
+# Synthetic interrupt-site copy (retry/backoff/overflow/recovery pauses). It is runtime
+# metadata, never a real partial answer, and must not hide the recorded cause or leak on a
+# deliberate user Stop. Keep in one place so every surface classifies the same strings.
+INTERRUPT_SITE_PREFIXES = (INTERRUPT_USER_PREFIX, "Operation interrupted during ")
 # One stable fallback for every surface when no cause was recorded. Never a session
 # id or a log path: those belong to the logs, not the transcript.
 INTERRUPT_UNKNOWN_REASON_TEXT = "the turn stopped before a reason was recorded"
@@ -168,13 +172,42 @@ def is_bare_interrupt_text(text) -> bool:
     return stripped in {BARE_INTERRUPT_PLACEHOLDER, "Operation interrupted", "Operation interrupted…"}
 
 
-def is_interrupt_status_text(text) -> bool:
-    """True for runtime interrupt status lines (bare placeholder, wait sentinel, or
-    ``Operation interrupted: …`` copy) — metadata for surfaces with their own stop state."""
+def is_synthetic_interrupt_text(text) -> bool:
+    """True for synthetic interrupt status/site copy (bare placeholder, wait sentinel, or any
+    ``Operation interrupted: …`` / ``Operation interrupted during …`` line) — never a real reply."""
     if not isinstance(text, str) or not text.strip():
         return False
     stripped = text.strip()
-    return is_bare_interrupt_text(stripped) or stripped.startswith(INTERRUPT_USER_PREFIX)
+    return is_bare_interrupt_text(stripped) or stripped.startswith(INTERRUPT_SITE_PREFIXES)
+
+
+def _is_reasoned_interrupt_text(text) -> bool:
+    """True for a reasoned stop line this owner produces (``system stop (...)``, an API-call
+    reason, the canonical unknown, plain user-stop copy, or a humanized exit phrase) — as
+    opposed to stale synthetic site copy or a real prose reply."""
+    if not isinstance(text, str) or not text.strip():
+        return False
+    stripped = text.strip()
+    if not stripped.startswith(INTERRUPT_USER_PREFIX + " "):
+        return False
+    body = stripped[len(INTERRUPT_USER_PREFIX):].strip()
+    if body.endswith("."):
+        body = body[:-1].strip()
+    if body.startswith(("system stop (", "interrupted during API call")):
+        return True
+    allowed = {
+        INTERRUPT_UNKNOWN_REASON_TEXT,
+        *USER_REASON_COPY.values(),
+        *(phrase for _code, phrase in _EXIT_REASON_USER_PHRASES),
+    }
+    return all(segment.strip() in allowed for segment in body.split("; "))
+
+
+def is_interrupt_status_text(text) -> bool:
+    """True for runtime interrupt status lines (bare placeholder, wait sentinel, or a
+    synthetic ``Operation interrupted: …`` / ``Operation interrupted during …`` site line) —
+    metadata for surfaces with their own stop state."""
+    return is_synthetic_interrupt_text(text)
 
 
 def humanize_reason_code(reason) -> Optional[str]:
@@ -241,7 +274,9 @@ def format_interrupt_user_text(
     """Always return a user-visible interrupt line with a reason (never bare placeholder/sentinel).
 
     Preference order:
-    1. Existing reasoned ``final_response`` (``Operation interrupted: …`` or non-bare prose)
+    1. An existing real ``final_response`` when there is no conflicting system attribution
+       (system attribution always wins over stale site copy and partial prose so the cause
+       is never hidden; a user attribution drops synthetic site copy but keeps real prose)
     2. Trusted ``tool_reason`` from ``interrupt()`` (user reasons become plain copy)
     3. Humanized ``turn_exit_reason``
     4. Note that a follow-up message was queued (without echoing the full user text)
@@ -250,7 +285,20 @@ def format_interrupt_user_text(
     if isinstance(final_response, str):
         existing = final_response.strip()
         if existing and not is_bare_interrupt_text(existing):
-            return existing
+            has_attribution = bool(
+                str(tool_reason or "").strip() or str(turn_exit_reason or "").strip()
+            )
+            system_attributed = has_attribution and not is_user_interrupt(
+                tool_reason, turn_exit_reason
+            )
+            if system_attributed:
+                # With no authoritative tool reason an already-reasoned stop line is preserved
+                # (e.g. a shaped response from an earlier boundary); any stale site copy or
+                # partial prose is replaced from the exit attribution (ADR-001).
+                if not str(tool_reason or "").strip() and _is_reasoned_interrupt_text(existing):
+                    return existing
+            elif not has_attribution or not is_synthetic_interrupt_text(existing):
+                return existing
 
     parts = _interrupt_reason_parts(tool_reason, turn_exit_reason, interrupt_message)
     # De-dupe while preserving order
@@ -295,16 +343,6 @@ def _interrupt_reason_parts(tool_reason, turn_exit_reason, interrupt_message) ->
     return parts
 
 
-def ensure_interrupt_final_response(agent, final_response, turn_exit_reason=None):
-    """Fill bare/empty/sentinel interrupt ``final_response`` from agent interrupt state + exit reason."""
-    return format_interrupt_user_text(
-        final_response=final_response,
-        turn_exit_reason=turn_exit_reason,
-        tool_reason=getattr(agent, "_tool_interrupt_reason", None),
-        interrupt_message=getattr(agent, "_interrupt_message", None),
-    )
-
-
 def ensure_interrupt_result_text(result: Any, *, final_response=None) -> str:
     """Reasoned user-visible interrupt line for a result dict (the result-only boundary helper)."""
     data = result if isinstance(result, dict) else {}
@@ -324,7 +362,9 @@ def abort_turn_exit_reason(agent) -> tuple[str, Any]:
         return f"interrupted_by_system({issuer})", tool_reason
     if tool_reason in USER_INTERRUPT_REASONS:
         return "interrupted_by_user", tool_reason
-    return "interrupted_by_system(unrecorded)", tool_reason
+    # No producer and no user reason recorded: leave the exit reason unknown so the shared
+    # canonical fallback line is rendered, never an invented ``system stop (unrecorded)``.
+    return "unknown", tool_reason
 
 
 def is_user_interrupt(tool_reason, turn_exit_reason) -> bool:
@@ -348,12 +388,26 @@ def is_user_interrupt_result(result: Any) -> bool:
     )
 
 
+def interrupted_response_needs_normalization(result: Any, response: Any) -> bool:
+    """True when an interrupted result's reply must go through the shared stop-line owner.
+
+    System/unknown stops always normalize (so stale site copy and partial prose never hide the
+    cause); user stops normalize only bare/synthetic site copy (a real partial reply stays)."""
+    if not (isinstance(result, dict) and result.get("interrupted")):
+        return False
+    return (
+        not is_user_interrupt_result(result)
+        or is_bare_interrupt_text(response)
+        or is_synthetic_interrupt_text(response)
+    )
+
+
 def _plain_user_stop_text(text) -> str:
     """User-stop text: keep a real partial reply, drop synthetic interrupt copy."""
     if not isinstance(text, str) or not text.strip():
         return ""
     stripped = text.strip()
-    if is_bare_interrupt_text(stripped) or stripped.startswith(INTERRUPT_USER_PREFIX):
+    if is_synthetic_interrupt_text(stripped):
         return ""
     return stripped
 

@@ -19,6 +19,7 @@ import threading
 import time
 from agent.i18n import t
 from agent.interrupt_control import queued_followup_stop_notice
+from gateway.run_turn_replies import deliver_queued_followup_first_response, _unexpected_silence_reply
 from agent.session_activity import format_iteration_progress
 from agent.turn_failure_copy import FAILED_TURN_DISPLAY_KIND, FAILED_TURN_NOTICE, PARTIAL_FAILED_TURN_NOTICE
 from contextlib import nullcontext, suppress
@@ -84,9 +85,6 @@ def _tool_call_logger() -> logging.Logger:
             tool_logger.propagate = False
             tool_logger.addHandler(handler)
     return tool_logger
-
-
-from gateway.run_turn_replies import _unexpected_silence_reply
 
 
 # Setup/prefix rows rather than conversation: the agent rebuilds its own system prompt, and a
@@ -1575,14 +1573,9 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             return turn_ctx.result_holder[0] or {"final_response": response, "messages": history}
 
         # User steers have a queued reply; system stops surface their reason before the follow-up.
-        if not result.get("interrupted"):
-            # Register bubble cleanup before first-response delivery pops/awaits its callback.
-            register_bubble_cleanup(response, turn_ctx)
-            await self._run_agent_deliver_first_response(turn_ctx, adapter, response, result, stream_task)
-        elif _interrupt_text := queued_followup_stop_notice(response, result):
-            _delivery = {**response, "final_response": _interrupt_text} if isinstance(response, dict) else _interrupt_text
-            register_bubble_cleanup(_delivery, turn_ctx)
-            await self._run_agent_deliver_first_response(turn_ctx, adapter, _delivery, result, stream_task)
+        await deliver_queued_followup_first_response(
+            self, turn_ctx, adapter, response, result, stream_task, register_bubble_cleanup,
+        )
         if finish_without_recursion(self, session_id, session_key, source, pending_event, pending):
             return result
 

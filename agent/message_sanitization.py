@@ -294,8 +294,9 @@ def close_interrupted_tool_sequence(messages: list, final_response: Any = None, 
     alternation violation strict providers (Gemini, Claude) answer by hallucinating a
     continuation. Mutates in place; True if a closing turn was appended.
 
-    Only the placeholder closes silently: with no real text (or just the bare interrupt
-    placeholder) the row is hidden from the user — ``api_content`` carries the LLM-visible
+    A runtime interrupt status line closes silently: with no real text, the bare interrupt
+    placeholder, the wait-for-model sentinel, or a synthetic ``Operation interrupted: …`` site
+    line, the row is hidden from the user — ``api_content`` carries the LLM-visible
     text (substituted at API-build time by ``substitute_api_content``), ``content=""`` +
     ``display_kind="hidden"`` keep it out of rendered transcripts, matching the
     ``_INTERRUPTED_PLACEHOLDER`` shape in ``turn_api_call.py``. A caller-supplied banner

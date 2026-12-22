@@ -40,8 +40,10 @@ from agent.conversation_compression import (
 from gateway.run_status_filter import EMPTY_LADDER_STATUS_PATTERN, _status_template_to_regex, hidden_outside_dm, is_terminal_failure_status
 import gateway.profile_scope_prefetch as _prefetch
 from agent.conversation_compression_archive import MERGED_DURABLE_ROWS, RETIRED_DURABLE_ROWS, UNNAMED_DURABLE_ROWS
-from agent.conversation_loop import INTERRUPT_WAITING_FOR_MODEL_PREFIX
-from agent.interrupt_control import ensure_interrupt_result_text, is_bare_interrupt_text, is_user_interrupt_result
+from agent.interrupt_control import (
+    ensure_interrupt_result_text, interrupted_response_needs_normalization,
+    is_bare_interrupt_text, is_synthetic_interrupt_text, is_user_interrupt_result,
+)
 from agent.interrupt_compat import request_hard_interrupt
 from agent.message_metadata import ABSORBED_MESSAGE_UIDS, MERGED_TURN_PREFIX, MESSAGE_UID, copy_identity_fields, is_compaction_scaffolding, replay_metadata_fields
 from agent.turn_context import compression_made_progress
@@ -699,11 +701,10 @@ def _sanitize_gateway_final_response(platform: Any, text: str) -> str:
     if _eos_start >= 0:
         text = text[:_eos_start].rstrip()
 
-    # Cancellation metadata, not prose; ACP/TUI already suppress this sentinel, chat surfaces should too.
-    # See #7921.
-    if str(text).strip().startswith(INTERRUPT_WAITING_FOR_MODEL_PREFIX):
+    # Cancellation metadata, not prose; ACP/TUI already suppress this sentinel, chat surfaces
+    # should too. A reasoned system-stop line is reply text and stays (#7921).
+    if is_bare_interrupt_text(text):
         return ""
-
     redacted = _redact_gateway_user_facing_secrets(str(text))
     if _looks_like_gateway_provider_error(redacted):
         return _gateway_provider_error_reply(redacted)
@@ -2831,13 +2832,9 @@ def _normalize_empty_agent_response(
     A failed context-overflow turn whose ``final_response`` is only the raw provider envelope
     (``HTTP 400: {...}``) is rewritten too: returned unchanged, chat sanitizers turn it into a
     generic provider-failed reply and the user never sees /compact. Curated agent text survives.
-    Interrupted turns: user stops/steers stay silent (queued follow-ups are delivered by the
-    recursive drain, #84207), while system stops surface the shared reasoned stop line and never
-    leak the bare placeholder or wait-for-model sentinel.
     """
     is_overflow = is_context_overflow_failure_result(agent_result, history_len)
-    reasonless_interrupted = agent_result.get("interrupted") and is_bare_interrupt_text(response)
-    if response and not (is_overflow and _looks_like_gateway_provider_error(response)) and not reasonless_interrupted:
+    if response and not (is_overflow and _looks_like_gateway_provider_error(response)) and not interrupted_response_needs_normalization(agent_result, response):
         return response
     if agent_result.get("failed"):
         # ``error`` can be an EXPLICIT None (bypasses dict.get default) -> would render "failed: None".
@@ -2861,7 +2858,7 @@ def _normalize_empty_agent_response(
         if api_calls == 0:
             return t("gateway.errors.interrupted_before_start")
         if is_user_interrupt_result(agent_result):
-            return "" if is_bare_interrupt_text(response) else response
+            return "" if is_synthetic_interrupt_text(response) else response
         return ensure_interrupt_result_text(agent_result, final_response=response)
     if api_calls > 0:
         # Hidden-reasoning-only retry exhaustion: the loop's sentinel text ("Codex response remained

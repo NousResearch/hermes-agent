@@ -703,7 +703,8 @@ def _confirm_restore(stash_ref: str, input_fn) -> bool:
     print("  Review the result afterward if Hermes behaves unexpectedly.")
     print(f"Restore local changes now? {prompt_suffix}")
     if remote_prompt:
-        response = input_fn(f"Restore local changes now? {prompt_suffix}", "n")
+        # Messengers autocapitalize ("Yes"); normalize like the local branch does.
+        response = (input_fn(f"Restore local changes now? {prompt_suffix}", "n") or "").strip().lower()
     else:
         try:
             response = input().strip().lower()

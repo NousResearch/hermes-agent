@@ -429,6 +429,15 @@ def test_gateway_restore_prompt_defaults_to_keep_stash(tmp_path, capsys):
 
 
 
+@pytest.mark.parametrize("answer", ["Yes", "YES", "Y", " yes "])
+def test_gateway_restore_prompt_accepts_capitalized_yes(answer):
+    """Messengers autocapitalize; a remote "Yes" must restore, like the local prompt."""
+    from hermes_cli.update_cmd_stash import _confirm_restore
+
+    assert _confirm_restore("stash@{0}", lambda prompt, default: answer) is True
+
+
+
 def test_prune_orphan_rescue_refs_with_real_git_unpins_objects(tmp_path):
     """End-to-end with real git: an orphan rescue ref pins a snapshot's
     objects against gc; pruning the ref (age-expired) makes them collectable.

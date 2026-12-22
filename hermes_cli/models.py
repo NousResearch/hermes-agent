@@ -671,12 +671,10 @@ def fetch_openrouter_models(
     if not force_refresh and model_catalog._backing_off("openrouter", _OPENROUTER_CATALOG_URL):
         return previous or fallback
     live = _fetch_live_catalog_index(_OPENROUTER_CATALOG_URL, timeout, _urlopen_model_catalog_request)
-    model_catalog._note_fetch_result("openrouter", _OPENROUTER_CATALOG_URL, live is not None)
     if live is None:
+        model_catalog._note_fetch_result("openrouter", _OPENROUTER_CATALOG_URL, False)
         return previous or fallback
     live_items, live_by_id = live
-
-    # Free warm-up for the reasoning-capability cache: same payload the caps fetch would pull.
     global _openrouter_reasoning_caps_cache
     seeded = _seed_reasoning_caps(_OPENROUTER_CATALOG_URL, live_items)
     if _openrouter_reasoning_caps_cache is None and seeded is not None:
@@ -695,6 +693,7 @@ def fetch_openrouter_models(
             desc = "free" if _openrouter_model_is_free(live_item.get("pricing")) else ""
         curated.append((preferred_id, desc))
 
+    model_catalog._note_fetch_result("openrouter", _OPENROUTER_CATALOG_URL, bool(curated))
     if not curated:
         return previous or fallback
     if not curated[0][1]:

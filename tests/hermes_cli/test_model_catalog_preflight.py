@@ -217,14 +217,15 @@ def test_openrouter_reuses_a_bundled_list_until_a_manifest_is_available(catalog,
     assert catalog["openrouter_hits"] == 2
 
 
-def test_a_pre_upgrade_openrouter_list_is_fetched_once_per_profile_while_openrouter_is_down(catalog, tmp_path):
+@pytest.mark.parametrize("available", [None, "", "b"])
+def test_a_pre_upgrade_list_backs_off_per_profile_without_usable_live_rows(catalog, tmp_path, available):
     from hermes_cli import model_catalog, models
     from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 
     other = tmp_path / "profiles" / "B"
     other.mkdir(parents=True)
     (other / "config.yaml").write_text((tmp_path / "config.yaml").read_text(encoding="utf-8"), encoding="utf-8")
-    catalog["openrouter_down"] = True
+    catalog.update(openrouter_down=available is None, available=available)
 
     def three_reads(home) -> tuple[list[list[str]], int]:
         token = set_hermes_home_override(home)

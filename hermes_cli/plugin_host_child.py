@@ -81,19 +81,19 @@ class RemoteRegistration:
 class RemoteFacade:
     """``ctx.state`` / ``ctx.llm`` / ...: every method call runs on the Hermes-side facade."""
 
-    def __init__(self, runtime: HostRuntime, plugin_key: str, name: str):
-        self._runtime, self._plugin_key, self._name = runtime, plugin_key, name
+    def __init__(self, runtime: HostRuntime, plugin_key: str, load: Optional[int], name: str):
+        self._runtime, self._plugin_key, self._load, self._name = runtime, plugin_key, load, name
         self._methods: dict[str, bool] = {}  # method name -> is a coroutine function in Hermes
 
     def __getattr__(self, attr: str) -> Any:
         if attr.startswith("_"):
             raise AttributeError(attr)
         if attr not in self._methods:
-            value = self._runtime.facade_call(self._plugin_key, self._name, attr, _probe=True)
+            value = self._runtime.facade_call(self._plugin_key, self._load, self._name, attr, _probe=True)
             if not (isinstance(value, dict) and value.get("__method__")):
                 return value  # a plain attribute (``ctx.state.data_dir``): read fresh every time
             self._methods[attr] = bool(value.get("async"))
-        call = functools.partial(self._runtime.facade_call, self._plugin_key, self._name, attr)
+        call = functools.partial(self._runtime.facade_call, self._plugin_key, self._load, self._name, attr)
         if not self._methods[attr]:
             return call
 
@@ -135,10 +135,15 @@ class RemotePluginContext:
                                self.manifest.name, name, HOST_SKIPPED_CTX_METHODS[name])
             return skipped
         if name in HOST_REMOTE_FACADES:
-            return self._facades.setdefault(name, RemoteFacade(self._runtime, self._plugin_key, name))
+            return self._facades.setdefault(name, RemoteFacade(self._runtime, self._plugin_key, self._load, name))
         if name not in self._methods:
             raise AttributeError(f"'PluginContext' object has no attribute {name!r}")
         return functools.partial(self._runtime.ctx_call, self._plugin_key, self._load, name)
+
+    @property
+    def _load_abandoned(self) -> bool:
+        """This load was unloaded or replaced while its ``register()`` was still running."""
+        return self._runtime.loads.get(self._plugin_key) != self._load
 
     def on_unload(self, callback: Callable[[], Any]) -> None:
         if not callable(callback):
@@ -238,7 +243,7 @@ class HostRuntime:
         self._profile_lock = threading.Lock()
         self._profile_readers: dict[int, Callable[[str], str | None]] = {}
         self._profile_facts: dict[int, dict[str, Callable[..., Any]]] = {}
-        self.instance_modules: dict[str, Any] = {}
+        self.instance_modules: dict[str, tuple[str, Any]] = {}  # directory -> (its files' fingerprint, module)
         self.stopped = threading.Event()
         self.loop = asyncio.new_event_loop()
         threading.Thread(target=self.loop.run_forever, name="plugin-host-loop", daemon=True).start()
@@ -312,9 +317,9 @@ class HostRuntime:
         return self._send_call("ctx", plugin_key, {"load": load, "method": method, "args": args, "kwargs": kwargs},
                                allow_objects=method in HOST_OBJECT_BASES)
 
-    def facade_call(self, plugin_key: str, facade: str, method: str, *args: Any, _probe: bool = False,
-                    **kwargs: Any) -> Any:
-        payload = {"facade": facade, "method": method, "probe": _probe, "args": args, "kwargs": kwargs}
+    def facade_call(self, plugin_key: str, load: Optional[int], facade: str, method: str, /, *args: Any,
+                    _probe: bool = False, **kwargs: Any) -> Any:
+        payload = {"load": load, "facade": facade, "method": method, "probe": _probe, "args": args, "kwargs": kwargs}
         if facade != "media" or _probe:
             return self._send_call("facade", plugin_key, payload, allow_objects=False)
         from hermes_cli.plugin_media import PluginMedia
@@ -446,10 +451,14 @@ class HostRuntime:
         subclass of ``base``. Other registrations reach Hermes only when it bound a ctx for them."""
         plugin_key = str(params["plugin_key"])
         # Hermes asks for a fresh instance many times (agent cache, doctor, dashboard); like the
-        # in-process loader, the module body runs once per host and only the instance is new.
-        module = self.instance_modules.get(str(params["path"]))
-        if module is None:
-            module = self.instance_modules[str(params["path"])] = _import_plugin(params)
+        # in-process loader, the module body runs once per version and only the instance is new.
+        from providers.plugin_reload import tree_fingerprint
+        path = str(params["path"])
+        revision = tree_fingerprint(Path(path))
+        loaded, module = self.instance_modules.get(path, ("", None))
+        if module is None or loaded != revision:
+            module = _import_plugin(params)
+            self.instance_modules[path] = revision, module
         self.modules[plugin_key] = module.__name__
         self.loads[plugin_key] = params.get("load")
         base = _import_base(str(params["base"]))
@@ -693,6 +702,9 @@ class HostRuntime:
             from hermes_cli.plugins_loader import release_package
 
             release_package(module_name)
+            for path, (_, module) in list(self.instance_modules.items()):
+                if module.__name__ == module_name:
+                    self.instance_modules.pop(path, None)
         return {"errors": errors}
 
     def op_shutdown(self, _params: dict[str, Any]) -> None:

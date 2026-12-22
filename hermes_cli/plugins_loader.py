@@ -183,6 +183,29 @@ class _PackageSource(importlib.machinery.SourceFileLoader):
         return self.source_to_code(self.get_data(path), path)
 
 
+class _PackageFinder(importlib.machinery.FileFinder):
+    """Finds a plugin's submodules, at any depth, with the loader that ignores timestamp-based bytecode."""
+
+    def __init__(self, path: str) -> None:
+        super().__init__(
+            path,
+            (importlib.machinery.ExtensionFileLoader, importlib.machinery.EXTENSION_SUFFIXES),
+            (_PackageSource, importlib.machinery.SOURCE_SUFFIXES),
+            (importlib.machinery.SourcelessFileLoader, importlib.machinery.BYTECODE_SUFFIXES),
+        )
+
+    @classmethod
+    def install(cls, path: str) -> None:
+        """Serve imports from *path*; a new finder also forgets the previous release's directory listing."""
+        sys.path_importer_cache[path] = cls(path)
+
+    def find_spec(self, fullname: str, target: types.ModuleType | None = None) -> importlib.machinery.ModuleSpec | None:
+        spec = super().find_spec(fullname, target)
+        for path in (spec.submodule_search_locations or ()) if spec is not None else ():
+            self.install(path)
+        return spec
+
+
 def release_package(module_name: str) -> None:
     """Keep declarative packages importable between activations, including lazy relative imports."""
     package = sys.modules.get(module_name)
@@ -220,6 +243,7 @@ def load_package(plugin_dir: Path, module_name: str) -> types.ModuleType:
     if spec is None:
         raise ImportError(f"Cannot create module spec for {init_file}")
     module = importlib.util.module_from_spec(spec)
+    _PackageFinder.install(str(plugin_dir))
     sys.modules[module_name] = module
     try:
         loader.exec_module(module)

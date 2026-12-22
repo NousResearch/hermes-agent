@@ -402,32 +402,34 @@ def _park_after_the_head_returns(monkeypatch, seam):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("via", ["if_busy_interrupt", "stop"])
+@pytest.mark.parametrize("via", ["if_busy_interrupt", "stop", "if_busy_steer"])
 @pytest.mark.parametrize("seam", ["settlement", "marker_handover"])
 async def test_a_stop_for_a_head_that_already_returned_spares_it_but_not_its_children(
         tmp_path, monkeypatch, seam, via):
     """A head whose execution returned (its result stored, only settlement left) has nothing to stop:
     an if_busy=interrupt then answers 'queued' and POST /stop reports the run as it is, neither
     interrupts the finished agent or marks its answered run stopping. A background review or plugin
-    fork it registered can outlive the turn, so the Stop still reaches that child."""
+    fork it registered can outlive the turn, so the Stop still reaches that child. An if_busy=steer
+    then reaches no agent either: the run is answered 'queued' and runs as its own turn."""
     from gateway.platforms import api_server_run_busy
 
     env = await _busy_session(tmp_path, monkeypatch)
     child = Agent()
     env.agent._active_children = [child]
-    real_interrupt = api_server_run_busy._interrupt
     returned, proceed = _park_after_the_head_returns(monkeypatch, seam)
 
-    async def interrupt_once_returned(adapter, auth, ref, row, head, launch):
-        env.release.set()
-        await asyncio.wait_for(returned.wait(), 10)
-        return await real_interrupt(adapter, auth, ref, row, head, launch)
+    def once_returned(action):
+        async def act(adapter, auth, ref, row, head, launch):
+            env.release.set()
+            await asyncio.wait_for(returned.wait(), 10)
+            return await action(adapter, auth, ref, row, head, launch)
+        return act
 
     monkeypatch.setattr(api_server_run_busy, "_BUSY_ACTIONS", {
-        **api_server_run_busy._BUSY_ACTIONS, "interrupt": interrupt_once_returned})
+        name: once_returned(action) for name, action in api_server_run_busy._BUSY_ACTIONS.items()})
     try:
-        if via == "if_busy_interrupt":
-            status, run = await _post(env, "interrupt", "replacement after return")
+        if via.startswith("if_busy_"):
+            status, run = await _post(env, via.removeprefix("if_busy_"), "replacement after return")
             assert (status, run["delivery"]) == (202, "queued")
         else:
             env.release.set()
@@ -435,11 +437,13 @@ async def test_a_stop_for_a_head_that_already_returned_spares_it_but_not_its_chi
             stop = await env.client.post(f"/v1/runs/{env.head_id}/stop", headers=_AUTH_HEADERS)
             assert stop.status == 200, await stop.text()
             assert (await stop.json())["status"] == "running"
-        assert (env.agent._interrupt_requested, child._interrupt_requested) == (False, True)
+        stopped = via != "if_busy_steer"
+        assert (env.agent._interrupt_requested, child._interrupt_requested) == (False, stopped)
+        assert env.agent._pending_steer is None
         assert env.head_id not in env.adapter._stopping_run_ids
         proceed.set()
         assert (await _status(env, env.head_id, {"completed", "cancelled"}))["status"] == "completed"
-        if via == "if_busy_interrupt":
+        if via != "stop":
             assert (await _status(env, run["run_id"], {"completed"}))["output"] == "ACK_replacement after return"
     finally:
         proceed.set()

@@ -288,10 +288,12 @@ class AliasScope:
 
 def alias_scope(manifests: Iterable[PluginManifest], *lists: Any) -> AliasScope:
     """Judge the aliases *manifests* declare against every name of every plugin: the winners among them plus the
-    bundled plugins the general sweep leaves out. Empty, with nothing read, when no manifest declares an alias or
-    *lists* (``plugins.enabled`` and ``plugins.disabled``) hold no entry."""
+    bundled plugins the general sweep leaves out. Empty, with nothing read, when no entry of *lists*
+    (``plugins.enabled`` and ``plugins.disabled``) is a declared alias: bundled plugins declare some, and a start
+    whose lists hold none of them must not pay for the comparison. Pass ``True`` for a list read later."""
     manifests = list(manifests)
-    if not any(lists) or not any(manifest.aliases.names for manifest in manifests):
+    declared = frozenset(alias for manifest in manifests for alias in manifest.aliases.names)
+    if not declared or not any(entries is True or plugin_listed(declared, entries) for entries in lists):
         return AliasScope()
     winners = resolve_manifest_winners(manifests)
     others = [tree for tree in bundled_own_discovery_trees() if tree.key not in winners]

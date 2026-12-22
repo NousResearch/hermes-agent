@@ -5,6 +5,7 @@ Real manifests in a temp home and a temp bundled dir, read through the real disc
 
 from __future__ import annotations
 
+import argparse
 import itertools
 import json
 import logging
@@ -13,7 +14,7 @@ from pathlib import Path
 import hermes_yaml as yaml
 import pytest
 
-from hermes_cli import plugins_cmd, plugins_discovery
+from hermes_cli import plugin_identity, plugins_cmd, plugins_discovery
 from hermes_cli.config import load_config, save_config
 from hermes_cli.plugin_identity import installed_trees
 from hermes_cli.plugins import PluginManager
@@ -102,7 +103,52 @@ def _notices(home: Path, enabled=(), disabled=()) -> list[str]:
     return alias_entry_notices(winners, alias_scope(winners.values(), enabled, disabled), disabled, enabled)
 
 
+def _count_reads(monkeypatch) -> list[Path]:
+    """Every tree whose names are read from now on."""
+    read, real = [], plugin_identity._manifest_names
+    monkeypatch.setattr(plugin_identity, "_manifest_names", lambda tree: read.append(tree) or real(tree))
+    return read
+
+
 # ── The loader ────────────────────────────────────────────────────────────────────────────────
+
+
+def test_a_start_pays_for_old_names_only_when_a_list_holds_one(home, tmp_path, monkeypatch):
+    _plugin(tmp_path / "bundled", "image_gen/fal", "fal-image", "fal", kind="backend")
+    provider = _plugin(tmp_path / "bundled", "model-providers/acme", "acme", kind="model-provider")
+    read = _count_reads(monkeypatch)
+    assert _gates(home, enabled=["other"], disabled=["fal-image"]) == {"image_gen/fal": "disabled"}
+    assert read == []
+    assert _gates(home, enabled=["other"], disabled=["fal"]) == {"image_gen/fal": "disabled"}
+    assert read == [provider.parent, provider]  # the loader has the manifest of the other one
+
+
+def test_the_bundled_plugins_outside_the_general_sweep_are_the_same_read_alone_or_with_the_others(home, tmp_path):
+    for rel in ("flat", "memory/m", "model-providers/acme", "web/exa", "computer_use"):
+        _plugin(tmp_path / "bundled", rel, f"name-{Path(rel).name}", "old")
+    alone = plugin_identity.bundled_own_discovery_trees()
+    assert {tree.key for tree in alone} == {"memory/m", "model-providers/acme", "name-computer_use"}
+    with plugin_identity.one_bundled_walk():
+        assert plugin_identity.bundled_own_discovery_trees() == alone
+
+
+@pytest.mark.parametrize("which", ["enabled", "disabled"])
+def test_the_list_command_shows_the_status_the_loader_gives_an_old_name(home, tmp_path, capsys, monkeypatch, which):
+    _plugin(home / "plugins", "a", "a", "old")
+    _plugin(home / "plugins", "b", "b")
+    _plugin(tmp_path / "bundled", "image_gen/fal", "fal-image", "fal", kind="backend")
+    monkeypatch.setattr("hermes_cli.plugins_cmd_catalog.resolved_removed_entries", list)
+
+    def listed() -> dict[str, str]:
+        plugins_cmd.cmd_list(argparse.Namespace(json=True))
+        return {row["name"]: row["status"] for row in json.loads(capsys.readouterr().out)}
+
+    _lists(home, **{which: ["old", "fal"]})
+    assert listed() == {"a": which, "b": "not enabled", "fal-image": which}
+    read = _count_reads(monkeypatch)
+    _lists(home, **{which: ["b"]})
+    assert listed() == {"a": "not enabled", "b": which, "fal-image": "enabled"}
+    assert tmp_path / "bundled" / "image_gen" not in read  # no walk of the bundled plugins
 
 
 @pytest.mark.parametrize("isolation", ["in_process", pytest.param("host", marks=pytest.mark.platforms("posix"))])

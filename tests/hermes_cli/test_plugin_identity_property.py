@@ -268,7 +268,7 @@ def _loader_names(home: Path) -> dict[Path, tuple[frozenset, frozenset]]:
     from hermes_cli.plugin_identity import keyed_identity, list_names
     from hermes_cli.plugins_discovery import alias_scope, collect_directory_manifests, resolve_manifest_winners
     winners = resolve_manifest_winners(collect_directory_manifests(home))
-    scope = alias_scope(winners.values(), ["any"])
+    scope = alias_scope(winners.values(), True)
     names = {Path(str(m.path)): list_names(keyed_identity(key, m.name, frozenset(winners)), scope.of(key))
              for key, m in winners.items() if m.source == "user"}
     return {tree: (n.allow, n.deny) for tree, n in names.items()}

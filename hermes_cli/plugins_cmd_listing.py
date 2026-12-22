@@ -13,8 +13,8 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from hermes_cli.plugin_identity import declared_aliases
-from hermes_cli.plugin_naming import PluginAliases
+from hermes_cli.plugin_identity import declared_aliases, one_bundled_walk
+from hermes_cli.plugin_naming import NO_ALIASES, PluginAliases
 
 
 def _pc():
@@ -37,8 +37,11 @@ def _filter_plugin_entries(entries: list, args: Any, enabled: set, disabled: set
 def _entry_status(entry: tuple, enabled: set, disabled: set, active: set, entries: list) -> str:
     """``_plugin_status`` for one row of *entries*, everything ``_discover_all_plugins`` found."""
     name, _version, _description, source, dir_path, key = entry
+    # Judging an alias reads every plugin's names: only for a row whose alias one of the lists holds.
+    listed = dir_path and not (enabled | disabled).isdisjoint(declared_aliases(Path(dir_path)).names)
     return _pc()._plugin_status(name, enabled, disabled, key, source=source, dir_path=dir_path, active=active,
-                                keys={row[5] for row in entries}, aliases=_pc()._alias_use(dir_path, entries))
+                                keys={row[5] for row in entries},
+                                aliases=_pc()._alias_use(dir_path, entries) if listed else NO_ALIASES)
 
 
 _STATUS_MARKUP = {"disabled": "[red]disabled[/red]", "enabled": "[green]enabled[/green]",
@@ -77,6 +80,7 @@ def _json_value(value: Any, active: set[int] | None = None) -> Any:
     return value if value is None or isinstance(value, (str, int, float)) else str(value)
 
 
+@one_bundled_walk()
 def cmd_list(args: Any | None = None) -> None:
     """List all plugins (bundled + user) with enabled/disabled state."""
     console = _pc()._console()

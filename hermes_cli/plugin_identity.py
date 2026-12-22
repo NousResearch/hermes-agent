@@ -101,7 +101,9 @@ def list_names(own: frozenset[str], aliases: AliasUse = NO_ALIASES) -> ListNames
 def _dashboard_name(tree: Path) -> str:
     """The name *tree*'s ``dashboard/manifest.json`` gives it (default: its dir), ``""`` without a readable one."""
     try:
-        data = json.loads((tree / "dashboard" / "manifest.json").read_text(encoding="utf-8-sig"))
+        # Hardly any plugin has the file and every alias comparison asks all of them: no Path objects for a miss.
+        with open(os.path.join(tree, "dashboard", "manifest.json"), encoding="utf-8-sig") as file:
+            data = json.load(file)
     except (OSError, ValueError):
         return ""
     name = data.get("name", tree.name) if isinstance(data, dict) else ""
@@ -203,10 +205,11 @@ class _Tree(NamedTuple):
 
 
 def _walk(path: Path, prefix: str = "", depth: int = 0, *, skip_names: frozenset = frozenset(),
-          unreadable: Optional[list] = None) -> Iterator[_Tree]:
+          only_names: Optional[frozenset] = None, unreadable: Optional[list] = None) -> Iterator[_Tree]:
     """Every plugin tree in discovery's order and nesting (``plugins_discovery.scan_directory``:
-    a manifest-less dir at the top recurses once as a category). A folder discovery cannot read is skipped as
-    discovery skips it, and noted in *unreadable*: only a reader that selects it may refuse
+    a manifest-less dir at the top recurses once as a category). *skip_names* and *only_names* pick among the top
+    dirs. A folder discovery cannot read is skipped as discovery skips it, and noted in *unreadable*: only a reader
+    that selects it may refuse
     (``pm.workspace.selected_plugin_dir``). Raises ``ValueError`` when *path* itself cannot be listed."""
     try:
         children = sorted(path.iterdir())
@@ -219,7 +222,8 @@ def _walk(path: Path, prefix: str = "", depth: int = 0, *, skip_names: frozenset
             return
         raise ValueError(f"could not inspect plugin directory: {path}") from exc
     for child in children:
-        if is_skipped_plugin_dir(child.name) or (depth == 0 and child.name in skip_names):
+        if is_skipped_plugin_dir(child.name) or (depth == 0 and (
+                child.name in skip_names or (only_names is not None and child.name not in only_names))):
             continue
         try:
             if not stat.S_ISDIR(child.stat().st_mode):
@@ -300,8 +304,14 @@ def _all_bundled_trees() -> list[_Tree]:
 
 
 def bundled_own_discovery_trees() -> list[_Tree]:
-    """The bundled plugins the general sweep leaves out (:data:`BUNDLED_OWN_DISCOVERY`)."""
+    """The bundled plugins the general sweep leaves out (:data:`BUNDLED_OWN_DISCOVERY`). The loader asks at every
+    start and has the manifests of the others, so those are not read again here."""
     root = bundled_plugins_dir()
+    if _BUNDLED_WALK.get() is None:
+        try:
+            return list(_walk(root, only_names=BUNDLED_OWN_DISCOVERY))
+        except ValueError:
+            return []
     return [tree for tree in _all_bundled_trees() if tree.path.relative_to(root).parts[0] in BUNDLED_OWN_DISCOVERY]
 
 

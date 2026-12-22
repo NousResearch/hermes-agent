@@ -185,7 +185,8 @@ class GatewayKanbanWatchersMixin:
 
         from gateway.platforms.base import BasePlatformAdapter
         dropped: list[dict] = []
-        candidates = BasePlatformAdapter.filter_local_delivery_paths(candidates, dropped=dropped)
+        candidates = BasePlatformAdapter.filter_local_delivery_paths(
+            candidates, dropped=dropped, card_workspace=getattr(task, "workspace_path", None) or "")
         await report_refused_attachments(adapter, chat_id, dropped, metadata)
         if not candidates:
             return

@@ -3,6 +3,7 @@ or ``gateway.media_delivery_allow_dirs``; any other path is the sandbox's, and a
 
 import argparse
 import json
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -18,8 +19,10 @@ from gateway.platforms.event import MessageEvent
 from gateway.run import GatewayRunner
 from gateway.session import SessionSource
 from hermes_cli import send_cmd
+from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 from tests.gateway.test_background_command import _make_runner
 from tools import tts_tool
+from tools.browser_use_cli import _workspace_dir
 from tools.registry import registry
 
 SETTING = "gateway.media_delivery_allow_dirs"
@@ -72,6 +75,15 @@ def host(tmp_path, monkeypatch):
     return SimpleNamespace(home=home, **paths)
 
 
+@contextmanager
+def _active_home(home):
+    token = set_hermes_home_override(str(home))
+    try:
+        yield
+    finally:
+        reset_hermes_home_override(token)
+
+
 def _event():
     return MessageEvent(text="hi", source=SessionSource(platform=Platform.TELEGRAM, chat_id="c"))
 
@@ -90,10 +102,10 @@ async def _streamed_reply(text):
     return adapter
 
 
-async def _kanban_artifact(text):
+async def _kanban_artifact(text, task=None):
     adapter = _Adapter()
     await GatewayKanbanWatchersMixin()._deliver_kanban_artifacts(
-        adapter=adapter, chat_id="c", metadata={}, event_payload={"artifacts": [text.removeprefix("MEDIA:")]}, task=None)
+        adapter=adapter, chat_id="c", metadata={}, event_payload={"artifacts": [text.removeprefix("MEDIA:")]}, task=task)
     return adapter
 
 
@@ -139,6 +151,64 @@ async def test_refused_bare_path_is_reported_and_unlisted_extension_stays_in_the
     notes.write_text("x")
     out = await _Adapter()._extract_response_content(f"MEDIA:{notes}", _event(), "", is_ephemeral_response=False)
     assert (out.media_files, out.local_files) == ([], []) and str(notes) in out.text_content
+
+
+@pytest.mark.asyncio
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("backend", ["docker", "ssh"])
+@pytest.mark.parametrize("profile", ["", "profiles/work"])
+async def test_browser_exec_workspace_file_is_attached(host, monkeypatch, backend, profile):
+    """``browser_exec`` runs on this host and tells the model to save files in this folder."""
+    monkeypatch.setenv("TERMINAL_ENV", backend)
+    monkeypatch.delenv("BH_AGENT_WORKSPACE", raising=False)
+    with _active_home(host.home / ".hermes" / profile):
+        saved = Path(_workspace_dir("t1")) / "page.txt"
+    saved.write_text("page")
+    assert (await _reply(f"MEDIA:{saved}")).uploaded == ["page"]
+    (link := saved.with_name("link.txt")).symlink_to(host.document)
+    _assert_refused(await _reply(f"MEDIA:{link}"), "link.txt")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("persistent", ["true", "false"])
+async def test_kanban_card_workspace_mounted_in_the_worker_is_attachable(host, monkeypatch, persistent):
+    monkeypatch.setenv("TERMINAL_ENV", "docker")
+    monkeypatch.setenv("TERMINAL_CONTAINER_PERSISTENT", persistent)
+    monkeypatch.setenv("TERMINAL_CWD", str(host.home / "Documents"))  # the gateway's own cwd, not the card's
+    card = SimpleNamespace(result=None, workspace_path=str(host.project.parent))
+    _assert_refused(await _kanban_artifact(str(host.project), card), "report.txt")
+    monkeypatch.setenv("TERMINAL_DOCKER_MOUNT_CWD_TO_WORKSPACE", "true")
+    assert (await _kanban_artifact(str(host.project), card)).uploaded == ["project"]
+    (host.home / "other.txt").write_text("other")
+    _assert_refused(await _kanban_artifact(str(host.home / "other.txt"), card), "other.txt")
+    # The terminal never mounts a home folder, so a card that names one shares nothing.
+    card.workspace_path = str(host.home)
+    _assert_refused(await _kanban_artifact(str(host.home / "other.txt"), card), "other.txt")
+
+
+@pytest.mark.asyncio
+async def test_skill_asset_is_attached_from_docker(host, monkeypatch):
+    monkeypatch.setenv("TERMINAL_ENV", "docker")
+    external = host.home / "team-skills"
+    for folder in (host.home / ".hermes" / "skills", external):
+        asset = folder / "brand" / "assets" / "logo.txt"
+        asset.parent.mkdir(parents=True)
+        asset.write_text(folder.name)
+    (host.home / ".hermes" / "config.yaml").write_text(json.dumps({"skills": {"external_dirs": [str(external)]}}))
+    assert (await _reply("MEDIA:~/.hermes/skills/brand/assets/logo.txt")).uploaded == ["skills"]
+    assert (await _reply(f"MEDIA:{external}/brand/assets/logo.txt")).uploaded == ["team-skills"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("legacy", base._LEGACY_CACHE_DIRS)
+async def test_legacy_cache_folder_of_another_profile_is_attachable(host, monkeypatch, legacy):
+    monkeypatch.setenv("TERMINAL_ENV", "ssh")
+    folder = host.home / ".hermes" / "profiles" / "work" / legacy
+    folder.mkdir(parents=True)
+    (folder / "made.txt").write_text(legacy)
+    with _active_home(folder.parent):
+        assert legacy != "audio_cache" or Path(tts_tool._default_output_dir()) == folder
+        assert (await _reply(f"MEDIA:{folder}/made.txt")).uploaded == [legacy]
 
 
 @pytest.mark.asyncio

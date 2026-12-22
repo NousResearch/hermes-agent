@@ -64,8 +64,11 @@ sandbox, so a reply can attach a file on the Hermes computer only from:
 
 - the Hermes media caches (`~/.hermes/cache/images`, `audio`, `videos`,
   `documents`, `screenshots`, `generated`) and kanban attachments
-- a folder mounted into the Docker sandbox (`terminal.docker_volumes`, or the
-  workspace)
+- the `browser_exec` workspace, because the browser tool runs on the Hermes
+  computer
+- a folder mounted into the Docker sandbox: `terminal.docker_volumes`, your skill
+  folders, and the workspace (for a kanban card, the card's own workspace) when
+  `terminal.docker_mount_cwd_to_workspace` is on
 - a folder listed in `gateway.media_delivery_allow_dirs`
 
 Any other path is looked up in the sandbox. A file that is refused is named in a

@@ -143,21 +143,23 @@ def in_allowed_root(resolved: Path) -> bool:
     return any(root is not None and base._path_is_within(resolved, root) for root in roots)
 
 
-def host_only_attachment(resolved: Path, session_key: str = "", terminal_task_id: Optional[str] = None) -> bool:
-    """True when the terminal works on another filesystem and *resolved* is in no folder mounted there:
-    the agent cannot have made or read that file, so its reply may not attach it either."""
+def host_only_attachment(resolved: Path, session_key: str = "", terminal_task_id: Optional[str] = None,
+                         card_workspace: str = "") -> bool:
+    """True when the terminal works on another filesystem and *resolved* is in no folder shared with the
+    agent: it cannot have made or read that file, so its reply may not attach it either."""
     from gateway.platforms.base import _path_is_within
     from gateway.platforms.docker_media_paths import sandbox_host_roots
-    if _host_named.get() or (roots := sandbox_host_roots(session_key, terminal_task_id)) is None:
+    if _host_named.get() or (roots := sandbox_host_roots(session_key, terminal_task_id, card_workspace)) is None:
         return False
     return not any(_path_is_within(resolved, root) for root in roots)
 
 
-def refusal_reason(raw: str) -> str:
+def refusal_reason(raw: str, card_workspace: str = "") -> str:
     """Why *raw*, an existing host file, was not attached."""
     from gateway.platforms.base import _path_under_denied_prefix, _resolve_path
     resolved = _resolve_path(Path(raw), strict=True, expand=True)
-    sandboxed = resolved is not None and not _path_under_denied_prefix(resolved) and host_only_attachment(resolved)
+    sandboxed = (resolved is not None and not _path_under_denied_prefix(resolved)
+                 and host_only_attachment(resolved, card_workspace=card_workspace))
     return OUTSIDE_SANDBOX if sandboxed else "denied by the delivery policy"
 
 

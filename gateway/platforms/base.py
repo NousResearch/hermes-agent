@@ -751,10 +751,10 @@ MEDIA_DELIVERY_STRICT_ENV = "HERMES_MEDIA_DELIVERY_STRICT"
 # Canonical cache subdirs of deliverable artifacts; also enumerates per-profile cache roots.
 _MEDIA_DELIVERY_CACHE_SUBDIRS = (
     "images", "audio", "videos", "documents", "screenshots", GENERATED_SUBDIR)
+_LEGACY_CACHE_DIRS = ("image_cache", "audio_cache", "video_cache", "document_cache", "browser_screenshots")
 MEDIA_DELIVERY_SAFE_ROOTS = (
     IMAGE_CACHE_DIR, AUDIO_CACHE_DIR, VIDEO_CACHE_DIR, DOCUMENT_CACHE_DIR, SCREENSHOT_CACHE_DIR,
-    *(_HERMES_HOME / d for d in (
-        "image_cache", "audio_cache", "video_cache", "document_cache", "browser_screenshots")),
+    *(_HERMES_HOME / d for d in _LEGACY_CACHE_DIRS),
     # Canonical cache layout, alongside the legacy *_cache dirs (installs may have both).
     *(_HERMES_HOME / "cache" / d for d in _MEDIA_DELIVERY_CACHE_SUBDIRS))
 
@@ -792,12 +792,12 @@ _ROOT_CREDENTIAL_PATHS = (
 
 
 def _profile_cache_roots() -> list[Path]:
-    """Per-profile cache roots ``<root>/profiles/<name>/cache/{images,...}`` and every home's connector
-    downloads dir (the static safe roots cover only the launch HERMES_HOME). Enumerated at check
-    time so profiles created after startup count, and allowlisted BEFORE the ``/root`` denylist,
-    which otherwise wins when HERMES_HOME is symlinked under a denied prefix (#31733).
-    """
-    return [*(p / "cache" / subdir for p in _profile_dirs() for subdir in _MEDIA_DELIVERY_CACHE_SUBDIRS),
+    """Per-profile cache roots ``<root>/profiles/<name>/cache/{images,...}`` with their legacy names, and
+    every home's connector downloads dir (the static safe roots cover only the launch HERMES_HOME).
+    Enumerated at check time so profiles created after startup count, and allowlisted BEFORE the ``/root``
+    denylist, which otherwise wins when HERMES_HOME is symlinked under a denied prefix (#31733)."""
+    subdirs = (*_LEGACY_CACHE_DIRS, *(os.path.join("cache", d) for d in _MEDIA_DELIVERY_CACHE_SUBDIRS))
+    return [*(p / subdir for p in _profile_dirs() for subdir in subdirs),
             *(p / CONNECTOR_DOWNLOADS_SUBDIR for p in (get_hermes_home(), *_profile_dirs()))]
 
 
@@ -1005,11 +1005,11 @@ def _translate_docker_container_media_path(
 
 
 def validate_media_delivery_path(
-    path: str, session_key: str = "", *, terminal_task_id: str | None = None,
+    path: str, session_key: str = "", *, terminal_task_id: str | None = None, card_workspace: str = "",
 ) -> Optional[str]:
     """Safe absolute file path for native media delivery, else None. Default: any existing
     regular file outside the credential / system denylist (symmetric with inbound); with a sandboxed
-    terminal, only one under those roots or in a mounted folder (``host_only_attachment``). Strict
+    terminal, only one under those roots or in a shared folder (``host_only_attachment``). Strict
     (``HERMES_MEDIA_DELIVERY_STRICT=1``, public bots where prompt injection must not exfiltrate
     host secrets): MUST be under a Hermes cache, an operator root (``HERMES_MEDIA_ALLOW_DIRS``),
     or freshly produced within the recency window. Symlinks are resolved before any check."""
@@ -1037,7 +1037,8 @@ def validate_media_delivery_path(
     # Cache / operator allowlist is trusted unconditionally, regardless of mode.
     if media_policy.in_allowed_root(resolved):
         return str(resolved)
-    if _path_under_denied_prefix(resolved) or media_policy.host_only_attachment(resolved, session_key, terminal_task_id):
+    if _path_under_denied_prefix(resolved) or media_policy.host_only_attachment(
+            resolved, session_key, terminal_task_id, card_workspace):
         return None
     # Non-strict (default): anything not denylisted (/etc, /proc, ~/.ssh, Hermes-root secrets).
     if not media_policy.media_delivery_strict():
@@ -1047,20 +1048,20 @@ def validate_media_delivery_path(
 
 
 def _validated_delivery_path(raw_path, session_key: str, label: str,
-                             dropped: Optional[list[dict]] = None) -> Optional[str]:
+                             dropped: Optional[list[dict]] = None, card_workspace: str = "") -> Optional[str]:
     """``validate_media_delivery_path`` plus the shared "Skipping unsafe ..." warning. A path the
     host cannot see is retried against the active remote sandbox (ssh/modal/...; #466). When
     ``dropped`` is a list, a rejected path is appended as ``{"path", "reason"}`` so the caller can
     report the drop instead of booking a delivery that never happened (#115908)."""
     raw = str(raw_path)
-    safe_path = validate_media_delivery_path(raw, session_key=session_key)
+    safe_path = validate_media_delivery_path(raw, session_key=session_key, card_workspace=card_workspace)
     if not safe_path:
         from gateway.media_fetch import fetch_remote_media
         safe_path = fetch_remote_media(raw)
     if not safe_path:
         # Say WHY: a path that does not exist on the host is the common case (a model hallucinated or
         # a sandbox path failed to translate) and is not a security rejection.
-        reason = "not found on this host" if not _existing_regular_file(raw) else media_policy.refusal_reason(raw)
+        reason = "not found on this host" if not _existing_regular_file(raw) else media_policy.refusal_reason(raw, card_workspace)
         logger.warning("Skipping %s (%s): %s", label, reason, _log_safe_path(raw))
         if dropped is not None:
             dropped.append({"path": raw, "reason": reason})
@@ -3025,10 +3026,10 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
 
     @staticmethod
     def filter_local_delivery_paths(file_paths, session_key: str = "",
-                                    dropped: Optional[list[dict]] = None) -> list[str]:
+                                    dropped: Optional[list[dict]] = None, card_workspace: str = "") -> list[str]:
         """``filter_media_delivery_paths`` for bare local file paths."""
         return [safe_path for p in file_paths or []
-                if (safe_path := _validated_delivery_path(p, session_key, "local file path", dropped))]
+                if (safe_path := _validated_delivery_path(p, session_key, "local file path", dropped, card_workspace))]
 
     @staticmethod
     def _mask_protected_spans(content: str) -> str:

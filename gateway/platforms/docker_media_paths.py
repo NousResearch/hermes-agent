@@ -240,20 +240,26 @@ def _bridge_terminal_env() -> None:
         _ensure_terminal_env_bridged()
 
 
-def sandbox_host_roots(session_key: str = "", terminal_task_id: str | None = None) -> list[Path] | None:
-    """Host folders the sandboxed terminal has mounted (only Docker mounts any), or None when the
-    terminal runs on this host."""
-    from gateway.platforms.base import _docker_env_active, _resolve_path
+def sandbox_host_roots(
+    session_key: str = "", terminal_task_id: str | None = None, card_workspace: str = "",
+) -> list[Path] | None:
+    """Host folders shared with an agent whose terminal is sandboxed: the ``browser_exec`` workspaces
+    (that tool runs on this host) and Docker's mounts. None when the terminal runs on this host.
+    ``card_workspace`` is a kanban card's folder, the cwd its worker's container mounted."""
+    from gateway.platforms.base import _credential_home_roots, _docker_env_active, _resolve_path
+    from terminal_backends.credential_files import _skill_dir_roots
 
     _bridge_terminal_env()
     tenv, _persistent = _scope()
     if tenv("TERMINAL_ENV", "").strip().lower() in ("", "local"):
         return None
-    if not _docker_env_active():
-        return []
-    roots = [host for host, _ in docker_media_mounts(Path("/workspace"), session_key, "", "", terminal_task_id)]
-    if _cwd_mount_enabled() and not _workspace_volume_taken():
-        roots += _mounted_workspace_cwd()  # also bound by a container that is not persistent
+    roots = [home / "cache" / "browser-use" / "workspace" for home in _credential_home_roots()]
+    if _docker_env_active():
+        roots += [host for host, _ in docker_media_mounts(Path("/workspace"), session_key, "", "", terminal_task_id)]
+        roots += [host for host, _ in _skill_dir_roots("")]
+        if _cwd_mount_enabled() and not _workspace_volume_taken():
+            # also bound by a container that is not persistent
+            roots += [*_mounted_workspace_cwd(), *_mounted_workspace_cwd(card_workspace)]
     return [root for host in roots if (root := _resolve_path(host)) is not None]
 
 

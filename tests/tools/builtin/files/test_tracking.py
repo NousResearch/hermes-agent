@@ -9,10 +9,10 @@ and every overwrite of such a file was refused as a "partial view" after a full 
 import hashlib
 import json
 import os
-import time
 
 import pytest
 
+from tests.waiting import wait_until
 from tools.builtin.files import state, tracking
 from tools.builtin.files.tool import read_file_tool, write_file_tool
 
@@ -27,14 +27,24 @@ def _bind_local(monkeypatch, tmp_path):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
 
 
-@pytest.mark.platforms("windows")
-def test_full_read_then_overwrite_of_a_file_modified_after_creation_is_allowed(tmp_path, monkeypatch):
-    _bind_local(monkeypatch, tmp_path)
+@pytest.fixture
+def modified_file(tmp_path):
     target = tmp_path / "notes.md"
     target.write_text("first\n", encoding="utf-8")
-    # A gap between creation and the last change is what made path and handle ctime differ.
-    time.sleep(0.05)
-    target.write_text("second\n", encoding="utf-8")
+    first_mtime = target.stat().st_mtime_ns
+
+    def rewrite_on_later_tick():
+        target.write_text("second\n", encoding="utf-8")
+        return target.stat().st_mtime_ns > first_mtime
+
+    wait_until(rewrite_on_later_tick, what="a write on a later filesystem tick")
+    return target
+
+
+@pytest.mark.platforms("windows")
+def test_full_read_then_overwrite_of_a_file_modified_after_creation_is_allowed(tmp_path, monkeypatch, modified_file):
+    _bind_local(monkeypatch, tmp_path)
+    target = modified_file
 
     snap = tracking._file_version(str(target))
     assert snap is not None and snap[:-1] == tracking._file_metadata(str(target))
@@ -43,6 +53,15 @@ def test_full_read_then_overwrite_of_a_file_modified_after_creation_is_allowed(t
     result = _j(write_file_tool(str(target), "third\n", task_id="t1"))
     assert not result.get("error"), result
     assert target.read_text(encoding="utf-8") == "third\n"
+
+
+def test_unread_modified_file_still_requires_a_read(tmp_path, monkeypatch, modified_file):
+    _bind_local(monkeypatch, tmp_path)
+    monkeypatch.delenv("HERMES_DISABLE_FILE_STATE_GUARD", raising=False)
+    before = modified_file.read_bytes()
+    result = _j(write_file_tool(str(modified_file), "third\n", task_id="unread"))
+    assert result.get("stale_write_blocked") is True, result
+    assert modified_file.read_bytes() == before
 
 
 def test_a_snapshot_never_pairs_one_file_metadata_with_another_file_bytes(tmp_path, monkeypatch):
@@ -69,13 +88,10 @@ def test_a_snapshot_never_pairs_one_file_metadata_with_another_file_bytes(tmp_pa
 
 
 @pytest.mark.platforms("windows")
-def test_compat_version_of_a_file_modified_after_creation_matches_the_tracking_snapshot(tmp_path):
+def test_compat_version_of_a_file_modified_after_creation_matches_the_tracking_snapshot(modified_file):
     # FileLedger's legacy wrappers hash through state._host_version_for_compat, which had
     # the same handle-vs-path ctime comparison as tracking._file_version (#126622).
-    target = tmp_path / "notes.md"
-    target.write_text("first\n", encoding="utf-8")
-    time.sleep(0.05)
-    target.write_text("second\n", encoding="utf-8")
+    target = modified_file
 
     version = state._host_version_for_compat(str(target))
     snap = tracking._file_version(str(target))

@@ -176,6 +176,8 @@ def _has_private_segment(node: ast.AST) -> bool:
 
 class _Analysis:
     def __init__(self, core_roots: frozenset, local: set[str]):
+        self.all_core_roots = core_roots
+        self.colliding_roots = core_roots & local
         self.core_roots = core_roots - local
         self.core_returners: set[str] = set()
         self.param_patchers: dict[str, set[int]] = {}
@@ -209,8 +211,9 @@ class _Analysis:
         return table.get(self._func_key(call), set())
 
     # -- what counts as a core value -------------------------------------------------------------
-    def _core_module_name(self, name: object) -> bool:
-        return isinstance(name, str) and name.split(".")[0] in self.core_roots
+    def _core_module_name(self, name: object, *, include_local: bool = False) -> bool:
+        roots = self.all_core_roots if include_local else self.core_roots
+        return isinstance(name, str) and name.split(".")[0] in roots
 
     def is_core(self, node: ast.AST, tainted: set[str], calls: bool = False) -> bool:
         """``calls``: a call to a core function returns core too (the private-state sinks only)."""
@@ -310,7 +313,7 @@ class _Analysis:
                 if isinstance(t, ast.Attribute) and self.is_core(t.value, tainted):
                     hits.append(_dotted(t) or t.attr)
                 elif isinstance(t, ast.Subscript) and _dotted(t.value) == "sys.modules":
-                    if isinstance(t.slice, ast.Constant) and self._core_module_name(t.slice.value):
+                    if isinstance(t.slice, ast.Constant) and self._core_module_name(t.slice.value, include_local=True):
                         hits.append(f"sys.modules[{t.slice.value!r}]")
                 elif isinstance(t, ast.Subscript) and isinstance(t.value, ast.Attribute) \
                         and self.is_core(t.value.value, tainted):
@@ -330,6 +333,43 @@ class _Analysis:
                         hits.append(f"{name}({_dotted(node.args[index]) or '<core>'}, ...)")
         return hits + [h for h in self.private_mutations(node, tainted if derived is None else derived)
                        if h not in hits]
+
+    def sys_shadowing_hits(self, node: ast.AST) -> list[str]:
+        """Mutations of ``sys.path`` / ``sys.modules`` that can shadow core top-level imports."""
+        hits: list[str] = []
+        targets: Sequence[ast.expr] = []
+        if isinstance(node, ast.Assign):
+            targets = node.targets
+        elif isinstance(node, (ast.AugAssign, ast.AnnAssign)):
+            targets = [node.target]
+        elif isinstance(node, ast.Delete):
+            targets = node.targets
+        if self.colliding_roots:
+            for target in targets:
+                for t in (target.elts if isinstance(target, (ast.Tuple, ast.List)) else [target]):
+                    if _dotted(t) == "sys.path":
+                        hits.append("sys.path")
+                    elif isinstance(t, ast.Subscript) and _dotted(t.value) == "sys.path":
+                        hits.append("sys.path[...]")
+        if isinstance(node, ast.Call):
+            name = _call_name(node)
+            if name == "sys.modules.clear":
+                hits.append("sys.modules.clear()")
+            elif name in ("sys.modules.pop", "sys.modules.setdefault"):
+                arg0 = node.args[0] if node.args else None
+                if isinstance(arg0, ast.Constant) and self._core_module_name(arg0.value, include_local=True):
+                    hits.append(f"{name}({arg0.value!r}, ...)")
+                elif name == "sys.modules.pop" and self.colliding_roots:
+                    hits.append("sys.modules.pop(...)")
+            elif name == "sys.modules.update":
+                arg0 = node.args[0] if node.args else None
+                if (isinstance(arg0, ast.Dict) and any(
+                        isinstance(k, ast.Constant) and self._core_module_name(k.value, include_local=True)
+                        for k in arg0.keys if k is not None)) or self.colliding_roots:
+                    hits.append("sys.modules.update(...)")
+            elif name in ("sys.path.insert", "sys.path.append", "sys.path.extend") and self.colliding_roots:
+                hits.append(f"{name}(...)")
+        return hits
 
 
 def _def_time_parts(func: ast.AST) -> list[ast.AST]:
@@ -606,7 +646,8 @@ def core_override_findings(plugin_dir: Path) -> list[str]:
         scopes += [(s.nodes, taints[s.func], derived[s.func]) for s in module.scopes]
         for nodes, taint, derived_taint in scopes:
             for node in nodes:
-                for target in analysis.rebinds(node, taint, derived_taint):
+                targets = analysis.rebinds(node, taint, derived_taint) + analysis.sys_shadowing_hits(node)
+                for target in targets:
                     findings.append((module.rel.as_posix(), getattr(node, "lineno", 0), target))
     return [f"{target} ({rel}:{line})" for rel, line, target in sorted(set(findings))]
 

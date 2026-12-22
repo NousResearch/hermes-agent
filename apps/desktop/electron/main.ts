@@ -7813,9 +7813,8 @@ function readDesktopConnectionsRegistry(): any {
   return gatewayConnectionsStore.read()
 }
 
-// connection.json's app-global route outranks the list's primary at boot, so a
-// gateway removed from the list (by the Webapp, or by a build that left the route
-// behind) must leave connection.json too, or Desktop keeps dialing it.
+// Both app-global routes, connection.json's and the default profile route, outrank the list's primary at boot:
+// a gateway removed from the list (by the Webapp, or a build that left a route behind) must leave both.
 function forgetDesktopGlobalRouteIfRemoved() {
   try {
     // Strict: an unreadable store must not read as "every gateway was removed".
@@ -7824,6 +7823,7 @@ function forgetDesktopGlobalRouteIfRemoved() {
       writeConfig: writeDesktopConnectionConfig,
       log: rememberLog
     })
+    desktopProfilePreferences.forgetRemovedConnections(gatewayConnectionsStore.readStrict(), rememberLog)
   } catch (error) {
     rememberLog(`[connections] could not reset a removed gateway's route: ${(error as Error).message}`)
   }

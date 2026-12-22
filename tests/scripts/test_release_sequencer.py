@@ -114,7 +114,8 @@ BUILD_JOB = "Build signed release candidates (darwin-arm64) / bundled darwin-arm
 
 @pytest.mark.parametrize(("attempt", "step", "log", "reruns"), [
     (1, "Run ./.github/actions/setup-pm", "", True),
-    (1, "Stage macOS packages and feed inputs to R2", "TimeoutError: [Errno 60] Operation timed out", True),
+    (1, "Stage macOS packages and feed inputs to R2", "2026-12-11T03:12:43.1739980Z TimeoutError: [Errno 60] Operation timed out", True),
+    (1, "Build and package", "2026-12-11T03:06:24.050Z Warning: 502 Bad Gateway while restoring cache", False),
     (1, "Build and package", "error TS2304: Cannot find name", False),
     (2, "Run ./.github/actions/setup-pm", "", False),
 ])
@@ -133,7 +134,10 @@ def test_the_pass_that_observes_a_failure_reruns_it_once_only_for_infra(attempt,
         "head_branch": "rc.1-v0.21.5", "head_sha": commit,
     }
     rows = [{"name": BUILD_JOB, "conclusion": "failure", "id": 7, "html_url": "https://example.test/job/7",
-             "steps": [{"name": "Set up job", "conclusion": "success"}, {"name": step, "conclusion": "failure"}]},
+             "steps": [{"name": "Set up job", "conclusion": "success",
+                        "started_at": "2026-12-11T03:06:00Z", "completed_at": "2026-12-11T03:06:24Z"},
+                       {"name": step, "conclusion": "failure",
+                        "started_at": "2026-12-11T03:06:24Z", "completed_at": "2026-12-11T03:12:43Z"}]},
             {"name": "Stable release is green", "conclusion": "failure", "id": 8, "steps": []}]
     discover_run = _discover_run(tags, workflow_runs=[failed], jobs=rows)
     posted = []

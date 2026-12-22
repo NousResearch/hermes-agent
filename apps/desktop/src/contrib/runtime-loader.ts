@@ -580,7 +580,7 @@ export async function loadRuntimePlugin(
 // collapse -> appear, never a placeholder flash.
 // ---------------------------------------------------------------------------
 
-const DISK_POLL_MS = 5_000
+const DISK_POLL_MS = 30_000
 
 interface DiskRoot {
   dir: string
@@ -1207,26 +1207,57 @@ export function watchRuntimePlugins(): void {
     return all
   }
 
+  let lastPollAt = Date.now()
   void scanDiskPlugins().then(() => $diskPluginsScanPending.set(false))
   void startDirWatches().then(watched => {
     if (watched) {
       return
     }
 
-    const timer = window.setInterval(() => {
-      if (document.visibilityState !== 'visible') {
+    let retired = false
+    const retireFallbackPoll = () => {
+      if (retired) {
         return
       }
 
+      retired = true
+      window.clearInterval(timer)
+      window.removeEventListener('focus', onWindowReturn)
+      document.removeEventListener('visibilitychange', onWindowReturn)
+    }
+
+    const runFallbackPoll = () => {
+      // Older shells / Webapp without watchDirectory fall back to this poll.
+      // Skip while unfocused or hidden (macOS keeps a background BrowserWindow
+      // "visible") so an idle window does not issue root/list pairs for nothing.
+      if (document.visibilityState !== 'visible' || !document.hasFocus()) {
+        return
+      }
+
+      lastPollAt = Date.now()
       void scanDiskPlugins()
 
       // A root may have appeared since — upgrade to the watches and retire
       // this poll once every root is covered.
       void startDirWatches().then(upgraded => {
         if (upgraded) {
-          window.clearInterval(timer)
+          retireFallbackPoll()
         }
       })
-    }, DISK_POLL_MS)
+    }
+
+    // Catch up promptly when the user returns from dropping/installing a plugin
+    // externally, while coalescing rapid focus/blur flickers.
+    const onWindowReturn = () => {
+      if (Date.now() - lastPollAt < 5_000) {
+        return
+      }
+
+      runFallbackPoll()
+    }
+
+    const timer = window.setInterval(runFallbackPoll, DISK_POLL_MS)
+    window.addEventListener('focus', onWindowReturn)
+    document.addEventListener('visibilitychange', onWindowReturn)
   })
 }

@@ -69,6 +69,39 @@ const mount = (path = '/') =>
     </MemoryRouter>
   )
 
+it.each(['file://nas/share/', String.raw`\\nas\share` + '\\'])(
+  'reads only the selected share image in preview and full size: %s',
+  async root => {
+    listAllProfileSessions.mockResolvedValue({
+      sessions: [{ id: 'art', profile: 'design', connection_id: 'local', last_active: 10, message_count: 2 }]
+    })
+    getSessionMessages.mockResolvedValue({
+      session_id: 'art',
+      messages: ['chart.png', 'neighbor.png'].map((name, timestamp) => ({
+        role: 'assistant',
+        timestamp: 1000 + timestamp,
+        content: `MEDIA:${root}${name}`
+      }))
+    })
+    const src = 'data:image/png;base64,AA=='
+    const readFileDataUrl = vi.fn(async () => src)
+    vi.stubGlobal('hermesDesktop', { readFileDataUrl })
+    mount('/?tab=image')
+    const chart = await screen.findByRole('button', { name: /chart\.png/ })
+    expect(screen.getByRole('button', { name: /neighbor\.png/ })).toBeTruthy()
+    expect(readFileDataUrl).not.toHaveBeenCalled()
+    fireEvent.click(chart)
+    await waitFor(() => expect(readFileDataUrl).toHaveBeenCalledTimes(1), { timeout: 1000 })
+    fireEvent.click(await screen.findByRole('button', { name: 'Open full size' }))
+    const dialog = await screen.findByRole('dialog', { name: 'chart.png' })
+    expect((await within(dialog).findByAltText('chart.png')).getAttribute('src')).toBe(src)
+    expect(readFileDataUrl.mock.calls).toEqual([
+      [String.raw`\\nas\share\chart.png`, undefined],
+      [String.raw`\\nas\share\chart.png`, undefined]
+    ])
+  }
+)
+
 it('counts each kind in the horizontal tab bar and pages the images 24 at a time', async () => {
   mount('/?tab=image')
 

@@ -207,14 +207,13 @@ class CLIChatTurnMixin:
         keeps the last known-good chain instead of reading as "chain removed"."""
         from cli import logger
         try:
-            from gateway.run import GatewayRunner
             from hermes_cli.config_effective import load_user_config_effective
-            from hermes_cli.fallback_config import get_fallback_chain
+            from hermes_cli.fallback_config import apply_fallback_chain_to_agent, get_fallback_chain
             self._fallback_model = get_fallback_chain(load_user_config_effective(fail_closed=True))
         except Exception as e:
             logger.debug("fallback chain sync skipped (keeping current chain): %s", e)
             return
-        GatewayRunner._apply_fallback_chain_to_agent(agent, self._fallback_model)
+        apply_fallback_chain_to_agent(agent, self._fallback_model)
 
     def chat(self, message, images: list | None = None, voice_input: bool = False) -> Optional[str]:
         """Run one user turn; returns the agent's response, or None on error.
@@ -304,7 +303,8 @@ class CLIChatTurnMixin:
                 self._prompt_start_time = time.time()
                 self._prompt_duration = 0.0
                 # Daemon: closing the terminal tab (SIGHUP) must not be kept alive by it.
-                agent_thread = threading.Thread(target=self._chat_run_agent, args=(turn, message), daemon=True)
+                agent_thread = threading.Thread(
+                    target=self._chat_run_agent_then_wake, args=(turn, message), daemon=True)
                 agent_thread.start()
                 interrupt_msg = self._chat_monitor_agent_thread(turn, agent_thread)
                 self._chat_settle_turn(turn)
@@ -509,6 +509,14 @@ class CLIChatTurnMixin:
         # A spoken turn: auxiliary.voice_chat route + the brief-reply note (agent/voice_turn_route.py).
         turn.voice_input = bool(voice_input and isinstance(message, str))
 
+    def _chat_run_agent_then_wake(self, turn, message):
+        """Agent-thread body: run the turn, then wake the monitor with a None so the reply's last line
+        prints now, not at the monitor's next poll."""
+        try:
+            self._chat_run_agent(turn, message)
+        finally:
+            self._interrupt_queue.put(None)  # ty: ignore[missing-attribute]
+
     def _chat_run_agent(self, turn, message):
         """Agent-thread body: bind per-thread callbacks/approval key, prepend one-shot notes, run the turn."""
         from cli import (
@@ -661,6 +669,7 @@ class CLIChatTurnMixin:
                 self._invalidate(min_interval=0.15)
                 continue
             if not interrupt_msg:
+                agent_thread.join(timeout=0.05)  # None = the agent thread's wake as it ends
                 continue
             # With a clarify question active, Enter routes to the clarify queue; anything
             # landing here is a race — don't interrupt, park it as the next turn.
@@ -878,6 +887,8 @@ class CLIChatTurnMixin:
             warning = warning or result.get("warning")
         if warning:
             _cprint(f"\n⚠ {warning}")
+        if result.get("steer_notice"):  # a recovered queued correction a stalled turn had taken
+            _cprint(f"\n⚠ {result['steer_notice']}")
 
     def _chat_resolve_interrupt(self, turn, agent_thread, interrupt_msg, response):
         """Return ``(pending_message, show_marker)``; clears a stale agent interrupt flag.

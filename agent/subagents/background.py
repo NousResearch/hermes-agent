@@ -36,6 +36,7 @@ from agent.subagents.auto_resume import waiting_on_resume
 from agent.subagents.live_log import show_transcript_paths
 from agent.subagents.worker_ledger import worker_ledger, require_ledger_owner
 from agent.subagents.progress import SUBAGENT_FAILURE_STATUSES
+from agent.subagents.receipts import mark_shared_workspace
 from agent.subagents.redaction import redact_child_result, redact_completion_event
 
 logger = logging.getLogger(__name__)
@@ -134,24 +135,24 @@ _STALL_FIELD_MAP = (("_stall_quiet_seconds", "stalled_after_quiet_seconds"),
 
 
 # ── Durable ledger (the profile store's async_delegations) ──────────────────
-def _scope():
+def _scope(home: Optional[Path] = None):
     from persistence_assembly import profile_scope
-    return profile_scope()
+    return profile_scope(home=home) if home is not None else profile_scope()
 
 
-def _ledger_exists():
+def _ledger_exists(home: Optional[Path] = None):
     """Whether the ledger's store exists yet; a read or a sweep never creates it."""
     from persistence_assembly import store_exists
-    return store_exists(_scope())
+    return store_exists(_scope() if home is None else _scope(home))
 
 
-def _ledger():
+def _ledger(home: Optional[Path] = None):
     """A handle on the ledger's store through the profile's registered writer; the caller closes it."""
     from agent.runtime_session_store import WorkerPersistenceError, is_worker_process
     if is_worker_process():
         raise WorkerPersistenceError('worker_delegation_ledger_unavailable')
     from persistence_assembly import open_persistence
-    return open_persistence(_scope())
+    return open_persistence(_scope() if home is None else _scope(home))
 
 
 def _ledger_reader():
@@ -250,7 +251,9 @@ def _recovered_results(task: dict[str, Any], stored: Any, error: str) -> Optiona
         return None
     recorded = {r["task_index"]: r for r in partial["results"] if isinstance(r.get("task_index"), int)}
     indexes = task.get("task_indexes") or list(range(len(task.get("goals") or [])))
-    return [recorded.get(i) or {"task_index": i, "status": "unknown", "summary": None, "error": error} for i in indexes]
+    results = [recorded.get(i) or {"task_index": i, "status": "unknown", "summary": None, "error": error} for i in indexes]
+    mark_shared_workspace(results)
+    return results
 
 
 def _owner_liveness() -> Optional[Callable[[Any, Any], bool]]:
@@ -689,13 +692,13 @@ def _event_delivery(fn, evt: dict[str, Any], claim_id: str) -> None:
         fn(str(evt.get("delegation_id") or ""), claim_id)
 
 
-def get_durable_delegation(delegation_id: str) -> Optional[dict[str, Any]]:
+def get_durable_delegation(delegation_id: str, *, home: Optional[Path] = None) -> Optional[dict[str, Any]]:
     if remote := worker_ledger():
         saved = remote.read(delegation_id)
         if saved is not None and saved.get("result") is not None:
             return {**saved, "result": redact_child_result(saved["result"])}
         return saved
-    with _DB_LOCK, _ledger() as store:
+    with _DB_LOCK, (_ledger() if home is None else _ledger(home)) as store:
         record = store.coordination.get_delegation(delegation_id=delegation_id)
     return None if record is None else {
         "delegation_id": delegation_id, "origin_session": record.origin_session, "state": record.state,
@@ -1152,8 +1155,10 @@ def _keep_finished_children(record: dict[str, Any], result: Any, status: str) ->
     if not finished or result.get("results"):
         return result
     indexes = record.get("task_indexes") or range(len(record.get("goals") or []))
-    return {**result, "results": [finished.get(i) or {"task_index": i, "status": status, "summary": None,
-                                                      "error": result.get("error")} for i in indexes]}
+    results = [finished.get(i) or {"task_index": i, "status": status, "summary": None, "error": result.get("error")}
+               for i in indexes]
+    mark_shared_workspace(results)  # the unfinished ones may have edited: finished children's checks are not current
+    return {**result, "results": results}
 
 
 def _finalize(delegation_id: str, result: Any, status: str) -> None:

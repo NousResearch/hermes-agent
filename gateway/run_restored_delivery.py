@@ -31,15 +31,22 @@ def resume_pending_candidates(runner: Any, platform: Optional[Platform] = None) 
     except Exception as exc:
         logger.warning("Failed to enumerate resume-pending sessions: %s", exc, exc_info=True)
         return None
-    # Only boots with interrupted sessions count; a tripped boot still serves inbound.
+    # Only boots with interrupted sessions count; a tripped boot still serves inbound. One process
+    # is one boot: adapter reconnects and later platforms reuse its verdict instead of each
+    # recording another boot and tripping the breaker on themselves.
     if candidates:
-        try:
-            from gateway import restart_loop_guard as guard
-            max_restarts, window, max_gap = runner._restart_loop_guard_config()
-            if guard.check_and_record(max_restarts, window, max_gap_seconds=max_gap):
-                return None
-        except Exception as exc:
-            logger.debug("Restart-loop guard check skipped: %s", exc, exc_info=True)
+        tripped = runner.__dict__.get("_restart_loop_tripped")
+        if tripped is None:
+            try:
+                from gateway import restart_loop_guard as guard
+                max_restarts, window, max_gap = runner._restart_loop_guard_config()
+                tripped = guard.check_and_record(max_restarts, window, max_gap_seconds=max_gap)
+            except Exception as exc:
+                logger.debug("Restart-loop guard check skipped: %s", exc, exc_info=True)
+                tripped = False
+            runner._restart_loop_tripped = tripped
+        if tripped:
+            return None
     return candidates
 
 
@@ -69,3 +76,54 @@ def resumable(runner: Any, entry: Any, window: float, *, recheck: bool = False) 
                      getattr(source.platform, "value", source.platform))
         return None
     return source, adapter
+
+
+def resume_interruption_token(entry: Any) -> tuple:
+    """Identity of one restart interruption: scheduling claims it, dispatch re-checks it.
+    Binds to the route entry's creation stamp (not ``session_id``) so compression rotation during
+    a failed resume does not mint a fresh claim and replay on reconnect."""
+    created = getattr(entry, "created_at", None)
+    conv = created.isoformat() if created else entry.session_id
+    return conv, entry.last_resume_marked_at or entry.updated_at
+
+
+def startup_resume_superseded(runner: Any, event: Any, session_key: str) -> bool:
+    """True when a scheduled startup resume is no longer current (scheduling and dispatch are
+    separate event-loop turns): the entry left ``resume_pending``, was suspended or replaced, a
+    canonical admission or queued human message superseded it, or the slot no longer holds our
+    specific pending claim."""
+    from gateway.run import _AGENT_PENDING_SENTINEL
+    from gateway.session_authorities import all_authorities, holds_admission
+    meta = event.metadata or {}
+    token = meta.get("resume_interruption")
+    if token is None:
+        return False
+    expected_sid = meta.get("resume_session_id")
+    claim_ts = meta.get("resume_claim_ts")
+    store = runner.session_store
+    with store._lock:
+        entry = store._entries.get(session_key)
+        current = resume_interruption_token(entry) if entry is not None else None
+        same_sid = expected_sid is None or (entry is not None and entry.session_id == expected_sid)
+        valid = bool(entry and entry.resume_pending and not entry.suspended and same_sid)
+    admitted = bool(entry) and any(holds_admission(a, entry.session_id) for a in all_authorities(runner))
+    auth_check = getattr(runner, "_is_user_authorized_for_source", None)
+    human_waiting = any(
+        not queued.internal
+        and runner._session_key_for_source(queued.source) == session_key
+        and (not callable(auth_check) or auth_check(queued.source))
+        for queued in getattr(runner, "_startup_restore_queue", ())
+    )
+    state = runner._peek_session_state(session_key)
+    ours = (
+        bool(state)
+        and state.turn.agent is _AGENT_PENDING_SENTINEL
+        and (claim_ts is None or state.turn.started_ts == claim_ts)
+    )
+    if valid and current == token and not admitted and not human_waiting and ours:
+        return False
+    logger.info(
+        "Skipping superseded startup resume for %s (valid=%s same_interruption=%s admitted=%s "
+        "human_waiting=%s slot_ours=%s)", session_key, valid, current == token, admitted, human_waiting, ours,
+    )
+    return True

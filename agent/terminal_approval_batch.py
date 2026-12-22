@@ -14,10 +14,21 @@ import time
 from contextlib import contextmanager
 from typing import Any
 
+from approval.boundary import availability as boundary_availability
 from tools.context import propagate_context_to_thread
 
 _batch: contextvars.ContextVar[Any] = contextvars.ContextVar("terminal_approval_batch", default=None)
 _slot: contextvars.ContextVar[Any] = contextvars.ContextVar("terminal_approval_slot", default=None)
+
+
+def _device_availability(task_id, config) -> str | None:
+    """``unavailable`` for a user-device call whose Desktop route is gone, ``verified`` while it is
+    connected (the call's own route is not bound yet, so the gate could not check it); None off-device."""
+    if config.get("env_type") != "device":
+        return None
+    from tools.user_device.binding import route_for_task
+    route = route_for_task(task_id)
+    return "verified" if route is not None and not route.withdrawn and route.connected() else "unavailable"
 
 
 class _CancelledPreparation(Exception):
@@ -51,7 +62,9 @@ class _TerminalSlot:
         try:
             # Read policy only. _plan_execution/_acquire_env resolve cwd and
             # shell state later, after the previous result has been persisted.
-            config = tt._get_env_config()
+            # Mirror device_dispatch before preparing consent. A user-device call uses
+            # its own terminal environment, not the agent's backend or bind mounts.
+            config = {"env_type": "device"} if ref.args.get("device") == "user" else tt._get_env_config()
             if isinstance(ref.args.get("command"), str):
                 from approval.context import set_current_observability_context, reset_current_observability_context
                 tokens = set_current_observability_context(
@@ -64,7 +77,10 @@ class _TerminalSlot:
                     if not ref.args.get("background"):
                         command = tt.trailing_amp_background_command(command) or command
                     self.guard_key = (command, config["env_type"], tt._docker_has_host_access(config))
-                    self.decision = tt._check_all_guards(*self.guard_key)
+                    # Consent is prepared before device_dispatch checks the route, so check it here:
+                    # the card says the computer is unavailable instead of implying it will run there.
+                    with boundary_availability(_device_availability(self.batch.task_id, config)):
+                        self.decision = tt._check_all_guards(*self.guard_key)
                 finally:
                     reset_current_observability_context(tokens)
         finally:

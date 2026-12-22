@@ -7,6 +7,7 @@ from contextlib import AsyncExitStack, asynccontextmanager, nullcontext
 from dataclasses import replace
 
 from gateway.platforms.event import MessageEvent, ProcessingOutcome
+from gateway.run_turn_setup_guard import TURN_MARKER_ATTRS
 from gateway.session_envelope import restore_native
 from gateway.session_identity import replace_source
 from gateway.session_producer_lifecycle import (
@@ -106,7 +107,7 @@ async def admit_message(authority, event):
             del authority.waiters[receipt.admission_id]
         if adopters.get(receipt.admission_id) is event:
             del adopters[receipt.admission_id]
-        return None if status == 'terminal' else pause_notice(authority, receipt.ref, 'unknown_execution')
+        return None if status == 'terminal' else await _redelivered_unknown(authority, admissions, receipt, row)
     if accepted is not None and not accepted.done():
         accepted.set_result(None)
     try:
@@ -130,9 +131,6 @@ def _marker_adopters(authority):
     if adopters is None:
         adopters = authority.marker_adopters = {}
     return adopters
-
-
-_MARKER_FIELDS = ('_gateway_active_turn_session_key', '_gateway_active_turn_token')
 
 
 async def _hand_over_turn_marker(authority, admission_id, event):
@@ -168,7 +166,7 @@ def _hand_back_delivery_choice(event, adopter):
 
 
 def _move_marker(source, target):
-    for name in _MARKER_FIELDS:
+    for name in TURN_MARKER_ATTRS:
         if hasattr(source, name):
             setattr(target, name, getattr(source, name))
             delattr(source, name)
@@ -279,6 +277,21 @@ async def _release_turn_marker(authority, event):
 # on their own and stay once per episode.
 _PAUSE_RENOTIFY_INTERVAL_SECONDS = 900.0
 _TRANSIENT_PAUSE_REASONS = frozenset({'runtime_draining', 'session_busy'})
+
+
+async def _redelivered_unknown(authority, admissions, receipt, row):
+    """A redelivered message whose own turn was lost (e.g. before startup recovery reached it): a chat
+    message settles here, exactly once, and the settlement tells the chat. Only a turn that keeps the
+    pause (held, or batched with a Desktop/TUI/API row) is answered with the pause, after re-reading
+    the exact admission and generation: a concurrent drain or recovery may have settled it since (and
+    told the chat itself), so it pauses only while it is still that same unknown execution."""
+    from gateway.session_unattended_unknown import settle_unattended_unknown
+    if await settle_unattended_unknown(authority, receipt.ref):
+        return None
+    now = admissions.get(admission_id=receipt.admission_id)
+    if now is None or now.status != 'unknown' or now.generation != row.generation:
+        return None
+    return pause_notice(authority, receipt.ref, 'unknown_execution')
 
 
 def pause_notice(authority, ref, reason):
@@ -443,6 +456,8 @@ async def _execute_claimed(authority, ref, row):
             authority.pending_results[row['admission_id']] = {
                 'result': result, 'usage': captured.get('usage', {}),
                 **({'session_usage': captured['session_usage']} if 'session_usage' in captured else {})}
+            from hermes_cli.provider_auth_monitor import notify_failed_turn_result
+            notify_failed_turn_result(result)
             if not is_api and response:
                 adapter = authority.runner._adapter_for_source(event.source)
                 if adapter is not None:

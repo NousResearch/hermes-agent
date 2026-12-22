@@ -1,0 +1,17 @@
+name: geonode
+title: Geonode
+repo: https://github.com/geonodecom/hermes-plugin
+sha: "4481fe583b2ff08a385b7e11f20a452e078fd9ac"
+description: "Give MCP-compatible AI assistants web search and content collection tools. Extract pages, discover URLs, crawl sites and run batches for research and downstream analysis, through Geonode's hosted MCP server, with four Geonode skills (scrape-page, extract-dataset, research-web, geonode-overview). MCP server URL: https://mcp.geonode.com/mcp. Requires a Geonode API key (free signup: https://app.geonode.com/signup). Learn more: https://geonode.com. Disclosure: connects to Geonode's hosted MCP server at `mcp.geonode.com` and sends it the page URLs and search queries the agent asks Geonode to process, authenticated with `GEONODE_API_KEY` in the `X-Api-Key` header; calls count against the user's Geonode plan. The plugin runs no local code, stores no credentials and sends no telemetry; the server is declared `untrusted`, so Hermes asks before every call."
+maintainer: geonodecom
+tier: community
+category: web
+requires_hermes: ">=1.0.4"
+docs_url: "https://docs.geonode.com/docs/scraper-api/guides/mcp/10_hermes-agent"
+version: "1.0.0"
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: [GEONODE_API_KEY]

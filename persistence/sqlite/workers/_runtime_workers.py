@@ -478,6 +478,11 @@ def compact_terminal_receipts(conn, execution_id, *, keep_detached_reservation=F
 
 
 def _compact(conn, execution_id):
+    # A terminal execution reads no more pages: its annotation page cache goes here (normal finish,
+    # epoch recovery, orphan discard and child retirement all end here). Its stored receipts still
+    # replay by sequence, and a page read of one rebuilds the page from the stored result.
+    from ._receipt import drop_annotation_pages
+    drop_annotation_pages(conn, execution_id)
     conn.execute("UPDATE worker_receipts SET result_json=? WHERE execution_id=? AND json_valid(result_json) "
                  "AND (json_type(result_json, '$.messages') IS NOT NULL "
                  "OR json_type(result_json, '$.session') IS NOT NULL)",

@@ -25,6 +25,9 @@ logger = logging.getLogger(__name__)
 # ones callers reach as ``agent.subagents.spawn.<name>``, are imported here. Config readers are patched in their owner,
 # ``agent.subagents.config``. Mutable flag globals live only in their owning module.
 from agent.subagents import config as delegate_tool_config
+from agent.subagents.auto_resume import refuse_waiting_duplicates
+from agent.subagents.dispatch_receipts import admit
+from agent.subagents import live_log  # called through its owner so a rebinding of live_log.create_live_transcripts applies
 from agent.subagents.child_run import (
     _ChildRun, _attach_child, _build_child_goal_message, _close_child, _detach_child, _build_result_entry, _dump_subagent_timeout_diagnostic, _fabricated_entry,
     _lease_child_credential, _merge_late_steer, _register_child, _reserve_child_transcript, _Heartbeat, _validate_child_output_schema,
@@ -617,6 +620,12 @@ def _oneshot_spawn_budget(parent_agent: Any, requested: int) -> Optional[str]:
         return None
     spent = getattr(parent_agent, "_oneshot_children_spawned", 0)
     if spent + requested > cap:
+        if spent < cap:
+            return (
+                f"This batch exceeds the one-shot delegation budget ({requested} runnable, "
+                f"{cap - spent} remaining; delegation.oneshot_max_children). No subagents started. "
+                "Use a smaller batch and do the remaining work yourself."
+            )
         return (
             f"Delegation budget for this one-shot run is exhausted ({spent}/{cap} subagents used; "
             f"delegation.oneshot_max_children). Do the remaining work yourself in this session — reviewing "
@@ -631,12 +640,14 @@ def delegate_task(
     max_iterations: Optional[int] = None, role: Optional[str] = None, background: Optional[bool] = None,
     output_schema: Optional[dict[str, Any]] = None, images: Optional[list[str]] = None, action: Optional[str] = None,
     subagent_id: Optional[str] = None, message: Optional[str] = None, parent_agent=None,
-    credentials_cfg: Optional[dict[str, Any]] = None,
+    credentials_cfg: Optional[dict[str, Any]] = None, request_id: Optional[str] = None,
 ) -> str:
     """Spawn child agents (single ``goal`` or ``tasks=[...]`` batch) or control running ones. ``action``
     list/steer/stop run synchronously and bypass the pause gate, depth limit and async dispatch. ``role`` is legacy
     (per-task beats top-level; capability is depth-derived). Returns JSON with one results entry per task, or a
-    dispatch handle when running in the background."""
+    dispatch handle when running in the background. ``request_id`` is the caller's id for this call (the model's
+    tool_call_id): a resend of the same request returns the original receipt instead of spawning again
+    (``dispatch_receipts``)."""
     if parent_agent is None:
         return tool_error("delegate_task requires a parent agent context.")
     from tools.context import host_feature_refusal
@@ -659,6 +670,17 @@ def delegate_task(
             "(`p` in /agents) or the `delegation.pause` RPC before retrying."
         )
 
+    payload = {"goal": goal, "context": context, "tasks": tasks, "role": role, "output_schema": output_schema,
+               "images": images, "background": background, "credentials_cfg": credentials_cfg}
+    return admit(parent_agent, request_id, payload, lambda admission: _spawn(
+        goal, context, tasks, max_iterations, role, background, output_schema, images, parent_agent,
+        credentials_cfg, admission))
+
+
+def _spawn(goal, context, tasks, max_iterations, role, background, output_schema, images, parent_agent,
+           credentials_cfg, admission) -> str:
+    """The spawn path of :func:`delegate_task`, run at most once per caller request (``admission`` is its held
+    claim, or None without a request id)."""
     top_role = _normalize_role(role)
     # background applies to single tasks AND batches: a batch is ONE async unit
     # that joins on every child and re-enters as a single consolidated message.
@@ -696,7 +718,6 @@ def delegate_task(
         routes, err = _routes_for(task_list, cfg, credentials_cfg, parent_agent)
     if err:
         return tool_error(err)
-    from agent.subagents.auto_resume import refuse_waiting_duplicates
     routes = refuse_waiting_duplicates(task_list, routes, parent_agent)
     # Fail closed per task: a task its backend cannot route is refused alone (its entry carries the error); the call
     # is a tool error only when no task can run.
@@ -726,8 +747,7 @@ def delegate_task(
     # (with a warning — that fallback is exactly the #91996 failure mode).
     _live_home = _parent_live_home(parent_agent)
 
-    from agent.subagents.live_log import create_live_transcripts
-    live_deleg_id, live_writers, live_paths = create_live_transcripts(
+    live_deleg_id, live_writers, live_paths = live_log.create_live_transcripts(
         task_list, context, model=creds.get("model"), provider=creds.get("provider"),
         home=_live_home,
     )
@@ -742,9 +762,21 @@ def delegate_task(
     )
     if err:
         return tool_error(err)
+    if admission is not None:  # from here on children may start: a lost reply must not respawn them
+        try:
+            admission.note_delegation(live_deleg_id)
+        except Exception as exc:
+            entries = []
+            for i, _, child in children:
+                entry = _fabricated_entry(i, "error", str(exc), child)
+                entry.pop("_child_role", None)
+                entries.append(entry)
+            _discard_built_children(children, parent_agent)
+            _settle_refused_transcripts(entries, live_deleg_id, live_writers, _live_home, completed=True)
+            raise
     batch = _Batch(
         task_list, children, parent_agent, creds, context, top_role, max_children,
         live_deleg_id, live_writers, live_paths, *origin, overall_start,
-        live_home=_live_home, refused=refused,
+        live_home=_live_home, refused=refused, admission=admission,
     )
     return _run_batch(batch, background)

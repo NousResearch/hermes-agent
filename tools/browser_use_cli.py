@@ -30,7 +30,8 @@ from hermes_constants import get_hermes_home, hermes_home_key
 from pm.environments import site_import_paths
 from tools import browser_harness_lease as harness_lease
 from tools.browser_harness_dirs import (
-    daemon_env, daemon_identity, harness_current_target, harness_pid_file, namespace_harness_dirs)
+    daemon_env, daemon_identity, harness_current_target, harness_owner, harness_pid_file,
+    namespace_harness_dirs, sidecar_daemon_name)
 from browser.lightpanda import merge_sane_path
 from browser import session_lifecycle
 from browser.session import REAL_PROFILE_SUFFIX, register_real_profile_session
@@ -212,6 +213,13 @@ def _base_subprocess_env() -> dict:
     # Profile workers can inherit a version-manager-only PATH; the CLI's shell helpers need /usr/bin.
     env["PATH"] = merge_sane_path(env.get("PATH", ""))
     env.setdefault("ANONYMIZED_TELEMETRY", "false")
+    # Hermes pins the harness. Keep its update instructions out of model-visible stderr (#163485).
+    env.setdefault("BH_UPDATE_CHECK", "0")
+    # A Hermes session names a daemon, not an owner on the default daemon. Without this, the CLI
+    # aliases an absent name to default even during --reload, stopping the wrong browser.
+    env["BH_NAMED_LOCAL_DAEMON"] = "1"
+    # Pin the same tab owner the vault asks for before the CLI reads the workspace's .env.
+    env["BH_OWNER"] = harness_owner(env)
     # The harness reuses any live daemon of a BU_NAME in its runtime dir, and that dir is per OS user:
     # every profile (served, CLI, cron) gets its own, or one drives another's attached browser (#149829).
     # The Bot Desktop merges its sandbox XDG_CONFIG_HOME into the env: the dirs resolve against the profile's own
@@ -364,13 +372,6 @@ def _backend_cache_key(task_id: Optional[str], session_name: str = "", sidecar: 
     tag = _served_profile_tag()
     key = f"{key}@{tag}" if tag else key
     return f"{key}::local" if sidecar else key
-
-
-def _sidecar_daemon_name(name: str) -> str:
-    """BU_NAME of the harness daemon serving the hybrid local sidecar. The daemon reads BU_CDP_* once at
-    spawn and outlives the call, so sharing the cloud route's daemon would relay a private URL to the
-    cloud browser it is already attached to. User session names cannot start with ``_``."""
-    return f"_local_{name or 'default'}"[:64]
 
 
 def _export_real_profile_note(env: dict, key: str) -> None:
@@ -682,8 +683,10 @@ _OWN_DURING_CALL_S = 0.5
 # swap (/browser connect|disconnect) leaves later calls in the old browser until these are stopped.
 _driven_daemons: dict[tuple[str, ...], str] = {}  # daemon identity -> home
 _driven_daemons_lock = threading.Lock()
+# Owners select tabs, not daemons. Keep them beside the identity used for leases and reloads.
+_daemon_owners: dict[tuple[str, ...], set[str]] = {}
 # Per driven daemon: calls driving it now, and when the last one started or ended (monotonic), for the
-# idle expiry of named daemons (``stop_idle_named_daemons``). Guarded by ``_driven_daemons_lock``.
+# idle expiry of named daemons (``expire_idle_daemon`` / ``session_lifecycle._stop_idle_named_daemons``). Guarded by ``_driven_daemons_lock``.
 _daemon_calls_in_flight: dict[tuple[str, ...], int] = {}
 _daemon_last_use: dict[tuple[str, ...], float] = {}
 _live_generation = functools.partial(_lazy_call, "browser.session_cdp", "live_cdp_generation", 0,
@@ -702,8 +705,7 @@ def stop_harness_daemons(home_key: Optional[str] = None) -> None:
     with _driven_daemons_lock:
         daemons = sorted(key for key, home in _driven_daemons.items() if home_key in (None, home))
         for key in daemons:
-            _driven_daemons.pop(key, None)
-            _daemon_last_use.pop(key, None)
+            _forget_daemon_locked(key)
     _reload_daemons(daemons)
 
 
@@ -713,12 +715,22 @@ def named_harness_daemons(name: str, home_key: Optional[str] = None) -> list[tup
         return [d for d, home in _driven_daemons.items() if d and d[-1] == name and home_key in (None, "", home)]
 
 
+def driven_daemon_owners(daemon: tuple[str, ...]) -> tuple[str, ...]:
+    """Snapshot the owners this process drove; never hold the registry lock over IPC."""
+    with _driven_daemons_lock:
+        return tuple(_daemon_owners.get(daemon, ("default",)))
+
+
+def _forget_daemon_locked(daemon: tuple[str, ...]) -> bool:
+    _daemon_last_use.pop(daemon, None)
+    _daemon_owners.pop(daemon, None)
+    return _driven_daemons.pop(daemon, None) is not None
+
+
 def forget_driven_daemons(daemons) -> list[tuple[str, ...]]:
     """Untrack these driven harness daemons; returns the ones that were still tracked."""
     with _driven_daemons_lock:
-        for d in daemons:
-            _daemon_last_use.pop(d, None)
-        return [d for d in daemons if _driven_daemons.pop(d, None) is not None]
+        return [d for d in daemons if _forget_daemon_locked(d)]
 
 
 # Striped locks a teardown's stop and a call's registration of the same daemon share: a fixed pool, so a
@@ -730,11 +742,12 @@ def _daemon_lock(daemon: tuple[str, ...]) -> threading.Lock:
     return _DAEMON_LOCKS[hash(daemon) % len(_DAEMON_LOCKS)]
 
 
-def register_driven_daemon(daemon: tuple[str, ...]) -> None:
+def register_driven_daemon(daemon: tuple[str, ...], owner: str) -> None:
     """Track ``daemon`` for the call about to drive it; waits out a teardown stopping it (the call's CLI then
     starts a fresh one)."""
     with _daemon_lock(daemon), _driven_daemons_lock:
         _driven_daemons[daemon] = hermes_home_key()
+        _daemon_owners.setdefault(daemon, set()).add(owner)
         _daemon_calls_in_flight[daemon] = _daemon_calls_in_flight.get(daemon, 0) + 1
         _daemon_last_use[daemon] = time.monotonic()
 
@@ -753,7 +766,7 @@ def release_driven_daemon(daemon: tuple[str, ...]) -> None:
 
 # Daemon names no idle expiry stops: the unnamed ``default`` daemon (and its sidecar) is one per profile,
 # shared by every unnamed call, so it stays bounded without one.
-_UNEXPIRED_DAEMON_NAMES = frozenset({"default", _sidecar_daemon_name("")})
+_UNEXPIRED_DAEMON_NAMES = frozenset({"default", sidecar_daemon_name("")})
 
 
 def idle_named_daemon_candidates(keep=frozenset()) -> list[tuple[tuple[str, ...], str, float]]:
@@ -773,6 +786,17 @@ def idle_named_daemon_candidates(keep=frozenset()) -> list[tuple[tuple[str, ...]
                 and (home, d[-1]) not in keep and not _daemon_calls_in_flight.get(d)]
 
 
+def _pid_file_gone(pid_file: Path) -> bool:
+    """True only when ``pid_file`` is proved absent (ENOENT); existing files or other stat errors return False."""
+    try:
+        pid_file.stat()
+        return False
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+
+
 def expire_idle_daemon(daemon: tuple[str, ...], idle_s: float) -> bool:
     """Stop ``daemon`` if no call in ANY process has used it for ``idle_s`` seconds; True when stopped.
 
@@ -790,10 +814,17 @@ def expire_idle_daemon(daemon: tuple[str, ...], idle_s: float) -> bool:
         with harness_lease.expiry_window(pid_file, idle_s) as idle:
             if not idle:
                 return False
+            # Keep tracking until --reload exits cleanly (or pid_file is proved ENOENT), so a transient
+            # CLI or stat failure retries on a later eligible sweep instead of leaking. Pushing
+            # _daemon_last_use forward backs off the janitor by one idle_s so persistent failures do not
+            # hammer --reload and hold the expiry gate every 30 s.
+            if _reload_daemons([daemon]) is False and not _pid_file_gone(pid_file):
+                with _driven_daemons_lock:
+                    if daemon in _driven_daemons:
+                        _daemon_last_use[daemon] = time.monotonic()
+                return False
             with _driven_daemons_lock:
-                _driven_daemons.pop(daemon, None)
-                _daemon_last_use.pop(daemon, None)
-            _reload_daemons([daemon])
+                _forget_daemon_locked(daemon)
             return True
 
 
@@ -831,20 +862,28 @@ def _own_harness_daemon_until_owned(env: dict) -> Optional[bool]:
     return None if _own_harness_daemon(env) is None else False
 
 
-def _reload_daemons(daemons) -> None:  # each ``daemon_identity`` daemon, with its own dirs
+def _reload_daemons(daemons) -> bool:  # each ``daemon_identity`` daemon, with its own dirs
     cmd = _find_cli() if daemons else None
     if not cmd:
-        return
+        return not daemons
     env = _base_subprocess_env()
+    all_ok = True
     for daemon in daemons:
         # The CLI imports the helpers, which load a workspace's agent_helpers.py and .env: --reload runs no approved
         # code, so it gets an empty workspace instead of the harness's default one (#157913).
+        stopped = False
         with contextlib.suppress(OSError, subprocess.SubprocessError), tempfile.TemporaryDirectory() as empty:
-            _run_cli_killing_process_group([*cmd, "--reload"], "", {**daemon_env(env, daemon), "BH_AGENT_WORKSPACE": empty}, 15)
+            proc = _run_cli_killing_process_group(
+                [*cmd, "--reload"], "", {**daemon_env(env, daemon), "BH_AGENT_WORKSPACE": empty}, 15,
+            )
+            stopped = proc is None or proc.returncode == 0
+        if not stopped:
+            all_ok = False
         with _owned_daemon_groups_lock:
             pgid = _owned_daemon_groups.pop(daemon, None)
         if pgid is not None:
             release_process_group_once_empty(pgid)  # a daemon --reload failed to stop stays covered
+    return all_ok
 
 
 # Daemon identity (``daemon_identity``: its dirs + BU_NAME) -> process group of the harness daemon this
@@ -1026,7 +1065,7 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
     if route_err:
         return tool_error(route_err)
     if local_sidecar:
-        env["BU_NAME"] = _sidecar_daemon_name(session)
+        env["BU_NAME"] = sidecar_daemon_name(session)
     _exec_route_is_sidecar[route_key] = local_sidecar
     local_engine = env.pop(_BOT_DESKTOP_BROWSER_SENTINEL, None)
     bot_desktop_browser = bool(local_engine)
@@ -1065,7 +1104,7 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
             return {"error_result": tool_error(
                 f"Nothing was run: {exc}. Retry the same call in a few seconds.", retryable=True)}
         try:  # from here on the lease and this call's registration are released however setup ends
-            register_driven_daemon(daemon)
+            register_driven_daemon(daemon, harness_owner(env))
             if daemon[-1] not in _UNEXPIRED_DAEMON_NAMES:  # its idle expiry runs on the janitor, on every route
                 session_lifecycle.start_cleanup_thread()
             targets_log = _create_targets_log()

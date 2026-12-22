@@ -113,7 +113,7 @@ def _session_was_rotated_by_compression(session_db: Any, session_id: str, store:
     """Return whether another path already rotated this compression parent (read through ``store``, the writer
     handle beside ``session_db``, when given)."""
     if store is not None:
-        record = store.sessions.get(session_id)
+        record = store.sessions.list_row(session_id)  # every turn start: no usage flush, no prompt JOIN
         return bool(record and record.ended_at is not None and record.end_reason == "compression")
     getter = getattr(type(session_db), "get_session", None)
     if not callable(getter):

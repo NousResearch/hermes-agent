@@ -417,7 +417,7 @@ _RAW_INLINE_TOOL_EXECUTORS: dict[str, InlineToolExecutor] = {
     "manage_connections": _manage_connections,
     "manage_catalog": _manage_catalog,
     "setup_mcp": _setup_mcp_shim,
-    "delegate_task": lambda agent, args, ctx: agent._dispatch_delegate_task(args),
+    "delegate_task": lambda agent, args, ctx: agent._dispatch_delegate_task(args, request_id=ctx.tool_call_id),
     # Reserved: only GPT-6.3 Astra's client video_read items produce this call (agent/transports/video_read.py).
     "video_read": _serve_video_read,
 }

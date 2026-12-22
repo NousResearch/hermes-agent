@@ -568,16 +568,16 @@ def _installed_plugins_dir() -> Path | None:
         return None
 
 
-def _manifest_field(plugin_dir: Path, key: str) -> str | None:
-    """Top-level ``key`` of ``plugin_dir``'s manifest, or None. Parsed with ruamel.yaml when available,
-    falling back to a line scan so provider discovery never hard-depends on it."""
+def _manifest_field(plugin_dir: Path, key: str, *, recover: bool = True) -> str | None:
+    """Top-level ``key`` of ``plugin_dir``'s manifest, or None. With *recover*, a manifest that is not a
+    YAML mapping is line-scanned for it, so a plugin turned off or recalled by name stays recognised."""
     for filename in ("plugin.yaml", "plugin.yml"):
         manifest = plugin_dir / filename
         if not manifest.is_file():
             continue
         try:
-            text = manifest.read_text(encoding="utf-8", errors="replace")
-        except OSError:
+            text = manifest.read_text(encoding="utf-8", errors="replace" if recover else "strict")
+        except (OSError, UnicodeError):
             return None
         from hermes_yaml import YAMLError
         from utils import fast_safe_load
@@ -588,6 +588,8 @@ def _manifest_field(plugin_dir: Path, key: str) -> str | None:
         if isinstance(data, dict):
             value = data.get(key)
             return None if value is None else str(value).strip()
+        if not recover:
+            return None
         for line in text.splitlines():
             stripped = line.strip()
             if stripped.startswith("#") or ":" not in stripped:
@@ -601,8 +603,9 @@ def _manifest_field(plugin_dir: Path, key: str) -> str | None:
 
 def _declares_model_provider_kind(plugin_dir: Path) -> bool:
     """Whether the manifest declares ``kind: model-provider``: only that kind is imported from the flat
-    install directory; every other plugin there belongs to ``PluginManager``."""
-    return _manifest_field(plugin_dir, "kind") == "model-provider"
+    install directory; every other plugin there belongs to ``PluginManager``. A manifest that does not
+    parse declares nothing, as in ``pm.plugins_state`` and the plugin list."""
+    return _manifest_field(plugin_dir, "kind", recover=False) == "model-provider"
 
 
 def _scan_home_layer(layer: _HomeLayer, key: str) -> None:

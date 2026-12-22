@@ -51,6 +51,24 @@ def test_residual_on_an_image_delta_teaches_the_per_image_cost(monkeypatch, tmp_
     assert itc.learned_image_token_cost("other-model", "http://127.0.0.1:8080/v1") == itc.DEFAULT_IMAGE_TOKEN_COST
 
 
+def test_prompt_only_anchor_counts_the_accepted_reply_in_the_image_residual(monkeypatch, tmp_path):
+    """After a discarded reply the anchor keeps only its prompt: the accepted reply appended next
+    was never priced, so its text and images belong to the delta the residual is measured against."""
+    from agent.usage_anchor import release_discarded_reply
+
+    _isolate(monkeypatch, tmp_path)
+    history: list = [{"role": "user", "content": "start"}]
+    anchor = capture_usage_anchor(10_000, 3_000, history)
+    agent = SimpleNamespace(**vars(_agent(anchor)), _current_response_anchor=anchor, _persist_disabled=True)
+    release_discarded_reply(agent, history)
+    reply = {"role": "assistant", "content": [{"type": "text", "text": "x " * 6_000}, _img()["content"][1]]}
+    history += [reply, _img()]
+    with itc.image_cost_context(0):
+        text_only = 10_000 + estimate_messages_tokens_rough(history[1:])
+    with itc.image_cost_context(None):
+        assert itc.calibrate_from_usage(agent, history, text_only + 2 * 4_000) == 4_000
+
+
 def test_nothing_learned_without_images_or_anchor(monkeypatch, tmp_path):
     """Text-only deltas, missing anchors and implausible residuals teach nothing: a text-estimate
     error must never be mistaken for an image price."""

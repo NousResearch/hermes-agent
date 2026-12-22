@@ -1688,7 +1688,7 @@ class TestSendMediaViaAdapter:
         from concurrent.futures import Future
 
         def fake_run_coro(coro, _loop):
-            coro.close()
+            asyncio.run(coro)  # the adapter call happens when the send runs
             completed = Future()
             completed.set_result(MagicMock(success=True))
             return completed
@@ -2010,7 +2010,7 @@ class TestSendMediaTimeoutCancelsFuture:
         futures_iter = iter([timeout_future, ok_future])
 
         def fake_run_coro(coro, _loop):
-            coro.close()
+            asyncio.run(coro)
             return next(futures_iter)
 
         root = tmp_path / "media-cache"

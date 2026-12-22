@@ -383,6 +383,21 @@ class TestWebappRegisterLifecycleAndSecurity:
         assert reg_env.requests == []
         assert "not available in a managed" in capsys.readouterr().out
 
+    @pytest.mark.parametrize("stamp", ["nous_cloud", " Nous_Cloud "])
+    def test_hermes_cloud_refuses_cleanly(self, reg_env, monkeypatch, capsys, stamp):
+        cfg = reg_env.root / "config.yaml"
+        cfg.write_text("model: foo\n", encoding="utf-8")
+        before = cfg.read_bytes()
+        monkeypatch.setenv("HERMES_HOSTING", stamp)
+
+        assert webapp_access.cmd_webapp_register(_reg_args(lan=True)) == 1
+        out = capsys.readouterr().out
+        assert out.startswith("✗")
+        assert "Hermes Cloud" in out
+        assert reg_env.requests == []
+        assert not (reg_env.root / "webapp" / "sign-in-registration.json").exists()
+        assert cfg.read_bytes() == before
+
     def test_managed_config_key_refuses_before_hitting_portal(self, reg_env, tmp_path, monkeypatch, capsys):
         managed = tmp_path / "managed"
         managed.mkdir()

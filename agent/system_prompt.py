@@ -378,8 +378,9 @@ def is_bot_chat(agent: Any) -> bool:
     if sid and store is not None:
         if store.sessions.get_title(sid) == BOT_CHAT_TITLE:
             return True
-        # A compression tip can have a generated title; branches and resets are separate.
-        row = store.sessions.get(sid)
+        # A compression tip can have a generated title; branches and resets are separate. Identity columns
+        # only: this runs twice per turn, and the full row waits on every session's queued usage.
+        row = store.sessions.list_row(sid)
         if row is not None:
             if not row.parent_session_id:
                 return False

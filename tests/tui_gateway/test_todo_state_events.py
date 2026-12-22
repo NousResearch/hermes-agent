@@ -230,39 +230,39 @@ def test_branch_child_falls_back_to_parents_pre_branch_todo(tmp_path):
     Parent writes after the branch point must not leak; the child's own result always wins."""
     import time
 
-    from hermes_state import SessionDB
-
-    db = SessionDB(tmp_path / "state.db")
+    db = open_persistence(profile_scope(home=tmp_path))
     pre = {"todos": [{"id": "a", "content": "Pre-branch plan", "status": "in_progress"}], "revision": 4}
     post = {"todos": [{"id": "b", "content": "Post-branch parent plan", "status": "pending"}], "revision": 5}
     own = {"todos": [{"id": "c", "content": "Child plan", "status": "pending"}], "revision": 6}
     try:
-        db.create_session("bp", source="desktop")
-        db.append_message("bp", "assistant", "", tool_calls=[
+        seed_session(db, "bp", "desktop")
+        seed_messages(db, "bp", {"role": "assistant", "content": "", "tool_calls": [
             {"id": "bp-call", "type": "function", "function": {"name": "todo_list", "arguments": "{}"}},
-        ])
-        db.append_message("bp", "tool", json.dumps(pre), tool_call_id="bp-call", tool_name="todo_list")
+        ]})
+        seed_messages(db, "bp", {"role": "tool", "content": json.dumps(pre), "tool_call_id": "bp-call",
+                                 "tool_name": "todo_list"})
         time.sleep(0.02)
-        db.create_session("bc", source="desktop", parent_session_id="bp",
-                          model_config={"_branched_from": "bp"})
+        seed_session(db, "bc", "desktop", parent_session_id="bp", model_config={"_branched_from": "bp"})
         # The branch copied only visible rows - no todo tool rows of its own.
-        db.append_message("bc", "user", "branch says hi")
+        seed_messages(db, "bc", {"role": "user", "content": "branch says hi"})
         time.sleep(0.02)
 
-        assert json.loads(db.get_latest_todo_result("bc")) == pre
+        assert json.loads(db.messages.latest_todo_result("bc", max_chars=MAX_TODO_RESULT_CHARS)) == pre
 
         # Parent work after the branch point stays the parent's.
-        db.append_message("bp", "assistant", "", tool_calls=[
+        seed_messages(db, "bp", {"role": "assistant", "content": "", "tool_calls": [
             {"id": "bp-new", "type": "function", "function": {"name": "todo_list", "arguments": "{}"}},
-        ])
-        db.append_message("bp", "tool", json.dumps(post), tool_call_id="bp-new", tool_name="todo_list")
-        assert json.loads(db.get_latest_todo_result("bc")) == pre
+        ]})
+        seed_messages(db, "bp", {"role": "tool", "content": json.dumps(post), "tool_call_id": "bp-new",
+                                 "tool_name": "todo_list"})
+        assert json.loads(db.messages.latest_todo_result("bc", max_chars=MAX_TODO_RESULT_CHARS)) == pre
 
         # The child's own todo result always wins.
-        db.append_message("bc", "assistant", "", tool_calls=[
+        seed_messages(db, "bc", {"role": "assistant", "content": "", "tool_calls": [
             {"id": "bc-call", "type": "function", "function": {"name": "todo_list", "arguments": "{}"}},
-        ])
-        db.append_message("bc", "tool", json.dumps(own), tool_call_id="bc-call", tool_name="todo_list")
-        assert json.loads(db.get_latest_todo_result("bc")) == own
+        ]})
+        seed_messages(db, "bc", {"role": "tool", "content": json.dumps(own), "tool_call_id": "bc-call",
+                                 "tool_name": "todo_list"})
+        assert json.loads(db.messages.latest_todo_result("bc", max_chars=MAX_TODO_RESULT_CHARS)) == own
     finally:
         db.close()

@@ -1494,16 +1494,17 @@ class TestHydrateTodoStoreFromDb:
     latest todo result (which itself falls back to the branch parent, #136606)."""
 
     def test_hydrate_falls_back_to_persisted_snapshot(self, agent, tmp_path):
-        from hermes_state import SessionDB
+        from persistence_assembly import open_persistence, profile_scope
+        from tests.fixtures.storage_seed import seed_messages, seed_session
 
         todos = [{"id": "t", "content": "Seeded task", "status": "pending"}]
-        db = SessionDB(tmp_path / "state.db")
-        db.create_session("br", source="desktop")
-        db.append_message("br", "assistant", "", tool_calls=[
+        db = open_persistence(profile_scope(home=tmp_path))
+        seed_session(db, "br", "desktop")
+        seed_messages(db, "br", {"role": "assistant", "content": "", "tool_calls": [
             {"id": "c1", "type": "function", "function": {"name": "todo_list", "arguments": "{}"}},
-        ])
-        db.append_message("br", "tool", json.dumps({"todos": todos, "revision": 7}),
-                          tool_call_id="c1", tool_name="todo_list")
+        ]})
+        seed_messages(db, "br", {"role": "tool", "content": json.dumps({"todos": todos, "revision": 7}),
+                                 "tool_call_id": "c1", "tool_name": "todo_list"})
         agent.session_id = "br"
         agent._session_db = db
         history = [

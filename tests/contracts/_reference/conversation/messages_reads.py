@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime
 from typing import Any, Iterator, Optional, Sequence
 
 from dataclasses import replace
@@ -318,6 +319,31 @@ class MessageReadsMixin(MessageBase):
                 content = _todo_content(rows, index, max_chars)
                 if content is not None:
                     return content
+        # A branch child whose copied history carries no Todo row of its own reads its parent's newest
+        # result written at or before the branch point (#136606); later parent writes stay the parent's.
+        from .lineage import _fork, _sessions_table
+        row = _sessions_table(self._backend, scope).get(str(session_id))
+        if row is None or not _fork(row):
+            return None
+        parent_id = row.get("parent_session_id")
+        branch_point = row.get("started_at")
+        if not parent_id or branch_point is None:
+            return None
+        if isinstance(branch_point, datetime):
+            branch_point = branch_point.timestamp()
+        try:
+            branch_point = float(branch_point)
+        except (TypeError, ValueError):
+            return None
+        parent_rows = [r for _sid, r in self._pairs(scope, [parent_id])
+                       if r.visibility is not RowVisibility.REWOUND and r.epoch <= branch_point]
+        removed = _removed_todo_copies(self._pairs(scope, [parent_id]))
+        for index in range(len(parent_rows) - 1, -1, -1):
+            if any(removed.get(copy, 0) > parent_rows[index].id for copy in _todo_copies(parent_rows[index])):
+                continue
+            content = _todo_content(parent_rows, index, max_chars)
+            if content is not None:
+                return content
         return None
 
     def _timeline_slots(self, scope: ProfileScope, session_id: SessionId) -> list[tuple[int, _StoredRow, str]]:

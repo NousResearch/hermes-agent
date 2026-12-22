@@ -7,6 +7,8 @@ import urllib.parse
 from pathlib import Path
 from unittest import mock
 
+import pytest
+
 SCRIPTS_DIR = Path(__file__).resolve().parents[2] / "skills" / "productivity" / "maps" / "scripts"
 sys.path.insert(0, str(SCRIPTS_DIR))
 
@@ -36,3 +38,18 @@ def test_nearby_limit_keeps_the_nearest_places(capsys):
         out = _run(capsys, ["nearby", "0", "0", "cafe", "--limit", "2"])
     assert out["count"] == 2
     assert out["results"][0]["name"] == "next door"
+
+
+@pytest.mark.parametrize("seconds, expected", [(19800, "+05:30"), (-12600, "-03:30"), (-1800, "-00:30"), (0, "+00:00")])
+def test_timezone_offset_from_timeapi_seconds(capsys, seconds, expected):
+    # The live TimeAPI offset object: a signed total in several units, with no hours or minutes.
+    offset = {"seconds": seconds, "milliseconds": seconds * 1000}
+    reply = {"timeZone": "Some/Zone", "currentLocalTime": "2026-12-22T23:38:03", "currentUtcOffset": offset}
+    with mock.patch.object(maps_client, "http_get", return_value=reply):
+        out = _run(capsys, ["timezone", "28.61", "77.2"])
+    assert out["utc_offset"] == expected
+
+
+@pytest.mark.parametrize("seconds, expected", [(59.7, "1.0 min"), (3599, "1h 0min"), (7185, "2h 0min"), (5400, "1h 30min")])
+def test_duration_never_shows_sixty_of_a_unit(seconds, expected):
+    assert maps_client._format_duration(seconds) == expected

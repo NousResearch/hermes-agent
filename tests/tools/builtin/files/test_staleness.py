@@ -426,6 +426,35 @@ def test_relative_path_uses_recorded_session_cwd_and_clear_releases_state(tmp_pa
     assert file_state.known_reads("tcwd") == []
 
 
+class TestFileVersionSourceConsistency:
+    """_file_version must stay computable and comparable with _file_metadata.
+
+    Regression: on Windows os.stat() and os.fstat() report st_ctime_ns from
+    different sources, so an fstat-vs-stat compare returned None for every
+    file -- full reads were stamped partial and write_file was refused.
+    """
+
+    def test_version_round_trips_against_file_metadata(self, tmp_path):
+        from tests.waiting import wait_until
+
+        staged = tmp_path / "staged.txt"
+        staged.write_text("some content\n", encoding="utf-8", newline="\n")
+        probe = tmp_path / "probe.txt"
+
+        def file_clock_moved() -> bool:
+            probe.write_bytes(b"x")
+            return probe.stat().st_mtime_ns > staged.stat().st_mtime_ns
+
+        # A fresh file's Windows timestamps coincide; a rename at a later file time splits them.
+        wait_until(file_clock_moved, timeout=5)
+        path = staged.rename(tmp_path / "snapshot.txt")
+        version = file_tools_read_tracking._file_version(str(path))
+        assert version is not None, "file version must be computable"
+        assert version[:-1] == file_tools_read_tracking._file_metadata(str(path)), (
+            "version metadata must compare equal to _file_metadata() output"
+        )
+
+
 def test_module_level_compat_wrappers_for_child_run_consumers(tmp_path):
     target = tmp_path / "shared.py"
     target.write_text("v = 1\n", encoding="utf-8")
@@ -440,22 +469,4 @@ def test_module_level_compat_wrappers_for_child_run_consumers(tmp_path):
         file_state.note_write("child", target)
         assert file_state.check_stale("parent", target) is not None
         assert "child" in file_state.writes_since("parent", t0, [target])
-
-
-class TestFileVersionSourceConsistency:
-    """_file_version must stay computable and comparable with _file_metadata.
-
-    Regression: on Windows os.stat() and os.fstat() report st_ctime_ns from
-    different sources, so an fstat-vs-stat compare returned None for every
-    file -- full reads were stamped partial and write_file was refused.
-    """
-
-    def test_version_round_trips_against_file_metadata(self, tmp_path):
-        path = tmp_path / "snapshot.txt"
-        path.write_text("some content\n", encoding="utf-8", newline="\n")
-        version = file_tools_read_tracking._file_version(str(path))
-        assert version is not None, "file version must be computable"
-        assert version[:-1] == file_tools_read_tracking._file_metadata(str(path)), (
-            "version metadata must compare equal to _file_metadata() output"
-        )
 

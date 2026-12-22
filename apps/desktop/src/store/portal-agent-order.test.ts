@@ -21,6 +21,20 @@ it('persists machine order and each machine’s agent order across reloads', asy
   expect(order.$portalAgentOrderByMachine.get()).toEqual({ remote: ['agent-b', 'agent-a'] })
 })
 
+it('names the edge a dropped row lands on, matching where the splice reorder puts it', async () => {
+  const order = await import('./portal-agent-order')
+  const keys = ['a', 'b', 'c', 'd']
+
+  // Dropped on a row below it, a row lands after that row; dropped above, before it.
+  expect(order.reorderDropEdge(keys, 'a', 'c')).toBe('after')
+  expect(order.reorderMachineList(keys, 'a', 'c')).toEqual(['b', 'c', 'a', 'd'])
+  expect(order.reorderDropEdge(keys, 'd', 'b')).toBe('before')
+  expect(order.reorderMachineList(keys, 'd', 'b')).toEqual(['a', 'd', 'b', 'c'])
+  // A drop on itself, or naming a row the list does not hold, goes nowhere.
+  expect(order.reorderDropEdge(keys, 'b', 'b')).toBeUndefined()
+  expect(order.reorderDropEdge(keys, 'missing', 'b')).toBeUndefined()
+})
+
 it('moves machines and agents one slot with bounds checks', async () => {
   const order = await import('./portal-agent-order')
   const machines = ['a', 'b', 'c']

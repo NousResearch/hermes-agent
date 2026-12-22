@@ -91,7 +91,7 @@ def mode(tmp_path, monkeypatch, request):
     plugins.discover_plugins(force=True)
     manager = plugins.get_plugin_manager()
     assert not manager.failed_loads()
-    pid = os.getpid() if request.param == "in_process" else manager._plugin_host().pid
+    pid = os.getpid() if request.param == "in_process" else manager._plugin_host().info["pid"]
     assert pid
     yield request.param, folder, pid
     manager.unload()

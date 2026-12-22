@@ -770,7 +770,11 @@ plugin.model_provider(build)
     token = set_hermes_home_override(other)
     try:
         assert host._serve_ctx({"plugin": "p", "load": 1, "method": "probe"}) == "ok"
-        assert host._serve_facade({"plugin": "p", "facade": "state", "method": "get", "args": ["k"]}) == "ok"
+        read = {"plugin": "p", "facade": "state", "method": "get", "args": ["k"]}
+        assert host._serve_facade({**read, "load": 1}) == "ok"
+        for stale in ({}, {"load": None}, {"load": 2}):
+            with pytest.raises(HostCallableReleased):
+                host._serve_facade({**read, **stale})
         assert get_hermes_home() == other
     finally:
         reset_hermes_home_override(token)

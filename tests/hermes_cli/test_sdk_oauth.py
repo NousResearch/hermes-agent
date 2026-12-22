@@ -106,7 +106,7 @@ def tunes(tmp_path, monkeypatch, request):
             parsed = parser.parse_args(["tunes", action])
             parsed.func(parsed)
 
-        pid = os.getpid() if request.param == "in_process" else manager._plugin_host().pid
+        pid = os.getpid() if request.param == "in_process" else manager._plugin_host().info["pid"]
         return network, cli, pid
 
     yield start

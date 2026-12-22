@@ -93,7 +93,7 @@ def test_native_moments_reach_typed_subscribers(tmp_path, monkeypatch, mode):
         assert handle_function_call("guarded", {}, session_id="chat", tool_call_id="call-1") == "ran"
         scratch = tmp_path / "scratch"
         scratch.mkdir()
-        handle_function_call("terminal", {"command": f"rm -rf {scratch}"}, session_id="chat", tool_call_id="call-2")
+        handle_function_call("terminal", {"command": f"rm -rf '{scratch.as_posix()}'"}, session_id="chat", tool_call_id="call-2")
         assert not scratch.exists()
         reply = clarify_tool(
             [{"question": f"Deploy with {_SECRET}?", "choices": ["yes", f"no, rotate {_SECRET}"]}],

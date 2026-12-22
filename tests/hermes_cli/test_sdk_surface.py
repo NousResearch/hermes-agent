@@ -65,7 +65,7 @@ def installed(request, tmp_path, monkeypatch):
     try:
         plugins.discover_plugins(force=True)
         assert not manager.failed_loads()
-        pid = manager._plugin_host().pid if request.param == "host" else os.getpid()
+        pid = manager._plugin_host().info["pid"] if request.param == "host" else os.getpid()
         assert pid and (pid != os.getpid()) == (request.param == "host")
         yield manager, pid
     finally:

@@ -121,7 +121,7 @@ def _loaded(install, mode: str) -> tuple[plugins.PluginManager, int]:
     assert not manager.failed_loads()
     host = manager._running_plugin_host()
     assert (host is not None) == (mode == "host")
-    pid = host.pid if host else os.getpid()
+    pid = host.info["pid"] if host else os.getpid()
     assert (pid != os.getpid()) == (mode == "host")
     return manager, pid
 

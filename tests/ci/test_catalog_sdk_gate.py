@@ -11,6 +11,8 @@ import pytest
 
 from scripts.ci import catalog_validate_pinned_entries as gate
 
+# The gate runs on Linux CI, with GNU grep and xargs.
+pytestmark = pytest.mark.platforms("linux")
 
 _REPO = "https://www.github.com/Example/Tools.git/"
 _SDK = "from hermes_sdk import Plugin\nplugin = Plugin()\n"

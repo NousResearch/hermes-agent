@@ -385,7 +385,7 @@ def _iter_profile_homes(home: Path | None) -> list[tuple[str, Path]]:
     return profiles
 
 
-def warn_dangling_profiles() -> None:
+def warn_dangling_profiles(file: Any = None) -> None:
     """Name each profile entry linked to a missing folder: the scan skips it, so its state went unchecked."""
     from hermes_cli.profiles import _PROFILE_ID_RE, _get_profiles_root
 
@@ -402,7 +402,7 @@ def warn_dangling_profiles() -> None:
             continue
         if target is not None:
             print(f"  ⚠ Skipped profile {entry.name}: {entry} links to a folder that does not exist "
-                  f"({target}). Reconnect its drive, or remove the link.")
+                  f"({target}). Reconnect its drive, or remove the link.", file=file)
 
 
 def _profile_report(
@@ -710,5 +710,6 @@ def run_check_state_compat(args: Any = None) -> None:
         sys.exit(2)
     report = check_state_compat_for_running_build()
     print(json.dumps(report.to_dict(), indent=2))
+    warn_dangling_profiles(sys.stderr)  # stdout stays valid JSON
     if not report.compatible:
         sys.exit(STATE_COMPAT_BLOCKED_EXIT)

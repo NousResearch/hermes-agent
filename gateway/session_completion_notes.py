@@ -16,7 +16,9 @@ A result the parent carries on from (``resumes_parent``: an async delegation's f
 background process's exit) runs as a turn with no viewer too. A viewer going away is not the user
 ending the work: a laptop asleep, a dropped socket or a closed browser tab leaves the session's plan
 mid-flight, and the parent dispatched that work to carry on when it finished. Only a chat the user
-closed (exit, /new, a resume or branch switch, or a deliberate archive) keeps its results as notes. An async delegation whose
+closed (exit, /new, a resume or branch switch, or a deliberate archive) keeps its results as notes, and
+a finished Kanban card is a note only in a chat the user archived: a board keeps its pipeline moving
+through the chat that subscribed to it after exit or /new, as it always did. An async delegation whose
 final result has a failed child (``wakes_parent``) is a resume too, bounded: at most
 ``UNATTENDED_WAKE_LIMIT`` failed-result wakes in a row while nobody watches. Only failed delegations
 spend that limit: successful results and process exits, whatever their exit code, are not counted.
@@ -32,8 +34,8 @@ _NOTED_PRODUCERS = frozenset({'async_delegation', 'completion', 'watch_match', '
 # A plugin card (``gateway/plugin_cards.py``) is never a turn either, on a local or a messaging route.
 _ALWAYS_NOTED = frozenset({'cron', 'plugin-card'})
 _NATIVE_NOTED = frozenset({'plugin-card'})
-# A finished card a local chat subscribed to (``gateway/wake.py``) resumes it as a process exit does:
-# a turn with or without a viewer, except in a chat the user closed (``_closed_by_user``).
+# A finished card a local chat subscribed to (``gateway/wake.py``) is a turn with or without a viewer,
+# except in a chat the user archived (``_archived_by_user``). Exit, /new and a TUI close do not stop it.
 _RESUMING_PRODUCERS = frozenset({'kanban-wake'})
 # Failed-delegation wakes one session may run in a row with nobody watching. A woken parent that
 # re-dispatches into the same failure (billing, a usage limit) would otherwise wake itself forever; past
@@ -71,29 +73,40 @@ def _closed_by_user(authority, session_id):
     A wake in a closed chat would also run its re-dispatched child inside the wake turn, refused the
     background."""
     from agent.subagents.background import refused_for_session
-    from gateway.session_viewer_close import ORPHAN_REASONS, _physical_target
+    from gateway.session_viewer_close import ORPHAN_REASONS
     # A close still pending (its FIFO was busy) outlives a restart in ``pending_closes``; the refusal does not.
     pending = authority.pending_closes.get(session_id)
     if refused_for_session((authority.profile_id, session_id)) or (
             pending is not None and pending.reason not in ORPHAN_REASONS):
         return True
-    from gateway.session_persistence import authority_persistence
     from persistence.conversation.sessions import RECOVERABLE_END_REASONS
-    row = authority_persistence(authority).sessions.get(_physical_target(authority, session_id))
-    # A deliberate archive (not the idle sweep's ``auto_archived``) is the user's close too (#173667).
+    row = _session_row(authority, session_id)
     return row is not None and ((bool(row.ended_at) and row.end_reason not in RECOVERABLE_END_REASONS)
-                                or (row.archived and not row.auto_archived))
+                                or _archived_by_user(row))
+
+
+def _session_row(authority, session_id):
+    from gateway.session_persistence import authority_persistence
+    from gateway.session_viewer_close import _physical_target
+    return authority_persistence(authority).sessions.get(_physical_target(authority, session_id))
+
+
+def _archived_by_user(row):
+    """A deliberate archive, not the idle sweep's ``auto_archived`` (#173667)."""
+    return row is not None and bool(row.archived) and not row.auto_archived
 
 
 def _wakes_unviewed_parent(authority, session_id, live, descriptor):
     """A result the parent carries on from (``resumes_parent``) or a failed async delegation
     (``wakes_parent``) with no viewer attached: the parent dispatched that work and is waiting on it,
     so it runs as the parent's turn instead of stalling until a human returns. Not in a chat the user
-    closed (``_closed_by_user``); a failed delegation not past ``UNATTENDED_WAKE_LIMIT`` (a process
-    exit is a resume whatever its exit code)."""
+    closed (``_closed_by_user``), or for a local Kanban wake, archived; a failed delegation not past
+    ``UNATTENDED_WAKE_LIMIT`` (a process exit is a resume whatever its exit code)."""
     failed = descriptor.get('wakes_parent')
-    resumes = descriptor.get('resumes_parent') or _producer(descriptor['identity']) in _RESUMING_PRODUCERS
-    if not (failed or resumes) or _closed_by_user(authority, session_id):
+    kanban = _producer(descriptor['identity']) in _RESUMING_PRODUCERS
+    if not (failed or kanban or descriptor.get('resumes_parent')):
+        return False
+    if _archived_by_user(_session_row(authority, session_id)) if kanban else _closed_by_user(authority, session_id):
         return False
     if not failed:
         return True

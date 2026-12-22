@@ -99,12 +99,12 @@ async def test_result_in_a_chat_the_user_closed_stays_a_note(tmp_path, monkeypat
         close_stores_under(authority.persistence.scope.profile_dir)
 
 
-async def _wake(runner, authority, ref, kind, name):
-    """One automatic wake of each kind a local chat receives with nobody watching."""
-    live = authority.sessions[ref.session_id]
-    target = _target(runner, authority, ref)
+async def _wake(runner, ref, live, target, kind, name):
+    """One automatic wake of each kind the local chat *live* receives with nobody watching (*live* may
+    be the one a close has since unloaded)."""
     if kind == 'process':
-        evt = _process_event(authority, ref, target, name)
+        evt = {'type': 'completion', 'session_id': name, 'started_at': 1700000000.0, 'command': 'make',
+               'exit_code': 0, 'output': f'RESULT_{name}', 'session_key': live.route, 'parent_session_id': target}
         assert await runner._deliver_completion_notification(f'[finished] RESULT_{name}', evt) is True
     elif kind == 'failed_delegation':
         assert await runner._deliver_async_delegation_group([dict(_batch(live.route, name, 'error'), parent_session_id=target)])
@@ -133,12 +133,41 @@ async def test_result_in_a_chat_the_user_archived_stays_a_note(tmp_path, monkeyp
             authority.persistence.sessions.set_archived(target, False)
         name = f'w_{kind}_{archive}'
         seen = _turns(runner, authority, target, name)
-        await _wake(runner, authority, ref, kind, name)
+        await _wake(runner, ref, live, target, kind, name)
         await authority._drain(ref)
         assert (len(seen), len(_notes(authority, target, name))) == (int(turn), 1 - int(turn))
         assert live.unattended_wakes == int(turn and kind == 'failed_delegation'), 'a note spends no wake'
         if not turn:
             assert session_row(authority.persistence, target)['archived'], 'the note leaves the chat archived'
+    finally:
+        close_stores_under(authority.persistence.scope.profile_dir)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('kind', ['process', 'failed_delegation', 'kanban'])
+@pytest.mark.parametrize('reason', ['cli_close', 'new_session', 'tui_close'])
+@pytest.mark.parametrize('archived', [False, True])
+async def test_finished_card_after_exit_still_runs_unless_archived(tmp_path, monkeypatch, kind, reason, archived):
+    """Exit, /new and a TUI close keep a process exit or a failed delegation as a note, but a board's
+    finished card still runs its turn in the chat that subscribed to it and reopens the row, so a
+    Kanban pipeline keeps moving. Only a deliberate archive keeps the card a note."""
+    from gateway.session_viewer_close import close_viewer_session
+    runner, authority, ref, _actor = await _local(tmp_path, monkeypatch)
+    try:
+        live, target = authority.sessions[ref.session_id], _target(runner, authority, ref)
+        await close_viewer_session(authority, ref.session_id, reason)
+        if archived:
+            authority.persistence.sessions.set_archived(target, True)
+        name = f'c_{kind}_{reason}_{archived}'
+        seen = _turns(runner, authority, target, name)
+        await _wake(runner, ref, live, target, kind, name)
+        await authority._drain(ref)
+        turn = kind == 'kanban' and not archived
+        assert (len(seen), len(_notes(authority, target, name))) == (int(turn), 1 - int(turn))
+        assert authority.sessions[ref.session_id].unattended_wakes == 0, 'a note spends no wake'
+        row = session_row(authority.persistence, target)
+        assert bool(row['ended_at']) is not turn, 'only the turn reopens the closed row'
+        assert bool(row['archived']) is archived
     finally:
         close_stores_under(authority.persistence.scope.profile_dir)
 

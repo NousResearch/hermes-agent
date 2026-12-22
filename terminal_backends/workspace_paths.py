@@ -407,7 +407,7 @@ def network_share_error(filepath: str, task_id: str = "default", *, verb: str = 
         return None
     if (backend := remote_device_name(args) or _terminal_env_type_for_task(task_id)) == "local":
         return None
-    named = names_network_share(filepath) or names_network_share(_expand_tilde(filepath, task_id))
+    named = names_network_share(_expand_tilde(filepath, task_id))
     if not named:
         with suppress(OSError, ValueError, RuntimeError):  # unresolvable: the tool reports it
             named = names_network_share(str(_resolve_path_for_task(filepath, task_id)))  # a ``//`` working directory

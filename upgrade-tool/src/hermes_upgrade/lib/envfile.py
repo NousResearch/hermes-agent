@@ -287,3 +287,24 @@ def bindings(
         if raw is not None or not preserve:
             earlier[key] = resolved
         yield Binding(key, raw, resolved, (first, last))
+
+
+def resolved_layer(
+    data: bytes, target: str, environment: Env | None = None, *, override: bool = True,
+) -> dict[str, str | EnvUnknown | None]:
+    """The mapping a target's resolve step returns for one dotenv layer, in its insertion order.
+
+    The startup reader applies each non-None entry in this order and skips None. A bare `KEY` keeps
+    an earlier `KEY=value` from 1.0.1 (v1.0.1/v1.0.2 hermes_cli/dotenv_parser.py:84-105,
+    `resolved.setdefault(name, None)`); before 1.0.1 it replaces it with None (v1.0.0
+    hermes_cli/env_loader.py:491-505, python-dotenv's `resolve_variables`), so the layer then does
+    not set that name. A key keeps the dict position of its first binding.
+    """
+    preserve = RELEASES.index(target) >= RELEASES.index('1.0.1')
+    values: dict[str, str | EnvUnknown | None] = {}
+    for binding in bindings(data, target, environment, override=override):
+        if binding.resolved is None and preserve:
+            values.setdefault(binding.name, None)
+        else:
+            values[binding.name] = binding.resolved
+    return values

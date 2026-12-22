@@ -1,0 +1,183 @@
+"""A reply typed into a scheduled job's chat forks into an ordinary chat (#141348 follow-up).
+
+A fire owns its chat: only its frozen ``{cron_job, extra_prompt, request_id}`` runs there. A person
+answering the brief is not that fire, so their turn runs in a new ordinary chat seeded with the
+transcript they were reading. The job's own retry and any producer's wake still get the refusal.
+"""
+import json
+from types import SimpleNamespace
+
+import pytest
+
+# Import-time update recovery stats the checkout's git dir; collection runs before the home I/O guard.
+import gateway.session_managed_worker
+from gateway.session_authority import SessionAuthority, admission_row
+from gateway.session_contract import SessionActor, SessionRef, Submission
+from gateway.session_cron_fork import _launch_params, reply_payload
+from persistence.authority.vocabulary import CRON_PRINCIPAL_ID
+from tests.fixtures.storage_read import session_row, transcript_rows
+from tests.fixtures.storage_seed import seed_messages, seed_session
+
+_CARD = {'layer': 'gateway', 'code': 'cron_session_read_only', 'retryable': False}
+_BRIEF = [('user', 'summarize the inbox'), ('assistant', 'Inbox summary: nothing urgent.')]
+_JOB_CHAT = 'cron-session'
+_PERSON = 'desktop-user'
+# What the Desktop's ``prompt.submit`` carries for an ordinary typed reply, plus the owner's ``client`` stamp.
+_DESKTOP_TURN = {'surface': 'desktop', 'clarify_batch': True, 'client': {'name': 'hermes-desktop', 'kind': 'desktop'}}
+
+
+@pytest.fixture
+def job_chat(owner, monkeypatch, tmp_path):
+    """A finished job's chat holding ``_BRIEF``, on an owner that can mint ordinary chats."""
+    from cron import scheduler
+    from gateway.config import Platform
+    from gateway.session import SessionSource
+    from gateway.session_authority import LiveSession
+    from gateway.session_local import LocalSessionAdapter
+
+    (tmp_path / 'config.yaml').write_text(json.dumps({'model': {
+        'provider': 'custom', 'base_url': 'http://127.0.0.1:9/v1', 'default': 'fixture-model'}}))
+    workdir = tmp_path / 'job-folder'
+    workdir.mkdir()
+    seed_session(owner.persistence, _JOB_CHAT, 'local', cwd=str(workdir))
+    seed_messages(owner.persistence, _JOB_CHAT, *({'role': role, 'content': content} for role, content in _BRIEF))
+    source = SessionSource(platform=Platform.LOCAL, chat_id=_JOB_CHAT, user_id=CRON_PRINCIPAL_ID, profile='default')
+    adapter = LocalSessionAdapter(owner)
+    adapter.register_source(source)
+    owner.runner.adapters = {Platform.LOCAL: adapter}
+    owner.runner._adapter_for_source = lambda _source: owner.runner.adapters[_source.platform]
+    owner.sessions[_JOB_CHAT] = LiveSession(source, owner.runner.session_store._generate_session_key(source))
+    adapter.policies[_JOB_CHAT] = SimpleNamespace(
+        source='cron', platform='cron', request_json=json.dumps(
+            {'cron_job': {'id': 'job-1', 'workdir': str(workdir)}, 'extra_prompt': '', 'request_id': 'cron:job-1:fire-1'}))
+    monkeypatch.setattr(scheduler, 'run_job', lambda *a, **k: pytest.fail('a typed turn must not run the job'))
+    monkeypatch.setattr(owner, '_schedule', lambda ref: None)
+    return SimpleNamespace(owner=owner, adapter=adapter, workdir=workdir)
+
+
+async def _reply(chat, text, **fields):
+    """Send *text* the way a client does (the real submit path), run the claim and settle it:
+    ``(message.complete payload, the fork's id or None)``."""
+    from gateway.session_results import finish_result, prepare_result
+    from gateway.session_settlement_recovery import completion_payload
+
+    owner, ref = chat.owner, SessionRef(chat.owner.profile_id, _JOB_CHAT)
+    actor = SessionActor(_PERSON, owner.profile_id, frozenset({'session:submit', 'session:operator'}), 'viewer')
+    await owner.submit(actor, Submission(f'typed:{text}', ref, {'text': text, **fields}, 'queue'))
+    row = admission_row(owner.persistence.admissions.claim(epoch=owner.epoch, session_id=_JOB_CHAT))
+    response, outcome = await SessionAuthority._execute_claimed(owner, ref, owner.sessions[_JOB_CHAT], row)
+    captured = owner.pending_results.get(row['admission_id'], {})
+    settled, _stored = prepare_result(row, response, outcome, captured)
+    complete = completion_payload(row, {'outcome': settled}, response, captured)
+    finish_result(owner.persistence, epoch=owner.epoch, row=row, response=response, outcome=outcome, result=captured)
+    return complete, complete.get('continued_session_id')
+
+
+def _transcript(chat, session_id):
+    return [(message['role'], message['content']) for message in transcript_rows(chat.owner.persistence, session_id)]
+
+
+def _admitted(chat, session_id):
+    return [(entry.principal_id, entry.payload)
+            for entry in chat.owner.persistence.admissions.list(session_id=session_id, pending_only=False)]
+
+
+@pytest.mark.asyncio
+async def test_a_desktop_reply_continues_in_a_new_chat(job_chat):
+    quoted = {'author': 'assistant', 'excerpt': 'nothing urgent', 'row_id': 2}
+    complete, forked = await _reply(job_chat, 'approve item 2', **_DESKTOP_TURN, reply_to=quoted, title_preview='approve')
+
+    assert complete['status'] == 'complete' and 'error_surface' not in complete
+    # An ordinary chat this person owns, in the job's folder, holding what they were reading ...
+    row = session_row(job_chat.owner.persistence, forked)
+    assert (row['source'], row['cwd']) == ('gui', str(job_chat.workdir))
+    assert job_chat.owner.sessions[forked].source.user_id == _PERSON
+    assert job_chat.adapter.policies[forked].source == 'gui'
+    assert _transcript(job_chat, forked) == _BRIEF
+    # ... where their message is admitted with everything their client said about it.
+    assert _admitted(job_chat, forked) == [(_PERSON, {
+        'text': 'approve item 2', 'surface_v1': {'surface': 'desktop', 'client': _DESKTOP_TURN['client']},
+        'display_v1': {'title_preview': 'approve', 'reply_to': quoted}, 'cli_turn_v1': {'clarify_batch': True}})]
+    # The job's chat keeps the pointer to it.
+    assert _transcript(job_chat, _JOB_CHAT) == [*_BRIEF, ('user', complete['text'])]
+
+
+@pytest.mark.asyncio
+async def test_a_later_reply_carries_the_brief_and_nothing_about_earlier_replies(job_chat):
+    """The pointer and the read-only card lose their display kind in the copy: left in, the model would
+    read "your message is running there" as something this person said."""
+    seed_messages(job_chat.owner.persistence, _JOB_CHAT, {
+        'role': 'assistant', 'content': 'This chat belongs to a scheduled job', 'display_kind': 'failed_turn',
+        'display_metadata': {'error': 'x', 'error_surface': _CARD}})
+    _complete, first = await _reply(job_chat, 'first', **_DESKTOP_TURN)
+    _complete, second = await _reply(job_chat, 'second', **_DESKTOP_TURN)
+
+    assert first != second
+    assert _transcript(job_chat, first) == _transcript(job_chat, second) == _BRIEF
+
+
+@pytest.mark.asyncio
+async def test_a_turn_no_person_is_waiting_on_keeps_the_card(job_chat):
+    """A Hermes-launched ``chat -q`` would lose the mark that limits it if it ran as a person's turn."""
+    before = set(job_chat.owner.sessions)
+    complete, forked = await _reply(job_chat, 'push it', finite=True, hermes_launched=True)
+
+    assert forked is None and complete['error_surface'] == _CARD
+    assert set(job_chat.owner.sessions) == before
+
+
+@pytest.mark.asyncio
+async def test_an_inbox_run_keeps_its_own_continuation_policy(job_chat):
+    """``session_inbox`` continues one in place, so a reply that still reaches the job is refused."""
+    job_chat.owner.persistence.sessions.patch_model_config_at_tip(_JOB_CHAT, {'cron_inbox': {'job': 'job-1'}})
+    complete, forked = await _reply(job_chat, 'approve', **_DESKTOP_TURN)
+
+    assert forked is None and complete['error_surface'] == _CARD
+
+
+@pytest.mark.asyncio
+async def test_a_chat_that_cannot_be_minted_still_gets_the_card(job_chat, monkeypatch):
+    from persistence.core.errors import AuthorityRefusal
+
+    def refuse(*_args, **_kwargs):
+        raise AuthorityRefusal('runtime_draining')
+
+    monkeypatch.setattr('gateway.session_local.stage_local_session', refuse)
+    complete, forked = await _reply(job_chat, 'approve', **_DESKTOP_TURN)
+
+    assert forked is None and complete['error_surface'] == _CARD
+
+
+@pytest.mark.asyncio
+async def test_a_message_already_running_in_the_fork_is_never_reported_failed(job_chat, monkeypatch):
+    """The pointer is history only: once the message is admitted, losing it cannot fail the turn."""
+    def broken(*_args, **_kwargs):
+        raise RuntimeError('store is closing')
+
+    monkeypatch.setattr('gateway.session_cron_fork._note_pointer', broken)
+    complete, forked = await _reply(job_chat, 'approve', **_DESKTOP_TURN)
+
+    assert complete['status'] == 'complete'
+    assert [principal for principal, _payload in _admitted(job_chat, forked)] == [_PERSON]
+
+
+@pytest.mark.parametrize('row', [
+    {'principal_id': CRON_PRINCIPAL_ID},  # the job's own retry
+    {'request_id': 'hosted:task-1'},
+    {'payload': {'text': '  '}},
+    {'payload': {'text': 'x', 'unattended': True}},
+    {'payload': {'text': 'x', 'local_automation_v1': {}}},
+    {'payload': {'text': 'x', 'attachments_v1': {}}},
+    {'payload': {'text': 'x', 'an_envelope_added_later_v1': {}}},
+    {'payload': {'text': 'x', 'display_v1': {'kind': 'hidden'}}},
+    {'payload': {'text': 'x', 'cli_turn_v1': {'goal_resume': 'goal-1'}}},
+    {'payload': {'text': 'x', 'cli_turn_v1': {'turn_author': {'id': 'bot:ops', 'is_bot': True}}}},
+], ids=lambda row: json.dumps(row))
+def test_only_a_persons_plain_prompt_forks(row):
+    assert reply_payload({'principal_id': _PERSON, 'request_id': 'typed-1', 'payload': {'text': 'x'}, **row}) is None
+
+
+@pytest.mark.parametrize('surface, source', [
+    (None, 'gui'), ('desktop', 'gui'), ('hud', 'gui'), ('voice-live', 'gui'), ('tui', 'tui'), ('cli', 'cli')])
+def test_the_fork_is_a_chat_of_the_client_that_typed(surface, source):
+    assert _launch_params({'text': 'x', **({'surface': surface} if surface else {})}, {})['source'] == source

@@ -20,6 +20,7 @@ from agent.message_metadata import append_message
 from agent.message_sanitization import _sanitize_surrogates
 from agent.turn_context_compaction import _refund_api_call
 from agent.turn_interrupt_exit import interruptible_backoff_sleep
+from agent.usage_anchor import release_discarded_reply
 from session_rules.display_kinds import MACHINERY_DISPLAY_KINDS
 
 logger = logging.getLogger("agent.conversation_loop")
@@ -279,6 +280,9 @@ def recover_empty_response(
     _preflight_compression_blocked = preflight_compression_blocked
 
     def _verdict(action: str, result: Optional[dict[str, Any]] = None) -> EmptyResponseVerdict:
+        if action == "continue":
+            # Retried without appending this reply: its output must not stay in the context anchor.
+            release_discarded_reply(agent, messages)
         return EmptyResponseVerdict(
             action=action, result=result, final_response=final_response,
             turn_exit_reason=_turn_exit_reason, active_system_prompt=active_system_prompt,

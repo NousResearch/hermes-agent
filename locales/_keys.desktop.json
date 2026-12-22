@@ -520,6 +520,8 @@
     "assistant.tool.actions.runningCode",
     "assistant.tool.actions.searched",
     "assistant.tool.actions.searching",
+    "assistant.tool.connectorOutcome.unknown",
+    "assistant.tool.connectorOutcome.unknownDetail",
     "assistant.tool.copyActivity",
     "assistant.tool.copyCode",
     "assistant.tool.copyCommand",

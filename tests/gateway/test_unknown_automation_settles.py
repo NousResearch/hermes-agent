@@ -273,3 +273,43 @@ async def test_lost_automation_worker_settles_on_its_own_exit_and_runs_the_queue
         assert statuses[follower.admission_id][0] == 'terminal'
     finally:
         store.close_all_db_handles()
+
+
+@pytest.mark.asyncio
+async def test_a_discard_that_beats_the_lost_workers_own_exit_still_runs_the_queued_follower(tmp_path, monkeypatch):
+    """A person's /discard resolves the lost turn before the drain that ran it looks: its wake only
+    marks that drain, which must go on to the follower instead of pausing with nothing left to resolve."""
+    from gateway.session_managed_worker import ManagedExecutionUnknown
+    from gateway.session_settlement_recovery import recover_failed_settlement
+    from gateway.slash_commands_session import discard_lost_turns
+    store, runner = _runner(tmp_path, monkeypatch, [])
+    db = store.persistence
+    seed_session(db, 's', 'telegram')
+    authority = await initialize_session_authority(runner, profile_id='p', instance_id='owner-1')
+    authority.sessions['s'] = LiveSession(SessionSource(platform=Platform.TELEGRAM, chat_id='gw10'), 's')
+    ref = SessionRef('p', 's')
+    actor = AuthorityConnection(authority, Peer(), {'user_id': 'human'}).actor
+    ran = []
+    try:
+        authority._schedule = lambda ref: None
+        head = await authority.submit(actor, Submission('head', ref, {'text': 'HEAD'}, 'queue'))
+        follower = await authority.submit(actor, Submission('follower', ref, {'text': 'FOLLOWER'}, 'queue'))
+
+        async def execute(owner, ref, row):
+            if row['admission_id'] == head.admission_id:
+                await recover_failed_settlement(owner, row)
+                assert '1' in await discard_lost_turns(owner, 's')
+                raise ManagedExecutionUnknown('managed_worker_unknown')
+            ran.append(row['payload']['text'])
+            return 'ACK'
+        monkeypatch.setattr('gateway.session_finite.execute_finite_admission', execute)
+        del authority._schedule
+        authority._schedule(ref)
+        live = authority.sessions['s']
+        await async_wait_until(lambda: live.task is not None and live.task.done(), what='drain finished')
+        assert ran == ['FOLLOWER']
+        statuses = _statuses(db)
+        assert statuses[head.admission_id] == ('terminal', 'interrupted')
+        assert statuses[follower.admission_id][0] == 'terminal'
+    finally:
+        store.close_all_db_handles()

@@ -1225,8 +1225,11 @@ _ACTIONS: dict[str, _ActionSpec] = {
     "double_click": _input(partial(_do_click, count=2), summarize=_summarize_click),
     "right_click": _input(partial(_do_click, button="right"), summarize=_summarize_click),
     "middle_click": _input(partial(_do_click, button="middle"), summarize=_summarize_click),
-    "drag": _input(_do_drag, summarize=lambda a, args, fg: (f"drag {args.get('from_element') or args.get('from_coordinate')} → "
-                                                             f"{args.get('to_element') or args.get('to_coordinate')}{fg}")),
+    "drag": _input(_do_drag, summarize=lambda a, args, fg: "drag {} → {}{}".format(*(
+        # CuaDriverBackend.drag's precedence: both elements (index 0 included), else the coordinate pair.
+        (args["from_element"], args["to_element"])
+        if args.get("from_element") is not None and args.get("to_element") is not None
+        else (args.get("from_coordinate"), args.get("to_coordinate"))), fg)),
     "scroll": _input(_do_scroll, summarize=lambda a, args, fg: f"scroll {args.get('direction', '?')} x{args.get('amount', 3)}{fg}"),
     "type": _input(lambda backend, action, args, **delivery: backend.type_text(args.get("text", ""), **delivery),
                    summarize=lambda a, args, fg: f"type {args.get('text', '')[:60]!r}" + ("..." if len(args.get("text", "")) > 60 else "") + fg),

@@ -19,17 +19,13 @@ from agent import empty_response_guard as _empty_guard
 from agent.message_metadata import append_message
 from agent.message_sanitization import _sanitize_surrogates
 from agent.turn_context_compaction import _refund_api_call
-from agent.turn_recovery import interruptible_backoff_sleep
+from agent.turn_interrupt_exit import interruptible_backoff_sleep
+from agent.usage_anchor import release_discarded_reply
+from session_rules.display_kinds import MACHINERY_DISPLAY_KINDS
 
 logger = logging.getLogger("agent.conversation_loop")
 
 _INLINE_THINK_RE = re.compile(r'<think>|<thinking>|<reasoning>', re.IGNORECASE)
-
-# The persisted user-row display kinds the gateway types as machinery: the self-injected
-# internal_notification turn plus the producer-notice cards (background-process completions,
-# async delegation results). Mirrors gateway.response_filters.MACHINERY_DISPLAY_KINDS;
-# agent/ cannot import gateway/.
-_MACHINERY_DISPLAY_KINDS = frozenset({"internal_notification", "process_complete", "async_delegation_complete"})
 
 # Loop exit stamped when a machinery turn ends with the model adding nothing.
 NOTIFICATION_NO_REPLY_EXIT = "notification_no_reply"
@@ -59,7 +55,7 @@ def _notification_turn_without_tool_round(messages: list[dict[str, Any]]) -> boo
         if msg.get("role") == "tool":
             return False
         if msg.get("role") == "user":
-            return msg.get("display_kind") in _MACHINERY_DISPLAY_KINDS
+            return msg.get("display_kind") in MACHINERY_DISPLAY_KINDS
     return False
 
 
@@ -221,7 +217,8 @@ def take_housekeeping_reply_line(agent: Any) -> Optional[str]:
     # The final IS the response streamed before the housekeeping tool: name that identity
     # so a client settles the text it already shows instead of painting it a second time.
     # A held turn never showed it: its rewrite goes out as a new final.
-    if getattr(agent, "_hold_stream", False) is not True:
+    from agent.reply_delivery import reply_held
+    if not reply_held(agent):
         agent._response_was_previewed = True
         agent._reused_response_text = final_response
     return final_response
@@ -283,6 +280,9 @@ def recover_empty_response(
     _preflight_compression_blocked = preflight_compression_blocked
 
     def _verdict(action: str, result: Optional[dict[str, Any]] = None) -> EmptyResponseVerdict:
+        if action == "continue":
+            # Retried without appending this reply: its output must not stay in the context anchor.
+            release_discarded_reply(agent, messages)
         return EmptyResponseVerdict(
             action=action, result=result, final_response=final_response,
             turn_exit_reason=_turn_exit_reason, active_system_prompt=active_system_prompt,

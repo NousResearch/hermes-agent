@@ -12,7 +12,10 @@ import logging
 import re
 from typing import Any, Dict, Optional
 
+from agent.interrupt_control import note_model_response
 from agent.provider_projection import splice_provider_projection
+from agent.reasoning_carriers import typed_block_reasoning
+from agent.reasoning_promotion import is_signed_thinking_block
 from agent.think_scrubber import THINK_TAG_NAMES
 from agent.trajectory import has_incomplete_scratchpad
 from agent.turn_truncation import (
@@ -20,6 +23,37 @@ from agent.turn_truncation import (
 )
 
 logger = logging.getLogger("agent.conversation_loop")
+
+from agent.codex_responses_adapter import REASONING_DEADLINE_EXCEEDED
+
+PERSISTENT_DEADLINE_EXPIRED_NOTICE = (
+    "⏱️ GPT-6.3 Astra's Persistent reasoning deadline (24h) expired before the model finished this turn. "
+    "Partial work above was kept; send a new message to start a fresh 24-hour window."
+)
+
+
+def end_turn_on_expired_deadline(
+    agent: Any, assistant_message: Any, finish_reason: str, *, messages: list, conversation_history: Any,
+    api_call_count: int, effective_task_id: Any,
+) -> dict[str, Any]:
+    """``incomplete`` + ``reasoning_deadline_exceeded``: end the turn with ONE request. Repeating ``"24h"`` does
+    not renew the cutoff, so the generic incomplete-continuation path would only burn identical requests.
+    Keeps any partial text/reasoning/timing items in history and reports the deadline to the user."""
+    from agent.message_metadata import append_message
+
+    agent._codex_incomplete_retries = 0
+    agent._codex_reasoning_only_streak = 0
+    interim_msg = agent._build_assistant_message(assistant_message, finish_reason)
+    partial_text = (interim_msg.get("content") or "").strip() if isinstance(interim_msg.get("content"), str) else ""
+    if partial_text or interim_msg.get("reasoning") or interim_msg.get("codex_reasoning_items"):
+        append_message(messages, interim_msg)
+    logger.warning("%sPersistent reasoning deadline exceeded; ending turn without continuation.", agent.log_prefix)
+    if not agent.quiet_mode:
+        agent._vprint(f"{agent.log_prefix}{PERSISTENT_DEADLINE_EXPIRED_NOTICE}", force=True)
+    agent._cleanup_task_resources(effective_task_id)
+    agent._persist_session(messages, conversation_history)
+    final = f"{partial_text}\n\n{PERSISTENT_DEADLINE_EXPIRED_NOTICE}" if partial_text else PERSISTENT_DEADLINE_EXPIRED_NOTICE
+    return partial_result(messages, api_call_count, final, error=REASONING_DEADLINE_EXCEEDED)
 
 # One alternation over the shared tag list so this path tracks every tag the scrubber hides
 # (the old 3-of-9 list leaked <thinking>/<思考>/... previews), case-insensitive like the scrubber.
@@ -45,9 +79,21 @@ class ResponseIntakeVerdict:
     active_system_prompt: Any = None
 
 
-def _coerce_content_text(raw: Any) -> str:
+# Typed content blocks that are never the visible answer, whatever text key they carry.
+_NON_VISIBLE_PART_TYPES = frozenset({"thinking", "reasoning", "redacted_thinking", "summary_text", "reasoning_summary"})
+
+
+def is_non_visible_part(part: Any) -> bool:
+    """True for a typed thinking/reasoning/summary/redacted block (incl. OpenRouter ``reasoning.*``)."""
+    kind = str(part.get("type") or "").strip().lower() if isinstance(part, dict) else ""
+    return kind in _NON_VISIBLE_PART_TYPES or kind.startswith("reasoning.")
+
+
+def coerce_content_text(raw: Any) -> str:
     """Some OpenAI-compatible servers (llama-server) return content as dict/list, which
-    crashes downstream ``.strip()``; normalize to str (multimodal lists → text parts)."""
+    crashes downstream ``.strip()``; normalize to str (multimodal lists → text parts; typed
+    thinking/reasoning blocks are never text). The stored answer's decoder: a 5xx probe replay
+    shows exactly this text (``replay_message_parts``)."""
     if isinstance(raw, dict):
         return raw.get("text", "") or raw.get("content", "") or json.dumps(raw)
     if isinstance(raw, list):
@@ -55,8 +101,12 @@ def _coerce_content_text(raw: Any) -> str:
         for part in raw:
             if isinstance(part, str):
                 parts.append(part)
+            elif is_non_visible_part(part):
+                continue
             elif isinstance(part, dict) and part.get("type") == "text":
-                parts.append(part.get("text", ""))
+                # A null text block must not discard a valid structured refusal during replay.
+                if isinstance(text := part.get("text", ""), str):
+                    parts.append(text)
             elif isinstance(part, dict) and "text" in part:
                 parts.append(str(part["text"]))
         return "\n".join(parts)
@@ -175,6 +225,8 @@ def normalize_model_response(
     """Normalize ``response`` into ``assistant_message`` (str content, never dict/list) and run
     the post-response hooks and continuation guards, in the original order."""
     assistant_message = normalize_response_for_agent(agent, response)
+    # The response boundary: every queued correction sent before this request was read (EDGE-031).
+    note_model_response(agent)
     # A request-local recovery hint has now been consumed. Clear it before any
     # response guard can continue; another empty response may queue a fresh hint.
     agent._empty_response_retry_hint = None
@@ -187,7 +239,15 @@ def normalize_model_response(
         )
 
     if assistant_message.content is not None and not isinstance(assistant_message.content, str):
-        assistant_message.content = _coerce_content_text(assistant_message.content)
+        # Coercion drops signed thinking blocks: their veto on reasoning promotion survives it.
+        if isinstance(assistant_message.content, list) and any(map(is_signed_thinking_block, assistant_message.content)):
+            assistant_message.reasoning_promotion_veto = True
+        # Coercion drops typed thinking blocks: keep their readable text as the reasoning first, so
+        # history (and the thinking-mode ``reasoning_content`` echo) still carries it.
+        if not assistant_message.reasoning and not assistant_message.reasoning_content:
+            if typed := typed_block_reasoning(assistant_message.content):
+                assistant_message.reasoning = typed
+        assistant_message.content = coerce_content_text(assistant_message.content)
 
     # Agent-as-provider projection: splice the provider-agent's own tool work in as
     # call/result rows before this turn's assistant message; no-op for ordinary providers.
@@ -231,6 +291,11 @@ def normalize_model_response(
         ))
     agent._incomplete_scratchpad_retries = 0
 
+    if agent.api_mode == "codex_responses" and finish_reason == REASONING_DEADLINE_EXCEEDED:
+        return _verdict("return", end_turn_on_expired_deadline(
+            agent, assistant_message, finish_reason, messages=messages,
+            conversation_history=conversation_history, api_call_count=api_call_count, effective_task_id=effective_task_id,
+        ))
     if agent.api_mode == "codex_responses" and finish_reason == "incomplete":
         _codex_result = continue_codex_incomplete(
             agent, assistant_message, finish_reason, messages=messages,

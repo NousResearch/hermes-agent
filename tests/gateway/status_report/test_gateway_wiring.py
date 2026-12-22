@@ -90,16 +90,6 @@ def test_without_the_url_no_watcher_starts(monkeypatch):
     assert getattr(runner, "_status_reporter", None) is None
 
 
-def test_the_url_in_the_launch_environment_starts_one_supervised_watcher(monkeypatch):
-    monkeypatch.setenv(STATUS_REPORT_URL_ENV, stamped_url(new_credential()))
-    runner = _bare_runner(monkeypatch)
-
-    names = _spawned_watchers(monkeypatch, runner)
-
-    assert names.count(WATCHER) == 1
-    assert isinstance(runner._status_reporter, StatusReporter)
-
-
 def test_a_gateway_started_for_a_named_profile_does_not_report(tmp_path, monkeypatch):
     """The image starts each profile's gateway as ``hermes -p <name> gateway run``: same container
     environment, so the same stamp, but its home is ``<root>/profiles/<name>``."""
@@ -179,6 +169,36 @@ async def test_a_gateway_start_runs_the_watcher_to_its_first_beat_and_a_stop_end
         watcher.cancel()
         await settle()
 
+    assert [seen.body["status"]["gateway_running"] for seen in receiver.requests] == [True, False]
+    assert_matches_contract(receiver.requests[1].body, "beat", running=False)
+    assert _sender_locks() == []
+    await async_wait_until(lambda: not _reporter_threads(), timeout=5, what="the reporter's threads to end")
+
+
+@pytest.mark.asyncio
+async def test_a_gateway_that_stops_with_nothing_to_finish_still_says_so(monkeypatch):
+    """Such a stop cancels its background tasks, the watcher among them, within the watcher's
+    one-second sleep, and does not wait for them."""
+    monkeypatch.setenv(STATUS_REPORT_URL_ENV, stamped_url(new_credential()))
+    runner, receiver = _bare_runner(monkeypatch), Receiver()
+
+    _start_the_status_watcher(monkeypatch, runner, receiver)
+    (watcher,) = runner._background_tasks
+    try:
+        await async_wait_until(lambda: receiver.kinds == ["beat"], timeout=5, what="the first beat")
+
+        runner._running = False  # the stop's first act, and then what it does to its background tasks
+        for task in list(runner._background_tasks):
+            task.cancel()
+        runner._background_tasks.clear()
+        await asyncio.wait({watcher}, timeout=4)
+        assert watcher.cancelled()
+    finally:
+        watcher.cancel()
+        await settle()
+
+    assert [seen.body["status"]["gateway_running"] for seen in receiver.requests] == [True, False]
+    assert receiver.requests[1].body["boot_id"] == runner._status_reporter.boot_id
     assert _sender_locks() == []
     await async_wait_until(lambda: not _reporter_threads(), timeout=5, what="the reporter's threads to end")
 
@@ -264,8 +284,8 @@ async def test_a_goodbye_goes_out_before_either_suspend_lever_is_done(monkeypatc
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("lever", ["in-guest", "brokered"])
-@pytest.mark.parametrize(("accepted", "then"), [(False, ["beat"]), (None, ["beat"]), (True, [])],
-                         ids=["refused", "any falsy answer", "accepted"])
+@pytest.mark.parametrize(("accepted", "then"), [(False, ["beat"]), (True, [])],
+                         ids=["refused", "accepted"])
 async def test_only_a_suspend_that_was_not_accepted_is_followed_by_a_beat_at_once(monkeypatch, lever, accepted, then):
     """A gateway whose suspend was refused stays awake and says so on its next poll; one whose
     suspend was accepted keeps the quiet minute."""

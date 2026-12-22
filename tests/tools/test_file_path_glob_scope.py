@@ -5,7 +5,7 @@ import shutil
 import pytest
 
 from terminal_backends.local import LocalEnvironment
-from tools.file_operations import ShellFileOperations
+from tools.builtin.files.operations import ShellFileOperations
 
 
 @pytest.mark.parametrize("order", ["discovery", "modified"])
@@ -25,15 +25,15 @@ def test_path_glob_preserves_scope_and_pagination(tmp_path, order, multiple_root
     ops = ShellFileOperations(LocalEnvironment(cwd=str(tmp_path)))
     scope = [str(r) for r in roots] if multiple_roots else str(roots[0])
     expected = wanted if multiple_roots else wanted[:2]
-    full = ops._search_files("**/reference/**", scope, limit=50, offset=0, order=order)
+    full = ops.searcher._search_files("**/reference/**", scope, limit=50, offset=0, order=order)
     assert full.error is None
     assert set(full.files) == set(expected)
     if order == "modified":
         assert full.files == list(reversed(expected))
-        page = ops._search_files("**/reference/**", scope, limit=1, offset=1, order=order)
+        page = ops.searcher._search_files("**/reference/**", scope, limit=1, offset=1, order=order)
         assert page.error is None
         assert page.files == full.files[1:2]
-    basename = ops._search_files("*.txt", scope, limit=50, offset=0, order=order)
+    basename = ops.searcher._search_files("*.txt", scope, limit=50, offset=0, order=order)
     assert basename.error is None
     assert set(expected) < set(basename.files)
 
@@ -46,10 +46,41 @@ def test_recursive_basename_glob_without_ripgrep(tmp_path, monkeypatch):
         file.write_text("fixture", encoding="utf-8")
     (tmp_path / "nested" / "other.txt").write_text("not Python", encoding="utf-8")
     ops = ShellFileOperations(LocalEnvironment(cwd=str(tmp_path)))
-    monkeypatch.setattr(ops, "_has_command", lambda command: command == "find")
-    result = ops._search_files("**/*.py", str(tmp_path), limit=50, offset=0)
+    monkeypatch.setattr(ops.shell, "has_command", lambda command, cwd=None: command == "find")
+    result = ops.search("**/*.py", path=str(tmp_path), target="files")
     assert result.error is None
     assert set(result.files) == {str(file) for file in wanted}
+    refused = ops.search("**/nested/**", path=str(tmp_path), target="files")
+    assert refused.error and "Set `path`" in refused.error
+    assert not refused.files
+
+
+@pytest.mark.platforms("macos")
+def test_directory_supplement_never_lists_pruned_hidden_dirs(tmp_path):
+    """BSD find needs explicit -print or it also prints pruned hidden directories."""
+    (tmp_path / ".hidden").mkdir()
+    (tmp_path / "notes.txt").mkdir()
+    ops = ShellFileOperations(LocalEnvironment("/"))
+    dirs, _reason = ops.searcher._search_directories_with_find("*.txt", str(tmp_path), 50)
+    assert dirs == [str(tmp_path / "notes.txt")]
+
+
+def test_shell_anchor_ignores_cdpath(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_NATIVE_FILE_READ", "0")
+    for name in ("repo/src/local.js", "other/repo/src/foreign.js"):
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text("hello\n", encoding="utf-8")
+    ops = ShellFileOperations(LocalEnvironment(cwd=str(tmp_path)))
+    run = ops.shell.run
+
+    def with_cdpath(command, *args, **kwargs):
+        return run(f"export CDPATH={ops.shell.quote(str(tmp_path / 'other'))}; {command}", *args, **kwargs)
+
+    monkeypatch.setattr(ops.shell, "run", with_cdpath)
+    result = ops.search("hello", path="repo", file_glob="src/*.js")
+    assert [m.path for m in result.matches] == ["repo/src/local.js"]
+    assert ops.searcher.hidden_match_counts("hello", "repo", "src/*.js") == {"repo/src/local.js": 1}
+    assert ops.search("src/*.js", path="repo", target="files").files == ["repo/src/local.js"]
 
 
 @pytest.mark.parametrize("native", ["1", "0"])
@@ -68,4 +99,74 @@ def test_folder_glob_matches_from_the_search_root_not_the_cwd(tmp_path, monkeypa
     assert listed.files == ["repo/migrations/main/a.js"]
     files = ops.search("main/*.js", path="repo", target="files")
     assert files.files == ["repo/main/c.js"]
-    assert ops._exec("pwd").stdout.strip() == str(tmp_path)
+    assert ops.shell.run("pwd").stdout.strip() == str(tmp_path)
+
+
+@pytest.mark.parametrize("native", ["1", "0"])
+@pytest.mark.parametrize("absolute", [True, False])
+def test_content_probes_use_the_primary_folder_glob_scope(tmp_path, monkeypatch, native, absolute):
+    assert shutil.which("rg"), "This integration regression requires ripgrep"
+    monkeypatch.setenv("HERMES_NATIVE_FILE_READ", native)
+    (tmp_path / "repo/repo").mkdir(parents=True)
+    (tmp_path / "repo/a.js").write_text("hello outside\n", encoding="utf-8")
+    (tmp_path / "repo/repo/b.js").write_text("hello\n", encoding="utf-8")
+    ops = ShellFileOperations(LocalEnvironment(cwd=str(tmp_path)))
+    root = str(tmp_path / "repo") if absolute else "repo"
+    expected = f"{root}/repo/b.js"
+    glob = "repo/*.js"
+    assert [m.path for m in ops.search("hello", path=root, file_glob=glob).matches] == [expected]
+    assert ops.searcher.hidden_match_counts("hello", root, glob) == {expected: 1}
+    hint = ops.searcher._zero_match_probe("HELLO", root, glob)
+    assert hint and expected in hint and "a.js" not in hint
+    assert ops.searcher._zero_match_probe("OUTSIDE", root, glob) is None
+    assert ops.shell.run("pwd").stdout.strip() == str(tmp_path)
+
+
+@pytest.mark.parametrize("order", ["discovery", "modified"])
+@pytest.mark.parametrize("absolute", [True, False])
+def test_folder_glob_is_relative_to_each_supplied_root(tmp_path, order, absolute):
+    roots = ["one [test]", "two"]
+    expected = []
+    for i, root in enumerate(roots):
+        for folder in ("reference", "nested/reference", "other"):
+            file = tmp_path / root / folder / "match.txt"
+            file.parent.mkdir(parents=True)
+            file.write_text("fixture", encoding="utf-8")
+            os.utime(file, (100 + i, 100 + i))
+            if folder == "reference":
+                expected.append(str(file if absolute else file.relative_to(tmp_path)))
+    ops = ShellFileOperations(LocalEnvironment(cwd=str(tmp_path)))
+    scope = ",".join(str(tmp_path / root) if absolute else root for root in roots)
+    full = ops.search("reference/*.txt", path=scope, target="files", order=order)
+    assert full.error is None
+    assert sorted(full.files) == sorted(expected)
+    if order == "modified":
+        assert full.files == expected[::-1]
+        page = ops.search("reference/*.txt", path=scope, target="files", order=order, limit=1, offset=1)
+        assert page.files == full.files[1:]
+
+
+@pytest.mark.parametrize(("pattern", "expected"), [
+    ("**/reference/*.txt", {"reference/notes.txt", "nested/reference/notes.txt"}),
+    ("reference/*.txt", {"reference/notes.txt"}),
+])
+def test_path_glob_includes_scoped_empty_dirs(tmp_path, pattern, expected):
+    root = tmp_path / "repo"
+    for name in ("reference/notes.txt", "nested/reference/notes.txt",
+                 ".hidden/reference/notes.txt", "other/notes.txt", "reference/child/notes.txt"):
+        (root / name).mkdir(parents=True)
+    (root / "reference/page.txt").touch()
+    ops = ShellFileOperations(LocalEnvironment(cwd=str(tmp_path)))
+    result = ops.search(pattern, path="repo", target="files")
+    assert result.error is None
+    assert set(result.files) == {"repo/" + p for p in expected | {"reference/page.txt"}}
+
+
+def test_recursive_basename_includes_matching_directories(tmp_path):
+    for folder in ("notes.txt", "nested/notes.txt", ".hidden/notes.txt"):
+        (tmp_path / folder).mkdir(parents=True)
+    (tmp_path / "plain.txt").touch()
+    ops = ShellFileOperations(LocalEnvironment(cwd=str(tmp_path)))
+    result = ops.search("**/*.txt", path=str(tmp_path), target="files")
+    assert result.error is None
+    assert set(result.files) == {str(tmp_path / p) for p in ("notes.txt", "nested/notes.txt", "plain.txt")}

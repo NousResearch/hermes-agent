@@ -2,37 +2,32 @@ import { type AppendMessage, AssistantRuntimeProvider, type ThreadMessage } from
 import { useStore } from '@nanostores/react'
 import type { ReadableAtom } from 'nanostores'
 import type * as React from 'react'
-import { memo, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useLocation } from 'react-router'
 
 import type { SubmitTextOptions } from '@/app/session/hooks/use-prompt-actions/utils'
 import { sessionShouldHaveTranscript } from '@/app/session/hooks/use-session-actions/utils'
 import { Thread } from '@/components/assistant-ui/thread'
+import { BranchTipProvider } from '@/components/assistant-ui/thread/branch-tip'
 import { TranscriptWindowProvider } from '@/components/assistant-ui/thread/transcript-window'
+import { FreePlanLimitProvider, useFreePlanLimitOwner } from '@/components/assistant-ui/thread/use-free-plan-limit'
 import { Backdrop } from '@/components/Backdrop'
-import { COMPOSER_HEART_CONFIG, HeartField } from '@/components/chat/vibe-hearts'
+import { ChatIdentityChip } from '@/components/chat-identity-chip'
+import { ComposerSlot } from '@/components/free-tier/trial-ended'
 import { useSetupChatView } from '@/components/onboarding/first-run/assembly'
-import { $introHoldsThread } from '@/components/onboarding/first-run/intro'
 import { IntroCopy } from '@/components/onboarding/first-run/intro-copy'
 import { usePaneGroup, usePaneVisible } from '@/components/pane-shell/pane-visibility'
-import { $hoveredTreeGroup, $sessionTileDragging, $sessionTileEdgeHover } from '@/components/pane-shell/tree/store'
+import { $hoveredTreeGroup } from '@/components/pane-shell/tree/store'
 import { PromptOverlays } from '@/components/prompt-overlays'
-import { TitleMenuTrigger } from '@/components/ui/title-menu-trigger'
 import { type HermesGateway, type ResolvedOwner } from '@/hermes'
-import { useI18n } from '@/i18n'
-import type { ChatMessage } from '@/lib/chat-messages'
-import { NEW_SESSION_TITLE, sessionTitle } from '@/lib/chat-runtime'
+import { type ChatMessage, retireSupersededErrorCards, transcriptTipSession } from '@/lib/chat-messages'
 import { useIncrementalExternalStoreRuntime } from '@/lib/incremental-external-store-runtime'
 import { useStoreSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
-import { migrateSessionDraft } from '@/store/composer'
-import { migrateQueuedPrompts, parkQueuedPrompts } from '@/store/composer-queue'
+import type { VoiceAside } from '@/lib/voice-aside'
+import { parkQueuedPrompts } from '@/store/composer-queue'
 import { $introSplash } from '@/store/intro-splash'
-import { $pinnedSessionIds } from '@/store/layout'
-import { $introView } from '@/store/onboarding-intro'
-import { $petActive } from '@/store/pet'
-import { $petOverlayActive } from '@/store/pet-overlay'
-import { $activeGatewayProfile, $gatewaySwapTarget, $hydrationSyncProfile, $profiles } from '@/store/profile'
+import { $activeGatewayProfile, $gatewaySwapTarget, $hydrationSyncProfile } from '@/store/profile'
 import { $profileSwitchFailure } from '@/store/profile-switch-state'
 import {
   $connection,
@@ -42,29 +37,33 @@ import {
   $gatewayState,
   $introPersonality,
   $introSeed,
-  $resumeExhaustedSessionId,
   $sessions,
   getSessionOwnerHint,
   resolveComposerSessionKey,
-  sessionMatchesStoredId,
-  sessionPinId,
-  shouldMigrateComposerScope
+  sessionMatchesStoredId
 } from '@/store/session'
 import { $focusedStoredSessionId } from '@/store/session-focus'
 import { $sessionStates, sessionTileDelegate } from '@/store/session-states'
+import { usePortalShell } from '@/store/shell-variant'
 import { $transcriptTailBySessionId, transcriptTailState } from '@/store/transcript-tail'
-import { isAuxiliaryWindow, isMainWindow } from '@/store/windows'
+import { isAuxiliaryWindow } from '@/store/windows'
 
+import { ChatDiscovery } from '../discovery/chat-discovery'
+import { useIntroUnlessHeld } from '../discovery/held-exchange'
 import { primaryRouteSelectedSessionId, routeSessionId } from '../routes'
-import { titlebarHeaderBaseClass, titlebarHeaderShadowClass, titlebarHeaderTitleClass } from '../shell/titlebar'
 
 import { ChatDropOverlay } from './chat-drop-overlay'
-import { dropOverlayKind, useShowChatBar } from './chat-surface-state'
+import { ChatHeader } from './chat-header'
+import {
+  composerAcceptsDrops,
+  composerShowsEmpty,
+  useDropOverlayKind,
+  useShowChatBar
+} from './chat-surface-state'
 import { ChatSwitchIndicator } from './chat-switch-indicator'
 import { ChatBar, ChatBarFallback } from './composer'
+import { ComposerHeartField } from './composer/chat-bar-parts'
 import { FloatingComposerSurface } from './composer/floating-surface'
-import { requestComposerInsert } from './composer/focus'
-import { droppedFileInlineRefs } from './composer/inline-refs'
 import {
   ComposerScopeProvider,
   ComposerSurfaceProvider,
@@ -72,25 +71,31 @@ import {
   useComposerSurfaceId
 } from './composer/scope'
 import { useSwitchSendTarget } from './composer/send-target-hint'
+import { useChatConnectionStatus } from './connection-status'
+import { whenWritable, writableActions } from './free-tier-composer'
+import { useFreeTierChatSurface } from './free-tier-surface'
 import { useHistoryWindow } from './history-window'
-import { type DroppedFile, partitionDroppedFiles } from './hooks/use-composer-actions'
-import { useFileDropZone } from './hooks/use-file-drop-zone'
+import { type DroppedFile } from './hooks/use-composer-actions'
+import { useComposerScopeMigration } from './hooks/use-composer-scope-migration'
+import { useConversationFileDrop } from './hooks/use-conversation-file-drop'
 import { shouldShowIntro } from './intro-visibility'
-import { ProfileTag } from './profile-tag'
+import { useChatLanding, useClassicIntro, useComposerLanding } from './landing'
 import { ResumeExhaustedOverlay } from './resume-exhausted-overlay'
 import { isRouteSessionMismatch } from './route-session-state'
 import { useRuntimeMessageRepository } from './runtime-repository'
 import { ScrollToBottomButton } from './scroll-to-bottom-button'
 import { useSessionView } from './session-view'
-import { SessionActionsMenu } from './sidebar/session-actions-menu'
 import { routedSessionIsLoading, threadLoadingState } from './thread-loading'
+import { transcriptAccess } from './transcript-access'
 import {
   backfillOlderTranscriptPage,
   mergeOlderTranscriptPage,
   transcriptBackfillAvailable
 } from './transcript-backfill'
 import { advanceSessionTranscriptWindow, type SessionWindowMemo } from './transcript-window'
+import { useChatAgentScope } from './use-chat-agent-scope'
 import { useChatBarState } from './use-chat-bar-state'
+import { chatOwnerRoute } from './use-chat-owner'
 import { useTranscriptRetention } from './use-transcript-retention'
 
 interface ChatViewProps extends Omit<React.ComponentProps<'div'>, 'onSubmit'> {
@@ -102,21 +107,23 @@ interface ChatViewProps extends Omit<React.ComponentProps<'div'>, 'onSubmit'> {
   requestModelOptionsForOwner?: <T>(method: string, params?: Record<string, unknown>) => Promise<T>
   onToggleSelectedPin: () => void
   onDeleteSelectedSession: () => void
-  onCancel: () => Promise<void> | void
+  onCancel: (intent?: 'advance') => Promise<void> | void
+  onChangeCwd?: (cwd: string, sessionId?: string) => Promise<void>
   onAddContextRef: (refText: string, label?: string, detail?: string) => void
   onAddUrl: (url: string) => void
-  onBranchInNewChat?: (messageId: string) => void
-  maxVoiceRecordingSeconds?: number
+  onBranchInNewChat?: (messageId: string, historyRowId?: null | number) => void
   onAttachImageBlob: (blob: Blob, isCurrent?: () => boolean) => Promise<boolean | void> | boolean | void
-  onAttachDroppedItems: (candidates: DroppedFile[]) => Promise<boolean | void> | boolean | void
+  onAttachDroppedItems: (candidates: DroppedFile[], isCurrent?: () => boolean) => Promise<boolean | void> | boolean | void
   onAttachPastedText?: (text: string) => Promise<boolean> | boolean
   onPasteClipboardImage: (opts?: { silent?: boolean }) => Promise<boolean> | void
   onPickFiles: () => void
+  onPickFilesOrPhotos?: () => void
   onPickFolders: () => void
   onPickImages: () => void
   onRemoveAttachment: (id: string) => void
-  onSteer: (text: string, mode?: 'interrupt' | 'steer') => Promise<boolean> | boolean
-  onSteerHidden?: (text: string) => Promise<boolean> | boolean
+  onSteer: (text: string, mode?: 'interrupt' | 'steer', voiceAside?: VoiceAside) => Promise<boolean> | boolean
+  onSteerHidden?: (text: string, voiceAside?: VoiceAside) => Promise<boolean> | boolean
+  onStartVoiceChat?: (said: string) => Promise<null | string>
   onSubmit: (text: string, options?: SubmitTextOptions) => Promise<boolean> | boolean
   onThreadMessagesChange: (messages: readonly ThreadMessage[]) => void
   onEdit: (message: AppendMessage) => Promise<void>
@@ -125,80 +132,10 @@ interface ChatViewProps extends Omit<React.ComponentProps<'div'>, 'onSubmit'> {
   onRetryResume: (sessionId: string) => void
   onTranscribeAudio?: (audio: Blob, owner?: ResolvedOwner) => Promise<string>
   onDismissError?: (messageId: string) => void
-}
-
-interface ChatHeaderProps {
-  activeSessionId: null | string
-  isRoutedSessionView: boolean
-  onDeleteSelectedSession: () => void
-  onToggleSelectedPin: () => void
-  selectedSessionId: null | string
-}
-
-function ChatHeader({
-  activeSessionId,
-  isRoutedSessionView,
-  onDeleteSelectedSession,
-  onToggleSelectedPin,
-  selectedSessionId
-}: ChatHeaderProps) {
-  const sessions = useStore($sessions)
-  const pinnedSessionIds = useStore($pinnedSessionIds)
-  const profiles = useStore($profiles)
-
-  const activeStoredSession =
-    ((selectedSessionId || activeSessionId) &&
-      sessions.find(session => sessionMatchesStoredId(session, selectedSessionId || activeSessionId || ''))) ||
-    null
-
-  const title = activeStoredSession ? sessionTitle(activeStoredSession) : NEW_SESSION_TITLE
-
-  // Which agent/persona owns this chat — glanceable in the header once a
-  // second profile exists, so the open session's ownership is never ambiguous
-  // (#66003). Single-profile users see the unchanged header.
-  const showProfileTag = profiles.length > 1 && Boolean(activeStoredSession)
-
-  // Pins live on the durable lineage-root id, but selectedSessionId is the live
-  // (tip) id — resolve through the loaded row so the menu reflects the pin
-  // state after auto-compression rotates the id.
-  const selectedIsPinned = activeStoredSession
-    ? pinnedSessionIds.includes(sessionPinId(activeStoredSession))
-    : selectedSessionId
-      ? pinnedSessionIds.includes(selectedSessionId)
-      : false
-
-  // Secondary windows (new-session scratch, subagent watch, cmd-click pop-out)
-  // are compact side panels — they drop the session-actions header + border
-  // entirely. A brand-new draft has nothing to pin/delete/rename either.
-  if (isAuxiliaryWindow() || (!selectedSessionId && !activeSessionId && !isRoutedSessionView)) {
-    return null
-  }
-
-  return (
-    <header className={cn(titlebarHeaderBaseClass, isRoutedSessionView && titlebarHeaderShadowClass)}>
-      <div
-        className={cn(titlebarHeaderTitleClass, showProfileTag && 'flex items-center')}
-        style={{
-          maxWidth:
-            'calc(100vw - var(--titlebar-content-inset,0px) - var(--titlebar-tools-right) - var(--titlebar-tools-width) - 1.5rem)'
-        }}
-      >
-        {showProfileTag && <ProfileTag className="pointer-events-auto mr-1.5" profile={activeStoredSession?.profile} />}
-        <SessionActionsMenu
-          align="start"
-          onDelete={selectedSessionId ? onDeleteSelectedSession : undefined}
-          onPin={selectedSessionId ? onToggleSelectedPin : undefined}
-          pinned={selectedIsPinned}
-          profile={activeStoredSession?.profile}
-          sessionId={selectedSessionId || activeSessionId || ''}
-          sideOffset={8}
-          title={title}
-        >
-          <TitleMenuTrigger>{title}</TitleMenuTrigger>
-        </SessionActionsMenu>
-      </div>
-    </header>
-  )
+  /** A painted tile's latched resume failure: the transcript stays mounted and the
+   *  composer shows it inline instead of the pane collapsing into an error wall. */
+  resumeError?: string
+  resumePending?: boolean
 }
 
 interface ChatRuntimeBoundaryProps {
@@ -208,12 +145,24 @@ interface ChatRuntimeBoundaryProps {
   onEdit: (message: AppendMessage) => Promise<void>
   onReload: (parentId: string | null) => Promise<void>
   onThreadMessagesChange: (messages: readonly ThreadMessage[]) => void
+  /** The owner the primary route names for the chat it mounts (absent: unknown). */
+  routeOwner?: null | { connectionId: string; profile: string }
+  /** A free-tier limit card owns this chat's composer: the transcript must not accept writes. */
+  readOnly?: boolean
   /** Route points at an unloaded session — render empty until resume swaps in
    *  the new transcript, so the previous session's messages don't linger. */
   suppressMessages: boolean
+  /** The durable chat key the composer/thread render under (queue scope). */
+  sessionKey?: null | string
 }
 
 const NO_MESSAGES: ChatMessage[] = []
+/** The chat key a composer and its transcript file presentation state under: the
+ *  durable queue scope when the route has one, else the live runtime id. */
+function composerSessionKey(queueKey: null | string | undefined, runtimeId: null | string): null | string {
+  return queueKey ?? runtimeId
+}
+
 
 /**
  * The view's $messages, live only while this surface is the VISIBLE tab.
@@ -240,6 +189,31 @@ function useMessagesWhileVisible($messages: ReadableAtom<ChatMessage[]>, enabled
 }
 
 /**
+ * The transcript as painted: superseded error cards retired against the session's own
+ * route. `liveMessages` is the live store, whose tail holds the conversation's newest
+ * prompt even when `messages` is an older history page.
+ */
+function usePaintedMessages(
+  messages: ChatMessage[],
+  liveMessages: ChatMessage[],
+  runtimeId: null | string
+): ChatMessage[] {
+  const latestUser = useMemo(() => liveMessages.findLast(m => m.role === 'user' && !m.hidden), [liveMessages])
+  // One string, so only a model/provider change in $sessionStates re-renders.
+  const routeKey = useStoreSelector($sessionStates, states => {
+    const state = runtimeId ? states[runtimeId] : undefined
+
+    return state ? `${state.provider}\n${state.model}` : '\n'
+  })
+
+  return useMemo(() => {
+    const [provider = '', model = ''] = routeKey.split('\n')
+
+    return retireSupersededErrorCards(messages, { model, provider }, latestUser)
+  }, [latestUser, messages, routeKey])
+}
+
+/**
  * Owns the $messages subscription and the assistant-ui external-store runtime.
  *
  * Isolated from ChatView so the per-token delta flush (which replaces the
@@ -256,6 +230,9 @@ export function ChatRuntimeBoundary({
   onEdit,
   onReload,
   onThreadMessagesChange,
+  routeOwner,
+  readOnly = false,
+  sessionKey,
   suppressMessages
 }: ChatRuntimeBoundaryProps) {
   const view = useSessionView()
@@ -265,30 +242,33 @@ export function ChatRuntimeBoundary({
   const activeProfile = useStore($activeGatewayProfile)
   const connectionId = connection?.connectionId || (connection?.mode === 'local' ? 'local' : '')
 
-  const ownerRoute = storedId
+  const hintedOwner = storedId
     ? getSessionOwnerHint(storedId, connectionId ? { connectionId, profile: activeProfile } : undefined)
     : undefined
 
-  const ownerConnection = ownerRoute?.connectionId
-  const ownerProfile = ownerRoute?.targetProfile || ownerRoute?.profile
+  // The route is the user's own navigation: when it names the session this
+  // surface is mounting, its owner outranks list rows and hints. A chat opened
+  // from another profile keeps the active gateway profile, and its row may not
+  // be in the loaded page yet (or at all, for a hidden chat), so without this
+  // the composer would keep naming the previously selected profile.
+  const { connectionId: ownerConnection, profile: ownerProfile } = chatOwnerRoute(routeOwner, hintedOwner)
 
   const tailProfile = useMemo(
     () => (ownerProfile ? { connectionId: ownerConnection, profile: ownerProfile } : undefined),
     [ownerConnection, ownerProfile]
   )
 
-  // A Bot chat opened IN PLACE in the main pane (openStoredBotChat) keeps the
-  // active profile, so the ambient scope carries no owner. Publish the session
-  // owner hint's (connection, profile) here so voice playback speaks with the
-  // Bot's own voice; a tile's scope already names its owner and is kept as is.
+  // A main-pane chat can keep the active profile while belonging to another
+  // agent. Publish that chat's owner as a matched pair for naming and voice
+  // playback; a tile's scope already names its owner and is kept as is.
   const parentScope = useComposerScope()
-
+  const chatScope = useChatAgentScope(storedId, parentScope, {
+    connectionId: ownerConnection,
+    profile: ownerProfile
+  })
   const composerScope = useMemo(
-    () =>
-      parentScope.profile || !ownerProfile
-        ? parentScope
-        : { ...parentScope, connectionId: ownerConnection || undefined, profile: ownerProfile },
-    [ownerConnection, ownerProfile, parentScope]
+    () => (sessionKey ? { ...chatScope, sessionKey } : chatScope),
+    [chatScope, sessionKey]
   )
 
   const history = useHistoryWindow({
@@ -302,6 +282,8 @@ export function ChatRuntimeBoundary({
   // no delta subscribes/reconverts this historical runtime until return.
   const storeMessages = useMessagesWhileVisible(view.$messages, !history.page)
   const messages = suppressMessages ? NO_MESSAGES : storeMessages
+  // The live tail's newest stored row names the chat's current segment; a history page never does.
+  const branchTip = useMemo(() => transcriptTipSession(messages), [messages])
 
   const [windowPages, setWindowPages] = useState(1)
   const [windowSessionKey, setWindowSessionKey] = useState(runtimeId)
@@ -341,6 +323,7 @@ export function ChatRuntimeBoundary({
   }, [messages, windowPages])
 
   const currentMessages = history.page?.messages ?? windowedMessages
+  const paintedMessages = usePaintedMessages(currentMessages, messages, runtimeId)
   // Release the store's paged-through history (persisted rows older than the
   // window) instead of retaining it for the window's lifetime (#77311). A
   // static history page is not the live store, and neither is a suppressed
@@ -352,67 +335,75 @@ export function ChatRuntimeBoundary({
     runtimeId,
     storedSessionId: storedId
   })
-  const runtimeMessageRepository = useRuntimeMessageRepository(currentMessages)
+  const runtimeMessageRepository = useRuntimeMessageRepository(paintedMessages)
   // Subscribed (not read imperatively) so the "Show earlier" affordance
   // appears/retires as tail hydrations and backfill pages record their state.
   const transcriptTailStates = useStore($transcriptTailBySessionId)
   const tailState = storedId && transcriptTailStates ? transcriptTailState(storedId, tailProfile) : undefined
   const restBackfillAvailable = Boolean(tailState?.possiblyTruncated)
 
+  const historyPage = history.page
+  const revealOlder = history.revealOlder
+
   const expandWindow = useCallback(
     async (beforePrepend?: () => void) => {
       // A historical page is not the live tail: its older neighbours come from
       // the prompt range the rail already draws, never from store backfill.
-      if (history.page) {
-        return history.revealOlder(beforePrepend)
+      if (historyPage) {
+        return revealOlder(beforePrepend)
+      }
+
+      // The materialized window hides older store rows: reveal them, no I/O.
+      if (windowStateRef.current.get(runtimeIdRef.current ?? '')?.state.window.windowed) {
+        beforePrepend?.()
+        setWindowPages(pages => pages + 1)
+
+        return true
+      }
+
+      // Older rows exist only on the server. The REST tail arms Show earlier
+      // as soon as the first page lands, before session.resume binds the
+      // runtime that receives older pages. Growing the window then publishes
+      // nothing, and the list would wait for that commit forever, ignoring
+      // every later click. Report no growth; the next click retries.
+      if (!runtimeId || !storedId || !transcriptBackfillAvailable(storedId, tailProfile)) {
+        return false
       }
 
       // Network latency is not scroll intent. Capture at arrival, immediately
       // before the store prepend, and only grow a window that has a page to show.
-      if (
-        !windowStateRef.current.get(runtimeIdRef.current ?? '')?.state.window.windowed &&
-        runtimeId &&
-        storedId &&
-        transcriptBackfillAvailable(storedId, tailProfile)
-      ) {
-        let grew = false
-        await backfillOlderTranscriptPage({
-          storedSessionId: storedId,
-          profile: tailProfile,
-          // Stale-response guard: a session switch remounts/re-keys this view;
-          // checking the live atoms (not captured props) discards a page that
-          // resolves after the user moved on — same pattern as isCurrentResume.
-          isCurrent: () => view.$storedId.get() === storedId && view.$runtimeId.get() === runtimeId,
-          heldMessages: () => view.$messages.get(),
-          applyOlderPage: olderPage => {
-            const current = view.$messages.get()
+      let grew = false
+      await backfillOlderTranscriptPage({
+        storedSessionId: storedId,
+        profile: tailProfile,
+        // Stale-response guard: a session switch remounts/re-keys this view;
+        // checking the live atoms (not captured props) discards a page that
+        // resolves after the user moved on — same pattern as isCurrentResume.
+        isCurrent: () => view.$storedId.get() === storedId && view.$runtimeId.get() === runtimeId,
+        heldMessages: () => view.$messages.get(),
+        applyOlderPage: olderPage => {
+          const current = view.$messages.get()
 
-            if (mergeOlderTranscriptPage(current, olderPage) === current) {
-              return false
-            }
-
-            beforePrepend?.()
-            setWindowPages(pages => pages + 1)
-            sessionTileDelegate()?.updateSession(runtimeId, state => {
-              const merged = mergeOlderTranscriptPage(state.messages, olderPage)
-              grew = merged !== state.messages
-
-              return grew ? { ...state, messages: merged } : state
-            })
+          if (mergeOlderTranscriptPage(current, olderPage) === current) {
+            return false
           }
-        })
 
-        // Exhaustion and overlapping-only pages have no structural publication.
-        // Do not leave the list waiting for a commit that will never arrive.
-        return grew
-      }
+          beforePrepend?.()
+          setWindowPages(pages => pages + 1)
+          sessionTileDelegate()?.updateSession(runtimeId, state => {
+            const merged = mergeOlderTranscriptPage(state.messages, olderPage)
+            grew = merged !== state.messages
 
-      beforePrepend?.()
-      setWindowPages(pages => pages + 1)
+            return grew ? { ...state, messages: merged } : state
+          })
+        }
+      })
 
-      return true
+      // Exhaustion and overlapping-only pages have no structural publication.
+      // Do not leave the list waiting for a commit that will never arrive.
+      return grew
     },
-    [runtimeId, storedId, tailProfile, view, history.page, history.revealOlder]
+    [runtimeId, storedId, tailProfile, view, historyPage, revealOlder]
   )
 
   // An open history page carries its own reach: its first prompt is the anchor,
@@ -421,14 +412,23 @@ export function ChatRuntimeBoundary({
   // still names older marks, so the entry point must stay live here too.
   const olderAvailable = history.page ? history.page.olderAvailable : windowed || restBackfillAvailable
   const isHistorical = Boolean(history.page)
+  const freeLimit = useFreePlanLimitOwner({
+    messages, busy, isHistorical,
+    sessionId: runtimeId,
+    storedId,
+    view,
+    reload: onReload
+  })
   const newerAvailable = history.page?.newerAvailable ?? false
-  const { revealRow, returnToLatest } = history
+  const { revealNewer, revealRow, returnToLatest } = history
   const historicalMessages = history.page?.messages
 
+  const access = transcriptAccess(isHistorical, readOnly, busy)
   const transcriptWindow = useMemo(
     () => ({
       olderAvailable,
       expandWindow,
+      expandNewerWindow: revealNewer,
       revealRow,
       returnToLatest,
       // Live navigation reads the session store. Broadcasting the changing
@@ -437,14 +437,23 @@ export function ChatRuntimeBoundary({
       isHistorical,
       newerAvailable
     }),
-    [expandWindow, olderAvailable, revealRow, returnToLatest, historicalMessages, isHistorical, newerAvailable]
+    [
+      expandWindow,
+      olderAvailable,
+      revealNewer,
+      revealRow,
+      returnToLatest,
+      historicalMessages,
+      isHistorical,
+      newerAvailable
+    ]
   )
 
   const runtime = useIncrementalExternalStoreRuntime<ThreadMessage>({
     messageRepository: runtimeMessageRepository,
-    isRunning: !isHistorical && busy,
-    isDisabled: isHistorical,
-    setMessages: isHistorical ? undefined : onThreadMessagesChange,
+    isRunning: access.running,
+    isDisabled: access.disabled,
+    setMessages: whenWritable(!access.disabled, onThreadMessagesChange),
     onNew: async () => {
       // Submission is handled explicitly by ChatBar.
       // Keeping this no-op avoids duplicate prompt.submit calls.
@@ -458,18 +467,27 @@ export function ChatRuntimeBoundary({
     // already resolves its target against the live session store
     // (use-prompt-actions), never the display page, so the edit is correct;
     // sending one rewinds the live transcript and drops the page.
-    onEdit,
+    onEdit: whenWritable(!readOnly, onEdit),
     onCancel: isHistorical ? undefined : async () => onCancel(),
-    onReload: isHistorical ? undefined : onReload
+    onReload: whenWritable(!access.disabled, onReload)
   })
 
   return (
     <ComposerScopeProvider value={composerScope}>
       <TranscriptWindowProvider value={transcriptWindow}>
-        <AssistantRuntimeProvider runtime={runtime}>{children}</AssistantRuntimeProvider>
+        <FreePlanLimitProvider value={freeLimit}>
+          <BranchTipProvider value={branchTip}>
+            <AssistantRuntimeProvider runtime={runtime}>{children}</AssistantRuntimeProvider>
+          </BranchTipProvider>
+        </FreePlanLimitProvider>
       </TranscriptWindowProvider>
     </ComposerScopeProvider>
   )
+}
+
+/** Vibe hearts are a classic-only flourish: the portal redesign never mounts the field. */
+function ClassicComposerHeartField() {
+  return usePortalShell() ? null : <ComposerHeartField />
 }
 
 // Memoized: the tile caller (session-tile.tsx) and the contrib surface re-render
@@ -485,26 +503,16 @@ export const ChatView = memo(function ChatView(props: ChatViewProps) {
   )
 })
 
-// Vibe hearts rise from the composer only when no pet is out (else they play
-// on the pet). Keep the pet subscriptions with this reaction-event surface.
-function ComposerHeartField() {
-  const petActive = useStore($petActive)
-  const petOverlayActive = useStore($petOverlayActive)
+function awaitingRuntime(pending: boolean | undefined, routed: boolean, mismatch: boolean, empty: boolean, runtime: null | string) {
+  return pending ?? (routed && !mismatch && !empty && !runtime)
+}
 
-  if (petActive || petOverlayActive) {
-    return null
-  }
+function holdComposer(loading: boolean, awaitingBinding: boolean, unusable: boolean) {
+  return loading || (awaitingBinding && unusable)
+}
 
-  return (
-    <HeartField
-      className="absolute inset-x-0 z-30"
-      config={COMPOSER_HEART_CONFIG}
-      style={{
-        top: 0,
-        bottom: 'calc(var(--composer-measured-height) + 0.25rem)'
-      }}
-    />
-  )
+function sessionHasHistory(sessions: ReturnType<typeof $sessions.get>, id: null | string) {
+  return Boolean(id && sessions.some(row => sessionMatchesStoredId(row, id) && sessionShouldHaveTranscript(row)))
 }
 
 const ChatViewContent = memo(function ChatViewContent({
@@ -517,21 +525,16 @@ const ChatViewContent = memo(function ChatViewContent({
   requestModelOptionsForOwner,
   onToggleSelectedPin,
   onDeleteSelectedSession,
-  onCancel,
-  onAddContextRef,
-  onAddUrl,
+  onCancel, onChangeCwd,
+  onAddContextRef, onAddUrl,
   onAttachImageBlob,
   onAttachDroppedItems,
   onAttachPastedText,
   onBranchInNewChat,
-  maxVoiceRecordingSeconds,
   onPasteClipboardImage,
-  onPickFiles,
-  onPickFolders,
-  onPickImages,
+  onPickFiles, onPickFilesOrPhotos, onPickFolders, onPickImages,
   onRemoveAttachment,
-  onSteer,
-  onSteerHidden,
+  onSteer, onSteerHidden, onStartVoiceChat,
   onSubmit,
   onThreadMessagesChange,
   onEdit,
@@ -539,25 +542,24 @@ const ChatViewContent = memo(function ChatViewContent({
   onRestoreToMessage,
   onRetryResume,
   onTranscribeAudio,
-  onDismissError
+  onDismissError,
+  resumeError,
+  resumePending
 }: ChatViewProps) {
   const location = useLocation()
-  const { t } = useI18n()
   // The view this surface renders: the primary route-driven session (global
   // atoms) or a tile's session slice — same component either way.
   const view = useSessionView()
   const composerScope = useComposerScope()
   const composerSurfaceId = useComposerSurfaceId()
   const isPrimary = view.kind === 'primary'
-  const introHoldsThread = useStore($introHoldsThread) && isPrimary && isMainWindow()
-  const guideStarted = useStoreSelector($introView, introView => introView === 'intro' || introView === 'ended')
+  const { classicPrimary, guideStarted, introHoldsThread } = useClassicIntro(isPrimary)
   const activeSessionId = useStore(view.$runtimeId)
-
   const transcriptStoredSessionId = useStoreSelector($sessionStates, states =>
     activeSessionId ? (states[activeSessionId]?.storedSessionId ?? null) : null
   )
 
-  const storedId = useStore(view.$storedId)
+  const selectedSessionId = useStore(view.$storedId)
   const setupChat = useSetupChatView()
   // Multi-pane dimming: only the focused surface paints at full strength, so
   // two sessions side by side read as "this one, and that one over there".
@@ -565,12 +567,12 @@ const ChatViewContent = memo(function ChatViewContent({
   // boolean bails every other surface out of the re-render. Sole surface ⇒
   // always focused (the atom falls back to the primary's selection), so a
   // single-pane workspace never dims.
-  const surfaceFocused = useStoreSelector($focusedStoredSessionId, focused => focused === storedId)
+  const surfaceFocused = useStoreSelector($focusedStoredSessionId, focused => focused === selectedSessionId)
   const groupId = usePaneGroup()
   const surfaceHovered = useStoreSelector($hoveredTreeGroup, hovered => hovered === groupId)
   // Dock anchor for a session drop onto this surface: the workspace pane for the
   // primary, this tile's pane id for a tile. Read by the session-drop bridge.
-  const sessionAnchor = isPrimary ? 'workspace' : `session-tile:${storedId ?? ''}`
+  const sessionAnchor = isPrimary ? 'workspace' : `session-tile:${selectedSessionId ?? ''}`
   const awaitingResponse = useStore(view.$awaitingResponse)
   const busy = useStore(view.$busy)
   const activeGatewayProfile = useStore($activeGatewayProfile)
@@ -599,9 +601,7 @@ const ChatViewContent = memo(function ChatViewContent({
   // derivations.
   const messagesEmpty = useStore(view.$messagesEmpty)
   const lastVisibleIsUser = useStore(view.$lastVisibleIsUser)
-  const selectedSessionId = useStore(view.$storedId)
   const sessions = useStore($sessions)
-  const resumeExhaustedSessionId = useStore($resumeExhaustedSessionId)
 
   // Durable composer/queue scope (lineage root) so auto-compression tip rotation
   // does not wipe an in-progress draft or orphan /queue entries. For the
@@ -619,19 +619,7 @@ const ChatViewContent = memo(function ChatViewContent({
 
   // When the tip row arrives after compression, migrate any tip-keyed stash onto
   // the durable lineage key before the composer remounts onto that key.
-  //
-  // ONLY same-conversation rekeys (tip → root). The route-driven queueSessionKey
-  // can flip to Session B a frame before the store selection leaves Session A;
-  // migrating on bare inequality would re-home A's queued prompts onto B and
-  // auto-drain them into the wrong chat.
-  useEffect(() => {
-    if (!shouldMigrateComposerScope(selectedSessionId, queueSessionKey, sessions)) {
-      return
-    }
-
-    migrateSessionDraft(selectedSessionId, queueSessionKey)
-    migrateQueuedPrompts(selectedSessionId, queueSessionKey)
-  }, [queueSessionKey, selectedSessionId, sessions])
+  useComposerScopeMigration(selectedSessionId, queueSessionKey, sessions, activeSessionId)
 
   // Transcript-side stops (the streaming message's hover Stop, the runtime's
   // cancel) are explicit halts, same as the composer's Stop button: park any
@@ -675,42 +663,42 @@ const ChatViewContent = memo(function ChatViewContent({
     selectedSessionId
   })
 
+  // A visitor's message held until sign up takes the new chat's landing (held-exchange.tsx).
+  const introShown = useIntroUnlessHeld(showIntro, { primary: isPrimary, routed: isRoutedSessionView })
+  const landing = useChatLanding(introShown, introHoldsThread, setupChat, introPersonality, introSeed)
+  const composerLanding = useComposerLanding(landing.centered, isPrimary, composerScope.target, gatewayOpen)
+
+  const chatOwner = useFreeTierChatSurface(isPrimary, selectedSessionId, composerScope.connectionId)
+  const { ownerConnectionId, readOnly: readOnlyByFreeTier, routeOwner, writable } = chatOwner
+  const awaitingBinding = awaitingRuntime(resumePending, isRoutedSessionView, routeSessionMismatch, messagesEmpty, activeSessionId)
+  const connection = useChatConnectionStatus({
+    connectionId: composerScope.connectionId, hasPaintedTranscript: !messagesEmpty, isPrimary, onRetryResume,
+    ownerConnectionId, ownerRoute: routeOwner, profile: composerScope.profile,
+    resumeError, resumeId: routedSessionId, resumePending: awaitingBinding
+  })
+
+  const routedHasHistory = sessionHasHistory(sessions, routedSessionId)
+
   // Session is still loading if the route references a session we haven't
   // resumed yet. Brand-new routed drafts are empty on purpose once a runtime
   // is bound. A session the list already knows has history must keep the
   // loader up until a display-authoritative transcript arrives — including
   // the unproven warm-cache hold, where the runtime is bound but messages
   // are still suppressed.
-  //
-  // resumeExhausted: the bounded auto-retry in use-route-resume gave up on this
-  // routed session (gateway RPC + REST fallback failed through every attempt).
-  // Suppress the loader and show an explicit error + manual Retry instead of
-  // spinning forever. Gated on the route matching so a stale latch from another
-  // session can't blank the current one.
-  const resumeExhausted = isPrimary && isRoutedSessionView && resumeExhaustedSessionId === routedSessionId
-
-  const routedHasHistory = Boolean(
-    routedSessionId &&
-    sessions.some(session => sessionMatchesStoredId(session, routedSessionId) && sessionShouldHaveTranscript(session))
-  )
-
   const loadingSession = routedSessionIsLoading({
     activeSessionId,
     knownHistory: routedHasHistory,
     messagesEmpty,
-    resumeExhausted,
+    resumeExhausted: connection.blocksFullPane,
     routeSessionMismatch,
     routedSessionView: isRoutedSessionView
   })
 
+  const composerEmpty = composerShowsEmpty(messagesEmpty, routedHasHistory, loadingSession)
   const threadLoading = threadLoadingState(loadingSession, busy, awaitingResponse, lastVisibleIsUser)
 
-  const showChatBar = useShowChatBar({
-    loadingSession,
-    resumeExhausted,
-    routedSessionId,
-    routedSessionView: isRoutedSessionView
-  })
+  const showChatBar = useShowChatBar({ resumeExhausted: connection.blocksFullPane })
+  const awaitingInput = useStore(composerScope.$awaitingInput)
 
   const threadKey = selectedSessionId || activeSessionId || (isRoutedSessionView ? location.pathname : 'new')
 
@@ -729,45 +717,14 @@ const ChatViewContent = memo(function ChatViewContent({
     requestModelOptionsForOwner
   })
 
-  // Drop files anywhere in the conversation area, not just on the composer
-  // input. In-app drags (project tree / gutter) carry workspace-relative paths
-  // the gateway resolves directly, so they stay inline `@file:` refs. OS/Finder
-  // drops carry absolute local paths that don't exist on a remote gateway (and
-  // images need byte upload for vision), so route them through the attachment
-  // pipeline — otherwise the local path leaks into the prompt verbatim.
-  const onDropFiles = useCallback(
-    (candidates: DroppedFile[]) => {
-      const { inAppRefs, osDrops } = partitionDroppedFiles(candidates)
-      const refs = droppedFileInlineRefs(inAppRefs, currentCwd)
+  const { dragKind, dropHandlers } = useConversationFileDrop({
+    cwd: currentCwd,
+    enabled: composerAcceptsDrops(showChatBar, readOnlyByFreeTier),
+    target: composerScope.target
+  })
 
-      if (refs.length) {
-        requestComposerInsert(refs.join(' '), { mode: 'inline', target: composerScope.target })
-      }
-
-      if (osDrops.length) {
-        void onAttachDroppedItems(osDrops)
-      }
-    },
-    [composerScope.target, currentCwd, onAttachDroppedItems]
-  )
-
-  // Session drags are POINTER drags (session-drag.ts) — never native DnD.
-  // The drop zone below only handles files; session drops commit through the
-  // drag session itself, which routes a center/link drop to this surface's
-  // composer via `data-composer-target`.
-  const { dragKind, dropHandlers } = useFileDropZone({ enabled: showChatBar, onDropFiles })
-
-  // While a session drag targets one of this surface's EDGES or a tab strip,
-  // the zone overlay/caret owns the visual — the link overlay stands down.
-  // It shows for the whole drag on every chat surface otherwise (the drag
-  // session's global sentinel, not a per-surface hover chain).
-  // COMPUTED booleans, never the raw `$dropHint`: the hint churns on every
-  // pointer-crossing of every drag (pane drags included), and a re-render
-  // here is the WHOLE surface — thread, composer, header — per mounted tile.
-  const sessionDragging = useStore($sessionTileDragging)
-  const sessionEdgeHover = useStore($sessionTileEdgeHover)
-
-  const overlayKind = dropOverlayKind(dragKind, sessionDragging, sessionEdgeHover)
+  // Edges and tab strips own the drag visual, so a surface subscribes only inside its hook.
+  const overlayKind = useDropOverlayKind(dragKind)
 
   return (
     <div
@@ -775,6 +732,7 @@ const ChatViewContent = memo(function ChatViewContent({
         'relative isolate flex h-full min-w-0 flex-col overflow-hidden bg-(--ui-chat-surface-background)',
         className
       )}
+      data-chat-landing={landing.centered}
       data-chat-surface=""
       data-chat-unfocused={surfaceFocused || surfaceHovered ? undefined : ''}
       data-composer-surface-id={composerSurfaceId}
@@ -784,6 +742,7 @@ const ChatViewContent = memo(function ChatViewContent({
       data-setup-chat={setupChat ? '' : undefined}
     >
       <Backdrop />
+      <ChatIdentityChip />
       {/* Tiles get their chrome from the layout zone (chip strip); the modal
           prompt overlays stay active-session-scoped in the primary surface. */}
       {isPrimary && (
@@ -805,7 +764,7 @@ const ChatViewContent = memo(function ChatViewContent({
 
       {/* Mounted for the primary AND every tile, each scoped to its own session
           so a tiled/background session's blocking prompt surfaces instead of
-          stalling to timeout. */}
+          stalling to timeout. Sessionless prompts render in the window shell. */}
       <PromptOverlays sessionId={activeSessionId} />
 
       <ChatRuntimeBoundary
@@ -814,6 +773,9 @@ const ChatViewContent = memo(function ChatViewContent({
         onEdit={onEdit}
         onReload={onReload}
         onThreadMessagesChange={onThreadMessagesChange}
+        readOnly={readOnlyByFreeTier || Boolean(connection.notice)}
+        routeOwner={routeOwner}
+        sessionKey={composerSessionKey(queueSessionKey, activeSessionId)}
         suppressMessages={routeSessionMismatch}
       >
         <div
@@ -826,50 +788,56 @@ const ChatViewContent = memo(function ChatViewContent({
             clampToComposer={showChatBar}
             cwd={currentCwd}
             gateway={gateway}
-            intro={showIntro ? { personality: introPersonality, seed: introSeed } : undefined}
+            intro={landing.intro}
             loading={threadLoading}
-            onBranchInNewChat={onBranchInNewChat}
+            {...writableActions(writable, { onBranchInNewChat, onRestoreToMessage, onRetryFailedTurn: onReload })}
             onCancel={haltRun}
             onDismissError={onDismissError}
-            onRestoreToMessage={onRestoreToMessage}
             scrollProfile={modelOptionsProfile || activeGatewayProfile}
             sessionId={activeSessionId}
             sessionKey={threadKey}
           />
-          {isPrimary && isMainWindow() && <IntroCopy />}
-          {resumeExhausted && routedSessionId && (
+          {classicPrimary && <IntroCopy />}
+          <ChatDiscovery primary={isPrimary} routedSessionId={routedSessionId} />
+          {connection.blocksFullPane && routedSessionId && (
             <ResumeExhaustedOverlay onRetryResume={onRetryResume} sessionId={routedSessionId} />
           )}
           {showChatBar && <ScrollToBottomButton sessionId={activeSessionId} />}
-          <ComposerHeartField />
+          <ClassicComposerHeartField />
           {/* A session drag hovering an EDGE hands the visual to the zone
               target; the link overlay shows only for the center region. */}
           <ChatDropOverlay kind={overlayKind} />
         </div>
-        {/* Docked composers overlay their pane; the shared float escapes pane
-            clipping through a stable portal host without remounting its editor. */}
+        {/* The slot is the surface's own child, so a trial-ended notice is never clipped off-screen with the popped-out dock. */}
         {showChatBar && (
-          <FloatingComposerSurface>
-            <Suspense fallback={<ChatBarFallback />}>
+          <ComposerSlot awaitingInput={awaitingInput} busy={busy} empty={composerEmpty} fallback={<ChatBarFallback />} focused={surfaceFocused} onCancel={haltRun} ownerConnectionId={ownerConnectionId}>
+            <FloatingComposerSurface
+              overlay={{ busy, focused: surfaceFocused, landing: landing.centered, sessionId: activeSessionId }}
+              suppressOverlay={routeSessionMismatch}
+            >
               <ChatBar
                 busy={busy}
+                connection={connection}
                 cwd={currentCwd}
-                disabled={!gatewayOpen}
+                disabled={composerLanding.disabled}
                 focusKey={activeSessionId}
                 freshDraftKey={freshDraftKey}
                 gateway={gateway}
-                maxRecordingSeconds={maxVoiceRecordingSeconds}
+                landing={composerLanding.around}
                 onAddContextRef={onAddContextRef}
                 onAddUrl={onAddUrl}
                 onAttachDroppedItems={onAttachDroppedItems}
                 onAttachImageBlob={onAttachImageBlob}
                 onAttachPastedText={onAttachPastedText}
                 onCancel={onCancel}
+                onChangeCwd={onChangeCwd}
                 onPasteClipboardImage={onPasteClipboardImage}
                 onPickFiles={onPickFiles}
+                onPickFilesOrPhotos={onPickFilesOrPhotos}
                 onPickFolders={onPickFolders}
                 onPickImages={onPickImages}
                 onRemoveAttachment={onRemoveAttachment}
+                onStartVoiceChat={onStartVoiceChat}
                 onSteer={onSteer}
                 onSteerHidden={onSteerHidden}
                 onSubmit={onSubmit}
@@ -877,10 +845,11 @@ const ChatViewContent = memo(function ChatViewContent({
                 profile={modelOptionsProfile || activeGatewayProfile}
                 queueSessionKey={queueSessionKey}
                 sessionId={activeSessionId}
+                sessionLoading={holdComposer(loadingSession, awaitingBinding, connection.connectionUnusable)}
                 state={chatBarState}
               />
-            </Suspense>
-          </FloatingComposerSurface>
+            </FloatingComposerSurface>
+          </ComposerSlot>
         )}
       </ChatRuntimeBoundary>
     </div>

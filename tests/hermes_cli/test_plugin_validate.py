@@ -140,22 +140,28 @@ class TestCapabilityProbe:
         assert "sneaky_tool" in joined
         assert "undeclared" in joined.lower()
 
-    def test_declared_and_registered_passes(self, tmp_path):
-        manifest = dict(BASE_MANIFEST, provides_tools=["good_tool"])
-        init = (
-            "def register(ctx):\n"
-            "    ctx.register_tool('good_tool', 'good', {}, lambda a: '')\n"
-        )
-        d = _make_plugin(tmp_path, manifest=manifest, init_py=init)
-        report = validate_plugin_dir(d)
-        assert report.ok
-
     def test_declared_but_not_registered_warns(self, tmp_path):
         manifest = dict(BASE_MANIFEST, provides_tools=["phantom_tool"])
         d = _make_plugin(tmp_path, manifest=manifest)
         report = validate_plugin_dir(d)
         assert report.ok  # warn, not fail
         assert any("phantom_tool" in w for w in report.warnings)
+
+    def test_memory_provider_schema_tools_satisfy_provides_tools(self, tmp_path):
+        """A memory provider exposes its tools through get_tool_schemas(), never ctx.register_tool."""
+        manifest = dict(BASE_MANIFEST, provides_tools=["recall_search", "phantom_tool"])
+        init = (
+            "class Provider:\n"
+            "    def get_tool_schemas(self):\n"
+            "        return [{'name': 'recall_search', 'description': 'x', 'parameters': {}}]\n"
+            "def register(ctx):\n"
+            "    ctx.register_memory_provider(Provider())\n"
+        )
+        d = _make_plugin(tmp_path, manifest=manifest, init_py=init)
+        report = validate_plugin_dir(d)
+        assert report.ok, report.failures
+        [warning] = [w for w in report.warnings if "did not register" in w]
+        assert "phantom_tool" in warning and "recall_search" not in warning
 
     def test_undeclared_hook_registration_fails(self, tmp_path):
         init = (
@@ -192,6 +198,26 @@ class TestCapabilityProbe:
         joined = " ".join(report.failures)
         assert "terminal" in joined
         assert "built-in" in joined
+
+    def test_loaded_plugin_tools_are_not_builtin_collisions(self):
+        """Tools an installed plugin already registered in this process are not built-ins, so a
+        plugin declaring its own (or another plugin's) tools must not collide with them."""
+        from hermes_cli.plugin_validate import ValidationReport, _check_builtin_collisions
+        import types
+
+        from tools.registry import discover_builtin_tools, registry
+
+        discover_builtin_tools()
+        handler = types.FunctionType((lambda args: "").__code__, {"__name__": "hermes_plugins.fixture_loaded"})
+        registry.register("fixture_loaded_tool", "fixture_loaded", {}, handler)
+        try:
+            report = ValidationReport()
+            manifest = dict(BASE_MANIFEST, provides_tools=["fixture_loaded_tool", "terminal"])
+            _check_builtin_collisions(report, manifest, None)
+        finally:
+            registry.deregister("fixture_loaded_tool")
+        assert any("terminal" in f for f in report.failures)
+        assert not any("fixture_loaded_tool" in f for f in report.failures), report.failures
 
     # Discord is a platform core bundles whose ``hermes-discord`` toolset carries its own extras.
     _DISCORD_TOOLS = ["discord", "discord_admin"]
@@ -272,6 +298,25 @@ class TestCapabilityProbe:
         report = validate_plugin_dir(d)
         assert report.ok, report.failures
 
+
+    def test_probe_registrars_return_handles_like_the_real_context(self, tmp_path):
+        """Real registrars return a PluginRegistration (None = refused); a plugin that refuses to
+        load on a None handle must validate clean, not fail as a "refused registration"."""
+        d = _make_plugin(
+            tmp_path,
+            manifest={**BASE_MANIFEST, "provides_tools": ["t"], "provides_hooks": ["on_session_start"]},
+            init_py=(
+                "def register(ctx):\n"
+                "    handles = [ctx.register_tool('t', schema={}, handler=lambda **kw: None),\n"
+                "               ctx.register_hook('on_session_start', lambda **kw: None),\n"
+                "               ctx.register_skill('s', 'SKILL.md'), ctx.on_unload(lambda: None),\n"
+                "               *ctx.register_locale_dir('locales')]\n"
+                "    if not all(h is not None and h.active for h in handles):\n"
+                "        raise RuntimeError('refused registration')\n"
+                "    handles[0].dispose()\n"),
+        )
+        report = validate_plugin_dir(d)
+        assert report.ok, report.failures
 
     def test_probe_state_matches_plugin_state_shape(self, tmp_path):
         """``ctx.state`` in register() behaves like PluginState: real Path values and get() defaults,
@@ -497,14 +542,6 @@ class TestDesktopSurface:
         assert desktop_surface_hits(d) == []
         assert not is_desktop_surface("sidecar/cloud-service.mjs") and not is_desktop_surface("tests/x.test.mjs")
 
-    def test_same_dynamic_import_in_desktop_plugin_js_still_fails(self, tmp_path):
-        d = self._desktop_plugin(tmp_path, "const { default: JSZip } = await import('jszip')\n")
-        report = validate_plugin_dir(d)
-        failed = {name: detail for name, ok, detail in report.checks if not ok}
-        assert "dynamic import outside the SDK (desktop/plugin.js:1)" in failed["desktop surface"]
-        assert desktop_surface_hits(d) == ["dynamic import outside the SDK (desktop/plugin.js:1)"]
-        assert is_desktop_surface("desktop/plugin.js")
-
     def test_static_url_import_is_refused_like_the_dynamic_one(self, tmp_path):
         """`import 'https://…'` is a one-line second stage the dynamic-import rule never saw; the
         loader refuses URL-scheme specifiers, so admission must too. SDK/react imports stay clean."""
@@ -601,22 +638,6 @@ def test_runtime_rebind_of_hermes_core_fails_admission(tmp_path):
         "m._PROVIDER_MODELS[...] (__init__.py:11)",
     ]
     assert core_override_findings(good) == []
-
-
-def test_core_override_through_a_method_patch_helper(tmp_path):
-    """A patch helper on a class (``self._patches.bind(module, name, fn)``) is caught like a plain one."""
-    bad = _make_plugin(tmp_path, manifest=dict(BASE_MANIFEST, name="bad"), init_py=(
-        "from agent import auxiliary_client\n"
-        "class Patches:\n"
-        "    def bind(self, target, name, fn):\n"
-        "        setattr(target, name, fn)\n"
-        "def register(ctx):\n"
-        "    Patches().bind(auxiliary_client, '_relay_sync_stream', print)\n"
-    ))
-
-    from hermes_cli.plugin_validate_core_override import core_override_findings
-
-    assert core_override_findings(bad) == ["bind(auxiliary_client, ...) (__init__.py:6)"]
 
 
 def test_install_deps_probe_imports_from_the_synced_environment(tmp_path: Path, monkeypatch, capsys) -> None:

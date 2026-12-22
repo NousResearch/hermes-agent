@@ -32,6 +32,7 @@ incident.
 """
 
 import ast
+import importlib.util
 import os
 import sys
 from pathlib import Path
@@ -121,7 +122,9 @@ def _ensure_telegram_mock() -> None:
     already cached a module with ``ChatType = None``.
     """
     if "telegram" in sys.modules and hasattr(sys.modules["telegram"], "__file__"):
-        return  # Real library is installed — nothing to mock
+        return  # Real library is already imported — nothing to mock
+    if "telegram" not in sys.modules and importlib.util.find_spec("telegram") is not None:
+        return  # Real library is installed — let real imports succeed
 
     mod = MagicMock()
     mod.ext.ContextTypes.DEFAULT_TYPE = type(None)
@@ -197,7 +200,9 @@ def _ensure_discord_mock() -> None:
     maintaining their own mock setup.
     """
     if "discord" in sys.modules and hasattr(sys.modules["discord"], "__file__"):
-        return  # Real library is installed — nothing to mock
+        return  # Real library is already imported — nothing to mock
+    if "discord" not in sys.modules and importlib.util.find_spec("discord") is not None:
+        return  # Real library is installed — let real imports succeed
 
     from types import SimpleNamespace
 

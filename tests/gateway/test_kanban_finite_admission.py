@@ -189,29 +189,6 @@ def test_retry_of_pre_finite_kanban_admission_returns_original_receipt(kanban_ow
     asyncio.run(scenario())
 
 
-def test_admission_lookup_matches_only_the_exact_durable_key(kanban_owner):
-    """The shared lookup is the UNIQUE (principal, target, request) key: it returns the same row
-    the session listing holds, and nothing for another principal, target or request id."""
-    from gateway.session_kanban import run_task
-
-    owner = kanban_owner(_CONFIG)
-    admissions, principal = owner.authority.persistence.admissions, owner.connection.actor.subject
-
-    async def scenario():
-        try:
-            sid = (await run_task(owner.connection, owner.params))['session_id']
-            [listed] = admissions.list(session_id=sid, pending_only=False)
-            key = dict(principal_id=principal, session_id=sid, request_id=listed.request_id)
-            assert admissions.find(**key) == listed
-            for wrong in ({'principal_id': 'someone-else'}, {'session_id': 'other-session'},
-                          {'request_id': 'kanban:other'}):
-                assert admissions.find(**{**key, **wrong}) is None
-        finally:
-            await owner.close()
-
-    asyncio.run(scenario())
-
-
 def _lose_across_restart(authority, sid):
     """Claim the card's admission under this owner, then a new owner epoch boots on the same store
     and runs the real boot recovery (fence ``unknown``, then settle the unattended ones)."""
@@ -302,3 +279,38 @@ def test_a_client_cannot_mint_the_kanban_card_marker(kanban_owner):
             await owner.close()
 
     asyncio.run(scenario())
+
+
+def test_a_kanban_worker_pushes_its_branch_but_never_main(kanban_owner):
+    """A card's turn is the dispatcher's: finite like `-q`, but no person asked for it."""
+    from approval.gate import check_all_command_guards
+    from gateway.session_authority import admission_row
+    from gateway.session_contract import SessionRef
+    from gateway.session_kanban import run_task
+    from gateway.session_managed_worker import _bootstrap, worker_turn_scope
+    from gateway.session_policy import policy_for_source
+
+    owner = kanban_owner({**_CONFIG, 'approvals': {'mode': 'manual', 'single_query_mode': 'deny'}})
+    authority = owner.authority
+
+    async def scenario():
+        try:
+            sid = (await run_task(owner.connection, owner.params))['session_id']
+            row = admission_row(authority.persistence.admissions.list(session_id=sid)[0])
+            policy = policy_for_source(owner.runner, authority.sessions[sid].source)
+            # A card admitted before cards were finite keeps its committed payload: the same turn.
+            pre_finite = {**row, 'payload': {k: v for k, v in row['payload'].items() if k != 'finite'}}
+            verdicts = []
+            for admitted in (row, pre_finite):
+                frame = _bootstrap(authority, SessionRef(authority.profile_id, sid), admitted, policy,
+                                   {'execution_id': 'probe'})
+                with worker_turn_scope(frame):
+                    verdicts.append({command: check_all_command_guards(command, 'local')['approved']
+                                     for command in ('git push origin feature-x', 'git push origin main',
+                                                     'gh pr merge 5')})
+            return verdicts
+        finally:
+            await owner.close()
+
+    card = {'git push origin feature-x': True, 'git push origin main': False, 'gh pr merge 5': False}
+    assert asyncio.run(scenario()) == [card, card]

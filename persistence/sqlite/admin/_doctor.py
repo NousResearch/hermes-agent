@@ -8,13 +8,13 @@ import sqlite3
 import time
 from contextlib import closing, contextmanager
 from pathlib import Path
-from typing import Any, Iterator, Optional
+from typing import Any, Generator, Optional
 
 from persistence.sqlite._state.dbfile import collect_state_db_stats, count_db_holders, iter_deleted_sqlite_sidecar_holders
 from persistence.sqlite._state.holders import describe_holder_pid, foreign_state_db_holders, held_store_refusal, read_only_db_uri
 from persistence.sqlite._state.repair import (
-    _db_opens_cleanly, _exclusive_repair_db_guard, _live_writer_holds_db, repair_state_db_schema,
-    state_db_has_structural_damage,
+    _db_opens_cleanly, _exclusive_repair_db_guard, _install_integrity_check_lease, _live_writer_holds_db,
+    repair_state_db_schema, state_db_has_structural_damage,
 )
 from persistence import PermanentStoreError, StoreContention
 from persistence.core.admin import WRITE_PROBE_SKIPPED, RepairGuard
@@ -30,48 +30,12 @@ logger = logging.getLogger("gateway.lifecycle_ledger")
 # Above this the snapshot copy a held store needs costs more than the probe is worth; should_fix still probes.
 _WRITE_PROBE_SNAPSHOT_MAX_BYTES = 1 << 30
 
-# The integrity check holds a phase-owned startup-watchdog lease renewed from a SQLite progress handler. Without a
-# deadline the handler always returns 0 so it never aborts the check, and the ok/absent/first-complaint verdicts
-# stay fail-closed. With a deadline the handler returns non-zero once it passes, so SQLite aborts the scan and the
-# caller can bound a pathological store.
+# The integrity check holds this phase's startup-watchdog lease (``_install_integrity_check_lease``).
 _INTEGRITY_CHECK_LEASE_PHASE = "state_db_unclean_integrity_check"
-_INTEGRITY_CHECK_LEASE_S = 900.0
-# VM instructions between progress-handler invocations; each invocation is a
-# monotonic-clock compare, renewing at most every _INTEGRITY_CHECK_LEASE_RENEW_S.
-_INTEGRITY_CHECK_PROGRESS_OPS = 100_000
-_INTEGRITY_CHECK_LEASE_RENEW_S = 60.0
 
 # SQLite file header: bytes 18 (write version) / 19 (read version) are 1 for rollback-journal, 2 for WAL.
 _HEADER_VERSION_BYTES = {"delete": (1, 1), "wal": (2, 2)}
 _MODE_BY_HEADER_VERSION = {v: k for k, v in _HEADER_VERSION_BYTES.items()}
-
-
-def _install_integrity_check_lease(conn: sqlite3.Connection, *, deadline_at: Optional[float] = None) -> None:
-    """Claim the integrity-check lease and renew it from a SQLite progress handler.
-
-    ``report_startup_progress`` is a no-op when no watchdog is armed and never raises.
-    Without ``deadline_at`` the handler always returns 0: it must never abort the verdict
-    PRAGMA. With ``deadline_at`` (a ``time.monotonic`` timestamp) it returns non-zero once
-    that instant is reached, so SQLite raises ``OperationalError: interrupted`` and the
-    caller can bound the scan. Synchronous by design: no checker worker thread can outlive
-    the check.
-    """
-    from hermes_startup_watchdog import report_startup_progress
-
-    report_startup_progress(_INTEGRITY_CHECK_LEASE_S, phase=_INTEGRITY_CHECK_LEASE_PHASE)
-    last_renew = time.monotonic()
-
-    def _on_progress() -> int:
-        nonlocal last_renew
-        now = time.monotonic()
-        if now - last_renew >= _INTEGRITY_CHECK_LEASE_RENEW_S:
-            last_renew = now
-            report_startup_progress(_INTEGRITY_CHECK_LEASE_S, phase=_INTEGRITY_CHECK_LEASE_PHASE)
-        if deadline_at is not None and now >= deadline_at:
-            return 1
-        return 0
-
-    conn.set_progress_handler(_on_progress, _INTEGRITY_CHECK_PROGRESS_OPS)
 
 
 def _header_mode(db_path: Path) -> str:
@@ -156,7 +120,7 @@ class DoctorAdmin(AdminFile):
         return state_db_has_structural_damage(self.db_path)
 
     @contextmanager
-    def exclusive_repair_guard(self) -> Iterator[RepairGuard]:
+    def exclusive_repair_guard(self) -> Generator[RepairGuard, None, None]:
         """Hold one connection that excludes every other opener of the file for the block, yielding the operations
         that run on it; ``StoreContention`` (chaining the SQLite or OS error) when exclusion cannot be taken."""
         with _exclusive_repair_db_guard(self.db_path) as (guard, guard_error):
@@ -208,9 +172,14 @@ class DoctorAdmin(AdminFile):
         ``deadline_s`` (optional): abort the scan once that many seconds elapse and
         return ``"check-incomplete: exceeded <N>s"``; ``None`` never aborts it.
         """
+        return self.integrity_findings(deadline_s=deadline_s, limit=1)[0]
+
+    def integrity_findings(self, *, deadline_s: Optional[float] = None, limit: int = 100, quick: bool = True) -> tuple[str, ...]:
+        """``integrity_check`` with up to ``limit`` complaints, one entry each. ``quick=False`` runs the full
+        ``PRAGMA integrity_check``, which also compares every index with its table. Never raises."""
         path = self.db_path
         if not path.exists():
-            return "absent"
+            return ("absent",)
         deadline_at: Optional[float] = None
         if deadline_s is not None:
             try:
@@ -220,16 +189,18 @@ class DoctorAdmin(AdminFile):
         try:
             from hermes_cli.sqlite_safe_read import connect_tracked  # tracked: raw byte probes must see this reader
 
-            with closing(connect_tracked(str(path), tracking_path=path)) as conn:
-                _install_integrity_check_lease(conn, deadline_at=deadline_at)
-                row = conn.execute("PRAGMA quick_check(1)").fetchone()
+            uri = path.resolve().as_uri() + "?mode=rw"
+            with closing(connect_tracked(uri, uri=True, tracking_path=path)) as conn:
+                _install_integrity_check_lease(conn, phase=_INTEGRITY_CHECK_LEASE_PHASE, deadline_at=deadline_at)
+                pragma = "quick_check" if quick else "integrity_check"
+                rows = conn.execute(f"PRAGMA {pragma}({max(1, int(limit))})").fetchall()
         except Exception as exc:  # health: allow BLE001 -- every failure is reported as a string; the check never raises
             if (deadline_at is not None and isinstance(exc, sqlite3.OperationalError)
                     and "interrupt" in str(exc).lower()):
-                limit = max(0.0, float(deadline_s)) if deadline_s is not None else 0.0
-                return f"check-incomplete: exceeded {limit:g}s"
-            return f"check-failed: {exc}"
-        return "check-failed: no result" if not row or row[0] is None else str(row[0])
+                limit_s = max(0.0, float(deadline_s)) if deadline_s is not None else 0.0
+                return (f"check-incomplete: exceeded {limit_s:g}s",)
+            return (f"check-failed: {exc}",)
+        return tuple(str(row[0]) for row in rows if row and row[0] is not None) or ("check-failed: no result",)
 
     def journal_mode(self) -> Optional[str]:
         """On-disk journal mode via one ``PRAGMA journal_mode`` read on a short-lived
@@ -237,7 +208,8 @@ class DoctorAdmin(AdminFile):
         try:
             from hermes_cli.sqlite_safe_read import connect_tracked
 
-            with closing(connect_tracked(str(self.db_path), timeout=1.0, tracking_path=self.db_path)) as conn:
+            uri = self.db_path.resolve().as_uri() + "?mode=rw"
+            with closing(connect_tracked(uri, uri=True, timeout=1.0, tracking_path=self.db_path)) as conn:
                 return _on_disk_journal_mode(conn) or None
         except Exception:
             logger.debug("Could not read state.db journal mode", exc_info=True)

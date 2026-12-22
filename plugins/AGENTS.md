@@ -1,7 +1,7 @@
 # plugins/ — plugin kinds, compat contract, in-tree policy
 
 Applies on top of the root `AGENTS.md`. Authoring guide + canonical compat contract:
-`website/docs/developer-guide/plugins/index.md`. Per-kind guides: `memory-provider-plugin.md`,
+`apps/docs/content/en/developer-guide/plugins/index.md`. Per-kind guides: `memory-provider-plugin.md`,
 `model-provider-plugin.md`, `context-engine-plugin.md`, `image-gen-provider-plugin.md`, ...
 
 ## Plugins never touch core (Teknium, May 2026)
@@ -66,7 +66,7 @@ command. A hook with no concrete consumer is speculative infrastructure and is r
 
 The ONLY discovery system for out-of-tree plugins. One YAML per entry, 40-hex SHA pin mandatory,
 human-merged via PR (`plugin-catalog/README.md` = admission policy, mirrored word for word in
-`website/docs/developer-guide/plugins/catalog-submission.md` with the submission guide; `plugin-catalog-ci.yml` clones
+`apps/docs/content/en/developer-guide/plugins/catalog-submission.md` with the submission guide; `plugin-catalog-ci.yml` clones
 each changed entry at its pin and runs `hermes plugins validate`). `removed.yaml` is the kill list —
 every install path (CLI, dashboard, TUI) refuses matches (repo URLs compared by canonical
 `host/owner/repo`, so `git@`/`ssh://`/`www.` spellings match); only the CLI has a loud
@@ -92,8 +92,8 @@ bare names resolve through the catalog or error.
 | Platform adapters | `plugins/platforms/<name>/adapter.py` | gateway | Token-lock and scoped-secret rules in `gateway/AGENTS.md` (`irc` is canonical) |
 
 **Discovery timing pitfall:** `discover_plugins()` runs only as a side effect of importing
-`model_tools.py`. Code that reads plugin state without importing `model_tools.py` first must call
-`discover_plugins()` explicitly (idempotent). Hooks are invoked from `model_tools.py` (pre/post
+`tools/schemas.py`. Code that reads plugin state without importing `tools/schemas.py` first must call
+`discover_plugins()` explicitly (idempotent). Hooks are invoked from `tools/calls.py` (pre/post
 tool) and `run_agent.py` (lifecycle). A non-forced `discover_plugins()` short-circuits on `_discovered`: every
 mid-run load path (install/enable/update on any surface, `reload-plugins` verb) runs
 `discover_plugins(force=True)`, and `PluginManager.on_plugin_loaded` fires from inside that sweep for the

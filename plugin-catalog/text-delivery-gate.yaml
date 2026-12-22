@@ -1,0 +1,27 @@
+name: text-delivery-gate
+title: Text Delivery Gate
+repo: https://github.com/MORTEN-BUUR/text-delivery-gate
+sha: 349e33a871ade6a94c56362bf0b4ea8752a785c5
+description: "Deterministic delivery gate for agent replies and file writes. Two hooks, no model calls: transform_llm_output checks every final reply for language markers (per-language word and character lists keyed to model patterns or a target language), foreign scripts, non-ASCII/mojibake ranges and secret shapes; pre_tool_call runs the same checkers on write_file/patch content and terminal commands before the call executes. Depending on settings a finding is bannered, replaced or blocked; every checker fails open on internal errors: plugin errors are caught and logged, and the text or call passes through unchanged. Disclosure - makes no network calls, runs no shell commands, no subprocesses, no background processes, no credentials, no telemetry, no model calls; reads only the in-memory reply text and tool-call arguments it gates; writes nothing to disk; standard library only. Disclosure — makes no network calls, runs no shell commands, no subprocesses, no background processes, no credentials, no telemetry, no model calls; reads only the in-memory reply text and tool-call arguments it gates; writes nothing to disk; standard library only. By default a reply with a secret-shaped string is replaced by a gate report, and file writes or terminal commands containing secret shapes or non-Latin scripts are blocked."
+maintainer: MORTEN-BUUR
+tier: community
+category: tools
+requires_hermes: ">=1.0.0"
+version: "0.7.0"
+docs_url: https://github.com/MORTEN-BUUR/text-delivery-gate#readme
+readme: true
+platforms: []
+image: https://raw.githubusercontent.com/MORTEN-BUUR/text-delivery-gate/349e33a871ade6a94c56362bf0b4ea8752a785c5/assets/banner.png
+known_issues:
+  - Not a semantic judge: matches characters, word lists and regexes; it does not understand meaning.
+  - Fail-open is a hard rule: a crashing plugin passes text through unchanged (quality backstop, not a security boundary).
+  - Content generated at runtime by scripts is not seen (tool-call payloads only).
+  - Reloading or syncing a new plugin version applies to new sessions only; a long-lived session keeps running the version it registered with.
+  - A reply that quotes its own fenced code blocks (diffs, Markdown) can confuse fence detection, so fenced markers may be flagged.
+capabilities:
+  provides_tools: []
+  provides_hooks:
+    - transform_llm_output
+    - pre_tool_call
+  provides_middleware: []
+  requires_env: []

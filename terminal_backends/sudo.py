@@ -4,6 +4,7 @@ password cache, /dev/tty prompt, the quote-aware shell scanner behind the real-s
 Split out of ``tools/terminal_tool.py``; every public/patched name is re-imported there so
 ``tools.terminal_tool.<name>`` keeps resolving (and monkeypatching) as before."""
 
+import hashlib
 import logging
 import os
 import platform
@@ -16,6 +17,8 @@ import time
 from collections.abc import Callable, Iterator
 from contextvars import ContextVar
 
+from agent.redact_secret_sources import MIN_KNOWN_SECRET_CHARS, publish_secret_source_values
+from hermes_constants import get_hermes_home
 from terminal_backends.sudo_askpass import SUDO_ASKPASS_PREFIX, SUDO_ASKPASS_SUFFIX
 from utils import env_var_enabled
 
@@ -76,6 +79,19 @@ def _reset_cached_sudo_passwords() -> None:
         _sudo_password_cache.clear()
 
 
+def _register_piped_sudo_password(password: str) -> None:
+    """Mask *password* by exact value in every later output of the owning profile (tool results,
+    transcript, logs). ``sudo -S`` reads its line only when it authenticates: with a cached
+    timestamp the line stays on stdin, and whatever reads stdin next (``cat``, ``read``) prints it.
+    One origin per distinct password, never unregistered: a wrong password is usually one typo off
+    the real one, and a background process can still print a leftover line after the cache entry
+    is dropped. Repeats of the same password publish the same origin, so nothing grows per call."""
+    origin = "sudo-password:" + hashlib.sha256(password.encode("utf-8", "surrogatepass")).hexdigest()[:16]
+    # A typed sudo password is a known credential, often under the 8-character vault-value floor.
+    publish_secret_source_values(get_hermes_home(), {"SUDO_PASSWORD": password}, origin=origin,
+                                 min_chars=MIN_KNOWN_SECRET_CHARS)
+
+
 def _in_delegated_child_context() -> bool:
     """True while running inside a delegate_task child. Subagents run on parent-process worker
     threads and inherit process-wide ``HERMES_INTERACTIVE=1``, which does NOT mean they can reach
@@ -92,12 +108,14 @@ def _in_delegated_child_context() -> bool:
 _SUDO_HEADLESS_FAILURES = ("sudo: a password is required", "sudo: no tty present", "sudo: a terminal is required")
 
 
-def _handle_sudo_failure(output: str, env_type: str) -> str:
+def _handle_sudo_failure(output: str, env_type: str, evidence: str | None = None) -> str:
     """Append a SUDO_PASSWORD tip when sudo failed in a headless context
-    (gateway session, delegate_task child or `hermes chat -q`); otherwise return *output* as is."""
+    (gateway session, delegate_task child or `hermes chat -q`); otherwise return *output* as is.
+    *evidence* (default *output*) is the text searched for sudo's failure message."""
     is_gateway = env_var_enabled("HERMES_GATEWAY_SESSION")
     no_user = _no_sudo_user()
-    if not (is_gateway or no_user) or not any(f in output for f in _SUDO_HEADLESS_FAILURES):
+    evidence = output if evidence is None else evidence
+    if not (is_gateway or no_user) or not any(f in evidence for f in _SUDO_HEADLESS_FAILURES):
         return output
     from hermes_constants import display_hermes_home as _dhh
     if no_user:
@@ -109,19 +127,37 @@ def _handle_sudo_failure(output: str, env_type: str) -> str:
     return output + f"\n\n💡 Tip: To enable sudo over messaging, add SUDO_PASSWORD to {_dhh()}/.env on the agent machine."
 
 
-# sudo -S rejects a bad cached/interactive password with these messages.
-_SUDO_WRONG_PASSWORD_MARKERS = (
-    "sudo: authentication failed",
-    "sudo: incorrect password attempt",
-    "sudo: maximum 3 incorrect authentication attempts",
-    "sudo: 3 incorrect password attempts",
+# sudo -S rejects a bad cached/interactive password with messages matching this pattern.
+# A regex, not substrings: sudo >= 1.9 counts the attempts ("sudo: 1 incorrect password
+# attempt") and sudo-rs (Ubuntu's default sudo) says "Incorrect authentication attempt" /
+# "Authentication failed, try again." under its own prefix, so a fixed English substring
+# missed the first rejection and the wrong password stayed cached.
+_SUDO_WRONG_PASSWORD_RE = re.compile(
+    # Anchored to the start of a line: sudo's own diagnostics start there, while a log line
+    # quoting an old rejection (``sudo cat /var/log/auth.log``) carries a timestamp first. sudo's
+    # own prompt (``[sudo] password for alice:``) ends without a newline, so it may come first.
+    r"^[ \t]*(?:\[sudo[^\]\n]*\][^\n]*?:[ \t]*)?"
+    r"(?:sudo(?:-rs)?:[ \t]*(?:(?:maximum[ \t]+)?\d+[ \t]+)?"
+    r"(?:incorrect (?:password|authentication) attempts?|authentication failed)"
+    r"|(?:sudo(?:-rs)?:[ \t]*)?(?:sorry|authentication failed), try again)",
+    re.IGNORECASE | re.MULTILINE,
 )
+
+
+# sudo's own messages, looked for line by line in the raw output: the capture masks a password that
+# can be one of their words (``sudo``), and the detectors here would then miss the failure in the masked
+# text. Its matches are what those detectors look for, so a match on its own line reads to them as the
+# raw line did. Every match holds one of the cue words (any case), a cheap pre-filter for the stream.
+SUDO_DIAGNOSTIC_RE = re.compile(
+    "|".join([*map(re.escape, _SUDO_HEADLESS_FAILURES), f"(?:{_SUDO_WRONG_PASSWORD_RE.pattern})"]),
+    re.IGNORECASE | re.MULTILINE,
+)
+SUDO_DIAGNOSTIC_CUES = ("sudo", "sorry", "authentication")
 
 
 def _sudo_wrong_password_failure(output: str) -> bool:
     """Return True when sudo rejected a piped password."""
-    lowered = (output or "").lower()
-    return any(marker in lowered for marker in _SUDO_WRONG_PASSWORD_MARKERS)
+    return bool(_SUDO_WRONG_PASSWORD_RE.search(output or ""))
 
 
 def _invalidate_cached_sudo_on_auth_failure(command: str | None, output: str) -> bool:
@@ -202,6 +238,8 @@ def _prompt_for_sudo_password(timeout_seconds: int = 45, *, command: str = "") -
                 return password
             except Exception:
                 human.outcome = "error"
+                # Reads as a wrong password otherwise: sudo prints the same text as when nobody was asked.
+                logger.warning("sudo password prompt failed; the command continues without a password", exc_info=True)
                 return ""
             finally:
                 _sudo_prompt_command.reset(token)
@@ -236,7 +274,7 @@ def _prompt_for_sudo_password(timeout_seconds: int = 45, *, command: str = "") -
             human.outcome = "provided" if password else "skipped"
             # Newline after the hidden input, then the outcome line.
             if password:
-                print("\n  ✓ Password received (cached for this session)\n")
+                print("\n  ✓ Password received (kept in memory, passed to sudo for this session, not to the model; command output still goes to the model)\n")
             else:
                 print("\n  ⏭ Skipped - continuing without sudo\n")
             sys.stdout.flush()
@@ -510,6 +548,8 @@ def _transform_sudo_command(
             _set_cached_sudo_password(sudo_password)
 
     if has_configured_password or sudo_password:
+        # Registered before the line reaches stdin, so no output of this command can carry it unmasked.
+        _register_piped_sudo_password(sudo_password)
         from terminal_backends.sudo_askpass import (
             SUDO_ASKPASS_TIMEOUT_TOKEN, build_prologue, has_background_sudo, has_own_stdin_or_askpass,
             sudo_command_words,

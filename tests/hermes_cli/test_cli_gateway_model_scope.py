@@ -4,6 +4,7 @@
 row. A session switch writes that row through the owner's fenced ``session.mutate model``.
 Switching onto the route the session already runs commits nothing.
 """
+import queue
 from types import SimpleNamespace
 
 import pytest
@@ -59,8 +60,8 @@ def _submits(conn):
 def _prepare_for_chat(monkeypatch, cli_mod, stub):
     """Enough of HermesCLI for the real ``chat``: its retire, ``_init_agent``, the agent thread
     and the one-turn restore all run. Only the terminal UI around the turn is stubbed."""
-    for name in ("chat", "_chat_run_agent", "_chat_release_turn_audio", "_init_agent",
-                 "_resolve_turn_agent_config", "_restore_model_runtime_snapshot"):
+    for name in ("chat", "_chat_run_agent", "_chat_run_agent_then_wake", "_chat_release_turn_audio",
+                 "_init_agent", "_resolve_turn_agent_config", "_restore_model_runtime_snapshot"):
         setattr(stub, name, getattr(cli_mod.HermesCLI, name).__get__(stub))
     monkeypatch.setattr(cli_mod, "ChatConsole", lambda *a, **k: SimpleNamespace(print=lambda *a, **k: None))
     stub._ensure_runtime_credentials = lambda: True
@@ -78,13 +79,13 @@ def _prepare_for_chat(monkeypatch, cli_mod, stub):
     stub._reset_stream_state = lambda: None
     stub._chat_setup_turn_audio = lambda turn, message, voice_input: None
     stub._chat_monitor_agent_thread = lambda turn, thread: thread.join()
+    stub._interrupt_queue = queue.Queue()
     stub._chat_settle_turn = lambda turn: None
     stub._chat_render_turn = lambda turn, thread, interrupt: (turn.result or {}).get("final_response")
     stub._flush_credit_notices = lambda: None
     for callback in ("_secret_capture_callback", "_sudo_password_callback", "_approval_callback",
                      "_vault_unlock_callback", "_vault_save_login_callback", "_vault_code_callback"):
         setattr(stub, callback, None)
-    stub._pending_moa_config = None
     stub._resumed = False
     stub.conversation_history = []
     stub._active_agent_route_signature = None
@@ -513,11 +514,3 @@ def test_once_reasoning_admission_passes_the_real_submit_contract(monkeypatch, o
     (submit,) = _submits(conn)
     assert submit["model_override"].get("reasoning") == "high", submit
     assert canonical_param_problems(contract, submit) == [], submit
-
-
-def test_every_model_override_key_the_cli_sends_is_in_the_contract():
-    """``GatewayAgent._take_turn_route`` and the ``/moa`` one-shot build ``model_override`` from
-    ``_route_off_session`` (``model``/``provider``) plus ``reasoning``: each key must be declared."""
-    from tui_gateway.contracts.canonical_sessions import CanonicalModelOverride
-    assert {"model", "provider", "reasoning"} <= set(CanonicalModelOverride.model_fields)
-

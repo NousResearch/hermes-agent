@@ -582,7 +582,7 @@ def _workdir_row_model_config(session: dict) -> tuple[str, dict]:
     if isinstance(composer_profile := session.get("composer_override_profile"), dict):
         model_config["composer_override_profile"] = composer_profile
     from approval.yolo import with_session_yolo  # a /yolo toggled before the row existed
-    return row_model, with_session_yolo(model_config, session.get("session_key") or "")
+    return row_model, with_session_yolo(model_config, session.get("session_key") or "") or model_config
 
 
 def _ensure_session_db_row(session: dict) -> bool:
@@ -598,7 +598,7 @@ def _ensure_session_db_row(session: dict) -> bool:
     See #98924.
     """
     if not (key := session.get("session_key")):
-        return
+        return True
     # Persist into the session's own profile db (global remote mode), not the launch profile's — otherwise the unified
     # list mis-tags the row and resume 404s ("session not found").
     profile_home = session.get("profile_home")
@@ -631,6 +631,10 @@ def _ensure_session_db_row(session: dict) -> bool:
                 # backfill ran stayed NULL forever: profile-keyed matching then drops them from the sidebar
                 # and deep links can't resolve them (#99222).
                 profile_name=profile_name_for_home(profile_home) or _current_profile_name()))
+            # The first prompt and teammate tools check persisted ownership, not the draft hint.
+            # Use the same title claim as session.title; a duplicate must not authorize this chat.
+            if session.get("pending_title") == "Bot Chat" and not session.get("parent_session_id"):
+                _title_read(session, persistence, key)  # ty: ignore[unresolved-reference]  # bound by method_ctx
             # Born hidden (session.create hidden=true, or set_hidden before the row existed): apply the deferred intent.
             if session.get("pending_hidden"):
                 try:
@@ -681,7 +685,7 @@ def _workdir_reraise_disk_full(exc: BaseException, log_msg: str) -> None:
     from storage_errors import is_disk_full_error
     if is_disk_full_error(exc):
         raise exc
-    logger.debug(log_msg, exc_info=True)
+    logger.debug(log_msg, exc_info=exc)
 
 
 # Seed row fields copied from the parent transcript. display_kind/metadata: timeline markers ride as role=user;
@@ -701,8 +705,9 @@ _WORKDIR_MESSAGE_FIELDS = (
 def _new_message(msg: dict):
     """The transcript row a write takes for one live message dict: every key the store reads off the dict."""
     from persistence.conversation.messages import NewMessage
+    copied: dict[str, Any] = {field: msg.get(field) for field in _WORKDIR_MESSAGE_FIELDS}
     return NewMessage(
-        role=msg.get("role", "unknown"), **{field: msg.get(field) for field in _WORKDIR_MESSAGE_FIELDS},
+        role=msg.get("role", "unknown"), **copied,
         tool_calls=tuple(msg.get("tool_calls") or ()),
         platform_message_id=msg.get("platform_message_id") or msg.get("message_id"),
         compressed_summary=bool(msg.get("_compressed_summary")), observed=bool(msg.get("observed")),
@@ -722,8 +727,9 @@ def _persist_branch_seed(session: dict) -> None:
         return
     from agent.message_metadata import message_identity
     from agent.transcript_repair import sync_flushed_message_markers
+    from session_rules.recovery import without_projected_orphans
     with session["history_lock"]:  # message_identity stamps the live dicts
-        live = list(session.get("history") or [])
+        live = without_projected_orphans(list(session.get("history") or []))
         seed = [{"role": msg.get("role", "user"), **{f: msg.get(f) for f in _WORKDIR_SEED_FIELDS},
                  **message_identity(msg)} for msg in live]
     if not seed:
@@ -737,6 +743,8 @@ def _persist_branch_seed(session: dict) -> None:
             # Bounded-chunk transactions (see #23254): a branch seed can be hundreds of rows; chunking keeps
             # each BEGIN IMMEDIATE short so concurrent writers aren't starved.
             batch = persistence.messages.append_batch(key, [_new_message(row) for row in seed], chunk_rows=500)
+            if session.get("parent_session_id") and (patch_cfg := getattr(persistence.sessions, "patch_model_config", None)):
+                patch_cfg(key, {"_fork_after_row_id": max((int(o.id) for o in batch.outcomes if o.id is not None), default=0)})
             for row, outcome in zip(seed, batch.outcomes):  # the row state the write gave each seed row
                 row.update({k: v for k, v in outcome.as_row_annotation().items() if v is not None})
             with session["history_lock"]:
@@ -785,27 +793,30 @@ def _submit_row_owner_key(staged: dict, session: dict) -> str:
 
 
 def _write_submit_user_row(session: dict, text: Any, display_kind: str | None,
-                           accept_metadata: dict | None = None) -> dict | None:
+                           accept_metadata: dict | None = None,
+                           display_metadata: dict | None = None) -> dict | None:
     """Write the submitted user turn to the transcript and RETURN the durable dict (stamped
     ``_DB_PERSISTED_MARKER``/``_row_id``) WITHOUT slotting it on the session. The write half of
     :func:`_persist_submit_user_row`, shared by the busy-queue accept (which attaches the dict to
     the queue envelope, never the shared session slot a possibly-still-staged in-flight turn owns).
     ``accept_metadata`` merges into ``display_metadata`` (the busy-queue accept's never-drained
-    marker, retired by ``reopen_session`` — #125577).
-    Returns None when nothing was written (no key / non-text / store unavailable / failed write)."""
+    marker, retired by ``reopen_session`` — #125577); ``display_metadata`` is the turn's committed
+    presentation (title preview, ``reply_to``). Returns None when nothing was written (no key /
+    non-text / store unavailable / failed write)."""
     # ``session_key`` is only an "is this a real session" probe — the row is written to ``target`` below,
     # which a rotation can already have moved off ``session_key`` (#123545). One guard, one value: the
     # writer must not read a different key than the one it checks.
     if not session.get("session_key") or not isinstance(text, str) or not text.strip():
         return None
     from agent.context_compressor import _DB_PERSISTED_MARKER
-    from agent.message_metadata import stamp_message_timestamp, stamp_message_uid
+    from agent.message_metadata import stamp_message_timestamp
+    from session_rules.turns import stamp_message_uid
     from persistence.conversation.messages import NewMessage
     staged = stamp_message_timestamp({"role": "user", "content": text})
     if display_kind:
         staged["display_kind"] = display_kind
-    if accept_metadata:
-        staged["display_metadata"] = {**accept_metadata}
+    if accept_metadata or display_metadata:
+        staged["display_metadata"] = {**(accept_metadata or {}), **(display_metadata or {})}
     with _session_db(session) as db, _persistence_for(db) as persistence:
         if persistence is None:
             return None
@@ -826,7 +837,8 @@ def _write_submit_user_row(session: dict, text: Any, display_kind: str | None,
 
 
 def _persist_submit_user_row(session: dict, text: Any, display_kind: str | None,
-                             accept_metadata: dict | None = None) -> None:
+                             accept_metadata: dict | None = None,
+                             display_metadata: dict | None = None) -> None:
     """Write the submitted user turn at send time, before the agent build and turn: the agent's own
     crash persist only runs once the build finished, so quitting a frozen app during a slow first build
     left a session row with no message (#111868). The dict is staged on the session already stamped
@@ -835,20 +847,23 @@ def _persist_submit_user_row(session: dict, text: Any, display_kind: str | None,
     the turn's crash persist then writes the row as before. ``accept_metadata`` marks a row that
     belongs to a still-QUEUED envelope (#125577); a dispatching turn's row is never marked."""
     session.pop("_submit_user_row", None)  # a failed/unsupported write must not acknowledge an older send
-    if (staged := _write_submit_user_row(session, text, display_kind, accept_metadata)) is not None:
+    if (staged := _write_submit_user_row(session, text, display_kind, accept_metadata, display_metadata)) is not None:
         session["_submit_user_row"] = staged
 
 
-def _adopt_submit_user_row(session: dict, agent, persist_user_message: Any, text: Any) -> None:
+def _adopt_submit_user_row(session: dict, agent, persist_user_message: Any, text: Any) -> dict | None:
     """Hand the row written at submit to the turn as its user dict (``agent._pending_cli_user_message``,
     adopted by ``_stage_turn_user_message`` when the content matches). A prompt the prologue rewrote
     (@-expansion, image parts) first updates that row so the durable transcript replays what the model
     was sent and the ``api_content`` sidecar can address it; ``_row_id`` rides along for that stamp.
     ``text`` is THIS turn's raw submit: a staged row from an earlier send (its turn ended before the agent
-    ran) is discarded untouched, so the DB row stays the user's message and never a synthesized turn's text."""
+    ran) is discarded untouched, so the DB row stays the user's message and never a synthesized turn's text.
+
+    Returns the dict it adopted, so the turn end can address the row this turn OWNS by id instead of
+    matching its text in the store (a queued prompt may carry the same text); None when it adopted nothing."""
     staged = session.pop("_submit_user_row", None)
     if not isinstance(staged, dict) or agent is None or staged.get("content") != text:
-        return
+        return None
     if staged["content"] != persist_user_message:
         from session_rules.turns import _durable_content
         with _session_db(session) as db, _persistence_for(db) as persistence:
@@ -868,6 +883,7 @@ def _adopt_submit_user_row(session: dict, agent, persist_user_message: Any, text
     from agent.session_persistence import _persist_lock
     with _persist_lock(agent):
         agent._pending_cli_user_message = staged
+    return staged
 
 
 # Yielded by _workdir_owner_db when the profile db failed to OPEN (vs "no store in this context"); row creation fails loud.

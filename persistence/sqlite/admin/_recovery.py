@@ -13,7 +13,7 @@ import sqlite3
 import tempfile
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Callable, Iterator, Optional
+from typing import Any, Callable, Generator, Iterator, Optional
 
 from persistence.core.admin import SessionRecoveryError, SessionRecoverySafetyError, SessionRecoverySourceError
 
@@ -54,6 +54,7 @@ _GENERATED_META_KEYS = frozenset({
     "fts_storage_version", "fts_optimize_available", "fts_rebuild_high_water", "fts_rebuild_progress",
     "fts_cjk_stale", "fts_cjk_rebuild_high_water", "fts_cjk_rebuild_progress", "telegram_dm_topic_schema_version",
     "fts_tool_full_content_high_water",  # retired marker; never copied into a recovered store
+    "fts_self_repair",  # an unfinished rebuild of the old file's search indexes
 })
 _SIDECAR_SUFFIXES = ("", "-wal", "-shm", "-journal")
 _MINIMUM_SPACE_HEADROOM = 256 * 1024 * 1024
@@ -213,7 +214,7 @@ def _connect(path: Path) -> sqlite3.Connection:
 
 
 @contextmanager
-def _immediate_transaction(conn: sqlite3.Connection) -> Iterator[None]:
+def _immediate_transaction(conn: sqlite3.Connection) -> Generator[None, None, None]:
     """``BEGIN IMMEDIATE`` ... ``COMMIT``, rolling back on any exception."""
     conn.execute("BEGIN IMMEDIATE")
     try:
@@ -368,11 +369,16 @@ def _copy_table(
     progress_cb: Optional[ProgressCallback], source_rows: Optional[int],
 ) -> dict[str, Any]:
     """Copy one canonical table: straight chunked copy, or rowid-range salvage when ``salvage``."""
-    copy_kwargs = dict(chunk_size=chunk_size, progress_cb=progress_cb, source_rows=source_rows)
     if table == "state_meta":
-        return _copy_state_meta(source, destination, salvage=salvage, **copy_kwargs)
+        return _copy_state_meta(
+            source, destination, salvage=salvage, chunk_size=chunk_size,
+            progress_cb=progress_cb, source_rows=source_rows,
+        )
     if salvage:
-        return _copy_table_salvage(source, destination, table, **copy_kwargs)
+        return _copy_table_salvage(
+            source, destination, table, chunk_size=chunk_size,
+            progress_cb=progress_cb, source_rows=source_rows,
+        )
     result: dict[str, Any] = {"source_rows": source_rows, "copied_rows": 0}
     columns = _compatible_columns(source, destination, table, result)
     if columns is None:
@@ -1057,10 +1063,10 @@ def _recover_via_lost_and_found(
     sqlite3_bin = find_sqlite3_cli()
     if sqlite3_bin is None:
         refusal = find_sqlite3_cli_refusal()
-        if refusal.get("reason") == "wal_reset_vulnerable":
+        if refusal.get("detail"):
             raise SessionRecoverySourceError(
                 "Partial recovery requires a page-level salvage shell, but "
-                "the only sqlite3 CLI on PATH is not safe to use for it: it "
+                "the only sqlite3 CLI on PATH cannot be used for it: it "
                 + refusal["detail"]
                 + ". The readable table schemas for: "
                 + ", ".join(missing_required)

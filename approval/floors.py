@@ -14,12 +14,17 @@ import shlex
 import time
 import uuid
 from approval import context as _ctx
+from approval.detection import parser_budget as _parser_budget
 from approval.detection.ansi_c import expand_ansi_c_quotes
 from utils import unlink_files_older_than
+from approval.detection.deny_projection import _deny_projection_variants
 from approval.detection.patterns import (
-    _FALLBACK_MATCH_SUFFIX, _MALFORMED_EXEC_DESCRIPTION, _PARSER_LIMIT_DESCRIPTION, _deny_command_variants)
+    _FALLBACK_MATCH_SUFFIX, _MALFORMED_EXEC_DESCRIPTION, _PARSER_LIMIT_DESCRIPTION, _command_detection_variants)
+from hermes_cli.config_read_errors import FailedConfigRead
 
 logger = logging.getLogger("approval.gate")
+
+_POLICY_UNVERIFIED_DESCRIPTION = "approvals.deny rules could not be read (config.yaml is unreadable or invalid)"
 
 
 def _match_user_deny_rule(command: str) -> str | None:
@@ -28,24 +33,52 @@ def _match_user_deny_rule(command: str) -> str | None:
     BEFORE the yolo / mode=off bypass ("never let the agent run this, even under
     yolo"). Case-insensitive, run over the same normalized/deobfuscated variants
     the dangerous-pattern detector uses so quoting tricks (``r\\m``,
-    ``git st""atus``) can't sidestep a rule."""
+    ``git st""atus``) can't sidestep a rule. Rules that may exist but could not be
+    read block every command (:func:`approval.context._get_approval_config`)."""
+    approvals = _ctx._get_approval_config()
+    if isinstance(approvals, FailedConfigRead):
+        return _POLICY_UNVERIFIED_DESCRIPTION
     try:
-        deny_patterns = _ctx._get_approval_config().get("deny") or []
+        deny_patterns = approvals.get("deny") or []
     except Exception:
-        return None
+        return _POLICY_UNVERIFIED_DESCRIPTION
     globs = [p.strip() for p in deny_patterns if isinstance(p, str) and p.strip()]
     if not globs:
         return None
-    for command_variant in _deny_command_variants(command):
-        candidate = command_variant.lower().strip()
-        for pattern in globs:
-            if fnmatch.fnmatchcase(candidate, pattern.lower()):
-                return pattern
-    return None
+    # Two reads of the command: the floors' detection variants (the walk the hardline scan runs under an
+    # equal budget) and the deny projections. Each gets its own budget: sharing one left the projections
+    # only what the first read had not spent, refusing benign commands the hardline scan reads in full.
+    # Code a read did not inspect (eval nested past the limit, a spent budget) refuses, not "no rule matched".
+    capped: list[str] = []
+    walks = (lambda: _command_detection_variants(command, floors=True, capped=capped),
+             lambda: _deny_projection_variants(command, capped))
+    try:
+        for walk in walks:
+            with _parser_budget.parser_budget(command):
+                for command_variant in walk():
+                    candidate = command_variant.lower().strip()
+                    for pattern in globs:
+                        if fnmatch.fnmatchcase(candidate, pattern.lower()):
+                            return pattern
+    except (_parser_budget.ParserBudgetExceeded, RecursionError):
+        return _PARSER_LIMIT_DESCRIPTION
+    return _PARSER_LIMIT_DESCRIPTION if capped else None
 
 
 def _user_deny_block_result(pattern: str) -> dict:
-    """Build the standard block result for an ``approvals.deny`` match."""
+    """Build the standard block result for an ``approvals.deny`` match, or for a command the deny
+    matcher could not finish reading (*pattern* is then the parser-limit description)."""
+    if pattern == _PARSER_LIMIT_DESCRIPTION:
+        return {"approved": False, "user_deny": True, "message": (
+            "BLOCKED: this command is too deeply nested or too large for the approvals.deny rules to be "
+            "checked against all of it, so it cannot be executed via the agent — not even with --yolo, /yolo, "
+            "or approvals.mode=off. Do NOT retry or rephrase it: run smaller, simpler commands.")}
+    if pattern == _POLICY_UNVERIFIED_DESCRIPTION:
+        return {"approved": False, "user_deny": True, "message": (
+            "BLOCKED: the user's approvals.deny rules could not be read because config.yaml is unreadable, "
+            "has a formatting error, or its approvals section is malformed, so no command can be checked against "
+            "them — not even with --yolo, /yolo, or approvals.mode=off. Do NOT retry: ask the user to repair "
+            "config.yaml (`hermes config check`).")}
     return {"approved": False, "user_deny": True, "message": (
         f"BLOCKED: this command matches the user-defined deny rule "
         f"'{pattern}' (approvals.deny in config.yaml). It cannot be "

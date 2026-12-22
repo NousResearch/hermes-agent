@@ -17,8 +17,46 @@ from tools.cronjob_tools import _manual_run_completion
 GOOD, BAD = "-100111", "-100222"
 
 
+def test_manual_run_waits_for_its_own_failed_delivery_before_echoing(monkeypatch):
+    from cron import jobs, scheduler
+    from gateway.config import GatewayConfig
+
+    deliver = f"telegram:{BAD}"
+    job = jobs.create_job(prompt="report", schedule="every 1h", deliver=deliver)
+    job = jobs.update_job(job["id"], {
+        "last_delivery_reached_none": True, "last_delivery_error": "prior failure",
+        "last_delivery_reached_none_execution_id": "previous",
+    })
+    assert job is not None
+    monkeypatch.setattr(scheduler, "run_job", lambda *a, **kw: (True, "THE REPORT", "THE REPORT", None))
+    config = GatewayConfig()
+    config.platforms[Platform.TELEGRAM] = PlatformConfig(enabled=True)
+    monkeypatch.setattr("gateway.config.load_gateway_config", lambda: config)
+
+    async def refused(*args, **kwargs):
+        return {"error": "chat not found"}
+
+    monkeypatch.setattr("gateway.outbound.send._send_to_platform", refused)
+    assert scheduler.run_one_job(job)
+
+    def summary():
+        return _manual_run_completion({"success": True}, job["id"], "nightly", deliver, 0.0,
+                                      job["execution_id"])["summary"]
+
+    pending = summary()
+    assert "THE REPORT" not in pending
+    assert "queued" in pending and "prior failure" not in pending
+    assert scheduler.drain_delivery_queue({}, None) == 1
+    assert "THE REPORT" in summary()
+    # The next run can start between releasing the job and posting the completion.
+    from cron import executions
+    executions.create_execution(job["id"], source="manual")
+    jobs.save_job_output(job["id"], "NEWER REPORT")
+    assert "JOB OUTPUT" not in summary()
+
+
 def _run_and_complete(deliver):
-    job = {"id": "j1", "name": "nightly", "deliver": deliver,
+    job = {"id": "j1", "name": "nightly", "deliver": deliver, "execution_id": "run1",
            "origin": {"platform": "telegram", "chat_id": GOOD}}
     config = MagicMock()
     config.platforms = {Platform.TELEGRAM: PlatformConfig(enabled=True)}
@@ -36,7 +74,7 @@ def _run_and_complete(deliver):
     refreshed = {**stored, "last_delivery_error": error}
     with patch("tools.cronjob_tools.get_job", return_value=refreshed), \
          patch("tools.cronjob_tools._latest_job_output_excerpt", return_value="THE REPORT"):
-        return error, _manual_run_completion({"success": True}, "j1", "nightly", deliver, 0.0)["summary"]
+        return error, _manual_run_completion({"success": True}, "j1", "nightly", deliver, 0.0, "run1")["summary"]
 
 
 @pytest.mark.parametrize("deliver, echoed", [
@@ -66,7 +104,8 @@ def test_a_partial_standalone_split_send_counts_as_reached(monkeypatch):
                                               RuntimeError("transport refused final chunk")])
     _install_telegram_mock(monkeypatch, MagicMock(return_value=bot))
     deliver = f"telegram:{GOOD}"
-    job = {"id": "j1", "name": "nightly", "deliver": deliver, "origin": {"platform": "telegram", "chat_id": GOOD}}
+    job = {"id": "j1", "name": "nightly", "deliver": deliver, "execution_id": "run1",
+           "origin": {"platform": "telegram", "chat_id": GOOD}}
     config = MagicMock()
     config.platforms = {Platform.TELEGRAM: PlatformConfig(enabled=True)}
     config.get_home_channel = lambda p: None
@@ -83,7 +122,7 @@ def test_a_partial_standalone_split_send_counts_as_reached(monkeypatch):
     assert error and bot.send_message.await_count == 3
     with patch("tools.cronjob_tools.get_job", return_value={**stored, "last_delivery_error": error}), \
          patch("tools.cronjob_tools._latest_job_output_excerpt", return_value="THE REPORT"):
-        summary = _manual_run_completion({"success": True}, "j1", "nightly", deliver, 0.0)["summary"]
+        summary = _manual_run_completion({"success": True}, "j1", "nightly", deliver, 0.0, "run1")["summary"]
     assert "THE REPORT" not in summary
 
 
@@ -103,7 +142,8 @@ def test_a_report_whose_delivery_answer_was_lost_is_not_echoed(monkeypatch, lost
     bot.send_message = AsyncMock(side_effect=OSError("connection reset after the request was sent"))
     _install_telegram_mock(monkeypatch, MagicMock(return_value=bot))
     deliver = f"telegram:{GOOD}"
-    job = {"id": "j1", "name": "nightly", "deliver": deliver, "origin": {"platform": "telegram", "chat_id": GOOD}}
+    job = {"id": "j1", "name": "nightly", "deliver": deliver, "execution_id": "run1",
+           "origin": {"platform": "telegram", "chat_id": GOOD}}
     config = MagicMock()
     config.platforms = {Platform.TELEGRAM: PlatformConfig(enabled=True)}
     config.get_home_channel = lambda p: None
@@ -126,5 +166,5 @@ def test_a_report_whose_delivery_answer_was_lost_is_not_echoed(monkeypatch, lost
         assert results[0].get("delivery") == "uncertain"
     with patch("tools.cronjob_tools.get_job", return_value={**stored, "last_delivery_error": error}), \
          patch("tools.cronjob_tools._latest_job_output_excerpt", return_value="THE REPORT"):
-        summary = _manual_run_completion({"success": True}, "j1", "nightly", deliver, 0.0)["summary"]
+        summary = _manual_run_completion({"success": True}, "j1", "nightly", deliver, 0.0, "run1")["summary"]
     assert "THE REPORT" not in summary

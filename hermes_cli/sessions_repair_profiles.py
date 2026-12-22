@@ -50,7 +50,9 @@ class Store:
     @property
     def db_path(self) -> Path:
         from persistence_assembly import profile_scope, store_location
-        return store_location(profile_scope(home=self.home))
+        loc = store_location(profile_scope(home=self.home))
+        assert loc is not None
+        return loc
 
 
 @dataclass

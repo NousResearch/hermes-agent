@@ -64,7 +64,7 @@ def source_child_env() -> dict[str, str]:
 
 class ErrorKind(str, Enum):
     """Failure taxonomy for :class:`FetchResult.error`; lets the orchestrator apply
-    kind-dependent policy once (stale-cache fallback on NETWORK/TIMEOUT, never AUTH_FAILED)."""
+    kind-dependent policy once (stale-cache fallback on NETWORK/TIMEOUT/RATE_LIMITED, never AUTH_FAILED)."""
 
     NOT_CONFIGURED = "not_configured"    # enabled but missing token/project/map
     BINARY_MISSING = "binary_missing"    # helper CLI not found / not installed
@@ -74,6 +74,7 @@ class ErrorKind(str, Enum):
     NETWORK = "network"                  # transport-level failure
     EMPTY_VALUE = "empty_value"          # backend returned nothing for a ref
     TIMEOUT = "timeout"                  # fetch exceeded its wall-clock budget
+    RATE_LIMITED = "rate_limited"        # server throttled the request (429)
     INTERNAL = "internal"                # anything else (bug, unexpected shape)
 
 
@@ -116,9 +117,11 @@ class FetchResult:
 
     @property
     def ok(self) -> bool:
+        """Whether the fetch finished without an error."""
         return self.error is None
 
     def fail(self, error: str, kind: ErrorKind) -> FetchResult:
+        """Record an error and return this result."""
         self.error, self.error_kind = error, kind
         return self
 
@@ -130,6 +133,7 @@ _GENERIC_REMEDIATION = {
     ErrorKind.AUTH_EXPIRED: "Credentials expired — run `hermes secrets {name} setup` to re-authenticate.",
     ErrorKind.NETWORK: "Network problem reaching the secrets backend — check connectivity and retry.",
     ErrorKind.TIMEOUT: "Backend was slow — raise secrets.{name}.timeout_seconds if this recurs.",
+    ErrorKind.RATE_LIMITED: "Backend rate-limited the fetch — stagger restarts of profiles sharing one account.",
 }
 
 
@@ -163,6 +167,7 @@ class SecretSource(ABC):
         raw ``secrets.<name>`` section and may be malformed."""
 
     def is_enabled(self, cfg: dict) -> bool:
+        """Whether the source's config section turns it on."""
         return bool(isinstance(cfg, dict) and cfg.get("enabled"))
 
     def override_existing(self, cfg: dict) -> bool:
@@ -203,7 +208,7 @@ class SecretSource(ABC):
 
 _ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
-# Deliberately NOT tools.ansi_strip.strip_ansi: the optional terminator here
+# Deliberately NOT utils.text.strip_ansi: the optional terminator here
 # also strips *unterminated* OSC sequences (a CLI killed mid-write), which
 # strip_ansi leaves untouched.
 _ANSI_RE = re.compile(r"\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)?)")
@@ -211,7 +216,7 @@ _ANSI_RE = re.compile(r"\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\
 
 def is_valid_env_name(name: str) -> bool:
     """True when ``name`` is a legal environment-variable name."""
-    return bool(name) and bool(_ENV_NAME_RE.match(name))
+    return bool(name) and bool(_ENV_NAME_RE.fullmatch(name))
 
 
 def scrub_ansi(text: str) -> str:
@@ -269,6 +274,9 @@ def run_secret_cli(argv: Sequence[str], *, allow_env: Sequence[str] = (), extra_
     and ``extra_env``. ``NO_COLOR=1`` + ANSI-scrubbed stderr; stdin is /dev/null so
     a prompting helper fails fast. Pass user refs AFTER a ``--`` terminator."""
     env = build_minimal_provider_env(os.environ, allow_env=allow_env, extra_env=extra_env)
+    if "PATH" in env:  # a plugin's manager CLI may be an npm launcher too (``bw.cmd``)
+        from pm.user_facing import user_cli_path
+        env["PATH"] = user_cli_path(env["PATH"])
 
     name = Path(str(argv[0])).name
     proc = run_cli(argv, env=env, timeout=timeout, label=name,

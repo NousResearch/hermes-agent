@@ -64,6 +64,8 @@ export const deModelSettings: TranslationOverride<ModelSettingsTranslations> = {
   moaAggregator: 'Aggregator',
   moaAggregatorBilled: 'handelndes Modell · wird für den Lauf berechnet',
   moaReferenceHint: 'berät standardmäßig einmal pro Turn',
+  moaNotConnected: 'Nicht verbunden',
+  moaOpenProviders: 'Anbieter öffnen',
   tasks: deAuxTasks,
   subagents: {
     inherit: 'Vom Hauptagenten übernehmen',

@@ -186,7 +186,7 @@ def _read_blob_range(blob_root: Path, *, blob_id: str, size: int, offset: int, l
 
 
 # The metadata dict of an attachment row: its identity, content facts and state, ``event_id`` only once one is bound.
-def _metadata(row: Mapping[str, Any], *, idempotent: bool = False) -> dict[str, Any]:
+def _metadata(row: Mapping[str, Any] | sqlite3.Row, *, idempotent: bool = False) -> dict[str, Any]:
     result = {
         "attachment_id": str(row["attachment_id"]),
         "kind": str(row["kind"]),
@@ -723,7 +723,7 @@ class SQLiteHostedRoomAttachmentRepository:
         hold_until_event: bool = False, now: float | None = None,
     ) -> tuple[list[Mapping[str, JsonValue]], tuple[str, ...]]:
         """Commit a manifest and report only rows transitioned by this call."""
-        normalized = [dict(entry) for entry in manifest]
+        normalized: list[Mapping[str, JsonValue]] = [dict(entry) for entry in manifest]
         recipients_json = json.dumps(sorted(recipient_member_ids), separators=(",", ":"))
         now = clock(now)
         expires_at = (
@@ -768,7 +768,7 @@ class SQLiteHostedRoomAttachmentRepository:
                         "attachment is already owned by a different room event"
                     )
                 if state == "uploaded":
-                    transitioned.append(entry["attachment_id"])
+                    transitioned.append(str(entry["attachment_id"]))
                 _read_blob(
                     blob_root,
                     blob_id=str(row["blob_id"]),
@@ -910,34 +910,33 @@ class SQLiteHostedRoomAttachmentRepository:
                     recipient_member_id: str | None = None, authority_gateway_id: str, authority_epoch: int,
                     now: float | None = None) -> AttachmentData:
         """Read for a live hosted viewer, fencing revocation across byte I/O."""
-        scope = {
-            "room_id": room_id,
-            "authority_gateway_id": authority_gateway_id,
-            "authority_epoch": authority_epoch,
-        }
-        selection = {
-            "room_id": room_id,
-            "attachment_id": attachment_id,
-            "recipient_member_id": recipient_member_id or "",
-            "normalized_event": event_id,
-            "viewer": True,
-            "reconciled": not self._store.read_only,
-        }
+        recipient = recipient_member_id or ""
+        reconciled = not self._store.read_only
 
         # Each viewer read is one deferred read transaction: the room check and the row read see one snapshot.
         def _first(conn: sqlite3.Connection) -> sqlite3.Row:
             conn.execute("BEGIN")
             try:
-                _require_viewer_room(conn, **scope)
-                return _read_committed_row(conn, **selection, now=clock(now))
+                _require_viewer_room(
+                    conn, room_id=room_id, authority_gateway_id=authority_gateway_id, authority_epoch=authority_epoch,
+                )
+                return _read_committed_row(
+                    conn, room_id=room_id, attachment_id=attachment_id, recipient_member_id=recipient,
+                    normalized_event=event_id, viewer=True, reconciled=reconciled, now=clock(now),
+                )
             finally:
                 conn.rollback()
 
         def _second(conn: sqlite3.Connection) -> sqlite3.Row:
             conn.execute("BEGIN")
             try:
-                _require_viewer_room(conn, **scope)
-                current = _read_committed_row(conn, **selection, now=clock(now))
+                _require_viewer_room(
+                    conn, room_id=room_id, authority_gateway_id=authority_gateway_id, authority_epoch=authority_epoch,
+                )
+                current = _read_committed_row(
+                    conn, room_id=room_id, attachment_id=attachment_id, recipient_member_id=recipient,
+                    normalized_event=event_id, viewer=True, reconciled=reconciled, now=clock(now),
+                )
             finally:
                 conn.rollback()
             if current["blob_id"] != row["blob_id"] or _metadata(current) != _metadata(row):

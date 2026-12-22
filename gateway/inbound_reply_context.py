@@ -9,6 +9,7 @@ about the report, and is framed as reference material the new message has to sel
 from __future__ import annotations
 
 import asyncio
+import logging
 from typing import Any, Awaitable, Callable, Optional
 
 # The ``cron.wrap_response`` header (cron/scheduler_delivery.py); unwrapped deliveries carry no marker.
@@ -42,6 +43,22 @@ def record_cron_delivery(platform: Any, chat_id: Any, text: str, send_result: An
     rich_sent_store.record_marker(_chat_key(platform, chat_id), ids, _CRON_MARKER, text.splitlines()[0])
 
 
+def record_replayed_cron(row: dict, result: Any) -> None:
+    # A satellite can borrow the primary adapter; its replies read the job owner's index.
+    from gateway.run import _profile_runtime_scope
+    from gateway.run_shutdown import _log_suppressed
+    from hermes_cli.profiles import get_profile_dir
+    from hermes_constants import get_process_hermes_home
+
+    with _log_suppressed(logging.DEBUG, "cron replay marker update failed", exc_info=True):
+        # Only a legacy adapter key uses "default" to mean the launch bot.
+        legacy = row.get("profile") if row.get("profile") != "default" else None
+        profile = (row.get("routing_metadata") or {}).get("profile") or legacy
+        home = get_profile_dir(profile) if profile and profile != "custom" else get_process_hermes_home()
+        with _profile_runtime_scope(home, hydrate_secrets=False):
+            record_cron_delivery(row["platform"], row["chat_id"], row["content"].strip(), result)
+
+
 async def recording_cron_delivery(send: Awaitable, record: Callable[..., Any]) -> Any:
     """Await *send* and pass its result to *record* when IT finishes, not when a caller stops
     waiting: a split send can outlast the caller's confirmation timeout, and a partial one raises
@@ -63,7 +80,7 @@ def reply_pointer(reply_text: str, *, own_message: bool = False, replied_to: Opt
     A quoted bot message sent before its tool-call markup was stripped (#61217) has the markup
     redacted, on every platform, so it never re-enters the model as reply context."""
     from agent.message_sanitization import strip_internal_markup
-    reply_text = strip_internal_markup(reply_text)
+    reply_text = strip_internal_markup(reply_text) or ""
     if not reply_text.lstrip().startswith(CRON_DELIVERY_PREFIX) and replied_to and replied_to[2]:
         from gateway import rich_sent_store
         platform, chat_id, message_id = replied_to

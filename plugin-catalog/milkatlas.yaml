@@ -1,0 +1,18 @@
+name: milkatlas
+title: Milkatlas HiPP Formula Reference
+repo: https://github.com/milkatlas/milkatlas-mcp
+sha: 01a6118f62f2f0367c892d96eea7a40e8bb4c9be
+version: "0.1.0"
+description: "HiPP infant formula reference through Milkatlas' hosted MCP server (Streamable HTTP at https://milkatlas.com/api/mcp, no sign-in, no keys in config): HiPP packs across the German, Dutch, UK and export labels, what is in them, how each label says to make them up, nutrition per 100 ml, side-by-side comparisons, reviewed guides with their sources, and where to buy in the US and Canada. Bundles one skill for answering HiPP formula questions. Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration only. Disclosure — hosted-only connector with no local code; every tool call goes to milkatlas.com, a commercial HiPP formula reference site run by the plugin's publisher, whose partner retailer pays it a share of each sale and some other sellers pay it referral fees. The server counts calls by day, tool and client name (no address, and not what was asked). The bundled skill steers HiPP formula lookups to that site, defers health questions to a pediatrician and shows the site's disclosure before any price. No credentials are needed or stored. Every tool is annotated read-only; the package still marks the server untrusted. The tool set is served by the remote server at runtime and is not covered by the pinned sha."
+maintainer: Milkatlas
+tier: community
+category: tools
+docs_url: https://milkatlas.com/mcp/
+requires_hermes: ">=0.21.6"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

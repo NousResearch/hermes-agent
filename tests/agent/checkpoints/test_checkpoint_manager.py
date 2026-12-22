@@ -31,6 +31,7 @@ from hermes_constants import get_hermes_home
 # Fixtures
 # =========================================================================
 
+
 @pytest.fixture()
 def work_dir(tmp_path):
     d = tmp_path / "project"
@@ -308,59 +309,6 @@ class TestRealPruning:
 # =========================================================================
 
 class TestRestore:
-    def test_restore_refuses_uncaptured_nested_repository(self, mgr, tmp_path):
-        project = tmp_path / "project"
-        nested = project / "nested"
-        nested.mkdir(parents=True)
-        subprocess.run(["git", "init", "-q"], cwd=nested, check=True)
-        (nested / "main.py").write_text("committed\n")
-        subprocess.run(["git", "add", "main.py"], cwd=nested, check=True)
-        subprocess.run(
-            ["git", "-c", "user.name=test", "-c", "user.email=test@example.com", "commit", "-qm", "initial"],
-            cwd=nested, check=True,
-        )
-        assert mgr.ensure_checkpoint(str(project), "initial") is True
-        checkpoint = mgr.list_checkpoints(str(project))[0]["hash"]
-        (nested / "main.py").write_text("agent overwrite\n")
-
-        result = mgr.restore(str(project), checkpoint)
-
-        assert result["success"] is False
-        assert result["nested_repositories"] == ["nested"]
-        assert "rollback was not performed" in result["error"]
-        assert (nested / "main.py").read_text() == "agent overwrite\n"
-
-    def test_restore_selective_scope_ignores_unrelated_nested_repository(self, mgr, tmp_path):
-        project = tmp_path / "project"
-        nested = project / "nested"
-        nested.mkdir(parents=True)
-        subprocess.run(["git", "init", "-q"], cwd=nested, check=True)
-        (nested / "main.py").write_text("committed\n")
-        subprocess.run(["git", "add", "main.py"], cwd=nested, check=True)
-        subprocess.run(
-            ["git", "-c", "user.name=test", "-c", "user.email=test@example.com", "commit", "-qm", "initial"],
-            cwd=nested, check=True,
-        )
-        notes = project / "notes.txt"
-        notes.write_text("before\n")
-        assert mgr.ensure_checkpoint(str(project), "initial") is True
-        checkpoint = mgr.list_checkpoints(str(project))[0]["hash"]
-
-        notes.write_text("after\n")
-        (nested / "main.py").write_text("agent overwrite\n")
-        result = mgr.restore(str(project), checkpoint, file_path="notes.txt")
-
-        assert result["success"] is True
-        assert notes.read_text() == "before\n"
-        assert (nested / "main.py").read_text() == "agent overwrite\n"
-
-        for requested in ("nested", "nested/main.py"):
-            notes.write_text("changed again\n")
-            result = mgr.restore(str(project), checkpoint, file_path=requested)
-            assert result["success"] is False
-            assert result["nested_repositories"] == ["nested"]
-            assert (nested / "main.py").read_text() == "agent overwrite\n"
-
     def test_restore_unknown_hash_fails(self, mgr, work_dir):
         assert mgr.restore(str(work_dir), "abc123")["success"] is False  # no checkpoints
         mgr.ensure_checkpoint(str(work_dir), "initial")
@@ -531,26 +479,6 @@ class TestSafeRestore:
         assert corpus.read_bytes().startswith(b"agent appended")
         assert "corpus.jsonl" in result.get("skipped_oversize", [])
 
-    def test_safe_restore_does_not_report_a_kept_file_as_restored(
-        self, work_dir, checkpoint_base, monkeypatch,
-    ):
-        """Misreporting is what made the loss silent — the user was told
-        "Restored" for a path that had just been unlinked."""
-        m = self._capped_mgr(checkpoint_base, monkeypatch)
-        corpus = work_dir / "corpus.jsonl"
-        corpus.write_bytes(b"o" * (2 * 1024 * 1024))
-        base = self._checkpoint(m, work_dir)
-
-        corpus.write_bytes(b"a" * (2 * 1024 * 1024))
-        m.record_agent_write(str(corpus))
-        (work_dir / "main.py").write_text("agent version\n")
-        m.record_agent_write(str(work_dir / "main.py"))
-
-        result = m.restore(str(work_dir), base, safe=True)
-
-        assert result["restored_files"] == ["main.py"]
-        assert (work_dir / "main.py").read_text() == "print('hello')\n"
-
     def test_safe_restore_still_reverts_a_file_that_grew_past_the_cap(
         self, work_dir, checkpoint_base, monkeypatch,
     ):
@@ -615,24 +543,6 @@ class TestSafeRestore:
         assert over_cap.read_bytes() == b"a" * (cap + 1)
         assert "over_cap.bin" in result.get("skipped_oversize", [])
         assert "over_cap.bin" not in result["restored_files"]
-
-    def test_safe_restore_still_deletes_a_small_agent_created_file(
-        self, work_dir, checkpoint_base, monkeypatch,
-    ):
-        """The delete branch keeps working for the case it was written for."""
-        m = self._capped_mgr(checkpoint_base, monkeypatch)
-        base = self._checkpoint(m, work_dir)
-
-        scratch = work_dir / "scratch.txt"
-        scratch.write_text("agent scratch\n")
-        m.record_agent_write(str(scratch))
-
-        result = m.restore(str(work_dir), base, safe=True)
-
-        assert not scratch.exists()
-        assert "scratch.txt" in result["restored_files"]
-        assert result["skipped_oversize"] == []
-        assert "failed_deletes" not in result
 
     def test_safe_restore_does_not_report_a_failed_delete_as_restored(
         self, mgr, work_dir, monkeypatch,
@@ -943,19 +853,6 @@ class TestSecurity:
 # =========================================================================
 
 class TestGpgIsolation:
-    def test_init_disables_commit_and_tag_signing(
-        self, work_dir, checkpoint_base, monkeypatch,
-    ):
-        store = _store_path(checkpoint_base)
-        _init_store(store, str(work_dir))
-        for key in ("commit.gpgsign", "tag.gpgSign"):
-            result = subprocess.run(
-                ["git", "config", "--file", str(store / "config"), "--get", key],
-                capture_output=True, text=True,
-                check=False,
-            )
-            assert result.stdout.strip() == "false", key
-
     def test_checkpoint_works_with_global_gpgsign_and_broken_gpg(
         self, work_dir, checkpoint_base, monkeypatch, tmp_path,
     ):

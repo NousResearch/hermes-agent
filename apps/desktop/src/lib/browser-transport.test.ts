@@ -1,14 +1,18 @@
+// @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { clearWebappSession, seedWebappSession } from '@/test/webapp-session'
 
+import { TransferTargetChanged } from './agent-transfer'
 import { installBrowserDesktopBridge } from './browser-desktop-bridge'
 import {
   browserApi,
   BrowserApiError,
   type BrowserBootstrap,
   browserFetch,
+  browserFetchBlob,
   BrowserNetworkError,
+  BrowserReauthRequiredError,
   BrowserTimeoutError,
   GATEWAY_TICKET_MINT_TIMEOUT_MS
 } from './browser-transport'
@@ -59,6 +63,19 @@ afterEach(() => {
 })
 
 describe('browser transport typed errors', () => {
+  it('pins a transfer only on its relay and recognizes the relay refusal', async () => {
+    const request = { connectionId: 'one', expectedTransferUrl: 'https://one.example/', method: 'POST' as const, path: '/api/ops/import' }
+    const send = vi.fn().mockResolvedValue(new Response('{}', {
+      headers: { 'X-Hermes-Relay-Refusal': 'transfer_target_changed' }, status: 409
+    }))
+    vi.stubGlobal('fetch', send)
+    const relay = { ...gatedBootstrap, basePath: '/prefix/api/relay/one' }
+    await expect(browserApi(relay, request)).rejects.toBeInstanceOf(TransferTargetChanged)
+    expect(new Headers(send.mock.calls[0][1].headers).get('X-Hermes-Transfer-Url')).toBe(request.expectedTransferUrl)
+    await expect(browserApi(gatedBootstrap, request)).rejects.toBeInstanceOf(TransferTargetChanged)
+    expect(send).toHaveBeenCalledTimes(1)
+  })
+
   it('throws BrowserApiError carrying numeric status while preserving "${status}: ..." text', async () => {
     vi.stubGlobal(
       'fetch',
@@ -192,5 +209,48 @@ describe('browser ticket-mint deadlines', () => {
     expect(signals[1]?.aborted).toBe(true)
     expect(await audioErr).toBeInstanceOf(BrowserTimeoutError)
     expect(await termErr).toBeInstanceOf(BrowserTimeoutError)
+  })
+})
+
+describe('browserFetchBlob shared sign-in policy', () => {
+  it('applies gated 401 reauth redirect and loopback 401 sign-in policy identically to browserFetch', async () => {
+    const reauthListener = vi.fn((event: Event) => event.preventDefault())
+    window.addEventListener('hermes:browser-reauth-required', reauthListener)
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        async () =>
+          new Response(
+            JSON.stringify({ detail: 'Session expired', error: 'session_expired', login_url: '/auth/login' }),
+            {
+              headers: { 'content-type': 'application/json' },
+              status: 401
+            }
+          )
+      )
+    )
+
+    try {
+      const gatedErr = await browserFetchBlob(gatedBootstrap, { path: '/api/ops/backup/download?archive=a.zip' }).catch(
+        err => err
+      )
+      expect(gatedErr).toBeInstanceOf(BrowserReauthRequiredError)
+      expect(reauthListener).toHaveBeenCalledTimes(1)
+
+      const loopbackBootstrap: BrowserBootstrap = {
+        authRequired: false,
+        basePath: '',
+        privateSession: true,
+        token: 'loopback-token'
+      }
+      const loopbackErr = await browserFetchBlob(loopbackBootstrap, {
+        path: '/api/ops/backup/download?archive=a.zip'
+      }).catch(err => err)
+      expect(loopbackErr).toBeInstanceOf(Error)
+      expect((loopbackErr as Error).message).toMatch(/hermes webapp/i)
+    } finally {
+      window.removeEventListener('hermes:browser-reauth-required', reauthListener)
+    }
   })
 })

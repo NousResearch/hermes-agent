@@ -1807,7 +1807,8 @@ def redact_terminal_output(output: str, command: str | None = None, *, force: bo
     """Single redaction policy for ALL terminal-output surfaces: the ENV/YAML-assignment
     pass runs only when ``command`` is an env dump or reads a secret-bearing file (``.env``,
     shell rc, a credential store like ``.netrc``, Hermes ``config.yaml``); otherwise
-    code_file=True avoids false positives on source/config dumps."""
+    code_file=True avoids false positives on source/config dumps, except whole-line
+    secret-named ``NAME=value`` lines mask regardless of command (#163227)."""
     if not output:
         return output
     secret_file = _command_reads_secret_file(command)
@@ -1818,8 +1819,11 @@ def redact_terminal_output(output: str, command: str | None = None, *, force: bo
     # where {'BRAVE_API_KEY': '…'} leaks, not in source dumps.
     if code_file and (force or _redact_enabled()) and ":" in redacted and ("'" in redacted or '"' in redacted):
         redacted = _redact_python_diagnostic_repr_fields(redacted)
+    # Whole-line NAME=value is the env-dump shape whatever printed it (#163227).
+    if code_file and "=" in redacted and (force or _redact_enabled()):
+        mask_env = _assignment_sub(lambda g: f"{g[0]}={g[1]}{_mask_token(g[2])}{g[1]}", check_keyword=True)
+        redacted = _ENV_DUMP_LINE_RE.sub(lambda m: _mask_env_dump_line(m, mask_env), redacted)
     return redacted
-
 
 
 # execute_code output is script stdout, not a command line, so redact_terminal_output's command

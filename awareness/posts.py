@@ -174,7 +174,9 @@ def retry_delay(failures: int) -> float:
     is handed over again: none after the first (the next run retries it), then 10 min doubling to 6 h."""
     if failures <= 1:
         return 0.0
-    return min(RETRY_BASE_SECONDS * 2 ** (failures - 2), RETRY_CAP_SECONDS)
+    # Bound the exponent too: a permanently offline channel can accumulate arbitrarily many failures.
+    doublings = min(failures - 2, int(RETRY_CAP_SECONDS / RETRY_BASE_SECONDS).bit_length())
+    return min(RETRY_BASE_SECONDS * 2 ** doublings, RETRY_CAP_SECONDS)
 
 
 @dataclass

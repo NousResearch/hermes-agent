@@ -32,6 +32,10 @@ def _sent(send: _Telegram, text: str) -> list[str]:
     return [chat for chat, body in send.sent if text in body]
 
 
+def test_a_long_outage_cannot_overflow_the_retry_delay():
+    assert posts.retry_delay(2048) == posts.RETRY_CAP_SECONDS
+
+
 def test_a_persistently_refused_post_backs_off_and_survives_another_posts_failure(monkeypatch):
     _home(monkeypatch)
     pipeline.ensure_pipeline_jobs()

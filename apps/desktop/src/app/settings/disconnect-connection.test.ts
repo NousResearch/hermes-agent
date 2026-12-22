@@ -22,12 +22,18 @@ import { disconnectSavedConnection, leaveRemovedConnection } from './disconnect-
 
 // A window's kind is read once and cached, so a chat pop-out is stated here, not in the URL.
 const kind = vi.hoisted(() => ({ popOut: false }))
-const { active, refreshConnectionsRegistry, selectConnection, setConnectionsRegistry } = vi.hoisted(() => ({
-  active: { id: null as null | string },
-  refreshConnectionsRegistry: vi.fn(),
-  selectConnection: vi.fn().mockResolvedValue(undefined),
-  setConnectionsRegistry: vi.fn()
-}))
+const { active, pending, refreshConnectionsRegistry, selectConnection, setConnectionsRegistry } = await vi.hoisted(
+  async () => {
+    const { atom } = await import('nanostores')
+    return {
+      active: atom<null | string>(null),
+      pending: atom<null | string>(null),
+      refreshConnectionsRegistry: vi.fn(),
+      selectConnection: vi.fn().mockResolvedValue(undefined),
+      setConnectionsRegistry: vi.fn()
+    }
+  }
+)
 
 const { remoteCloseSaved } = vi.hoisted(() => ({ remoteCloseSaved: vi.fn() }))
 const { reloadWithoutLaunchRoute } = vi.hoisted(() => ({ reloadWithoutLaunchRoute: vi.fn() }))
@@ -44,7 +50,8 @@ vi.mock('@/app/right-sidebar/terminal/remote-terminal-api', () => ({
 }))
 
 vi.mock('@/store/connections', () => ({
-  $activeConnectionId: { get: () => active.id },
+  $activeConnectionId: active,
+  $pendingConnectionId: pending,
   refreshConnectionsRegistry,
   selectConnection,
   setConnectionsRegistry
@@ -157,6 +164,7 @@ describe('disconnectSavedConnection', () => {
     const left = { version: 2, connections: [{ id: 'conn-b', kind: 'cloud', label: 'Beta' }], primary: 'conn-b' }
     const none = { version: 2, connections: [], primary: '' }
     const retry = vi.fn()
+    const resetBootstrap = vi.fn(async () => ({ ok: true }))
     interface Case {
       light?: boolean
       on?: string
@@ -171,14 +179,17 @@ describe('disconnectSavedConnection', () => {
       })
       Object.defineProperty(window, 'hermesDesktop', {
         configurable: true,
-        value: { connections: { remove }, remoteOnlyBackend }
+        value: { connections: { remove }, remoteOnlyBackend, resetBootstrap }
       })
       window.history.replaceState(null, '', search)
-      active.id = 'conn-a'
+      active.set('conn-a')
       refreshConnectionsRegistry.mockResolvedValue(registry)
+      selectConnection.mockImplementation(async (id: string) => active.set(id))
       onTestFinished(registerBootRetry(retry))
       onTestFinished(() => {
-        active.id = null
+        active.set(null)
+        pending.set(null)
+        selectConnection.mockReset().mockResolvedValue(undefined)
         kind.popOut = false
         window.history.replaceState(null, '', '/')
         refreshConnectionsRegistry.mockReset()
@@ -210,12 +221,69 @@ describe('disconnectSavedConnection', () => {
     })
 
     it.each([
+      ['told by another window', () => leaveRemovedConnection('conn-a')],
+      ['removing it itself', () => disconnectSavedConnection('conn-a', { activeConnectionId: 'conn-a' })]
+    ])('starts over instead of staying on it when the other gateway does not answer: %s', async (_name, leave) => {
+      open('/', left)
+      resetBootstrap.mockClear()
+      selectConnection.mockReset().mockRejectedValue(new Error('offline'))
+      await leave()
+      expect(resetBootstrap).toHaveBeenCalledOnce()
+      expect(reloadWithoutLaunchRoute).toHaveBeenCalledOnce()
+    })
+
+    it('leaves a gateway the user picks during the move alone', async () => {
+      open('/', left)
+      // The newer pick supersedes the move, which then ends without an error.
+      selectConnection.mockReset().mockImplementation(async () => pending.set('conn-c'))
+      const leaving = leaveRemovedConnection('conn-a')
+      await vi.waitFor(() => expect(pending.get()).toBe('conn-c'))
+      await new Promise(resolve => setTimeout(resolve, 0))
+      expect(reloadWithoutLaunchRoute).not.toHaveBeenCalled()
+
+      active.set('conn-c')
+      pending.set(null)
+      await leaving
+      expect(reloadWithoutLaunchRoute).not.toHaveBeenCalled()
+    })
+
+    it('does not sit on it while the other gateway keeps it waiting', async () => {
+      vi.useFakeTimers()
+      onTestFinished(() => void vi.useRealTimers())
+      open('/?peer=1', left)
+      selectConnection.mockReset().mockImplementation((id: string) => (pending.set(id), new Promise(() => undefined)))
+      void leaveRemovedConnection('conn-a')
+      await vi.advanceTimersByTimeAsync(4_000)
+      expect(reloadWithoutLaunchRoute).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(reloadWithoutLaunchRoute).toHaveBeenCalledOnce()
+    })
+
+    it.each([
+      ['works', 'conn-c', []],
+      ['fails', 'conn-a', [['conn-b', { preserveRoute: false }]]]
+    ])('waits for a gateway the user picks meanwhile, and moves only if that %s', async (_name, lands, moves) => {
+      open('/', left)
+      refreshConnectionsRegistry.mockImplementation(async () => (pending.set('conn-c'), left))
+      const leaving = leaveRemovedConnection('conn-a')
+      await vi.waitFor(() => expect(pending.get()).toBe('conn-c'))
+      await new Promise(resolve => setTimeout(resolve, 0))
+      expect(selectConnection).not.toHaveBeenCalled()
+
+      active.set(lands)
+      pending.set(null)
+      await leaving
+      expect(selectConnection.mock.calls).toEqual(moves)
+      expect(reloadWithoutLaunchRoute).not.toHaveBeenCalled()
+    })
+
+    it.each([
       ['it is on another gateway', { on: 'conn-b' }],
       ['it is full Desktop, which keeps its own behavior', { light: false }],
       ['it is a chat popped out of another window', { popOut: true }]
     ])('stays put when %s', async (_name, { light = true, on = 'conn-a', popOut = false }: Case) => {
       open('/', none, light)
-      active.id = on
+      active.set(on)
       kind.popOut = popOut
       await leaveRemovedConnection('conn-a')
       expect(retry).not.toHaveBeenCalled()

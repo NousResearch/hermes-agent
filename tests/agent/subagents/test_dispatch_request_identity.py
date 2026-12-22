@@ -33,13 +33,13 @@ def spawns(tmp_path, monkeypatch):
     monkeypatch.setattr("tools.delegate_task_tool.session_joins_delegation", lambda _p: False)
     state: dict = {"units": [], "gate": None}
 
-    def dispatch(unit, unit_id, slot_key, routing):
+    def hand_off(call, fields, registration, unit):
         if state["gate"] is not None:
             state["gate"].wait(5)  # admission still in flight
-        state["units"].append(unit_id)
-        return {"status": "dispatched", "delegation_id": unit_id}
+        state["units"].append(unit.unit_id)
+        return {"status": "dispatched", "delegation_id": unit.unit_id}
 
-    monkeypatch.setattr("agent.subagents.batch._dispatch_unit", dispatch)
+    monkeypatch.setattr("agent.subagents.batch._hand_off", hand_off)
     return state
 
 

@@ -3012,7 +3012,16 @@ def _try_anthropic(explicit_api_key: Optional[str | Callable[[], str]] = None,
     try:
         real_client = build_anthropic_client(token, base_url, provider="anthropic")
     except ImportError:
-        return None, None  # Adapter imports fine but the anthropic SDK itself is missing.
+        # Adapter imports fine but the anthropic SDK itself is missing.
+        # build_anthropic_client raises ImportError at call time when
+        # _anthropic_sdk is None.  Treat as unavailable, but say so plainly:
+        # the caller otherwise reports this as missing credentials, which
+        # sends users chasing auth instead of the missing package.
+        logger.warning(
+            "Anthropic requested but the 'anthropic' SDK is not installed "
+            "(pip install 'anthropic>=0.39.0')."
+        )
+        return None, None
     return AnthropicAuxiliaryClient(real_client, model, token, base_url, is_oauth=is_oauth), model
 
 

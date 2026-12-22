@@ -1314,6 +1314,9 @@ platform:
       select_model: |-
         Fournisseur : **{provider}**
         Sélectionnez un modèle :{extra}
+      prev_page: "◀ Prev page"
+      next_page: "Next page ▶"
+      page_info: "{start}–{end} of {total} — page {page}/{pages}"
       already_resolved: "Déjà traité~"
       switching: "Passage à `{model}`..."
       switching_title: "⚙ Changement de modèle"

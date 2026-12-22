@@ -5863,11 +5863,12 @@ def _define_discord_view_classes() -> None:
             self.session_key = session_key
             self.on_model_selected = on_model_selected
             self._selected_provider: str = ""
+            self._model_page: int = 0
             self._pending_expensive_model: str = ""
             self._build_provider_select()
 
-        def _add_button(self, label: str, style, custom_id: str, callback) -> None:
-            btn = discord.ui.Button(label=label, style=style, custom_id=custom_id)
+        def _add_button(self, label: str, style, custom_id: str, callback, disabled: bool = False) -> None:
+            btn = discord.ui.Button(label=label, style=style, custom_id=custom_id, disabled=disabled)
             btn.callback = callback
             self.add_item(btn)
 
@@ -5901,10 +5902,11 @@ def _define_discord_view_classes() -> None:
             )
             self._add_button(_t_discord("platform.discord.picker.cancel", _DISCORD_BUTTON_LABEL_LIMIT), discord.ButtonStyle.red, "model_cancel", self._on_cancel)
 
-        def _build_model_select(self, provider_slug: str):
-            """Model dropdown(s) for one provider.
-            Select caps at 25 options and View at 5 rows (2 reserved for Back/Cancel), so models are
-            partitioned across up to 3 selects (75) rather than truncated (tail entries would vanish)."""
+        def _build_model_select(self, provider_slug: str, page: int = 0):
+            """Model dropdown(s) for one provider, one page of it at a time.
+            Select caps at 25 options and View at 5 rows (2 reserved for Back/Cancel), so a page is
+            partitioned across up to 3 selects (75). A provider with more models pages with
+            Prev/Next buttons rather than dropping the tail past the first 75."""
             self.clear_items()
             provider = next((p for p in self.providers if p["slug"] == provider_slug), None)
             if not provider:
@@ -5912,10 +5914,14 @@ def _define_discord_view_classes() -> None:
             models = provider.get("models", [])
             if not models:
                 return
+            total_pages = max(1, -(-len(models) // _DISCORD_MODEL_SELECT_CAPACITY))
+            page = max(0, min(page, total_pages - 1))
+            self._model_page = page
+            window = models[page * _DISCORD_MODEL_SELECT_CAPACITY : (page + 1) * _DISCORD_MODEL_SELECT_CAPACITY]
             chunks = [
-                models[i : i + _DISCORD_SELECT_MAX_OPTIONS]
-                for i in range(0, len(models), _DISCORD_SELECT_MAX_OPTIONS)
-            ][: _DISCORD_SELECT_MAX_ROWS - 2]
+                window[i : i + _DISCORD_SELECT_MAX_OPTIONS]
+                for i in range(0, len(window), _DISCORD_SELECT_MAX_OPTIONS)
+            ]
             placeholder_base = t("platform.discord.picker.model_placeholder", provider=provider.get("name", provider_slug))
             from hermes_cli.model_picker_usage import picker_row_suffix
             for idx, chunk in enumerate(chunks):
@@ -5935,6 +5941,42 @@ def _define_discord_view_classes() -> None:
                     options, f"model_model_select_{idx}", self._on_model_selected)
             self._add_button(_t_discord("platform.discord.picker.back", _DISCORD_BUTTON_LABEL_LIMIT), discord.ButtonStyle.grey, "model_back", self._on_back)
             self._add_button(_t_discord("platform.discord.picker.cancel", _DISCORD_BUTTON_LABEL_LIMIT), discord.ButtonStyle.red, "model_cancel2", self._on_cancel)
+            if total_pages > 1:
+                self._add_button(_t_discord("platform.discord.picker.prev_page", _DISCORD_BUTTON_LABEL_LIMIT), discord.ButtonStyle.grey, "model_page_prev", self._on_prev_page, disabled=page == 0)  # ty: ignore[missing-attribute]
+                self._add_button(_t_discord("platform.discord.picker.next_page", _DISCORD_BUTTON_LABEL_LIMIT), discord.ButtonStyle.grey, "model_page_next", self._on_next_page, disabled=page == total_pages - 1)  # ty: ignore[missing-attribute]
+
+        def _model_select_text(self, provider) -> str:
+            """Embed description for the model step — the page window when the list spans pages."""
+            if not provider:
+                return t("platform.discord.picker.select_model", provider=self._selected_provider, extra="")
+            models = provider.get("models", [])
+            total = provider.get("total_models") or len(models)
+            total_pages = max(1, -(-len(models) // _DISCORD_MODEL_SELECT_CAPACITY))
+            extra = ""
+            if total_pages > 1:
+                start = self._model_page * _DISCORD_MODEL_SELECT_CAPACITY + 1
+                end = min(len(models), (self._model_page + 1) * _DISCORD_MODEL_SELECT_CAPACITY)
+                extra = "\n*" + t("platform.discord.picker.page_info", page=self._model_page + 1,
+                                  pages=total_pages, start=start, end=end, total=total) + "*"
+            elif total > len(models):
+                extra = f"\n*{t('platform.discord.picker.more_available', count=str(total - len(models)))}*"
+            # Window plans: the limit line leads the message (absent for every other account).
+            plan_line = f"⚠️ {provider['plan_line']}\n" if provider.get("plan_line") else ""
+            return plan_line + t("platform.discord.picker.select_model",
+                                 provider=provider.get("name", self._selected_provider), extra=extra)
+
+        async def _flip_model_page(self, interaction: discord.Interaction, delta: int):  # ty: ignore[missing-attribute]
+            if not await self._gate(interaction, resolved_msg=None, unauth_msg=_unauthorized()):
+                return
+            provider = next((p for p in self.providers if p["slug"] == self._selected_provider), None)
+            self._build_model_select(self._selected_provider, self._model_page + delta)
+            await self._edit(interaction, self._model_select_text(provider))
+
+        async def _on_prev_page(self, interaction: discord.Interaction):  # ty: ignore[missing-attribute]
+            await self._flip_model_page(interaction, -1)
+
+        async def _on_next_page(self, interaction: discord.Interaction):  # ty: ignore[missing-attribute]
+            await self._flip_model_page(interaction, 1)
 
         def _build_expensive_confirm(self, model_id: str):
             """Build confirmation buttons for unusually expensive models."""
@@ -5963,15 +6005,8 @@ def _define_discord_view_classes() -> None:
             provider_slug = interaction.data["values"][0]
             self._selected_provider = provider_slug
             provider = next((p for p in self.providers if p["slug"] == provider_slug), None)
-            pname = provider.get("name", provider_slug) if provider else provider_slug
             self._build_model_select(provider_slug)
-            # `shown` counts models actually rendered across the partitioned selects (≤ 75).
-            total = provider.get("total_models", 0) if provider else 0
-            shown = min(len(provider.get("models", [])), _DISCORD_MODEL_SELECT_CAPACITY) if provider else 0
-            extra = f"\n*{t('platform.discord.picker.more_available', count=str(total - shown))}*" if total > shown else ""
-            # Window plans: the limit line leads the message (absent for every other account).
-            plan_line = f"⚠️ {provider['plan_line']}\n" if provider and provider.get("plan_line") else ""
-            await self._edit(interaction, plan_line + t("platform.discord.picker.select_model", provider=pname, extra=extra))
+            await self._edit(interaction, self._model_select_text(provider))
 
         async def _switch_selected_model(self, interaction: discord.Interaction, model_id: str):
             if not await self._gate(interaction, resolved_msg=t("platform.discord.picker.already_resolved"), unauth_msg=_unauthorized()):

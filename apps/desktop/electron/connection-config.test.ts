@@ -1284,6 +1284,29 @@ test('authModeFromStatus returns token when auth_required is false/missing', () 
   assert.equal(authModeFromStatus(undefined), 'token')
 })
 
+test('authModeFromStatus: a gate whose status omits native_pkce is token-only (#167625)', () => {
+  // A gated gateway whose registered provider is a provisioned credential
+  // (session-token) advertises no interactive sign-in flow: its only usable
+  // credential is a session token, so callers must not mint an OAuth ticket
+  // against it.
+  assert.equal(
+    authModeFromStatus({ auth_required: true, auth_flows: ['cookie'], auth_providers: ['session-token'] }),
+    'token'
+  )
+  assert.equal(authModeFromStatus({ auth_required: true, auth_flows: ['cookie'] }), 'token')
+})
+
+test('authModeFromStatus: interactive flows and legacy bodies stay oauth', () => {
+  assert.equal(
+    authModeFromStatus({ auth_required: true, auth_flows: ['cookie', 'native_pkce'], auth_providers: ['nous'] }),
+    'oauth'
+  )
+  // Older gateways did not advertise flows; keep the strict mapping.
+  assert.equal(authModeFromStatus({ auth_required: true, auth_providers: ['nous'] }), 'oauth')
+  // Malformed (non-array) flows also keep the strict mapping.
+  assert.equal(authModeFromStatus({ auth_required: true, auth_flows: 'native_pkce' }), 'oauth')
+})
+
 // --- resolveAuthMode ---
 
 test('resolveAuthMode: explicit input wins over existing', () => {

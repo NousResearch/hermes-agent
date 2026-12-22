@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 
 import { test } from 'vitest'
 
-import { createGlobalRemoteSessionRoute } from './global-remote-session-route'
+import { createGlobalRemoteSessionRoute, probeRemoteAuthMode } from './global-remote-session-route'
 import { fetchPrimaryProfileSessions, primaryAggregateConnectionId } from './profile-session-routing'
 
 // Mixed remote mode (#81198): app-global remote + an explicit override on the active profile.
@@ -68,4 +68,60 @@ test('the aggregate owner is the global remote it was read from, not the overrid
   assert.equal(await primaryAggregateConnectionId(sessions.aggregateBackend), 'conn-global')
   const plain = route({ primaryHasRemoteOverride: () => false }).sessions
   assert.equal(await primaryAggregateConnectionId(plain.aggregateBackend), 'conn-override')
+})
+
+// --- probeRemoteAuthMode ---------------------------------------------------
+
+// #167625: a gated gateway whose only registered provider is a provisioned
+// session token must probe as token authentication. The old classifier read
+// `auth_required` only, so the setup flow auto-saved an OAuth mode whose
+// ticket mint can never succeed against that server and the token entry box
+// never appeared.
+test('a gated session-token-only gateway probes as token authentication', async () => {
+  const fetchPublicJson = async (url: string) => {
+    if (url !== 'https://remote.example/api/status') {
+      throw new Error('503: no auth providers registered')
+    }
+
+    return {
+      auth_flows: ['cookie'],
+      auth_providers: ['session-token'],
+      auth_required: true,
+      version: '1.0.0'
+    }
+  }
+
+  const probe = await probeRemoteAuthMode('https://remote.example', fetchPublicJson)
+
+  assert.equal(probe.reachable, true)
+  assert.equal(probe.authMode, 'token')
+})
+
+test('a gated gateway with an interactive provider still probes as oauth', async () => {
+  const fetchPublicJson = async (url: string) => {
+    if (url !== 'https://nous.example/api/status') {
+      return { providers: [{ display_name: 'Nous Research', name: 'nous' }] }
+    }
+
+    return {
+      auth_flows: ['cookie', 'native_pkce'],
+      auth_providers: ['nous', 'session-token'],
+      auth_required: true
+    }
+  }
+
+  const probe = await probeRemoteAuthMode('https://nous.example', fetchPublicJson)
+
+  assert.equal(probe.reachable, true)
+  assert.equal(probe.authMode, 'oauth')
+  assert.deepEqual(probe.providers, [{ displayName: 'Nous Research', name: 'nous', supportsPassword: false }])
+})
+
+test('an unreachable gateway stays unknown instead of guessing a mode', async () => {
+  const probe = await probeRemoteAuthMode('https://down.example', async () => {
+    throw new Error('connect ECONNREFUSED')
+  })
+
+  assert.equal(probe.reachable, false)
+  assert.equal(probe.authMode, 'unknown')
 })

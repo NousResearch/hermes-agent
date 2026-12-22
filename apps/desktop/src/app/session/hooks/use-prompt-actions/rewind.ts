@@ -402,7 +402,7 @@ function rejectedPreAdmissionField(
     return null
   }
 
-  if ('client_origin' in params && isUnsupportedClientOriginError(error)) {
+  if ('client_origin' in params && isUnsupportedClientOriginError(error, params)) {
     return 'client_origin'
   }
 

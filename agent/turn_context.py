@@ -1279,50 +1279,6 @@ def _canonical_origin_marker_at(agent: Any, messages: list[Any], index: int) -> 
     return client_origin_marker_at(canonical, len(prefix))
 
 
-def _sync_tagged_api_content_sidecar(agent: Any, msg: dict[str, Any], final_content: str) -> None:
-    """Persist a tagged historical row's stale sidecar as the final wire bytes.
-
-    Fail closed like the mid-turn backfill: only a row with a durable address whose CAS update
-    succeeds gets its in-memory sidecar updated; a read-only/no-store caller stays untouched.
-    """
-    if not isinstance(msg.get("api_content"), str) or not msg.get("api_content"):
-        return
-    if msg["api_content"] == final_content:
-        return
-    from agent.client_origin import extract_message_origin
-
-    if extract_message_origin(msg) is None:
-        return
-    row_id = msg.get("_row_id")
-    if isinstance(row_id, bool) or not isinstance(row_id, int) or row_id <= 0:
-        return
-    if getattr(agent, "_persist_disabled", False):
-        return
-    _db = getattr(agent, "_session_db", None)
-    if _db is None:
-        return
-    from agent.session_persistence import _persist_lock
-
-    with _persist_lock(agent):
-        from agent.agent_init_session import agent_interface
-
-        store = agent_interface(agent)
-        target = store.messages if store is not None else _db
-        setter = getattr(target, "set_message_api_content", None)
-        if not callable(setter):
-            return
-        try:
-            updated = bool(setter(agent.session_id, row_id, msg.get("content"), final_content))
-        except Exception:
-            logger.warning(
-                "tagged api_content sidecar sync failed for session=%s row_id=%s",
-                getattr(agent, "session_id", None) or "none", row_id, exc_info=True,
-            )
-            return
-        if updated:
-            msg["api_content"] = final_content
-
-
 def _stamp_api_content_sidecar(
     agent: Any, messages: list[Any], current_turn_user_idx: int, ext_prefetch_cache: str,
     plugin_user_context: str, *, preflight_compressed: bool,
@@ -1830,11 +1786,6 @@ def build_api_messages(
         api_messages.append(api_msg)
 
     apply_client_origin_markers(canonical_messages, api_messages)
-    for src, wire in zip(canonical_messages, api_messages):
-        if isinstance(src, dict) and isinstance(wire, dict):
-            final_content = wire.get("content")
-            if isinstance(final_content, str):
-                _sync_tagged_api_content_sidecar(agent, src, final_content)
 
     # Rows rebuilt from the session DB carry ``[screenshot]`` lines: re-attach the newest retained
     # images on this wire copy (vision.replay_recent_images; native image input only).

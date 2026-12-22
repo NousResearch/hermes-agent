@@ -1,3 +1,4 @@
+import { CLIENT_ORIGIN_WIRE_SPEC } from '@hermes/shared'
 import { describe, expect, it } from 'vitest'
 
 import {
@@ -8,6 +9,18 @@ import {
 } from '../canonical-protocol'
 
 describe('desktop client_origin stamping', () => {
+  it('uses the generated wire validation rules shared with Python', () => {
+    expect(CLIENT_ORIGIN_WIRE_SPEC.allowed_keys).toEqual(['client_id', 'input_kind', 'device_label'])
+    expect(CLIENT_ORIGIN_WIRE_SPEC.client_id_pattern).toBe('^[a-z0-9][a-z0-9._-]{0,31}$')
+    expect(CLIENT_ORIGIN_WIRE_SPEC.device_label_pattern).toBe('^[a-z0-9][a-z0-9 ._-]{0,31}$')
+    expect(CLIENT_ORIGIN_WIRE_SPEC.input_kind_aliases).toEqual({
+      keyboard: 'text',
+      mic: 'voice',
+      text: 'text',
+      voice: 'voice'
+    })
+  })
+
   it('stamps text by default and voice for voiceTurn or voice-live surface', () => {
     expect(desktopClientOrigin()).toEqual({ client_id: 'desktop', input_kind: 'text' })
     expect(desktopClientOrigin({ voiceTurn: true })).toEqual({ client_id: 'desktop', input_kind: 'voice' })

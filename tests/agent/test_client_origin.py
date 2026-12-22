@@ -27,6 +27,33 @@ def _u(text, origin=None, *, display_kind=None, extra_meta=None):
     return msg
 
 
+def test_generated_contract_carries_client_origin_wire_spec():
+    """The TypeScript client shares these rules with Python instead of duplicating them."""
+    import importlib.util
+    from pathlib import Path
+    from agent.client_origin import (
+        CLIENT_ID_PATTERN,
+        CLIENT_ORIGIN_WIRE_KEYS,
+        DEVICE_LABEL_PATTERN,
+        INPUT_KIND_ALIASES,
+    )
+
+    root = Path(__file__).resolve().parents[2]
+    spec = importlib.util.spec_from_file_location(
+        "gen_gateway_contracts", root / "scripts" / "gen_gateway_contracts.py"
+    )
+    gen = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gen)
+    text = gen.render_all()[gen.TS_OUT]
+    assert "export const CLIENT_ORIGIN_WIRE_SPEC = {" in text
+    assert CLIENT_ID_PATTERN in text
+    assert DEVICE_LABEL_PATTERN in text
+    for key in CLIENT_ORIGIN_WIRE_KEYS:
+        assert f"'{key}'" in text
+    for raw, normalized in INPUT_KIND_ALIASES.items():
+        assert f"'{raw}': '{normalized}'" in text
+
+
 def test_normalize_wire_origin_aliases_and_validation():
     assert normalize_wire_origin(None) is None
     assert normalize_wire_origin({"client_id": "Desktop"}) == {
@@ -672,15 +699,19 @@ def test_historical_tagged_sidecar_matches_wire_without_durable_row_left_untouch
     assert api_messages[-1]["content"] == "[client: kyllene | voice]\nnow"
 
 
-def test_historical_tagged_sidecar_persists_final_wire_bytes(tmp_path):
-    """A persisted historical tagged row gets its stale sidecar updated in the store so
-    replay equals the final marker-prefixed wire bytes."""
+def test_historical_tagged_sidecar_never_writes_store_and_wire_parity_holds(tmp_path):
+    """A read/build path must not rewrite durable rows (ADR-002 §6): loading a real
+    tagged historical row with its durable row id and building the request keeps the stored
+    sidecar untouched while the emitted wire bytes carry the canonical marker exactly once."""
     from types import SimpleNamespace
     from agent.turn_context import build_api_messages
     from persistence_assembly import open_persistence, profile_scope
+    from persistence.conversation.messages import ConversationRequest
     from tests.fixtures.storage_read import transcript_rows
     from tests.fixtures.storage_seed import seed_messages, seed_session
 
+    stale = "earlier\n\n[Memory context: remembered]"
+    expected = "[client: desktop | text]\nearlier\n\n[Memory context: remembered]"
     db = open_persistence(profile_scope(home=tmp_path))
     seed_session(db, "s1", "cli")
     try:
@@ -693,11 +724,16 @@ def test_historical_tagged_sidecar_persists_final_wire_bytes(tmp_path):
                 "display_metadata": {
                     "client_origin": {"client_id": "desktop", "input_kind": "text"}
                 },
-                "api_content": "earlier\n\n[Memory context: remembered]",
+                "api_content": stale,
             },
             {"role": "assistant", "content": "ok"},
         )
-        row_id = transcript_rows(db, "s1")[0]["id"]
+        messages = [
+            m.as_openai_message()
+            for m in db.messages.read_conversation("s1", ConversationRequest(include_row_ids=True))
+        ]
+        assert isinstance(messages[0].get("_row_id"), int)
+        messages.append(_u("now", {"client_id": "kyllene", "input_kind": "voice"}))
         agent = SimpleNamespace(
             _current_turn_timestamp=1700000000.0,
             ephemeral_system_prompt="",
@@ -711,19 +747,6 @@ def test_historical_tagged_sidecar_persists_final_wire_bytes(tmp_path):
             _should_sanitize_tool_calls=lambda: False,
             _sanitize_tool_calls_for_strict_api=lambda *a, **kw: None,
         )
-        messages = [
-            {
-                "role": "user",
-                "content": "earlier",
-                "_row_id": row_id,
-                "display_metadata": {
-                    "client_origin": {"client_id": "desktop", "input_kind": "text"}
-                },
-                "api_content": "earlier\n\n[Memory context: remembered]",
-            },
-            {"role": "assistant", "content": "ok"},
-            _u("now", {"client_id": "kyllene", "input_kind": "voice"}),
-        ]
 
         api_messages, _ = build_api_messages(
             agent,
@@ -734,10 +757,72 @@ def test_historical_tagged_sidecar_persists_final_wire_bytes(tmp_path):
             active_system_prompt="",
         )
 
-        expected = "[client: desktop | text]\nearlier\n\n[Memory context: remembered]"
         assert api_messages[0]["content"] == expected
-        assert messages[0]["api_content"] == expected
-        assert transcript_rows(db, "s1")[0]["api_content"] == expected
+        assert api_messages[0]["content"].count("[client:") == 1
+        assert messages[0]["api_content"] == stale
+        assert transcript_rows(db, "s1")[0]["api_content"] == stale
+    finally:
+        db.close()
+
+
+def test_real_loader_without_row_ids_emits_marker_and_never_writes_store(tmp_path):
+    """History reload paths load rows without ``_row_id``; marker parity must not depend on
+    a durable address. A default real loader replay emits the marker ahead of the stale
+    sidecar without touching the store."""
+    from types import SimpleNamespace
+    from agent.turn_context import build_api_messages
+    from persistence_assembly import open_persistence, profile_scope
+    from tests.fixtures.storage_read import conversation, transcript_rows
+    from tests.fixtures.storage_seed import seed_messages, seed_session
+
+    stale = "earlier\n\n[Memory context: remembered]"
+    expected = "[client: desktop | text]\nearlier\n\n[Memory context: remembered]"
+    db = open_persistence(profile_scope(home=tmp_path))
+    seed_session(db, "s1", "cli")
+    try:
+        seed_messages(
+            db,
+            "s1",
+            {
+                "role": "user",
+                "content": "earlier",
+                "display_metadata": {
+                    "client_origin": {"client_id": "desktop", "input_kind": "text"}
+                },
+                "api_content": stale,
+            },
+            {"role": "assistant", "content": "ok"},
+        )
+        messages = conversation(db, "s1")
+        assert "_row_id" not in messages[0]
+        messages.append(_u("now", {"client_id": "kyllene", "input_kind": "voice"}))
+        agent = SimpleNamespace(
+            _current_turn_timestamp=1700000000.0,
+            ephemeral_system_prompt="",
+            model="gpt-5",
+            provider="openai",
+            base_url=None,
+            session_id="s1",
+            _session_db=db,
+            persistence=db,
+            _copy_reasoning_content_for_api=lambda src, dst: None,
+            _should_sanitize_tool_calls=lambda: False,
+            _sanitize_tool_calls_for_strict_api=lambda *a, **kw: None,
+        )
+
+        api_messages, _ = build_api_messages(
+            agent,
+            messages,
+            current_turn_user_idx=2,
+            ext_prefetch_cache="",
+            plugin_user_context="",
+            active_system_prompt="",
+        )
+
+        assert api_messages[0]["content"] == expected
+        assert api_messages[0]["content"].count("[client:") == 1
+        assert messages[0]["api_content"] == stale
+        assert transcript_rows(db, "s1")[0]["api_content"] == stale
     finally:
         db.close()
 

@@ -3,7 +3,7 @@
 // existing protocol; wire negotiation never changes the transport's auth credentials.
 // Unsupported explicit semantics fail before network admission.
 
-import { randomUuid } from '@hermes/shared'
+import { CLIENT_ORIGIN_WIRE_SPEC, randomUuid } from '@hermes/shared'
 import type { ClientOrigin } from '@hermes/shared'
 
 export const CANONICAL_GATEWAY_PROTOCOL = 'hermes-gateway-v1'
@@ -18,11 +18,12 @@ export function desktopClientOrigin(opts?: { voiceTurn?: boolean; surface?: stri
 const UNSUPPORTED_CLIENT_ORIGIN_FIELD =
   /(?:extra inputs are not permitted|extra_forbidden|unexpected keyword(?: argument)?|unknown (?:field|key|parameter)|additional propert(?:y|ies))/i
 
-const CLIENT_ORIGIN_KEYS = new Set(['client_id', 'input_kind', 'device_label'])
-// TODO: Mirrors agent/client_origin.py normalize_wire_origin; keep in sync (or share generated validation).
-const CLIENT_ID_PATTERN = /^[a-z0-9][a-z0-9._-]{0,31}$/
-const DEVICE_LABEL_PATTERN = /^[a-z0-9][a-z0-9 ._-]{0,31}$/
-const INPUT_KINDS = new Set(['text', 'keyboard', 'voice', 'mic'])
+// Validation and normalization metadata is generated from agent/client_origin.py so the
+// TypeScript pre-admission guard stays in lockstep with the Python gateway.
+const CLIENT_ORIGIN_KEYS = new Set<string>(CLIENT_ORIGIN_WIRE_SPEC.allowed_keys)
+const CLIENT_ID_PATTERN = new RegExp(CLIENT_ORIGIN_WIRE_SPEC.client_id_pattern)
+const DEVICE_LABEL_PATTERN = new RegExp(CLIENT_ORIGIN_WIRE_SPEC.device_label_pattern)
+const INPUT_KINDS = new Set<string>(Object.keys(CLIENT_ORIGIN_WIRE_SPEC.input_kind_aliases))
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error ?? '')

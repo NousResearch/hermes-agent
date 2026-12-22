@@ -7106,6 +7106,19 @@ export interface GroupsChangedPayload {
   broadcast_id?: string | null
   [key: string]: unknown
 }
+
+// ── client_origin wire rules (shared with agent/client_origin.py) ──
+export const CLIENT_ORIGIN_WIRE_SPEC = {
+  allowed_keys: ['client_id', 'input_kind', 'device_label'],
+  input_kind_aliases: {
+    'keyboard': 'text',
+    'mic': 'voice',
+    'text': 'text',
+    'voice': 'voice'
+  },
+  client_id_pattern: '^[a-z0-9][a-z0-9._-]{0,31}$',
+  device_label_pattern: '^[a-z0-9][a-z0-9 ._-]{0,31}$'
+} as const
 export type ConnectorErrorReason = 'INVALID_PARAMS' | 'NOT_OWNER' | 'UNSUPPORTED_RUNTIME' | 'CONNECTOR_REQUEST_FAILED' | 'INVALID_CONNECTOR_RESPONSE' | 'UNKNOWN_TARGET' | 'LINK_STILL_VALID' | 'REISSUE_REFUSED' | 'UNKNOWN_OPERATION' | 'INVALID_ANSWER' | 'NEEDS_NOUS_AUTH' | 'CONNECTOR_NOT_FOUND' | 'TOOLS_UNAVAILABLE' | 'CONNECTORS_UNAVAILABLE' | 'CATALOG_UNAVAILABLE' | 'ACCOUNTS_UNAVAILABLE' | 'CONNECTION_NOT_FOUND' | 'POLICY_UNAVAILABLE' | 'POLICY_CONFLICT' | 'FORBIDDEN_SCOPE' | 'ORG_REQUIRED' | 'ORG_ACCESS_DENIED' | 'INVALID_POLICY' | 'ALIAS_TAKEN'
 
 // ── Client→server methods ──

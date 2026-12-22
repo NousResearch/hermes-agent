@@ -19,6 +19,11 @@ _INPUT_KIND_ALIASES: dict[str, str] = {
 _INFLIGHT_TASK_RESTATEMENT_KEY = "compaction_inflight_task_restatement"
 _ALLOWED_WIRE_KEYS = frozenset({"client_id", "input_kind", "device_label"})
 _DEVICE_LABEL_RE = re.compile(r"^[a-z0-9][a-z0-9 ._-]{0,31}$")
+# Shared with the generated TypeScript contract (scripts/gen_gateway_contracts.py).
+CLIENT_ORIGIN_WIRE_KEYS: tuple[str, ...] = ("client_id", "input_kind", "device_label")
+CLIENT_ID_PATTERN = r"^[a-z0-9][a-z0-9._-]{0,31}$"
+DEVICE_LABEL_PATTERN = r"^[a-z0-9][a-z0-9 ._-]{0,31}$"
+INPUT_KIND_ALIASES: dict[str, str] = dict(_INPUT_KIND_ALIASES)
 _HUMAN_DISPLAY_KINDS = (None, "steer")
 _TEXT_PART_TYPES = frozenset({"text", "input_text", "output_text"})
 

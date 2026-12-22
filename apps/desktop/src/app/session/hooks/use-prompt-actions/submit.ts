@@ -1512,13 +1512,14 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
                   // safe to retry identityless. Never downgrade on a timeout, malformed
                   // ACK or an ambiguous retry.
                   if (
-                    (!isPreAdmissionRefusal(error) && !isUnsupportedClientOriginError(error)) ||
+                    (!isPreAdmissionRefusal(error) && !isUnsupportedClientOriginError(error, params)) ||
                     prepared.legacyAttempted
                   ) {
                     throw error
                   }
 
-                  const unsupportedOriginOnly = isUnsupportedClientOriginError(error) && !isPreAdmissionRefusal(error)
+                  const unsupportedOriginOnly =
+                    isUnsupportedClientOriginError(error, params) && !isPreAdmissionRefusal(error)
 
                   prepared.legacyAttempted = true
                   await writePreparedSubmission(await journaled, prepared)

@@ -67,9 +67,12 @@ def _withdraw_abandoned_prompts(session_key: str, cause: str) -> None:
     would drop them); a dispatch-owned background wait whose lease can still deliver prompts is not this
     turn's and stays, matching ``unregister_gateway_notify``."""
     from approval import clarify_gateway, gate
-    with suppress(Exception):
-        clarify_gateway.clear_session(session_key)
-    with suppress(Exception), gate._lock:
+    with gate._lock:
+        # Retire ownership before the slot reopens. A plugin can ask a new question
+        # without registering a replacement notifier, so the late worker must not clear it.
+        gate._gateway_notify_cbs.pop(session_key, None)
+        with suppress(Exception):
+            clarify_gateway.clear_session(session_key)
         for entry in list(gate._gateway_queues.get(session_key, ())):
             request_id = entry.data.get("request_id")
             if request_id and (entry.owner is None or entry.owner.callback is None):

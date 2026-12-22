@@ -425,6 +425,29 @@ class TestSkillView:
         # The caller gets the same helpful listing as a truly missing file.
         assert "references/api.md" in result["available_files"]["references"]
 
+    def test_view_missing_file_names_other_skills_that_own_it(self, tmp_path):
+        """A linked file requested from the wrong skill points at the loadable skills that
+        hold that exact path, without serving it or dropping the existing listing."""
+        with (
+            patch("tools.skills_tool.SKILLS_DIR", tmp_path),
+            patch("tools.skills_tool._get_disabled_skill_names", return_value={"off"}),
+        ):
+            _make_skill(tmp_path, "seo")
+            for name in ("blog", "off"):
+                refs = _make_skill(tmp_path, name) / "references"
+                refs.mkdir()
+                (refs / "internal-linking.md").write_text("# Linking")
+            missing = json.loads(skill_view("seo", file_path="references/internal-linking.md"))
+            unowned = json.loads(skill_view("seo", file_path="references/nope.md"))
+
+        assert missing["success"] is False
+        assert missing["error"] == "File 'references/internal-linking.md' not found in skill 'seo'."
+        assert "available_files" in missing and "content" not in missing
+        assert missing["found_in"] == ["blog"]
+        assert "skill_view(name='blog', file_path='references/internal-linking.md')" in missing["hint"]
+        assert "found_in" not in unowned
+        assert unowned["hint"] == "Use one of the available file paths listed above"
+
     def test_disabled_skill_blocked_enabled_allowed(self, tmp_path):
         with (
             patch("tools.skills_tool.SKILLS_DIR", tmp_path),

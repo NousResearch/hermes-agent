@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any, Dict, List
 
 from tools.skills_tool_setup import SkillReadinessStatus
+from utils.path_safety import has_traversal_component, validate_within_dir
 
 logger = logging.getLogger("tools.skills_tool")
 
@@ -68,14 +69,30 @@ def _available_skill_files(skill_dir: Path) -> dict[str, list[str]]:
     return {k: groups[k] for k in (*_SUPPORT_DIRS, "other") if k in groups}
 
 
+def _skills_owning_file(file_path: str, limit: int = 5) -> list[str]:
+    """Load names of loadable (enabled, visible) skills holding *file_path*: a linked file asked
+    of the wrong skill points at its owner rather than being silently served from it."""
+    from tools import skills_tool as _st  # health: allow PLC0415 -- skills_tool imports this module at load
+    owners: list[str] = []
+    for entry in _st._skill_catalog():
+        skill_dir = entry["path"].parent
+        if not entry["load_name"] or entry["load_name"] in owners:
+            continue
+        target = skill_dir / file_path
+        if target.is_file() and not validate_within_dir(target, skill_dir):
+            owners.append(entry["load_name"])
+            if len(owners) == limit:
+                break
+    return owners
+
+
 def _serve_skill_file(
     skill_root: Path, file_path: str, label: str, *, hint: str | None = None,
     list_available: bool = False, read_error_prefix: bool = False, mark_read: bool = False) -> str:
     """Serve one linked file from a skill directory as a skill_view JSON result. ``hint``
     decorates traversal/containment errors; ``list_available`` adds the available-files listing
-    on not-found (local); ``read_error_prefix`` wraps non-decode read errors (plugin) instead
-    of propagating to the caller's handler."""
-    from utils.path_safety import has_traversal_component, validate_within_dir
+    on not-found (local), plus ``found_in``: other skills owning *file_path*; ``read_error_prefix``
+    wraps non-decode read errors (plugin) instead of propagating to the caller's handler."""
     extra = {"hint": hint} if hint else {}
     if has_traversal_component(file_path):
         return _fail("Path traversal ('..') is not allowed.", **extra)
@@ -84,9 +101,12 @@ def _serve_skill_file(
         return _fail(path_error, **extra)
     # is_file(), not exists(): a bare directory must take the not-found branch.
     if not target.is_file():
-        listing = {} if not list_available else {
+        listing: dict[str, Any] = {} if not list_available else {
             "available_files": _available_skill_files(skill_root),
             "hint": "Use one of the available file paths listed above"}
+        if list_available and (owners := _skills_owning_file(file_path)):
+            listing["found_in"] = owners
+            listing["hint"] += f", or skill_view(name='{owners[0]}', file_path='{file_path}')"
         return _fail(f"File '{file_path}' not found in skill '{label}'.", **listing)
     try:
         content = _read_skill_text(target)

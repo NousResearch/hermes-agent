@@ -21,8 +21,9 @@ never charge its own latency, or a predecessor's hold, to the holder it finally 
 accumulate that observed time per holder; once it reaches the current budget, later turns proceed
 at once on that same attempt instead of each waiting another full budget, and a partial total
 shortens the next turn's wait by exactly what was already observed. Each turn's own wall-clock wait
-stays capped at the budget. A displaced, cancelled or settings-less hold commits nothing; a cleared
-lock drops the entry; an unknown read breaks continuity (spans already proven for the same holder
+stays capped at the budget. Credit releases a turn only if its holder is still attested after the
+hold's last await; otherwise the turn keeps waiting to its original deadline. A displaced,
+cancelled or settings-less hold commits nothing; a cleared lock drops the entry; an unknown read breaks continuity (spans already proven for the same holder
 stay counted, the unobserved gap does not); a different holder replaces the entry. The
 attempt keeps running and commits behind its watermark fence exactly as after the first expiry.
 """
@@ -214,42 +215,53 @@ async def hold_for_inflight_compression(runner: Any, session_key: str, run_gener
     probe = asyncio.create_task(wait_until_clear())
     settings = asyncio.create_task(read_hold_budget(runner))
     timeout = _POLL_SECONDS
-    commit = False
-    try:
-        while True:
-            pending = {probe} if settings.done() else {probe, settings}
-            await asyncio.wait(pending, timeout=timeout, return_when=asyncio.FIRST_COMPLETED)
-            limit = budget()
-            if not runner._is_session_run_current(session_key, run_generation):
-                logger.info("Held turn displaced during compression (session=%s)", hash_for_log(session_key))
-                return False
-            if probe.done() and probe.result() is not _SPENT:
-                _spent_ledger(runner).pop(session_key, None)  # lock clear: no attempt left to charge
-                if held:
-                    logger.info("Compression finished after %.1fs (session=%s)", time.monotonic() - started,
-                                hash_for_log(session_key))
-                break
-            timeout = _POLL_SECONDS
-            if limit is not None:
-                if probe.done():
-                    logger.info("Compression hold budget already observed behind this attempt; proceeding "
-                                "(session=%s)", hash_for_log(session_key))
-                    commit = True
+    while True:
+        commit, spent = False, None  # spent: the budget the probe found already observed
+        try:
+            while True:
+                pending = {probe} if settings.done() else {probe, settings}
+                await asyncio.wait(pending, timeout=timeout, return_when=asyncio.FIRST_COMPLETED)
+                limit = budget()
+                if not runner._is_session_run_current(session_key, run_generation):
+                    logger.info("Held turn displaced during compression (session=%s)", hash_for_log(session_key))
+                    return False
+                if probe.done() and probe.result() is not _SPENT:
+                    _spent_ledger(runner).pop(session_key, None)  # lock clear: no attempt left to charge
+                    if held:
+                        logger.info("Compression finished after %.1fs (session=%s)", time.monotonic() - started,
+                                    hash_for_log(session_key))
                     break
-                remaining = limit - (time.monotonic() - started)
-                if remaining <= 0:
-                    logger.info("Compression hold reached %.1fs (session=%s)", limit,
-                                hash_for_log(session_key))
-                    commit = True
-                    break
-                timeout = min(timeout, remaining)
-    finally:
-        settings.cancel()
-        probe.cancel()
-        await asyncio.gather(settings, probe, return_exceptions=True)
-    finished = time.monotonic()
-    # A stop can also arrive while cancelled reads unwind.
-    current = runner._is_session_run_current(session_key, run_generation)
+                timeout = _POLL_SECONDS
+                if limit is not None:
+                    if probe.done():
+                        commit, spent = True, limit
+                        break
+                    remaining = limit - (time.monotonic() - started)
+                    if remaining <= 0:
+                        logger.info("Compression hold reached %.1fs (session=%s)", limit,
+                                    hash_for_log(session_key))
+                        commit = True
+                        break
+                    timeout = min(timeout, remaining)
+        finally:
+            settings.cancel()
+            probe.cancel()
+            await asyncio.gather(settings, probe, return_exceptions=True)
+        finished = time.monotonic()
+        # A stop can also arrive while cancelled reads unwind.
+        current = runner._is_session_run_current(session_key, run_generation)
+        # Credit releases the turn only if its holder is still attested now, with no await left
+        # before the return: the holder withdraws before it deletes its lock row, so a successor
+        # that acquired after the probe decided, or during cleanup, never inherits this credit.
+        if spent is None or not current or spent - charged() <= 0:
+            break
+        logger.info("Compression wait credit lost its holder before release; holding (session=%s)",
+                    hash_for_log(session_key))
+        probe = asyncio.create_task(wait_until_clear())
+        timeout = max(0.0, min(_POLL_SECONDS, spent - (finished - started)))  # same deadline as before
+    if spent is not None and current:
+        logger.info("Compression hold budget already observed behind this attempt; proceeding "
+                    "(session=%s)", hash_for_log(session_key))
     if commit and current and is_in_place_fenced(run[0]):
         # Counted: the proven span. Pending: the waited tail after the last read, proven only if a
         # later read sees this holder again. A displaced or cancelled hold commits nothing.

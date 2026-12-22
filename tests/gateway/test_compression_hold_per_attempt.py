@@ -515,6 +515,72 @@ def test_carry_over_still_proceeds_without_handoff(vt, monkeypatch):
     assert runner.reads == 2 and runner._lock["holder"] == "attempt-A"
 
 
+# Credit authorizes an early release only while its holder still holds. The probe decides on A's
+# attested credit; A then releases (its withdrawal precedes the lock delete) and rotating R acquires
+# before the hold returns: right after the probe's decision, before the outer task resumes, or while
+# the outer task awaits cleanup of its tasks. Each window is pinned by event order on the virtual
+# loop. On 3.12+ gathering two finished tasks completes without yielding, so the cleanup window is
+# modelled by a gather that yields first, as it does on 3.11.
+
+
+class _YieldingCleanup:
+    """The hold module's ``asyncio``, whose ``gather`` yields once and runs ``during`` first."""
+
+    def __init__(self, during):
+        self._during = during
+
+    def __getattr__(self, name):
+        return getattr(asyncio, name)
+
+    async def gather(self, *aws, **kwargs):
+        await asyncio.sleep(0)
+        self._during()
+        return await asyncio.gather(*aws, **kwargs)
+
+
+@pytest.mark.parametrize("window", [None, "probe-to-outer", "cleanup"])
+def test_credit_handoff_to_rotating_successor_keeps_the_original_deadline(vt, monkeypatch, in_place_holders,
+                                                                         window):
+    credit, lead = BUDGET * 0.75, BUDGET * 0.25  # A's credit is used up after `lead` more seconds
+    runner = _Runner({"holder": "attempt-A"})
+    t0 = vt.clock.now
+    hold_mod.note_turn_hold_observed(runner, "k", "attempt-A", t0 - credit, t0)
+    state = SimpleNamespace(decided=False, handoff_at=None)
+
+    def handoff():
+        in_place_holders.discard("attempt-A")  # A's release withdraws before the lock row goes
+        runner._lock["holder"] = ROTATING
+        state.handoff_at = vt.clock.now
+
+    real_fenced = hold_mod.is_in_place_fenced
+
+    def fenced(holder):
+        result = real_fenced(holder)
+        if result and holder == "attempt-A" and vt.clock.now >= t0 + lead and not state.decided:
+            state.decided = True  # the probe's charged() deciding that A's credit is spent
+            if window == "probe-to-outer":
+                asyncio.get_running_loop().call_soon(handoff)  # runs before the outer task resumes
+        return result
+
+    def during_cleanup():
+        if window == "cleanup" and state.decided and state.handoff_at is None:
+            handoff()
+
+    monkeypatch.setattr(hold_mod, "is_in_place_fenced", fenced)
+    monkeypatch.setattr(hold_mod, "asyncio", _YieldingCleanup(during_cleanup))
+
+    ok, waited = _hold(vt, runner)
+
+    assert ok is True and state.decided
+    if window is None:  # control: A still holds, so its credit releases the turn early
+        assert waited == pytest.approx(lead)
+        return
+    assert state.handoff_at == pytest.approx(t0 + lead), "handoff did not land in the pinned window"
+    assert waited == pytest.approx(BUDGET), "released on A's stale credit, or the deadline was reset"
+    assert runner._lock["holder"] == ROTATING
+    assert _observed(runner)[0] == "attempt-A"  # the unattested successor is never charged
+
+
 class _SessionStore:
     def __init__(self, session_key, session_id):
         self._lock = threading.Lock()

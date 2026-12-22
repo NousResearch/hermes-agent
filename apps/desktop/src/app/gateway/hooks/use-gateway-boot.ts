@@ -123,11 +123,12 @@ import {
   recordSessionEventScope,
   resetTileRuntimeBindings
 } from '@/store/session-states'
-import { isPeerInstanceWindow, relayedWindowOwnerRoute, restartedConnection, windowProfileOverride } from '@/store/windows'
+import { isPeerInstanceWindow, isRestartedWindow, relayedWindowOwnerRoute, windowProfileOverride } from '@/store/windows'
 
 import { sshGatewayAttachErrorKind } from '../../../../../shared/src/ssh-gateway-attach-errors'
 
 import * as cloudPrimary from './cloud-primary'
+import { noteOpening } from './follow-saved-gateways'
 import { stashGatewaySurvivor, survivorIsStale, takeGatewaySurvivor } from './gateway-hmr-survivor'
 import { createPrimaryReauthState } from './primary-reauth-notice'
 import { fetchPrimaryRouteConnection, syncMovedPrimaryConnection } from './primary-reconnect-route'
@@ -791,10 +792,11 @@ export function useGatewayBoot({
 
       const route = profile
         ? { profile, connectionId: new URLSearchParams(window.location.search).get('connectionId') }
-        : startup && !peer && !restartedConnection()
+        : startup && !peer && !isRestartedWindow()
           ? await desktop.profile?.getDefault?.()
           : null
 
+      noteOpening(route)
       // Initial registry publication can precede boot. Resolve captured launch
       // intent explicitly rather than through that still-initializing mirror.
       if (route?.connectionId && desktop.getConnectionFor) {

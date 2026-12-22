@@ -8,12 +8,12 @@ import {
   canOpenSessionInTerminal,
   isPeerInstanceWindow,
   isProfilePinnedWindow,
+  isRestartedWindow,
   openBrowserInNewWindow,
   openNewWindow,
   openSessionInNewWindow,
   openSessionInTerminal,
   reloadWithoutLaunchRoute,
-  restartedConnection,
   restartOnConnection,
   secondaryWindowOwnerRoute,
   windowConnectionOverride
@@ -288,11 +288,11 @@ describe('reloadWithoutLaunchRoute', () => {
       registryScoped: true
     })
     const url = String(location.replace.mock.calls[0]?.[0])
-    expect(url).toBe('file:///app/index.html?peer=1&restarted=b#/')
+    expect(url).toBe('file:///app/index.html?peer=1&restarted=1#/')
 
-    // Not a launch route: applying another gateway moves Electron's record, and must win.
+    // Not in the address: applying another gateway moves Electron's record, and must win.
     vi.stubGlobal('location', new URL(url))
-    expect([restartedConnection(), windowConnectionOverride()]).toEqual(['b', null])
+    expect([isRestartedWindow(), windowConnectionOverride()]).toEqual([true, null])
     expect(String(restart(url).replace.mock.calls[0]?.[0])).toBe('file:///app/index.html?peer=1#/')
   })
 })

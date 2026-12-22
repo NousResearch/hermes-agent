@@ -765,6 +765,8 @@ declare global {
         newProfile: string
       }) => Promise<{ ok: boolean }>
       dropPreviewSigninsForProfile?: (request: { profile: string }) => Promise<{ ok: boolean }>
+      /** The saved gateway getConnection(profile) dials for this window, before it answers. */
+      getConnectionTarget?: (profile?: null | string) => Promise<null | string>
       setActiveConnectionRoute?: (
         route: {
           connectionId?: null | string

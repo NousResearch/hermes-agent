@@ -7,17 +7,9 @@ import {
   refreshConnectionsRegistry
 } from '@/store/connections'
 import { $gateway, activeGatewayConnectionId } from '@/store/gateway'
-import { $connection } from '@/store/session'
-import {
-  isMainWindow,
-  isPeerInstanceWindow,
-  reloadWithoutLaunchRoute,
-  restartedConnection,
-  restartOnConnection,
-  windowConnectionOverride
-} from '@/store/windows'
+import { isMainWindow, isPeerInstanceWindow, reloadWithoutLaunchRoute, restartOnConnection } from '@/store/windows'
 
-function restartOnSaved(registry: DesktopConnectionsRegistry, launching: boolean): void {
+function restartOnSaved(registry: DesktopConnectionsRegistry): void {
   // The open chat went with its gateway. Any other page can stay.
   if (routeSessionId(window.location.hash.slice(1))) {
     window.history.replaceState(null, '', '#/')
@@ -27,22 +19,47 @@ function restartOnSaved(registry: DesktopConnectionsRegistry, launching: boolean
   const find = (id: null | string) => saved.find(row => row.id === id)
   // Where the user is already heading comes first. Full Desktop shares the list and can leave it without a
   // primary that Light can use.
-  const next = find($pendingConnectionId.get()) ?? (launching ? undefined : (find(registry.primary) ?? saved[0]))
+  const next = find($pendingConnectionId.get()) ?? (opening ? undefined : (find(registry.primary) ?? saved[0]))
 
   if (next) {
     restartOnConnection(next.id)
   } else {
-    // Startup opens what a launch would, or offers setup when no gateway is left.
+    // It was still starting up: open what a launch would. With no gateway left, that is setup.
     reloadWithoutLaunchRoute()
   }
 }
 
-/** What a window with no gateway in its address opens: the launch default, else the primary. */
-async function launchGateway(): Promise<null | string> {
-  const { connections, profile } = window.hermesDesktop
-  const route = await profile?.getDefault?.()
+/** What this window's own dial leads to, until it shows a connection. */
+let opening: null | string = null
+let openings = 0
 
-  return route?.connectionId ?? (await connections?.list())?.primary ?? null
+/** The window is about to dial its own gateway: *route*, or without a connection what Electron makes of it. */
+export function noteOpening(route: null | undefined | { connectionId: null | string; profile?: null | string }): void {
+  if (!window.hermesDesktop?.remoteOnlyBackend) {
+    return
+  }
+
+  const turn = ++openings
+  opening = route?.connectionId || null
+
+  if (!opening) {
+    void window.hermesDesktop.getConnectionTarget?.(route?.profile).then(
+      id => {
+        if (turn === openings) {
+          opening = id
+        }
+      },
+      () => undefined
+    )
+  }
+}
+
+/** The gateway this window is opening, or else is on, is not in the list. The live connection says which it is on:
+ *  for a moment after a removal the window can name another. An address that was never saved has no id. */
+function isGone(registry: DesktopConnectionsRegistry | null): boolean {
+  const id = opening ?? activeGatewayConnectionId()
+
+  return Boolean(id && registry && !registry.connections.some(row => row.id === id))
 }
 
 /** Light: a window never stays on a gateway that is no longer saved, whoever removed it and however the
@@ -54,19 +71,7 @@ export function followSavedGateways(): () => void {
     return () => undefined
   }
 
-  const addressed = restartedConnection() ?? windowConnectionOverride()
-  let opening = addressed
   let checking = false
-
-  // Where the live connection goes, which for a moment after a removal is not what the window names. Until
-  // there is one, what the window is opening. An address that was never saved has no id.
-  const current = () => activeGatewayConnectionId() ?? ($connection.get() ? null : opening)
-
-  const isGone = (registry: DesktopConnectionsRegistry | null) => {
-    const id = current()
-
-    return Boolean(id && registry && !registry.connections.some(row => row.id === id))
-  }
 
   const check = async () => {
     if (checking || !isGone($connectionsRegistry.get())) {
@@ -82,7 +87,7 @@ export function followSavedGateways(): () => void {
       if (registry && isGone(registry)) {
         // The page is on its way out. A second navigation on top of this one can crash it.
         stop()
-        restartOnSaved(registry, !addressed && !activeGatewayConnectionId())
+        restartOnSaved(registry)
       }
     } catch (error) {
       console.warn('[connections] Could not leave a removed gateway', error)
@@ -91,16 +96,13 @@ export function followSavedGateways(): () => void {
     }
   }
 
-  if (!addressed) {
-    // Unread, the window stays as it is and startup's own Retry remains.
-    void launchGateway().then(
-      id => (opening = id),
-      () => undefined
-    )
-  }
+  const offShown = $activeConnectionId.listen(() => {
+    openings += 1
+    opening = null
+  })
 
   const stops = [$gateway, $activeConnectionId, $connectionsRegistry].map(store => store.listen(() => void check()))
-  const stop = () => stops.forEach(off => off())
+  const stop = () => [offShown, ...stops].forEach(off => off())
 
   return stop
 }

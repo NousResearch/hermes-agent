@@ -179,12 +179,14 @@ it('a profile picked while boot is still connecting survives the primary adoptio
 it('dials the gateway a window restarted on, not the saved startup route', async ({ onTestFinished }) => {
   const address = window.location.href
   onTestFinished(() => window.history.replaceState(null, '', address))
-  window.history.replaceState(null, '', '/?restarted=b')
+  window.history.replaceState(null, '', '/?restarted=1')
   const desktop = {
     ...fakeDesktop(),
     getConnection: vi.fn(async () => ({ ...coderConn, registryScoped: true })),
     getConnectionFor: vi.fn(async () => primaryConn),
+    getConnectionTarget: vi.fn(async () => 'coder-remote'),
     getGatewayWsUrlFor: vi.fn(async () => coderConn.wsUrl),
+    remoteOnlyBackend: true,
     profile: {
       get: vi.fn(async () => ({ profile: 'default' })),
       getDefault: vi.fn(async () => ({ connectionId: 'saved-default', profile: 'default' }))
@@ -197,6 +199,8 @@ it('dials the gateway a window restarted on, not the saved startup route', async
   })
 
   expect(desktop.getConnection).toHaveBeenCalledWith(undefined)
+  // Asked at the dial, so a removal before it answers moves the window on.
+  expect(desktop.getConnectionTarget).toHaveBeenCalledWith(undefined)
   expect(desktop.getConnectionFor).not.toHaveBeenCalled()
   expect(FakeWebSocket.instances.at(-1)?.url).toBe(coderConn.wsUrl)
 })

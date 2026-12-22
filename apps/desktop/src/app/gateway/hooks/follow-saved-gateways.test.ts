@@ -8,7 +8,7 @@ import { $gateway, setPrimaryGatewayConnectionId } from '@/store/gateway'
 import { $connection } from '@/store/session'
 import { reloadWithoutLaunchRoute, restartOnConnection } from '@/store/windows'
 
-import { followSavedGateways } from './follow-saved-gateways'
+import { followSavedGateways, noteOpening } from './follow-saved-gateways'
 
 const popOut = vi.hoisted(() => ({ is: false }))
 vi.mock(import('@/store/windows'), async importOriginal => {
@@ -53,9 +53,8 @@ const save = (next: DesktopConnectionsRegistry) => {
 beforeEach(async () => {
   vi.stubGlobal('hermesDesktop', { connections: { list }, remoteOnlyBackend: true })
   save(saved(['a', 'b', 'c']))
-  show('a')
   stop = followSavedGateways()
-  await settle()
+  show('a')
   vi.clearAllMocks()
 })
 
@@ -154,40 +153,30 @@ it('leaves when the connection falls back to a removed gateway before the window
   expect(restartOnConnection).toHaveBeenCalledExactlyOnceWith('c')
 })
 
-it.each([
-  ['that restarted on it', '/?restarted=b'],
-  ['that was opened on it', '/?peer=1&profile=default&connectionId=b']
-])('moves a window %s but has yet to reach it', async (_name, address) => {
-  stop()
-  window.history.replaceState(null, '', address)
-  setPrimaryGatewayConnectionId(null)
-  $connection.set(null)
-  stop = followSavedGateways()
-  save(saved(['b', 'c'], 'c'))
-  await settle()
-  expect(restartOnConnection).not.toHaveBeenCalled()
+describe('a window that is still opening its gateway', () => {
+  const target = vi.fn(async (): Promise<null | string> => null)
 
-  save(saved(['c']))
-  await settle()
-  expect(restartOnConnection).toHaveBeenCalledExactlyOnceWith('c')
-})
-
-describe('a window that was launched and has yet to reach its gateway', () => {
-  const launch = async (registry: DesktopConnectionsRegistry, launchDefault: null | string = null) => {
+  const start = async (registry = saved(['a', 'b', 'c'])) => {
     stop()
     setPrimaryGatewayConnectionId(null)
     $connection.set(null)
     save(registry)
-    const getDefault = async () => launchDefault && { connectionId: launchDefault, profile: 'default' }
-    vi.stubGlobal('hermesDesktop', { connections: { list }, profile: { getDefault }, remoteOnlyBackend: true })
+    vi.stubGlobal('hermesDesktop', { connections: { list }, getConnectionTarget: target, remoteOnlyBackend: true })
     stop = followSavedGateways()
-    await settle()
   }
 
-  // Not named: startup knows what to open, an address that is not in the list included.
-  it('launches again when the primary it opens is removed', async () => {
-    await launch(saved(['b', 'c']))
-    save(saved(['b'], 'b'))
+  // Not named: startup knows what a launch opens, a default or an address that is not in the list included.
+  it.each([
+    ['its route names it', { connectionId: 'b', profile: 'default' }, null],
+    ['Electron works it out', null, 'b'],
+    ['Electron works it out for a profile', { connectionId: null, profile: 'work' }, 'b']
+  ])('launches again when that is removed: %s', async (_name, route, answer) => {
+    await start()
+    target.mockResolvedValue(answer)
+    noteOpening(route)
+    await settle()
+    expect(target.mock.calls).toEqual(answer ? [[route?.profile]] : [])
+    save(saved(['b', 'c'], 'c'))
     await settle()
     expect(reloadWithoutLaunchRoute).not.toHaveBeenCalled()
 
@@ -197,19 +186,44 @@ describe('a window that was launched and has yet to reach its gateway', () => {
     expect(restartOnConnection).not.toHaveBeenCalled()
   })
 
-  it('launches again when the launch default it opens is removed, not when the primary is', async () => {
-    await launch(saved(['a', 'b', 'c']), 'b')
-    save(saved(['b', 'c'], 'c'))
+  it('goes by its latest try, also while the gateway it came from is still there', async () => {
+    await start()
+    show('a')
+    const slow = Promise.withResolvers<null | string>()
+    target.mockReturnValueOnce(slow.promise)
+    noteOpening(null)
+    noteOpening({ connectionId: 'c' })
+    slow.resolve('b')
+    await settle()
+    save(saved(['a', 'c']))
+    await settle()
+    expect(reloadWithoutLaunchRoute).not.toHaveBeenCalled()
+
+    save(saved(['a']))
+    await settle()
+    expect(reloadWithoutLaunchRoute).toHaveBeenCalledOnce()
+  })
+
+  it('goes by its connection once it has one', async () => {
+    await start()
+    noteOpening({ connectionId: 'b' })
+    show('a')
+    save(saved(['a', 'c']))
     await settle()
     expect(reloadWithoutLaunchRoute).not.toHaveBeenCalled()
 
     save(saved(['c']))
     await settle()
-    expect(reloadWithoutLaunchRoute).toHaveBeenCalledOnce()
+    expect(restartOnConnection).toHaveBeenCalledExactlyOnceWith('c')
   })
 
-  it('stays in setup, where nothing is being opened', async () => {
-    await launch(saved(['a', 'b'], ''))
+  it.each([
+    ['in setup', async () => null],
+    ['when Electron cannot say', () => Promise.reject(new Error('busy'))]
+  ])('stays %s', async (_name, answer) => {
+    await start(saved(['a', 'b'], ''))
+    target.mockImplementationOnce(answer)
+    noteOpening(null)
     save(saved(['b'], ''))
     await settle()
     expect(reloadWithoutLaunchRoute).not.toHaveBeenCalled()
@@ -226,10 +240,7 @@ it('stays on a gateway that was just added, before it has read the new list', as
 })
 
 it('stays on an address that was never saved', async () => {
-  stop()
-  window.history.replaceState(null, '', '/?restarted=b')
   show(null)
-  stop = followSavedGateways()
   save(saved([]))
   await settle()
   expect(reloadWithoutLaunchRoute).not.toHaveBeenCalled()

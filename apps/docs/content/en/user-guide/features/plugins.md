@@ -780,6 +780,45 @@ enabling is an explicit step, and tool-override rights require a separate
 grant). Review a plugin's source before enabling it.
 :::
 
+### Organization plugin indexes
+
+A team can publish its own read-only index of approved plugins. Name it in
+`config.yaml`; nothing is fetched until you sync:
+
+```yaml
+plugins:
+  org_indexes:
+    - name: acme
+      url: https://plugins.acme.example/hermes-index.json
+      token_env: ACME_PLUGIN_INDEX_TOKEN   # env var holding a bearer token; Hermes never writes it
+```
+
+The index is JSON: `{"organization": "Acme", "entries": [ ... ]}`, where each
+entry uses the catalog fields (`name`, `repo`, 40-character `sha`,
+`description`, `maintainer`) plus `approved: true` and an optional
+`visibility` (`private`, the default, `internal` or `public`). Entries that are
+not approved or not pinned to a full commit SHA are dropped.
+
+```bash
+hermes plugins org sync             # download every configured index (or: sync acme)
+hermes plugins search ledger        # curated catalog + each index's local copy
+hermes plugins search ledger --org acme   # that index only; never falls back to the catalog
+hermes plugins org logout acme      # delete the local copy
+hermes plugins org list             # configured indexes and cached entry counts
+```
+
+- Searches run on the local copy, so search terms are never sent to the index
+  server or anywhere else.
+- A private entry and a curated entry with the same name are both listed, each
+  under its own origin; neither hides the other.
+- `org logout`, an unset `token_env` variable, or a 401/403 answer during sync
+  removes that index's local copy.
+- Organization entries are for discovery: `hermes plugins install <name>` still
+  resolves the curated catalog. Install a listed entry from its repository with
+  your existing Git access (`hermes plugins install <repo> --ref <sha>`).
+- `url` must be `https://` (plain `http://` is accepted only for this machine).
+  Redirects are not followed, so the token is only ever sent to that URL.
+
 ### Plugin packs
 
 A **plugin pack** is a declarative, shareable YAML file (`hermes-pack.yaml`)

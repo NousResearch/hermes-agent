@@ -1329,7 +1329,8 @@ _PLUGIN_ACTIONS = {
         no_deps=getattr(args, "no_deps", False),
         yes_deps=getattr(args, "yes_deps", False)),
     "search": lambda args: _catalog().cmd_search(
-        getattr(args, "term", "") or "", json_output=getattr(args, "json", False)),
+        getattr(args, "term", "") or "", json_output=getattr(args, "json", False), org=getattr(args, "org", None)),
+    "org": lambda args: _catalog().cmd_org(getattr(args, "org_action", None), getattr(args, "name", None)),
     "browse": lambda args: _catalog().cmd_search(""),
     "validate": lambda args: _catalog().cmd_validate(
         args.path, as_json=getattr(args, "json", False), install_deps=getattr(args, "install_deps", False),

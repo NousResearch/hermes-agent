@@ -52,9 +52,21 @@ def build_plugins_parser(subparsers, *, cmd_plugins: Callable) -> None:
     plugins_search.add_argument(
         "term", nargs="?", default="",
         help="Query matched against entry names, descriptions and declared tools (omit to list the whole catalog)")
+    plugins_search.add_argument(
+        "--org", metavar="NAME",
+        help="Search only this organization index's local copy (never falls back to the curated catalog)")
     add_json_flag(plugins_search, "Print machine-readable JSON")
 
     plugins_subparsers.add_parser("browse", help="List every curated plugin catalog entry")
+
+    plugins_org = plugins_subparsers.add_parser(
+        "org", help="Organization plugin indexes (plugins.org_indexes): list, sync, logout")
+    org_sub = plugins_org.add_subparsers(dest="org_action")
+    org_sub.add_parser("list", help="Configured indexes and how many entries each has cached")
+    org_sync = org_sub.add_parser("sync", help="Download approved pinned entries (all indexes, or one)")
+    org_sync.add_argument("name", nargs="?", help="Index name (default: every configured index)")
+    org_logout = org_sub.add_parser("logout", help="Delete the local copy of an index")
+    org_logout.add_argument("name", help="Index name")
 
     plugins_validate = plugins_subparsers.add_parser(
         "validate", help="Validate a plugin directory for catalog admission (CI gate)")

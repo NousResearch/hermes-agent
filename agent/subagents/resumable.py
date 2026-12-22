@@ -23,6 +23,8 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
+from agent.file_safety import names_network_share
+from terminal_backends.workspace_paths import _terminal_env_type_for_task
 from utils.git import run_git
 
 logger = logging.getLogger("agent.subagents.spawn")  # log-record parity with the origin module
@@ -385,11 +387,13 @@ def _flush(durable: dict[str, Any]) -> bool:
         return pending is None
 
 
-def _child_cwd(run: Any) -> Optional[str]:
+def _child_cwd(run: Any, *, windows: bool = os.name == "nt") -> Optional[str]:
     from agent.subagents.routes import child_profile_scope
     from tools.terminal_tool import get_session_cwd
     with child_profile_scope(run.child):
         cwd = get_session_cwd(run.child_task_id)
+        if windows and cwd and names_network_share(cwd) and _terminal_env_type_for_task(run.child_task_id) != "local":
+            return None  # a sandbox folder: the checks on a recorded cwd would contact the server it names
     return os.path.realpath(cwd) if isinstance(cwd, str) and cwd else None
 
 

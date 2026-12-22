@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import re
 import tempfile
 from contextvars import ContextVar, Token
@@ -153,6 +154,11 @@ def build_edit_proposal(tool_name: str, arguments: dict[str, Any], task_id: str 
     if builder is None:
         return None
     from agent.display import edit_runs_on_local_backend
+    from agent.tool_dispatch_helpers import _extract_file_mutation_targets
+    from terminal_backends.workspace_paths import network_share_error
+    for path in _extract_file_mutation_targets(tool_name, arguments):  # the auto-approve check resolves it here
+        if err := network_share_error(path, task_id, verb="Write", args=arguments):
+            raise ValueError(err)
     return builder(arguments, edit_runs_on_local_backend(arguments, task_id))
 
 
@@ -189,6 +195,17 @@ def _literal_paths(proposal: EditProposal) -> tuple[str, ...]:
     return tuple(literal)
 
 
+def _is_remote_edit_on_share(paths: tuple[str, ...], arguments: dict[str, Any], *, windows: bool = os.name == "nt") -> bool:
+    """Whether an edit for another machine resolved, through this Windows host's home or project folder, to a
+    network share. Following links there would contact the server for a file that is not on it, so it asks.
+    A path still starting with ``~`` belongs to an ssh machine whose home is not known yet."""
+    from agent.file_safety import names_network_share
+    from tools.user_device.descriptor import remote_device_name
+    remote = remote_device_name(arguments) is not None
+    return windows and any(
+        names_network_share(str(Path(p).expanduser())) for p in paths if remote or p.startswith("~"))
+
+
 def should_auto_approve_edit(proposal: EditProposal, policy: str, cwd: str | None = None) -> bool:
     """Return whether an ACP edit proposal may bypass the prompt for this session.
 
@@ -197,6 +214,8 @@ def should_auto_approve_edit(proposal: EditProposal, policy: str, cwd: str | Non
     # Multi-file V4A proposals join paths into one display string; the checks
     # must run per real target or a sensitive/escaped file hides in the join.
     paths = proposal.paths or (proposal.path,)
+    if _is_remote_edit_on_share(paths, proposal.arguments):
+        return False
     if policy == AUTO_APPROVE_ASK or any(_is_sensitive_auto_approve_path(p) for p in paths):
         return False
     # Builders canonicalize the target (symlinks followed), so a literal ``.git``

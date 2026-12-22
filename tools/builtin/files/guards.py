@@ -26,7 +26,8 @@ from tools.builtin.files.binary import (
     is_sqlite_sidecar,
 )
 from terminal_backends.workspace_paths import (
-    _expand_tilde, _resolve_path_for_task, _ssh_path_escapes_home, _terminal_env_type_for_task)
+    _expand_tilde, _resolve_path_for_task, _ssh_path_escapes_home, _terminal_env_type_for_task, lookup_contacts_share,
+    network_share_error)
 from tools.builtin.files.tracking import _file_version
 import itertools
 
@@ -123,14 +124,16 @@ def _check_sensitive_path(filepath: str, task_id: str = "default") -> str | None
     # under the base dir, hiding the prefix from the resolved-path checks,
     # while the same string relayed to a Windows host (remote backend, desktop
     # bridge) triggers the NTLM-leak vector. See agent/file_safety.py.
-    nt_err = get_nt_namespace_error(filepath, verb="Write")
+    nt_err = get_nt_namespace_error(filepath, verb="Write") or network_share_error(filepath, task_id, verb="Write")
     if nt_err:
         return nt_err
     try:
         expanded = _expand_tilde(filepath, task_id)
     except ValueError as exc:  # a hosted ``~`` the sandbox gives no meaning to
         return f"Refusing to write to {filepath}: {exc}"
-    candidates = (_resolved_or_raw(filepath, task_id), os.path.normpath(expanded))
+    resolved = _resolved_or_raw(filepath, task_id)
+    # This host's ``~`` is not the backend's: when it is on a share, only the backend's path is judged.
+    candidates = (resolved, resolved if lookup_contacts_share(filepath, task_id) else os.path.normpath(expanded))
     if _ssh_path_escapes_home(candidates[0]) and _terminal_env_type_for_task(task_id) == "ssh":
         return (
             f"Refusing to write to {filepath}: it climbs above the SSH home and the remote "

@@ -42,6 +42,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, NamedTuple
 from uuid import uuid4
 
+from agent.file_safety import names_other_share
 from agent.model_metadata import CHARS_PER_TOKEN
 from session_rules.recovery import NO_EFFECT_TOOL_NAMES, tool_may_have_side_effect
 from agent.redaction.exact_stream import redact_exact_values
@@ -636,7 +637,7 @@ def _readback_archive_path(tool_name: str, tool_args: str) -> str | None:
         return None
     try:
         candidate = Path(os.path.expanduser(path))
-        if not candidate.is_absolute():
+        if not candidate.is_absolute() or names_other_share(str(candidate), get_hermes_home()):
             return None
         candidate = candidate.resolve()
         if (candidate.parent != (get_hermes_home() / PRUNED_SUBDIR).resolve() or not candidate.is_file()

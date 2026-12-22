@@ -11,6 +11,7 @@ import shlex
 from pathlib import Path
 from typing import Dict, Any, Optional, Set
 
+from agent.file_safety import names_other_share
 from agent.prompt_builder import _read_text_with_timeout, _scan_context_content, _truncate_content
 from agent.search_policy import SEARCH_PRUNE_DIR_NAMES
 
@@ -237,6 +238,8 @@ class SubdirectoryHintTracker:
             p = Path(raw_path).expanduser()
             if not p.is_absolute():
                 p = self.working_dir / p
+            if names_other_share(str(p), self.working_dir):
+                return  # no hint is ever loaded from there, and resolving it would contact the server
             p = p.resolve()
             if p.suffix or (p.exists() and p.is_file()):
                 p = p.parent

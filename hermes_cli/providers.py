@@ -150,7 +150,6 @@ _LABEL_OVERRIDES: dict[str, str] = {
     "upstage": "Upstage Solar", "actual": "Actual Computer", "tencent-tokenhub": "Tencent TokenHub",
     "nebius-token-factory": "Nebius Token Factory", "tencent-tokenplan": "Tencent TokenPlan", "lmstudio": "LM Studio",
     "custom": "Custom endpoint", "bedrock": "AWS Bedrock", "vertex": "Google Vertex AI", "ollama-cloud": "Ollama Cloud",
-    "xai": "xAI",
     "xai-oauth": "xAI Grok OAuth (SuperGrok / Premium+)",
 }
 
@@ -374,7 +373,9 @@ def get_label(provider_id: str) -> str:
     if canonical in _LABEL_OVERRIDES:
         return _LABEL_OVERRIDES[canonical]
     pdef = get_provider(canonical)
-    return pdef.name if pdef else canonical
+    if pdef:
+        return pdef.name
+    return "xAI" if canonical == "xai" else canonical
 
 
 def is_aggregator(provider: str) -> bool:

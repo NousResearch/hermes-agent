@@ -518,6 +518,14 @@ def _reset_foreground_exit_fence():
 
 
 @pytest.fixture(autouse=True)
+def _drop_session_cwd_claim():
+    """A test that drives ``-w``/``/resume``/``--in`` claims the process's session folder; drop it after."""
+    yield
+    if (terminal_env := sys.modules.get("hermes_cli.terminal_env")) is not None:
+        terminal_env._SESSION_CWD_CLAIM = None
+
+
+@pytest.fixture(autouse=True)
 def _drop_leaked_skills_hub_path_pins():
     """Unpin ``tools.skills_hub`` path names (``SKILLS_DIR``, ``LOCK_FILE``, ...) before each test.
 

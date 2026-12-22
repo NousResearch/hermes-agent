@@ -241,7 +241,8 @@ class CLISessionMixin:
         else:
             try:
                 os.chdir(recorded)
-                os.environ["TERMINAL_CWD"] = recorded
+                from hermes_cli.terminal_env import claim_session_cwd
+                claim_session_cwd(recorded)
                 msg = t("cli.session.cwd_restored", path=recorded)
             except OSError as e:
                 msg = t("cli.session.cwd_enter_failed", path=recorded, error=e)

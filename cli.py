@@ -1714,7 +1714,8 @@ def _start_worktree_setup(list_tools, list_toolsets, worktree, w):
             return info
         global _active_worktree
         _active_worktree = info
-        os.environ["TERMINAL_CWD"] = info["path"]
+        from hermes_cli.terminal_env import claim_session_cwd
+        claim_session_cwd(info["path"])
         atexit.register(_cleanup_worktree, info)
         # GC stale worktrees AFTER _setup_worktree so they never race on git's worktree
         # metadata (the new tree is immune: <24h age gate + live pid lock); then repack

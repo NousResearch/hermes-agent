@@ -1,6 +1,10 @@
 """Release-channel checks and updates against actual repositories and HTTP feeds."""
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+from pathlib import Path
+import sys
+import textwrap
+import time
 from threading import Thread
 from types import SimpleNamespace
 import subprocess
@@ -21,6 +25,20 @@ def git(root, *args):
     return subprocess.run(
         ["git", *args], cwd=root, check=True, capture_output=True, text=True,
     ).stdout.strip()
+
+
+def _write_fake_git(path: Path) -> None:
+    """git that hangs on tag advertisements, simulating a stalled origin."""
+    path.write_text(textwrap.dedent("""
+        import subprocess
+        import sys
+        import time
+
+        if "ls-remote" in sys.argv[1:] and any(
+                arg.startswith("refs/tags/") for arg in sys.argv[1:]):
+            time.sleep(30)
+        sys.exit(subprocess.run(["git", *sys.argv[1:]]).returncode)
+    """), encoding="utf-8")
 
 
 @pytest.fixture(params=["utf-8", "utf-8-sig"])
@@ -234,6 +252,53 @@ def test_origin_tag_cannot_substitute_a_fork_commit(releases, channel):
     assert resolve_source_release(channel) == (
         releases.tags[channel], releases.commits[1 if channel == "stable" else 2],
     )
+
+
+def test_origin_tag_timeout_falls_back_to_published_commit(releases, monkeypatch, tmp_path, caplog):
+    """A stalled origin is unknown, not "no published release": the API commit still wins."""
+    from hermes_cli import source_releases
+
+    fake_git = tmp_path / "fake_git.py"
+    _write_fake_git(fake_git)
+    monkeypatch.setattr(source_releases, "_ORIGIN_TAG_TIMEOUT_SECONDS", 0.5)
+
+    started = time.monotonic()
+    target = source_releases.resolve_source_target(
+        "stable", [sys.executable, str(fake_git)], releases.root)
+    assert (target.commit, target.version) == (releases.commits[1], "1.2.3")
+    assert time.monotonic() - started < 5
+    assert "Could not resolve the stable source release" not in caplog.text
+
+
+def test_update_proceeds_when_origin_tag_times_out(releases, monkeypatch, tmp_path):
+    """The update path itself: origin stalls on the tag, but the release still applies."""
+    from hermes_cli import update_cmd
+    from hermes_cli import source_releases
+
+    fake_git = tmp_path / "fake_git.py"
+    _write_fake_git(fake_git)
+    monkeypatch.setattr(source_releases, "_ORIGIN_TAG_TIMEOUT_SECONDS", 1.0)
+    monkeypatch.setattr(update_cmd, "_prepare_git_command",
+                        lambda **_: (False, [sys.executable, str(fake_git)], False))
+
+    opts = update_cmd._UpdateOptions(
+        pre_update_version=None, gw_input_fn=None,
+        assume_yes=True, keep_stash=False, switch_branch=False, discard_local_changes=False,
+    )
+    monkeypatch.setattr(update_cmd, "_resolve_update_options", lambda *_: opts)
+    monkeypatch.setattr(update_cmd, "_begin_update_receipt_and_plan", lambda *_: None)
+    monkeypatch.setattr(main, "_run_pre_update_backup", lambda *_: None)
+    monkeypatch.setattr(update_cmd, "_pause_windows_gateways_for_update", lambda: None)
+    applied = []
+    monkeypatch.setattr(update_cmd, "_complete_source_update", lambda request: applied.append(request))
+
+    set_install_channel("stable", releases.root)
+    assert git(releases.root, "rev-parse", "HEAD") == releases.commits[0]
+    update_cmd._cmd_update_impl(SimpleNamespace(branch=None, channel=None, force_venv=True), False)
+
+    assert len(applied) == 1
+    assert applied[0]["expected_sha"] == releases.commits[1]
+    assert git(releases.root, "rev-parse", "HEAD") == releases.commits[1]
 
 
 @pytest.mark.parametrize("channel", ["stable", "canary"])

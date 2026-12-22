@@ -47,7 +47,7 @@ from agent.message_metadata import is_unread_excerpt
 from agent.model_metadata import CHARS_PER_TOKEN
 from session_rules.recovery import NO_EFFECT_TOOL_NAMES, tool_may_have_side_effect
 from agent.redaction.exact_stream import redact_exact_values
-from hermes_constants import hermes_home_key
+from hermes_constants import get_hermes_home, hermes_home_key
 from session_rules.media import PRUNED_SUBDIR, SPILLOVER_SUBDIR, archive_refs_in_text
 from tools.registry import _MAX_TOOL_ERROR_CHARS as _TOOL_ERROR_MAX_LEN, registry
 
@@ -600,24 +600,24 @@ def write_pruned_original(content: str, session_id: str, tool_name: str, tool_ca
 ARCHIVE_POINTER_SEP = " — full result: "
 _ARCHIVE_NAME_RE = re.compile(r"[A-Za-z0-9_.-]+")  # the names the writer makes and the sweeper finds
 _PRUNED_REF_RE = re.compile(r"cache/pruned/" + _ARCHIVE_NAME_RE.pattern)
-# The display path can contain spaces. Keep the directory and the archive on the same line.
-_ARCHIVE_POINTER_RE = re.compile(re.escape(ARCHIVE_POINTER_SEP) + r"(?:[^\r\n]*/)?" + _PRUNED_REF_RE.pattern)
+_PRUNED_STUB_PATH_RE = re.compile(r"(?:[^\r\n]*/)?" + _PRUNED_REF_RE.pattern)
+
+
+def _trailing_archive_path(body: str) -> str | None:
+    """Match the suffix written by _with_pointer, not a path quoted earlier in tool output."""
+    _, sep, path = without_skill_safety_rule(body).rpartition(ARCHIVE_POINTER_SEP)
+    if not sep or not _PRUNED_STUB_PATH_RE.fullmatch(path):
+        return None
+    # A display path may contain spaces, but prose before a path is not a directory.
+    if " " in path and not path.startswith(("/", "~/")) and path[1:3] != ":/":
+        if not path.startswith(get_hermes_home().as_posix() + "/"):
+            return None
+    return path
 
 
 def has_archive_pointer(content: str) -> bool:
-    """True for a prune stub that names its archived original: already shortened, never re-summarized
-    (the pointer is the only way back to the body)."""
-    return len(content) < 2_000 and ARCHIVE_POINTER_SEP in content and _ARCHIVE_POINTER_RE.search(content) is not None
-
-
-def _excerpt_archive_path(row: dict[str, Any], body: str) -> str | None:
-    """A long source path can push an archived unread excerpt past the short-stub limit.
-    Reuse only the trailing pointer on a marked excerpt, never one quoted inside the output.
-    """
-    if not is_unread_excerpt(row):
-        return None
-    _, sep, path = without_skill_safety_rule(body).rpartition(ARCHIVE_POINTER_SEP)
-    return path if sep and _ARCHIVE_POINTER_RE.fullmatch(sep + path) else None
+    """A short stub already names its archived original, the only way back to the body."""
+    return len(content) < 2_000 and ARCHIVE_POINTER_SEP in content and _trailing_archive_path(content) is not None
 
 
 def _with_pointer(content: Any, display_path: str) -> Any:
@@ -695,7 +695,8 @@ def archive_pruned_originals(
             continue
         body = original.get("content")
         if isinstance(body, str) and ARCHIVE_POINTER_SEP in body:
-            if path := _excerpt_archive_path(original, body):
+            # A long source path can push an unread excerpt past the short-stub limit.
+            if is_unread_excerpt(original) and (path := _trailing_archive_path(body)):
                 rows[i] = {**replacement, "content": _with_pointer(replacement.get("content"), path)}
                 continue
             if has_archive_pointer(body):

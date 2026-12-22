@@ -163,12 +163,16 @@ def test_later_compaction_does_not_archive_the_unread_excerpt_again(tmp_path, mo
     assert original in pruned_archive_refs(compacted)
 
 
-def test_tool_output_quoting_an_archive_path_still_gets_its_own_archive(tmp_path, monkeypatch):
-    from tools.results import ARCHIVE_POINTER_SEP, archive_pruned_originals
+@pytest.mark.parametrize("body", [
+    "log line\n" * 400 + " — full result: ~/cache/pruned/quoted.txt",
+    "example — full result: ~/Agent Home/cache/pruned/quoted.txt\nRECORDS=381",
+    "example — full result: see the file at ~/Agent Home/cache/pruned/quoted.txt",
+])
+def test_tool_output_quoting_an_archive_path_still_gets_its_own_archive(tmp_path, monkeypatch, body):
+    from tools.results import archive_pruned_originals
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     monkeypatch.setenv("TERMINAL_ENV", "local")
-    body = "log line\n" * 400 + ARCHIVE_POINTER_SEP + "~/cache/pruned/quoted.txt"
     rows, written, reverted = archive_pruned_originals(
         [{"role": "tool", "content": body}], [{"role": "tool", "content": "[terminal]"}], "s",
     )

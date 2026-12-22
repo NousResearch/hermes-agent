@@ -4,38 +4,98 @@ A slow (delayed) summary that outlives one full turn-hold must not hold every fo
 another full budget: the attempt keeps running and commits behind its watermark fence either way.
 An attempt is charged only for time its holder was observed holding while a turn waited; time before
 a read first returned it (a stalled read, a predecessor's hold) is never charged to it.
+
+Every hold runs on a virtual-time event loop that shares one clock with the hold module: timers fire
+as soon as the loop is idle and no worker thread is running, so waits are exact and no test sleeps.
+A stalled read is modelled by advancing that clock inside the read.
 """
 
 import asyncio
+import selectors
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
 import pytest
 
 from gateway import run_compression_hold as hold_mod
 from gateway.run_busy import GatewayBusySessionMixin
-from tests.waiting import async_wait_until
+from tests.module_clock import install_module_clock
 
-BUDGET = 0.4
+BUDGET = 2.0
+POLL = hold_mod._POLL_SECONDS
+
+
+class _VirtualTimeLoop(asyncio.SelectorEventLoop):
+    """Loop whose clock is ``clock.now``: idle waits jump the clock; executor jobs block for real."""
+
+    def __init__(self, clock):
+        selector = selectors.DefaultSelector()
+        real_select = selector.select
+        self._clock, self._jobs = clock, 0
+        self.executor = ThreadPoolExecutor(max_workers=4)
+
+        def select(timeout=None):
+            if timeout == 0 or self._jobs:
+                return real_select(timeout if timeout == 0 else None)  # a finished job wakes the loop
+            events = real_select(0)
+            if not events:
+                if timeout is None:
+                    raise RuntimeError("virtual loop deadlocked: nothing scheduled, no job running")
+                clock.now += timeout
+            return events
+
+        selector.select = select
+        super().__init__(selector)
+        self.set_default_executor(self.executor)
+
+    def time(self):
+        return self._clock.now
+
+    def run_in_executor(self, executor, func, *args):
+        job = (executor or self.executor).submit(func, *args)
+        result = asyncio.wrap_future(job, loop=self)  # delivers the result before the count drops
+        self._jobs += 1
+        # Ends when the thread ends (or the job is cancelled unstarted), not when a waiter gives up.
+        job.add_done_callback(lambda _job: self.call_soon_threadsafe(self._job_done))
+        return result
+
+    def _job_done(self):
+        self._jobs -= 1
+
+
+@pytest.fixture
+def vt(monkeypatch):
+    clock = install_module_clock(monkeypatch, hold_mod)
+    loop = _VirtualTimeLoop(clock)
+    yield SimpleNamespace(clock=clock, run=loop.run_until_complete)
+    loop.executor.shutdown(wait=True)
+    loop.close()
 
 
 class _Runner:
     """Fake runner whose probe reports the holder the way the real probe does (one read)."""
 
-    def __init__(self, lock, generation=1, report_holder=True, budget=BUDGET):
+    def __init__(self, lock, budget=BUDGET, report_holder=True):
         self._lock = lock
-        self.generation = generation
+        self.generation = 1
         self.reads = 0
         self.report_holder = report_holder
         self.budget = budget
-        self.stall = None  # optional coroutine factory awaited inside the next read, before it reads
+        self.before_read = {}  # read number -> coroutine function awaited inside that read
+        self._started = {}
+
+    def started(self, n):
+        return self._started.setdefault(n, asyncio.Event())
 
     async def _session_has_compression_in_flight(self, _key):
         self.reads += 1
-        if self.stall is not None:
-            stall, self.stall = self.stall, None
-            await stall()
+        n = self.reads
+        self.started(n).set()
+        hook = self.before_read.pop(n, None)
+        if hook is not None:
+            await hook()
         holder = self._lock["holder"]
         if holder is None:
             return False
@@ -55,207 +115,315 @@ def _observed(runner, key="k"):
     return None if entry is None else (entry.holder, entry.seconds)
 
 
-async def _timed_hold(runner, generation=1):
-    t0 = time.monotonic()
-    ok = await hold_mod.hold_for_inflight_compression(runner, "k", generation)
-    return ok, time.monotonic() - t0
+def _hold(vt, runner, generation=1):
+    """One fresh-turn hold: (ok, virtual seconds waited)."""
+    t0 = vt.clock.now
+    ok = vt.run(hold_mod.hold_for_inflight_compression(runner, "k", generation))
+    return ok, vt.clock.now - t0
 
 
-@pytest.mark.asyncio
-async def test_second_turn_does_not_wait_again_for_same_attempt():
+def _advance(vt, seconds):
+    async def stall():
+        vt.clock.now += seconds
+
+    return stall
+
+
+def test_second_turn_does_not_wait_again_for_same_attempt(vt):
     lock = {"holder": "attempt-A"}
     runner = _Runner(lock)
-    ok1, w1 = await _timed_hold(runner)
+    ok1, w1 = _hold(vt, runner)
     reads = runner.reads
-    ok2, w2 = await _timed_hold(runner)
+    ok2, w2 = _hold(vt, runner)
     assert ok1 and ok2
-    assert w1 >= BUDGET * 0.9
-    assert w2 < BUDGET * 0.5, w2
-    # The first read proves the earlier turn's waited tail; a read or two more covers the earlier
-    # turn's own first-read latency, which was never charged.
-    assert runner.reads - reads <= 3
+    assert w1 == pytest.approx(BUDGET)
+    assert w2 == 0.0
+    assert runner.reads - reads == 2  # one read before settings arrive, one fresh read after
     assert lock["holder"] == "attempt-A"  # the attempt is never cancelled or released by the hold
 
 
-@pytest.mark.asyncio
-async def test_new_attempt_gets_a_full_budget():
+def test_new_attempt_gets_a_full_budget(vt):
     lock = {"holder": "attempt-A"}
     runner = _Runner(lock)
-    await _timed_hold(runner)
+    _hold(vt, runner)
     lock["holder"] = "attempt-B"
-    ok, w = await _timed_hold(runner)
-    assert ok and w >= BUDGET * 0.9
+    ok, w = _hold(vt, runner)
+    assert ok and w == pytest.approx(BUDGET)
 
 
-@pytest.mark.asyncio
-async def test_commit_inside_budget_charges_nothing():
+def test_commit_inside_budget_charges_nothing(vt):
     lock = {"holder": "attempt-A"}
     runner = _Runner(lock)
 
-    async def delayed_summary():  # commits once the hold has seen the lock held
-        await async_wait_until(lambda: runner.reads >= 1, what="hold saw the held lock")
+    async def commit():
         lock["holder"] = None
 
-    task = asyncio.create_task(delayed_summary())
-    ok, w = await _timed_hold(runner)
-    await task
-    assert ok and w < BUDGET
+    runner.before_read[3] = commit  # the summary commits after two reads saw the lock held
+    ok, w = _hold(vt, runner)
+    assert ok and 0 < w < BUDGET
     assert _observed(runner) is None
     lock["holder"] = "attempt-A"
-    ok, w = await _timed_hold(runner)
-    assert ok and w >= BUDGET * 0.9
+    ok, w = _hold(vt, runner)
+    assert ok and w == pytest.approx(BUDGET)
 
 
-@pytest.mark.asyncio
-async def test_displaced_early_hold_does_not_charge_the_attempt():
+def test_displaced_early_hold_does_not_charge_the_attempt(vt):
     lock = {"holder": "attempt-A"}
     runner = _Runner(lock)
 
-    async def stop():  # /stop after the hold has observed the holder across two reads
-        await async_wait_until(lambda: runner.reads >= 2, what="hold polled the held lock")
+    async def stop():
         runner.generation = 2
 
-    task = asyncio.create_task(stop())
-    ok, _ = await _timed_hold(runner, generation=1)
-    await task
+    runner.before_read[3] = stop  # /stop after the hold observed the holder across two reads
+    ok, _ = _hold(vt, runner, generation=1)
     assert ok is False
     assert _observed(runner) is None
-    ok, w = await _timed_hold(runner, generation=2)
-    assert ok and w >= BUDGET * 0.9
+    ok, w = _hold(vt, runner, generation=2)
+    assert ok and w == pytest.approx(BUDGET)
 
 
-@pytest.mark.asyncio
-async def test_cancelled_hold_charges_nothing():
+def test_stop_while_cancelled_read_unwinds_commits_nothing(vt):
+    """The budget expires while a read is outstanding; /stop lands as that read is cancelled."""
     lock = {"holder": "attempt-A"}
     runner = _Runner(lock)
-    task = asyncio.create_task(hold_mod.hold_for_inflight_compression(runner, "k", 1))
-    await async_wait_until(lambda: runner.reads >= 2, what="hold polled the held lock")
-    task.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await task
+    never = asyncio.Event()
+
+    async def stalled_until_cancelled():
+        try:
+            await never.wait()
+        except asyncio.CancelledError:
+            runner.generation = 2
+            raise
+
+    runner.before_read[3] = stalled_until_cancelled
+    ok, w = _hold(vt, runner, generation=1)
+    assert ok is False and w == pytest.approx(BUDGET)
     assert _observed(runner) is None
-    ok, w = await _timed_hold(runner)
-    assert ok and w >= BUDGET * 0.9
 
 
-@pytest.mark.asyncio
-async def test_holder_change_during_hold_charges_only_the_new_holder_observed_time():
+def test_cancelled_hold_charges_nothing(vt):
+    lock = {"holder": "attempt-A"}
+    runner = _Runner(lock)
+
+    async def cancel_mid_hold():
+        task = asyncio.create_task(hold_mod.hold_for_inflight_compression(runner, "k", 1))
+        await runner.started(3).wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    vt.run(cancel_mid_hold())
+    assert _observed(runner) is None
+    ok, w = _hold(vt, runner)
+    assert ok and w == pytest.approx(BUDGET)
+
+
+def test_holder_change_during_hold_charges_only_the_new_holder_observed_time(vt):
     lock = {"holder": "attempt-A"}
     runner = _Runner(lock)
     swapped = {}
 
-    async def swap():  # hand off once the hold has seen A; its next read sees B
-        await async_wait_until(lambda: runner.reads >= 1, what="hold saw the held lock")
+    async def swap():  # A hands off to B after the first read saw A
         lock["holder"] = "attempt-B"
-        swapped["at"] = time.monotonic()
+        swapped["at"] = vt.clock.now
 
-    task = asyncio.create_task(swap())
-    await _timed_hold(runner)
-    ended = time.monotonic()
-    await task
+    runner.before_read[3] = swap
+    _hold(vt, runner)
     holder, seconds = _observed(runner)
     assert holder == "attempt-B"  # A's time never transfers to B
-    assert seconds <= ended - swapped["at"]  # only time B was actually seen holding
+    assert 0 < seconds <= vt.clock.now - swapped["at"]  # only time B was actually seen holding
 
 
-@pytest.mark.asyncio
-async def test_delayed_first_read_across_handoff_does_not_charge_new_holder():
-    """A hands off to B while the first read stalls; B is first seen just before the budget ends."""
+def test_delayed_first_read_across_handoff_does_not_charge_new_holder(vt):
+    """A hands off to B while the first read stalls; B is first seen half a budget in."""
     lock = {"holder": "attempt-A"}
     runner = _Runner(lock)
     seen_b = {}
 
     async def stalled_read():
-        await asyncio.sleep(BUDGET * 0.3)  # health: allow HX013 -- the unobserved interval under A is the behaviour under test
+        vt.clock.now += BUDGET * 0.3  # A holds, unobserved
         lock["holder"] = "attempt-B"
-        await asyncio.sleep(BUDGET * 0.2)  # health: allow HX013 -- B holds unobserved before the stalled read returns
-        seen_b["at"] = time.monotonic()
+        vt.clock.now += BUDGET * 0.2  # B holds, unobserved, before the stalled read returns
+        seen_b["at"] = vt.clock.now
 
-    runner.stall = stalled_read
-    ok1, w1 = await _timed_hold(runner)
-    ended = time.monotonic()
-    assert ok1 and w1 >= BUDGET * 0.9
+    runner.before_read[1] = stalled_read
+    ok1, w1 = _hold(vt, runner)
+    assert ok1 and w1 == pytest.approx(BUDGET)
     after_first = runner._compression_hold_spent["k"]
-    ok2, w2 = await _timed_hold(runner)
-    # At most half a budget was observed behind B: its next turn still waits about the other half
-    # (on the old charge-at-expiry rule it proceeded at once).
+    assert after_first.holder == "attempt-B"
+    assert after_first.seconds <= vt.clock.now - seen_b["at"] == pytest.approx(BUDGET * 0.5)
+    ok2, w2 = _hold(vt, runner)
+    # At most half a budget was observed behind B, so its next turn still waits the rest.
     assert ok2 and w2 >= BUDGET * 0.25, (w1, w2)
-    assert after_first.holder == "attempt-B" and after_first.seconds <= ended - seen_b["at"]
-    _, total = _observed(runner)
-    assert total >= BUDGET
-    ok3, w3 = await _timed_hold(runner)
-    assert ok3 and w3 < BUDGET * 0.5, w3  # ...after which B's budget is genuinely spent
+    assert _observed(runner)[1] >= BUDGET
+    ok3, w3 = _hold(vt, runner)
+    assert ok3 and w3 == 0.0  # ...after which B's budget is genuinely spent
 
 
-@pytest.mark.asyncio
-async def test_partial_observation_accumulates_across_turns_within_the_per_turn_cap():
+def test_partial_observation_accumulates_across_turns_within_the_per_turn_cap(vt):
     lock = {"holder": "attempt-A"}
     runner = _Runner(lock)
-
-    async def stalled_read():  # turn 1 first sees A after half its budget
-        await asyncio.sleep(BUDGET * 0.5)  # health: allow HX013 -- the stalled first read is the behaviour under test
-
-    runner.stall = stalled_read
-    _, w1 = await _timed_hold(runner)
-    _, first = _observed(runner)
-    assert first <= w1 - BUDGET * 0.5
-    _, w2 = await _timed_hold(runner)
-    _, total = _observed(runner)
-    assert total >= BUDGET  # turn 2 stopped once A's observed total reached the budget
-    assert BUDGET * 0.25 <= w2 < BUDGET * 1.5, w2  # about the unobserved rest, never past its own cap
+    runner.before_read[1] = _advance(vt, BUDGET * 0.3)  # turn 1 first sees A 0.3 budget in
+    _, w1 = _hold(vt, runner)
+    first = runner._compression_hold_spent["k"]
+    tail = first.pending_to - first.until  # waited after the last read, off the poll grid
+    assert w1 == pytest.approx(BUDGET) and tail > 0
+    assert first.seconds + tail == pytest.approx(BUDGET * 0.7)  # the stalled first read is never charged
+    _, w2 = _hold(vt, runner)
+    # Turn 2's first read proves the tail (counted once); it waits exactly the unobserved rest.
+    assert w2 == pytest.approx(BUDGET - first.seconds - tail)
+    assert _observed(runner)[1] == pytest.approx(BUDGET)
 
 
-@pytest.mark.asyncio
-async def test_budget_edit_applies_to_the_observed_total():
+def test_budget_edit_applies_to_the_observed_total(vt):
     lock = {"holder": "attempt-A"}
     runner = _Runner(lock)
-    await _timed_hold(runner)
+    _hold(vt, runner)
     runner.budget = BUDGET * 2  # raised: the attempt owes the extra observed time, not a new budget
-    _, w = await _timed_hold(runner)
-    assert BUDGET * 0.5 <= w < BUDGET * 1.75, w
+    _, w = _hold(vt, runner)
+    assert BUDGET - POLL <= w <= BUDGET + POLL, w
     runner.budget = BUDGET / 2  # lowered: already observed past it, proceed at once
-    _, w = await _timed_hold(runner)
-    assert w < BUDGET * 0.5, w
+    _, w = _hold(vt, runner)
+    assert w == 0.0
 
 
-@pytest.mark.asyncio
-async def test_hygiene_turn_hold_charges_only_time_since_lock_acquisition():
+def test_hygiene_turn_hold_charges_only_time_since_lock_acquisition(vt):
     lock = {"holder": "hyg-attempt"}
     runner = _Runner(lock)
-    now = time.monotonic()
+    now = vt.clock.now
     hold_mod.note_turn_hold_observed(runner, "k", "hyg-attempt", now - BUDGET, now)
-    ok, w = await _timed_hold(runner)
-    assert ok and w < BUDGET * 0.5
+    ok, w = _hold(vt, runner)
+    assert ok and w == 0.0
     # Acquired late in the hygiene wait: only that part is charged, the next turn waits the rest.
     runner2 = _Runner(lock)
-    now = time.monotonic()
+    now = vt.clock.now
     hold_mod.note_turn_hold_observed(runner2, "k", "hyg-attempt", now - BUDGET / 4, now)
-    ok, w = await _timed_hold(runner2)
-    assert ok and BUDGET * 0.5 <= w < BUDGET * 1.5, w
+    ok, w = _hold(vt, runner2)
+    assert ok and BUDGET * 0.75 - POLL <= w <= BUDGET * 0.75 + POLL, w
     hold_mod.note_turn_hold_observed(runner2, "x", None, now - 1, now)  # unknown holder
     hold_mod.note_turn_hold_observed(runner2, "x", "h", None, now)  # unknown acquisition time
     hold_mod.note_turn_hold_observed(runner2, "x", "h", True, now)
     assert _observed(runner2, "x") is None
 
 
-@pytest.mark.asyncio
-async def test_unknown_holder_keeps_per_turn_budget():
+def test_unknown_holder_keeps_per_turn_budget(vt):
     lock = {"holder": "attempt-A"}
     runner = _Runner(lock, report_holder=False)  # stub/erroring probe: identity unknown
-    _, w1 = await _timed_hold(runner)
-    _, w2 = await _timed_hold(runner)
-    assert w1 >= BUDGET * 0.9 and w2 >= BUDGET * 0.9
+    _, w1 = _hold(vt, runner)
+    _, w2 = _hold(vt, runner)
+    assert w1 == pytest.approx(BUDGET) and w2 == pytest.approx(BUDGET)
 
 
-@pytest.mark.asyncio
-async def test_displacement_during_carried_over_hold_still_drops_turn():
+def test_displacement_during_carried_over_hold_still_drops_turn(vt):
     lock = {"holder": "attempt-A"}
     runner = _Runner(lock)
-    now = time.monotonic()
+    now = vt.clock.now
     hold_mod.note_turn_hold_observed(runner, "k", "attempt-A", now - BUDGET, now)
     runner.generation = 2
-    ok, _ = await _timed_hold(runner, generation=1)
+    ok, _ = _hold(vt, runner, generation=1)
     assert ok is False
+
+
+def test_ledger_is_capped_on_every_write_path(vt):
+    runner = _Runner({"holder": "attempt-A"})
+    now = vt.clock.now
+    cap = hold_mod._SPENT_LEDGER_MAX
+    for i in range(cap + 5):
+        hold_mod.note_turn_hold_observed(runner, f"s{i}", f"h{i}", now - 1, now)
+    ledger = runner._compression_hold_spent
+    assert len(ledger) == cap
+    assert "s0" not in ledger and f"s{cap + 4}" in ledger  # oldest evicted first
+    _hold(vt, runner)  # the hold's own commit of a new session
+    assert len(ledger) == cap and "k" in ledger and "s5" not in ledger
+
+
+# A superseded observation must not authorize early expiry. A's budget is already spent; the next
+# turn sees A while its settings lookup is pending, then A hands off to B. Lock reads and settings
+# are gated by Events.
+
+
+def _gated_settings(monkeypatch):
+    gate = asyncio.Event()
+
+    async def read_hold_budget(_runner):
+        await gate.wait()
+        return BUDGET
+
+    monkeypatch.setattr(hold_mod, "read_hold_budget", read_hold_budget)
+    return gate
+
+
+def _a_spent(vt):
+    runner = _Runner({"holder": "attempt-A"})
+    now = vt.clock.now
+    hold_mod.note_turn_hold_observed(runner, "k", "attempt-A", now - 2 * BUDGET, now)
+    return runner
+
+
+async def _ticks(n=50):
+    for _ in range(n):
+        await asyncio.sleep(0)
+
+
+def test_outstanding_handoff_read_is_not_bypassed_by_stale_holder(vt, monkeypatch):
+    """Settings arrive while the read that will see B is still outstanding."""
+    runner = _a_spent(vt)
+    settings = _gated_settings(monkeypatch)
+    read2 = asyncio.Event()
+
+    async def scenario():
+        hold = asyncio.create_task(hold_mod.hold_for_inflight_compression(runner, "k", 1))
+        runner.before_read[2] = read2.wait
+        await runner.started(2).wait()  # read 1 saw A; read 2 is outstanding
+        runner._lock["holder"] = "attempt-B"
+        settings.set()
+        await _ticks()
+        assert not hold.done(), "hold proceeded on stale A while the handoff read was outstanding"
+        read2.set()  # read 2 returns B: a new attempt, a full budget
+        await runner.started(3).wait()
+        assert not hold.done()
+        runner._lock["holder"] = None
+        return await hold
+
+    assert vt.run(scenario()) is True
+
+
+def test_settings_arriving_after_an_observation_require_a_fresh_read(vt, monkeypatch):
+    """Settings arrive between reads, after A was seen and then handed off to B."""
+    runner = _a_spent(vt)
+    settings = _gated_settings(monkeypatch)
+
+    async def scenario():
+        hold = asyncio.create_task(hold_mod.hold_for_inflight_compression(runner, "k", 1))
+        await runner.started(1).wait()
+        await _ticks()  # read 1 returned A; the hold waits on settings
+        assert runner.reads == 1
+        runner._lock["holder"] = "attempt-B"
+        settings.set()
+        await _ticks()
+        assert runner.reads == 2, "hold decided on A's observation without re-reading"
+        assert not hold.done(), "hold bypassed B after the fresh read"
+        runner._lock["holder"] = None
+        return await hold
+
+    assert vt.run(scenario()) is True
+
+
+def test_carry_over_still_proceeds_without_handoff(vt, monkeypatch):
+    """Control: with no handoff, the spent attempt releases the turn on the fresh read, at once."""
+    runner = _a_spent(vt)
+    settings = _gated_settings(monkeypatch)
+
+    async def scenario():
+        hold = asyncio.create_task(hold_mod.hold_for_inflight_compression(runner, "k", 1))
+        await runner.started(1).wait()
+        t0 = vt.clock.now
+        settings.set()
+        assert await hold is True
+        return vt.clock.now - t0
+
+    assert vt.run(scenario()) == 0.0
+    assert runner.reads == 2 and runner._lock["holder"] == "attempt-A"
 
 
 class _SessionStore:
@@ -299,102 +467,70 @@ class _StalledCoordination:
         return self._real.get_compression_lock_holder(**kw)
 
 
-class _StoreView:
-    def __init__(self, store, coordination):
-        self._store = store
-        self.coordination = coordination
-
-    def __getattr__(self, name):
-        return getattr(self._store, name)
-
-
-@pytest.mark.asyncio
-async def test_real_lock_delayed_summarizer_waits_once_per_attempt(tmp_path):
+def _real_lock(tmp_path, sid, stalled=False):
     from agent.conversation_compression import _compression_lock_holder
     from tests.fixtures.storage_seed import seed_session
     from tests.gateway.fixtures.storage_handles import storage_handle
 
     store = storage_handle(tmp_path)
-    sid = "sess-per-attempt"
     seed_session(store, sid, "telegram")
-    runner = _RealProbeRunner(store, _SessionStore("k", sid))
-    holder = _compression_lock_holder(object())
+    view = store
+    if stalled:
+        view = SimpleNamespace(coordination=_StalledCoordination(store.coordination))
+    runner = _RealProbeRunner(view, _SessionStore("k", sid))
+    return store, runner, lambda: _compression_lock_holder(object())
+
+
+def test_real_lock_delayed_summarizer_waits_once_per_attempt(vt, tmp_path):
+    sid = "sess-per-attempt"
+    store, runner, new_holder = _real_lock(tmp_path, sid)
+    holder = new_holder()
     assert store.coordination.try_acquire_compression_lock(session_id=sid, holder=holder, ttl_seconds=60)
-    release = threading.Event()
-
-    def delayed_summarizer():  # holds the real lock until the test lets its "summary" finish
-        release.wait(10)
-        store.coordination.release_compression_lock(session_id=sid, holder=holder)
-
-    worker = threading.Thread(target=delayed_summarizer)
-    worker.start()
     try:
-        waits = [(await _timed_hold(runner))[1] for _ in range(3)]
-        assert waits[0] >= BUDGET * 0.9
-        assert waits[1] < BUDGET * 0.5 and waits[2] < BUDGET * 0.5, waits
+        waits = [_hold(vt, runner)[1] for _ in range(3)]
+        assert waits == [pytest.approx(BUDGET), 0.0, 0.0]
         assert runner._compression_hold_spent["k"].holder == holder
     finally:
-        release.set()
-        worker.join(10)
-    ok, w = await _timed_hold(runner)  # lock released: clear at once, ledger dropped
-    assert ok and w < BUDGET * 0.5 and "k" not in runner._compression_hold_spent
-    holder2 = _compression_lock_holder(object())
+        store.coordination.release_compression_lock(session_id=sid, holder=holder)
+    ok, w = _hold(vt, runner)  # lock released: clear at once, ledger dropped
+    assert ok and w == 0.0 and "k" not in runner._compression_hold_spent
+    holder2 = new_holder()
     assert holder2 != holder
     assert store.coordination.try_acquire_compression_lock(session_id=sid, holder=holder2, ttl_seconds=60)
     try:
-        _, w = await _timed_hold(runner)  # a new attempt: full budget again
-        assert w >= BUDGET * 0.9
+        _, w = _hold(vt, runner)  # a new attempt: full budget again
+        assert w == pytest.approx(BUDGET)
     finally:
         store.coordination.release_compression_lock(session_id=sid, holder=holder2)
 
 
-@pytest.mark.asyncio
-async def test_real_lock_delayed_first_read_across_handoff(tmp_path):
+def test_real_lock_delayed_first_read_across_handoff(vt, tmp_path):
     """Real state.db lock: A hands off to B while the first holder read stalls in the probe thread."""
-    from agent.conversation_compression import _compression_lock_holder
-    from tests.fixtures.storage_seed import seed_session
-    from tests.gateway.fixtures.storage_handles import storage_handle
-
-    store = storage_handle(tmp_path)
     sid = "sess-handoff"
-    seed_session(store, sid, "telegram")
-    coordination = _StalledCoordination(store.coordination)
-    runner = _RealProbeRunner(_StoreView(store, coordination), _SessionStore("k", sid))
-    holder_a, holder_b = _compression_lock_holder(object()), _compression_lock_holder(object())
+    store, runner, new_holder = _real_lock(tmp_path, sid, stalled=True)
+    holder_a, holder_b = new_holder(), new_holder()
     assert store.coordination.try_acquire_compression_lock(session_id=sid, holder=holder_a, ttl_seconds=60)
     acquired_b = []
 
     def handoff_during_read():
-        time.sleep(BUDGET * 0.3)  # health: allow HX013 -- the unobserved interval under A is the behaviour under test
+        vt.clock.now += BUDGET * 0.3  # A holds, unobserved
         store.coordination.release_compression_lock(session_id=sid, holder=holder_a)
         acquired_b.append(
             store.coordination.try_acquire_compression_lock(session_id=sid, holder=holder_b, ttl_seconds=60))
-        time.sleep(BUDGET * 0.2)  # health: allow HX013 -- B holds unobserved before the stalled read returns
+        vt.clock.now += BUDGET * 0.2  # B holds, unobserved, before the stalled read returns
 
-    coordination.stall = handoff_during_read
+    runner.persistence.coordination.stall = handoff_during_read
     try:
-        _, w1 = await _timed_hold(runner)
-        assert acquired_b == [True] and w1 >= BUDGET * 0.9
-        _, w2 = await _timed_hold(runner)
+        _, w1 = _hold(vt, runner)
+        assert acquired_b == [True] and w1 == pytest.approx(BUDGET)
+        _, w2 = _hold(vt, runner)
         assert w2 >= BUDGET * 0.25, (w1, w2)  # no turn had waited a budget behind B before this one
         assert runner._compression_hold_spent["k"].holder == holder_b
-        _, w3 = await _timed_hold(runner)
-        assert w3 < BUDGET * 0.5, w3
+        _, w3 = _hold(vt, runner)
+        assert w3 == 0.0
         assert store.coordination.get_compression_lock_holder(session_id=sid) == holder_b
     finally:
         store.coordination.release_compression_lock(session_id=sid, holder=holder_b)
-
-
-@pytest.mark.asyncio
-async def test_ledger_is_capped():
-    runner = _Runner({"holder": None})
-    now = time.monotonic()
-    cap = hold_mod._SPENT_LEDGER_MAX
-    for i in range(cap + 5):
-        hold_mod.note_turn_hold_observed(runner, f"s{i}", f"h{i}", now - 1, now)
-    ledger = runner._compression_hold_spent
-    assert len(ledger) == cap
-    assert "s0" not in ledger and f"s{cap + 4}" in ledger  # oldest evicted first
 
 
 def test_real_compress_context_stamps_lock_acquisition_with_its_holder(tmp_path):

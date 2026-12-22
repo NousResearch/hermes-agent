@@ -50,6 +50,9 @@ def _make_agent():
     agent.provider = "test-provider"
     agent.model = "test-model"
     agent._no_list_tool_content_models = set()
+    agent._image_rejecting_models = set()
+    agent._vprint = lambda *a, **kw: None
+    agent.log_prefix = ""
     return agent
 
 
@@ -157,3 +160,64 @@ def test_downgraded_tool_image_redelivers_identical_capture(capture, monkeypatch
     else:
         assert content == result["text_summary"]
     assert _is_multimodal(capture())
+
+
+def _tool_row(result):
+    return {"role": "tool", "name": "computer_use", "tool_call_id": "capture", "content": result["content"]}
+
+
+def _recover(agent, api_messages, error):
+    from agent.turn_recovery import recover_before_classification
+
+    class Rejected(Exception):
+        status_code = 400
+
+    retry, _ = recover_before_classification(
+        agent, Rejected(error), messages=[], api_messages=api_messages, api_kwargs={}, active_system_prompt="")
+    assert retry is True
+
+
+def _strip_for_rejecting_model(agent, api_messages):
+    from agent.message_sanitization import strip_images_for_rejecting_model
+
+    assert strip_images_for_rejecting_model(agent, api_messages) is True
+
+
+def _strip_after_rejection(agent, api_messages):
+    _recover(agent, api_messages, "this model does not support images")
+    _strip_for_rejecting_model(agent, api_messages)
+
+
+def _strip_with_cached_rejection(agent, api_messages):
+    agent._image_rejecting_models.add((agent.provider, agent.model))
+    _strip_for_rejecting_model(agent, api_messages)
+
+
+def _strip_corrupt(agent, api_messages):
+    _recover(agent, api_messages, "failed to decode image")
+
+
+_REQUEST_STRIPS = [_strip_after_rejection, _strip_with_cached_rejection, _strip_corrupt]
+
+
+@pytest.mark.parametrize("strip", _REQUEST_STRIPS)
+def test_request_strip_redelivers_identical_capture(capture, strip):
+    result = capture()
+    assert _is_multimodal(result)
+    messages = [_tool_row(result)]
+
+    strip(_make_agent(), messages)
+
+    assert "image_url" not in str(messages)
+    assert _is_multimodal(capture())
+
+
+@pytest.mark.parametrize("strip", _REQUEST_STRIPS)
+def test_stripping_a_user_image_keeps_the_delivered_capture(capture, strip):
+    """An aux-described screen was delivered as text; dropping an old attachment must not buy a second description."""
+    assert _is_multimodal(capture())
+
+    strip(_make_agent(), [{"role": "user", "content": [
+        {"type": "text", "text": "look"}, {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA=="}}]}])
+
+    assert json.loads(capture())["screen_unchanged"] is True

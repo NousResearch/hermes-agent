@@ -159,6 +159,20 @@ Every agent (profile) signed in to your Nous account shares its connected apps. 
 
 An agent with an app turned off does not find its tools in search, and a call to one is refused before it reaches the gateway. This is a setting for your own agents, not a security boundary. An agent can undo it without running any code: it can edit its own `config.yaml` with the file tools, run `hermes connectors enable` from a terminal, or act through another agent (`hermes -p <other> chat`, or a cron job or board task in another profile). An agent that can run code can also call the gateway with your sign-in token directly, as it could any Portal route. Do not rely on it to keep, say, work mail away from an agent you do not trust.
 
+## Limit which accounts can connect
+
+An organization can accept only accounts from its own email domains. List them in `config.yaml`:
+
+```yaml
+tools:
+  connectors:
+    allowed_account_domains: [example.com]
+```
+
+With a list set, a new connection or a reconnect is refused unless the provider verified that the account's email belongs to a listed domain. The account's name (alias) and label are never trusted: an account named `work@example.com` whose verified domain is `gmail.com` is refused. If your Nous Portal does not report a verified domain for an account, that account is refused too, because Hermes cannot tell where it belongs.
+
+Accounts connected before the list was set are not deleted. `hermes connectors accounts` and the Desktop account list mark each one `domain allowed`, `needs review: <domain> not allowed` or `needs review: no verified domain`, so you can decide whether to disconnect it (`hermes connectors disconnect <app> <name>`). The check runs on this machine when an account connects; it does not stop calls made with an account that was already connected.
+
 ---
 
 ## Configuration reference

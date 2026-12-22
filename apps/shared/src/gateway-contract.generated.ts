@@ -1405,6 +1405,8 @@ export interface ConnectorAccountRow {
   disabled?: boolean
   created_at: string
   updated_at: string
+  verified_email_domain?: string | null
+  domain_review?: 'allowed' | 'refused' | 'unverified' | null
 }
 export type ConnectorAccountStatus = 'pending' | 'active' | 'failed' | 'expired' | 'revoked' | 'inactive'
 export interface ConnectorAccountsRemoveParams {

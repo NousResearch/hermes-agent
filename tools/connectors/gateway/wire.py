@@ -409,6 +409,9 @@ class ConnectorAccount(_Wire):
     status_reason: Optional[str] = Field(default=None, alias="statusReason")
     label: str = Field(min_length=1)
     alias: Optional[str] = None
+    # The email domain the provider verified at sign-in; absent when the gateway does not report one.
+    # Unlike label and alias, it is the only field a domain policy may trust.
+    verified_email_domain: Optional[str] = Field(default=None, alias="verifiedEmailDomain")
     # The newest active account for this connector: the one the vendor executes with.
     active: bool
     # Retired by a reconnect that replaced it; kept, never selectable.

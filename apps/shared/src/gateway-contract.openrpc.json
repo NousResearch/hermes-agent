@@ -16539,6 +16539,35 @@
           "updated_at": {
             "title": "Updated At",
             "type": "string"
+          },
+          "verified_email_domain": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Verified Email Domain"
+          },
+          "domain_review": {
+            "anyOf": [
+              {
+                "enum": [
+                  "allowed",
+                  "refused",
+                  "unverified"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Domain Review"
           }
         },
         "required": [

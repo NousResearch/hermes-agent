@@ -202,6 +202,11 @@ class ConnectorAccountRow(Result):
     disabled: bool = False
     created_at: str
     updated_at: str
+    # The provider-verified email domain, when the gateway reports one.
+    verified_email_domain: str | None = None
+    # Under tools.connectors.allowed_account_domains: allowed, refused (domain not listed) or
+    # unverified (no verified domain). None when no domain policy is set. Never deleted for it.
+    domain_review: Literal["allowed", "refused", "unverified"] | None = None
 
 
 class ConnectorAccountsResult(Result):

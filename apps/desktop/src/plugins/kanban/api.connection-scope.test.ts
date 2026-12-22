@@ -14,7 +14,7 @@ vi.mock('@/store/gateway', async importOriginal => ({
   activeGatewayConnectionId: () => routed.id
 }))
 
-const { $boardSlug, bindApi, boardsKey, useKanbanScope } = await import('./api')
+const { $boardSlug, bindApi, boardsKey, fetchWorkerMinutes, useKanbanScope } = await import('./api')
 const { setConnection } = await import('@/store/session')
 const { queryClient } = await import('@/lib/query-client')
 
@@ -27,6 +27,33 @@ afterEach(() => {
 })
 
 describe('kanban connection scope', () => {
+  it.each(['board', 'connection'])('does not continue a batch of runs on a different %s', async target => {
+    const calls: string[] = []
+    const dispose = bindApi(
+      async path => {
+        if (path.startsWith('/worker-minutes')) {
+          calls.push(path)
+        }
+        return {} as never
+      },
+      noopStorage,
+      vi.fn(() => vi.fn())
+    )
+    try {
+      const request = fetchWorkerMinutes(Array.from({ length: 65 }, (_, i) => i + 1))
+      if (target === 'board') {
+        $boardSlug.set('another')
+      } else {
+        routed.id = 'spark'
+      }
+      await request
+      expect(calls).toHaveLength(1)
+    } finally {
+      dispose()
+      $boardSlug.set('')
+    }
+  })
+
   it('render-time keys follow the active connection', () => {
     const { result } = renderHook(() => useKanbanScope())
 

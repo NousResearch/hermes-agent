@@ -41,7 +41,8 @@ import type {
   KanbanTaskDetail,
   OrchestrationSettings,
   TaskEstimate,
-  WorkerLog
+  WorkerLog,
+  WorkerMinute
 } from './types'
 
 type Rest = <T>(path: string, opts?: PluginRestOptions) => Promise<T>
@@ -421,6 +422,9 @@ export const boardKey = (scope: string, slug: string, archived: boolean) =>
   [...boardKeyPrefix(scope), slug, archived] as const
 export const taskKey = (scope: string, slug: string, id: string) => ['kanban', 'task', scope, slug, id] as const
 export const logKey = (scope: string, slug: string, id: string) => ['kanban', 'log', scope, slug, id] as const
+export type ProgressView = 'board' | 'finished' | 'running'
+export const minutesKey = (scope: string, slug: string, runs: number[], view: ProgressView) =>
+  ['kanban', 'minutes', scope, slug, runs, view] as const
 export const boardsKey = (scope: string) => ['kanban', 'boards', scope] as const
 export const profilesKey = (scope: string) => ['kanban', 'profiles', scope] as const
 export const projectsKey = (scope: string) => ['kanban', 'projects', scope] as const
@@ -440,6 +444,28 @@ export const fetchTask = async (id: string) => {
 
 /** Worker stdout/stderr tail (last 16 KiB — plenty for the drawer). */
 export const fetchLog = (id: string) => call<WorkerLog>(withBoard(`/tasks/${id}/log`, { tail: '16384' }))
+
+/** One request per visible batch, including when Running is grouped by profile. */
+export async function fetchWorkerMinutes(runs: number[], view: ProgressView = 'board') {
+  const result: Record<number, WorkerMinute[]> = {}
+  const scope = routedScope()
+  const slug = $boardSlug.get()
+
+  for (let start = 0; start < runs.length; start += 64) {
+    // Both the REST route and the selected board can change across the await.
+    if (routedScope() !== scope || $boardSlug.get() !== slug) {
+      break
+    }
+
+    const params: Record<string, string> = { runs: runs.slice(start, start + 64).join(',') }
+    if (view !== 'board') {
+      params.detail = 'true'
+    }
+    Object.assign(result, await call<Record<number, WorkerMinute[]>>(withBoard('/worker-minutes', params)))
+  }
+
+  return result
+}
 
 export const fetchBoards = () => call<BoardsResponse>('/boards')
 

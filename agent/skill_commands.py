@@ -66,10 +66,6 @@ _profile_skill_commands_by_key: dict[
     tuple[Optional[str], str], tuple[tuple, dict[str, Optional[tuple[dict, str, str]]]]
 ] = {}
 _publish_lock = threading.Lock()
-# ``\w`` keeps Unicode letters (CJK, Cyrillic) so a ``name: 小说拆条`` skill registers ``/小说拆条``
-# instead of slugging to "" and being dropped (#12351); Telegram's ``[a-z0-9_]`` menu limit is
-# applied by hermes_cli/commands_platforms.py, not here.
-# Regex for stripping invalid chars from slash-command slugs moved to agent/skill_utils.py.
 
 
 # SQL LIKE pattern for listing queries that recognize scaffolding before the row

@@ -190,8 +190,8 @@ def _build_adapter_secret_env() -> frozenset:
     secret-named keys the gateway env-override table reads (FEISHU_ENCRYPT_KEY, ...).
     Declared names only: a user's own ``SLACK_USER_TOKEN`` or ``LOCAL_LLM_API_KEY`` is not Hermes's.
     A profile's user-installed platform plugins are per home: :func:`_home_adapter_secret_env`.
-    Nothing here fails soft: an unreadable bundled manifest or env table fails the import rather
-    than dropping its secrets from the policy."""
+    Nothing here fails soft: an unreadable bundled manifest or env table fails at the first scrub
+    rather than dropping its secrets from the policy."""
     from hermes_cli.config import (
         CORE_DECLARED_ENV_NAMES, OPTIONAL_ENV_VARS, platform_manifest_secret_envs)
     from hermes_cli.profile_channels import config_env_table_keys

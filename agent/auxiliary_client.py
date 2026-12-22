@@ -5040,13 +5040,12 @@ def _resolve_api_key_branch(req: _ResolveRequest, pconfig: Any, resolve_creds: C
     if req.explicit_base_url and provider != "actual":
         base_url = _to_openai_base_url(req.explicit_base_url.strip().rstrip("/"))
     final_model = _normalize_resolved_model(req.model or _get_aux_model_for_provider(provider), provider)
-    # Re-derive the OpenCode transport before building the client, unless
-    # the caller pinned an explicit_base_url override.
-    if not req.explicit_base_url:
-        from agent.opencode_affinity import opencode_transport
-        _oc_mode, _oc_base = opencode_transport(provider, final_model, base_url)
-        if _oc_mode:
-            req, base_url, raw_base_url = req._replace(api_mode=_oc_mode), _oc_base, _oc_base
+    # Re-derive the OpenCode transport before building the client, matching
+    # the main runtime and _wrap_transport for explicit base URLs too.
+    from agent.opencode_affinity import opencode_transport
+    _oc_mode, _oc_base = opencode_transport(provider, final_model, base_url)
+    if _oc_mode:
+        req, base_url, raw_base_url = req._replace(api_mode=_oc_mode), _oc_base, _oc_base
     # Consulted before the built-in OpenAI ladder so a registered native transport wins (#112384).
     profile_client = _api_key_profile_supplied_client(provider, api_key=api_key, base_url=base_url)
     if profile_client is not None:

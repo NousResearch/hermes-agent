@@ -71,19 +71,27 @@ def test_named_custom_opencode_family_entry_with_declared_api_mode_is_honoured()
     assert str(client.base_url).rstrip("/") == "https://opencode.ai/zen/go/v1"
 
 
-def test_explicit_base_url_opencode_go_glm5_preserves_user_url(monkeypatch):
-    """opencode-go glm-5 with explicit_base_url https://opencode.ai/zen/v1 returns OpenAI with same URL.
-
-    When a user explicitly provides a base_url, the opencode_transport normalization
-    should NOT be applied — the URL should be preserved exactly as-is.
-    """
+def test_explicit_base_url_opencode_go_glm5_heals_family_path(monkeypatch):
+    """An explicit Zen URL on opencode-go heals to the Go relay, like the main runtime."""
     monkeypatch.setenv("OPENCODE_GO_BASE_URL", "https://opencode.ai/inference/go")
     client, resolved = aux.resolve_provider_client(
         "opencode-go", model="glm-5", explicit_base_url="https://opencode.ai/zen/v1"
     )
     assert resolved == "glm-5"
     assert type(client) is OpenAI
-    assert str(client.base_url).rstrip("/") == "https://opencode.ai/zen/v1"
+    assert str(client.base_url).rstrip("/") == "https://opencode.ai/zen/go/v1"
+
+
+@pytest.mark.parametrize("model, expected_cls", [("glm-5", OpenAI), ("gpt-5.6-luna", aux.CodexAuxiliaryClient)])
+def test_explicit_opencode_root_base_url_heals_for_openai_wires(model, expected_cls):
+    """A per-task/fallback OpenCode root gets /v1 before client construction (#174401 review)."""
+    client, resolved = aux.resolve_provider_client(
+        "opencode-go", model=model, explicit_base_url="https://opencode.ai/inference/go"
+    )
+    assert resolved == model
+    assert type(client) is expected_cls
+    real = client._real_client if expected_cls is aux.CodexAuxiliaryClient else client
+    assert str(real.base_url).rstrip("/") == "https://opencode.ai/inference/go/v1"
 
 
 @pytest.mark.parametrize(

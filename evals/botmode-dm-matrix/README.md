@@ -1,5 +1,9 @@
 # Bot Mode native delivery matrix
 
+> The harness this probe runs on (`apps/desktop/e2e/fixtures.ts`, `e2e/test.ts` and the root
+> `apps/desktop/playwright.config.ts`) was removed with the legacy Desktop browser suite. Run it
+> from a checkout that still has those files.
+
 Production Electron/preload/backend/tool execution; loopback scripted inference only.
 Scratch HOME, HERMES_HOME, Python facade and CLI shims; no user profiles or credentials.
 Run from the repository root after installing the pnpm workspace dependencies and building Desktop:

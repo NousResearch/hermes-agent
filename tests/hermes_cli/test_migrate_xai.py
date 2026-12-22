@@ -116,6 +116,9 @@ class TestApplyReplacement:
          "model.default reads ${XAI_MAIN} (= grok-3): set XAI_MAIN=grok-4.3"),
         ("model:\n  default: grok-3\nagent:\n", {}, {"default": "grok-4.3"},
          "model:\n  default: grok-3\nagent:\n".replace("grok-3", "grok-4.3"), None),  # empty agent:
+        ("model:\n  default:\n    provider: xai\n    model: grok-3\n", {},  # nested default mapping
+         {"provider": "xai", "default": "grok-4.3"},
+         "model:\n  default:\n    provider: xai\n    model: grok-4.3\n", None),
     ])
     def test_main_model_shapes_migrate_where_they_live(self, monkeypatch, raw, env, model_after, raw_after, note):
         """The main model, read through load_config like doctor/startup/migrate, is rewritten at its

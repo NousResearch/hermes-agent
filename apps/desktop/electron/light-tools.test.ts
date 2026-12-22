@@ -156,6 +156,7 @@ it('unpacks the package this build carries when something needs it, without down
   expect(await light.act('state')).toMatchObject({ installed: [], status: 'failed' })
 
   writeFileSync(shipped, packed)
+  changed.mockClear()
   const both = Promise.all([light.unpackBundled(), light.unpackBundled()])
   let state = await light.act('state')
   while (state.status === 'failed') {
@@ -163,6 +164,7 @@ it('unpacks the package this build carries when something needs it, without down
   }
   expect(state).toMatchObject({ megabytes: 0, status: 'installing', tools: ['git'] })
   expect(await both).toEqual([true, true])
+  expect(changed).toHaveBeenCalledOnce()
   expect(readFileSync(path.join(root, 'git-2.0.0', 'bin', 'bash.exe'), 'utf8')).toBe('bash')
   expect(await light.act('state')).toMatchObject({ installed: ['git'], status: 'missing', tools: ['cua-driver'] })
   expect(request).not.toHaveBeenCalled()

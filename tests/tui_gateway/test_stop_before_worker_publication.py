@@ -99,6 +99,86 @@ def test_stop_between_admission_and_publication_wins(monkeypatch):
         server._sessions.pop(sid, None)
 
 
+def test_publication_is_the_point_of_no_return(monkeypatch):
+    """Contract pin (YANS311, #173533): once ``_publish_submit_worker`` returns True the handle is
+    published under ``history_lock`` and that turn is past its point of no return. A legacy-lane
+    Stop that then observes the handle's thread as not-yet-alive (published, ``start()`` not called
+    yet) releases the admission, but the published worker keeps its own ``turn_token``: it must
+    exit at the cancel/ownership gate after the build wait — never reaching the prompt runner,
+    never writing over the successor. The successor is admitted cleanly and is the only runner."""
+    sid = "stop-after-publication"
+    session = _stop_session(sid)
+    _patch_submit_path(monkeypatch)
+    published, allow_start, wait_entered, wait_release = (
+        threading.Event(), threading.Event(), threading.Event(), threading.Event())
+    runners: list[str] = []
+    wait_calls: list[str] = []
+
+    def fake_wait_agent_for_prompt(sess, rid, sid_, *, turn_token=None):
+        wait_calls.append(sid_)
+        if len(wait_calls) == 1:  # first submit's worker: hold it inside the agent-build wait
+            wait_entered.set()
+            assert wait_release.wait(10)
+        return None
+
+    real_publish = server._publish_submit_worker
+    phase = {"first": True}
+    worker_thread: dict[str, threading.Thread] = {}
+
+    def publish_then_stop(sess, run_thread, turn_token):
+        owns = real_publish(sess, run_thread, turn_token)
+        if owns and phase["first"]:
+            phase["first"] = False
+            worker_thread["first"] = run_thread
+            published.set()  # handle published, run_thread.start() not called yet
+            assert allow_start.wait(10)
+        return owns
+
+    def fake_run_prompt(rid, sid_, sess, text, **kwargs):
+        runners.append(text)
+
+    monkeypatch.setattr(server, "_wait_agent_for_prompt", fake_wait_agent_for_prompt)
+    monkeypatch.setattr(server, "_publish_submit_worker", publish_then_stop)
+    monkeypatch.setattr(server, "_run_prompt_submit", fake_run_prompt)
+    try:
+        reply = {}
+        submit_first = threading.Thread(
+            target=lambda: reply.setdefault(
+                "first", server._methods["prompt.submit"]("r1", {"session_id": sid, "text": "first"})),
+            daemon=True)
+        submit_first.start()
+        assert published.wait(10)
+
+        # Legacy-lane Stop observes session["_run_thread"] as not alive and releases the admission.
+        interrupt = server._methods["session.interrupt"](2, {"session_id": sid})
+        assert interrupt["result"]["status"] == "interrupted"
+        assert session["running"] is False
+        allow_start.set()  # the submit now calls run_thread.start() on the published handle
+
+        submit_first.join(10)
+        # The published turn already answered streaming — publication is the point of no return.
+        assert reply["first"]["result"]["status"] == "streaming"
+        assert wait_entered.wait(10)  # its worker did enter the build wait
+        wait_release.set()  # ...and then exits at the cancel/ownership gate
+        worker_thread["first"].join(10)  # stale worker fully unwound before the successor runs
+        assert not worker_thread["first"].is_alive()
+
+        # The successor is admitted while the stale worker unwinds.
+        second = server._methods["prompt.submit"]("r2", {"session_id": sid, "text": "second"})
+        assert second["result"]["status"] == "streaming"
+        for _ in range(200):
+            if runners:
+                break
+            time.sleep(0.01)
+        assert runners == ["second"]  # B alone reached the prompt runner
+        assert session["running"] is True
+        assert session["inflight_turn"]["user"] == "second"
+    finally:
+        wait_release.set()
+        allow_start.set()
+        server._sessions.pop(sid, None)
+
+
 def test_superseded_worker_never_writes_over_the_successor(monkeypatch):
     successor_turn = {"assistant": "", "user": "second", "streaming": True, "started_at": 1.0, "updated_at": 1.0}
     session = {

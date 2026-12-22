@@ -6,16 +6,24 @@ import pytest
 
 from agent.context_compressor import _PRUNE_MIN_CHARS, _summarize_tool_result
 from agent.file_safety import get_write_denied_error
+from terminal_backends.local import LocalEnvironment
+from tools.builtin.files.operations import ShellFileOperations
+from tools.builtin.files.v4a import OperationType, PatchOperation, apply_v4a_operations
 from tools.registry import tool_error
 
 
-@pytest.mark.parametrize("tool", ["write_file", "patch"])
+@pytest.mark.parametrize(("tool", "verb"), [
+    ("write_file", "Write"),
+    ("patch", "Write"),
+    ("patch", "Delete"),
+    ("patch", "Move"),
+])
 @pytest.mark.parametrize("wrapped", [False, True])
-def test_safe_root_refusal_survives_pruning(tmp_path, monkeypatch, tool, wrapped):
+def test_safe_root_refusal_survives_pruning(tmp_path, monkeypatch, tool, verb, wrapped):
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     monkeypatch.setenv("HERMES_WRITE_SAFE_ROOT", str(workspace))
-    denied = get_write_denied_error(str(tmp_path / "outside.txt"))
+    denied = get_write_denied_error(str(tmp_path / "outside.txt"), verb=verb, entry=verb != "Write")
     assert denied and "HERMES_WRITE_SAFE_ROOT" in denied
 
     args = json.dumps({"path": "outside.txt"})
@@ -25,6 +33,28 @@ def test_safe_root_refusal_survives_pruning(tmp_path, monkeypatch, tool, wrapped
     assert len(summary) < _PRUNE_MIN_CHARS
 
 
-def test_quoted_refusal_in_tool_output_is_not_a_guard():
-    summary = _summarize_tool_result("read_file", '{"path": "log"}', "Write denied: example")
+@pytest.mark.parametrize("operation", [OperationType.DELETE, OperationType.MOVE])
+def test_patch_validation_refusal_survives_pruning(tmp_path, monkeypatch, operation):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    monkeypatch.setenv("HERMES_WRITE_SAFE_ROOT", str(workspace))
+    ops = ShellFileOperations(LocalEnvironment(cwd=str(workspace)), cwd=str(workspace))
+    destination = str(workspace / "new.txt") if operation is OperationType.MOVE else None
+    change = PatchOperation(operation, str(tmp_path / "outside.txt"), destination)
+    result = apply_v4a_operations([change], ops)
+    assert not result.success and "HERMES_WRITE_SAFE_ROOT" in (result.error or "")
+
+    summary = _summarize_tool_result("patch", "{}", json.dumps(result.to_dict()))
+    assert summary == "[patch] BLOCKED, not run"
+
+
+@pytest.mark.parametrize("verb", ["Write", "Delete", "Move"])
+def test_quoted_refusal_in_tool_output_is_not_a_guard(verb):
+    summary = _summarize_tool_result("read_file", '{"path": "log"}', f"{verb} denied: example")
     assert "BLOCKED" not in summary
+
+
+def test_partial_patch_failure_is_not_a_refusal():
+    result = tool_error("Failed to move old.txt: Move denied: new.txt")
+    summary = _summarize_tool_result("patch", "{}", result)
+    assert "FAILED" in summary and "BLOCKED" not in summary

@@ -36,7 +36,8 @@ from agent.context_compressor_refill import RAPID_REFILL_REASON, RefillWatch
 from agent.context_compressor_prellm import PreLlmSkipMixin
 from agent.context_compressor_window import CompactionWindowMixin, summary_tail_offset, summary_view
 from agent.context_compressor_prune import (
-    ProactivePruneMixin, delegate_stub, fallback_tool_action, search_stub, stub_arguments, terminal_stub, tool_output_text,
+    ProactivePruneMixin, delegate_stub, fallback_tool_action, is_file_guard_refusal, search_stub,
+    stub_arguments, terminal_stub, tool_output_text,
 )
 from agent.context_compressor_summary import SummaryDispatchMixin
 from agent.context_compressor_sampling import SummaryInputSamplingMixin
@@ -1783,14 +1784,12 @@ def _summarize_refused_tool_result(tool_name: str, args: dict, content: str) -> 
     payload = _json_dict(content)
     status = payload.get("status")
     error = payload.get("error") if isinstance(payload.get("error"), str) else ""
-    prefixes = ("BLOCKED", "Write denied:") if tool_name in {"write_file", "patch"} else ("BLOCKED",)
-    if not error and content.lstrip().startswith(prefixes):
-        error = content.strip()
+    reason = (error or content).lstrip()
     if status == "pending_approval":
         outcome = "awaiting the user's approval, not run"
-    elif error and (status == "blocked" or error.lstrip().startswith(prefixes)):
+    elif (error and status == "blocked") or reason.startswith("BLOCKED") or is_file_guard_refusal(tool_name, reason):
         outcome = "BLOCKED, not run"
-        if "NOT consented" in error:
+        if "NOT consented" in reason:
             outcome += "; the user did NOT consent, do not retry or reach the same outcome another way"
     else:
         return None

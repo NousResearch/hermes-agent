@@ -74,6 +74,21 @@ def excerpt_running_turn(rows: list[dict[str, Any]], engine: Any) -> None:
             break
 
 
+def is_file_guard_refusal(tool_name: str, reason: str) -> bool:
+    """Recognize file guards only where a mutation tool reports a refusal."""
+    if tool_name == "write_file":
+        return reason.startswith("Write denied:")
+    if tool_name != "patch":
+        return False
+    prefixes = ("Write denied:", "Delete denied:", "Move denied:")
+    if reason.startswith(prefixes):
+        return True
+    # V4A preflight rejects the whole patch. An apply-time failure can leave partial changes.
+    if reason.startswith("Patch validation failed (no files were modified):\n"):
+        return any(item.startswith(prefixes) for item in reason.split("\n  • ")[1:])
+    return False
+
+
 def _search_fields(content: str) -> dict:
     # Project instructions are appended after dispatch, outside the result JSON.
     body = content.partition("\n\n[Subdirectory context discovered: ")[0]

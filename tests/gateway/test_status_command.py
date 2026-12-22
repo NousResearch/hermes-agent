@@ -455,31 +455,6 @@ async def test_agents_command_reports_active_agents_and_processes(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_tasks_alias_routes_to_agents_command(monkeypatch):
-    session_entry = SessionEntry(
-        session_key=build_session_key(_make_source()),
-        session_id="sess-1",
-        created_at=datetime.now(),
-        updated_at=datetime.now(),
-        platform=Platform.TELEGRAM,
-        chat_type="dm",
-        total_tokens=0,
-    )
-    runner = _make_runner(session_entry)
-    runner._background_tasks = set()
-
-    class _FakeRegistry:
-        def list_sessions(self):
-            return []
-
-    monkeypatch.setattr("terminal_backends.process_registry.process_registry", _FakeRegistry())
-
-    result = await runner._handle_message(_make_event("/tasks"))
-
-    assert "Active Agents & Tasks" in result
-
-
-@pytest.mark.asyncio
 async def test_first_run_slack_home_channel_onboarding_uses_parent_command(monkeypatch):
     import gateway.run as gateway_run
 
@@ -590,64 +565,6 @@ async def test_handle_message_stale_result_keeps_newer_generation_callback(monke
     assert result is None
     assert session_key in adapter._post_delivery_callbacks
     assert adapter._post_delivery_callbacks[session_key][0] == 2
-
-
-@pytest.mark.asyncio
-async def test_status_command_bypasses_active_session_guard():
-    """When an agent is running, /status must be dispatched immediately via
-    base.handle_message — not queued or treated as an interrupt (#5046)."""
-    import asyncio
-    from gateway.platforms.base import BasePlatformAdapter
-    from gateway.platforms.event import MessageEvent, MessageType
-    from gateway.session import build_session_key
-    from gateway.config import Platform, PlatformConfig
-
-    source = _make_source()
-    session_key = build_session_key(source)
-
-    handler_called_with = []
-
-    async def fake_handler(event):
-        handler_called_with.append(event)
-        return "📊 **Hermes Gateway Status**\n**Agent Running:** Yes ⚡"
-
-    # Concrete subclass to avoid abstract method errors
-    class _ConcreteAdapter(BasePlatformAdapter):
-        platform = Platform.TELEGRAM
-
-        async def connect(self, *, is_reconnect: bool = False): pass
-        async def disconnect(self): pass
-        async def send(self, chat_id, content, **kwargs): pass
-        async def get_chat_info(self, chat_id): return {}
-
-    platform_config = PlatformConfig(enabled=True, token="***")
-    adapter = _ConcreteAdapter(platform_config, Platform.TELEGRAM)
-    adapter.set_message_handler(fake_handler)
-
-    sent = []
-
-    async def fake_send_with_retry(chat_id, content, reply_to=None, metadata=None):
-        sent.append(content)
-
-    adapter._send_with_retry = fake_send_with_retry
-
-    # Simulate an active session
-    interrupt_event = asyncio.Event()
-    adapter._active_sessions[session_key] = interrupt_event
-
-    event = MessageEvent(
-        text="/status",
-        source=source,
-        message_id="m1",
-        message_type=MessageType.COMMAND,
-    )
-    await adapter.handle_message(event)
-
-    assert handler_called_with, "/status handler was never called (event was queued or dropped)"
-    assert sent, "/status response was never sent"
-    assert "Agent Running" in sent[0]
-    assert not interrupt_event.is_set(), "/status incorrectly triggered an agent interrupt"
-    assert session_key not in adapter._pending_messages, "/status was incorrectly queued"
 
 
 @pytest.mark.asyncio

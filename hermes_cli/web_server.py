@@ -396,6 +396,28 @@ def should_require_dashboard_auth(
 
 
 @app.middleware("http")
+async def _requested_profile_secrets(request: Request, call_next):
+    """Registered before the auth middlewares (runs after every auth gate): an authenticated
+    ``?profile=`` request waits off the loop for that profile's secret-source pull before its handler
+    binds the scope (#152902). Public unauthenticated routes and OPTIONS preflights are skipped."""
+    path = request.url.path
+    if (
+        request.method != "OPTIONS"
+        and path.startswith("/api/")
+        and path not in _PUBLIC_API_PATHS
+        and (profile := request.query_params.get("profile"))
+    ):
+        from hermes_cli.web_server_profiles import _PULLED_FOR_REQUEST, prepare_requested_profile_secrets
+        token = _PULLED_FOR_REQUEST.set(None)
+        try:
+            await prepare_requested_profile_secrets(profile)
+            return await call_next(request)
+        finally:
+            _PULLED_FOR_REQUEST.reset(token)
+    return await call_next(request)
+
+
+@app.middleware("http")
 async def host_header_middleware(request: Request, call_next):
     """Reject requests whose Host header doesn't match the bound interface (DNS rebinding, GHSA-ppp5-vxwm-4cf7)."""
     # app.state.bound_host is set by start_server() at listen time.
@@ -501,9 +523,6 @@ async def _token_auth_seam(request: Request, call_next):
     + ``token_authenticated`` so downstream gates skip enforcement. Non-token
     routes pass through untouched. ``/api/peer/`` is owned by the peer-pass check instead.
     """
-    if request.url.path == "/api/pool/claim":  # only a warm-pool slot's launch secret opens it; nothing else is tried
-        from hermes_cli.pool_claim import pool_claim_auth_middleware
-        return await pool_claim_auth_middleware(request, call_next)
     from hermes_cli.dashboard_auth.peer_pass import is_peer_path, peer_pass_middleware
     if is_peer_path(request.url.path):  # only a peer pass opens it; nothing else is tried
         return await peer_pass_middleware(request, call_next)
@@ -800,6 +819,7 @@ def _get_dashboard_plugins(force_rescan: bool = False) -> list:
 # templated siblings (e.g. /api/sessions/bulk-delete before /api/sessions/{id}).
 from hermes_cli.web_routers import (
     files as _files_routes,
+    report_export as _report_export_routes,
     git as _git_routes,
     linear as _linear_routes,
     local_models as _local_models_routes,
@@ -835,7 +855,6 @@ from hermes_cli.web_routers import (
     gateway_connections_reach as _gateway_connections_reach_routes,
     webapp_relay_proxy as _webapp_relay_proxy_routes,
     peer as _peer_routes,
-    pool_claim as _pool_claim_routes,
 )
 
 import hermes_cli.web_routers.desktop_plugins as _desktop_plugin_routes
@@ -844,6 +863,7 @@ from fastapi import Depends as _Depends
 from hermes_cli.web_server_surface import private_launch, route_on as _route_on
 
 app.include_router(_files_routes.router)
+app.include_router(_report_export_routes.router)
 # The Webapp's routes exist only on the surfaces whose policy names them (404 elsewhere).
 app.include_router(_upload_routes.router, dependencies=[_Depends(_route_on("browser_files"))])
 app.include_router(_desktop_plugin_routes.router, dependencies=[_Depends(_route_on("desktop_plugins"))])
@@ -884,7 +904,6 @@ app.include_router(_webapp_routes.router)
 # The saved-connections proxy checks its surface per request (WebSocket routes take no Request).
 app.include_router(_webapp_relay_proxy_routes.router)
 app.include_router(_peer_routes.router)
-app.include_router(_pool_claim_routes.router)
 app.include_router(_shared_metrics_routes.router)
 app.include_router(_delegation_routes.router)
 app.include_router(_webapp_access_routes.router, dependencies=[_Depends(_route_on("web_access"))])
@@ -1071,6 +1090,7 @@ def _configure_auth_gate(
     if app.state.auth_required:
         # No escape hatch serves a gated dashboard without a provider.
         from hermes_cli.dashboard_auth import list_providers
+        from hermes_cli.dashboard_auth.registry import list_provider_entries
         if not list_providers():
             gaps = _sign_in_plugin_load_gaps()
             message = _no_auth_provider_message(host)
@@ -1080,7 +1100,7 @@ def _configure_auth_gate(
         _log.info(
             "Dashboard binding to %s with auth gate enabled. Providers: %s",
             host,
-            ", ".join(p.name for p in list_providers()),
+            ", ".join(entry.name for entry in list_provider_entries()),
         )
         from hermes_cli.dashboard_auth.single_owner import multi_account_providers, multi_account_warning
         if multi_account := multi_account_providers():
@@ -1110,7 +1130,7 @@ def _build_uvicorn_server(host: str, port: int, *, ssh_isolated: bool = False, e
     # (#165247); an explicit null/0 turns it off for a local-only 0.0.0.0 bind
     # (#88617). Both rules live in web_server_keepalive, shared with
     # web_server_lifecycle.build_listener_server.
-    from hermes_cli.web_server_keepalive import listener_ws_ping, strike_keepalive_protocol
+    from hermes_cli.web_server_keepalive import listener_ws_ping, listener_ws_protocol
 
     _is_loopback = host in _LOOPBACK_HOST_VALUES
     try:
@@ -1147,9 +1167,10 @@ def _build_uvicorn_server(host: str, port: int, *, ssh_isolated: bool = False, e
         # spoofed X-Forwarded-* from arbitrary callers is never honoured.
         forwarded_allow_ips=_dashboard_forwarded_allow_ips(_dash_cfg),
         # Two-strike policy (web_server_keepalive): fails a non-ponging peer only after two
-        # consecutive missed cycles when that still detects inside the tunnel idle cap; "auto"
-        # otherwise (pings off; the SSH-tunnel 60/600 cycle already owns its budget).
-        ws=strike_keepalive_protocol((ping_interval, ping_timeout)),
+        # consecutive missed cycles when that still detects inside the tunnel idle cap; uvicorn's
+        # own transport otherwise (pings off; the SSH-tunnel 60/600 cycle already owns its
+        # budget). Either way the drain guard aborts a peer that stopped reading.
+        ws=listener_ws_protocol((ping_interval, ping_timeout)),
         ws_ping_interval=ping_interval,
         ws_ping_timeout=ping_timeout,
         # Per-frame zlib on the loop buys nothing for a local client (build_listener_server); a peer

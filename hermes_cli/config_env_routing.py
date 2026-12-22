@@ -56,6 +56,40 @@ def is_registered_env_name(name: str) -> bool:
     return name in OPTIONAL_ENV_VARS or name in _EXTRA_ENV_KEYS or is_setup_hidden_env(name)
 
 
+def is_env_owned_elsewhere(name: str, plugin_dir: Path | None) -> bool:
+    """True when core, or a platform or provider plugin outside ``plugin_dir``, reads ``name``. A platform
+    setting known only by its suffix (``TELEGRAM_REQUIRE_MENTION``) goes with its prefix's owner."""
+    import providers
+    from hermes_cli.auth import BUILTIN_PROVIDER_IDS, PROVIDER_REGISTRY
+    from hermes_cli.config import (
+        _EXTRA_ENV_KEYS, _platform_manifest_env_entries, _platform_manifest_paths, core_declared_env_names)
+    from hermes_cli.setup_hidden_env import is_setup_hidden_env
+    from pm.plugin_declarations import read_native_manifest
+
+    name = name.strip().upper()
+    own = plugin_dir.resolve() if plugin_dir else None
+    names = set(core_declared_env_names() | _EXTRA_ENV_KEYS)
+    for _dir, path, must_say_platform, _stat in _platform_manifest_paths():
+        if path is None or path.parent.resolve() == own:
+            continue
+        try:
+            manifest = read_native_manifest(path)
+        except ValueError:  # its adapter cannot load, so it reads nothing
+            continue
+        if not must_say_platform or manifest.get("kind") == "platform":
+            names.update(entry[0].upper() for entry in _platform_manifest_env_entries(manifest))
+    providers.list_providers()  # finish discovery, so the registries below are complete
+    layer = providers._home_layer()
+    others = [p for key, p in layer.registry.items()
+              if own is None or (pkg := layer.packages.get(layer.owner.get(key, ""))) is None
+              or not pkg.resolve().is_relative_to(own)]
+    names.update(var.upper() for p in (*providers._REGISTRY.values(), *others)
+                 for var in (*p.env_vars, *p.secret_env_vars))
+    names.update(var.upper() for key in BUILTIN_PROVIDER_IDS for var in dict.__getitem__(PROVIDER_REGISTRY, key).api_key_env_vars)
+    prefix = name.split("_", 1)[0] + "_"
+    return name in names or (is_setup_hidden_env(name) and any(other.startswith(prefix) for other in names))
+
+
 def is_env_setting_key(key: str) -> bool:
     """True for a bare (undotted) key ``hermes config`` stores in ``.env``: any ``UPPER_SNAKE`` name,
     plus registered names typed in any case (``discord_home_channel``)."""
@@ -67,15 +101,15 @@ def is_env_setting_key(key: str) -> bool:
 def _drop_config_yaml_copies(key: str) -> bool:
     """Remove same-named top-level ``config.yaml`` copies (as typed and upper-cased) so the ``.env``
     value is the only one the gateway bridge and CLI readers can disagree about."""
-    from hermes_cli.config import _write_user_config, get_config_path, require_readable_config_before_write
+    from hermes_cli.config import _write_user_config, get_config_path, user_config_edit
 
     config_path = get_config_path()
-    user_config = require_readable_config_before_write(config_path)
-    stale = [name for name in {key, key.upper()} if name in user_config]
-    for name in stale:
-        del user_config[name]
-    if stale:
-        _write_user_config(config_path, user_config)
+    with user_config_edit(config_path) as user_config:
+        stale = [name for name in {key, key.upper()} if name in user_config]
+        for name in stale:
+            del user_config[name]
+        if stale:
+            _write_user_config(config_path, user_config)
     return bool(stale)
 
 

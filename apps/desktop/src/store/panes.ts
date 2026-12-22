@@ -1,4 +1,4 @@
-import { computed, type ReadableAtom } from 'nanostores'
+import { computed, onStop, type ReadableAtom } from 'nanostores'
 
 import { LAYOUT_KEYS } from '@/lib/layout-persistence'
 import { Codecs } from '@/lib/persisted'
@@ -59,8 +59,15 @@ function memoized<T>(
   let cached = cache.get(id)
 
   if (!cached) {
-    cached = computed($paneStates, states => selector(states[id]))
-    cache.set(id, cached)
+    const store = computed($paneStates, states => selector(states[id]))
+    // Closed session tiles mint fresh pane ids; release them once unsubscribed.
+    onStop(store, () => {
+      if (cache.get(id) === store) {
+        cache.delete(id)
+      }
+    })
+    cache.set(id, store)
+    cached = store
   }
 
   return cached

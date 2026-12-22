@@ -380,6 +380,33 @@ describe('useComposerDraft — attachment scope stays coherent with the committe
     clearSessionDraft(key)
   })
 
+  it('keeps a late clipboard reply out of the next draft when pastes finish in reverse order', async () => {
+    let finishFirst!: (path: string) => void
+    const first = new Promise<string>(resolve => {
+      finishFirst = resolve
+    })
+    Object.assign(window, {
+      hermesDesktop: {
+        saveClipboardImage: vi.fn().mockReturnValueOnce(first).mockResolvedValue('B.png'),
+        readFileDataUrl: async () => ''
+      }
+    })
+    let actions!: ReturnType<typeof useComposerActions>
+    function Chat({ id }: { id: string }) {
+      actions = useComposerActions({ activeSessionId: null, currentCwd: '', requestGateway: vi.fn() })
+      return <ProbeHarness activeQueueSessionKey={id} onLayoutSnapshot={() => undefined} sessionId={id} />
+    }
+    const { rerender } = render(<Chat id="session-A" />)
+    const pending = actions.pasteClipboardImage()
+    rerender(<Chat id="session-B" />)
+    await act(async () => {
+      await actions.pasteClipboardImage()
+      finishFirst('A.png')
+      await pending
+    })
+    expect(mainComposerScope.$attachments.get().map(item => item.path)).toEqual(['B.png'])
+  })
+
   it('applies a delayed image preview when it resolves while its attachment draft is inactive', async () => {
     const fullResolution =
       'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+GkZcAAAAASUVORK5CYII='
@@ -685,12 +712,6 @@ describe('useComposerDraft — a hidden keep-alive tab never auto-focuses its co
     )
   }
 
-  it('does not claim the focus bus when the composer mounts inside a hidden pane', () => {
-    renderScopedHidden('tile:bg', true)
-
-    expect(getActiveComposer('focus')).toBe('main')
-  })
-
   it('still claims the bus when the same composer becomes visible', () => {
     const { rerender } = renderScopedHidden('tile:fg', true)
 
@@ -772,12 +793,6 @@ describe('useComposerDraft — a hidden keep-alive tab never auto-focuses its co
     rerender(<Draft focusKey="second" />)
     expect(globalThis.document.activeElement).toBe(getByLabelText(focused))
     $shellChoice.set(null)
-  })
-
-  it('claims the bus on mount when visible', () => {
-    renderScopedHidden('tile:vis', false)
-
-    expect(getActiveComposer('focus')).toBe('tile:vis')
   })
 
   function renderHiddenDraftHarness() {

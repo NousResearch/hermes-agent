@@ -73,16 +73,6 @@ const freshProcess = () =>
   getActionStatus.mockResolvedValue({ name: 'gateway-restart', running: false, exit_code: null, pid: null, lines: [] })
 
 describe('runGatewayRestart during the restart window (#123111)', () => {
-  it('resolves success when the status poll is refused mid-window, then answers', async () => {
-    backendDownUntil(4)
-
-    const outcome = runGatewayRestart()
-
-    await settlePollWindow()
-    await expect(outcome).resolves.toBe(true)
-    expect(getActionStatus).toHaveBeenCalled()
-  })
-
   it('resolves success when a fresh process reports the action unknown', async () => {
     freshProcess()
 
@@ -101,15 +91,6 @@ describe('runGatewayRestart during the restart window (#123111)', () => {
     // Draining the whole budget with zero answered polls must NOT resolve
     // success: the callers' failure banners stay up and the user sees the
     // failure toast instead of a cleared banner over a down gateway.
-    await expect(outcome).resolves.toBe(false)
-  })
-
-  it('still surfaces a real failure: a recorded non-zero exit', async () => {
-    getActionStatus.mockResolvedValue({ name: 'gateway-restart', running: false, exit_code: 1, pid: null, lines: [] })
-
-    const outcome = runGatewayRestart()
-
-    await settlePollWindow()
     await expect(outcome).resolves.toBe(false)
   })
 

@@ -6,7 +6,9 @@ while session A has a turn in flight and two followers queued. Documented contra
 change 3): `/new` rebinds only the invoking view; A keeps its FIFO. Asserted:
 - B is a fresh canonical session: its own FIFO (it runs while A is blocked), and no A input ever
   reaches B's transcript or B's model requests;
-- A's followers stay queued on A, visible in A's snapshot (not B's), and drain on A in order, once;
+- A's followers stay queued on A, visible in A's snapshot (not B's), and drain on A once, together:
+  one pop is ONE ordered follow-up message (one sender, one setting), each follower still settled on
+  its own receipt row;
 - another viewer still attached to A stays on A and sees A's completions;
 - ``restart``: the owner crashes after `/new`; A's in-flight turn is unknown and holds only A's
   followers (B keeps working); discarding it releases them on A, exactly once.
@@ -25,6 +27,8 @@ from tests.gateway.fixtures.local_recovery_probe import Model, child_env, daemon
 from tests.waiting import async_wait_until
 
 A_FOLLOWERS = ('A_FOLLOWER_1', 'A_FOLLOWER_2')
+# A's drain pops both waiting followers into one turn, in FIFO order.
+A_BATCH = '\n\n'.join(A_FOLLOWERS)
 
 
 @pytest.mark.platforms('linux')
@@ -55,7 +59,7 @@ def test_new_session_never_absorbs_or_drops_earlier_queued_work(tmp_path, restar
         with closing(sqlite3.connect(f'file:{home / "state.db"}?mode=ro', uri=True)) as db:
             db.row_factory = sqlite3.Row
             return {r['request_id']: dict(r) for r in db.execute(
-                'SELECT request_id,target_session_id,status,outcome,seq FROM session_admissions')}
+                'SELECT admission_id,request_id,target_session_id,status,outcome,generation,seq FROM session_admissions')}
 
     def user_turns(session_id):
         with closing(sqlite3.connect(f'file:{home / "state.db"}?mode=ro', uri=True)) as db:
@@ -80,7 +84,7 @@ def test_new_session_never_absorbs_or_drops_earlier_queued_work(tmp_path, restar
             await client.rpc('prompt.submit', session_id=a, input_id='A_HEAD', text='BLOCK_STARTED')
             assert await asyncio.to_thread(peer.blocked.wait, 20)
             for name in A_FOLLOWERS:
-                await client.rpc('prompt.submit', session_id=a, input_id=name, text=name)
+                ids[name] = (await client.rpc('prompt.submit', session_id=a, input_id=name, text=name))['admission_id']
             assert await run_command(view, '/new', '') is True
             b = ids['b'] = view.session_id
             assert b != a
@@ -106,8 +110,8 @@ def test_new_session_never_absorbs_or_drops_earlier_queued_work(tmp_path, restar
             # The viewer that stayed on A saw A's work finish; the /new view was rebound to B only.
             events = (await rpc(other, 'session.events.since', session_id=a, replay_epoch=a_snapshot['replay_epoch'],
                                 last_sequence=a_snapshot['last_sequence']))['result']['events']
-            assert {e.get('payload', {}).get('text') for e in events if e['type'] == 'message.complete'} >= {
-                'RECOVERY_ACK_' + n for n in A_FOLLOWERS}, events
+            completed = [e.get('payload', {}).get('text') for e in events if e['type'] == 'message.complete']
+            assert [t for t in completed if any(n in str(t) for n in A_FOLLOWERS)] == ['RECOVERY_ACK_' + A_BATCH], events
             assert view.session_id == b
 
     async def second(desc):
@@ -122,7 +126,7 @@ def test_new_session_never_absorbs_or_drops_earlier_queued_work(tmp_path, restar
             await client.rpc('prompt.submit', session_id=b, input_id='B_AFTER_RESTART', text='B_AFTER_RESTART')
             await until(lambda: admissions()['B_AFTER_RESTART']['status'] == 'terminal')
             assert all(admissions()[n]['status'] == 'queued' for n in A_FOLLOWERS)
-            assert not any(n in sent for sent in requests() for n in A_FOLLOWERS)
+            assert not any(n in str(t) for sent in requests() for t in sent for n in A_FOLLOWERS)
             await client.rpc('prompt.resolve_unknown', session_id=a, admission_id=lost[0]['admission_id'],
                              execution_generation=lost[0]['execution_generation'])
             await until(lambda: all(r['status'] == 'terminal' for r in admissions().values()))
@@ -136,15 +140,21 @@ def test_new_session_never_absorbs_or_drops_earlier_queued_work(tmp_path, restar
         a, b = ids['a'], ids['b']
         rows = admissions()
         assert all(rows[n]['target_session_id'] == a and rows[n]['outcome'] == 'completed' for n in A_FOLLOWERS), rows
+        # Each follower keeps its own receipt row; together they were one execution, never the head's.
+        assert [rows[n]['admission_id'] for n in A_FOLLOWERS] == [ids[n] for n in A_FOLLOWERS], rows
+        assert len({rows[n]['generation'] for n in A_FOLLOWERS}) == 1, rows
+        assert rows[A_FOLLOWERS[0]]['generation'] != rows['A_HEAD']['generation'], rows
         assert rows['A_HEAD']['outcome'] == ('interrupted' if restart else 'completed'), rows['A_HEAD']
         assert {r['target_session_id'] for k, r in rows.items() if k.startswith('B_') or len(k) == 32} == {b}, rows
         sent = requests()
-        assert [s[-1] for s in sent if s[-1] in A_FOLLOWERS] == list(A_FOLLOWERS), sent
+        # One pop, one model turn carrying both followers in order, never also one turn each.
+        assert [s[-1] for s in sent if any(n in str(t) for t in s for n in A_FOLLOWERS)] == [A_BATCH], sent
         assert sum(s[-1] == 'BLOCK_STARTED' for s in sent) == 1, sent
         b_users = user_turns(b)
         assert b_users == ['B_TURN'] + (['B_AFTER_RESTART'] if restart else []), b_users
-        assert not any(t in ('BLOCK_STARTED', *A_FOLLOWERS) for s in sent if 'B_TURN' in s for t in s), sent
-        assert [t for t in user_turns(a) if t in A_FOLLOWERS] == list(A_FOLLOWERS)
+        assert not any(t == 'BLOCK_STARTED' or any(n in str(t) for n in A_FOLLOWERS)
+                       for s in sent if 'B_TURN' in s for t in s), sent
+        assert [t for t in user_turns(a) if any(n in str(t) for n in A_FOLLOWERS)] == [A_BATCH]
         print(json.dumps({'restart': restart, 'a': a, 'b': b, 'admissions': rows, 'requests': sent}))
     finally:
         peer.release.set()

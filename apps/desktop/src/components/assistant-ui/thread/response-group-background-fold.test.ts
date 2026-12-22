@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
-import { responseTurnWorkFoldSignature } from './response-group'
-import { ALL_PARTS, type TurnWorkFold } from './turn-work-fold'
+import { responseTurnWorkFoldSignature, type StretchWorkFold } from './response-group'
+import type { TurnWorkFold } from './turn-work-fold'
 
 const call = (id: string) => ({ args: {}, toolCallId: id, toolName: 'terminal', type: 'tool-call' })
 const thought = { text: 'thinking', type: 'reasoning' }
@@ -23,23 +23,26 @@ const processNotice = (id: string) => ({
   role: 'user'
 })
 
-function fold(messages: { id: string; role: string; content: unknown }[]): null | TurnWorkFold {
+function stretches(messages: { id: string; role: string; content: unknown }[]): StretchWorkFold[] {
   const ids = messages.filter(message => message.id !== 'prompt').map(message => message.id)
   const signature = responseTurnWorkFoldSignature([prompt, ...messages], ids, 'prompt')
 
-  return signature ? (JSON.parse(signature) as TurnWorkFold) : null
+  return signature ? (JSON.parse(signature) as StretchWorkFold[]) : []
+}
+
+/** The section's folds taken together: which parts fold, whichever turn's line they sit under. */
+function fold(messages: { id: string; role: string; content: unknown }[]): null | Pick<TurnWorkFold, 'cutoffs' | 'lateAfter'> {
+  const folds = stretches(messages)
+
+  return folds.length
+    ? {
+        cutoffs: Object.assign({}, ...folds.map(f => f.cutoffs)),
+        lateAfter: Object.assign({}, ...folds.map(f => f.lateAfter))
+      }
+    : null
 }
 
 describe('a response fold across background deliveries', () => {
-  it('folds a plain turn up to its last thought or call, its answer left out', () => {
-    expect(fold([reply('a', [thought, call('t1'), thought, said('FINAL')])])?.cutoffs).toEqual({ a: 2 })
-    // The live view spreads the same turn over two bubbles.
-    expect(fold([reply('a', [thought, call('t1')]), reply('b', [thought, said('FINAL')])])?.cutoffs).toEqual({
-      a: ALL_PARTS,
-      b: 0
-    })
-  })
-
   it('keeps the answer written before a delegation result visible, and folds the turn it woke', () => {
     const result = fold([
       reply('a', [thought, call('t1'), said('ANSWER A')]),
@@ -78,35 +81,38 @@ describe('a response fold across background deliveries', () => {
     ).toEqual({ a: 1 })
   })
 
-  it('adds the stretches up on the one "Worked for" line', () => {
+  it('gives each turn its own "Worked for" line where its work was', () => {
     const timed = (id: string, content: unknown[], durationS: number) => ({
       ...reply(id, content),
       metadata: { custom: { durationS } }
     })
 
     expect(
-      fold([timed('a', [call('t1'), said('A')], 12), delegation('bg'), timed('b', [call('t2'), said('B')], 30)])
-        ?.durationS
-    ).toBe(42)
-  })
+      stretches([timed('a', [call('t1'), said('A')], 12), delegation('bg'), timed('b', [call('t2'), said('B')], 30)]).map(
+        f => [f.startId, f.durationS]
+      )
+    ).toEqual([
+      ['a', 12],
+      ['b', 30]
+    ])
 
-  it('leaves a turn that called no tool unfolded', () => {
-    expect(fold([reply('a', [thought, said('FINAL')])])).toBeNull()
-  })
+    // A turn the backend started after the answer (a background job's wake), stopped before it
+    // wrote anything: its calls keep a line of their own under the answer, not the earlier turn's.
+    const woken = { ...reply('w', [call('t2'), call('t3')]), metadata: { custom: { afterHiddenPrompt: true } } }
 
-  it('keeps the answer visible when a late thought or call lands after it', () => {
-    // A new bubble of reasoning after the answer.
-    expect(fold([reply('a', [thought, call('t1'), said('FINAL')]), reply('b', [thought])])?.cutoffs).toEqual({
-      a: 1,
-      b: ALL_PARTS
-    })
-    // A new bubble holding a late tool call.
-    expect(fold([reply('a', [call('t1'), said('FINAL')]), reply('b', [call('late')])])?.cutoffs).toEqual({
-      a: 0,
-      b: ALL_PARTS
-    })
-    // A late thought in the same bubble, after the text.
-    expect(fold([reply('a', [call('t1'), said('FINAL'), thought])])?.cutoffs).toEqual({ a: 0 })
+    expect(stretches([reply('a', [call('t1'), said('A')]), woken]).map(f => [f.startId, f.cutoffs])).toEqual([
+      ['a', { a: 0 }],
+      ['w', { w: 1 }]
+    ])
+
+    // Live, the wake draws no row; stored, its notice does. Either way it is the section's second
+    // turn, so an opened line stays open when stored rows replace the live ones.
+    const live = stretches([reply('a', [call('t1'), said('A')]), woken])
+    const stored = stretches([reply('a', [call('t1'), said('A')]), processNotice('proc'), woken])
+
+    expect(live.map(f => f.ordinal)).toEqual(stored.map(f => f.ordinal))
+    // Back-to-back deliveries open empty stretches; they do not shift the count either.
+    expect(stretches([reply('a', [call('t1'), said('A')]), delegation('bg1'), delegation('bg2'), woken]).map(f => f.ordinal)).toEqual(live.map(f => f.ordinal))
   })
 
   it("folds late calls merged into the answer's bubble, per stretch", () => {

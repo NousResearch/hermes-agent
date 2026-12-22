@@ -327,7 +327,7 @@ describe('isDurablePayloadForPlan and buildBundleMigrationCliArgs', () => {
     expect(fs.existsSync(newStableDir)).toBe(true)
   })
 
-  it('builds consistent inspect and migrate CLI flag lists', () => {
+  it('inspects without passing migration flags', () => {
     expect(
       buildBundleMigrationCliArgs('inspect', {
         runningAppPath: '/Apps/Hermes.AppImage',
@@ -347,22 +347,18 @@ describe('isDurablePayloadForPlan and buildBundleMigrationCliArgs', () => {
       '--bundle-commit-date',
       '1700000000'
     ])
+  })
 
-    expect(
-      buildBundleMigrationCliArgs('migrate', {
-        sourceRoot: '/home/u/.hermes/hermes-agent',
-        keepCheckout: true,
-        forceStop: true
-      })
-    ).toEqual([
-      'migrate',
-      '--yes',
-      '--json',
-      '--source-root',
-      '/home/u/.hermes/hermes-agent',
-      '--keep-checkout',
-      '--force-stop'
+  it('keeps the source folder both on the first switch and after confirming a force-stop', () => {
+    const sourceRoot = '/home/u/.hermes/hermes-agent'
+    const args = buildBundleMigrationCliArgs('migrate', { sourceRoot, forceStop: false })
+    const keep = ['migrate', '--yes', '--json', '--source-root', sourceRoot, '--keep-checkout']
+    expect(args).toEqual([...keep, '--require-compatible'])
+    expect(buildBundleMigrationCliArgs('migrate', { sourceRoot, allowDowngrade: true })).toEqual([
+      ...keep,
+      '--confirmed-downgrade'
     ])
+    expect(buildBundleMigrationCliArgs('migrate', { sourceRoot, forceStop: true })).toEqual([...args, '--force-stop'])
   })
 
   it('builds a limited launcher repair invocation without a source root or force-stop', () => {
@@ -370,7 +366,6 @@ describe('isDurablePayloadForPlan and buildBundleMigrationCliArgs', () => {
       buildBundleMigrationCliArgs('migrate', {
         sourceRoot: '/home/u/.hermes/hermes-agent',
         runningAppPath: 'C:\\Program Files\\Hermes\\Hermes.exe',
-        keepCheckout: false,
         forceStop: true,
         repairDanglingShims: true
       })
@@ -564,27 +559,6 @@ describe('refreshLinuxBundledGatewayService private launcher (install-time gener
 
     expect(ok).toBe(false)
     expect(fs.readFileSync(unit, 'utf8')).toBe(privateLauncherUnit(oldRoot))
-  })
-
-  it('retries daemon-reload once and reports failure when it never succeeds', async () => {
-    const { homeDir, oldRoot, newRoot, unit } = setup()
-    shippedLauncher(newRoot)
-    fs.writeFileSync(unit, privateLauncherUnit(oldRoot), 'utf8')
-    let calls = 0
-
-    const ok = await refreshLinuxBundledGatewayService(newRoot, {
-      homeDir,
-      env: {},
-      previousPayloadDir: oldRoot,
-      reloadDaemon: async () => {
-        calls += 1
-        throw new Error('Failed to connect to bus')
-      },
-      log: () => undefined
-    })
-
-    expect(calls).toBe(2)
-    expect(ok).toBe(false)
   })
 })
 

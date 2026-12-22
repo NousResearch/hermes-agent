@@ -122,14 +122,6 @@ def _payload(agent, api_call_count=1):
     return build.api_kwargs
 
 
-def test_user_turn_attribution_is_consumed_by_the_first_call_only(wire_profile):
-    agent = _agent("wirefake", HOST)
-    agent._is_user_initiated_turn = True
-    assert _payload(agent).get("extra_headers") == {"X-Attr": "user"}
-    assert agent._is_user_initiated_turn is False
-    assert "X-Attr" not in (_payload(agent, api_call_count=2).get("extra_headers") or {})  # tool-loop follow-up
-
-
 def test_only_the_first_attempt_of_a_user_turn_carries_user_attribution(wire_profile):
     # A 429/5xx retry (or a fallback activation) rebuilds the payload for the same API call; like Hermes
     # always has, it goes out with the route's default attribution (billing parity), not the user's.

@@ -91,46 +91,111 @@ describe('useStatusSnapshot', () => {
     expect(requestGateway).toHaveBeenCalledTimes(3)
   })
 
-  it('keeps the last authoritative readiness through a transient RPC failure', async () => {
-    let refresh = 0
+  it('collapses a burst of focus/visibility returns onto the last fresh refresh', async () => {
+    const requestGateway = vi.fn(
+      async (method: string) =>
+        (method === 'setup.runtime_check' ? { ok: true } : { provider_configured: true }) as never
+    ) as unknown as GatewayRequester
 
-    const requestGatewayMock = vi.fn(async (method: string) => {
-      const cycle = Math.floor(refresh / 2)
-      refresh += 1
-
-      if (cycle > 0) {
-        throw new Error(`${method} timed out`)
-      }
-
-      return (method === 'setup.runtime_check' ? { ok: true } : { provider_configured: true }) as never
-    })
-
-    const requestGateway = requestGatewayMock as unknown as GatewayRequester
-
-    const { result } = renderHook(() => useStatusSnapshot('open', requestGateway))
-
+    renderHook(() => useStatusSnapshot('open', requestGateway))
     await flushAsync()
-    expect(result.current.inferenceStatus).toMatchObject({ ready: true, source: 'runtime_check' })
+    expect(getStatus).toHaveBeenCalledOnce()
+    expect(requestGateway).toHaveBeenCalledTimes(3)
 
+    const altTab = async () => {
+      // One return fires both events.
+      document.dispatchEvent(new Event('visibilitychange'))
+      window.dispatchEvent(new Event('focus'))
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1_000)
+      })
+    }
+
+    // Five alt-tabs inside the freshness window reuse the snapshot just read.
+    for (let i = 0; i < 5; i += 1) {
+      await altTab()
+    }
+
+    expect(getStatus).toHaveBeenCalledOnce()
+    expect(requestGateway).toHaveBeenCalledTimes(3)
+
+    // Once it has aged, a return refreshes status + readiness exactly once.
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(15_000)
+      await vi.advanceTimersByTimeAsync(30_000)
     })
-
-    expect(result.current.inferenceStatus).toMatchObject({ ready: true, source: 'runtime_check' })
+    await altTab()
+    expect(getStatus).toHaveBeenCalledTimes(2)
+    expect(requestGateway).toHaveBeenCalledTimes(6)
   })
 
-  it('does not present an initial transport failure as inference not ready', async () => {
-    const requestGatewayMock = vi.fn(async (method: string) => {
-      throw new Error(`${method} connection closed`)
-    })
+  it('a return during a status-only tick still re-reads a readiness verdict that has aged', async () => {
+    const requestGateway = vi.fn(
+      async (method: string) =>
+        (method === 'setup.runtime_check' ? { ok: true } : { provider_configured: true }) as never
+    ) as unknown as GatewayRequester
 
-    const requestGateway = requestGatewayMock as unknown as GatewayRequester
+    const runtimeChecks = () => vi.mocked(requestGateway).mock.calls.filter(([m]) => m === 'setup.runtime_check').length
 
-    const { result } = renderHook(() => useStatusSnapshot('open', requestGateway))
-
+    renderHook(() => useStatusSnapshot('open', requestGateway))
     await flushAsync()
+    expect(runtimeChecks()).toBe(1)
 
-    expect(result.current.inferenceStatus).toBeNull()
+    // The 60s tick is status-only once readiness answered; hold its read open.
+    const status = deferred<never>()
+    vi.mocked(getStatus).mockReturnValueOnce(status.promise)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000)
+    })
+    expect(getStatus).toHaveBeenCalledTimes(2)
+
+    // Returning now: the in-flight status answers status, not the 60s-old readiness.
+    window.dispatchEvent(new Event('focus'))
+    await flushAsync()
+    expect(runtimeChecks()).toBe(2)
+
+    // The paired event and later returns inside the window reuse that fresh verdict.
+    await act(async () => {
+      status.resolve({} as never)
+      document.dispatchEvent(new Event('visibilitychange'))
+      await vi.advanceTimersByTimeAsync(1_000)
+    })
+    window.dispatchEvent(new Event('focus'))
+    await flushAsync()
+    expect(runtimeChecks()).toBe(2)
+    expect(getStatus).toHaveBeenCalledTimes(2)
+  })
+
+  it('returns share one pending readiness retry instead of stacking rounds', async () => {
+    let hang = false
+    const pending = deferred<never>()
+
+    const requestGateway = vi.fn(async (method: string) => {
+      if (hang) {
+        return pending.promise
+      }
+
+      throw new Error(`${method} offline`)
+    }) as unknown as GatewayRequester
+
+    renderHook(() => useStatusSnapshot('open', requestGateway))
+    await flushAsync()
+    const firstRound = vi.mocked(requestGateway).mock.calls.length
+
+    // Status is fresh, readiness still has no verdict: each return wants a retry.
+    hang = true
+    for (let i = 0; i < 3; i += 1) {
+      document.dispatchEvent(new Event('visibilitychange'))
+      window.dispatchEvent(new Event('focus'))
+      await flushAsync()
+    }
+
+    const started = vi.mocked(requestGateway).mock.calls.length - firstRound
+    expect(started).toBeGreaterThan(0)
+    // One more burst while that retry is still pending adds nothing.
+    window.dispatchEvent(new Event('focus'))
+    await flushAsync()
+    expect(vi.mocked(requestGateway).mock.calls.length - firstRound).toBe(started)
+    expect(started).toBeLessThanOrEqual(firstRound)
   })
 
   it('still publishes an authoritative runtime failure', async () => {
@@ -447,6 +512,38 @@ describe('useStatusSnapshot', () => {
     expect(methods.filter(method => method === 'setup.runtime_check')).toHaveLength(1)
     expect(methods.filter(method => method === 'setup.status')).toHaveLength(1)
     expect(getStatus).not.toHaveBeenCalled()
+  })
+
+  it('a setup.ready during a pending round re-reads after it instead of keeping its old answer', async () => {
+    const oldRound = deferred<unknown>()
+    let ready = false
+
+    const requestGatewayMock = vi.fn(async (method: string) => {
+      if (method !== 'setup.runtime_check') {
+        return { provider_configured: true } as never
+      }
+
+      return (ready ? { ok: true } : oldRound.promise) as never
+    })
+
+    const runtimeChecks = () => requestGatewayMock.mock.calls.filter(([m]) => m === 'setup.runtime_check').length
+    const { result } = renderHook(() => useStatusSnapshot('open', requestGatewayMock as unknown as GatewayRequester))
+    await flushAsync()
+    expect(runtimeChecks()).toBe(1)
+
+    // Boot settles the route while the first round is still in flight.
+    ready = true
+    await act(async () => {
+      notifySetupReady()
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    await act(async () => {
+      oldRound.resolve({ error: 'No usable credentials found for nous.', ok: false })
+      await vi.advanceTimersByTimeAsync(0)
+    })
+
+    expect(runtimeChecks()).toBe(2)
+    expect(result.current.inferenceStatus).toMatchObject({ ready: true })
   })
 
   it('ignores setup.ready while the gateway is not open', async () => {

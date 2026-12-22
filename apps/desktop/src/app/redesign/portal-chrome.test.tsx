@@ -32,7 +32,7 @@ import { stubMenuDomApis, stubResizeObserver } from '@/test/jsdom'
 import { makeSessionInfo } from '@/test/session-info'
 
 import { $widthClass } from './breakpoints'
-import { PortalAgentSettingsButton, PortalBandAgentSettings } from './portal-agent-settings'
+import { PortalAgentSettingsButton } from './portal-agent-settings'
 import { PortalConversationHeader, usePortalConversation } from './portal-conversation-header'
 import { PortalStatusMenu } from './portal-status-menu'
 
@@ -108,13 +108,12 @@ it('keeps a profile-only primary conversation on its source when another machine
   expect(screen.getByRole('status').textContent).toBe('?agentProfile=research&connection=local')
 })
 
-it('drops the conversation header on a page and keeps PortalBandAgentSettings as a no-op', () => {
+it('drops the conversation header on a page', () => {
   $sessions.set([makeSessionInfo({ id: 'main-chat', connection_id: 'local', profile: 'research' })])
   $selectedStoredSessionId.set('main-chat')
   render(
     <MemoryRouter>
       <PortalConversationHeader paneId="workspace" />
-      <PortalBandAgentSettings />
       <Location />
     </MemoryRouter>
   )

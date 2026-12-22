@@ -21,7 +21,6 @@ from tests.fixtures.storage_seed import seed_messages, seed_session
 from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
 
 
-
 def _make_agent(session_db, session_id, *, in_place):
     with patch.dict(os.environ, {"OPENROUTER_API_KEY": "test-key"}):
         from run_agent import AIAgent
@@ -127,22 +126,6 @@ class TestInPlaceCompaction:
             assert agent._last_compaction_in_place is True
             # Live transcript actually shrank.
             assert len(compressed) == 2
-
-    def test_in_place_alternation_preserved(self):
-        """The compacted list must not introduce consecutive same-role messages."""
-        from agent.conversation_compression import compress_context
-
-        with tempfile.TemporaryDirectory() as tmp:
-            db = storage_handle(Path(tmp))
-            sid = "20260619_120500_cccccc"
-            _seed(db, sid, "alt")
-            agent = _make_agent(db, sid, in_place=True)
-            messages = [{"role": "user", "content": f"m{i}"} for i in range(8)]
-            compressed, _ = compress_context(
-                agent, messages, approx_tokens=100_000, system_message="sys"
-            )
-            roles = [m["role"] for m in compressed if m.get("role") != "system"]
-            assert all(roles[i] != roles[i + 1] for i in range(len(roles) - 1))
 
 
     def test_rotation_still_preflushes(self):

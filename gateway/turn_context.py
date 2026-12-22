@@ -7,10 +7,21 @@ single-element lists so mutation stays visible to the outer body.
 
 from __future__ import annotations
 
+import threading
 from dataclasses import dataclass, field
 from typing import Any, Callable, List, Optional
 
 from agent.session_activity import AwakeIdleMeter
+
+
+class TurnAbandoned(Exception):
+    """The turn was closed while its worker was still building or adopting the agent."""
+
+
+def turn_abandoned(ctx) -> bool:
+    """True once ``_cancel_abandoned_tasks`` closed this turn (stub contexts never are)."""
+    flag = getattr(ctx, "abandoned", None)
+    return isinstance(flag, threading.Event) and flag.is_set()
 
 
 @dataclass
@@ -37,6 +48,9 @@ class TurnContext:
     repeat_count: list = field(default_factory=lambda: [0])
     long_tool_hint_fired: list = field(default_factory=lambda: [False])
     agent_holder: list = field(default_factory=lambda: [None])
+    # Set (from any thread) once the turn is closed. The worker checks it before caching its agent and
+    # after publishing agent_holder[0], so either the closer sees the agent or the worker sees the flag.
+    abandoned: threading.Event = field(default_factory=threading.Event)
     # Turn-scoped so the poll loop and stale-agent eviction both discount host sleep from idle.
     awake_idle: AwakeIdleMeter = field(default_factory=AwakeIdleMeter)
     _LONG_TOOL_THRESHOLD_S: float = 30.0

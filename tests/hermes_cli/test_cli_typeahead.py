@@ -10,10 +10,11 @@ import re
 import select
 import sys
 import time
-from itertools import combinations_with_replacement, product
 from types import SimpleNamespace
 
 import pytest
+from hypothesis import event, example, given, settings
+from hypothesis import strategies as st
 
 from hermes_cli import cli_typeahead
 
@@ -178,33 +179,61 @@ def _replay_start(monkeypatch, tty, *, before, during, gap, after, raw):
     return ([typed[:-1]] if typed else []), "".join(box)
 
 
+@st.composite
+def _starts(draw) -> tuple[tuple[str, ...], int, int, int, int]:
+    """Keys, then where the probe's read starts and ends, where the gap after it ends and where the prompt
+    takes the raw terminal: ``0 <= start <= end <= gap_end <= raw_at <= len(keys)``."""
+    # Text keys are drawn more often and half the draws end with Enter, so many starts hold a line that could
+    # be sent: uniform keys almost never make one, and then the oracle has nothing to check.
+    keys = draw(st.lists(st.one_of(st.sampled_from(_KEYS[:2]), st.sampled_from(_KEYS)), max_size=9))
+    keys = tuple(keys + ["\r"] if draw(st.booleans()) or not keys else keys)
+    # A probe that reads nothing and a prompt that takes the terminal only after the last key are drawn often:
+    # those are the starts that can send, so the oracle bites there.
+    start = draw(st.one_of(st.just(0), st.integers(0, len(keys))))
+    end = draw(st.one_of(st.just(start), st.integers(start, len(keys))))
+    gap_end = min(end + draw(st.integers(0, 3)), len(keys))  # the gap lasts microseconds: a few keys at most
+    return keys, start, end, gap_end, draw(st.one_of(st.just(len(keys)), st.integers(gap_end, len(keys))))
+
+
+_PLAIN = [("fix it", "\r"), ("fix it", " now", "\r")]
+
+
 @pytest.mark.platforms("posix")
-def test_only_a_line_the_user_finished_is_ever_sent(monkeypatch):
-    """Every short key sequence, with the probe at every position in it, and a key typed in the gap between
-    the probe's last read and line mode coming back. The kernel drops an erase key when a
-    probe already took the line, so a start cannot always know the final text; then it must not send."""
+@settings(max_examples=1500, deadline=None)
+@given(_starts())
+@example((("fix it", "\x15", "fix it", "\r"), 0, 0, 1, 4))  # erased in the gap, retyped after: red on 474d279
+@example((("fix it", "\x7f", "\r"), 0, 0, 1, 3))  # what Hypothesis shrinks that bug to
+@example((("!ls", "\x15", "fix it", "\r"), 0, 0, 1, 4))  # an erased ! line typed in the gap
+@example((("fix it", "\x15", "fix it", "\r"), 0, 1, 1, 4))  # erased after the probe already took it
+@example((_PLAIN[0], 0, 0, 0, 0))
+@example((_PLAIN[0], 0, 2, 2, 2))
+@example((_PLAIN[1], 0, 0, 0, 3))
+@example((_PLAIN[1], 1, 3, 3, 3))
+def test_only_a_line_the_user_finished_is_ever_sent(case):
+    """Any key sequence, with the probe anywhere in it and keys typed in the gap between the probe's last read
+    and line mode coming back. The kernel drops an erase key when a probe already took the line, so a start
+    cannot always know the final text; then it must not send. Nothing erased or unfinished is sent, nothing is
+    sent twice (``_replay_start`` checks one Enter) and no ``!`` line is sent."""
     from prompt_toolkit.input import create_pipe_input
 
-    with create_pipe_input() as tty:
-        for length in range(1, 5):
-            for keys in product(_KEYS, repeat=length):
-                finished, line = [], ""
-                for key in keys:
-                    if key == "\r":
-                        finished, line = [*finished, line], ""
-                    else:
-                        line = _typed_line(line, key)
-                for start, end in combinations_with_replacement(range(length + 1), 2):
-                    for gap_end, raw_at in {(end, end), (end, length), (min(end + 1, length), length)}:
-                        phases = {"before": keys[:start], "during": keys[start:end], "gap": keys[end:gap_end],
-                                  "after": keys[gap_end:raw_at], "raw": keys[raw_at:]}
-                        sent, box = _replay_start(monkeypatch, tty, **phases)
-                        assert not (sent and box), phases
-                        if sent:
-                            assert sent == finished and not line, phases
-                            assert not sent[0].startswith("!"), phases
-                        elif keys in {("fix it", "\r"), ("fix it", " now", "\r")} and end in {0, length} and gap_end == end:
-                            raise AssertionError(f"a plain message was not sent: {phases}")
+    keys, begin, end, gap_end, raw_at = case
+    finished, line = [], ""
+    for key in keys:
+        if key == "\r":
+            finished, line = [*finished, line], ""
+        else:
+            line = _typed_line(line, key)
+    phases = {"before": keys[:begin], "during": keys[begin:end], "gap": keys[end:gap_end],
+              "after": keys[gap_end:raw_at], "raw": keys[raw_at:]}
+    with pytest.MonkeyPatch.context() as monkeypatch, create_pipe_input() as tty:
+        sent, box = _replay_start(monkeypatch, tty, **phases)
+    event("sent" if sent else "draft")
+    assert not (sent and box), phases
+    if sent:
+        assert sent == finished and not line, phases
+        assert not sent[0].startswith("!"), phases
+    elif keys in _PLAIN and end in {0, len(keys)} and gap_end == end:
+        raise AssertionError(f"a plain message was not sent: {phases}")
 
 
 @pytest.mark.platforms("posix")

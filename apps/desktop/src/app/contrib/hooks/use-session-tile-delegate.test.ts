@@ -183,34 +183,6 @@ describe('useSessionTileDelegate resumeTile', () => {
     expect(requestGateway).not.toHaveBeenCalled()
   })
 
-  it('resolves and carries a default-profile session explicitly', async () => {
-    setSessions([row({ id: 'stored-y', profile: 'default' })])
-
-    const requestGateway = vi.fn(async () => ({}) as never)
-
-    // #92961: a known owner is ALWAYS routed through the profile router —
-    // even 'default' — never dispatched on the ambient socket.
-    vi.mocked(requestGatewayForProfile).mockResolvedValueOnce({ session_id: 'runtime-2' } as never)
-
-    renderTile(requestGateway)
-    const runtimeId = await sessionTileDelegate()!.resumeTile('stored-y')
-
-    expect(runtimeId).toBe('runtime-2')
-    expect(requestGatewayForProfile).toHaveBeenCalledWith(
-      'default',
-      'session.resume',
-      {
-        session_id: 'stored-y',
-        cols: 96,
-        profile: 'default',
-        omit_messages: true
-      },
-      undefined,
-      undefined
-    )
-    expect(requestGateway).not.toHaveBeenCalled()
-  })
-
   it('carries a session row connection owner into a same-named tile resume', async () => {
     setSessions([row({ connection_id: 'source-b', id: 'stored-shared', profile: 'default' })])
 

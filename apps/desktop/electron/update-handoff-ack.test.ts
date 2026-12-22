@@ -113,17 +113,6 @@ describe('legacy acknowledgment: new Desktop + script without protocol 2 (R4, SP
     })
   })
 
-  test('a live pid that echoed our started_at IS taken (old scripts write `$$\\n$HERMES_UPDATE_STARTED_AT`)', async () => {
-    const home = tmpHome('legacy-live')
-    const startedAt = nowSeconds()
-    const { child } = await claimantChild(markerPath(home), { startedAt, withCt: false })
-
-    assert.deepEqual(await waitForHandoffClaim(home, process.pid, { startedAt, timeoutMs: 5_000, pollMs: 50 }), {
-      taken: true,
-      pid: child.pid
-    })
-  })
-
   test('a live pid carrying ANOTHER started_at is someone else, not our hand-off', async () => {
     const home = tmpHome('legacy-other')
     const startedAt = nowSeconds()

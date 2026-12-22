@@ -690,7 +690,7 @@ def _renaming_catalog_update(home: Path, monkeypatch, isolation: str) -> dict:
     monkeypatch.setattr(plugins_activation, "activate_plugin_now",
                         lambda *a, **kw: results.append(real(*a, **kw)) or results[-1])
     monkeypatch.setattr("hermes_cli.plugin_catalog.fetch_live_catalog", lambda *_a, **_kw: None)
-    monkeypatch.setattr(catalog, "catalog_install_record", lambda _target: {"source": "catalog"})
+    monkeypatch.setattr(catalog, "catalog_install_record", lambda _target, **_kw: {"source": "catalog"})
     monkeypatch.setattr(catalog, "repin_catalog_plugin", repin)
     plugins_cmd_update.cmd_update("qa_link", interactive=False)
     assert len(results) == 1, results

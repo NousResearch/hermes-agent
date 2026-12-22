@@ -212,33 +212,34 @@ def apply_legacy_sudo_password(
         target["SUDO_PASSWORD"] = val_str
 
 
-# The folder this process's session chose (``-w``, ``/worktree new``, ``/resume``, ``--in``, ``/cwd``) and the
-# backend it was chosen for. ``terminal.cwd`` is the launch default: every bridge and .env load runs as it
-# always has, then this writer puts the claimed folder back. A gateway process never claims.
-_SESSION_CWD_CLAIM: Optional[tuple[str, str]] = None
+# A claim exists only in a single-session CLI process, for a folder on this host (local backend): the folder
+# its session chose (``-w``, ``/worktree new``, ``/resume``, ``--in``). ``terminal.cwd`` is the launch default:
+# every bridge and .env load runs as it always has, then this writer puts the claimed folder back.
+_SESSION_CWD_CLAIM: Optional[str] = None
 
 
 def claim_session_cwd(path: str) -> None:
-    """Publish *path* as ``TERMINAL_CWD`` and claim it for this session's current terminal backend."""
+    """Publish *path* as ``TERMINAL_CWD``; claim it while the backend is local and no gateway runner lives here.
+    Any other backend keeps main's plain write, so the next bridge restores its configured folder."""
     global _SESSION_CWD_CLAIM
     import sys
     os.environ["TERMINAL_CWD"] = path
-    if getattr(sys.modules.get("gateway.run"), "_gateway_runner_ref", lambda: None)() is None:
-        _SESSION_CWD_CLAIM = (path, os.environ.get("TERMINAL_ENV") or "local")
+    if ((os.environ.get("TERMINAL_ENV") or "local") == "local"
+            and getattr(sys.modules.get("gateway.run"), "_gateway_runner_ref", lambda: None)() is None):
+        _SESSION_CWD_CLAIM = path
 
 
 def reapply_session_cwd_claim(target: MutableMapping[str, str], *, staged_process_env: bool = False) -> None:
-    """Put the claimed folder back into *target* while its backend is the claim's; a switch drops the claim.
+    """Put the claimed folder back into *target* while its backend is local; a backend switch drops the claim.
     Only this process's own environment: ``os.environ``, or (*staged_process_env*) a copy about to be published
     into it (``reload_env``). Any other mapping, e.g. another profile's child env, is left as main leaves it."""
     global _SESSION_CWD_CLAIM
     if _SESSION_CWD_CLAIM is None or (target is not os.environ and not staged_process_env):
         return
-    path, backend = _SESSION_CWD_CLAIM
-    if (target.get("TERMINAL_ENV") or "local") != backend:
+    if (target.get("TERMINAL_ENV") or "local") != "local":
         _SESSION_CWD_CLAIM = None  # the new backend takes its own configured folder
-    elif target.get("TERMINAL_CWD") != path:
-        target["TERMINAL_CWD"] = path
+    elif target.get("TERMINAL_CWD") != _SESSION_CWD_CLAIM:
+        target["TERMINAL_CWD"] = _SESSION_CWD_CLAIM
 
 
 def apply_terminal_env(

@@ -44,7 +44,7 @@ def _lookup(profile):
         config = load_config_readonly()
         manifests = installed_plugins()
         section = config.get('plugins') or {}
-        enabled, disabled = section.get('enabled'), section.get('disabled', [])
+        enabled, disabled = section.get('enabled'), section.get('disabled') or []
         if any('skills.catalog' in manifest.capabilities
                and gate_manifest(manifest, set(disabled), set(enabled) if enabled is not None else None).action in ('load', 'load_now')
                and plugin_capability_granted(key, 'skills.catalog', config=config)

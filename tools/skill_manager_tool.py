@@ -466,12 +466,16 @@ def _guarded_write(name: str, skill_dir: Path, target: Path, action: str, label:
     scan_error = _security_scan_skill(skill_dir, baseline, scope)
     if not scan_error:
         return None
-    with skill_file_lock(provenance.lock_path()):
-        provenance.refuse(skill_dir, target)
-        if original is not None:
-            atomic_write_text(target, original, preserve_mode=True)
-        else:  # a dangling symlink's write created its destination: remove that, keep the link
-            target.resolve().unlink(missing_ok=True)
+    try:
+        with skill_file_lock(provenance.lock_path()):
+            provenance.refuse(skill_dir, target)
+            if original is not None:
+                atomic_write_text(target, original, preserve_mode=True)
+            else:  # a dangling symlink's write created its destination: remove that, keep the link
+                target.resolve().unlink(missing_ok=True)
+    except provenance.CatalogError as exc:
+        # Preserve the new owner’s files and let the batch undo its earlier operations.
+        return _err(str(exc))
     return _err(scan_error)
 
 

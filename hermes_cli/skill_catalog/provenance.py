@@ -2,6 +2,7 @@
 import json
 from pathlib import Path
 
+from agent.skill_utils import iter_skill_index_files
 from hermes_constants import get_hermes_home
 from hermes_cli.plugins_discovery import (
     collect_directory_manifests, discover_entrypoint_manifests, resolve_manifest_winners)
@@ -77,8 +78,9 @@ def refuse(*paths, name=None):
     targets = [Path(p).resolve() for p in paths]
     if not root.is_dir():
         return
-    for marker in root.rglob(MARKER):
-        directory = marker.parent
+    # Use the same cycle-safe walk as skill lookup, including linked skill directories.
+    for skill_md in iter_skill_index_files(root, "SKILL.md"):
+        directory = skill_md.parent
         if _marker_file(directory) is None:  # only a marker FILE at a skill root is a marker
             continue
         if any(part.startswith('.') for part in directory.relative_to(root).parts):

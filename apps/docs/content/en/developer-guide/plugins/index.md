@@ -1555,7 +1555,7 @@ The old `shutil.copy2` pattern (copying a skill into `~/.hermes/skills/`) still 
 
 ### Serve a skill catalog (experimental)
 
-Provider-aware routing applies to request bodies up to 256 KiB. Larger bodies return 413 when any profile has a live catalog registration or lease, since the unread body may select that profile. With no live provider authority anywhere, stock receives the original body unchanged.
+Requests with a provider identifier and requests to the review or confirm endpoints return HTTP 413 when the body exceeds 256 KiB, even if no provider is registered. Ordinary Hub identifiers keep the stock request handling and size limits.
 
 ### Read the skill catalog
 

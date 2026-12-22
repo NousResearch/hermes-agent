@@ -854,6 +854,16 @@ rebuilt for it. That one turn re-sends the prompt prefix uncached; afterwards th
 cached like any other chat. A run that is still executing stays read-only until it finishes, and
 a reply from the CLI or TUI keeps the run read-only.
 
+### Replying in a job's chat
+
+A job's chat only ever runs that job. Type a message into one that is not an Inbox item and it
+continues in a new ordinary chat instead: the job's transcript is copied there, your message runs as
+its next turn with your normal model and tools, in the job's `workdir` when it has one, and the job's
+chat keeps a note saying so. The job is not run again, and each message you send from the job's chat
+starts its own new chat. The Desktop app opens the new chat for you; from the CLI or TUI, find it
+with `/resume`. A message with attachments is refused with a card asking you to start a new chat, and
+so are messages no person typed, such as a `hermes chat -q` run.
+
 ### Bot Chat delivery (`bot-chat`)
 
 `bot-chat` delivers the output **into an agent's canonical "Bot Chat" session as a real message**. Unlike every other target — where the recipient is a human reading a channel — the recipient here is the bot itself: it receives the output as an incoming message, acts on anything that needs action, and responds in its chat. Use it when scheduled output should be *processed*, not just posted.

@@ -1,5 +1,6 @@
 import { type BillingBlock, mergeUsage } from '@hermes/shared'
 
+import { routeSessionId, routeSessionOwnerFromHash, sessionRoute } from '@/app/routes'
 import { noteTurnSettled } from '@/app/session/hooks/use-session-actions/settled-turns'
 import { burstVibeHearts } from '@/components/chat/vibe-hearts'
 import { translateNow } from '@/i18n'
@@ -19,6 +20,7 @@ import { continueReplyPause, endContinuedReplyPause, markReplyPaused } from '@/s
 import { flashPetActivity, markPetUnread, setPetActivity } from '@/store/pet'
 import { clearAllPrompts } from '@/store/prompts'
 import { providerWaitText, setSessionProviderWait } from '@/store/provider-wait'
+import { requestRoute } from '@/store/recovery-requests'
 import { setCurrentUsage, setTurnStartedAt } from '@/store/session'
 import { refreshSupportedSessionControlAfterTurn } from '@/store/session-control'
 import { $focusedStoredSessionId } from '@/store/session-focus'
@@ -512,6 +514,12 @@ export function handleMessageStreamEvent(ctx: GatewayEventContext): boolean {
       // Cleared when they open the app via the mail icon or refocus the window.
       if (typeof document !== 'undefined' && !document.hasFocus()) {
         markPetUnread()
+      }
+
+      // A reply typed into a scheduled job's chat runs in a new one: follow it there. Only while the
+      // job's chat is what the window shows, never out of Settings or another page.
+      if (payload?.continued_session_id && routeSessionId(window.location.hash.replace(/^#/, ''))) {
+        requestRoute(sessionRoute(payload.continued_session_id, routeSessionOwnerFromHash()))
       }
     }
 

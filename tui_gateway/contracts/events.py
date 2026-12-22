@@ -334,6 +334,9 @@ class MessageCompletePayload(Payload):
     persisted_turn: PersistedTurn | None = None
     #: An interrupted turn its interrupter will continue (``session.interrupt`` ``resume``): not stopped for good.
     paused: bool | None = None
+    #: The chat this turn runs in instead: a reply typed into a scheduled job's chat continues in a new
+    #: one (``gateway/session_cron_fork.py``), which a viewer showing the job's chat opens.
+    continued_session_id: str | None = None
     #: The session store did not take this turn's reply (``storage_errors.classify_persistence_error``
     #: cause, e.g. ``disk``); ``warning`` says so. A viewer offers no resume for it.
     unsaved: str | None = None

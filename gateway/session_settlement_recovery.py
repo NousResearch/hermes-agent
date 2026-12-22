@@ -88,6 +88,9 @@ def completion_payload(row, settled, response, captured):
             model=str(captured_result.get('model') or ''))
     if isinstance(surface, dict):
         complete['error_surface'] = surface
+    # A reply typed into a scheduled job's chat runs in a new one (``session_cron_fork``): a viewer opens it.
+    if captured_result.get('continued_session_id'):
+        complete['continued_session_id'] = captured_result['continued_session_id']
     if captured_result.get('local_viewer'):
         if (final := _local_viewer_streamed_final(response, captured_result)) is not None:
             complete['text'] = complete['content'] = final

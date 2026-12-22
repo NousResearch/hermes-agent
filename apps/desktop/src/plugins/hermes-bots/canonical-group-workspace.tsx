@@ -1,6 +1,6 @@
 import * as sdk from '@hermes/plugin-sdk'
 import { atom, Button, host, LruCache, randomUuid, useValue } from '@hermes/plugin-sdk'
-import { type ClipboardEvent, type DragEvent, useEffect, useRef, useState } from 'react'
+import { type ClipboardEvent, type DragEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
 import { type CanonicalDriverStatus, CanonicalGroupCycle, CanonicalGroupNotices, CanonicalGroupTyping, canonicalMemberName, useCanonicalRoomLive, useSameValue } from './canonical-group-activity'
 import { CanonicalGroupAttachments, type CanonicalGroupUploader } from './canonical-group-attachments'
@@ -772,7 +772,6 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
   const { cycle, statuses, working } = useCanonicalRoomLive(events, driver, members, reply?.thread)
   const mentionMembers = members.map(member => ({ name: member.handle, handle: member.handle, display_name: member.display_name }))
   const memberById = new Map(members.map(member => [member.member_id, member]))
-  const avatarFor = (name: string, size: number, member?: CanonicalRoomMember) => <RoomBotAvatar connectionId={binding.connectionId} member={member} name={name} size={size} />
 
   // The Bots list row reads this room's live state while it is open, and forgets it once it closes.
   useEffect(() => holdCanonicalRoomLive(binding), [binding])
@@ -785,19 +784,32 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
     })
   })
 
-  // Hover Reply: continue that message's thread, addressed to the member who wrote it.
-  const replyTo = (member: CanonicalRoomMember | undefined, text: string, thread: string | undefined, author: string) => {
-    setReply({ member, name: member ? canonicalMemberName(member) : author, quote: text.split('\n').map(line => line.trim()).find(Boolean) ?? '', thread })
+  const avatarFor = useCallback((name: string, size: number, member?: CanonicalRoomMember) => <RoomBotAvatar connectionId={binding.connectionId} member={member} name={name} size={size} />, [binding.connectionId])
 
-    const activeMember = members.find(candidate => candidate.member_id === member?.member_id)
+  // Keep draft-only edits out of the transcript. Buttons call the latest committed actions.
+  const historyActions = useRef({ continueDiscussion, stop })
+  useLayoutEffect(() => { historyActions.current = { continueDiscussion, stop } })
+  const downloads = offersGroupMethod(methods, 'groups.attachment.download')
+  const maxContinues = driver?.max_continues
+  const history = useMemo(() => {
+    // Hover Reply: continue that message's thread, addressed to the member who wrote it.
+    const replyTo = (member: CanonicalRoomMember | undefined, text: string, thread: string | undefined, author: string) => {
+      setReply({ member, name: member ? canonicalMemberName(member) : author, quote: text.split('\n').map(line => line.trim()).find(Boolean) ?? '', thread })
 
-    if (activeMember) {
-      const tag = `@${activeMember.handle}`
-      setDraft(current => current.trimStart().startsWith(tag) ? current : `${tag} ${current}`)
+      const activeMember = members.find(candidate => candidate.member_id === member?.member_id)
+
+      if (activeMember) {
+        const tag = `@${activeMember.handle}`
+        setDraft(current => current.trimStart().startsWith(tag) ? current : `${tag} ${current}`)
+      }
+
+      focusComposerEnd(composerInput)
     }
 
-    focusComposerEnd(composerInput)
-  }
+    return <CanonicalGroupHistory avatarFor={avatarFor} binding={binding} disabled={!visible} downloads={downloads}
+      events={events} members={members} onReply={replyTo}
+      pause={{ busy, maxContinues, onContinue: id => historyActions.current.continueDiscussion(id), onStop: () => historyActions.current.stop(), stopping }} />
+  }, [avatarFor, binding, busy, downloads, events, maxContinues, members, stopping, visible])
 
   // Text pastes stay in the composer; only files go through the picker's upload.
   const attachTransfer = (event: ClipboardEvent | DragEvent, data: DataTransfer | null) => {
@@ -867,8 +879,7 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
       <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4" data-room-transcript="" ref={scroller} role="log">
         {/* Anchored to the composer like a chat thread: a short room sits at the bottom, not the top. */}
         <div className="mx-auto flex min-h-full w-full max-w-[var(--portal-conversation-column,48rem)] flex-col justify-end gap-1.5 py-5" data-room-transcript-column="">
-          <CanonicalGroupHistory avatarFor={avatarFor} binding={binding} disabled={!visible} downloads={offersGroupMethod(methods, 'groups.attachment.download')} events={events} members={members} onReply={replyTo}
-            pause={{ busy, maxContinues: driver?.max_continues, onContinue: continueDiscussion, onStop: stop, stopping }} />
+          {history}
           <CanonicalGroupTyping connectionId={binding.connectionId} labels={labels} members={members} statuses={statuses} />
           {(driver?.pending_actions || []).map(action => {
             const member = memberById.get(action.member_id)

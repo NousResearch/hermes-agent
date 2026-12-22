@@ -811,7 +811,9 @@ class PluginActivation(Result):
     processes (``gateway``, ``backend`` = the Desktop / dashboard process) — only restarting them loads them.
     ``activated_now.provider``: a model-provider plugin whose current tree serves new sessions. ``load_error``: a
     model-provider plugin's updated tree failed to import (the previous version keeps serving).
-    ``dashboard_api_failed``: plugins whose updated dashboard API did not load (the previous one keeps serving)."""
+    ``dashboard_api_failed``: plugins whose updated dashboard API did not load (the previous one keeps serving).
+    ``dashboard_api_kept_modules`` (``{plugin: [modules]}``): modules a plugin imports from outside its dashboard directory; they stay as
+    loaded until a restart. ``dashboard_api_pending``: the gateway was still reloading the API when it answered."""
 
     name: str
     key: str
@@ -822,6 +824,8 @@ class PluginActivation(Result):
     missing_in: list[PluginRestartTarget] = Field(default_factory=list)
     load_error: str | None = None
     dashboard_api_failed: list[str] = Field(default_factory=list)
+    dashboard_api_kept_modules: dict[str, list[str]] = Field(default_factory=dict)
+    dashboard_api_pending: bool = False
 
 
 class OnboardingCatalogPlugin(Result):

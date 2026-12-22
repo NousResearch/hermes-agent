@@ -801,7 +801,7 @@ def purge_gateway_profile_identity(home: Path, name: str, *,
 
 
 def reload_gateway_plugins(home: Path, *, profile_home: Optional[Path] = None,
-                           timeout: float = 30.0) -> Optional[dict[str, Any]]:
+                           timeout: float = 60.0) -> Optional[dict[str, Any]]:
     """Ask the gateway serving ``home`` to force plugin re-discovery for ``profile_home`` (default: ``home``)
     and re-wire its live adapters' plugin handlers now (#87770). Returns ``{"reloaded", "plugins",
     "adapters_rewired", "platforms_restarted", ...}`` or None when no gateway answers / it predates the

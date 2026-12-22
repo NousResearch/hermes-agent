@@ -123,9 +123,10 @@ def reload_plugins_verb(runner: Any, loop: asyncio.AbstractEventLoop) -> Callabl
     installed/enabled by another process (CLI, Desktop, ``plugins.manage``) loads now; the loaded event
     then re-wires that profile's adapters. Only the gateway home and served profile homes are accepted.
     A platform plugin whose code changed on disk (an update) has its adapter rebuilt from the reloaded
-    module before the answer goes out (:func:`_settle_platforms`).
-    Answer: ``{"reloaded", "home", "plugins", "activations", "adapters_rewired", "platforms_restarted",
-    "platforms_pending"}``. Runs on the socket executor thread (discovery is blocking); the count is read
+    module before the answer goes out (:func:`_settle_platforms`), and its dashboard API routes, which
+    this process serves to Desktop and the Webapp, are remounted from the new code.
+    Answer: ``{"reloaded", "home", "plugins", "activations", "dashboard_apis", "adapters_rewired",
+    "platforms_restarted", "platforms_pending"}``. Runs on the socket executor thread (discovery is blocking); the count is read
     on the loop AFTER the re-wire callback (FIFO), so a truthful "active now" reaches the caller."""
 
     def _handler(params: Optional[dict] = None) -> dict:
@@ -157,7 +158,7 @@ def reload_plugins_verb(runner: Any, loop: asyncio.AbstractEventLoop) -> Callabl
             activations = activation_summaries(manager) + dependency_blocked_summaries(manager)
         _reconcile_plugin_mcp_servers(runner, requested)
         return {"reloaded": True, "home": str(requested), "plugins": names, "activations": activations,
-                **_settle_platforms(runner, loop, profile_name, before)}
+                "dashboard_apis": _remount_dashboard_apis(), **_settle_platforms(runner, loop, profile_name, before)}
 
     return _handler
 
@@ -325,7 +326,7 @@ def factory_owner_module(factory: Any, manager: Any, plugin_name: str) -> Option
 
 
 # Long enough for a local stdio server to connect, short enough to stay well inside the caller's
-# 30 s socket timeout: a slow server keeps connecting in the background after the answer goes out.
+# 60 s socket timeout: a slow server keeps connecting in the background after the answer goes out.
 _MCP_CONNECT_WAIT_S = 10.0
 
 
@@ -357,6 +358,22 @@ def _reconcile_plugin_mcp_servers(runner: Any, home: Path) -> None:
     thread = threading.Thread(target=_reconcile, name="reload-plugins-mcp", daemon=True)
     thread.start()
     thread.join(timeout=_MCP_CONNECT_WAIT_S)
+
+
+# The reload answer waits this long for updated dashboard APIs; a slower import finishes on its own.
+_DASHBOARD_REMOUNT_WAIT_S = 15.0
+
+
+def _remount_dashboard_apis() -> dict:
+    """:func:`hermes_cli.plugins_activation.remount_dashboard_apis` on its own thread, so slow plugin
+    code cannot outlast the caller's socket timeout: ``{"pending": True}`` when it is still running."""
+    from hermes_cli.plugins_activation import remount_dashboard_apis
+    result: dict = {}
+    thread = threading.Thread(target=lambda: result.update(remount_dashboard_apis()),
+                              name="reload-plugins-dashboard-apis", daemon=True)
+    thread.start()
+    thread.join(timeout=_DASHBOARD_REMOUNT_WAIT_S)
+    return {"pending": True} if thread.is_alive() else result
 
 
 # The reload answer waits this long for an updated platform's adapter to be rebuilt; a longer drain (the

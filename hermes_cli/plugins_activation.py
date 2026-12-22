@@ -150,7 +150,9 @@ def activate_plugin_now(name: str, *, in_process: bool = True) -> dict[str, Any]
     plus ``platforms_restarted`` (platform names) when the gateway rebuilt adapters of an updated
     platform plugin from its new code. ``activation.live_now.dashboard_apis`` names the plugins whose
     dashboard API routes were remounted from updated code; ``activation.dashboard_api_failed`` those
-    whose updated API did not load (the previous version keeps serving).
+    whose updated API did not load (the previous version keeps serving),
+    ``activation.dashboard_api_kept_modules`` the plugin modules a remount left as they were, and
+    ``activation.dashboard_api_pending`` says the gateway was still remounting when it answered.
     ``activation.live_now`` lists what is usable in open chats now; ``activation.deferred`` what waits
     for the next session. ``restart_required`` is True when no gateway answered (old gateway, not
     running), or when this process or the gateway cannot import the plugin's Python dependencies
@@ -185,9 +187,31 @@ def activate_plugin_now(name: str, *, in_process: bool = True) -> dict[str, Any]
     if reloaded and (answer or {}).get("platforms_restarted"):
         # The gateway rebuilt these adapters from the plugin's new code: no restart is owed for them.
         result["platforms_restarted"] = list((answer or {})["platforms_restarted"])
+    if reloaded:
+        result["activation"] = _with_dashboard_apis(activation, name, (answer or {}).get("dashboard_apis") or {})
     if backend and backend.get("error"):
         result["backend_error"] = backend["error"]
     return result
+
+
+def _with_dashboard_apis(activation: Optional[dict[str, Any]], name: str,
+                         remount: dict[str, Any]) -> Optional[dict[str, Any]]:
+    """``activation`` plus one process's :func:`remount_dashboard_apis` result. An API that failed in
+    either process that serves it is not reported as live."""
+    if not any(remount.values()):
+        return activation
+    merged = {**(activation or {"name": name, "key": name})}
+    live = {**(merged.get("live_now") or {})}
+    failed = {*merged.get("dashboard_api_failed", ()), *remount.get("failed", ())}
+    apis = {*live.pop("dashboard_apis", ()), *remount.get("remounted", ())} - failed
+    kept = {**merged.get("dashboard_api_kept_modules", {}), **remount.get("kept", {})}
+    if apis:
+        live["dashboard_apis"] = sorted(apis)
+    merged["live_now"] = live
+    merged.update({key: value for key, value in (
+        ("dashboard_api_failed", sorted(failed)), ("dashboard_api_kept_modules", kept),
+        ("dashboard_api_pending", bool(remount.get("pending")))) if value})
+    return merged
 
 
 def reload_running_gateway() -> Optional[dict[str, Any]]:
@@ -265,16 +289,12 @@ def _go_live(name: str) -> tuple[Optional[dict[str, Any]], bool]:
     except Exception:
         logger.debug("in-process plugin reload after change to %r failed", name, exc_info=True)
         return None, True
-    remount = _remount_dashboard_apis()
+    remount = remount_dashboard_apis()
     if activation is None:
         return blocked, failed
     servers = connect_plugin_mcp(activation, portable)
-    live_now: dict[str, Any] = {"mcp_servers": servers, "skills": skills}
-    if remount["remounted"]:
-        live_now["dashboard_apis"] = remount["remounted"]
-    activation["live_now"] = live_now
-    if remount["failed"]:
-        activation["dashboard_api_failed"] = remount["failed"]
+    activation["live_now"] = {"mcp_servers": servers, "skills": skills}
+    activation = _with_dashboard_apis(activation, name, remount) or activation
     activation["deferred"] = {k: v for k, v in (activation.get("deferred") or {}).items() if k != "mcp_servers"}
     import sys
     server = sys.modules.get("tui_gateway.server")  # loaded == this process hosts chats
@@ -288,7 +308,7 @@ def _go_live(name: str) -> tuple[Optional[dict[str, Any]], bool]:
     return activation, False
 
 
-def _remount_dashboard_apis() -> dict[str, list[str]]:
+def remount_dashboard_apis() -> dict[str, Any]:
     """In the process hosting the dashboard app: remount the ``/api/plugins/<name>/`` routes of every
     plugin whose dashboard code changed (the plugin just updated), so they serve the new version now.
     ``{"remounted": [names], "failed": [names]}``; empty lists anywhere else. Never raises."""
@@ -397,7 +417,15 @@ def activation_hint(result: dict[str, Any]) -> str:
         return "\n".join([*lines, dependency_restart_hint(missing, act.get("missing_in") or [])])
     if failed := act.get("dashboard_api_failed"):
         lines.append(f"The updated dashboard API of {', '.join(failed)} failed to load; "
-                     "the previous version keeps serving.")
+                     "the previous version keeps serving. The error is in agent.log. If the update also changed "
+                     f"modules the plugin already had loaded, a restart may load it:\n{_RESTART_LINES['gateway']}")
+    if pending := act.get("dashboard_api_pending"):
+        lines.append("The gateway is still loading updated dashboard APIs; until it finishes, the previous "
+                     "versions keep serving.")
+    if kept := act.get("dashboard_api_kept_modules"):
+        lines.append("".join(f"Modules of {plugin} still loaded from before: {', '.join(modules)}. "
+                             for plugin, modules in kept.items())
+                     + f"If the update changed them, restart to load them:\n{_RESTART_LINES['gateway']}")
     if error := act.get("load_error"):
         return "\n".join([*lines, f"The updated provider plugin failed to load ({error}); "
                                   "the previous version keeps serving."])
@@ -418,8 +446,10 @@ def activation_hint(result: dict[str, Any]) -> str:
         parts.append("deferred: " + ", ".join(labels.get(k, k) for k in sorted(deferred)))
     if restarted := result.get("platforms_restarted"):
         parts.append("platform adapters restarted on the new version: " + ", ".join(restarted))
+    if apis := live.get("dashboard_apis"):
+        parts.append("dashboard API now serving the new version: " + ", ".join(apis))
     if not parts:
-        if result.get("backend_error"):
+        if result.get("backend_error") or failed or kept or pending:
             return "\n".join([*lines, "Gateway reloaded plugins."])
         return "\n".join([*lines, "Gateway reloaded plugins; nothing of this plugin needs a session or restart."])
     return "\n".join([*lines, "Gateway reloaded plugins — " + "; ".join(parts) + "."])

@@ -10,10 +10,13 @@ endpoint ``hermes plugins update`` calls from another process.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import shutil
 import sys
+import threading
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -80,6 +83,21 @@ async def count():
     calls.append(1)
     return {"calls": len(calls)}
 '''
+
+
+_ROOTED_API = """
+import sys
+from pathlib import Path
+from fastapi import APIRouter
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import hosted_rootpkg_probe
+router = APIRouter()
+
+
+@router.get("/v")
+async def v():
+    return hosted_rootpkg_probe.V
+"""
 
 
 def _write_plugin(home: Path, name: str, files: dict) -> Path:
@@ -213,6 +231,70 @@ def test_an_updated_plugin_serves_its_new_dashboard_api_without_a_restart(backen
         # Hooks reloaded, the adapter rebuilt, the routes remounted: nothing is left for a restart.
         assert result["restart_required"] is False and result["gateway_reloaded"] is True, result
         assert result["platforms_restarted"] == ["push"], result
+
+
+@pytest.mark.parametrize("extra, served", [("", "v2"), ("\nraise RuntimeError('broken update')\n", "v1")])
+def test_a_cli_update_reaches_the_dashboard_api_the_gateway_hosts(backend, monkeypatch, extra, served):
+    """No ``hermes serve`` runs: the gateway hosts the dashboard app, so its ``reload-plugins`` verb is
+    the only thing ``hermes plugins install --force`` / ``update`` in a terminal reaches."""
+    from gateway.run_plugin_rewire import reload_plugins_verb
+    from tui_gateway.contracts.tools_mcp_plugins import PluginActivation
+
+    client, home = backend
+    _write_connector(home, "v2", extra)
+    loop = asyncio.new_event_loop()
+    thread = threading.Thread(target=loop.run_forever, daemon=True)
+    thread.start()
+    verb = reload_plugins_verb(SimpleNamespace(adapters={}), loop)  # the gateway's real verb
+    monkeypatch.setattr("gateway.control_socket.reload_gateway_plugins", lambda *_args, **_kwargs: verb())
+    monkeypatch.setattr(plugins_activation, "notify_serve_backend", lambda name, home: None)
+    try:
+        result = plugins_activation.activate_plugin_now("connector", in_process=False)
+    finally:
+        loop.call_soon_threadsafe(loop.stop)
+        thread.join(timeout=10)
+        loop.close()
+
+    assert client.get("/api/plugins/connector/push/version").json() == {"version": served}
+    assert client.get("/api/plugins/steady/count").json() == {"calls": 2}  # not updated: state kept
+    hint = plugins_activation.activation_hint(result)
+    assert ("previous version keeps serving" in hint) is bool(extra), hint
+    assert "nothing of this plugin needs" not in hint
+    PluginActivation.model_validate(result["activation"])
+
+
+def test_an_update_to_a_module_outside_the_dashboard_directory_asks_for_a_restart(backend):
+    """The API imports ``rootpkg_probe`` from the plugin's root, where the agent half may keep state: it
+    stays loaded, whether or not the API itself is remounted, and the user is told."""
+    client, home = backend
+    api = ("import sys\nfrom pathlib import Path\nfrom fastapi import APIRouter\n"
+           "sys.path.insert(0, str(Path(__file__).resolve().parents[1]))\nimport rootpkg_probe.impl\n"
+           "router = APIRouter()\n\n\n@router.get('/v')\nasync def v():\n"
+           "    return ['API', rootpkg_probe.impl.VERSION, rootpkg_probe.STATE]\n")
+    path = list(sys.path)
+
+    def update(api_label: str, version: str) -> list:
+        root = _write_plugin(home, "rooted", {"plugin_api.py": api.replace("API'", f"{api_label}'")})
+        (root / "rootpkg_probe").mkdir(exist_ok=True)
+        (root / "rootpkg_probe" / "__init__.py").write_text("STATE = []\n", encoding="utf-8")
+        (root / "rootpkg_probe" / "impl.py").write_text(f"VERSION = '{version}'\n", encoding="utf-8")
+        _enable("connector", "steady", "rooted")
+        activation = client.post(ACTIVATE, json={"name": "rooted", "home": str(home)}).json()["activation"]
+        served = client.get("/api/plugins/rooted/v").json()
+        return [served, plugins_activation.activation_hint({"gateway_reloaded": True, "activation": activation})]
+
+    try:
+        assert update("a1", "v1")[0] == ["a1", "v1", []]
+        sys.modules["rootpkg_probe"].STATE.append("live")
+        for label, version in (("a1", "v2"), ("a2", "v3")):  # the module alone, then the API as well
+            served, hint = update(label, version)
+            assert served == [label, "v1", ["live"]]
+            assert "Modules of rooted still loaded from before: rootpkg_probe." in hint, hint
+        assert "still loaded" not in update("a2", "v3")[1]  # nothing changed: nothing to say
+    finally:
+        sys.path[:] = path
+        for name in [n for n in sys.modules if n.startswith(("rootpkg_probe", "hermes_dashboard_plugin_rooted"))]:
+            sys.modules.pop(name, None)
 
 
 def test_no_gateway_answering_still_asks_for_a_restart(backend, monkeypatch):
@@ -358,6 +440,16 @@ def test_a_hosted_update_is_live_only_once_the_plugin_host_loaded_it(daemon, mon
         assert web_server_plugin_remount.mounted_api_revision("connector") != mounted
         assert version() == {"version": "v3"}
         assert "hermes_dashboard_plugin_connector" not in sys.modules  # never imported in this process
+
+        # A restarted host has no app to fall back on: a change outside dashboard/ that no longer loads fails too.
+        _write_plugin(daemon.launch, "connector", {"plugin_api.py": _ROOTED_API})
+        (daemon.launch / "plugins" / "connector" / "hosted_rootpkg_probe.py").write_text("V = 1\n", encoding="utf-8")
+        assert web_server_plugin_remount.remount_updated_plugin_apis()["remounted"] == ["connector"]
+        _shutdown_hosts()
+        (daemon.launch / "plugins" / "connector" / "hosted_rootpkg_probe.py").write_text(
+            "raise RuntimeError('broken')\n", encoding="utf-8")
+        for _ in range(2):  # reported again until it loads
+            assert web_server_plugin_remount.remount_updated_plugin_apis()["failed"] == ["connector"]
     finally:
         _shutdown_hosts()
 

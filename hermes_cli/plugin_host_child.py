@@ -515,9 +515,12 @@ class HostRuntime:
 
     def op_asgi_load(self, params: dict[str, Any]) -> Any:
         """Load the plugin's dashboard API at ``revision`` now, raising when it does not import: the
-        dashboard asks before it reports an update as live. A failure leaves the loaded app serving."""
+        dashboard asks before it reports an update as live. A failure leaves the loaded app serving.
+        The plugin modules that stayed loaded as they were, or True when there are none."""
+        from hermes_cli.web_server_plugin_remount import kept_modules, plugin_modules
+        before = plugin_modules(params["dashboard_dir"])
         self._asgi_app(params, strict=True)
-        return encode(True)
+        return encode(kept_modules(params["dashboard_dir"], before) or True)
 
     def op_asgi(self, params: dict[str, Any]) -> Any:
         """Serve one dashboard API request with the plugin's FastAPI ``router``."""

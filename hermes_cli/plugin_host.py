@@ -435,15 +435,17 @@ class PluginHost:
                           timeout=timeout, before_send=lambda: refuse_moved_plugin_dir(dashboard_dir))
 
     def asgi_load(self, plugin_name: str, dashboard_dir: str, api_file: str, revision: str, *,
-                  timeout: Optional[float] = None) -> None:
-        """Have the host import the plugin's dashboard API at ``revision`` now; raises when it does not
+                  timeout: Optional[float] = None) -> list[str]:
+        """Have the host import the plugin's dashboard API at ``revision`` now and return the plugin
+        modules that stayed loaded as they were; raises when it does not
         import (the host keeps serving the version it had). The dashboard validates an update with
         this before it sends ``revision`` with requests and reports the update as live."""
         from hermes_cli.plugin_isolation import refuse_moved_plugin_dir
         self.ensure_started()
-        self._call("asgi_load", {"plugin": plugin_name, "dashboard_dir": dashboard_dir, "api_file": api_file,
-                                 "revision": revision},
-                   timeout=timeout, before_send=lambda: refuse_moved_plugin_dir(dashboard_dir))
+        kept = self._call("asgi_load", {"plugin": plugin_name, "dashboard_dir": dashboard_dir, "api_file": api_file,
+                                        "revision": revision},
+                          timeout=timeout, before_send=lambda: refuse_moved_plugin_dir(dashboard_dir))
+        return kept if isinstance(kept, list) else []
 
     def _unload(self, plugin_key: str) -> None:
         self._contexts.pop(plugin_key, None)

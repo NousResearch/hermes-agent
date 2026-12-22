@@ -143,26 +143,27 @@ def _scan(pool_dir: Path, size: int, ceiling: int, owner: str) -> list[int]:
     """Take this run's share of the free slots now; empty when every slot is held."""
     held: list[int] = []
     busy = 0
-    try:
+    try:  # never keep a slot this scan locked when any step of it fails
         for index in range(size):
             fd = _try_lock(pool_dir / f"slot-{index}")
             if fd is None:
                 busy += 1
             else:
                 held.append(fd)
-    except OSError:  # never keep the slots locked before the failure
+        if not held:
+            return held
+        keep = _target(len(held), busy, size, ceiling)
+        for fd in held[keep:]:
+            os.close(fd)
+        del held[keep:]
+        for fd in held:
+            os.ftruncate(fd, 0)
+            os.pwrite(fd, owner.encode(), 0)
+    except OSError:
         for fd in held:
             os.close(fd)
         raise
-    if not held:
-        return held
-    keep = _target(len(held), busy, size, ceiling)
-    for fd in held[keep:]:
-        os.close(fd)
-    for fd in held[:keep]:
-        os.ftruncate(fd, 0)
-        os.pwrite(fd, owner.encode(), 0)
-    return held[:keep]
+    return held
 
 
 def _pause(stdin_fd: int | None, has_turn: bool, stop: threading.Event | None) -> None:

@@ -3,12 +3,15 @@ event cleanup (crash marker, its generation's callback) without touching the com
 
 import asyncio
 
+import pytest
+
 from gateway.platforms.base import MessageEvent, MessageType
 from tests.gateway.test_queued_followup_processing_hooks import SESSION_KEY, HookRecordingAdapter, _source
 from tests.gateway.test_turn_close_inside_run_agent import _drive_until
 
 
-def test_abandoned_turn_cleans_its_event_under_a_command_guard():
+@pytest.mark.parametrize("bind_during_command", [False, True])
+def test_abandoned_turn_cleans_its_event_under_a_command_guard(bind_during_command):
     adapter, seen, entered = HookRecordingAdapter(), [], []
     fired, released = asyncio.Event(), asyncio.Event()
     event = MessageEvent(text="one", message_type=MessageType.TEXT, source=_source(), message_id="one")
@@ -16,7 +19,8 @@ def test_abandoned_turn_cleans_its_event_under_a_command_guard():
     loop = asyncio.new_event_loop()
 
     async def handler(evt):
-        adapter._active_sessions[SESSION_KEY]._hermes_run_generation = 7  # ty: ignore[missing-attribute]  # dynamic generation on the session guard
+        if not bind_during_command:
+            adapter._active_sessions[SESSION_KEY]._hermes_run_generation = 7  # ty: ignore[missing-attribute]  # dynamic generation on the session guard
         def callback():
             seen.append("callback")
             fired.set()
@@ -31,6 +35,9 @@ def test_abandoned_turn_cleans_its_event_under_a_command_guard():
         loop.run_until_complete(asyncio.wait_for(_drive_until(turn, lambda: entered), 10))
         command_guard = asyncio.Event()
         adapter._active_sessions[SESSION_KEY] = command_guard  # /stop installed its own guard
+        if bind_during_command:
+            entered[0]._hermes_run_generation = 7
+            command_guard._hermes_run_generation = 7  # ty: ignore[missing-attribute]  # generation bound after /stop
         adapter._pending_messages[SESSION_KEY] = pending
         turn.close()
         loop.run_until_complete(asyncio.wait_for(fired.wait(), timeout=5))

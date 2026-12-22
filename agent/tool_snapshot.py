@@ -8,6 +8,7 @@ import threading
 from collections import OrderedDict
 from typing import Optional
 
+from agent import agent_init_session, delegation_backends
 from tools.user_device.schema import apply_device_parameter
 
 logger = logging.getLogger("tools.mcp.client")
@@ -92,7 +93,6 @@ def _publish_tool_snapshot(
     was published and a stale (older-generation) rebuild can't overwrite a newer one. Returns
     the added names and whether the pin must be written: neither when nothing was published
     (unchanged, or a newer snapshot won)."""
-    from agent.delegation_backends import adopt_built_backend
     built_defs = new_defs
     with _agent_tools_lock:
         # A refresh that changes nothing, or loses to a newer snapshot, still settled on the one it found:
@@ -132,7 +132,7 @@ def _publish_tool_snapshot(
                 engine_names.clear()
                 engine_names.update(staged_engine_names)
         if prefix_registered is None:  # a rebuild: route on the backend its new delegate_task is from
-            adopt_built_backend(agent, built_defs, built_backend)
+            delegation_backends.adopt_built_backend(agent, built_defs, built_backend)
         after = _tool_snapshot_state(agent)
         if undo is not None:
             undo.update(owner=owner, before=before, after=after)
@@ -212,8 +212,7 @@ def refresh_agent_mcp_tools(
     # Generation captured BEFORE the slow get_tool_definitions call (a slower caller holding an
     # OLDER set must not clobber a newer one); definitions computed OUTSIDE the lock.
     snapshot_generation = registry._generation
-    from agent.delegation_backends import saved_backend
-    built_backend = saved_backend()
+    built_backend = delegation_backends.saved_backend()
     new_defs = agent_tool_surface(agent, list(
         get_tool_definitions(enabled_toolsets=enabled, disabled_toolsets=disabled, quiet_mode=quiet_mode) or []))
     new_names = {_def_name(t) for t in new_defs}
@@ -288,7 +287,6 @@ def persist_agent_tool_names(agent) -> None:
 def _write_tool_pin(agent) -> None:
     """Write the live snapshot through the agent's storage interface, else through its store. The full
     definitions, keyed by the code that built them: another process or surface derives different bytes."""
-    from agent.agent_init_session import agent_interface
 
     db = getattr(agent, "_session_db", None)
     if not db or not getattr(agent, "session_id", None):
@@ -303,7 +301,7 @@ def _write_tool_pin(agent) -> None:
                              getattr(agent, "_tool_snapshot_selection", None))
         if isinstance(backend, str) and backend:
             pin["delegation_backend"] = backend  # what its delegate_task was built from: the session routes on it
-        if (store := agent_interface(agent)) is not None:
+        if (store := agent_init_session.agent_interface(agent)) is not None:
             store.sessions.update_tool_pin(session_id, pin)
         else:
             db.update_session_tool_names(session_id, pin)
@@ -469,8 +467,7 @@ def restore_agent_tool_prefix(agent, saved) -> bool:
             agent.tools = merged
             agent.valid_tool_names = merged_names
     if isinstance(saved, dict) and saved.get("delegation_backend"):
-        from agent.delegation_backends import adopt_built_backend
-        adopt_built_backend(agent, pinned, saved["delegation_backend"])
+        delegation_backends.adopt_built_backend(agent, pinned, saved["delegation_backend"])
     from tools.delegate_task_tool import adopt_session_delegation_mode
     adopt_session_delegation_mode(agent)  # the restored delegate_task decides joined vs background from here on
     if not same_code or merged != list(pinned):

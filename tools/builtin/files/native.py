@@ -48,6 +48,20 @@ def probe(path: str, want_text: bool) -> Optional[tuple[bool, Optional[bytes]]]:
     return data.startswith(_UTF8_BOM), data
 
 
+def requested() -> bool:
+    """``HERMES_NATIVE_FILE_READ=0`` sends every file operation back to the shell."""
+    flag = os.environ.get("HERMES_NATIVE_FILE_READ", "1").strip().lower()
+    return flag not in ("0", "false", "no", "off")
+
+
+def read_chunks(stream, digest):
+    """Hash every chunk when a snapshot is needed, even outside the requested page."""
+    while chunk := stream.read(1 << 20):
+        if digest is not None:
+            digest.update(chunk)
+        yield chunk
+
+
 def atomic_write(path: str, data: bytes) -> Optional[str]:
     """Replace ``path`` with ``data`` atomically; None on success, else an error message.
 
@@ -103,4 +117,4 @@ def sha256_of(path: str) -> Optional[str]:
     return digest.hexdigest()
 
 
-__all__ = ["atomic_write", "probe", "sha256_of"]
+__all__ = ["atomic_write", "probe", "read_chunks", "requested", "sha256_of"]

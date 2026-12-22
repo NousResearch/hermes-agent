@@ -96,6 +96,25 @@ def _same_bash_paths(env: LocalEnvironment, cwd: Path, target: Path) -> bool:
     return result.stdout.decode("utf-8").splitlines() == [str(cwd), str(target), f"{shell_target}: binary"]
 
 
+def display_readable(path: str) -> bool:
+    """A resolved drive path that names the same ordinary file for Windows and for Git Bash."""
+    if not re.match(r"^[A-Za-z]:[\\/]", path) or not _same_file_in_bash(path):
+        return False
+    if sys.version_info >= (3, 13):
+        return not ntpath.isreserved(path)
+    return ":" not in path[2:] and not Path(path).is_reserved()
+
+
+def _same_file_in_bash(path: str) -> bool:
+    """False when Git Bash may open something else under this name: a missing ``name`` can be its
+    ``name.lnk`` / ``name.exe``, and a SYSTEM file or a shortcut can be one of its emulated links."""
+    try:
+        attributes = os.stat(path).st_file_attributes
+    except (OSError, ValueError):
+        return False
+    return not attributes & stat.FILE_ATTRIBUTE_SYSTEM and not path.lower().endswith(".lnk")
+
+
 def _absent(path: Path) -> bool:
     # MSYS resolves a missing ``name`` to ``name.lnk`` (an emulated symlink) or ``name.exe``.
     return not any(map(os.path.lexists, (str(path), f"{path}.lnk", f"{path}.exe")))

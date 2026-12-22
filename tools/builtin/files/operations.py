@@ -167,21 +167,8 @@ _BYTES_SENTINEL_PREFIX = "__HERMES_RB_"
 _RAW_READ_MAX_BYTES = 50 * 1024 * 1024
 
 
-def _native_file_io_requested() -> bool:
-    flag = os.environ.get("HERMES_NATIVE_FILE_READ", "1").strip().lower()
-    return flag not in ("0", "false", "no", "off")
-
-
 class _TooLarge(ExecuteResult):
     """A byte-exact read refused for exceeding its cap (a read failure, never "not found")."""
-
-
-def _native_read_chunks(stream, digest):
-    """Hash every chunk when a snapshot is needed, even outside the requested page."""
-    while chunk := stream.read(1 << 20):
-        if digest is not None:
-            digest.update(chunk)
-        yield chunk
 
 
 def _new_sentinel(prefix: str) -> str:
@@ -286,17 +273,13 @@ class Shell:
         """On Windows only a display read with a resolved drive path may bypass Git Bash.
         Raw reads, write probes and searches still use their existing POSIX-only gate.
         ``HERMES_NATIVE_FILE_READ=0`` turns the fast path off."""
-        if not _native_file_io_requested() or not self.host_fs:
+        if not _native_io.requested() or not self.host_fs:
             return False
         if sys.platform != "win32":
             return True
         # The registry already resolves relative paths and MSYS drive spellings
         # against the session cwd. Never reinterpret a backend path on the host.
-        if not display_path or not re.match(r"^[A-Za-z]:[\\/]", display_path):
-            return False
-        if sys.version_info >= (3, 13):
-            return not os.path.isreserved(display_path)
-        return ":" not in display_path[2:] and not Path(display_path).is_reserved()
+        return bool(display_path) and windows_edit.display_readable(display_path)
 
     def native_path(self, path: str) -> str:
         """``path`` resolved the way the shell resolves it: against the live backend cwd."""
@@ -1221,7 +1204,7 @@ class ShellFileOperations(FileOperations):
                 if ext_binary or self._is_likely_binary_bytes(sample):
                     return self._read_binary_file(path, offset, limit, file_size, sample)
                 fh.seek(0)
-                for chunk in _native_read_chunks(fh, digest):
+                for chunk in _native_io.read_chunks(fh, digest):
                     last_byte = chunk[-1:]
                     pos, n = 0, len(chunk)
                     # Sample density before paying for a full count: find() is
@@ -1824,7 +1807,7 @@ class ShellFileOperations(FileOperations):
         caller already has (skips the read; the caller has already given its edit the
         file's line endings, so ``content`` is written as is); BOM detection always probes disk.
         """
-        with windows_edit.edit_scope(self.env, _native_file_io_requested()):
+        with windows_edit.edit_scope(self.env, _native_io.requested()):
             return self._write_file(path, content, pre_content)
 
     def _write_file(self, path: str, content: str, pre_content: Optional[str]) -> WriteResult:
@@ -1938,7 +1921,7 @@ class ShellFileOperations(FileOperations):
         denied = get_write_denied_error(path)
         if denied:
             return PatchResult(error=denied)
-        with windows_edit.edit_scope(self.env, _native_file_io_requested()):
+        with windows_edit.edit_scope(self.env, _native_io.requested()):
             return self._patch_replace(path, old_string, new_string, replace_all)
 
     def _windows_edit_path(self, path: str) -> str | None:
@@ -1993,7 +1976,7 @@ class ShellFileOperations(FileOperations):
             if op.operation in (OperationType.ADD, OperationType.UPDATE):
                 if denied := get_write_denied_error(self._expand_path(op.file_path)):
                     return PatchResult(error=denied)
-        with windows_edit.edit_scope(self.env, _native_file_io_requested()):
+        with windows_edit.edit_scope(self.env, _native_io.requested()):
             return apply_v4a_operations(operations, self)
 
     # --- SEARCH -------------------------------------------------------------

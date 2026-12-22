@@ -51,7 +51,7 @@ def test_drain_keeps_late_output_after_exit():
     output = _BoundedOutputCollector(1000)
 
     def write_late():
-        time.sleep(0.15)
+        time.sleep(0.15)  # health: allow HX013 -- output arriving during the drain's 0.3 s grace is the behaviour under test
         os.write(write_end, b"late")
 
     writer = threading.Thread(target=write_late)

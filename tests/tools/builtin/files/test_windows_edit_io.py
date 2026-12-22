@@ -245,3 +245,14 @@ def test_windows_failed_native_write_falls_back_to_the_shell(tmp_path, local_rou
     assert not ops.write_file(path.as_posix(), "new\n").error
     assert path.read_bytes() == b"new\n"
     assert [item for item in rounds if item is not None] == ["new\n"]
+
+
+@pytest.mark.platforms("windows")
+@pytest.mark.parametrize("kind", ["sys", "lnk"])
+def test_windows_read_follows_emulated_msys_links(tmp_path, local_rounds, kind):
+    ops, _ = local_rounds
+    (tmp_path / "target.txt").write_bytes(b"through the link\n")
+    reply = ops.shell.run(f"MSYS=winsymlinks:{kind} ln -s target.txt link && test -L link", cwd=tmp_path.as_posix())
+    assert reply.exit_code == 0, reply.stdout
+    result = ops.read_file((tmp_path / "link").as_posix())
+    assert not result.error and "through the link" in result.content

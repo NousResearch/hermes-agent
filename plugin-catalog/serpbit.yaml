@@ -1,0 +1,17 @@
+name: serpbit
+title: Serpbit
+repo: https://github.com/serpbit/hermes-plugin-serpbit
+sha: 3fa24c0c4dd828b1a1ba7afac1bc02ff247ae6ef
+description: "Google search for web_search and a hosted Chrome on residential connections for the browser tools, from Serpbit. The plugin sends search queries and browser session start and stop requests to api.serpbit.com (or the configured HTTPS API endpoint) with the profile's SERPBIT_API_KEY. Hermes drives the hosted browser over the secure CDP URL Serpbit returns, and sites receive traffic from Serpbit's residential exits. Searches use Serpbit credits and browser sessions use Serpbit traffic. Sessions solve Turnstile and reCAPTCHA v2 widgets by default, each solve billed as 1 MB of traffic (SERPBIT_SOLVE_CAPTCHAS=false turns it off). A saved profile (SERPBIT_PROFILE) is read only unless SERPBIT_PROFILE_SAVE=true, which writes the session's cookies and logins back to it on Serpbit's side. No subprocesses, files or telemetry."
+maintainer: Serpbit
+tier: community
+category: web
+requires_hermes: ">=1.0.0"
+docs_url: https://github.com/serpbit/hermes-plugin-serpbit#readme
+version: "0.1.1"
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - SERPBIT_API_KEY

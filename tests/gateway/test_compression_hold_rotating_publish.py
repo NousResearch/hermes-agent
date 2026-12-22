@@ -124,21 +124,15 @@ def test_turn_arriving_during_rotating_publish_lands_in_live_child(tmp_path, mon
         loaded = conversation(store, SID)
         agent._persist_user_message_idx = len(loaded)
 
-        # Publication window: the tail ceiling is read, then the parent flush waits for ``publish``.
-        real_watermark, real_flush = cc._active_watermark, agent._flush_messages_to_session_db
-
-        def watermark(*args, **kwargs):
-            ceiling = real_watermark(*args, **kwargs)
-            if summarized.is_set():  # the publish-time tail ceiling, not the lease-start watermark
-                ceiling_read.set()
-            return ceiling
+        # Publication window: the parent flush enters and waits for ``publish``.
+        real_flush = agent._flush_messages_to_session_db
 
         def flush(*args, **kwargs):
-            if ceiling_read.is_set():
+            if summarized.is_set():
+                ceiling_read.set()
                 assert publish.wait(30), "publication gate never opened"
             return real_flush(*args, **kwargs)
 
-        monkeypatch.setattr(cc, "_active_watermark", watermark)
         agent._flush_messages_to_session_db = flush
 
         outcome = {}

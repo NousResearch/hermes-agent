@@ -210,8 +210,9 @@ def _query_osc11_background() -> str | None:
                 buf += chunk
         except Exception:
             pass
-        with suppress(Exception):
-            termios.tcsetattr(fd, termios.TCSANOW, old)
+        finally:  # also on Ctrl-C in the drain, or the shell is left without echo and line editing
+            with suppress(Exception):
+                termios.tcsetattr(fd, termios.TCSANOW, old)
         keep_typeahead(buf)
 
 

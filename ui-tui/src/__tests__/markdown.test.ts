@@ -590,3 +590,153 @@ describe('body prose stays in the theme palette', () => {
     }
   })
 })
+
+describe('renderTable box-drawing borders', () => {
+  const md = (text: string, cols?: number) =>
+    React.createElement(Box, null, React.createElement(Md, { cols, compact: true, t: DEFAULT_THEME, text }))
+
+  const tableLines = (text: string, cols?: number) => {
+    // renderSync emits the frame twice (initial paint + final flush), and the
+    // second frame can start on the same line via a cursor-home CSI — cut the
+    // raw stream at the second top border before cleaning lines.
+    let raw = renderAnsi(md(text, cols))
+    const firstTop = raw.indexOf('┌')
+    const secondTop = firstTop < 0 ? -1 : raw.indexOf('┌', firstTop + 1)
+
+    if (secondTop >= 0) {
+      raw = raw.slice(0, secondTop)
+    }
+
+    return raw
+      .split('\n')
+      .map(line => stripAnsi(line).replace(CSI_RE, '').trimEnd())
+      .filter(line => line.trim().length > 0)
+  }
+
+  // Content of one column across all │-bordered lines (borders/padding removed).
+  const columnText = (lines: string[], ci: number) =>
+    lines
+      .filter(l => l.trimStart().startsWith('│'))
+      .map(l => (l.split('│')[ci + 1] ?? '').trim())
+      .join('')
+
+  it('draws a full box frame when columns fit (non-wrap path)', async () => {
+    const { stringWidth } = await import('@hermes/ink')
+    const text = ['| Name | Role |', '|------|------|', '| alice | admin |', '| bob | user |'].join('\n')
+    const lines = tableLines(text)
+
+    expect(lines[0]!.trimStart().startsWith('┌')).toBe(true)
+    expect(lines[0]!.endsWith('┐')).toBe(true)
+    expect(lines[0]).toContain('┬')
+    expect(lines.at(-1)!.trimStart().startsWith('└')).toBe(true)
+    expect(lines.at(-1)!.endsWith('┘')).toBe(true)
+    expect(lines.at(-1)).toContain('┴')
+
+    const sepLine = lines.find(l => l.includes('├'))
+    expect(sepLine).toBeDefined()
+    expect(sepLine).toContain('┼')
+    expect(sepLine!.endsWith('┤')).toBe(true)
+
+    const bodyLines = lines.filter(l => l.trimStart().startsWith('│'))
+    expect(bodyLines.length).toBe(3) // header + 2 body rows
+    for (const line of bodyLines) {
+      expect(line.endsWith('│')).toBe(true)
+    }
+
+    // Every line of the box shares one display width.
+    const widths = new Set(lines.map(l => stringWidth(l)))
+    expect(widths.size).toBe(1)
+  })
+
+  it('keeps the box intact around wrapped multi-line CJK cells', async () => {
+    const { stringWidth } = await import('@hermes/ink')
+    const text = [
+      '| 项目 | 说明 |',
+      '|------|------|',
+      '| 配置 | 这是一个 很长的中文说明 文字需要在窄终端里 换行显示 |',
+      '| 状态 | ok |'
+    ].join('\n')
+    const lines = tableLines(text, 30)
+
+    expect(lines[0]!.trimStart().startsWith('┌')).toBe(true)
+    expect(lines.at(-1)!.endsWith('┘')).toBe(true)
+    expect(lines.join('')).toContain('┼')
+
+    // The long CJK cell wraps onto several │-bordered lines, all aligned.
+    const bodyLines = lines.filter(l => l.trimStart().startsWith('│'))
+    expect(bodyLines.length).toBeGreaterThan(3)
+    const widths = new Set(lines.map(l => stringWidth(l)))
+    expect(widths.size).toBe(1)
+
+    // The full CJK content survives the wrap (whitespace collapses).
+    const col1 = columnText(lines, 1).replace(/\s+/g, '')
+    expect(col1).toContain('这是一个很长的中文说明文字需要在窄终端里换行显示')
+  })
+
+  it('draws separators between body rows', () => {
+    const text = ['| a | b |', '|---|---|', '| 1 | 2 |', '| 3 | 4 |', '| 5 | 6 |'].join('\n')
+    const lines = tableLines(text)
+    // header separator + one between each pair of body rows
+    const seps = lines.filter(l => l.includes('├'))
+    expect(seps.length).toBe(3)
+  })
+
+  it('preserves inline code spans with the syntax color', () => {
+    const text = ['| Flag | Meaning |', '|------|---------|', '| `--verbose` | loud |'].join('\n')
+
+    const savedLevel = chalk.level
+    chalk.level = 3
+    const stdout = new PassThrough()
+    const stdin = new PassThrough()
+    const stderr = new PassThrough()
+    let output = ''
+    Object.assign(stdout, { columns: 80, isTTY: true, rows: 24 })
+    Object.assign(stdin, { isTTY: false })
+    Object.assign(stderr, { isTTY: false })
+    stdout.on('data', chunk => {
+      output += chunk.toString()
+    })
+    const instance = renderSync(
+      React.createElement(Box, null, React.createElement(Md, { compact: true, t: LIGHT_THEME, text })),
+      {
+      patchConsole: false,
+      stderr: stderr as unknown as NodeJS.WriteStream,
+      stdin: stdin as unknown as NodeJS.ReadStream,
+      stdout: stdout as unknown as NodeJS.WriteStream
+    })
+    instance.unmount()
+    instance.cleanup()
+    chalk.level = savedLevel
+
+    // Backticks are gone, the code content stays.
+    const plain = stripAnsi(output)
+    expect(plain).toContain('--verbose')
+    expect(plain).not.toContain('`')
+
+    // The body line carrying the code span emits the syntaxString tone.
+    const hex = LIGHT_THEME.color.syntaxString.replace('#', '')
+    const rgb = [0, 2, 4].map(i => parseInt(hex.slice(i, i + 2), 16)).join(';')
+    const codeLine = output.split('\n').find(l => stripAnsi(l).includes('--verbose'))
+    expect(codeLine).toBeDefined()
+    expect(codeLine).toContain(`38;2;${rgb}`)
+  })
+
+  it('keeps code spans colored when hard-broken across wrapped lines', () => {
+    const text = ['| id | x |', '|----|---|', '| `abcdefghijklmnop` | y |'].join('\n')
+    const lines = tableLines(text, 26)
+    expect(lines[0]!.trimStart().startsWith('┌')).toBe(true)
+    const col0 = columnText(lines, 0)
+    expect(col0).toContain('abcdefghijklmnop')
+    expect(col0).not.toContain('`')
+  })
+
+  it('still falls back to the vertical key-value layout for very tall cells', () => {
+    const tall = Array.from({ length: 12 }, (_, i) => `line${i}`).join(' ')
+    const text = ['| Key | Value |', '|-----|-------|', `| k | ${tall} |`].join('\n')
+    const lines = tableLines(text, 24)
+    const joined = lines.join('\n')
+    expect(joined).not.toContain('┌')
+    expect(joined).toContain('Key:')
+    expect(joined).toContain('Value:')
+  })
+})

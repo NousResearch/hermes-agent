@@ -591,8 +591,12 @@ class LineAdapter(BasePlatformAdapter):
         self._canonicalize(sender)
         if sender.profile_route_rejected:
             return False
-        async with runner._async_profile_scope_for_source(sender):  # as messages: profile files read off the loop
-            return bool(await runner._authorize_source_prepared(sender))
+        try:
+            async with runner._async_profile_scope_for_source(sender):  # as messages: profile files read off the loop
+                return bool(await runner._authorize_source_prepared(sender))
+        except SystemExit:  # ConfigBackendUnavailable: this tap only, not the webhook's later events or the gateway
+            logger.warning("LINE: cannot check access for a postback; ignoring it", exc_info=True)
+            return False
 
     async def _handle_postback_event(self, event: dict[str, Any]) -> None:
         """User tapped the slow-LLM postback button — deliver the cached payload. READY replies (push

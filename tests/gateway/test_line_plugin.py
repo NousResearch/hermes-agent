@@ -471,6 +471,42 @@ class TestSlowLLMPostbackRegression:
             secret_scope.set_multiplex_active(was)
         adapter._client.reply.assert_awaited_once()
 
+    @pytest.mark.asyncio
+    async def test_config_outage_during_a_postback_refuses_it_and_handles_the_next_event(self, adapter, monkeypatch):
+        """``ConfigBackendUnavailable`` is a ``SystemExit``: it must cost this tap only, not the webhook's later
+        events (or the gateway loop). The answer stays available for a tap after the outage."""
+        from agent import secret_scope
+        from gateway.config import GatewayConfig
+        from gateway.run import GatewayRunner
+        from hermes_cli import config_backend
+
+        def outage(_path):
+            raise config_backend.ConfigBackendUnavailable("remote config backend unreachable")
+
+        runner = adapter.gateway_runner = object.__new__(GatewayRunner)
+        runner.config, runner.adapters = GatewayConfig(), {adapter.platform: adapter}
+        adapter.handle_message, adapter._client.loading = AsyncMock(), AsyncMock()
+        rid = self._entry_in(adapter, State.READY)
+        source = {"type": "user", "userId": "Uchat-a"}
+        body = json.dumps({"events": [
+            {"type": "postback", "source": source, "replyToken": "reply-token",
+             "postback": build_postback_button_message("Working", "Get answer", rid)["template"]["actions"][0]},
+            {"type": "message", "source": source, "message": {"type": "text", "text": "hi"}},
+        ]}).encode()
+        signature = base64.b64encode(hmac.new(b"sec", body, hashlib.sha256).digest()).decode()
+        monkeypatch.setattr(config_backend, "config_exists", outage)
+        was = secret_scope.is_multiplex_active()
+        secret_scope.set_multiplex_active(True)
+        try:
+            response = await adapter._handle_webhook(
+                SimpleNamespace(read=AsyncMock(return_value=body), headers={"X-Line-Signature": signature}))
+        finally:
+            secret_scope.set_multiplex_active(was)
+        assert response.status == 200
+        adapter._client.reply.assert_not_awaited()
+        assert adapter._cache.get(rid).state is State.READY
+        adapter.handle_message.assert_awaited_once()
+
     def test_originating_chat_still_receives_its_cached_answer(self, adapter):
         rid = self._entry_in(adapter, State.READY)
         adapter._pending_buttons["Uchat-a"] = rid

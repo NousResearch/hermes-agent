@@ -1,6 +1,7 @@
 """Authenticated WS projection of the gateway authority; no TUI execution fallback."""
 import asyncio
 import contextlib
+from contextvars import copy_context
 import logging
 import re
 from dataclasses import asdict
@@ -16,6 +17,7 @@ from gateway.session_contract import (
 )
 from gateway.session_llm_oneshot import DeferredReply
 from gateway.session_persistence import authority_persistence
+from gateway.session_runtime_workers import cancel_turn_warmup
 from hermes_constants import profile_name_for_home
 from persistence.core.errors import STORE_FAILURES, AuthorityRefusal, PersistenceError
 from storage_errors import is_disk_full_error
@@ -70,7 +72,8 @@ def _log_refusal(profile, method, exc: AuthorityRefusal) -> None:
     the client's own state: ``permission_denied`` on a submit, ``not_found``, ``session_busy`` are
     routine, and a retrying client must not be able to flood the gateway log, so those stay at debug
     where they were silent before. ``admission_conflict field=request_id`` is a client's explicit retry of
-    a send already admitted (the dedupe working), so it is info: expected, never in errors.log. Any other
+    a send already admitted (the dedupe working), so it is info: expected, never in errors.log; so is
+    ``admission_started field=admission_id``, an exact steer retry after its turn ended. Any other
     reason tagged ``field=request_id`` (session.create's ``invalid_params``) is a real refusal: warning.
     Repeated ``storage_unavailable`` or ``field=subscription`` refusals for the same ``(method, profile)``
     warn once so operators see the failure without letting a retry loop rotate ``errors.log``. The shape
@@ -83,7 +86,7 @@ def _log_refusal(profile, method, exc: AuthorityRefusal) -> None:
     field = getattr(exc, 'field', None)
     if exc.reason == 'session_busy' or not (field or getattr(exc, 'detail', None)):
         logger.debug(line, *args)
-    elif field == 'request_id' and exc.reason == 'admission_conflict':
+    elif (field, exc.reason) in (('request_id', 'admission_conflict'), ('admission_id', 'admission_started')):
         logger.info(line, *args)
     elif (exc.reason == 'storage_unavailable' or field == 'subscription') and _seen_storage_refusal((method, *args[1:])):
         # A stored receipt or an un-resumed client refuses the same way on every retry (Desktop
@@ -207,6 +210,55 @@ def _retire_sibling(old):
     _TEARDOWNS.add(task)
     task.add_done_callback(_TEARDOWNS.discard)
     task.add_done_callback(_log_abandoned_teardown)
+
+
+def _stopping(runner):
+    # Draining resets after teardown, but the runner is no longer running.
+    return (getattr(runner, '_turn_warmup_cancelled', False) or getattr(runner, '_draining', False)
+            or not getattr(runner, '_running', True))
+
+
+def _warm_turn_modules(stopping, skills):
+    """No agent, credentials, plugins or workspace snapshot. The turn owns all live decisions."""
+    import importlib
+
+    for name in ("gateway.stream_consumer", "agent.tool_executor", "agent.chat_completion_helpers",
+                 "agent.system_prompt"):
+        if stopping():
+            return
+        try:
+            importlib.import_module(name)
+        except Exception:
+            logger.debug("Deferring first-turn import: %s", name, exc_info=True)
+    if skills and not stopping():
+        try:
+            from agent.prompt_builder import warm_skill_headers
+            warm_skill_headers(stopping)
+        except Exception:
+            logger.debug("Deferring skill index to first turn", exc_info=True)
+
+
+def _warm_if_idle(authority, session_id):
+    runner = authority.runner
+    live = authority.sessions.get(session_id)
+    if live is None or not live.subscribers or live.task is not None or _stopping(runner):
+        return
+    try:
+        if runner._active_work_count():
+            return
+        # A submitted turn can still be awaiting its admission read, before the work count sees it.
+        from gateway.session_authorities import all_authorities
+        if any(session.task is not None and not session.task.done()
+               for owner in all_authorities(runner) for session in owner.sessions.values()):
+            return
+        from gateway.session_policy import policy_for_source
+        policy = policy_for_source(runner, live.source)
+        skills = (policy is not None and not policy.ignore_user_config and not policy.safe_mode
+                  and 'skills' in policy.toolsets and not getattr(runner.config, 'multiplex_profiles', False))
+        asyncio.get_running_loop().run_in_executor(
+            None, copy_context().run, _warm_turn_modules, lambda: _stopping(runner) or not live.subscribers, skills)
+    except Exception:
+        logger.debug("First-turn preparation skipped", exc_info=True)
 
 
 class AuthorityConnection:
@@ -482,6 +534,8 @@ class AuthorityConnection:
         original_params = dict(params)
         contract = contract or METHODS.get(method)
         authority = self.authority
+        if method == 'prompt.submit':  # Cold adoption and profile setup can both suspend.
+            cancel_turn_warmup(getattr(authority, 'runner', None))
         if (isinstance(ref.session_id, str) and ref.session_id and not getattr(authority, 'retiring', False)
                 and ref.profile_id == getattr(authority, 'profile_id', None)
                 and ref.session_id not in getattr(authority, 'sessions', {ref.session_id: None})):
@@ -704,7 +758,15 @@ class AuthorityConnection:
                 await tracked_write(self.authority, partial(title_new_session, self.authority, ref, title))
             if hidden:
                 await tracked_write(self.authority, partial(store.sessions.set_hidden, ref.session_id, True))
-        return await self.resume(ref, {})
+        snapshot = await self.resume(ref, {})
+        # One opportunity per gateway. Give immediate submissions priority over speculative imports.
+        runner = self.authority.runner
+        if (self.native_owner and not hidden and not title and params.get('source') in ('cli', 'tui')
+                and not any(params.get(name) for name in BYPASS_FIELDS)
+                and not getattr(runner, '_turn_imports_scheduled', False)):
+            runner._turn_imports_scheduled = True
+            asyncio.get_running_loop().call_later(0.25, _warm_if_idle, self.authority, ref.session_id)
+        return snapshot
 
     async def ping(self, ref, params):
         if not self.actor.capabilities:
@@ -1012,6 +1074,7 @@ class AuthorityConnection:
         return {**replay, 'open_requests': open_requests(stream, ref.session_id)}
 
     async def submit(self, ref, params):
+        cancel_turn_warmup(self.authority.runner)
         if self._voice_stop_replay(ref, params) or await self._typed_voice_stop(ref, params):
             self._record_voice_stop(ref, params)
             return {'voice_stopped': True}
@@ -1158,6 +1221,10 @@ class AuthorityConnection:
     async def receipt(self, ref, params):
         receipt = await self.authority.receipt(self.actor, ref, params.get('admission_id'))
         out = asdict(receipt)
+        from gateway.session_queued_controls import interrupted_steer_evidence
+        evidence = await interrupted_steer_evidence(self.authority, receipt)
+        if evidence is not None:
+            out['steer_evidence'] = evidence
         if params.get('include_result') is True and receipt.status == 'terminal':
             # The exact structured result the turn committed with settlement (`finish_result`):
             # a finite viewer reads its ledger (tokens, cost, model, exit reason) from here, the same
@@ -1178,6 +1245,25 @@ class AuthorityConnection:
 
     async def cancel(self, ref, params):
         admission_id = params.get('admission_id')
+        input_id = params.get('input_id')
+        admission_ids = params.get('admission_ids')
+        input_ids = params.get('input_ids')
+        if admission_ids is not None or input_ids is not None:
+            if admission_id is not None or input_id is not None:
+                raise AuthorityRefusal('invalid_params')
+            if not admission_ids and not input_ids:
+                raise AuthorityRefusal('invalid_params')
+            from gateway.session_input_cancel import cancel_batch
+            return await cancel_batch(self, ref, list(input_ids or ()), list(admission_ids or ()))
+        if (admission_id is None) == (input_id is None):
+            raise AuthorityRefusal('invalid_params')
+        if admission_id is None:
+            from gateway.session_input_cancel import resolve_or_tombstone_input
+            admission_id, tombstone = await resolve_or_tombstone_input(
+                self.authority, self.actor, ref, input_id,
+            )
+            if tombstone is not None:
+                return asdict(tombstone)
         receipt = await self.authority.receipt(self.actor, ref, admission_id)
         # A transferred steer also reads started (as its receiving claim): only its own claim is stopped here;
         # the transfer is refused below and settles with that claim.

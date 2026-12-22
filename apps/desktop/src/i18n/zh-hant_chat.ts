@@ -310,6 +310,7 @@ export const zhHantChat = {
       noCriteria: '無條件',
       goalDetailsTitle: '目標詳細資訊',
       objectiveLabel: '目標內容',
+      goalChangedReopen: '開啟後此目標已變更。請取消並重新開啟，以編輯目前的目標。',
       contractOutcome: '預期成果',
       contractVerification: '驗證方式',
       contractConstraints: '限制條件',

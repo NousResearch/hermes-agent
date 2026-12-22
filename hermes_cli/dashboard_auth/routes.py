@@ -184,9 +184,10 @@ def _set_session(resp, request: Request, session: Session) -> None:
     webapp_sign_in.bind(resp, request)
 
 
-def _bearer_payload(session: Session) -> dict[str, Any]:
+def _native_tokens(session: Session, login: str | None) -> dict[str, Any]:
     """JSON body for the native token/refresh endpoints (tokens in body, no cookie)."""
     return {
+        **({"login_id": login} if login else {}),
         "access_token": session.access_token, "refresh_token": session.refresh_token,
         "token_type": "Bearer", "expires_at": session.expires_at,
         "provider": session.provider, "user_id": session.user_id}
@@ -727,10 +728,29 @@ async def auth_native_token(request: Request, body: _NativeTokenBody):
     except native_flow.CodeInvalid:
         _audit(request, AuditEvent.NATIVE_TOKEN_FAILURE, reason="invalid_code_or_pkce")
         raise _http(400, "Invalid or expired authorization code.")
-    webapp_sign_in.gave_native_app(request, session)
+    login = webapp_sign_in.gave_native_app(request, session)
     _audit(request, AuditEvent.NATIVE_TOKEN_SUCCESS, provider=session.provider,
            user_id=session.user_id)
-    return _bearer_payload(session)
+    return _native_tokens(session, login)
+
+
+class _NativeLogoutBody(BaseModel):
+    login_id: str = ""
+    token: str
+    access_token: str = ""
+
+
+@router.post("/auth/native/logout", name="auth_native_logout")
+async def auth_native_logout(request: Request, body: _NativeLogoutBody):
+    from hermes_cli import web_session_sockets as sockets
+
+    # A running pre-update listener cannot account for its open native sockets.
+    if not webapp_sign_in.applies(request) or not hasattr(sockets, "_admission_current"):
+        return {"revoked": False}
+    login, saved = webapp_sign_in.revoke_native(request, body.login_id, body.token, body.access_token)
+    if login:
+        sockets.close_all(login)
+    return {"revoked": saved}
 
 
 class _NativeRefreshBody(BaseModel):
@@ -767,10 +787,10 @@ async def auth_native_refresh(request: Request, body: _NativeRefreshBody):
         raise _http(503, f"Auth provider {str(e)!r} unreachable")
     if refreshed is not None:
         session = refreshed[0]
-        webapp_sign_in.gave_native_app(request, session)
+        login = webapp_sign_in.gave_native_app(request, session, renewal=body.refresh_token)
         _audit(request, AuditEvent.REFRESH_SUCCESS, provider=session.provider,
                user_id=session.user_id)
-        return _bearer_payload(session)
+        return _native_tokens(session, login)
     _audit(request, AuditEvent.REFRESH_FAILURE, reason="all_providers_rejected_rt")
     return JSONResponse(
         {"error": "session_expired",

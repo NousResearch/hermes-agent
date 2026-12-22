@@ -323,7 +323,26 @@ class GatewayAgent:
         state.usage_listeners.append(self.apply_session_usage)
         state.request_listeners.append(self._on_request_withdrawn)
         state.suggestion_listeners.append(self._on_prompt_suggestion)
+        auth_listeners = getattr(self.connection, "provider_auth_listeners", None)
+        if isinstance(auth_listeners, list):
+            auth_listeners.append(self._on_provider_auth_payload)
+            self._hydrate_provider_auth_health()
         self._adopt_attach_usage(state)
+
+    def _on_provider_auth_payload(self, payload: dict):
+        self._on_provider_auth_changed(payload, None, None)
+
+    def _hydrate_provider_auth_health(self):
+        """Fetch initial OAuth auth-health snapshot on connect (also starts gateway monitor)."""
+        try:
+            resp = self.connection.call("provider.auth.status")
+        except Exception:  # health: allow BLE001 -- older gateways without provider.auth.status stay silent
+            return
+        providers = resp.get("providers") if isinstance(resp, dict) else None
+        if isinstance(providers, list):
+            for entry in providers:
+                if isinstance(entry, dict):
+                    self._on_provider_auth_changed(entry, None, None)
 
     # -- session-scope settings ------------------------------------------------------------------
     @property
@@ -695,8 +714,16 @@ class GatewayAgent:
         if not self._refresh_stats() and state.usage:
             self.apply_session_usage(state.usage)
 
+    def _detach_provider_auth_listener(self):
+        listeners = getattr(self.connection, "provider_auth_listeners", None)
+        if isinstance(listeners, list):
+            try:
+                listeners.remove(self._on_provider_auth_payload)
+            except ValueError:
+                pass
+
     def release_clients(self, *a, **k):
-        return None
+        self._detach_provider_auth_listener()
 
     def clear_interrupt(self, *a, **k):
         self._interrupt_requested = False
@@ -705,7 +732,7 @@ class GatewayAgent:
         return None
 
     def close(self, *a, **k):
-        return None
+        self._detach_provider_auth_listener()
 
     def _restore_primary_runtime(self, *a, **k):
         return None
@@ -1292,6 +1319,42 @@ class GatewayAgent:
         if self.notice_clear_callback is not None:
             deliver_notice_clear(self.notice_clear_callback, payload.get("key"), payload.get("scope"))
 
+    def _on_provider_auth_changed(self, payload, stream_callback, starts):
+        from hermes_cli.provider_auth_notice import (
+            ProviderAuthNoticeTrack,
+            apply_provider_auth_event,
+            format_restored_cli_notice,
+            format_stale_cli_notice,
+            provider_auth_notice_key,
+        )
+
+        track = getattr(self, "_provider_auth_track", None)
+        if track is None:
+            track = ProviderAuthNoticeTrack()
+            self._provider_auth_track = track
+        changed, restored = apply_provider_auth_event(track, payload)
+        if not changed:
+            return
+        provider = str(payload.get("provider") or "").strip().lower()
+        profile = payload.get("profile") if isinstance(payload.get("profile"), str) else None
+        key = provider_auth_notice_key(provider, profile)
+        if restored is not None:
+            self._on_notice_clear({"key": key, "scope": "account"}, stream_callback, starts)
+            self._on_notice(
+                {"text": format_restored_cli_notice(restored), "level": "success", "kind": "ttl",
+                 "ttl_ms": 4000, "key": f"{key}.restored"},
+                stream_callback, starts,
+            )
+            return
+        status = str(payload.get("status") or "").strip().lower()
+        if status == "stale":
+            self._on_notice(
+                {"text": format_stale_cli_notice(payload), "level": "warn", "kind": "sticky", "key": key},
+                stream_callback, starts,
+            )
+        elif status in ("healthy", "absent"):
+            self._on_notice_clear({"key": key, "scope": "account"}, stream_callback, starts)
+
     def _on_reaction(self, payload, stream_callback, starts):
         if self.reaction_callback is not None:
             self.reaction_callback(payload.get("kind"))
@@ -1517,7 +1580,9 @@ class GatewayAgent:
         stored = dict(receipt.get("result") or {})
         usage = dict(receipt.get("usage") or {})
         status = (complete or {}).get("status") or (complete or {}).get("outcome")
-        out = {**_RESULT_DEFAULTS, **stored}
+        # The gateway records why it stopped, not what the user typed. Only the CLI's
+        # local interrupt queue holds follow-up input (see interrupt()).
+        out = {**_RESULT_DEFAULTS, **stored, "interrupt_message": None}
         for key in ("unsaved", "warning"):  # live frame first: a full disk may keep the stored result from landing
             out[key] = (complete or {}).get(key) or out[key]
         if "final_response" not in stored:
@@ -1525,6 +1590,10 @@ class GatewayAgent:
         if status in {"interrupted", "cancelled"} or (complete or {}).get("outcome") == "cancelled":
             out["interrupted"] = True
             out["completed"] = False
+            # A recovered ``/queue`` admission another client steered into a turn that then stalled:
+            # say what its delivery reached instead of a bare interrupted turn inviting a resend.
+            from agent.turn_liveness import steer_evidence_notice
+            out["steer_notice"] = steer_evidence_notice(receipt.get("steer_evidence"))
         elif status in {"error", "failed"} and not stored:
             out.update(failed=True, completed=False)
         suffix = stored.get("messages") if isinstance(stored.get("messages"), list) else None
@@ -1750,6 +1819,7 @@ _HANDLERS = {
     "moa.aggregating": _moa_handler("moa.aggregating"),
     "notification.show": GatewayAgent._on_notice,
     "notification.clear": GatewayAgent._on_notice_clear,
+    "provider.auth.changed": GatewayAgent._on_provider_auth_changed,
     "reaction": GatewayAgent._on_reaction,
     "agent.print": GatewayAgent._on_print,
     "review.summary": GatewayAgent._on_review_summary,

@@ -23,13 +23,13 @@ from gateway.session_contract import (
     SessionRef, Submission, SubscriptionSnapshot)
 from gateway.run_inbound_reaped import evict_reaped_agent_off_loop
 from gateway.session_events import READ_THEN_LOCK_READS, Overtaken, SessionEvents
-from gateway import session_queue_hold
+from gateway import session_input_cancel, session_queue_hold
 from gateway.session_live_listing import masked_pending, shown_before_read
 from gateway.session_pending_controls import PendingControls
 from gateway.reply_delivery import reconcile_local_replies
 from gateway.session_persistence import authority_persistence
 from gateway.session_busy_controls import accept_person_input
-from gateway.session_runtime_workers import track_mutation, tracked_write
+from gateway.session_runtime_workers import cancel_turn_warmup, track_mutation, tracked_write
 from gateway.session_producer_lifecycle import drop_producer_turn, mark_producer_admission
 from gateway.user_device_bridge import note_connection as note_device_connection, release_if_not_local
 from agent.stream_diag import TurnTrace, park_turn_trace
@@ -76,6 +76,7 @@ class LiveSession:
     task: asyncio.Task | None = None
     subscribers: dict = field(default_factory=dict)
     event_stream: SessionEvents = field(default_factory=SessionEvents)
+    cancelled_requests: collections.OrderedDict = field(default_factory=collections.OrderedDict)
     controls: PendingControls = field(init=False)
     # The messaging ingress tells the platform user about a pause (unknown head, preflight
     # refusal) once, then at most every few minutes (session_ingress.pause_notice), not per
@@ -204,9 +205,8 @@ class SessionAuthority:
         self.persistence = persistence
         self.epoch = epoch
         self.sessions = {}
-        # gateway.detached_workers: verified survivors waiting for their drain, unverified holds waiting
-        # for their first re-check, the running re-check per hold, and the sessions whose worker handshake
-        # is in flight (set True by a stop a successor follows: the worker is handed on, not Stopped).
+        # Detached workers: survivors awaiting drain, holds awaiting verification, re-checks per hold,
+        # and in-flight handshakes (True on handoff: a successor inherits the worker rather than stopping it).
         self.detached_resume_slots = {}
         self.detached_hold_slots = {}
         self._detached_hold_checks = {}
@@ -745,6 +745,7 @@ class SessionAuthority:
                 live.pending_retry_local_info = False
 
     def _schedule(self, ref):
+        cancel_turn_warmup(self.runner)
         from gateway.session_retirement import restore_retired
         restore_retired(self, ref.session_id)
         live = self.sessions[ref.session_id]
@@ -787,12 +788,14 @@ class SessionAuthority:
                 waiter.set_exception(AuthorityRefusal(reason))
 
     async def admit_automation(self, adapter, event, identity, replaces=None, fold=None, *, replay=None, coalesce=None):
+        cancel_turn_warmup(self.runner)
         from gateway.session_automation import admit_automation
         return await admit_automation(self, adapter, event, identity, replaces, fold, replay=replay, coalesce=coalesce)
 
     async def admit_native(self, event, *, after_prepare=None):
         """Await current connector policy, then commit before ACK or scheduling execution."""
         from gateway.session_ingress_media import abandon_capture, capture_lease
+        cancel_turn_warmup(self.runner)
         async with self._route_turn(event) as fence:
             with capture_lease(self) as scope:  # captured bytes are held until commit or refusal
                 try:
@@ -806,11 +809,8 @@ class SessionAuthority:
 
     @contextlib.asynccontextmanager
     async def _route_turn(self, event):
-        """One route's inputs commit in the order they entered ``admit_native``: a photo's off-loop
-        capture must not let the chat's next text take the earlier FIFO position. asyncio's Lock is
-        FIFO and a cancelled waiter gives up only its own place, so a later input never overtakes an
-        earlier one still in flight. Other routes never wait; an unroutable event (refused by
-        ``prepare_native``) is not held. Yields the messaging input's fence check (else None)."""
+        """Per-route FIFO: text cannot overtake off-loop photo capture; cancellation drops only its
+        own slot. Unroutable events bypass the lock. Yield the messaging fence check or None."""
         ingress = messaging_admission.get()
         messaging_admission.set(None)  # not inherited by the drain this admission schedules
         try:
@@ -980,8 +980,7 @@ class SessionAuthority:
         return self._receipt(row)
 
     def _schedule_admitted(self, ref, _receipt=None):
-        # tracked_write's ``after``: in the admitting caller's own step (see tracked_write).
-        self._schedule(ref)
+        self._schedule(ref)  # tracked_write's after hook runs in the admitting caller's step.
 
     def _wake_full_fifo(self, ref, exc=None):
         """Schedule a drain when a full FIFO refused new input (#166476); also ``tracked_write``'s
@@ -1052,6 +1051,7 @@ class SessionAuthority:
 
         See ``AdmissionRepository.admit`` for the typed write checks. ``resumes_hold`` marks a
         person's new input: only a fresh commit resumes the queue or interrupts its target."""
+        cancel_turn_warmup(self.runner)
         received = TurnTrace(session_id=request.ref.session_id)  # per-turn hop trace (agent.stream_diag)
         self.authorize(actor, request.ref, 'session:submit')
         if request.interrupt_admission_id:
@@ -1063,10 +1063,9 @@ class SessionAuthority:
             self.authorize(actor, request.ref, 'session:submit')
             from gateway.session_ingress_media import capture_lease
             with capture_lease():  # captured bytes are held from capture until commit or refusal
-                return await self._submit(actor, request, queue_only=queue_while_restarting is True,
-                                          _kanban_card=_kanban_card, replaces=replaces, supersedes=supersedes,
-                                          api_target=api_target, hosted=hosted, resumes_hold=resumes_hold,
-                                          _trace=received)
+                return session_input_cancel.cancelled_input_receipt(self, actor, request) or await self._submit(
+                    actor, request, queue_only=queue_while_restarting is True, _kanban_card=_kanban_card, replaces=replaces,
+                    supersedes=supersedes, api_target=api_target, hosted=hosted, resumes_hold=resumes_hold, _trace=received)
 
     async def _submit(self, actor, request, *, queue_only=False, _kanban_card=None, replaces=None, supersedes=None,
                       api_target=None, hosted=None, resumes_hold=False, _trace=None):
@@ -1131,14 +1130,14 @@ class SessionAuthority:
             session_queue_hold.retire(self, request.ref, request.request_id)
             return self._wake_full_fifo(request.ref, exc)
         stops = self.sessions[request.ref.session_id].hold_stops  # a Stop after this enqueue outranks this input
-        return await tracked_write(self, admit, then=admitted, ordered=True,
+        # A refused media capture can run filesystem collection; keep that path off the store pool.
+        hop = None if payload.get('attachments_v1', {}).get('media') else store.aio.call
+        return await tracked_write(self, admit, then=admitted, ordered=True, runner=hop,
                                    after=partial(self._schedule_admitted, request.ref), refused=refused)
 
     def _release_refused_capture(self, request, payload):
-        """A refused submission's captured bytes have no owner unless another admission holds the
-        same bytes. They become durable retirement candidates (collected again by delete/prune if
-        this pass fails), then a holder-aware release runs. Its failure is logged and never replaces
-        the refusal the client must see (e.g. ``admission_conflict``)."""
+        """Retire refused captures without deleting shared bytes or masking the original refusal.
+        Failed collection is retried by delete/prune."""
         media = payload.get('attachments_v1', {}).get('media', [])
         if not media:
             return
@@ -1689,7 +1688,7 @@ class SessionAuthority:
             # it for the drain's retry of this exact refusal (or an explicit cancel) to pay.
             self.cancel_obligations.add(admission_id)
         try:
-            row = await tracked_write(self, partial(store.admissions.cancel, epoch=self.epoch, admission_id=admission_id))
+            row = await tracked_write(self, partial(store.admissions.cancel, epoch=self.epoch, admission_id=admission_id), runner=store.aio.call)
         except AuthorityRefusal:
             self.cancel_obligations.discard(admission_id)
             return False

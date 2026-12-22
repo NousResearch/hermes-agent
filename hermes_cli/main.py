@@ -1313,17 +1313,16 @@ def _start_chat_background_prefetch() -> None:
     foreground and competes for CPU on single-core devices). The skills sync
     is idempotent and hash-gated (~120-170ms of rglob/hashing) so it normally
     runs in a daemon thread — skill loading happens at agent init, long after.
-    The ONE exception is an unseeded ~/.hermes/skills: there the banner
-    prefetch races the sync and caches an empty index ("No skills installed"
-    on the very first launch), so the first run syncs in the foreground and
-    drops the banner's skills cache.
+    The ONE exception is an unseeded ~/.hermes/skills: there the first run
+    syncs in the foreground, so nothing lists skills ("No skills installed" on
+    the very first launch) before they exist, and drops the banner's skills cache.
     """
     if _termux_should_prefetch_update_check():
         try:
             from hermes_cli.banner import prefetch_banner_data, prefetch_update_check
 
             prefetch_update_check()
-            prefetch_banner_data()  # git banner state + skills index off-thread
+            prefetch_banner_data()  # the banner title's git facts, off-thread
         except Exception:
             pass
 
@@ -1955,6 +1954,10 @@ def _update_preflight_handled(args) -> bool:
     from hermes_cli.update_channel import handle_metadata_args
     from hermes_cli.update_cmd_common import _record_stop
 
+    if getattr(args, "check_state_compat", False):
+        from hermes_cli.update_state_compat import run_check_state_compat
+        run_check_state_compat(args)
+        return True
     if handle_metadata_args(args, PROJECT_ROOT):
         sys.exit(0)
     if is_managed():
@@ -1969,11 +1972,7 @@ def _update_preflight_handled(args) -> bool:
     if getattr(args, "plan", False):
         # Read-only plan phase (#91277 Phase 2): inventory every running Hermes runtime across profiles, its
         # supervisor, and its running code version — without mutating anything. Safe on a live fleet.
-        from hermes_cli.update_inventory import (
-            collect_runtime_inventory,
-            print_update_plan,
-        )
-
+        from hermes_cli.update_inventory import collect_runtime_inventory, print_update_plan
         print_update_plan(collect_runtime_inventory())
         return True
 
@@ -1981,9 +1980,7 @@ def _update_preflight_handled(args) -> bool:
         # Read-only twin of the Windows venv-holder refusal (#117246): same scan and classifiers,
         # machine-readable, exit 3 when holders remain so automation can stop those PIDs and retry.
         import json
-
         from hermes_cli.update_cmd_windows import VENV_HOLDERS_EXIT, list_venv_holders
-
         holders = list_venv_holders()
         print(json.dumps(holders, indent=2))
         if holders:
@@ -1994,11 +1991,7 @@ def _update_preflight_handled(args) -> bool:
     # on malformed), then docker/nix/apt heuristics; one shared decision for every mutation surface, so
     # --check never reports git state for an image-managed install. Prints the real update command,
     # records a `refused` receipt and exits 2 (refused-by-contract, distinct from exit 1 errors).
-    from hermes_cli.update_contract import (
-        evaluate_update_admission,
-        record_refusal_receipt,
-    )
-
+    from hermes_cli.update_contract import evaluate_update_admission, record_refusal_receipt
     refusal = evaluate_update_admission(PROJECT_ROOT)
     if refusal is not None:
         print(refusal.message)
@@ -2319,13 +2312,13 @@ def cmd_dashboard(args):
     _attach_to_host_backend(args, _headless_backend)
     _route_named_profile_dashboard(args, _headless_backend, _ssh_owner_nonce, _token_file)
 
-    # Apply the final process/profile policy after dashboard routing, but before
-    # importing the web server or opening dashboard state. Applying it before a
-    # named-profile re-exec could leak that profile's higher limit into the
-    # machine/default dashboard, whose lower policy intentionally cannot undo it.
-    # This also covers Desktop SSH's isolated `serve` child, which does not route.
+    # Final process/profile policy: after dashboard routing (a named-profile re-exec could leak its higher
+    # limit into the machine dashboard, whose lower policy cannot undo it), before the web server import,
+    # dashboard state or any child. Covers Desktop SSH's isolated `serve` child, which does not route.
+    from gateway.systemd_scope import drop_inherited_oom_preference
     from hermes_cli.resource_limits import apply_nofile_soft_limit
 
+    drop_inherited_oom_preference()
     apply_nofile_soft_limit()
 
     _ssh_session_token = _read_ssh_session_token_file(_token_file) if _token_file else None

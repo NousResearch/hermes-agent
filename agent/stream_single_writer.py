@@ -27,6 +27,11 @@ def stream_writer_is_current(agent: Any, token: int) -> bool:
     return _fence_call(agent, "_stream_writer_is_current", bool, True, "is_current check failed; treating as current", token)
 
 
+def stream_writer_superseded(agent: Any) -> bool:
+    """True when this thread's claim was superseded by a newer attempt; never for a non-claimer or a fence-less agent."""
+    return _fence_call(agent, "_stream_writer_superseded", bool, False, "superseded check failed; treating as current")
+
+
 def _fence_call(agent: Any, name: str, cast, fallback, failure_note: str, *args):
     """Call ``agent.<name>(*args)`` when it exists; ``fallback`` when missing or raising (logged at debug)."""
     fn = getattr(agent, name, None)

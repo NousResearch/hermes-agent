@@ -342,3 +342,25 @@ def test_search_rows_mark_an_installed_clawhub_hit_but_not_another_sources_bare_
     monkeypatch.setattr("tools.skills_hub_search.unified_search", lambda query, sources, limit: hits)
 
     assert [row["installed"] for row in _skill_rows("agent git oracle")] == [True, False]
+
+
+def test_schema_guides_the_model_to_use_access_first_and_install_in_the_same_turn():
+    """The catalog card appears on the first request: the model checks what the session has,
+    installs when the task needs one thing, and never turns a comparison into an install prompt."""
+    from tools.connectors.catalog_tool import MANAGE_CATALOG_SCHEMA
+
+    description = MANAGE_CATALOG_SCHEMA["description"]
+
+    assert description.startswith("Find and install Hermes catalog plugins and hub skills for the user.")
+    for phrase in (
+        "tool_search",
+        "tool_describe",
+        "skills_list",
+        "skill_view",
+        "in the same turn",
+        "Install card appears immediately",
+        "not consent",
+        "explain the tradeoffs first",
+        "Respect a skipped row",
+    ):
+        assert phrase in description, phrase

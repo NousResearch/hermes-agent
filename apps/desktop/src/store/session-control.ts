@@ -102,7 +102,9 @@ export type SessionControlAction =
   | 'subgoal.clear'
   | 'subgoal.remove'
 
-export type SessionControlActionArgs = { index: number } | { text: string; expected_title?: string }
+export type SessionControlActionArgs =
+  | { index: number }
+  | { text: string; expected_title?: string; expected_created_at?: number }
 
 export interface SessionControlDispatch {
   goalResume?: string
@@ -802,6 +804,37 @@ export async function refreshSessionControl(
 
     return $sessionControlBySession.get()[sessionId]
   }
+}
+
+/**
+ * One successful read of a session's controls from its OWNING backend, right now: resolves with the
+ * snapshot it just read, or rejects. A cached snapshot (a read that failed keeps the last one) is
+ * never an answer here, so a caller about to write can prove what the owner holds this moment. It
+ * leaves the shared entry to the store's own reads.
+ */
+export async function readFreshSessionControl(sessionId: string): Promise<SessionControlSnapshot> {
+  const gateway = $gateway.get()
+
+  if (!sessionId || !gateway || isSessionGone(sessionId)) {
+    throw new Error('Session control gateway is unavailable')
+  }
+
+  const response = await requestForOwnedSession<unknown>(
+    sessionId,
+    ambientRequestFor(gateway),
+    'session.control.read',
+    {
+      session_id: sessionId
+    }
+  )
+
+  const snapshot = isRecord(response) ? parseSessionControlSnapshot(response.control) : null
+
+  if (!snapshot) {
+    throw new Error('Invalid session.control.read response')
+  }
+
+  return snapshot
 }
 
 /** Runs an allowlisted backend control action; callers own any composer/UI dispatch. */

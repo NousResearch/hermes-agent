@@ -17,18 +17,11 @@ import {
   ContextMenuTrigger
 } from '@/components/ui/context-menu'
 import { CopyButton } from '@/components/ui/copy-button'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle
-} from '@/components/ui/dialog'
 import { Tip } from '@/components/ui/tooltip'
 import { useViewedInterval } from '@/hooks/use-viewed-interval'
 import { useI18n } from '@/i18n'
 import { writeClipboardText } from '@/lib/clipboard'
+import { newGoalDraftId, setGoalCriterionDraft, setGoalEditDraft } from '@/store/goal-editor-drafts'
 import {
   runSessionControlAction,
   type SessionControlAction,
@@ -49,6 +42,8 @@ import { GoalDetailsDialog } from './session-control-goal-details'
 import type { ConfirmState } from './session-control-utils'
 
 interface GoalSectionProps {
+  /** The chat's owner key: Edit goal / Add criterion open under it, in a host above this card. */
+  ownerKey: string
   goal: SessionControlGoal
   sessionId: string | null
   disabled: boolean
@@ -135,6 +130,7 @@ function goalStopAction(dismissable: boolean, ctrl: GoalStrings['control'], dism
 }
 
 export const SessionControlGoalSection = memo(function SessionControlGoalSection({
+  ownerKey,
   goal,
   sessionId,
   disabled: isBusy,
@@ -147,22 +143,14 @@ export const SessionControlGoalSection = memo(function SessionControlGoalSection
   const ctrl = s.control
 
   const [detailsOpen, setDetailsOpen] = useState(false)
-  const [addCriterionOpen, setAddCriterionOpen] = useState(false)
-  const [addCriterionError, setAddCriterionError] = useState<string | null>(null)
-  const [newCriterionText, setNewCriterionText] = useState('')
   const [confirmState, setConfirmState] = useState<ConfirmState | null>(null)
-  const [editing, setEditing] = useState(false)
   const [nowMs, setNowMs] = useState(() => Date.now())
 
   // A goal can cross the stale line while the card sits open; a minute clock is plenty for it.
   useViewedInterval(() => setNowMs(Date.now()), 60_000, goal.status !== 'done')
 
   const handleAction = useCallback(
-    async (
-      action: SessionControlAction,
-      args?: SessionControlActionArgs,
-      onFailure?: (message: string) => void
-    ): Promise<boolean> => {
+    async (action: SessionControlAction, args?: SessionControlActionArgs): Promise<boolean> => {
       if (!sessionId) {
         return false
       }
@@ -175,7 +163,6 @@ export const SessionControlGoalSection = memo(function SessionControlGoalSection
         if (dispatch.type === 'send') {
           if (!dispatch.message || !onSubmit) {
             onFeedback(ctrl.continuationFailed, null)
-            onFailure?.(ctrl.continuationFailed)
 
             return false
           }
@@ -205,7 +192,6 @@ export const SessionControlGoalSection = memo(function SessionControlGoalSection
 
           if (!submitted) {
             onFeedback(ctrl.continuationFailed, null)
-            onFailure?.(ctrl.continuationFailed)
 
             return false
           }
@@ -218,7 +204,6 @@ export const SessionControlGoalSection = memo(function SessionControlGoalSection
         const msg = err instanceof Error ? err.message : String(err)
         const failure = ctrl.actionFailed(msg)
         onFeedback(failure, null)
-        onFailure?.(failure)
 
         return false
       }
@@ -277,12 +262,20 @@ export const SessionControlGoalSection = memo(function SessionControlGoalSection
     })
   }
 
-  const openAddCriterion = () => {
-    setAddCriterionError(null)
-    setAddCriterionOpen(true)
-  }
+  // The dialogs render in GoalDialogsHost (status-stack/goal-dialogs.tsx), which outlives this card.
+  const round = () => ({ createdAt: goal.created_at ?? null, title: goal.title })
+  const openAddCriterion = () => setGoalCriterionDraft(ownerKey, { id: newGoalDraftId(), round: round(), text: '' })
 
-  const actions = goalActions(goal, visibleState, ctrl, () => setEditing(true), handleAction)
+  const startEditing = () =>
+    setGoalEditDraft(ownerKey, {
+      id: newGoalDraftId(),
+      round: round(),
+      text: goal.title,
+      selectionStart: goal.title.length,
+      selectionEnd: goal.title.length
+    })
+
+  const actions = goalActions(goal, visibleState, ctrl, startEditing, handleAction)
   const hasDetails = goalHasDetails(goal)
   const stop = goalStopAction(dismissable, ctrl, dismissGoal, confirmClearGoal)
 
@@ -492,89 +485,12 @@ export const SessionControlGoalSection = memo(function SessionControlGoalSection
               <span>{label}</span>
             </ContextMenuItem>
           ))}
-          <ContextMenuItem
-            disabled={isBusy}
-            onSelect={stop.run}
-            variant={dismissable ? 'default' : 'destructive'}
-          >
+          <ContextMenuItem disabled={isBusy} onSelect={stop.run} variant={dismissable ? 'default' : 'destructive'}>
             <Codicon name={stop.menuIcon} size="0.8rem" />
             <span>{stop.menuLabel}</span>
           </ContextMenuItem>
         </ContextMenuContent>
       </ContextMenu>
-
-      {editing && goal.status !== 'done' && (
-        <GoalEditor
-          busy={isBusy}
-          onClose={() => setEditing(false)}
-          onSave={(text, originalTitle, onFailure) =>
-            handleAction('goal.edit', { text, expected_title: originalTitle }, onFailure)
-          }
-          title={goal.title}
-        />
-      )}
-
-      {/* Add Criterion Dialog */}
-      <Dialog
-        onOpenChange={open => {
-          if (!open) {
-            setAddCriterionOpen(false)
-            setAddCriterionError(null)
-          }
-        }}
-        open={addCriterionOpen}
-      >
-        <DialogContent className="max-w-md">
-          <form
-            onSubmit={async e => {
-              e.preventDefault()
-              const text = newCriterionText.trim()
-
-              if (!text || isBusy) {
-                return
-              }
-
-              setAddCriterionError(null)
-              const ok = await handleAction('subgoal.add', { text }, setAddCriterionError)
-
-              if (ok) {
-                setNewCriterionText('')
-                setAddCriterionOpen(false)
-              }
-            }}
-          >
-            <DialogHeader>
-              <DialogTitle>{ctrl.addCriterionDialogTitle}</DialogTitle>
-              <DialogDescription>{ctrl.addCriterionPlaceholder}</DialogDescription>
-            </DialogHeader>
-            <div className="py-2">
-              <textarea
-                aria-label={ctrl.criterionLabel}
-                autoFocus
-                className="w-full rounded-md border border-(--ui-stroke-secondary) bg-transparent p-2 text-xs text-foreground placeholder:text-muted-foreground/60 focus:outline-hidden focus:ring-1 focus:ring-primary"
-                disabled={isBusy}
-                onChange={e => setNewCriterionText(e.target.value)}
-                placeholder={ctrl.addCriterionPlaceholder}
-                rows={3}
-                value={newCriterionText}
-              />
-            </div>
-            {addCriterionError && (
-              <div className="text-xs text-destructive" role="alert">
-                {addCriterionError}
-              </div>
-            )}
-            <DialogFooter>
-              <Button disabled={isBusy} onClick={() => setAddCriterionOpen(false)} type="button" variant="ghost">
-                {t.common.cancel}
-              </Button>
-              <Button disabled={isBusy || !newCriterionText.trim()} type="submit">
-                {ctrl.add}
-              </Button>
-            </DialogFooter>
-          </form>
-        </DialogContent>
-      </Dialog>
 
       <GoalDetailsDialog goal={goal} onClose={() => setDetailsOpen(false)} open={detailsOpen} />
 
@@ -601,72 +517,6 @@ function goalResumeLabel(
   ctrl: { continueGoal: (turns: number) => string; resumeGoal: string }
 ): string {
   return goalBudgetSpent(goal) ? ctrl.continueGoal(goal.max_turns) : ctrl.resumeGoal
-}
-
-function GoalEditor({
-  busy,
-  onClose,
-  onSave,
-  title
-}: {
-  busy: boolean
-  onClose: () => void
-  onSave: (text: string, originalTitle: string, onFailure: (message: string) => void) => Promise<boolean>
-  title: string
-}) {
-  const { t } = useI18n()
-  const ctrl = t.statusStack.control
-  // A snapshot refresh must change neither the draft nor the title this edit is based on.
-  const [originalTitle] = useState(title)
-  const [draft, setDraft] = useState(title)
-  const [error, setError] = useState<string | null>(null)
-  const text = draft.trim()
-  const canSave = !busy && text !== '' && text !== originalTitle.trim()
-
-  return (
-    <Dialog onOpenChange={open => !open && !busy && onClose()} open>
-      <DialogContent aria-describedby={undefined} className="max-w-lg">
-        <form
-          onSubmit={async event => {
-            event.preventDefault()
-            if (!canSave) {
-              return
-            }
-            setError(null)
-            if (await onSave(text, originalTitle, setError)) {
-              onClose()
-            }
-          }}
-        >
-          <DialogHeader>
-            <DialogTitle>{ctrl.editGoal}</DialogTitle>
-          </DialogHeader>
-          <textarea
-            aria-label={ctrl.objectiveLabel}
-            autoFocus
-            className="my-3 w-full rounded-md border border-(--ui-stroke-secondary) bg-transparent p-2 text-sm text-foreground focus:outline-hidden focus:ring-1 focus:ring-primary"
-            disabled={busy}
-            onChange={event => setDraft(event.target.value)}
-            rows={6}
-            value={draft}
-          />
-          {error && (
-            <div className="text-xs text-destructive" role="alert">
-              {error}
-            </div>
-          )}
-          <DialogFooter>
-            <Button disabled={busy} onClick={onClose} type="button" variant="ghost">
-              {t.common.cancel}
-            </Button>
-            <Button disabled={!canSave} type="submit">
-              {t.common.save}
-            </Button>
-          </DialogFooter>
-        </form>
-      </DialogContent>
-    </Dialog>
-  )
 }
 
 const HOUR_MS = 60 * 60 * 1000

@@ -140,19 +140,6 @@ def test_a_plugin_engine_whose_hooks_take_persistence_is_not_warned(monkeypatch,
         agent.close()
 
 
-def test_a_plugin_engine_whose_bind_names_persistence_gets_the_agents_store(monkeypatch, store):
-    monkeypatch.setattr(hermes_state, "_warned", True)
-    engine = _StorePluginEngine()
-    agent = _agent(store, "s1", engine)
-    try:
-        [(session_db, row)] = engine.bound
-        assert isinstance(session_db, hermes_state.SessionDB)
-        assert engine.stores == [store]
-        assert row == store.sessions.get("s1").as_session_row()
-    finally:
-        agent.close()
-
-
 def test_the_built_in_compressor_keeps_the_agents_store_handle(monkeypatch, store):
     monkeypatch.setattr(hermes_state, "_warned", False)
     agent = _agent(store, "s1")

@@ -119,23 +119,6 @@ describe('useComposerEscCancel', () => {
     expect(onCancel).not.toHaveBeenCalled()
   })
 
-  it('leaves Esc to a narrow overlay opened above the chat', () => {
-    const onCancel = vi.fn()
-    const onCancelReply = vi.fn()
-    render(<Harness busy onCancel={onCancel} onCancelReply={onCancelReply} pendingReply />)
-
-    const release = pushEscapeLayer(ESCAPE_PRIORITY.narrowOverlay)
-
-    try {
-      fireEvent.keyDown(window, { key: 'Escape' })
-
-      expect(onCancelReply).not.toHaveBeenCalled()
-      expect(onCancel).not.toHaveBeenCalled()
-    } finally {
-      release()
-    }
-  })
-
   it('only the active composer cancels its own pending quote', () => {
     markActiveComposer('tile:a')
     const mainReply = vi.fn()

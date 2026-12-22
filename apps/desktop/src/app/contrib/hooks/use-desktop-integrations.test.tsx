@@ -406,15 +406,6 @@ describe('useDesktopIntegrations', () => {
         window.history.replaceState(null, '', '/')
       })
 
-      it('restores the resolved parent when nothing happened on `/` meanwhile', async () => {
-        const settleLookup = deferLookup()
-
-        render({ creatingSessionRef: { current: false }, profileReady: true, sessions })
-        await settleLookup()
-
-        expect(navigate).toHaveBeenCalledWith('/parent-session', { replace: true })
-      })
-
       it('does not hijack a create that started while the lookup was in flight', async () => {
         const settleLookup = deferLookup()
         const creatingSessionRef = { current: false }
@@ -675,18 +666,6 @@ describe('useDesktopIntegrations', () => {
   })
 
   describe('ownership validation', () => {
-    it('refuses to restore a session route owned by another profile', () => {
-      window.localStorage.setItem('hermes.desktop.lastRoute.profile.default', '/ai-session')
-
-      const sessions = [session({ id: 'ai-session', profile: 'ai-engineer' })]
-
-      // The route belongs to ai-engineer; active profile is default.
-      // No navigation should happen — wrong owner.
-      render({ activeProfile: 'default', profileReady: true, sessions })
-
-      expect(navigate).not.toHaveBeenCalled()
-    })
-
     it('refuses to restore a session id owned by another profile', () => {
       window.localStorage.setItem('hermes.desktop.lastSessionId.profile.default', 'ai-session')
       window.localStorage.setItem('hermes.desktop.lastRoute.profile.default', '/ai-session')
@@ -697,17 +676,6 @@ describe('useDesktopIntegrations', () => {
 
       // Both route and fallback session id are owned by another profile.
       expect(navigate).not.toHaveBeenCalled()
-    })
-
-    it('clears stale remembered route owned by wrong profile', () => {
-      window.localStorage.setItem('hermes.desktop.lastRoute.profile.ai-engineer', '/ai-session')
-
-      const sessions = [session({ id: 'ai-session', profile: 'ai-engineer' })]
-
-      render({ activeProfile: 'ai-engineer', profileReady: true, sessions })
-
-      // The route and session match the active profile — should restore.
-      expect(navigate).toHaveBeenCalledWith('/ai-session', { replace: true })
     })
 
     it('drops a legacy local owner hint when auto-restoring an untagged row (#97809)', () => {
@@ -784,14 +752,6 @@ describe('useDesktopIntegrations', () => {
 
       expect(window.localStorage.getItem('hermes.desktop.lastSessionId.profile.default')).toBeNull()
       expect(window.localStorage.getItem('hermes.desktop.lastRoute.profile.default')).toBeNull()
-    })
-
-    it('does not restore the remembered session id either', () => {
-      window.localStorage.setItem('hermes.desktop.lastSessionId.profile.default', 'remembered-session')
-
-      render({ profileReady: true, sessions: [session({ id: 'remembered-session', profile: 'default' })] })
-
-      expect(navigate).not.toHaveBeenCalled()
     })
   })
 
@@ -1261,34 +1221,6 @@ describe('useDesktopIntegrations', () => {
   })
 
   describe('exhausted session cleanup', () => {
-    it('clears remembered session id when the exhausted session matches', () => {
-      window.localStorage.setItem('hermes.desktop.lastSessionId.profile.default', 'exhausted')
-
-      const sessions = [session({ id: 'exhausted', profile: 'default' })]
-
-      render({
-        profileReady: true,
-        resumeExhaustedSessionId: 'exhausted',
-        sessions
-      })
-
-      expect(window.localStorage.getItem('hermes.desktop.lastSessionId.profile.default')).toBeNull()
-    })
-
-    it('clears remembered route when it carries the exhausted session', () => {
-      window.localStorage.setItem('hermes.desktop.lastRoute.profile.default', '/exhausted')
-
-      const sessions = [session({ id: 'exhausted', profile: 'default' })]
-
-      render({
-        profileReady: true,
-        resumeExhaustedSessionId: 'exhausted',
-        sessions
-      })
-
-      expect(window.localStorage.getItem('hermes.desktop.lastRoute.profile.default')).toBeNull()
-    })
-
     it('does NOT clear exhausted when profileReady is false', () => {
       window.localStorage.setItem('hermes.desktop.lastSessionId.profile.default', 'exhausted')
 

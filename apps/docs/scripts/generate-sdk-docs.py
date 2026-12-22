@@ -30,6 +30,12 @@ PAGES = {
     "testing": "Testing a plugin offline",
 }
 
+# PluginAdapter extends the gateway's own adapter. What it inherits is host code, not plugin API.
+HOST_MODULES = {"gateway.platforms.base", "gateway.platforms.session_model"}
+# Every hook event inherits these fields, so only Event itself documents them.
+EVENT = "hermes_sdk.projection.Event"
+EVENT_FIELDS = {"present", "empty_ids"}
+
 
 def slug(name: str) -> str:
     # tool_request and ToolRequest are different exports on the same page.
@@ -126,6 +132,8 @@ def members(cls: griffe.Class, prefix: str):
         if key.startswith("_") and key != "__call__":
             continue
         obj = target(item)
+        if obj.module.path in HOST_MODULES:
+            continue
         name = f"{prefix}.{key}"
         if isinstance(obj, griffe.Class):
             yield from members(obj, name)
@@ -139,8 +147,11 @@ def class_signature(name: str, cls: griffe.Class) -> str:
         p.name.startswith("_") for p in cls.parameters
     ):
         args = []
+        hidden = {"self"}
+        if any(base.path == EVENT for base in cls.mro()):
+            hidden |= EVENT_FIELDS
         for param in cls.parameters:
-            if param.name == "self":
+            if param.name in hidden:
                 continue
             if param.kind == griffe.ParameterKind.keyword_only and "*" not in args:
                 args.append("*")
@@ -175,6 +186,8 @@ def section(name: str, obj: griffe.Object, links: dict[str, str], imports=()) ->
         for qualified, member in members(obj, name):
             if member.is_function or "property" in member.labels or name.islower():
                 methods.append(section(qualified, member, links))
+            elif member.annotation is None and str(member.value) == member.name:
+                continue  # `self.x = x` in a constructor, not a declared field.
             elif signature.endswith(":"):
                 lines.append("    " + declaration(member.name, member))
             elif member.name not in obj.parameters:
@@ -266,6 +279,12 @@ def generate() -> dict[str, str]:
             )
         if page == "middleware":
             blocks.append(summary(sdk["middleware"]))
+        if page in ("hook-types", "middleware"):
+            blocks.append(
+                "Every event except `ModelOutput` also has `present` and `empty_ids`. See "
+                + links["Event"]
+                + "."
+            )
         if page == "providers":
             blocks.append(
                 "Use `Plugin.provider(instance)` for provider instances and `Plugin.memory(factory)` "

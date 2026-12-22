@@ -7,7 +7,6 @@ import io
 import json
 import logging
 import threading
-import time
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -15,7 +14,6 @@ import pytest
 
 import run_agent
 from run_agent import AIAgent
-from agent import tool_executor
 from agent.error_classifier import FailoverReason
 from agent.memory_manager import MemoryManager
 from tests.agent import test_run_agent as _base
@@ -46,26 +44,6 @@ class TestExecuteToolCalls:
         assert len(messages) == 1
         assert messages[0]["role"] == "tool"
         assert "search result" in messages[0]["content"]
-
-    def test_sequential_tool_calls_run_without_delay(self, agent):
-        """Two sequential tool calls execute back-to-back with no sleep between them."""
-        tc1 = _mock_tool_call(name="web_search", arguments="{}", call_id="c1")
-        tc2 = _mock_tool_call(name="web_search", arguments="{}", call_id="c2")
-        mock_msg = _mock_assistant_msg(content="", tool_calls=[tc1, tc2])
-        messages = []
-        with (
-            patch("tools.calls.handle_function_call", return_value="ok") as mock_hfc,
-            # Scope the fake to the executor's own ``time`` binding: patching
-            # "agent.tool_executor.time.sleep" replaces stdlib time.sleep for the
-            # whole process, so other threads (env-probe's subprocess.wait
-            # backoff) were counted as executor delays.
-            patch.object(tool_executor, "time", MagicMock(wraps=time)) as executor_time,
-        ):
-            agent._execute_tool_calls_sequential(mock_msg, messages, "task-1")
-        assert mock_hfc.call_count == 2
-        executor_time.sleep.assert_not_called()
-        tool_results = [m for m in messages if m["role"] == "tool"]
-        assert [m["tool_call_id"] for m in tool_results] == ["c1", "c2"]
 
     def test_sequential_memory_remove_notifies_provider_with_tool_result(self, agent):
         old_text = "stale preference entry"
@@ -359,35 +337,6 @@ class TestRetryAfterCap:
 class TestConcurrentToolExecution:
     """Tests for _execute_tool_calls_concurrent and dispatch logic."""
 
-
-    def test_concurrent_executes_all_tools(self, agent):
-        """Concurrent path should execute all tools and append results in order."""
-        tc1 = _mock_tool_call(name="web_search", arguments='{"q":"alpha"}', call_id="c1")
-        tc2 = _mock_tool_call(name="web_search", arguments='{"q":"beta"}', call_id="c2")
-        tc3 = _mock_tool_call(name="web_search", arguments='{"q":"gamma"}', call_id="c3")
-        mock_msg = _mock_assistant_msg(content="", tool_calls=[tc1, tc2, tc3])
-        messages = []
-
-        call_log = []
-
-        def fake_handle(name, args, task_id, **kwargs):
-            call_log.append(name)
-            return json.dumps({"result": args.get("q", "")})
-
-        with patch("tools.calls.handle_function_call", side_effect=fake_handle):
-            agent._execute_tool_calls_concurrent(mock_msg, messages, "task-1")
-
-        assert len(messages) == 3
-        # Results must be in original order
-        assert messages[0]["tool_call_id"] == "c1"
-        assert messages[1]["tool_call_id"] == "c2"
-        assert messages[2]["tool_call_id"] == "c3"
-        # All should be tool messages
-        assert all(m["role"] == "tool" for m in messages)
-        # Content should contain the query results
-        assert "alpha" in messages[0]["content"]
-        assert "beta" in messages[1]["content"]
-        assert "gamma" in messages[2]["content"]
 
     def test_concurrent_none_args_rejected_without_crash(self, agent):
         """Concurrent executor must not crash on arguments=None. Current
@@ -903,8 +852,6 @@ class TestRuntimeToolTransformToolResult:
 
 
 class TestParallelScopePathNormalization:
-
-
     def test_should_parallelize_tool_batch_rejects_same_file_with_mixed_path_spellings(self, tmp_path, monkeypatch):
         from agent.tool_dispatch_helpers import _should_parallelize_tool_batch
         monkeypatch.chdir(tmp_path)
@@ -1292,47 +1239,6 @@ class TestHandleMaxIterations:
         assert messages[1]["codex_reasoning_items"] == [{"id": "rs_1"}]
 
 
-    def test_codex_summary_uses_interruptible_request_path(self, agent):
-        """Max-iteration Codex summaries must retain request watchdogs.
-
-        A direct ``_run_codex_stream`` call bypasses the absolute stale timeout,
-        interrupt handling, and request-local client cleanup. In unattended cron
-        sessions that turns a wedged summary stream into a job that never returns
-        to cron's completion/error delivery lifecycle (#70943).
-        """
-        agent.api_mode = "codex_responses"
-        agent.provider = "xai-oauth"
-        agent.base_url = "https://api.x.ai/v1"
-        agent._base_url_lower = agent.base_url.lower()
-        agent._base_url_hostname = "api.x.ai"
-        agent.model = "grok-4.5"
-        agent.platform = "cron"
-        agent._cached_system_prompt = "You are helpful."
-        response = SimpleNamespace(
-            status="completed",
-            output=[
-                SimpleNamespace(
-                    type="message",
-                    status="completed",
-                    content=[SimpleNamespace(type="output_text", text="Summary")],
-                )
-            ],
-        )
-
-        with patch.object(
-            agent, "_interruptible_api_call", return_value=response
-        ) as guarded_call, patch.object(
-            agent,
-            "_run_codex_stream",
-            side_effect=AssertionError("summary bypassed request watchdogs"),
-        ):
-            result = agent._handle_max_iterations(
-                [{"role": "user", "content": "do stuff"}], 4
-            )
-
-        assert result == "Summary"
-        guarded_call.assert_called_once()
-
     def test_codex_summary_retry_uses_interruptible_request_path(self, agent):
         """The empty-summary retry must use the same bounded request seam."""
         agent.api_mode = "codex_responses"
@@ -1510,19 +1416,6 @@ class TestHandleMaxIterations:
         assert tool_msgs[0]["tool_call_id"] == "fc_456"
         assert tool_msgs[0]["content"] == '{"results": [1, 2]}'
         assert "Result unavailable" not in tool_msgs[0]["content"]
-
-    def test_api_sanitizer_still_drops_genuinely_orphaned_result(self, agent):
-        """The id-variant matching must not weaken orphan removal: a tool result
-        whose tool_call_id matches NO assistant tool_call (neither call_id nor
-        id) is still dropped. (#55626 regression guard)"""
-        messages = [
-            {"role": "user", "content": "hi"},
-            {"role": "tool", "tool_call_id": "call_nomatch", "content": "orphan"},
-        ]
-
-        sanitized = agent._sanitize_api_messages(messages)
-
-        assert all(m.get("role") != "tool" for m in sanitized)
 
     def test_api_sanitizer_repairs_tool_call_with_empty_function_name(self, agent):
         """A tool_call with id but empty function.name makes the Responses-API

@@ -192,10 +192,12 @@ class Plugin:
 
     @property
     def providers(self) -> tuple["Provider", ...]:
+        """Provider instances in registration order."""
         return tuple(self._providers.values())
 
     @property
     def provider_factories(self) -> tuple[ProviderFactory, ...]:
+        """Provider factories in registration order."""
         return tuple(self._factories)
 
     def model_provider(self, factory: ModelFactory) -> None:
@@ -205,6 +207,7 @@ class Plugin:
 
     @property
     def model_factories(self) -> tuple[ModelFactory, ...]:
+        """Model provider factories in registration order."""
         return tuple(self._models)
 
     def speech(self, factory: SpeechFactory) -> None:
@@ -214,6 +217,7 @@ class Plugin:
 
     @property
     def speech_factories(self) -> tuple[SpeechFactory, ...]:
+        """Speech provider factories in registration order."""
         return tuple(self._speech)
 
     def memory(self, factory: Callable[[], "MemoryProvider"]) -> None:
@@ -225,10 +229,12 @@ class Plugin:
 
     @property
     def memory_factory(self) -> Callable[[], "MemoryProvider"] | None:
+        """The declared memory provider factory, if any."""
         return self._memory
 
     @property
     def extensions(self) -> tuple[Extension, ...]:
+        """Commands, skills, RPC methods, auxiliary tasks, locale directories and idle tasks in registration order."""
         return tuple(self._extensions.values())
 
     def _add(self, item: Extension) -> None:
@@ -520,14 +526,17 @@ class Plugin:
 
     @property
     def initializer(self) -> Setup | None:
+        """The declared setup callback, if any."""
         return self._setup
 
     @property
     def tools(self) -> tuple[Tool, ...]:
+        """Tool declarations in registration order."""
         return tuple(self._tools.values())
 
     @property
     def subscriptions(self) -> tuple[Subscription, ...]:
+        """Hook subscriptions in registration order."""
         return tuple(self._subscriptions)
 
     @overload

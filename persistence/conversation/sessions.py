@@ -1146,10 +1146,6 @@ class SessionRepository(Protocol):
         """Stamp an owner on rows whose owner is unset or blank; returns how many. ``stamp`` is the owner to write (stripped; blank stamps nothing); ``None`` stamps the store's own profile, so a store with no owner stamps nothing."""
         ...
 
-    def backfill_acp_session_cwds(self) -> int:
-        """Copy ``model_config.cwd`` into the cwd of ``acp`` rows that lack one; returns how many."""
-        ...
-
     def retag_worker_sessions(self, workspaces_root: str) -> int:
         """Retag ``cli`` rows at or under the root as ``kanban`` once per root (state-meta gate); returns how many."""
         ...

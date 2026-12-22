@@ -13,6 +13,8 @@ Part of the [Python plugin SDK reference](./index.md).
 
 ## MEMORY_CONTEXT_MAX_CHARS [#memory-context-max-chars]
 
+Longest memory context `sanitize_memory_context` returns whole. Longer text loses its middle.
+
 `from hermes_sdk.context import MEMORY_CONTEXT_MAX_CHARS`
 
 ```python
@@ -90,6 +92,8 @@ class EngineHost: ...
 
 ### EngineHost.owner [#engine-host-owner]
 
+Return the agent this engine serves now.
+
 ```python
 EngineHost.owner() -> ContextOwner
 ```
@@ -98,6 +102,8 @@ See [`ContextOwner`](./context.md#context-owner).
 
 ### EngineHost.stock_compressor [#engine-host-stock-compressor]
 
+Return Hermes' built-in compressor to delegate to. Raises `RuntimeError` when none is bound.
+
 ```python
 EngineHost.stock_compressor() -> ContextEngine
 ```
@@ -105,6 +111,8 @@ EngineHost.stock_compressor() -> ContextEngine
 See [`ContextEngine`](./providers.md#context-engine).
 
 ## MessageView [#message-view]
+
+A read-only copy of one message.
 
 `from hermes_sdk.context import MessageView`
 
@@ -129,6 +137,8 @@ class OwnerRole(StrEnum):
 
 ## SnapshotValue [#snapshot-value]
 
+A read-only JSON value in a snapshot.
+
 `from hermes_sdk.context import SnapshotValue`
 
 ```python
@@ -136,6 +146,8 @@ SnapshotValue: TypeAlias = str | int | float | bool | None | tuple['SnapshotValu
 ```
 
 ## TurnSnapshot [#turn-snapshot]
+
+A finalized turn: its messages, usage and how it ended.
 
 `from hermes_sdk.context import TurnSnapshot`
 

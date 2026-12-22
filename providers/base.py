@@ -404,6 +404,7 @@ class ProviderProfile:
     # String-only hooks must not coerce a command-backed key or fall back to
     # another login. Only hooks accepting the callable itself may opt in.
     supports_callable_usage_key: ClassVar[bool] = False
+    """Whether `fetch_account_usage` accepts a callable API key."""
 
     def fetch_account_usage(
         self, *, base_url: str | None = None, api_key: str | None = None

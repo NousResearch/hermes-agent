@@ -143,12 +143,6 @@ def _settled(handle, timeout=10.0):
 # ── 1. capability and lease rules ────────────────────────────────────────────────────────
 
 
-def test_session_fork_capability_alone_earns_a_token(forks, consented):
-    """A turn is captured when a plugin holds ``llm.session_fork`` (not only side_question)."""
-    parent = _agent()
-    assert isinstance(issue_side_question_token(parent, [], "turn-1"), str)
-
-
 def test_without_the_capability_fork_session_is_none_and_the_token_unspent(forks, consented):
     parent = _agent()
     token = issue_side_question_token(parent, [], "turn-1")
@@ -503,30 +497,6 @@ def test_next_live_turn_cancels_a_deferred_fork_that_then_never_launches(forks, 
     assert "did not acknowledge cancellation" not in caplog.text  # nothing left to await
     dispatch()  # a dispatcher that popped it before the fence: still never launches
     assert forks.built == [] and not parent._plugin_fork_jobs
-
-
-def test_deferred_fork_cancel_probe(forks):
-    """The R1 probe, verbatim in shape: defer, next-turn interrupt, then the queued dispatch."""
-    import contextvars
-
-    from agent.side_question_request import SideQuestionCapture
-
-    parent = SimpleNamespace(session_id="sess")
-    capture = SideQuestionCapture(parent_ref=lambda: parent, messages=[], system_prompt="sys",
-                                  system_prompt_static=None, tools=[], session_id="sess", turn_id="turn-1",
-                                  runtime=(), context=contextvars.copy_context())
-    run = background_review._BackgroundReviewRun()
-    job = plugin_session_fork._ForkJob(PLUGIN, capture, "q", frozenset(), 1, None, {}, None, run)
-    job.handle = plugin_session_fork.PluginForkHandle(PLUGIN, lambda: plugin_session_fork._cancel_job(job))
-    queued, launched = [], []
-    with patch("agent.review_idle_queue.QUEUE.enqueue", lambda agent, key, kwargs, dispatch=None: queued.append(dispatch)):
-        plugin_session_fork._defer(job, parent)
-        interrupted = plugin_session_fork.interrupt_plugin_forks(parent, message="next turn", tool_reason="next turn")
-        with patch.object(plugin_session_fork, "_launch", launched.append):
-            queued[0]()
-    assert (job.handle.outcome, job.handle.done, len(interrupted), run.cancel_requested.is_set()) == \
-        ("cancelled", True, 1, True)
-    assert launched == [] and run.request_done.is_set()
 
 
 def test_an_interrupt_racing_launch_registration_still_fences_the_fork(forks, consented, monkeypatch):

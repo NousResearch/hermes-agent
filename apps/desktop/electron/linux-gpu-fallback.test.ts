@@ -6,7 +6,6 @@ import {
   disableGpuSwitchNeededForReason,
   LINUX_GPU_DEATH_WITNESS_GRACE_MS,
   linuxGpuChildDeathPath,
-  linuxGpuFallbackMarker,
   linuxGpuFallbackReasonForDeath,
   linuxGpuMarkerAfterSuccessfulBoot,
   parseLinuxGpuMarker,
@@ -198,14 +197,6 @@ describe('linuxGpuMarkerAfterSuccessfulBoot', () => {
 
   it('keeps the sticky fallback after a software-rendered boot', () => {
     expect(linuxGpuMarkerAfterSuccessfulBoot({ fallbackActive: true, appVersion: '0.21.5' })).toEqual({
-      state: 'fallback',
-      reason: 'gpu-launch-failure',
-      version: '0.21.5'
-    })
-  })
-
-  it('round-trips the fallback marker helper', () => {
-    expect(linuxGpuFallbackMarker('gpu-launch-failure', '0.21.5')).toEqual({
       state: 'fallback',
       reason: 'gpu-launch-failure',
       version: '0.21.5'

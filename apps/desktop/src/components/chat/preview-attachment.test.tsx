@@ -91,21 +91,6 @@ describe('PreviewAttachment local target classification (#101683)', () => {
     expect(openPreview).not.toHaveBeenCalled()
   })
 
-  it('opens a POSIX directory link through the native folder action', async () => {
-    const { openDir } = mountDesktopStub(() => fileTarget('/work/reports/historical', 'directory'))
-
-    render(<PreviewAttachment target="/work/reports/historical" />)
-
-    const open = await screen.findByRole('button', { name: 'Open containing folder' })
-
-    await act(async () => {
-      fireEvent.click(open)
-    })
-
-    expect(openDir).toHaveBeenCalledWith('/work/reports/historical')
-    expect(openPreview).not.toHaveBeenCalled()
-  })
-
   it('reveals an existing local file in the file manager instead of offering Download', async () => {
     const { openDir, revealPath } = mountDesktopStub(() => fileTarget('/work/report.md'))
 

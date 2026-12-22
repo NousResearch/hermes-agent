@@ -159,6 +159,20 @@ async def respond_run(adapter, run_id, body, *, kind):
         await authority.detach(actor, snapshot.subscription_id)
 
 
+async def interrupt_claim(authority, actor, ref, generation):
+    """Stop this exact claim -> whether the Stop reached its turn: delivered to its agent or latched
+    for the agent it adopts, as ``SessionAuthority.interrupt`` decided under its lock (a turn that
+    already returned is not stopped)."""
+    stopped = False
+
+    def note_stopped(landed):
+        nonlocal stopped
+        stopped = landed
+
+    await authority.interrupt(actor, ref, generation, on_stopped=note_stopped)
+    return stopped
+
+
 async def stop_run(adapter, run_id):
     owned = run_admission(adapter, run_id)
     if owned is None:
@@ -183,7 +197,8 @@ async def stop_run(adapter, run_id):
                 waiter.set_result(None)
             return run_projection(adapter, run_id)
     if row['status'] == 'started':
-        await authority.interrupt(actor, ref, row['generation'])
+        if not await interrupt_claim(authority, actor, ref, row['generation']):
+            return run_projection(adapter, run_id)  # it already returned: it settles as it finished
         adapter._stopping_run_ids.add(run_id)
         return {'run_id': run_id, 'status': 'stopping', 'admission_id': row['admission_id']}
     elif row['status'] == 'unknown':

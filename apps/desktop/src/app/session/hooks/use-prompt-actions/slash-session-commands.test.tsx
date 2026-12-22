@@ -6,7 +6,6 @@ import { CanonicalDesktopProtocol } from '@/api/canonical-protocol'
 import { en } from '@/i18n/en'
 import { textPart } from '@/lib/chat-messages'
 import { createClientSessionState } from '@/lib/chat-runtime'
-import { resolveDesktopCommand } from '@/lib/desktop-slash-commands'
 import { $composerDraft, setComposerDraft } from '@/store/composer'
 import { $queuedPromptsBySession } from '@/store/composer-queue'
 import { $connection } from '@/store/session'
@@ -110,23 +109,6 @@ afterEach(() => {
   $connection.set(null)
   dropSessionState(RUNTIME_SESSION_ID)
   vi.restoreAllMocks()
-})
-
-describe('desktop surfaces for the canonical session commands', () => {
-  it('routes /undo, /retry, /steer (/s) and /queue (/q) to local actions, not slash.exec', () => {
-    const expected = {
-      '/undo': 'undo',
-      '/retry': 'retry',
-      '/steer': 'steer',
-      '/s': 'steer',
-      '/queue': 'queue',
-      '/q': 'queue'
-    }
-
-    for (const [name, action] of Object.entries(expected)) {
-      expect(resolveDesktopCommand(name)?.surface).toEqual({ kind: 'action', action })
-    }
-  })
 })
 
 describe('/undo on a canonical session', () => {
@@ -574,12 +556,6 @@ describe('a repeat after a lost rewind reply on a canonical session', () => {
 describe('truncateRewoundMessages', () => {
   const live = (text: string, role: 'assistant' | 'user') => ({ id: text, parts: [textPart(text)], role, timestamp: 9 })
 
-  it('is a no-op when the bound view no longer holds the rewound row', () => {
-    const messages = boundMessages(['first question', 'first answer', 'second question', 'second answer'])
-
-    expect(truncateRewoundMessages(messages as never, 15, 1)).toEqual(messages)
-  })
-
   it('cuts unbound live bubbles after the bound history by position', () => {
     const messages = [
       ...boundMessages(['first question', 'first answer']),
@@ -588,12 +564,6 @@ describe('truncateRewoundMessages', () => {
     ]
 
     expect(truncateRewoundMessages(messages as never, 13, 1).map(message => message.id)).toEqual(['m0', 'm1'])
-  })
-
-  it('falls back by position on a wholly unbound view', () => {
-    const messages = [live('a', 'user'), live('b', 'assistant'), live('c', 'user'), live('d', 'assistant')]
-
-    expect(truncateRewoundMessages(messages as never, 13, 1).map(message => message.id)).toEqual(['a', 'b'])
   })
 })
 

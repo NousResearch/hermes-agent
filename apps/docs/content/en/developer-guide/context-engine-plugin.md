@@ -6,6 +6,11 @@ description: "How to build a context engine plugin that replaces the built-in Co
 
 # Building a Context Engine Plugin
 
+:::caution[Legacy native API]
+`ctx.register_context_engine` is deprecated for new Python plugins. Use `plugin.provider(...)` with [`ContextEngine`](./plugins/sdk/providers.md#context-engine) and the [context types](./plugins/sdk/context.md); start with the [Python SDK guide](./plugins/sdk-guide.md).
+Existing plugins keep loading, and this page documents their API.
+:::
+
 Context engine plugins replace the built-in `ContextCompressor` with an alternative strategy for managing conversation context. For example, a Lossless Context Management (LCM) engine that builds a knowledge DAG instead of lossy summarization.
 
 ## How it works

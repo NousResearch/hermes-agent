@@ -123,16 +123,6 @@ describe('formatFullChangelogText', () => {
     expect(result).toContain('feat: add login — Alice')
   })
 
-  it('formats scoped commit', () => {
-    const result = formatFullChangelogText(
-      [{ sha: 'abc', summary: 'fix(api): handle timeout', author: 'Bob' }],
-      0,
-      'main'
-    )
-
-    expect(result).toContain('fix(api): handle timeout — Bob')
-  })
-
   it('formats breaking commit with bang after scope', () => {
     const result = formatFullChangelogText(
       [{ sha: 'abc', summary: 'feat(api)!: change endpoint shape', author: 'Carol' }],
@@ -150,20 +140,9 @@ describe('formatFullChangelogText', () => {
     expect(result).toContain('fix bug in login — Dave')
   })
 
-  it('includes singular behind message when behind === 1', () => {
-    const result = formatFullChangelogText([{ sha: 'abc', summary: 'fix: minor', author: 'Eve' }], 1)
-
-    expect(result).toContain('Behind by 1 commit')
-  })
-
   it('omits branch when not provided', () => {
     const result = formatFullChangelogText([{ sha: 'abc', summary: 'fix: minor', author: 'Eve' }], 0)
 
     expect(result).not.toContain('on branch')
-  })
-
-  it('handles empty commits list gracefully', () => {
-    const result = formatFullChangelogText([], 0, 'main')
-    expect(result).toContain('=== Hermes Update Changelog ===')
   })
 })

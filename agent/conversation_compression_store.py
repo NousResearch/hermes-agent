@@ -248,19 +248,35 @@ def _adopted_head(adopted: list, verbatim_tail: Optional[list], parent_session_i
     # Storage replaces media with text markers. A matching marker proves the cut, not that the open chat should
     # discard the original attachment, but the re-cut rows are what the child stores and memory reads: keep the
     # markers here and the live attachment (a part list or a tool's ``_multimodal`` envelope) beside them.
-    verbatim_tail.live_media = {
+    live_media = {
         _row_identity(saved): copy.deepcopy(live["content"])
         for (live, _), (saved, _) in zip(held, stored) if not isinstance(live.get("content"), (str, type(None)))}
-    # Resolve a contiguous receipt run together with its calls. The ordinary replay code owns
-    # alias matching, occurrence IDs and result ordering; repairing the run alone loses receipts.
-    from session_rules.recovery import tool_run_end, without_projected_orphans
+    # Resolve a contiguous receipt run together with its calls, re-projected from the stored rows (a projection
+    # already merged and noticed would lose an unanswered call). The ordinary replay code owns alias matching,
+    # occurrence IDs and result ordering; repairing the run alone loses receipts.
+    from session_rules.recovery import tool_run_end
     end = tool_run_end(adopted, last)
     if end != last:
-        projected = [*without_projected_orphans(projected), *copy.deepcopy(adopted[last:end])]
+        projected = copy.deepcopy(adopted[cut:end])
         repair_message_sequence(None, projected, store_read=True)
     later = copy.deepcopy(adopted[end:])
     repair_message_sequence(None, later, store_read=True)
-    verbatim_tail[:] = [*projected, *later]
+    tail = [*projected, *later]
+
+    def _inventory(rows: list) -> tuple:
+        calls = {c.get("id") for row in rows for c in row.get("tool_calls") or () if isinstance(c, dict)}
+        receipts = [message_uid_or_none(row) or (row.get("tool_call_id"), str(row.get("content")))
+                    for row in rows if row.get("role") == "tool" and not is_projected_orphan(row)]
+        return calls, receipts
+
+    # A call or receipt stored from the cut on that this projection drops (a result past a later turn, say)
+    # leaves the parent whole: the summary then reads it, and a repeat beats a lost row.
+    (source_calls, source_receipts), (kept_calls, kept_receipts) = _inventory(adopted[cut:]), _inventory(tail)
+    if not (source_calls <= kept_calls and len(kept_receipts) >= len(source_receipts)
+            and set(source_receipts) <= set(kept_receipts)):
+        return adopted
+    verbatim_tail.live_media = live_media
+    verbatim_tail[:] = tail
     verbatim_tail.adopted_parent = parent_session_id
     return adopted[:cut]
 

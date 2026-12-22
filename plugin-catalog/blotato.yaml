@@ -1,0 +1,24 @@
+name: blotato
+title: Blotato
+repo: https://github.com/blotato/blotato-mcp
+sha: 81dbb75b441419d35b191c6be974eee0a709f479
+version: "1.0.0"
+description: >-
+  Draft and schedule social posts, review analytics and manage Instagram and Facebook
+  comments, DMs and automations with 12 content skills and a paid Blotato account.
+  Disclosure — Tool arguments go to https://mcp.blotato.com/mcp. Hermes handles OAuth
+  with Blotato's advertised issuer or uses a user-configured API key. The hosted tools
+  can change independently of this pin. Approved uploads send bytes to signed storage
+  URLs. Blotato can fetch supplied URLs, spend credits generating media and send posts
+  and messages to connected platforms. Schedules and enabled automations run later.
+  Skills can save brand-brief.md in the workspace.
+maintainer: blotato-integrations
+category: tools
+requires_hermes: ">=0.23.6"
+docs_url: https://help.blotato.com/start-with-an-ai-agent/mcp/setup#hermes
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

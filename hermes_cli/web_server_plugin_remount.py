@@ -134,6 +134,7 @@ def _outcomes(before: set, served: set, errors: dict) -> dict[str, dict[str, str
 
 
 def _reload_launch_profile(requested: set) -> dict[str, dict[str, str]]:
+    from fastapi import FastAPI
     from hermes_cli import web_server_dashboard as dashboard
     from hermes_cli.plugin_isolation import ISOLATION_HOST, isolation_mode
     from hermes_cli.web_server import _get_dashboard_plugins, app
@@ -146,17 +147,25 @@ def _reload_launch_profile(requested: set) -> dict[str, dict[str, str]]:
         if hosted:
             _reset_host(names)
         with dashboard._plugin_api_mount_lock:
-            routes = app.router.routes
-            before = {n for n in map(_plugin_route_name, routes) if n in names}
-            # One slice assignment: a request iterating the list on the loop thread never skips a route.
-            routes[:] = [r for r in routes if _plugin_route_name(r) not in names]
-            app.openapi_schema = None
-            # Mounted or not: a failed import leaves the siblings it loaded behind.
+            before = {n for n in map(_plugin_route_name, app.router.routes) if n in names}
+            # Mounted or not: a failed import leaves the siblings it loaded behind. The live routes
+            # keep the modules they were built from until they are swapped out below.
             forget_plugin_code(names, {Path(p["_dir"]).parent for p in (*old, *new) if p.get("name") in names})
             for name in names:
                 dashboard._plugin_api_load_errors.pop(name, None)
-            dashboard._mount_discovered_plugin_apis(app, only=names)
-            served = {n for n in map(_plugin_route_name, app.router.routes) if n in names}
+            # Built on a scratch app, so the old routes keep serving while the new code imports.
+            scratch = FastAPI()
+            dashboard._mount_discovered_plugin_apis(scratch, only=names)
+            fresh = [r for r in scratch.router.routes if _plugin_route_name(r) in names]
+            routes = app.router.routes
+            kept = [r for r in routes if _plugin_route_name(r) not in names]
+            at = next((i for i, r in enumerate(kept)
+                       if getattr(r, "endpoint", None) is dashboard._plugin_api_hot_mount), len(kept))
+            # One slice assignment: a request iterating the list on the loop thread sees the old
+            # generation of these routes or the new one, never neither.
+            routes[:] = kept[:at] + fresh + kept[at:]
+            app.openapi_schema = None
+            served = {n for n in map(_plugin_route_name, fresh) if n}
             errors = {n: e for n, e in dashboard._plugin_api_load_errors.items() if n in names}
         for name in served if hosted else ():
             plugin = discovered.get(name)

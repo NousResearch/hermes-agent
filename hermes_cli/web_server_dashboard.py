@@ -1555,7 +1555,7 @@ def _mount_one_plugin_api(app, plugin: dict[str, Any], enabled_set: set, disable
         )
         _log.info("Mounted plugin API routes: /api/plugins/%s/", plugin["name"])
         return True
-    except Exception as exc:  # health: allow BLE001 -- executes third-party plugin code; any failure must skip that plugin, not crash the server
+    except (Exception, SystemExit) as exc:  # health: allow BLE001 -- executes third-party plugin code; any failure must skip that plugin, not crash the server
         _log.warning("Failed to load plugin %s API routes: %s", plugin["name"], exc, exc_info=True)
         _plugin_api_load_errors[plugin["name"]] = f"{type(exc).__name__}: {exc}"
         _warn_if_override(plugin)

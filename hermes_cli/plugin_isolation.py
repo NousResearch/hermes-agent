@@ -297,7 +297,7 @@ def import_user_code(path: Any, module_name: str) -> Optional[ModuleType]:
     sys.modules[module_name] = module
     try:
         spec.loader.exec_module(module)
-    except Exception:
+    except (Exception, SystemExit):
         sys.modules.pop(module_name, None)
         raise
     return module

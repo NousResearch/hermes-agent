@@ -197,6 +197,8 @@ _ISOLATION: list = ["in_process"]
 _CASES = {
     "good update": (_write_connector, lambda home, _: _write_connector(home, "v2", _NEW_ROUTE)),
     "broken update": (_write_connector, lambda home, _: _write_connector(home, "v2", _BROKEN)),
+    "update raising SystemExit": (_write_connector, lambda home, _: _write_connector(
+        home, "v2", "\nraise SystemExit(1)\n")),
     "renamed api file": (_write_connector, lambda home, _: _rename(home)),
     "renamed and broken": (_write_connector, lambda home, _: _rename(home, _BROKEN)),
     "file deleted, manifest kept": (_write_connector, lambda home, _: (

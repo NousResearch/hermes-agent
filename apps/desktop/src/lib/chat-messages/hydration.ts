@@ -47,18 +47,25 @@ const LEGACY_HEARTBEAT_ROW_RE = /^\[Background process \S+ heartbeat #\d+ /
 const CONTEXT_WARNINGS_MARKER_RE = /(?:^|\n)--- Context Warnings ---[\s\S]*$/
 const CONTEXT_REF_RE = /@(file|folder|url|image|tool|terminal):(?:"[^"\n]+"|'[^'\n]+'|`[^`\n]+`|\S+)/g
 
+const PERSISTED_IMAGE_BLOCK_RE = /\n\n((?:\[Image attached(?: at)?: [^\n]+\]\n)+)((?:\[screenshot\]\n)*\[screenshot\])(?=\n|$)/g
+
 // Native ingress persists the image-routing hints followed by one placeholder
-// per flattened image part. Recognize that suffix only, not quoted caption prose.
+// per flattened image part. Recognize that block only, not quoted caption prose.
+// The harness can append notes after the placeholders (a skills-changed notice,
+// plugin style notes), so text may follow the block: it stays in the bubble.
 function persistedImageRefs(text: string) {
-  const suffix = /\n\n((?:\[Image attached(?: at)?: [^\n]+\]\n)+)((?:\[screenshot\](?:\n|$))+)$/.exec(text)
+  // The last block is the real one: a block quoted inside the caption comes first.
+  const suffix = [...text.matchAll(PERSISTED_IMAGE_BLOCK_RE)].at(-1)
 
   if (!suffix) { return extractImageRefs(text) }
   const paths = [...suffix[1].matchAll(/^\[Image attached(?: at)?: (.+)\]$/gm)].map(match => match[1])
 
   if (paths.length !== suffix[2].split('[screenshot]').length - 1) { return extractImageRefs(text) }
   const extracted = extractImageRefs(text.slice(0, suffix.index))
+  const trailing = text.slice(suffix.index + suffix[0].length).trim()
+  const cleanedText = trailing ? [extracted.cleanedText, trailing].filter(Boolean).join('\n\n') : extracted.cleanedText
 
-  return { cleanedText: extracted.cleanedText, refs: [...extracted.refs, ...paths.map(path => `@image:${formatRefValue(path)}`)] }
+  return { cleanedText, refs: [...extracted.refs, ...paths.map(path => `@image:${formatRefValue(path)}`)] }
 }
 
 const MEDIA_LINE_RE = /^MEDIA:\s*(\S(?:.*\S)?)$/

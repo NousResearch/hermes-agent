@@ -23,6 +23,8 @@ def hosted(monkeypatch):
     tools = [SimpleNamespace(slug="GMAIL_FETCH_EMAILS", facet="read"),
              SimpleNamespace(slug="GMAIL_SEND_EMAIL", facet="write")]
     monkeypatch.setattr(reads.gateway_config, "connectors_available", lambda: True)
+    monkeypatch.setattr(reads.gateway_config, "connectors_availability",
+                        lambda: reads.gateway_config.Availability(True))
     monkeypatch.setattr(reads.gateway_config, "guest_identity_pending", lambda: False)
     monkeypatch.setattr(reads.portal_client, "PortalConnectorClient", lambda: object())
     monkeypatch.setattr(reads.tools_cache, "read_tools", lambda slug, client, **_: SimpleNamespace(tools=tools, stale=False))

@@ -17,6 +17,8 @@ answered. A third reads so slowly that only the kernel's send queue moves; it st
 import asyncio
 import base64
 import contextlib
+import gc
+import os
 import json
 import logging
 import os
@@ -327,3 +329,45 @@ def test_a_reading_peer_failed_by_the_keepalive_with_nothing_queued_is_closed_no
         wait_until(lambda: reader.eof, what="the keepalive to close the non-ponging peer", timeout=30)
         assert not reader.reset
         assert reader.close_frames and reader.close_frames[0][:2] == (1011).to_bytes(2, "big")
+
+
+def _server_side_inode(server_port: int, client_port: int) -> int:
+    with open("/proc/net/tcp", encoding="ascii") as table:
+        for row in table.readlines()[1:]:
+            fields = row.split()
+            if (int(fields[1].split(":")[1], 16) == server_port
+                    and int(fields[2].split(":")[1], 16) == client_port):
+                return int(fields[9])
+    return 0
+
+
+def _descriptors_on(inode: int) -> int:
+    count = 0
+    for fd in os.listdir("/proc/self/fd"):
+        with contextlib.suppress(OSError):
+            count += os.readlink(f"/proc/self/fd/{fd}") == f"socket:[{inode}]"
+    return count
+
+
+@pytest.mark.platforms("linux")  # the guard reads the kernel send queue (SIOCOUTQ): Linux only
+def test_a_listener_shut_down_while_watching_a_closed_peer_releases_its_socket(monkeypatch):
+    """The guard keeps its own descriptor for a closed connection that still owes bytes. A
+    listener that shuts down before that watch ends must release it then, not leave it to the
+    cyclic garbage collector (disabled here so a leak cannot be collected away)."""
+    gc.disable()
+    try:
+        # The keepalive closes the frozen peer at ~1.5 s; the 60 s window keeps the watch pending.
+        with _serving(monkeypatch, stall_abort_s=60.0, ws_ping=(0.5, 0.5)) as (port, lines, clients):
+            frozen = _upgrade(port)
+            clients.append(frozen)
+            client_port = frozen.getsockname()[1]
+            transport = wait_until(lambda: _transport_for(client_port), what="the frozen peer's transport")
+            inode = wait_until(lambda: _server_side_inode(port, client_port), what="the listener's socket")
+            _stream(transport, QUIET_BYTES)
+            wait_until(lambda: any(line.startswith(f"ws closed peer=127.0.0.1:{client_port} ") for line in lines),
+                       what="the keepalive to close the frozen peer", timeout=30)
+            wait_until(lambda: _descriptors_on(inode) == 1,
+                       what="only the guard's own descriptor to hold the closed connection", timeout=10)
+        assert _descriptors_on(inode) == 0, "the guard's descriptor outlived the listener"
+    finally:
+        gc.enable()

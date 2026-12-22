@@ -29,7 +29,8 @@ from hermes_cli.env_loader import hydrate_profile_secret_sources
 from hermes_constants import get_default_hermes_root, get_hermes_home, hermes_home_key
 from terminal_backends.environment import BaseEnvironment, _update_json_store
 from terminal_backends.environment_output import _ThreadedProcessHandle
-from terminal_backends.file_sync import FileSyncManager, iter_sync_files, quoted_rm_command
+from terminal_backends.file_sync import (
+    FileSyncManager, iter_sync_files, quoted_rm_command, sync_back_tar_excludes)
 from tui_gateway.launch_profile_policy import launch_secret_scope
 from utils import read_json_or_empty
 
@@ -419,9 +420,10 @@ class VercelSandboxEnvironment(BaseEnvironment):
         remote_tar = f"/tmp/.hermes_sync.{os.getpid()}.tar"  # no-tmp: ok — remote sandbox path
         sandbox = self._require_sandbox()
         try:
-            # --exclude: live sockets cannot be archived ("socket ignored") and must not fail the download.
-            self._run_checked(f"tar cf {shlex.quote(remote_tar)} --exclude='*.sock' -C / {shlex.quote(archive_member)}",
-                              "bulk download")
+            # Exclude live sockets ("socket ignored") and host-canonical archive dirs.
+            self._run_checked(
+                f"tar cf {shlex.quote(remote_tar)} {sync_back_tar_excludes(archive_member)} -C / {shlex.quote(archive_member)}",
+                "bulk download")
             sandbox.download_file(remote_tar, dest_tar_path)
         finally:
             with contextlib.suppress(Exception):

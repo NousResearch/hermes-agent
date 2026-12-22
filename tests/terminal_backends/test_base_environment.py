@@ -6,6 +6,8 @@ init_session() failure handling, and the CWD marker contract.
 
 import os
 import shutil
+import threading
+import time
 from unittest.mock import MagicMock
 
 import pytest
@@ -459,3 +461,43 @@ class TestSanitizeTaskIdForPath:
         )
         target.mkdir(parents=True)
         assert target.is_dir()
+
+
+class TestBeforeExecuteTimeoutBound:
+    """_before_execute() (remote pre-command file sync) must obey the command timeout."""
+
+    def test_execute_bounds_wedged_before_execute_to_command_timeout(self):
+        gate = threading.Event()
+        spawn_called = False
+
+        class _BlockingBeforeExecuteEnv(_TestableEnv):
+            def _before_execute(self):
+                gate.wait(10)
+
+            def _run_bash(self, cmd_string, *, login=False, timeout=120, stdin_data=None):
+                nonlocal spawn_called
+                spawn_called = True
+                return super()._run_bash(cmd_string, login=login, timeout=timeout, stdin_data=stdin_data)
+
+        env = _BlockingBeforeExecuteEnv(timeout=10)
+        start = time.monotonic()
+        try:
+            result = env.execute("echo hi", timeout=1)
+        finally:
+            gate.set()
+        elapsed = time.monotonic() - start
+
+        assert result["returncode"] == 124
+        assert result.get("hermes_timed_out") is True
+        assert "timed out after 1s" in result["output"]
+        assert not spawn_called
+        assert elapsed < 4.0
+
+    def test_execute_propagates_before_execute_exception(self):
+        class _FailingBeforeExecuteEnv(_TestableEnv):
+            def _before_execute(self):
+                raise RuntimeError("pre-exec failed")
+
+        env = _FailingBeforeExecuteEnv(timeout=5)
+        with pytest.raises(RuntimeError, match="pre-exec failed"):
+            env.execute("echo hi", timeout=5)

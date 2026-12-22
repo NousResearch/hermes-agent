@@ -238,3 +238,78 @@ def test_a_start_interrupted_after_launch_keeps_its_worker_counted_until_it_fini
     release.set()
     assert teardown_scope.wait_for_finalizers(timeout=10)
     assert teardown_scope._finalizers_pending == 0
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("on_worker", [False, True], ids=["main-thread", "worker-thread"])
+def test_gc_inside_sync_hands_off_instead_of_holding_transaction_lock(make_ssh_env, on_worker):
+    """GC firing inside FileSyncManager.sync() must hand off a collected env's sync_back instead
+    of running it inline while holding the live env's _transaction_lock."""
+    started, release, finished = threading.Event(), threading.Event(), threading.Event()
+
+    def slow_download(dest):
+        started.set()
+        release.wait(10)
+        _write_empty_tar(dest)
+        finished.set()
+
+    def files_triggering_gc():
+        old = make_ssh_env(slow_download)
+        del old
+        gc.collect()
+        return []
+
+    live = make_ssh_env(_write_empty_tar)
+    live._sync_manager = FileSyncManager(
+        get_files_fn=files_triggering_gc, upload_fn=live._run_ssh,
+        delete_fn=live._run_ssh, bulk_download_fn=_write_empty_tar)
+
+    sync_done = threading.Event()
+    def run_sync():
+        live._sync_manager.sync(force=True)
+        sync_done.set()
+
+    try:
+        if on_worker:
+            t = threading.Thread(target=run_sync, daemon=True)
+            t.start()
+            t.join(timeout=5)
+            assert not t.is_alive(), "sync() stalled running a collected env's sync_back inline"
+        else:
+            run_sync()
+        assert sync_done.is_set()
+        assert started.wait(5), "handed-off finalizer worker never started"
+        assert live._sync_manager._transaction_lock.acquire(timeout=1), "_transaction_lock stayed held"
+        live._sync_manager._transaction_lock.release()
+    finally:
+        release.set()
+    assert finished.wait(10)
+    live._sync_manager = None
+
+
+@pytest.mark.platforms("posix")
+def test_gc_on_worker_thread_hands_off_same_profile_env(make_ssh_env):
+    """A non-main worker (e.g. tool ThreadPoolExecutor) collecting a same-profile env hands
+    cleanup off to a finalizer worker instead of blocking the worker thread."""
+    started, release, finished = threading.Event(), threading.Event(), threading.Event()
+
+    def slow_download(dest):
+        started.set()
+        release.wait(10)
+        _write_empty_tar(dest)
+        finished.set()
+
+    def drop_on_worker():
+        env = make_ssh_env(slow_download)
+        del env
+        gc.collect()
+
+    worker = threading.Thread(target=drop_on_worker, daemon=True)
+    try:
+        worker.start()
+        worker.join(timeout=5)
+        assert not worker.is_alive(), "worker thread blocked on inline __del__ sync_back"
+        assert started.wait(5)
+    finally:
+        release.set()
+    assert finished.wait(10)

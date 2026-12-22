@@ -22,6 +22,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Callable, Iterable
 
+from agent.deadline import run_bounded_sync
 from agent.terminal_env_provider import ShellPolicy
 from hermes_constants import get_hermes_home
 from terminal_backends.teardown_scope import finalizer_must_hand_off, owner_scope, start_finalizer_worker
@@ -698,6 +699,19 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
         return cwd, None
 
     # --- Unified execute() ---
+    def _run_before_execute_bounded(
+        self, bound_s: float, activity_cb: Callable[[str], None] | None,
+    ) -> tuple[bool, float]:
+        """Run ``_before_execute()`` inside *bound_s*; return ``(timed_out, elapsed_s)``."""
+        if getattr(self._before_execute, "__func__", None) is BaseEnvironment._before_execute:
+            return False, 0.0
+        def _run() -> None:
+            if activity_cb is not None:
+                set_activity_callback(activity_cb)
+            self._before_execute()
+        bounded = run_bounded_sync(_run, bound_s, label=f"terminal.before_execute:{type(self).__name__}")
+        return bounded.timed_out, bounded.elapsed_s
+
     def execute(
         self,
         command: str,
@@ -710,56 +724,40 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
         yield_handler: Callable[[ProcessHandle, str, str], dict] | None = None,
         allow_cwd_fallback: bool = False) -> dict:
         """Execute a command, return {"output": str, "returncode": int}. ``bounded_capture=True``
-        caps retention at ``tool_output.max_bytes`` WHILE draining; only the foreground terminal
-        tool may set it — internal full-fidelity consumers (file-op ``cat`` reads feeding the
-        patch engine, RPC reads, log reads) MUST leave it False or data is corrupted. The wait is
-        bounded by ``agent.deadline.run_bounded_sync`` so a wedged poll loop cannot hang past
-        ``timeout`` and silently disable every asyncio timer in the process.
-
-        ``bounded_capture=True`` caps stdout/stderr retention at ``tool_output.max_bytes`` WHILE the stream
-        is drained (head/tail window) instead of holding the full output in memory (#64435).
-        See #94285.
-
-        ``allow_cwd_fallback=True`` runs in the nearest usable ancestor when the cwd is gone and
-        reports it as ``cwd_fallback``. Only the terminal tool's own commands (session cwd, no
-        ``workdir``) may set it, since it tells the model; every other caller fails at ``cd``
-        instead (exit 126), because a file op's relative path would silently resolve against the
-        ancestor and read or write a different file.
-        """
-        self._before_execute()
+        caps retention at ``tool_output.max_bytes`` WHILE draining (#64435); only the foreground
+        terminal tool may set it. Pre-execution sync and the wait are bounded by
+        ``agent.deadline.run_bounded_sync`` (#94285). ``allow_cwd_fallback=True`` runs in the
+        nearest usable ancestor when the cwd is gone (terminal session cwd only)."""
+        effective_timeout = timeout or self.timeout
+        parent_activity_cb = get_activity_callback()
+        try:
+            base_timeout_s = float(effective_timeout)
+        except (TypeError, ValueError):
+            base_timeout_s = 120.0  # a non-numeric timeout must not disable the backstop
+        bound_s = base_timeout_s + _EXECUTE_WAIT_BOUND_GRACE_S
+        before_timed_out, before_elapsed = self._run_before_execute_bounded(
+            max(0.1, base_timeout_s), parent_activity_cb)
+        if before_timed_out:
+            return {"output": f"[Command timed out after {effective_timeout}s]", "returncode": 124,
+                    "hermes_timed_out": True}
 
         exec_command, sudo_stdin = self._prepare_command(command)
-        # Guard against the `A && B &` subshell-wait trap by default; callers
-        # that already produce shell-safe wrappers (spawn_via_env) pass False.
         if rewrite_compound_background:
             from terminal_backends.sudo import _rewrite_compound_background
             exec_command = _rewrite_compound_background(exec_command)
-        effective_timeout = timeout or self.timeout
         exec_command = fill_timeout_token(exec_command, effective_timeout)
-        # An explicit ``cwd`` (the session's recorded cd state) can be just as dead as
-        # ``self.cwd``; resolving only the latter left every call exiting 126 at ``cd``.
         effective_cwd, cwd_fallback = (
             self._usable_cwd(cwd or self.cwd) if allow_cwd_fallback else (cwd or self.cwd, None))
         moves_session = allow_cwd_fallback or not cwd or cwd == self.cwd
-
-        # Merge sudo stdin with caller stdin.
         effective_stdin = sudo_stdin + (stdin_data or "") if sudo_stdin is not None else stdin_data
         if effective_stdin and self._stdin_mode == "heredoc":
             exec_command = self._embed_stdin_heredoc(exec_command, effective_stdin)
             effective_stdin = None
-
         if self._shell_policy is not None:
             exec_command = self._shell_policy.prepare(exec_command, effective_cwd)
         wrapped = self._wrap_command(exec_command, effective_cwd, cwd_fallback=allow_cwd_fallback)
-
-        # Login shell if the snapshot failed (so the user's profile still
-        # loads), unless login itself is broken — then non-login is the only path.
         login = not self._snapshot_ready and not self._prefer_nonlogin
-
         parent_tid = threading.current_thread().ident
-        # The activity callback is thread-local and the wait runs on the
-        # deadline worker, so copy it across or long commands look idle.
-        parent_activity_cb = get_activity_callback()
         proc_holder: list = []
         output_holder: list = []
 
@@ -777,11 +775,10 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
                 kill_mode = _leave_foreground_spawn(self, spawned, entered_epoch)
             proc_holder.append(spawned)
             try:
-                if kill_mode == "force":  # the hard-exit kill may have stopped waiting for us before we registered
+                if kill_mode == "force":  # hard-exit kill may have stopped waiting before registration
                     _quiet_kill(self._force_kill_process, spawned)
-                elif kill_mode == "graceful":  # graceful cleanup already timed out; self-kill so child cannot escape
+                elif kill_mode == "graceful":  # graceful cleanup timed out; self-kill so child cannot escape
                     _quiet_kill(self._kill_process, spawned)
-                # The fallback line leads the stream; pulled out before capture so truncation can't cut it.
                 output = _new_output_collector(
                     spawned, bounded_capture, control_marker=self._cwd_fallback_marker if allow_cwd_fallback else "",
                     trailing_markers=(self._pipe_marker, self._cwd_marker), watch=_SUDO_WATCH)
@@ -797,23 +794,13 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
             if proc_holder:
                 self._kill_spawned_tree(proc_holder[0])
 
-        # Hard wall-clock backstop: ``_wait_for_process`` polls to ``effective_timeout`` on the
-        # tool thread; if that is the event-loop thread, or the wait never returns (Windows
-        # pipe/poll hang), every asyncio timer is silently disabled. ``run_bounded_sync`` drives
-        # expiry from a daemon worker + ``Event.wait`` so a blocked loop cannot disable it; the
-        # grace lets the inner loop return the partial-output 124 path.
-        # See #94285.
-        from agent.deadline import run_bounded_sync
-
-        try:
-            bound_s = float(effective_timeout)
-        except (TypeError, ValueError):
-            bound_s = 120.0  # a non-numeric timeout must not disable the backstop
-        bound_s += _EXECUTE_WAIT_BOUND_GRACE_S
+        # Hard wall-clock backstop across _before_execute + spawn + wait (#94285).
+        remaining_bound_s = max(0.1, bound_s - before_elapsed)
 
         try:
             bounded = run_bounded_sync(
-                _spawn_and_wait, bound_s, label=f"terminal.wait:{type(self).__name__}", on_timeout=_on_timeout)
+                _spawn_and_wait, remaining_bound_s, label=f"terminal.wait:{type(self).__name__}",
+                on_timeout=_on_timeout)
         except (KeyboardInterrupt, SystemExit):
             _on_timeout()
             raise
@@ -859,13 +846,9 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
 
     # --- Shared helpers ---
     def __del__(self):
-        # A finalizer runs on whichever thread triggered the collection, and every backend's
-        # cleanup() can block: SSH and the file-sync backends download the remote tree and wait on
-        # the profile-wide sync lock, modal/daytona/vercel make API calls. On an event-loop thread
-        # (gateway, TUI and dashboard servers) that stalls the loop until the liveness watchdog
-        # exits 75; on a thread already inside a teardown it waits on a lock that thread holds and
-        # wedges the cyclic GC for good (#158591). Those threads, and another profile's env, hand
-        # the cleanup to a worker; otherwise it runs inline, as before.
+        # A finalizer runs on whichever thread triggered collection, which may be an event loop,
+        # a worker holding a lock (e.g. FileSyncManager._transaction_lock), or inside a teardown/
+        # sync; hand blocking backend cleanup off to a counted finalizer worker (#158591).
         if sys.is_finalizing():
             return  # modules are being torn down: a cleanup started now would fail partway
         try:

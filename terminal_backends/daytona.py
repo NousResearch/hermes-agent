@@ -16,7 +16,8 @@ from pathlib import Path, PurePosixPath
 from terminal_backends.environment import BaseEnvironment
 from terminal_backends.environment_output import _ThreadedProcessHandle
 from terminal_backends.file_sync import (
-    FileSyncManager, iter_sync_files, quoted_mkdir_command, quoted_rm_command, unique_parent_dirs)
+    FileSyncManager, iter_sync_files, quoted_mkdir_command, quoted_rm_command, sync_back_tar_excludes,
+    unique_parent_dirs)
 from terminal_backends.remote_common import ensure_lazy_dep
 
 logger = logging.getLogger(__name__)
@@ -126,9 +127,9 @@ class DaytonaEnvironment(BaseEnvironment):
         rel_base = f"{self._remote_home}/.hermes".lstrip("/")
         # PID-suffixed remote temp path avoids collisions if sync_back runs concurrently.
         remote_tar = f"/tmp/.hermes_sync.{os.getpid()}.tar"  # no-tmp: ok — remote sandbox path
-        # --exclude: live sockets cannot be archived ("socket ignored") and must not fail the download.
+        # Exclude live sockets ("socket ignored") and host-canonical archive dirs.
         self._sandbox.process.exec(
-            f"tar cf {shlex.quote(remote_tar)} --exclude='*.sock' -C / {shlex.quote(rel_base)}")
+            f"tar cf {shlex.quote(remote_tar)} {sync_back_tar_excludes(rel_base)} -C / {shlex.quote(rel_base)}")
         self._sandbox.fs.download_file(remote_tar, str(dest))
         with contextlib.suppress(Exception):  # best-effort cleanup
             self._sandbox.process.exec(f"rm -f {shlex.quote(remote_tar)}")

@@ -25,7 +25,7 @@ from gateway.bot_peer_notices import automatic_notices_allowed
 from gateway.config import Platform
 from gateway.platform_registry import registered_trait
 from gateway.platforms.base import BasePlatformAdapter, ProcessingOutcome, describe_proxy_error, safe_proxy_url_for_log
-from gateway.platforms.event import MessageEvent
+from gateway.platforms.event import MessageEvent, abandon_processing
 from gateway.platforms.helpers import hash_for_log, typing_metadata_for_turn
 from gateway.reply_delivery import settle_queued_local_reply, settle_stale_local_reply
 from gateway.response_filters import (
@@ -1583,15 +1583,12 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         next_source, next_message, next_session_key = source, pending, session_key
         # message_type is carried into the recursive call so queued voice turns can stream TTS.
         next_message_id = next_channel_prompt = next_message_type = None
-        # The raw inbound id keys the delivery-ledger obligation for the follow-up's own final send,
-        # distinct from the reply anchor above (None in forum topics). Carry it or two chained
-        # topic turns with the same text would collide on one obligation id (queued-final-ledger).
+        # Key delivery by inbound ID, not the reply anchor (None in topics), so identical turns stay distinct.
         next_inbound_id = None
         # Queued Discord turns carry the same routing note as first turns; persist the authored text.
         next_persist_message = None
         next_display_kind = display_kind_for_event(pending_event)
         next_reply_expected = pending_event.reply_expected if pending_event is not None else None
-        # See #60671.
         if pending_event is not None:
             next_source = getattr(pending_event, "source", None) or source
             if self._is_goal_continuation_event(pending_event) and not self._goal_still_active_for_session(
@@ -1681,6 +1678,9 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         except asyncio.CancelledError:
             await _run_followup_processing_hook(
                 _hook_adapter, _turn_event, "on_processing_complete", _followup_cancel_outcome(_hook_adapter))
+            raise
+        except GeneratorExit:
+            abandon_processing(_hook_adapter, _turn_event)
             raise
         except BaseException:
             await _run_followup_processing_hook(

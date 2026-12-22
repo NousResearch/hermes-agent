@@ -66,6 +66,12 @@ class MessageType(Enum):
     COMMAND = "command"  # /command style
 
 
+def abandon_processing(adapter: Any, event: Any) -> None:
+    """Drop a turn marker from a finalizer. Never resolve plugins or run async hooks here."""
+    if event is not None and (cleanup := getattr(type(adapter), "on_processing_abandoned", None)):
+        cleanup(adapter, event)
+
+
 class ProcessingOutcome(Enum):
     """Result classification for message-processing lifecycle hooks."""
     SUCCESS = "success"

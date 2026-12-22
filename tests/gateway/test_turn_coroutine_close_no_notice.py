@@ -6,6 +6,9 @@ platform loaders; run from a finalizer inside a registry lock it deadlocked plug
 
 import asyncio
 import contextlib
+from unittest.mock import AsyncMock
+
+import pytest
 
 from gateway.config import Platform, PlatformConfig
 from gateway.platforms.base import BasePlatformAdapter
@@ -57,3 +60,33 @@ def test_closing_suspended_turn_sends_no_error_notice():
         with contextlib.suppress(RuntimeError):  # the finally's awaits need a running loop
             coro.close()
     assert notices == []
+
+
+@pytest.mark.asyncio
+async def test_abandoned_turn_redacts_on_owner_loop():
+    from tests.gateway.test_matrix import _make_adapter
+
+    source = SessionSource(platform=Platform.MATRIX, chat_id="!room:ex", chat_type="dm")
+    event = MessageEvent(text="hi", message_type=MessageType.TEXT, source=source, message_id="$msg")
+    adapter = _make_adapter()
+    adapter._reactions_enabled = True
+    adapter._reaction_redaction_delay_seconds = 0
+    adapter._send_reaction = AsyncMock(return_value="$eyes")
+    adapter._redact_reaction = AsyncMock(return_value=True)
+    gate = asyncio.Event()
+
+    async def suspend(event):
+        await gate.wait()
+
+    adapter._message_handler = suspend
+    turn = adapter._process_message_in_task(event, build_session_key(source))
+    turn.send(None)
+    assert adapter._pending_reactions
+    try:
+        await asyncio.to_thread(turn.close)
+    except RuntimeError as exc:
+        assert "no running event loop" in str(exc)
+    assert not adapter._pending_reactions
+    await asyncio.gather(*adapter._reaction_redaction_tasks)
+    adapter._redact_reaction.assert_awaited_once_with("!room:ex", "$eyes", "processing abandoned")
+    adapter._send_reaction.assert_awaited_once()

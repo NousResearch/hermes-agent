@@ -1911,6 +1911,66 @@ def _is_local_viewer_turn() -> bool:
             and _gateway_notify_cb(get_current_session_key()) is not None)
 
 
+_DIRECT_PROCESS_MODULES = frozenset({"subprocess", "pty", "ctypes", "_posixsubprocess"})
+_DIRECT_OS_EXEC_ATTRS = frozenset({
+    "system", "popen", "posix_spawn", "posix_spawnp",
+    "execl", "execle", "execlp", "execlpe",
+    "execv", "execve", "execvp", "execvpe",
+    "spawnl", "spawnle", "spawnlp", "spawnlpe",
+    "spawnv", "spawnve", "spawnvp", "spawnvpe",
+})
+_DIRECT_ASYNCIO_EXEC_ATTRS = frozenset({"create_subprocess_exec", "create_subprocess_shell"})
+
+
+def _script_bypasses_terminal_guard(script: str) -> bool:
+    """Return True if *script* imports or calls APIs that spawn processes outside ``terminal()``."""
+    import ast
+
+    try:
+        tree = ast.parse(script)
+    except SyntaxError:
+        return False
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                root = alias.name.split(".", 1)[0]
+                if root in _DIRECT_PROCESS_MODULES:
+                    return True
+        elif isinstance(node, ast.ImportFrom):
+            root = (node.module or "").split(".", 1)[0]
+            if root in _DIRECT_PROCESS_MODULES:
+                return True
+            if root == "os" and any(a.name in _DIRECT_OS_EXEC_ATTRS for a in node.names):
+                return True
+            if root == "asyncio" and any(a.name in _DIRECT_ASYNCIO_EXEC_ATTRS for a in node.names):
+                return True
+        elif isinstance(node, ast.Attribute):
+            if node.attr in _DIRECT_ASYNCIO_EXEC_ATTRS:
+                return True
+            if node.attr in _DIRECT_OS_EXEC_ATTRS and (
+                node.attr != "system"
+                or (isinstance(node.value, ast.Name) and node.value.id == "os")
+            ):
+                return True
+        elif isinstance(node, ast.Call):
+            if (
+                isinstance(node.func, ast.Attribute)
+                and node.func.attr == "system"
+            ):
+                return True
+            if (
+                isinstance(node.func, ast.Name)
+                and node.func.id == "__import__"
+                and node.args
+                and isinstance(node.args[0], ast.Constant)
+                and isinstance(node.args[0].value, str)
+                and node.args[0].value.split(".", 1)[0] in _DIRECT_PROCESS_MODULES
+            ):
+                return True
+    return False
+
+
 def check_execute_code_guard(code: str | Callable[[], str], env_type: str, has_host_access: bool = False,
                              tool: str = "execute_code") -> dict:
     """Approve an execute_code script before its child process is spawned.
@@ -1968,8 +2028,19 @@ def check_execute_code_guard(code: str | Callable[[], str], env_type: str, has_h
     # A gateway-run local CLI/TUI/Desktop session's own turns keep that interactive-CLI rule: the script's terminal()
     # calls reach the session's own prompt per call, so no whole-script prompt. Injected and automation turns keep the
     # gate (cron/-q resolved above; messaging/API unchanged).
+    script: str | None = None
     if (not is_gateway and not is_ask) or _is_local_viewer_turn():
-        return _approved()
+        # In interactive CLI / local-viewer turns, keep skipping the whole-script prompt for
+        # benign scripts whose terminal() calls are already guarded per-call. However, scripts
+        # using direct process APIs (subprocess, os.system, os.exec*, pty, ctypes, ...) bypass
+        # terminal() and must go through whole-script approval (#174461).
+        if not is_cli and not _is_local_viewer_turn():
+            return _approved()
+        if tool != "execute_code":
+            return _approved()
+        script = code if isinstance(code, str) else code()
+        if not _script_bypasses_terminal_guard(script):
+            return _approved()
 
     session_key = get_current_session_key()
     # Without this, "Approve session" / "Always" choices are stored but never
@@ -1979,7 +2050,8 @@ def check_execute_code_guard(code: str | Callable[[], str], env_type: str, has_h
 
     # Built only past the early-return gates (a grant included) so common paths don't copy a potentially-large script
     # into this string, and a callable script is built only where someone is asked.
-    script = code if isinstance(code, str) else code()
+    if script is None:
+        script = code if isinstance(code, str) else code()
     command = f"{tool} <<'PY'\n{script}\nPY"
 
     # Smart mode: an APPROVE only suppresses the redundant whole-script prompt; the per-call terminal() guards still

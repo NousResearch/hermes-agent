@@ -154,7 +154,7 @@ def test_a_refused_loop_tick_never_clears_a_user_turn_that_started_in_the_gap(ch
     def emit(event, sid, payload=None, **_kw):
         if event == "error" and not user_turn:  # the refusal frame: running is already False here
             competitor.release()
-            err, _fields = server._lock_in_submit_turn(
+            err, _fields, _token = server._lock_in_submit_turn(
                 "user", chat.sid, chat.record, "hello", {}, False, None, None, None)
             user_turn.append(err)
 

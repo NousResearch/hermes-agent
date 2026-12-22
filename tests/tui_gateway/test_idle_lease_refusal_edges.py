@@ -151,7 +151,7 @@ def _user_turn_in_refusal_gap(chat, monkeypatch, competitor):
     def emit(event, sid, payload=None, **_kw):
         if event == "error" and not user_turn:  # admission already set running=False here
             competitor.release()
-            err, _ = server._lock_in_submit_turn("user", chat.sid, chat.record, "hello", {}, False, None, None, None)
+            err, _, _ = server._lock_in_submit_turn("user", chat.sid, chat.record, "hello", {}, False, None, None, None)
             user_turn.append(err)
     monkeypatch.setattr(server, "_emit", emit)
     return user_turn

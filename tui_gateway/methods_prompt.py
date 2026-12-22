@@ -821,69 +821,73 @@ _SUBMIT_RACED = object()
 def _lock_in_submit_turn(
     rid, sid, session, text, params, has_truncation, requested_rebind_ids, hosted_task, display_kind):
     """Under ``history_lock``: refuse watch-child races / malformed truncation / lost ownership, apply
-    the cut, mark the turn running + in flight.  Returns ``(err, survivor_fields)``; ``err`` is the
-    ownership refusal itself (a str) when an idle-released lease cannot be re-claimed."""
+    the cut, mark the turn running + in flight.  Returns ``(err, survivor_fields, turn_token)``;
+    ``err`` is the ownership refusal itself (a str) when an idle-released lease cannot be re-claimed,
+    and ``turn_token`` is the exact ownership token created here (None unless admitted), so the caller
+    never re-reads ``session["_turn_token"]`` after the lock — a Stop + successor claim in that window
+    would otherwise hand this submit the successor's token."""
     fields = {}
     with _session_turn_admission(session) as admitted:
         if session.get("_closing") or session.get("_finalized"):
-            return _err(rid, 4001, "session closed"), fields  # ty: ignore[unresolved-reference]  # server globals
+            return _err(rid, 4001, "session closed"), fields, None  # ty: ignore[unresolved-reference]  # server globals
         if session.get("_rollback_active"):
-            return _err(rid, 4009, "rollback restore in progress"), fields  # ty: ignore[unresolved-reference]  # server globals
+            return _err(rid, 4009, "rollback restore in progress"), fields, None  # ty: ignore[unresolved-reference]  # server globals
         if not admitted:
-            return _err(rid, 5035, "backend is retiring; reconnect to continue"), fields
+            return _err(rid, 5035, "backend is retiring; reconnect to continue"), fields, None
         if session.get("running"):
-            return _SUBMIT_RACED, fields
+            return _SUBMIT_RACED, fields, None
         # The ownership check above ran before this lock: the idle reaper (which releases under it) may have
         # freed the lease since, and another surface claimed and extended the transcript. Re-claim here,
         # before the cut and the turn's writes; a refusal (an ActiveSessionRefusal str) writes nothing.
         try:
             _require_transcript_owner(session)
         except SessionNotOwned as exc:
-            return exc.refusal, fields
+            return exc.refusal, fields, None
         # A watch session's run lives in the PARENT turn (own running flag False); typing
         # mid-run would build a second agent racing the child on the same stored session.
         if session.get("lazy") and _child_run_active(
             str(session.get("session_key") or ""), session.get("profile_home") or None):
-            return _err(rid, 4009, "subagent still running — wait for it to finish"), fields
+            return _err(rid, 4009, "subagent still running — wait for it to finish"), fields, None
         if is_truthy_value(params.get("confirm_truncate")) and not has_truncation:
             return _err(
                 rid, 4004,
                 "confirm_truncate requires truncate_before_user_ordinal, truncate_before_message_id, or truncate_before_row_id",
-            ), fields
+            ), fields, None
         if has_truncation:
             err, fields = _truncate_history_for_submit(
                 rid, sid, session, params, requested_rebind_ids)
             if err is not None:
-                return err, {}
+                return err, {}, None
         session["running"] = True
         session.pop("_notif_turn_claim", None)  # a stale dispatcher claim never releases this turn
         session["_turn_cancel_requested"] = False
         # This admission's ownership token: a successor claim replaces it, so a turn that lost the
         # session (Stop before the worker was published) can tell it is no longer the owner.
-        session["_turn_token"] = object()
+        turn_token = object()
+        session["_turn_token"] = turn_token
         session["last_active"] = time.time()
         if hosted_task is not None:
             session["_hosted_room_task"] = dict(hosted_task)
         _start_inflight_turn(session, text, display_kind=display_kind)
-    return None, fields
+    return None, fields, turn_token
 
 
 def _claim_submit_turn(
     rid, sid, session, text, params, has_truncation, requested_rebind_ids, hosted_task, display_kind,
     internal_hosted_submit):
     """``_lock_in_submit_turn``, with an ownership refusal answered like the precheck's (outside history_lock:
-    the ledger-owner forward and image unstaging take it)."""
+    the ledger-owner forward and image unstaging take it).  Returns ``(err, fields, text, turn_token)``."""
     original = text
     if token := params.get("goal_resume"):
         media = bool(session.get("attached_images") or session.get("attached_media"))
         text = _resolved_resume_text(session, text, token, media=media)  # ty: ignore[unresolved-reference]  # server globals
         if text is None:
-            return _ok(rid, {"status": "cancelled"}), {}, None  # ty: ignore[unresolved-reference]  # server globals
-    err, fields = _lock_in_submit_turn(
+            return _ok(rid, {"status": "cancelled"}), {}, None, None  # ty: ignore[unresolved-reference]  # server globals
+    err, fields, turn_token = _lock_in_submit_turn(
         rid, sid, session, text, params, has_truncation, requested_rebind_ids, hosted_task, display_kind)
     if isinstance(err, str):  # the idle reaper released the lease after the precheck; nothing was written
-        return _slot_refusal(rid, sid, session, original, params, err, internal_hosted_submit), {}, None
-    return err, fields, text
+        return _slot_refusal(rid, sid, session, original, params, err, internal_hosted_submit), {}, None, None
+    return err, fields, text, turn_token
 
 
 def _dispatch_isolated_submit(rid, sid, session, text, display_kind, display_metadata, turn_author):
@@ -928,14 +932,15 @@ def _admit_submit_turn(
             busy = session.get("running")
             busy_transport = t or session.get("transport")
         if not busy:
-            err, survivor_fields, resolved = _claim_submit_turn(
+            err, survivor_fields, resolved, turn_token = _claim_submit_turn(
                 rid, sid, session, text, params, has_truncation, requested_rebind_ids, hosted_task, display_kind,
                 internal_hosted_submit)
             if err is not _SUBMIT_RACED:
                 if err is not None:
                     return err, None, None, None
-                with session["history_lock"]:
-                    return None, survivor_fields, resolved, session.get("_turn_token")
+                # The token returned by the claim itself: re-reading session["_turn_token"] here
+                # would adopt a successor's token if a Stop + new submit landed in between.
+                return None, survivor_fields, resolved, turn_token
         if internal_hosted_submit:
             return _err(rid, 4091, "hosted room member session is busy"), None, None, None
         if has_truncation:

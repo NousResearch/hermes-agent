@@ -59,7 +59,6 @@ def test_stop_between_admission_and_publication_wins(monkeypatch):
         if text == "first":
             entered.set()  # the turn is admitted (running=True), the worker is not published yet
             assert release.wait(10)
-        return None
 
     _patch_submit_path(monkeypatch, persist)
     monkeypatch.setattr(server, "_run_after_agent_ready", lambda *a, **k: started.append("worker"))
@@ -150,3 +149,45 @@ def test_wait_agent_for_prompt_honors_supersession(monkeypatch):
 
     assert err is None  # the caller's cancel path owns the messaging
     assert time.monotonic() - start < 5.0
+
+
+def test_stop_and_successor_claim_before_token_use_never_adopts_successor_token(monkeypatch):
+    """The submit's ownership token must come from its own claim, not a later read of
+    session["_turn_token"]: if a Stop + successor claim land between the claim and the
+    publication check, a re-read hands the first submit the successor's token and both submit
+    workers start."""
+    sid = "stop-successor-claim"
+    session = _stop_session(sid)
+    started: list[str] = []
+    successor_token: list[object] = []
+    original_lock_in = server._lock_in_submit_turn
+
+    def racing_lock_in(rid, sid_, sess, text, params, has_truncation, requested_rebind_ids,
+                       hosted_task, display_kind):
+        result = original_lock_in(rid, sid_, sess, text, params, has_truncation, requested_rebind_ids,
+                                  hosted_task, display_kind)
+        if text == "first":
+            # Stop clears the admission, then a successor submit claims the same session before
+            # this submit has used its token (the exact gap the old re-read lost).
+            sess["running"] = False
+            sess.pop("_run_thread", None)
+            sess.pop("inflight_turn", None)
+            original_lock_in(rid, sid_, sess, "second", {}, False, None, None, display_kind)
+            successor_token.append(sess.get("_turn_token"))
+        return result
+
+    _patch_submit_path(monkeypatch)
+    monkeypatch.setattr(server, "_lock_in_submit_turn", racing_lock_in)
+    monkeypatch.setattr(server, "_run_after_agent_ready", lambda *a, **k: started.append("worker"))
+    try:
+        reply = server._methods["prompt.submit"]("r1", {"session_id": sid, "text": "first"})
+        # The stopped submit must not publish a worker or answer streaming...
+        assert reply["result"] == {"status": "cancelled"}
+        assert started == []
+        assert session.get("_run_thread") is None
+        # ...and the successor's admission is left untouched.
+        assert session["running"] is True
+        assert session["_turn_token"] is successor_token[0]
+        assert session["inflight_turn"]["user"] == "second"
+    finally:
+        server._sessions.pop(sid, None)

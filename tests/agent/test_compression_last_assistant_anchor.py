@@ -272,6 +272,31 @@ class TestEngineDropsReplyEndToEnd:
         assert _count_reply(live) == _count_reply(display) == 1
         assert [m.get("content") for m in display].count(large["content"]) == 1
 
+    @pytest.mark.parametrize("fits", [True, False], ids=["whole-batch", "cut-between-results"])
+    def test_mid_turn_budget_replays_parallel_results_together(self, tmp_path, fits):
+        call, small, other, bulk = _tool_chain("status", "report")
+        call["content"] = "Checking both sources."
+        call["tool_calls"].extend(other["tool_calls"])
+        if not fits:
+            bulk["content"] = "data " * 24000
+        # Results arrived out of order. The small result fits by itself in either case.
+        db, sid, _, agent = _seed(tmp_path, [("user", "Review both."), call, bulk, small], [], FOLLOWER)
+        seed_messages(db, sid, {"role": "user", "content": FOLLOWER}, *_tool_chain("current"))
+        messages = conversation(db, sid, ConversationRequest(include_row_ids=True))
+        agent.context_compressor.compress.return_value = [
+            {"role": "user", "content": SUMMARY}, *({**m, "_compaction_tail": True} for m in messages[-3:]),
+        ]
+
+        out = _compress(agent, messages)
+        live = conversation(db, sid)
+        display = conversation(db, sid, ConversationRequest(view=TranscriptView.DISPLAY))
+        for view, keep in ((out, fits), (live, fits), (display, True)):
+            calls = [tc["id"] for row in view for tc in row.get("tool_calls") or []]
+            results = [row["tool_call_id"] for row in view if row["role"] == "tool"]
+            assert calls == (["status", "report", "current"] if keep else ["current"])
+            assert results == (["report", "status", "current"] if keep else ["current"])
+            assert _count_reply(view) == 1
+
     def test_older_assistant_at_slot_is_not_displaced(self, tmp_path):
         """The engine kept an older assistant row ("noted") right where the reply would go,
         with "ok" twins around it: reinsertion would either create assistant;assistant or

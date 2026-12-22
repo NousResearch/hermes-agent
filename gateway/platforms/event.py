@@ -4,6 +4,7 @@ A leaf module: adapters, helpers and the runner import it, so it must not import
 gateway.platforms.*.
 """
 
+import asyncio
 import re
 import time
 import unicodedata
@@ -66,9 +67,17 @@ class MessageType(Enum):
     COMMAND = "command"  # /command style
 
 
-def closing_turn(exc: BaseException | None) -> bool:
+def closing_turn(exc: BaseException | None, owner: asyncio.Task | None) -> bool:
     """GC is closing the coroutine: a GeneratorExit, or an error a cleanup raised while one propagated
     (a ContextVar reset run from the closing thread's context raises ValueError)."""
+    if isinstance(exc, GeneratorExit):
+        return True
+    # An inner generator can fail during its own close while the turn is still running.
+    try:
+        if owner is not None and asyncio.current_task() is owner:
+            return False
+    except RuntimeError:  # finalizer thread has no running loop
+        pass
     seen = set()
     while exc is not None and id(exc) not in seen:
         if isinstance(exc, GeneratorExit):

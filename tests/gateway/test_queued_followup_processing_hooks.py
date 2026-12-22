@@ -483,8 +483,20 @@ async def test_depth_limit_keeps_eventless_followup_and_staged_completion():
 
 
 @pytest.mark.asyncio
-async def test_closing_queued_followup_does_not_report_failure():
-    adapter = HookRecordingAdapter()
+@pytest.mark.parametrize("during_start", [False, True])
+async def test_closing_queued_followup_does_not_report_failure(during_start):
+    abandoned = []
+
+    class Adapter(HookRecordingAdapter):
+        async def on_processing_start(self, event):
+            await super().on_processing_start(event)
+            if during_start:
+                await gate.wait()
+
+        def on_processing_abandoned(self, event):
+            abandoned.append(event.message_id)
+
+    adapter = Adapter()
     runner = _make_runner(adapter)
     source = _source()
     event = MessageEvent(text="next", message_type=MessageType.TEXT, source=source,
@@ -502,3 +514,4 @@ async def test_closing_queued_followup_does_not_report_failure():
     assert adapter.started == ["followup"]
     coro.close()
     assert adapter.completed == []
+    assert abandoned == ["followup"]

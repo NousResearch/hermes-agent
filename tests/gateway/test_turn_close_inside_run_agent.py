@@ -7,6 +7,7 @@ can wait on plugin discovery from inside a registry lock.
 
 import asyncio
 import threading
+from collections import OrderedDict
 
 import pytest
 
@@ -69,10 +70,88 @@ def test_closing_turn_inside_run_agent_is_not_a_failure(monkeypatch, tmp_path, q
         turn.close()  # what GC does to an abandoned turn: no running loop, no Task stepping it
         assert notices == []
         assert adapter.completed == []
+        loop.run_until_complete(asyncio.sleep(0))  # the slot drop runs on the owning loop
         assert SESSION_KEY not in runner._running_agents
     finally:
         release.set()
         loop.run_until_complete(asyncio.sleep(0))  # run callbacks enqueued by the closing thread
+        pending = asyncio.all_tasks(loop)
+        for task in pending:
+            task.cancel()
+        if pending:
+            loop.run_until_complete(asyncio.wait(pending, timeout=5))
+        loop.run_until_complete(loop.shutdown_default_executor())
+        loop.close()
+
+
+@pytest.mark.parametrize("newer_run", [False, True])
+def test_closed_turn_stops_its_agent_before_the_session_can_reuse_it(monkeypatch, tmp_path, newer_run):
+    """A closed turn whose worker is still inside run_conversation must not hand its slot (and its
+    cached agent) to the next message: the agent is interrupted, and slot + cache drop together on
+    the owning loop, only while the closed run's generation is still current."""
+    entered, release, agents, interrupts = threading.Event(), threading.Event(), [], []
+    active, peak = {}, {}
+
+    class _Agent:
+        def __init__(self, **kwargs):
+            self.tools = []
+            agents.append(self)
+
+        def hard_interrupt(self, message=None):
+            interrupts.append((self, message))  # a wedged tool ignores it: the worker keeps running
+
+        def run_conversation(self, message, conversation_history=None, task_id=None, **_kwargs):
+            active[self] = active.get(self, 0) + 1
+            peak[self] = max(peak.get(self, 0), active[self])
+            try:
+                if message == "first":
+                    entered.set()
+                    release.wait(30)
+                return {"final_response": message, "messages": [], "api_calls": 1}
+            finally:
+                active[self] -= 1
+
+    _install_fake_agent(monkeypatch, tmp_path, _Agent)
+    adapter = HookRecordingAdapter()
+    runner = _make_runner(adapter)
+    runner._agent_cache, runner._agent_cache_lock = OrderedDict(), threading.Lock()
+
+    async def handle(event):  # claims a run generation, as _handle_message does
+        return await runner._run_agent(
+            message=event.text, context_prompt="", history=[], source=event.source, session_id="sid",
+            session_key=SESSION_KEY, run_generation=runner._begin_session_run_generation(SESSION_KEY))
+
+    adapter._message_handler = runner._standalone_scoped(handle)
+    turn = adapter._process_message_in_task(
+        MessageEvent(text="first", message_type=MessageType.TEXT, source=_source(), message_id="first"),
+        SESSION_KEY)
+    loop = asyncio.new_event_loop()
+    try:
+        loop.run_until_complete(asyncio.wait_for(_drive_until(turn, entered.is_set), 30))
+        cached = runner._agent_cache.get(SESSION_KEY)
+        assert cached is not None and cached[0] is agents[0]
+        turn.close()  # off-loop finalizer must not invoke agent code or acquire cache locks
+        assert interrupts == []
+        assert SESSION_KEY in runner._running_agents  # held until the cache drop runs on the loop
+        if newer_run:  # /stop or /new took the session before the loop ran the drop
+            runner._begin_session_run_generation(SESSION_KEY)
+            newer = runner._running_agents[SESSION_KEY] = object()
+        loop.run_until_complete(asyncio.sleep(0))
+        assert interrupts == [(agents[0], "Session ended while the turn was running")]
+        if newer_run:
+            assert runner._running_agents[SESSION_KEY] is newer
+            assert runner._agent_cache[SESSION_KEY] is cached
+            return
+        assert SESSION_KEY not in runner._running_agents and SESSION_KEY not in runner._agent_cache
+        second = MessageEvent(text="second", message_type=MessageType.TEXT, source=_source(), message_id="2")
+        result = loop.run_until_complete(asyncio.wait_for(handle(second), 30))
+        assert result["final_response"] == "second"
+        assert entered.is_set() and not release.is_set()  # the closed run was still blocked throughout
+        assert len(agents) == 2 and agents[1] is not agents[0]
+        assert set(peak.values()) == {1}  # no agent ever ran two conversations at once
+    finally:
+        release.set()
+        loop.run_until_complete(asyncio.sleep(0))
         pending = asyncio.all_tasks(loop)
         for task in pending:
             task.cancel()

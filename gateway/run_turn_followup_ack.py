@@ -61,12 +61,19 @@ async def _run_followup_processing_hook(adapter, event: MessageEvent | None, hoo
     await run_hook(hook_name, event, *args)
 
 
-def _cancel_abandoned_tasks(owner, tasks, tts) -> None:
+def _cancel_abandoned_tasks(owner, tasks, turn_ctx, runner) -> None:
     """Do not touch asyncio futures from a finalizer thread, even with debug disabled."""
     def cancel() -> None:
         for task in tasks:
             if task is not None:
                 task.cancel()
+        # Interrupt and cache eviction may take locks. They belong on the loop, not the GC thread.
+        from gateway.run import _INTERRUPT_REASON_EVICTED, request_hard_interrupt
+        with suppress(Exception):
+            request_hard_interrupt(turn_ctx.agent_holder[0], _INTERRUPT_REASON_EVICTED)
+        if runner._release_running_agent_state(turn_ctx.session_key, run_generation=turn_ctx.run_generation):
+            runner._evict_cached_agent(turn_ctx.session_key)
+        tts = turn_ctx.streaming_tts_consumer_holder[0]
         if tts is not None and not tts.done:
             tts.abort("cleanup")
 

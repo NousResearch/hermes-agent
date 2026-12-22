@@ -29,6 +29,30 @@ class _Adapter(BasePlatformAdapter):
         return {}
 
 
+@pytest.mark.asyncio
+async def test_inner_generator_failure_is_reported_to_the_live_turn():
+    def stream():
+        try:
+            yield
+        finally:
+            raise RuntimeError("inner cleanup failed")
+
+    async def handle(event):
+        iterator = stream()
+        next(iterator)
+        iterator.close()
+
+    adapter = _Adapter(PlatformConfig(enabled=True), Platform.TELEGRAM)
+    adapter._message_handler = handle
+    adapter._notify_turn_error = AsyncMock()
+    source = SessionSource(platform=Platform.TELEGRAM, chat_id="42", chat_type="dm")
+    event = MessageEvent(text="hi", message_type=MessageType.TEXT, source=source)
+    await adapter._process_message_in_task(event, build_session_key(source))
+    adapter._notify_turn_error.assert_awaited_once()
+    call = adapter._notify_turn_error.await_args
+    assert call is not None and str(call.args[1]) == "inner cleanup failed"
+
+
 def test_closing_suspended_turn_sends_no_error_notice():
     adapter = _Adapter(PlatformConfig(enabled=True, token="t"), Platform.TELEGRAM)
     notices = []

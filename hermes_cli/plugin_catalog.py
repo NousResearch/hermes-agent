@@ -376,19 +376,33 @@ def _text_of_odd_aliases(path: Path, data: Any) -> Optional[dict]:
         return None
 
 
-# ``name: some-name`` alone on an unindented line: the whole value, and text to YAML (digits first may be a number).
-_PLAIN_NAME_RE = re.compile(r"^name: +([a-z][a-z0-9_-]*) *$", re.MULTILINE)
+# ``name: some-name`` alone on its line: the whole value, and text to YAML (digits first may be a number).
+_PLAIN_NAME_RE = re.compile(r"name: +([a-z][a-z0-9_-]*) *")
+_PLAIN_KEY_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*:(?: |$)")
+
+
+def _plain_name(text: str) -> Optional[str]:
+    """The entry name in *text*, or ``None`` unless every key of the file is certain without a YAML parser: the first
+    line is not indented, and each unindented line is a plain ``key:``, a list item or a comment. Then a value that
+    runs over several lines cannot pass for the name, nor can another spelling of a key (``"\\x61liases"``) hide."""
+    lines = [line for line in text.splitlines() if line and line[0] != "#"]  # splits wherever YAML does
+    top = [line for line in lines if line[0] != " " and not line.startswith("- ")]
+    if lines[:1] != top[:1] or not all(map(_PLAIN_KEY_RE.match, top)):
+        return None
+    named = [line for line in top if line.startswith("name:")]
+    plain = _PLAIN_NAME_RE.fullmatch(named[0]) if len(named) == 1 else None
+    return plain.group(1) if plain else None
 
 
 def _may_answer(path: Path, names: Collection[str]) -> bool:
     """Whether the entry file *path* can be found by one of *names*: it lists former names, or it is called by one,
-    or its name is written in a form only the YAML parser reads. Parsing is most of the cost of a catalog read."""
+    or it is written in a form only the YAML parser reads. Parsing is most of the cost of a catalog read."""
     try:
         text = path.read_text(encoding="utf-8-sig")
     except (OSError, UnicodeDecodeError):
         return False  # no entry either way
-    plain = _PLAIN_NAME_RE.search(text)
-    return "aliases" in text or plain is None or plain.group(1) in names
+    name = _plain_name(text)
+    return name is None or name in names or "aliases" in text
 
 
 def load_removed_list(catalog_dir: Optional[Path] = None) -> list[RemovedEntry]:

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import os
+import textwrap
 import time
 from pathlib import Path
 
@@ -198,6 +199,21 @@ def test_a_lookup_parses_only_the_shipped_entries_that_can_answer_it(catalogs, m
     everything = pc.load_catalog()
     for name in names:
         assert pc.entry_by_name(tree, name) == pc.entry_by_name(everything, name) is not None
+
+
+@pytest.mark.parametrize("head, asked", [
+    ('capabilities: {provides_tools: [t],\nname: inner\n}\nname: outer\n', "outer"),
+    ('name: outer\n"\\x61liases": [was-outer]\n', "was-outer"),
+    ('title: "one\nname: inner\n two"\nname: outer\n', "outer"),
+    ('title: "one\nname: inner\n two"\nversion: "1"\u2028name: outer\n', "outer"),
+    (' name: outer\n title: "one\nname: inner\n two"\n', "outer"),
+], ids=["name-in-a-mapping", "escaped-key", "name-in-a-text", "unicode-line-break", "indented-file"])
+def test_a_lookup_finds_an_entry_whose_text_only_the_yaml_parser_reads_right(catalogs, head, asked):
+    rest = yaml.safe_dump({key: value for key, value in _row("outer").items() if key != "name"})
+    text = head + (textwrap.indent(rest, " ") if head.startswith(" ") else rest)
+    (pc.get_catalog_dir() / "outer.yaml").write_text(text, encoding="utf-8")
+    found = pc.entry_by_name(pc.offline_catalogs({asked})[1], asked)
+    assert found == pc.entry_by_name(pc.load_catalog(), asked) is not None
 
 
 def test_without_a_saved_catalog_the_shipped_one_answers_or_the_message_names_the_list(catalogs):

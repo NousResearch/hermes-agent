@@ -162,7 +162,8 @@ def test_a_result_the_gateway_discards_is_not_reported_as_compressed(chat):
 
 
 @pytest.mark.parametrize("route", ["rpc", "slash"])
-def test_a_saved_summary_the_session_kept_out_is_reported_as_saved(chat, route):
+@pytest.mark.parametrize("rollback", [True, False])
+def test_switched_session_reports_the_store_outcome(chat, route, rollback):
     """The switch lands while the summary is written: the store keeps the summary, the open session keeps its
     newer history with the pivot, and the report says both instead of "No changes from compression"."""
     import threading
@@ -177,16 +178,21 @@ def test_a_saved_summary_the_session_kept_out_is_reported_as_saved(chat, route):
         return _good_summary()
 
     stored = conversation(chat.store, SID)
+    if rollback:
+        _sql(chat, "CREATE TRIGGER fault BEFORE INSERT ON messages BEGIN SELECT RAISE(ABORT, 'injected'); END")
     with patch.dict(server._sessions, {"sid": session}), patch.object(server, "_emit", lambda *_a, **_k: None), \
             patch.object(server, "_restart_slash_worker", lambda *_a, **_k: None), \
             patch("agent.context_compressor.call_llm", switch_then_summarize):
         if route == "rpc":
             summary = server._compress_live(1, "sid", session, "")["result"]["summary"]
-            assert not summary["noop"] and not summary["aborted"]
+            assert summary["aborted"] is rollback and summary["noop"] is rollback
             text = "\n".join(filter(None, [summary["headline"], summary["note"]]))
         else:
             text = server._compress_live_with_feedback("sid", session, chat.agent, "", snapshot_kwargs=True)
     saved = conversation(chat.store, chat.agent.session_id)
-    assert saved != stored and any("stub summary" in m["content"] for m in saved)
     assert len(session["history"]) == 61 and session["history"][-1]["display_kind"] == "personality_switch"
-    assert text.startswith("Compressed and saved: 60 → ") and "kept its 61 messages" in text
+    if rollback:
+        assert saved == stored and text.startswith("Compression failed:")
+    else:
+        assert saved != stored and any("stub summary" in m["content"] for m in saved)
+        assert text.startswith("Compressed and saved") and "kept its 61 messages" in text

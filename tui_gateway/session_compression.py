@@ -309,10 +309,10 @@ def _compress_session_history(
             # External mutation during compaction — drop the result so we don't clobber concurrent edits. The
             # session keeps its own history either way; a save the store already committed is still reported.
             saved = agent._last_compression_outcome
-            agent._last_compression_outcome = (
-                replace(saved, saved_not_adopted=len(result.after_messages))
-                if isinstance(saved, CompressionOutcome) and saved.status == "committed"
-                else CompressionOutcome("unchanged"))
+            if isinstance(saved, CompressionOutcome) and saved.status == "committed":
+                agent._last_compression_outcome = replace(saved, saved_not_adopted=True)
+            elif not isinstance(saved, CompressionOutcome) or saved.status != "commit_failed":
+                agent._last_compression_outcome = CompressionOutcome("unchanged")
             finalize_context_engine_compression_notification(agent, committed=False)
             return 0, _get_usage(agent)
         session["history"] = result.after_messages

@@ -5047,7 +5047,11 @@ export const frOverrides = {
       off: 'Désactivé',
       offDescription: "Exécuter sans invites d'approbation",
       unread: 'Inconnu',
-      unreadDescription: "Cet agent n'est pas connecté pour le moment : son mode d'approbation ne peut pas encore être lu."
+      unreadDescription: "Cet agent n'est pas connecté pour le moment : son mode d'approbation ne peut pas encore être lu.",
+      managedDescription: 'Géré par votre administrateur et non modifiable ici.',
+      unchangedTitle: "Mode d'approbation inchangé",
+      unchangedMessage: mode => `Le mode d'approbation reste ${mode} ; la modification demandée n'a pas été appliquée.`,
+      updateFailed: mode => `Le mode d'approbation reste ${mode}`
     },
     statusbar: {
       unknown: 'inconnu',

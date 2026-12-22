@@ -2,7 +2,12 @@ import { useStore } from '@nanostores/react'
 import { useEffect, useMemo, useState } from 'react'
 
 import { useSessionView } from '@/app/chat/session-view'
-import { approvalOwnerOf, useActiveRouteConnectionId, useApprovalOwnerRequester } from '@/app/shell/approval-owner'
+import {
+  approvalOwnerOf,
+  selectApprovalModeForOwner,
+  useActiveRouteConnectionId,
+  useApprovalOwnerRequester
+} from '@/app/shell/approval-owner'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import {
@@ -25,11 +30,12 @@ import { isSamePath } from '@/lib/path-compare'
 import { cn } from '@/lib/utils'
 import {
   $approvalModes,
+  $approvalModesManaged,
   type ApprovalMode,
   approvalModeIn,
+  approvalModeManagedIn,
   approvalModeRead,
-  type ApprovalOwner,
-  setApprovalModeForOwner
+  type ApprovalOwner
 } from '@/store/approval-mode'
 import { copyFilePath } from '@/store/file-actions'
 import { revealFileInTree } from '@/store/layout'
@@ -284,11 +290,21 @@ export function useComposerApprovalOwner(profile?: null | string): ApprovalOwner
 /** The composer's read of its agent's approval mode, or null while unread: never read yet, or
  *  dropped because that agent's gateway went away. A safety indicator never shows a mode it has
  *  not read, so callers label null as Unknown rather than as Smart. */
-export function useComposerApprovalMode(profile?: null | string): { mode: ApprovalMode | null; owner: ApprovalOwner } {
+export function useComposerApprovalMode(profile?: null | string): {
+  managed: boolean
+  mode: ApprovalMode | null
+  owner: ApprovalOwner
+} {
   const owner = useComposerApprovalOwner(profile)
   const modes = useStore($approvalModes)
+  const managedModes = useStore($approvalModesManaged)
+  const read = approvalModeRead(modes, owner)
 
-  return { mode: approvalModeRead(modes, owner) ? approvalModeIn(modes, owner) : null, owner }
+  return {
+    managed: read && approvalModeManagedIn(managedModes, owner),
+    mode: read ? approvalModeIn(modes, owner) : null,
+    owner
+  }
 }
 
 export function ComposerApprovalPill({
@@ -305,7 +321,7 @@ export function ComposerApprovalPill({
   const { t } = useI18n()
   const copy = t.shell.approvalMode
   const gatewayState = useStore($gatewayState)
-  const { mode, owner } = useComposerApprovalMode(profile)
+  const { managed, mode, owner } = useComposerApprovalMode(profile)
   const requestGateway = useApprovalOwnerRequester(owner)
   const [open, setOpen] = useState(false)
 
@@ -338,7 +354,7 @@ export function ComposerApprovalPill({
   }
 
   const label = mode ? labels[mode] : copy.unread
-  const title = `${copy.title}: ${label}`
+  const title = managed ? `${copy.title}: ${label} — ${copy.managedDescription}` : `${copy.title}: ${label}`
   const shownLabel = triggerLabel ?? label
 
   return (
@@ -346,7 +362,7 @@ export function ComposerApprovalPill({
       <Tip delayDuration={HOVERABLE_TIP_DELAY_MS} hoverable label={title} side="top">
         <DropdownMenuTrigger asChild>
           <Button
-            aria-label={warning ? shownLabel : title}
+            aria-label={warning ? (managed ? `${shownLabel} — ${copy.managedDescription}` : shownLabel) : title}
             className={cn(PILL, 'shrink-0', mode === 'off' && 'text-foreground', warning && 'portal-approvals-off')}
             data-testid="composer-approval-pill"
             data-warning={warning ? '' : undefined}
@@ -373,15 +389,24 @@ export function ComposerApprovalPill({
             {copy.unreadDescription}
           </DropdownMenuLabel>
         )}
+        {mode && managed && (
+          <DropdownMenuLabel className="whitespace-normal font-normal text-(--ui-text-tertiary)">
+            {copy.managedDescription}
+          </DropdownMenuLabel>
+        )}
         <DropdownMenuSeparator />
         <DropdownMenuRadioGroup
           onValueChange={value => {
-            void setApprovalModeForOwner(requestGateway, owner, value as ApprovalMode).catch(() => undefined)
+            if (managed) {
+              return
+            }
+
+            void selectApprovalModeForOwner(requestGateway, owner, value as ApprovalMode, labels, copy)
           }}
           value={mode ?? ''}
         >
           {(['manual', 'smart', 'off'] as const).map(value => (
-            <DropdownMenuRadioItem className="items-start gap-2" key={value} value={value}>
+            <DropdownMenuRadioItem className="items-start gap-2" disabled={managed} key={value} value={value}>
               <div className="min-w-0">
                 <div className="font-medium text-foreground">{labels[value]}</div>
                 <div className="text-[0.6875rem] leading-snug text-(--ui-text-tertiary)">{descriptions[value]}</div>

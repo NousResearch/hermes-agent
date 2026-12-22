@@ -4520,7 +4520,11 @@ export const en: Translations = {
       off: 'Off',
       offDescription: 'Run without approval prompts',
       unread: 'Unknown',
-      unreadDescription: "This agent isn't connected right now, so its approval mode can't be read yet."
+      unreadDescription: "This agent isn't connected right now, so its approval mode can't be read yet.",
+      managedDescription: 'Managed by your administrator and cannot be changed here.',
+      unchangedTitle: 'Approval mode unchanged',
+      unchangedMessage: mode => `Approval mode remains ${mode}; the requested change did not take effect.`,
+      updateFailed: mode => `Approval mode remains ${mode}`
     },
     statusbar: {
       unknown: 'unknown',

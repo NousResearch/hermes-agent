@@ -137,3 +137,16 @@ def test_tui_queued_route_change_that_clears_a_pinned_context_length_is_refused_
     assert (homes / "config.yaml").read_text() == raw
     [text] = [p["text"] for e, p in notices if e == "notification.show" and p["key"] == "model_switch.dropped"]
     assert text.startswith("Could not switch model: Cannot set 'model.context_length': it is managed by your administrator")
+
+
+@pytest.mark.parametrize("key", ["approvals.mode", "approval_mode"])
+@pytest.mark.parametrize("pinned", [True, False], ids=["managed", "unmanaged"])
+def test_tui_config_get_approval_mode_reports_managed_state(homes, monkeypatch, key, pinned):
+    """``config.get`` flags administrator-pinned ``approvals.mode`` and omits the flag otherwise."""
+    (homes / "config.yaml").write_text("approvals:\n  mode: smart\n")
+    (homes.parent / "managed" / "config.yaml").write_text("approvals:\n  mode: manual\n" if pinned else "display:\n  skin: corp\n")
+    monkeypatch.setenv("HERMES_HOME", str(homes))
+    managed_scope.invalidate_managed_cache()
+    answer = server.handle_request({"jsonrpc": "2.0", "id": 1, "method": "config.get", "params": {"key": key}})
+    expected = {"value": "manual", "managed": True} if pinned else {"value": "smart"}
+    assert answer["result"] == expected, answer

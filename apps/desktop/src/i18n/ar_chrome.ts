@@ -511,7 +511,11 @@ export const arChrome = {
       perProfile: 'حسب الملف الشخصي',
       perProfileDescription: 'يُضبط وضع الموافقة لكل ملف شخصي على حدة. افتح بوتًا أو ملفًا شخصيًا لتغيير وضعه.',
       unread: 'غير معروف',
-      unreadDescription: 'هذا الوكيل غير متصل الآن، لذا لا يمكن قراءة وضع الموافقة الخاص به بعد.'
+      unreadDescription: 'هذا الوكيل غير متصل الآن، لذا لا يمكن قراءة وضع الموافقة الخاص به بعد.',
+      managedDescription: 'تتم إدارته من قِبل المسؤول ولا يمكن تغييره هنا.',
+      unchangedTitle: 'لم يتغير وضع الموافقة',
+      unchangedMessage: mode => `يبقى وضع الموافقة على ${mode}؛ لم يدخل التغيير المطلوب حيّز التنفيذ.`,
+      updateFailed: mode => `يبقى وضع الموافقة على ${mode}`
     },
     statusbar: {
       unknown: 'غير معروف',

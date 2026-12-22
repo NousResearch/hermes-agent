@@ -417,7 +417,11 @@ export const zhHantChrome = {
       off: '關閉',
       offDescription: '不顯示核准提示，直接執行',
       unread: '未知',
-      unreadDescription: '此代理目前未連線，暫時無法讀取其核准模式。'
+      unreadDescription: '此代理目前未連線，暫時無法讀取其核准模式。',
+      managedDescription: '由管理員託管，無法在此處變更。',
+      unchangedTitle: '核准模式未變更',
+      unchangedMessage: mode => `核准模式仍為${mode}，所請求的變更未生效。`,
+      updateFailed: mode => `核准模式仍為${mode}`
     },
     statusbar: {
       unknown: '未知',

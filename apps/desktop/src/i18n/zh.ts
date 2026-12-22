@@ -4430,7 +4430,11 @@ export const zhOverrides = {
       off: '关闭',
       offDescription: '不显示审批提示，直接运行',
       unread: '未知',
-      unreadDescription: '此智能体当前未连接，暂时无法读取其审批模式。'
+      unreadDescription: '此智能体当前未连接，暂时无法读取其审批模式。',
+      managedDescription: '由管理员托管，无法在此处更改。',
+      unchangedTitle: '审批模式未更改',
+      unchangedMessage: mode => `审批模式仍为${mode}，所请求的更改未生效。`,
+      updateFailed: mode => `审批模式仍为${mode}`
     },
     statusbar: {
       unknown: '未知',

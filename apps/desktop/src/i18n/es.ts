@@ -5023,7 +5023,11 @@ export const esOverrides = {
       off: 'Desactivado',
       offDescription: 'Ejecutar sin solicitudes de aprobación',
       unread: 'Desconocido',
-      unreadDescription: 'Este agente no está conectado ahora, así que aún no se puede leer su modo de aprobación.'
+      unreadDescription: 'Este agente no está conectado ahora, así que aún no se puede leer su modo de aprobación.',
+      managedDescription: 'Administrado por tu administrador y no se puede cambiar aquí.',
+      unchangedTitle: 'El modo de aprobación no cambió',
+      unchangedMessage: mode => `El modo de aprobación sigue en ${mode}; el cambio solicitado no surtió efecto.`,
+      updateFailed: mode => `El modo de aprobación sigue en ${mode}`
     },
     statusbar: {
       unknown: 'desconocido',

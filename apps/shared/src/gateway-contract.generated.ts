@@ -492,9 +492,10 @@ export interface ConfigGetParams {
   cwd?: string | null
   session_id?: string | null
 }
-/** Union of every getter's payload: ``value`` for the simple words, ``config`` for ``full``, ``mtime`` / ``mcp_rev`` for the poller, ``model`` / ``provider`` / ``providers`` for ``provider``, ``home`` / ``display`` for ``profile``, ``cwd`` / ``branch`` for ``project``, ``prompt``. ``value`` is a bool only for ``daybreak`` (the on/off switch Desktop reads as ``value === true``). */
+/** Union of every getter's payload: ``value`` for the simple words, ``config`` for ``full``, ``mtime`` / ``mcp_rev`` for the poller, ``model`` / ``provider`` / ``providers`` for ``provider``, ``home`` / ``display`` for ``profile``, ``cwd`` / ``branch`` for ``project``, ``prompt``. ``value`` is a bool only for ``daybreak`` (the on/off switch Desktop reads as ``value === true``). ``managed`` is ``True`` only for ``approvals.mode`` / ``approval_mode`` when pinned by administrator managed config. */
 export interface ConfigGetResult {
   value?: string | boolean | null
+  managed?: boolean | null
   display?: string | null
   tool_progress?: string | null
   model?: string | null
@@ -6089,6 +6090,7 @@ export interface SessionReplaySnapshot {
 }
 export interface CanonicalConfigGetResult {
   value?: string | boolean | null
+  managed?: boolean | null
   display?: string | null
   tool_progress?: string | null
   model?: string | null

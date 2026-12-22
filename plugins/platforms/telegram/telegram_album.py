@@ -16,9 +16,10 @@ import contextlib
 import logging
 import os
 from typing import Any, Optional
-from urllib.parse import unquote
 
 from gateway.platforms.base import SendResult
+
+from plugins.platforms.telegram.telegram_media import _file_url_to_path
 
 logger = logging.getLogger(__name__)
 
@@ -45,7 +46,7 @@ def _without_thread(metadata: Optional[dict]) -> dict:
 
 
 def _local_path(url: str) -> Optional[str]:
-    return unquote(url[7:]) if url.startswith("file://") else None
+    return _file_url_to_path(url) if url.lower().startswith("file://") else None
 
 
 async def _send_one(adapter: Any, chat_id: str, url: str, alt: Optional[str], metadata: Optional[dict]) -> SendResult:

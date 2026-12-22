@@ -1258,3 +1258,60 @@ async def test_native_only_media_route_is_tried_once_before_root():
 
     assert result.success is True
     assert [(c.get("message_thread_id"), c.get("direct_messages_topic_id")) for c in call_log] == [(None, 20197), (None, None)]
+
+
+@pytest.mark.asyncio
+async def test_local_animation_retry_rewinds_file_and_drops_reply_anchor(tmp_path):
+    """A local GIF upload rewinds the same handle when a deleted reply anchor is retried.
+
+    The current DM-topic contract drops only ``reply_to_message_id`` and keeps the topic
+    (``test_animation_dm_topic_reply_not_found_retry_preserves_thread_id``). The file must
+    still be readable on that second attempt.
+    """
+    adapter = _make_adapter()
+    animation_path = tmp_path / "animated file.gif"
+    payload = b"GIF89a-local-animation"
+    animation_path.write_bytes(payload)
+    call_log = []
+    uploaded_files = []
+
+    async def mock_send_animation(**kwargs):
+        uploaded_files.append(kwargs["animation"])
+        call_log.append(
+            {
+                "reply_to_message_id": kwargs["reply_to_message_id"],
+                "message_thread_id": kwargs.get("message_thread_id"),
+                "payload": kwargs["animation"].read(),
+            }
+        )
+        if len(call_log) == 1:
+            raise FakeBadRequest("Message to be replied not found")
+        return SimpleNamespace(message_id=787)
+
+    adapter._bot = SimpleNamespace(send_animation=mock_send_animation)
+
+    result = await adapter.send_animation(
+        chat_id="123",
+        animation_url=animation_path.resolve().as_uri(),
+        metadata={
+            "thread_id": "20197",
+            "telegram_dm_topic_reply_fallback": True,
+            "telegram_reply_to_message_id": "462",
+        },
+    )
+
+    assert result.success is True
+    assert call_log == [
+        {
+            "reply_to_message_id": 462,
+            "message_thread_id": 20197,
+            "payload": payload,
+        },
+        {
+            "reply_to_message_id": None,
+            "message_thread_id": 20197,
+            "payload": payload,
+        },
+    ]
+    assert uploaded_files[0] is uploaded_files[1]
+    assert uploaded_files[0].closed is True

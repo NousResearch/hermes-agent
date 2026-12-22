@@ -385,3 +385,48 @@ class TestReaderGate:
             encoding="utf-8")
         with patch.object(guard, "ROOT", tmp_path):
             assert guard.scan_file(good) == []
+
+
+def test_missing_config_caches_defaults_and_invalidates_on_create_and_delete(tmp_path, monkeypatch):
+    """Repeated load_config() calls when config.yaml is absent hit the cache, keep EmptyConfigRead,
+    isolate caller mutations, and pick up file creation and deletion immediately."""
+    from hermes_cli import config as config_mod
+    from hermes_cli.config import EmptyConfigRead, load_config
+
+    home = tmp_path / ".hermes"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    config_mod._LOAD_CONFIG_CACHE.clear()
+
+    canon_calls = 0
+    orig_canon = config_mod._canonicalize_config
+
+    def _counting_canon(obj):
+        nonlocal canon_calls
+        canon_calls += 1
+        return orig_canon(obj)
+
+    monkeypatch.setattr(config_mod, "_canonicalize_config", _counting_canon)
+
+    first = load_config()
+    second = load_config()
+    assert isinstance(first, EmptyConfigRead)
+    assert isinstance(second, EmptyConfigRead)
+    assert canon_calls == 1
+
+    # Mutating a returned copy must not leak into subsequent cached reads.
+    first["terminal"]["backend"] = "mutated-backend"
+    assert load_config()["terminal"]["backend"] != "mutated-backend"
+
+    # Creating config.yaml invalidates the all-zero missing-file cache entry immediately.
+    cfg_path = home / "config.yaml"
+    cfg_path.write_text("terminal:\n  backend: docker\n", encoding="utf-8")
+    created = load_config()
+    assert not isinstance(created, EmptyConfigRead)
+    assert created["terminal"]["backend"] == "docker"
+
+    # Deleting config.yaml returns to EmptyConfigRead defaults cleanly.
+    cfg_path.unlink()
+    deleted = load_config()
+    assert isinstance(deleted, EmptyConfigRead)
+    assert deleted["terminal"]["backend"] != "docker"

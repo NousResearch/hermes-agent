@@ -403,7 +403,10 @@ async def test_host_values_apply_only_over_a_gateway_proven_local_attach(tmp_pat
 async def test_native_session_defers_one_idle_import_pass(tmp_path, monkeypatch):
     import asyncio
     import threading
+    from agent.runtime_scope import bind_state
+    from agent.skill_utils import can_read_skills
     from gateway import session_controls as controls
+    from tests.tools.test_sandbox_scope_conformance import A
 
     home = _home(tmp_path)
     owner, remote = await _owner(home, monkeypatch)
@@ -422,7 +425,7 @@ async def test_native_session_defers_one_idle_import_pass(tmp_path, monkeypatch)
 
     def warm(runner, skills):
         assert not skills
-        loop.call_soon_threadsafe(warmed.set_result, threading.get_ident())
+        loop.call_soon_threadsafe(warmed.set_result, (threading.get_ident(), can_read_skills()))
 
     monkeypatch.setattr(loop, 'call_later', capture)
     monkeypatch.setattr(controls, '_warm_turn_modules', warm)
@@ -438,8 +441,12 @@ async def test_native_session_defers_one_idle_import_pass(tmp_path, monkeypatch)
         await local.create(None, dict(params, request_id='second'))
         assert pending == [(owner, first['session_id'])]
         assert not warmed.done()
-        controls._warm_if_idle(*pending[0])
-        assert await asyncio.wait_for(warmed, 5) != threading.get_ident()
+        assert can_read_skills()
+        with bind_state(A):
+            controls._warm_if_idle(*pending[0])
+        worker, allowed = await asyncio.wait_for(warmed, 5)
+        assert worker != threading.get_ident()
+        assert not allowed
     finally:
         await local.close()
         await remote.close()

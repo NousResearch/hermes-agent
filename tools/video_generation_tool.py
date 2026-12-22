@@ -294,9 +294,9 @@ def _media_input_request(args: dict[str, Any], caps: dict[str, Any], provider_na
 
 def _handle_video_generate(args: dict[str, Any], **_kw: Any) -> str:
     prompt = (args.get("prompt") or "").strip()
-    image_url = (args.get("image_url") or "").strip() or None
     try:  # validated before any normalization: a blank or malformed entry is refused, never dropped into a text job
         media: dict[str, Any] = {key: checked_media_list(key, args.get(key)) for key, _cap, _kind in _REFERENCE_ARGS}
+        image_url = checked_media_str("image_url", args.get("image_url"))
         media["end_image_url"] = checked_media_str("end_image_url", args.get("end_image_url"))
         camera_motion = checked_media_str("camera_motion", args.get("camera_motion"))
     except MediaArgumentError as exc:

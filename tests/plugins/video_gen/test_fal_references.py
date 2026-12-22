@@ -119,6 +119,8 @@ def test_reference_jobs_use_the_reference_endpoint_and_the_routes_field_names(mo
     (False, "happy-horse", {"reference_image_urls": 7}, "invalid_media_argument"),
     (False, "ltx-2.5", {"image_url": "https://e/s.png", "end_image_url": ""}, "invalid_media_argument"),
     (False, "ltx-2.5", {"camera_motion": ["dolly_in"]}, "invalid_media_argument"),
+    (False, "happy-horse", {"image_url": "  "}, "invalid_media_argument"),
+    (False, "happy-horse", {"image_url": None}, None),
     (False, "happy-horse", {"reference_image_urls": []}, None),  # an empty list is an omitted list
 ])
 def test_inputs_the_route_cannot_honour_are_refused_before_submitting(monkeypatch, managed, family_id, args, error_type):

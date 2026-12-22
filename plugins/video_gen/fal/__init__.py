@@ -746,7 +746,6 @@ class FALVideoGenProvider(VideoGenProvider):
             _load_fal_client()
         except ImportError:
             return _fal_error("fal_client Python package not installed (pip install fal-client)", "missing_dependency", prompt)
-        image_url_norm = (image_url or "").strip() or None
         if model_options is not None and not isinstance(model_options, dict):
             return _fal_error("model_options must be an object.", "invalid_model_option", prompt, model=family_id)
         if video_url is not None or audio_url is not None or source_request_id is not None or "operation" in (model_options or {}):
@@ -759,6 +758,7 @@ class FALVideoGenProvider(VideoGenProvider):
                 return self._generate_video_op(family_id, raw, prompt=prompt, model_options=model_options, task_id=kwargs.get("task_id"))
             return self._generate_media(family_id, family, raw, prompt=prompt, task_id=kwargs.get("task_id"))
         try:  # validated before any normalization: a blank or malformed entry is refused, never dropped into a text job
+            image_url_norm = checked_media_str("image_url", image_url)
             end_image_norm = checked_media_str("end_image_url", end_image_url)
             camera_norm = checked_media_str("camera_motion", camera_motion)
             refs = {kind: items for kind, value in (("image", reference_image_urls), ("video", reference_video_urls),

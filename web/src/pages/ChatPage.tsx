@@ -81,6 +81,7 @@ import { installTerminalTouchScroll } from "@/lib/terminal-touch-scroll";
 import { uploadChatImage } from "@/lib/chatImagePaste";
 import { attachChatImageDropListeners } from "@/lib/chat-image-drop";
 import { maybeReloadForLoopbackWsAuthFailure } from "@/lib/dashboard-auth-reload";
+import { isSessionTokenMissing } from "@/lib/launch-session";
 import {
   PTY_GAVE_UP_BANNER,
   PTY_RECONNECTING_BANNER,
@@ -93,6 +94,7 @@ import {
   type PtyBannerAction,
 } from "@/lib/pty-close-copy";
 import { ptyAttachToken } from "@/lib/pty-attach-token";
+import { usePtySlashCommand } from "@/lib/use-pty-slash-command";
 import {
   refitWhenTerminalFontLoads,
   TERMINAL_FONT_FAMILY,
@@ -163,13 +165,7 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
   const [searchParams, setSearchParams] = useSearchParams();
   // Lazy-init: the missing-token check happens at construction so the effect
   // body doesn't have to setState (React 19's set-state-in-effect rule).
-  // In gated (OAuth) mode the server intentionally omits the session token —
-  // the dashboard API layer authenticates the WS via a single-use ticket,
-  // so a missing token there is expected, not an error.
-  const tokenMissing =
-    typeof window !== "undefined" &&
-    !window.__HERMES_SESSION_TOKEN__ &&
-    !window.__HERMES_AUTH_REQUIRED__;
+  const tokenMissing = isSessionTokenMissing();
   const [banner, setBanner] = useState<string | null>(() =>
     tokenMissing ? PTY_TOKEN_MISSING_BANNER.text : null,
   );
@@ -363,26 +359,7 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
   const titleScope = `${channel}\0${reconnectNonce}`;
   const sessionTitle =
     sessionTitleState.scope === titleScope ? sessionTitleState.title : null;
-  // Drive a slash command into the live PTY chat with the same
-  // burst-then-Return timing as the image-attach path: the TUI executes
-  // it against its own session, so a sidebar pick (e.g. reasoning
-  // effort) reaches the running chat instead of only landing in config
-  // for the next /new. Returns false when the chat cannot accept input
-  // yet, so the caller can fall back to a "next /new" notice.
-  const sendPtySlashCommand = useCallback((command: string): boolean => {
-    const ws = wsRef.current;
-    if (!ws || ws.readyState !== WebSocket.OPEN || shouldBlockPtyInput(ptyStateRef.current)) {
-      return false;
-    }
-    ws.send(command);
-    window.setTimeout(() => {
-      const socket = wsRef.current;
-      if (socket && socket.readyState === WebSocket.OPEN) {
-        socket.send("\r");
-      }
-    }, 100);
-    return true;
-  }, []);
+  const sendPtySlashCommand = usePtySlashCommand(wsRef, ptyStateRef);
   const handleSessionTitleChange = useCallback(
     (title: string | null) => setSessionTitleState({ scope: titleScope, title }),
     [titleScope],

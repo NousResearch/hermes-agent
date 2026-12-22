@@ -215,9 +215,25 @@ function hasExistingTurnPrompt(
     }
   }
 
-  const lastVisible = messages.findLast(message => !message.hidden)
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const message = messages[i]
 
-  return lastVisible?.role === 'user' && (lastVisible.rowId === undefined || awaitingLocalStart)
+    if (message.hidden) {
+      continue
+    }
+
+    if (message.role === 'user') {
+      return message.rowId === undefined || awaitingLocalStart
+    }
+
+    if (awaitingLocalStart && message.role === 'system') {
+      continue
+    }
+
+    return false
+  }
+
+  return false
 }
 
 function dedupeAttachmentRefs(extracted: readonly string[] | undefined, wireRefs: readonly string[]): string[] {
@@ -260,7 +276,12 @@ function appendPeerUserPrompt(
   const submissionId = typeof payload.user_submission_id === 'string' ? payload.user_submission_id.trim() : ''
   const extracted = rawText ? userTurnAttachmentRefs(rawText) : { refs: undefined, text: '' }
   const attachmentRefs = dedupeAttachmentRefs(extracted.refs, wireRefs)
-  const id = submissionId ? `user-${submissionId}` : `user-peer-${turnId || admissionId || occurredAt}`
+  // A real queue drain can have a queued-* submission id. Never give its bubble
+  // the user-queued-* namespace reserved for a projected next-turn placeholder.
+  const id =
+    submissionId && !submissionId.startsWith('queued-')
+      ? `user-${submissionId}`
+      : `user-peer-${turnId || admissionId || occurredAt}`
 
   return [
     ...messages,
@@ -269,6 +290,7 @@ function appendPeerUserPrompt(
       role: 'user',
       parts: [textPart(extracted.text)],
       timestamp: occurredAt,
+      ...(submissionId ? { submissionId } : {}),
       ...(attachmentRefs.length ? { attachmentRefs } : {})
     }
   ]

@@ -28,6 +28,58 @@ function seededState(messages: ClientSessionState['messages'] = []): Map<string,
 }
 
 describe('peer client user messages on an open Desktop session', () => {
+  it('binds a peer queue drain without treating its submission id as a projected queue row', () => {
+    const h = renderMessageStream(SID, { states: seededState() })
+    const submission = 'queued-123-abc'
+    const start = { turn_id: 'drain', user_submission_id: submission, user_text: 'Next' }
+
+    h.handleEvent({ session_id: SID, type: 'message.start', payload: start })
+    h.handleEvent({ session_id: SID, type: 'message.delta', payload: { text: 'Done' } })
+    h.handleEvent({
+      session_id: SID,
+      type: 'message.complete',
+      payload: {
+        text: 'Done',
+        persisted_turn: {
+          complete: true,
+          final_assistant_row_id: 2,
+          row_ids: [1, 2],
+          submission_id: submission,
+          user_row_id: 1,
+          user_row_ids: [1]
+        }
+      }
+    })
+
+    expect(h.state().messages[0].rowId).toBe(1)
+    expect(h.state().busy).toBe(false)
+  })
+
+  it('does not duplicate the user prompt when regenerating a turn with a trailing /btw system notice', () => {
+    const states = seededState([
+      { id: 'user-old', role: 'user', rowId: 1, parts: [textPart('Explain this')] },
+      { id: 'assistant-old', role: 'assistant', rowId: 2, hidden: true, parts: [textPart('Old answer')] },
+      { id: 'btw-complete-1', role: 'system', parts: [textPart('/btw note')] }
+    ])
+    const seeded = states.get(SID)
+    if (seeded) {
+      states.set(SID, { ...seeded, awaitingResponse: true, turnLive: false })
+    }
+    const h = renderMessageStream(SID, { states })
+
+    h.handleEvent({
+      session_id: SID,
+      type: 'message.start',
+      payload: {
+        turn_id: 'turn-regen-1',
+        user_submission_id: 'regen-1',
+        user_text: 'Explain this'
+      }
+    })
+
+    expect(h.state().messages.filter(m => m.role === 'user')).toHaveLength(1)
+  })
+
   it('renders a Mobile user message and screenshots live at message.start and binds rowId with zero post-turn hydration', () => {
     const hydrate = vi.fn(async () => undefined)
     const states = seededState([

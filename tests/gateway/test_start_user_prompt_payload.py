@@ -8,6 +8,8 @@ from gateway.session_display import (
     tui_start_user_prompt_payload,
 )
 from tui_gateway.contracts.events import MessageStartPayload
+from agent import skill_commands
+from tools import skills_tool
 
 
 def test_start_user_prompt_payload_carries_text_and_attachment_refs_for_mobile_submit():
@@ -107,3 +109,41 @@ def test_start_user_prompt_payload_defers_compiled_queue_batches_without_leaking
     fields = start_user_prompt_payload(batched_row)
     assert fields == {"user_submission_id": "sub-human-2", "user_prompt_deferred": True}
     assert "Internal notification" not in str(fields)
+
+
+def test_start_user_prompt_payload_projects_expanded_skill_invocations(tmp_path, monkeypatch):
+    skills_dir = tmp_path / "skills"
+    for name, body in (
+        ("github", "Full GitHub skill instructions that must never leak into the live user bubble."),
+        ("work", "Detailed workflow guide. " * 4000),
+    ):
+        skill_dir = skills_dir / name
+        skill_dir.mkdir(parents=True)
+        (skill_dir / "SKILL.md").write_text(
+            f"---\nname: {name}\ndescription: {name}\n---\n\n# {name}\n\n{body}\n"
+        )
+    monkeypatch.setattr(skills_tool, "SKILLS_DIR", skills_dir)
+    monkeypatch.setattr(skill_commands, "_skill_commands_by_key", {})
+    skill_commands.scan_skill_commands()
+
+    bare = skill_commands.build_skill_invocation_message("/github")
+    with_instruction = skill_commands.build_skill_invocation_message("/work", user_instruction="fix it")
+    assert isinstance(bare, str) and isinstance(with_instruction, str)
+    assert len(with_instruction) > 65_536
+
+    assert start_user_prompt_payload({"request_id": "sub-gh", "payload": {"text": bare}}) == {
+        "user_submission_id": "sub-gh",
+        "user_text": "/github",
+    }
+    assert tui_start_user_prompt_payload(bare, None, None, {"submission_id": "sub-gh"}) == {
+        "user_submission_id": "sub-gh",
+        "user_text": "/github",
+    }
+    assert start_user_prompt_payload({"request_id": "sub-work", "payload": {"text": with_instruction}}) == {
+        "user_submission_id": "sub-work",
+        "user_text": "/work fix it",
+    }
+    assert tui_start_user_prompt_payload(with_instruction, None, None, {"submission_id": "sub-work"}) == {
+        "user_submission_id": "sub-work",
+        "user_text": "/work fix it",
+    }

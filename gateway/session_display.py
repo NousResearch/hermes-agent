@@ -10,6 +10,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 
 from persistence.core.errors import AuthorityRefusal
+from session_rules.turns import describe_skill_invocation
 
 HIDDEN = 'hidden'
 _TITLE_PREVIEW_LIMIT = 1000
@@ -200,6 +201,9 @@ def start_user_prompt_payload(row: dict) -> dict:
         native_event = (payload.get('native_text_v1') or {}).get('event')
         text = native_event.get('text', '') if isinstance(native_event, dict) else ''
     text = text if isinstance(text, str) else ''
+    projected = describe_skill_invocation(text, separator=' ')
+    if isinstance(projected, str):
+        text = projected
     refs = _media_refs_from_payload(payload)
     if not text.strip() and not refs:
         return {}
@@ -223,6 +227,9 @@ def tui_start_user_prompt_payload(
     if display_kind:
         return {}
     prompt_text = text if isinstance(text, str) else ''
+    projected = describe_skill_invocation(prompt_text, separator=' ')
+    if isinstance(projected, str):
+        prompt_text = projected
     refs = [_attachment_ref_for_media(p, 'image/*') for p in (images or []) if isinstance(p, str) and p.strip()]
     if not prompt_text.strip() and not refs:
         return {}

@@ -48,9 +48,12 @@ export function bindReceiptUserRows(messages: ChatMessage[], receipt: PersistedT
 
   const anchor =
     typeof receipt.submission_id === 'string' && receipt.submission_id
-      ? messages.findIndex(message => message.role === 'user' && message.id === `user-${receipt.submission_id}`)
+      ? messages.findIndex(
+          message =>
+            isTurnUserBubble(message) &&
+            (message.id === `user-${receipt.submission_id}` || message.submissionId === receipt.submission_id)
+        )
       : -1
-
   const turnRows = new Set(receipt.row_ids)
 
   const start =

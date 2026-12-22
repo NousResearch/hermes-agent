@@ -185,6 +185,17 @@ def test_an_attempt_asks_only_for_a_waiting_owner_never_on_a_self_probe(owners, 
     assert seen == [False, launch and (owners or not ever_connected)]
 
 
+@pytest.mark.parametrize("auth_type", ["", "header", "oauth"])
+def test_only_oauth_servers_can_offer_interactive_recovery(world, auth_type):
+    from tools.mcp.connection import MCPServerTask
+    from tools.mcp.sign_in import caller_can_sign_in
+
+    server = MCPServerTask("reports")
+    server._launch_allows_sign_in = True
+    server._auth_type = auth_type
+    assert caller_can_sign_in(server) is (auth_type == "oauth")
+
+
 @pytest.mark.parametrize("silent", ["suppressed", "no-terminal", "messaging-chat", "utility-wait"])
 def test_a_caller_nobody_can_answer_for_never_asks_on_a_connection_a_person_opened(world, monkeypatch, silent):
     server = signed_in(world, True)

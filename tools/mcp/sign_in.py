@@ -77,7 +77,8 @@ def caller_may_be_asked(server: Any) -> bool:
 
 def caller_can_sign_in(server: Any) -> bool:
     """Whether the current caller can be asked to sign in to ``server`` here and now."""
-    return caller_may_be_asked(server) and flows._is_interactive()
+    # A rejected static header cannot be repaired by an OAuth reconnect.
+    return getattr(server, "_auth_type", "") == "oauth" and caller_may_be_asked(server) and flows._is_interactive()
 
 
 def can_ask_now(server: Any) -> bool:

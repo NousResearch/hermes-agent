@@ -749,7 +749,7 @@ def test_real_fork_never_reaches_a_delegate_worker(monkeypatch):
 
     delegations: list = []
 
-    def _delegate(agent, args):  # what a child worker would see from its copied context
+    def _delegate(agent, args, **_kw):  # what a child worker would see from its copied context
         delegations.append(threading.Thread(target=contextvars.copy_context().run, args=(lambda: delegations.append({
             "cw_other": get_pre_tool_call_directive("cw_other", {}),
             "approval": getattr(_get_approval_callback(), "__name__", None)}),)))

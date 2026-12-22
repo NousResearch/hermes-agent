@@ -19,6 +19,7 @@ import {
 } from '@/store/session'
 import {
   $attentionSessionIds,
+  $sessionStates,
   $sessionTiles,
   $stalledSessionIds,
   $workingSessionIds,
@@ -1316,6 +1317,37 @@ describe('rehydrateLiveSessionStatuses', () => {
     expect($workingSessionIds.get()).toEqual([])
     expect($attentionSessionIds.get()).toEqual([])
     expect($stalledSessionIds.get()).toEqual([])
+  })
+
+  // #173708: the snapshot lists every session the gateway holds (thousands of idle cron rows on a
+  // big state.db). Publishing a state per idle row re-spread the whole map and re-ran every status
+  // computed per row, quadratic work that froze the renderer for good a few seconds after launch.
+  it('publishes no session state for idle rows this window holds nothing for', () => {
+    const before = $sessionStates.get()
+
+    rehydrateLiveSessionStatuses({
+      sessions: Array.from({ length: 2000 }, (_, i) => ({
+        id: `runtime-cron-${i}`,
+        session_key: `cron-${i}`,
+        status: 'idle' as const
+      }))
+    })
+
+    expect($sessionStates.get()).toBe(before)
+  })
+
+  // The snapshot still owns transitions for rows this window already holds state for.
+  it.each([
+    ['a busy row that went idle stops working', { busy: true }, 'stored-held', { busy: false, needsInput: false }],
+    ['a waiting row that went idle clears attention', { busy: true, needsInput: true }, 'stored-held', { busy: false, needsInput: false }],
+    ['a just-submitted turn stays busy before its first token', { awaitingResponse: true, busy: true }, 'stored-held', { busy: true }],
+    ['a moved row publishes its new stored id', {}, 'stored-moved', { storedSessionId: 'stored-moved' }]
+  ])('%s', (_name, held, storedSessionId, expected) => {
+    publishSessionState('runtime-held', { ...createClientSessionState('stored-held'), ...held })
+
+    rehydrateLiveSessionStatuses({ sessions: [{ id: 'runtime-held', session_key: storedSessionId, status: 'idle' }] })
+
+    expect($sessionStates.get()['runtime-held']).toMatchObject(expected)
   })
 })
 

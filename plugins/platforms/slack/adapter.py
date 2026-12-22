@@ -50,14 +50,16 @@ from gateway.platforms._shared import (
 )
 from gateway.platforms.base_log_safety import safe_url_for_log
 from gateway.platforms.helpers import (
-    MessageDeduplicator, authorization_ready, clarify_text_with_choices, inline_document_text, skipped_attachment_notice)
+    MessageDeduplicator, authorization_ready, clarify_text_with_choices, inline_document_text, skipped_attachment_notice,
+    capped_attachment_notice)
 from plugins.platforms.slack.adapter_config_readers import (
     _extra_or_env_channel_set_getter, _extra_or_env_flag_getter)
 from gateway.platforms.base import (
     gateway_trust_env, BasePlatformAdapter, ExecApprovalPrompt,
     SendResult, SUPPORTED_DOCUMENT_TYPES, SUPPORTED_VIDEO_TYPES, _TEXT_INJECT_EXTENSIONS,
     is_host_excluded_by_no_proxy, resolve_proxy_url, safe_proxy_url_for_log, ssrf_redirect_guard, describe_proxy_error,
-    cache_document_from_bytes_async, cache_video_from_bytes_async,
+    cache_document_from_bytes_async, cache_video_from_bytes_async, get_inbound_media_max_bytes,
+    read_httpx_body_with_limit,
 )
 from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome
 
@@ -165,6 +167,29 @@ async def _read_error_text_limited(
         return b"".join(chunks)[:limit].decode("utf-8", errors="replace")
     text = await response.text()
     return str(text)[:limit]
+
+
+class _SlackFileTooLarge(ValueError):
+    """The streaming cap stopped a Slack file; ``limit`` is the cap that was enforced."""
+
+    def __init__(self, exc: ValueError, limit: int):
+        super().__init__(str(exc))
+        self.limit = limit
+
+
+async def _read_slack_download_body(response: Any, html_label: str, max_bytes: Optional[int]) -> bytes:
+    response.raise_for_status()
+    content_type = response.headers.get("content-type", "")
+    if "text/html" in content_type:
+        raise ValueError(
+            f"Slack returned HTML instead of {html_label} (content-type: {content_type}); "
+            "check bot token scopes and file permissions, or a cross-origin "
+            "redirect dropped the token (Enterprise Grid files-origin)")
+    limit = get_inbound_media_max_bytes() if max_bytes is None else max_bytes
+    try:  # the reader's only ValueError is the size cap (a bad Content-Length is ignored)
+        return await read_httpx_body_with_limit(response, media_type="attachment", max_bytes=limit)
+    except ValueError as exc:
+        raise _SlackFileTooLarge(exc, limit) from exc
 
 
 def _slack_response_payload(response: Any) -> dict[str, Any]:
@@ -931,6 +956,15 @@ _SLACK_EXT_TO_AUDIO_MIME = {
 _SLACK_MAX_DOCUMENT_BYTES = 20 * 1024 * 1024
 
 
+def _slack_attachment_limit(kind: str) -> int:
+    """Byte limit for one inbound file of ``kind``: ``gateway.max_inbound_media_bytes`` (``0`` = no
+    cap), and for documents also Slack's 20 MB bot upload cap."""
+    media_cap = max(0, get_inbound_media_max_bytes())
+    if kind != "document":
+        return media_cap
+    return min(media_cap, _SLACK_MAX_DOCUMENT_BYTES) if media_cap else _SLACK_MAX_DOCUMENT_BYTES
+
+
 def _resolve_slack_audio_ext(file_obj: dict[str, Any], mimetype: str) -> str:
     """Pick a cache extension matching an inbound audio file's bytes.
     Order: STT-accepted filename ext → mimetype lookup → ``.m4a``. Never ``.ogg``: OpenAI rejects
@@ -1425,6 +1459,8 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
             if template:
                 return template.format(file_label=file_label)
         message = str(exc)
+        if isinstance(exc, _SlackFileTooLarge):  # streaming cap: size missing or understated
+            return capped_attachment_notice("Slack", file_label, exc.limit)
         if "Slack returned HTML instead of media" in message or "non-image data" in message:
             return (
                 f"Slack attachment access failed for {file_label}: Slack returned an HTML/login or non-media response. "
@@ -4884,7 +4920,13 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         self, kind: str, f: dict[str, Any], url: str, mimetype: str, team_id: str
     ) -> Optional[tuple[str, str, str]]:
         """Download+cache one inbound file; ``(cached_path, media_type, text_injection)``
-        or None when skipped (oversized/unknown-size document)."""
+        or None when its reported size is over the limit (unknown size: documents only) — skipped
+        before the download opens; a missing or understated size is still capped while streaming."""
+        size, limit = f.get("size"), _slack_attachment_limit(kind)
+        known = isinstance(size, int) and not isinstance(size, bool) and size >= 0
+        if (kind == "document" and not size) or (known and limit and size > limit):
+            logger.warning("[Slack] Skipping %s over the %s-byte limit (size: %s)", kind, limit, size)
+            return None
         if kind == "image":
             ext = "." + mimetype.split("/")[-1].split(";")[0]
             if ext not in {".jpg", ".jpeg", ".png", ".gif", ".webp"}:
@@ -4920,12 +4962,8 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         if not ext and mimetype:
             mime_to_ext = {v: k for k, v in SUPPORTED_DOCUMENT_TYPES.items()}
             ext = mime_to_ext.get(mimetype, "")
-        # Any extension accepted (authorization is the gate); Slack bot upload cap is 20 MB.
-        file_size = f.get("size", 0)
-        if not file_size or file_size > _SLACK_MAX_DOCUMENT_BYTES:
-            logger.warning("[Slack] Document too large or unknown size: %s", file_size)
-            return None
-        raw_bytes = await self._download_slack_file_bytes(url, team_id=team_id)
+        raw_bytes = await self._download_slack_file_bytes(
+            url, team_id=team_id, max_bytes=_slack_attachment_limit("document"))
         cached_path = await cache_document_from_bytes_async(
             raw_bytes, original_filename or f"document{ext or '.bin'}")
         doc_mime = SUPPORTED_DOCUMENT_TYPES.get(ext, mimetype or "application/octet-stream")
@@ -4967,9 +5005,9 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
             kind = self._slack_file_kind(f, mimetype)
             try:
                 cached = await self._cache_slack_file(kind, f, url, mimetype, team_id)
-                if cached is None:  # skipped by the document size gate
+                if cached is None:  # skipped by the size gate
                     notices.append(skipped_attachment_notice(
-                        "Slack", attachment_label(f), f.get("size"), _SLACK_MAX_DOCUMENT_BYTES, mimetype))
+                        "Slack", attachment_label(f), f.get("size"), _slack_attachment_limit(kind), mimetype))
                     continue
                 cached_path, media_type, injection = cached
                 if not_senders(i, f):  # forwarded, or shared from another member: path note only
@@ -6152,8 +6190,10 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
                 if not mimetype.startswith("image/") or not url:
                     continue
                 try:
-                    cached_path, media_type, _ = await self._cache_slack_file(
-                        "image", f, url, mimetype, team_id)
+                    cached = await self._cache_slack_file("image", f, url, mimetype, team_id)
+                    if cached is None:  # over the size limit; the root's text marker remains
+                        continue
+                    cached_path, media_type, _ = cached
                     media_urls.append(cached_path)
                     media_types.append(media_type)
                 except Exception as exc:
@@ -6383,10 +6423,12 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         return self.config.token or ""
 
     async def _download_slack_file_bytes(
-        self, url: str, team_id: str = "", *, html_label: str = "file bytes") -> bytes:
+        self, url: str, team_id: str = "", *, html_label: str = "file bytes",
+        max_bytes: Optional[int] = None) -> bytes:
         """Download a Slack file with the bot token (3 attempts on 429/5xx/timeout). URL must pass
         ``is_safe_url`` AND the Slack-CDN allowlist (token exfiltration); redirects are
-        re-validated; an HTML body (sign-in page) is rejected so bogus bytes are never cached."""
+        re-validated; an HTML body (sign-in page) is rejected so bogus bytes are never cached.
+        Stream under ``max_bytes`` (default: the inbound media cap) before the cache helpers run."""
         import httpx
         from utils.url_safety import (
             create_ssrf_safe_async_client, is_safe_url, redirect_target_from_response,
@@ -6409,13 +6451,14 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
                     while True:
                         # httpx drops Authorization across origins. Enterprise Grid
                         # needs it on files-origin, but never send it off Slack's CDN.
-                        response = await client.get(
-                            download_url, headers={"Authorization": f"Bearer {bot_token}"})
-                        if response.status_code not in (301, 302, 303, 307, 308):
-                            break
-                        target = redirect_target_from_response(response)
-                        if not target:
-                            break  # raise_for_status reports the malformed redirect.
+                        async with client.stream(
+                            "GET", download_url, headers={"Authorization": f"Bearer {bot_token}"},
+                        ) as response:
+                            if response.status_code not in (301, 302, 303, 307, 308):
+                                return await _read_slack_download_body(response, html_label, max_bytes)
+                            target = redirect_target_from_response(response)
+                            if not target:
+                                return await _read_slack_download_body(response, html_label, max_bytes)
                         if not is_safe_url(target):
                             raise ValueError(
                                 "Blocked unsafe Slack file redirect (SSRF protection): "
@@ -6432,14 +6475,6 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
                             raise ValueError("Too many Slack file redirects (maximum 3)")
                         download_url = target
                         redirect_count += 1
-                    response.raise_for_status()
-                    ct = response.headers.get("content-type", "")
-                    if "text/html" in ct:
-                        raise ValueError(
-                            f"Slack returned HTML instead of {html_label} (content-type: {ct}); "
-                            "check bot token scopes and file permissions, or a cross-origin "
-                            "redirect dropped the token (Enterprise Grid files-origin)")
-                    return response.content
                 except (httpx.TimeoutException, httpx.HTTPStatusError) as exc:
                     if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code < 429:
                         raise
@@ -6449,6 +6484,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
                         await asyncio.sleep(1.5 * (attempt + 1))
                         continue
                     raise
+        raise AssertionError("unreachable: the last attempt returns or re-raises")
 
     async def _download_slack_file(
         self, url: str, ext: str, audio: bool = False, team_id: str = "") -> str:

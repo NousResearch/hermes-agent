@@ -1580,7 +1580,9 @@ class GatewayAgent:
         stored = dict(receipt.get("result") or {})
         usage = dict(receipt.get("usage") or {})
         status = (complete or {}).get("status") or (complete or {}).get("outcome")
-        out = {**_RESULT_DEFAULTS, **stored}
+        # The gateway records why it stopped, not what the user typed. Only the CLI's
+        # local interrupt queue holds follow-up input (see interrupt()).
+        out = {**_RESULT_DEFAULTS, **stored, "interrupt_message": None}
         for key in ("unsaved", "warning"):  # live frame first: a full disk may keep the stored result from landing
             out[key] = (complete or {}).get(key) or out[key]
         if "final_response" not in stored:

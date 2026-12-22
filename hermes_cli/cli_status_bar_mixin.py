@@ -461,6 +461,12 @@ class CLIStatusBarMixin:
         title = pending
         db = getattr(self, "_session_db", None)
         if not pending and db is not None and session_id:
+            reader_ready = getattr(db, "reader_ready", None)
+            if reader_ready is not None and not reader_ready(self._repaint_status_bar):
+                # Never wait for state.db in a paint (the first one draws the prompt). Only this session's
+                # own last title may stand in for it: a restored snapshot can replace the session.
+                same = getattr(self, "_status_bar_title_session_id", None) == session_id
+                return str(getattr(self, "_status_bar_title_cache", "") or "") if same else ""
             try:
                 title = str(db.get_session_title(self._title_session_id()) or "").strip()
             except Exception:
@@ -469,6 +475,11 @@ class CLIStatusBarMixin:
         self._status_bar_title_cache = title
         self._status_bar_title_checked_at = now
         return title
+
+    def _repaint_status_bar(self) -> None:
+        app = getattr(self, "_app", None)
+        if app is not None:
+            app.invalidate()
 
     @staticmethod
     def _status_bar_display_width(text: str) -> int:

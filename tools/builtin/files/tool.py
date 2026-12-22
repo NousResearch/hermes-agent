@@ -564,7 +564,8 @@ def _read_extracted_document(path: str, _resolved, offset: int, limit: int, task
         # process's own locks on a database it has open (#162877).
         resolved_str = str(_resolved)
         _invalidate_dedup_for_path(resolved_str, task_id)
-        if is_sqlite_database(resolved_str):
+        # A sandbox path names no file of this host, so it gets UNKNOWN too, like the plain read.
+        if is_sqlite_database(resolved_str) or not _file_ops_uses_host_paths(file_ops):
             version = file_state.UNKNOWN
         else:
             snap = _file_version(resolved_str)

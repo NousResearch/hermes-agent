@@ -84,7 +84,7 @@ def deferred_token_mint():
 # — a from-import would bind the MagicMock permanently and poison every later caller.
 def load_config():
     frozen = _FROZEN_RUNTIME_CONFIG.get()
-    return copy.deepcopy(frozen) if frozen is not None else _config_mod.load_config()
+    return _config_mod.copy_config(frozen) if frozen is not None else _config_mod.load_config()
 
 
 def get_compatible_custom_providers(config=None):
@@ -642,8 +642,9 @@ def _auto_detect_local_model(base_url: str) -> str:
 def _get_model_config() -> dict[str, Any]:
     """``model`` config section with ``model`` accepted as an alias for ``default``, a dict
     ``default`` split into model/provider, and a local single-model server auto-detected."""
-    config = load_config()
-    model_cfg = config.get("model")
+    frozen = _FROZEN_RUNTIME_CONFIG.get()
+    # A frozen route reads this several times per resolve: copy its model section, not the whole config.
+    model_cfg = copy.deepcopy(frozen.get("model")) if frozen is not None else load_config().get("model")
     if isinstance(model_cfg, str) and model_cfg.strip():
         return {"default": model_cfg.strip()}
     if not isinstance(model_cfg, dict):

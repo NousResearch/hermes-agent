@@ -271,6 +271,13 @@ def skipped_attachment_notice(platform: str, label: str, size: Any, limit: int, 
     return f"{platform} attachment {label} ({detail}) was not downloaded: {reason}."
 
 
+def capped_attachment_notice(platform: str, label: str, limit: int) -> str:
+    """The notice line for a file the streaming cap stopped (its reported size was missing or too
+    small, so the size gate let it through). ``label`` is neutralized like above."""
+    label = label.replace("@", "_")
+    return f"{platform} attachment {label} was not downloaded: it is over the {format_bytes(limit)} attachment limit."
+
+
 def bounded_put(store: MutableMapping[str, Any], key: str, value: Any, cap: int) -> None:
     """Insert into an insertion-ordered mapping with a hard size bound, evicting the oldest keys. A
     re-put moves the key to the newest position so live entries outlast stale ones."""

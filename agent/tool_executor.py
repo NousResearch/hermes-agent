@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import contextlib
+import copy
 import importlib
 import json
 from pathlib import Path
@@ -20,6 +21,9 @@ import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
+
+from agent.subagents.effect_fence import has_fence as has_effect_fence, refusal as fenced_refusal
+from agent.subagents.progress import delegate_spinner_label
 
 from agent.display import (
     KawaiiSpinner,
@@ -661,6 +665,7 @@ def _dispatch_authorized_once(
     agent, state: _ManagedToolResult, ref: _ToolCallRef, *,
     execute, scope_block: str | None, display_index: int | None, begin_execution,
     authorization_gate: _ConcurrentToolAuthorizationGate | None, emit_tool_start: bool = True,
+    original_args: dict[str, Any] | None = None,
 ) -> Any:
     """Hermes policy (scope → plugin pre-hooks → pruned-arg check → guardrails) then the one real dispatch.
 
@@ -685,22 +690,24 @@ def _dispatch_authorized_once(
     block_message, block_error_type = hosted_tool_refusal(ref.name), "hosted_tool_refused"
     if block_message is None:
         block_message, block_error_type = scope_block, "tool_scope_block"
+    _sid = getattr(agent, "session_id", None)
+    raw_args = copy.deepcopy(ref.args) if (has_effect_fence(_sid) and isinstance(ref.args, dict)) else ref.args
     with approvals_checked() as approved_effects:
         if block_message is None:
             block_error_type = "plugin_block"
             resolve = lambda: _pre_tool_block(agent, ref)
             block_message, ref.args = resolve() if authorization_gate is None else authorization_gate.run(resolve)
             state.args = ref.args
-    # Frozen now: on_tool_start hooks and guardrails below see the same dict and could edit it in place.
     approved = ApprovalSnapshot.of(ref.name, ref.args, approved_effects)
     block_body = None if block_message is None else {"error": block_message}
+    if block_body is None and (receipt := (fenced_refusal(_sid, ref.name, original_args) if original_args is not None else None) or fenced_refusal(_sid, ref.name, raw_args) or fenced_refusal(_sid, ref.name, ref.args)):
+        block_body, block_error_type = json.loads(receipt), "effect_fence"
     if block_body is None:
-        # The user's approvals.tools rule, on the FINAL args (after plugin modify hooks), under the
-        # same serialization as plugin prompts so concurrent asks never interleave on screen.
         from approval.tool_policy import tool_policy_block
         ref.args = state.args = coerce_tool_args(ref.name, ref.args)  # judge exactly what the handler receives
-        check = lambda: tool_policy_block(ref.name, ref.args)
-        if policy_block := (check() if authorization_gate is None else authorization_gate.run(check)):
+        if receipt := fenced_refusal(_sid, ref.name, ref.args):
+            block_body, block_error_type = json.loads(receipt), "effect_fence"
+        elif policy_block := (tool_policy_block(ref.name, ref.args) if authorization_gate is None else authorization_gate.run(lambda: tool_policy_block(ref.name, ref.args))):
             block_body, block_error_type = {"error": policy_block}, "tool_policy_block"
 
     # Checked once, after plugin modify hooks (which may replace arguments) and
@@ -737,6 +744,8 @@ def _dispatch_authorized_once(
             bound_form_asker(getattr(agent, "clarify_callback", None)), session_worktrees.recording_nested_calls(agent), \
             enforcing(approved):
         try:
+            if receipt := fenced_refusal(_sid, ref.name, ref.args):
+                return _blocked(json.loads(receipt), "effect_fence")
             return _run_with_activity_heartbeat(agent, ref.name, lambda: execute(ref.args))
         finally:
             state.facts = facts()
@@ -777,8 +786,7 @@ def _run_agent_tool_execution_middleware(
             begin_execution=begin_execution, authorization_gate=authorization_gate,
             emit_tool_start=emit_tool_start)
         return state
-    dispatch_lock = threading.Lock()
-
+    dispatch_lock, orig_args = threading.Lock(), (copy.deepcopy(function_args) if (has_effect_fence(getattr(agent, "session_id", None)) and isinstance(function_args, dict)) else function_args)
     def _authorized_dispatch(final_args: dict[str, Any]) -> Any:
         with dispatch_lock:
             if state.dispatched:
@@ -790,7 +798,7 @@ def _run_agent_tool_execution_middleware(
             agent, state, _ToolCallRef(function_name, final_args, effective_task_id, tool_call_id, trace),
             execute=execute, scope_block=scope_block, display_index=display_index,
             begin_execution=begin_execution, authorization_gate=authorization_gate,
-            emit_tool_start=emit_tool_start,
+            emit_tool_start=emit_tool_start, original_args=orig_args,
         )
 
     from agent.terminal_approval_batch import bind_prepared_dispatch
@@ -1671,17 +1679,6 @@ def _finish_quiet_tool_spinner(agent, spinner, function_name: str, function_args
         spinner.stop(cute) if spinner else agent._vprint(f"  {cute}")
 
 
-def _delegate_spinner_label(function_args: dict) -> str:
-    action = str(function_args.get("action") or "").strip().lower()
-    tasks = function_args.get("tasks")
-    if action in ("list", "steer", "stop"):
-        return f"🔀 subagent {action}"
-    if tasks and isinstance(tasks, list):
-        return f"🔀 delegating {len(tasks)} tasks · (/agents to monitor)"
-    goal_preview = (function_args.get("goal") or "")[:30]
-    return f"🔀 {goal_preview} · (/agents to monitor)" if goal_preview else "🔀 delegating · (/agents to monitor)"
-
-
 @dataclass
 class _SequentialDispatch:
     """How one sequential call executes: the callable plus its spinner/error policy."""
@@ -1712,13 +1709,14 @@ def _resolve_sequential_dispatch(agent, ref: _ToolCallRef, messages: list) -> _S
         inline_ctx = InlineToolContext(effective_task_id=effective_task_id, tool_call_id=tool_call_id, messages=messages)
         return _SequentialDispatch(lambda next_args: inline_executor(agent, next_args, inline_ctx), finish_in_finally=False)
     if function_name == "delegate_task":
-        spinner = _start_quiet_tool_spinner(agent, function_name, function_args, label=_delegate_spinner_label(function_args))
+        spinner = _start_quiet_tool_spinner(agent, function_name, function_args, label=delegate_spinner_label(function_args))
         agent._delegate_spinner = spinner
         from tools.arg_validation import call_with_arg_checks
         from tools.registry import registry
         return _SequentialDispatch(
             lambda next_args: call_with_arg_checks(
-                registry.get_entry(function_name), next_args, agent._dispatch_delegate_task),
+                registry.get_entry(function_name), next_args,
+                lambda a: agent._dispatch_delegate_task(a, request_id=tool_call_id)),
             spinner=spinner, is_delegate=True)
     if is_context_engine_tool(agent, function_name):
         return _SequentialDispatch(

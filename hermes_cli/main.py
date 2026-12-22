@@ -1313,17 +1313,16 @@ def _start_chat_background_prefetch() -> None:
     foreground and competes for CPU on single-core devices). The skills sync
     is idempotent and hash-gated (~120-170ms of rglob/hashing) so it normally
     runs in a daemon thread — skill loading happens at agent init, long after.
-    The ONE exception is an unseeded ~/.hermes/skills: there the banner
-    prefetch races the sync and caches an empty index ("No skills installed"
-    on the very first launch), so the first run syncs in the foreground and
-    drops the banner's skills cache.
+    The ONE exception is an unseeded ~/.hermes/skills: there the first run
+    syncs in the foreground, so nothing lists skills ("No skills installed" on
+    the very first launch) before they exist, and drops the banner's skills cache.
     """
     if _termux_should_prefetch_update_check():
         try:
             from hermes_cli.banner import prefetch_banner_data, prefetch_update_check
 
             prefetch_update_check()
-            prefetch_banner_data()  # git banner state + skills index off-thread
+            prefetch_banner_data()  # the banner title's git facts, off-thread
         except Exception:
             pass
 

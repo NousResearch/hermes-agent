@@ -255,6 +255,8 @@ Plugins are the boundary that matters: a third-party plugin that runs inside
 the Hermes process can do anything Hermes can, including filling a saved login.
 If you save logins and install plugins you have not reviewed, run them out of
 process with [`plugins.isolation: host`](plugins.md#running-plugins-out-of-process-pluginsisolation).
-A plugin host still runs as your user and can read files you can read, so for
-a hard boundary give it a sandbox with `plugins.host.launcher`.
+A plugin host still runs as your user and can read files you can read, unless
+you start it in a sandbox with `plugins.host.launcher`. That sandbox confines the
+plugin's own process, not what the plugin asks Hermes to do for it, such as
+running a tool. Review a plugin before you install it either way.
 

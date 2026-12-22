@@ -139,6 +139,72 @@ def test_pagination_reconstructs_file_across_transports(tmp_path_factory, lines,
     assert reconstructed == expected_lines
 
 
+def test_native_deep_page_skips_whole_chunks_and_matches_shell(tmp_path):
+    """A page deep in a big file must not walk every earlier line one ``find`` at a
+    time, and skipping whole chunks must keep the page, counts and snapshot equal to
+    the ``sed | cut`` transport around chunk edges and lines spanning chunks."""
+    from tools.builtin.files import operations as ops_mod
+
+    finds = [0]
+    full_counts = []
+
+    class _Counted(bytes):
+        def count(self, sub, *args):
+            if not args:
+                full_counts.append(len(self))
+            return super().count(sub, *args)
+
+        def find(self, *a):
+            finds[0] += 1
+            return super().find(*a)
+
+    class _Fh:
+        def __init__(self, fh):
+            self._fh = fh
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            self._fh.close()
+
+        def read(self, n=-1):
+            return _Counted(self._fh.read(n))
+
+        def seek(self, *a):
+            return self._fh.seek(*a)
+
+    def counting_open(path, mode="r", *a, **kw):
+        return _Fh(open(path, mode, *a, **kw))
+
+    mib = 1 << 20
+    short = tmp_path / "short.txt"  # 3 MiB of 2-byte lines: 1.5M lines, newline on each chunk edge
+    short.write_bytes(b"x\n" * (3 * mib // 2) + b"tail")
+    ops = ShellFileOperations(LocalEnvironment(cwd=str(tmp_path)), cwd=str(tmp_path))
+    with patch.object(ops.shell, "native_read_enabled", return_value=True), \
+            patch.object(ops_mod, "open", counting_open, create=True):
+        deep = ops.read_file(str(short), offset=mib + 7, limit=10)
+        full_counts.clear()
+        sparse = tmp_path / "sparse.txt"
+        sparse.write_bytes((b"a" * 8191 + b"\n") * 256 + b"answer")
+        assert ops.read_file(str(sparse), offset=257, limit=1).content.startswith("257|answer")
+        assert mib not in full_counts
+    assert deep.total_lines == 3 * mib // 2 + 1 and deep.content.startswith(f"{mib + 7}|x")
+    assert finds[0] < mib // 4, finds[0]  # per-line walk would be ~1M finds
+
+    spanning = tmp_path / "spanning.txt"  # one line crosses two chunk edges; no trailing newline
+    spanning.write_bytes(b"a\n" * (mib // 2 - 1) + b"Z" * (2 * mib) + b"\nend\nlast")
+    edge = mib // 2
+    for path in (short, spanning):
+        for offset in (edge - 1, edge, edge + 1, edge + 2, mib - 1, mib, mib + 1, 3 * mib // 2, 3 * mib // 2 + 1, 10**7):
+            got = {}
+            for native in (True, False):
+                with patch.object(ops.shell, "native_read_enabled", return_value=native):
+                    r = ops.read_file(str(path), offset=offset, limit=3)
+                got[native] = (r.content, r.total_lines, r.truncated, r.error, r.hint)
+            assert got[True] == got[False], (path.name, offset)
+
+
 @settings(max_examples=20)
 @given(
     prefix_len=st.integers(min_value=995, max_value=1002),

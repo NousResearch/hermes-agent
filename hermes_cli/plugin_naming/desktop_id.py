@@ -281,9 +281,11 @@ class _Module:
             if token.kind == _WORD:
                 self.words[_unescape(token.text)].append(index)
         self.top = list(self._level(0, len(tokens)))
-        self.bindings: dict[str, list[tuple[int, _Span]]] = defaultdict(list)
+        self.bindings: dict[str, tuple[int, _Span]] = {}     # the first one of each name; a later one is a write
         for name, at, value in self._declared(self.top):
-            self.bindings[name].append((at, value))
+            self.bindings.setdefault(name, (at, value))
+        self.members: dict[tuple[str, str], tuple[str | _Stop, set[str]]] = {}
+        self.followed: set[str] = set()                      # the names followed for the member being looked up
         # Every use of a name asks about the scopes around it, so each scope is worked out once.
         self.is_parameter_list = cache(self._is_parameter_list)
         self.parameters = cache(self._parameters)
@@ -452,7 +454,23 @@ class _Module:
             holder = self.tokens[span.start].text
             value, seen = self._binding(holder, seen)
             self._refuse_other_uses(holder, span.start)
-            return self.member(value, name, seen)
+            # Looked up once, however often the object is spread. The answer is the same wherever none of the names
+            # behind it is in *seen*; where one is, that name would refer to itself.
+            known = self.members.get((holder, name))
+            if known is None or not known[1].isdisjoint(seen):
+                outer, self.followed = self.followed, set()
+                try:
+                    found: str | _Stop = self.member(value, name, seen)
+                except _Stop as stop:
+                    found = stop
+                known, self.followed = (found, self.followed), outer
+                if known[1].isdisjoint(seen):
+                    self.members[holder, name] = known
+            found, followed = known
+            self.followed |= followed
+            if isinstance(found, _Stop):
+                raise found.with_traceback(None)
+            return found
         raise _Stop(Unresolved.COMPUTED, f"not an object literal: {self._text(span)}")
 
     def _unwrapped(self, span: _Span) -> _Span:
@@ -526,15 +544,16 @@ class _Module:
         """The one value top-level *name* ever has, and *seen* with the name added."""
         if "\\" in name:
             raise _Stop(Unresolved.COMPUTED, f"a name is written with an escape: {name}")
-        bound = self.bindings.get(name, [])
+        self.followed.add(name)
+        bound = self.bindings.get(name)
         if name in seen:
             raise _Stop(Unresolved.COMPUTED, f"{name} refers to itself")
-        if not bound or bound[0][1] is _OPAQUE:
+        if bound is None or bound[1] is _OPAQUE:
             raise _Stop(Unresolved.COMPUTED, f"{name} is not a top-level constant with a value")
-        if any(at != bound[0][0] and self._is_written(at) and not self._is_shadowed(name, at)
+        if any(at != bound[0] and self._is_written(at) and not self._is_shadowed(name, at)
                for at in self.words[name]):
             raise _Stop(Unresolved.SEVERAL, f"{name} is assigned more than once")
-        return bound[0][1], seen | {name}
+        return bound[1], seen | {name}
 
     def _is_written(self, at: int) -> bool:
         if self._is(at - 1, ".", "?.") or self._is(at + 1, ".", "?.", "[") or self._is_key(at):
@@ -574,7 +593,7 @@ class _Module:
     def _refuse_other_uses(self, holder: str, followed: int) -> None:
         """Stop when a use of the object *holder*, other than the one at *followed*, could change it."""
         for at in self.words[holder]:
-            if at in (followed, self.bindings[holder][0][0]) or self._is_shadowed(holder, at):
+            if at in (followed, self.bindings[holder][0]) or self._is_shadowed(holder, at):
                 continue
             use = self._changing_use(at)
             if use:

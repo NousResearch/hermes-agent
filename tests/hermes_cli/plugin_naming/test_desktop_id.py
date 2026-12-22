@@ -37,6 +37,10 @@ LITERAL = {
     "spread that has no id": "const base = { name: 'x' }\nexport default { id: 'hello', ...base }",
     "id after a spread whose id refers to a missing property": (
         "const META = { v: 1 }\nexport default { id: 'a', ...{ id: META.nope }, id: 'hello' }"),
+    "id after an id that refers to a missing property": (
+        "const META = { v: 1 }\nexport default { id: META.nope, id: 'hello' }"),
+    "object that spreads one which spreads it back": (
+        "var b = { ...a }\nvar a = { ...b, id: 'hello' }\nexport default { ...a, ...b }"),
     "repeated key, the last one counts": "export default { id: 'first', id: 'hello' }",
     "an export inside comments, strings and patterns": (
         "// export default { id: 'comment' }\n/* export default { id: 'block' } */\n"
@@ -127,6 +131,11 @@ UNRESOLVED = {
     "escape outside Unicode": (r"export default { id: '\u{110000}' }", Unresolved.UNREADABLE),
     "unbalanced brackets": ("export default { id: 'hello' ", Unresolved.UNREADABLE),
     "unterminated string": ("const s = 'abc\nexport default { id: 'hello' }", Unresolved.UNREADABLE),
+    "name that is read alone and then from the object it reads": (
+        "var a = { v: 'x', id: b.id }\nvar b = { id: a.v }\nexport default { ...b, id: 'z', ...a }", Unresolved.COMPUTED),
+    "name that is read through two others and then from the object it reads": (
+        "var a = { v: 'x', id: b.id }\nvar b = { ...c }\nvar c = { id: a.v }\nexport default { ...c, ...b, id: 'z', ...a }",
+        Unresolved.COMPUTED),
     "object changed through another name": (
         "const p = { id: 'a' }\nconst q = p\nq.id = 'b'\nexport default p", Unresolved.COMPUTED),
     "object handed to a function": (
@@ -277,30 +286,52 @@ def test_a_character_spelled_as_two_escapes_is_one_character():
     assert read_desktop_id(r"export default { id: '\ud83d\ude00' }").id == "\U0001f600"
 
 
-# Texts that use the name of the exported object *n* times where an inner scope has it. *growth* is the most that twice
-# the uses may multiply the work by: a little over 2 when it is in proportion, and over 4 for a chain of arrow
-# functions, each of whose bodies holds the rest of the chain.
-SHADOWED = {
+def _around(body):
+    return f"const p = {{ id: 'hello' }}\n{body}\nexport default p"
+
+
+def _arrow_chain(n):
+    return _around("const f = p => " + "".join(f"a{i} => " for i in range(n)) + "p" + "&&p" * n)
+
+
+# Texts that ask the same thing about a name or an object *n* times. *growth* is the most that twice as many may
+# multiply the work by: a little over 2 when it is in proportion, and over 4 for a chain of arrow functions, each of
+# whose bodies holds the rest of the chain.
+REPEATED = {
     "variables of a function": (
-        lambda n: "function f() { let p;" + "".join(f"var v{i}=0;p+=v{i};" for i in range(n)) + "}", 3),
-    "function without semicolons": (lambda n: "function f(p) {\n" + "g(p)\n" * n + "}", 3),
-    "one long expression": (lambda n: "const f = p => p" + "&&p" * n, 3),
-    "chain of arrow functions": (
-        lambda n: "const f = p => " + "".join(f"a{i} => " for i in range(n)) + "p" + "&&p" * n, 5),
+        lambda n: _around("function f() { let p;" + "".join(f"var v{i}=0;p+=v{i};" for i in range(n)) + "}"), 3),
+    "function without semicolons": (lambda n: _around("function f(p) {\n" + "g(p)\n" * n + "}"), 3),
+    "one long expression": (lambda n: _around("const f = p => p" + "&&p" * n), 3),
+    "chain of arrow functions": (_arrow_chain, 5),
+    "default values of many parameters": (
+        lambda n: _around("const f = (" + ", ".join(f"a{i} = p.v" for i in range(n)) + ") => 0"), 3),
+    "default value of the last of many methods": (
+        lambda n: _around("class K { " + "".join(f"m{i}() {{}} " for i in range(n))
+                          + "m(a = p.v" + " + p.v" * n + ") {} }"), 3),
+    "constants that each spread the previous one twice": (
+        lambda n: "const o0 = {id: 'hello'}\n" + "".join(f"const o{i + 1} = {{...o{i}, ...o{i}}}\n" for i in range(n))
+        + f"export default o{n}", 3),
 }
 
 
-@pytest.mark.parametrize(("body", "growth"), SHADOWED.values(), ids=SHADOWED.keys())
-def test_the_work_does_not_multiply_with_the_uses_of_a_name(body, growth, monkeypatch):
+@pytest.mark.parametrize("uses", [20, 40])
+@pytest.mark.parametrize(("source", "growth"), REPEATED.values(), ids=REPEATED.keys())
+def test_the_work_does_not_multiply_with_the_uses_of_a_name(source, growth, uses, monkeypatch):
     checks = []
     check = desktop_id._Module._is
-    monkeypatch.setattr(desktop_id._Module, "_is", lambda *args: checks.append(1) or check(*args))
 
-    def work(uses):
+    def counted(*args):
+        checks.append(1)
+        if len(checks) > 1_000_000:
+            pytest.fail("the work has no end in sight")
+        return check(*args)
+    monkeypatch.setattr(desktop_id._Module, "_is", counted)
+
+    def work(n):
         checks.clear()
-        assert read_desktop_id("const p = { id: 'hello' }\n" + body(uses) + "\nexport default p").id == "hello"
+        assert read_desktop_id(source(n)).id == "hello"
         return len(checks)
-    assert work(80) < growth * work(40)
+    assert work(2 * uses) < growth * work(uses)
 
 
 FRAGMENTS = ("export", "default", "const", "let", "var", "function", "class", "import", "from", "as", "id", "x",

@@ -19,7 +19,7 @@ import { atom, map, type MapStore } from 'nanostores'
 
 import type { HermesApiRequest, HermesConnection } from '@/global'
 import { desktopClientIdentity, desktopClientIdentitySync } from '@/lib/client-identity'
-import { gatewayCloseLine } from '@/lib/identity-trace'
+import { errorKind, gatewayCloseLine } from '@/lib/identity-trace'
 import { isBrowserHostedDesktop } from '@/lib/platform'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { deviceDeclaration, registerDeviceDeclarer } from '@/store/user-device'
@@ -650,7 +650,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
       this.readiness.failDial(ready, error instanceof Error ? error : new Error(GATEWAY_NOT_CONNECTED_MESSAGE))
 
       if (generation === this.connectionGeneration) {
-        const detail = error instanceof Error ? `: ${error.message}` : ''
+        const detail = error instanceof Error ? `: ${errorKind(error)}` : ''
         this.invalidate('Hermes gateway protocol negotiation failed', `protocol negotiation failed${detail}`)
       }
 

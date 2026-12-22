@@ -35,16 +35,16 @@ export function traceIdentityChange(channel: string, key: string, value: string)
 // One desktop.log line per socket field: no control character may forge a second line.
 const escapeControl = (text: string): string =>
   // oxlint-disable-next-line no-control-regex -- matching control characters is the point
-  text.replace(/[\u0000-\u001f\u007f\u2028\u2029]/g, c => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`)
+  text.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, c => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`)
 
-/** A registry id is opaque, but a legacy id can be the connection's URL (credentials and all):
- *  such an id logs as its host plus a short hash, never userinfo, path or query. */
+/** Connection ids are never logged raw (a legacy id can be a URL or a token-shaped string):
+ *  `local`, else `<url host>#<hash>` or `#<hash>`. */
 export function safeConnectionId(id: null | string | undefined): string {
   if (!id) {
     return '-'
   }
 
-  if (/^[\w.-]{1,64}$/.test(id)) {
+  if (id === 'local') {
     return id
   }
 
@@ -64,6 +64,13 @@ export function safeConnectionId(id: null | string | undefined): string {
   }
 
   return escapeControl(host ? `${host}#${digest}` : `#${digest}`)
+}
+
+/** A close reason names an error by its class or code only: messages can carry URLs or tokens. */
+export const errorKind = (error: unknown): string => {
+  const raw = error instanceof Error ? String((error as { code?: unknown }).code ?? error.name) : typeof error
+
+  return /^[\w.-]{1,40}$/.test(raw) ? raw : 'Error'
 }
 
 export interface GatewayCloseFields {

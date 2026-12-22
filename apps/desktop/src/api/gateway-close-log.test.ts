@@ -69,13 +69,30 @@ test('a close with a reason writes one safe desktop.log line naming the reason, 
   )
   expect(lines[0]).toContain('reason="disposeSecondary: one-off request session.usage finished\\nforged line"')
   expect(lines[0]).not.toMatch(/alice|hunter2|sekrit|[\n\r]/)
+
+  // A token-shaped id that is not a URL never shows either.
+  const token = desktopWithLog('sk-1234567890abcdefgh')
+  await token.gateway.connect('ws://127.0.0.1:9/api/ws?token=x')
+  token.gateway.close('manual reconnect')
+  expect(token.lines[0]).toMatch(/ conn=#[0-9a-f]{8} /)
+  expect(token.lines[0]).not.toContain('sk-1234567890abcdefgh')
 })
 
-test('a handshake the server refused is not logged as a renderer close', async () => {
+test('a refused handshake is not logged as a renderer close, and a throwing log bridge never blocks a close', async () => {
   const { gateway, lines } = desktopWithLog('box-1')
   FakeSocket.refuse = true
 
   await expect(gateway.connect('ws://127.0.0.1:9/api/ws?token=x')).rejects.toThrow()
 
   expect(lines).toEqual([])
+
+  // A log bridge that throws never keeps the socket open.
+  FakeSocket.refuse = false
+  vi.stubGlobal('window', { hermesDesktop: { logLine: () => { throw new Error('bridge gone') } }, location: { search: '' } })
+
+  await gateway.connect('ws://127.0.0.1:9/api/ws?token=x')
+  const socket = (gateway as unknown as { socket: FakeSocket | null }).socket
+  gateway.close('manual reconnect')
+
+  expect(socket?.readyState).toBe(FakeSocket.CLOSED)
 })

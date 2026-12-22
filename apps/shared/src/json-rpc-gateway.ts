@@ -283,6 +283,15 @@ export class JsonRpcGatewayClient {
    */
   protected onClientClose(_reason: string): void {}
 
+  /** A diagnostic hook never aborts the close it reports. */
+  private reportClientClose(reason: string): void {
+    try {
+      this.onClientClose(reason)
+    } catch {
+      // ignore
+    }
+  }
+
   /** Synchronously known client identity included in `client.hello.capabilities`; none by default. */
   protected clientIdentitySync(): CanonicalClientIdentity | null {
     const identity = this.clientIdentity()
@@ -568,7 +577,7 @@ export class JsonRpcGatewayClient {
           // Drop the half-open socket so the next connect() starts clean
           // instead of short-circuiting on a zombie 'connecting' state.
           if (this.socket === socket) {
-            this.onClientClose(`handshake timeout: no open within ${this.options.connectTimeoutMs} ms`)
+            this.reportClientClose(`handshake timeout: no open within ${this.options.connectTimeoutMs} ms`)
 
             try {
               socket.close()
@@ -620,7 +629,7 @@ export class JsonRpcGatewayClient {
     // A socket the peer already refused or closed (a 403 handshake fires `error` with the socket
     // CLOSED) is only dropped here: this client did not close it.
     if (socket.readyState === WebSocket.CONNECTING || socket.readyState === WebSocket.OPEN) {
-      this.onClientClose(reason)
+      this.reportClientClose(reason)
     }
 
     // Drop the generation BEFORE closing: a synchronous `close` event from

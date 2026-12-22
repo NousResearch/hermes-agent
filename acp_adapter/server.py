@@ -916,7 +916,8 @@ class HermesACPAgent(SlashCommandsMixin, acp.Agent):
                 )
             except Exception as e:
                 logger.exception("Agent error in session %s", session_id)
-                return {"final_response": f"Error: {e}", "messages": state.history}
+                # Mark the turn failed so _finish_turn emits the error and returns refusal.
+                return {"final_response": f"Error: {e}", "messages": state.history, "failed": True}
 
     async def prompt(self, prompt: list[PromptBlock], session_id: str, **kwargs: Any) -> PromptResponse:
         """Run Hermes on the user's prompt and stream events back to the editor."""
@@ -984,14 +985,16 @@ class HermesACPAgent(SlashCommandsMixin, acp.Agent):
             # Fresh context copy: concurrent sessions on the shared executor must not share ContextVars.
             ctx = contextvars.copy_context()
             result = await loop.run_in_executor(_executor, ctx.run, _run_agent)
-        except Exception:
+        except Exception as e:
             logger.exception("Executor error for session %s", session_id)
-            with state.runtime_lock:
-                state.current_prompt_text = ""
-                run_deferred = state.release(clear_running=True)
-            if run_deferred:
-                await self._run_memory_shutdown(state, session_id, loop)
-            return PromptResponse(stop_reason="end_turn")
+            # Finish the turn as failed (refusal, or cancelled if the user stopped it) instead of
+            # reporting end_turn; _finish_turn also releases the session (running any deferred
+            # memory shutdown) and drains queued prompts.
+            return await self._finish_turn(
+                state, session_id, conn,
+                {"final_response": f"Error: {e}", "messages": state.history, "failed": True},
+                pre_turn_hermes_id, cbs.streamed,
+            )
 
         return await self._finish_turn(state, session_id, conn, result, pre_turn_hermes_id, cbs.streamed)
 
@@ -1104,6 +1107,7 @@ class HermesACPAgent(SlashCommandsMixin, acp.Agent):
                     logger.debug("Could not emit ACP provenance update after rotation for %s", session_id, exc_info=True)
 
             final_response = result.get("final_response") or ""  # None on an interrupted turn
+            failed = bool(result.get("failed"))
             cancelled = bool(state.cancel_event and state.cancel_event.is_set())
             # The local "waiting for model" interrupt status is metadata, not prose; stop_reason carries it.
             from agent.conversation_loop import INTERRUPT_WAITING_FOR_MODEL_PREFIX
@@ -1111,7 +1115,10 @@ class HermesACPAgent(SlashCommandsMixin, acp.Agent):
             interrupted = bool(result.get("interrupted")) or cancelled
             suppress = interrupted and final_response.startswith(INTERRUPT_WAITING_FOR_MODEL_PREFIX)
             # Send the final text unless already streamed — or if a plugin hook transformed it after.
-            if final_response and conn and not suppress and (not streamed_message or result.get("response_transformed")):
+            # A failed turn must still emit its terminal diagnostic even after a partial stream.
+            if final_response and conn and not suppress and (
+                failed or not streamed_message or result.get("response_transformed")
+            ):
                 update = acp.update_agent_message_text(final_response)
                 if state.message_ids is not None:
                     # A plugin-rewritten reply replaces the streamed bubble (same id); an
@@ -1153,7 +1160,8 @@ class HermesACPAgent(SlashCommandsMixin, acp.Agent):
                 cached_read_tokens=result.get("cache_read_tokens"),
             )
         await self._send_usage_update(state)
-        return PromptResponse(stop_reason="cancelled" if cancelled else "end_turn", usage=usage)
+        stop_reason = "cancelled" if cancelled else "refusal" if failed else "end_turn"
+        return PromptResponse(stop_reason=stop_reason, usage=usage)
 
     async def _drain_queued_prompts(self, state: SessionState, session_id: str, conn: Any) -> None:
         """Run queued prompts while the session is idle. Reached from ``_finish_turn`` and

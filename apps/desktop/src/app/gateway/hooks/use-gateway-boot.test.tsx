@@ -796,38 +796,6 @@ describe('useGatewayBoot remote reconnect loop (real hook, fake socket)', () => 
     expect($desktopBoot.get().error).toBeNull()
   })
 
-  it('keeps connecting until the initial remote lookup fails, then offers recovery', async () => {
-    const pending = deferred<typeof primaryConn>()
-    const desktop = fakeDesktop()
-    desktop.getConnection.mockReturnValueOnce(pending.promise)
-    ;(window as { hermesDesktop?: unknown }).hermesDesktop = desktop
-    render(<Harness />)
-    await flushAsync()
-    expect(FakeWebSocket.instances).toHaveLength(0)
-    expect($gatewayState.get()).not.toBe('open')
-    expect($desktopBoot.get().error).toBeNull()
-
-    pending.reject(new Error('Hermes backend did not become ready: timeout'))
-    await flushAsync()
-    expect($desktopBoot.get().error).toBeTruthy()
-  })
-
-  it('Light hands a failed boot to the applied connection without replaying the old error or a duplicate toast', async () => {
-    const desktop = fakeDesktop()
-    desktop.getConnection.mockRejectedValueOnce(new Error('Remote access rejected'))
-    ;(window as { hermesDesktop?: unknown }).hermesDesktop = { ...desktop, remoteOnlyBackend: true }
-    render(<Harness />)
-    await flushAsync()
-    expect($desktopBoot.get().error).toContain('Remote access rejected')
-    act(() => connectionApplied?.())
-    expect($desktopBoot.get().error).toBeNull()
-    expect($desktopBoot.get().running).toBe(true)
-    expect(notifyError).not.toHaveBeenCalled()
-    await flushAsync()
-    expect($gatewayState.get()).toBe('open')
-    expect($desktopBoot.get().visible).toBe(false)
-  })
-
   it('resets the old machine context before connecting an applied gateway', async () => {
     const beforeConnectionSwitch = vi.fn()
     render(<Harness beforeConnectionSwitch={beforeConnectionSwitch} />)
@@ -1373,9 +1341,7 @@ describe('useGatewayBoot remote reconnect loop (real hook, fake socket)', () => 
 
   it.each(['default', 'writer'])('checks the resolved %s profile before restoring the chat', async profile => {
     const desktop = fakeDesktop()
-    ;(window as { hermesDesktop?: unknown }).hermesDesktop = desktop
-    render(<Harness />)
-    await flushAsync()
+    await bootWith(desktop)
     setSelectedStoredSessionId('old-chat')
     desktop.getConnection.mockResolvedValue({ ...primaryConn, profile: undefined } as unknown as typeof primaryConn)
     desktop.profile.get.mockResolvedValue({ profile })

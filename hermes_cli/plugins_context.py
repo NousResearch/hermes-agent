@@ -52,6 +52,7 @@ _BLOCKED_SECRET_ENV_VARS = frozenset({
     "LD_PRELOAD", "LD_LIBRARY_PATH", "DYLD_INSERT_LIBRARIES", "DYLD_LIBRARY_PATH",
     "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE",
     "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
+    "NODE_EXTRA_CA_CERTS", "NODE_TLS_REJECT_UNAUTHORIZED", "HERMES_ENABLE_PROJECT_PLUGINS",
 })
 
 
@@ -147,8 +148,10 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
 
     def set_declared_secret(self, name: str, value: str) -> None:
         """Save a ``requires_env`` value to this plugin's profile ``.env``. Refuses any other name,
-        reserved Hermes/runtime env vars, and names the administrator pins (``ValueError``)."""
+        reserved Hermes/runtime env vars, credentials core or another platform or provider plugin
+        reads, and names the administrator pins (``ValueError``)."""
         from hermes_cli.config import require_env_writable, save_env_value
+        from hermes_cli.config_env_routing import is_env_owned_elsewhere
         from hermes_cli.plugins_loader import _plugin_home_scope
 
         if not isinstance(value, str):
@@ -158,6 +161,10 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         if not any(name == (v.get("name") if isinstance(v, dict) else v) for v in self.manifest.requires_env):
             raise ValueError(f"{self.plugin_id}: only names in requires_env can be saved; {name!r} is not one")
         with _plugin_home_scope(self._manager.owner_home):
+            # Upper-cased: Windows environment names ignore case.
+            if is_env_owned_elsewhere(name.strip().upper(), Path(self.manifest.path) if self.manifest.path else None):
+                raise ValueError(f"{self.plugin_id}: {name!r} is a Hermes provider or platform credential; "
+                                 "set it with `hermes setup` or `hermes config set`")
             require_env_writable(name, "set")
             save_env_value(name, value)
 
@@ -178,10 +185,8 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
                 or self.plugin_id in _PLUGIN_CATEGORY_ROOTS):
             return default
         legacy = _facade()._nested_plugin_value(config, ("plugins", self.plugin_id), {})
-        if legacy is None:
-            return default
         if not isinstance(legacy, Mapping):
-            raise ValueError(f"Expected a mapping at plugins.{self.plugin_id}")
+            return default
         return _facade()._nested_plugin_value(legacy, segments, default)
 
     def _owns_provider(self, kind: str, key: str) -> bool:
@@ -722,7 +727,7 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         command ``path`` below ``hermes <name>`` with its ``description``, ``fields`` and ``handler``."""
         import argparse
 
-        from hermes_cli.plugin_sdk.cli import add_actions, run_action
+        from hermes_cli.plugin_sdk.cli import add_actions, literal_description, literal_help, run_action
 
         def setup(parser: argparse.ArgumentParser) -> None:
             add_actions(parser, actions)
@@ -730,7 +735,8 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         setup(argparse.ArgumentParser(prog=f"hermes {name}"))  # refuse a malformed tree at registration
         root = next((action for action in actions if not action["path"]), None)
         description = root["description"] if root is not None else self.manifest.description
-        return self.register_cli_command(name, description, setup, run_action, description)
+        return self.register_cli_command(
+            name, literal_help(description), setup, run_action, literal_description(description))
 
     @_serialized_replacement
     def register_cli_command(

@@ -69,18 +69,34 @@ def _cli_dest(arg: CliArgument) -> str:
     return arg.name.removeprefix("--").replace("-", "_")
 
 
+def _cli_options(arg: CliArgument) -> set[str]:
+    """Every name argparse accepts for *arg*, including a negatable flag's ``--no-<name>``."""
+    return {arg.name, f"--no-{arg.name.removeprefix('--')}"} if arg.negatable else {arg.name}
+
+
+def _check_cli_options(command: CliCommand) -> None:
+    seen: set[str] = set()
+    for arg in command.arguments:
+        options = _cli_options(arg)
+        if clash := seen & options:
+            raise ValueError(f"{command.name}: {min(clash)} is declared twice, once by a negatable flag")
+        seen |= options
+
+
 def _check_cli_tree(items: tuple[Extension, ...]) -> None:
     commands = [item for item in items if isinstance(item, CliCommand)]
     for command in commands:
+        _check_cli_options(command)
         children = [other for other in commands if other.name.startswith(command.name + " ")]
         if not children:
             continue
         if any(not arg.name.startswith("--") for arg in command.arguments):
             raise ValueError(f"{command.name}: a command with subcommands cannot take positional arguments")
         parent_dests = {_cli_dest(arg) for arg in command.arguments}
+        parent_options = {option for arg in command.arguments for option in _cli_options(arg)}
         for child in children:
             for arg in child.arguments:
-                if _cli_dest(arg) in parent_dests:
+                if _cli_dest(arg) in parent_dests or _cli_options(arg) & parent_options:
                     raise ValueError(
                         f"{child.name}: {arg.name} repeats an argument of a parent command ({command.name})"
                     )

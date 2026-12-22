@@ -20,6 +20,16 @@ _POLL_SECS = 0.25
 CliOutcome = tuple[str, int] | None
 
 
+def literal_help(text: str) -> str:
+    """*text* for an argparse ``help``, which argparse always %-formats."""
+    return text.replace("%", "%%")
+
+
+def literal_description(text: str) -> str:
+    """*text* for an argparse ``description``, which argparse %-formats only when it names ``%(prog)``."""
+    return literal_help(text) if "%(prog)" in text else text
+
+
 def add_actions(parser: argparse.ArgumentParser, actions: Sequence[Mapping[str, Any]]) -> None:
     """Build every declared ``path`` below ``hermes <name>``; the empty path is the command itself."""
     by_path = {tuple(action["path"]): action for action in actions}
@@ -49,12 +59,13 @@ def _add_level(parser: argparse.ArgumentParser, by_path: Mapping[tuple[str, ...]
     for word in children:
         child = by_path.get((*path, word))
         description = child["description"] if child is not None else ""
-        _add_level(commands.add_parser(word, help=description, description=description),
+        _add_level(commands.add_parser(word, help=literal_help(description),
+                                       description=literal_description(description)),
                    by_path, (*path, word), tuple(destinations))
 
 
 def _add_field(parser: argparse.ArgumentParser, field: Mapping[str, Any]) -> str:
-    options: dict[str, Any] = {"help": field["help"]}
+    options: dict[str, Any] = {"help": literal_help(field["help"])}
     if field["flag"]:
         options["action"] = argparse.BooleanOptionalAction if field["negatable"] else "store_true"
     else:

@@ -25,6 +25,8 @@ from types import (
 from typing import (
     Annotated,
     Any,
+    ForwardRef,
+    Literal,
     NewType,
     Union,
     get_args,
@@ -173,17 +175,56 @@ def _structured_field_annotations(kind: type[Any]) -> tuple[object, ...]:
     return tuple(hints.values())
 
 
+def _module_globals(owner: object, default: Mapping[str, object] | None) -> Mapping[str, object] | None:
+    """Globals of the module declaring *owner*, where its string-spelled annotations resolve."""
+    module = sys.modules.get(str(getattr(owner, "__module__", "")))
+    return default if module is None else vars(module)
+
+
+def _resolve_spelling(
+    spelling: str | ForwardRef,
+    globalns: Mapping[str, object] | None,
+    localns: Mapping[str, object] | None,
+) -> object:
+    """Evaluate a string-spelled annotation, or return None when its names are unavailable."""
+    target = SimpleNamespace(__annotations__={"value": spelling})
+    for scope in (None, localns):
+        try:
+            return get_type_hints(
+                target, dict(globalns or {}), None if scope is None else dict(scope), include_extras=True
+            )["value"]
+        except NameError:
+            continue
+        except (TypeError, SyntaxError, AttributeError):
+            return None
+    return None
+
+
 def _contains_bytes(
-    annotation: object, seen: set[int] | frozenset[int] = frozenset()
+    annotation: object,
+    seen: frozenset[object] = frozenset(),
+    globalns: Mapping[str, object] | None = None,
+    localns: Mapping[str, object] | None = None,
 ) -> bool:
+    """Whether *annotation* reaches a binary type. The namespaces resolve string-spelled aliases."""
     unwrapped = _unwrap_annotation(annotation)
     if isinstance(unwrapped, (bytes, bytearray, memoryview)):
         return True
+    if isinstance(unwrapped, (str, ForwardRef)):
+        spelling = unwrapped if isinstance(unwrapped, str) else unwrapped.__forward_arg__
+        key = (spelling, id(globalns))
+        if key in seen:
+            return False
+        return _contains_bytes(
+            _resolve_spelling(unwrapped, globalns, localns), seen | {key}, globalns, localns
+        )
     if not isinstance(unwrapped, type) and (alias_value := getattr(unwrapped, "__value__", None)) is not None:
         alias_id = id(unwrapped)
         if alias_id in seen:
             return False
-        return _contains_bytes(alias_value, seen | {alias_id})
+        return _contains_bytes(
+            alias_value, seen | {alias_id}, _module_globals(unwrapped, globalns), localns
+        )
     if isinstance(unwrapped, type):
         if issubclass(unwrapped, (bytes, bytearray, memoryview)):
             return True
@@ -196,15 +237,18 @@ def _contains_bytes(
             if type_id in seen:
                 return False
             next_seen = seen | {type_id}
+            type_globals = _module_globals(unwrapped, globalns)
             return any(
-                _contains_bytes(field_ann, next_seen)
+                _contains_bytes(field_ann, next_seen, type_globals, localns)
                 for field_ann in _structured_field_annotations(unwrapped)
             )
     origin = get_origin(unwrapped)
-    if origin is not None and _contains_bytes(origin, seen):
+    if origin is Literal:  # its strings are values, not spelled types
+        return any(isinstance(arg, bytes) for arg in get_args(unwrapped))
+    if origin is not None and _contains_bytes(origin, seen, globalns, localns):
         return True
     return any(
-        arg is not Ellipsis and _contains_bytes(arg, seen)
+        arg is not Ellipsis and _contains_bytes(arg, seen, globalns, localns)
         for arg in get_args(unwrapped)
     )
 
@@ -227,6 +271,31 @@ def _normalize_json_input(value: object, depth: int = 0) -> object:
     if isinstance(value, (list, tuple)):
         return [_normalize_json_input(item, depth + 1) for item in value]
     return value
+
+
+def _narrow_whole_floats(arguments: object, refused: ValidationError) -> bool:
+    """Turn each whole float refused by an integer input into an int, in place.
+
+    JSON Schema counts ``2.0`` as an integer. Only refused values change, so a float input keeps
+    its float. Returns whether anything changed.
+    """
+    changed = False
+    for error in refused.errors(include_url=False, include_context=False):
+        value = error["input"]
+        if error["type"] != "int_type" or type(value) is not float or not value.is_integer():
+            continue
+        holder: Any = None
+        slot: Any = None
+        node: Any = arguments
+        for step in error["loc"]:  # steps that name a union branch select nothing in the input
+            if (isinstance(node, dict) and step in node) or (
+                isinstance(node, list) and isinstance(step, int) and step < len(node)
+            ):
+                holder, slot, node = node, step, node[step]
+        if holder is not None and type(node) is float and node == value:
+            holder[slot] = int(node)
+            changed = True
+    return changed
 
 
 def parameters(fn: Callable[..., object]) -> tuple[str, list[Parameter]]:
@@ -260,7 +329,9 @@ def parameters(fn: Callable[..., object]) -> tuple[str, list[Parameter]]:
     ]
 
 
-def _validate_fields(name: str, params: type[ToolParams]) -> None:
+def _validate_fields(
+    name: str, params: type[ToolParams], globalns: Mapping[str, object] | None, localns: Mapping[str, object]
+) -> None:
     names = set()
     for key, field in params.model_fields.items():
         alias = field.validation_alias or key
@@ -270,7 +341,7 @@ def _validate_fields(name: str, params: type[ToolParams]) -> None:
             raise TypeError(f"{name}: ctx is reserved for the first ToolCall parameter")
         names.add(alias)
         annotation = field.rebuild_annotation()
-        if _contains_bytes(annotation):
+        if _contains_bytes(annotation, frozenset(), globalns, localns):
             raise TypeError(
                 f"{name}: {key} cannot use bytes; pass a base64-encoded str instead"
             )
@@ -327,29 +398,34 @@ class Tool:
             raise ArgumentError(self.name, (f"arguments: {exc}",)) from exc
         if isinstance(normalized, dict) and "ctx" in normalized:
             raise ArgumentError(self.name, ("ctx: supplied by Hermes",))
-        try:
-            encoded = json.dumps(normalized, allow_nan=False)
-        except (TypeError, ValueError, OverflowError) as exc:
-            raise ArgumentError(self.name, (f"arguments: {exc}",)) from exc
-        try:
-            return self.params.model_validate_json(encoded)
-        except ValidationError as exc:
-            hints = {
-                _field_key(name, field): field.description
-                for name, field in self.params.model_fields.items()
-                if field.description
-            }
-            problems = []
-            for error in exc.errors(include_url=False)[:8]:
-                path = ".".join(map(str, error["loc"])) or "arguments"
-                hint = hints.get(str(error["loc"][0])) if error["loc"] else None
-                text = f"{path}: {error['msg'].removeprefix('Value error, ')}"
-                if hint:
-                    text += f" ({hint})"
-                if error["type"] != "missing":
-                    text += f"; got {_received(error['input'])}"
-                problems.append(text)
-            raise ArgumentError(self.name, tuple(problems)) from exc
+        while True:
+            try:
+                encoded = json.dumps(normalized, allow_nan=False)
+            except (TypeError, ValueError, OverflowError) as exc:
+                raise ArgumentError(self.name, (f"arguments: {exc}",)) from exc
+            try:
+                return self.params.model_validate_json(encoded)
+            except ValidationError as exc:
+                if not _narrow_whole_floats(normalized, exc):
+                    raise ArgumentError(self.name, self._problems(exc)) from exc
+
+    def _problems(self, refused: ValidationError) -> tuple[str, ...]:
+        hints = {
+            _field_key(name, field): field.description
+            for name, field in self.params.model_fields.items()
+            if field.description
+        }
+        problems = []
+        for error in refused.errors(include_url=False)[:8]:
+            path = ".".join(map(str, error["loc"])) or "arguments"
+            hint = hints.get(str(error["loc"][0])) if error["loc"] else None
+            text = f"{path}: {error['msg'].removeprefix('Value error, ')}"
+            if hint:
+                text += f" ({hint})"
+            if error["type"] != "missing":
+                text += f"; got {_received(error['input'])}"
+            problems.append(text)
+        return tuple(problems)
 
     def validate(self, arguments: Mapping[str, object]) -> None:
         self.parse(arguments)
@@ -369,6 +445,9 @@ def declare_tool(
     *, summary: str = "",
 ) -> Tool:
     name, fields = parameters(fn)
+    function = fn.__func__ if isinstance(fn, MethodType) else fn
+    assert isinstance(function, FunctionType)  # parameters() refused anything else
+    localns = _caller_locals(function)
     context = bool(fields and fields[0].annotation is ToolCall)
     if context and fields.pop(0).kind not in (
         Parameter.POSITIONAL_ONLY,
@@ -401,7 +480,7 @@ def declare_tool(
             grouped = field.name
             params = kind
             break
-        if _contains_bytes(kind):
+        if _contains_bytes(kind, frozenset(), function.__globals__, localns):
             raise TypeError(
                 f"{name}: {field.name} cannot use bytes; pass a base64-encoded str instead"
             )
@@ -412,10 +491,8 @@ def declare_tool(
     else:
         params = create_model(name, __base__=ToolParams, **inputs)
     if not params.__pydantic_complete__:
-        function = fn.__func__ if isinstance(fn, MethodType) else fn
-        if isinstance(function, FunctionType):
-            params.model_rebuild(_types_namespace=_caller_locals(function))
-    _validate_fields(name, params)
+        params.model_rebuild(_types_namespace=localns)
+    _validate_fields(name, params, _module_globals(params, None) if grouped else function.__globals__, localns)
     return Tool(
         name,
         getdoc(fn) or name,

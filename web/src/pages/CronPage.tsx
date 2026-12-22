@@ -500,7 +500,7 @@ function CronExecutionTarget({ job, profile }: { job: CronJob; profile: string }
     const { id, name } = job.workflow_target;
     return (
       <Link className="text-xs text-primary underline underline-offset-2"
-        to={"/workflows?" + new URLSearchParams({ workflow: id, profile })}>
+        to={"/workflows?" + new URLSearchParams({ workflow: id, profile }).toString()}>
         Workflow · {name}
       </Link>
     );

@@ -3,15 +3,14 @@ import {
   host,
   PALETTE_AREA,
   type PaletteContribution,
-  ROUTES_AREA,
   type RouteContribution,
+  ROUTES_AREA,
   SIDEBAR_NAV_AREA,
   type SidebarNavContribution,
-  useValue
+  useValue,
+  WorkflowPage
 } from '@hermes/plugin-sdk'
-
-import { WorkflowPage } from './page'
-import '@hermes/shared/workflows/workflows.css'
+import { Suspense } from 'react'
 
 const path = '/workflows'
 
@@ -19,7 +18,11 @@ const path = '/workflows'
 function ScopedPage() {
   const profile = useValue(host.state.profile) || 'default'
   const connection = useValue(host.state.connectionId) || 'local'
-  return <WorkflowPage key={JSON.stringify([connection, profile])} profile={profile} connection={connection} />
+  return (
+    <Suspense fallback={null}>
+      <WorkflowPage connection={connection} key={JSON.stringify([connection, profile])} profile={profile} />
+    </Suspense>
+  )
 }
 
 const plugin: HermesPlugin = {

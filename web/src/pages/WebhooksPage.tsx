@@ -599,7 +599,7 @@ export default function WebhooksPage() {
                   {sub.workflow ? (
                     isDashboardWorkflowsEnabled() ? (
                       <Link className="text-xs text-primary underline underline-offset-2"
-                        to={"/workflows?" + new URLSearchParams({ workflow: sub.workflow, profile: sub.profile ?? "default" })}>
+                        to={"/workflows?" + new URLSearchParams({ workflow: sub.workflow, profile: sub.profile ?? "default" }).toString()}>
                         Workflow · {sub.workflow}
                       </Link>
                     ) : <Badge tone="secondary">Workflow · {sub.workflow}</Badge>

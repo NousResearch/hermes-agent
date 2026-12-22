@@ -141,7 +141,6 @@ import { type NewSessionSplitHandler, startNewSessionDrag } from '../new-session
 
 import { SidebarSectionAddButton } from './chrome'
 import { SidebarConversationSections, summarizeMessagingSections } from './conversation-sections'
-import { isWorkflowSession, recentsSpace } from './workflow-sessions'
 import { SidebarFilterMenu } from './filter-menu'
 import { useGatewaySessionGroups } from './gateway-group-model'
 import { SidebarLoadMoreRow } from './load-more-row'
@@ -187,6 +186,7 @@ import { CONTEXT_SPLIT_KIT, SplitSubmenu } from './split-submenu'
 import { useEnteredProjectSessions } from './use-entered-project-sessions'
 import { useServerSessionSearch } from './use-server-session-search'
 import { mergeWithProjectShelf, useClassicMessagingFilter } from './use-sidebar-messaging'
+import { isWorkflowSession, recentsSpace } from './workflow-sessions'
 
 export { searchResultToSession, stripFtsMarkers } from './search-result-to-session'
 
@@ -1838,15 +1838,20 @@ export function ChatSidebar({
               />
             )}
 
-            <SidebarConversationSections activeSessionId={activeSidebarSessionId}
+            <SidebarConversationSections
               actions={{ onArchiveSession, onDeleteSession, onResumeSession, onTogglePin: pinSession, onToggleUnread: toggleUnread }}
-              workflows={workflowChats} workflowsLabel={s.workflows} visible={!trimmedQuery} showAllProfiles={showAllProfiles}
+              activeSessionId={activeSidebarSessionId}
               cron={{ jobs: !worktreeGroupingActive && showsAdvancedChrome ? cronJobs : [], label: s.cronJobs,
                 onManageJob: onManageCronJob, onTriggerJob: onTriggerCronJob }}
               messaging={{ groups: worktreeGroupingActive ? [] : messagingGroups, visibleRows: messagingVisible,
                 pending: messagingLoadMorePending, openIds: messagingOpenIds, contentClassName: GROUP_BODY,
                 initialRows: NON_SESSION_INITIAL_ROWS, loadStep: NON_SESSION_LOAD_STEP, toggle: toggleSidebarMessagingOpen,
-                reveal: revealMoreMessaging, owners: ownerGrouped ? { registry: connectionsRegistry, colors: profileColors } : undefined }} />
+                reveal: revealMoreMessaging, owners: ownerGrouped ? { registry: connectionsRegistry, colors: profileColors } : undefined }}
+              showAllProfiles={showAllProfiles}
+              visible={!trimmedQuery}
+              workflows={workflowChats}
+              workflowsLabel={s.workflows}
+            />
 
           </div>
         )}

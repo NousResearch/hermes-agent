@@ -1,3 +1,4 @@
+import { isRedoShortcut, isUndoShortcut } from '@hermes/shared/undo-shortcuts'
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it } from 'vitest'
 
@@ -10,7 +11,6 @@ import {
   RICH_INPUT_SLOT
 } from './rich-editor'
 import { createComposerUndoHistory } from './undo-history'
-import { isRedoShortcut, isUndoShortcut } from '@hermes/shared/undo-shortcuts'
 
 const key = (over: Partial<KeyboardEvent> = {}) =>
   ({ altKey: false, ctrlKey: false, key: 'z', metaKey: false, shiftKey: false, ...over }) as KeyboardEvent

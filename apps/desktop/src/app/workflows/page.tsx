@@ -1,6 +1,8 @@
+import '@hermes/shared/workflows/workflows.css'
+
 import { host } from '@hermes/plugin-sdk'
+import { type WorkflowHost, WorkflowHostProvider } from '@hermes/shared/workflows/host'
 import { WorkflowPage as Editor } from '@hermes/shared/workflows/page'
-import { WorkflowHostProvider, type WorkflowHost } from '@hermes/shared/workflows/host'
 
 import { hermesApi, profileScoped } from '@/api/client'
 import { ComboboxInput } from '@/app/settings/combobox-input'
@@ -28,9 +30,9 @@ const WorkflowSelect: WorkflowHost['Select'] = ({
   className
 }) => (
   <Select
-    value={value || (options.some(option => option.value === '') ? emptyOption : '')}
     disabled={disabled}
     onValueChange={next => change(next === emptyOption ? '' : next)}
+    value={value || (options.some(option => option.value === '') ? emptyOption : '')}
   >
     <SelectTrigger aria-label={label} className={`workflows-select ${className ?? ''}`}>
       <SelectValue placeholder={placeholder} />
@@ -69,7 +71,9 @@ export function WorkflowPage({ connection, profile }: { connection: string; prof
         request: workflowRequest(connection, profile),
         api: (path, target) => {
           const route = new URL(path, 'http://localhost')
-          if (route.pathname !== '/api/profiles') route.searchParams.set('profile', target)
+          if (route.pathname !== '/api/profiles') {
+            route.searchParams.set('profile', target)
+          }
           return hermesApi({ ...profileScoped(target), connectionId: connection, path: route.pathname + route.search })
         },
         notify: message => notify({ kind: 'success', message }),

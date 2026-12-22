@@ -1,5 +1,6 @@
 import { syntaxTree } from '@codemirror/language'
 import { EditorView } from '@codemirror/view'
+import { WorkflowPage as SdkWorkflowPage } from '@hermes/plugin-sdk'
 import type { Run, Workflow } from '@hermes/shared/workflows/model'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
@@ -65,11 +66,11 @@ it('tests an unsaved graph through the selected approval, then saves it', async 
   })
   const view = render(
     <QueryClientProvider client={query}>
-      <WorkflowPage connection="local" profile="career" />
+      <SdkWorkflowPage connection="local" profile="career" />
     </QueryClientProvider>
   )
   try {
-    fireEvent.click(screen.getByRole('button', { name: 'New workflow' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'New workflow' }))
     fireEvent.change(screen.getByLabelText('Workflow name'), { target: { value: 'Daily intake' } })
     fireEvent.click(screen.getByRole('button', { name: 'Add Approval step' }))
     fireEvent.change(screen.getByLabelText('Approval question'), { target: { value: 'Continue intake?' } })

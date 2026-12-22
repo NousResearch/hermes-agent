@@ -227,7 +227,10 @@ listener keeps working.
   - Each stored result carries `next_cursor`: an opaque string when more rows may follow, `null` when
     the listing is exhausted. A last page may be empty. Send it back as `cursor` to read the next
     page. The live scope is not paged: its result carries no `next_cursor`.
-  - A cursor is valid only with the `workspace`, `query` and `include_hidden` of the call that
+  - `include_cron` (boolean, stored scope only): `false` lists no cron run, and none counts toward
+    `limit`, so a page holds `limit` other conversations however many cron runs are newer. Omitted
+    is `true`. Any other type, or the key with the live scope or with `title`, answers `invalid_params`.
+  - A cursor is valid only with the `workspace`, `query`, `include_hidden` and `include_cron` of the call that
     returned it; `limit` and `picker` may change between pages. Any other cursor, a cursor this
     method did not issue, or `query` / `cursor` with the live scope or with `title` answers
     `invalid_params`.

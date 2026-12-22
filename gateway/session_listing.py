@@ -20,7 +20,10 @@ _BATCH = 200
 
 
 def check_page_params(params):
-    """``query`` and ``cursor`` filter and page the stored listing only; anything else is ``invalid_params``."""
+    """``query`` and ``cursor`` filter and page the stored listing only; anything else is ``invalid_params``.
+    So is ``include_cron``, a boolean when given (omitted lists cron runs, as before the key)."""
+    if 'include_cron' in params and (type(params['include_cron']) is not bool or params.get('scope') != 'stored'):
+        raise AuthorityRefusal('invalid_params', field='include_cron')
     query, cursor = params.get('query'), params.get('cursor')
     if query is None and cursor is None:
         return
@@ -64,6 +67,11 @@ def _excluded_sources():
     return (*INTERNAL_LISTING_SOURCES, 'api_server')
 
 
+def _cron_source(source):
+    """A cron run's label however a writer cased or padded it: the storage exclusion matches only the exact one."""
+    return isinstance(source, str) and source.strip().lower() == 'cron'
+
+
 def _picker_row(row_id, row, tip, sid):
     return {'id': row_id, 'session_id': sid, 'resolved_id': sid, 'title': row.title or '',
             'source': tip.source, 'started_at': row.started_at,
@@ -101,7 +109,7 @@ def legacy_readable(authority, actor, sid):
 
 
 def stored_picker_sessions(authority, actor, *, limit, include_hidden=False, workspace=None, picker=False,
-                           query=None, cursor=None):
+                           query=None, cursor=None, include_cron=True):
     """Offer legacy local rows only to the same native transport that may resume them.
 
     Canonical sessions are already in the live feed. Old local rows have no policy
@@ -110,10 +118,14 @@ def stored_picker_sessions(authority, actor, *, limit, include_hidden=False, wor
     fields, from the columns the listing already read (``gateway/session_picker_fields.py``).
     *query*: only titles or ids containing it (``list_sessions_rich(search_query=)``). *cursor*: continue after
     the page that returned it; ``next_cursor`` is None once the storage listing is exhausted.
+    *include_cron* false: no cron run is a row. The storage query drops them, and a label it does not
+    match is dropped before the row counts toward *limit*, so a page is *limit* other conversations
+    however many cron runs are newer than them.
     """
     if actor.profile_id != authority.profile_id:
         raise AuthorityRefusal('profile_mismatch')
-    binding = (workspace, query, include_hidden)
+    # The unfiltered listing keeps the binding it had before ``include_cron``; the cron-free one adds a term.
+    binding = (workspace, query, include_hidden, *(() if include_cron else ('no_cron',)))
     offset = _decode_cursor(cursor, binding) if cursor is not None else 0
     if not _native_reader(authority, actor):
         return {'sessions': [], 'scope': 'stored', 'next_cursor': None}
@@ -122,7 +134,8 @@ def stored_picker_sessions(authority, actor, *, limit, include_hidden=False, wor
     store = authority_persistence(authority)
     own_profile = _own_profile(store)
     rule = owner_rule()
-    listing = SessionQuery(exclude_sources=_excluded_sources(), order=SessionOrder.LAST_ACTIVE,
+    listing = SessionQuery(exclude_sources=(*_excluded_sources(), *(() if include_cron else ('cron',))),
+                           order=SessionOrder.LAST_ACTIVE,
                            include_hidden=include_hidden, workspace_key=workspace, search_text=query)
     sessions, seen, sources, exhausted = [], set(), [], False  # sources: (first row, current segment, listed row)
     while len(sessions) < limit:
@@ -136,7 +149,7 @@ def stored_picker_sessions(authority, actor, *, limit, include_hidden=False, wor
                 continue  # neither a local nor a messaging label (acp, unknown, ...): nothing this picker resumes
             sid = store.lineage.tip(row.session_id)
             tip = store.sessions.get(sid)
-            if tip is None:
+            if tip is None or (not include_cron and (_cron_source(row.source) or _cron_source(tip.source))):
                 continue
             if not local:
                 # A messaging conversation, under its lineage root (the cold mount; the listing

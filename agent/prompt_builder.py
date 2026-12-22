@@ -35,7 +35,7 @@ from agent.skill_utils import (
 from approval.threat_patterns import scan_for_threats as _scan_for_threats
 from session_rules.turns import STEER_MARKER_CLOSE, STEER_MARKER_OPEN
 from utils import atomic_json_write, file_cache_version
-from utils.files import file_signature, mtime_is_racy
+from utils.files import content_digest, file_signature, mtime_is_racy
 
 logger = logging.getLogger(__name__)
 
@@ -1306,10 +1306,39 @@ def warm_skill_headers(stopping) -> None:
             headers[path] = (digest, header)
 
 
-def _parse_skill_file(skill_file: Path, prepared: Optional[tuple[bytes, dict]] = None) -> tuple[bool, dict, str]:
+def _read_skill_text(skill_file: Path, read: Optional[dict]) -> str:
+    """``read_text(encoding="utf-8-sig")``, recording the manifest digest of the bytes read in *read*."""
+    try:
+        data = skill_file.read_bytes()
+    except OSError as e:
+        if read is not None:
+            read[str(skill_file)] = f"<{type(e).__name__}>"  # what _file_digest records for the same failure
+        raise
+    if read is not None:
+        read[str(skill_file)] = content_digest(data)
+    return data.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _scan_matches_manifest(root: Path, manifest: dict, read: dict, tier: Optional[int] = None) -> bool:
+    """True when the scan read exactly the SKILL.md bytes *manifest* lists for *root*. Rows cached under a
+    manifest must come from those bytes: a directory moved out (or in) after the manifest and restored
+    after the scan leaves the same manifest over rows that do not match it."""
+    from agent.skill_utils import TIER_PROJECT, known_project_skill_quarantine
+    real = os.path.realpath
+    want = {real(os.path.join(root, rel)): version[-1] for rel, version in manifest.items()
+            if os.path.basename(rel) == "SKILL.md"}
+    got = {real(path): digest for path, digest in read.items()}
+    unread = want.keys() - got.keys()
+    if tier == TIER_PROJECT:  # quarantined project skills are listed but deliberately never read
+        unread = {p for p in unread if not known_project_skill_quarantine(p)}
+    return not unread and got.keys() <= want.keys() and all(want[p] == d for p, d in got.items())
+
+
+def _parse_skill_file(skill_file: Path, prepared: Optional[tuple[bytes, dict]] = None,
+                      read: Optional[dict] = None) -> tuple[bool, dict, str]:
     """Read a SKILL.md once -> (is_compatible, frontmatter, description); errors yield (True, {}, "")."""
     try:
-        raw = skill_file.read_text(encoding="utf-8-sig")
+        raw = _read_skill_text(skill_file, read)
         if prepared is not None and prepared[0] == hashlib.sha256(raw.encode()).digest():
             frontmatter = prepared[1]
         else:
@@ -1434,12 +1463,13 @@ def _entry_name(entry: dict) -> str:
     return entry.get("frontmatter_name") or entry.get("skill_name") or ""
 
 
-def _scan_extra_root(root: Path, skill_files, tier: int, log_fmt: str) -> list[tuple[dict, bool]]:
+def _scan_extra_root(root: Path, skill_files, tier: int, log_fmt: str,
+                     read: Optional[dict] = None) -> list[tuple[dict, bool]]:
     """``(entry tagged with tier/root, is_compatible)`` for every skill under a project/create_dir/external root."""
     rows = []
     for skill_file in skill_files:
         try:
-            is_compatible, frontmatter, desc = _parse_skill_file(skill_file)
+            is_compatible, frontmatter, desc = _parse_skill_file(skill_file, None, read)
             rows.append(({**_build_snapshot_entry(skill_file, root, frontmatter, desc), "tier": tier, "root": root}, is_compatible))
         except Exception as e:
             logger.debug(log_fmt, skill_file, e)
@@ -1552,7 +1582,8 @@ def _build_skills_system_prompt_inner(
     # config alone served the pre-change index to every running session until restart (#92313).
     manifest = _build_skills_manifest(skills_dir)
     files = frozenset((rel, *sig) for rel, sig in manifest.items())
-    files |= {(str(d), rel, *sig) for _, d in extra_roots for rel, sig in _build_skills_manifest(d).items()}
+    extra_manifests = [(t, d, _build_skills_manifest(d)) for t, d in extra_roots]
+    files |= {(str(d), rel, *sig) for _, d, m in extra_manifests for rel, sig in m.items()}
     cache_key = (
         str(skills_dir), tuple((t, str(d)) for t, d in extra_roots), files,
         tuple(sorted(str(t) for t in (available_tools or set()))),
@@ -1591,21 +1622,36 @@ def _build_skills_system_prompt_inner(
                        and skill_matches_apps({"requires_apps": entry.get("requires_apps") or []}))
                       for entry in snapshot.get("skills", []) if isinstance(entry, dict)]
     else:
-        candidates = []
+        candidates, read = [], {}
         for skill_file in iter_skill_index_files(skills_dir, "SKILL.md"):
-            is_compatible, frontmatter, desc = _parse_skill_file(skill_file, headers.get(skill_file))
+            is_compatible, frontmatter, desc = _parse_skill_file(skill_file, headers.get(skill_file), read)
             candidates.append((_build_snapshot_entry(skill_file, skills_dir, frontmatter, desc), is_compatible))
+    # Cache only rows read from the bytes the key's manifests list (see _scan_matches_manifest).
+    local_consistent = snapshot is not None or _scan_matches_manifest(skills_dir, manifest, read)
+    consistent = local_consistent
     # Every tier is resolved together, exactly as skill_view resolves names (agent.skill_utils precedence:
     # project > local > create_dir > external_dirs; same-tier duplicates listed by exact path). Hidden and
     # incompatible copies still take part — skill_view sees them too.
     from agent.skill_utils import TIER_PROJECT, is_disabled_entry, iter_project_skill_files, resolve_skill_catalog
-    project_roots = [d for t, d in extra_roots if t == TIER_PROJECT and d.exists()]
+    def scan_extra(tier: int, root: Path, root_manifest: dict) -> list[tuple[dict, bool]]:
+        nonlocal consistent
+        read: dict = {}
+        if tier == TIER_PROJECT:
+            found = _scan_extra_root(root, iter_project_skill_files(root), tier, "Error reading project skill %s: %s", read)
+        else:
+            found = _scan_extra_root(root, iter_skill_index_files(root, "SKILL.md"), tier,
+                                     "Error reading external skill %s: %s", read)
+        consistent = _scan_matches_manifest(root, root_manifest, read, tier) and consistent
+        return found
+
     rows: list[tuple[dict, bool]] = []
-    for root in project_roots:
-        rows += _scan_extra_root(root, iter_project_skill_files(root), TIER_PROJECT, "Error reading project skill %s: %s")
+    for tier, root, root_manifest in extra_manifests:
+        if tier == TIER_PROJECT and root.exists():
+            rows += scan_extra(tier, root, root_manifest)
     rows += [({**entry, "tier": TIER_LOCAL, "root": skills_dir}, ok) for entry, ok in candidates]
-    for tier, root in ((t, d) for t, d in extra_roots if t != TIER_PROJECT and d.exists()):
-        rows += _scan_extra_root(root, iter_skill_index_files(root, "SKILL.md"), tier, "Error reading external skill %s: %s")
+    for tier, root, root_manifest in extra_manifests:
+        if tier != TIER_PROJECT and root.exists():
+            rows += scan_extra(tier, root, root_manifest)
     # Store exactly the answers used to render this index. A second check after rendering
     # could associate an old view with a new context and keep returning it indefinitely.
     verdicts: dict[tuple[str, ...], bool] = {}
@@ -1632,7 +1678,7 @@ def _build_skills_system_prompt_inner(
         if name not in listed:
             listed.add(name)
             skills_by_category.setdefault(category, []).append((name, desc))
-    if snapshot is None:  # persist for fast cold-start reuse (best-effort)
+    if snapshot is None and local_consistent:  # persist for fast cold-start reuse (best-effort)
         try:
             atomic_json_write(_skills_prompt_snapshot_path(), {
                 "version": _SKILLS_SNAPSHOT_VERSION, "desc_limit": get_skill_desc_limit(),
@@ -1647,6 +1693,9 @@ def _build_skills_system_prompt_inner(
     unloadable = sorted({e["name"] for e in visible_entries if not e["load_name"]})
     result = _render_skills_index(skills_by_category, compact_categories, available_tools, unloadable)
     app_gated = any(entry.get("requires_apps") for entry, _ in rows)
+    if not consistent:
+        logger.debug("Skills changed while the index was built; not caching it")
+        return result
     with _SKILLS_PROMPT_CACHE_LOCK:
         _SKILLS_PROMPT_CACHE[cache_key] = (result, app_gated, tuple(verdicts.items()))
         _SKILLS_PROMPT_CACHE.move_to_end(cache_key)

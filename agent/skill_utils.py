@@ -630,15 +630,25 @@ _PROJECT_SCAN_SOURCE = "project-local"
 _PROJECT_QUARANTINE_CACHE: dict[str, bool] = {}  # skill_dir -> quarantined
 
 
+def _project_quarantine_key(skill_dir: Path) -> str:
+    try:
+        return str(skill_dir.resolve())
+    except OSError:
+        return str(skill_dir)
+
+
+def known_project_skill_quarantine(skill_md) -> Optional[bool]:
+    """The verdict :func:`is_quarantined_project_skill` already reached for *skill_md*, or ``None``.
+    Never scans: a caller checking what an earlier walk skipped must not quarantine a missing dir."""
+    return _PROJECT_QUARANTINE_CACHE.get(_project_quarantine_key(Path(skill_md).parent))
+
+
 def is_quarantined_project_skill(skill_md) -> bool:
     """True when a project skill's scan verdict is ``dangerous``. Fail-closed: a
     scanner crash or missing scanner quarantines the skill. Scans
     unconditionally — non-project callers should not call this."""
     skill_dir = Path(skill_md).parent
-    try:
-        key = str(skill_dir.resolve())
-    except OSError:
-        key = str(skill_dir)
+    key = _project_quarantine_key(skill_dir)
     if key in _PROJECT_QUARANTINE_CACHE:
         return _PROJECT_QUARANTINE_CACHE[key]
     try:

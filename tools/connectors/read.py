@@ -20,7 +20,7 @@ from tools.connectors.gateway.merge import PlannedCall
 from tools.connectors.gateway.names import format_connector_name, vendor_slug_candidates
 from tools.connectors.portal.client import PortalConnectorClient, validate_slug
 from tools.connectors.portal.errors import InvalidConnectorSlug
-from tools.connectors.portal.wire import ConnectorTool
+from tools.connectors.portal.wire import ConnectorTool, ConnectorToolsListing
 
 MCP_PREFIX = "mcp:"
 READ_TIMEOUT_SECONDS = 90.0
@@ -102,7 +102,7 @@ def _read_hosted(connector: str, tool: str, arguments: dict[str, Any], expired: 
             raise ConnectorReadError("CONNECTORS_UNAVAILABLE", "Connectors are not available for this Nous account.")
         # Asked fresh each time: a cached label may be older than the tool it describes.
         listing = portal.tools(connector)
-        if listing.connector != connector:
+        if not isinstance(listing, ConnectorToolsListing) or listing.connector != connector:
             raise ConnectorReadError("INVALID_RESPONSE", f"Nous Portal did not answer for {connector}.")
         slug = read_tool_slug(listing.tools, connector, tool)
         plan = PlannedCall(0, format_connector_name(connector, slug), connector, slug, arguments)
@@ -158,7 +158,10 @@ def _read_mcp(name: str, tool: str, arguments: dict[str, Any], expired: threadin
                     _refuse_write(tool, f"MCP server {name}")
                 if expired.is_set():  # the caller has already been told this read did not happen
                     raise TimeoutError
-                return await server.session.call_tool(tool, arguments=arguments)
+                session = server.session
+                if session is None:
+                    raise ConnectorReadError("MCP_ERROR", f"MCP server {name} disconnected before the read.")
+                return await session.call_tool(tool, arguments=arguments)
         finally:
             if server is not None:
                 await server.shutdown()

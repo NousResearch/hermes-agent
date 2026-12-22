@@ -1812,6 +1812,8 @@ Manage hosted connector accounts (apps such as Gmail reached through the Nous to
 | `disconnect <app> [--alias NAME] [--yes]` | Remove an account. Asks to confirm unless you pass `--yes`. |
 | `enable <app>` / `disable <app>` | Turn an app on or off for this agent (profile) only; other agents keep it. Local setting, no sign-in needed. Use `hermes -p <agent> connectors disable gmail` for another agent. See [Choose which agents use an app](../user-guide/features/tool-gateway.mdx#choose-which-agents-use-an-app). |
 
+Rename needs a Nous Portal version that supports it. Until then it reports "This Nous Portal cannot rename connector accounts yet."
+
 ### Read an app from a script
 
 `hermes connectors call <app> <tool> [--args JSON]` runs one read-only call and prints one JSON document. It uses no model, never prompts or opens a browser, and stops after 90 seconds.
@@ -1825,8 +1827,6 @@ hermes connectors call mcp:docs search --args '{"query": "billing"}'
 - Success prints `{"connector", "tool", "data"}`, plus `account`, `data_use`, `untrusted` and `files` when they apply. `untrusted` marks text a stranger may have written; `data_use` lists what a model given the data must guarantee. Files are listed by name, not downloaded. Failure prints `{"error": {"code", "message"}}`.
 - Exit codes: `0` result, `1` failed or refused, `2` bad usage, `3` a person must sign in (to Nous, the app or the MCP server).
 - Plugin hooks and approval rules for agent tool calls do not run here, because no agent is involved.
-
-Rename needs a Nous Portal version that supports it. Until then it reports "This Nous Portal cannot rename connector accounts yet."
 
 ## `hermes plugins`
 

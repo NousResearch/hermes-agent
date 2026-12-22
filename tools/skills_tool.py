@@ -283,8 +283,7 @@ def _category_search_dirs() -> list[Path]:
     """Category roots in precedence order, captured once for each catalog scan."""
     dirs_to_check = [_skills_dir()]
     with suppress(Exception):
-        from agent.skill_utils import get_external_skills_dirs
-        dirs_to_check.extend(get_external_skills_dirs())
+        dirs_to_check.extend(skill_utils.get_external_skills_dirs())
     return dirs_to_check
 
 

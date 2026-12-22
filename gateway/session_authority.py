@@ -1364,7 +1364,9 @@ class SessionAuthority:
             # Latches are written under event_stream.lock BEFORE calling the agent so adoption consumes them.
             with live.event_stream.lock:
                 adopted_generation, agent = self.adopted.get(ref.session_id, (None, None))
-                returned = self._execution_returned(ref, generation)
+                from gateway.session_ingress import worker_returned
+                returned = (self._execution_returned(ref, generation)
+                            or worker_returned(self, ref.session_id, generation))
                 # Of a returned turn, only the children it registered (reviews, plugin forks) are stopped.
                 parent = agent if returned and adopted_generation == generation else None
                 if returned or adopted_generation != generation:
@@ -1441,7 +1443,8 @@ class SessionAuthority:
         ``(None, True)``. A claim with no steer seam (cron, managed worker) latches nothing, nor does
         a returned one: its agent is done and the route's may be the next turn's (``(None, False)``).
         So is one whose loop ended and is only settling its job card (``cronjob_turn_proposals.finish``)."""
-        if self._execution_returned(ref, generation):
+        from gateway.session_ingress import worker_returned
+        if self._execution_returned(ref, generation) or worker_returned(self, ref.session_id, generation):
             return None, False
         from gateway.run_plugin_injection import wake_background_wait
         wake_background_wait(self, ref, person_input=True)  # a steer/redirect ends a plugin turn's grace

@@ -238,12 +238,10 @@ def _maybe_title_session_at_turn_start(
     platform = str(getattr(agent, "platform", "") or "").lower()
     if platform in _UNTITLED_PLATFORMS:
         return
-    from agent.oneshot_footprint import agent_is_oneshot
-    if agent_is_oneshot(agent):  # nothing shows a one-shot's title, and the call is a second paid request
-        return
     try:
         from agent.agent_init_session import agent_interface
         from session_rules.turns import flatten_message_text
+        from agent.oneshot_footprint import agent_is_oneshot
         from agent.title_generator import apply_subagent_title, maybe_auto_title
 
         # Turn's user message as text; image-only turns yield "" and are skipped.
@@ -272,6 +270,9 @@ def _maybe_title_session_at_turn_start(
         if platform == "subagent":
             apply_subagent_title(session_db, session_id, user_text, persistence=persistence)
             return
+        # One-shot sessions get the deterministic instant title (desktop Sessions list) but never the
+        # paid model upgrade. The flag must not skip the subagent branch above.
+        oneshot = agent_is_oneshot(agent)
         # Snapshot runtime identity so the background titler can skip if the user
         # switches models before it fires.
         # ``session_id`` rides along so the background titler's OpenCode request carries the
@@ -298,6 +299,7 @@ def _maybe_title_session_at_turn_start(
             ),
             title_preview=title_preview,
             persistence=persistence,
+            instant_only=oneshot,
         )
         # Unstarted = the title call would share a self-hosted endpoint with this turn's request
         # (#117296); ``finalize_turn`` starts it once the model has answered.

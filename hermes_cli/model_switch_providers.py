@@ -102,6 +102,10 @@ def _fetch_picker_live_models(
     )
 
     if callable(api_key):
+        if not cache:
+            return _fetch_picker_live_models(
+                materialize_probe_api_key(api_key), api_url, native_catalog_provider,
+                preserve_native_models, headers, timeout, api_mode, cache=False)
         # Let the catalog cache decide whether any token or network I/O is needed.
         return cached_fetch_api_models(
             api_key, api_url, timeout=timeout, headers=headers, api_mode=api_mode,
@@ -715,11 +719,12 @@ def _group_display_name(display_name: str) -> str:
 def _discover_endpoint_models(
     api_key: Any, api_url: str, native_catalog_provider: str, has_explicit_models: bool, *,
     headers: dict | None, api_mode: str | None, probe_live: bool, discovery_allowed: bool,
-    fast_custom_probe: bool) -> tuple[list | None, bool]:
+    fast_custom_probe: bool, warm_cache_misses: bool = False) -> tuple[list | None, bool]:
     """Return ``(models, native_catalog_empty)`` for a custom endpoint row.
 
-    ``probe_live`` runs the native-aware picker fetch; otherwise, when discovery is allowed, a
-    warm same-fingerprint cache entry still serves the full catalog with no round-trip.
+    ``probe_live`` runs the native-aware picker fetch; otherwise, a warm same-fingerprint cache
+    entry serves the full catalog with no round-trip. ``warm_cache_misses`` is reserved for the
+    nonblocking model picker, whose contract includes warming cold catalogs off-thread.
     ``has_explicit_models`` gates the *probe* (a network-cost guard for keyless endpoints that
     declare a catalog), never the cache read — applying it to the read re-pins the endpoint to
     its declared subset. Returns ``(None, False)`` when nothing usable was found.
@@ -744,8 +749,20 @@ def _discover_endpoint_models(
     elif discovery_allowed:
         try:
             from hermes_cli.models import cached_fetch_api_models
+
+            def _fetch_picker_catalog():
+                return _fetch_picker_live_models(
+                    api_key, api_url, native_catalog_provider, has_explicit_models,
+                    headers=headers, timeout=timeout, api_mode=api_mode, cache=False,
+                )
+
             cached_models = cached_fetch_api_models(
                 api_key, api_url, cache_only=True, timeout=timeout, headers=headers, api_mode=api_mode,
+                warm_on_miss=(
+                    warm_cache_misses
+                    and (bool(api_key) or not has_explicit_models)
+                ),
+                fetch_models=_fetch_picker_catalog,
             )
             if has_explicit_models and isinstance(cached_models, _NativePickerModelList):
                 return None, False
@@ -939,7 +956,8 @@ class _PickerBuild:
         discovered, native_catalog_empty = _discover_endpoint_models(
             api_key, api_url, native_provider, has_explicit_models,
             headers=headers, api_mode=api_mode, probe_live=probe_live,
-            discovery_allowed=discovery_allowed, fast_custom_probe=self.resolved_fast_custom_probe)
+            discovery_allowed=discovery_allowed, fast_custom_probe=self.resolved_fast_custom_probe,
+            warm_cache_misses=self.non_blocking_catalogs and self.for_picker)
         return discovered, native_catalog_empty, probe_live
 
 
@@ -1229,7 +1247,8 @@ def _lap_bare_custom_row(b: _PickerBuild, custom_providers: list | None) -> None
             probe_key, api_url, "custom", False, headers=None, api_mode=None,
             probe_live=bool(b.refresh or (b.probe_current_custom_provider and is_current)),
             discovery_allowed=True,
-            fast_custom_probe=b.resolved_fast_custom_probe)
+            fast_custom_probe=b.resolved_fast_custom_probe,
+            warm_cache_misses=b.non_blocking_catalogs and b.for_picker)
         if discovered is not None:
             models = discovered
     except Exception:
@@ -1390,7 +1409,7 @@ def list_authenticated_providers(
     ``force_fresh_nous_tier`` bypasses the short Nous tier cache (account-sensitive flows only);
     ``refresh`` busts the model-id disk cache up front (explicit user action only);
     ``probe_custom_providers`` enables live ``/models`` discovery for saved custom endpoints (CLI
-    true, GUI false); ``probe_current_custom_provider`` probes only the selected custom endpoint.
+    true, GUI false); ``probe_current_custom_provider`` allows inline probes of the selected endpoint; non-blocking picker cache misses may still refresh it in the background.
     ``non_blocking_catalogs`` is the GUI read path (``model.options``): provider catalogs come from
     the disk cache only and stale/missing ones warm in the background, so a degraded provider
     never stalls the picker (#114215). ``fast_custom_probe`` overrides the custom-endpoint

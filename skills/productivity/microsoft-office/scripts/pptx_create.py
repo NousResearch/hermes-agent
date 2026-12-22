@@ -196,6 +196,33 @@ def build_slide(prs, spec):
     return slide
 
 
+def spec_error(spec):
+    """Return the first structural error in a deck specification, if any."""
+    if not isinstance(spec, dict):
+        return "deck spec must be a JSON object"
+    slides = spec.get("slides", [])
+    if not isinstance(slides, list):
+        return "slides must be a list"
+    for index, slide in enumerate(slides):
+        path = f"slides[{index}]"
+        if not isinstance(slide, dict):
+            return f"{path} must be a JSON object"
+        if "chart" in slide:
+            return f"{path}.chart is not supported; use charts (a list)"
+        for field in ("images", "tables", "shapes", "charts", "bullets"):
+            items = slide.get(field, [])
+            if field == "bullets" and items is None:
+                continue
+            if not isinstance(items, list):
+                return f"{path}.{field} must be a list"
+            item_types = (str, dict) if field == "bullets" else dict
+            for item_index, item in enumerate(items):
+                if not isinstance(item, item_types):
+                    expected = "a string or object" if field == "bullets" else "an object"
+                    return f"{path}.{field}[{item_index}] must be {expected}"
+    return None
+
+
 def main(argv=None):
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -208,6 +235,11 @@ def main(argv=None):
 
     with open(args.spec, encoding="utf-8") as fh:
         spec = json.load(fh)
+
+    error = spec_error(spec)
+    if error is not None:
+        print(json.dumps({"ok": False, "error": error}))
+        return 1
 
     prs = Presentation()
     if spec.get("slide_size", "16:9") == "16:9":

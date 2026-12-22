@@ -136,7 +136,7 @@ class _ExecThenInject:
         self._hook.loaded(self._name)
 
 
-_openssl_bundle_state:weakref.WeakKeyDictionary[ssl.SSLContext, tuple] = weakref.WeakKeyDictionary()
+_openssl_bundle_state: weakref.WeakKeyDictionary[ssl.SSLContext, tuple] = weakref.WeakKeyDictionary()
 
 
 def _stat_identity(path: Optional[str]) -> Optional[tuple]:

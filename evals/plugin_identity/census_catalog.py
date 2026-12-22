@@ -9,7 +9,8 @@ parses it as), the id its Desktop part exports (read from source by
 
 Each repository is fetched once per pinned commit into ``<dir>/src/`` as a bare, shallow, blob-filtered
 clone, and only the few files the census reads are downloaded. Nothing is checked out. A commit or file
-that is already there is not fetched again, so an interrupted run continues where it stopped.
+that is already there is not fetched again, so an interrupted run continues where it stopped. Two runs must
+not share a ``<dir>`` at the same time.
 """
 
 from __future__ import annotations
@@ -118,12 +119,18 @@ class PinnedRepo:
             return {name: self._git("cat-file", "blob", oid) for name, oid in oids.items()}
 
     def _ensure_commit(self, sha: str) -> None:
-        if not (self._path / "HEAD").is_file():
+        if not self._git("config", "--get", "remote.origin.url", check=False):
             self._path.mkdir(parents=True, exist_ok=True)
+            self._remove_stale_locks()
             self._git("init", "-q", "--bare", "--template=")
             self._git("remote", "add", "origin", self._url)
         if self._git("cat-file", "-t", sha, check=False).strip() != b"commit":
             self._fetch("--depth", "1", sha)
+
+    def _remove_stale_locks(self) -> None:
+        """Drop the lock files of a git process that was killed. No other one works here: ``_lock`` is held."""
+        for name in ("shallow.lock", "config.lock"):
+            (self._path / name).unlink(missing_ok=True)
 
     def _ensure_blobs(self, oids: list[str]) -> None:
         if not oids:
@@ -160,6 +167,7 @@ class PinnedRepo:
     def _fetch(self, *wanted: str) -> None:
         attempt = waits = 0
         while True:
+            self._remove_stale_locks()
             try:
                 self._git("fetch", "-q", "--no-tags", "--no-write-fetch-head", "--filter=blob:none",
                           "origin", *wanted, offline=False)

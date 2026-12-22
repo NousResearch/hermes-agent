@@ -14,6 +14,7 @@ windows while it drains), then idles well past the guard and still gets its ``ga
 answered. A third reads so slowly that only the kernel's send queue moves; it stays connected.
 """
 
+import asyncio
 import base64
 import contextlib
 import json
@@ -78,20 +79,26 @@ def _masked_text(text: str) -> bytes:
 class _Reader(threading.Thread):
     """Reads every frame a healthy client is sent, as fast as it arrives."""
 
-    def __init__(self, sock: socket.socket, *, chunk: int = 1 << 20, pace_s: float = 0.0):
+    def __init__(self, sock: socket.socket, *, chunk: int = 1 << 20, pace_s: float = 0.0,
+                 delayed_acks: bool = False):
         super().__init__(daemon=True)
         self.sock, self.buf, self.texts, self.received, self.eof = sock, b"", [], 0, False
-        self.chunk, self.pace_s = chunk, pace_s
+        self.chunk, self.pace_s, self.delayed_acks = chunk, pace_s, delayed_acks
+        self.noise_frames, self.close_frames, self.reset = 0, [], False
 
     def run(self):
         self.sock.settimeout(0.2)
         while not self.eof:
             try:
+                if self.delayed_acks:  # the kernel re-enters quick-ACK mode on its own: re-arm per read
+                    self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_QUICKACK, 0)
                 data = self.sock.recv(self.chunk)
                 if self.pace_s:
                     time.sleep(self.pace_s)  # health: allow HX013 -- a slow reader's pace is the behaviour under test
             except TimeoutError:
                 continue
+            except ConnectionResetError:
+                self.reset, data = True, b""
             except OSError:
                 data = b""
             if not data:
@@ -107,8 +114,13 @@ class _Reader(threading.Thread):
                     length, offset = int.from_bytes(self.buf[2:10], "big"), 10
                 if len(self.buf) < offset + length:
                     break
-                if self.buf[0] & 0x0F == 0x1 and length < 4096:
+                opcode = self.buf[0] & 0x0F
+                if opcode == 0x1 and length >= len(FRAME_PAYLOAD):  # one ``_stream`` frame
+                    self.noise_frames += 1
+                elif opcode == 0x1 and length < 4096:
                     self.texts.append(self.buf[offset:offset + length].decode())
+                elif opcode == 0x8:
+                    self.close_frames.append(self.buf[offset:offset + length])
                 self.buf = self.buf[offset + length:]
 
 
@@ -178,12 +190,15 @@ def _server_side_backlog(server_port: int, client_port: int):
     return None
 
 
-def _stream(transport, limit: int) -> None:
-    """Push frames the way a pool worker does until *limit* bytes or the transport gives up."""
-    sent = 0
+def _stream(transport, limit: int) -> int:
+    """Push frames the way a pool worker does until *limit* bytes or the transport gives up; the
+    number of frames written."""
+    sent = frames = 0
     while sent < limit and transport.write({"jsonrpc": "2.0", "method": "event",
                                             "params": {"type": "probe.noise", "payload": FRAME_PAYLOAD}}):
         sent += len(FRAME_PAYLOAD)
+        frames += 1
+    return frames
 
 
 @pytest.mark.platforms("linux")  # the guard reads the kernel send queue (SIOCOUTQ): Linux only
@@ -243,8 +258,10 @@ def test_a_frozen_lan_client_failed_by_the_keepalive_is_reset_not_left_in_fin_wa
     """A LAN bind pings, and the missed pongs close the connection gracefully long before the drain
     guard's own window: the transport's buffer is flushed, so asyncio closes the socket and the
     kernel keeps the unread backlog as a FIN-WAIT-1 orphan for as long as the client stays frozen
-    (a reviewer probe measured 333,170 bytes still queued at 96 s). That close must reset."""
-    with _serving(monkeypatch, stall_abort_s=60.0, ws_ping=(0.5, 0.5)) as (port, lines, clients):
+    (a reviewer probe measured 333,170 bytes still queued at 96 s). The guard keeps sampling that
+    socket on its own clock, so the stall it then confirms resets it."""
+    # Pongs fail at ~1.5 s, before the guard can confirm a stall (2 s window, first sample at 1 s).
+    with _serving(monkeypatch, stall_abort_s=STALL_ABORT_S, ws_ping=(0.5, 0.5)) as (port, lines, clients):
         frozen = _upgrade(port)
         clients.append(frozen)
         client_port = frozen.getsockname()[1]
@@ -261,3 +278,52 @@ def test_a_frozen_lan_client_failed_by_the_keepalive_is_reset_not_left_in_fin_wa
         with pytest.raises(ConnectionResetError):
             while frozen.recv(1 << 20):
                 pass
+
+
+def _close_right_after_the_first_sample(monkeypatch):
+    """Close each connection gracefully (``transport.close()``: the path uvicorn's shutdown, close
+    timer and app return take) on the loop right after the guard's first periodic sample, the
+    moment a reading peer's ACK count cannot have moved yet."""
+    samples: dict[int, int] = {}
+    real = web_server_keepalive._drain_state
+
+    def sampled(transport):
+        state = real(transport)
+        samples[id(transport)] = samples.get(id(transport), 0) + 1
+        if samples[id(transport)] == 2:  # connection_made's probe, then the first periodic sample
+            asyncio.get_running_loop().call_soon(transport.close)
+        return state
+
+    monkeypatch.setattr(web_server_keepalive, "_drain_state", sampled)
+
+
+@pytest.mark.platforms("linux")  # the guard reads the kernel send queue (SIOCOUTQ): Linux only
+def test_a_reading_peer_closed_mid_backlog_gets_every_byte_and_a_fin(monkeypatch):
+    """A slow but healthy reader with output still queued, closed gracefully right after a sample:
+    no stall was ever confirmed, so it reads every frame and then a FIN, never a reset."""
+    with _serving(monkeypatch, stall_abort_s=STALL_ABORT_S) as (port, _lines, clients):
+        _close_right_after_the_first_sample(monkeypatch)
+        client = _upgrade(port)
+        clients.append(client)
+        transport = wait_until(lambda: _transport_for(client.getsockname()[1]), what="the reader's transport")
+        reader = _Reader(client, chunk=CRAWL_CHUNK, pace_s=CRAWL_PACE_S)
+        reader.start()
+        frames = _stream(transport, QUIET_BYTES)
+        wait_until(lambda: reader.eof, what="the reader to reach the end of the stream", timeout=30)
+        assert not reader.reset, f"reset after {reader.received} bytes"
+        assert reader.noise_frames == frames
+
+
+@pytest.mark.platforms("linux")  # the guard reads the kernel send queue (SIOCOUTQ): Linux only
+def test_a_reading_peer_failed_by_the_keepalive_with_nothing_queued_is_closed_not_reset(monkeypatch):
+    """A LAN peer that reads everything but answers no pong, ACKing late (delayed ACKs): the
+    keepalive's own 1011 close frame is unacknowledged for a moment when the transport closes. That
+    is not a stall; the peer must get the close frame and a FIN, not a reset."""
+    with _serving(monkeypatch, stall_abort_s=STALL_ABORT_S, ws_ping=(0.5, 0.5)) as (port, _lines, clients):
+        client = _upgrade(port)
+        clients.append(client)
+        reader = _Reader(client, delayed_acks=True)
+        reader.start()
+        wait_until(lambda: reader.eof, what="the keepalive to close the non-ponging peer", timeout=30)
+        assert not reader.reset
+        assert reader.close_frames and reader.close_frames[0][:2] == (1011).to_bytes(2, "big")

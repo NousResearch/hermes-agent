@@ -444,10 +444,8 @@ def _cross_file():
 
 
 def test_cross_file_teardown_forgets_the_owners_an_update_or_boot_left(tmp_path):
-    """A cached pause refusal, an ignored hangup, a held profile lock and a serving engine each
+    """A cached pause refusal, a held profile lock and a serving engine each
     answer the next file as if its own process had done them."""
-    import signal
-
     from gateway.runtime_ownership import process_ownership
     from hermes_cli import update_cmd_posix_pause as pause
     from hermes_cli.local_runtime import bootstrap
@@ -456,15 +454,24 @@ def test_cross_file_teardown_forgets_the_owners_an_update_or_boot_left(tmp_path)
     bootstrap._SERVING_ENGINE = object()
     process_ownership.reserve([tmp_path / "home"])
     process_ownership.start_writer(types.SimpleNamespace(start=lambda: None))  # as bare as the fakes get
-    hangup = signal.getsignal(signal.SIGHUP) if hasattr(signal, "SIGHUP") else None
-    if hangup is not None:
-        signal.signal(signal.SIGHUP, signal.SIG_IGN)
     _cross_file()
     assert pause.pause_at_commit_point() is None
     assert bootstrap.serving_engine() is None
     assert process_ownership.homes == ()
-    if hangup is not None:
+
+
+@pytest.mark.platforms("posix")
+def test_cross_file_teardown_restores_the_hangup_an_update_ignores():
+    """``cmd_update`` ignores SIGHUP for its process, and the next file's child programs inherit that."""
+    import signal
+
+    hangup = signal.getsignal(signal.SIGHUP)
+    signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    try:
+        _cross_file()
         assert signal.getsignal(signal.SIGHUP) == hangup
+    finally:
+        signal.signal(signal.SIGHUP, hangup)
 
 
 def test_cross_file_teardown_restores_module_bindings_monkeypatch_cannot(monkeypatch):

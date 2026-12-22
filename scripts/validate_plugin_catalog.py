@@ -25,6 +25,7 @@ per finding; ``--json`` emits a machine-readable report on stdout instead.
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import re
 import sys
@@ -84,7 +85,9 @@ KNOWN_KEYS = {
     "known_issues",
     "attested_binaries",
     "reviewed_scan_findings",
+    "aliases",
 }
+MAX_ALIASES = 16
 # Cosmetic labels attached to the pin. ``version`` is never parsed; ``image`` and ``screenshots``
 # may only point at GitHub so the Desktop catalog browser and the docs site never fetch from
 # third-party hosts and a raw URL pinned to the entry's commit stays as immutable as the sha.
@@ -388,19 +391,102 @@ def _check_file_name(path: Path, data: object, errors: list[str]) -> None:
         errors.append(f"file name {path.name!r} must match the entry's name: rename it to '{name}.yaml'")
 
 
-def validate_file(path: Path) -> tuple[list[str], list[str]]:
-    """Validate one YAML file (dispatching on filename). Returns (errors, warnings)."""
-    if path.suffix != ".yaml":
-        return ["catalog entry files must use the .yaml extension"], []
+_TYPE_WORDS = {bool: "boolean", int: "number", float: "number", type(None): "null", str: "text", dict: "mapping"}
+
+
+def _type_word(value: object) -> str:
+    return _TYPE_WORDS.get(type(value), type(value).__name__)
+
+
+def _written_aliases(path: Path) -> list:
+    """The ``aliases`` of *path* with every item as the text in the file, to quote ``001`` where YAML reads 1."""
+    with open(path, encoding="utf-8-sig") as fh:
+        return YAML(typ="base", pure=True).load(fh)["aliases"]
+
+
+def _parse_aliases(path: Path, data: dict) -> tuple[list[str], list[str]]:
+    """(valid items, errors) of an entry's ``aliases``: the names the entry had in the catalog. The runtime twin is
+    ``hermes_cli.plugin_naming.parse_catalog_aliases``; each error ends with its stable code."""
+    raw = data.get("aliases")
+    shape = "aliases must be a list of catalog names, got {} (alias-shape)"
+    if not isinstance(raw, list):
+        return [], [shape.format(_type_word(raw))] if "aliases" in data else []
+    errors: list[str] = []
+    if raw and data.get("default"):
+        errors.append("an entry with default: true cannot have aliases (alias-on-default)")
+    if len(raw) > MAX_ALIASES:
+        errors.append(f"aliases has {len(raw)} items; only the first {MAX_ALIASES} count (alias-format)")
+    names: list[str] = []
+    for index, item in enumerate(raw[:MAX_ALIASES]):
+        if isinstance(item, (dict, list)):
+            errors.append(shape.format(f"a {_type_word(item)} inside aliases"))
+        elif not isinstance(item, str):
+            errors.append(f"aliases {item!r} is a {_type_word(item)}, not text. "
+                          f'Put it in quotes: "{_written_aliases(path)[index]}" (not-a-string)')
+        elif not NAME_RE.match(item):
+            errors.append(f"alias {item!r} is not a valid old name (allowed: [a-z0-9_-]{{1,64}}) (alias-format)")
+        elif item == data.get("name"):
+            errors.append(f"alias {item!r} repeats the plugin's own name; remove it (alias-redundant)")
+        elif item in names:
+            errors.append(f"alias {item!r} is listed twice; remove one (alias-redundant)")
+        else:
+            names.append(item)
+    return names, errors
+
+
+def alias_errors(paths: list[Path]) -> dict[Path, list[str]]:
+    """Errors in the ``aliases`` of the entries in *paths*, by file. An install record finds its entry by a former
+    name, so across these files such a name may belong to one entry only and to no removed one."""
+    errors: dict[Path, list[str]] = {}
+    aliases: dict[Path, list[str]] = {}
+    owners: dict[str, list[tuple[Path, str]]] = {}
+    for path in dict.fromkeys(paths):
+        data = _read_document(path)[0]
+        if not isinstance(data, dict):
+            continue
+        if path.name == "removed.yaml":
+            rows = data.get("removed")
+            for row in rows if isinstance(rows, list) else ():
+                if isinstance(row, dict):
+                    owners.setdefault(str(row.get("name")), []).append((path, f"the removed plugin {row.get('name')!r}"))
+            continue
+        aliases[path], errors[path] = _parse_aliases(path, data)
+        if "alias_of" in data:  # the docs build marks its repeated rows with it, and Hermes skips those
+            errors[path].append("alias_of is written by the docs build; list former names in aliases instead")
+        name = data.get("name")
+        for known in dict.fromkeys((str(name), *aliases[path])):
+            owners.setdefault(known, []).append((path, f"catalog entry {name!r}"))
+    for path, names in aliases.items():
+        for alias in names:
+            others = [label for owner, label in owners[alias] if owner != path]
+            if others:
+                errors[path].append(f"alias {alias!r} already belongs to {' and '.join(others)}; choose the entry "
+                                    "that really had this name (alias-taken)")
+    return errors
+
+
+@functools.cache
+def _read_document(path: Path) -> tuple[object, str]:
+    """(parsed YAML, problem) of one file, read once per run."""
     try:
         reader = YAML(typ="safe")
         reader.version = (1, 1)
         with open(path, encoding="utf-8-sig") as fh:
-            data = reader.load(fh)
+            return reader.load(fh), ""
     except OSError as exc:
-        return [f"cannot read file: {exc}"], []
+        return None, f"cannot read file: {exc}"
     except YAMLError as exc:
-        return [f"invalid YAML: {exc}"], []
+        return None, f"invalid YAML: {exc}"
+
+
+def validate_file(path: Path) -> tuple[list[str], list[str]]:
+    """Validate one YAML file (dispatching on filename); names shared between files are :func:`alias_errors`.
+    Returns (errors, warnings)."""
+    if path.suffix != ".yaml":
+        return ["catalog entry files must use the .yaml extension"], []
+    data, problem = _read_document(path)
+    if problem:
+        return [problem], []
 
     if path.name == "removed.yaml":
         return validate_removed(data)
@@ -446,8 +532,10 @@ def main(argv: list[str] | None = None) -> int:
 
     report = []
     any_errors = False
+    in_aliases = alias_errors([path for path in files if path.suffix == ".yaml"])
     for path in files:
         errors, warnings = validate_file(path)
+        errors += in_aliases.get(path, [])
         any_errors = any_errors or bool(errors)
         report.append(
             {

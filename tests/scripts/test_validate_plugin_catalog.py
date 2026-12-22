@@ -15,6 +15,7 @@ import hermes_yaml as yaml
 import pytest
 
 from hermes_cli.plugin_catalog import load_catalog
+from hermes_cli.plugin_naming import parse_catalog_aliases
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = REPO_ROOT / "scripts" / "validate_plugin_catalog.py"
@@ -430,3 +431,63 @@ def test_directory_mode_all_valid_exits_zero(tmp_path):
     )
     result = run_validator(str(tmp_path))
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+# ── aliases: names an entry had in the catalog ─────────────────────────
+
+
+@pytest.mark.parametrize(("written", "code", "said"), [
+    ("[old-name, older]", "", ""),
+    ("[]", "", ""),
+    ("old-name", "alias-shape", "got text"),
+    ("", "alias-shape", "got null"),
+    ("{names: [old]}", "alias-shape", "got mapping"),
+    ("[[old]]", "alias-shape", "list inside aliases"),
+    ("[001]", "not-a-string", '"001"'),
+    ("[on]", "not-a-string", '"on"'),
+    ("[Old.Name]", "alias-format", "'Old.Name'"),
+    ('["old\\n"]', "alias-format", ""),
+    ("[example-plugin]", "alias-redundant", "remove it"),
+    ("[old, old]", "alias-redundant", "listed twice"),
+    (str([f"n{i}" for i in range(17)]), "alias-format", "first 16"),
+])
+def test_an_alias_error_names_its_code_and_the_loader_judges_the_same(tmp_path, written, code, said):
+    path = write_entry(tmp_path, VALID_ENTRY)
+    path.write_text(path.read_text(encoding="utf-8") + f"aliases: {written}\n", encoding="utf-8")
+    result = run_validator(str(path))
+    assert (result.returncode == 0) is (not code), result.stdout
+    assert f"({code})" in result.stdout if code else "ERROR" not in result.stdout
+    assert said in result.stdout
+    _names, findings = parse_catalog_aliases(yaml.safe_load(path.read_text(encoding="utf-8")), where=path.name)
+    assert [finding.code for finding in findings] == ([code] if code else [])
+
+
+def _with_aliases(tmp_path, name, *aliases, **over):
+    return write_entry(tmp_path, {**VALID_ENTRY, "name": name, "aliases": list(aliases), **over})
+
+
+def test_an_alias_belongs_to_one_entry_and_to_no_removed_plugin(tmp_path):
+    _with_aliases(tmp_path, "renamed", "old-name")
+    write_entry(tmp_path, {**VALID_ENTRY, "name": "plain"})
+    (tmp_path / "removed.yaml").write_text("removed:\n- name: pulled\n", encoding="utf-8")
+    assert run_validator(str(tmp_path)).returncode == 0
+
+    for taken, owner in (("plain", "catalog entry 'plain'"), ("old-name", "catalog entry 'renamed'"),
+                         ("pulled", "the removed plugin 'pulled'")):
+        path = _with_aliases(tmp_path, "claims", taken)
+        result = run_validator(str(tmp_path))
+        assert result.returncode == 1
+        assert f"{path}: ERROR: alias {taken!r} already belongs to {owner}" in result.stdout, result.stdout
+        assert "(alias-taken)" in result.stdout
+
+
+@pytest.mark.parametrize("default", [True, ">=0.23.6"])
+def test_a_default_entry_cannot_have_aliases(tmp_path, default):
+    path = _with_aliases(tmp_path, "renamed", "old-name", default=default)
+    assert "(alias-on-default)" in run_validator(str(path)).stdout
+    assert run_validator(str(_with_aliases(tmp_path, "renamed", "old-name", default=False))).returncode == 0
+
+
+def test_the_mark_of_a_repeated_row_is_refused_in_an_entry_file(tmp_path):
+    result = run_validator(str(write_entry(tmp_path, {**VALID_ENTRY, "alias_of": "other"})))
+    assert result.returncode == 1 and "alias_of is written by the docs build" in result.stdout

@@ -150,58 +150,70 @@ function Meta({ children, icon }: { children: ReactNode; icon: string }) {
   )
 }
 
+// The agent on the card: queued shows the named "attached" chip (explicit
+// assignee, else the auto-default for ready, else the triage specifier);
+// running/stale names the worker on it; other states keep the compact avatar.
+function AssigneeChip({ arc, task }: { arc: ArcState | null; task: KanbanTask }) {
+  const k = useKanban()
+  const fallback = useDefaultAssignee()
+  const orchestrator = useOrchestration()?.resolved_orchestrator_profile ?? ''
+  const attached = task.assignee || (task.status === 'ready' ? fallback : task.status === 'triage' ? orchestrator : '')
+  const meta = columnMeta(task.status)
+
+  if (arc === 'queued' && attached) {
+    // WHO is coming for the card. The arc only animates once the agent is
+    // actually working; while queued, the named chip carries "attached".
+    return (
+      <Tip
+        label={
+          task.status === 'review'
+            ? k.reviewChecking
+            : task.assignee
+              ? k.attachedTip(attached)
+              : task.status === 'triage'
+                ? k.orchestratorTip(attached)
+                : k.autoAssignTip(attached)
+        }
+      >
+        <span className="inline-flex min-w-0 cursor-help items-center gap-1 font-medium" style={{ color: meta.tone }}>
+          <Avatar name={attached} size="1.125rem" />
+          <span className="truncate">
+            {!task.assignee && '→ '}
+            {attached}
+          </span>
+        </span>
+      </Tip>
+    )
+  }
+  if (!task.assignee) {
+    return null
+  }
+  return (
+    // Running/stale: the worker is on the card — say WHO, not just the
+    // initials (done/blocked keep the compact avatar). The name truncates
+    // so the clock keeps its room.
+    <span className="inline-flex min-w-0 items-center gap-1 font-medium">
+      <Avatar name={task.assignee} size="1.125rem" />
+      {(arc === 'running' || arc === 'stale') && (
+        <span className="truncate">{task.assignee}</span>
+      )}
+    </span>
+  )
+}
+
 function CardFooter({ arc, task }: { arc: ArcState | null; task: KanbanTask }) {
   const k = useKanban()
   const created = ago(task.created_at)
   const links = task.link_counts ? task.link_counts.parents + task.link_counts.children : 0
   const fallback = useDefaultAssignee()
-  const orchestrator = useOrchestration()?.resolved_orchestrator_profile ?? ''
   // Ready + no assignee: with a configured default assignee the dispatcher
   // auto-assigns on its next tick (#27145) — say THAT, not "won't run". Only
   // a board with no fallback has the genuine silent failure.
   const unassignedReady = task.status === 'ready' && !task.assignee
 
-  // The agent on the hook for a queued card: the explicit assignee, else the
-  // auto-default (ready), else the specifier that rewrites triage cards.
-  const attached = task.assignee || (task.status === 'ready' ? fallback : task.status === 'triage' ? orchestrator : '')
-
-  const meta = columnMeta(task.status)
-
   return (
     <div className="flex items-center gap-2 whitespace-nowrap text-[0.625rem] text-(--ui-text-tertiary)">
-      {arc === 'queued' && attached ? (
-        // WHO is coming for the card. The arc only animates once the agent is
-        // actually working; while queued, the named chip carries "attached".
-        <Tip
-          label={
-            task.status === 'review'
-              ? k.reviewChecking
-              : task.assignee
-                ? k.attachedTip(attached)
-                : task.status === 'triage'
-                  ? k.orchestratorTip(attached)
-                  : k.autoAssignTip(attached)
-          }
-        >
-          <span className="inline-flex min-w-0 cursor-help items-center gap-1 font-medium" style={{ color: meta.tone }}>
-            <Avatar name={attached} size="1.125rem" />
-            <span className="truncate">
-              {!task.assignee && '→ '}
-              {attached}
-            </span>
-          </span>
-        </Tip>
-      ) : task.assignee ? (
-        // Running/stale: the worker is on the card — say WHO, not just the
-        // initials (queued already names the agent; done/blocked keep the
-        // compact avatar). The name truncates so the clock keeps its room.
-        <span className="inline-flex min-w-0 items-center gap-1 font-medium">
-          <Avatar name={task.assignee} size="1.125rem" />
-          {(arc === 'running' || arc === 'stale') && (
-            <span className="truncate">{task.assignee}</span>
-          )}
-        </span>
-      ) : null}
+      <AssigneeChip arc={arc} task={task} />
       {arc === 'running' && (
         <Tip label={k.arcRunning}>
           <span className="shrink-0 cursor-help">

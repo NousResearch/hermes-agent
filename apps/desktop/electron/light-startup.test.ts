@@ -187,11 +187,12 @@ test('Light stays with a saved gateway when full Desktop makes its own agent pri
       primary,
       connections: ids.map(id => ({ id, kind: 'remote', label: id, url: `https://${id}.example` }))
     })
+  const gone: boolean[] = []
   // One list after another, as full Desktop saves them while Light runs.
   const primaries = (...lists: ReturnType<typeof list>[]) =>
     lists.map((next, i) => {
       if (i) {
-        keepLightPrimary(lists[i - 1], next)
+        gone.push(keepLightPrimary(lists[i - 1], next))
       }
       return availableConnections(next).primary
     })
@@ -210,6 +211,8 @@ test('Light stays with a saved gateway when full Desktop makes its own agent pri
       list('local', ['north'])
     )
   ).toEqual(['east', 'east', 'north', 'west', 'north', '', ''])
+  // Only where Light's own primary went is there a dialed gateway to forget.
+  expect(gone).toEqual([false, false, true, false, true, true, false])
 })
 
 test('Light rejects This device before it can join an in-flight remote dial for the same profile', async () => {

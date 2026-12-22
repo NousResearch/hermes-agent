@@ -13711,13 +13711,11 @@ ipcMain.handle('hermes:connections:remove', async (_event, id) => {
     writeConfig: writeDesktopConnectionConfig,
     writeRegistry: writeDesktopConnectionsRegistry
   })
-  keepLightPrimary(before, registry)
-
   // Tear down owned backends/tunnels and evict per-id metadata (even if the teardown throws): label slugs
   // are recycled, so cached profiles must not follow a re-added connection.
   await stopRegistryConnectionBackends(key).finally(() => evictConnectionCaches(key))
-  // Light's last gateway: windows ask for setup once told, so forget the old descriptor first.
-  if (!availableConnections(registry).connections.length) { await resetBootstrapForRetry() }
+  // Light's windows restart on another gateway, or in setup, once told: forget the old descriptor first.
+  if (keepLightPrimary(before, registry)) { await resetBootstrapForRetry() }
   // Secondary windows must close remote/cloud sockets with no process to stop.
   broadcastConnectionsChanged({ connectionId: key, reason: 'removed' })
   desktopProfilePreferences.connectionRemoved(key)
@@ -16046,15 +16044,16 @@ registerMachineUiPreferences(HERMES_HOME, snapshot => {
 // Another writer (the Webapp) changed the shared list: same teardown as a local save/remove.
 gatewayConnectionsStore.watch({
   onRegistry: async (changes, { after, before }) => {
-    keepLightPrimary(before, after)
+    const primaryGone = keepLightPrimary(before, after)
     if (changes.some(change => change.reason === 'removed')) {
       forgetDesktopGlobalRouteIfRemoved()
-      if (!availableConnections(after).connections.length) { await resetBootstrapForRetry().catch(() => undefined) }
+      if (primaryGone) { await resetBootstrapForRetry().catch(() => undefined) }
     }
 
     for (const change of changes) {
       if (change.reason === 'removed') {
         void clearRemovedOauthJars(change.connectionId, before, after)
+        desktopProfilePreferences.connectionRemoved(change.connectionId)
       }
 
       if (change.reason !== 'saved') {

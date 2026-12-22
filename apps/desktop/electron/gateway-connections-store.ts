@@ -953,7 +953,14 @@ export function createGatewayConnectionsStore(deps: GatewayConnectionsStoreDeps)
       const moved = editBase !== undefined || revisionOf(doc) !== baseRevision
       const next = moved ? rebaseRegistry(base, plain, disk) : normalizeRegistry(plain)
 
+      const known = announced
       const stored = land(doc, corrupt, stillOurs, next)
+
+      // Another writer's change that the watcher has yet to report stays to be reported.
+      if (known && registryChanges(known, disk).length) {
+        announced = rebaseRegistry(disk, stored, known)
+      }
+
       // Cleanup can throw after the registry replacement already landed.
       onCommitted?.()
       dropTokens(signedInIdsGone(disk, stored), disk, stored)

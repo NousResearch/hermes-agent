@@ -36,15 +36,24 @@ export function availableConnections(registry: ConnectionRegistry): ConnectionRe
   }
 }
 
-/** Full Desktop can remove Light's primary, or make its own agent primary, while Light runs. That is no fresh
- *  install: until Light restarts, stay with that gateway while it is saved, else another saved one. */
-export function keepLightPrimary(before: ConnectionRegistry, after: ConnectionRegistry): void {
+/** A gateway was removed, or full Desktop made its own agent primary, while Light runs. That is no fresh
+ *  install: until Light restarts, stay with its primary while that is saved, else with another saved gateway.
+ *  True when Light's primary is gone, so what was dialed for it is of no use. */
+export function keepLightPrimary(before: ConnectionRegistry, after: ConnectionRegistry): boolean {
   const was = availableConnections(before).primary
   const { connections, primary } = availableConnections(after)
 
-  if (isLightVariant() && was && !primary) {
-    standIn = (connections.find(connection => connection.id === was) ?? connections[0])?.id ?? ''
+  if (!isLightVariant() || !was) {
+    return false
   }
+
+  const kept = connections.find(connection => connection.id === was)
+
+  if (!primary) {
+    standIn = (kept ?? connections[0])?.id ?? ''
+  }
+
+  return !kept
 }
 
 export function assertConnectionAllowed(connectionId: unknown): void {

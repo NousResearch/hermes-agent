@@ -1,15 +1,16 @@
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
 import { atom } from 'nanostores'
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { followSavedGateways } from './follow-saved-gateways'
 import { useConnectionsRegistry } from './use-connections-registry'
 
 vi.mock('@/store/connections', () => ({
   initializeConnectionsRegistry: vi.fn(async () => null),
   refreshConnectionsRegistry: vi.fn(async () => null)
 }))
-const { leaveRemovedConnection } = vi.hoisted(() => ({ leaveRemovedConnection: vi.fn(async () => undefined) }))
-vi.mock('@/app/settings/disconnect-connection', () => ({ leaveRemovedConnection }))
+const { unfollow } = vi.hoisted(() => ({ unfollow: vi.fn() }))
+vi.mock('./follow-saved-gateways', () => ({ followSavedGateways: vi.fn(() => unfollow) }))
 vi.mock('@/store/boot', () => ({ $desktopBoot: atom({ running: true }) }))
 vi.mock('@/store/windows', () => ({
   isAuxiliaryWindow: vi.fn(() => false),
@@ -58,19 +59,12 @@ describe('window-owned connection registry', () => {
     }
   )
 
-  it('leaves a gateway only when one is removed, not when one is saved or edited', async () => {
-    let announce: (change: { connectionId: string; reason: string }) => void = () => undefined
-    vi.stubGlobal('hermesDesktop', {
-      connections: { onChanged: (callback: typeof announce) => ((announce = callback), () => undefined) }
-    })
-    onTestFinished(() => void vi.unstubAllGlobals())
-    renderHook(useConnectionsRegistry)
-
-    act(() => announce({ connectionId: 'conn-a', reason: 'saved' }))
-    act(() => announce({ connectionId: 'conn-a', reason: 'updated' }))
-    expect(leaveRemovedConnection).not.toHaveBeenCalled()
-    act(() => announce({ connectionId: 'conn-a', reason: 'removed' }))
-    expect(leaveRemovedConnection).toHaveBeenCalledExactlyOnceWith('conn-a')
+  it('follows the saved gateways for as long as the window is open', () => {
+    const { unmount } = renderHook(useConnectionsRegistry)
+    expect(followSavedGateways).toHaveBeenCalledOnce()
+    expect(unfollow).not.toHaveBeenCalled()
+    unmount()
+    expect(unfollow).toHaveBeenCalledOnce()
   })
 
   it('bounds failed reads and recovers on focus without polling a healthy registry', async () => {

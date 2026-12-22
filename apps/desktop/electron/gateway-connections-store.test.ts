@@ -1053,3 +1053,40 @@ test('Apply rolls back both stores if token cleanup fails after registry replace
   assert.equal(config, 'old')
   assert.deepEqual(readJson(store.file).connections.map((row: { id: string }) => row.id), ['local', 'hand'])
 })
+
+test("reports another app's changes even when this app writes before noticing them, and never its own", () => {
+  const { root, userData } = scratch()
+  const row = (id: string) => ({ id, kind: 'ssh' as const, label: id, host: id })
+  writeJson(path.join(userData, 'connections.json'), { version: 2, connections: ['a', 'b', 'c'].map(row) })
+  const store = storeFor(root, userData)
+  const web = storeFor(root, userData)
+  const polls = new Map<unknown, () => void>()
+  const watchFile = vi.spyOn(fs, 'watchFile').mockImplementation(((file: string, _options: unknown, poll: () => void) =>
+    void polls.set(file, poll)) as never)
+  const reported: string[][] = []
+  const onRegistry = (changes: ReturnType<typeof registryChanges>) =>
+    void reported.push(changes.map(change => `${change.reason} ${change.connectionId}`))
+  const stop = store.watch({ onRegistry, onTokens: () => {} })
+
+  try {
+    const poll = polls.get(store.file)!
+    const remove = (from: typeof store, id: string) => {
+      const list = from.readStrict()
+      from.write({ ...list, connections: list.connections.filter(entry => entry.id !== id) })
+    }
+    store.read()
+    remove(web, 'a')
+    store.write({ ...store.readStrict(), lastUsed: 'b' })
+    remove(store, 'b')
+    poll()
+    poll()
+    assert.deepEqual(reported, [['removed a']])
+
+    remove(store, 'c')
+    poll()
+    assert.deepEqual(reported, [['removed a']])
+  } finally {
+    stop()
+    watchFile.mockRestore()
+  }
+})

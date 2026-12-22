@@ -468,6 +468,18 @@ function ThemePicker() {
 }
 ```
 
+To customize the **redesign navigation badge**, set `railMark` on the theme.
+Use `'app-icon'` for the bundled light/dark app mark, or supply a filled SVG
+path in a 24 × 24 view box. The path inherits the badge's foreground color.
+
+```javascript
+const summit = { ...myDesktopTheme, railMark: { path: 'M12 2L22 22H2Z' } }
+```
+
+This changes only the artwork. The sidebar toggle, its accessible name, and
+the compact layout's decorative badge stay under host control. Omit `railMark`
+to keep the wing. It does not change the OS icon, installer, or update UI.
+
 A switch driven by something other than a render — a gateway connecting, a
 socket event, any `host.onEvent` callback — has no component to hang the hook
 on. Use `requestTheme(name)` there. An unresolvable name is refused rather than

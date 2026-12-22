@@ -528,6 +528,90 @@ describe('createMediaProtocolHandler', () => {
     expect(onDevice.fetchRemote).not.toHaveBeenCalled()
   })
 
+  describe('a clip that is not on this disk', () => {
+    const missing = (code: string) => async () => {
+      throw Object.assign(new Error('File does not exist.'), { code })
+    }
+
+    const localGateway = async () => ({
+      authMode: 'token' as const,
+      baseUrl: 'http://127.0.0.1:9119',
+      mode: 'local' as const,
+      token: 'secret'
+    })
+
+    it.each(['stream', 'remote'])('asks the local gateway for a Docker agent path (%s, #174094)', async mode => {
+      const deps = dependencies({ resolveLocalFile: missing('ENOENT'), resolveRemoteConnection: vi.fn(localGateway) })
+
+      const response = await createMediaProtocolHandler(deps)(
+        request(`hermes-media://${mode}/%2Fworkspace%2Fa%20b.mp4?profile=work&sessionId=sess-1`, { Range: 'bytes=0-1' })
+      )
+
+      expect(response.status).toBe(206)
+      expect(deps.resolveRemoteConnection).toHaveBeenCalledExactlyOnceWith({ connectionId: undefined, profile: 'work' })
+      const [rawUrl, headers] = vi.mocked(deps.fetchRemote).mock.calls[0]
+      const url = new URL(rawUrl)
+      expect(url.origin + url.pathname).toBe('http://127.0.0.1:9119/api/files/stream')
+      expect(Object.fromEntries(url.searchParams)).toEqual({
+        path: '/workspace/a b.mp4',
+        profile: 'work',
+        session_id: 'sess-1'
+      })
+      expect(headers.get('range')).toBe('bytes=0-1')
+    })
+
+    it.each([
+      ['a refused read', '/workspace/clip.mp4', 'EACCES'],
+      ['a Windows path', 'C:\\clips\\clip.mp4', 'ENOENT'],
+      ['a network share', '//nas/share/clip.mp4', 'ENOENT'],
+      ['a mixed-separator network share', '/\\nas\\share\\clip.mp4', 'ENOENT']
+    ])('keeps %s a local 404', async (_name, clip, code) => {
+      const deps = dependencies({ resolveLocalFile: missing(code), resolveRemoteConnection: vi.fn(localGateway) })
+      const url = `hermes-media://remote/${encodeURIComponent(clip)}?connectionId=local&sessionId=sess-1`
+
+      expect((await createMediaProtocolHandler(deps)(request(url))).status).toBe(404)
+      expect(deps.fetchRemote).not.toHaveBeenCalled()
+    })
+
+    it('stays a local 404 without a session, whose sandbox the gateway could only guess', async () => {
+      const deps = dependencies({ resolveLocalFile: missing('ENOENT'), resolveRemoteConnection: vi.fn(localGateway) })
+
+      const response = await createMediaProtocolHandler(deps)(request('hermes-media://stream/%2Fworkspace%2Fclip.mp4'))
+
+      expect(response.status).toBe(404)
+      expect(deps.resolveRemoteConnection).not.toHaveBeenCalled()
+    })
+
+    it("does not name this machine's session to a profile override that may not know it", async () => {
+      const deps = dependencies()
+      const url = 'hermes-media://remote/%2Fsrv%2Fclip.mp4?connectionId=local&profile=work&sessionId=sess-1'
+
+      expect((await createMediaProtocolHandler(deps)(request(url))).status).toBe(206)
+      expect(new URL(vi.mocked(deps.fetchRemote).mock.calls[0][0]).searchParams.has('session_id')).toBe(false)
+    })
+
+    it('reports a clip the gateway does not have either, and a gateway that is down', async () => {
+      const url = 'hermes-media://stream/%2Fworkspace%2Fgone.mp4?sessionId=sess-1'
+
+      const gone = dependencies({
+        fetchRemote: vi.fn(async () => new Response('missing', { status: 404 })),
+        resolveLocalFile: missing('ENOENT'),
+        resolveRemoteConnection: vi.fn(localGateway)
+      })
+
+      expect((await createMediaProtocolHandler(gone)(request(url))).status).toBe(404)
+
+      const down = dependencies({
+        resolveLocalFile: missing('ENOENT'),
+        resolveRemoteConnection: vi.fn(async () => {
+          throw new Error('gateway is down')
+        })
+      })
+
+      expect((await createMediaProtocolHandler(down)(request(url))).status).toBe(502)
+    })
+  })
+
   it('hands a local owner file URL clip to the local reader as a native path', async () => {
     const deps = dependencies({
       resolveRemoteConnection: vi.fn(async () => ({ baseUrl: 'http://127.0.0.1:9119', mode: 'local' as const }))

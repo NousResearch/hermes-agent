@@ -10,7 +10,12 @@ const { bridge } = vi.hoisted(() => ({ bridge: vi.fn() }))
 
 vi.mock('./wsl-path-bridge', () => ({ resolveLocalReadPath: bridge }))
 
-import { resolveIpcFileReadPath, resolveMediaStreamFile, resolvePreviewTargetPath } from './local-read-path'
+import {
+  readBridged,
+  resolveIpcFileReadPath,
+  resolveMediaStreamFile,
+  resolvePreviewTargetPath
+} from './local-read-path'
 
 const BRIDGED = '\\\\wsl.localhost\\Ubuntu\\home\\alex\\file'
 
@@ -77,4 +82,23 @@ test('resolvePreviewTargetPath passes file: URLs through the bridge without expa
   assert.equal(expandUserPath.mock.calls.length, 0)
   assert.equal(bridge.mock.calls.length, 1)
   assert.equal(bridge.mock.calls[0][0], 'file:///home/alex/report.html')
+})
+
+test('readBridged counts a WSL share refusal as a missing file, and nothing else (#174094)', async () => {
+  const codeOf = async (path: string, code: string) => {
+    const refuse = async () => {
+      throw Object.assign(new Error(code), { code })
+    }
+
+    return readBridged(path, refuse).catch(error => error.code)
+  }
+
+  const wslRoot = '\\\\wsl.localhost\\Ubuntu\\root\\clip.mp4'
+
+  assert.equal(await readBridged(wslRoot, async path => path), wslRoot)
+  assert.equal(await codeOf(wslRoot, 'EPERM'), 'ENOENT')
+  assert.equal(await codeOf('\\\\wsl$\\Gone\\workspace\\clip.mp4', 'UNKNOWN'), 'ENOENT')
+  assert.equal(await codeOf(wslRoot, 'sensitive-file'), 'sensitive-file')
+  assert.equal(await codeOf('C:\\clips\\clip.mp4', 'EPERM'), 'EPERM')
+  assert.equal(await codeOf('\\\\nas\\share\\clip.mp4', 'EACCES'), 'EACCES')
 })

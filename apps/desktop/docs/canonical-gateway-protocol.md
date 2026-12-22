@@ -23,7 +23,9 @@ The native grant remains primary-profile-only; rejected profile selectors do
 not fall back to a remote credential.
 
 Local previews and seekable `hermes-media://stream` playback read the native
-filesystem, not gateway HTTP. Remote media remains on its existing token/OAuth
+filesystem, not gateway HTTP. One exception: a POSIX path that is not on this
+disk (a Docker agent's `/workspace/…`) is asked of the owning local gateway,
+which knows the host directory behind it. Remote media remains on its existing token/OAuth
 transport (`/api/files/stream`); remote data-URL previews use the JSON IPC API.
 Native HTTP grants are never attached to arbitrary image URLs, web previews,
 provider voice endpoints, or remote media requests.

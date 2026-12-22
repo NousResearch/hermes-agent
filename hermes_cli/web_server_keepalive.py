@@ -22,9 +22,11 @@ drift apart:
    budget (the SSH-tunnel path's 60/600), the transport's own single-strike arithmetic is kept.
 
 3. **Drain guard** (``listener_ws_protocol``, what both builders hand uvicorn): on every bind,
-   loopback included, a peer that leaves the write buffer full for ``WS_WRITE_STALL_ABORT_S`` has
-   its transport aborted. A frozen client (SIGSTOP, a suspended terminal) sends no FIN, and no
-   close can be written to it, so without this its socket and session are held indefinitely.
+   loopback included, a peer that drains nothing of a paused write queue for
+   ``WS_WRITE_STALL_ABORT_S`` has its transport reset. A frozen client (SIGSTOP, a suspended
+   terminal) sends no FIN, and no close can be written to it, so without this its socket and
+   session are held indefinitely. Linux and macOS only: elsewhere the kernel send queue cannot be
+   read, so a slow reader cannot be told from a frozen one and the transport is left as it was.
 
 The strike policy overrides the sansio keepalive, so it applies only while uvicorn's own
 ``ws="auto"`` transport is a sansio that HAS that keepalive: on an older uvicorn there is nothing
@@ -36,7 +38,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-import os
 import socket
 import struct
 import sys
@@ -232,28 +233,39 @@ WS_WRITE_STALL_ABORT_S = 60.0
 #: event that would have resumed writing may be queued behind it, so it re-checks once first.
 _WRITE_STALL_RECHECK_S = 1.0
 
+#: The window's baseline is sampled this long after writing pauses, not at the pause: data already
+#: in flight is still being acknowledged then (a frozen peer's kernel takes it into its receive
+#: buffer), and counting that as reading would grant a frozen peer a second window.
+_WRITE_STALL_SETTLE_S = 2.0
+
 _DRAIN_GUARDED: dict[Any, type[Any]] = {}
 
 #: ``SO_NWRITE`` (macOS): bytes still in a socket's send buffer. Not exported by ``socket``.
 _SO_NWRITE = 0x1024
 
 
-def _queued_bytes(transport: Any) -> int:
+def _queued_bytes(transport: Any) -> Optional[int]:
     """Bytes sent to the peer and not yet taken by it: the transport's buffer plus the kernel send
-    queue. The kernel half matters for a slow reader: the transport only hands the kernel more once
-    its queue drops under the writable threshold, so a peer reading a few KB/s drains the kernel
-    queue for minutes while the transport's buffer never moves. Kernel half is 0 where unreadable
-    (Windows), which leaves the transport's buffer as the only measure."""
-    queued = transport.get_write_buffer_size()
+    queue, or ``None`` where the kernel queue cannot be read (Windows, a closed socket).
+
+    The kernel half is what makes progress visible. A selector transport only hands the kernel
+    more once its queue drops under the writable threshold, so a peer reading a few KB/s drains
+    the kernel for minutes while the transport's buffer never moves; a Proactor transport reports
+    one pending overlapped send at full length until it completes. Without the kernel half a
+    slow reader is indistinguishable from a frozen one, so the guard stays off.
+    """
     with contextlib.suppress(OSError, AttributeError, TypeError, ValueError, ImportError):
         sock = transport.get_extra_info("socket")
         if sys.platform == "linux":
             import fcntl
             import termios
-            queued += struct.unpack("i", fcntl.ioctl(sock.fileno(), termios.TIOCOUTQ, b"\0" * 4))[0]
+            kernel = struct.unpack("i", fcntl.ioctl(sock.fileno(), termios.TIOCOUTQ, b"\0" * 4))[0]
         elif sys.platform == "darwin":
-            queued += sock.getsockopt(socket.SOL_SOCKET, _SO_NWRITE)
-    return queued
+            kernel = sock.getsockopt(socket.SOL_SOCKET, _SO_NWRITE)
+        else:
+            return None
+        return transport.get_write_buffer_size() + kernel
+    return None
 
 
 def _make_drain_guard_protocol(base: type) -> type:
@@ -265,16 +277,17 @@ def _make_drain_guard_protocol(base: type) -> type:
         ``close`` waits for the buffer to flush, so the socket, its buffers and the app's session
         stay held for as long as the peer stays frozen. ``abort`` drops the buffer, and the app
         sees an ordinary disconnect. A peer that is merely idle never fills the buffer, and one
-        that is slowly reading shrinks it.
+        that is slowly reading shrinks the queue. While writing is paused the app's sends wait,
+        so only the peer's reading moves the queue (control frames can only grow it).
         """
 
         _write_stall_timer: Any = None
-        _write_stall_mark = 0  # queued bytes when the current stall window opened
+        _write_stall_mark: Optional[int] = None  # queued bytes when the current window opened
 
         def pause_writing(self) -> None:
             super().pause_writing()
-            if self._write_stall_timer is None:
-                self._arm_write_stall(WS_WRITE_STALL_ABORT_S, _queued_bytes(self.transport))
+            if self._write_stall_timer is None and _queued_bytes(self.transport) is not None:
+                self._arm_write_stall(_WRITE_STALL_SETTLE_S, None)
 
         def resume_writing(self) -> None:
             self._disarm_write_stall()
@@ -284,7 +297,7 @@ def _make_drain_guard_protocol(base: type) -> type:
             self._disarm_write_stall()
             super().connection_lost(exc)
 
-        def _arm_write_stall(self, delay: float, mark: int) -> None:
+        def _arm_write_stall(self, delay: float, mark: Optional[int]) -> None:
             loop = asyncio.get_running_loop()  # flow-control callbacks run on the loop
             due = loop.time() + delay
             self._write_stall_mark = mark
@@ -299,6 +312,11 @@ def _make_drain_guard_protocol(base: type) -> type:
             self._write_stall_timer = None
             transport = self.transport
             queued = _queued_bytes(transport)
+            if queued is None:  # the socket went away under us: nothing left to guard
+                return
+            if self._write_stall_mark is None:  # in-flight data settled: the window starts here
+                self._arm_write_stall(max(WS_WRITE_STALL_ABORT_S - _WRITE_STALL_SETTLE_S, 0.0), queued)
+                return
             if queued < self._write_stall_mark:  # the peer is reading, slowly: a new window
                 self._arm_write_stall(WS_WRITE_STALL_ABORT_S, queued)
                 return
@@ -311,8 +329,7 @@ def _make_drain_guard_protocol(base: type) -> type:
             # megabytes the peer never read, as an orphan still probing a zero window.
             with contextlib.suppress(OSError, AttributeError, TypeError):
                 sock = transport.get_extra_info("socket")
-                sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER,
-                                struct.pack("HH" if os.name == "nt" else "ii", 1, 0))
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
             transport.abort()
 
     return DrainGuardProtocol

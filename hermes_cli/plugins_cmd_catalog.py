@@ -14,6 +14,8 @@ import os
 import shutil
 import stat
 import sys
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Dict, List, NamedTuple, Optional
 
@@ -161,26 +163,30 @@ def _adopt_legacy_sidecar(plugin_dir: Path, record: dict) -> Optional[dict]:
 _HANDOFF_REPOS = {"github.com/nousresearch/hermes-plugin-holographic": "holographic"}
 
 
-_same_source_memo: list = [None, {}]
+_same_source_scope: ContextVar[Optional[dict]] = ContextVar("same_source_scope", default=None)
+
+
+@contextmanager
+def same_source_snapshot():
+    """One catalog read for every same-source lookup inside the block (a plugin listing asks once per
+    pinned URL install, and parsing the catalog each time is ~0.15 s). Scoped, never process-wide: a
+    later listing always sees the catalog as it is then."""
+    token = _same_source_scope.set({})
+    try:
+        yield
+    finally:
+        _same_source_scope.reset(token)
 
 
 def _same_source_index() -> dict:
-    """``{(repo, subdir): entry}`` over the live catalog, rebuilt only when the cached catalog document
-    changes: a listing asks once per pinned URL install, and parsing the catalog each time is ~0.15 s."""
-    from hermes_cli import plugin_catalog as catalog
-    key = None
-    if catalog._update_catalog.get() is None:  # an explicit check's one-shot refresh is never memoized
-        path = catalog._live_cache_path()
-        try:
-            stat = path.stat()
-            key = (str(path), stat.st_mtime_ns, stat.st_size)
-        except OSError:
-            key = (str(path), None)
-    if key is not None and _same_source_memo[0] == key:
-        return _same_source_memo[1]
-    index = {(_normalize_repo(e.repo), e.subdir.strip("/")): e for e in reversed(load_catalog_live())}
-    if key is not None:
-        _same_source_memo[:] = [key, index]
+    """``{(repo, subdir): entry}`` over the live catalog, first entry winning."""
+    scope = _same_source_scope.get()
+    if scope is not None and "index" in scope:
+        return scope["index"]
+    entries = scope.get("entries") if scope is not None else None
+    index = {(_normalize_repo(e.repo), e.subdir.strip("/")): e for e in reversed(entries or load_catalog_live())}
+    if scope is not None:
+        scope["index"] = index
     return index
 
 
@@ -1074,6 +1080,7 @@ def cmd_validate(path: str, as_json: bool = False, install_deps: bool = False,
 
 # ── Dashboard / TUI payloads ─────────────────────────────────────────────────
 
+@same_source_snapshot()
 def installed_catalog_state(installed: dict[str, dict[str, Any]]) -> dict[str, Any]:
     """Catalog entries merged with local state for the dashboard. *installed* maps every alias (name
     and registry key) of a discovered plugin to ``{"dir", "runtime_status"}``. A catalog name rarely
@@ -1159,6 +1166,9 @@ def catalog_rows_maps() -> tuple[dict[str, str], dict[str, str], dict[str, str],
         entries = load_catalog_live()
     except Exception:
         return {}, {}, {}, set()
+    scope = _same_source_scope.get()
+    if scope is not None:  # the listing's same-source lookups reuse this read
+        scope.setdefault("entries", entries)
     return ({e.name: e.sha for e in entries},
             {e.name: e.version for e in entries if e.version},
             {e.name: e.title for e in entries if e.title},

@@ -938,7 +938,8 @@ class AuthorityConnection:
             # after list_sessions projects the tip (#139306). A hosted-room member (``bot_room``)
             # or a cron job runs on a local session whose row carries that label instead of
             # ``local`` (#148581), so the row's local owner ``chat_id`` decides, as in authorize().
-            local_session = row is not None and str(row.chat_id or '').startswith('local-')
+            local_session = (row is not None and str(row.chat_id or '').startswith('local-')
+                             and ref.session_id != row.chat_id)  # the owner id keeps its own catch-up
             if row and (row.source in LEGACY_LOCAL_SOURCES | {Platform.LOCAL.value}
                         or local_session
                         or adopts_client_history(self.authority, self.actor, row)):
@@ -1313,7 +1314,7 @@ class AuthorityConnection:
         hold_queue = params.get('hold_queue') is True
         store_task = None
 
-        def arm_hold():
+        def arm_hold(_stopped=None):  # also on_stopped: the hold is armed whether or not it landed
             nonlocal store_task
             queued = hold(self.authority, ref, generation)
             if queued:

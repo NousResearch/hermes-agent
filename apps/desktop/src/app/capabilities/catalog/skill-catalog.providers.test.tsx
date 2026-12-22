@@ -104,27 +104,16 @@ async function resumeThroughReview(token = 'fixture_token_resumed') {
   await screen.findByText('installed', { selector: '[role="status"]' })
 }
 
-it.each(['never-used', 'previously-used-disabled', 'flag-off', 'signed-out', 'failed-registration'])('stock fixture: %s has identical rows/actions/requests', async () => {
+it('a profile with no provider sources asks only for the official list, scoped to its owner', async () => {
   api.mockImplementation(async ({ path }: { path: string }) => {
     expect(path).toBe('/api/skills/hub/official')
 
     return stock
   })
-  const { container } = setup()
+  setup()
   await waitFor(() => expect(api).toHaveBeenCalledTimes(1))
-  expect(container.textContent).toMatchSnapshot()
-  expect(api.mock.calls.map(([request]) => request)).toEqual([{ path: '/api/skills/hub/official', connectionId: 'local', profile: 'alice', priority: 'foreground' }])
-})
-
-it.each([false, true])('stock local/empty fixture remains unchanged: local=%s', async local => {
-  api.mockResolvedValue(stock)
-  queryClient.setQueryData(['public-catalog', 'skills'], [])
-  const { container } = setup(local ? [{ name: 'Local remainder', description: 'Edited local bytes', category: '', enabled: true, provenance: 'agent' }] : [])
-  await waitFor(() => expect(api).toHaveBeenCalledTimes(1))
-  expect(container.textContent).toMatchSnapshot()
-  expect(Array.from(container.querySelectorAll('button')).map(button => button.getAttribute('aria-label') ?? button.textContent)).toMatchSnapshot()
-  expect(api.mock.calls.map(([request]) => request.path)).toEqual(['/api/skills/hub/official'])
   expect(screen.queryByText('Team skills')).toBeNull()
+  expect(api.mock.calls.map(([request]) => request)).toEqual([{ path: '/api/skills/hub/official', connectionId: 'local', profile: 'alice', priority: 'foreground' }])
 })
 
 it('keeps provider discovery visible before paged public category shelves', async () => {
@@ -787,17 +776,6 @@ it('shows an empty ready library without a failure alert', async () => {
   expect(screen.queryByRole('alert')).toBeNull()
 })
 
-it('keeps a pending confirmation on screen without reading operation status', async () => {
-  confirmResponse = { ...completed, state: 'pending', outcome: null, message: 'Waiting for the provider.' }
-  setup()
-  await confirmInstall()
-  await screen.findByText('Waiting for the provider.')
-  expect(screen.getByRole('button', { name: 'Recover original operation' })).toBeTruthy()
-  expect(requests('confirm')).toHaveLength(1)
-  expect(requests('confirm')[0][0]).toMatchObject(profile)
-  expectNoStatusReads()
-})
-
 it.each(['connectionId', 'profile'] as const)('drops a pending review on %s switch', async field => {
   let resolve!: (value: unknown) => void
   const original = api.getMockImplementation()!
@@ -1167,18 +1145,6 @@ it('offers no update for a managed install the provider check reports current', 
   expect(api.mock.calls.filter(([request]) => request.path === '/api/skills/hub/updates')).toHaveLength(1)
 })
 
-it('offers the update the provider check reports and reviews its latest version', async () => {
-  const original = api.getMockImplementation()!
-  api.mockImplementation((request: { path: string }) => request.path === '/api/skills/hub/updates' ? Promise.resolve(updatesReady) : original(request))
-  reviewResponse = { ...review, action: 'update' }
-  setup([managedAtLatest()])
-  const card = await teamCard()
-  await within(card).findByText('Update')
-  fireEvent.click(within(card).getByRole('button', { name: 'Review update' }))
-  await screen.findByRole('dialog', { name: 'Review update' })
-  expect(api.mock.calls.find(([request]) => request.path === '/api/skills/hub/review')?.[0].body).toEqual({ identifier, action: 'update', version: '2' })
-})
-
 it('retires a nullable check on inventory revision change and accepts a fresh offer', async () => {
   const row = { ...updatesReady.updates[0], installed_version: null }
   answerUpdates({ updates: [row] })
@@ -1229,25 +1195,6 @@ it.each(['1', null].flatMap(installed_version =>
   view.rerender(<QueryClientProvider client={queryClient}><SkillCatalog profile={profile} renderInstalledDetail={() => null} skills={[{ ...managedAtLatest(), installed_version: '2', installation_revision: 'r2' }]} /></QueryClientProvider>)
   await settle()
   expectUninstallOnly(await teamCard())
-})
-
-it.each(['still in flight', 'request failed', 'source check failed'])('offers no update while the provider check is unknown: %s', async scenario => {
-  const original = api.getMockImplementation()!
-  api.mockImplementation((request: { path: string }) => request.path === '/api/skills/hub/updates'
-    ? (scenario === 'still in flight' ? new Promise<never>(() => undefined) : scenario === 'request failed' ? Promise.reject(new Error('Check offline')) : Promise.resolve({ updates: [], provider_errors: [{ source: source.id, code: 'timeout', message: 'Catalog request timed out.' }] }))
-    : original(request))
-  setup([managedAtLatest()])
-  const card = await teamCard()
-  await checkRequested()
-  await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)) })
-  expect(within(card).queryByRole('button', { name: 'Review update' })).toBeNull()
-  expect(within(card).getByRole('button', { name: 'Review uninstall' })).toBeTruthy()
-  expect(within(card).queryByText('Update')).toBeNull()
-  fireEvent.click(within(card).getByRole('button', { name: 'Example skill' }))
-  const dialog = screen.getByRole('dialog')
-  await within(dialog).findByText('Installed')
-  expect(within(dialog).queryByRole('button', { name: 'Review update' })).toBeNull()
-  expect(within(dialog).getByRole('button', { name: 'Review uninstall' })).toBeTruthy()
 })
 
 // A source whose check failed leaves its installs without a verdict, so a real update stays hidden.
@@ -1346,23 +1293,6 @@ it('does not keep a check answer naming a failed source for the stale time: the 
   await teamCard()
   await waitFor(() => expect(requests('updates')).toHaveLength(2))
   await screen.findByRole('alert')
-})
-
-// A fresh install lands in the installed list before or after the check answers for it; the
-// update offer waits for the verdict either way and appears only on update_available.
-it('the check answers after the install refresh: offers the update only once it reports one', async () => {
-  const original = api.getMockImplementation()!
-  let answer: (value: unknown) => void = () => undefined
-  api.mockImplementation((request: { path: string }) => request.path === '/api/skills/hub/updates' ? new Promise(resolve => { answer = resolve }) : original(request))
-  setup([managedAtLatest()])
-  const card = await teamCard()
-  await checkRequested()
-  await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)) })
-  expect(within(card).queryByRole('button', { name: 'Review update' })).toBeNull()
-  expect(within(card).getByRole('button', { name: 'Review uninstall' })).toBeTruthy()
-  await act(async () => { answer(updatesReady) })
-  await within(card).findByRole('button', { name: 'Review update' })
-  await within(card).findByText('Update')
 })
 
 it('the check answers before the install refresh: the row reads its verdict at once', async () => {

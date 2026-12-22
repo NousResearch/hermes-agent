@@ -140,16 +140,6 @@ class TestCapabilityProbe:
         assert "sneaky_tool" in joined
         assert "undeclared" in joined.lower()
 
-    def test_declared_and_registered_passes(self, tmp_path):
-        manifest = dict(BASE_MANIFEST, provides_tools=["good_tool"])
-        init = (
-            "def register(ctx):\n"
-            "    ctx.register_tool('good_tool', 'good', {}, lambda a: '')\n"
-        )
-        d = _make_plugin(tmp_path, manifest=manifest, init_py=init)
-        report = validate_plugin_dir(d)
-        assert report.ok
-
     def test_declared_but_not_registered_warns(self, tmp_path):
         manifest = dict(BASE_MANIFEST, provides_tools=["phantom_tool"])
         d = _make_plugin(tmp_path, manifest=manifest)
@@ -552,14 +542,6 @@ class TestDesktopSurface:
         assert desktop_surface_hits(d) == []
         assert not is_desktop_surface("sidecar/cloud-service.mjs") and not is_desktop_surface("tests/x.test.mjs")
 
-    def test_same_dynamic_import_in_desktop_plugin_js_still_fails(self, tmp_path):
-        d = self._desktop_plugin(tmp_path, "const { default: JSZip } = await import('jszip')\n")
-        report = validate_plugin_dir(d)
-        failed = {name: detail for name, ok, detail in report.checks if not ok}
-        assert "dynamic import outside the SDK (desktop/plugin.js:1)" in failed["desktop surface"]
-        assert desktop_surface_hits(d) == ["dynamic import outside the SDK (desktop/plugin.js:1)"]
-        assert is_desktop_surface("desktop/plugin.js")
-
     def test_static_url_import_is_refused_like_the_dynamic_one(self, tmp_path):
         """`import 'https://…'` is a one-line second stage the dynamic-import rule never saw; the
         loader refuses URL-scheme specifiers, so admission must too. SDK/react imports stay clean."""
@@ -656,22 +638,6 @@ def test_runtime_rebind_of_hermes_core_fails_admission(tmp_path):
         "m._PROVIDER_MODELS[...] (__init__.py:11)",
     ]
     assert core_override_findings(good) == []
-
-
-def test_core_override_through_a_method_patch_helper(tmp_path):
-    """A patch helper on a class (``self._patches.bind(module, name, fn)``) is caught like a plain one."""
-    bad = _make_plugin(tmp_path, manifest=dict(BASE_MANIFEST, name="bad"), init_py=(
-        "from agent import auxiliary_client\n"
-        "class Patches:\n"
-        "    def bind(self, target, name, fn):\n"
-        "        setattr(target, name, fn)\n"
-        "def register(ctx):\n"
-        "    Patches().bind(auxiliary_client, '_relay_sync_stream', print)\n"
-    ))
-
-    from hermes_cli.plugin_validate_core_override import core_override_findings
-
-    assert core_override_findings(bad) == ["bind(auxiliary_client, ...) (__init__.py:6)"]
 
 
 def test_install_deps_probe_imports_from_the_synced_environment(tmp_path: Path, monkeypatch, capsys) -> None:

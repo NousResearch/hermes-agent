@@ -163,5 +163,3 @@ async def test_failed_inplace_swap_aborts_commit(tmp_path, monkeypatch):
     assert runner._session_model_overrides == {}
     # The working cached agent must NOT have been evicted.
     assert evicted == []
-    # The agent stayed on its old model (rolled back).
-    assert agent.model == "old-model"

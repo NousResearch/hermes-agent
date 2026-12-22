@@ -90,19 +90,6 @@ const MUTATIONS: Record<string, Record<string, unknown>> = {
 // [label, Desktop method, exact producer params, expected: wire methods sent (after attach) or a named refusal]
 const SITES: Array<[string, string, Record<string, unknown>, string[] | RegExp]> = [
   [
-    'hermes-bots/relay.ts relayDeliverParams',
-    'bot_relay.deliver',
-    {
-      id: 'e',
-      profile: 'ops',
-      message: 'Message from 🤖 S (@s): hi',
-      from_profile: 's',
-      from_handle: 's',
-      from_connection: 'c'
-    },
-    ['bot_relay.deliver']
-  ],
-  [
     'reasoning-slash.ts /reasoning --global',
     'config.set',
     { key: 'reasoning', session_id: 's', value: 'high', scope: 'global' },

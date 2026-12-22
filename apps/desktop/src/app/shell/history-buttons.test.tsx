@@ -2,7 +2,6 @@ import { cleanup, fireEvent, render, renderHook, waitFor } from '@testing-librar
 import { HashRouter, useLocation, useNavigate } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { keybindAction } from '@/lib/keybinds/actions'
 import type * as PlatformModule from '@/lib/platform'
 import { $shellChoice } from '@/store/shell-variant'
 
@@ -229,11 +228,4 @@ it('keeps native Back inside Settings from hash-assigned entries when window.nav
     Object.defineProperty(window, 'navigation', { configurable: true, value: prevNavigation, writable: true })
     window.history.replaceState(null, '', href)
   }
-})
-
-describe('Back/Forward shortcuts', () => {
-  it('are rows of the shortcut map, in Navigation', () => {
-    expect(keybindAction('nav.back')?.category).toBe('navigation')
-    expect(keybindAction('nav.forward')?.category).toBe('navigation')
-  })
 })

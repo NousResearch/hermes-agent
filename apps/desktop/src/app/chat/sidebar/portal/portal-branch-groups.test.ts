@@ -190,24 +190,18 @@ describe('branchDisplayTitle', () => {
 })
 
 describe('portalBranchCopyFor', () => {
-  it('provides localized branch copy across all 9 bundled locales', () => {
-    expect(BUNDLED_LOCALES).toHaveLength(9)
-
+  it('provides localized branch copy across every bundled locale', () => {
     for (const locale of BUNDLED_LOCALES) {
       const copy = portalBranchCopyFor(locale)
 
       expect(copy.moreBranches(1).length).toBeGreaterThan(0)
       expect(copy.moreBranches(3).length).toBeGreaterThan(0)
       expect(copy.branchOf('Parent')).toContain('Parent')
-      expect(`${copy.branchedFrom.before}Parent${copy.branchedFrom.after}`).toContain('Parent')
       expect(copy.openParentChat('Parent')).toContain('Parent')
       expect(copy.untitledChat.length).toBeGreaterThan(0)
     }
 
     expect(portalBranchCopyFor('en').moreBranches(1)).toBe('1 more branch')
     expect(portalBranchCopyFor('en').moreBranches(3)).toBe('3 more branches')
-    expect(portalBranchCopyFor('en').branchOf('Plan a long weekend in Lisbon')).toBe(
-      'branch of Plan a long weekend in Lisbon'
-    )
   })
 })

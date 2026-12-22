@@ -423,6 +423,8 @@ async def account_usage(connection, ref, params):
     from gateway.session_authorities import owner_scope
     from gateway.session_llm_oneshot import _session_runtime
     from hermes_cli.auth import AuthError
+    from gateway.session_local_migration import local_segment_owner
+    ref = local_segment_owner(connection.authority, connection.actor, ref)
     await connection.authority.resolve(connection.actor, ref)
     authority = connection.authority
     runtime = _session_runtime(authority, ref)
@@ -448,6 +450,8 @@ async def stats(connection, ref, params):
     from persistence.core.errors import AuthorityRefusal
     if set(params) - {"session_id", "profile"}:
         raise AuthorityRefusal("invalid_params")
+    from gateway.session_local_migration import local_segment_owner
+    ref = local_segment_owner(connection.authority, connection.actor, ref)
     await connection.authority.resolve(connection.actor, ref)
     agent = connection.authority.agent(ref)
     live = connection.authority.sessions.get(ref.session_id)

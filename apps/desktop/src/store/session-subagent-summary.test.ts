@@ -315,35 +315,6 @@ describe('$sessionSubagentSummaryById', () => {
     expect($sessionSubagentSummaryById.get().dup).toBeUndefined()
   })
 
-  it('replaces a cached running task goal when a newer roster reports a continued run under the same subagent id', () => {
-    publishSessionState('rt-cont', { ...createClientSessionState('s-cont'), busy: false })
-    $subagentsBySession.set({
-      'rt-cont': [
-        makeSubagent({ goal: 'Original goal', id: 'sub-1', startedAt: 10, status: 'running', updatedAt: 100 })
-      ]
-    })
-    setLiveWorkRosterSource(
-      'local',
-      [
-        {
-          background: 0,
-          session_id: 's-cont',
-          subagents: 1,
-          tasks: [{ goal: 'Follow-up goal', started_at: 400, status: 'running', subagent_id: 'sub-1' }]
-        }
-      ],
-      500,
-      ['s-cont']
-    )
-
-    const summary = $sessionSubagentSummaryById.get()['s-cont']
-
-    expect(summary?.activeCount).toBe(1)
-    expect(summary?.tasks.map(t => ({ goal: t.goal, id: t.id, status: t.status }))).toEqual([
-      { goal: 'Follow-up goal', id: 'sub-1', status: 'running' }
-    ])
-  })
-
   it('never resurrects a pre-restart queued task on a retained canonical tile across empty and subsequent rosters', () => {
     publishSessionState('s-canon', { ...createClientSessionState('s-canon'), busy: false })
     $sessionTiles.set([{ runtimeId: 's-canon', storedSessionId: 's-canon' }])

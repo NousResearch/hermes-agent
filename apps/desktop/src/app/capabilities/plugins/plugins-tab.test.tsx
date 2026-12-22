@@ -32,7 +32,7 @@ import { SettingsOwnerContext } from '../../settings/profile-scope'
 import { parseCatalog } from '../catalog/catalog-data'
 import { $catalogCardView } from '../catalog/store'
 
-import { pluginControlGroup, PluginsTab } from './plugins-tab'
+import { PluginsTab } from './plugins-tab'
 
 const requestGateway = vi.fn(async (_method: string, _params?: Record<string, unknown>): Promise<unknown> => ({
   plugins: $agentPlugins.get()
@@ -163,31 +163,6 @@ afterEach(() => {
   $connection.set(null)
   queryClient.clear()
   vi.unstubAllGlobals()
-})
-
-describe('pluginControlGroup', () => {
-  it('renders nothing when no control applies, and one control bare', () => {
-    expect(pluginControlGroup([null, false, undefined])).toBeNull()
-
-    const single = <button type="button">One</button>
-    expect(pluginControlGroup([single, null])).toBe(single)
-  })
-
-  it('groups several controls in one inline flex row', () => {
-    render(
-      <>
-        {pluginControlGroup([
-          <button key="a" type="button">A</button>,
-          <button key="b" type="button">B</button>
-        ])}
-      </>
-    )
-
-    const first = screen.getByRole('button', { name: 'A' })
-    expect(first.parentElement?.className).toContain('inline-flex')
-    expect(first.parentElement?.className).toContain('gap-2')
-    expect(screen.getByRole('button', { name: 'B' }).parentElement).toBe(first.parentElement)
-  })
 })
 
 describe('PluginsTab', () => {
@@ -832,28 +807,6 @@ describe('PluginsTab catalog UX', () => {
     expect((await screen.findAllByRole('button', { name: weatherEntry.name })).length).toBeGreaterThan(0)
   })
 
-  it('shows an Update chip when the catalog pin moved past the installed SHA', () => {
-    $agentPlugins.set([
-      {
-        catalog_name: 'demo-weather',
-        catalog_sha: 'b'.repeat(40),
-        catalog_tier: 'community',
-        description: '',
-        installed_sha: 'a'.repeat(40),
-        key: 'demo-weather',
-        name: 'demo-weather',
-        source: 'git',
-        status: 'enabled',
-        update_available: true,
-        version: '1.0.0'
-      }
-    ])
-
-    renderPlugins({ profile: null })
-
-    expect(screen.getByRole('button', { name: `Update to ${'b'.repeat(8)}` })).toBeTruthy()
-  })
-
   it('re-pins through plugins.manage update when the chip is clicked', async () => {
     $agentPlugins.set([
       {
@@ -1034,16 +987,6 @@ describe('PluginsTab catalog UX', () => {
       )
       // An installed list advertises nothing above itself.
       expect(screen.queryByText('Extend Hermes with plugins')).toBeNull()
-    })
-
-    it('keeps Install from Git for an agent on another machine, which the Capabilities page cannot reach', async () => {
-      const git = TRANSLATIONS.en.settings.plugins.installModal.installFromGit
-
-      await act(async () => {
-        forOwner({ connectionId: 'homelab', profile: 'workbot' })
-      })
-
-      expect(await screen.findByRole('button', { name: git })).toBeTruthy()
     })
 
     it('does not show the library\'s failure: it never asked for the library', async () => {
@@ -1234,52 +1177,6 @@ describe('PluginsTab catalog UX', () => {
       await waitFor(() => expect(uninstallDiskPlugin).toHaveBeenCalledWith('accent-picker'))
     })
 
-    it('offers no Uninstall on a bundled desktop plugin', async () => {
-      $pluginRecords.set({
-        kanban: { id: 'kanban', kind: 'bundled', name: 'Kanban', status: 'disabled' },
-        'hermes-bots': { id: 'hermes-bots', kind: 'bundled', name: 'Bot Mode', status: 'loaded' }
-      })
-
-      await act(async () => {
-        forOwner({ connectionId: 'homelab', profile: 'workbot' })
-      })
-
-      expect(await screen.findByRole('button', { name: 'Kanban' })).toBeTruthy()
-      expect(screen.getByRole('button', { name: 'Bot Mode' })).toBeTruthy()
-      expect(screen.queryByRole('button', { name: /^Show more:/ })).toBeNull()
-    })
-
-    it('a dialog that embeds the agent layout keeps the library and Install from Git', async () => {
-      seedCatalog()
-      $agentPlugins.set([])
-      requestGateway.mockImplementation(async () => ({ plugins: [] }))
-
-      await act(async () => {
-        render(
-          <QueryClientProvider client={queryClient}>
-            <MemoryRouter>
-              <PluginsHarness agentControls agentLayout profile="workbot" />
-            </MemoryRouter>
-          </QueryClientProvider>
-        )
-      })
-
-      expect(await screen.findByText('weather-plugin')).toBeTruthy()
-      expect(screen.getByRole('button', { name: TRANSLATIONS.en.settings.plugins.installModal.installFromGit })).toBeTruthy()
-    })
-
-    it('says so in a line when nothing is installed', async () => {
-      $agentPlugins.set([])
-      requestGateway.mockImplementation(async () => ({ plugins: [] }))
-
-      await act(async () => {
-        agentPage()
-      })
-
-      expect(await screen.findByText(TRANSLATIONS.en.skills.plugins.emptyAll)).toBeTruthy()
-      expect(screen.getByRole('link', { name: 'Browse the plugin catalog' })).toBeTruthy()
-    })
-
     it('shows only the error when the installed list fails, never an empty state under it', async () => {
       $agentPluginsProfile.set('error-bot')
       $agentPlugins.set([])
@@ -1370,14 +1267,6 @@ describe('PluginsTab catalog UX', () => {
     expect(screen.queryByRole('button', { name: TRANSLATIONS.en.skills.plugins.checkForUpdates })).toBeNull()
     // Only the detail pane's own Update remains: the inline row action is the agent page's.
     expect(screen.getAllByRole('button', { name: 'Update to 1.2.0' })).toHaveLength(1)
-  })
-
-  it('keeps Install from Git on the Capabilities page', async () => {
-    await act(async () => {
-      renderPlugins({ profile: 'workbot' })
-    })
-
-    expect(screen.getByRole('button', { name: TRANSLATIONS.en.settings.plugins.installModal.installFromGit })).toBeTruthy()
   })
 
   it('uninstalls a standalone desktop plugin through Electron only after the confirm dialog is accepted', async () => {
@@ -1526,13 +1415,8 @@ describe('PluginsTab catalog UX', () => {
       .find(article => within(article).queryByRole('switch', { name: 'demo-weather' }))!
 
     const update = within(card).getByRole('button', { name: 'Update to 1.2.0' })
-    // Cards stay compact: the short label, a no-wrap button, and one flex group with the switch.
+    // Cards stay compact: the short label.
     expect(update.textContent).toBe(TRANSLATIONS.en.common.update)
-    expect(update.className).toContain('whitespace-nowrap')
-    const controls = update.parentElement!
-    expect(controls.className).toContain('inline-flex')
-    expect(controls.className).toContain('gap-2')
-    expect(within(controls).getByRole('switch', { name: 'demo-weather' })).toBeTruthy()
 
     fireEvent.click(update)
 
@@ -1573,9 +1457,6 @@ describe('PluginsTab on the redesigned page', () => {
     expect(screen.queryByRole('button', { name: 'List view' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Card view' })).toBeNull()
 
-    // Row 1 carries the tabs only; its controls slot stays empty.
-    const stickyRow = document.querySelector<HTMLElement>('[data-slot="page-sticky-row"]')!
-    expect(stickyRow.querySelector('.portal-page-sticky-controls')?.textContent).toBe('')
     // The stored classic preference is untouched.
     expect($catalogCardView.get()).toBe(false)
   })

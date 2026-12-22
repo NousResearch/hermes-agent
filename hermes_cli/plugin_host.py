@@ -49,6 +49,7 @@ from hermes_cli.plugins_loader import PluginHomeMoved, _plugin_home_scope
 
 if TYPE_CHECKING:
     from hermes_cli.plugin_sdk.services import ModelHost
+    from hermes_cli.plugins_manifest import PluginManifest
 
 logger = logging.getLogger("hermes_cli.plugins")
 
@@ -459,40 +460,30 @@ class PluginHost:
         return self._call("config_schema", {"path": str(path)})
 
     def profile_call(self, plugin_dir: str, module_name: str, profile: str, attr: str,
-                     args: tuple, kwargs: dict) -> Any:
-        """Run a model-provider profile's overridden method / callable field in the host."""
+                     args: tuple, kwargs: dict, manifest: PluginManifest | None) -> Any:
+        """Run a model-provider profile's overridden method / callable field in the host. *manifest*: the
+        package's as its proxy loaded (None: it had no valid one), so a later edit on disk never moves a held
+        profile to other settings, logins or data."""
         from agent.secret_scope import get_secret
-        from hermes_cli.plugin_sdk.services import ModelSecrets, ProfileModelHost, model_manifest
-        from hermes_cli.plugins_manifest import manifest_key
+        from hermes_cli.plugin_sdk.services import ModelSecrets, ProfileModelHost
 
-        pinned_manifest = None
-        pinned_error: ValueError | None = None
-        pinned_declared: frozenset[str] = frozenset()
-        try:
-            pinned_manifest = model_manifest(Path(plugin_dir))
-            pinned_declared = frozenset(
-                str(entry["name"] if isinstance(entry, dict) else entry)
-                for entry in (*pinned_manifest.requires_env, *pinned_manifest.optional_env)
-                if (entry.get("name") if isinstance(entry, dict) else entry)
-            )
-        except ValueError as exc:
-            pinned_error = exc
-
-        pinned_secrets = ModelSecrets(pinned_manifest, get_secret) if pinned_manifest is not None else None
-        pinned_host = ProfileModelHost(pinned_manifest) if pinned_manifest is not None else None
+        def loaded() -> PluginManifest:
+            if manifest is None:
+                raise ValueError("Expected a model-provider manifest when this package loaded")
+            return manifest
 
         def read_secret(name: str) -> str | None:
-            if pinned_error is not None or pinned_manifest is None or pinned_secrets is None:
-                raise pinned_error or ValueError("Expected a model-provider manifest")
-            if not name or name not in pinned_declared:
-                raise ValueError(f"{manifest_key(pinned_manifest)}: declare {name} in requires_env or optional_env")
-            return pinned_secrets.get(name)
+            return ModelSecrets(loaded(), get_secret).get(name)
 
         def require_host() -> ModelHost:
-            if pinned_error is not None or pinned_host is None:
-                raise pinned_error or ValueError("Expected a model-provider manifest")
-            return pinned_host
+            return ProfileModelHost(loaded())
 
+        entries = [] if manifest is None else [*manifest.requires_env, *manifest.optional_env]
+        env_names = [entry.get("name") if isinstance(entry, dict) else entry for entry in entries]
+        identity = None if manifest is None else {  # YAML may read an unquoted name as a date
+            "name": "" if manifest.name is None else str(manifest.name),
+            "key": "" if manifest.key is None else str(manifest.key),
+            "optional_env": [str(name) for name in env_names if name]}
         channel = self.ensure_started()
         ref = -1 - secrets.randbits(128)
         self._host_callables[ref] = _ContinuationRef(read_secret, channel)
@@ -501,7 +492,7 @@ class PluginHost:
         try:
             return self._call("profile_call", {"path": plugin_dir, "module_name": module_name, "profile": profile,
                                                "attr": attr, "args": encode(list(args)), "kwargs": encode(kwargs),
-                                               "secret_reader": ref,
+                                               "secret_reader": ref, "manifest": identity,
                                                "model_host": {name: fact_ref for name, (fact_ref, _) in facts.items()}},
                               generation=self._generation)
         finally:

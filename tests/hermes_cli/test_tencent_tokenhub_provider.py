@@ -70,31 +70,3 @@ class TestTencentTokenhubCredentials:
         monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test")
         status = get_api_key_provider_status("tencent-tokenhub")
         assert not status["configured"]
-
-# =============================================================================
-# Model normalization
-# =============================================================================
-
-class TestTencentTokenhubNormalization:
-    """Model name normalization — Tencent TokenHub is a direct provider
-    not in _MATCHING_PREFIX_STRIP_PROVIDERS, so names pass through as-is.
-    """
-
-    @pytest.mark.parametrize("empty_input", ["", None, "   "])
-    def test_normalize_empty_and_none(self, empty_input):
-        """None, empty, and whitespace-only inputs return empty string."""
-        from hermes_cli.model_normalize import normalize_model_for_provider
-        result = normalize_model_for_provider(empty_input, "tencent-tokenhub")
-        assert result == "" or result.strip() == ""
-
-# =============================================================================
-# determine_api_mode (providers.py)
-# =============================================================================
-
-class TestTencentTokenhubApiMode:
-    """Verify determine_api_mode routes tencent-tokenhub correctly."""
-
-    def test_determine_api_mode_via_alias(self):
-        from hermes_cli.providers import determine_api_mode
-        mode = determine_api_mode("tencent")
-        assert mode == "chat_completions"

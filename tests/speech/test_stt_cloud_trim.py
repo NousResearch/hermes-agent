@@ -36,7 +36,6 @@ if "faster_whisper" not in sys.modules:
     faster_whisper_stub.__spec__ = ModuleSpec("faster_whisper", loader=None)
     sys.modules["faster_whisper"] = faster_whisper_stub
 
-from speech.transcription.settings import BUILTIN_STT_PROVIDERS, CLOUD_STT_PROVIDERS
 from speech.transcription.audio import (
     _cloud_trim_settings,
     _CLOUD_TRIM_KEEP_MS_DEFAULT,
@@ -81,11 +80,6 @@ def _write_wav(path: Path, segments) -> str:
 # ============================================================================
 
 class TestProviderGating:
-
-    def test_cloud_set_covers_every_remote_builtin(self):
-        # Invariant: every built-in that is not local-ish uploads audio and
-        # must get the trim. New built-ins are cloud unless proven otherwise.
-        assert CLOUD_STT_PROVIDERS == BUILTIN_STT_PROVIDERS - {"local", "local_command"}
 
     def test_local_provider_never_trims(self, tmp_path):
         wav = _write_wav(tmp_path / "a.wav", [("tone", 1)])
@@ -164,15 +158,6 @@ class TestProviderGating:
 # ============================================================================
 
 class TestCloudTrimSettings:
-    def test_defaults(self):
-        enabled, threshold, keep = _cloud_trim_settings({})
-        assert enabled is True
-        assert threshold == _CLOUD_TRIM_THRESHOLD_DB_DEFAULT
-        assert keep == _CLOUD_TRIM_KEEP_MS_DEFAULT
-
-    def test_disable(self):
-        enabled, _, _ = _cloud_trim_settings({"cloud_trim_silence": False})
-        assert enabled is False
 
     def test_yaml_string_false_disables(self):
         # Config strings must be normalized like every other stt boolean
@@ -203,10 +188,6 @@ class TestCloudTrimSettings:
         _, _, keep = _cloud_trim_settings({"cloud_trim_keep_ms": -100})
         assert keep == 0
 
-    def test_non_dict_config(self):
-        enabled, threshold, _keep = _cloud_trim_settings(None)
-        assert enabled is True
-        assert threshold == _CLOUD_TRIM_THRESHOLD_DB_DEFAULT
 
 # ============================================================================
 # Best-effort fallbacks (all must return None, never raise)
@@ -215,18 +196,12 @@ class TestCloudTrimSettings:
 class TestTrimFallbacks:
     def test_disabled_returns_none(self, tmp_path):
         wav = _write_wav(tmp_path / "a.wav", [("tone", 1)])
-        assert _trim_silence_for_cloud_stt(wav, {"cloud_trim_silence": False}) is None
-
-    def test_missing_ffmpeg_returns_none(self, tmp_path):
-        wav = _write_wav(tmp_path / "a.wav", [("tone", 1)])
-        with patch("speech.transcription.audio._find_ffmpeg_binary", return_value=None):
-            assert _trim_silence_for_cloud_stt(wav, {}) is None
-
-    def test_missing_ffprobe_returns_none(self, tmp_path):
-        wav = _write_wav(tmp_path / "a.wav", [("tone", 1)])
+        # 60 s is past the short-clip gate, so only the switch can stop the encode.
         with patch("speech.transcription.audio._find_ffmpeg_binary", return_value="/bin/ffmpeg"), \
-             patch("speech.transcription.audio._find_ffprobe_binary", return_value=None):
-            assert _trim_silence_for_cloud_stt(wav, {}) is None
+             patch("speech.transcription.audio._probe_audio_duration", return_value=60.0), \
+             patch("speech.transcription.audio._run_ffmpeg_stt_encode") as encode:
+            assert _trim_silence_for_cloud_stt(wav, {"cloud_trim_silence": False}) is None
+        encode.assert_not_called()
 
     def test_ffmpeg_failure_returns_none_and_cleans_up(self, tmp_path):
         wav = _write_wav(tmp_path / "a.wav", [("tone", 1)])

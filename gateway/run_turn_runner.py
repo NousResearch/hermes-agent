@@ -129,7 +129,7 @@ def _persisted_turn(agent, agent_history, result, compressions) -> dict | None:
         compression_unchanged=type(compressions) is int and compressions == getattr(
             getattr(agent, "context_compressor", None), "compression_count", None),
         prefix_row_matches=lambda before, after: before is after,
-        turn_uids=getattr(agent, "_current_turn_uids", ()))
+        turn_uids=getattr(agent, "_current_turn_uids", ()), staged_user=getattr(agent, "_current_turn_staged", None))
 
 
 def _agent_persisted_flag(result, agent) -> bool:

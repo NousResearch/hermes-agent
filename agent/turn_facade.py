@@ -117,6 +117,7 @@ class TurnFacadeMixin:
                 conversation_history=conversation_history,
             )
             if admission.early_result is not None:
+                self._current_turn_staged = None  # nothing staged: the last turn's prompt is not this one's
                 carry_unadmitted_user_message(
                     admission.early_result, None if admission.input_already_stored else user_message, persist_user_message,
                     timestamp=persist_user_timestamp, display_kind=persist_user_display_kind,

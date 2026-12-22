@@ -1087,7 +1087,8 @@ def _persisted_turn_receipt(st: _TurnRun, raw: Any, status: str) -> dict | None:
             getattr(st.agent, "context_compressor", None), "compression_count", None),
         prefix_row_matches=lambda before, after: (
             committed_row_id(before) is not None and committed_row_id(before) == committed_row_id(after)),
-        turn_uids=getattr(st.agent, "_current_turn_uids", ()))
+        turn_uids=getattr(st.agent, "_current_turn_uids", ()),
+        staged_user=getattr(st.agent, "_current_turn_staged", None))
 
 
 def _retain_refused_turn(agent, result: dict) -> None:

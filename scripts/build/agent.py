@@ -9,7 +9,13 @@ import re
 import shutil
 import tomllib
 
-from scripts.build.inputs import AgentInputs, RESOURCE_ENV, project_entries, validate_frontends
+from scripts.build.inputs import (
+    AgentInputs,
+    RESOURCE_ENV,
+    WINDOWS_GUI_ENTRIES,
+    project_entries,
+    validate_frontends,
+)
 from scripts.build.launchers import write_launchers
 
 
@@ -75,6 +81,12 @@ def write_metadata(project_path: Path, repo: Path) -> None:
     (info / "entry_points.txt").write_text(text + "\n", encoding="utf-8")
 
 
+def _prune_stale_launchers(out: Path, previous: dict, section: str, current: dict, bin_dir: str, ext: str) -> None:
+    for name, command in previous.get("runtime", {}).get(section, {}).items():
+        if name not in current and command == f"{bin_dir}/{name}{ext}":
+            (out / command).unlink(missing_ok=True)
+
+
 def assemble(inputs: AgentInputs, out: Path) -> dict:
     out = out.absolute()
     out.mkdir(parents=True, exist_ok=True)
@@ -115,6 +127,8 @@ def assemble(inputs: AgentInputs, out: Path) -> dict:
 
     python, site = location(inputs.python), location(inputs.site_packages)
     tools = location(inputs.tools) if inputs.tools else "tools"
+    gui_entries = WINDOWS_GUI_ENTRIES if inputs.target.startswith("win32") and not referenced else {}
+    gui_commands: dict[str, str] = {}
     if referenced:
         commands = {name: str(inputs.command_dir / name) for name in entries}
         for command in commands.values():
@@ -135,18 +149,28 @@ def assemble(inputs: AgentInputs, out: Path) -> dict:
                                       "entry": entry} for name, entry in entries.items()}, "env": env}
         (out / "command-map.json").write_text(json.dumps(mapping, indent=2) + "\n", encoding="utf-8")
     else:
-        for name, command in previous.get("runtime", {}).get("commands", {}).items():
-            if name not in entries and command == f"{inputs.bin_dir}/{name}{'.exe' if inputs.target.startswith('win32') else ''}":
-                (out / command).unlink(missing_ok=True)
+        ext = ".exe" if inputs.target.startswith("win32") else ""
+        _prune_stale_launchers(out, previous, "commands", entries, inputs.bin_dir, ext)
+        _prune_stale_launchers(out, previous, "guiCommands", gui_entries, inputs.bin_dir, ".exe")
         launch_python = f"{location(inputs.environment)}/bin/python" if inputs.target.endswith("-bionic") else python
         commands = write_launchers(out, entries, python=launch_python, repo=inputs.repo, site=site,
                                    target=inputs.target, bin_dir=inputs.bin_dir)
-    manifest = {"schema": 1, "target": inputs.target, "repo": inputs.repo,
-                "venv": location(inputs.environment), "store": tools,
-                "launchers": list(entries), "runtime": {
-                    "repoDir": str(inputs.code) if referenced else inputs.repo,
-                    "toolsDir": tools, "storePython": python,
-                    "sitePackages": site, "commands": commands}}
+        if gui_entries:
+            gui_commands = write_launchers(out, gui_entries, python=launch_python, repo=inputs.repo, site=site,
+                                           target=inputs.target, bin_dir=inputs.bin_dir, gui=True)
+    runtime: dict[str, object] = {
+        "repoDir": str(inputs.code) if referenced else inputs.repo,
+        "toolsDir": tools, "storePython": python,
+        "sitePackages": site, "commands": commands,
+    }
+    manifest: dict[str, object] = {
+        "schema": 1, "target": inputs.target, "repo": inputs.repo,
+        "venv": location(inputs.environment), "store": tools,
+        "launchers": list(entries), "runtime": runtime,
+    }
+    if gui_commands:
+        manifest["guiLaunchers"] = list(gui_entries)
+        runtime["guiCommands"] = gui_commands
     if inputs.ref is not None:
         manifest["ref"] = inputs.ref
     manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")

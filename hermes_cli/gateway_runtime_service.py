@@ -280,7 +280,12 @@ def _windows(home: Path, deadline: float) -> ExistingService | None:
     # Orphaned TaskCache entries print localized one-field diagnostics among the rows (#142140). Only a
     # well-formed row can name our task, so skipping the rest can only fall through to the unmanaged path.
     if any(len(row) == 3 and row[0].lstrip("\\") == name for row in rows):
-        from hermes_cli.gateway_runtime_service_identity import LogonOnlyTask, verify_windows_task
+        from hermes_cli.gateway_runtime_service_identity import (
+            LogonOnlyTask,
+            StaleLauncherAction,
+            verify_windows_task,
+            windows_task_launcher_path,
+        )
         unverified = "service_identity_unverified"
         definition = query(unverified, "schtasks.exe", "/Query", "/TN", name, "/XML")
         # By path: Git for Windows' GNU whoami (rejects /USER) can come first by bare name (#157356).
@@ -307,9 +312,15 @@ def _windows(home: Path, deadline: float) -> ExistingService | None:
             # window, so it is left for the next logon like a Startup-folder entry (below). Re-registering
             # it is `hermes gateway start` / `install`, never client startup.
             return None
-        if launcher_blocked(home, name):
-            # A Store install with its app execution alias off (else the repair above replaced this
-            # launcher): the task cannot start Python inside the package, the unmanaged start can.
+        except StaleLauncherAction:
+            # Principal, enabled state, and repaired spec all verified; only the registered task's
+            # embedded pythonw.exe still names a dead or packaged predecessor. Keep ensure
+            # non-destructive (gateway-internals.md): fall back to unmanaged startup until
+            # `hermes gateway start`, `hermes update`, or `hermes gateway install` replaces the task.
+            return None
+        if launcher_blocked(home, name, launcher_path=windows_task_launcher_path(definition)):
+            # A Store install with its alias off, or a legacy .vbs task that cannot run: the
+            # task cannot start the gateway, while the unmanaged start can.
             return None
         return ExistingService("windows", ("schtasks.exe", "/Run", "/TN", name))
     # A Startup-folder entry (the fallback when Scheduled Task install was declined/blocked) is login

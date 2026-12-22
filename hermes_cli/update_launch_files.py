@@ -114,8 +114,28 @@ def _refresh_unloaded_launchd_plist() -> None:
 
 
 def _refresh_windows_launcher_scripts() -> None:
+    from hermes_cli import gateway_migrate_backends_windows as migrate_win
     from hermes_cli import gateway_windows
 
-    if gateway_windows.is_installed() and gateway_windows.launcher_script_drift():
+    if not gateway_windows.is_installed():
+        return
+    if gateway_windows.launcher_script_drift():
         script = gateway_windows._write_task_script()
         print(f"  ↻ Updated the {script.stem} gateway launcher scripts")
+    home = gateway_windows._hermes_home()
+    task_foreign = migrate_win.foreign_task(home)
+    # Verify Startup ownership before task reconciliation removes the shared legacy .vbs launcher.
+    startup_foreign = migrate_win.foreign_startup_entry(home)
+    if gateway_windows.is_task_registered() and task_foreign is None:
+        task_name = gateway_windows.get_task_name()
+        state = migrate_win.task_state(task_name)
+        if state == "enabled":
+            gateway_windows.reconcile_scheduled_task(task_name)
+        elif state == "disabled" and gateway_windows.scheduled_task_drift(task_name):
+            print(f"  ℹ Kept disabled Scheduled Task {task_name} unchanged (migrate with: hermes gateway install)")
+    if task_foreign is None and startup_foreign is None:
+        done, warnings = gateway_windows.reconcile_autostart_launchers()
+        for msg in done:
+            print(f"  ✓ {msg}")
+        for msg in warnings:
+            print(f"  ⚠ {msg}")

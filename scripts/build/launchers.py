@@ -90,7 +90,7 @@ exec "$PYTHON" -P -c {shlex.quote(code)} "$@"
 
 def write_launchers(root: Path, entries: dict[str, str], *, python: str,
                     repo: str, site: str, target: str, bin_dir: str = "bin",
-                    run=subprocess.run) -> dict[str, str]:
+                    gui: bool = False, run=subprocess.run) -> dict[str, str]:
     """Mint only declared commands; the caller owns completion publication."""
     bindir = root / bin_dir
     bindir.mkdir(parents=True, exist_ok=True)
@@ -101,8 +101,11 @@ def write_launchers(root: Path, entries: dict[str, str], *, python: str,
                 wrapper = Path(temp) / "wrapper.py"
                 wrapper.write_text(render_wrapper(entry, f"../{repo}", f"../{site}"), encoding="utf-8")
                 module, func = entry.split(":", 1)
+                spec: dict[str, object] = {"name": name, "module": module, "func": func}
+                if gui:
+                    spec["gui"] = True
                 env = {**os.environ, "HERMES_MINT_BIN_DIR": str(bindir),
-                       "HERMES_MINT_SPECS": json.dumps([{"name": name, "module": module, "func": func}]),
+                       "HERMES_MINT_SPECS": json.dumps([spec]),
                        "HERMES_MINT_WRAPPER": str(wrapper),
                        "HERMES_MINT_PYTHON": "<launcher_dir>\\..\\" + python.replace("/", "\\")}
                 run([str(root / python), str(Path(__file__).with_name("mint_launchers.py"))], env=env, check=True)

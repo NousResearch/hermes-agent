@@ -9,6 +9,7 @@ start/restart behavior is consistent.
 from __future__ import annotations
 
 import codecs
+import contextlib
 import ctypes
 import json
 import locale
@@ -34,6 +35,14 @@ from hermes_cli._subprocess_compat import (
     windows_hide_flags,
 )
 from hermes_cli._startup_fast import project_root_str
+from hermes_cli.gateway_windows_launcher import task_base_path
+from hermes_cli.gateway_windows_shortcut import write_shortcut
+from hermes_cli.gateway_windows_spec import (
+    build_gateway_launcher_spec as _build_gateway_launcher_spec,
+    gui_python_for,
+    launcher_spec_path,
+    task_action_for as _task_action_for,
+)
 from hermes_cli.gateway_windows_store import (
     AliasUnavailable,
     autostart_problem,
@@ -67,20 +76,6 @@ _TASK_DESCRIPTION = "Hermes Agent Gateway - Messaging Platform Integration"
 _TASK_LOGON_DELAY = "PT30S"
 _TASK_RESTART_INTERVAL = "PT1M"
 _TASK_RESTART_COUNT = 999
-
-# Gateway exits the logon-task launcher reports as 0, so RestartOnFailure does not relaunch them every
-# minute. 78 = fatal config (EX_CONFIG; systemd parks it with RestartPreventExitStatus). 1 is also an
-# uncaught crash, so it counts as a stop only while ``gateway.pid`` is still there: another gateway owns
-# the profile ("already running" never touches its record), or a CLI stop force-killed this one after
-# its drain window. A gateway that fails on its own removes its own record first (atexit/exit backstop).
-_LAUNCHER_FATAL_CONFIG_EXIT = "If code = 78 Then code = 0"
-
-
-def _launcher_owned_exit_line(hermes_home: str) -> str:
-    from hermes_cli.gateway_runtime_service_identity import launcher_pid_file
-    return (f'If code = 1 And CreateObject("Scripting.FileSystemObject").FileExists('
-            f'{_quote_vbs_string(launcher_pid_file(hermes_home))}) Then code = 0')
-
 
 _GATEWAY_ENV = (("PYTHONIOENCODING", "utf-8"), ("HERMES_GATEWAY_DETACHED", "1"), ("HERMES_SUPERVISED_CHILD", "1"))
 
@@ -187,8 +182,7 @@ def _preserve_hermes_home_path(path: str | Path) -> str:
     return str(candidate)
 
 
-# ── Quoting helpers. cmd.exe (.cmd body), VBScript literals and schtasks /TR are three DIFFERENT
-# parsers — never reuse one helper for another. The task XML path avoids /TR quoting entirely.
+# ── Quoting helper. The task XML path avoids schtasks /TR quoting, and the GUI launcher reads JSON.
 
 def _quote_cmd_script_arg(value: str) -> str:
     """Quote one argument INSIDE a .cmd file for cmd.exe: split on spaces/tabs outside double quotes,
@@ -199,13 +193,6 @@ def _quote_cmd_script_arg(value: str) -> str:
         return '""'
     if not re.search(r'[ \t"]', value):
         return value
-    return '"' + value.replace('"', '""') + '"'
-
-
-def _quote_vbs_string(value: str) -> str:
-    """VBScript double-quoted literal (embedded quote doubled; newline refused)."""
-    if "\r" in value or "\n" in value:
-        raise ValueError(f"refusing to quote VBScript value containing newline: {value!r}")
     return '"' + value.replace('"', '""') + '"'
 
 
@@ -327,7 +314,7 @@ def _sanitize_filename(value: str) -> str:
 
 def get_task_script_path() -> Path:
     """The generated ``gateway.cmd`` wrapper under ``<HERMES_HOME>/gateway-service/`` (per-profile
-    installs stay self-contained); the VBS launcher lives beside it."""
+    installs stay self-contained); ``<task>.launcher.json`` lives beside it."""
     _assert_windows()
     script_dir = _hermes_home() / "gateway-service"
     script_dir.mkdir(parents=True, exist_ok=True)
@@ -346,12 +333,19 @@ def _startup_dir() -> Path:
 
 def get_startup_entry_path() -> Path:
     _assert_windows()
-    return _startup_dir() / f"{_sanitize_filename(get_task_name())}.vbs"
+    return _startup_dir() / f"{_sanitize_filename(get_task_name())}.lnk"
 
 
 def _legacy_startup_entry_path() -> Path:
     _assert_windows()
     return _startup_dir() / f"{_sanitize_filename(get_task_name())}.cmd"
+
+
+def _legacy_startup_entry_paths() -> tuple[Path, ...]:
+    """Legacy Startup-folder entries (``.vbs`` and ``.cmd``) superseded by ``.lnk``."""
+    entry = get_startup_entry_path()
+    legacy_cmd = _legacy_startup_entry_path()
+    return tuple(dict.fromkeys(p for p in (entry.with_suffix(".vbs"), legacy_cmd) if p != entry))
 
 
 def _startup_staging_path() -> Path:
@@ -429,85 +423,31 @@ def _build_gateway_cmd_script(python_path: str, working_dir: str, hermes_home: s
     return "\r\n".join(lines) + "\r\n"
 
 
-def _build_gateway_vbs_script(python_path: str, working_dir: str, hermes_home: str, profile_arg: str) -> str:
-    """Build the hidden-console ``gateway.vbs`` launcher (CRLF-terminated).
-
-    Run via ``wscript.exe``, not ``cmd.exe``: at logon Windows broadcasts CTRL_CLOSE_EVENT to console
-    groups, killing a cmd-hosted gateway with STATUS_CONTROL_C_EXIT, which Task Scheduler treats as a
-    user cancel (``RestartOnFailure`` never fires). wscript has no console; python.exe runs with window
-    style 0 so descendants inherit one hidden console instead of flashing their own (#54220/#56747).
-
-    Why: issue #45599 root cause #1.
-    ``wscript.exe`` is a GUI-subsystem executable with no console, so this launcher receives no console
-    control events. It ``Run``s the console ``python.exe`` with window style 0 (hidden): the gateway owns a
-    single hidden console — never shown, never CTRL_CLOSE'd at logon, and inherited by every
-    console-subsystem descendant (git, gh, node, …) so none of them allocate a visible flashing conhost
-    (#54220/#56747; the previous console-less pythonw.exe gateway forced exactly that per-descendant flash).
-    No cmd.exe anywhere in the chain. Mirrors ``_build_gateway_cmd_script`` (same env + argv via
-    ``_resolve_detached_python``).
-    """
-    python_exe_path, venv_dir, extra_pythonpath = _resolve_detached_python(python_path)
-    # list2cmdline gives CreateProcess-correct quoting for WScript.Shell.Run.
-    program = logon_program(python_exe_path)
-    command_line = subprocess.list2cmdline(_gateway_run_argv(python_exe_path, profile_arg, program.argv))
-    static_pythonpath = os.pathsep.join(_launcher_pythonpath_entries(extra_pythonpath))
-    q = _quote_vbs_string
-    lines = [
-        f"' {_TASK_DESCRIPTION}",
-        "Option Explicit",
-        "Dim sh, env, existing_pp, code",
-        'Set sh = CreateObject("WScript.Shell")',
-        'Set env = sh.Environment("PROCESS")',
-        f"env.Item({q('HERMES_HOME')}) = {q(hermes_home)}",
-        *[f"env.Item({q(k)}) = {q(v)}" for k, v in _GATEWAY_ENV],
-        f"env.Item({q('VIRTUAL_ENV')}) = {q(_preserve_hermes_home_path(venv_dir))}",
-        # Mirror the cmd wrapper's ``PYTHONPATH=<static>;%PYTHONPATH%`` at runtime.
-        f"existing_pp = env.Item({q('PYTHONPATH')})",
-        "If Len(existing_pp) > 0 Then",
-        f"  env.Item({q('PYTHONPATH')}) = {q(static_pythonpath + os.pathsep)} & existing_pp",
-        "Else",
-        f"  env.Item({q('PYTHONPATH')}) = {q(static_pythonpath)}",
-        "End If",
-        f"sh.CurrentDirectory = {q(working_dir)}",
-        *program.vbs_guard(),
-        # Window style 0 = hidden; bWaitOnReturn True: wscript lives as long as the gateway and exits
-        # with its code, so the task's RestartOnFailure sees a gateway that died (#146976). A launcher
-        # that returned at once ended the task "successfully" before the gateway could ever fail.
-        f"code = sh.Run({q(command_line)}, 0, True)",
-        _LAUNCHER_FATAL_CONFIG_EXIT,
-        _launcher_owned_exit_line(hermes_home),
-        "WScript.Quit code",
-    ]
-    return "\r\n".join(lines) + "\r\n"
-
-
-def _build_startup_launcher(script_path: Path) -> str:
-    """The Startup-folder .vbs that chains hidden and relaunches a gateway exit 75 (#156780)."""
-    from hermes_cli.gateway_windows_startup import build_startup_launcher
-    return build_startup_launcher(script_path, _TASK_DESCRIPTION, _quote_vbs_string)
-
-
 def _launcher_scripts() -> list[tuple[Path, str, str]]:
-    """``(path, content, encoding)`` for the gateway.cmd wrapper and the console-less .vbs launcher.
-
-    The .vbs is what the Scheduled Task and the Startup-folder fallback run through wscript.exe
-    (issue #45599 fix A); the .cmd stays as a generated helper/compatibility artifact.
-    """
+    """``(path, content, encoding)`` for the ``.cmd`` helper and ``.launcher.json`` spec."""
     return _render_launchers(_launcher_settings(), get_task_script_path())
 
 
 def _render_launchers(settings: tuple[str, str, str, str], script_path: Path) -> list[tuple[Path, str, str]]:
-    from hermes_cli.gateway_windows_startup import build_decision_launcher, decision_launcher_path
-    return [(script_path, _build_gateway_cmd_script(*settings), "utf-8"),
-            (script_path.with_suffix(".vbs"), _build_gateway_vbs_script(*settings), "utf-16"),
-            (decision_launcher_path(script_path), build_decision_launcher(settings, _quote_vbs_string),
-             "utf-16")]
+    return [
+        (script_path, _build_gateway_cmd_script(*settings), "utf-8"),
+        (launcher_spec_path(script_path), _build_gateway_launcher_spec(*settings), "utf-8"),
+    ]
 
 
 def _write_launcher_scripts(scripts: list[tuple[Path, str, str]]) -> None:
     for path, content, encoding in scripts:
-        tmp = path.with_suffix(".tmp") if encoding == "utf-8" else path.with_name(path.name + ".tmp")
-        _atomic_write(path, content, tmp, encoding=encoding)
+        _atomic_write(path, content, path.with_name(path.name + ".tmp"), encoding=encoding)
+
+
+def _remove_legacy_vbs_launchers(script_path: Path) -> None:
+    """Remove pre-GUI-launcher ``.vbs`` and ``.decide.vbs`` files once no longer referenced."""
+    from hermes_cli.gateway_windows_startup import legacy_decision_launcher_path
+
+    base = Path(task_base_path(str(script_path)))
+    for path in (base.with_name(base.name + ".vbs"), legacy_decision_launcher_path(script_path)):
+        with contextlib.suppress(OSError):
+            path.unlink(missing_ok=True)
 
 
 def _write_task_script() -> Path:
@@ -571,11 +511,11 @@ def _resolve_task_user() -> str | None:
 
 
 def _build_scheduled_task_xml(task_name: str, launcher_path: Path, user: str | None) -> str:
-    """Task Scheduler XML with safe long-running defaults. ``launcher_path`` is the console-less
-    ``.vbs`` run via ``wscript.exe`` (see ``_build_gateway_vbs_script`` for why not cmd.exe).
-
-    See #45599.
+    """Task Scheduler XML with safe long-running defaults. Runs the GUI-subsystem launcher
+    (``pythonw.exe -I`` or the per-package MSIX ``hermes-gateway.exe`` alias) against the
+    ``.launcher.json`` spec — no VBScript or ``cmd.exe`` (see #45599, #107197).
     """
+    command, arguments = _task_action_for(launcher_path)
     user_principal = f"\n      <UserId>{escape(user)}</UserId>" if user else ""
     return f"""<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
@@ -619,8 +559,8 @@ def _build_scheduled_task_xml(task_name: str, launcher_path: Path, user: str | N
   </Settings>
   <Actions Context="Author">
     <Exec>
-      <Command>wscript.exe</Command>
-      <Arguments>//B //Nologo "{escape(str(launcher_path))}"</Arguments>
+      <Command>{escape(command)}</Command>
+      <Arguments>{escape(arguments)}</Arguments>
     </Exec>
   </Actions>
 </Task>
@@ -638,8 +578,8 @@ def _install_scheduled_task(task_name: str, script_path: Path) -> tuple[bool, st
         return (False, f"schtasks /Delete failed (code {delete_code}): {delete_detail}")
     # Other /Delete failures are non-fatal: /Create /F may still replace it; keep the detail.
     user = _resolve_task_user()
-    launcher_path = script_path.with_suffix(".vbs")   # the task launches the console-less .vbs
-    xml_path = launcher_path.with_suffix(".task.xml")
+    launcher_path = launcher_spec_path(script_path)
+    xml_path = script_path.with_name(f"{Path(task_base_path(str(script_path))).name}.task.xml")
     xml_path.write_text(_build_scheduled_task_xml(task_name, launcher_path, user), encoding="utf-16", newline="")
     # Immediate manual starts use _spawn_detached(). See #45599.
     # The XML alone carries the principal: adding /RU /NP on top of /XML makes schtasks register an
@@ -660,28 +600,34 @@ def _install_scheduled_task(task_name: str, script_path: Path) -> tuple[bool, st
 
 
 def _install_startup_entry(script_path: Path) -> Path:
-    """Write the Startup-folder fallback launcher. Returns its path."""
+    """Write the Startup-folder ``.lnk`` shortcut (WSH-free). Returns its path."""
     entry = get_startup_entry_path()
-    entry.parent.mkdir(parents=True, exist_ok=True)
-    _atomic_write(entry, _build_startup_launcher(script_path), _startup_staging_path(), encoding="utf-16")
-    legacy_entry = _legacy_startup_entry_path()
-    try:
-        if legacy_entry.exists():
-            legacy_entry.unlink()
-    except OSError:
-        pass
+    command, arguments = _task_action_for(script_path, startup=True)
+    write_shortcut(
+        entry,
+        target=command,
+        arguments=arguments,
+        working_dir=str(script_path.parent),
+        description=_TASK_DESCRIPTION,
+        staging=_startup_staging_path(),
+    )
+    for legacy_entry in _legacy_startup_entry_paths():
+        with contextlib.suppress(OSError):
+            if legacy_entry.exists():
+                legacy_entry.unlink()
+    _remove_legacy_vbs_launchers(script_path)
     return entry
 
 
 def _remove_startup_entries() -> tuple[list[str], list[str]]:
-    """Unlink the Startup-folder entries (``.vbs`` fallback + legacy ``.cmd``); ``(done, warnings)``.
+    """Unlink the Startup-folder entries (``.lnk`` + legacy ``.vbs``/``.cmd``); ``(done, warnings)``.
 
     A failure (file locked, access denied) is reported rather than swallowed so callers warn
     instead of claiming a single autostart mechanism.
     """
     done: list[str] = []
     warnings: list[str] = []
-    for path in (get_startup_entry_path(), _legacy_startup_entry_path()):
+    for path in (get_startup_entry_path(), *_legacy_startup_entry_paths()):
         try:
             path.unlink()
             done.append(f"Removed redundant Windows login item: {path}")
@@ -694,8 +640,8 @@ def _remove_startup_entries() -> tuple[list[str], list[str]]:
 
 def redundant_autostart_entries() -> list[Path]:
     """Startup-folder entries that fire the gateway a second time at logon: every entry beside a
-    registered Scheduled Task, or a legacy ``.cmd`` beside the ``.vbs`` fallback."""
-    entries = [p for p in (get_startup_entry_path(), _legacy_startup_entry_path()) if p.exists()]
+    registered Scheduled Task, or legacy ``.vbs``/``.cmd`` entries beside the ``.lnk`` fallback."""
+    entries = [p for p in (get_startup_entry_path(), *_legacy_startup_entry_paths()) if p.exists()]
     if is_task_registered():
         return entries
     return entries[1:]
@@ -704,29 +650,36 @@ def redundant_autostart_entries() -> list[Path]:
 def reconcile_autostart_launchers() -> tuple[list[str], list[str]]:
     """Converge gateway logon persistence to ONE mechanism; returns ``(done, warnings)`` messages.
 
-    The Scheduled Task and the Startup-folder entry are alternatives, but a successful task install
-    never removed an earlier fallback and pre-#45610 installs left a ``cmd.exe`` launcher behind, so
-    logon could fire the launcher twice (#80569). Task registered: remove the Startup entries. No
-    task but a legacy ``.cmd``: rewrite it as the console-less ``.vbs`` fallback. No task and only
-    the ``.vbs`` entry: rewrite it in place so an older UTF-8 chainer becomes UTF-16 (W13); in
-    practice only update reaches this, because doctor reconciles only when an entry is redundant.
-    File operations only (no schtasks mutation, no elevation), so install, update and doctor can
-    all run it.
+    Task registered: remove every Startup entry. No task and a legacy ``.vbs``/``.cmd`` exists:
+    migrate it to the ``.lnk`` GUI-launcher shortcut. No task and only ``.lnk``: refresh it in
+    place so an updated interpreter/spec reaches the shortcut. File operations only (no schtasks
+    mutation, no elevation), so install, update and doctor can all run it.
     """
     if is_task_registered():
         return _remove_startup_entries()
-    legacy = _legacy_startup_entry_path()
-    if legacy.exists():
+    legacies = [p for p in _legacy_startup_entry_paths() if p.exists()]
+    if legacies:
         try:
-            entry = _install_startup_entry(task_launcher_script())
+            script = task_launcher_script()
+            if script is None:
+                return [], []
+            entry = _install_startup_entry(script)
         except AliasUnavailable as exc:
             return [], [str(exc)]
-        if legacy.exists():  # _install_startup_entry swallows the unlink failure; both would fire at logon
-            return [], [f"Could not remove legacy Windows login item: {legacy} (locked or access denied; it still fires at logon beside {entry})"]
+        surviving = [p for p in legacies if p.exists()]
+        if surviving:
+            return [], [
+                f"Could not remove legacy Windows login item: {legacy} (locked or access denied; it still fires at logon beside {entry})"
+                for legacy in surviving
+            ]
         return [f"Migrated legacy Windows login item to: {entry}"], []
     if get_startup_entry_path().exists():
-        # An entry from before the UTF-16 launchers is read in the ANSI code page at logon: rewrite it.
-        _install_startup_entry(get_task_script_path())
+        try:
+            script = task_launcher_script()
+            if script is not None:
+                _install_startup_entry(script)
+        except AliasUnavailable as exc:
+            return [], [str(exc)]
     return [], []
 
 
@@ -1049,6 +1002,7 @@ def install(force: bool = False, *, start_now: bool | None = None, start_on_logi
 
     ok, detail = _install_scheduled_task(task_name, script_path)
     if ok:
+        _remove_legacy_vbs_launchers(script_path)
         print(f"✓ {detail}")
         print(f"  Task script: {script_path}")
         print("ℹ Gateway auto-start installed for Windows login.")
@@ -1427,12 +1381,16 @@ def uninstall() -> bool:
         else:
             print(f"⚠ schtasks /Delete returned code {code}: {detail}")
 
-    from hermes_cli.gateway_windows_startup import decision_launcher_path
+    from hermes_cli.gateway_windows_startup import legacy_decision_launcher_path
+    base = Path(task_base_path(str(script_path)))
     for path, label in (
-        (get_startup_entry_path(), "Windows login item"), (_legacy_startup_entry_path(), "legacy Windows login item"),
+        (get_startup_entry_path(), "Windows login item"),
+        *((p, "legacy Windows login item") for p in _legacy_startup_entry_paths()),
         (_startup_staging_path(), "Windows login item staging file"),
-        (script_path, "Task script"), (script_path.with_suffix(".vbs"), "Task launcher"),
-        (decision_launcher_path(script_path), "login item decision launcher"),
+        (script_path, "Task script"),
+        (launcher_spec_path(script_path), "Task launcher"),
+        (base.with_name(base.name + ".vbs"), "legacy task launcher"),
+        (legacy_decision_launcher_path(script_path), "legacy login item decision launcher"),
     ):
         try:
             path.unlink()
@@ -1457,7 +1415,7 @@ def is_task_registered() -> bool:
 
 
 def is_startup_entry_installed() -> bool:
-    return get_startup_entry_path().exists() or _legacy_startup_entry_path().exists()
+    return any(p.exists() for p in (get_startup_entry_path(), *_legacy_startup_entry_paths()))
 
 
 def _query_scheduled_task_xml(task_name: str) -> str | None:
@@ -1523,6 +1481,7 @@ def _task_xml_leaf_values(xml: str) -> dict[str, str] | None:
 _TASK_DRIFT_LEAVES = {
     "Task/Settings/RestartOnFailure/Interval": "RestartOnFailure",
     "Task/Triggers/LogonTrigger/Delay": "LogonTrigger Delay",
+    "Task/Actions/Exec/Command": "launcher command",
     "Task/Actions/Exec/Arguments": "launcher arguments",
 }
 # Compared only when the export carries it, so an export that omits the element cannot loop the
@@ -1558,7 +1517,10 @@ def scheduled_task_drift(task_name: str) -> list[str]:
     registered = _query_scheduled_task_xml(task_name)
     if registered is None:
         return []
-    template = _build_scheduled_task_xml(task_name, get_task_script_path().with_suffix(".vbs"), _resolve_task_user())
+    try:
+        template = _build_scheduled_task_xml(task_name, launcher_spec_path(get_task_script_path()), _resolve_task_user())
+    except AliasUnavailable:
+        return []
     return compare_scheduled_task_drift(registered, template)
 
 
@@ -1579,13 +1541,17 @@ def reconcile_scheduled_task(task_name: str) -> bool:
     drift = scheduled_task_drift(task_name)
     if not drift:
         return False
-    print(f"↻ Repairing outdated Scheduled Task registration ({'; '.join(drift)})")
     try:
         script = task_launcher_script()
     except AliasUnavailable as exc:
         print(f"⚠ {exc}")
         return False
+    if script is None:
+        return False
+    print(f"↻ Repairing outdated Scheduled Task registration ({'; '.join(drift)})")
     ok, detail = _install_scheduled_task(task_name, script)
+    if ok:
+        _remove_legacy_vbs_launchers(script)
     print(f"{'✓' if ok else '⚠'} {detail}")
     if not ok:
         print("  Repair manually: hermes gateway install")
@@ -1760,8 +1726,9 @@ def status(deep: bool = False) -> None:
                 print(f"  {key.title()}: {info[key]}")
         _print_scheduled_task_drift(task_name)
     elif startup_installed:
-        entry = get_startup_entry_path()
-        print(f"{mark} Windows login item installed: {entry if entry.exists() else _legacy_startup_entry_path()}")
+        candidates = (get_startup_entry_path(), *_legacy_startup_entry_paths())
+        active = next((p for p in candidates if p.exists()), candidates[0])
+        print(f"{mark} Windows login item installed: {active}")
     else:
         print("✗ Gateway service not installed")
     if problem:

@@ -106,6 +106,8 @@ const cases: SelectionCase[] = [
       proc(10, MAIN_EXE, '--app'),
       proc(11, PAYLOAD_PYTHON, null),
       proc(12, STORE_NODE, 'daemon.js'),
+      proc(14, `${ROOT}\\app\\resources\\agent-payload\\bin\\hermes-gateway.exe`, null),
+      proc(15, `${ROOT}\\app\\resources\\agent-payload\\bin\\hermes-canary-gateway.exe`, null),
       proc(13, GPG_AGENT)
     ],
     roots: [ROOT, TOOLS_ROOT],

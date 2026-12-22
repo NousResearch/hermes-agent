@@ -39,6 +39,7 @@ function makeFixture({ store = false, light = false, canary = false, tag = 'v0.2
     `module.exports = ${JSON.stringify({
       store,
       light,
+      displayName: 'Hermes',
       appNamePascal: `HermesBundled${pascalSuffix}`,
       artifactNamePascal: 'HermesBundled',
       msixAppIdWithOrg: `NousResearch.HermesBundled${pascalSuffix}`
@@ -209,4 +210,24 @@ test('electron-builder win.extraResources includes Update.appinstaller only for 
   expect(hasAi(loadConfig({ HERMES_DESKTOP_VARIANT: 'light', HERMES_PAYLOAD_TAG: 'v0.27.1', CLOUDFLARE_R2_PUBLIC_URL: base }))).toBe(false)
   expect(hasAi(loadConfig({ HERMES_DESKTOP_VARIANT: 'bundled', HERMES_BUILD_COMMIT: 'a'.repeat(40), CLOUDFLARE_R2_PUBLIC_URL: base }))).toBe(false)
   expect(hasAi(loadConfig({ HERMES_DESKTOP_VARIANT: 'bundled', HERMES_PAYLOAD_TAG: '', CLOUDFLARE_R2_PUBLIC_URL: base }))).toBe(false)
+})
+
+test('stageReleaseManifest ignores leftover GUI launchers on light and bootstrap variants', () => {
+  for (const [variant, light, expectAlias] of [
+    ['bundled', false, true],
+    ['bundled', true, false],
+    ['light', true, false],
+    ['bootstrap', false, false],
+    ['', false, false]
+  ]) {
+    const { app } = makeFixture({ light })
+    fs.mkdirSync(path.join(app, 'build', 'agent-payload'), { recursive: true })
+    fs.writeFileSync(
+      path.join(app, 'build', 'agent-payload', 'manifest.json'),
+      JSON.stringify({ guiLaunchers: ['hermes-gateway'] })
+    )
+    const staged = stageReleaseManifest(app, 'v0.27.1', { HERMES_DESKTOP_VARIANT: variant })
+    const xml = fs.readFileSync(staged, 'utf8')
+    expect(xml.includes('hermes-gateway.exe'), `variant=${variant} light=${light}`).toBe(expectAlias)
+  }
 })

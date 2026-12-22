@@ -6,12 +6,15 @@ programs. Manager-loaded values take precedence over filenames and disk copies.
 from __future__ import annotations
 
 import json
+import ntpath
 import os
 from pathlib import Path
 import re
 import shlex
 import stat
 from typing import NoReturn
+
+from hermes_cli.gateway_windows_launcher import LAUNCHER_SUFFIX, LauncherSpec
 
 
 SYSTEMD_IDENTITY_PROPERTIES = (
@@ -490,10 +493,157 @@ def _vbs_identity(script: str) -> tuple[str, list[str]]:
     return env.get("HERMES_HOME", ""), argv
 
 
+_ALLOWED_SPEC_ENV = frozenset({
+    "HERMES_HOME",
+    "HERMES_SUPERVISED_CHILD",
+    "HERMES_GATEWAY_DETACHED",
+    "PYTHONIOENCODING",
+    "VIRTUAL_ENV",
+})
+
+
+def _verified_spec(raw: bytes) -> LauncherSpec:
+    from hermes_cli.gateway_windows_launcher import parse_launcher_spec
+
+    text = launcher_text(raw)
+    try:
+        spec = parse_launcher_spec(text)
+    except ValueError as exc:
+        _unverified(str(exc))
+    env = dict(spec.env)
+    for key in env:
+        if key not in _ALLOWED_SPEC_ENV:
+            _unverified(f"the launcher sets an unexpected variable {key!r}")
+    if env.get("HERMES_HOME") != spec.hermes_home or env.get("HERMES_SUPERVISED_CHILD") != "1":
+        _unverified("the launcher spec does not bind HERMES_HOME and HERMES_SUPERVISED_CHILD")
+    if spec.requires is not None:
+        from hermes_cli.gateway_windows_store import is_own_gateway_alias
+
+        if not is_own_gateway_alias(spec.requires):
+            _unverified("the launcher requires a program that is not this install's gateway app execution alias")
+    return spec
+
+
+def launcher_spec_identity(raw: bytes) -> tuple[str, list[str], str | None]:
+    """Validate a ``.launcher.json`` spec's ownership/policy and return ``(hermes_home, argv, requires)``."""
+    spec = _verified_spec(raw)
+    return spec.hermes_home, list(spec.argv), spec.requires
+
+
+def _preserved_source_launcher(script: Path, spec: LauncherSpec, *, store: bool) -> bool:
+    """Whether *script* is the exact ``gateway_windows_launcher.py`` under ``spec.pythonpath[0]``."""
+    if not store or not spec.pythonpath:
+        return False
+    root = _absolute(spec.pythonpath[0])
+    try:
+        expected = (root / "hermes_cli" / "gateway_windows_launcher.py").resolve()
+        return os.path.normcase(str(script)) == os.path.normcase(str(expected)) and script.is_file()
+    except OSError:
+        return False
+
+
+def _strip_outer_quotes(value: str) -> str:
+    cleaned = value.strip()
+    if len(cleaned) >= 2 and cleaned[0] == cleaned[-1] == '"':
+        return cleaned[1:-1]
+    return cleaned
+
+
+def _same_win_path(left: str, right: str) -> bool:
+    return ntpath.normcase(ntpath.normpath(left)) == ntpath.normcase(ntpath.normpath(right))
+
+
+def windows_task_launcher_path(xml: str | bytes) -> Path | None:
+    """Return the ``.launcher.json`` or legacy ``.vbs`` path named by a verified task XML, else None."""
+    from defusedxml import ElementTree as SafeET
+    from defusedxml.common import DefusedXmlException
+
+    try:
+        task = SafeET.fromstring(xml)
+    except (SafeET.ParseError, DefusedXmlException):
+        return None
+    ns = {"t": "http://schemas.microsoft.com/windows/2004/02/mit/task"}
+    action = task.find("t:Actions/t:Exec", ns)
+    if action is None:
+        return None
+    args = action.findtext("t:Arguments", "", ns)
+    for pattern in (r'-I "[^"\r\n]+" "([^"\r\n]+)"', r'//B //Nologo "([^"\r\n]+)"', r'"([^"\r\n]+)"'):
+        match = re.fullmatch(pattern, args)
+        if match and match[1].lower().endswith((LAUNCHER_SUFFIX, ".vbs")):
+            return Path(match[1])
+    return None
+
+
+def _verify_windows_exec_action(command_raw: str, args: str) -> tuple[str, list[str], Path | None]:
+    from hermes_cli import gateway
+    from hermes_cli.gateway_windows import gui_python_for
+    from hermes_cli.gateway_windows_store import _needs_repair, is_own_gateway_alias, is_packaged_program
+
+    command = _strip_outer_quotes(command_raw)
+    if is_own_gateway_alias(command):
+        match = re.fullmatch(r'"([^"\r\n]+)"', args)
+        if not match:
+            _unverified(f'the task arguments are {args!r}, not "<launcher.json>"')
+        spec = _absolute(match[1])
+        if not spec.name.lower().endswith(LAUNCHER_SUFFIX):
+            _unverified(f"the task runs {spec.name}, not a {LAUNCHER_SUFFIX} launcher")
+        configured, argv, requires = launcher_spec_identity(read_definition(spec))
+        if not requires or not _same_win_path(requires, command):
+            _unverified("the task gateway alias does not match the launcher spec")
+        return configured, argv, None
+    if ntpath.basename(command).lower() == "pythonw.exe" and (ntpath.isabs(command) or Path(command).is_absolute()):
+        match = re.fullmatch(r'-I "([^"\r\n]+)" "([^"\r\n]+)"', args)
+        if not match:
+            _unverified(f'the task arguments are {args!r}, not -I "<launcher.py>" "<launcher.json>"')
+        launcher_py = _absolute(match[1])
+        expected_py = (Path(gateway.PROJECT_ROOT).resolve() / "hermes_cli" / "gateway_windows_launcher.py").resolve()
+        spec = _absolute(match[2])
+        if not spec.name.lower().endswith(LAUNCHER_SUFFIX):
+            _unverified(f"the task runs {spec.name}, not a {LAUNCHER_SUFFIX} launcher")
+        parsed = _verified_spec(read_definition(spec))
+        configured, argv, requires = parsed.hermes_home, list(parsed.argv), parsed.requires
+        launcher_py_matches = os.path.normcase(str(launcher_py)) == os.path.normcase(str(expected_py))
+        command_matches = requires is None and _same_win_path(command, gui_python_for(argv[0]))
+        if launcher_py_matches and command_matches:
+            return configured, argv, None
+        command_stale = _needs_repair(command)
+        if command_stale and (launcher_py_matches or _needs_repair(match[1])):
+            return configured, argv, spec
+        # Store ensure falls back to unmanaged startup instead of running another install's task.
+        if command_matches and (
+            is_packaged_program(match[1])
+            or _preserved_source_launcher(launcher_py, parsed, store=is_packaged_program(gateway.get_python_path()))
+        ):
+            return configured, argv, spec
+        if not launcher_py_matches:
+            _unverified("the task does not run this install's gateway_windows_launcher.py")
+        if requires is not None:
+            _unverified("an unpackaged pythonw.exe task may not carry a packaged alias requirement")
+        _unverified("the task pythonw.exe does not match the launcher spec interpreter")
+    if command.lower() in {"wscript.exe", r"c:\windows\system32\wscript.exe"}:
+        match = re.fullmatch(r'//B //Nologo "([^"\r\n]+)"', args)
+        if not match:
+            _unverified(f"the task arguments are {args!r}, not //B //Nologo \"<launcher>\"")
+        script = _absolute(match[1])
+        if script.suffix.lower() != ".vbs":
+            _unverified(f"the task runs {script.name}, not a .vbs launcher")
+        configured, argv = _vbs_identity(launcher_text(read_definition(script)))
+        return configured, argv, None
+    _unverified(
+        f"the task runs {command_raw!r}, not pythonw.exe, this install's gateway alias, or wscript.exe"
+    )
+
+
 class LogonOnlyTask(Exception):
     """The task is the one installers before the wscript launcher registered for this home: a logon
     trigger whose single action is the installer's own ``.cmd`` wrapper. It starts the gateway at
     logon and nothing else, so it is neither run nor a reason to refuse this home."""
+
+
+class StaleLauncherAction(Exception):
+    """The task's principal, enabled state, and ``.launcher.json`` spec all verify, while its
+    registered ``pythonw.exe`` / launcher script path still names a dead or packaged predecessor
+    after an update repaired the spec in place."""
 
 
 def _is_own_cmd_wrapper(command: str, arguments: str, home: Path, task_name: str) -> bool:
@@ -553,15 +703,12 @@ def verify_windows_task(xml: str | bytes, home: Path, account: str, sid: str, *,
     if task_name and action.tag == '{' + ns['t'] + '}Exec' and _starts_at_logon_only(task, ns) and _is_own_cmd_wrapper(
             action.findtext('t:Command', '', ns), action.findtext('t:Arguments', '', ns), home, task_name):
         raise LogonOnlyTask
-    if action.tag != '{' + ns['t'] + '}Exec' or action.findtext('t:Command', '', ns).lower() not in {"wscript.exe", r"c:\windows\system32\wscript.exe"}:
-        _unverified(f"the task runs {action.findtext('t:Command', '', ns) or action.tag!r}, not wscript.exe")
-    args = action.findtext("t:Arguments", "", ns)
-    match = re.fullmatch(r'//B //Nologo "([^"\r\n]+)"', args)
-    if not match:
-        _unverified(f"the task arguments are {args!r}, not //B //Nologo \"<launcher>\"")
-    script = _absolute(match[1])
-    if script.suffix.lower() != '.vbs':
-        _unverified(f"the task runs {script.name}, not a .vbs launcher")
-    configured, argv = _vbs_identity(launcher_text(read_definition(script)))
+    if action.tag != '{' + ns['t'] + '}Exec':
+        _unverified(f"the task runs {action.tag!r}, not pythonw.exe, this install's gateway alias, or wscript.exe")
+    configured, argv, stale_spec = _verify_windows_exec_action(
+        action.findtext("t:Command", "", ns), action.findtext("t:Arguments", "", ns)
+    )
     verify_home(home, configured)
     verify_gateway_argv(argv, home)
+    if stale_spec is not None:
+        raise StaleLauncherAction(stale_spec)

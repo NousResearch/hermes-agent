@@ -17,7 +17,7 @@ from hermes_cli.bundle_migration.pending_state import (
     load_pending_reregister_services,
     save_pending_reregister_services,
 )
-from hermes_cli.gateway_windows import _build_scheduled_task_xml, _build_startup_launcher
+from hermes_cli.gateway_windows import _build_scheduled_task_xml, launcher_spec_path
 
 from tests.hermes_cli.bundle_migration_test_support import _fake_bundle_root, _init_source_repo, _seed_hermes_home
 
@@ -149,7 +149,7 @@ def test_pending_reregister_refuses_foreign_owned_service_and_never_passes_force
     monkeypatch.setenv("USERPROFILE", str(win_user))
     assert save_pending_reregister_services(win_native_home, [("default", False)]) is True
 
-    foreign_chain = _build_startup_launcher(other_home / "gateway-service" / "Hermes_Gateway.cmd")
+    foreign_chain = f'target = "{other_home / "gateway-service" / "Hermes_Gateway.vbs"}"\r\n'
     (win_startup_fallback / "Hermes_Gateway.vbs").write_bytes(foreign_chain.encode("utf-16"))
     res_win = migrate_from_source(
         hermes_home=win_native_home,
@@ -165,7 +165,7 @@ def test_pending_reregister_refuses_foreign_owned_service_and_never_passes_force
     work_home = win_native_home / "profiles" / "work"
     work_home.mkdir(parents=True)
     (work_home / "profile.yaml").write_text("name: work\n", encoding="utf-8")
-    own_work_chain = _build_startup_launcher(work_home / "gateway-service" / "Hermes_Gateway_work.cmd")
+    own_work_chain = f'target = "{work_home / "gateway-service" / "Hermes_Gateway_work.vbs"}"\r\n'
     (win_startup_fallback / "Hermes_Gateway_work.vbs").write_bytes(own_work_chain.encode("utf-16"))
     assert save_pending_reregister_services(win_native_home, [("work", False)]) is True
     win_rereg_calls: list[tuple[str, bool]] = []
@@ -346,20 +346,42 @@ def test_windows_task_removal_checks_live_owner_macos_pwd_order_non_english_abse
 def test_windows_scheduled_task_xml_wscript_flags_accepts_own_home_and_rejects_foreign(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    import json
+
     own_home = tmp_path / "Users" / "Jane Doe" / "AppData" / "Local" / "hermes"
     foreign_home = tmp_path / "Users" / "Jane Doe" / "AppData" / "Local" / "other-hermes"
-    own_vbs = own_home / "gateway-service" / "Hermes_Gateway.vbs"
-    foreign_vbs = foreign_home / "gateway-service" / "Hermes_Gateway.vbs"
-    own_vbs.parent.mkdir(parents=True)
-    foreign_vbs.parent.mkdir(parents=True)
-    own_vbs.write_bytes(f'env.Item("HERMES_HOME") = "{own_home}"\r\n'.encode("utf-16"))
-    foreign_vbs.write_bytes(f'env.Item("HERMES_HOME") = "{foreign_home}"\r\n'.encode("utf-16"))
+    own_spec = own_home / "gateway-service" / "Hermes_Gateway.launcher.json"
+    foreign_spec = foreign_home / "gateway-service" / "Hermes_Gateway.launcher.json"
+    own_spec.parent.mkdir(parents=True)
+    foreign_spec.parent.mkdir(parents=True)
+    own_spec.write_text(
+        json.dumps({
+            "version": 1,
+            "hermes_home": str(own_home),
+            "working_dir": str(own_home),
+            "env": {"HERMES_HOME": str(own_home), "HERMES_SUPERVISED_CHILD": "1"},
+            "pythonpath": [],
+            "argv": [r"C:\venv\Scripts\python.exe", "-m", "hermes_cli.main", "gateway", "run"],
+        }),
+        encoding="utf-8",
+    )
+    foreign_spec.write_text(
+        json.dumps({
+            "version": 1,
+            "hermes_home": str(foreign_home),
+            "working_dir": str(foreign_home),
+            "env": {"HERMES_HOME": str(foreign_home), "HERMES_SUPERVISED_CHILD": "1"},
+            "pythonpath": [],
+            "argv": [r"C:\venv\Scripts\python.exe", "-m", "hermes_cli.main", "gateway", "run"],
+        }),
+        encoding="utf-8",
+    )
 
-    own_xml = _build_scheduled_task_xml("Hermes_Gateway", own_vbs, None)
-    foreign_xml = _build_scheduled_task_xml("Hermes_Gateway", foreign_vbs, None)
+    own_xml = _build_scheduled_task_xml("Hermes_Gateway", own_spec, None)
+    foreign_xml = _build_scheduled_task_xml("Hermes_Gateway", foreign_spec, None)
 
-    assert services_mod._launcher_ref_from_task_xml(own_xml) == str(own_vbs)
-    assert services_mod._launcher_ref_from_task_xml(foreign_xml) == str(foreign_vbs)
+    assert services_mod._launcher_ref_from_task_xml(own_xml) == str(own_spec)
+    assert services_mod._launcher_ref_from_task_xml(foreign_xml) == str(foreign_spec)
 
     monkeypatch.setattr(
         services_mod.subprocess,
@@ -377,7 +399,7 @@ def test_windows_scheduled_task_xml_wscript_flags_accepts_own_home_and_rejects_f
     assert conflict is not None
     assert conflict[1] == foreign_home
 
-    # A4: Bare forward-slash UNC paths with spaces (in share or subdir) stay intact while wscript `//B //Nologo` stays excluded.
+    # Legacy wscript UNC paths with spaces (in share or subdir) stay intact while `//B //Nologo` stays excluded.
     unc_xml = (
         '<?xml version="1.0" encoding="UTF-16"?>'
         '<Task xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">'
@@ -394,6 +416,9 @@ def test_windows_scheduled_task_xml_wscript_flags_accepts_own_home_and_rejects_f
 def test_windows_startup_discovery_follows_chained_target_for_foreign_and_own_homes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    import json
+    from tests.hermes_cli.test_gateway_migrate_backends_windows import _lnk
+
     appdata = tmp_path / "Roaming"
     startup_dir = appdata / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup"
     startup_dir.mkdir(parents=True)
@@ -407,23 +432,39 @@ def test_windows_startup_discovery_follows_chained_target_for_foreign_and_own_ho
     source_root = active_home / "hermes-agent"
     source_root.mkdir()
 
-    # Foreign-home Startup wrapper generated by _build_startup_launcher chains to foreign_home/gateway-service.
-    foreign_cmd = foreign_home / "gateway-service" / "Hermes_Gateway_deadbeef.cmd"
-    foreign_cmd.with_suffix(".vbs").write_text(
-        f'env("HERMES_HOME") = "{foreign_home}"\r\n'
-        f'sh.Run """{source_root}/.venv/Scripts/python.exe"" -m hermes_cli.main gateway run", 0, True\r\n',
-        encoding="utf-16",
+    # Foreign-home Startup .lnk chains to foreign_home/gateway-service/*.launcher.json.
+    foreign_spec = launcher_spec_path(foreign_home / "gateway-service" / "Hermes_Gateway_deadbeef.cmd")
+    foreign_spec.write_text(
+        json.dumps({
+            "version": 1,
+            "hermes_home": str(foreign_home),
+            "working_dir": str(foreign_home),
+            "env": {"HERMES_HOME": str(foreign_home), "HERMES_SUPERVISED_CHILD": "1"},
+            "pythonpath": [],
+            "argv": [f"{source_root}/.venv/Scripts/python.exe", "-m", "hermes_cli.main", "gateway", "run"],
+        }),
+        encoding="utf-8",
     )
-    (startup_dir / "Hermes_Gateway_deadbeef.vbs").write_text(_build_startup_launcher(foreign_cmd), encoding="utf-16")
+    (startup_dir / "Hermes_Gateway_deadbeef.lnk").write_bytes(
+        _lnk(f"{source_root}/.venv/Scripts/pythonw.exe", f'--startup "{foreign_spec}"')
+    )
 
-    # Active-home Startup wrapper chains to active_home/gateway-service.
-    own_cmd = active_home / "gateway-service" / "Hermes_Gateway.cmd"
-    own_cmd.with_suffix(".vbs").write_text(
-        f'env("HERMES_HOME") = "{active_home}"\r\n'
-        f'sh.Run """{source_root}/.venv/Scripts/python.exe"" -m hermes_cli.main gateway run", 0, True\r\n',
-        encoding="utf-16",
+    # Active-home Startup .lnk chains to active_home/gateway-service/*.launcher.json.
+    own_spec = launcher_spec_path(active_home / "gateway-service" / "Hermes_Gateway.cmd")
+    own_spec.write_text(
+        json.dumps({
+            "version": 1,
+            "hermes_home": str(active_home),
+            "working_dir": str(active_home),
+            "env": {"HERMES_HOME": str(active_home), "HERMES_SUPERVISED_CHILD": "1"},
+            "pythonpath": [],
+            "argv": [f"{source_root}/.venv/Scripts/python.exe", "-m", "hermes_cli.main", "gateway", "run"],
+        }),
+        encoding="utf-8",
     )
-    (startup_dir / "Hermes_Gateway.vbs").write_text(_build_startup_launcher(own_cmd), encoding="utf-16")
+    (startup_dir / "Hermes_Gateway.lnk").write_bytes(
+        _lnk(f"{source_root}/.venv/Scripts/pythonw.exe", f'--startup "{own_spec}"')
+    )
 
     owned, has_foreign = services_mod.discover_source_services_with_foreign(
         source_root, active_home, platform="win32"

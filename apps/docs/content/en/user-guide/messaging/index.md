@@ -856,11 +856,7 @@ hermes gateway stop                  # Drain and stop the service
 hermes gateway status                # Check status, including registration drift
 ```
 
-The Scheduled Task runs `wscript.exe` on a generated `.vbs` launcher under `%USERPROFILE%\.hermes\gateway-service\`. The launcher starts `python.exe -m hermes_cli.main gateway run` with a hidden window and **exits immediately** — by design: `wscript.exe` has no console, so at logon it never receives the `CTRL_CLOSE_EVENT` that kills a `cmd.exe`-hosted gateway, and the gateway inherits one hidden console instead of every subprocess flashing its own (see `hermes_cli/gateway_windows.py::_build_gateway_vbs_script`).
-
-:::warning[RestartOnFailure covers the launcher, not the gateway]
-Because the launcher returns as soon as the gateway is spawned, Task Scheduler only ever sees the launcher's exit code. The `<RestartOnFailure>` policy in the registered task therefore fires only when `wscript.exe` itself fails to start the gateway — it does **not** restart a gateway that crashes or is killed later. Gateway auto-restart on Windows relies on the gateway's own in-process restart path (`/restart`, updates, and the `hermes gateway restart` command); a gateway killed from outside stays down until `hermes gateway start` or `schtasks /Run /TN <task>`.
-:::
+The Scheduled Task runs a GUI-subsystem launcher (`pythonw.exe -I` on `hermes_cli/gateway_windows_launcher.py` for unpackaged installs, or the per-package `hermes-gateway.exe` app execution alias on MSIX/Store installs) against a generated `.launcher.json` spec under `gateway-service/` — with no VBScript or Windows Script Host. The GUI-subsystem parent has no console, so at logon it never receives the `CTRL_CLOSE_EVENT` that kills a `cmd.exe`-hosted gateway. It starts console `python.exe` (or `hermes.exe`) with `CREATE_NO_WINDOW` so the gateway owns one hidden console inherited by every subprocess without flashing, waits for the gateway to exit, maps intentional stop exits (`78`, or `1` while `gateway.pid` still exists) to `0`, and returns all other exit codes so Task Scheduler's `<RestartOnFailure>` restarts crashes.
 
 `hermes gateway install` writes the task from the current template; a task registered by an older build would otherwise keep its old settings (no `RestartOnFailure`, no logon `Delay`, an older launcher command line) indefinitely. `hermes gateway status` compares the registered task with the current template and warns when it predates it:
 

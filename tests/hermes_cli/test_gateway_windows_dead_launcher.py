@@ -15,7 +15,7 @@ import pytest
 import hermes_constants
 from hermes_cli import gateway, gateway_windows, gateway_windows_store
 from hermes_cli import gateway_runtime_service as service
-from hermes_cli.gateway_runtime_service_identity import _vbs_identity, launcher_text
+from hermes_cli.gateway_runtime_service_identity import launcher_spec_identity
 
 # Host-independent: run on every lane, including native Windows, where the launchers actually live.
 pytestmark = pytest.mark.platforms("any")
@@ -44,46 +44,81 @@ def store_update(request, tmp_path, monkeypatch):
     cmd.parent.mkdir()
     monkeypatch.setattr(gateway, "get_python_path", lambda: str(old))
     gateway_windows._write_launcher_scripts(gateway_windows._render_launchers(gateway_windows._launcher_settings(home), cmd))
+    spec = gateway_windows.launcher_spec_path(cmd)
+    frozen_xml = gateway_windows._build_scheduled_task_xml(name, spec, "DESKTOP-1\\owner")
     shutil.rmtree(old.parents[2])
     monkeypatch.setattr(gateway, "get_python_path", lambda: str(new))
-    return SimpleNamespace(home=home, name=name, vbs=cmd.with_suffix(".vbs"), cmd=cmd, old=old, new=new)
+    return SimpleNamespace(home=home, name=name, spec=spec, cmd=cmd, old=old, new=new, frozen_xml=frozen_xml)
 
 
-def _interpreter(vbs):
-    return _vbs_identity(launcher_text(vbs.read_bytes()))[1][0]
+def _interpreter(spec):
+    return launcher_spec_identity(spec.read_bytes())[1][0]
 
 
-def _fake_schtasks(monkeypatch, *, task=None):
+def _fake_schtasks(monkeypatch, *, task=None, allow_reregister=True, use_frozen=False):
+    xml_box = [getattr(task, "frozen_xml", None) if (task and use_frozen) else None]
+
     def run(argv, *_args, **_kwargs):
         if argv[0] == "whoami.exe":
             out = '"DESKTOP-1\\owner","S-1-5-21-1"\r\n'
         elif "/XML" in argv:
-            out = gateway_windows._build_scheduled_task_xml(task.name, task.vbs, "DESKTOP-1\\owner")
+            out = xml_box[0] if xml_box[0] is not None else gateway_windows._build_scheduled_task_xml(
+                task.name, task.spec, "DESKTOP-1\\owner"
+            )
         else:
             out = f'"\\{task.name}","N/A","Ready"\r\n' if task else ""
         return SimpleNamespace(returncode=0, stdout=out.encode(), stderr=b"")
 
+    def install_task(name, script):
+        if not allow_reregister:
+            return False, "Access is denied"
+        xml_box[0] = gateway_windows._build_scheduled_task_xml(name, script, "DESKTOP-1\\owner")
+        return True, "created"
+
     monkeypatch.setattr(service, "_run", run)
+    if task is not None and use_frozen:
+        monkeypatch.setattr(gateway_windows, "_install_scheduled_task", install_task)
+    return xml_box
 
 
-def test_ensure_rerenders_the_task_launcher_before_running_it(store_update, monkeypatch):
-    _fake_schtasks(monkeypatch, task=store_update)
+def test_ensure_rerenders_the_task_launcher_and_falls_back_on_stale_frozen_xml(store_update, monkeypatch):
+    """Ensure repairs the spec/cmd files in place without mutating or deleting the Scheduled Task
+    (gateway-internals.md). With frozen pre-update XML still naming old pythonw.exe, ensure falls
+    back to unmanaged startup until reconcile_scheduled_task re-registers the task."""
+    xml_box = _fake_schtasks(monkeypatch, task=store_update, use_frozen=True, allow_reregister=False)
+    frozen_before = xml_box[0]
 
-    found = service._windows(store_update.home, time.monotonic() + 5)
-
-    assert found is not None and found.start_argv[-1] == store_update.name
-    assert _interpreter(store_update.vbs) == str(store_update.new)
+    assert service._windows(store_update.home, time.monotonic() + 5) is None
+    assert xml_box[0] == frozen_before
+    assert _interpreter(store_update.spec) == str(store_update.new)
     assert str(store_update.old.parents[2]) not in store_update.cmd.read_text(encoding="utf-8")
+
+    # Once an authorized start/update/install updates the task XML, ensure discovers and uses it.
+    xml_box[0] = gateway_windows._build_scheduled_task_xml(store_update.name, store_update.spec, "DESKTOP-1\\owner")
+    found = service._windows(store_update.home, time.monotonic() + 5)
+    assert found is not None and found.start_argv[-1] == store_update.name
+
+
+def test_ensure_still_refuses_live_unrelated_pythonw_in_task_xml(store_update, monkeypatch, tmp_path):
+    evil = tmp_path / "evil" / "pythonw.exe"
+    evil.parent.mkdir(parents=True)
+    evil.write_bytes(b"")
+    old_pyw = gateway_windows.gui_python_for(str(store_update.old))
+    store_update.frozen_xml = store_update.frozen_xml.replace(old_pyw, str(evil))
+    _fake_schtasks(monkeypatch, task=store_update, use_frozen=True, allow_reregister=True)
+
+    with pytest.raises(service.RuntimeStartError, match="service_identity_unverified"):
+        service._windows(store_update.home, time.monotonic() + 5)
 
 
 def test_ensure_rerenders_the_startup_entry_launcher(store_update, monkeypatch):
     _fake_schtasks(monkeypatch)
 
     assert service._windows(store_update.home, time.monotonic() + 5) is None
-    assert _interpreter(store_update.vbs) == str(store_update.new)
+    assert _interpreter(store_update.spec) == str(store_update.new)
 
 
-def test_an_unreadable_cmd_helper_blocks_neither_discovery_nor_the_vbs(store_update, monkeypatch):
+def test_an_unreadable_cmd_helper_blocks_neither_discovery_nor_the_spec(store_update, monkeypatch):
     _fake_schtasks(monkeypatch, task=store_update)
     store_update.cmd.unlink()
     store_update.cmd.mkdir()  # exists, but reading or replacing it raises OSError
@@ -91,13 +126,13 @@ def test_an_unreadable_cmd_helper_blocks_neither_discovery_nor_the_vbs(store_upd
     found = service._windows(store_update.home, time.monotonic() + 5)
 
     assert found is not None and found.start_argv[-1] == store_update.name
-    assert _interpreter(store_update.vbs) == str(store_update.new)
+    assert _interpreter(store_update.spec) == str(store_update.new)
 
 
 def test_an_unstattable_interpreter_does_not_stop_discovery(store_update, monkeypatch):
     """Python < 3.13 ``Path.exists()`` raises on access denied instead of answering False."""
     _fake_schtasks(monkeypatch, task=store_update)
-    before = store_update.vbs.read_bytes()
+    before = store_update.spec.read_bytes()
     real_exists = Path.exists
 
     def exists(path, *args, **kwargs):
@@ -110,7 +145,7 @@ def test_an_unstattable_interpreter_does_not_stop_discovery(store_update, monkey
     found = service._windows(store_update.home, time.monotonic() + 5)
 
     assert found is not None and found.start_argv[-1] == store_update.name
-    assert store_update.vbs.read_bytes() == before
+    assert store_update.spec.read_bytes() == before
 
 
 def test_a_named_profile_client_renders_the_root_launcher_for_the_root(store_update, monkeypatch):
@@ -147,20 +182,24 @@ def test_the_repair_keeps_the_installed_home_spelling(store_update, monkeypatch)
 
 
 def test_a_live_or_foreign_launcher_is_left_alone(store_update, monkeypatch):
-    assert gateway_windows_store.refresh_dead_launcher(store_update.home, store_update.name)
-    before = store_update.vbs.read_bytes()
-    assert not gateway_windows_store.refresh_dead_launcher(store_update.home, store_update.name)
-    assert store_update.vbs.read_bytes() == before
+    import json
 
-    edited = store_update.vbs.read_bytes().decode("utf-16").replace(str(store_update.new), str(store_update.old))
-    store_update.vbs.write_bytes(edited.replace("Option Explicit", "Option Explicit\r\nMsgBox 1").encode("utf-16"))
-    hand_written = store_update.vbs.read_bytes()
+    assert gateway_windows_store.refresh_dead_launcher(store_update.home, store_update.name)
+    before = store_update.spec.read_bytes()
     assert not gateway_windows_store.refresh_dead_launcher(store_update.home, store_update.name)
-    assert store_update.vbs.read_bytes() == hand_written
+    assert store_update.spec.read_bytes() == before
+
+    data = json.loads(store_update.spec.read_text(encoding="utf-8"))
+    data["argv"][0] = str(store_update.old)
+    store_update.spec.write_text(json.dumps({**data, "extra": "custom"}), encoding="utf-8")
+    hand_written = store_update.spec.read_bytes()
+    assert not gateway_windows_store.refresh_dead_launcher(store_update.home, store_update.name)
+    assert store_update.spec.read_bytes() == hand_written
 
     other = store_update.home.parent / "other-home"
     other.mkdir()
-    store_update.vbs.write_bytes(edited.replace(str(store_update.home), str(other)).encode("utf-16"))
-    foreign = store_update.vbs.read_bytes()
+    foreign_data = {**data, "hermes_home": str(other), "env": {**data["env"], "HERMES_HOME": str(other)}}
+    store_update.spec.write_text(json.dumps(foreign_data), encoding="utf-8")
+    foreign = store_update.spec.read_bytes()
     assert not gateway_windows_store.refresh_dead_launcher(store_update.home, store_update.name)
-    assert store_update.vbs.read_bytes() == foreign
+    assert store_update.spec.read_bytes() == foreign

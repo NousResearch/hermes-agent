@@ -41,17 +41,30 @@ def legacy_launcher_artifacts() -> list[tuple[str, str, Path | str]]:
     found: list[tuple[str, str, Path | str]] = []
     startup = w._startup_dir()
     service_dir = w._hermes_home() / "gateway-service"
+    from hermes_cli.gateway_migrate_backends_windows import lnk_command
+    from hermes_cli.gateway_runtime_service_identity import launcher_text
+    from hermes_cli.gateway_windows_launcher import LAUNCHER_SUFFIX
+
     for path, label in (
+        (startup / f"{bare}.lnk", "legacy pre-suffix Windows login item"),
         (startup / f"{bare}.vbs", "legacy pre-suffix Windows login item"),
         (startup / f"{bare}.cmd", "legacy pre-suffix Windows login item"),
     ):
         try:
-            if _targets_this_home(path.read_text(encoding="utf-8-sig", errors="replace")):
+            raw = path.read_bytes()
+            if path.suffix.lower() == ".lnk":
+                cmd = lnk_command(raw)
+                text = " ".join(cmd) if cmd else ""
+            else:
+                text = launcher_text(raw)
+            if _targets_this_home(text):
                 found.append(("file", label, path))
-        except OSError:
+        except (OSError, ValueError):
             continue
     for path, label in (
+        (service_dir / f"{bare}{LAUNCHER_SUFFIX}", "legacy pre-suffix task launcher"),
         (service_dir / f"{bare}.vbs", "legacy pre-suffix task launcher"),
+        (service_dir / f"{bare}.decide.vbs", "legacy pre-suffix login item decision launcher"),
         (service_dir / f"{bare}.cmd", "legacy pre-suffix task script"),
     ):
         if path.exists():  # inside this home by construction

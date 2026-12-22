@@ -38,14 +38,15 @@ _WIN_VBS_TARGET_RE = re.compile(
     r"""^\s*target\s*=\s*"((?:""|[^"\r\n])+)"\s*$""",
     re.IGNORECASE | re.MULTILINE,
 )
-_WIN_QUOTED_LAUNCHER_RE = re.compile(r'"([^"]+\.(?:vbs|cmd))"', re.IGNORECASE)
+_WIN_QUOTED_LAUNCHER_RE = re.compile(r'"([^"]+\.(?:launcher\.json|vbs|cmd))"', re.IGNORECASE)
 _WIN_BARE_UNC_SLASH_RE = re.compile(r"^//[^/\s]+/[^/\r\n]+/")
-_WIN_LAUNCHER_PATH_RE = re.compile(r'"([^"]+\.(?:vbs|cmd))"|(\S+\.(?:vbs|cmd))', re.IGNORECASE)
+_WIN_LAUNCHER_PATH_RE = re.compile(r'"([^"]+\.(?:launcher\.json|vbs|cmd))"|(\S+\.(?:launcher\.json|vbs|cmd))', re.IGNORECASE)
+_WIN_LAUNCHER_EXTS = (".launcher.json", ".cmd", ".vbs")
 
 
 def _profile_from_service_name(name: str, prefixes: tuple[str, ...]) -> str:
     stem = name
-    for ext in (".service", ".plist", ".vbs", ".cmd"):
+    for ext in (".launcher.json", ".service", ".plist", ".lnk", ".vbs", ".cmd"):
         stem = stem.removesuffix(ext)
     for prefix in prefixes:
         if stem == prefix:
@@ -130,8 +131,30 @@ def _windows_startup_dir() -> Path | None:
 
 
 def _read_windows_script_text(path: Path) -> str:
-    """Read a Windows ``.vbs`` or ``.cmd`` launcher, handling UTF-16 BOM as well as UTF-8."""
+    """Read a Windows ``.launcher.json``, ``.lnk``, ``.vbs``, or ``.cmd`` launcher as text."""
     raw = path.read_bytes()
+    if path.suffix.lower() == ".lnk":
+        from hermes_cli.gateway_migrate_backends_windows import lnk_command
+
+        cmd = lnk_command(raw)
+        if cmd is None:
+            raise UnicodeDecodeError("lnk", raw, 0, len(raw), "unreadable shell link")
+        return " ".join(f'"{part}"' for part in cmd)
+    if path.name.lower().endswith(".launcher.json"):
+        from hermes_cli.gateway_windows_launcher import parse_launcher_spec
+
+        text = raw.decode("utf-8-sig")
+        try:
+            spec = parse_launcher_spec(text)
+        except ValueError:
+            return text
+        lines = [f"HERMES_HOME={spec.hermes_home}", spec.working_dir]
+        if spec.requires:
+            lines.append(spec.requires)
+        lines.extend(f"{k}={v}" for k, v in spec.env)
+        lines.extend(spec.pythonpath)
+        lines.extend(spec.argv)
+        return "\n".join(lines)
     if raw[:2] in (b"\xff\xfe", b"\xfe\xff"):
         return raw.decode("utf-16")
     return raw.decode("utf-8-sig")
@@ -175,6 +198,9 @@ def _parse_windows_startup_target(text: str) -> str | None:
     match = _WIN_VBS_TARGET_RE.search(text)
     if match:
         return match.group(1).replace('""', '"').strip() or None
+    quoted = _WIN_QUOTED_LAUNCHER_RE.search(text)
+    if quoted:
+        return quoted.group(1).strip() or None
     return None
 
 
@@ -298,21 +324,21 @@ def _launcher_ref_from_task_xml(xml_text: str) -> str | None:
             commands.append(val)
         elif tag == "Arguments":
             arguments.append(val)
-    # Direct `.cmd`/`.vbs` Exec/Command is a single path (may contain unquoted spaces like `Jane Doe`).
+    # Direct `.cmd`/`.vbs`/`.launcher.json` Exec/Command is a single path (may contain unquoted spaces).
     for cmd in commands:
         cleaned = cmd.strip().strip('"')
-        if cleaned.lower().endswith((".cmd", ".vbs")):
+        if cleaned.lower().endswith(_WIN_LAUNCHER_EXTS):
             return cleaned
     for arg in arguments:
-        # Extract quoted launcher paths first so wscript flags like `//B //Nologo "C:\...\Hermes_Gateway.vbs"`
-        # are never mistaken for a bare absolute path starting with `/`.
+        # Extract quoted launcher paths first so flags like `-I "C:\...\launcher.py" "C:\...\Hermes_Gateway.launcher.json"`
+        # or `//B //Nologo "C:\...\Hermes_Gateway.vbs"` are never mistaken for a bare path starting with `/`.
         quoted = _WIN_QUOTED_LAUNCHER_RE.search(arg)
         if quoted:
             return quoted.group(1).strip() or None
         cleaned = arg.strip().strip('"')
         if (
             '"' not in cleaned
-            and cleaned.lower().endswith((".cmd", ".vbs"))
+            and cleaned.lower().endswith(_WIN_LAUNCHER_EXTS)
             and (
                 re.match(r"^[A-Za-z]:[/\\]", cleaned)
                 or cleaned.startswith("\\\\")
@@ -394,12 +420,13 @@ def _find_foreign_windows_service(
         return task_conflict
 
     candidates: list[Path] = [
+        expected_home / "gateway-service" / f"{task_name}.launcher.json",
         expected_home / "gateway-service" / f"{task_name}.vbs",
         expected_home / "gateway-service" / f"{task_name}.cmd",
     ]
     startup = _windows_startup_dir()
     if startup is not None:
-        candidates.extend((startup / f"{task_name}.vbs", startup / f"{task_name}.cmd"))
+        candidates.extend((startup / f"{task_name}.lnk", startup / f"{task_name}.vbs", startup / f"{task_name}.cmd"))
     for script_path in candidates:
         if not (script_path.exists() or script_path.is_symlink()):
             continue
@@ -477,6 +504,20 @@ def _parse_launchd_hermes_home(data: dict) -> Path | None:
 
 
 def _parse_windows_script_hermes_home(text: str, default_home: Path | None = None) -> Path | None:
+    stripped = text.lstrip()
+    if stripped.startswith("{"):
+        import json
+
+        try:
+            data = json.loads(stripped)
+        except ValueError:
+            data = None
+        if isinstance(data, dict):
+            raw = data.get("hermes_home")
+            if not isinstance(raw, str) and isinstance(data.get("env"), dict):
+                raw = data["env"].get("HERMES_HOME")
+            if isinstance(raw, str) and raw.strip():
+                return Path(os.path.expandvars(raw.strip()))
     for pattern in (_WIN_SET_ENV_RE, _WIN_VBS_ENV_RE):
         match = pattern.search(text)
         if match and match.group(1).strip():
@@ -806,7 +847,7 @@ def _discover_windows_services(
         if not svc_dir.is_dir():
             continue
         for script in sorted(svc_dir.glob("Hermes_Gateway*")):
-            if script.suffix.lower() not in {".vbs", ".cmd"}:
+            if not script.name.lower().endswith(_WIN_LAUNCHER_EXTS):
                 continue
             try:
                 text = _read_windows_script_text(script)
@@ -824,7 +865,9 @@ def _discover_windows_services(
             if not _service_belongs_to_home(service_home, hermes_home, platform="win32"):
                 has_foreign = True
                 continue
-            task_name = script.stem
+            from hermes_cli.gateway_windows_launcher import task_base_path
+
+            task_name = Path(task_base_path(str(script))).name
             key = ("windows_task", task_name.lower())
             if key not in seen_ids:
                 seen_ids.add(key)

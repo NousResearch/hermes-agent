@@ -124,8 +124,11 @@ def test_a_move_beside_another_homes_task_is_refused_and_changes_nothing(moved_h
 @pytest.fixture
 def startup_entry(tmp_path, monkeypatch):
     """No task; ``startup_entry(home)`` writes the profile's Startup-folder login item as ``hermes gateway
-    install`` writes it for *home* (its ``.vbs`` chains to that home's ``gateway-service`` launcher)."""
-    entry = tmp_path / "Startup" / "Hermes_Gateway.vbs"
+    install`` writes it for *home* (its ``.lnk`` chains to that home's ``gateway-service`` launcher spec)."""
+    import json
+    from tests.hermes_cli.test_gateway_migrate_backends_windows import _lnk
+
+    entry = tmp_path / "Startup" / "Hermes_Gateway.lnk"
     entry.parent.mkdir()
     monkeypatch.setattr(w, "is_task_registered", lambda: False)
     monkeypatch.setattr(w, "get_task_name", lambda: "Hermes_Gateway")
@@ -133,10 +136,20 @@ def startup_entry(tmp_path, monkeypatch):
     monkeypatch.setattr(w, "_legacy_startup_entry_path", lambda: entry.with_suffix(".cmd"))
 
     def install(home):
-        launcher = home / "gateway-service" / "Hermes_Gateway.vbs"
+        launcher = home / "gateway-service" / "Hermes_Gateway.launcher.json"
         launcher.parent.mkdir(parents=True, exist_ok=True)
-        launcher.write_text(f'env.Item("HERMES_HOME") = "{home}"\r\n', encoding="utf-8")
-        entry.write_text(w._build_startup_launcher(launcher.with_suffix(".cmd")), encoding="utf-16")
+        launcher.write_text(
+            json.dumps({
+                "version": 1,
+                "hermes_home": str(home),
+                "working_dir": str(home),
+                "env": {"HERMES_HOME": str(home), "HERMES_SUPERVISED_CHILD": "1"},
+                "pythonpath": [],
+                "argv": [r"C:\venv\Scripts\python.exe", "-m", "hermes_cli.main", "gateway", "run"],
+            }),
+            encoding="utf-8",
+        )
+        entry.write_bytes(_lnk(r"C:\venv\Scripts\pythonw.exe", f'--startup "{launcher}"'))
     return install
 
 
@@ -164,7 +177,7 @@ def test_a_legacy_cmd_login_item_is_judged_by_the_home_it_sets(tmp_path, startup
 def test_a_startup_login_item_whose_home_cannot_be_read_is_not_taken(tmp_path, startup_entry, unreadable):
     startup_entry(tmp_path / "mine")
     if unreadable == "its launcher is gone":
-        (tmp_path / "mine" / "gateway-service" / "Hermes_Gateway.vbs").unlink()
+        (tmp_path / "mine" / "gateway-service" / "Hermes_Gateway.launcher.json").unlink()
     else:
         w.get_startup_entry_path().write_bytes(b"\x80\x81")
     assert gw.foreign_startup_entry(tmp_path / "mine") is not None

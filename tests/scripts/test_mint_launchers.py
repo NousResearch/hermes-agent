@@ -165,3 +165,91 @@ def test_mint_rejects_a_non_launcher_dir_shebang(tmp_path):
     proc = subprocess.run([sys.executable, str(_MINT)], capture_output=True, text=True, env=env, check=False)
     assert proc.returncode != 0
     assert "launcher_dir" in proc.stderr
+
+
+@pytest.mark.spawns_gateway_lookalike
+def test_mint_gui_gateway_launcher_runs_relocated_and_maps_exit_codes(payload_tree, tmp_path):
+    """Execute the real minted GUI gateway launcher from a relocated payload: verifies
+    sibling console exe selection over a stale argv[0], VIRTUAL_ENV/HERMES_HOME wiring,
+    waiting on the child, and exit-code mapping (78 -> 0, 42 -> 42, 1 with pid -> 0)."""
+    import struct
+    from scripts.build.launchers import render_wrapper
+
+    shutil.copy2(
+        _REPO / "hermes_cli" / "gateway_windows_launcher.py",
+        payload_tree["repo"] / "hermes_cli" / "gateway_windows_launcher.py",
+    )
+    marker = tmp_path / "child-record.json"
+    code_file = tmp_path / "child-exit-code.txt"
+    (payload_tree["repo"] / "hermes_cli" / "main.py").write_text(
+        "import json, os, pathlib, sys\n"
+        "def main():\n"
+        "    import stubdep\n"
+        f"    pathlib.Path({str(marker)!r}).write_text(json.dumps({{\n"
+        "        'argv': sys.argv,\n"
+        "        'hermes_home': os.environ.get('HERMES_HOME'),\n"
+        "        'stubdep': stubdep.__file__,\n"
+        "        'pythonhome': os.environ.get('PYTHONHOME'),\n"
+        "    }), encoding='utf-8')\n"
+        f"    return int(pathlib.Path({str(code_file)!r}).read_text(encoding='utf-8').strip())\n",
+        encoding="utf-8",
+    )
+    cli_wrapper = _render_wrapper(tmp_path)
+    gw_wrapper = tmp_path / "gw-wrapper.py"
+    gw_wrapper.write_text(
+        render_wrapper("hermes_cli.gateway_windows_launcher:main", "../repo", "../venv/Lib/site-packages"),
+        encoding="utf-8",
+    )
+    _mint(payload_tree["bin"], cli_wrapper, [{"name": "hermes", "module": "hermes_cli.main", "func": "main"}])
+    _mint(
+        payload_tree["bin"],
+        gw_wrapper,
+        [{"name": "hermes-gateway", "module": "hermes_cli.gateway_windows_launcher", "func": "main", "gui": True}],
+    )
+    blob = (payload_tree["bin"] / "hermes-gateway.exe").read_bytes()
+    pe_offset = struct.unpack_from("<I", blob, 0x3C)[0]
+    subsystem = struct.unpack_from("<H", blob, pe_offset + 24 + 68)[0]
+    assert subsystem == 2, f"expected IMAGE_SUBSYSTEM_WINDOWS_GUI (2), got {subsystem}"
+    shebang = blob[blob.rfind(b"#!"):]
+    assert shebang.startswith(b"#!<launcher_dir>\\..\\tools\\py-1\\pythonw.exe\n"), shebang[:60]
+
+    moved = payload_tree["tmp"] / "moved-gateway-install"
+    shutil.move(str(payload_tree["root"]), str(moved))
+    gw_exe = moved / "bin" / "hermes-gateway.exe"
+    cli_exe = moved / "bin" / "hermes.exe"
+    home = tmp_path / "gw-home"
+    home.mkdir()
+    spec = tmp_path / "Hermes_Gateway.launcher.json"
+    spec.write_text(
+        json.dumps({
+            "version": 1,
+            "hermes_home": str(home),
+            "working_dir": str(home),
+            "env": {"HERMES_HOME": str(home), "HERMES_SUPERVISED_CHILD": "1"},
+            "pythonpath": [],
+            "argv": [r"C:\stale\WindowsApps\pfn\hermes.exe", "gateway", "run"],
+            "requires": str(gw_exe),
+        }),
+        encoding="utf-8",
+    )
+    env = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "PYTHONHOME", "PYTHONPYCACHEPREFIX")}
+    env["LOCALAPPDATA"] = str(payload_tree["tmp"] / "lad")
+
+    for child_code, pid_exists, expected in ((78, False, 0), (42, False, 42), (1, True, 0)):
+        marker.unlink(missing_ok=True)
+        code_file.write_text(str(child_code), encoding="utf-8")
+        pid = home / "gateway.pid"
+        if pid_exists:
+            pid.write_text("{}", encoding="utf-8")
+        else:
+            pid.unlink(missing_ok=True)
+        proc = subprocess.run([str(gw_exe), str(spec)], capture_output=True, text=True, cwd=tmp_path, env=env, timeout=60, check=False)
+        assert proc.returncode == expected, (child_code, pid_exists, proc.returncode, proc.stderr[-800:])
+        recorded = json.loads(marker.read_text(encoding="utf-8"))
+        assert os.path.normcase(os.path.abspath(recorded["argv"][0])) == os.path.normcase(str(cli_exe))
+        assert recorded["argv"][1:] == ["gateway", "run"]
+        assert recorded["hermes_home"] == str(home)
+        assert recorded["pythonhome"] is None
+        assert os.path.normcase(os.path.abspath(recorded["stubdep"])).startswith(
+            os.path.normcase(str(moved / "venv" / "Lib" / "site-packages"))
+        )

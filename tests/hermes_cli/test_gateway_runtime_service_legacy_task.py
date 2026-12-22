@@ -69,19 +69,19 @@ def test_the_pre_wscript_task_of_this_home_is_logon_only(case, tmp_path):
 
 @pytest.mark.parametrize("case,reason,check", [
     # Anything but this home's own wrapper, alone, keeps the refusal it had.
-    ("other_home", "service_identity_unverified", "not wscript.exe"),
-    ("other_task_name", "service_identity_unverified", "not wscript.exe"),
-    ("other_script", "service_identity_unverified", "not wscript.exe"),
-    ("with_arguments", "service_identity_unverified", "not wscript.exe"),
-    ("relative", "service_identity_unverified", "not wscript.exe"),
-    ("no_task_name", "service_identity_unverified", "not wscript.exe"),
-    ("renamed_link", "service_identity_unverified", "not wscript.exe"),
-    ("unmatched_quote", "service_identity_unverified", "not wscript.exe"),
+    ("other_home", "service_identity_unverified", "not pythonw.exe"),
+    ("other_task_name", "service_identity_unverified", "not pythonw.exe"),
+    ("other_script", "service_identity_unverified", "not pythonw.exe"),
+    ("with_arguments", "service_identity_unverified", "not pythonw.exe"),
+    ("relative", "service_identity_unverified", "not pythonw.exe"),
+    ("no_task_name", "service_identity_unverified", "not pythonw.exe"),
+    ("renamed_link", "service_identity_unverified", "not pythonw.exe"),
+    ("unmatched_quote", "service_identity_unverified", "not pythonw.exe"),
     # A task Task Scheduler can start or restart on its own is not login persistence.
-    ("time_trigger", "service_identity_unverified", "not wscript.exe"),
-    ("second_trigger", "service_identity_unverified", "not wscript.exe"),
-    ("repeating", "service_identity_unverified", "not wscript.exe"),
-    ("restart_policy", "service_identity_unverified", "not wscript.exe"),
+    ("time_trigger", "service_identity_unverified", "not pythonw.exe"),
+    ("second_trigger", "service_identity_unverified", "not pythonw.exe"),
+    ("repeating", "service_identity_unverified", "not pythonw.exe"),
+    ("restart_policy", "service_identity_unverified", "not pythonw.exe"),
     # The principal and enabled checks come first, exactly as for a current task.
     ("wrong_user", "service_account_mismatch", None),
     ("elevated", "service_identity_unverified", "RunLevel"),
@@ -168,7 +168,7 @@ def test_discovery_still_refuses_a_task_running_another_script(tmp_path, monkeyp
     _schtasks(service, monkeypatch, name, _legacy_task_xml(str(home.resolve() / "gateway-service" / "other.cmd")))
     with pytest.raises(service.RuntimeStartError, match="service_identity_unverified") as refused:
         service._windows(home.resolve(), time.monotonic() + 5)
-    assert "not wscript.exe" in refused.value.detail
+    assert "not pythonw.exe" in refused.value.detail
 
 
 def test_ensure_starts_a_stopped_gateway_beside_the_pre_wscript_task(tmp_path, monkeypatch):

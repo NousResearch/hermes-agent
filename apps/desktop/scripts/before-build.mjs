@@ -72,9 +72,35 @@ function stageMsixAssets() {
   }
 }
 
+export function shipsAgentPayload(env = process.env) {
+  return ['bundled', 'store'].includes(env.HERMES_DESKTOP_VARIANT || '')
+}
+
+export function readGuiLaunchers(desktop) {
+  const manifest = path.join(desktop, 'build', 'agent-payload', 'manifest.json')
+  if (!fs.existsSync(manifest)) return []
+  const data = JSON.parse(fs.readFileSync(manifest, 'utf8'))
+  return Array.isArray(data.guiLaunchers) ? data.guiLaunchers : []
+}
+
+export function appendGuiAliasApplications(template, guiLaunchers, identity) {
+  if (!Array.isArray(guiLaunchers) || guiLaunchers.length === 0) return template
+  const firstId = `Id="${xmlAttribute(identity.appNamePascal)}Gw0"`
+  if (template.includes(firstId)) return template
+  const applications = appExecutionAliasApplications(guiLaunchers, identity, {
+    idSuffix: 'Gw',
+    descriptionSuffix: 'Gateway'
+  })
+  return template.replace('</Applications>', `${applications}\n  </Applications>`)
+}
+
 export function stageStoreManifest(desktop, tag) {
-  const template = fs.readFileSync(path.join(desktop, 'assets/msix-manifest.xml'), 'utf8')
-  const { version } = appIdentity(desktop, tag)
+  const { identity, version } = appIdentity(desktop, tag)
+  const template = appendGuiAliasApplications(
+    fs.readFileSync(path.join(desktop, 'assets/msix-manifest.xml'), 'utf8'),
+    readGuiLaunchers(desktop),
+    identity
+  )
   const output = path.join(desktop, 'build/store-msix-manifest.xml')
   fs.mkdirSync(path.dirname(output), { recursive: true })
   fs.rmSync(path.join(desktop, 'build/Update.appinstaller'), { force: true })
@@ -89,7 +115,11 @@ export function stageReleaseManifest(desktop, tag, env = process.env) {
   const source = identity.appNamePascal === identity.artifactNamePascal || !fs.existsSync(generated)
     ? path.join(desktop, 'assets/msix-manifest.xml')
     : generated
-  const template = fs.readFileSync(source, 'utf8')
+  const template = appendGuiAliasApplications(
+    fs.readFileSync(source, 'utf8'),
+    shipsAgentPayload(env) && !identity.light ? readGuiLaunchers(desktop) : [],
+    identity
+  )
   let xml = nativeManifestTemplate(template, version)
   const feed = sideloadAutoUpdateFeed({
     tag,
@@ -124,17 +154,21 @@ function writeMsixExtensions() {
   const output = path.join('build', 'msix-extensions.xml')
   const file = path.join(desktop, output)
   const manifest = path.join(desktop, 'build', 'agent-payload', 'manifest.json')
-  const launchers = ['bundled', 'store'].includes(process.env.HERMES_DESKTOP_VARIANT || '')
-    ? JSON.parse(fs.readFileSync(manifest, 'utf8')).launchers : []
+  const bundled = shipsAgentPayload(process.env)
+  const payload = bundled ? JSON.parse(fs.readFileSync(manifest, 'utf8')) : null
+  const launchers = payload ? payload.launchers : []
+  const guiLaunchers = payload && Array.isArray(payload.guiLaunchers) ? payload.guiLaunchers : []
   if (!Array.isArray(launchers)) throw new Error('Bundled payload has no declared launchers')
   const nonstable = appNamePascal !== artifactNamePascal
   const aliases = nonstable ? '' : appExecutionAliasExtensions(launchers)
-  if (nonstable) {
+  if (nonstable || (bundled && !store)) {
     const template = fs.readFileSync(path.join(desktop, 'assets/msix-manifest.xml'), 'utf8')
-    const applications = appExecutionAliasApplications(launchers, { appNamePascal, displayName })
+    let xml = nonstable
+      ? template.replace('</Applications>', `${appExecutionAliasApplications(launchers, { appNamePascal, displayName })}\n  </Applications>`)
+      : template
+    xml = appendGuiAliasApplications(xml, guiLaunchers, { appNamePascal, displayName })
     fs.mkdirSync(path.join(desktop, 'build'), { recursive: true })
-    fs.writeFileSync(path.join(desktop, 'build/msix-manifest.xml'),
-      template.replace('</Applications>', `${applications}\n  </Applications>`))
+    fs.writeFileSync(path.join(desktop, 'build/msix-manifest.xml'), xml)
   }
   // The uap3:AppExtension fragment that registers the app as a Windows
   // Copilot hardware key provider. The press activates hermes://copilot-key/start.
@@ -185,14 +219,14 @@ export function xmlAttribute(value) {
  * Exported pure for tests.
  * @param {string[]} launchers exe stems under bin/
  */
-export function appExecutionAliasApplications(launchers, identity) {
+export function appExecutionAliasApplications(launchers, identity, { idSuffix = 'Cli', descriptionSuffix = 'CLI' } = {}) {
   // Each distlib launcher has a different embedded Python entrypoint. A single
   // multi-alias extension executes only its first launcher (including for ACP).
-  // Give each CLI its own hidden application, with one extension per app.
+  // Give each launcher its own hidden application, with one extension per app.
   return launchers.map((name, index) => {
     const executable = ['app', 'resources', 'agent-payload', 'bin', `${name}.exe`].join(String.fromCharCode(92))
-    return `<Application Id="${xmlAttribute(identity.appNamePascal)}Cli${index}" Executable="${xmlAttribute(executable)}" EntryPoint="Windows.FullTrustApplication">
-      <uap:VisualElements DisplayName="${xmlAttribute(identity.displayName)}" Description="${xmlAttribute(identity.displayName)} CLI"
+    return `<Application Id="${xmlAttribute(identity.appNamePascal)}${xmlAttribute(idSuffix)}${index}" Executable="${xmlAttribute(executable)}" EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements DisplayName="${xmlAttribute(identity.displayName)}" Description="${xmlAttribute(identity.displayName)} ${xmlAttribute(descriptionSuffix)}"
         Square150x150Logo="assets\\Square150x150Logo.png" Square44x44Logo="assets\\Square44x44Logo.png"
         BackgroundColor="transparent" AppListEntry="none" />
       <Extensions>${appExecutionAliasExtensions([name])}</Extensions>

@@ -288,12 +288,12 @@ def _as_schtasks_exports(xml):
 ])
 def test_task_xml_binds_actual_action_and_principal(case, reason, tmp_path):
     from hermes_cli.gateway_runtime_service_identity import verify_windows_task
-    from hermes_cli.gateway_windows import _build_scheduled_task_xml
+    from tests.hermes_cli.test_gateway_runtime_service_detail import _legacy_vbs_task_xml
     home = tmp_path / 'requested'
     home.mkdir()
     script = _installed_vbs(home, str(home if case != 'wrong_home' else tmp_path / 'other'))
     user = 'DOMAIN\\owner'
-    xml = _build_scheduled_task_xml('Hermes_Gateway', script, user)
+    xml = _legacy_vbs_task_xml('Hermes_Gateway', script, user)
     if case == 'schtasks_export':
         xml = _as_schtasks_exports(xml)
     if case == 'elevated':  # an explicit non-default value is still refused
@@ -323,11 +323,10 @@ def test_task_xml_binds_actual_action_and_principal(case, reason, tmp_path):
         verify_windows_task(xml, home, user, 'S-1-5-21-123')
 
 
-def test_task_launcher_for_a_non_ascii_home_is_utf16_and_still_verifies(tmp_path, monkeypatch):
-    """wscript.exe reads a BOM-less .vbs in the ANSI code page, so a non-ASCII HERMES_HOME (any CJK or
-    accented Windows username) reached python garbled and the gateway died before logging. The installed
-    launcher is UTF-16 with a BOM; ensure must verify it, and a UTF-8 one an older version wrote."""
-    import codecs
+def test_task_launcher_for_a_non_ascii_home_is_utf8_json_and_still_verifies(tmp_path, monkeypatch):
+    """Non-ASCII HERMES_HOME (CJK/accented Windows username) is preserved as UTF-8 in ``.launcher.json``
+    (no ANSI-code-page ``wscript.exe`` decoding) and verifies under ``verify_windows_task``; legacy
+    UTF-16/UTF-8 ``.vbs`` tasks remain verifiable too."""
     from hermes_cli import gateway_windows
     from hermes_cli.gateway_runtime_service_identity import verify_windows_task
 
@@ -337,14 +336,14 @@ def test_task_launcher_for_a_non_ascii_home_is_utf16_and_still_verifies(tmp_path
     monkeypatch.setattr(gateway_windows, '_assert_windows', lambda: None)
     monkeypatch.setattr(gateway_windows, 'get_task_script_path', lambda: script)
     monkeypatch.setattr(gateway_windows, '_launcher_settings', lambda: (sys.executable, str(home), str(home), ''))
-    launcher = gateway_windows._write_task_script().with_suffix('.vbs')
+    launcher = gateway_windows.launcher_spec_path(gateway_windows._write_task_script())
     raw = launcher.read_bytes()
-    assert raw.startswith(codecs.BOM_UTF16_LE) and str(home) in raw.decode('utf-16')
+    assert json.loads(raw.decode('utf-8'))['hermes_home'] == str(home)
+    assert not script.with_suffix('.vbs').exists()
     user = 'DOMAIN\\owner'
     xml = gateway_windows._build_scheduled_task_xml('Hermes_Gateway', launcher, user)
     verify_windows_task(xml, home, user, 'S-1-5-21-123')
-    launcher.write_bytes(raw.decode('utf-16').encode('utf-8'))
-    verify_windows_task(xml, home, user, 'S-1-5-21-123')
+    verify_windows_task(xml.encode('utf-16'), home, user, 'S-1-5-21-123')
 
 
 @pytest.mark.parametrize("installed", [True, False])
@@ -354,7 +353,7 @@ def test_task_discovery_skips_listing_lines_that_are_not_task_rows(tmp_path, mon
     service_state_unknown, task or not. Such lines are skipped; one naming our task still never counts."""
     from types import SimpleNamespace
     from hermes_cli import gateway_runtime_service as service
-    from hermes_cli.gateway_windows import _build_scheduled_task_xml
+    from tests.hermes_cli.test_gateway_runtime_service_detail import _legacy_vbs_task_xml
 
     home = tmp_path / "profile"
     home.mkdir()
@@ -367,7 +366,7 @@ def test_task_discovery_skips_listing_lines_that_are_not_task_rows(tmp_path, mon
     if installed:
         listing += f'"\\{name}","N/A","Ready"\r\n'
     # whoami first: it is queried with /FO CSV too.
-    out = {"whoami.exe": f'"{account}","{sid}"\r\n', "/XML": _build_scheduled_task_xml(name, script, account),
+    out = {"whoami.exe": f'"{account}","{sid}"\r\n', "/XML": _legacy_vbs_task_xml(name, script, account),
            "/FO": listing}
     queries = []
 
@@ -484,14 +483,12 @@ def test_native_launchd_checks_loaded_job_before_disk(case, reason, tmp_path, mo
 @pytest.mark.parametrize("wrong", [False, True])
 def test_native_task_query_uses_installed_xml_and_vendor_launcher(wrong, tmp_path, monkeypatch):
     from hermes_cli import gateway_runtime_service as service
-    from hermes_cli.gateway_windows import _build_gateway_vbs_script, _build_scheduled_task_xml
+    from hermes_cli.gateway_windows import _build_gateway_launcher_spec, _build_scheduled_task_xml
     home = tmp_path / 'profile'
     home.mkdir()
     monkeypatch.setenv('HERMES_HOME', str(home))
-    script = home / 'gateway.vbs'
-    # newline='' mirrors the installer's _atomic_write: the template is already CRLF and
-    # Windows text mode would otherwise double it to \r\r\n, which is not the vendor template.
-    script.write_text(_build_gateway_vbs_script(sys.executable, str(home), str(home), ''), encoding='utf-8', newline='')
+    script = home / 'gateway.launcher.json'
+    script.write_text(_build_gateway_launcher_spec(sys.executable, str(home), str(home), ''), encoding='utf-8')
     original = script.read_bytes()
     # whoami is read-only native account evidence; no task-manager mutation.
     identity = subprocess.run(['whoami.exe', '/USER', '/FO', 'CSV', '/NH'], stdin=subprocess.DEVNULL, capture_output=True, timeout=5, check=False)
@@ -672,11 +669,12 @@ def test_task_discovery_reads_localized_schtasks_output(tmp_path, monkeypatch):
     The installed task must still be verified, not refused as service_identity_unverified."""
     from types import SimpleNamespace
     from hermes_cli import gateway_runtime_service as service, gateway_windows
-    from hermes_cli.gateway_windows import _build_scheduled_task_xml
+    from hermes_cli.gateway_windows import _build_gateway_launcher_spec, _build_scheduled_task_xml
 
     home = tmp_path / "profile"
     home.mkdir()
-    script = _installed_vbs(home, str(home))
+    script = home / "gateway.launcher.json"
+    script.write_text(_build_gateway_launcher_spec(sys.executable, str(home), str(home), ""), encoding="utf-8")
     name = "Hermes_Gateway_" + service.service_suffix(home)
     account, sid = "DESKTOP-1\\\u65b9\u821f", "S-1-5-21-123"
     # whoami first: it is queried with /FO CSV too.

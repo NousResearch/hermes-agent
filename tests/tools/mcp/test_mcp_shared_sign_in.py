@@ -5,7 +5,6 @@ and the browser are replaced (the "browser" approves at once unless a test decli
 from __future__ import annotations
 
 import threading
-import time
 from contextlib import nullcontext
 
 import httpx
@@ -17,6 +16,7 @@ from tests.waiting import wait_until
 from tools.connectors.read_request import ConnectorReadError, ReadRequest
 from tools.connectors.reads import connector_read
 from tools.mcp import policy, runtime
+from tools.mcp.auth import flows
 from tools.mcp.auth.flows import suppress_interactive_oauth
 from tools.mcp.auth.flows import login_connect_timeout
 from tools.mcp.manager import discover_mcp_tools
@@ -29,11 +29,36 @@ class _World:
         self.mcp, self.oauth = mcp_srv, oauth
         self.opened: list[str] = []
         self.approve = True
+        self.listening: set[int] = set()  # callback ports with a live listener
+        self.changed = threading.Condition()
+
+    def start_callback_server(self, real):
+        """The real listener, noted while it serves: the sign-in opens the browser before it binds."""
+        def start(port, handler_cls):
+            server = real(port, handler_cls)
+            bound, close = server.server_address[1], server.server_close
+
+            def server_close():
+                with self.changed:
+                    self.listening.discard(bound)
+                close()
+
+            server.server_close = server_close
+            with self.changed:
+                self.listening.add(bound)
+                self.changed.notify_all()
+            return server
+        return start
 
     def browser(self, url):
         self.opened.append(url)
+        port = httpx.URL(httpx.URL(url).params["redirect_uri"]).port
 
         def visit():
+            # A person reaches the approval page after the listener is up; a thread could beat it there.
+            with self.changed:
+                if not self.changed.wait_for(lambda: port in self.listening, timeout=10.0):
+                    return
             try:
                 if self.approve:
                     httpx.get(url, follow_redirects=True, timeout=10.0)
@@ -60,6 +85,8 @@ def world(hermes_home, monkeypatch):
         monkeypatch.setattr("tools.mcp.auth.flows._can_open_browser", lambda: True)
         monkeypatch.setattr("tools.mcp.auth.flows._paste_callback_reader", lambda *_a: None)
         monkeypatch.setattr("webbrowser.open", state.browser)
+        monkeypatch.setattr("tools.mcp.auth.flows._start_callback_server",
+                            state.start_callback_server(flows._start_callback_server))
         oauth.config.resource_url = mcp_srv.url
         mcp_srv.faults.require_bearer = oauth.config.access_token
         mcp_srv.faults.resource_metadata_url = oauth.protected_resource_metadata_url
@@ -213,10 +240,26 @@ def test_a_caller_nobody_can_answer_for_never_asks_on_a_connection_a_person_open
 
 
 @pytest.mark.parametrize("first", ["watch", "user"])
-def test_a_user_joining_a_watchs_reconnect_is_asked_and_a_watch_never_silences_the_user(world, first):
+def test_a_user_joining_a_watchs_reconnect_is_asked_and_a_watch_never_silences_the_user(world, monkeypatch, first):
     server = signed_in(world, False)
     world.rotate()
-    results = {}
+    waiting = {"watch": threading.Event(), "user": threading.Event()}
+    returned_early, results = [], {}
+    real_wait = runtime._wait_for_server_session_ready
+
+    def wait(*args, **kwargs):
+        """Each caller signals once its reconnect is requested and it waits, and returns only once the other
+        is waiting too: the two waits overlap, in the order the test starts them."""
+        me = threading.current_thread().name
+        other = "user" if me == "watch" else "watch"
+        waiting[me].set()
+        try:
+            return real_wait(*args, **kwargs)
+        finally:
+            if not waiting[other].wait(timeout=30):
+                returned_early.append(me)
+
+    monkeypatch.setattr(runtime, "_wait_for_server_session_ready", wait)
 
     def user():
         results["user"] = reconnect(server, True)
@@ -224,12 +267,15 @@ def test_a_user_joining_a_watchs_reconnect_is_asked_and_a_watch_never_silences_t
     def watch():
         results["watch"] = reconnect(server, False, timeout=20)
 
-    threads = [threading.Thread(target=f) for f in ((watch, user) if first == "watch" else (user, watch))]
-    for thread in threads:
-        thread.start()
-        time.sleep(0.3)
-    for thread in threads:
+    callers = {"user": user, "watch": watch}
+    second = "user" if first == "watch" else "watch"
+    threads = {name: threading.Thread(target=callers[name], name=name) for name in (first, second)}
+    threads[first].start()
+    assert waiting[first].wait(timeout=30), f"the {first} never started waiting"
+    threads[second].start()
+    for thread in threads.values():
         thread.join(timeout=120)
+    assert waiting[second].is_set() and returned_early == []
     assert world.opened and "user" in results
 
 

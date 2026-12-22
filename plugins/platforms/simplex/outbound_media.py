@@ -49,6 +49,7 @@ def deliverable_media(adapter: BasePlatformAdapter, chat_id: str, content: str) 
             readings.append({span: validate(path) for span, path in found.items()})
             tags |= found
 
+    @functools.cache  # each fetched copy gets a new name: fetch once per path, not per tag
     def fetch(path: str) -> list[tuple[str, bool]]:
         with _policy_scope(adapter, sources[0]):
             return adapter.filter_media_delivery_paths([(path, False)])

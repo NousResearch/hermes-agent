@@ -447,6 +447,28 @@ async def test_send_looks_up_remote_files_off_the_event_loop(tmp_path, monkeypat
 
 
 @pytest.mark.asyncio
+async def test_repeated_tags_for_one_remote_file_send_it_once(tmp_path, monkeypatch):
+    """Every fetch makes a copy with a new name, so the copies cannot be matched up afterwards."""
+    from gateway import media_fetch
+
+    fetched = []
+
+    def fetch(raw):
+        fetched.append(raw)
+        copy = tmp_path / f"copy{len(fetched)}.pdf"
+        copy.write_text("x")
+        return str(copy)
+    monkeypatch.setattr(media_fetch, "fetch_remote_media", fetch)
+    adapter = _recording_adapter()
+
+    await adapter.send("4", "see MEDIA:/sandbox/a.pdf and MEDIA:/sandbox/b.pdf, again MEDIA:/sandbox/a.pdf")
+    assert fetched == ["/sandbox/a.pdf", "/sandbox/b.pdf"]
+    files, [text] = _sent(adapter)
+    assert files == [("file", "copy1.pdf"), ("file", "copy2.pdf")]
+    assert "MEDIA:" not in text
+
+
+@pytest.mark.asyncio
 async def test_a_remote_file_is_not_fetched_when_another_profile_can_be_behind_the_text(tmp_path, monkeypatch):
     """The fetched copy lands in an allowed directory, so a strict profile could no longer refuse it."""
     from gateway import media_fetch

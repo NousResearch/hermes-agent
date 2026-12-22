@@ -277,6 +277,27 @@ class TestMarkerSurvivesRealCompress:
         assert (_skill_pruned_marker("odd") in summary_text) == (field == "result")
         assert _skill_pruned_marker("nope") not in summary_text
 
+    def test_failed_summary_lists_files_from_deeply_nested_arguments(self):
+        """Arguments that decode but nest past Python's recursion limit still reach the local fallback
+        summary, whose file list keeps document order and stops at 12."""
+        c = _make_compressor(protect_first_n=1, protect_last_n=2)
+        msgs = self._messages_with_pruned_skill_in_middle()
+        nested = '{"a":' * 3_000 + '{"file_path": "/p/4"}' + "}" * 3_000
+        rest = json.dumps([f"/p/{i}" for i in range(6, 20)])
+        odd = _skill_view_pair("call_odd", "odd")
+        odd[0]["tool_calls"][0]["function"]["arguments"] = (
+            '{"path": "/p/0", "items": ["see /p/1, then /p/2", {"workdir": "/p/3"}], '
+            f'"nested": {nested}, "output_path": "/p/5", "rest": {rest}}}'
+        )
+        msgs[2:2] = odd
+        with (
+            patch.object(c, "_find_tail_cut_by_tokens", return_value=len(msgs)),
+            patch("agent.context_compressor.call_llm", side_effect=RuntimeError("summary outage")),
+        ):
+            result = c.compress(msgs, force=True)
+        files = self._summary_text_of(result).split("## Relevant Files\n")[1].split("\n\n")[0]
+        assert files.splitlines() == [f"- /p/{i}" for i in range(12)]
+
     def test_marker_survives_iterative_recompression(self):
         """Markers in a rehydrated handoff summary survive iterative rewrites.
 

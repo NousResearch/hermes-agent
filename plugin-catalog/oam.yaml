@@ -4,13 +4,7 @@ repo: https://github.com/rocke2020/open-agent-memory
 sha: fa3df2ab7f85052e28dbf282f9a5b8ae66ff56d4
 subdir: integrations/hermes
 version: "0.1.0"
-description: >-
-  Recall cited evidence from earlier personal terminal chats, automatically or with
-  oam_recall. Requires a separate Open Agent Memory server. The plugin sends queries,
-  eligible user messages and final replies to the configured OAM server. Both sides
-  of a completed turn are stored, with only user text eligible for learning.
-  The server may use external models. Remote connections require HTTPS. Hermes
-  manages the optional user key. No shell commands, telemetry or background service.
+description: "Recall cited evidence from earlier personal terminal chats, automatically or with oam_recall. Requires a separate Open Agent Memory server. Disclosure — needs a separate Open Agent Memory server that you run or choose. In personal CLI and TUI sessions it sends each question, and both sides of each completed turn, to that server automatically; the server stores them and may pass them to external models, which can cost money. Remote servers must use HTTPS. The optional user key is kept as a Hermes secret and sent only to that server. Messaging platforms, cron and background jobs are excluded. Stored memories stay on the server after you disable the plugin."
 maintainer: rocke2020
 tier: community
 category: memory

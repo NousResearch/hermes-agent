@@ -2,15 +2,7 @@ name: nous-biscuit-camp
 title: Nous Biscuit Camp
 repo: https://github.com/klvnblst/nous-biscuit-camp
 sha: decac5c7ed19ba0f9dd1009879cbcc866ee56315
-description: >-
-  Photorealistic handcrafted polymer-clay (biscuit) miniature campsite diorama for Hermes Desktop
-  with animated Nous Girl & Hermes Robot figurines (idle reading, 3/4 desk working & task-completion
-  celebration), seamless WebGL flowing river, swaying hanging stars & moon, interactive grounded
-  tripod campfire with kettle steam (2s delay, 1h timer), closed glowing night tents, steaming coffee
-  mug controls, 4 real seasons, Day/Sunset/Night lighting, and 8 languages.
-  Disclosure — 100% offline desktop-only theme using only @hermes/plugin-sdk and plugin-owned canvas
-  geometry (zero host chat DOM selectors, zero host layout observers, zero message queries); stores
-  local preferences in ctx.storage; no network calls, no shell commands, no credentials, no telemetry.
+description: "Photorealistic handcrafted polymer-clay (biscuit) miniature campsite diorama for Hermes Desktop with animated Nous Girl & Hermes Robot figurines (idle reading, 3/4 desk working & task-completion celebration), seamless WebGL flowing river, swaying hanging stars & moon, interactive grounded tripod campfire with kettle steam (2s delay, 1h timer), closed glowing night tents, steaming coffee mug controls, 4 real seasons, Day/Sunset/Night lighting, and 8 languages. Disclosure — offline Desktop-only theme; while it is active its stylesheet restyles the app's shell, sidebar and navigation backgrounds, and it draws its own animated canvases and control panel over the window; it listens for key presses and pointer events in the window only to animate the figurines and records no text; it reads the open chat's activity, tool names, token counts and approval status through the Desktop SDK, not message contents; it stores its own preferences; no network calls, shell commands, credentials or telemetry."
 maintainer: klvnblst
 tier: community
 category: desktop

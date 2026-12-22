@@ -891,6 +891,25 @@ describe('useSessionTileDelegate resumeTile', () => {
     )
   })
 
+  it('clears a dropped chat\'s mark before the cold reload publishes, so an eviction it triggers re-marks it', async () => {
+    setSessions([row({ id: 'stored-cold', profile: 'default' })])
+    $sessionTiles.set([{ runtimeId: 'runtime-cold', storedSessionId: 'stored-cold' }])
+    markTranscriptReleased('runtime-cold')
+    vi.mocked(requestGatewayForProfile).mockResolvedValueOnce({ session_id: 'runtime-cold' } as never)
+    let markedAtPublish: boolean | undefined
+
+    renderTile(vi.fn(), {
+      updateSessionState: vi.fn(() => {
+        markedAtPublish ??= $releasedTranscripts.get().has('runtime-cold')
+      })
+    })
+
+    await sessionTileDelegate()!.resumeTile('stored-cold')
+    expect(markedAtPublish).toBe(false)
+    clearTranscriptReleased('runtime-cold')
+    $sessionTiles.set([])
+  })
+
   it('hydrates the tile model and provider from resume info', async () => {
     setSessions([row({ id: 'stored-model', profile: 'default' })])
 

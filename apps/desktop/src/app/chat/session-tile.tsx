@@ -805,8 +805,10 @@ export function SessionTilePane({ storedSessionId }: { storedSessionId: string }
     resume
       .then(id => {
         if (isCurrentAttempt()) {
-          if (releasedRuntimeId) {
-            clearTranscriptReleased(releasedRuntimeId, id)
+          // The reload cleared the live mark before publishing; a later eviction
+          // may have re-marked it. Only a retired runtime's mark is dropped here.
+          if (releasedRuntimeId && id !== releasedRuntimeId) {
+            clearTranscriptReleased(releasedRuntimeId)
           }
 
           patchSessionTile(storedSessionId, { error: undefined, runtimeId: id })

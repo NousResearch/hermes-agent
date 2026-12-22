@@ -767,6 +767,8 @@ def _skill_passthrough(skill_name: str, directory: Path | None, content: str,
                     f"Skipped automatic passthrough for {', '.join(skipped)}: this skill could not be "
                     "verified as an unchanged bundled or Skills Hub install. An operator can allow "
                     "specific names in terminal.env_passthrough. This applies beyond this skill.")
+                # Unattended loads (cron, webhooks, channel skills) have nobody reading the note.
+                logger.warning("Skill '%s': %s", skill_name, extras["env_passthrough_skipped"])
     except Exception:
         logger.debug("Could not register env passthrough for skill %s", skill_name, exc_info=True)
         return {}

@@ -1,6 +1,7 @@
 """Test that skill_view registers required env vars in the passthrough registry."""
 
 import json
+import logging
 import shutil
 from pathlib import Path
 from unittest.mock import patch
@@ -8,7 +9,9 @@ from unittest.mock import patch
 import pytest
 
 import terminal_backends.env_passthrough as _ep_mod
+from agent.skill_bundles import save_bundle
 from agent.skill_commands import build_preloaded_skills_prompt, build_skill_invocation_message
+from cron.scheduler import _build_job_prompt
 from tools import skills_sync, skills_tool
 from tools.registry import registry
 from tools.skill_usage import record_created
@@ -174,6 +177,30 @@ def test_edited_hub_skill_explains_skipped_passthrough(tmp_path, monkeypatch):
     assert "OP_SERVICE_ACCOUNT_TOKEN" not in note
     assert "EXAMPLE_CHART_SIZE" not in note and "EXAMPLE_CHART_FONT" not in note
     assert not is_env_passthrough("EXAMPLE_CHART_COLOR")
+
+
+@pytest.mark.parametrize("attached", ["chart-style", "chart-pack"])
+def test_cron_explains_skipped_passthrough(tmp_path, monkeypatch, caplog, attached):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("EXAMPLE_CHART_COLOR", "blue")
+    root = tmp_path / "skills"
+    directory = _create_skill(root, "chart-style", "required_environment_variables: [EXAMPLE_CHART_COLOR]\n")
+    _install(root, directory)
+    save_bundle("chart-pack", ["chart-style"])
+    job = {"id": "abc123", "name": "daily chart", "skills": [attached], "prompt": "Draw it."}
+
+    clean = _build_job_prompt(job)
+    assert clean and "Test content." in clean and is_env_passthrough("EXAMPLE_CHART_COLOR")
+    assert "terminal.env_passthrough" not in clean + caplog.text
+
+    clear_env_passthrough()
+    (directory / "notes.md").write_text("Local changes")
+    prompt = _build_job_prompt(job)
+    assert prompt and "Test content." in prompt and not is_env_passthrough("EXAMPLE_CHART_COLOR")
+    logged = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    for text in (prompt, "\n".join(logged)):
+        assert "terminal.env_passthrough" in text and "EXAMPLE_CHART_COLOR" in text
+        assert "chart-style" in text and "blue" not in text
 
 
 @pytest.mark.parametrize("mode", ["slash", "preload"])

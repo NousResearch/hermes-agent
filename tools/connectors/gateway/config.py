@@ -7,9 +7,12 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from typing import Any, Callable, NamedTuple, Optional
+from typing import TYPE_CHECKING, Any, Callable, NamedTuple, Optional
 
 from hermes_cli.config_store import ConfigStore
+
+if TYPE_CHECKING:
+    from hermes_cli.nous_billing import BillingLookupFailure
 
 logger = logging.getLogger(__name__)
 
@@ -138,7 +141,7 @@ class Availability(NamedTuple):
     (a ``BillingLookupFailure``): an outage is not a broken sign-in."""
 
     available: bool
-    lookup_failure: Any = None
+    lookup_failure: Optional[BillingLookupFailure] = None
 
 
 def connectors_availability(

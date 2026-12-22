@@ -62,8 +62,8 @@ class _ReadConnections:
     """Keep-alive connections shared by every GET in the process. Only sockets are shared: the pool
     holds no headers, cookies or credentials, and it is keyed by origin, proxy and TLS settings.
 
-    The whole pool is replaced once it is ``MAX_AGE_SECONDS`` old, so no request starts on a socket
-    left from before a sleep or a network change, which would hang until the read timeout. Wall clock,
+    Replace the pool after ``MAX_AGE_SECONDS`` to limit reuse of stale sockets after sleep or a
+    network change. A more recent change can still cost one read timeout. Use wall time,
     because a monotonic one may stop while the machine sleeps; a clock set back replaces the pool too.
 
     A replaced pool is only let go of: a request already using it finishes on it, and urllib3 closes

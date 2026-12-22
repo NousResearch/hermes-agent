@@ -1631,13 +1631,13 @@ def _run_approval_gate(
             elif not message:
                 message = denial.block_message(subject, noun=noun, advice=advice)
             return _blocked(message, pattern_key=pattern_key, description=description)
-        if any(ctx.name == "single_query" for ctx in contexts):
-            # Keeps the single-query log line; the fail-closed branch below fires only
-            # when no unattended context is active, and any deny already returned above.
+        unattended_call = approval_context.is_unattended_call()
+        if any(ctx.name == "single_query" for ctx in contexts) and not unattended_call:
+            # Any deny already returned above. An approve mode trusts the agent's own actions, not a script's call.
             logger.warning("%s (pattern: %s): %s — single-query auto-approve "
                            "(approvals.single_query_mode: approve).", *log_args)
             return _approved()
-        if not contexts and fail_closed_when_no_human:
+        if unattended_call or (not contexts and fail_closed_when_no_human):
             logger.warning("%s (pattern: %s): %s — no interactive user/gateway present; "
                            "BLOCKED (fail-closed). Set HERMES_INTERACTIVE or "
                            "HERMES_GATEWAY_SESSION to answer the prompt.", *log_args)

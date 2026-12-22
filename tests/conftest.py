@@ -290,6 +290,7 @@ from tests._fixtures.pooled_hooks import (
     record_collected_items,
     record_collectreport,
     record_logreport,
+    record_logstart,
 )
 from tests._fixtures.pooled_state_reset import (
     capture_initial_singletons_before_test,
@@ -310,6 +311,10 @@ def pytest_runtest_teardown(item, nextitem):
 
 def pytest_runtest_logreport(report):
     record_logreport(report)
+
+
+def pytest_runtest_logstart(nodeid):
+    record_logstart(nodeid)
 
 
 def pytest_collectreport(report):

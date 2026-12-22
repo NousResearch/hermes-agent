@@ -40,6 +40,8 @@ def _entry(rel: str) -> dict[str, Any]:
         {
             "duration_s": 0.0,
             "collected": 0,
+            "finished": 0,
+            "started": False,
             "passed": 0,
             "failed": 0,
             "errors": 0,
@@ -110,6 +112,19 @@ def record_logreport(report: Any) -> None:
             ent["failed_nodeids"].append(report.nodeid)
         elif outcome == "skipped" and when == "setup":
             ent["xfailed" if wasxfail else "skipped"] += 1
+    if when == "teardown":
+        ent["finished"] += 1
+        if ent["finished"] == ent["collected"]:
+            flush_pooled_report()
+
+
+def record_logstart(nodeid: str) -> None:
+    if _report_path() is None:
+        return
+    ent = _entry(_rel_file(nodeid))
+    if not ent["started"]:
+        ent["started"] = True
+        flush_pooled_report()
 
 
 def record_collectreport(report: Any) -> None:
@@ -138,6 +153,8 @@ def flush_pooled_report() -> None:
     }
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(payload), encoding="utf-8")
+        staged = path.with_suffix(".tmp")
+        staged.write_text(json.dumps(payload), encoding="utf-8")
+        staged.replace(path)
     except OSError:
         pass

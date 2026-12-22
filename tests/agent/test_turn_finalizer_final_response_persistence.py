@@ -66,8 +66,6 @@ class FakeAgent:
         if idx is not None and override is not None:
             messages[idx]["content"] = override
 
-    def _file_mutation_verifier_enabled(self):
-        return False
 
     def _turn_completion_explainer_enabled(self):
         return False

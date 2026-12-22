@@ -169,18 +169,25 @@ def _workspace_volume_taken() -> bool:
     return _container_mount_taken(specs, "/workspace")
 
 
-def _task_workspace_roots(task_id: str) -> list[Path]:
-    """Use the same mount source and sandbox directory as this task's Docker terminal."""
-    from gateway.platforms.base import _resolve_path
-    from terminal_backends.environment import get_sandbox_dir
-    from terminal_backends.path_utils import sanitize_task_id_for_path
-    from tools.terminal_tool import _resolve_config_cwd, _resolve_container_task_id, _resolve_task_host_cwd
+def _task_cwd_mount(task_id: str | None) -> list[Path]:
+    """The host dir this task's Docker terminal binds as its cwd, or nothing."""
+    from tools.terminal_tool import _resolve_config_cwd, _resolve_task_host_cwd
 
     _, launch_cwd = _resolve_config_cwd("docker", True)
     source = _resolve_task_host_cwd({
         "env_type": "docker", "docker_mount_cwd_to_workspace": True, "host_cwd": launch_cwd,
     }, task_id)
-    if source and (mounted := _mounted_workspace_cwd(source)):
+    return _mounted_workspace_cwd(source) if source else []
+
+
+def _task_workspace_roots(task_id: str) -> list[Path]:
+    """Use the same mount source and sandbox directory as this task's Docker terminal."""
+    from gateway.platforms.base import _resolve_path
+    from terminal_backends.environment import get_sandbox_dir
+    from terminal_backends.path_utils import sanitize_task_id_for_path
+    from tools.terminal_tool import _resolve_container_task_id
+
+    if mounted := _task_cwd_mount(task_id):
         return mounted
     name = sanitize_task_id_for_path(_resolve_container_task_id(task_id))
     try:
@@ -257,9 +264,9 @@ def sandbox_host_roots(
     if _docker_env_active():
         roots += [host for host, _ in docker_media_mounts(Path("/workspace"), session_key, "", "", terminal_task_id)]
         roots += [host for host, _ in _skill_dir_roots("")]
-        if _cwd_mount_enabled() and not _workspace_volume_taken():
-            # also bound by a container that is not persistent
-            roots += [host for cwd in dict.fromkeys(("", card_workspace)) for host in _mounted_workspace_cwd(cwd)]
+        if _cwd_mount_enabled():  # bound beside a volume that owns /workspace, too
+            roots += _task_cwd_mount(terminal_task_id or bound_terminal_task())
+            roots += _mounted_workspace_cwd(card_workspace) if card_workspace else []
     return [root for host in roots if (root := _resolve_path(host)) is not None]
 
 

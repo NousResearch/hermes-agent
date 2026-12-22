@@ -23,7 +23,7 @@ from hermes_dir_acl import make_user_dir, unusable_dir_remedy
 from gateway.platforms.base_log_safety import _log_safe_path, describe_proxy_error, env_proxy_for_redaction, safe_proxy_url_for_log, safe_url_for_log
 from gateway.platforms.base_image_sniff import _looks_like_image
 from gateway.platforms.base_media_flags import pad_inline_flags
-from gateway import media_policy
+from gateway import media_policy, session_context
 from gateway.platforms.base_kanban_media import _kanban_attachment_roots, _kanban_board_db_paths
 from gateway.run_plugin_rewire import snapshot_platform_factories, wire_platform_handlers
 from gateway.runtime_footer import footer_onto_photo_caption, send_footer_unless_captioned
@@ -4167,11 +4167,11 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         dedup against history; recover text if extraction leaves nothing to send."""
         force_document = "[[as_document]]" in response
         pre_extract = response
-        # Rebind the routed profile for Docker translation and bare-path validation (#109024).
+        # Rebind the routed profile (#109024) and the session, which name the container or remote machine that made the files.
         dropped: list[dict] = []
-        with self._media_delivery_scope(event.source):
+        with session_context.scoped_session_key(session_key), self._media_delivery_scope(event.source):
             media_files, response = self.extract_media(response)
-            media_files = self.filter_media_delivery_paths(media_files, session_key=session_key, dropped=dropped)
+            media_files = media_files and await asyncio.to_thread(self.filter_media_delivery_paths, media_files, session_key=session_key, dropped=dropped)
             images, text_content = self.extract_images(response)
             # Strip any remaining internal directives from message body (fixes #1561). _strip_media_directives
             # shares MEDIA_TAG_CLEANUP_RE, so a MEDIA: tag with an unknown extension is intentionally left in
@@ -4182,7 +4182,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             local_files = []
             if not is_ephemeral_response:
                 local_files, text_content = self.extract_local_files(text_content)
-                local_files = self.filter_local_delivery_paths(local_files, session_key=session_key, dropped=dropped)
+                local_files = local_files and await asyncio.to_thread(self.filter_local_delivery_paths, local_files, session_key=session_key, dropped=dropped)
         history = (await self._bounded_history_media_paths_for_session(session_key)
                    if local_files else None)
         if history:

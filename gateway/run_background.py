@@ -10,6 +10,7 @@ from gateway.media_policy import report_refused_attachments
 from gateway.media_repair import repair_explicit_computer_use_media_paths
 from gateway.platforms.base import BasePlatformAdapter
 from gateway.session import SessionSource
+from terminal_backends.terminal_scope import bind_terminal_task
 
 logger = logging.getLogger("gateway.run")
 
@@ -136,7 +137,8 @@ class GatewayBackgroundMixin:
             if response:
                 dropped: list[dict] = []
                 media_files, response = adapter.extract_media(response)
-                media_files = BasePlatformAdapter.filter_media_delivery_paths(media_files, dropped=dropped)
+                with bind_terminal_task(task_id):
+                    media_files = BasePlatformAdapter.filter_media_delivery_paths(media_files, dropped=dropped)
                 await report_refused_attachments(adapter, source.chat_id, dropped, _thread_metadata)
                 from gateway.platforms.docker_media_paths import stage_docker_media
                 media_files, _ = await stage_docker_media(media_files, [], cleanup)

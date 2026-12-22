@@ -21,6 +21,7 @@ from gateway.inbound_reply_context import record_cron_delivery, recording_cron_d
 from gateway.outbound.targets import unknown_platform_error
 from gateway.session_context import mask_session_context
 from cron import inbox as _inbox
+from cron.scheduler_delivery_media import _send_media_via_adapter, delivers_as_run
 
 
 # Log-record parity with the origin module.
@@ -1813,6 +1814,7 @@ def _should_wrap_cron_response(job: dict, user_cfg: Any) -> bool:
     return bool(cron_cfg.get("wrap_response", True))
 
 
+@delivers_as_run
 def _deliver_result(
     job: dict, content: str, adapters=None, loop=None, *, for_failure: bool = False
 ) -> Optional[str]:
@@ -1887,15 +1889,14 @@ def _deliver_result(
     # response text reaches delivery unscanned — so a job that surfaced a credential (echoed a
     # failing curl with an API key, summarised a config file) sent it verbatim to the chat.
     cleaned_delivery_content = _redact_cron_payload(cleaned_delivery_content, "delivery content")
-    requested_media = len(media_files)
-    media_files = BasePlatformAdapter.filter_media_delivery_paths(media_files)
+    dropped: list[dict] = []
+    media_files = BasePlatformAdapter.filter_media_delivery_paths(media_files, dropped=dropped)
     # Policy-dropped attachments will never be sent on ANY lane — record them in run status.
-    _policy_dropped = requested_media - len(media_files)
     policy_drop_errors = [
-        f"{_policy_dropped} media attachment(s) dropped by media path "
+        f"{len(dropped)} media attachment(s) dropped by media path "
         "policy (missing file, denied prefix, strict-mode miss, or a host file outside the sandboxed terminal); "
         "see gateway.strict / gateway.media_delivery_allow_dirs in config.yaml"
-    ] if _policy_dropped > 0 else []
+    ] if dropped else []
 
     # Resolve the mirror gate ONCE (default off): successful deliveries are appended to the target
     # chat's session transcript. Mirror the CLEAN, unwrapped output (not the header/footer).
@@ -1992,7 +1993,6 @@ from cron import scheduler as _sched
 from cron.scheduler_delivery_room import (
     ROOM_PLATFORM, deliver_to_room, parse_room_deliver_token, resolve_room_target)
 from cron import scheduler_delivery_origin as _origin
-from cron.scheduler_delivery_media import _send_media_via_adapter
 from cron import scheduler_preflight as _preflight
 from cron import scheduler_script as _script
 from cron.scheduler_delivery_standalone import (

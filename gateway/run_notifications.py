@@ -33,7 +33,7 @@ from gateway.run_shutdown import _delivery_target_key, _log_suppressed, _notice_
 from gateway.run_notifications_update import GatewayUpdateNotificationsMixin
 from gateway.run_notifications_ownership import GatewayNotificationOwnershipMixin, _local_completion_card
 from gateway.run_notifications_restart import GatewayRestartNoticeMixin
-from gateway import run_notifications_ledger as _ledger
+from gateway import run_notifications_ledger as _ledger, session_context
 from session_rules.automation import process_completion_identity
 
 # Log-record parity with the origin module.
@@ -242,7 +242,7 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
 
     async def _deliver_media_from_response(
         self, response: str, event: MessageEvent, adapter, thread_metadata: Optional[dict[str, Any]] = None,
-        footer_line: str = "",
+        footer_line: str = "", session_key: Optional[str] = None,
     ) -> bool:
         """Deliver explicit attachments from an already-streamed response (text already delivered).
         Returns True when ``footer_line`` rode the last photo's caption (``runtime_footer``, #74547).
@@ -261,11 +261,12 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
             # Capture [[as_document]] before extract_media strips it: images then go via send_document.
             force_document_attachments = "[[as_document]]" in response
             from gateway.platforms.base import BasePlatformAdapter, should_send_media_as_audio
-            dropped: list[dict] = []
-            media_files, cleaned = adapter.extract_media(response)
-            media_files = BasePlatformAdapter.filter_media_delivery_paths(media_files, dropped=dropped)
             from gateway.platforms.docker_media_paths import stage_docker_media
-            media_files, _ = await stage_docker_media(media_files, [], cleanup)
+            dropped: list[dict] = []
+            with session_context.scoped_session_key(session_key or session_context.bound_session_key()), self._media_delivery_scope_for_source(event.source):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+                media_files, cleaned = adapter.extract_media(response)
+                media_files = media_files and await asyncio.to_thread(BasePlatformAdapter.filter_media_delivery_paths, media_files, session_key=session_key or "", dropped=dropped)
+                media_files, _ = await stage_docker_media(media_files, [], cleanup)
             # Strip image URLs (parity with the non-streaming chain); no extract_local_files here.
             # Do NOT deduplicate explicit MEDIA tags against prior turns here (#73771). This rescan is
             # already EXPLICIT-ONLY (see docstring): a MEDIA: directive in the final streamed reply is the
@@ -403,7 +404,7 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
             return True
         await self._deliver_media_from_response(
             response, MessageEvent(text="", source=source, message_id=event_message_id), adapter,
-            thread_metadata=metadata,
+            thread_metadata=metadata, session_key=session_key,
         )
         return True
 

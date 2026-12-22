@@ -52,7 +52,7 @@ def test_named_dm_topic_resolves_through_live_adapter_for_text_and_media(tmp_pat
         with patch("gateway.config.load_gateway_config", return_value=config), \
              patch("cron.scheduler.load_config", return_value={"cron": {"wrap_response": False}}), \
              patch("gateway.platforms.base.BasePlatformAdapter.filter_media_delivery_paths",
-                   side_effect=lambda files: files):
+                   side_effect=lambda files, **_kw: files):
             error = _deliver_result(
                 {"id": "j1", "name": "brief", "deliver": "telegram:722341991:Debug"},
                 f"Nightly brief\nMEDIA:{image}", adapters={Platform.TELEGRAM: adapter}, loop=loop)

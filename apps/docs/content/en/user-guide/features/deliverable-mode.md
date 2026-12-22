@@ -68,7 +68,9 @@ sandbox, so a reply can attach a file on the Hermes computer only from:
   computer
 - a folder mounted into the Docker sandbox: `terminal.docker_volumes`, your skill
   folders, and the workspace (for a kanban card, the card's own workspace) when
-  `terminal.docker_mount_cwd_to_workspace` is on
+  `terminal.docker_mount_cwd_to_workspace` is on. A chat with
+  `terminal.container_persistent: false` mounts no workspace, and a cron job's
+  `workdir` is never mounted, so those folders do not count
 - a folder listed in `gateway.media_delivery_allow_dirs`
 
 Any other path is looked up in the sandbox. A file that is refused is named in a

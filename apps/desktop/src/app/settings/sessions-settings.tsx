@@ -20,6 +20,7 @@ import { forgetArchivedSession } from '@/store/archive-undo'
 import { confirm } from '@/store/confirm'
 import { bindingsFor } from '@/store/keybinds'
 import { notify, notifyError } from '@/store/notifications'
+import { dropPendingSubmissions } from '@/store/pending-submissions'
 import { $connection, applyConfiguredDefaultProjectDir, ensureDefaultWorkspaceCwd } from '@/store/session'
 import { untombstoneSessions } from '@/store/session-removal'
 import { sessionOwnerRouteFromRow } from '@/store/session-request-router'
@@ -170,6 +171,7 @@ function ArchivedSessionsSettings({ includeDefaultDirectory }: { includeDefaultD
         // stored tip and the durable lineage root — the journal keys on the
         // stored id and the row may carry either.
         purgeInFlightTurnJournals([session.id, session._lineage_root_id])
+        dropPendingSubmissions([session.id, session._lineage_root_id])
         setLocalSessions(prev => prev.filter(s => archivedSessionKey(s) !== rowKey))
         triggerHaptic('warning')
       } catch (err) {

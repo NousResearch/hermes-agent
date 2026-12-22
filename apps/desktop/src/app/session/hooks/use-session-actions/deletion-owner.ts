@@ -10,6 +10,7 @@ import { resetSessionBackground } from '@/store/composer-status'
 import { clearSessionGoal } from '@/store/goals'
 import { $pinnedSessionIds } from '@/store/layout'
 import { clearNotifications } from '@/store/notifications'
+import { dropPendingSubmissions } from '@/store/pending-submissions'
 import { withoutPinIntent } from '@/store/pinned-sessions'
 import { prunePreviewTabsForSession } from '@/store/preview'
 import { $activeGatewayProfile } from '@/store/profile'
@@ -338,6 +339,7 @@ function ownerScopedDeletion(
 
     forgetSessionUnread(cleanupIds, typeof owner === 'string' ? owner : (owner?.targetProfile ?? owner?.profile))
     purgeInFlightTurnJournals([...cleanupIds, ...cleanupRuntimeIds])
+    dropPendingSubmissions([...cleanupIds, ...cleanupRuntimeIds])
 
     for (const id of cleanupIds) {
       clearQueuedPrompts(id)
@@ -456,6 +458,8 @@ function idScopedDeletion(profile: string | undefined, listed: ListedSession): S
     // the delete holds: the stored tip, the row id, the lineage root, and
     // the closing runtime id — the journal keys on the stored id.
     purgeInFlightTurnJournals([...removedIds, closingRuntimeId])
+    // Its sends' records hold the same prompts under the same ids.
+    dropPendingSubmissions([...removedIds, closingRuntimeId])
 
     // Preview tabs are session-owned: drop them with the session (pinned
     // tabs survive — they belong to the workspace, not the session).

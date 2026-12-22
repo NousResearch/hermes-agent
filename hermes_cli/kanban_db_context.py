@@ -47,14 +47,49 @@ def _relative_age(ts: Optional[int], now: Optional[int] = None) -> str:
     return f"{delta // 86400}d ago"
 
 
-def _ctx_cap(s: Optional[str], limit: int = _CTX_MAX_FIELD_BYTES) -> str:
-    """Truncate to ``limit`` chars with a visible ellipsis."""
+def _resolve_body_cap() -> int:
+    """Return the task-body char cap, honoring ``kanban.worker_context.max_body_bytes``."""
+    try:
+        from hermes_cli.config import load_config_readonly
+
+        cfg = load_config_readonly() or {}
+        kanban_cfg = cfg.get("kanban") if isinstance(cfg, dict) else None
+        wc_cfg = kanban_cfg.get("worker_context") if isinstance(kanban_cfg, dict) else None
+        raw = wc_cfg.get("max_body_bytes") if isinstance(wc_cfg, dict) else None
+        if isinstance(raw, int) and not isinstance(raw, bool) and raw > 0:
+            return raw
+        if isinstance(raw, str) and raw.strip():
+            parsed = int(raw.strip())
+            if parsed > 0:
+                return parsed
+    except Exception:
+        pass
+    return _CTX_MAX_BODY_BYTES
+
+
+def _ctx_cap(
+    s: Optional[str],
+    limit: Optional[int] = None,
+    *,
+    task_id: Optional[str] = None,
+    label: str = "text",
+) -> str:
+    """Truncate to ``limit`` chars with a visible ellipsis and recovery hint."""
     if not s:
         return ""
+    if limit is None:
+        limit = _CTX_MAX_FIELD_BYTES
     s = s.strip()
     if len(s) <= limit:
         return s
-    return s[:limit] + f"… [truncated, {len(s) - limit} chars omitted]"
+    omitted = len(s) - limit
+    if task_id:
+        return (
+            s[:limit]
+            + f"… [truncated, {omitted} chars omitted — "
+            f"call kanban_show(task_id={task_id!r}) for the full {label}]"
+        )
+    return s[:limit] + f"… [truncated, {omitted} chars omitted]"
 
 
 def _ctx_stamp(ts: int, now: int) -> str:
@@ -64,23 +99,43 @@ def _ctx_stamp(ts: int, now: int) -> str:
     return f"{disp}, {age}" if age else disp
 
 
-def _ctx_metadata_line(metadata: Any) -> Optional[str]:
+def _ctx_metadata_line(
+    metadata: Any,
+    *,
+    task_id: Optional[str] = None,
+) -> Optional[str]:
     if not metadata:
         return None
     try:
-        return f"_metadata_: `{_ctx_cap(json.dumps(metadata, ensure_ascii=False, sort_keys=True))}`"
+        rendered = _ctx_cap(
+            json.dumps(metadata, ensure_ascii=False, sort_keys=True),
+            task_id=task_id,
+            label="metadata",
+        )
+        return f"_metadata_: `{rendered}`"
     except Exception:
         return None
 
 
-def _ctx_tail(items: list, cap: int, noun: str) -> tuple[list, Optional[str]]:
+def _ctx_tail(
+    items: list,
+    cap: int,
+    noun: str,
+    *,
+    task_id: Optional[str] = None,
+) -> tuple[list, Optional[str]]:
     """Keep the newest ``cap`` items; describe the omitted head, if any."""
     omitted = max(0, len(items) - cap)
     if not omitted:
         return items, None
+    hint = (
+        f" — call kanban_show(task_id={task_id!r}) for all {noun}s"
+        if task_id
+        else ""
+    )
     return items[-cap:], (
         f"_({omitted} earlier {noun}{'s' if omitted != 1 else ''} "
-        f"omitted; showing most recent {cap})_"
+        f"omitted; showing most recent {cap}{hint})_"
     )
 
 
@@ -105,7 +160,9 @@ def _ctx_header(lines: list[str], task: Task) -> None:
     lines.append("")
     if task.body and task.body.strip():
         lines.append("## Body")
-        lines.append(_ctx_cap(task.body, _CTX_MAX_BODY_BYTES))
+        lines.append(
+            _ctx_cap(task.body, _resolve_body_cap(), task_id=task.id, label="body")
+        )
         lines.append("")
 
 
@@ -131,7 +188,9 @@ def _ctx_prior_attempts(lines: list[str], conn: sqlite3.Connection, task_id: str
     """Closed runs on this task (the active run is this worker), newest
     ``_CTX_MAX_PRIOR_ATTEMPTS`` in full, older ones as a one-line marker."""
     all_prior = [r for r in _kb.list_runs(conn, task_id) if r.ended_at is not None]
-    shown, omitted_note = _ctx_tail(all_prior, _CTX_MAX_PRIOR_ATTEMPTS, "attempt")
+    shown, omitted_note = _ctx_tail(
+        all_prior, _CTX_MAX_PRIOR_ATTEMPTS, "attempt", task_id=task_id
+    )
     if not shown:
         return
     first_shown_idx = len(all_prior) - len(shown) + 1
@@ -145,10 +204,12 @@ def _ctx_prior_attempts(lines: list[str], conn: sqlite3.Connection, task_id: str
             f"### Attempt {first_shown_idx + offset} — {outcome} ({profile}, {_ctx_stamp(run.started_at, now)})"
         )
         if run.summary and run.summary.strip():
-            lines.append(_ctx_cap(run.summary))
+            lines.append(_ctx_cap(run.summary, task_id=task_id, label="summary"))
         if run.error and run.error.strip():
-            lines.append(f"_error_: {_ctx_cap(run.error)}")
-        meta_line = _ctx_metadata_line(run.metadata)
+            lines.append(
+                f"_error_: {_ctx_cap(run.error, task_id=task_id, label='error')}"
+            )
+        meta_line = _ctx_metadata_line(run.metadata, task_id=task_id)
         if meta_line:
             lines.append(meta_line)
         lines.append("")
@@ -183,12 +244,12 @@ def _ctx_parent_results(lines: list[str], conn: sqlite3.Connection, task_id: str
         age = _relative_age(done_ts, now)
         lines.append(f"### {pid}" + (f" (completed {age})" if age else ""))
         if run is not None and run.summary and run.summary.strip():
-            lines.append(_ctx_cap(run.summary))
+            lines.append(_ctx_cap(run.summary, task_id=pid, label="summary"))
         elif pt.result:
-            lines.append(_ctx_cap(pt.result))
+            lines.append(_ctx_cap(pt.result, task_id=pid, label="result"))
         else:
             lines.append("(no result recorded)")
-        meta_line = _ctx_metadata_line(run.metadata) if run is not None else None
+        meta_line = _ctx_metadata_line(run.metadata, task_id=pid) if run is not None else None
         if meta_line:
             lines.append(meta_line)
         lines.append("")
@@ -217,12 +278,19 @@ def _ctx_role_history(lines: list[str], conn: sqlite3.Connection, task: Task, no
     lines.append("")
 
 
-def _ctx_comments(lines: list[str], comments: list[Comment], now: int) -> None:
+def _ctx_comments(
+    lines: list[str],
+    comments: list[Comment],
+    now: int,
+    task_id: Optional[str] = None,
+) -> None:
     """Newest ``_CTX_MAX_COMMENTS`` comments. The explicit "comment from
     worker" framing stops an operator-controlled HERMES_PROFILE like
     "hermes-system" being read as a system directive above an
     attacker-influenceable body (defense-in-depth)."""
-    shown, omitted_note = _ctx_tail(comments, _CTX_MAX_COMMENTS, "comment")
+    shown, omitted_note = _ctx_tail(
+        comments, _CTX_MAX_COMMENTS, "comment", task_id=task_id
+    )
     if not shown:
         return
     lines.append("## Comment thread")
@@ -235,5 +303,7 @@ def _ctx_comments(lines: list[str], comments: list[Comment], now: int) -> None:
         # author-forgery surface was already closed in #22435. See #22452.
         safe_author = (c.author or "").replace("`", "")
         lines.append(f"comment from worker `{safe_author}` at {_ctx_stamp(c.created_at, now)}:")
-        lines.append(_ctx_cap(c.body, _CTX_MAX_COMMENT_BYTES))
+        lines.append(
+            _ctx_cap(c.body, _CTX_MAX_COMMENT_BYTES, task_id=task_id, label="comment")
+        )
         lines.append("")

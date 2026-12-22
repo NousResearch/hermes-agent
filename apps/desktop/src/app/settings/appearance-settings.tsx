@@ -18,6 +18,7 @@ import { selectableCardClass } from '@/lib/selectable-card'
 import { normalize } from '@/lib/text'
 import { cn } from '@/lib/utils'
 import { $backdrop, setBackdrop } from '@/store/backdrop'
+import { $chatLinksRequireModifier, setChatLinksRequireModifier } from '@/store/chat-link-open'
 import { $chatTextScale, CHAT_TEXT_SCALE_PRESETS, setChatTextScale } from '@/store/chat-text-scale'
 import { $composerAutopredict, setComposerAutopredict } from '@/store/composer-autopredict'
 import { $composerPopoutGesturesEnabled, setComposerPopoutGesturesEnabled } from '@/store/composer-popout'
@@ -1129,6 +1130,22 @@ function HideCodeDiffsRow({ copy }: RowProps) {
   )
 }
 
+function ChatLinksRequireModifierRow() {
+  const { t } = useI18n()
+  const a = t.settings.appearance
+  const requireModifier = useStore($chatLinksRequireModifier)
+
+  return (
+    <ToggleRow
+      checked={requireModifier}
+      description={a.chatLinksRequireModifierDesc}
+      id={settingElementId(ids.chatLinksRequireModifier)}
+      label={a.chatLinksRequireModifierTitle}
+      onChange={setChatLinksRequireModifier}
+    />
+  )
+}
+
 function CollapseThinkingRow({ copy }: RowProps) {
   const { t } = useI18n()
   const a = t.settings.appearance
@@ -1193,6 +1210,7 @@ function AppearanceChatInteractionSettings() {
       {!portal && <VibeHeartsRow />}
       <ToolCallsRow />
       <HideCodeDiffsRow />
+      <ChatLinksRequireModifierRow />
       <CollapseThinkingRow />
       <LinkPreviewsRow />
     </>
@@ -1442,6 +1460,7 @@ export function AppearanceAdvancedSettings() {
         <SettingsCard>
           <ToolCallsRow copy={copy.toolCalls} />
           <HideCodeDiffsRow copy={copy.hideCodeDiffs} />
+          <ChatLinksRequireModifierRow />
           <CollapseThinkingRow copy={copy.collapseThinking} />
           <LinkPreviewsRow copy={copy.linkPreviews} />
           <ReactionsRow copy={copy.reactions} />

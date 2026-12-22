@@ -15559,6 +15559,7 @@ ipcMain.on('hermes:feature-flags', (event: IpcMainEvent): void => {
   event.returnValue = resolveLaunchFacts({
     argv: process.argv,
     canary: resolveUpdaterChannelFromStamp() === 'canary',
+    localProfile: windowConnectionRoutes.get(event.sender.id) || primaryBackendIsRemote() ? null : primaryProfileKey(),
     packaged: app.isPackaged
   })
 })

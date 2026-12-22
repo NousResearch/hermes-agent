@@ -57,15 +57,20 @@ export interface LaunchFacts extends FeatureFlags {
   assumeFreshInstall: boolean
   launchId: string
   remoteOnlyBackend: boolean
+  /** The profile this machine serves the window's first connection as; null when that is elsewhere. */
+  localProfile: null | string
 }
 
 /** What `hermes:feature-flags` answers each window's preload before its first paint. */
-export function resolveLaunchFacts(input: FeatureFlagInput & { packaged: boolean }): LaunchFacts {
+export function resolveLaunchFacts(
+  input: FeatureFlagInput & { localProfile?: null | string; packaged: boolean }
+): LaunchFacts {
   return {
     ...resolveFeatureFlags(input),
     remoteOnlyBackend: isLightVariant(),
     // Dev-only: `--fresh-install` makes onboarding treat this launch as a fresh install.
     assumeFreshInstall: !input.packaged && input.argv.includes('--fresh-install'),
-    launchId: LAUNCH_ID
+    launchId: LAUNCH_ID,
+    localProfile: input.localProfile ?? null
   }
 }

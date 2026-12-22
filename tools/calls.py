@@ -370,6 +370,8 @@ def _execute_tool(function_name: str, function_args: dict[str, Any], original_ar
             policy_cleared[:] = [copy.deepcopy(next_args)]
         if (refusal := _policy_refusal(next_args := coerce_tool_args(function_name, next_args))) is not None:
             return refusal
+        if receipt := fenced_refusal(ids.session_id, function_name, next_args):
+            return receipt
         from tools.connectors import dispatch_connector_call, is_connector_name
         if is_connector_name(function_name):
             # Execution middleware runs after the approval card was read; compare with the frozen copy,
@@ -514,6 +516,8 @@ def handle_function_call(
             return _emit(tool_error("Malformed connector tool name; expected connectors__<connector>__{tool}."))
 
     original_args = dict(function_args)
+    if receipt := fenced_refusal(ids.session_id, function_name, original_args):
+        return _emit(receipt, status="blocked", error_type="effect_fence", error_message=receipt)
     if not skip_tool_request_middleware:
         function_args, original_args, trace = _apply_request_middleware(function_name, function_args, ids, trace)
 

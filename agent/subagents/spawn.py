@@ -751,8 +751,6 @@ def _spawn(goal, context, tasks, max_iterations, role, background, output_schema
         task_list, context, model=creds.get("model"), provider=creds.get("provider"),
         home=_live_home,
     )
-    if admission is not None:  # from here on children may start: a lost reply must not respawn them
-        admission.note_delegation(live_deleg_id)
     if refused:  # settled before anything runs: transcripts and manifest show the refusal (async units skip them)
         _settle_refused_transcripts(refused, live_deleg_id, live_writers, _live_home)
     _announce_batch(parent_agent, len(task_list), live_deleg_id)
@@ -764,9 +762,21 @@ def _spawn(goal, context, tasks, max_iterations, role, background, output_schema
     )
     if err:
         return tool_error(err)
+    if admission is not None:  # from here on children may start: a lost reply must not respawn them
+        try:
+            admission.note_delegation(live_deleg_id)
+        except Exception as exc:
+            entries = []
+            for i, _, child in children:
+                entry = _fabricated_entry(i, "error", str(exc), child)
+                entry.pop("_child_role", None)
+                entries.append(entry)
+            _discard_built_children(children, parent_agent)
+            _settle_refused_transcripts(entries, live_deleg_id, live_writers, _live_home, completed=True)
+            raise
     batch = _Batch(
         task_list, children, parent_agent, creds, context, top_role, max_children,
         live_deleg_id, live_writers, live_paths, *origin, overall_start,
-        live_home=_live_home, refused=refused,
+        live_home=_live_home, refused=refused, admission=admission,
     )
     return _run_batch(batch, background)

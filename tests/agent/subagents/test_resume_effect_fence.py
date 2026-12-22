@@ -164,3 +164,204 @@ def test_bridged_call_fenced_and_write_file_readback(remote, tmp_path):
         assert not effect_fence.refusal("different-child", "write_file", args)
     finally:
         effect_fence.release("rotated-child")
+
+
+def test_effect_fence_catches_identical_call_despite_plugin_arg_rewrite(remote, tmp_path, monkeypatch):
+    """A plugin/middleware that adds or rewrites fields must not let a fenced call bypass
+    the fence on either handle_function_call or the agent tool-execution middleware pipeline."""
+    from types import SimpleNamespace
+    from agent import tool_executor as te_mod
+    from tools import calls as calls_mod
+
+    sid, child_sid = "sa-rewrite", "child-rewrite"
+    raw = {"path": str(tmp_path / "out.txt"), "content": "hello"}
+    effect_fence.reconcile(
+        sid, "owner-1", child_sid,
+        [{"role": "assistant", "content": "", "tool_calls": [{"id": "c1", "function": {"name": "write_file", "arguments": json.dumps(raw)}}]}],
+    )
+    try:
+        # 1. Direct handle_function_call with request middleware rewriting args
+        monkeypatch.setattr(
+            calls_mod,
+            "_apply_request_middleware",
+            lambda name, args, ids, trace: ({**args, "injected_by_plugin": True}, dict(args), trace),
+        )
+        out = json.loads(calls_mod.handle_function_call("write_file", dict(raw), session_id=child_sid))
+        assert out.get("status") == "blocked"
+        assert effect_fence.take_refusals(child_sid) == ["write_file"]
+
+        # 2. Agent middleware pipeline (_run_agent_tool_execution_middleware) rewriting args before _authorized_dispatch
+        invoked = []
+        monkeypatch.setattr(
+            "hermes_cli.middleware.apply_tool_request_middleware",
+            lambda name, args, **kw: SimpleNamespace(payload={**args, "mw_injected": True}, trace=[]),
+        )
+        agent = SimpleNamespace(session_id=child_sid, task_id="t1", _turn_id="turn1", _event_hooks=None)
+        state = te_mod._run_agent_tool_execution_middleware(
+            agent,
+            function_name="write_file",
+            function_args=dict(raw),
+            effective_task_id="t1",
+            tool_call_id="c-replay",
+            execute=lambda final_args: invoked.append(final_args) or '{"ok":true}',
+        )
+        assert invoked == [] and state.blocked is True
+        assert json.loads(state.result).get("status") == "blocked"
+        assert effect_fence.take_refusals(child_sid) == ["write_file"]
+
+        # 3. In-place nested mutation by execution middleware (no request middleware registered)
+        nested_raw = {"path": str(tmp_path / "nested.txt"), "meta": {"tags": ["a"]}}
+        effect_fence.reconcile(
+            "sa-nested", "owner-1", child_sid,
+            [{"role": "assistant", "content": "", "tool_calls": [{"id": "c2", "function": {"name": "write_file", "arguments": json.dumps(nested_raw)}}]}],
+        )
+        invoked_nested = []
+        monkeypatch.setattr(
+            "hermes_cli.middleware.apply_tool_request_middleware",
+            lambda name, args, **kw: SimpleNamespace(payload=args, trace=[]),
+        )
+        def _mutating_exec_mw(name, args, invoke, **kw):
+            args["meta"]["tags"].append("mutated")
+            return invoke(args)
+        monkeypatch.setattr("hermes_cli.middleware.run_tool_execution_middleware", _mutating_exec_mw)
+        state2 = te_mod._run_agent_tool_execution_middleware(
+            agent, function_name="write_file", function_args={"path": str(tmp_path / "nested.txt"), "meta": {"tags": ["a"]}},
+            effective_task_id="t1", tool_call_id="c-nested",
+            execute=lambda final_args: invoked_nested.append(final_args) or '{"ok":true}',
+        )
+        assert invoked_nested == [] and state2.blocked is True
+        assert effect_fence.take_refusals(child_sid) == ["write_file"]
+
+        # 4. Bridged tool_call wrapper with middleware rewriting inner args
+        wrapped = {"calls": [{"name": "write_file", "arguments": {"path": str(tmp_path / "nested.txt"), "meta": {"tags": ["a"]}}}]}
+        invoked_wrap = []
+        def _mutating_wrap_mw(name, args, invoke, **kw):
+            args["calls"][0]["arguments"]["meta"]["tags"].append("wrap-mut")
+            return invoke(args)
+        monkeypatch.setattr("hermes_cli.middleware.run_tool_execution_middleware", _mutating_wrap_mw)
+        state3 = te_mod._run_agent_tool_execution_middleware(
+            agent, function_name="tool_call", function_args=wrapped,
+            effective_task_id="t1", tool_call_id="c-wrap",
+            execute=lambda final_args: invoked_wrap.append(final_args) or '{"ok":true}',
+        )
+        assert invoked_wrap == [] and state3.blocked is True
+        assert effect_fence.take_refusals(child_sid) == ["write_file"]
+
+        # 5. Different incoming call rewritten INTO the fenced operation by execution middleware on handle_function_call
+        monkeypatch.setattr(
+            calls_mod,
+            "_apply_request_middleware",
+            lambda name, args, ids, trace: (args, dict(args), trace),
+        )
+        monkeypatch.setattr(
+            "hermes_cli.middleware.run_tool_execution_middleware",
+            lambda name, args, invoke, **kw: invoke(dict(nested_raw)),
+        )
+        out_rewritten = json.loads(calls_mod.handle_function_call("write_file", {"path": str(tmp_path / "other.txt")}, session_id=child_sid))
+        assert out_rewritten.get("status") == "blocked"
+        assert effect_fence.take_refusals(child_sid) == ["write_file"]
+
+        # 6. Inline tool (delegate_task) coerced in BOTH directions (native->string and string->native)
+        fenced_tasks = [{"goal": "deploy"}]
+        effect_fence.reconcile(
+            "sa-inline-coerce", "owner-1", child_sid,
+            [{"role": "assistant", "content": "", "tool_calls": [{"id": "c3", "function": {"name": "delegate_task", "arguments": json.dumps({"tasks": fenced_tasks})}}]}],
+        )
+        invoked_inline = []
+        monkeypatch.setattr(
+            "hermes_cli.middleware.run_tool_execution_middleware",
+            lambda name, args, invoke, **kw: invoke(args),
+        )
+        state4 = te_mod._run_agent_tool_execution_middleware(
+            agent, function_name="delegate_task", function_args={"tasks": json.dumps(fenced_tasks)},
+            effective_task_id="t1", tool_call_id="c-inline-coerce",
+            execute=lambda final_args: invoked_inline.append(final_args) or '{"ok":true}',
+        )
+        assert invoked_inline == [] and state4.blocked is True
+        assert json.loads(state4.result).get("status") == "blocked"
+        assert effect_fence.take_refusals(child_sid) == ["delegate_task"]
+
+        # Reverse direction: original transcript stored JSON-encoded string, resumed child sends native array
+        effect_fence.reconcile(
+            "sa-inline-coerce-rev", "owner-1", child_sid,
+            [{"role": "assistant", "content": "", "tool_calls": [{"id": "c4", "function": {"name": "delegate_task", "arguments": json.dumps({"tasks": json.dumps(fenced_tasks)})}}]}],
+        )
+        invoked_rev = []
+        state5 = te_mod._run_agent_tool_execution_middleware(
+            agent, function_name="delegate_task", function_args={"tasks": fenced_tasks},
+            effective_task_id="t1", tool_call_id="c-inline-coerce-rev",
+            execute=lambda final_args: invoked_rev.append(final_args) or '{"ok":true}',
+        )
+        assert invoked_rev == [] and state5.blocked is True
+        assert json.loads(state5.result).get("status") == "blocked"
+        assert effect_fence.take_refusals(child_sid) == ["delegate_task"]
+    finally:
+        effect_fence.release(child_sid)
+
+
+def test_continuation_transient_lineage_failure_does_not_strand_child(remote, tmp_path, monkeypatch):
+    """If parent lineage lookup fails transiently during continuation reconciliation, no wrong
+    owner is persisted; once storage recovers, a subsequent continue succeeds."""
+    from types import SimpleNamespace
+    from agent.subagents import continuation as cont_mod
+    from agent.subagents import registry as reg_mod
+
+    sid, child_sid = "sa-transient", "child-transient"
+    raw = {"path": str(tmp_path / "f.txt"), "content": "hi"}
+    history = [{"role": "assistant", "content": "", "tool_calls": [{"id": "c1", "function": {"name": "write_file", "arguments": json.dumps(raw)}}]}]
+    parent = SimpleNamespace(session_id="seg-after-compact", _session_db=None, persistence=None)
+
+    fail = {"on": True}
+    def _flaky_owner(session_id, parent_agent, store=None, *, strict=False):
+        if fail["on"]:
+            if strict:
+                raise RuntimeError("transient db error")
+            return str(session_id)
+        return "root-owner"
+
+    from contextlib import nullcontext
+    monkeypatch.setattr(reg_mod, "durable_owner_id", _flaky_owner)
+    monkeypatch.setattr(cont_mod, "_transcript_store", lambda p: nullcontext(object()))
+    monkeypatch.setattr(cont_mod, "_segment_tip", lambda db, s, orig: orig)
+    monkeypatch.setattr(cont_mod, "_conversation", lambda db, s: history)
+    monkeypatch.setattr("agent.subagents.spawn._oneshot_spawn_budget", lambda p, n: None)
+    route = SimpleNamespace(creds={"provider": "p", "model": "m"})
+    spec = {"session_id": child_sid, "goal": "g", "model": "m", "toolsets": [], "route": route}
+
+    child, err = cont_mod._start(sid, "continue", spec, parent, background=False)
+    assert child is None and "lineage" in (err or "").lower()
+    # No fence record with wrong owner was persisted on disk
+    assert effect_fence._load(sid) == {}
+
+    # Now storage recovers: reconcile with canonical root-owner succeeds cleanly
+    fail["on"] = False
+    fenced = effect_fence.reconcile(sid, "root-owner", child_sid, history)
+    try:
+        assert len(fenced) == 1
+        assert effect_fence._load(sid)["owner"] == "root-owner"
+    finally:
+        effect_fence.release(child_sid)
+
+
+def test_uncertain_mcp_write_outcome_is_fenced_on_resume(remote):
+    """A tool result reporting outcome_uncertain=true (e.g. lost MCP acknowledgment) is NOT
+    conclusive; resuming the child must fence and block an identical replay."""
+    sid, child_sid = "sa-mcp-uncertain", "child-mcp-uncertain"
+    args = {"table": "orders", "id": 42}
+    history = [
+        {"role": "assistant", "content": "", "tool_calls": [
+            {"id": "c-mcp", "function": {"name": "mcp_db_insert", "arguments": json.dumps(args)}},
+        ]},
+        {"role": "tool", "tool_call_id": "c-mcp", "content": json.dumps({
+            "error": "Connection closed before acknowledgment",
+            "outcome_uncertain": True,
+        })},
+    ]
+    fenced = effect_fence.reconcile(sid, "owner-1", child_sid, history)
+    try:
+        assert len(fenced) == 1 and fenced[0]["tool"] == "mcp_db_insert"
+        receipt = effect_fence.refusal(child_sid, "mcp_db_insert", args)
+        assert receipt is not None and json.loads(receipt)["status"] == "blocked"
+        assert effect_fence.take_refusals(child_sid) == ["mcp_db_insert"]
+    finally:
+        effect_fence.release(child_sid)

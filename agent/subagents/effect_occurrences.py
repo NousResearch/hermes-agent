@@ -25,22 +25,23 @@ from collections import Counter
 from typing import Any, Iterator, Optional
 
 from agent.message_metadata import MESSAGE_UID, TOOL_CALL_UID, TOOL_CALL_UIDS
-from agent.replay_cleanup import is_interrupted_tool_result
+from session_rules.tool_outcomes import is_unfinished_tool_result
 from session_rules.turns import coalesce_tool_call_id, tool_call_id_variants, tool_result_id_variants
 
 _OPEN, _UNKNOWN, _DONE = "open", "unknown", "done"
 
 
 class _Occurrence:
-    __slots__ = ("base", "call", "call_id", "state", "uid", "variants")
+    __slots__ = ("base", "call", "call_id", "msg_index", "state", "uid", "variants")
 
-    def __init__(self, call: dict[str, Any], uid: Optional[str], base: str) -> None:
+    def __init__(self, call: dict[str, Any], uid: Optional[str], base: str, msg_index: int) -> None:
         self.call = call
         self.uid = uid
         self.call_id = coalesce_tool_call_id(call)
         self.variants = tool_call_id_variants(call)
         self.state = _OPEN
         self.base = base
+        self.msg_index = msg_index
 
 
 def _occurrence_uids(assistant: dict[str, Any], calls: list[Any]) -> list[Optional[str]]:
@@ -62,7 +63,7 @@ def _occurrence_uids(assistant: dict[str, Any], calls: list[Any]) -> list[Option
 
 
 def _is_conclusive(row: dict[str, Any]) -> bool:
-    return row.get("effect_disposition") != "unknown" and not is_interrupted_tool_result(row.get("content"))
+    return not is_unfinished_tool_result(row)
 
 
 def _pick(candidates: list[_Occurrence]) -> Optional[_Occurrence]:
@@ -104,10 +105,12 @@ def _collect(history: list[dict[str, Any]]) -> list[_Occurrence]:
         elif role == "assistant":
             calls = [c for c in (msg.get("tool_calls") or ()) if isinstance(c, dict)]
             row: list[_Occurrence] = []
-            anchor = msg.get(MESSAGE_UID) if isinstance(msg.get(MESSAGE_UID), str) else f"@{msg_index}"
+            msg_uid = msg.get(MESSAGE_UID) if isinstance(msg.get(MESSAGE_UID), str) and msg.get(MESSAGE_UID) else None
+            anchor = msg_uid or f"@{msg_index}"
             for call_index, (call, uid) in enumerate(zip(calls, _occurrence_uids(msg, calls))):
-                base = uid or coalesce_tool_call_id(call) or f"anon:{anchor}:{call_index}"
-                occ = _Occurrence(call, uid, base)
+                call_id = coalesce_tool_call_id(call)
+                base = uid or (f"{msg_uid}:{call_id}" if (msg_uid and call_id) else call_id) or f"anon:{anchor}:{call_index}"
+                occ = _Occurrence(call, uid, base, msg_index)
                 row.append(occ)
                 ordered.append(occ)
                 if uid:
@@ -129,14 +132,25 @@ def pending_calls(history: list[dict[str, Any]]) -> Iterator[tuple[dict[str, Any
     has one, else its provider call id; a base repeated among the pending occurrences gets ``#<n>`` from its
     second occurrence on, so every yielded uid is distinct within one history."""
     calls = _collect(history or [])
-    # A provider or saved uid may already be spelled like a generated suffix.
-    reserved = {occ.base for occ in calls}
+    # Track every emitted uid monotonically so appending later messages (legacy OR explicit UID)
+    # can never retroactively shift an earlier occurrence's identity or inherit its approval.
+    # Within a single assistant message, reserve that message's explicit durable UIDs so a
+    # generated suffix never steals a sibling call's explicit UID.
+    used: set[str] = set()
     repeats: Counter[str] = Counter()
+    msg_explicit: dict[int, set[str]] = {}
     for occ in calls:
+        if occ.uid:
+            msg_explicit.setdefault(occ.msg_index, set()).add(occ.uid)
+    for occ in calls:
+        reserved_here = msg_explicit.get(occ.msg_index, ())
         n = repeats[occ.base] + 1
-        while n > 1 and f"{occ.base}#{n}" in reserved:
+        candidate = occ.base if n == 1 else f"{occ.base}#{n}"
+        while candidate in used or (candidate in reserved_here and occ.uid != candidate):
             n += 1
+            candidate = f"{occ.base}#{n}"
         repeats[occ.base] = n
+        used.add(candidate)
         if occ.state == _DONE:
             continue
-        yield occ.call, occ.base if n == 1 else f"{occ.base}#{n}"
+        yield occ.call, candidate

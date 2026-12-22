@@ -86,12 +86,12 @@ def _conversation(store: Any, session_id: str, *, repair: bool = True) -> list[d
         session_id, ConversationRequest(repair_alternation=repair))]
 
 
-def effect_fence_note(store: Any, sid: str, owner: str, session_id: str) -> str:
+def effect_fence_note(store: Any, sid: str, owner: str, session_id: str, *, home: Optional[Path] = None) -> str:
     """Fence the child's calls that may already have run before ANY resume, automatic or a parent's own continue
     (RUN-036). Read unrepaired: the replay repair drops an assistant turn whose calls never got a result, which is
     exactly the crash-after-effect evidence."""
     from agent.subagents.effect_fence import fence_note, reconcile
-    return fence_note(reconcile(sid, owner, session_id, _conversation(store, session_id, repair=False)))
+    return fence_note(reconcile(sid, owner, session_id, _conversation(store, session_id, repair=False), home=home))
 
 
 def _refusal(parent_agent: Any) -> Optional[str]:
@@ -196,9 +196,12 @@ def _start(
             return None, err
         # The fence's owner is the parent's conversation (its compression-chain root), not its current segment: a
         # continue after the parent compacted, and the scheduler's stand-in on the dispatch-time segment, are one owner.
-        from agent.subagents.registry import durable_owner_id
-        owner = durable_owner_id(getattr(parent_agent, "session_id", None), parent_agent, store=db)
-        message += effect_fence_note(db, sid, owner, session_id)
+        from agent.subagents.registry import durable_owner_id, profile_home
+        try:
+            owner = durable_owner_id(getattr(parent_agent, "session_id", None), parent_agent, store=db, strict=True)
+        except Exception:  # health: allow BLE001 -- fail closed before persisting an unverified fence owner
+            return None, "Could not verify conversation lineage to reconcile subagent effects. Retry once storage is available."
+        message += effect_fence_note(db, sid, owner, session_id, home=profile_home(parent_agent, store=db))
         task_list = [{"goal": message}]  # the run's user turn; the system prompt is rebuilt from the original goal
         live_home = _parent_live_home(parent_agent)
         live_id, writers, paths = create_live_transcripts(

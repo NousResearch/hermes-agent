@@ -458,6 +458,8 @@ test('Portal Webapp backend update waiting pill stays visible when /api/status r
       await waitingPill.click()
       await expect(dialog.getByText('Waiting for active work to finish')).toBeVisible({ timeout: 15_000 })
     } finally {
+      // The app keeps polling: a poll a handler above is still reading must not fail the close.
+      await Promise.all(context.pages().map(page => page.unrouteAll({ behavior: 'ignoreErrors' })))
       await context.close()
     }
   })

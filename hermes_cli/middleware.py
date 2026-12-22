@@ -184,10 +184,10 @@ def run_tool_execution_middleware(
 
 
 def run_checked_tool_execution(
-    tool_name: str, args: dict[str, Any], next_call: Callable[[dict[str, Any]], Any], *,
-    policy_blocks: list[str] | None = None, **context: Any,
+    tool_name: str, args: dict[str, Any], next_call: Callable[[dict[str, Any]], Any], **context: Any,
 ) -> Any:
     """Execution wrappers can short-circuit but must not change an already checked request."""
+    policy_blocks: list[str] | None = context.pop("policy_blocks", None)
     from hermes_cli.plugin_sdk.delivery import SdkCallback
     from hermes_cli.plugins import _delivery_manager
     from tools.registry import tool_error

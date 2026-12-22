@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
 import subprocess
 import sys
 import time
@@ -20,6 +21,7 @@ import psutil
 import pytest
 
 from hermes_cli import desktop_release_holders, main_desktop
+from tests.waiting import wait_until
 
 pytestmark = pytest.mark.platforms("windows")
 
@@ -83,6 +85,43 @@ def _consent_for_run(desktop_dir: Path, helper, run_id: str) -> tuple[Path, list
     return consent, tree
 
 
+def _still_running(procs: list) -> list[int]:
+    return [p.pid for p in procs if p.is_running()]
+
+
+def _holders_in(tree: list, folder: Path) -> list:
+    """Read before the swap: a closed process has no cwd left to read."""
+    root = os.path.normcase(str(folder.resolve()))
+    holders = [p for p in tree if _cwd_or_empty(p).startswith(root)]
+    assert holders, f"no tree member held {folder}"
+    return holders
+
+
+def _assert_closed_tree_exits(tree: list, holders: list) -> None:
+    """The holders are gone when the swap returns: the product waited for them. The tree also
+    holds the console host Windows started for the helper (``conhost.exe``, a child by PPID, not a
+    holder: its cwd is not in the folder), which exits on its own only once its last console
+    client has; on a loaded runner that lands after the swap returns, so wait for it."""
+    assert not _still_running(holders), "a holder named as closed is still running"
+    wait_until(lambda: not _still_running(tree), timeout=10,
+               what=f"the rest of the closed helper's tree to exit after it: {_names(tree)}")
+
+
+def _names(procs: list) -> dict[int, str]:
+    names = {}
+    for proc in procs:
+        with contextlib.suppress(psutil.Error):
+            names[proc.pid] = proc.name()
+    return names
+
+
+def _cwd_or_empty(proc) -> str:
+    try:
+        return os.path.normcase(proc.cwd())
+    except psutil.Error:
+        return ""
+
+
 def test_a_consent_given_for_another_run_closes_nothing_and_is_used_up(swap_fixture, monkeypatch):
     """Review N1: a gateway /update (or any swap not started by the consented retry) never closes."""
     desktop_dir, staging, live_root, helper = swap_fixture
@@ -100,6 +139,7 @@ def test_a_consent_given_for_another_run_closes_nothing_and_is_used_up(swap_fixt
 def test_consented_retry_closes_exactly_the_holder_and_promotes(swap_fixture, capsys, monkeypatch):
     desktop_dir, staging, live_root, helper = swap_fixture
     consent, tree = _consent_for_run(desktop_dir, helper, "desktop-retry-1")
+    holders = _holders_in(tree, live_root)
     monkeypatch.setenv("HERMES_UPDATE_CORRELATION_ID", "desktop-retry-1")  # windows.ps1 exports its run id
 
     promoted, error = _promote(desktop_dir, staging)
@@ -108,7 +148,7 @@ def test_consented_retry_closes_exactly_the_holder_and_promotes(swap_fixture, ca
     assert promoted == live_root / "Hermes.exe"
     assert promoted.read_text(encoding="utf-8") == "new"
     assert helper.wait(10) is not None
-    assert not [p.pid for p in tree if p.is_running()]
+    _assert_closed_tree_exits(tree, holders)
     assert not consent.exists(), "a consent covers one retry only"
     assert "Closed with your consent: " in capsys.readouterr().out
 
@@ -163,6 +203,7 @@ def test_a_program_in_a_sibling_unpacked_folder_is_neither_named_nor_closed(swap
         assert sibling.stdout.readline().strip() == "ready"
         sibling_tree.extend([psutil.Process(sibling.pid), *psutil.Process(sibling.pid).children(recursive=True)])
         consent, tree = _consent_for_run(desktop_dir, helper, "desktop-retry-1")
+        holders = _holders_in(tree, live_root)
         seen = json.loads(consent.read_text(encoding="utf-8"))
         seen["holders"] += [{"pid": p.pid, "start_time": p.create_time(), "exe": p.exe()} for p in sibling_tree]
         consent.write_text(json.dumps(seen), encoding="utf-8")
@@ -172,7 +213,7 @@ def test_a_program_in_a_sibling_unpacked_folder_is_neither_named_nor_closed(swap
 
         assert error == "" and promoted == live_root / "Hermes.exe"
         assert helper.wait(10) is not None
-        assert not [p.pid for p in tree if p.is_running()]
+        _assert_closed_tree_exits(tree, holders)
         assert all(p.is_running() for p in sibling_tree), "closed a program that never held the renamed folder"
         assert f"pid {sibling.pid}" not in capsys.readouterr().out
     finally:

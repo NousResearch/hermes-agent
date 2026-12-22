@@ -2,6 +2,7 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 
+import { tightenSecretFileMode } from './hardening'
 import { formatCreateTime, lockHolderIsLiveSync, ownCreateTimeSync, processCreateTimeSync } from './update-marker'
 
 const INSTALLATION_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
@@ -28,7 +29,10 @@ function readInstallationId(filePath) {
       return ''
     }
 
-    if (process.platform !== 'win32' && (stat.mode & 0o777) !== 0o600) {
+    if (process.platform === 'win32') {
+      // Mode bits are advisory on Windows; narrow the DACL instead.
+      tightenSecretFileMode(filePath)
+    } else if ((stat.mode & 0o777) !== 0o600) {
       fs.chmodSync(filePath, 0o600)
     }
 
@@ -199,6 +203,8 @@ function replaceInstallationIdFile(filePath: string, installationId: string): vo
   }
 
   fs.writeFileSync(filePath, JSON.stringify({ installationId }), { encoding: 'utf8', flag: 'wx', mode: 0o600 })
+  // Windows ignores `mode`; give the fresh file the protected owner-only DACL.
+  tightenSecretFileMode(filePath)
 }
 
 function releaseRepairLock(repairFd: number | undefined, repairPath: string, ownedBody: Buffer | null): void {

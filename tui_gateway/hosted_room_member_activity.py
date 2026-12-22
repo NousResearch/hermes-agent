@@ -15,6 +15,7 @@ from __future__ import annotations
 import threading
 import time
 from collections import OrderedDict
+import math
 from collections.abc import Mapping
 from typing import Any
 
@@ -26,8 +27,11 @@ HOOK_NAME = "on_room_member_activity"
 # ``member_activity`` so a room can tell a bot busy in a tool from one gone quiet. Retry keeps the task id,
 # so every entry carries the execution generation it belongs to: a write from an older generation (a poll
 # or frame of the attempt Retry replaced) is dropped, and a read for another generation sees nothing.
+# Entries are keyed by the room store that owns the task too (``owner``, the service's ``progress_owner``):
+# one multiplexed gateway serves a room service per profile, and identical sends in two profiles' rooms
+# mint identical room and task ids, so without it one profile's poll or retirement lands in the other's row.
 _PROGRESS_LIMIT = 512
-_progress: OrderedDict[tuple[str, str], dict[str, Any]] = OrderedDict()
+_progress: OrderedDict[tuple[str, str, str], dict[str, Any]] = OrderedDict()
 _progress_lock = threading.Lock()
 
 
@@ -35,7 +39,7 @@ def _generation(value: Any) -> int | None:
     return value if type(value) is int else None
 
 
-def _store(key: tuple[str, str], generation: int, update: Mapping[str, Any]) -> None:
+def _store(key: tuple[str, str, str], generation: int, update: Mapping[str, Any]) -> None:
     """Merge ``update`` into the entry for ``generation``; caller holds ``_progress_lock``."""
     entry = _progress.pop(key, None)
     if entry is not None and entry["generation"] > generation:
@@ -49,7 +53,7 @@ def _store(key: tuple[str, str], generation: int, update: Mapping[str, Any]) -> 
         _progress.popitem(last=False)
 
 
-def _note_progress(key: tuple[str, str], generation: int, kind: str, payload: Mapping[str, Any] | None) -> None:
+def _note_progress(key: tuple[str, str, str], generation: int, kind: str, payload: Mapping[str, Any] | None) -> None:
     update: dict[str, Any] = {"progress_at": time.time()}
     if kind == "tool.started":
         update["tool"] = str((payload or {}).get("name") or "") or None
@@ -59,7 +63,8 @@ def _note_progress(key: tuple[str, str], generation: int, kind: str, payload: Ma
         _store(key, generation, update)
 
 
-def record_task_progress(room_id: str, task_id: str, execution_generation: int, info: Mapping[str, Any]) -> None:
+def record_task_progress(room_id: str, task_id: str, execution_generation: int, info: Mapping[str, Any], *,
+                         owner: str) -> None:
     """Adopt the ``tool``/``progress_at`` a member transport's ``info`` reported for this running task.
 
     A gateway-owned room's member turn publishes its frames on the member authority's own event stream,
@@ -73,34 +78,52 @@ def record_task_progress(room_id: str, task_id: str, execution_generation: int, 
     reported = _generation(info.get("execution_generation"))
     matches = str(info.get("task_id") or "") == task_id and reported in (None, execution_generation)
     update = {"active": matches and reported == execution_generation and info.get("active") is True}
-    if matches and type(progress_at) in (int, float):
+    if matches and type(progress_at) in (int, float) and math.isfinite(progress_at):
         update.update(tool=tool[:128] if isinstance(tool, str) and tool else None, progress_at=float(progress_at))
     with _progress_lock:
-        _store((room_id, task_id), int(execution_generation), update)
+        _store((owner, room_id, task_id), int(execution_generation), update)
 
 
-def forget_task_progress(room_id: str, task_id: str, execution_generation: int) -> None:
+def forget_task_progress(room_id: str, task_id: str, execution_generation: int, *, owner: str) -> None:
     """Drop the progress of ``execution_generation`` and everything before it: a late write from an attempt
     that already ended (or that Retry replaced) cannot repopulate the task's row."""
     with _progress_lock:
-        entry = _progress.get((room_id, task_id))
+        key = (owner, room_id, task_id)
+        entry = _progress.get(key)
         if entry is not None and entry["generation"] > execution_generation:
             return  # the replacement may already have published its first frame
-        _progress.pop((room_id, task_id), None)
-        _store((room_id, task_id), int(execution_generation) + 1, {})
+        _progress.pop(key, None)
+        _store(key, int(execution_generation) + 1, {})
 
 
-def task_is_active(room_id: str, task_id: str, execution_generation: int) -> bool:
+# ``live_progress`` signs ``progress_at`` to this many seconds: a member going quiet and resuming moves the
+# signature well inside the Desktop's 120 s "stalled" rule, while a frame alone does not.
+_PROGRESS_SIGN_SECONDS = 30
+
+
+def live_progress() -> list[tuple[str, str, str, int, str | None, bool, int | None]]:
+    """``(room_id, owner, task_id, generation, tool, active, progress bucket)`` for every attempt this process holds
+    progress for: what ``groups.state`` projects from memory (``task_progress``, ``task_is_active``), with
+    ``progress_at`` coarsened to ``_PROGRESS_SIGN_SECONDS``. The empty entries ``forget_task_progress`` leaves
+    (they only fence a late write) show nothing, so they are left out: the LRU evicting one is not a change."""
+    with _progress_lock:
+        return [(room_id, owner, task_id, entry["generation"], entry["tool"], bool(entry["active"]),
+                 None if entry["progress_at"] is None else int(entry["progress_at"] // _PROGRESS_SIGN_SECONDS))
+                for (owner, room_id, task_id), entry in _progress.items()
+                if entry["tool"] or entry["active"] or entry["progress_at"] is not None]
+
+
+def task_is_active(room_id: str, task_id: str, execution_generation: int, *, owner: str) -> bool:
     """Whether the last member observation confirmed this exact attempt is still running."""
     with _progress_lock:
-        entry = _progress.get((room_id, task_id))
+        entry = _progress.get((owner, room_id, task_id))
         return bool(entry and entry["generation"] == execution_generation and entry["active"])
 
 
-def task_progress(room_id: str, task_id: str, execution_generation: int) -> dict[str, Any]:
+def task_progress(room_id: str, task_id: str, execution_generation: int, *, owner: str) -> dict[str, Any]:
     """``{"tool", "progress_at"}`` this process has seen for that attempt of the task, else ``{}``."""
     with _progress_lock:
-        entry = _progress.get((room_id, task_id))
+        entry = _progress.get((owner, room_id, task_id))
         if entry is None or entry["generation"] != execution_generation:
             return {}
         return {key: value for key in ("tool", "progress_at") if (value := entry[key]) is not None}
@@ -156,5 +179,6 @@ def project_room_member_activity(frame: Mapping[str, Any], sessions: Mapping[str
     payload = payload if isinstance(payload, Mapping) else None
     generation = _generation(hosted_task.get("execution_generation"))
     if hosted_task.get("task_id") and generation is not None:
-        _note_progress((str(hosted_task.get("room_id")), str(hosted_task["task_id"])), generation, kind, payload)
+        key = (str(hosted_task.get("owner") or ""), str(hosted_task.get("room_id")), str(hosted_task["task_id"]))
+        _note_progress(key, generation, kind, payload)
     return emit_room_member_activity(hosted_task, kind=kind, payload=payload, seq=params.get("seq"))

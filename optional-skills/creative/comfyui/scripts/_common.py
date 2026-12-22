@@ -18,22 +18,24 @@ import json
 import os
 import random
 import re
+import socket
 import sys
 import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterator
-from urllib.parse import urlparse
+import urllib.error
+from urllib.parse import urljoin, urlparse
+import urllib.request
 
 # Optional: prefer `requests` if installed (better redirects, streaming, header handling)
 try:
     import requests  # type: ignore[import-not-found]
+    import urllib3  # type: ignore[import-not-found]
     HAS_REQUESTS = True
 except ImportError:  # pragma: no cover - exercised via stdlib fallback
     HAS_REQUESTS = False
-    import urllib.error
-    import urllib.request
 
 
 # =============================================================================
@@ -50,6 +52,11 @@ DEFAULT_RETRIES = 3                # total attempts including the first
 RETRY_BASE_DELAY = 1.0             # seconds — exponential backoff base
 RETRY_MAX_DELAY = 30.0             # seconds — cap on backoff
 RETRY_STATUS_CODES = {408, 429, 500, 502, 503, 504, 522, 524}
+# Answers that say the request was not processed, so even a workflow
+# submission may be sent again. Any 5xx can come from a proxy that already
+# forwarded the request to a server that queued it, so submissions never replay them.
+NOT_PROCESSED_STATUS_CODES = {408, 429}
+_REPLAYABLE_METHODS = {"GET", "HEAD", "OPTIONS"}
 
 # Streaming download chunk size (bytes)
 DOWNLOAD_CHUNK_SIZE = 1 << 16  # 64 KiB
@@ -415,6 +422,31 @@ class HTTPResponse:
         return json.loads(self.body.decode("utf-8", errors="replace"))
 
 
+class RequestNotSent(ConnectionError):
+    """The connection failed before any request bytes left (refused, DNS, connect timeout)."""
+
+
+@dataclass
+class _Attempt:
+    """What the transport observed during one attempt."""
+    redirected: bool = False
+
+
+def _may_resend(outcome: HTTPResponse | Exception, trace: _Attempt, replayable: bool) -> bool:
+    """Whether sending the request again cannot duplicate work the server accepted.
+
+    A followed redirect means the original request was answered, so nothing seen
+    afterwards proves a submission was rejected.
+    """
+    if replayable:
+        return isinstance(outcome, Exception) or outcome.status in RETRY_STATUS_CODES
+    if trace.redirected:
+        return False
+    if isinstance(outcome, Exception):
+        return isinstance(outcome, RequestNotSent)
+    return outcome.status in NOT_PROCESSED_STATUS_CODES
+
+
 def _sleep_backoff(attempt: int, base: float = RETRY_BASE_DELAY, cap: float = RETRY_MAX_DELAY) -> None:
     """Sleep with full-jitter exponential backoff."""
     delay = min(cap, base * (2 ** attempt))
@@ -440,10 +472,18 @@ def http_request(
     """Single entry point for all HTTP traffic.
 
     Behavior:
-      - Retries on connection errors and on HTTP statuses in RETRY_STATUS_CODES,
-        with exponential backoff + jitter.
-      - For cross-host redirects, drops Authorization-style headers (so signed
-        URLs don't leak the API key to S3/CloudFront).
+      - Bodyless GET/HEAD/OPTIONS retry on connection errors and HTTP statuses
+        in RETRY_STATUS_CODES, with exponential backoff + jitter.
+      - Other requests (workflow submissions) retry only when the request
+        provably was not processed: RequestNotSent (the first connection
+        failed) or a status in NOT_PROCESSED_STATUS_CODES. A timeout, a dropped
+        connection, a failed redirect or any 5xx after sending is an unknown
+        outcome — the job may be queued — so it is returned or raised, never replayed. Multipart uploads never retry: their file
+        stream is consumed by the first attempt.
+      - For cross-origin redirects (scheme, host or port changes), drops
+        Authorization-style headers (so signed URLs don't leak the API key to
+        S3/CloudFront), and refuses a 307/308 that would re-send a request body
+        to another origin: the original 3xx response is returned instead.
       - When `stream=True` and `sink` is a Path, streams the response body to
         disk in 64 KiB chunks instead of buffering.
 
@@ -463,22 +503,30 @@ def http_request(
                 "Install with: pip install requests"
             )
 
+    # client_id routes events, but does not deduplicate workflow submissions.
+    replayable = method.upper() in _REPLAYABLE_METHODS and all(
+        body is None for body in (json_body, data, files, form)
+    )
+    if files is not None or form is not None:
+        retries = min(retries, 1)
+
     last_exc: Exception | None = None
     for attempt in range(retries):
+        trace = _Attempt()
         try:
             resp = _http_once(
                 method=method, url=url, headers=headers,
                 json_body=json_body, data=data, files=files, form=form,
                 timeout=timeout, follow_redirects=follow_redirects,
-                stream=stream, sink=sink,
+                stream=stream, sink=sink, trace=trace,
             )
-            if resp.status in RETRY_STATUS_CODES and attempt + 1 < retries:
+            if attempt + 1 < retries and _may_resend(resp, trace, replayable):
                 _sleep_backoff(attempt)
                 continue
             return resp
         except (TimeoutError, ConnectionError, OSError) as e:
             last_exc = e
-            if attempt + 1 < retries:
+            if attempt + 1 < retries and _may_resend(e, trace, replayable):
                 _sleep_backoff(attempt)
                 continue
             raise
@@ -492,41 +540,72 @@ def http_request(
 _SENSITIVE_HEADERS = ("x-api-key", "authorization", "cookie")
 
 
+def _origin(url: str) -> tuple[str, str, int] | None:
+    try:
+        parsed = urlparse(url)
+        port = parsed.port
+    except ValueError:  # bad IPv6 literal or port
+        return None
+    scheme = parsed.scheme.lower()
+    if scheme not in {"http", "https"} or not parsed.hostname:
+        return None
+    if port is None:
+        port = 443 if scheme == "https" else 80
+    return scheme, parsed.hostname.lower(), port
+
+
+def _same_origin(old_url: str, new_url: str) -> bool:
+    """Credentials stay only on an equal HTTP(S) scheme/host/port; unparseable counts as different."""
+    old = _origin(old_url)
+    return old is not None and old == _origin(new_url)
+
+
 if HAS_REQUESTS:
     class _StripSensitiveOnRedirectSession(requests.Session):
-        """Session that drops sensitive headers on cross-host redirects.
+        """Session that keeps credentials and request bodies on the original origin.
 
         `requests` already strips `Authorization` cross-host (rebuild_auth),
-        but it does NOT strip custom headers like `X-API-Key`. We override
-        `rebuild_auth` to additionally strip every header in
-        `_SENSITIVE_HEADERS` when the destination is a different host —
-        critical when ComfyUI Cloud's `/api/view` redirects to a signed S3 URL.
+        but it does NOT strip custom headers like `X-API-Key`, and it re-sends
+        the body on 307/308. We override `rebuild_auth` to strip every header
+        in `_SENSITIVE_HEADERS` when the destination is a different origin —
+        critical when ComfyUI Cloud's `/api/view` redirects to a signed S3 URL —
+        and stop at a 307/308 that would carry a body (a submission can hold
+        the partner key) to another origin.
         """
 
-        def rebuild_auth(self, prepared_request, response):  # type: ignore[override]
-            super().rebuild_auth(prepared_request, response)
+        def __init__(self, trace: _Attempt | None = None):
+            super().__init__()
+            self.trace = trace or _Attempt()
+
+        def get_redirect_target(self, resp):  # type: ignore[override]
+            if resp.status_code not in (307, 308) or not resp.request.body:
+                return super().get_redirect_target(resp)
             try:
-                old_url = response.request.url
-                new_url = prepared_request.url
-                old_host = (urlparse(old_url).hostname or "").lower()
-                new_host = (urlparse(new_url).hostname or "").lower()
-                if old_host and new_host and old_host != new_host:
-                    headers = prepared_request.headers
-                    for key in list(headers.keys()):
-                        if key.lower() in _SENSITIVE_HEADERS:
-                            del headers[key]
-            except Exception:
-                # Defensive: never let header stripping break a redirect.
-                pass
+                target = super().get_redirect_target(resp)
+                if target is None:
+                    return None
+                destination = urljoin(resp.url, target)
+            except ValueError:
+                return None
+            return target if _same_origin(resp.request.url, destination) else None
+
+        def rebuild_auth(self, prepared_request, response):  # type: ignore[override]
+            self.trace.redirected = True
+            super().rebuild_auth(prepared_request, response)
+            if not _same_origin(response.request.url, prepared_request.url):
+                headers = prepared_request.headers
+                for key in list(headers.keys()):
+                    if key.lower() in _SENSITIVE_HEADERS:
+                        del headers[key]
 
 
 def _http_once(
     *, method: str, url: str, headers: dict[str, str],
     json_body: Any, data: bytes | None, files: dict | None, form: dict | None,
     timeout: float, follow_redirects: bool,
-    stream: bool, sink: Path | None,
+    stream: bool, sink: Path | None, trace: _Attempt,
 ) -> HTTPResponse:
-    """One HTTP attempt. No retry."""
+    """One HTTP attempt. No retry; redirects followed are recorded on `trace`."""
     if HAS_REQUESTS:
         kwargs: dict[str, Any] = {
             "method": method, "url": url, "headers": headers,
@@ -542,8 +621,8 @@ def _http_once(
         if stream:
             kwargs["stream"] = True
 
-        # Use the subclass that strips sensitive headers cross-host
-        with _StripSensitiveOnRedirectSession() as s:
+        # Use the subclass that strips sensitive headers cross-origin
+        with _StripSensitiveOnRedirectSession(trace) as s:
             try:
                 r = s.request(**kwargs)
                 if stream and sink is not None:
@@ -564,11 +643,33 @@ def _http_once(
             except requests.exceptions.RequestException as e:
                 # Convert to TimeoutError / ConnectionError so the retry loop
                 # picks them up uniformly with the stdlib path.
+                # After a redirect the original request was delivered, so nothing is "not sent".
+                if not trace.redirected and _requests_never_sent(e):
+                    raise RequestNotSent(str(e)) from e
                 if isinstance(e, requests.exceptions.Timeout):
                     raise TimeoutError(str(e)) from e
                 raise ConnectionError(str(e)) from e
 
     # ---------- stdlib fallback ----------
+    return _http_once_stdlib(method=method, url=url, headers=headers, json_body=json_body, data=data,
+                             timeout=timeout, follow_redirects=follow_redirects, stream=stream, sink=sink,
+                             trace=trace)
+
+
+def _requests_never_sent(e: Exception) -> bool:
+    """True when requests failed while connecting (to the host or its proxy), before any request byte."""
+    if isinstance(e, requests.exceptions.ConnectTimeout):
+        return True
+    reason = getattr(e.args[0], "reason", None) if e.args else None
+    if isinstance(reason, urllib3.exceptions.ProxyError):
+        reason = reason.original_error
+    return isinstance(reason, urllib3.exceptions.NewConnectionError)
+
+
+def _http_once_stdlib(
+    *, method: str, url: str, headers: dict[str, str], json_body: Any, data: bytes | None,
+    timeout: float, follow_redirects: bool, stream: bool, sink: Path | None, trace: _Attempt,
+) -> HTTPResponse:
     if json_body is not None:
         body_bytes = json.dumps(json_body).encode("utf-8")
         headers.setdefault("Content-Type", "application/json")
@@ -577,29 +678,35 @@ def _http_once(
     req = urllib.request.Request(url, data=body_bytes, headers=headers, method=method)
 
     # urllib follows redirects by default. We need to:
-    # 1) intercept cross-host redirects and drop X-API-Key
+    # 1) intercept cross-origin redirects and drop sensitive headers
     # 2) optionally NOT follow redirects when follow_redirects=False
     class _RedirectHandler(urllib.request.HTTPRedirectHandler):
-        def __init__(self, original_host: str, follow: bool):
-            self.original_host = original_host
+        def __init__(self, follow: bool):
             self.follow = follow
+
+        def http_error_307(self, req, fp, code, msg, headers):
+            # urllib parses Location before redirect_request can decline a POST.
+            # Leave it to the default HTTPError handler to preserve the status.
+            if req.get_method() == "POST":
+                return None
+            return super().http_error_302(req, fp, code, msg, headers)
+
+        http_error_308 = http_error_307
 
         def redirect_request(self, req2, fp, code, msg, hdrs, newurl):
             if not self.follow:
                 return None
-            new_host = (urlparse(newurl).hostname or "").lower()
-            if new_host != self.original_host:
-                # Build a new request with cleaned headers
-                clean_headers = {
-                    k: v for k, v in req2.header_items()
-                    if k.lower() not in {"x-api-key", "authorization", "cookie"}
-                }
-                new_req = urllib.request.Request(newurl, headers=clean_headers, method="GET")
-                return new_req
-            return super().redirect_request(req2, fp, code, msg, hdrs, newurl)
+            trace.redirected = True
+            # urllib never re-sends the body and refuses a POST 307/308 by itself.
+            new_req = super().redirect_request(req2, fp, code, msg, hdrs, newurl)
+            if new_req is not None and not _same_origin(req2.full_url, new_req.full_url):
+                for key, _value in new_req.header_items():
+                    if key.lower() in _SENSITIVE_HEADERS:
+                        new_req.remove_header(key)
+            return new_req
 
-    original_host = (urlparse(url).hostname or "").lower()
-    opener = urllib.request.build_opener(_RedirectHandler(original_host, follow_redirects))
+    redirects = _RedirectHandler(follow_redirects)
+    opener = urllib.request.build_opener(redirects)
 
     try:
         resp = opener.open(req, timeout=timeout)
@@ -610,6 +717,12 @@ def _http_once(
             body=e.read() or b"",
             url=getattr(e, "url", url),
         )
+    except urllib.error.URLError as e:
+        # Refused or unresolvable: no byte was sent. A timeout here is ambiguous
+        # (connect or read), so it stays a plain unknown-outcome error.
+        if not trace.redirected and isinstance(e.reason, (ConnectionRefusedError, socket.gaierror)):
+            raise RequestNotSent(str(e)) from e
+        raise
 
     final_url = resp.geturl()
     final_status = resp.status

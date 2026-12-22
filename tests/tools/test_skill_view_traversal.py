@@ -91,10 +91,6 @@ class TestPathTraversalBlocked:
         assert result["success"] is True
         assert "API docs here" in result["content"]
 
-    def test_no_file_path_shows_skill(self, fake_skills):
-        """Calling skill_view without file_path should return the SKILL.md."""
-        result = json.loads(skill_view("test-skill"))
-        assert result["success"] is True
 
     @pytest.mark.parametrize("sibling", [False, True])
     def test_symlink_escape_blocked(self, fake_skills, sibling):

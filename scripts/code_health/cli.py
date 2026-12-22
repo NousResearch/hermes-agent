@@ -11,7 +11,7 @@ import time
 from dataclasses import asdict
 from pathlib import Path
 
-from scripts.code_health import gitio
+from scripts.code_health import basecache, gitio
 from scripts.code_health.compare import compare
 from scripts.code_health.config import in_scope
 from scripts.code_health.measure import Measurer
@@ -53,7 +53,7 @@ def parse_switch(text: str) -> str:
             continue
         if any(isinstance(t, ast.Name) and t.id == "ENFORCEMENT" for t in targets):
             found = node.value.value if isinstance(node.value, ast.Constant) else None
-    return found if found in _MODES else "blocking"
+    return found if isinstance(found, str) and found in _MODES else "blocking"
 
 
 def enforcement(repo: Path, rev: str) -> str:
@@ -74,7 +74,8 @@ def _parser() -> argparse.ArgumentParser:
 
 def _report(repo: Path, head: str | None) -> int:
     paths = [p for p in gitio.tracked_files(repo, head) if in_scope(p)]
-    measurer = Measurer(repo, resolve_ruff(repo), known_env=gitio.known_env_names(repo, head))
+    measurer = Measurer(repo, resolve_ruff(repo), known_env=gitio.known_env_names(repo, head),
+                        first_party=gitio.first_party_names(repo, head))
     print(summarize_tree(measurer.measure(head, paths)))
     return 0
 
@@ -105,10 +106,13 @@ def run(repo: Path, base: str, head: str | None, as_json: bool = False,
     # Base files are measured too: a deleted .py still needs ruff on the base side.
     needs_ruff = any(p.endswith(".py") for p in (*head_paths, *base_paths))
     ruff = resolve_ruff(repo) if needs_ruff else []
-    measurer = Measurer(repo, ruff, known_env=gitio.known_env_names(repo, base))
-    base_m = measurer.measure(base, base_paths)
+    first_party = gitio.first_party_names(repo, base) | gitio.first_party_names(repo, head)
+    measurer = Measurer(repo, ruff, known_env=basecache.known_env_names(repo, base), first_party=first_party)
+    # The base commit's measurements are reused across runs (scripts/code_health/basecache.py).
+    base_m = basecache.measure_base(repo, base, base_paths, basecache.engine_digest(repo, sorted(first_party)),
+                                    lambda paths: measurer.measure_base(base, paths))
     head_m = measurer.measure(head, head_paths)
-    findings = compare(base_m, head_m, changes)
+    findings = compare(base_m, head_m, changes, gitio.module_moves(repo, head, changes))
     apply_allows(findings, head_m)
     blocking, advisory = verdict(findings)
     failed = bool(blocking) and mode == "blocking"

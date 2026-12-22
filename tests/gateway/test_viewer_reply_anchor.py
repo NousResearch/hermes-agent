@@ -1,45 +1,56 @@
-"""A Desktop submit on a messaging session has no native reply ID."""
-
-from types import SimpleNamespace
+"""Viewer admission IDs are ledger identities, not native reply targets (e.g. QQ msg_id)."""
 from unittest.mock import AsyncMock
 
 import pytest
 
-from gateway import session_ingress as ingress
-from gateway.config import Platform, PlatformConfig
-from gateway.platforms.base import _reply_anchor_for_event
+from gateway.config import Platform
 from gateway.session import SessionSource
-from plugins.platforms.qqbot.adapter import QQAdapter
+from gateway.session_authority import LiveSession
+from gateway.session_contract import SessionActor, SessionRef, Submission
+from tests.fixtures.storage_seed import seed_session
+from tests.gateway.restart_test_helpers import RestartTestAdapter
 
 
 @pytest.mark.asyncio
-async def test_viewer_submit_does_not_send_admission_id_to_qq(monkeypatch):
-    adapter = QQAdapter(PlatformConfig(enabled=True, extra={"app_id": "a", "client_secret": "b"}))
-    monkeypatch.setattr(adapter, "_ensure_connected", AsyncMock(return_value=True))
-    api = AsyncMock(return_value={"id": "sent"})
-    monkeypatch.setattr(adapter, "_api_request", api)
-    source = SessionSource(platform=Platform.QQBOT, chat_id="chat", user_id="human", chat_type="dm")
-    authority = SimpleNamespace(
-        sessions={"session": SimpleNamespace(source=source, route="agent:main:qqbot:dm:chat")},
-    )
-    row = {"admission_id": "local-submit-uuid", "payload": {"text": "question"},
-           "request_id": "desktop-request", "principal_id": "human", "generation": 0}
-    event = ingress.restore_admitted_event(authority, SimpleNamespace(session_id="session"), row)
-    await adapter.send(event.source.chat_id, "answer", reply_to=_reply_anchor_for_event(event))
+@pytest.mark.parametrize('native, override, expected', [
+    (False, None, ''),
+    (True, None, 'native-id'),
+    (True, '', ''),
+    (True, 'redirect', 'redirect'),
+], ids=['viewer', 'native', 'unquoted', 'redirect'])
+async def test_admission_reply_target(owner, monkeypatch, native, override, expected):
+    seed_session(owner.persistence, 's', 'telegram')
+    source = SessionSource(Platform.TELEGRAM, 'chat', user_id='human', chat_type='dm')
+    owner.sessions['s'] = LiveSession(source, 'route')
+    adapter = RestartTestAdapter()
+    send = AsyncMock(wraps=adapter.send)
+    monkeypatch.setattr(adapter, 'send', send)
+    owner.runner._adapter_for_source = lambda source: adapter
+    handle = AsyncMock(return_value='answer')
+    owner.runner._handle_message = handle
+    ref = SessionRef(owner.profile_id, 's')
+    payload = {'text': 'question'}
+    if native:
+        payload['native_text_v1'] = {
+            'source': {**source.to_dict(), 'is_bot': False},
+            'timestamp': '2026-11-08T00:00:00+00:00',
+            'event': {'message_id': 'native-id', 'reply_anchor_override': override},
+        }
+        # A recovered native row has no live waiter, so it uses the same final delivery path.
+        route = AsyncMock(return_value=(source, 'route'))
+        monkeypatch.setattr('gateway.session_envelope.check_native_route', route)
+        row, _ = owner.persistence.admissions.admit(epoch=owner.epoch, principal_id='messaging:native',
+                                                    session_id='s', request_id='native', payload=payload)
+    else:
+        monkeypatch.setattr(owner, '_schedule', lambda ref: None)
+        actor = SessionActor('human', owner.profile_id, frozenset({'session:submit'}), 'viewer')
+        row = await owner.submit(actor, Submission('desktop', ref, payload, 'queue'))
 
-    assert event.message_id == "local-submit-uuid"  # retained for the transcript/ledger
-    assert "msg_id" not in api.await_args.args[2]
+    await owner._drain(ref)
 
-
-@pytest.mark.parametrize("reply_override", [None, "", "redirected-native-id"])
-def test_native_admission_preserves_platform_reply_anchor(reply_override):
-    source = SessionSource(platform=Platform.QQBOT, chat_id="chat", user_id="human", chat_type="dm")
-    payload = {"text": "question", "native_text_v1": {
-        "source": {**source.to_dict(), "is_bot": False},
-        "timestamp": "2026-11-08T00:00:00+00:00",
-        "event": {"message_id": "native-qq-id", "reply_anchor_override": reply_override},
-    }}
-    event = ingress.restore_admitted_event(SimpleNamespace(runner=None), None, {"payload": payload})
-
-    expected = "native-qq-id" if reply_override is None else reply_override
-    assert _reply_anchor_for_event(event) == expected
+    call, = handle.await_args_list
+    event, = call.args
+    assert event.message_id == ('native-id' if native else row.admission_id)
+    assert adapter.sent == ['answer']
+    delivery, = send.await_args_list
+    assert delivery.kwargs['reply_to'] == expected

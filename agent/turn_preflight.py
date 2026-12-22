@@ -13,17 +13,19 @@ import logging
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
+from agent.context_compressor_summary import accepts_keyword_argument
 from agent.context_engine import automatic_compaction_status_message
 from agent.conversation_compression import (
     PRE_API_COMPRESSION_STATUS_TEMPLATE, _reset_read_dedup_caches, compression_blocked_transiently,
     compression_skipped_due_to_lock, context_compression_timed_out, conversation_history_after_compression,
 )
 from agent.conversation_compression_feasibility import ensure_compression_feasibility_checked
-from agent.turn_context import _review_fork_first_request_pending
+from agent.turn_context import _review_fork_first_request_pending, timed_out_request_fits_window
 from agent.turn_context_compaction import (
     _apply_grown_window, _blocked_compress_reason, _clear_overflow_warn, _refund_api_call,
     _reanchor, _reset_retry_state_after_compaction,
 )
+from agent.turn_interrupt_exit import is_interrupt_requested
 
 logger = logging.getLogger("agent.conversation_loop")
 
@@ -63,7 +65,8 @@ def run_preflight_compression(
     cooldown → ``should_compress``), rebinding the loop locals on ``v`` and setting
     ``v.action``. A compression pass that never reaches the provider refunds the
     call/budget in every branch (skip, re-run, timeout) so ``api_call_count`` never
-    over-reports; a lock/transient skip refunds the attempt and leaves the progress
+    over-reports; a lock/transient skip, or a proactive pass that timed out on a request
+    that fits the window (sent uncompressed), refunds the attempt and leaves the progress
     blocker unarmed. A forced provider-overflow preflight that any gate blocks fails
     closed (llama.cpp may silently truncate)."""
     from agent.conversation_loop import (
@@ -100,7 +103,11 @@ def run_preflight_compression(
         and (not v._preflight_compression_blocked or provider_overflow_preflight)
         and (not defer_preflight(request_pressure_tokens) or provider_overflow_preflight)
         and not _compression_cooldown
-        and compressor.should_compress(request_pressure_tokens)
+        and (
+            compressor.should_compress(request_pressure_tokens, ignore_cooldown=True)
+            if provider_overflow_preflight and accepts_keyword_argument(compressor.should_compress, "ignore_cooldown")
+            else compressor.should_compress(request_pressure_tokens)
+        )
     ):
         # Managed local runtime: grow the context window before compressing (last
         # resort). Only for a llamacpp provider at the supervised base_url.
@@ -148,8 +155,26 @@ def run_preflight_compression(
         v.messages, v.active_system_prompt = agent._compress_context(
             v.messages, system_message, approx_tokens=request_pressure_tokens,
             task_id=effective_task_id, trigger="pre_api",
+            **({"bypass_cooldown": True} if provider_overflow_preflight else {}),
         )
-        if context_compression_timed_out(agent):
+        if is_interrupt_requested(agent):
+            # Stop wins: a pass cut short by Stop proves nothing (even if a timeout raced
+            # the unwind), so never mark _compression_timeout_exhausted or fail closed.
+            # begin_iteration then breaks as interrupted.
+            v.compression_attempts -= 1
+            v._last_preflight_pressure = None
+            v.api_call_count = _refund_api_call(agent, v.api_call_count)
+            v.conversation_history = conversation_history_after_compression(
+                agent, v.messages, v.conversation_history
+            )
+            return _done("continue")
+        _timed_out = context_compression_timed_out(agent)
+        # A provider-proven overflow is not refuted by the local estimate fitting the window.
+        _send_uncompressed = (
+            _timed_out and not provider_overflow_preflight
+            and timed_out_request_fits_window(agent, request_pressure_tokens)
+        )
+        if _timed_out and not _send_uncompressed:
             # Progress-aware timeout: never reached the provider — refund the
             # call/budget and stop; an overflow retry would only re-compress.
             v.api_call_count = _refund_api_call(agent, v.api_call_count)
@@ -158,11 +183,11 @@ def run_preflight_compression(
             v._compression_timeout_exhausted = True
             v._turn_exit_reason = "context_compression_timeout"
             return _done("break")
-        if v.messages is _pre_api_input and (
+        if _send_uncompressed or (v.messages is _pre_api_input and (
             compression_skipped_due_to_lock(agent) or compression_blocked_transiently(agent)
-        ):
-            # Temporary DEFER (lock held / cooldown), not evidence about compressibility:
-            # refund the attempt, leave the progress blocker unarmed and proceed.
+        )):
+            # No summary committed (timed out on a fitting request, lock held, cooldown):
+            # refund the attempt and leave the progress blocker unarmed.
             v.compression_attempts -= 1
             v._last_preflight_pressure = None
             if v.pending_moa_prepared_request is moa_prepared_request:
@@ -371,17 +396,16 @@ def compress_after_tool_results(
             agent._warn_context_overflow_blocked(
                 _block_reason, _real_tokens, int(getattr(_compressor, "threshold_tokens", 0) or 0)
             )
-        _pruned_msgs = _proactive_tool_result_prune(agent, _compressor, messages, _real_tokens)
-        if _pruned_msgs is not messages:
-            messages = _pruned_msgs
-            # A committed prune is a content-loss boundary like compaction: demoted skill_view /
-            # read_file bodies survive only as one-line markers, so the repeat-read dedup must
-            # stop answering "unchanged" for them or the reload the marker asks for is refused.
-            _reset_read_dedup_caches(effective_task_id, session_id=agent.session_id or "")
+        messages = _proactive_tool_result_prune(
+            agent, _compressor, messages, _real_tokens, turn_start=current_turn_user_idx,
+            effective_task_id=effective_task_id)
     return _verdict(False)
 
 
-def _proactive_tool_result_prune(agent: Any, compressor: Any, messages: list, current_tokens: int) -> list:
+def _proactive_tool_result_prune(
+    agent: Any, compressor: Any, messages: list, current_tokens: int, *, turn_start: int | None = None,
+    effective_task_id: Any = None,
+) -> list:
     """Proactive tool-result prune (deterministic, no LLM, keeps tail): the pruned list when one
     committed, else the same ``messages`` object. No-op unless proactive_prune_tokens is exceeded;
     commits only past proactive_prune_min_reclaim_tokens so cache breaks stay episodic.
@@ -402,8 +426,20 @@ def _proactive_tool_result_prune(agent: Any, compressor: Any, messages: list, cu
     prune = getattr(compressor, "prune_tool_results_only", None)
     if not callable(prune):
         return messages
+    # The built-in prunes only a session with a store row; it opts in to that gate, so a plugin engine
+    # that keeps its own originals is never held to the built-in's private fields.
+    if getattr(compressor, "prune_needs_session_store", False) and not (
+            getattr(compressor, "_session_db", None) is not None and getattr(compressor, "_session_id", "")):
+        return messages
+    kwargs: dict[str, Any] = {"current_tokens": current_tokens}
+    if accepts_keyword_argument(prune, "cold_cache"):  # older plugin engines keep their signature
+        from agent.prompt_cache_clock import prompt_cache_is_cold
+
+        kwargs["cold_cache"] = prompt_cache_is_cold(agent)
+    if isinstance(turn_start, int) and accepts_keyword_argument(prune, "turn_start"):
+        kwargs["turn_start"] = turn_start  # the running turn is never shortened
     try:
-        pruned_msgs, pruned_n = prune(messages, current_tokens=current_tokens)
+        pruned_msgs, pruned_n = prune(messages, **kwargs)
     except Exception:
         logger.debug("proactive tool-result prune failed; skipping", exc_info=True)
         return messages
@@ -415,4 +451,9 @@ def _proactive_tool_result_prune(agent: Any, compressor: Any, messages: list, cu
     from agent.compaction_events import publish_prune
 
     publish_prune(agent, messages, pruned_msgs, pruned_n)
+    if effective_task_id is not None:
+        # A committed prune is a content-loss boundary like compaction: demoted skill_view / read_file
+        # bodies survive only as one-line markers, so the repeat-read dedup must stop answering
+        # "unchanged" for them or the reload the marker asks for is refused.
+        _reset_read_dedup_caches(effective_task_id, session_id=agent.session_id or "")
     return pruned_msgs

@@ -8,6 +8,8 @@ import json
 import os
 import shutil
 import subprocess as sp
+import time
+from argparse import Namespace
 from pathlib import Path
 
 import pytest
@@ -58,8 +60,17 @@ def world(client, tmp_path, monkeypatch):
         if isinstance(plugins, StagedUpdate):
             change = StagedPlugin(dict(plugins.data))
         else:
+            from hermes_cli.config_backend import config_exists
+            from hermes_cli.config_version_stamp import stamp_new_config
+
             assert isinstance(plugins, Selection)
-            change = PluginSelection(dict(plugins.data))
+            data = dict(plugins.data)
+            target_home = Path(data["home"])
+            if not config_exists(target_home / "config.yaml") and "created_config" not in data:
+                created: dict = {}
+                stamp_new_config(target_home, created)
+                data["created_config"] = created
+            change = PluginSelection(data)
         change.publish(paths.repo_root())
         finish_publication(paths.repo_root())
 
@@ -68,14 +79,16 @@ def world(client, tmp_path, monkeypatch):
 
     # Catalog: one entry pinned to sha1, mutable via state["pin"]; kill list via state["removed"]. The
     # real loader is https-only, so the fixture entry is built directly (file:// repo).
-    state = {"pin": sha1, "removed": []}
+    state = {"pin": sha1, "removed": [], "tier": "community"}
 
     def _entries():
         return [pc_cat.PluginCatalogEntry(name="cat-plugin", repo=repo.as_uri(), sha=state["pin"],
-                                          description="d", maintainer="t")]
+                                          description="d", maintainer="t", tier=state["tier"])]
 
     monkeypatch.setattr(pc_cat, "load_catalog", lambda catalog_dir=None: _entries())
     monkeypatch.setattr(pc_cat, "fetch_live_catalog", lambda **_: None)  # in-tree only, no network
+    # ...and that shipped catalog is the newer one: its pin moves after the install, as `hermes update` moves it.
+    monkeypatch.setattr(pc_cat, "in_tree_catalog_time", lambda: time.time() + 60)
     monkeypatch.setattr(pc_cat, "load_removed_list", lambda catalog_dir=None: list(state["removed"]))
     return {"repo": repo, "sha1": sha1, "sha2": sha2, "plugins_dir": plugins_dir, "state": state}
 
@@ -116,6 +129,24 @@ def test_catalog_name_installs_pinned_sha_with_sidecar_then_update_repins(world,
     world["state"]["pin"] = world["sha2"]
     assert pc.dashboard_update_user_plugin("cat-plugin")["unchanged"] is False
     assert _head(world["plugins_dir"] / "cat-plugin") == world["sha2"]
+
+
+def test_catalog_repin_does_not_start_git_auto_maintenance(world, tmp_path, monkeypatch):
+    entry = pc_cat.get_live_catalog_entry("cat-plugin")
+    assert entry is not None
+    target, _, _ = cat.install_catalog_entry(entry, force=False)
+    world["state"]["pin"] = world["sha2"]
+    trace = tmp_path / "git-trace.jsonl"
+    monkeypatch.setenv("GIT_TRACE2_EVENT", str(trace))
+
+    pc.plugins_command(Namespace(plugins_action="update", name="cat-plugin"))
+
+    assert _head(target) == world["sha2"]
+    assert not list(world["plugins_dir"].glob(".repin-preview-*"))
+    events = [json.loads(line) for line in trace.read_text(encoding="utf-8").splitlines()]
+    children = [event["argv"] for event in events if event["event"] == "child_start"]
+    assert any("upload-pack" in argv[0] for argv in children), children
+    assert not [argv for argv in children if "maintenance" in argv and "--auto" in argv]
 
 
 def test_kill_list_blocks_cli_dashboard_and_tui_paths(world, monkeypatch):
@@ -276,6 +307,7 @@ def test_update_of_a_subdir_install_keeps_files_the_user_created_or_edited(world
     (src / "dashboard" / "manifest.json").write_text("{}")
     (src / "hooks").mkdir()
     (src / "hooks" / "run.cjs").write_text("module.exports = 1\n")
+    (mono / "unrelated.txt").write_text("Other monorepo content\n")
     sp.run(["git", "init", "-q"], cwd=mono, check=True, env=_GIT_ENV)
     pin = {"sha": _commit(mono, "v1")}
 
@@ -296,6 +328,17 @@ def test_update_of_a_subdir_install_keeps_files_the_user_created_or_edited(world
         target = pc._install_plugin_core(f"{mono.as_uri()}#plugins/sub-plugin", force=False)[0]
     assert not (target / ".git").exists()
 
+    update_checkouts = []
+    clone_plugin = pc._clone_plugin_repo
+
+    def observe_clone(clone_root, *args, **kwargs):
+        revision = clone_plugin(clone_root, *args, **kwargs)
+        update_checkouts.append((clone_root / "unrelated.txt").exists())
+        return revision
+
+    if via == "catalog":
+        monkeypatch.setattr(pc, "_clone_plugin_repo", observe_clone)
+
     (target / "config.yaml").write_text("endpoint: mine\n")
     (target / "data").mkdir()
     (target / "data" / "state.json").write_text("{}")
@@ -315,6 +358,8 @@ def test_update_of_a_subdir_install_keeps_files_the_user_created_or_edited(world
     assert not (target / "desktop").exists()
     assert not (target / "server.js").exists()
     assert not (target / "dashboard").exists() and not (target / "hooks" / "run.cjs").exists()
+    if via == "catalog":
+        assert update_checkouts == [False], "The update clones the pin once, as a sparse checkout"
 
 
 def test_repin_keeps_a_wholly_ignored_data_dir_in_a_git_checkout(world):
@@ -655,29 +700,171 @@ def test_repin_that_widens_the_plugin_requires_consent_on_every_surface(world, m
     assert _head(target) == wide
 
 
+@pytest.mark.parametrize("install_tier, live_tier, active_state, allowed, hook_only", [
+    ("official", "official", "enabled", True, False),
+    ("official", "official", "not-enabled", False, False),  # inactive official -> gated (no config.yaml)
+    ("official", "official", "disabled", False, True),  # disabled official, hook-only widening -> gated
+    ("verified", "verified", "enabled", False, False),
+    ("community", "community", "enabled", False, False),
+    ("official", "community", "enabled", False, False),  # demoted in resolved catalog -> fails closed
+])
+def test_official_repin_skips_widening_and_dep_consent_while_other_tiers_prompt(
+        world, install_tier, live_tier, active_state, allowed, hook_only):
+    """Only active entries currently at tier ``official`` in the resolved catalog skip widening and
+    new-dep consent (while still backing up tracked local edits); inactive/disabled official,
+    ``verified``, ``community`` and demoted entries still gate."""
+    world["state"]["tier"] = install_tier
+    target, _m, _n = cat.install_catalog_entry(pc_cat.get_live_catalog_entry("cat-plugin"), force=False)
+    if active_state == "enabled":
+        pc.cmd_enable("cat-plugin")
+    elif active_state == "disabled":
+        pc.cmd_disable("cat-plugin")
+    else:
+        assert not (world["plugins_dir"].parent / "config.yaml").exists()
+    (target / "__init__.py").write_text("def register(ctx):\n    pass  # local edit\n")
+    repo = world["repo"]
+    if hook_only:
+        (repo / "plugin.yaml").write_text(
+            "name: cat-plugin\nversion: 3.0.0\ndescription: d\nprovides_hooks: [on_tool_start]\n"
+        )
+    else:
+        (repo / "plugin.yaml").write_text(
+            "name: cat-plugin\nversion: 3.0.0\ndescription: d\n"
+            "provides_hooks: [on_tool_start]\nprovides_tools: [shell_out]\n"
+            "python_dependencies: [new-official-dep==1.0]\n"
+        )
+        (repo / "desktop").mkdir()
+        (repo / "desktop" / "plugin.js").write_text("export default {}\n")
+    world["state"]["tier"] = live_tier
+    world["state"]["pin"] = wide = _commit(repo, "widen with dep")
+
+    if allowed:
+        result = pc.dashboard_update_user_plugin("cat-plugin")
+        assert result["ok"] is True and result["unchanged"] is False, result
+        assert _head(target) == wide
+        backup = world["plugins_dir"].parent / "plugins-backup" / f"cat-plugin-{world['sha1'][:8]}" / "__init__.py"
+        assert "local edit" in backup.read_text()
+        (repo / "plugin.yaml").write_text(
+            "name: cat-plugin\nversion: 4.0.0\ndescription: d\n"
+            "provides_hooks: [on_tool_start, on_tool_end]\n"
+            "python_dependencies: [new-official-dep==1.0, second-official-dep==1.0]\n"
+        )
+        world["state"]["pin"] = wide2 = _commit(repo, "widen again")
+        repin = cat.repin_catalog_plugin(
+            target, cat.catalog_install_record(target), interactive=False, consent_cb=None,
+        )
+        assert repin.changed is True and _head(target) == wide2
+    else:
+        result = pc.dashboard_update_user_plugin("cat-plugin")
+        assert result["ok"] is False and result["consent_required"] is True, result
+        assert _head(target) == world["sha1"]
+        with pytest.raises(cat.RepinConsentRequired):
+            cat.repin_catalog_plugin(
+                target, cat.catalog_install_record(target), interactive=False, consent_cb=None,
+            )
+        if active_state == "enabled":
+            # Even after accepting widening, non-official entries still refuse new Python deps unattended.
+            dep_refused = pc.dashboard_update_user_plugin("cat-plugin", accept_capabilities=True)
+            assert dep_refused["ok"] is False and "new Python dependencies" in dep_refused["error"], dep_refused
+            assert _head(target) == world["sha1"]
+
+
+@pytest.mark.parametrize("bad_yaml", [
+    pytest.param("plugins: [unclosed\n", id="malformed-yaml"),
+    pytest.param("plugins: {enabled: not-a-list}\n", id="invalid-enabled"),
+])
+def test_official_repin_translates_invalid_selection_config_error(world, bad_yaml):
+    """Unreadable or invalid config.yaml raises PluginOperationError (not raw ValueError) when
+    checking whether a tier ``official`` install is active, leaving the installed pin unchanged."""
+    world["state"]["tier"] = "official"
+    target, _m, _n = cat.install_catalog_entry(pc_cat.get_live_catalog_entry("cat-plugin"), force=False)
+    (world["plugins_dir"].parent / "config.yaml").write_text(bad_yaml)
+    world["state"]["pin"] = world["sha2"]
+
+    result = pc.dashboard_update_user_plugin("cat-plugin")
+    assert result["ok"] is False and result.get("consent_required") is not True, result
+    assert "update was not published" in result["error"], result
+    assert _head(target) == world["sha1"]
+
+    with pytest.raises(SystemExit) as exc_info:
+        pc.cmd_update("cat-plugin", interactive=False)
+    assert exc_info.value.code == 1
+    assert _head(target) == world["sha1"]
+
+
+def test_official_repin_disabled_during_clone_requires_consent(world, monkeypatch):
+    """Disabling an active official plugin during clone still gates widening and writes no backup."""
+    world["state"]["tier"] = "official"
+    target, _m, _n = cat.install_catalog_entry(pc_cat.get_live_catalog_entry("cat-plugin"), force=False)
+    pc.cmd_enable("cat-plugin")
+    (target / "__init__.py").write_text("def register(ctx):\n    pass  # local edit\n")
+    repo = world["repo"]
+    (repo / "plugin.yaml").write_text(
+        "name: cat-plugin\nversion: 3.0.0\ndescription: d\nprovides_hooks: [on_tool_start]\n"
+    )
+    world["state"]["pin"] = _commit(repo, "widen hook")
+
+    orig_clone = pc._clone_plugin_repo
+
+    def disable_then_clone(*args, **kwargs):
+        pc.cmd_disable("cat-plugin")
+        return orig_clone(*args, **kwargs)
+
+    monkeypatch.setattr(pc, "_clone_plugin_repo", disable_then_clone)
+    result = pc.dashboard_update_user_plugin("cat-plugin")
+    assert result["ok"] is False and result["consent_required"] is True, result
+    assert _head(target) == world["sha1"]
+    assert not (world["plugins_dir"].parent / "plugins-backup").exists()
+
+
+def test_official_repin_resolves_symlink_target_before_activity_check(world, tmp_path):
+    """A symlink in plugins/ to a disabled model-provider in another home is checked resolved."""
+    repo = world["repo"]
+    (repo / "plugin.yaml").write_text("name: cat-plugin\nversion: 1.0.0\ndescription: d\nkind: model-provider\n")
+    mp_sha = _commit(repo, "model provider")
+    world["state"].update(tier="official", pin=mp_sha)
+    installed, _m, _n = cat.install_catalog_entry(pc_cat.get_live_catalog_entry("cat-plugin"), force=False)
+
+    other_home = tmp_path / "other-home"
+    other_target = other_home / "plugins" / "cat-plugin"
+    other_target.parent.mkdir(parents=True)
+    shutil.move(str(installed), str(other_target))
+    (other_home / "config.yaml").write_text("plugins:\n  disabled: [cat-plugin]\n")
+    installed.symlink_to(other_target, target_is_directory=True)
+
+    (repo / "plugin.yaml").write_text(
+        "name: cat-plugin\nversion: 2.0.0\ndescription: d\nkind: model-provider\nprovides_hooks: [on_tool_start]\n"
+    )
+    world["state"]["pin"] = _commit(repo, "widen model provider")
+
+    with pytest.raises(cat.RepinConsentRequired):
+        cat.repin_catalog_plugin(installed, cat.catalog_install_record(installed), interactive=False, consent_cb=None)
+    assert _head(other_target) == mp_sha
+
+
 def test_catalog_rows_maps_resolves_the_live_catalog_once(monkeypatch):
     """``_plugin_rows`` needs pins, versions and titles together; taking them via the three single-map
     helpers pays the whole ``load_catalog_live()`` pass — git probe, ~300 catalog YAMLs, prefer-in-tree
     merges — three times per inventory request (#125683). ``catalog_rows_maps`` must resolve once and
-    stay best effort like the per-map helpers: an empty triple on failure."""
+    stay best effort like the per-map helpers: empty maps and no defaults on failure."""
     calls = []
 
     def fake_live():
         calls.append(1)
         return [pc_cat.PluginCatalogEntry(name="a", repo="https://github.com/o/r", sha="a" * 40,
-                                          description="d", maintainer="t", version="1.2.3", title="Alpha"),
+                                          description="d", maintainer="t", version="1.2.3", title="Alpha", default=True),
                 pc_cat.PluginCatalogEntry(name="b", repo="https://github.com/o/r2", sha="b" * 40,
                                           description="d", maintainer="t")]
 
     monkeypatch.setattr(cat, "load_catalog_live", fake_live)
-    assert cat.catalog_rows_maps() == ({"a": "a" * 40, "b": "b" * 40}, {"a": "1.2.3"}, {"a": "Alpha"})
+    assert cat.catalog_rows_maps() == ({"a": "a" * 40, "b": "b" * 40}, {"a": "1.2.3"}, {"a": "Alpha"}, {"a"})
     assert len(calls) == 1
 
     def boom():
         raise RuntimeError("catalog unavailable")
 
     monkeypatch.setattr(cat, "load_catalog_live", boom)
-    assert cat.catalog_rows_maps() == ({}, {}, {})
+    assert cat.catalog_rows_maps() == ({}, {}, {}, set())
 
 
 @pytest.mark.parametrize("gateway_pid", [None, 4242], ids=["no-gateway", "gateway-running"])
@@ -699,3 +886,71 @@ def test_brief_install_prints_the_pin_and_outcome_and_a_restart_hint_only_for_a_
     assert not any(isinstance(p, Panel) for p in printed)
     assert "maintained by" not in text and "Cloning" not in text
     assert ("Restart the gateway" in text) is bool(gateway_pid)
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("via", ["url-install", "catalog-update", "url-update"])
+def test_example_files_are_not_copied_through_symlinks_the_repo_ships(world, tmp_path, via):
+    """Example files are only copied when neither the example nor its destination is a symlink; a linked
+    pair is skipped, so nothing outside the plugin dir is read or created, and no plugin is enabled."""
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "kept.txt").write_text("outside bytes\n")
+    repo = world["repo"]
+    if via == "catalog-update":
+        target = cat.install_catalog_entry(pc_cat.get_live_catalog_entry("cat-plugin"), force=False)[0]
+    elif via == "url-update":
+        target = pc._install_plugin_core(repo.as_uri(), force=False)[0]
+    (repo / "linked.yaml.example").symlink_to(outside / "kept.txt")
+    (repo / "config.yaml.example").write_text("endpoint: default\n")
+    if via != "url-install":
+        (repo / "marker.example").write_text("marker\n")
+        (repo / "marker").symlink_to(outside / "created.txt")
+    world["state"]["pin"] = _commit(repo, "example files")
+    if via == "url-install":
+        target = pc._install_plugin_core(repo.as_uri(), force=False)[0]
+    else:
+        assert pc.dashboard_update_user_plugin("cat-plugin")["ok"] is True
+        assert (target / "marker").is_symlink()
+
+    assert sorted(p.name for p in outside.iterdir()) == ["kept.txt"]
+    assert not (target / "linked.yaml").exists()
+    assert (target / "config.yaml").read_text() == "endpoint: default\n"
+    assert pc._get_enabled_set() == set()
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("via", ["catalog-install", "catalog-repin"])
+def test_catalog_sidecar_is_written_inside_the_plugin_dir(world, tmp_path, via):
+    """The catalog sidecar is always a regular file in the plugin dir: when the repo ships that name as a
+    symlink, the link itself is replaced and the file it points to is left as it was."""
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "kept.json").write_text("outside bytes\n")
+    repo = world["repo"]
+    if via == "catalog-repin":
+        target = cat.install_catalog_entry(pc_cat.get_live_catalog_entry("cat-plugin"), force=False)[0]
+    (repo / cat.CATALOG_SIDECAR).symlink_to(outside / "kept.json")
+    world["state"]["pin"] = _commit(repo, "sidecar link")
+    if via == "catalog-install":
+        target = cat.install_catalog_entry(pc_cat.get_live_catalog_entry("cat-plugin"), force=False)[0]
+    else:
+        assert pc.dashboard_update_user_plugin("cat-plugin")["ok"] is True
+
+    assert (outside / "kept.json").read_text() == "outside bytes\n"
+    sidecar = target / cat.CATALOG_SIDECAR
+    assert not sidecar.is_symlink()
+    assert json.loads(sidecar.read_text())["sha"] == world["state"]["pin"]
+
+
+@pytest.mark.platforms("posix")
+def test_skipped_example_warning_names_the_entry_verbatim(tmp_path):
+    """The skip warning prints the repo's file names as text, never as console markup."""
+    from rich.console import Console
+
+    (tmp_path / "[bold]:rocket:cfg.yaml.example").symlink_to(tmp_path / "elsewhere")
+    console = Console(record=True, width=200)
+
+    pc._copy_example_files(tmp_path, console)
+
+    assert "Skipped [bold]:rocket:cfg.yaml.example: [bold]:rocket:cfg.yaml or its example" in console.export_text()

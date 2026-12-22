@@ -48,14 +48,20 @@ def interactive_prompt(tmp_path, monkeypatch):
 
 
 def test_oneshot_delegation_budget_charges_total_children_then_refuses(oneshot, monkeypatch):
-    from tools import delegate_tool
+    from agent.subagents import spawn as delegate_tool
 
     monkeypatch.setattr(delegate_tool, "_get_oneshot_max_children", lambda: 2)
     parent = type("P", (), {})()
+    oversized = delegate_tool._oneshot_spawn_budget(parent, 3)
+    assert oversized and "3 runnable" in oversized and "2 remaining" in oversized
+    assert "exhausted" not in oversized
+    assert not getattr(parent, "_oneshot_children_spawned", 0)
     assert delegate_tool._oneshot_spawn_budget(parent, 1) is None
+    oversized = delegate_tool._oneshot_spawn_budget(parent, 2)
+    assert oversized and "1 remaining" in oversized
     assert delegate_tool._oneshot_spawn_budget(parent, 1) is None
     err = delegate_tool._oneshot_spawn_budget(parent, 1)
-    assert err and "oneshot_max_children" in err
+    assert err and "exhausted" in err and "2/2 subagents used" in err and "oneshot_max_children" in err
     # Interactive sessions are never charged, whatever the count.
     monkeypatch.delenv("HERMES_SINGLE_QUERY_SESSION")
     assert delegate_tool._oneshot_spawn_budget(parent, 50) is None

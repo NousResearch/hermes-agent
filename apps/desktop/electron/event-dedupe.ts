@@ -8,15 +8,16 @@
 
 const DEDUPE_INTERVAL_MS = 1000
 
-// Returns true when `key` was already claimed within the interval (caller drops
-// this one). Self-evicting: stale keys are pruned on every call, so the map
-// can't grow unbounded.
+// Returns true when `key` was already claimed within its window (caller drops
+// this one). Each claim may name its own TTL: a repeat-every-second cue uses
+// the tick window, while a shared coalesce key can hold for longer. Self-
+// evicting: stale keys are pruned on every call, so the map can't grow.
 export function createEventDeduper(intervalMs = DEDUPE_INTERVAL_MS) {
-  const lastSeenAt = new Map<string, number>()
+  const lastSeenAt = new Map<string, { at: number; ttl: number }>()
 
-  return function isDuplicate(key: string, now = Date.now()): boolean {
-    for (const [k, at] of lastSeenAt) {
-      if (now - at >= intervalMs) {
+  return function isDuplicate(key: string, now = Date.now(), ttlMs = intervalMs): boolean {
+    for (const [k, entry] of lastSeenAt) {
+      if (now - entry.at >= entry.ttl) {
         lastSeenAt.delete(k)
       }
     }
@@ -25,7 +26,7 @@ export function createEventDeduper(intervalMs = DEDUPE_INTERVAL_MS) {
       return true
     }
 
-    lastSeenAt.set(key, now)
+    lastSeenAt.set(key, { at: now, ttl: ttlMs })
 
     return false
   }

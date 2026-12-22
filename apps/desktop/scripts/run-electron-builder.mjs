@@ -3,10 +3,17 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { createRequire } from 'node:module'
+import { pathToFileURL } from 'node:url'
 import { isMain } from './utils.mjs'
 import { readPackagingInputs, preparationRequired } from './prepared-packaging.mjs'
 import { readNativeInputs } from './prepared-native-deps.mjs'
-import { pinnedPackageRoot } from './prepare-packaging-tools.mjs'
+import {
+  azureSigningRequested,
+  isUnpackedOnly,
+  pinnedPackageRoot,
+  requiresWindowsSigningTools,
+  resolveBuilderEnv,
+} from './prepare-packaging-tools.mjs'
 
 const source = path.resolve(import.meta.dirname, '../../..')
 const app = path.join(source, 'apps/desktop')
@@ -65,17 +72,25 @@ export function validatePreparedBuilderArgs(args, inputs) {
   }
 }
 
+/** @returns {string} */
+function defaultPreparedToolsDir() {
+  const require = createRequire(path.join(source, 'apps/desktop/package.json'))
+  const config = require(path.join(app, 'electron-builder.config.cjs'))
+  return path.join(app, config.directories?.buildResources || 'build', 'prepared-packaging-tools')
+}
+
 /**
  * Copy mutable toolsets into the build resources directory: upstream's custom
  * Windows tool contract requires containment there. Never chmod/sign the cache.
  * @param {import('./prepared-packaging.mjs').PreparedPackaging} inputs
+ * @param {string} [tools]
  * @returns {string[]}
  */
-function toolsetArguments(inputs) {
-  const require = createRequire(path.join(source, 'apps/desktop/package.json'))
-  const config = require(path.join(app, 'electron-builder.config.cjs'))
-  const tools = path.join(app, config.directories?.buildResources || 'build', 'prepared-packaging-tools')
+function toolsetArguments(inputs, tools = defaultPreparedToolsDir()) {
   fs.mkdirSync(tools, { recursive: true })
+  if (inputs.target.startsWith('win32-') && isUnpackedOnly(inputs.formats) && !inputs.windows && !inputs.toolsets.winCodeSign) {
+    fs.rmSync(path.join(tools, 'winCodeSign'), { recursive: true, force: true })
+  }
   return Object.entries(inputs.toolsets).map(([name, directory]) => {
     const destination = path.join(tools, name)
     fs.rmSync(destination, { recursive: true, force: true })
@@ -98,9 +113,11 @@ function runSourceBuilds(args, nativeDeps, spawn) {
   if (requested.includes('--universal')) throw new Error('No prepared universal native payload; use --x64 --arm64 for separate packages')
   if (nativeDeps && requested.length > 1) throw new Error('--native-deps selects one architecture, not multiple source targets')
   const env = { ...process.env, NODE_OPTIONS: builderNodeOptions() }
+  const formats = sourceFormats(args)
   for (const flag of requested.length ? requested : [`--${process.arch}`]) {
     const arch = flag.slice(2)
     const target = `${platform}-${arch}`
+    const reuse = platform === process.platform && arch === process.arch && isUnpackedOnly(formats)
     const out = path.join(app, 'build/packager', target)
     const native = nativeDeps || path.join(app, requested.length ? `build/native-deps-${target}` : 'build/native-deps')
     const commands = []
@@ -110,7 +127,7 @@ function runSourceBuilds(args, nativeDeps, spawn) {
     }
     commands.push([path.join(import.meta.dirname, 'prepare-packaging-tools.mjs'),
       '--source', source, '--out', out, '--target', target, '--cache', path.join(source, '.cache/desktop-inputs/packager'),
-      ...sourceFormats(args).flatMap(format => ['--format', format])])
+      ...formats.flatMap(format => ['--format', format]), ...(reuse ? ['--reuse'] : [])])
     commands.push([path.join(import.meta.dirname, 'run-electron-builder.mjs'),
       '--prepared', path.join(out, 'prepared.json'), '--native-deps', native,
       ...args.filter(arg => !architectures.includes(arg)), flag])
@@ -130,8 +147,8 @@ function selectedPlatform(args) {
   return platforms[0] || process.platform
 }
 
-/** @param {string[]} args @param {{ spawn?: typeof spawnSync }} [options] @returns {number} */
-export function runElectronBuilder(args, { spawn = spawnSync } = {}) {
+/** @param {string[]} args @param {{ spawn?: typeof spawnSync, preparedToolsDir?: string, envDir?: string }} [options] @returns {number} */
+export function runElectronBuilder(args, { spawn = spawnSync, preparedToolsDir, envDir } = {}) {
   const validateOnly = args.includes('--validate-only')
   args = args.filter(arg => arg !== '--validate-only')
   const manifest = takeOption(args, '--prepared')
@@ -142,6 +159,14 @@ export function runElectronBuilder(args, { spawn = spawnSync } = {}) {
   const arch = args.find(arg => architectures.includes(arg))?.slice(2) || process.arch
   const inputs = readPackagingInputs(manifest, source, `${platform}-${arch}`)
   validatePreparedBuilderArgs(args, inputs)
+  if (platform === 'win32' && (!inputs.windows || !inputs.toolsets.winCodeSign || !inputs.windows.dotnetRoot || !inputs.windows.dlib)) {
+    const signingEnv = resolveBuilderEnv(source, process.env, envDir)
+    if (requiresWindowsSigningTools(inputs.formats, 'win32', signingEnv)) {
+      const missing = !inputs.windows || !inputs.toolsets.winCodeSign || !inputs.windows.dotnetRoot
+        || (azureSigningRequested(signingEnv) && !inputs.windows.dlib)
+      if (missing) throw preparationRequired('Missing Windows tool selection')
+    }
+  }
   if (!nativeDeps) throw preparationRequired('--native-deps is required with --prepared')
   readNativeInputs({ source, nativeDeps, platform, arch })
   if (validateOnly) return 0
@@ -149,7 +174,8 @@ export function runElectronBuilder(args, { spawn = spawnSync } = {}) {
   pinnedPackageRoot(source, 'app-builder-lib')
   const require = createRequire(path.join(builder, 'package.json'))
   const bin = require(path.join(builder, 'package.json')).bin['electron-builder']
-  const preloads = []
+  // --import reads a bare Windows path's drive letter as a URL scheme.
+  const preloads = ['--import', pathToFileURL(path.join(import.meta.dirname, 'patch-electron-builder-copy.mjs')).href]
   if (process.platform === 'darwin') {
     preloads.push('--import', path.join(import.meta.dirname, 'patch-electron-builder-mac-binary.mjs'))
     preloads.push('--require', path.join(import.meta.dirname, 'dmgbuild-diagnostics.cjs'))
@@ -161,7 +187,7 @@ export function runElectronBuilder(args, { spawn = spawnSync } = {}) {
   if (inputs.windows?.dotnetRoot) env.DOTNET_ROOT = inputs.windows.dotnetRoot
   const result = spawn(process.execPath, [...preloads, path.join(builder, bin), ...args,
     '--config', 'electron-builder.config.cjs', '--publish', 'never', `-c.electronDist=${inputs.electron}`,
-    ...toolsetArguments(inputs)], { cwd: app, stdio: 'inherit', env })
+    ...toolsetArguments(inputs, preparedToolsDir)], { cwd: app, stdio: 'inherit', env })
   if (result.error) throw result.error
   return result.status ?? 1
 }

@@ -286,7 +286,7 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
                 else self._thread_metadata_for_source(event.source, self._reply_anchor_for_event(event))
             )
             chat_id = event.source.chat_id
-            await report_refused_attachments(adapter, chat_id, dropped, _thread_meta)
+            await report_refused_attachments(adapter, chat_id, dropped, _thread_meta, self._media_delivery_scope_for_source(event.source))  # ty: ignore[missing-attribute]  # GatewayRunner mixin
             # Images go out as one batch (e.g. Signal's multi-attachment RPC) unless [[as_document]].
             def _is_photo(media_path: str, is_voice: bool) -> bool:
                 ext = Path(media_path).suffix.lower()

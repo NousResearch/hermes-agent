@@ -1006,7 +1006,7 @@ def _translate_docker_container_media_path(
 
 def validate_media_delivery_path(
     path: str, session_key: str = "", *, terminal_task_id: str | None = None, card_workspace: str = "",
-) -> Optional[str]:
+    reasons: Optional[list[str]] = None) -> Optional[str]:
     """Safe absolute file path for native media delivery, else None. Default: any existing
     regular file outside the credential / system denylist (symmetric with inbound); with a sandboxed
     terminal, only one under those roots or in a shared folder (``host_only_attachment``). Strict
@@ -1038,7 +1038,7 @@ def validate_media_delivery_path(
     if media_policy.in_allowed_root(resolved):
         return str(resolved)
     if _path_under_denied_prefix(resolved) or media_policy.host_only_attachment(
-            resolved, session_key, terminal_task_id, card_workspace):
+            resolved, session_key, terminal_task_id, card_workspace, reasons):
         return None
     # Non-strict (default): anything not denylisted (/etc, /proc, ~/.ssh, Hermes-root secrets).
     if not media_policy.media_delivery_strict():
@@ -1053,15 +1053,15 @@ def _validated_delivery_path(raw_path, session_key: str, label: str,
     host cannot see is retried against the active remote sandbox (ssh/modal/...; #466). When
     ``dropped`` is a list, a rejected path is appended as ``{"path", "reason"}`` so the caller can
     report the drop instead of booking a delivery that never happened (#115908)."""
-    raw = str(raw_path)
-    safe_path = validate_media_delivery_path(raw, session_key=session_key, card_workspace=card_workspace)
+    raw, reasons = str(raw_path), []
+    safe_path = validate_media_delivery_path(raw, session_key=session_key, card_workspace=card_workspace, reasons=reasons)
     if not safe_path:
         from gateway.media_fetch import fetch_remote_media
         safe_path = fetch_remote_media(raw)
     if not safe_path:
         # Say WHY: a path that does not exist on the host is the common case (a model hallucinated or
         # a sandbox path failed to translate) and is not a security rejection.
-        reason = "not found on this host" if not _existing_regular_file(raw) else media_policy.refusal_reason(raw, card_workspace)
+        reason = "not found on this host" if not _existing_regular_file(raw) else (reasons or ["denied by the delivery policy"])[0]
         logger.warning("Skipping %s (%s): %s", label, reason, _log_safe_path(raw))
         if dropped is not None:
             dropped.append({"path": raw, "reason": reason})
@@ -4139,10 +4139,10 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             event, media_files, local_files,
             force_document_attachments=extracted.force_document_attachments,
             human_delay=human_delay, metadata=metadata, record_delivery=record_delivery)
-        await media_policy.report_refused_attachments(live, event.source.chat_id, extracted.dropped, metadata)
+        await media_policy.report_refused_attachments(live, event.source.chat_id, extracted.dropped, metadata, self._media_delivery_scope(event.source))
         if extracted.staging_failed:
             await live._notify_media_delivery_failure(event.source.chat_id, "", metadata=metadata)
-        elif not (anything_sent or images or local_files or media_files) and extracted.pre_extract.strip():
+        elif not (anything_sent or images or local_files or media_files or media_policy.only_refused(extracted.dropped)) and extracted.pre_extract.strip():
             logger.error("[%s] response_delivery_dropped: non-empty response "
                          "(%d chars) produced no delivered message or attachment "
                          "for %s (empty after extract, recovery yielded nothing).", self.name,
@@ -4194,7 +4194,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         if local_files:
             logger.info("[%s] extract_local_files found %d file(s) in response", self.name, len(local_files))
         # Recover text only when extraction left no attachments (#29346).
-        if not (text_content or images or local_files or media_files):
+        if not (text_content or images or local_files or media_files or media_policy.only_refused(dropped)):
             _recovered = _strip_media_directives(response).strip()
             if _recovered:
                 logger.warning("[%s] response_delivery_recovered: extract pipeline "

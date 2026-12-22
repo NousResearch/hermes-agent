@@ -15,7 +15,7 @@ from __future__ import annotations
 import logging
 import os
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Dict, Optional
@@ -144,33 +144,38 @@ def in_allowed_root(resolved: Path) -> bool:
 
 
 def host_only_attachment(resolved: Path, session_key: str = "", terminal_task_id: Optional[str] = None,
-                         card_workspace: str = "") -> bool:
+                         card_workspace: str = "", reasons: Optional[list[str]] = None) -> bool:
     """True when the terminal works on another filesystem and *resolved* is in no folder shared with the
-    agent: it cannot have made or read that file, so its reply may not attach it either."""
+    agent: it cannot have made or read that file, so its reply may not attach it either. *reasons* then
+    gets ``OUTSIDE_SANDBOX``."""
     from gateway.platforms.base import _path_is_within
     from gateway.platforms.docker_media_paths import sandbox_host_roots
     if _host_named.get() or (roots := sandbox_host_roots(session_key, terminal_task_id, card_workspace)) is None:
         return False
-    return not any(_path_is_within(resolved, root) for root in roots)
+    host_only = not any(_path_is_within(resolved, root) for root in roots)
+    if host_only and reasons is not None:
+        reasons.append(OUTSIDE_SANDBOX)
+    return host_only
 
 
-def refusal_reason(raw: str, card_workspace: str = "") -> str:
-    """Why *raw*, an existing host file, was not attached."""
-    from gateway.platforms.base import _path_under_denied_prefix, _resolve_path
-    resolved = _resolve_path(Path(raw), strict=True, expand=True)
-    sandboxed = (resolved is not None and not _path_under_denied_prefix(resolved)
-                 and host_only_attachment(resolved, card_workspace=card_workspace))
-    return OUTSIDE_SANDBOX if sandboxed else "denied by the delivery policy"
+def only_refused(dropped: list[dict]) -> bool:
+    """Every dropped file gets the ``report_refused_attachments`` warning, and there is at least one."""
+    return bool(dropped) and all(d["reason"] == OUTSIDE_SANDBOX for d in dropped)
 
 
-async def report_refused_attachments(adapter: Any, chat_id: str, dropped: list[dict], metadata: Any = None) -> None:
-    """Tell the chat which *dropped* files the sandbox rule refused and which setting allows their folder."""
+async def report_refused_attachments(adapter: Any, chat_id: str, dropped: list[dict], metadata: Any = None,
+                                     scope: Optional[AbstractContextManager[Any]] = None) -> None:
+    """Tell the chat which *dropped* files the sandbox rule refused and which setting allows their folder.
+    *scope* is the profile whose language and warning setting apply; the send stays outside it."""
     refused = dict.fromkeys(os.path.basename(d["path"]) for d in dropped if d["reason"] == OUTSIDE_SANDBOX)
     if not refused:
         return
     try:
-        await adapter.emit_warning(chat_id, t("gateway.notify.attachment_outside_sandbox", file_names=", ".join(refused)),
-                                   metadata=metadata)
+        with scope or nullcontext():
+            notice = adapter.warning_text(t("gateway.notify.attachment_outside_sandbox", file_names=", ".join(refused)),
+                                          chat_id=chat_id, metadata=metadata)
+        if notice:
+            await adapter.send(chat_id, notice, metadata=metadata)
     except Exception:  # health: allow BLE001 -- any transport error; the reply itself was delivered
         logger.warning("Could not report %d refused attachment(s)", len(refused), exc_info=True)
 

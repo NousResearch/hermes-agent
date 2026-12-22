@@ -491,3 +491,41 @@ async def test_file_comes_from_the_remote_machine_of_the_chat_that_named_it(host
                         {f"session:{_SESSION_KEY}": Remote("this chat's"), "default": Remote("another chat's")})
     replied = await deliver(f"MEDIA:{host.document}", _SESSION_KEY)
     assert (replied.uploaded, replied.sent) == (["this chat's copy"], [])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tag", ["", "MEDIA:"])
+async def test_reply_of_only_a_refused_file_sends_only_the_warning(host, monkeypatch, caplog, tag):
+    monkeypatch.setenv("TERMINAL_ENV", "docker")
+    replied = await _reply(f"{tag}{host.document}")
+    _assert_refused(replied)
+    assert str(host.document) not in replied.sent[0]
+    assert "response_delivery" not in caplog.text
+    # Any other dropped path is still shown as text.
+    assert (await _reply(f"{host.home}/.ssh/key.txt")).sent == [f"{host.home}/.ssh/key.txt"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.platforms("posix")
+async def test_no_setting_is_suggested_for_a_file_no_setting_allows(host, monkeypatch):
+    monkeypatch.setenv("TERMINAL_ENV", "docker")
+    (host.home / "project" / ".env").write_text("x")
+    (link := host.home / "project" / "link.txt").symlink_to(host.home / "project" / ".env")
+    replied = await _reply(f"MEDIA:{link}")
+    assert (replied.uploaded, replied.sent) == ([], [])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("deliver", [_reply, _streamed_reply])
+async def test_warning_follows_the_profile_serving_the_chat(host, monkeypatch, deliver):
+    monkeypatch.setenv("TERMINAL_ENV", "local")
+    work = host.home / ".hermes" / "profiles" / "work"
+    work.mkdir(parents=True)
+    docker_profile = {"terminal": {"backend": "docker"}}
+    (work / "config.yaml").write_text(json.dumps({**docker_profile, "display": {"language": "de"}}))
+    refused = await deliver(f"MEDIA:{host.document}", runner=_runner(work))
+    _assert_refused(refused)
+    assert "Nicht angehängt" in refused.sent[0]
+    (work / "config.yaml").write_text(json.dumps({**docker_profile, "display": {"suppress_warning_notifications": True}}))
+    muted = await deliver(f"MEDIA:{host.document}", runner=_runner(work))
+    assert (muted.uploaded, muted.sent) == ([], [])

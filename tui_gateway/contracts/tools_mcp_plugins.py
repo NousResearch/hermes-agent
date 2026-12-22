@@ -813,7 +813,8 @@ class PluginActivation(Result):
     model-provider plugin's updated tree failed to import (the previous version keeps serving).
     ``dashboard_api_failed``: plugins whose updated dashboard API did not load (the previous one keeps serving).
     ``dashboard_api_kept_modules`` (``{plugin: [modules]}``): modules a plugin imports from outside its dashboard directory; they stay as
-    loaded until a restart. ``dashboard_api_pending``: the gateway was still reloading the API when it answered."""
+    loaded until a restart. ``dashboard_api_removed``: plugins whose update removed their dashboard API; its
+    routes no longer serve. ``dashboard_api_pending``: the gateway was still reloading the API when it answered."""
 
     name: str
     key: str
@@ -825,6 +826,7 @@ class PluginActivation(Result):
     load_error: str | None = None
     dashboard_api_failed: list[str] = Field(default_factory=list)
     dashboard_api_kept_modules: dict[str, list[str]] = Field(default_factory=dict)
+    dashboard_api_removed: list[str] = Field(default_factory=list)
     dashboard_api_pending: bool = False
 
 

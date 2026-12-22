@@ -42,11 +42,14 @@ _MODULE_PREFIX = "hermes_dashboard_plugin_"
 _mounted_revisions: dict[str, str] = {}
 # plugin name -> source digest of the whole plugin when it was last mounted or swept.
 _plugin_revisions: dict[str, str] = {}
+# plugin name -> the dashboard directory its API was last mounted from.
+_mounted_dirs: dict[str, Path] = {}
 
 
 def note_api_mounted(name: str, dashboard_dir: Any) -> None:
     """Record the code revision plugin ``name``'s API was just mounted from."""
     _mounted_revisions[name] = source_digest(dashboard_dir)
+    _mounted_dirs[name] = Path(str(dashboard_dir))
     _plugin_revisions[name] = source_digest(Path(str(dashboard_dir)).parent)
 
 
@@ -55,27 +58,32 @@ def mounted_api_revision(name: str) -> str:
     return _mounted_revisions.get(name, "")
 
 
+def _in_dashboard_dir(module: Any, base: Path) -> bool:
+    """Whether ``module`` was loaded from the plugin's own source under ``base`` (its dashboard
+    directory): its file, or every directory of a package without ``__init__.py``. Installed packages
+    and hidden directories there are not the plugin's source."""
+    try:
+        paths = [module.__file__] if getattr(module, "__file__", None) else list(getattr(module, "__path__", None) or ())
+        inside = [Path(str(p)).resolve().relative_to(base) for p in paths]
+    except (Exception, SystemExit):  # health: allow BLE001 -- outside base, or a path that no longer resolves
+        return False
+    return bool(inside) and not any(part in ("venv", "site-packages", "dist-packages") or part.startswith(".")
+                                    for rel in inside for part in rel.parts)
+
+
 def api_module_names(name: str, dashboard_dir: Any) -> list[str]:
-    """``sys.modules`` names holding plugin ``name``'s dashboard API: its own module, and every
-    ``hermes_dashboard_plugin_<name>_*`` module loaded from a file inside its dashboard directory (the
-    siblings a ``plugin_api.py`` loads by path). The file check keeps a plugin called ``<name>_x`` out."""
+    """``sys.modules`` names holding plugin ``name``'s dashboard API: its own module and every module
+    loaded from a file inside its dashboard directory, whatever its name (a sibling loaded by path or
+    imported through ``sys.path``). They are the API's and are reloaded with it; code elsewhere in the
+    plugin is not (:func:`kept_modules`)."""
     own = f"{_MODULE_PREFIX}{name}"
     try:
         base = Path(str(dashboard_dir)).resolve()
     except (OSError, RuntimeError):
         return [own] if own in sys.modules else []
-    names = []
-    for module_name, module in list(sys.modules.items()):  # snapshot: imports run concurrently
-        if module_name != own and not module_name.startswith(own + "_"):
-            continue
-        origin = getattr(module, "__file__", None)
-        try:
-            inside = bool(origin) and Path(str(origin)).resolve().is_relative_to(base)
-        except (OSError, RuntimeError, ValueError):
-            inside = False
-        if inside or module_name == own:
-            names.append(module_name)
-    return names
+    # A plugin called ``<name>_x`` has its own dashboard directory, so the file check keeps it out.
+    return [module_name for module_name, module in list(sys.modules.items())  # snapshot: imports run concurrently
+            if module_name == own or _in_dashboard_dir(module, base)]
 
 
 def plugin_modules(dashboard_dir: Any) -> dict[str, Any]:
@@ -99,9 +107,11 @@ def plugin_modules(dashboard_dir: Any) -> dict[str, Any]:
 
 
 def kept_modules(dashboard_dir: Any, before: dict[str, Any]) -> list[str]:
-    """Top-level names of the :func:`plugin_modules` that are still the objects they were ``before``."""
+    """Top-level names of the :func:`plugin_modules` outside the dashboard directory that are still the
+    objects they were ``before`` (those inside it are the API's, :func:`api_module_names`)."""
+    base = Path(str(dashboard_dir)).resolve()
     return sorted({name.partition(".")[0] for name, module in plugin_modules(dashboard_dir).items()
-                   if before.get(name) is module})
+                   if before.get(name) is module and not _in_dashboard_dir(module, base)})
 
 
 def _is_plugin_route(route: Any, name: str) -> bool:
@@ -180,6 +190,32 @@ def _remount_one(app: Any, plugin: dict, enabled_set: set, disabled_set: set) ->
     return True
 
 
+def _api_gone(name: str, plugin: Optional[dict]) -> bool:
+    """Whether a fresh discovery confirms that mounted plugin ``name`` has no dashboard API any more: its
+    manifest dropped ``api``, the file it names is gone, or its dashboard directory has no manifest.
+    A plugin that is only refused now, or whose new code fails to import, is not gone."""
+    if plugin is None:
+        recorded = _mounted_dirs.get(name)
+        return recorded is not None and not (recorded / "manifest.json").is_file()
+    return not plugin.get("_api_file") or not (Path(str(plugin["_dir"])) / plugin["_api_file"]).is_file()
+
+
+def _unmount_one(app: Any, name: str) -> None:
+    """Drop plugin ``name``'s live routes and modules; the next request answers 404. Caller holds
+    ``_plugin_api_mount_lock``."""
+    from hermes_cli.web_server_dashboard import _plugin_api_hot_mount
+    dashboard_dir = _mounted_dirs.pop(name, None)
+    routes = app.router.routes
+    routes[:] = [r for r in routes
+                 if not _is_plugin_route(r, name) or getattr(r, "endpoint", None) is _plugin_api_hot_mount]
+    app.openapi_schema = None
+    for module_name in api_module_names(name, dashboard_dir) if dashboard_dir is not None else ():
+        sys.modules.pop(module_name, None)
+    _mounted_revisions.pop(name, None)
+    _plugin_revisions.pop(name, None)
+    _log.info("Unmounted plugin API routes the update removed: /api/plugins/%s/", name)
+
+
 def _sweep_one(app: Any, plugin: dict, enabled_set: set, disabled_set: set, result: dict) -> None:
     """Remount one changed plugin's API and record the outcome in ``result``. A change outside its
     dashboard directory remounts nothing; it only reports what stayed loaded."""
@@ -200,11 +236,12 @@ def _sweep_one(app: Any, plugin: dict, enabled_set: set, disabled_set: set, resu
 def remount_updated_plugin_apis() -> dict[str, Any]:
     """Remount every mounted dashboard plugin API whose directory changed since its mount.
 
-    ``{"remounted": [names], "failed": [names]}``; ``failed`` keep serving their previous version
-    (the new code did not import or has no router). ``"kept": {name: [modules]}`` is there when a
+    ``{"remounted": [names], "failed": [names], "removed": [names]}``; ``failed`` keep serving their
+    previous version (the new code did not import or has no router); ``removed`` had their API
+    confirmed gone by the update (:func:`_api_gone`) and no longer serve. ``"kept": {name: [modules]}`` is there when a
     changed plugin has :func:`kept_modules`. A plugin the gates refuse now is left alone. Never raises. A no-op in a process
     that does not host the dashboard app. Blocking: rescans the plugin directories and imports plugin code."""
-    result: dict[str, Any] = {"remounted": [], "failed": []}
+    result: dict[str, Any] = {"remounted": [], "failed": [], "removed": []}
     if "hermes_cli.web_server" not in sys.modules or not _mounted_revisions:
         return result
     try:
@@ -213,7 +250,12 @@ def remount_updated_plugin_apis() -> dict[str, Any]:
         from hermes_cli.web_server import _get_dashboard_plugins, app
         with dashboard._launch_profile_scope(), dashboard._plugin_api_mount_lock:
             enabled_set, disabled_set = _get_enabled_set(), _get_disabled_set()
-            for plugin in _get_dashboard_plugins(force_rescan=True):
+            discovered = {p.get("name", ""): p for p in _get_dashboard_plugins(force_rescan=True)}
+            for name in [n for n in list(_mounted_revisions) if _api_gone(n, discovered.get(n))]:
+                if dashboard._plugin_api_mounted(app, name):
+                    _unmount_one(app, name)
+                    result["removed"].append(name)
+            for plugin in discovered.values():
                 name = plugin.get("name", "")
                 recorded = _mounted_revisions.get(name)
                 if (recorded is None or not plugin.get("_api_file")

@@ -850,7 +850,9 @@ def cmd_install(
     # An explicit --enable still selects the provider, repairing installs that listed it in plugins.enabled.
     activate = False
     if already_active and not (is_memory_provider and enable):
-        activate = bool(should_enable)
+        # The replaced plugin was live: the new code goes live too unless the user opted out
+        # (--no-enable, --no-deps, or a refused dependency consent).
+        activate = should_enable is not False
         console.print("[dim]Replacement installed; plugin selection was not changed.[/dim]")
     elif is_memory_provider:
         _select_memory_provider(target.name, console, select=should_enable)

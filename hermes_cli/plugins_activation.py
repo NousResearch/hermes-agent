@@ -151,8 +151,10 @@ def activate_plugin_now(name: str, *, in_process: bool = True) -> dict[str, Any]
     platform plugin from its new code. ``activation.live_now.dashboard_apis`` names the plugins whose
     dashboard API routes were remounted from updated code; ``activation.dashboard_api_failed`` those
     whose updated API did not load (the previous version keeps serving),
-    ``activation.dashboard_api_kept_modules`` the plugin modules a remount left as they were, and
-    ``activation.dashboard_api_pending`` says the gateway was still remounting when it answered.
+    ``activation.dashboard_api_kept_modules`` the plugin modules a remount left as they were,
+    ``activation.dashboard_api_removed`` the plugins whose update removed their dashboard API (its
+    routes no longer serve), and ``activation.dashboard_api_pending`` says the gateway was still
+    remounting when it answered.
     ``activation.live_now`` lists what is usable in open chats now; ``activation.deferred`` what waits
     for the next session. ``restart_required`` is True when no gateway answered (old gateway, not
     running), or when this process or the gateway cannot import the plugin's Python dependencies
@@ -205,11 +207,13 @@ def _with_dashboard_apis(activation: Optional[dict[str, Any]], name: str,
     failed = {*merged.get("dashboard_api_failed", ()), *remount.get("failed", ())}
     apis = {*live.pop("dashboard_apis", ()), *remount.get("remounted", ())} - failed
     kept = {**merged.get("dashboard_api_kept_modules", {}), **remount.get("kept", {})}
+    removed = {*merged.get("dashboard_api_removed", ()), *remount.get("removed", ())}
     if apis:
         live["dashboard_apis"] = sorted(apis)
     merged["live_now"] = live
     merged.update({key: value for key, value in (
         ("dashboard_api_failed", sorted(failed)), ("dashboard_api_kept_modules", kept),
+        ("dashboard_api_removed", sorted(removed)),
         ("dashboard_api_pending", bool(remount.get("pending")))) if value})
     return merged
 
@@ -311,10 +315,10 @@ def _go_live(name: str) -> tuple[Optional[dict[str, Any]], bool]:
 def remount_dashboard_apis() -> dict[str, Any]:
     """In the process hosting the dashboard app: remount the ``/api/plugins/<name>/`` routes of every
     plugin whose dashboard code changed (the plugin just updated), so they serve the new version now.
-    ``{"remounted": [names], "failed": [names]}``; empty lists anywhere else. Never raises."""
+    ``{"remounted": [names], "failed": [names], "removed": [names]}``; empty lists anywhere else. Never raises."""
     import sys
     if "hermes_cli.web_server" not in sys.modules:
-        return {"remounted": [], "failed": []}
+        return {"remounted": [], "failed": [], "removed": []}
     from hermes_cli.web_server_plugin_remount import remount_updated_plugin_apis
     return remount_updated_plugin_apis()
 
@@ -448,6 +452,8 @@ def activation_hint(result: dict[str, Any]) -> str:
         parts.append("platform adapters restarted on the new version: " + ", ".join(restarted))
     if apis := live.get("dashboard_apis"):
         parts.append("dashboard API now serving the new version: " + ", ".join(apis))
+    if removed := act.get("dashboard_api_removed"):
+        parts.append("dashboard API removed by the update, its routes no longer serve: " + ", ".join(removed))
     if not parts:
         if result.get("backend_error") or failed or kept or pending:
             return "\n".join([*lines, "Gateway reloaded plugins."])

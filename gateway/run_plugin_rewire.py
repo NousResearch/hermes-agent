@@ -157,6 +157,11 @@ def reload_plugins_verb(runner: Any, loop: asyncio.AbstractEventLoop) -> Callabl
             names = sorted(manager._plugins)
             activations = activation_summaries(manager) + dependency_blocked_summaries(manager)
         _reconcile_plugin_mcp_servers(runner, requested)
+        if profile_name and "hermes_cli.web_server" in sys.modules:
+            # A secondary profile's dashboard plugins are forwarded from this profile's own discovery
+            # list: refresh it, so an update that renamed or removed an API file is served now.
+            from hermes_cli.web_server_plugin_profiles import profile_dashboard_plugins
+            profile_dashboard_plugins(requested, force_rescan=True)
         return {"reloaded": True, "home": str(requested), "plugins": names, "activations": activations,
                 "dashboard_apis": _remount_dashboard_apis(), **_settle_platforms(runner, loop, profile_name, before)}
 

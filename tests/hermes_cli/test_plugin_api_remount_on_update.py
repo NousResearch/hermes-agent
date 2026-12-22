@@ -297,6 +297,97 @@ def test_an_update_to_a_module_outside_the_dashboard_directory_asks_for_a_restar
             sys.modules.pop(name, None)
 
 
+def _gateway_verb(monkeypatch, runner=None):
+    """Route the CLI's ``reload-plugins`` call to the gateway's real verb on a private loop; returns the
+    verb and a stop function."""
+    from gateway.run_plugin_rewire import reload_plugins_verb
+    loop = asyncio.new_event_loop()
+    thread = threading.Thread(target=loop.run_forever, daemon=True)
+    thread.start()
+    verb = reload_plugins_verb(runner or SimpleNamespace(adapters={}), loop)
+    monkeypatch.setattr("gateway.control_socket.reload_gateway_plugins",
+                        lambda home, *_args, **kwargs: verb({"home": str(kwargs.get("profile_home") or home)}))
+    monkeypatch.setattr(plugins_activation, "notify_serve_backend", lambda name, home: None)
+
+    def stop():
+        loop.call_soon_threadsafe(loop.stop)
+        thread.join(timeout=10)
+        loop.close()
+    return verb, stop
+
+
+def test_install_force_without_enable_of_an_active_plugin_serves_the_new_api(backend, monkeypatch):
+    """``hermes plugins install <src> --force`` with no ``--enable``, through the real CLI dispatcher: the
+    replaced plugin was live, so its new dashboard API is. Only the clone and publication are played."""
+    from hermes_cli import plugins_cmd, plugins_cmd_install
+    from hermes_cli._parser import build_top_level_parser
+    from hermes_cli.subcommands.plugins import build_plugins_parser
+
+    client, home = backend
+
+    def place(identifier, **_kwargs):  # the published tree of the source's newest commit
+        plugin = _write_connector(home, "v2")
+        return plugin, {"name": "connector"}, "connector"
+
+    monkeypatch.setattr(plugins_cmd, "_install_plugin_core", place)
+    monkeypatch.setattr(plugins_cmd_install, "recorded_install", lambda install, **_kwargs: install())
+    monkeypatch.setattr("pm.workspace.enabled_plugin_dirs",
+                        lambda **_kwargs: [(home / "plugins" / n).resolve() for n in ("connector", "steady")])
+    parser, subparsers, _chat = build_top_level_parser()
+    build_plugins_parser(subparsers, cmd_plugins=plugins_cmd.plugins_command)
+    args = parser.parse_args(["plugins", "install", f"file://{home}/src#connector", "--force", "--yes-deps"])
+    _verb, stop = _gateway_verb(monkeypatch)
+    try:
+        args.func(args)
+    finally:
+        stop()
+
+    assert client.get("/api/plugins/connector/push/version").json() == {"version": "v2"}
+
+
+@pytest.mark.parametrize("remove", ["dashboard directory", "api entry and file"])
+def test_an_update_that_removes_the_dashboard_api_unmounts_its_routes(backend, remove):
+    """The API is confirmed gone by the update, unlike one that fails to import: its routes stop serving."""
+    client, home = backend
+    dashboard = home / "plugins" / "connector" / "dashboard"
+    if remove == "dashboard directory":
+        shutil.rmtree(dashboard)
+    else:
+        (dashboard / "plugin_api.py").unlink()
+        (dashboard / "manifest.json").write_text(json.dumps({"name": "connector", "label": "c"}))
+
+    activation = client.post(ACTIVATE, json={"name": "connector", "home": str(home)}).json()["activation"]
+
+    assert activation["dashboard_api_removed"] == ["connector"], activation
+    assert client.get("/api/plugins/connector/push/version").status_code == 404
+    assert client.get("/api/plugins/steady/count").json() == {"calls": 2}
+    hint = plugins_activation.activation_hint({"gateway_reloaded": True, "activation": activation})
+    assert "dashboard API removed by the update" in hint and "nothing of this plugin needs" not in hint, hint
+
+
+def test_a_module_inside_the_dashboard_directory_is_reloaded_with_the_api(backend):
+    """``plugin_api.py`` imports a sibling by plain name through ``sys.path``: it is the API's code."""
+    client, home = backend
+    api = ("import sys\nfrom pathlib import Path\nfrom fastapi import APIRouter\n"
+           "sys.path.insert(0, str(Path(__file__).resolve().parent))\nimport inside_helper_probe\n"
+           "router = APIRouter()\n\n\n@router.get('/v')\nasync def v():\n    return inside_helper_probe.V\n")
+    path = list(sys.path)
+    try:
+        _write_plugin(home, "inner", {"plugin_api.py": api, "inside_helper_probe.py": "V = 'v1'\n"})
+        _enable("connector", "steady", "inner")
+        assert client.get("/api/plugins/inner/v").json() == "v1"
+        _write_plugin(home, "inner", {"plugin_api.py": api, "inside_helper_probe.py": "V = 'v2'\n"})
+
+        activation = client.post(ACTIVATE, json={"name": "inner", "home": str(home)}).json()["activation"]
+
+        assert client.get("/api/plugins/inner/v").json() == "v2"
+        assert "inner" not in (activation.get("dashboard_api_kept_modules") or {}), activation
+    finally:
+        sys.path[:] = path
+        for name in [n for n in sys.modules if n.startswith(("inside_helper_probe", "hermes_dashboard_plugin_inner"))]:
+            sys.modules.pop(name, None)
+
+
 def test_no_gateway_answering_still_asks_for_a_restart(backend, monkeypatch):
     client, home = backend
     monkeypatch.setattr(plugins_activation, "reload_running_gateway", lambda: None)
@@ -428,15 +519,15 @@ def test_a_hosted_update_is_live_only_once_the_plugin_host_loaded_it(daemon, mon
     try:
         assert version() == {"version": "v1"}
         mounted = web_server_plugin_remount.mounted_api_revision("connector")
-        assert web_server_plugin_remount.remount_updated_plugin_apis() == {"remounted": [], "failed": []}
+        assert web_server_plugin_remount.remount_updated_plugin_apis() == {"remounted": [], "failed": [], "removed": []}
 
         _write_connector(daemon.launch, "v2", "\nraise RuntimeError('broken update')\n")
-        assert web_server_plugin_remount.remount_updated_plugin_apis() == {"remounted": [], "failed": ["connector"]}
+        assert web_server_plugin_remount.remount_updated_plugin_apis() == {"remounted": [], "failed": ["connector"], "removed": []}
         assert web_server_plugin_remount.mounted_api_revision("connector") == mounted
         assert version() == {"version": "v1"}
 
         _write_connector(daemon.launch, "v3")
-        assert web_server_plugin_remount.remount_updated_plugin_apis() == {"remounted": ["connector"], "failed": []}
+        assert web_server_plugin_remount.remount_updated_plugin_apis() == {"remounted": ["connector"], "failed": [], "removed": []}
         assert web_server_plugin_remount.mounted_api_revision("connector") != mounted
         assert version() == {"version": "v3"}
         assert "hermes_dashboard_plugin_connector" not in sys.modules  # never imported in this process
@@ -475,6 +566,29 @@ def test_a_secondary_profiles_updated_copy_is_served_by_its_next_request(daemon,
         assert version().json() == {"version": "v2"}
         assert "hermes_dashboard_plugin_connector" not in sys.modules
     finally:
+        _shutdown_hosts()
+
+
+@pytest.mark.platforms("posix")  # the host is a real child process
+def test_a_secondary_profiles_renamed_api_file_is_served_after_the_gateway_reload(daemon, monkeypatch):
+    """One gateway serves every profile: its ``reload-plugins`` verb for profile beta refreshes beta's
+    dashboard plugin list, so an update that renamed the API file is served without a Rescan."""
+    monkeypatch.setattr(PluginHost, "asgi_request", _REAL_ASGI_REQUEST)
+    _write_connector(daemon.beta, "v1")
+    consent_gate._plugins(daemon.beta, enabled=["connector"])
+    consent_gate._plugins(daemon.launch)
+    version = lambda: daemon.client.get(_VERSION, headers=daemon.beta_ticket())
+    runner = SimpleNamespace(adapters={}, _served_profile_homes={"beta": daemon.beta}, _primary_profile_name="default")
+    verb, stop = _gateway_verb(monkeypatch, runner)
+    try:
+        assert version().json() == {"version": "v1"}
+        dashboard = _write_connector(daemon.beta, "v3") / "dashboard"
+        (dashboard / "plugin_api.py").rename(dashboard / "new_api.py")
+        (dashboard / "manifest.json").write_text(json.dumps({"name": "connector", "api": "new_api.py"}))
+        assert verb({"home": str(daemon.beta)})["reloaded"] is True
+        assert version().json() == {"version": "v3"}
+    finally:
+        stop()
         _shutdown_hosts()
 
 

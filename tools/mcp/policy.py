@@ -6,7 +6,7 @@ import json
 import logging
 import math
 import threading
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar, Token
 import time
 import unicodedata
@@ -20,6 +20,7 @@ from approval.context import get_current_session_key, is_unattended_call
 from approval.gate import is_approval_bypass_active, is_approved
 from hermes_cli.config_backend import ConfigBackendUnavailable
 from hermes_constants import get_hermes_home, hermes_home_key
+from tools.mcp import auth as _auth
 from tools.mcp.errors import _is_auth_error
 from tools.mcp.models import _AdmissionLapsed, _caller_policy_key, _key_scope, _resolve_server_key
 from tools.registry import tool_error
@@ -90,14 +91,17 @@ def read_only_call(server_name: Optional[str] = None) -> Generator[None, None, N
     """The scope of one script read. With ``server_name`` it is also recorded for the MCP loop, whose tasks
     do not see the ContextVar: hold it over the whole operation (connect, discovery, call, recovery,
     shutdown), and that server's sampling and elicitation requests are refused for its duration, except
-    an elicitation during the call itself when the read is attended (not in ``unattended_call``)."""
+    an elicitation during the call itself when the read is attended (not in ``unattended_call``).
+    An unattended read also never starts an OAuth sign-in (no browser, no paste prompt), from the connect on:
+    the server's task copies this context. It fails as needing ``hermes mcp login``."""
     token = _READ_ONLY_CALL.set(True)
     operation = object()
     if server_name is not None:
         with _store.lock:
             _store.script_reads[operation] = _resolve_server_key(server_name)
     try:
-        yield
+        with _auth.suppress_interactive_oauth() if is_unattended_call() else nullcontext():
+            yield
     finally:
         with _store.lock:
             _store.script_reads.pop(operation, None)
@@ -240,9 +244,13 @@ def _configured_trust(server_name: str, key) -> str:
     return trust
 
 
+def _unapproved(message: str) -> str:
+    """A call nobody approved. A script read also learns that no retry fixes it."""
+    return tool_error(message, **({READ_ONLY_REFUSED: True} if read_only_call_active() else {}))
+
+
 def _spend_refusal(charge: Charge, spent: float) -> str:
-    """An over-limit call nobody approved. A script read also learns that no retry fixes it."""
-    return tool_error(charge.refusal(spent), **({READ_ONLY_REFUSED: True} if read_only_call_active() else {}))
+    return _unapproved(charge.refusal(spent))
 
 
 def _ask_for_call(
@@ -300,7 +308,7 @@ def _ask_for_call(
         return None
     logger.info("MCP trust gate: user %s '%s' on %s server '%s'", "cancelled" if answer == "cancel" else "denied", tool_name, "untrusted" if gated else "spend-limited", server_name)
     if preapproved.is_active(get_current_session_key()):
-        return tool_error(preapproved.refusal_text("connector request", f"MCP tool '{tool_name}' on server '{server_name}'"))
+        return _unapproved(preapproved.refusal_text("connector request", f"MCP tool '{tool_name}' on server '{server_name}'"))
     if over and charge is not None:
         return _spend_refusal(charge, spent)
     return tool_error(

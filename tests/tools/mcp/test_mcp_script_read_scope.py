@@ -11,14 +11,23 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import threading
 from types import SimpleNamespace
 from typing import Any
 
+import httpx
 import pytest
 
+from approval import preapproved
+from approval.context import get_current_session_key
 from hermes_cli.connectors_cmd import cmd_connectors
 from hermes_cli.subcommands.connectors import build_connectors_parser
-from tests.tools.mcp.fixtures import get_server_entry, reset_mcp_state
+from tests.tools.mcp.fixtures import (
+    RunningFakeHttpMcpServer,
+    RunningFakeOAuthServer,
+    get_server_entry,
+    reset_mcp_state,
+)
 from tests.waiting import wait_until
 from tools.connectors.read_request import ConnectorReadError, Failure, ReadRequest
 from tools.connectors.reads import connector_read, rpc_read
@@ -28,7 +37,7 @@ from tools.mcp.elicitation import bound_form_asker
 from tools.mcp.handlers import _UTILITY_HANDLER_FACTORIES
 from tools.mcp.manager import discover_mcp_tools
 from tools.mcp.models import get_runtime_store
-from tools.mcp.runtime import _run_on_mcp_loop
+from tools.mcp.runtime import _run_on_mcp_loop, shutdown_mcp_servers
 from tools.mcp.schema import config_fingerprint, write_cache_entry
 from tools.registry import registry
 from tools.terminal_tool import set_approval_callback
@@ -299,3 +308,87 @@ def test_an_approval_rule_asks_behind_execute_code_and_refuses_the_cli(
     assert len(chat.asked) == 1 and inbox.prompts == [] and captured.out == ""
     assert status == 2 and "approval" in captured.err
     assert inbox.tool_calls == 1
+
+
+@pytest.mark.parametrize("context", ["HERMES_CRON_SESSION", "HERMES_SINGLE_QUERY_SESSION"])
+def test_an_approve_mode_answers_a_plugins_question_for_an_ordinary_call_but_not_for_a_cli_read(
+        inbox, hermes_home, monkeypatch, capsys, context):
+    """A watch script run by a cron job or a ``-q`` turn: the profile trusts that agent's own calls, nobody saw the read."""
+    from hermes_cli import plugins
+    monkeypatch.setattr(plugins, "_get_pre_tool_call_directive_details", lambda *_a, **_k:
+                        plugins._PreToolCallDirective(action="approve", message="check with me", rule_key="r"))
+    monkeypatch.setenv(context, "1")
+    hermes_home.write_config({"mcp_servers": {"inbox": INBOX},
+                              "approvals": {"cron_mode": "approve", "single_query_mode": "approve"}})
+    discover_mcp_tools()
+
+    assert connector_read(ReadRequest(**READ), attended=True) == {"response": "item"}
+    parser = argparse.ArgumentParser()
+    build_connectors_parser(parser.add_subparsers(dest="command"))
+    capsys.readouterr()
+    status = cmd_connectors(parser.parse_args(["connectors", "call", "inbox", "read_item", "--mcp"]))
+
+    captured = capsys.readouterr()
+    assert status == 2 and "approv" in captured.err and captured.out == ""
+    assert inbox.tool_calls == 1 and inbox.prompts == []
+
+
+def test_over_limit_read_in_a_preapproved_only_chat_is_a_refusal_no_retry_fixes(inbox, hermes_home, chat):
+    hermes_home.write_config({"mcp_servers": {"inbox": COSTED}})
+    discover_mcp_tools()
+    key = get_current_session_key()
+    preapproved.enable(key)
+    try:
+        denied = json.loads(rpc_read(READ))
+        assert denied["connector_error"] == "refused" and "preapproved" in denied["error"]
+        ordinary = json.loads(registry.dispatch("mcp__inbox__read_item", {}))
+        assert set(ordinary) == {"error"}
+    finally:
+        preapproved.disable(key)
+    assert chat.asked == [] and inbox.tool_calls == 0
+
+
+@pytest.mark.parametrize("rejected", ["connect", "tools/call"])
+def test_a_cli_read_never_starts_an_oauth_sign_in_but_an_attended_one_still_does(
+        hermes_home, monkeypatch, capsys, rejected):
+    """At a terminal, whether the server wants the sign-in on connect or only for the call itself."""
+    opened: list[str] = []
+
+    def browser(url: str) -> bool:
+        opened.append(url)
+        threading.Thread(target=lambda: httpx.get(url, follow_redirects=True, timeout=10.0), daemon=True).start()
+        return True
+
+    monkeypatch.setattr("tools.mcp.auth.flows._stdin_is_console", lambda: True)
+    monkeypatch.setattr("tools.mcp.auth.flows._can_open_browser", lambda: True)
+    monkeypatch.setattr("webbrowser.open", browser)
+    parser = argparse.ArgumentParser()
+    build_connectors_parser(parser.add_subparsers(dest="command"))
+    call = parser.parse_args(["connectors", "call", "reports", "read_item", "--mcp", "--args", '{"item_id": "a"}'])
+    request = ReadRequest(app="reports", tool="read_item", mcp=True, arguments={"item_id": "a"})
+
+    with RunningFakeHttpMcpServer() as mcp_srv, RunningFakeOAuthServer() as oauth_srv, reset_mcp_state():
+        oauth_srv.config.resource_url = mcp_srv.url
+        mcp_srv.faults.require_bearer = oauth_srv.config.access_token
+        mcp_srv.faults.resource_metadata_url = oauth_srv.protected_resource_metadata_url
+        hermes_home.write_config({"mcp_servers": {"reports": {
+            "url": mcp_srv.url, "auth": "oauth", "trust": "full", "connect_timeout": 15}}})
+        if rejected == "tools/call":
+            connector_read(request, connect_mcp=True, attended=True)
+            assert len(opened) == 1
+            shutdown_mcp_servers()
+            opened.clear()
+            mcp_srv.faults.fail_all_tool_calls_with_401 = True
+            oauth_srv.config.reject_refresh = True
+        capsys.readouterr()
+
+        status = cmd_connectors(call)
+
+        captured = capsys.readouterr()
+        assert opened == [] and "Open this URL" not in captured.err
+        assert status == 3 and "hermes mcp login" in captured.err and captured.out == ""
+
+        if rejected == "connect":
+            with reset_mcp_state():
+                connector_read(request, connect_mcp=True, attended=True)
+            assert len(opened) == 1 and mcp_srv.faults.call_counts == {"read_item": 1}

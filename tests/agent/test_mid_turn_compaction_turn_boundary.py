@@ -28,6 +28,7 @@ def test_post_tool_compression_reanchors_the_active_user_boundary(monkeypatch):
         _safe_print=lambda *_args: None,
         _compress_context=lambda *_args, **_kwargs: (compressed, "system"),
         _persist_user_message_idx=4,
+        _current_turn_message_uid=None,
     )
     monkeypatch.setattr(
         "agent.turn_preflight.conversation_history_after_compression",
@@ -80,8 +81,8 @@ def test_pre_api_compression_mid_turn_keeps_this_turns_tool_pair_on_the_wire():
         "parameters": {"type": "object", "properties": {"query": {"type": "string"}}},
     }}
     with (
-        patch("model_tools.get_tool_definitions", return_value=[tool_def]),
-        patch("model_tools.check_toolset_requirements", return_value={}),
+        patch("tools.schemas.get_tool_definitions", return_value=[tool_def]),
+        patch("tools.schemas.check_toolset_requirements", return_value={}),
         patch("agent.process_bootstrap.OpenAI"),
         patch("agent.model_metadata.get_model_context_length", return_value=256_000),
         patch("agent.context_compressor.get_model_context_length", return_value=256_000),

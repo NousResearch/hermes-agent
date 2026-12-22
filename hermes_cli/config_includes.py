@@ -13,20 +13,47 @@ from __future__ import annotations
 import copy
 import logging
 import os
+import re
 from pathlib import Path
 from typing import Any, Optional
 
+from hermes_cli.config_env_refs import _env_ref_lookup
+from hermes_cli.config_model_section import _normalize_root_model_keys
+from hermes_constants import get_hermes_home
 from utils import fast_safe_load, file_signature
 
 logger = logging.getLogger(__name__)
 
 CONFIG_INCLUDE_KEYS = ("include", "includes")
-# config path -> include signatures recorded by load_config(); see config_includes_unchanged().
-INCLUDE_SIGNATURES: dict[str, tuple[tuple[Any, ...], ...]] = {}
+_PATH_REF = re.compile(r"\${([^}]+)}|\$(\w+)" + (r"|%([^%]+)%" if os.name == "nt" else ""))
+IncludeSignatures = tuple[tuple[Any, ...], ...]
 
 
 class ConfigIncludeError(ValueError):
     """An include could not be read; a partial policy is not a safe fallback."""
+
+
+class IncludedConfig(dict):
+    """Keep the dependencies of this particular read, not the latest read of the same path."""
+
+    def __init__(self, data: dict[str, Any], signatures: IncludeSignatures):
+        super().__init__(data)
+        self.signatures = signatures
+
+    def copy(self) -> IncludedConfig:
+        return IncludedConfig(self, self.signatures)
+
+
+def _expand_path_ref(match: re.Match) -> str:
+    # Expand once: a scoped miss (or a dollar sign in the result) must never be
+    # handed to os.path.expandvars, which reads the launch profile's environment.
+    from hermes_cli.config import _env_ref_var_name
+
+    name = _env_ref_var_name(next(part for part in match.groups() if part is not None))
+    if name == "HERMES_HOME":
+        return str(get_hermes_home())
+    value = _env_ref_lookup(name) if name else None
+    return match[0] if value is None else value
 
 
 def without_include_keys(config: dict[str, Any]) -> dict[str, Any]:
@@ -46,7 +73,7 @@ def resolve_include_path(config_path: Path, raw: Any) -> Optional[Path]:
     if not isinstance(raw, str) or not raw.strip():
         logger.warning("Ignoring non-string config include entry in %s", config_path)
         return None
-    path = Path(os.path.expandvars(os.path.expanduser(raw.strip())))
+    path = Path(_PATH_REF.sub(_expand_path_ref, os.path.expanduser(raw.strip())))
     if not path.is_absolute():
         path = config_path.parent / path
     return path.resolve()
@@ -68,8 +95,10 @@ def read_config_yaml(path: Path) -> dict[str, Any]:
 
 def merge_config_includes(
     config_path: Path, config: dict[str, Any], *, seen: Optional[set[Path]] = None,
-) -> tuple[dict[str, Any], tuple[tuple[Any, ...], ...]]:
+) -> tuple[dict[str, Any], IncludeSignatures]:
     """Merge relative includes in order, with the declaring file taking precedence."""
+    if not any(key in config for key in CONFIG_INCLUDE_KEYS):
+        return config, ()
     from hermes_cli.config import _deep_merge
 
     seen = set(seen or ()) | {config_path.resolve()}
@@ -101,20 +130,15 @@ def merge_config_includes(
             raise ConfigIncludeError(f"Invalid config include {include_path}") from e
         include_merged, include_sig = merge_config_includes(include_path, include_config, seen=seen)
         signatures.extend(include_sig)
-        merged = _deep_merge(merged, include_merged)
-    return _deep_merge(merged, without_include_keys(config)), tuple(signatures)
+        # Resolve aliases within a layer: a lower layer's model.default must
+        # not win over the declaring file's model.name.
+        merged = _deep_merge(merged, _normalize_root_model_keys(include_merged))
+    own = _normalize_root_model_keys(without_include_keys(config))
+    return _deep_merge(merged, own), tuple(signatures)
 
 
-def merge_and_record(config_path: Path, path_key: str, config: dict[str, Any]) -> dict[str, Any]:
-    """``merge_config_includes`` for load_config(), keeping the signatures its cache re-checks."""
-    merged, INCLUDE_SIGNATURES[path_key] = merge_config_includes(config_path, config)
-    return merged
-
-
-def config_includes_unchanged(path_key: str, signatures=None) -> bool:
+def config_includes_unchanged(signatures: IncludeSignatures) -> bool:
     """Stat dependencies without reparsing YAML; each reader owns its snapshot."""
-    if signatures is None:
-        signatures = INCLUDE_SIGNATURES.get(path_key, ())
     for parent, raw, previous_path, *previous_signature in signatures:
         try:
             path = resolve_include_path(Path(parent), raw)
@@ -142,7 +166,6 @@ def recover_last_good(config_path: Path, path_key: str, error: ConfigIncludeErro
     """
     from hermes_cli import config as _config
 
-    _config._LOAD_CONFIG_CACHE.pop(path_key, None)
     lkg = _config._LAST_EXPANDED_CONFIG_BY_PATH.get(path_key)
     if lkg is None:
         raise error
@@ -150,11 +173,86 @@ def recover_last_good(config_path: Path, path_key: str, error: ConfigIncludeErro
     return _config.FailedConfigRead(_config._expand_env_vars(copy.deepcopy(lkg)), error=error)
 
 
-def includes_for_save(config_path: Path, raw: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
-    """The include declarations of the file on disk and the values they currently contribute."""
+def check_include_snapshot(source: dict[str, Any], current: Optional[IncludeSignatures] = None) -> None:
+    """Check before locking, then verify the actual stripping baseline under the writer lock."""
+    if not isinstance(source, IncludedConfig):
+        return
+    if (current is not None and current != source.signatures) or not config_includes_unchanged(source.signatures):
+        raise ConfigIncludeError("Config include changed since load; reload before saving")
+
+
+def includes_for_save(
+    config_path: Path, raw: dict[str, Any], source: dict[str, Any],
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Recover the raw directives and the canonical, unexpanded values they contribute."""
+    from hermes_cli.config import _canonicalize_config
+
     declarations = {key: raw[key] for key in CONFIG_INCLUDE_KEYS if key in raw}
-    included, _ = merge_config_includes(config_path, declarations)
-    return declarations, included
+    included, signatures = merge_config_includes(config_path, declarations)
+    check_include_snapshot(source, signatures)
+    return declarations, _canonicalize_config(included) if included else included
+
+
+def _fallback_templates(chain: list, raw: dict, loaded: dict) -> tuple[list, list]:
+    """Align both template baselines to the edited chain, including promoted legacy entries."""
+    from hermes_cli.config import _expand_env_vars
+    from hermes_cli.fallback_config import _entry_identity, _iter_fallback_entries
+
+    # Match the runtime's first-wins route identity, not a list index or just
+    # provider/model: two endpoints can have different credential templates.
+    routes, positions = {}, {}
+    for key in ("fallback_providers", "fallback_model"):
+        templates, previous = raw.get(key), loaded.get(key)
+        templates = templates if isinstance(templates, list) else [templates]
+        previous = previous if isinstance(previous, list) else [previous]
+        for index, template in enumerate(templates):
+            if not isinstance(template, dict):
+                continue
+            entry = previous[index] if index < len(previous) else None
+            if not isinstance(entry, dict):
+                entry = _expand_env_vars(template)
+            # Compare with what the CLI saw (it strips trailing URL slashes).
+            for normalized in _iter_fallback_entries(key, entry):
+                routes.setdefault(_entry_identity(normalized), (template, normalized))
+                if key == "fallback_providers":
+                    positions[index] = template, normalized
+    # An in-place model change has a new identity. Keep the normal positional
+    # comparison for such edits; only unchanged fields regain a reference.
+    pairs = [routes.get(_entry_identity(item), positions.get(i, (None, None))) for i, item in enumerate(chain)]
+    return [template for template, _ in pairs], [old for _, old in pairs]
+
+
+def preserve_templates(current: dict, raw: dict, included: dict, loaded: Optional[dict]) -> dict:
+    from hermes_cli.config import _deep_merge, _preserve_env_ref_templates
+
+    if included:
+        raw = _deep_merge(included, raw)
+        chain = current.get("fallback_providers")
+        if isinstance(chain, list) and chain and all(isinstance(item, dict) for item in chain):
+            templates, previous = _fallback_templates(chain, raw, loaded or {})
+            # The route identity already aligned the entries. Do not rematch
+            # the list by name: names themselves can be environment references.
+            restored = _preserve_env_ref_templates(
+                {key: value for key, value in current.items() if key != "fallback_providers"}, raw, loaded)
+            restored["fallback_providers"] = [
+                _preserve_env_ref_templates(item, template, old)
+                for item, template, old in zip(chain, templates, previous)
+            ]
+            return restored
+    return _preserve_env_ref_templates(current, raw, loaded)
+
+
+def saved_snapshot(config_path: Path, saved: dict, included: dict) -> dict:
+    """Rebuild the complete recovery view from the same layers used for the write."""
+    from hermes_cli import config
+    from hermes_cli.config_store import _merge_user_layer
+
+    # A partial writer only knows the root. Never promote that sparse mapping
+    # to last-known-good, or a broken include would silently drop policy.
+    user = config._deep_merge(included, without_include_keys(saved))
+    merged, _, _ = _merge_user_layer(config_path, copy.deepcopy(config.DEFAULT_CONFIG), user)
+    expanded = config._expand_env_vars(config._canonicalize_config(merged))
+    return config._merge_managed_overlay(expanded)[0]
 
 
 def strip_included_config_values(
@@ -188,13 +286,17 @@ def strip_included_config_values(
 
 def strip_for_save(
     normalized: dict[str, Any], included: dict[str, Any], declarations: dict[str, Any],
-    preserve_keys: set[tuple[str, ...]],
+    preserve_keys: set[tuple[str, ...]], *, strip_defaults: bool,
 ) -> dict[str, Any]:
     """What save_config writes: included values only where overridden, plus the declarations."""
-    if included:
-        from hermes_cli.config import _canonicalize_config
+    from hermes_cli.config import DEFAULT_CONFIG, _deep_merge, _strip_default_values
 
-        normalized = strip_included_config_values(
-            normalized, _canonicalize_config(included), preserve_keys=preserve_keys)
+    if included:
+        normalized = strip_included_config_values(normalized, included, preserve_keys=preserve_keys)
+    if strip_defaults:
+        # A schema default (e.g. an empty fallback chain) can be a real override:
+        # compare against what a reload would inherit if the key were omitted.
+        defaults = _deep_merge(DEFAULT_CONFIG, included) if included else DEFAULT_CONFIG
+        normalized = _strip_default_values(normalized, defaults, preserve_keys=preserve_keys)
     normalized.update(copy.deepcopy(declarations))
     return normalized

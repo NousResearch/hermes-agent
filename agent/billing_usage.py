@@ -1,4 +1,4 @@
-"""Shared dollar-denominated usage model for the ``/usage`` and ``/subscription`` bars.
+"""Shared dollar-denominated usage model for the ``/usage`` and ``/billing upgrade`` bars.
 
 Terminal surfaces show **dollars**, never "credits"; the plan allowance and top-up
 dollars stay distinctly visible as two SEPARATE bars (a three-segment bar is
@@ -99,7 +99,7 @@ class UsageBar:
 
 @dataclass(frozen=True)
 class UsageModel:
-    """Dollar usage model shared by /usage and /subscription. ``status``: ``free`` (no plan / no
+    """Dollar usage model shared by /usage and /billing upgrade. ``status``: ``free`` (no plan / no
     paid access), ``low`` (spendable < $5, ALERT), ``healthy`` (>= $5), ``depleted`` (paid access lost)."""
 
     available: bool

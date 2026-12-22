@@ -20,14 +20,18 @@ Such a login's cookies also hold the sign-in provider's access and refresh token
 (``Authorization: Bearer``, a socket's ``?token=``, ``/auth/native/refresh``) they would skip the
 binding, and a list of tokens to refuse cannot catch them: a provider may accept many spellings of one
 token (the bundled password provider decodes base64 leniently, so the quoted cookie value verifies too).
-So on the gateway's Webapp behind the gate a provider token works on its own only when this listener
-gave it to a native app's sign-in (RFC 8252: ``/auth/native/token``, then ``/auth/native/refresh``). The
+So on the gateway's Webapp behind the gate a provider token works on its own only where no browser login
+on it can hold the token. First, when this listener gave it to a native app's sign-in (RFC 8252: ``/auth/native/token``, then ``/auth/native/refresh``). The
 listener keeps a digest of each such token until it expires, in ``RECORD_PATH`` under the gateway home
 (``app.state.webapp_home``), so native apps stay signed in across a restart and a sign-out. A browser
 login's tokens therefore work only as that login's cookies and end with it. The deployment session
 token (``HERMES_DASHBOARD_SESSION_TOKEN``) also works as a bearer or ``?token=`` while the
 session-token provider is registered (:func:`access_token_works_alone`): no browser login holds it,
-and it has no refresh.
+and it has no refresh. So does an access token a registered provider says its IdP issued straight to a
+native app, never through a browser login (``DashboardAuthProvider.issued_to_native_app``; the Nous
+Portal's token exchange for Hermes Desktop and the mobile apps), as long as that same provider verifies
+it (``dashboard_auth.middleware.verify_bearer``): no browser login on this listener holds it either, and
+the refresh route still refuses it.
 """
 from __future__ import annotations
 
@@ -35,12 +39,13 @@ import hashlib
 import hmac
 import json
 import logging
+import secrets
 import threading
 import time
 from pathlib import Path
-from typing import Optional
+from typing import NamedTuple, Optional
 
-from fastapi import Request
+from fastapi import HTTPException, Request
 from fastapi.responses import Response
 
 from hermes_cli import browser_credential
@@ -54,10 +59,16 @@ RECORD_PATH = Path("webapp") / "native-sign-in-tokens.json"
 #: the bundled providers issue (the password provider's 30 days) and how long a browser keeps one.
 REFRESH_TOKEN_LIFETIME = 30 * 24 * 60 * 60
 
+
+class _Record(NamedTuple):
+    expires: int
+    login: str | None = None  # Pre-upgrade logins stay unlinked through renewal.
+
+
 _records_lock = threading.Lock()
-#: Per gateway home: token digest -> expiry in Unix seconds. Read from the home's file once per
+#: Per gateway home: digest -> record. Read once per
 #: process; this process is its only writer.
-_records: dict[Optional[Path], dict[str, int]] = {}
+_records: dict[Optional[Path], dict[str, _Record]] = {}
 
 
 def binding(token: str) -> str:
@@ -120,15 +131,43 @@ def token_works_alone(request: Request, token: str) -> bool:
     if not applies(request):
         return True
     with _records_lock:
-        expires = _loaded(_home(request)).get(_digest(token))
-    return expires is not None and expires > time.time()
+        records = _loaded(_home(request))
+        record = records.get(_digest(token))
+        if not record or record.expires <= time.time():
+            return False
+        if record.login:
+            request.state.webapp_sign_in = record.login
+        return True
+
+
+def is_current(binding: str) -> bool:
+    if not binding.startswith("native:"):
+        return browser_credential.is_current(binding)
+    with _records_lock:
+        return any(r.login == binding for records in _records.values() for r in records.values())
+
+
+def revoke_native(request: Request, login: str, token: str, access_token: str) -> tuple[str | None, bool]:
+    home = _home(request)
+    with _records_lock:
+        records = _loaded(home)
+        # Access can outlast refresh; either may identify the same login.
+        for candidate in (token, access_token):
+            record = records.get(_digest(candidate))
+            if record and login and record.login == login:
+                for key in [k for k, r in records.items() if r.login == record.login]:
+                    del records[key]
+                return record.login, home is None or _write(home / RECORD_PATH, records)
+        return None, False
 
 
 def access_token_works_alone(request: Request, token: str) -> bool:
     """Whether *token* may be used on its own as an access token (a bearer header, a socket's
-    ``?token=``): as :func:`token_works_alone` (looked up at call time, so a patch of it applies), or
-    when it is the deployment session token the registered session-token provider holds. The refresh
-    route keeps :func:`token_works_alone`: the deployment session token has no refresh."""
+    ``?token=``) by any provider that verifies it: as :func:`token_works_alone` (looked up at call
+    time, so a patch of it applies), or when it is the deployment session token the registered
+    session-token provider holds. The refresh route keeps :func:`token_works_alone`: the deployment
+    session token has no refresh. A Portal machine pass is admitted by its own provider only
+    (``dashboard_auth.middleware.verify_bearer``)."""
     return token_works_alone(request, token) or _is_deployment_token(token)
 
 
@@ -141,7 +180,7 @@ def _is_deployment_token(token: str) -> bool:
     return callable(matches) and bool(matches(token))
 
 
-def gave_native_app(request: Request, session) -> None:
+def gave_native_app(request: Request, session, renewal: str = "") -> str | None:
     """Record that this listener just gave *session*'s tokens to a native app's sign-in, so they work
     on their own on the gateway's Webapp behind the gate (:func:`token_works_alone`)."""
     if not applies(request):
@@ -152,13 +191,19 @@ def gave_native_app(request: Request, session) -> None:
     home = _home(request)
     with _records_lock:
         records = _loaded(home)
-        for token, expires in given:
-            if token:
-                records[_digest(token)] = expires
-        for key in [key for key, expires in records.items() if expires <= now]:
+        previous = records.get(_digest(renewal)) if renewal else None
+        if renewal and not previous:  # Signed out during provider I/O.
+            raise HTTPException(401, "Native sign-in has ended")
+        login = previous.login if previous else "native:" + secrets.token_hex(16)
+        pairs = {_digest(token): _Record(expires, login) for token, expires in given if token}
+        if any(key in records and records[key].login != login for key in pairs):
+            raise HTTPException(409, "Provider returned a token already in use")
+        records.update(pairs)
+        for key in [key for key, record in records.items() if record.expires <= now]:
             del records[key]
         if home is not None:
             _write(home / RECORD_PATH, records)
+        return login
 
 
 def _digest(token: str) -> str:
@@ -184,7 +229,7 @@ def _gateway(request: Request) -> str:
     return "" if home is None else hashlib.sha256(str(home.absolute()).encode()).hexdigest()[:16]
 
 
-def _loaded(home: Optional[Path]) -> dict[str, int]:
+def _loaded(home: Optional[Path]) -> dict[str, _Record]:
     """*home*'s record, read from its file on first use (call with ``_records_lock`` held). Without a
     home it lives in memory only."""
     if home in _records:
@@ -197,20 +242,28 @@ def _loaded(home: Optional[Path]) -> dict[str, int]:
             pass
         except (OSError, ValueError) as exc:  # native apps sign in again
             _log.warning("Could not read the Webapp's record of native sign-ins: %s", exc)
-    records = ({key: value for key, value in stored.items() if isinstance(value, int)}
-               if isinstance(stored, dict) else {})
+    records: dict[str, _Record] = {}
+    if isinstance(stored, dict):
+        for key, value in stored.items():
+            match value:
+                case int(expires):
+                    records[key] = _Record(expires)
+                case [int(expires), login] if login is None or isinstance(login, str) and login.startswith("native:"):
+                    records[key] = _Record(expires, login)
     _records[home] = records
     return records
 
 
-def _write(path: Path, records: dict[str, int]) -> None:
+def _write(path: Path, records: dict[str, _Record]) -> bool:
     from utils import atomic_write_text
 
     try:
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         atomic_write_text(path, json.dumps(records, separators=(",", ":")) + "\n", mode=0o600)
+        return True
     except OSError as exc:  # this process still accepts them; after a restart native apps sign in again
         _log.warning("Could not save the Webapp's record of native sign-ins: %s", exc)
+        return False
 
 
 def _reset_for_tests() -> None:

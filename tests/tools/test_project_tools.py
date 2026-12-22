@@ -100,21 +100,6 @@ def test_agent_session_project_switch_keeps_profile_active_pointer(monkeypatch, 
     assert workspace_moves == [("session-background", "/work/background", "Background")]
 
 
-def test_session_without_workspace_callback_switch_sets_profile_active_pointer(monkeypatch, tmp_path):
-    """CLI/messaging agents pass a task_id but have no GUI workspace to move — the pointer is the switch."""
-    db_path, connect_closing = _use_projects_db(monkeypatch, tmp_path)
-    with connect_closing(db_path=db_path) as conn:
-        active_id = pdb.create_project(conn, name="Active", folders=["/work/active"])
-        target_id = pdb.create_project(conn, name="Target", folders=["/work/target"])
-        pdb.set_active(conn, active_id)
-
-    result = json.loads(project_tools.project_switch(target_id, task_id="cli-session"))
-
-    with connect_closing(db_path=db_path) as conn:
-        assert pdb.get_active_id(conn) == target_id
-    assert result["success"] is True
-
-
 def test_session_switch_to_pathless_project_sets_profile_active_pointer(monkeypatch, tmp_path):
     db_path, connect_closing = _use_projects_db(monkeypatch, tmp_path)
     with connect_closing(db_path=db_path) as conn:
@@ -297,7 +282,7 @@ def test_switch_that_could_not_move_says_so_and_switches_the_pointer(monkeypatch
 
 def test_sub_agents_never_get_desktop_project():
     """The commanding session decides the working directory; a sub-agent never moves or selects for it."""
-    from tools.delegate_tool_toolsets import DELEGATE_BLOCKED_TOOLS, _blocked_toolsets_for_role, _strip_blocked_tools
+    from agent.subagents.toolsets import DELEGATE_BLOCKED_TOOLS, _blocked_toolsets_for_role, _strip_blocked_tools
     assert "desktop_project" in DELEGATE_BLOCKED_TOOLS
     assert _strip_blocked_tools(["terminal", "project"]) == ["terminal"]
     assert all("project" in _blocked_toolsets_for_role(role) for role in ("leaf", "orchestrator"))

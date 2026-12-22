@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 import pytest
 
-from hermes_cli import goals
+from hermes_cli.goals import manager as goals
 from hermes_cli.cli_loops_mixin import CLILoopsMixin
 
 
@@ -39,6 +39,10 @@ def test_idle_hook_queues_the_continuation_when_a_timed_barrier_has_elapsed(herm
         assert cli._pending_input.empty()            # still parked
         mgr.state.waiting_until = time.time() - 1
         mgr._save()
+        with patch.object(goals, "count_active_delegations", return_value=1):
+            cli._last_goal_barrier_check = 0.0
+            cli._maybe_resume_parked_goal()
+            assert cli._pending_input.empty()  # the timer elapsed, but the child still owes a result
         cli._last_goal_barrier_check = 0.0
         cli._maybe_resume_parked_goal()
     assert not cli._pending_input.empty()            # continuation queued

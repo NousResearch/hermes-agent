@@ -1,13 +1,12 @@
 import os
 from unittest.mock import patch
 
-from hermes_cli import config, config_includes
+from hermes_cli import config
 
 
 def _clear_caches():
     config._LOAD_CONFIG_CACHE.clear()
     config._RAW_CONFIG_CACHE.clear()
-    config_includes.INCLUDE_SIGNATURES.clear()
 
 
 def test_multiple_include_forms_merge_in_declaration_order(tmp_path):

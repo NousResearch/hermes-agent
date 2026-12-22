@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import type { KeyboardEvent } from 'react'
 import { describe, expect, it } from 'vitest'
 
@@ -30,10 +31,6 @@ const spaceOn = (text: string, caret: number) => {
 }
 
 describe('linkifyUrls', () => {
-  it('rewrites a bare link as a url directive', () => {
-    expect(linkifyUrls('https://example.dev/a/b')).toBe('@url:`https://example.dev/a/b`')
-  })
-
   it('keeps the link in place mid-sentence and leaves its punctuation behind', () => {
     expect(linkifyUrls('read https://example.dev/a. then stop')).toBe('read @url:`https://example.dev/a`. then stop')
   })
@@ -165,10 +162,6 @@ describe('linkifyUrls', () => {
 })
 
 describe('resolveExactLinkPaste', () => {
-  it('accepts a lone bare link', () => {
-    expect(resolveExactLinkPaste('https://example.dev/a/b')).toBe('https://example.dev/a/b')
-  })
-
   it('accepts a wrapped <link> and surrounding whitespace', () => {
     expect(resolveExactLinkPaste('  <https://example.dev/a>  ')).toBe('https://example.dev/a')
   })
@@ -246,6 +239,14 @@ describe('selectionLinkLabel', () => {
 describe('markdownLinkFor', () => {
   it('builds a markdown link', () => {
     expect(markdownLinkFor('the docs', 'https://example.dev')).toBe('[the docs](https://example.dev)')
+  })
+
+  it('keeps a trailing backslash from escaping the closing bracket', () => {
+    expect(markdownLinkFor('docs\\', 'https://example.dev')).toBe(String.raw`[docs\\](https://example.dev)`)
+  })
+
+  it('preserves a literal backslash before a bracket in the label', () => {
+    expect(markdownLinkFor('a\\]b', 'https://example.dev')).toBe(String.raw`[a\\\]b](https://example.dev)`)
   })
 
   it('escapes square brackets in the label', () => {

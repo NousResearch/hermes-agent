@@ -8,13 +8,17 @@ import sqlite3
 import time
 from typing import Any, Optional
 from persistence.sqlite._state.common import _BOUNDARY_END_REASONS, _ended_by_compression, is_automatic_end_reason
-from persistence.sqlite._schema_ddl import _RESET_CHILD_SQL, _sql_json_extract
+from persistence.sqlite._schema_ddl import _RESET_CHILD_SQL, _non_continuation_child_sql, _sql_json_extract
+from persistence.sqlite.conversation._store.compaction_display import carried_text
 from persistence.sqlite.conversation._store.core import _session_row_dict
-from persistence.sqlite.conversation._store.messages import _carry_parent_timestamps, _clone_message_rows, _execute_transcript_write, _insert_message_rows, _is_explicit_fork_child_row, _tail_rows_after_watermark
+from persistence.sqlite.conversation._store.messages_sql import _min_timestamp, _stamp_compaction_summary_timestamps
+from persistence.sqlite.conversation._store.uid_carry import _carry_parent_timestamps
+from persistence.sqlite.conversation._store.messages import _clone_message_rows, _execute_transcript_write, _insert_message_rows, _is_explicit_fork_child_row, _tail_rows_after_watermark
 from persistence.sqlite.conversation._store.sql_common import (
-    _COMPRESSION_LOCK_ROW_SQL as _LOCK_ROW_SQL, _ENDED_ROW_SQL, _non_continuation_child_sql, _sql_session_last_active,
+    _COMPRESSION_LOCK_ROW_SQL as _LOCK_ROW_SQL, _ENDED_ROW_SQL, _PUBLISHED_CONTINUATION_SQL,
+    _SUBAGENT_CHILD_CLAUSE, _sql_session_last_active,
 )
-from persistence.sqlite._holder import StoreHolder
+from persistence.sqlite._holder import ReadHolder, StoreHolder
 
 
 logger = logging.getLogger("hermes_state")
@@ -35,6 +39,7 @@ _CHAIN_STEP_SQL = f"""
                       AND {_sql_json_extract('child.model_config', '$._delegate_from')} IS NULL
                       AND NOT ({_RESET_CHILD_SQL.format(a='child')})
                       AND COALESCE(child.source, '') != 'tool'
+                      {_SUBAGENT_CHILD_CLAUSE}
                     ORDER BY
                       CASE
                         WHEN child.end_reason = 'compression' THEN 0
@@ -46,6 +51,9 @@ _CHAIN_STEP_SQL = f"""
                       child.id DESC
                     LIMIT 1
                     """
+# A reader never migrates, so a store from before ``created_source`` lacks the column; none of its rows can
+# then be subagent-created without the ``_delegate_from`` marker the step already excludes.
+_CHAIN_STEP_SQL_WITHOUT_CREATED = _CHAIN_STEP_SQL.replace(_SUBAGENT_CHILD_CLAUSE, "")
 
 
 def _cooldown_row(exists: bool, cooldown_until, error) -> dict[str, Any]:
@@ -58,7 +66,15 @@ _CHAIN_CAP = 1000
 
 # ``_chat_adopted`` (``gateway.session_lifecycle.CHAT_ADOPTED_MARKER``): a delegate row the user resumed a
 # chat onto stays that chat's conversation past a rotation, or the route guard rejects the new tip.
-_CONVERSATION_MODEL_CONFIG_KEYS = ("onboarding_run", "prompt_refresh_epoch", "_chat_adopted")
+_CONVERSATION_MODEL_CONFIG_KEYS = ("onboarding_run", "prompt_refresh_epoch", "_chat_adopted",
+                                   # The Inbox's item marker and its continued flag (cron/inbox.py):
+                                   # conversation-level provenance. Without these a continued item
+                                   # would leave the Inbox the moment its chat compressed, or re-badge
+                                   # as unread on the rotation.
+                                   "cron_inbox", "cron_inbox_continued",
+                                   # The checkouts the conversation's lanes worked in (agent/session_worktrees.py):
+                                   # without it a rotation empties the composer's branch list.
+                                   "_worktrees")
 
 
 def _walk_compression_chain(session_id: str, step) -> list[str]:
@@ -234,25 +250,12 @@ def reopen_orphaned_compression_session(holder: StoreHolder, session_id: str) ->
     """Reopen a compression parent only when no continuation was published (older
     builds could leave a closed parent after an interrupted handoff). Conservative:
     an active lease or any canonical child means another path owns the lineage."""
-    from persistence.sqlite.conversation._store.sessions import _NON_CONTINUATION_CHILD_FILTER_SQL
     if not session_id:
         return False
     def _do(conn):
         if not _ended_by_compression(conn.execute(_ENDED_ROW_SQL, (session_id,)).fetchone()):
             return False
-        # Any non-branch/non-delegate/non-reset/non-tool child is a continuation, ended or not.
-        child = conn.execute(
-            """
-                SELECT 1
-                FROM sessions
-                WHERE parent_session_id = ?
-                """
-            + _NON_CONTINUATION_CHILD_FILTER_SQL.format(alias="")
-            + """
-                LIMIT 1
-                """,
-            (session_id,) * 4,
-        ).fetchone()
+        child = conn.execute(_PUBLISHED_CONTINUATION_SQL, (session_id,)).fetchone()
         if child is not None:
             return False
         # refresh_compression_lock() lets an owner revive its own expired row, so reclaim
@@ -312,6 +315,9 @@ def _publish_child_session_row(holder: StoreHolder, conn, parent, *, parent_sess
     created_source = created_surface(parent["created_source"]) or created_surface(source)
     # The child continues the parent's tools[] pin (the compaction refresh re-pinned it just
     # before publish), or its first hop to another surface re-derives the array.
+    # Compression continuations and forks/branches carry the parent's explicit project membership;
+    # /new resets start unassigned. Forks stay in their own lineage so later filing is independent.
+    inherit_project = "_reset_from" not in (model_config or {})
     conn.execute(
         """INSERT INTO sessions (
                    id, source, created_source, model, model_config, system_prompt,
@@ -319,8 +325,8 @@ def _publish_child_session_row(holder: StoreHolder, conn, parent, *, parent_sess
                    parent_session_id, cwd, git_branch, git_repo_root,
                    profile_name, user_id, session_key, chat_id, chat_type,
                    thread_id, display_name, origin_json, pinned, started_at,
-                   archived, auto_archived
-                ) VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                   archived, auto_archived, project_id
+                ) VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         (
             child_session_id, source, created_source, model, json.dumps(model_config) if model_config else None,
             system_prompt_hash, parent["tool_names"], parent_session_id, cwd or parent["cwd"], parent["git_branch"],
@@ -333,7 +339,8 @@ def _publish_child_session_row(holder: StoreHolder, conn, parent, *, parent_sess
             # Inherit the lineage's archive state so a manually archived chat stays uniformly
             # archived (a mixed lineage let the sweep re-stamp its fresh tip as auto-archived).
             (parent["archived"] or 0) if continuation else 0,
-            (parent["auto_archived"] or 0) if continuation else 0),
+            (parent["auto_archived"] or 0) if continuation else 0,
+            parent["project_id"] if inherit_project else None),
     )
 
 
@@ -394,7 +401,8 @@ def _publish_compression_child_on_conn(
         """SELECT ended_at, end_reason, cwd, git_branch, git_repo_root,
                       user_id, session_key, chat_id, chat_type,
                       thread_id, display_name, origin_json, profile_name, tool_names,
-                      archived, auto_archived, pinned, model_config, created_source
+                      archived, auto_archived, pinned, model_config, created_source,
+                      project_id
                FROM sessions WHERE id = ?""",
         (parent_session_id,),
     ).fetchone()
@@ -420,16 +428,22 @@ def _publish_compression_child_on_conn(
     # `now`, breaking their _display_dedupe_key identity with the parent's durable originals
     # and duplicating them in the lineage display read (#59661).
     _carry_parent_timestamps(holder, conn, parent_session_id, messages)
-    total_messages, total_tool_calls = _insert_message_rows(holder, conn, child_session_id, messages)
+    # Clone the parent's concurrent tail into the child after the handoff;
+    # originals stay in the closed parent for lineage recovery.
+    tail_ids: list[int] = []
+    tail_tool_calls = 0
     if watermark is not None:
-        # Clone the parent's concurrent tail into the child after the handoff;
-        # originals stay in the closed parent for lineage recovery.
         bounded = watermark_ceiling is not None
         tail_ids, tail_tool_calls = _tail_rows_after_watermark(holder,
             conn, "SELECT id, tool_calls FROM messages "
             "WHERE session_id = ? AND active = 1 AND id > ?"
             f"{' AND id <= ?' if bounded else ''} ORDER BY id",
             [parent_session_id, int(watermark), *([int(watermark_ceiling)] if bounded else [])])
+    # The child's summary sorts with the tail it precedes, cloned tail included, not at rotation time (#156992).
+    _stamp_compaction_summary_timestamps(messages, cloned_after_ts=_min_timestamp(conn, tail_ids))
+    total_messages, total_tool_calls = _insert_message_rows(
+        holder, conn, child_session_id, messages, originals=carried_text(conn, parent_session_id, messages))
+    if watermark is not None:
         if tail_ids:
             _clone_message_rows(holder, conn, tail_ids, session_id=child_session_id)
             total_messages += len(tail_ids)
@@ -582,7 +596,7 @@ def get_compression_recovery_deadline(holder: StoreHolder, session_id: str) -> f
     return _read_session_number(holder, "compression_recovery_deadline", session_id, float, 0.0)
 
 
-def set_compression_recovery_deadline(holder: StoreHolder, session_id: str, deadline: float) -> None:
+def set_compression_recovery_deadline(holder: StoreHolder, session_id: str, deadline: Optional[float]) -> None:
     """Persist the anti-thrash recovery deadline; ``0`` / ``None`` disarms it."""
     if not session_id:
         return
@@ -677,7 +691,7 @@ def finalize_orphaned_compression_sessions(holder: StoreHolder) -> int:
     ) or 0
 
 
-def get_compression_chain(holder: StoreHolder, session_id: str) -> list[str]:
+def get_compression_chain(holder: ReadHolder, session_id: str) -> list[str]:
     """Walk the compression-continuation chain forward: root-first through the tip (``[session_id]``
     when no continuation); ``get_compression_tip`` is the last element. A continuation is a child of
     a session with ``end_reason='compression'``. The old ``child.started_at >= parent.ended_at`` test
@@ -685,13 +699,21 @@ def get_compression_chain(holder: StoreHolder, session_id: str) -> list[str]:
     written, while a stale websocket later creates a sibling that passes it). Instead exclude
     branch/delegate/tool children and prefer children that continue the chain or are still live over
     stale closed siblings such as ``ws_orphan_reap``."""
+    sql = [_CHAIN_STEP_SQL]  # an old store's first "no such column" switches the rest of the walk
+
     def step(current: str):
         with holder._read_ctx() as conn:
-            return conn.execute(_CHAIN_STEP_SQL, (current,)).fetchone()
+            try:
+                return conn.execute(sql[0], (current,)).fetchone()
+            except sqlite3.OperationalError as exc:
+                if "created_source" not in str(exc):
+                    raise
+                sql[0] = _CHAIN_STEP_SQL_WITHOUT_CREATED
+                return conn.execute(sql[0], (current,)).fetchone()
     return _walk_compression_chain(session_id, step)
 
 
-def get_compression_tip(holder: StoreHolder, session_id: str) -> Optional[str]:
+def get_compression_tip(holder: ReadHolder, session_id: str) -> Optional[str]:
     """Live tip of a compression chain (``get_compression_chain`` semantics); the input
     id when no continuation exists."""
     chain = get_compression_chain(holder, session_id)
@@ -704,7 +726,7 @@ def _compression_tip_on(holder: StoreHolder, conn, session_id: str) -> str:
     return _walk_compression_chain(session_id, lambda current: conn.execute(_CHAIN_STEP_SQL, (current,)).fetchone())[-1]
 
 
-def _is_compression_child_row(holder: StoreHolder, child: dict[str, Any]) -> bool:
+def _is_compression_child_row(holder: ReadHolder, child: dict[str, Any]) -> bool:
     from persistence.sqlite.conversation._store.sessions import get_session
     parent_id = child.get("parent_session_id")
     # A reset fork of a compression-ended parent is its own conversation, not the continuation (#114271).
@@ -714,7 +736,7 @@ def _is_compression_child_row(holder: StoreHolder, child: dict[str, Any]) -> boo
     return bool(parent and parent.get("end_reason") == "compression")
 
 
-def get_compression_lineage(holder: StoreHolder, session_id: str) -> list[str]:
+def get_compression_lineage(holder: ReadHolder, session_id: str) -> list[str]:
     """Return compression ancestors through tip in chronological order."""
     from persistence.sqlite.conversation._store.sessions import get_session
     session = get_session(holder, session_id)
@@ -748,15 +770,15 @@ def get_compression_lineage(holder: StoreHolder, session_id: str) -> list[str]:
     return lineage if session_id in lineage else [session_id]
 
 
-def get_tool_rotation_root(holder: StoreHolder, session_id: str) -> str:
+def get_tool_rotation_root(holder: ReadHolder, session_id: str) -> str:
     """Root of a ``--source tool`` run's compression chain. ``get_compression_lineage`` treats every ``tool`` row as a
     fork, but rotation copies the parent's source onto its continuation, so climb only hops where both rows are
     ``tool`` and the child is an unmarked continuation of a compression-ended parent. A ``tool`` fork of another
     source's session keeps its own id."""
     from persistence.sqlite.conversation._store.sessions import get_session
     row, seen = get_session(holder, session_id), {session_id}
-    while row and row.get("source") == "tool" and (parent_id := row.get("parent_session_id")) not in seen:
-        parent = get_session(holder, parent_id) if parent_id else None
+    while row and row.get("source") == "tool" and (parent_id := row.get("parent_session_id")) and parent_id not in seen:
+        parent = get_session(holder, parent_id)
         if not parent or parent.get("source") != "tool" or not _is_compression_child_row(holder, {**row, "source": None}):
             break
         seen.add(parent_id)

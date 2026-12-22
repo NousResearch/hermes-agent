@@ -2,7 +2,7 @@ import { atom, computed } from 'nanostores'
 
 import { setModeContext } from '@/store/interface-mode'
 
-type OnboardingSurface = 'intro' | 'onboarding'
+type OnboardingSurface = 'intro' | 'onboarding' | 'setup-guide'
 
 const EMPTY: ReadonlySet<OnboardingSurface> = new Set()
 
@@ -20,6 +20,10 @@ export const ONBOARDING_DECIDE_OFFER_MS = 15_000
 
 export function markOnboardingDecided(): void {
   $onboardingDecided.set(true)
+}
+
+export function resetOnboardingDecided(): void {
+  $onboardingDecided.set(false)
 }
 
 export function setOnboardingSurfaceActive(surface: OnboardingSurface, active: boolean): void {

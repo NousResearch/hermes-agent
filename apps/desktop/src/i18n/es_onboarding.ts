@@ -78,12 +78,14 @@ export const esOnboarding: TranslationOverrides['onboarding'] = {
   signInWith: provider => `Iniciar sesión con ${provider}`,
   openedBrowser: provider => `Abrimos ${provider} en tu navegador.`,
   authorizeThere: 'Autoriza Hermes allí.',
-  copyAuthCode: 'Copia el código de autorización y pégalo abajo.',
-  pasteAuthCode: 'Pegar código de autorización',
+  copyAuthCode: 'Si el navegador no vuelve aquí automáticamente, copia el código de autorización o la URL de callback completa de la barra de direcciones del navegador y pégala abajo.',
+  pasteAuthCode: 'Pegar código de autorización o URL de callback',
   reopenAuthPage: 'Volver a abrir página de autorización',
   waitingAuthorize: 'Esperando tu autorización...',
   externalPending: provider =>
     `${provider} inicia sesión con su propia CLI. Ejecuta este comando en una terminal y luego vuelve y elige "Ya inicié sesión":`,
+  qwenOAuthDiscontinued:
+    'El inicio de sesión OAuth de Qwen se ha discontinuado. Ejecuta este comando en una terminal, elige un proveedor de Qwen con clave de API y luego vuelve y elige "Ya inicié sesión":',
   signedIn: 'Ya inicié sesión',
   deviceCodeOpened: provider => `Abrimos ${provider} en tu navegador. Introduce este código allí:`,
   reopenVerification: 'Volver a abrir página de verificación',
@@ -95,5 +97,34 @@ export const esOnboarding: TranslationOverrides['onboarding'] = {
   price: (input, output) => `${input} entrada / ${output} salida por Mtok`,
   change: 'Cambiar',
   startChatting: 'Empezar',
-  docs: provider => `Docs de ${provider}`
+  docs: provider => `Docs de ${provider}`,
+  cliSignIn: {
+    intro: 'Tu navegador abre la página de inicio de sesión. Apruébala allí y Hermes hace el resto.',
+    runYourself: '¿Prefieres la terminal? Ejecuta el comando tú',
+    starting: 'Abriendo la página de inicio de sesión…',
+    opened:
+      'La página de inicio de sesión está abierta en tu navegador. Apruébala allí y esto termina solo. Si la página muestra un código, pégalo abajo.',
+    startButton: 'Abrir página de inicio de sesión',
+    rowSubtitle: 'Inicia sesión desde tu navegador',
+    codeLabel: 'Código de la página de inicio de sesión',
+    codePlaceholder: 'Pega el código',
+    reopen: 'Volver a abrir la página de inicio de sesión',
+    waiting: 'Esperando a que termines en el navegador…',
+    accountAddedTitle: 'Cuenta añadida',
+    signedInAgainTitle: 'Sesión iniciada',
+    accountAdded: provider =>
+      `Se añadió otra cuenta de ${provider}. Hermes pasa a la siguiente cuando una alcanza el límite de su plan.`,
+    signedInAgain: provider => `La cuenta de ${provider} volvió a iniciar sesión.`,
+    accountsTitle: 'Cuentas',
+    accountsIntro: 'Hermes usa una cuenta a la vez y pasa a la siguiente cuando alcanza el límite de su plan.',
+    addAccount: provider => `Añadir otra cuenta de ${provider}`,
+    stateActive: 'En uso',
+    stateReady: 'Lista',
+    stateSignedOut: 'Sesión cerrada',
+    stateRateLimited: time => `Límite del plan alcanzado · vuelve a las ${time}`,
+    signInAgain: 'Volver a iniciar sesión',
+    remove: label => `Quitar ${label}`,
+    removeDetail:
+      'Hermes deja de usar esta cuenta y olvida su inicio de sesión en este equipo. La cuenta en sí no cambia.'
+  }
 }

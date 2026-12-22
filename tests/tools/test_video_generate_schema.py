@@ -100,7 +100,7 @@ class TestFleetCapabilityCoverage(unittest.TestCase):
                 for key in FAL_FAMILY_KEYS:
                     self.assertIn(key, meta, f"{fam} missing {key}")
                 self.assertTrue(
-                    meta.get("text_endpoint") or meta.get("image_endpoint"),
+                    meta.get("text_endpoint") or meta.get("image_endpoint") or (meta.get("audio_input") or {}).get("endpoint"),
                     f"{fam} declares no endpoint",
                 )
                 # Audio truth model: "audio" means a generate_audio TOGGLE

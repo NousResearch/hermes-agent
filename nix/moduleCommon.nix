@@ -441,7 +441,7 @@ let
         type = types.listOf types.package;
         default = [ ];
         description = ''
-          Python packages to add to PYTHONPATH for entry-point plugin discovery.
+          Python packages to add to the sealed venv for entry-point plugin discovery.
           These are pip-packaged plugins that register via the
           hermes_agent.plugins entry-point group. Each package must be built
           with the same Python interpreter as hermes. The interpreter
@@ -479,10 +479,10 @@ let
           (`minimal`, `messaging`) or override its defaultDependencyGroups.
 
           Use this for optional extras already declared in hermes-agent's
-          pyproject.toml (e.g. "google-meet").
+          pyproject.toml (e.g. "mistral").
           Use extraPythonPackages for external packages not in pyproject.toml.
         '';
-        example = [ "google-meet" ];
+        example = [ "mistral" ];
       };
 
       # ── Service behaviour ──────────────────────────────────────────────
@@ -780,15 +780,39 @@ let
       mode="$2"
       shift 2
 
-      install -m "$mode" ${base} "$dest"
-      for file in "$@"; do
-        if [ -r "$file" ]; then
-          printf '\n' >> "$dest"
-          cat "$file" >> "$dest"
-        else
-          echo "hermes-agent: WARNING cannot read environmentFile $file" >&2
-        fi
-      done
+      render() {
+        cat ${base}
+        for file in "$@"; do
+          if [ -r "$file" ]; then
+            printf '\n'
+            cat "$file"
+          else
+            echo "hermes-agent: WARNING cannot read environmentFile $file" >&2
+          fi
+        done
+      }
+
+      # dest "-" prints .env, for a writer that runs as another user.
+      if [ "$dest" = - ]; then
+        render "$@"
+        exit 0
+      fi
+      install -m "$mode" /dev/null "$dest"
+      render "$@" >> "$dest"
+    '';
+
+  # Writes stdin to $1 with mode $2 through a sibling file and a rename, so
+  # a link at $1 is replaced and not written through.
+  mkStdinInstall =
+    pkgs:
+    pkgs.writeShellScript "hermes-install-stdin" ''
+      set -eu
+      tmp=$(mktemp "$1.XXXXXX")
+      trap 'rm -f "$tmp"' EXIT
+      cat > "$tmp"
+      chmod "$2" "$tmp"
+      mv -fT "$tmp" "$1"
+      trap - EXIT
     '';
 
   # ── State setup ─────────────────────────────────────────────────────────
@@ -798,11 +822,14 @@ let
   # owner and the file modes. Thus they are arguments, and not a second copy
   # of the script.
   #
-  #   run       the command prefix ("" on NixOS, "$DRY_RUN_CMD " on
-  #             Home Manager)
+  #   run       the command prefix (a switch to the service user on NixOS,
+  #             "$DRY_RUN_CMD " on Home Manager)
   #   owner     "user:group" that owns each file, or null for the user that
   #             runs the activation
   #   modes     the file mode for each kind of file
+  #   pipeSources  true when `run` drops to a user that may not read the
+  #             source files: root opens environmentFiles, authFile and
+  #             configFile and hands their bytes to the write that `run` makes
   mkStateScript =
     {
       pkgs,
@@ -823,6 +850,7 @@ let
       # HERMES_MANAGED variable of the service. The value tells the shell
       # which system owns the install and which rebuild command to name.
       managedSystem ? "nixos",
+      pipeSources ? false,
     }:
     let
       installFlags = lib.optionalString (owner != null) (
@@ -849,6 +877,13 @@ let
       };
 
       inst = "${run}install ${installFlags}";
+      stdinInstall = mkStdinInstall pkgs;
+      copyIn =
+        mode: src: dest:
+        if pipeSources then
+          "${run}${stdinInstall} ${dest} ${mode} < ${src}"
+        else
+          "${inst} -m ${mode} -D ${src} ${dest}";
 
       installDocuments =
         tree: root: docs:
@@ -879,7 +914,7 @@ let
       # on disk, and the module keeps all other keys.
       ${
         if cfg.configFile != null then
-          "${inst} -m ${modes.config} -D ${configFiles.effective} ${hermesHome}/config.yaml"
+          copyIn modes.config configFiles.effective "${hermesHome}/config.yaml"
         else
           ''
             ${run}${configFiles.mergeScript} ${configFiles.generated} ${hermesHome}/config.yaml
@@ -892,17 +927,33 @@ let
       ${inst} -m ${modes.managed} ${pkgs.writeText "hermes-managed" managedSystem} ${hermesHome}/.managed
 
       ${lib.optionalString (cfg.environment != { } || cfg.environmentFiles != [ ]) ''
-        ${run}${envScript} ${hermesHome}/.env ${modes.env} ${lib.escapeShellArgs cfg.environmentFiles}
+        ${
+          if pipeSources then
+            # Root reads the files, and the user of `run` writes .env. The
+            # whole file is read first (x keeps trailing newlines), so a read
+            # error keeps the old .env and fails the step.
+            ''
+              if _env=$(${envScript} - ${modes.env} ${lib.escapeShellArgs cfg.environmentFiles} && printf x); then
+                printf '%s' "''${_env%x}" | ${run}${stdinInstall} ${hermesHome}/.env ${modes.env}
+              else
+                echo "hermes-agent: ERROR cannot read environmentFiles, .env is unchanged" >&2
+                false
+              fi
+              unset _env
+            ''
+          else
+            "${run}${envScript} ${hermesHome}/.env ${modes.env} ${lib.escapeShellArgs cfg.environmentFiles}"
+        }
         ${lib.optionalString (owner != null) "${run}chown ${owner} ${hermesHome}/.env"}
       ''}
 
       ${lib.optionalString (cfg.authFile != null) (
         if cfg.authFileForceOverwrite then
-          "${inst} -m ${modes.auth} ${cfg.authFile} ${hermesHome}/auth.json"
+          copyIn modes.auth cfg.authFile "${hermesHome}/auth.json"
         else
           ''
             if [ ! -e ${hermesHome}/auth.json ]; then
-              ${inst} -m ${modes.auth} ${cfg.authFile} ${hermesHome}/auth.json
+              ${copyIn modes.auth cfg.authFile "${hermesHome}/auth.json"}
             fi
           ''
       )}

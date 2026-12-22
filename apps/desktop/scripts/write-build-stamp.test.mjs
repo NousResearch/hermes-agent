@@ -5,7 +5,6 @@ import {
   FALLBACK_BRANCH,
   FALLBACK_COMMIT,
   fromCI,
-  fromFallback,
   fromLocalGit,
   isFallbackCommit,
   resolveStamp
@@ -38,13 +37,7 @@ test('fromLocalGit reads HEAD + branch + dirty status', () => {
   assert.ok(calls.includes('git rev-parse HEAD'))
 })
 
-test('fromFallback uses the all-zero placeholder commit', () => {
-  assert.deepEqual(fromFallback(), {
-    commit: FALLBACK_COMMIT,
-    branch: FALLBACK_BRANCH,
-    dirty: false,
-    source: 'fallback'
-  })
+test('isFallbackCommit recognises the all-zero placeholder commit', () => {
   assert.equal(isFallbackCommit(FALLBACK_COMMIT), true)
   assert.equal(isFallbackCommit('a'.repeat(40)), false)
 })
@@ -126,7 +119,7 @@ test('buildStampPayload keeps schemaVersion + provenance in the staged shape', (
 })
 
 test('commit builds retain exact provenance without entering an update channel', () => {
-  for (const platform of ['win32', 'darwin']) {
+  for (const platform of ['win32', 'darwin', 'linux']) {
     const env = { HERMES_DESKTOP_VARIANT: 'bundled', HERMES_BUILD_COMMIT: baseStamp.commit }
     const payload = buildStampPayload(baseStamp, env, platform, { runtime })
     assert.equal(payload.commit, baseStamp.commit)

@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import base64
 import json
+import math
+import time
 from typing import Any, Callable, Dict, Optional
 
 
@@ -63,6 +65,8 @@ DEFAULT_NOUS_CLIENT_ID = "hermes-cli"
 WELCOME_CLAIM_FLAG = "welcome_claim"
 NOUS_INFERENCE_INVOKE_SCOPE = "inference:invoke"
 NOUS_BILLING_MANAGE_SCOPE = "billing:manage"
+# Lets a ``hermes-cli`` login open, create and start Hermes Cloud machines (``hermes_cli/cloud_agents``).
+NOUS_CLOUD_AGENTS_MANAGE_SCOPE = "cloud_agents:manage"
 DEFAULT_NOUS_SCOPE = NOUS_INFERENCE_INVOKE_SCOPE
 NOUS_DEVICE_CODE_SOURCE = "device_code"
 NOUS_AUTH_PATH_INVOKE_JWT = "invoke_jwt"
@@ -72,7 +76,12 @@ DEVICE_AUTH_POLL_INTERVAL_CAP_SECONDS = 1     # poll at most every 1s
 DEVICE_CODE_GRANT_TYPE = "urn:ietf:params:oauth:grant-type:device_code"
 _FORM_JSON_HEADERS = {"Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json"}
 DEFAULT_CODEX_BASE_URL = "https://chatgpt.com/backend-api/codex"
-DEFAULT_XAI_OAUTH_BASE_URL = "https://api.x.ai/v1"
+DEFAULT_XAI_API_BASE_URL = "https://api.x.ai/v1"
+XAI_GROK_PROXY_HOST = "cli-chat-proxy.grok.com"
+DEFAULT_XAI_GROK_CLIENT_VERSION = "1.0.67"
+# xAI serves OAuth subscription inference on cli-chat-proxy.grok.com (api.x.ai applies
+# pay-as-you-go API-team RPM limits / 0/0 to OAuth tokens). Keep `xai` API-key on api.x.ai.
+DEFAULT_XAI_OAUTH_BASE_URL = f"https://{XAI_GROK_PROXY_HOST}/v1"
 MINIMAX_OAUTH_CLIENT_ID = "78257093-7e40-4613-99e0-527b14b39113"
 MINIMAX_OAUTH_SCOPE = "group_id profile model.completion"
 MINIMAX_OAUTH_GRANT_TYPE = "urn:ietf:params:oauth:grant-type:user_code"
@@ -117,6 +126,12 @@ ACTUAL_LOCAL_NOAUTH_PLACEHOLDER = "dummy-actual-local-api-key"
 # Upstream rate-limit / usage-quota exhaustion (HTTP 429): transient, re-authenticating cannot resolve
 # it, so it must stay distinct from missing/expired-credential errors.
 CODEX_RATE_LIMITED_CODE = "codex_rate_limited"
+# The same for an Anthropic key the credential pool benched after a 429 (one model, or the whole seat).
+MODEL_RATE_LIMITED_CODE = "model_rate_limited"
+# An external-process provider's CLI is not installed, or every pooled login is signed out: the refusal's
+# sentence names the CLI's own install or sign-in step, so every surface shows it as worded (no "/login",
+# no trailing `hermes model`). Only reached when no fallback provider answered instead.
+CLI_LOGIN_REFUSAL_CODES = frozenset({"missing_external_process_cli", "pool_signed_out"})
 
 
 class AuthError(RuntimeError):
@@ -153,6 +168,14 @@ _minimax_err = _provider_error_factory("minimax-oauth")
 _openrouter_err = _provider_error_factory("openrouter")
 
 
+# Overrides the runtime reads in a provider's own resolver rather than through its registry ``base_url_env_var``.
+OAUTH_BASE_URL_ENV_VARS: dict[str, str] = {
+    "openai-codex": "HERMES_CODEX_BASE_URL",
+    "nous": "NOUS_INFERENCE_BASE_URL",
+    "qwen-oauth": "HERMES_QWEN_BASE_URL",
+}
+
+
 def _decode_jwt_claims(token: Any) -> dict[str, Any]:
     if not isinstance(token, str) or token.count(".") != 2:
         return {}
@@ -164,3 +187,13 @@ def _decode_jwt_claims(token: Any) -> dict[str, Any]:
     except Exception:
         return {}
     return claims if isinstance(claims, dict) else {}
+
+
+def jwt_expiring(token: Any, skew_seconds: int = 0) -> bool:
+    """True when *token* is a JWT whose own ``exp`` falls within *skew_seconds* of now. An opaque
+    token, or a JWT without a numeric ``exp``, carries no expiry of its own and reads False; a
+    non-finite ``exp`` reads True."""
+    exp = _decode_jwt_claims(token).get("exp")
+    if not isinstance(exp, (int, float)) or isinstance(exp, bool):
+        return False
+    return not math.isfinite(exp) or exp <= time.time() + skew_seconds

@@ -8,8 +8,9 @@ from __future__ import annotations
 import copy
 from typing import Any, Dict, List, Optional
 
-from hermes_cli.fallback_check import cmd_fallback_check
-from hermes_cli.fallback_config import get_fallback_chain
+from hermes_cli.config_includes import IncludedConfig
+from hermes_cli.fallback_check import cmd_fallback_check, print_dropped_entries
+from hermes_cli.fallback_config import describe_dropped_fallback_entries, get_fallback_chain
 
 # Normalized fallback chain (merges legacy ``fallback_model``); always a fresh copy.
 _read_chain = get_fallback_chain
@@ -25,9 +26,12 @@ def _identity(entry: dict[str, Any]):
 
 
 def _write_chain(config: dict[str, Any], chain: list[dict[str, Any]]) -> None:
-    """Persist the chain to ``fallback_providers``; drop the legacy key so there is one source of truth."""
+    """Persist one chain; omission would re-enable an included legacy route."""
     config["fallback_providers"] = chain
-    config.pop("fallback_model", None)
+    if isinstance(config, IncludedConfig) and "fallback_model" in config:
+        config["fallback_model"] = []
+    else:
+        config.pop("fallback_model", None)
 
 
 def _format_entry(entry: dict[str, Any]) -> str:
@@ -107,12 +111,18 @@ def _print_chain(heading: str, chain: list[dict[str, Any]]) -> None:
 
 
 def _load_chain(empty_message: str):
-    """Load config + chain; print ``empty_message`` block and return ``(config, None)`` when empty."""
+    """Load config + chain; print ``empty_message`` block and return ``(config, None)`` when empty.
+
+    Declared-but-unusable entries get the dropped-entry diagnostic instead of
+    ``empty_message``: 'nothing declared' and 'declared but 0 usable' are different states."""
     from hermes_cli.config import load_config
     config = load_config()
     chain = _read_chain(config)
     if not chain:
-        print(f"\n{empty_message}\n")
+        if dropped := describe_dropped_fallback_entries(config):
+            print_dropped_entries(dropped, 0)
+        else:
+            print(f"\n{empty_message}\n")
     return config, chain or None
 
 
@@ -136,6 +146,8 @@ def cmd_fallback_list(args) -> None:
     if primary := _describe_primary(config):
         print(f"  Primary:   {primary}\n")
     _print_chain("Fallback chain", chain)
+    if dropped := describe_dropped_fallback_entries(config):
+        print_dropped_entries(dropped, len(chain))
     print("  Tried in order when the primary fails (rate-limit, 5xx, connection errors).")
     print("  Docs: https://hermes-agent.nousresearch.com/docs/user-guide/features/fallback-providers\n")
 

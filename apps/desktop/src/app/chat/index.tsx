@@ -78,7 +78,7 @@ import { type DroppedFile } from './hooks/use-composer-actions'
 import { useComposerScopeMigration } from './hooks/use-composer-scope-migration'
 import { useConversationFileDrop } from './hooks/use-conversation-file-drop'
 import { shouldShowIntro } from './intro-visibility'
-import { useChatLanding, useClassicIntro, useComposerLanding, useDraftReady } from './landing'
+import { useChatLanding, useClassicIntro, useComposerLanding, useLaunchDraft } from './landing'
 import { ResumeExhaustedOverlay } from './resume-exhausted-overlay'
 import { isRouteSessionMismatch } from './route-session-state'
 import { useRuntimeMessageRepository } from './runtime-repository'
@@ -614,7 +614,7 @@ const ChatViewContent = memo(function ChatViewContent({
   // derivations.
   const messagesEmpty = useStore(view.$messagesEmpty)
   const lastVisibleIsUser = useStore(view.$lastVisibleIsUser)
-  const freshDraftReady = useDraftReady(Boolean(activeSessionId || selectedSessionId) || !messagesEmpty)
+  const { freshDraftReady, reopening } = useLaunchDraft({ activeSessionId, isPrimary, messagesEmpty, selectedSessionId })
   const sessions = useStore($sessions)
 
   // Durable composer/queue scope (lineage root) so auto-compression tip rotation
@@ -709,7 +709,7 @@ const ChatViewContent = memo(function ChatViewContent({
   })
 
   const composerEmpty = composerShowsEmpty(messagesEmpty, routedHasHistory, loadingSession)
-  const threadLoading = threadLoadingState(loadingSession, busy, awaitingResponse, lastVisibleIsUser)
+  const threadLoading = threadLoadingState(loadingSession, busy, awaitingResponse, lastVisibleIsUser, reopening)
 
   const showChatBar = useShowChatBar({ resumeExhausted: connection.blocksFullPane })
   const awaitingInput = useStore(composerScope.$awaitingInput)

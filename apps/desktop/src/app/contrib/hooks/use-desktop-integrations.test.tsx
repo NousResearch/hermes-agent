@@ -20,11 +20,13 @@ import {
   secondaryRouteOpened
 } from '@/store/gateway-kept-routes'
 import { $hubInstalledOverride } from '@/store/hub-actions'
+import { $launchRestore } from '@/store/launch-restore'
 import { requestMcpInstallFromDeepLink } from '@/store/mcp-deeplink-install'
 import { requestPluginCatalogInstallFromDeepLink } from '@/store/plugin-catalog-install'
 import { openPluginInstallRequest } from '@/store/plugin-install-request'
 import {
   $selectedStoredSessionId,
+  $sessionsLoading,
   _resetLegacyDiscardForTests,
   _resetSessionOwnerHintsForTests,
   getSessionOwnerHint,
@@ -226,6 +228,57 @@ describe('useDesktopIntegrations', () => {
       $shellChoice.set(null)
       window.history.replaceState(null, '', href)
     }
+  })
+
+  describe('what the launch shows while it reopens the last chat', () => {
+    const remembered = [session({ id: 'last', profile: 'default' })]
+
+    beforeEach(() => {
+      window.localStorage.setItem('hermes.desktop.lastSessionId.profile.default', 'last')
+      $launchRestore.set('pending')
+      $sessionsLoading.set(true)
+    })
+
+    afterEach(() => $launchRestore.set('settled'))
+
+    it('stays pending from connecting until the chat is on screen', () => {
+      const props = { profileReady: true, resumeExhaustedSessionId: null, resumeLastSession: true, routedSessionId: null }
+      const hook = render({ profileReady: false })
+      hook.rerender({ ...props, activeProfile: 'default', locationPathname: '/', sessions: [] })
+      expect($launchRestore.get()).toBe('pending')
+
+      hook.rerender({ ...props, activeProfile: 'default', locationPathname: '/', sessions: remembered })
+      expect(navigate).toHaveBeenCalledWith('/last', { replace: true })
+      expect($launchRestore.get()).toBe('pending')
+
+      hook.rerender({ ...props, activeProfile: 'default', locationPathname: '/last', sessions: remembered })
+      expect($launchRestore.get()).toBe('settled')
+    })
+
+    it('gives way to the new chat when there is nothing to reopen', async () => {
+      render({ profileReady: true, resumeLastSession: false, sessions: remembered })
+      expect($launchRestore.get()).toBe('settled')
+
+      // Every chat was deleted.
+      $launchRestore.set('pending')
+      render({ profileReady: true })
+      expect($launchRestore.get()).toBe('pending')
+      act(() => $sessionsLoading.set(false))
+      expect($launchRestore.get()).toBe('settled')
+
+      // The chat is not listed and looking it up fails.
+      $launchRestore.set('pending')
+      render({ profileReady: true, sessions: [session({ id: 'other', profile: 'default' })] })
+      expect($launchRestore.get()).toBe('pending')
+      await waitFor(() => expect($launchRestore.get()).toBe('settled'))
+      expect(navigate).not.toHaveBeenCalled()
+    })
+
+    it('is declined by the first key or pointer press, even before connecting', () => {
+      render({ profileReady: false })
+      act(() => void window.dispatchEvent(new Event('pointerdown')))
+      expect($launchRestore.get()).toBe('declined')
+    })
   })
 
   describe('profile-ready gate', () => {

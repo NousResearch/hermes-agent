@@ -51,6 +51,7 @@ class AuxiliaryTask:
 
 CliScalar = str | int | float | bool
 CliValue = CliScalar | tuple[CliScalar, ...] | None
+"""A parsed CLI value: a scalar, a tuple for a repeated option, or `None` when omitted."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -160,6 +161,7 @@ class CliUI:
         return [f"{c.label}  {c.description}" if c.description else c.label for c in choices]
 
     def choose(self, title: str, choices: Sequence[Choice], *, selected: str = "") -> str | None:
+        """Pick one choice and return its value. `None` when canceled or when there are no choices."""
         if not choices:
             return None
         index = next((i for i, c in enumerate(choices) if c.value == selected), 0)
@@ -167,6 +169,7 @@ class CliUI:
         return None if answer is None else choices[answer].value
 
     def checklist(self, title: str, choices: Sequence[Choice], *, selected: Sequence[str] = ()) -> tuple[str, ...] | None:
+        """Pick any number of choices and return their values. `None` when canceled."""
         if not choices:
             return ()
         indices = [i for i, c in enumerate(choices) if c.value in selected]
@@ -174,9 +177,11 @@ class CliUI:
         return None if answer is None else tuple(choices[i].value for i in answer)
 
     def ask(self, prompt: str, *, default: str = "", secret: bool = False) -> str | None:
+        """Prompt for text. `secret=True` hides the input."""
         return self._ask(prompt, default, secret)
 
     def confirm(self, prompt: str, *, default: bool = False) -> bool:
+        """Ask a yes or no question."""
         return self._confirm(prompt, default)
 
     def prompt_model(self, models: Sequence[str], *, current: str = "", title: str = "Select model:") -> str | None:

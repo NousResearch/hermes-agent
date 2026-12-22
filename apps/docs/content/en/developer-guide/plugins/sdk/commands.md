@@ -99,6 +99,8 @@ class CliUI: ...
 
 ### CliUI.choose [#cli-ui-choose]
 
+Pick one choice and return its value. `None` when canceled or when there are no choices.
+
 ```python
 CliUI.choose(title: str, choices: Sequence[Choice], *, selected: str = '') -> str | None
 ```
@@ -106,6 +108,8 @@ CliUI.choose(title: str, choices: Sequence[Choice], *, selected: str = '') -> st
 See [`Choice`](./services.md#choice).
 
 ### CliUI.checklist [#cli-ui-checklist]
+
+Pick any number of choices and return their values. `None` when canceled.
 
 ```python
 CliUI.checklist(title: str, choices: Sequence[Choice], *, selected: Sequence[str] = ()) -> tuple[str, ...] | None
@@ -115,11 +119,15 @@ See [`Choice`](./services.md#choice).
 
 ### CliUI.ask [#cli-ui-ask]
 
+Prompt for text. `secret=True` hides the input.
+
 ```python
 CliUI.ask(prompt: str, *, default: str = '', secret: bool = False) -> str | None
 ```
 
 ### CliUI.confirm [#cli-ui-confirm]
+
+Ask a yes or no question.
 
 ```python
 CliUI.confirm(prompt: str, *, default: bool = False) -> bool
@@ -150,6 +158,8 @@ class CommandContext:
 
 ### CommandContext.services [#command-context-services]
 
+The serving profile's services. Raises `RuntimeError` when none are bound.
+
 ```python
 CommandContext.services: Services
 ```
@@ -157,6 +167,8 @@ CommandContext.services: Services
 See [`Services`](./services.md#services).
 
 ### CommandContext.session [#command-context-session]
+
+The chat behind this call. Raises `RuntimeError` when there is none.
 
 ```python
 CommandContext.session: SessionService
@@ -178,6 +190,8 @@ CommandContext.ask_choice(title: str, choices: Sequence[Choice]) -> str | None
 See [`Choice`](./services.md#choice).
 
 ## CliValue [#cli-value]
+
+A parsed CLI value: a scalar, a tuple for a repeated option, or `None` when omitted.
 
 `from hermes_sdk.commands import CliValue`
 

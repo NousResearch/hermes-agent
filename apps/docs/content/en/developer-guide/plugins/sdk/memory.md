@@ -13,6 +13,8 @@ Part of the [Python plugin SDK reference](./index.md).
 
 ## MemoryMessage [#memory-message]
 
+One user or assistant message from the session.
+
 `from hermes_sdk.memory import MemoryMessage`
 
 ```python
@@ -20,6 +22,8 @@ MemoryMessage(role: str, text: str)
 ```
 
 ## MemoryStore [#memory-store]
+
+Read-only history of the session a memory provider is bound to.
 
 `from hermes_sdk.memory import MemoryStore`
 

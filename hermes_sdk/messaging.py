@@ -22,6 +22,8 @@ from .projection import (
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Inbound(Event):
+    """A message arriving at the gateway, before admission."""
+
     ingress_variant: Literal["messaging", "producer", "unknown"]
     source_view: Arguments
     message_id: str | int | None = None
@@ -33,6 +35,8 @@ class Inbound(Event):
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Admitted(Event):
+    """An authorized message about to start an agent turn."""
+
     session_key: SessionKey
     platform: str
     source_view: Arguments
@@ -42,6 +46,8 @@ class Admitted(Event):
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class LoopStopped(Event):
+    """A running turn that was interrupted."""
+
     session_key: SessionKey
     platform: str
     reason: str
@@ -50,6 +56,8 @@ class LoopStopped(Event):
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Approval(Event):
+    """Fields shared by approval events."""
+
     session_key: SessionKey | None = None
     surface: str
     command: str
@@ -66,11 +74,13 @@ class Approval(Event):
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ApprovalRequested(Approval):
-    pass
+    """An approval Hermes is about to request."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ApprovalReported(Approval):
+    """How an approval ended. `choice` holds the decision or a failure such as `timeout`."""
+
     choice: str
     decided_by: str | None = None
     cancelled: Json = None
@@ -87,6 +97,10 @@ class ClarifyQuestion(TypedDict):
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Wait(Event):
+    """Fields shared by human input events. `kind` is `sudo`, `clarify` or `approval`; ignore kinds you do
+    not handle.
+    """
+
     request_id: RequestId
     kind: str
     session_id: SessionId | None = None
@@ -98,16 +112,20 @@ class Wait(Event):
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class HumanWaitStarted(Wait):
-    pass
+    """A wait for a person that is about to begin."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class HumanWaitEnded(Wait):
+    """A finished wait and its `outcome`. Never carries what the person typed."""
+
     outcome: str
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Prompt(Event):
+    """Fields shared by session prompt events. `prompt_id` is the ID that answers the prompt."""
+
     session_id: SessionId
     kind: str
     prompt_id: str | int
@@ -116,16 +134,22 @@ class Prompt(Event):
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class PromptOpened(Prompt):
+    """A prompt shown to a session's viewers, with secrets redacted."""
+
     redacted_params: Arguments
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class PromptSettled(Prompt):
+    """A prompt that is no longer open, and why."""
+
     reason: str
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class RoomActivity(Event):
+    """One runtime event from a Group Chat member's turn."""
+
     room_id: RoomId
     thread_id: ThreadId
     member_id: MemberId
@@ -139,6 +163,8 @@ class RoomActivity(Event):
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Transcribing(Event):
+    """A speech-to-text request about to run."""
+
     provider: str
     model: str | None = None
     language: str | None = None
@@ -148,6 +174,8 @@ class Transcribing(Event):
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class PlatformEvent(Event):
+    """A platform event other than a message, in a normalized form."""
+
     platform: str
     event_type: str
     payload_view: Arguments
@@ -155,6 +183,8 @@ class PlatformEvent(Event):
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class CommandSeen(Event):
+    """A recognized slash command and its raw arguments."""
+
     surface: str
     command: str
     alias_used: str

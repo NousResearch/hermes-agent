@@ -14,7 +14,9 @@ from urllib.parse import urlsplit
 Json: TypeAlias = (
     bool | int | float | str | None | list["Json"] | dict[str, "Json"]
 )
+"""A JSON value in plain Python containers."""
 Arguments: TypeAlias = dict[str, Json]
+"""A JSON object, such as a tool's arguments."""
 
 
 InputJson: TypeAlias = (
@@ -27,10 +29,17 @@ InputJson: TypeAlias = (
     | tuple["InputJson", ...]
     | Mapping[str, "InputJson"]
 )
+"""A JSON value a plugin may return. Also accepts tuples and read-only mappings."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Event:
+    """Base of hook events other than `ModelOutput`.
+
+    `present` names the fields the host supplied, so an omitted field differs from a null one.
+    `empty_ids` names the ID fields that arrived as empty strings and read as `None`.
+    """
+
     # Distinguish an omitted field from an explicitly null/empty field.
     present: frozenset[str] = frozenset()
     empty_ids: frozenset[str] = frozenset()

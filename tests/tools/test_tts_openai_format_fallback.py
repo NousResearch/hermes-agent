@@ -6,7 +6,7 @@ servers (Speaches/Kokoro, …) that implement only wav/pcm reject that
 request with an HTTP 400/422 *before any bytes exist*, so the post-synthesis
 ``_repair_ogg_container`` hook (which only rescues backends that silently
 *ignore* the parameter) never runs and every voice reply fails. The fallback
-retries once as WAV and lets the existing repair step rebuild the Ogg/Opus
+walks mp3 then wav and lets the existing repair step rebuild the Ogg/Opus
 container. See issue #73470 (follow-up to #57184).
 """
 
@@ -16,6 +16,19 @@ import pytest
 
 from speech.synthesis import openai_compatible as tts_tool_openai
 from tools import tts_tool
+
+
+def _riff_wave(payload: bytes = b"pcm-bytes") -> bytes:
+    """Minimal valid RIFF/WAVE (PCM mono 24 kHz 16-bit) so sniff_container claims it."""
+    import struct
+
+    fmt = struct.pack("<HHIIHH", 1, 1, 24000, 48000, 2, 16)
+    body = (
+        b"WAVE"
+        + b"fmt " + struct.pack("<I", len(fmt)) + fmt
+        + b"data" + struct.pack("<I", len(payload)) + payload
+    )
+    return b"RIFF" + struct.pack("<I", len(body)) + body
 
 
 class _RejectResponseFormat(Exception):
@@ -40,7 +53,7 @@ class _FakeResponse:
 
 
 class _FakeSpeech:
-    """Rejects any non-WAV response_format once, then succeeds on WAV."""
+    """WAV-only backend: rejects opus and mp3, succeeds on WAV."""
 
     def __init__(self, calls: list):
         self._calls = calls
@@ -49,7 +62,7 @@ class _FakeSpeech:
         self._calls.append(kwargs)
         if kwargs.get("response_format") != "wav":
             raise _RejectResponseFormat()
-        return _FakeResponse(b"RIFFwav-bytes")
+        return _FakeResponse(_riff_wave())
 
 
 class _FakeAudio:
@@ -96,7 +109,7 @@ class TestIsResponseFormatRejection:
 # _openai_speech_create_with_format_fallback
 # --------------------------------------------------------------------------
 class TestSpeechCreateFallback:
-    def test_opus_rejection_retries_as_wav(self):
+    def test_opus_rejection_walks_chain_to_wav(self):
         calls: list = []
         client = _FakeClient(calls)
         create_kwargs = {
@@ -110,12 +123,45 @@ class TestSpeechCreateFallback:
         resp = tts_tool_openai._openai_speech_create_with_format_fallback(client, create_kwargs)
 
         assert isinstance(resp, _FakeResponse)
-        assert [c["response_format"] for c in calls] == ["opus", "wav"]
+        assert [c["response_format"] for c in calls] == ["opus", "mp3", "wav"]
         # Retry is a distinct request → a fresh idempotency key.
         assert calls[1]["extra_headers"]["x-idempotency-key"] != "original"
         # Non-format kwargs are carried through unchanged.
         assert calls[1]["voice"] == "af_heart"
         assert calls[1]["input"] == "hi"
+
+    def test_mp3_only_backend_recovered_via_chain(self):
+        calls: list = []
+
+        class _Mp3OnlySpeech:
+            def create(self, **kwargs):
+                calls.append(kwargs)
+                if kwargs.get("response_format") != "mp3":
+                    raise _RejectResponseFormat()
+                return _FakeResponse(b"ID3mp3-bytes")
+
+        client = _FakeClient(calls)
+        client.audio.speech = _Mp3OnlySpeech()
+        resp = tts_tool_openai._openai_speech_create_with_format_fallback(
+            client, {"response_format": "opus"}
+        )
+        assert [c["response_format"] for c in calls] == ["opus", "mp3"]
+
+    def test_all_chain_formats_rejected_propagates(self):
+        calls: list = []
+
+        class _RejectAllSpeech:
+            def create(self, **kwargs):
+                calls.append(kwargs)
+                raise _RejectResponseFormat()
+
+        client = _FakeClient(calls)
+        client.audio.speech = _RejectAllSpeech()
+        with pytest.raises(_RejectResponseFormat):
+            tts_tool_openai._openai_speech_create_with_format_fallback(
+                client, {"response_format": "opus"}
+            )
+        assert [c["response_format"] for c in calls] == ["opus", "mp3", "wav"]
 
     def test_native_opus_support_makes_no_extra_call(self):
         calls: list = []
@@ -215,7 +261,19 @@ def test_generate_openai_tts_recovers_from_opus_rejection(tmp_path, monkeypatch)
     )
 
     assert result == str(out)
-    # opus requested first (from the .ogg extension), then WAV after rejection.
-    assert [c["response_format"] for c in calls] == ["opus", "wav"]
-    assert out.read_bytes() == b"RIFFwav-bytes"
+    # opus requested first (from the .ogg extension), then mp3, then WAV.
+    assert [c["response_format"] for c in calls] == ["opus", "mp3", "wav"]
     assert client.closed is True
+    # The payload is a valid RIFF/WAVE, so the delivery repair step actually
+    # runs on it now: sniff_container claims the WAV and the container is
+    # rebuilt (transcode stubbed for determinism).
+    from speech.synthesis import delivery as delivery_mod
+
+    def _fake_transcode(path, **kw):
+        Path(path).write_bytes(b"OggS" + b"\x00" * 8)
+        return path
+
+    monkeypatch.setattr("gateway.platforms.base.transcode_to_ogg_opus", _fake_transcode)
+    repaired = delivery_mod._repair_ogg_container(str(out))
+    assert repaired == str(out)
+    assert out.read_bytes().startswith(b"OggS")

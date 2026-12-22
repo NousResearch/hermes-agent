@@ -1424,8 +1424,7 @@ class TestPartialToolCallWarning:
         agent._interrupt_requested = False
 
         fired_deltas: list = []
-        agent._fire_stream_delta = lambda text: fired_deltas.append(text)
-        agent._current_streamed_assistant_text = "Let me write the audit: "
+        agent.stream_delta_callback = fired_deltas.append
 
         import os as _os
         _prev = _os.environ.get("HERMES_STREAM_RETRIES")
@@ -1722,7 +1721,7 @@ class TestSilentRetryMidToolCall:
         )
         agent.api_mode = "chat_completions"
         agent._interrupt_requested = False
-        agent._current_streamed_assistant_text = "Here's my answer so far"
+        agent.stream_delta_callback = lambda _t: None
 
         import os as _os
         _prev = _os.environ.get("HERMES_STREAM_RETRIES")

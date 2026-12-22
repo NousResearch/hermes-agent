@@ -19,7 +19,7 @@ from agent.display import redact_tool_args_for_display
 from agent.reasoning_summaries import redact_reasoning_fields
 from agent.redact import redact_sensitive_text
 from agent.redact_phone_policy import redact_assistant_reply
-from agent.stream_single_writer import claim_stream_writer, stream_writer_is_current
+from agent.stream_single_writer import capture_turn_generation, claim_stream_writer, stream_writer_is_current, supersede_stream_writer
 from agent.transports.hermes_tools_mcp_server import HERMES_TOOLS_MCP_SERVER_NAME
 from agent.sdk_transform_bypass import bypass_sdk_request_transform
 from agent.stream_diag import api_timed_open, api_timing_mark, buffer_connect_exhausted_notice, note_first_output
@@ -1301,8 +1301,14 @@ def run_codex_stream(agent, api_kwargs: dict, client: Any = None, on_first_delta
     # claims the sink supersedes this token; that only silences OUR live callbacks — consumption continues,
     # because stopping here handed the gateway a "completed" response missing its tail (#69486).
     writer_token: dict[str, Any] = {"value": None, "raw_stream": None, "superseded_logged": False}
+    _wd_state = _codex_watchdog_state_var.get()
+    turn_generation = getattr(_wd_state, "turn_generation", None)
+    if turn_generation is None:
+        turn_generation = capture_turn_generation(agent)
 
     def _request_is_current() -> bool:
+        if capture_turn_generation(agent) != turn_generation:
+            return False
         return request_token is None or getattr(agent, "_active_codex_stream_request_token", None) is request_token
 
     def _writer_is_current() -> bool:
@@ -1393,7 +1399,12 @@ def run_codex_stream(agent, api_kwargs: dict, client: Any = None, on_first_delta
 
     def _codex_stream_created(_raw_stream: Any) -> None:
         # Claim the delta sink for THIS attempt; a newer attempt supersedes this token.
-        writer_token["value"] = claim_stream_writer(agent, _request_is_current)
+        token = claim_stream_writer(agent, _request_is_current)
+        writer_token["value"] = token
+        if _wd_state is not None:
+            _wd_state.writer_token = token
+            if not _request_is_current():
+                supersede_stream_writer(agent, token)
         writer_token["raw_stream"] = _raw_stream
         logger.debug("Codex stream opened (attempt=%s/%s, model=%s)",
             attempt + 1, max_stream_retries + 1, model)

@@ -57,6 +57,7 @@ class AttemptState(TypedDict):
     cancelled: set[int]
     discarded_chunks: int
     discarded_bytes: int
+    writer_tokens: dict[int, int]
 
 
 def attempt_active_locked(state: AttemptState, attempt_id: int) -> bool:
@@ -73,8 +74,16 @@ def _current_attempt(call: Any, attempt_id: int | None) -> int:
     return int(call.stream_attempt_state["current"]) if attempt_id is None else attempt_id
 
 
+def capture_turn_generation(agent: Any) -> int:
+    """Snapshot the agent's current turn-bind generation before dispatching a stream request."""
+    return int(getattr(agent, "_stream_turn_generation", 0) or 0)
+
+
 def _attempt_admitted_locked(call: Any, attempt_id: int | None) -> bool:
-    """Caller holds ``stream_attempt_lock``: the request is live and THIS attempt is still the current one."""
+    """Caller holds ``stream_attempt_lock``: the request is live, belongs to the current turn, and THIS attempt is current."""
+    expected_gen = getattr(call, "_turn_generation", None)
+    if expected_gen is not None and capture_turn_generation(call.agent) != expected_gen:
+        return False
     return not call._request_cancelled["value"] and attempt_active_locked(
         call.stream_attempt_state, _current_attempt(call, attempt_id))
 
@@ -92,7 +101,11 @@ def claim_writer_for_attempt(call: Any, attempt_id: int | None) -> int:
     if getattr(call, "stream_attempt_lock", None) is None:
         return claim_stream_writer(call.agent)
     with call.stream_attempt_lock:
-        return claim_stream_writer(call.agent, lambda: _attempt_admitted_locked(call, attempt_id))
+        token = claim_stream_writer(call.agent, lambda: _attempt_admitted_locked(call, attempt_id))
+        resolved_id = attempt_id if attempt_id is not None else int(call.stream_attempt_state["current"])
+        if token != REFUSED_WRITER_TOKEN and resolved_id > 0:
+            call.stream_attempt_state.setdefault("writer_tokens", {})[int(resolved_id)] = token
+        return token
 
 
 def attempt_still_admitted(call: Any, attempt_id: int | None) -> bool:
@@ -156,13 +169,60 @@ def skip_stale_open(call: Any, attempt_id: int | None, on_open: Any):
     return opened
 
 
+def supersede_stream_writer(agent: Any, expected_token: int | None) -> int | None:
+    """Invalidate ``expected_token`` on cancel so in-flight delivery callbacks fence immediately (best effort).
+
+    Returns the post-supersede writer token when ``expected_token`` matched (so a terminal
+    stub warning can still present if no replacement writer claims), else ``None``.
+    """
+    if expected_token and expected_token != REFUSED_WRITER_TOKEN:
+        return _fence_call(
+            agent,
+            "_supersede_stream_writer",
+            lambda r: int(r) if isinstance(r, int) else None,
+            None,
+            "supersede failed",
+            int(expected_token),
+        )
+    return None
+
+
+def scrub_active_stream_delta(agent: Any, text: str) -> str:
+    """Best-effort scrub through the active attempt's think/context scrubbers (fails closed to '')."""
+    return _fence_call(
+        agent,
+        "_scrub_active_stream_delta",
+        lambda r: r if isinstance(r, str) else "",
+        "",
+        "scrub active delta failed",
+        text,
+    )
+
+
+def deliver_owned_warning_delta(agent: Any, text: str, expected_tokens: tuple[int | None, ...]) -> bool:
+    """Best-effort owned-writer terminal warning delivery (safe on legacy/duck-typed agents)."""
+    return bool(
+        _fence_call(
+            agent,
+            "_deliver_owned_warning_delta",
+            bool,
+            False,
+            "deliver owned warning failed",
+            text,
+            expected_tokens,
+        )
+    )
+
+
 def retire_stream_writer(agent: Any) -> None:
     """Supersede every earlier stream attempt at turn bind, before the new request claims (best effort)."""
     _fence_call(agent, "_retire_stream_writer", lambda _: None, None, "retire failed; earlier attempts stay current")
 
 
 def stream_writer_is_current(agent: Any, token: int) -> bool:
-    """True when ``token`` is still the active writer; a falsy token or a fence-less agent cannot prove supersession, so True."""
+    """True when ``token`` is still the active writer; ``REFUSED_WRITER_TOKEN`` is always False; a falsy token or a fence-less agent cannot prove supersession, so True."""
+    if token == REFUSED_WRITER_TOKEN:
+        return False
     if not token:
         return True
     return _fence_call(agent, "_stream_writer_is_current", bool, True, "is_current check failed; treating as current", token)

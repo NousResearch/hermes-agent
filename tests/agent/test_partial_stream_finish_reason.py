@@ -76,7 +76,7 @@ class TestPartialStreamStubFinishReason:
         mock_create.return_value = mock_client
 
         agent = _make_agent()
-        agent._current_streamed_assistant_text = "Here's my answer so far"
+        agent.stream_delta_callback = lambda _t: None
 
         monkeypatch.setenv("HERMES_STREAM_RETRIES", "0")
         response = agent._interruptible_streaming_api_call({})

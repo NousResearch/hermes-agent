@@ -1565,6 +1565,14 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       pillUpTo: (max: string) => string
       pillGrowsTip: string
       pillVision: string
+      pillVisionTip: string
+      pillTextOnly: string
+      pillTextOnlyTip: string
+      pillTested: string
+      pillTestedTip: string
+      pillNotYetTested: string
+      pillNotYetTestedTip: string
+      notTestedByHermes: string
       deleteAction: string
       deleteConfirm: (model: string) => string
       deleted: (model: string) => string

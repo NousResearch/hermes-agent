@@ -72,6 +72,17 @@ download anything. Each row shows:
 - **Context** — the window the model starts with and the maximum it can
   grow to.
 - The download size of the build selected for your hardware.
+- **Images** — *Sees images* when the build ships with an image adapter, so
+  it reads screenshots and photos itself, or *Text only* when it doesn't. A
+  text-only model is still a good pick for text work such as summaries and
+  extraction; it just can't look at an attached screenshot on its own.
+- **Testing** — *Tested by Hermes* when this exact build was run end to end
+  on real hardware before it was listed, or *Not yet tested* for newer
+  entries that are sized for your machine but haven't had that run yet.
+
+These labels come from what the catalog actually knows about each build.
+Hermes does not yet grade models on tool calling or multi-step planning, so
+the catalog makes no claim about those.
 
 Models ship in several quality grades (quantizations). Hermes picks the
 highest-quality build that runs fully on your GPU; machines with less
@@ -130,11 +141,12 @@ models** section on the same page searches all of Hugging Face:
   your GPU.
 - Anything you download behaves exactly like a catalog model — Hermes
   reads the model file itself to pick its context window and memory
-  placement. The only difference: community models don't carry our
-  "validated" testing badge.
+  placement. The only difference: community models never get the
+  *Tested by Hermes* label.
 - Already have a `.gguf` file on disk? **Add model file** links it into
   your library without copying it (the original stays where it is), and
-  it's usable immediately.
+  it's usable immediately. Its row reads *Added by you · not tested by
+  Hermes*.
 
 ## Using your own llama-server
 

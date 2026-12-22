@@ -354,7 +354,10 @@ def test_rotated_here_n_cuts_a_live_tail_that_differs_only_in_its_stored_form(se
     seen = []
     agent.commit_memory_session = lambda rows: seen.append(copy.deepcopy(rows))
 
-    assert _compress_here(agent, live, 1).status == "compressed" and agent.session_id != "sid"
+    result = _compress_here(agent, live, 1)
+    assert result.status == "compressed" and agent.session_id != "sid"
+    if shape == "image":
+        assert sum(m.get("content") == question for m in result.after_messages) == 1
 
     child = "\x00".join(str(m["content"]) for m in conversation(session_db, agent.session_id))
     for token in ("tail 5151", "kept 5252", "late row 5353"):

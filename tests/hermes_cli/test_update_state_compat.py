@@ -545,7 +545,7 @@ def test_unlistable_profiles_are_not_an_empty_inventory(profile_env, monkeypatch
     assert "symlink loop" in rt_report.reason
 
 
-def test_strict_profile_scan_skips_dangling_entries_and_rejects_unreadable_ones(profile_env, capsys):
+def test_strict_profile_scan_skips_dangling_entries_and_rejects_unreadable_ones(profile_env, capsys, monkeypatch):
     from hermes_cli import backup
 
     root = profile_env.hermes_home / "profiles"
@@ -570,8 +570,15 @@ def test_strict_profile_scan_skips_dangling_entries_and_rejects_unreadable_ones(
     (root / "work").symlink_to(profile_env.hermes_home / "missing-work-target")
     # A dead link holds no saved state: it is named, never a reason to refuse every update.
     assert compat.check_state_compat_for_running_build().compatible is True
+    (root / "default").symlink_to(profile_env.hermes_home / "missing-default-target")
+    with monkeypatch.context() as gone:  # the link vanishes between the listing and the read
+        gone.setattr(compat.os, "readlink", lambda path: (_ for _ in ()).throw(FileNotFoundError(path)))
+        compat.warn_dangling_profiles()
+    assert capsys.readouterr().out == ""
     compat.warn_dangling_profiles()
     warned = capsys.readouterr().out
+    assert "missing-default-target" not in warned
+    (root / "default").unlink()
     assert str(root / "work") in warned and "missing-work-target" in warned and "notes" not in warned
     assert backup._sibling_profile_homes(profile_env.hermes_home) == []
 

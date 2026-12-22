@@ -126,6 +126,41 @@ def _publish_tool_snapshot(
         return new_names - current
 
 
+_TOOL_SNAPSHOT_FIELDS = (
+    "tools", "valid_tool_names", "_tool_snapshot_generation", "_tool_snapshot_selection", "_delegation_backend",
+)
+
+
+def capture_tool_snapshot(agent) -> dict:
+    """The published tool snapshot, for ``restore_tool_snapshot``."""
+    with _agent_tools_lock:
+        state = {name: vars(agent)[name] for name in _TOOL_SNAPSHOT_FIELDS if name in vars(agent)}
+        engine_names = getattr(agent, "_context_engine_tool_names", None)
+        state["engine_names"] = set(engine_names) if isinstance(engine_names, set) else None
+    return state
+
+
+def restore_tool_snapshot(agent, saved: dict, refreshed: dict) -> None:
+    """Undo a refresh whose compaction did not commit: ``saved`` was captured before it, ``refreshed`` after.
+    A snapshot another thread published since is newer than both and stays. The refresh already wrote its
+    tools to the session row, so the restored ones are pinned again."""
+    with _agent_tools_lock:
+        if (getattr(agent, "tools", None) is not refreshed.get("tools")
+                or getattr(agent, "_tool_snapshot_generation", None) != refreshed.get("_tool_snapshot_generation")):
+            return
+        for name in _TOOL_SNAPSHOT_FIELDS:
+            if name in saved:
+                setattr(agent, name, saved[name])
+            else:
+                vars(agent).pop(name, None)
+        if saved["engine_names"] is not None:
+            agent._context_engine_tool_names.clear()
+            agent._context_engine_tool_names.update(saved["engine_names"])
+    if (saved.get("tools") is not refreshed.get("tools")
+            or saved.get("_delegation_backend") != refreshed.get("_delegation_backend")):
+        persist_agent_tool_names(agent)
+
+
 def refresh_agent_mcp_tools(
     agent, *, enabled_override=None, disabled_override=None, quiet_mode: bool = True,
     content_aware: bool = False, preserve_prefix: bool = False) -> set:

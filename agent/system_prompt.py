@@ -936,6 +936,26 @@ def invalidate_system_prompt(agent: Any) -> None:
         agent._memory_store.load_from_disk()
 
 
+_PROMPT_STATE_FIELDS = (
+    "_cached_system_prompt", "_cached_system_prompt_static", "_static_rebuild_failed_for",
+    "_plugin_system_prompt_sections_snapshot", "_plugin_system_prompt_sections_previous",
+)
+
+
+def capture_prompt_state(agent: Any) -> dict[str, Any]:
+    """What ``invalidate_system_prompt`` and a rebuild replace, for ``restore_prompt_state``."""
+    return {name: vars(agent)[name] for name in _PROMPT_STATE_FIELDS if name in vars(agent)}
+
+
+def restore_prompt_state(agent: Any, state: dict[str, Any]) -> None:
+    """Put a captured prompt back, same objects; a field absent at capture is removed again."""
+    for name in _PROMPT_STATE_FIELDS:
+        if name in state:
+            setattr(agent, name, state[name])
+        else:
+            vars(agent).pop(name, None)
+
+
 def reconstruct_static_prefix(agent: Any, system_message: Optional[str] = None, *, log_label: str = "restore") -> None:
     """Reconstruct ``_cached_system_prompt_static`` for a stored prompt.
     Only the full prompt is persisted, so restore / keep-prompt compression /

@@ -25,6 +25,8 @@ import tempfile
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
+
 from tests.fixtures.storage_holder import raw_holder
 from tests.fixtures.storage_seed import seed_messages, seed_session
 
@@ -186,3 +188,73 @@ class TestInPlaceCommitFailureRollback:
 
             agent._flush_messages_to_session_db(compressed)
             assert _counts(db, sid) == (12, 4)
+
+
+_REJECT_WRITE = {
+    "handoff": "BEFORE INSERT ON messages WHEN NEW.content LIKE '%[CONTEXT COMPACTION]%'",
+    "prompt": "BEFORE UPDATE OF system_prompt_hash ON sessions",
+}
+
+
+@pytest.mark.parametrize("in_place, fault, commits", [
+    (True, None, True), (True, "handoff", False), (True, "prompt", False), (True, "after commit", True),
+    (False, None, True), (False, "handoff", False), (False, "after commit", True),
+])
+def test_prompt_and_tools_follow_the_commit(monkeypatch, tmp_path, in_place, fault, commits):
+    """The running prompt, its cached prefix and the tools must be the ones stored with the transcript: the
+    previous ones after an aborted commit, the refreshed ones once the rewrite is durable."""
+    import copy
+
+    from agent import context_compressor, conversation_compression as cc
+    from agent.agent_init_session import agent_interface
+    from agent.tool_snapshot import persist_agent_tool_names
+    from tests.fixtures.storage_read import conversation, session_row
+    from tools.memory_tool import MemoryStore
+
+    with _session_db(str(tmp_path / "state")) as db:
+        sid = "20261222_commit_state"
+        _seed(db, sid, n=0)
+        agent = _make_agent(db, sid)
+        agent.compression_in_place = in_place
+        agent._memory_store, agent._memory_enabled = MemoryStore(), True
+        # What this chat has been sending: tool text and memory older than what a refresh reads now.
+        agent.tools = copy.deepcopy(agent.tools)
+        agent.tools[0]["function"]["description"] = "text already sent"
+        persist_agent_tool_names(agent)
+        prompt = agent._cached_system_prompt = agent._build_system_prompt("sys")
+        agent_interface(agent).sessions.update_system_prompt(sid, prompt)
+        other = MemoryStore()
+        other.load_from_disk()
+        assert other.add("memory", "fact saved elsewhere")["success"]
+        fields = ("_cached_system_prompt", "_cached_system_prompt_static", "_plugin_system_prompt_sections_snapshot",
+                  "tools", "valid_tool_names", "_tool_snapshot_generation", "_tool_snapshot_selection")
+        before = {name: getattr(agent, name, None) for name in fields}
+        pin = db.sessions.get(sid).tool_pin
+        messages = [{"role": "user" if i % 2 == 0 else "assistant", "content": f"m{i} " * 50} for i in range(8)]
+        agent._flush_messages_to_session_db(messages)
+
+        if fault in _REJECT_WRITE:
+            raw_holder(db)._conn.execute(
+                f"CREATE TEMP TRIGGER reject {_REJECT_WRITE[fault]} BEGIN SELECT RAISE(ABORT, 'store failed'); END")
+        elif fault:
+            def _fail(*_a, **_k):
+                raise RuntimeError("bookkeeping failed")
+            target = (context_compressor, "stamp_db_persisted_markers") if in_place else (cc, "_carry_session_state_to_child")
+            monkeypatch.setattr(*target, _fail)
+        compressed, returned = cc.compress_context(agent, messages, approx_tokens=900_000, system_message="sys")
+        if fault in _REJECT_WRITE:
+            raw_holder(db)._conn.execute("DROP TRIGGER reject")
+
+        row = session_row(db, agent.session_id)
+        stored = [m["content"] for m in conversation(db, agent.session_id)]
+        assert any("[CONTEXT COMPACTION]" in text for text in stored) is commits
+        assert returned == agent._cached_system_prompt == row["system_prompt"]
+        assert db.sessions.get(agent.session_id).tool_pin["tools"] == agent.tools
+        assert ("fact saved elsewhere" in returned) is commits
+        assert (agent.tools[0]["function"]["description"] != "text already sent") is commits
+        if not commits:
+            assert agent.session_id == sid
+            assert [m["content"] for m in compressed] == [m["content"] for m in messages]
+            for name in fields:
+                assert getattr(agent, name, None) is before[name], name
+            assert db.sessions.get(sid).tool_pin == pin

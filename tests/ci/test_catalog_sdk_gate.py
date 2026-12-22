@@ -46,7 +46,8 @@ def submit(tmp_path, monkeypatch, capfd):
 
     monkeypatch.setattr(subprocess, "run", external)
 
-    def submit(name, subdir, source, *, repo="https://github.com/example/tools", cap="", manifest="plugin.yml"):
+    def submit(name, subdir, source, *, repo="https://github.com/example/tools", cap="", manifest="plugin.yml",
+               mode="--require-sdk-for-added"):
         def checkout(url, sha, dest):
             package = Path(dest) / subdir
             package.mkdir()
@@ -63,7 +64,7 @@ def submit(tmp_path, monkeypatch, capfd):
             with pytest.raises(gate.EntryRejected):
                 gate.validate_entry(str(entry), str(tmp_path), core_version="1.0.0", base_packages=gate._base_packages)
         else:
-            assert gate.main(["--require-sdk-for-added"]) == 1
+            assert gate.main([mode]) == 1
         return calls.copy(), capfd.readouterr().out
 
     return submit
@@ -94,3 +95,25 @@ def test_capped_new_native_pin_cannot_hide_legacy_registration_or_private_import
 def test_portable_package_with_python_helpers_needs_no_native_sdk(submit):
     (cmd,), _ = submit("portable.yaml", "two", _LEGACY, manifest="plugin.json")
     assert "--require-sdk" not in cmd and "--json" not in cmd
+
+def test_grace_period_warns_about_a_new_legacy_plugin_and_still_validates_it(submit, tmp_path, monkeypatch):
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    (cmd,), output = submit("new.yaml", "two", _LEGACY, mode="--warn-sdk-for-added")
+    assert "validate" in cmd and "--require-sdk" not in cmd
+    (warning,) = [line for line in output.splitlines() if line.startswith("::warning title=Python SDK required soon::")]
+    page = summary.read_text(encoding="utf-8")
+    for text in (warning, page):
+        assert "new.yaml" in text and "sdk-guide.md" in text and "requires_hermes" in text
+    assert "legacy register" in output and "legacy register" in page
+
+    summary.unlink()
+    (cmd,), output = submit("new.yaml", "two", _SDK, mode="--warn-sdk-for-added")
+    assert "--require-sdk" not in cmd and "::warning" not in output and not summary.exists()
+
+
+def test_warn_and_require_modes_are_mutually_exclusive(capsys):
+    with pytest.raises(SystemExit) as stopped:
+        gate.main(["--warn-sdk-for-added", "--require-sdk-for-added"])
+    assert stopped.value.code == 2
+    assert "not allowed with argument" in capsys.readouterr().err

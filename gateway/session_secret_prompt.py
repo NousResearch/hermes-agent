@@ -28,7 +28,12 @@ def _skipped(var_name, reason, message):
 def secret_prompt_scope(turn, agent):
     """Bind this turn's secret-capture callback (a ContextVar, so parallel tool workers inherit it)."""
     from gateway.run_turn_progress import local_viewer_turn
-    if not local_viewer_turn(turn):
+    from gateway.session_finite import is_finite_turn
+    # A finite turn (chat -q / -z / stream-json) ends its run and has no person to answer a
+    # prompt — the same reason the approval gate skips waiting for one. Binding the callback
+    # would leave a skill_view of a skill with a missing required env var parked for the whole
+    # SECRET_TIMEOUT_S before the tool returns its "setup needed" note anyway.
+    if not local_viewer_turn(turn) or is_finite_turn():
         yield
         return
     from tools.skills_tool import bind_turn_secret_capture

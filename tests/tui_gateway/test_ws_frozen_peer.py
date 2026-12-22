@@ -1,0 +1,189 @@
+"""A client that stops reading (a suspended ``hermes`` CLI) must not hold its gateway socket forever.
+
+Measured live: a SIGSTOPped CLI kept ``127.0.0.1:9120`` ESTABLISHED for 17 h with ~2.6 MB unsent.
+The app's 30 s send deadline fired and asked for a close, but uvicorn's ``send`` waits for the
+write buffer to drain before writing a close frame, and ``transport.close()`` waits for the same
+flush, so nothing ever ended the connection or ran ``handle_ws``'s teardown. Loopback listeners
+send no protocol ping, and the frozen process's kernel keeps ACKing, so nothing else notices.
+
+Driven through the production listener builder (real uvicorn, real ``handle_ws``) with raw
+sockets: the frozen client completes the upgrade and never reads again; the healthy one reads
+everything it is sent, then idles well past the guard and still gets its ``gateway.ping`` answered.
+"""
+
+import base64
+import json
+import logging
+import os
+import socket
+import threading
+import time
+
+import pytest
+from fastapi import FastAPI, WebSocket
+
+from hermes_cli import web_server_keepalive
+from hermes_cli.web_server_lifecycle import build_listener_server
+from tests.waiting import wait_until
+from tui_gateway import server as gateway_server
+from tui_gateway import ws as ws_mod
+from tui_gateway.ws import handle_ws
+
+STALL_ABORT_S = 2.0
+STREAM_BYTES = 8 * 1024 * 1024
+FRAME_PAYLOAD = "x" * 65536
+
+
+class _Lines(logging.Handler):
+    def __init__(self):
+        super().__init__(level=logging.INFO)
+        self.lines: list[str] = []
+
+    def emit(self, record):
+        self.lines.append(record.getMessage())
+
+
+def _upgrade(port: int) -> socket.socket:
+    client = socket.socket()
+    client.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 65536)
+    client.connect(("127.0.0.1", port))
+    key = base64.b64encode(os.urandom(16)).decode()
+    client.sendall(
+        f"GET /api/ws HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+        f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n".encode())
+    client.settimeout(10)
+    head = b""
+    while b"\r\n\r\n" not in head:
+        chunk = client.recv(1)
+        assert chunk, "the server closed the socket during the upgrade"
+        head += chunk
+    assert b" 101 " in head.split(b"\r\n", 1)[0], head
+    return client
+
+
+def _masked_text(text: str) -> bytes:
+    data, mask = text.encode(), b"\x01\x02\x03\x04"
+    assert len(data) < 126
+    return bytes([0x81, 0x80 | len(data)]) + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(data))
+
+
+class _Reader(threading.Thread):
+    """Reads every frame a healthy client is sent, as fast as it arrives."""
+
+    def __init__(self, sock: socket.socket):
+        super().__init__(daemon=True)
+        self.sock, self.buf, self.texts, self.received, self.eof = sock, b"", [], 0, False
+
+    def run(self):
+        self.sock.settimeout(0.2)
+        while not self.eof:
+            try:
+                data = self.sock.recv(1 << 20)
+            except TimeoutError:
+                continue
+            except OSError:
+                data = b""
+            if not data:
+                self.eof = True
+                return
+            self.received += len(data)
+            self.buf += data
+            while len(self.buf) >= 2:
+                length, offset = self.buf[1] & 0x7F, 2
+                if length == 126:
+                    length, offset = int.from_bytes(self.buf[2:4], "big"), 4
+                elif length == 127:
+                    length, offset = int.from_bytes(self.buf[2:10], "big"), 10
+                if len(self.buf) < offset + length:
+                    break
+                if self.buf[0] & 0x0F == 0x1 and length < 4096:
+                    self.texts.append(self.buf[offset:offset + length].decode())
+                self.buf = self.buf[offset + length:]
+
+
+@pytest.fixture
+def listener(monkeypatch):
+    monkeypatch.setattr(web_server_keepalive, "WS_WRITE_STALL_ABORT_S", STALL_ABORT_S)
+    monkeypatch.setattr(ws_mod, "_WS_SEND_DEADLINE_S", 1.0)
+    monkeypatch.setattr(ws_mod, "_WS_WRITE_TIMEOUT_S", 0.5)
+    lines = _Lines()
+    logger = logging.getLogger("tui_gateway.ws")
+    previous = logger.level
+    logger.addHandler(lines)
+    logger.setLevel(logging.INFO)
+
+    app = FastAPI()
+
+    async def endpoint(ws: WebSocket):
+        await handle_ws(ws)
+
+    app.add_api_websocket_route("/api/ws", endpoint)
+
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    _config, server = build_listener_server(app, "127.0.0.1", sock.getsockname()[1], auth_required=False,
+                                           lifespan="off")
+    thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
+    thread.start()
+    clients: list[socket.socket] = []
+    try:
+        wait_until(lambda: server.started, what="the listener to serve", timeout=15)
+        yield sock.getsockname()[1], lines.lines, clients
+    finally:
+        for client in clients:  # a still-frozen client on the unfixed tree: let the server go
+            client.close()
+        server.should_exit = True
+        thread.join(timeout=15)
+        sock.close()
+        logger.removeHandler(lines)
+        logger.setLevel(previous)
+        gateway_server._sessions.clear()
+        gateway_server._live_transports.clear()
+
+
+def _transport_for(port: int):
+    peer = f"127.0.0.1:{port}"
+    with gateway_server._live_transports_lock:
+        return next((t for t in gateway_server._live_transports if getattr(t, "_peer", None) == peer), None)
+
+
+def _stream(transport, limit: int) -> None:
+    """Push frames the way a pool worker does until *limit* bytes or the transport gives up."""
+    sent = 0
+    while sent < limit and transport.write({"jsonrpc": "2.0", "method": "event",
+                                            "params": {"type": "probe.noise", "payload": FRAME_PAYLOAD}}):
+        sent += len(FRAME_PAYLOAD)
+
+
+def test_a_frozen_client_is_disconnected_and_an_idle_healthy_one_is_kept(listener):
+    port, lines, clients = listener
+    frozen, healthy = _upgrade(port), _upgrade(port)
+    clients += [frozen, healthy]
+    reader = _Reader(healthy)
+    reader.start()
+    frozen_peer, healthy_peer = (f"127.0.0.1:{c.getsockname()[1]}" for c in (frozen, healthy))
+    frozen_t = wait_until(lambda: _transport_for(frozen.getsockname()[1]), what="the frozen peer's transport")
+    healthy_t = wait_until(lambda: _transport_for(healthy.getsockname()[1]), what="the healthy peer's transport")
+
+    writers = [threading.Thread(target=_stream, args=(t, STREAM_BYTES), daemon=True) for t in (frozen_t, healthy_t)]
+    for writer in writers:
+        writer.start()
+
+    # The frozen peer read nothing after the upgrade: its connection ends and handle_ws tears down.
+    wait_until(lambda: any(line.startswith(f"ws closed peer={frozen_peer} ") for line in lines),
+               what="the frozen peer's socket to be torn down", timeout=30)
+    # ...and the connection was reset, not left to the kernel to flush the unread megabytes: a
+    # client that wakes up sees the reset (and reconnects) instead of a stale backlog.
+    frozen.settimeout(10)
+    with pytest.raises(ConnectionResetError):
+        while frozen.recv(1 << 20):
+            pass
+
+    # The healthy peer drained its whole stream, then sat idle well past the guard: still served.
+    wait_until(lambda: reader.received >= STREAM_BYTES, what="the healthy peer to read its stream", timeout=30)
+    time.sleep(STALL_ABORT_S * 2)
+    healthy.sendall(_masked_text(json.dumps({"jsonrpc": "2.0", "id": 7, "method": "gateway.ping"})))
+    wait_until(lambda: any('"id":7' in t.replace(" ", "") for t in reader.texts),
+               what="the idle healthy peer's ping reply", timeout=10)
+    assert not reader.eof
+    assert not any(line.startswith(f"ws closed peer={healthy_peer} ") for line in lines)

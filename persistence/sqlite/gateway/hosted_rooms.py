@@ -34,7 +34,7 @@ from session_rules.legacy_local import same_owner
 
 from .._backend import SQLiteStore, register_repository, translated
 from .._state.common import key_prefix_range
-from ._hosted_rooms_common import _epoch, fenced_update as _fenced_update, table_columns, table_exists
+from ._hosted_rooms_common import _epoch, fenced_update as _fenced_update, table_exists
 from ._hosted_rooms_legacy_import import _copy_rows
 from ._hosted_rooms_schema import ROOMS_STEP, _RETIRE_FROM_ROOMS
 from ._hosted_store import HOSTED_PATIENCE_S, HostedFiles, _open_read_only_reader
@@ -59,7 +59,6 @@ _INSERT_EVENT = (f"INSERT INTO hosted_room_events ({_EVENT_COLUMNS}) VALUES (?, 
 _ROOM_COLUMNS = (
     "room_id, name, members_json, authority_gateway_id, authority_epoch, next_seq, revision,"
     " created_at, updated_at, disbanded_at")
-_ROOM_COLUMN_NAMES = frozenset(column.strip() for column in _ROOM_COLUMNS.split(","))
 _QUALIFIED_ROOM_COLUMNS = ", ".join(f"r.{column.strip()}" for column in _ROOM_COLUMNS.split(","))
 _ROOM_COLUMNS_WITH_BYTES = (
     "room_id, name, members_json, authority_gateway_id, authority_epoch, next_seq, event_bytes,"
@@ -1016,7 +1015,7 @@ class SQLiteHostedRoomRepository:
             with self._store.holder()._read_ctx_with_timeout(HOSTED_PATIENCE_S) as conn:
                 if not table_exists(conn, "hosted_rooms"):
                     return []
-                if _ROOM_COLUMN_NAMES.issubset(table_columns(conn, "hosted_rooms")):
+                if ROOMS_STEP[0](conn, path):
                     rows = query(conn)
             if rows is None:
                 if self._store.read_only:

@@ -284,3 +284,74 @@ def test_startup_preserves_queued_work_until_ready(mux, monkeypatch):
     sid, = target.sessions
     admission, = target.persistence.admissions.list(session_id=sid, pending_only=False)
     assert admission.admission_id == executed[0] and admission.status == 'terminal'
+
+
+@pytest.mark.parametrize('lease_lost', [False, True], ids=['running', 'indeterminate'])
+def test_a_member_retiring_mid_drain_keeps_its_queued_turn(mux, lease_lost):
+    """#150885 review: while a member profile is retired or handed off, the source roster briefly
+    omits it. A missing roster entry is not proof its attempt is dead, so the drain that runs into the
+    cutover must pause, not settle: the queued turn (running, or indeterminate after a lost lease, which
+    a room Retry may still run) stays queued for the profile's next owner."""
+    from gateway import hosted_rooms, hosted_room_driver as tasks
+    from gateway.run_runtime import unserve_profile_runtime
+    from gateway.session_authorities import owner_scope
+    from gateway.session_hosted_service import CanonicalHostedRoomService
+    from gateway.session_hosted_transport import HostedRoomOwnerRPC, install_hosted_transport
+    from gateway.session_runtime_workers import track_mutation
+    from tests.waiting import async_wait_until
+
+    runner, homes, loop, call = mux
+    for _, home in homes.items():  # no explicit mapping: the roster is only what the runtime serves
+        config = json.loads((home / 'config.yaml').read_text())
+        config['hosted_rooms'] = {'profiles': {}}
+        (home / 'config.yaml').write_text(json.dumps(config))
+    for authority in runner.session_authorities:
+        with owner_scope(authority):
+            service = CanonicalHostedRoomService(authority, loop)
+            authority.hosted_room_service = service
+            install_hosted_transport(runner.session_control_server, authority, loop, attest=service.attest)
+    source = runner.session_authorities.require(homes['alpha'])
+    target = runner.session_authorities.require(homes['beta'])
+    with owner_scope(source):
+        source.hosted_room_service.insert_room(room_id='room', name='Room', owner='alice',
+            members=[{'member_id': 'helper', 'profile': 'beta', 'handle': 'helper'}])
+    rpc = HostedRoomOwnerRPC(home=homes['beta'], source_home=homes['alpha'],
+                            room_id='room', member_id='helper', profile='beta')
+    sid = rpc.create(profile='beta', source='bot_room', title='Group: room')['session_id']
+    identity = HostedTaskIdentity('room', 'task', 'thread', 'turn')
+    tasks.admit_task(source.persistence, identity, placement='profile', clock=time.time, payload={
+        'target_profile': 'beta', 'target_member_id': 'helper', 'source_event_seq': 1, 'prompt': 'input'})
+    lease = tasks.acquire_lease(source.persistence, placement='profile', room_id='room',
+        gateway_id=hosted_rooms.local_authority_gateway_id(), authority_epoch=1,
+        process_generation='fixture', ttl_seconds=30, clock=time.time)
+    tasks.start_task(source.persistence, identity, lease, placement='profile', expected_cancel_generation=0,
+                     clock=time.time)
+    rpc.submit(profile='beta', source='bot_room', session_id=sid, prompt='input', task=identity,
+               execution_generation=1, on_terminal=None)
+    if lease_lost:
+        late = time.time() + 121
+        recovered = tasks.acquire_lease(source.persistence, placement='profile', room_id='room',
+            gateway_id=lease.gateway_id, authority_epoch=1, process_generation='after', ttl_seconds=120,
+            clock=lambda: late)
+        tasks.recover_room(source.persistence, recovered, placement='profile', clock=lambda: late)
+
+    def row():
+        return admission_row(target.persistence.admissions.list(session_id=sid, pending_only=False)[0])
+
+    async def cutover():
+        with owner_scope(target):
+            live, released = target.sessions[sid], asyncio.Event()
+            track_mutation(target, released.wait())  # hold retirement open while the drain runs
+            async with live.claim_gate:
+                type(target)._schedule(target, rpc.ref)
+                await asyncio.sleep(0)
+                retiring = asyncio.create_task(unserve_profile_runtime(runner, homes['beta']))
+                await async_wait_until(lambda: target.retiring or retiring.done(), timeout=10, what='retirement began')
+                assert target.retiring
+            try:
+                await asyncio.wait_for(live.task, 6)
+                return row()['status'], row()['outcome']
+            finally:
+                released.set()
+                assert await retiring
+    assert call(cutover()) == ('queued', None)

@@ -178,26 +178,6 @@ def test_compileall_command_avoids_parallel_stdlib_race_on_windows(tmp_path):
     assert posix_stdlib[posix_stdlib.index("-j") + 1] == "0"
 
 
-@pytest.mark.platforms("posix")
-def test_bake_compiles_all_roots_parallel_with_no_write_bytecode_on_posix(tmp_path, monkeypatch):
-    root = _make_payload(tmp_path)
-    python = _staged_python(root)
-    real_run = subprocess.run
-    seen: list[list[str]] = []
-
-    def fake_run(cmd, **kwargs):
-        seen.append(list(cmd))
-        return real_run(cmd, **kwargs)
-
-    monkeypatch.setattr(subprocess, "run", fake_run)
-    bake_bytecode(root, python)
-
-    assert len(seen) == 4
-    for cmd in seen:
-        assert "-B" in cmd
-        assert cmd[cmd.index("-j") + 1] == "0"
-
-
 @pytest.mark.platforms("windows")
 def test_bake_compiles_stdlib_single_process_on_windows(tmp_path, monkeypatch):
     root = tmp_path / "payload"

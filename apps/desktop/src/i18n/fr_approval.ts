@@ -41,6 +41,37 @@ export const frApproval: Partial<ApprovalCopy> = {
   },
   device: {
     badge: 'Votre ordinateur',
-    badgeHint: 'Exécuté sur votre ordinateur, pas sur la machine de l’agent.'
+    badgeHint: 'Exécuté sur votre ordinateur, pas sur la machine de l’agent.',
+    askTitle: (agent, machine) => `Laisser ${agent} sur ${machine} utiliser cet ordinateur ?`,
+    askBody:
+      'Il pourra exécuter des commandes, modifier des fichiers et utiliser des apps ici, avec vos approbations de commandes habituelles. « Ne pas autoriser » le désactive pour cet agent ; vous pourrez le réactiver depuis sa page.',
+    allow: 'Autoriser',
+    deny: 'Ne pas autoriser',
+    askFailed: 'Impossible d’enregistrer votre réponse'
+  },
+  runsOn: {
+    device: 'S’exécute sur votre ordinateur',
+    deviceHint: 'Via cette app, hors de la machine ou du bac à sable de l’agent. N’approuvez que ce que vous voulez voir fait sur cet ordinateur.',
+    ssh: 'S’exécute sur l’hôte SSH de l’agent',
+    docker: 'S’exécute dans le conteneur Docker de l’agent',
+    sandbox: 'S’exécute dans le bac à sable cloud de l’agent',
+    other: name => `S’exécute dans l’environnement ${name} de l’agent`,
+    agentHint: 'Les fichiers montés peuvent être modifiés.'
+  },
+  boundary: {
+    hostLabel: 'Où',
+    toolHost: 'L’hôte d’outils de l’agent',
+    device: 'Votre ordinateur',
+    availabilityLabel: 'Disponible',
+    availability: { verified: 'Vérifié maintenant', configured: 'Configuré, pas encore vérifié', unavailable: 'Indisponible', unknown: 'Inconnu' },
+    unavailableNotice: 'Indisponible pour le moment. Cette commande ne s’exécutera pas, et Hermes ne l’exécutera pas ailleurs à la place.',
+    filesLabel: 'Fichiers',
+    files: { host: 'Toute cette machine', device: 'Tout votre ordinateur', unknown: 'Non indiqué' },
+    filesNone: 'Aucun dossier monté',
+    filesMore: count => `+${count} autres`,
+    hostAccess: 'accès à l’hôte activé',
+    networkLabel: 'Réseau',
+    network: { unrestricted: 'Aucune limite de sandbox', on: 'Activé', off: 'Désactivé', unknown: 'Non indiqué' },
+    source: { verified: 'vérifié', configured: 'configuré', unknown: 'inconnu' }
   }
 }

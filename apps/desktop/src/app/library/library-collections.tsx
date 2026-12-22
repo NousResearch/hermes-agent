@@ -4,7 +4,7 @@ import { CopyButton } from '@/components/ui/copy-button'
 import { PathText } from '@/components/ui/path-text'
 import { PixelIcon } from '@/components/ui/pixel-icon'
 import { ExternalLink, hostPathLabel, urlSlugTitleLabel, useLinkTitle } from '@/lib/external-link'
-import { resolveMediaDisplaySrc } from '@/lib/media'
+import { type MediaReadIntent, resolveMediaDisplaySrc } from '@/lib/media'
 import { fmtDayTime } from '@/lib/time'
 
 import { type ArtifactFilter, type ArtifactRecord, paginationItems } from '../artifacts/artifact-utils'
@@ -29,7 +29,11 @@ export function itemTypeTag(item: ArtifactRecord): string {
 }
 
 /** The image's displayable source, resolved on the machine that owns its chat. */
-export function useItemImageSrc(item: ArtifactRecord, chat: IndexedChat | undefined): { failed: boolean; src: string } {
+export function useItemImageSrc(
+  item: ArtifactRecord,
+  chat: IndexedChat | undefined,
+  intent: MediaReadIntent = 'automatic'
+): { failed: boolean; src: string } {
   const [state, setState] = useState({ failed: false, src: '' })
   const connectionId = itemOwner(chat)?.connectionId
   const profile = chat?.profile ?? item.profile
@@ -38,7 +42,8 @@ export function useItemImageSrc(item: ArtifactRecord, chat: IndexedChat | undefi
     let live = true
 
     setState({ failed: false, src: '' })
-    resolveMediaDisplaySrc(item.value, connectionId ? { connectionId, profile } : undefined).then(
+    const owner = connectionId ? { connectionId, profile } : undefined
+    resolveMediaDisplaySrc(item.value, owner, undefined, intent).then(
       src => live && setState({ failed: !src, src }),
       () => live && setState({ failed: true, src: '' })
     )
@@ -46,7 +51,7 @@ export function useItemImageSrc(item: ArtifactRecord, chat: IndexedChat | undefi
     return () => {
       live = false
     }
-  }, [connectionId, item.value, profile])
+  }, [connectionId, intent, item.value, profile])
 
   return state
 }

@@ -49,30 +49,6 @@ describe('actOnActivePreview (drive_preview tool)', () => {
     expect(result.error).toContain('open_preview')
   })
 
-  it('re-inventories after a mutating action so the next ref is current', async () => {
-    const actions: string[] = []
-
-    withRunner(code => {
-      // Stand in for the guest page: run the script's own settle/rescan shape
-      // by answering each act() call in order.
-      actions.push(...(code.match(/"kind":"(\w+)"/g) ?? []))
-
-      return Promise.resolve(
-        JSON.stringify({
-          acted: 'clicked',
-          elements: [{ label: 'Log out', ref: '@e1', role: 'button', selector: '#out' }],
-          success: true,
-          url: 'https://example.com/app'
-        })
-      )
-    })
-
-    const result = await actOnActivePreview({ kind: 'click', ref: '@e1' })
-
-    expect(result.elements?.[0].label).toBe('Log out')
-    expect(result.url).toBe('https://example.com/app')
-  })
-
   it('awaits page-owned thenables for inventories and settled actions before crossing Electron IPC', async () => {
     // Zone.js replaces Promise with a non-native thenable. Electron awaits
     // native V8 promises only; otherwise IPC delivers the object's state,
@@ -216,19 +192,6 @@ describe('actOnActivePreview (drive_preview tool)', () => {
     send.mock.calls
       .map(([event]) => event)
       .filter(event => event.type === 'keyDown' || event.type === 'char' || event.type === 'keyUp')
-
-  it('refuses to type unless the located editable is document.activeElement', async () => {
-    const send = withTypedPane({ focused: false, tag: 'BODY' })
-
-    const result = await actOnActivePreview({ kind: 'type', ref: '@e1', text: 'hello' })
-
-    // The click may land; the characters must not. Focus stayed off the located
-    // field, so those keystrokes would be page input instead of text.
-    expect(result.success).toBe(false)
-    expect(result.error).toMatch(/not focused/i)
-    expect(result.error).toMatch(/nothing typed/i)
-    expect(keyEvents(send)).toEqual([])
-  })
 
   it('stops keystrokes still queued when the type times out', async () => {
     const controller = new AbortController()

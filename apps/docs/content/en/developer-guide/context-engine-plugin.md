@@ -6,6 +6,11 @@ description: "How to build a context engine plugin that replaces the built-in Co
 
 # Building a Context Engine Plugin
 
+:::caution[Legacy native API]
+`ctx.register_context_engine` is deprecated for new Python plugins. Use `plugin.provider(...)` with [`ContextEngine`](./plugins/sdk/providers.md#context-engine) and the [context types](./plugins/sdk/context.md); start with the [Python SDK guide](./plugins/sdk-guide.md).
+Existing plugins keep loading, and this page documents their API.
+:::
+
 Context engine plugins replace the built-in `ContextCompressor` with an alternative strategy for managing conversation context. For example, a Lossless Context Management (LCM) engine that builds a knowledge DAG instead of lossy summarization.
 
 ## How it works
@@ -100,6 +105,19 @@ These have sensible defaults in the ABC. Override as needed:
 | `select_context(request_messages, *, conversation_messages, incoming_message, budget_tokens)` | Returns `None` (no-op) | You select/route which context enters **this** request (retrieval, topic routing) — see below |
 | `on_turn_complete(messages, usage=None, **kwargs)` | No-op | You ingest/index/observe the finished turn — see below |
 | `clone_for_agent()` | `copy.deepcopy(self)` | Your engine holds uncopyable state (locks, SQLite/DB connections) — see [Via general plugin system](#via-general-plugin-system) |
+| `bind_host(host)` | No-op | You need to know which agent you serve, or want to reuse the built-in compressor — see below |
+| `on_compaction_started(event)` / `on_compaction_ended(event)` | No-op | You need to know whether Hermes kept the rows your `compress()` returned — see below |
+
+### Owner, stock compressor and compaction outcome
+
+Hermes calls `bind_host(host)` once on each agent's engine instance, after construction and before `on_session_start()`. The `EngineHost` it receives carries two callables:
+
+- `host.owner()` returns a frozen `ContextOwner`: `session_id`, `parent_session_id`, `role` (`OwnerRole.PRIMARY`, `SUBAGENT` or `BACKGROUND_REVIEW`) and `delegate_depth`. It reads the agent at the moment you call it, because a background review fork is marked after it is built. Use it instead of inspecting the call stack.
+- `host.stock_compressor()` builds a new built-in compressor configured from the user's `compression.*` section for the agent's current model. Delegate to it (for example, prepare tool results yourself and then call its `compress()`) instead of subclassing `ContextCompressor`. Request a new compressor after a model switch. Isolated engines get one active compressor per binding: creating a new one retires the previous handle. Its usage, threshold and compression calls execute in Hermes.
+
+`on_turn_snapshot(turn)` receives a finalized `TurnSnapshot` with message rows, usage, turn and task IDs, call count, and exit information. This hook is independent of the existing `on_turn_complete`. Both turn and compaction snapshots freeze nested lists as tuples and dictionaries as read-only mappings. Opaque runtime objects become `None`.
+
+When an agent starts a compaction attempt, Hermes calls `on_compaction_started(CompactionStarted)` before it calls your `compress()`: the attempt id, the owner, the trigger (`"auto"`, `"manual"`, `"overflow"`, ...), the approximate token count, the focus topic and the input rows as read-only mappings. Exactly one `on_compaction_ended(CompactionEnded)` follows for that attempt; match them by `attempt_id`, because a timed-out attempt can end after its retry has started. `committed` is `True` when the agent kept your rows as `session_id`'s history and `False` when it discarded them (your `compress()` raised, made no progress, the attempt was cancelled or superseded). For a manual `/compress` whose host commits its own history transaction, the event waits until that transaction commits or rolls back. Hermes logs and ignores an exception from either hook.
 
 ### Session storage
 

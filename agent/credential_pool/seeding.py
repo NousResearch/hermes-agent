@@ -40,7 +40,6 @@ from agent.credential_pool.providers import (
 )
 from agent.credential_pool_selection import seen_in_store
 from agent.credential_sources import adopt_claude_code_login_enabled
-from agent.secret_scope import get_secret as _get_secret
 from hermes_cli.auth import (
     PROVIDER_REGISTRY,
     _load_auth_store,
@@ -52,7 +51,7 @@ from hermes_cli.auth_oauth_grants import (
     owned_profile_reads_root_state,
     uses_single_use_refresh_grants,
 )
-from hermes_cli.config import load_env
+from hermes_cli.config import get_env_value_prefer_dotenv
 from hermes_constants import OPENROUTER_BASE_URL
 
 logger = logging.getLogger("agent.credential_pool")
@@ -206,13 +205,8 @@ def _seed_anthropic_singletons(seed: _Seeder) -> None:
     # forces the Claude Code identity injection, `mcp_` tool-name rewrite and
     # claude-cli User-Agent the user explicitly opted out of. Prefer
     # ~/.hermes/.env over os.environ, as `_seed_from_env` does.
-    _env_file = load_env()
-
-    def _env_val(key: str) -> str:
-        return (_env_file.get(key) or _get_secret(key, "") or "").strip()
-
-    anthropic_oauth_env = _env_val("ANTHROPIC_TOKEN") or _env_val("CLAUDE_CODE_OAUTH_TOKEN")
-    if _env_val("ANTHROPIC_API_KEY") and not anthropic_oauth_env:
+    anthropic_oauth_env = get_env_prefer_dotenv("ANTHROPIC_TOKEN") or get_env_prefer_dotenv("CLAUDE_CODE_OAUTH_TOKEN")
+    if get_env_prefer_dotenv("ANTHROPIC_API_KEY") and not anthropic_oauth_env:
         # Prune stale autodiscovered OAuth entries from a previous OAuth
         # session so a transient 401 cannot revive them.
         seed.changed |= _retain_sources_not_in(seed.entries, {"hermes_pkce", "claude_code"})
@@ -411,21 +405,8 @@ def _seed_from_singletons(provider: str, entries: list[PooledCredential]) -> tup
 
 
 def get_env_prefer_dotenv(key: str) -> str:
-    """Resolve a credential env var, preferring ~/.hermes/.env over os.environ.
-
-    The user's config file is authoritative; stale env vars from parent
-    processes (Codex CLI, test scripts) must not override deliberate .env
-    changes. load_env() memoizes on mtime, so per-call reads cost a stat().
-    An unresolved ``op://`` reference in .env yields to the already-resolved
-    value from the active secret scope (set by apply_onepassword_secrets());
-    otherwise every provider auth attempt would receive a URL instead of a key.
-    """
-    env_file = load_env()
-    raw = env_file.get(key, "").strip()
-    scoped_value = (_get_secret(key, "") or "").strip()
-    if raw.startswith("op://") and scoped_value:
-        return scoped_value
-    return raw or scoped_value
+    """``hermes_cli.config.get_env_value_prefer_dotenv`` as a stripped ``str``."""
+    return (get_env_value_prefer_dotenv(key) or "").strip()
 
 
 # Providers already warned about env-key -> pool ingestion, once per process

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from contextlib import suppress
 import json
+import ntpath
 import os
 import shlex
 import sys
@@ -173,6 +174,67 @@ def _store_python(runtime: Path) -> Path | None:
             if candidate.is_file():
                 return candidate
 
+    return None
+
+
+def _is_checkout(root: Path, *, is_file=os.path.isfile) -> bool:
+    return bool(is_file(os.path.join(root, "hermes_cli", "__init__.py"))
+                and is_file(os.path.join(root, "hermes_bootstrap.py")))
+
+
+def live_restart_runtime(
+    python: str | Path, project_root: str | Path, *, environ=None,
+    is_file=os.path.isfile, listdir=os.listdir,
+) -> tuple[Path, Path] | None:
+    """An ``(interpreter, checkout)`` pair a restart helper can actually run, or ``None``.
+
+    ``python``/``project_root`` are what this process runs. A Microsoft Store update replaces the
+    versioned package folder under ``WindowsApps`` and deletes the running gateway's interpreter;
+    a later ``/restart`` would spawn a helper that cannot execute. Fall back to this install's
+    live store Python while the checkout is intact, or -- when the package folder itself is gone
+    -- to the newest installed sibling of the SAME package family (same name, architecture and
+    publisher id under the same ``WindowsApps`` root), mapping the package-relative interpreter
+    and checkout into it. Every returned path exists. An unrelated package, another publisher's
+    build, or an unverified PATH entry is never used.
+    """
+    from hermes_constants import get_default_hermes_root
+
+    env = os.environ if environ is None else environ
+    root = Path(project_root)
+    candidate = Path(python)
+    checkout_live = _is_checkout(root, is_file=is_file)
+    if checkout_live and is_file(os.fspath(candidate)):
+        return candidate, root
+    if checkout_live:
+        store_python = resolve_store_python(root) or _store_python(get_default_hermes_root() / "tools")
+        if store_python is not None:
+            return store_python, root
+    from hermes_platform.resolver.windows_package import package_member, same_family_packages
+
+    location = package_member(os.fspath(candidate), env)
+    checkout_location = package_member(os.fspath(root), env)
+    if location is None or checkout_location is None:
+        return None
+    apps_root, full_name, python_member = location
+    checkout_root, checkout_name, checkout_member = checkout_location
+    if apps_root.casefold() != checkout_root.casefold() or full_name != checkout_name:
+        return None
+    try:
+        entries = list(listdir(apps_root))
+    except OSError:
+        return None
+    for package in same_family_packages(full_name, entries):
+        sibling_python = Path(ntpath.join(apps_root, package, python_member))
+        sibling_root = Path(ntpath.join(apps_root, package, checkout_member))
+        if not _is_checkout(sibling_root, is_file=is_file):
+            continue
+        if is_file(os.fspath(sibling_python)):
+            return sibling_python, sibling_root
+        # The update may have repinned the Python tool (``python-3.14`` -> ``python-3.15``):
+        # ask the new payload's own facts.json for the interpreter it ships.
+        store_python = resolve_store_python(sibling_root)
+        if store_python is not None:
+            return store_python, sibling_root
     return None
 
 

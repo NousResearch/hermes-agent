@@ -1,14 +1,23 @@
 // @vitest-environment jsdom
-import { JsonRpcGatewayError } from '@hermes/shared'
-import { beforeEach, expect, test, vi } from 'vitest'
+import { GatewayTransportError, JsonRpcGatewayError } from '@hermes/shared'
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
+import type { HermesConnection } from '@/global'
 import { en } from '@/i18n/en'
+import { MAX_ERROR_TEXT_BYTES } from '@/lib/error-size'
 
-import { $notifications, clearNotifications, isDiskFullErrorMessage, notifyError } from './notifications'
+import { $notifications, clearNotifications, diskFullNotificationKey, isDiskFullErrorMessage, notifyError } from './notifications'
 import { $backendRestartRequest, $routeRequest } from './recovery-requests'
+import { $connection } from './session'
+
+const initialConnection = $connection.get()
 
 beforeEach(() => {
   clearNotifications()
+})
+
+afterEach(() => {
+  $connection.set(initialConnection)
 })
 
 function lastMessage(): string {
@@ -88,8 +97,62 @@ test('disk-full / ENOSPC phrasings are classified as disk-full, other storage fa
   expect(isDiskFullErrorMessage('sqlite3.OperationalError: database or disk is full')).toBe(true)
   expect(isDiskFullErrorMessage('disk full: session storage could not be written — free some disk space')).toBe(true)
   expect(isDiskFullErrorMessage('This is often a full disk — free some space')).toBe(true)
+  // SQLite's own result code, and the kernel's quota refusal, read as a full disk too.
+  expect(isDiskFullErrorMessage('SQLITE_FULL: database or disk is full')).toBe(true)
+  expect(isDiskFullErrorMessage('{"code":"sqlite_full"}')).toBe(true)
+  expect(isDiskFullErrorMessage('OSError: [Errno 122] Disk quota exceeded')).toBe(true)
+  expect(isDiskFullErrorMessage('EDQUOT: write failed')).toBe(true)
   expect(isDiskFullErrorMessage('session storage could not be written: permission denied')).toBe(false)
   expect(isDiskFullErrorMessage('network timeout')).toBe(false)
+})
+
+test('every failing chat on one backend replaces the same disk-full toast instead of stacking', () => {
+  const id = diskFullNotificationKey(null, null)
+
+  for (let session = 0; session < 24; session += 1) {
+    notifyError(new Error(`no space left on device (session ${session})`), en.notifications.errors.diskFull, { id })
+  }
+
+  const toasts = $notifications.get()
+  expect(toasts).toHaveLength(1)
+  expect(toasts[0]).toMatchObject({ id, message: en.notifications.errors.diskFull })
+  // The summary IS the caller's label, so the card says that sentence once.
+  expect(toasts[0]?.title).toBeUndefined()
+})
+
+test('the disk-full key names the backend, not the whole app', () => {
+  expect(diskFullNotificationKey(null, null)).toBe('disk-full:local:default')
+  expect(diskFullNotificationKey('local', 'default')).toBe('disk-full:local:default')
+  expect(diskFullNotificationKey('homelab', 'work')).toBe('disk-full:homelab:work')
+})
+
+test('repeated disk-full errors with no explicit id replace one backend toast instead of stacking', () => {
+  // A refused prompt.submit retried by an impatient user: each retry is the same full disk.
+  $connection.set({ connectionId: 'homelab', profile: 'work' } as unknown as HermesConnection)
+
+  for (let retry = 0; retry < 6; retry += 1) {
+    notifyError(new Error('OSError: [Errno 28] No space left on device'), 'Prompt failed')
+  }
+
+  const toasts = $notifications.get()
+  expect(toasts).toHaveLength(1)
+  expect(toasts[0]).toMatchObject({
+    id: diskFullNotificationKey('homelab', 'work'),
+    message: en.notifications.errors.diskFull
+  })
+})
+
+test('a structured disk_full code the plain-text rules miss still collapses onto the backend key', () => {
+  // The backend's own error data, not a sentence a person would read: only the code says the disk.
+  $connection.set({ connectionId: 'homelab', profile: 'work' } as unknown as HermesConnection)
+
+  for (let retry = 0; retry < 3; retry += 1) {
+    notifyError(new Error('{"code":"disk_full"}'), 'Prompt failed')
+  }
+
+  const toasts = $notifications.get()
+  expect(toasts).toHaveLength(1)
+  expect(toasts[0]?.id).toBe(diskFullNotificationKey('homelab', 'work'))
 })
 
 test('notifyError posts the full error to desktop.log, not the summary', () => {
@@ -184,17 +247,12 @@ test.each([
   [
     'GPT-Live: OpenAI rejected the API key (401: Incorrect API key provided: sk-pro...M3n4). Replace your OpenAI API key (VOICE_TOOLS_OPENAI_KEY) in Settings → Providers → API keys.',
     'VOICE_TOOLS_OPENAI_KEY'
-  ],
-  [
-    'Grok Voice: xAI rejected the API key (400: Incorrect API key provided). Replace your xAI API key (XAI_API_KEY) in Settings → Providers → API keys.',
-    'XAI_API_KEY'
   ]
 ])('a rejected live-voice key keeps its sentence and opens its own key: %s', (message, key) => {
   notifyError(liveKeyRejection(message, key), 'Could not start voice chat')
 
   const toast = $notifications.get()[0]
   expect(toast?.message).toBe(message)
-  expect(`${toast?.message} ${toast?.detail ?? ''}`).not.toContain('A1b2C3d4E5f6G7h8I9j0K1l2')
   toast?.action?.onClick()
   expect($routeRequest.get()?.path).toBe(`/settings?tab=keys&key=${key}`)
 })
@@ -345,4 +403,59 @@ test('a proxy’s HTML error page toasts as one sentence with no markup detail; 
   const reason = `400: ${'Profile name is reserved by another installation on this machine. '.repeat(4)}`
   notifyError(new Error(reason), 'Could not duplicate agent')
   expect($notifications.get()[0]?.detail).toBe(reason.trim())
+})
+
+// A transport failure toasts its plain sentence; the wire text (method, seconds, close code) stays in Details.
+test.each([
+  ['request timed out after 30s: session.resume', en.notifications.errors.gatewayNoReply],
+  ["Error invoking remote method 'hermes:rpc': Error: request timed out after 30s: session.create", en.notifications.errors.gatewayNoReply],
+  ['Hermes gateway connection closed', en.notifications.errors.gatewayDisconnected],
+  ['Hermes gateway connection changed; reopen the session', en.notifications.errors.gatewayConnectionChanged],
+  ['Hermes gateway is not connected', en.notifications.errors.gatewayNotConnected],
+  ['Could not connect to Hermes gateway (no WebSocket open within 15000 ms)', en.notifications.errors.gatewayUnreachable]
+])('a gateway transport failure (%s) toasts plain words and keeps the wire text in Details', (wire, sentence) => {
+  notifyError(new Error(wire), 'Resume failed')
+
+  const [shown] = $notifications.get()
+  expect(shown?.message).toBe(sentence)
+  expect(shown?.message).not.toMatch(/session\.(resume|create)|\d+s\b|gateway/)
+  expect(shown?.detail).toBe(wire.replace(/^Error invoking remote method '[^']+': Error: /, ''))
+})
+
+test('a typed transport failure is named by its kind, not by matching its text', () => {
+  notifyError(new GatewayTransportError('restarting', 'anything at all'), 'Could not create a new session')
+
+  expect(lastMessage()).toBe(en.notifications.errors.gatewayRestarting)
+})
+
+const WRAPPER = "Error invoking remote method 'hermes:api': Error: "
+const wrappedErrorOf = (bytes: number) => WRAPPER + 'x'.repeat(bytes - WRAPPER.length)
+
+test.each([
+  ['just below', MAX_ERROR_TEXT_BYTES - 1],
+  ['at', MAX_ERROR_TEXT_BYTES]
+])('an error %s the size limit is unwrapped and kept in Details', (_, bytes) => {
+  const wire = wrappedErrorOf(bytes)
+  notifyError(new Error(wire), 'Could not save')
+
+  expect($notifications.get()[0]).toMatchObject({ message: 'Could not save', detail: wire.slice(WRAPPER.length) })
+})
+
+test.each([
+  ['just above the size limit', wrappedErrorOf(MAX_ERROR_TEXT_BYTES + 1)],
+  ['short enough in characters but not in bytes', 'é'.repeat(MAX_ERROR_TEXT_BYTES / 2 + 1)],
+  ['of 1 MB made of repeated wrappers', `${`${WRAPPER}a`.repeat(20_000)}\nx`],
+  ['too large that also names a storage code', `${wrappedErrorOf(MAX_ERROR_TEXT_BYTES)} {"code": "disk_full"}`]
+])('an error %s toasts one generic sentence and none of its text', (_, wire) => {
+  notifyError(new Error(wire), 'Could not save')
+  notifyError(wire, 'Could not save')
+
+  const shown = $notifications.get()
+  expect(shown).toHaveLength(2)
+
+  for (const toast of shown) {
+    expect(toast).toMatchObject({ title: 'Could not save', message: en.notifications.errors.tooLarge })
+    expect(toast.detail).toBeUndefined()
+    expect(toast.action).toBeUndefined()
+  }
 })

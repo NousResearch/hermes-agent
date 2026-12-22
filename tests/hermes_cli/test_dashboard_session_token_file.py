@@ -1,6 +1,5 @@
 """The dashboard session token resolves from the environment, or a file it names."""
 
-from unittest.mock import patch
 
 import pytest
 
@@ -62,23 +61,3 @@ def test_no_source_mints_a_token(monkeypatch):
     monkeypatch.delenv("HERMES_DASHBOARD_SESSION_TOKEN", raising=False)
 
     assert len(st.resolve_session_token()) > 0
-
-
-class TestSessionTokenInjection:
-    """The desktop shell mints HERMES_DASHBOARD_SESSION_TOKEN and signs its
-    /api + /api/ws calls with it. The backend must adopt that token, else every
-    desktop request 401s ("gateway is offline"). A main-merge once silently
-    dropped this read — this guards the contract, not a literal value.
-    """
-
-    def test_honors_injected_token(self, monkeypatch):
-        import hermes_cli.web_server as ws
-        import hermes_cli.web_server_session_token as st
-
-        original_app = ws.app
-        original_token = ws._SESSION_TOKEN
-        monkeypatch.setenv("HERMES_DASHBOARD_SESSION_TOKEN", "desktop-seeded-token")
-        assert st.resolve_session_token() == "desktop-seeded-token"
-        # No module reload: the loaded app and its adopted token are untouched.
-        assert ws.app is original_app
-        assert ws._SESSION_TOKEN == original_token

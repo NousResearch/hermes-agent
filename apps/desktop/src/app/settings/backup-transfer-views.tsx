@@ -1,11 +1,11 @@
-import { useState } from 'react'
-
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Codicon } from '@/components/ui/codicon'
+import { Input } from '@/components/ui/input'
 import type { DesktopCloudAgent, DesktopCloudOrg } from '@/global'
 import type { BackupTransferTranslations } from '@/i18n/types_backup_transfer'
 import type { TransferPhase } from '@/lib/agent-transfer'
+import type { NameProblem } from '@/lib/agent-transfer-profiles'
 import { Check, Cloud, ExternalLink, Loader2, Plus } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 import { usePortalShell } from '@/store/shell-variant'
@@ -155,6 +155,9 @@ export function AgentList({ agents, copy, hint, onOpenPortal, onPick }: AgentLis
   if (redesign) {
     return (
       <>
+        <h4 className="global-settings-card-body pb-1 pt-3 text-xs font-medium text-muted-foreground">
+          {copy.chooseAgent}
+        </h4>
         {agents.map(agent => (
           <AgentRow
             agent={agent}
@@ -171,7 +174,7 @@ export function AgentList({ agents, copy, hint, onOpenPortal, onPick }: AgentLis
 
   return (
     <div className="grid gap-2">
-      <p className="text-xs text-muted-foreground">{copy.chooseAgent}</p>
+      <h4 className="text-xs font-medium text-muted-foreground">{copy.chooseAgent}</h4>
       {agents.map(agent => (
         <AgentRow
           agent={agent}
@@ -213,29 +216,72 @@ export function OrgPicker({
   )
 }
 
-function PlainList({ items, title }: { items: string[]; title: string }) {
+/** Why move to Hermes Cloud: shown above the transfer, whatever step it is on. */
+export function PitchCard({ copy }: { copy: Copy }) {
+  const redesign = usePortalShell()
+
   return (
-    <section>
-      <h3 className="mb-1 text-xs font-medium text-muted-foreground">{title}</h3>
-      <ul className="list-disc ps-5 text-sm">
-        {items.map(item => (
-          <li key={item}>{item}</li>
+    <section
+      aria-label={copy.pitchTitle}
+      className={cn(
+        'flex flex-col gap-2',
+        redesign ? 'global-settings-card-body py-2' : 'mb-3 rounded-lg border border-(--ui-stroke-tertiary) p-4'
+      )}
+    >
+      <h3 className="text-sm font-medium">{copy.pitchTitle}</h3>
+      <ul className="grid gap-1.5 text-sm text-muted-foreground">
+        {copy.pitchPoints.map(point => (
+          <li className="flex items-start gap-2" key={point}>
+            <Check aria-hidden className="mt-0.5 size-4 shrink-0 text-primary" />
+            <span>{point}</span>
+          </li>
         ))}
       </ul>
     </section>
   )
 }
 
-export interface ConfirmPanelProps {
-  agent: string
-  copy: Copy
-  onCancel: () => void
-  onReplace: () => void
+export interface AgentPickRow {
+  /** Ticked to copy. */
+  chosen: boolean
+  label: string
+  /** This computer's id for the agent. */
+  local: string
+  /** Its name on the cloud machine. */
+  name: string
+  problem: NameProblem
+  /** The cloud machine already has the agent's own name: the rename field shows. */
+  renamed: boolean
 }
 
-export function ConfirmPanel({ agent, copy, onCancel, onReplace }: ConfirmPanelProps) {
+export interface AgentsPanelProps {
+  busy?: string
+  cloud: string
+  copy: Copy
+  onCancel: () => void
+  onChange: (local: string, change: { chosen?: boolean; name?: string }) => void
+  onCopy: () => void
+  /** Null while the agents here and the names there load. */
+  rows: AgentPickRow[] | null
+}
+
+/** Step 2: this computer's agents, all ticked; one whose name the cloud machine uses gets a rename
+ *  field. Copy stays off until every chosen name is free there and unique here. */
+export function AgentsPanel({ busy, cloud, copy, onCancel, onChange, onCopy, rows }: AgentsPanelProps) {
   const redesign = usePortalShell()
-  const [understood, setUnderstood] = useState(false)
+  const chosen = rows?.filter(row => row.chosen) ?? []
+  const ready = chosen.length > 0 && chosen.every(row => !row.problem)
+
+  const hint = (row: AgentPickRow) =>
+    row.problem === 'taken'
+      ? copy.collision(cloud, row.name)
+      : row.problem === 'invalid'
+        ? copy.invalidName
+        : row.problem === 'duplicate'
+          ? copy.duplicateName
+          : row.renamed
+            ? copy.collision(cloud, row.local)
+            : ''
 
   return (
     <div
@@ -244,23 +290,45 @@ export function ConfirmPanel({ agent, copy, onCancel, onReplace }: ConfirmPanelP
         redesign ? 'global-settings-card-body py-2' : 'rounded-lg border border-(--ui-stroke-tertiary) p-4'
       )}
     >
-      <h3 className="text-sm font-medium">{copy.confirmTitle(agent)}</h3>
-      <div className="grid gap-4 sm:grid-cols-2">
-        <PlainList items={copy.replaces} title={copy.replacesTitle} />
-        <PlainList items={copy.keeps} title={copy.keepsTitle} />
-      </div>
-      <p className="text-xs text-muted-foreground">{copy.botNote(agent)}</p>
-      <p className="text-xs text-muted-foreground">{copy.undoNote(agent)}</p>
-      <label className="flex cursor-pointer items-center gap-2 text-sm font-medium">
-        <Checkbox checked={understood} onCheckedChange={value => setUnderstood(value === true)} />
-        {copy.acknowledge(agent)}
-      </label>
+      <h3 className="text-sm font-medium">{copy.agentsTitle}</h3>
+      {rows === null ? (
+        <Loader2 className="size-4 animate-spin text-muted-foreground" />
+      ) : (
+        <ul className="grid gap-3">
+          {rows.map(row => (
+            <li className="grid gap-1.5" key={row.local}>
+              <label className="flex cursor-pointer items-center gap-2 text-sm font-medium">
+                <Checkbox checked={row.chosen} onCheckedChange={value => onChange(row.local, { chosen: value === true })} />
+                {row.label}
+              </label>
+              {row.chosen && (row.renamed || row.problem) && (
+                <div className="grid gap-1 ps-6">
+                  <Input
+                    aria-invalid={Boolean(row.problem)}
+                    aria-label={copy.renameLabel(row.label)}
+                    className="max-w-xs"
+                    onChange={event => onChange(row.local, { name: event.target.value })}
+                    value={row.name}
+                  />
+                  <p className={cn('text-xs', row.problem ? 'text-destructive' : 'text-muted-foreground')}>{hint(row)}</p>
+                </div>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+      <p className="text-xs text-muted-foreground">{copy.botNote(cloud)}</p>
+      {busy && (
+        <p className="text-sm" role="status">
+          {busy}
+        </p>
+      )}
       <div className="flex justify-end gap-2">
         <Button onClick={onCancel} variant="text">
           {copy.cancel}
         </Button>
-        <Button disabled={!understood} onClick={onReplace} variant="destructive">
-          {copy.replace(agent)}
+        <Button disabled={!ready || Boolean(busy)} onClick={onCopy}>
+          {copy.copyAgents(chosen.length, cloud)}
         </Button>
       </div>
     </div>
@@ -326,14 +394,15 @@ export function ProgressSteps({ agent, copy, fraction, line, onCancel, phase }: 
 }
 
 export interface OutcomeProps {
-  actions: { label: string; onClick: () => void; primary?: boolean }[]
+  actions: { disabled?: boolean; label: string; onClick: () => void; primary?: boolean }[]
   body: string
+  busy?: string
   title: string
   tone?: 'error'
 }
 
 /** Done, Undone and error screens: a title, one line and their buttons. */
-export function Outcome({ actions, body, title, tone }: OutcomeProps) {
+export function Outcome({ actions, body, busy, title, tone }: OutcomeProps) {
   const redesign = usePortalShell()
 
   return (
@@ -347,9 +416,19 @@ export function Outcome({ actions, body, title, tone }: OutcomeProps) {
       <p className={cn('text-sm whitespace-pre-wrap', tone === 'error' ? 'text-destructive' : 'text-muted-foreground')}>
         {body}
       </p>
+      {busy && (
+        <p className="text-sm" role="status">
+          {busy}
+        </p>
+      )}
       <div className="flex justify-end gap-2">
         {actions.map(action => (
-          <Button key={action.label} onClick={action.onClick} variant={action.primary ? 'default' : 'secondary'}>
+          <Button
+            disabled={action.disabled}
+            key={action.label}
+            onClick={action.onClick}
+            variant={action.primary ? 'default' : 'secondary'}
+          >
             {action.label}
           </Button>
         ))}

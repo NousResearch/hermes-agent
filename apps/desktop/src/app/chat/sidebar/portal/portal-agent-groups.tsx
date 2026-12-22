@@ -44,6 +44,7 @@ import {
   persistAgentOrder,
   persistMachineOrder,
   reorderAgentList,
+  reorderDropEdge,
   reorderMachineList
 } from '@/store/portal-agent-order'
 import {
@@ -165,6 +166,8 @@ interface AgentCardProps extends Pick<PortalAgentGroupsProps, 'onNewSessionSplit
 
 interface AgentCardOrder {
   dragOver: boolean
+  /** The card's edge the dragged card would land on, while one hovers it (the insertion line). */
+  dropEdge?: 'after' | 'before'
   dragging: boolean
   moveDownDisabled: boolean
   moveUpDisabled: boolean
@@ -197,13 +200,6 @@ interface MachineDragOrigin {
   x: number
   y: number
 }
-
-/** The drop affordance, painted with the sidebar's own focus ring token. */
-const DROP_TARGET = [
-  'data-[drop-hover=true]:outline-2',
-  'data-[drop-hover=true]:-outline-offset-2',
-  'data-[drop-hover=true]:outline-sidebar-ring'
-].join(' ')
 
 /** A card body is either rendered already or deferred until the card is open. */
 function cardBody(children: AgentCardProps['children']): ReactNode {
@@ -296,6 +292,7 @@ function AgentCard({
     <div
       aria-current={selected ? 'true' : undefined}
       aria-label={qualifiedAgentLabel(agent.label, agent.gateway)}
+      data-drop-edge={order.dropEdge}
       data-slot="agent-group"
       role="group"
     >
@@ -310,7 +307,7 @@ function AgentCard({
         pending={pending !== null}
       >
         <div
-          className={cn(DROP_TARGET, order.dragging && DRAGGING)}
+          className={cn(order.dragging && DRAGGING)}
           data-active-agent={selected ? '' : undefined}
           data-drop-hover={order.dragOver ? 'true' : undefined}
           data-slot="agent-heading"
@@ -586,9 +583,11 @@ function agentOrderFor(
   const index = keys.indexOf(key)
   const sameMachine = state.dragging?.machineKey === runScope
   const dragging = state.dragging?.key === key
+  const dragOver = sameMachine && state.dropTarget === key && !dragging
 
   return {
-    dragOver: sameMachine && state.dropTarget === key && !dragging,
+    dragOver,
+    dropEdge: dragOver && state.dragging ? reorderDropEdge(keys, state.dragging.key, key) : undefined,
     dragging,
     moveDownDisabled: index >= keys.length - 1,
     moveUpDisabled: index <= 0,
@@ -861,7 +860,6 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
         <PortalAgentSection
           count={block.rows.length}
           draggingClassName={DRAGGING}
-          dropTargetClassName={DROP_TARGET}
           key={block.key}
           label={block.name || b.sections.unassigned}
           onToggle={query ? undefined : () => props.onToggle(id, open)}
@@ -901,7 +899,10 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
 
           return (
             <div
-              className={cn(DROP_TARGET, machineDragging && DRAGGING)}
+              className={cn(machineDragging && DRAGGING)}
+              data-drop-edge={
+                machineDropHover && dragMachine ? reorderDropEdge(machineKeys, dragMachine, machineKey) : undefined
+              }
               data-drop-hover={machineDropHover ? 'true' : undefined}
               data-open={open}
               data-slot="gateway-group"

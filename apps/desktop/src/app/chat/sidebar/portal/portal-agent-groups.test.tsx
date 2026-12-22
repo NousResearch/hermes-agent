@@ -1173,18 +1173,20 @@ describe('Bot Mode roster sections', () => {
     // Writing dragged down onto Ops takes Ops' slot; the order is the one stored list.
     fireEvent.dragStart(headerOf('Writing'), { dataTransfer })
     fireEvent.dragOver(sectionOf('Ops'), { dataTransfer })
-    expect(sectionOf('Ops').getAttribute('data-drop-hover')).toBe('true')
+    // Writing moves down past Ops: a line under Ops (where it lands), never an outline around Ops.
+    expect(sectionOf('Ops').getAttribute('data-drop-edge')).toBe('after')
+    expect(sectionOf('Ops').getAttribute('data-drop-hover')).toBeNull()
     fireEvent.drop(sectionOf('Ops'), { dataTransfer })
     fireEvent.dragEnd(headerOf('Writing'))
 
     expect(names()).toEqual(['Research', 'Ops', 'Writing', expect.stringMatching(/unassigned/i)])
     expect($botSections.get().map(section => section.id)).toEqual(['r', 'o', 'w'])
-    expect(sectionOf('Ops').getAttribute('data-drop-hover')).toBeNull()
+    expect(sectionOf('Ops').getAttribute('data-drop-edge')).toBeNull()
 
     // An agent card's drag is not a section drag: dropping it on a section reorders nothing.
     const cardDrag = { effectAllowed: 'none', setData: vi.fn(), types: ['application/x-hermes-portal-agent'] }
     fireEvent.dragOver(sectionOf('Research'), { dataTransfer: cardDrag })
-    expect(sectionOf('Research').getAttribute('data-drop-hover')).toBeNull()
+    expect(sectionOf('Research').getAttribute('data-drop-edge')).toBeNull()
     fireEvent.drop(sectionOf('Research'), { dataTransfer: cardDrag })
     expect($botSections.get().map(section => section.id)).toEqual(['r', 'o', 'w'])
 
@@ -1348,6 +1350,7 @@ it('keeps Move up, Move down, and drag-drop inside the pinned or unpinned run', 
   fireEvent.dragStart(headingOf('alpha'), { dataTransfer: crossDrag })
   fireEvent.dragOver(headingOf('delta'), { dataTransfer: crossDrag })
   expect(headingOf('delta').getAttribute('data-drop-hover')).toBeNull()
+  expect(headingOf('delta').closest('[data-slot="agent-group"]')?.getAttribute('data-drop-edge')).toBeNull()
   fireEvent.drop(headingOf('delta'), { dataTransfer: crossDrag })
   fireEvent.dragEnd(headingOf('alpha'))
   expect($portalAgentOrderByMachine.get()).toEqual({})
@@ -1356,6 +1359,8 @@ it('keeps Move up, Move down, and drag-drop inside the pinned or unpinned run', 
   fireEvent.dragStart(headingOf('delta'), { dataTransfer: pinnedDrag })
   fireEvent.dragOver(headingOf('gamma'), { dataTransfer: pinnedDrag })
   expect(headingOf('gamma').getAttribute('data-drop-hover')).toBe('true')
+  // delta moves up onto gamma: the insertion line sits on gamma's top edge, where delta lands.
+  expect(headingOf('gamma').closest('[data-slot="agent-group"]')?.getAttribute('data-drop-edge')).toBe('before')
   fireEvent.drop(headingOf('gamma'), { dataTransfer: pinnedDrag })
   fireEvent.dragEnd(headingOf('delta'))
   expect($portalAgentOrderByMachine.get().studio).toEqual([agentKey(delta), agentKey(gamma)])

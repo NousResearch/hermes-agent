@@ -662,7 +662,9 @@ describe('Bot Mode roster sections on the Agents page', () => {
     fireEvent.dragStart(headOf('Ops'), { dataTransfer })
     const research = screen.getByRole('group', { name: 'Research' })
     fireEvent.dragOver(research, { dataTransfer })
-    expect(research.getAttribute('data-drop-hover')).toBe('true')
+    // Ops moves up onto Research: a line on Research's top edge, never the "file into" outline.
+    expect(research.getAttribute('data-drop-edge')).toBe('before')
+    expect(research.getAttribute('data-drop-hover')).toBeNull()
     fireEvent.drop(research, { dataTransfer })
     fireEvent.dragEnd(headOf('Ops'))
 

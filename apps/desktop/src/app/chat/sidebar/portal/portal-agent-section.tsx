@@ -4,6 +4,7 @@ import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } 
 import { cn } from '@/lib/utils'
 import { useBots } from '@/plugins/hermes-bots/i18n'
 import { BOT_SECTION_DRAG_MIME, moveBotSection, reorderBotSection } from '@/plugins/hermes-bots/user-sections'
+import { reorderDropEdge } from '@/store/portal-agent-order'
 
 import { PortalSectionHeader } from './portal-section-header'
 
@@ -19,9 +20,8 @@ export interface SectionDragState {
 interface PortalAgentSectionProps {
   children: ReactNode
   count: number
-  /** The list's own lifted-row and drop-outline classes, so a section reads like a dragged card. */
+  /** The list's own lifted-row class, so a dragged section reads like a dragged card. */
   draggingClassName: string
-  dropTargetClassName: string
   label: string
   onToggle?: () => void
   open: boolean
@@ -40,7 +40,6 @@ export function PortalAgentSection({
   children,
   count,
   draggingClassName,
-  dropTargetClassName,
   label,
   onToggle,
   open,
@@ -52,6 +51,12 @@ export function PortalAgentSection({
   const b = useBots()
   const movable = reorderable && sectionId !== null && order.length > 1
   const dragging = movable && state.dragging === sectionId
+  // The insertion line: the edge of this section the dragged one would land on (never an outline,
+  // which reads as dropping INTO the section).
+  const dropEdge =
+    movable && sectionId && state.dragging && state.dropTarget === sectionId && !dragging
+      ? reorderDropEdge(order, state.dragging, sectionId)
+      : undefined
   const takes = (event: DragEvent<HTMLDivElement>) =>
     movable && Boolean(state.dragging) && !dragging && event.dataTransfer.types.includes(BOT_SECTION_DRAG_MIME)
 
@@ -84,8 +89,8 @@ export function PortalAgentSection({
   return (
     <div
       aria-label={label}
-      className={cn('portal-agent-section', dropTargetClassName, dragging && draggingClassName)}
-      data-drop-hover={movable && state.dropTarget === sectionId && !dragging ? 'true' : undefined}
+      className={cn('portal-agent-section', dragging && draggingClassName)}
+      data-drop-edge={dropEdge}
       data-open={open}
       onDragLeave={event => {
         if (movable && !event.currentTarget.contains(event.relatedTarget as Node | null)) {

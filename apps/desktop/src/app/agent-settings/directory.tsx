@@ -30,6 +30,7 @@ import { $sidebarAgentExpanded } from '@/store/agent-sidebar-preferences'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $defaultProfileRoute } from '@/store/default-profile'
 import { refreshFleetRoster } from '@/store/fleet-roster'
+import { reorderDropEdge } from '@/store/portal-agent-order'
 import { $profiles, refreshProfiles } from '@/store/profile'
 
 import { agentRosterRow, type AgentSectionBlock, useAgentSections } from '../chat/sidebar/agent-sections'
@@ -289,6 +290,7 @@ function AgentDirectorySections({ blocks, isDefault, searching }: AgentDirectory
         Boolean(draggingSection) &&
         draggingSection !== sectionId &&
         types.includes(BOT_SECTION_DRAG_MIME)
+      const hovered = dropTarget === block.key
 
       const heading = (
         <PageSectionHeader
@@ -315,7 +317,14 @@ function AgentDirectorySections({ blocks, isDefault, searching }: AgentDirectory
           aria-label={name}
           className="agent-directory-group"
           data-dragging={draggingSection && draggingSection === sectionId ? 'true' : undefined}
-          data-drop-hover={dropTarget === block.key ? 'true' : undefined}
+          // A card dropped here is filed INTO the section (the outline); a section dropped here is
+          // reordered beside it (a line on the edge it lands on, never the outline).
+          data-drop-edge={
+            hovered && draggingSection && sectionId
+              ? reorderDropEdge(sectionOrder, draggingSection, sectionId)
+              : undefined
+          }
+          data-drop-hover={hovered && !draggingSection ? 'true' : undefined}
           key={block.key}
           onDragLeave={event => {
             if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {

@@ -1578,6 +1578,31 @@ button.portal-section-title:hover {
   padding-inline: var(--portal-sidebar-machine-pad) 0.25rem;
 }
 
+/* A reorder drop names a slot between rows, never the row under the pointer: an outline around the
+   target reads as dropping INTO it (a merge). Machines, agents, sections and projects instead draw an
+   insertion line on the edge the dragged row will land on (`reorderDropEdge`: before the target when
+   it moves up, after it when it moves down), on the row's outer box so "after" clears its chats. */
+.portal-sidebar [data-drop-edge] {
+  position: relative;
+}
+
+.portal-sidebar [data-drop-edge]::after {
+  content: '';
+  position: absolute;
+  inset-inline: 0;
+  height: 2px;
+  background: var(--sidebar-ring);
+  pointer-events: none;
+}
+
+.portal-sidebar [data-drop-edge='before']::after {
+  top: -1px;
+}
+
+.portal-sidebar [data-drop-edge='after']::after {
+  bottom: -1px;
+}
+
 /* HADESK-436: the outline lives inside the heading so it moves with the card. Its geometry is inset
    by half the stroke, keeping a crisp 1px rule inside the heading's rounded clip. */
 .portal-agent-outline {

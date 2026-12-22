@@ -123,7 +123,7 @@ import {
   recordSessionEventScope,
   resetTileRuntimeBindings
 } from '@/store/session-states'
-import { isPeerInstanceWindow, relayedWindowOwnerRoute, windowProfileOverride } from '@/store/windows'
+import { isPeerInstanceWindow, isRestartedWindow, relayedWindowOwnerRoute, windowProfileOverride } from '@/store/windows'
 
 import { sshGatewayAttachErrorKind } from '../../../../../shared/src/ssh-gateway-attach-errors'
 
@@ -791,7 +791,7 @@ export function useGatewayBoot({
 
       const route = profile
         ? { profile, connectionId: new URLSearchParams(window.location.search).get('connectionId') }
-        : startup && !peer
+        : startup && !peer && !isRestartedWindow()
           ? await desktop.profile?.getDefault?.()
           : null
 

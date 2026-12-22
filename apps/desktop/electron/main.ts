@@ -255,6 +255,7 @@ import {
   availableConnections,
   backendDialKey,
   IncompleteRemoteOverrideError,
+  keepLightPrimary,
   registryPrimaryBootRoute,
   requestedConnectionMode,
   resolveDesktopRemoteRoute,
@@ -13705,10 +13706,12 @@ ipcMain.handle('hermes:connections:remove', async (_event, id) => {
 
   // A fresh read after that await, written without yielding: a save or removal
   // another window made meanwhile must not be overwritten by an older snapshot.
-  const registry = await removeSavedConnection(key, readDesktopConnectionsRegistry(), readDesktopConnectionConfig(), {
+  const before = readDesktopConnectionsRegistry()
+  const registry = await removeSavedConnection(key, before, readDesktopConnectionConfig(), {
     writeConfig: writeDesktopConnectionConfig,
     writeRegistry: writeDesktopConnectionsRegistry
   })
+  keepLightPrimary(before, registry)
 
   // Tear down owned backends/tunnels and evict per-id metadata (even if the teardown throws): label slugs
   // are recycled, so cached profiles must not follow a re-added connection.
@@ -16043,6 +16046,7 @@ registerMachineUiPreferences(HERMES_HOME, snapshot => {
 // Another writer (the Webapp) changed the shared list: same teardown as a local save/remove.
 gatewayConnectionsStore.watch({
   onRegistry: async (changes, { after, before }) => {
+    keepLightPrimary(before, after)
     if (changes.some(change => change.reason === 'removed')) {
       forgetDesktopGlobalRouteIfRemoved()
       if (!availableConnections(after).connections.length) { await resetBootstrapForRetry().catch(() => undefined) }

@@ -3,10 +3,16 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { StrictMode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import type { DesktopConnectionsRegistry, DesktopRegistryConnection, HermesApiRequest } from '@/global'
+import type {
+  DesktopConnectionsRegistry,
+  DesktopRegistryConnection,
+  HermesApiRequest,
+  HermesConnection
+} from '@/global'
 import { CLOUD_SNAPSHOT_POLL_MS } from '@/lib/cloud-machines-client'
 import { registerBootRetry } from '@/store/boot'
 import { $notifications, clearNotifications } from '@/store/notifications'
+import { $connection } from '@/store/session'
 import { $shellChoice } from '@/store/shell-variant'
 
 import type { CloudAccountSnapshot, CloudMachine, CloudMachinesSnapshot } from '../../../electron/cloud-machines-types'
@@ -174,6 +180,8 @@ describe('Hermes Cloud on the Machines page', () => {
     const remove = vi.fn().mockResolvedValue({ ok: true, registry: { ...registry, primary: '', connections: [] } })
     const retry = vi.fn()
     onTestFinished(registerBootRetry(retry))
+    $connection.set({ connectionId: alphaRow.id } as HermesConnection)
+    onTestFinished(() => $connection.set(null))
     Object.assign(window.hermesDesktop, {
       connections: { ...window.hermesDesktop.connections, remove },
       remoteOnlyBackend: true,

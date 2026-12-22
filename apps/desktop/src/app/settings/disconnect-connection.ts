@@ -13,15 +13,20 @@ import {
 } from '@/store/connections'
 import { refreshFleetRoster } from '@/store/fleet-roster'
 import { $newChatConnectionId, $newChatProfile, $newChatRoute, captureNewChatSource } from '@/store/profile'
-import { isMainWindow, isPeerInstanceWindow, reloadWithoutLaunchRoute } from '@/store/windows'
+import {
+  isMainWindow,
+  isPeerInstanceWindow,
+  reloadWithoutLaunchRoute,
+  restartOnConnection
+} from '@/store/windows'
 
 export interface DisconnectConnectionOptions {
   activeConnectionId: null | string
   onRegistry?: (registry: DesktopConnectionsRegistry) => void
 }
 
-/** Saved gateways are normally connected already, so a switch to one lands at once. */
-const SWITCH_TIMEOUT_MS = 5_000
+/** How long a removed gateway may stay in front. Saved ones are normally connected already, so a move lands at once. */
+const LEAVE_TIMEOUT_MS = 5_000
 
 /** Removals this window asked for. It moves itself once they are done. */
 const removing = new Set<string>()
@@ -45,7 +50,7 @@ function clearRemovedDraftBinding(connectionId: string): void {
   $newChatProfile.set(null)
 }
 
-/** A gateway the user is switching to wins over any move made here. */
+/** Resolves once no gateway switch is under way. */
 async function switchSettled(): Promise<void> {
   while ($pendingConnectionId.get()) {
     await new Promise<void>(resolve => {
@@ -57,31 +62,41 @@ async function switchSettled(): Promise<void> {
   }
 }
 
-async function resumeAfterRemoval(
+/** Light: take this window off a gateway that is no longer saved, wherever it is by now. */
+async function leaveGateway(
   removedId: string,
   registry: DesktopConnectionsRegistry,
   preserveRoute: boolean
 ): Promise<void> {
-  if (!window.hermesDesktop.remoteOnlyBackend) {
-    return selectConnection(LOCAL_CONNECTION_ID, { preserveRoute: true })
-  }
-
+  const inFront = () => $activeConnectionId.get() === removedId
   // Full Desktop shares this list and can leave it without a primary that Light can use.
-  const remote = registry.connections.filter(row => row.kind !== 'local')
-  const next = remote.find(row => row.id === registry.primary) ?? remote[0]
-  if (next) {
-    await withTimeout(selectConnection(next.id, { preserveRoute }), SWITCH_TIMEOUT_MS, 'No answer').catch(() => undefined)
-    // Still dialing that one is no reason to wait. Anything else in progress is the user's own pick.
-    if ($pendingConnectionId.get() !== next.id) {
+  const saved = registry.connections.filter(row => row.kind !== 'local')
+  const next = saved.find(row => row.id === registry.primary) ?? saved[0]
+
+  const move = async () => {
+    // A gateway the user is switching to, before or during this, wins.
+    if (inFront()) {
       await switchSettled()
     }
-    if ($activeConnectionId.get() === removedId) {
-      // A switch keeps the old gateway in front until the new one answers, and this one is gone.
-      // Start over on what is saved: startup shows that it is connecting, and offers another gateway.
-      await window.hermesDesktop.resetBootstrap()
-      reloadWithoutLaunchRoute()
+    clearRemovedDraftBinding(removedId)
+    if (inFront() && next) {
+      await selectConnection(next.id, { preserveRoute })
+      await switchSettled()
     }
+  }
+  await withTimeout(move(), LEAVE_TIMEOUT_MS, 'Still connecting').catch(() => undefined)
+
+  if (!inFront()) {
     return
+  }
+
+  if (next) {
+    // A switch keeps the old gateway in front until the new one answers, and this one is gone. Start
+    // over on the one being dialed: startup shows that it is connecting, and offers another gateway.
+    const { id } = saved.find(row => row.id === $pendingConnectionId.get()) ?? next
+    await window.hermesDesktop.resetBootstrap().catch(() => undefined)
+
+    return id === registry.primary ? reloadWithoutLaunchRoute() : restartOnConnection(id)
   }
 
   // Nothing left to dial. Electron dropped the old descriptor before it announced the removal, so startup
@@ -89,6 +104,7 @@ async function resumeAfterRemoval(
   if (!isMainWindow()) {
     return reloadWithoutLaunchRoute()
   }
+
   if (!triggerInPlaceBootRetry()) {
     window.location.reload()
   }
@@ -97,14 +113,15 @@ async function resumeAfterRemoval(
 /** Light: another window, or another app sharing the list, removed the gateway this window is on. */
 export async function leaveRemovedConnection(connectionId: string): Promise<void> {
   const movable = isMainWindow() || isPeerInstanceWindow()
+
   if (!window.hermesDesktop?.remoteOnlyBackend || !movable || removing.has(connectionId)) {
     return
   }
+
   const registry = await refreshConnectionsRegistry()
-  await switchSettled()
+
   if (registry && $activeConnectionId.get() === connectionId) {
-    clearRemovedDraftBinding(connectionId)
-    await resumeAfterRemoval(connectionId, registry, false)
+    await leaveGateway(connectionId, registry, false)
   }
 }
 
@@ -132,9 +149,14 @@ export async function disconnectSavedConnection(
   setConnectionsRegistry(registry)
   options.onRegistry?.(registry)
 
-  clearRemovedDraftBinding(connectionId)
-  if (wasActive && connectionId !== LOCAL_CONNECTION_ID) {
-    await resumeAfterRemoval(connectionId, registry, true)
+  if (window.hermesDesktop.remoteOnlyBackend) {
+    await leaveGateway(connectionId, registry, true)
+  } else {
+    clearRemovedDraftBinding(connectionId)
+
+    if (wasActive && connectionId !== LOCAL_CONNECTION_ID) {
+      await selectConnection(LOCAL_CONNECTION_ID, { preserveRoute: true })
+    }
   }
 
   void refreshFleetRoster({ force: true }).catch(() => undefined)

@@ -178,6 +178,40 @@ test('Light prefers a surviving last-used agent without changing a shared local 
   expect(writers.writeConfig).not.toHaveBeenCalled()
 })
 
+test('Light stays with a saved gateway when full Desktop makes its own agent primary', async () => {
+  await artifact('light', 'external')
+  const { normalizeRegistry } = await import('./connection-registry')
+  const { availableConnections, keepLightPrimary } = await import('./desktop-remote-route')
+  const list = (primary: string, ids: string[]) =>
+    normalizeRegistry({
+      primary,
+      connections: ids.map(id => ({ id, kind: 'remote', label: id, url: `https://${id}.example` }))
+    })
+  // One list after another, as full Desktop saves them while Light runs.
+  const primaries = (...lists: ReturnType<typeof list>[]) =>
+    lists.map((next, i) => {
+      if (i) {
+        keepLightPrimary(lists[i - 1], next)
+      }
+      return availableConnections(next).primary
+    })
+
+  // Saved gateways alone connect nothing: the user has not picked one here yet.
+  expect(primaries(list('local', ['east', 'west']), list('local', ['west']))).toEqual(['', ''])
+  expect(
+    primaries(
+      list('east', ['north', 'east', 'west']),
+      list('local', ['north', 'east', 'west']),
+      list('local', ['north', 'west']),
+      list('west', ['north', 'west']),
+      list('local', ['north']),
+      list('local', []),
+      // The same id again is a new gateway, not the one that was removed.
+      list('local', ['north'])
+    )
+  ).toEqual(['east', 'east', 'north', 'west', 'north', '', ''])
+})
+
 test('Light rejects This device before it can join an in-flight remote dial for the same profile', async () => {
   await artifact('light', 'electron-updater')
   const { BackendDialClaims } = await import('./backend-dial-claim')

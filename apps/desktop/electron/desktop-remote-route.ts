@@ -10,6 +10,9 @@ import { backendScopeKey, type ConnectionKind, type ConnectionRegistry, LOCAL_CO
 import { matchingConnectionId, type StoredRoute } from './connection-route-identity'
 import { assertLocalBackendAllowed, isLightVariant } from './install-stamp'
 
+/** Light's primary for this run, when the shared list has none that Light can use. */
+let standIn = ''
+
 // The shared store always contains This device. It is not a dialable source
 // on Light. Leave an unregistered primary (e.g. an env URL) unqualified;
 // inventing a local id for it would route requests to the wrong machine.
@@ -22,8 +25,26 @@ export function availableConnections(registry: ConnectionRegistry): ConnectionRe
   const lastUsed = registry.lastUsed === LOCAL_CONNECTION_ID ? '' : registry.lastUsed
   const primary = registry.primary === LOCAL_CONNECTION_ID ? '' : registry.primary
 
+  const kept = connections.some(connection => connection.id === standIn) ? standIn : ''
+
   // A saved last-used remote must not sit behind a first-run setup waiter.
-  return { ...registry, connections, primary: primary || (registry.launchMode === 'last-used' ? lastUsed : ''), lastUsed }
+  return {
+    ...registry,
+    connections,
+    primary: primary || (registry.launchMode === 'last-used' ? lastUsed : '') || kept,
+    lastUsed
+  }
+}
+
+/** Full Desktop can remove Light's primary, or make its own agent primary, while Light runs. That is no fresh
+ *  install: until Light restarts, stay with that gateway while it is saved, else another saved one. */
+export function keepLightPrimary(before: ConnectionRegistry, after: ConnectionRegistry): void {
+  const was = availableConnections(before).primary
+  const { connections, primary } = availableConnections(after)
+
+  if (isLightVariant() && was && !primary) {
+    standIn = (connections.find(connection => connection.id === was) ?? connections[0])?.id ?? ''
+  }
 }
 
 export function assertConnectionAllowed(connectionId: unknown): void {

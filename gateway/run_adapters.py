@@ -1027,6 +1027,14 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
                 if profile_name == active:
                     continue  # handled by the primary startup loop
                 self._renew_systemd_boot_during_prep(batch)
+                # fleet_build_loop_yield: each prepare holds the loop for seconds of synchronous
+                # config/plugin/store work, and a ~90-profile build therefore blocks ws
+                # handshakes for minutes - the desktop's relayed dial (10s connect budget) times
+                # out and old chats fail for the whole post-boot window even though this build
+                # is deferred past readiness. A short yield after every profile lets pending
+                # handshakes (and every other IO callback) run between chunks, so the build
+                # stretches by seconds but chats open during it.
+                await asyncio.sleep(0.05)
                 # Preserve changes made while the initial connection is awaiting I/O. The digest
                 # reads config.yaml/.env, so it runs off the loop like the watcher's.
                 scan_signature = await asyncio.to_thread(profile_serve_signature, profile_home)

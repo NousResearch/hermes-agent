@@ -385,6 +385,11 @@ class GatewayProfileReconcileMixin(GatewayPlatformReconcileMixin):
         for name in removed:
             await self._unserve_profile(name, known[name])
             result["removed"].append(name)
+        # fleet_build_loop_yield: a multi-profile apply holds the loop for seconds per profile
+        # (config/plugin/store work inside each build); a short yield between phases lets the
+        # ws handshakes behind it (the desktop's 10s relayed dial) keep completing.
+        if len(added) + len(changed) > 1:
+            await asyncio.sleep(0.05)
         for name in list(added):
             reason_ = await self._serve_profile_runtime(name, live[name])
             if reason_ is not None:

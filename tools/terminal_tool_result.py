@@ -276,7 +276,10 @@ def finalize_foreground_result(
     # flag so an interrupted command can't echo another session's cwd).
     changed_cwd = None
     with _quiet("cwd comparison"):
-        if observed_cwd and command_cwd and os.path.realpath(str(observed_cwd)) != os.path.realpath(str(command_cwd)):
+        # Another backend's folders are compared as text: they are not on this host, and looking up one that
+        # starts with ``//`` makes Windows contact the server it names.
+        canonical = os.path.realpath if env_type == "local" else os.path.normpath
+        if observed_cwd and command_cwd and canonical(str(observed_cwd)) != canonical(str(command_cwd)):
             changed_cwd = str(observed_cwd)
     # rc=130 is an interrupt only with the executor's marker — a command can
     # legitimately `exit 130` itself. An interrupted approved run keeps the

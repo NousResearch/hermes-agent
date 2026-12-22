@@ -18,6 +18,7 @@ from terminal_backends.workspace_paths import network_share_error
 from tools import results, terminal_tool
 from tools.builtin.files import tool as file_tools
 from tools.builtin.files.models import SearchMatch, SearchResult
+from tools.terminal_tool_result import finalize_foreground_result
 
 SHARES = ["//files.example/team/x", "\\\\files.example\\team\\x", "/\\files.example/team/x", " //files.example/team/x"]
 OTHERS = ["/workspace/x", "x", "~/x", "a//b", "C:\\work\\x", "\\\\?\\C:\\work\\x", "\\work\\x"]
@@ -181,6 +182,17 @@ def test_device_call_is_not_searched_for_a_checkout_here(monkeypatch, looked_up)
 def test_pruning_does_not_look_for_an_archive_on_a_share(monkeypatch, looked_up, windows_rules):
     monkeypatch.setenv("TERMINAL_ENV", "local")
     assert results._readback_archive_path("read_file", json.dumps({"path": SHARES[0], "device": "user"})) is None
+    assert looked_up == []
+
+
+@pytest.mark.parametrize("backend", ["docker", "ssh", "modal"])
+@pytest.mark.parametrize("before", ["/root", "//files.example/team/"])  # the ``cd`` itself, then any later command
+def test_terminal_result_compares_sandbox_folders_as_text(looked_up, backend, before):
+    out = json.loads(finalize_foreground_result(
+        command="true", result={"output": "", "returncode": 0, "cwd": "//files.example/team", "cwd_observed": True},
+        env=SimpleNamespace(), env_type=backend, effective_task_id="t", task_id="t", session_id=None, session_key="t",
+        workdir=None, command_cwd=before, approval_note=None))
+    assert out.get("cwd") == ("//files.example/team" if before == "/root" else None)
     assert looked_up == []
 
 

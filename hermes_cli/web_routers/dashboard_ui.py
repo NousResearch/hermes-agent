@@ -170,10 +170,10 @@ async def get_plugins_catalog(request: Request):
         from hermes_cli.plugins_cmd_catalog import installed_catalog_state
         from hermes_cli.web_server_dashboard import _plugin_runtime_status
         enabled, disabled = _get_enabled_set(), _get_disabled_set()
-        installed = {}
-        for name, _v, _d, _s, dir_str, key in _discover_all_plugins():
+        installed, entries = {}, _discover_all_plugins()
+        for name, _v, _d, _s, dir_str, key in entries:
             aliases = {name, key} - {""}
-            status = _plugin_runtime_status(aliases, enabled, disabled, _alias_use(dir_str))
+            status = _plugin_runtime_status(aliases, enabled, disabled, _alias_use(dir_str, entries))
             info = {"dir": dir_str, "runtime_status": status}
             installed.update({alias: info for alias in aliases})
         return installed_catalog_state(installed)

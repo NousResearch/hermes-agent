@@ -941,6 +941,7 @@ def _merged_plugins_hub(force_refresh: bool = False) -> dict[str, Any]:
 
     started_at = time.monotonic()
     from hermes_cli.plugins_cmd import (
+        _alias_use,
         _category_active_names,
         _discover_all_plugins,
         _get_current_context_engine,
@@ -974,7 +975,8 @@ def _merged_plugins_hub(force_refresh: bool = False) -> dict[str, Any]:
         # backends/platforms/providers and the live memory provider count as enabled without a list
         # entry (#73131, #82898).
         runtime_status = _plugin_status(
-            name, enabled_set, disabled_set, key=key, source=source, dir_path=dir_str, active=active, keys=keys)
+            name, enabled_set, disabled_set, key=key, source=source, dir_path=dir_str, active=active, keys=keys,
+            aliases=_alias_use(dir_str, entries))
         if runtime_status == "not enabled":
             runtime_status = "inactive"
 

@@ -1665,7 +1665,7 @@ def _plugin_rows() -> list[dict]:
         # Bundled backends/platforms/providers and the live memory provider run without an explicit
         # enable: _plugin_status reports the truthful default instead of "not enabled" (reads as OFF).
         status = pc._plugin_status(name, enabled, disabled, key=key, source=source, dir_path=_dir, active=active,
-                                   keys=keys)
+                                   keys=keys, aliases=pc._alias_use(_dir, entries))
         # key = canonical registry key (names collide across category dirs); portable = Agent Plugins v1.
         # ``has_desktop_half``: the package also ships a Desktop UI half (``desktop_source``: a root or
         # ``desktop/`` plugin.js). The app pairs its app-level copy of that half with this ONE row.

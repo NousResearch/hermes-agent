@@ -22,8 +22,9 @@ from hermes_constants import get_hermes_home, hermes_home_key, mkdir_under_herme
 from plugins.context_engine import normalize_engine_name
 from hermes_cli.config import cfg_get
 from hermes_cli.plugin_capabilities import _child_dict
-from hermes_cli.plugin_identity import declared_aliases, tree_alias_use
+from hermes_cli.plugin_identity import declared_aliases, project_plugin_keys, tree_alias_use
 from hermes_cli.plugin_naming import NO_ALIASES, AliasUse, NamedPackage, find_by_alias
+from hermes_cli.plugins_discovery import project_plugins_dir
 from hermes_cli.plugins_manifest import package_manifest_version
 # Tests patch these two on the facade; the install/remove siblings read them through it.
 from hermes_cli.secret_prompt import masked_secret_prompt
@@ -622,10 +623,15 @@ def _discard_key_and_leaf(names: set, key: str) -> None:
     names.discard(key.split("/")[-1])
 
 
-def _alias_use(dir_path) -> AliasUse:
+def _alias_use(dir_path, entries: Optional[list] = None) -> AliasUse:
     """What the old names the plugin at *dir_path* declares may do in the plugin lists (none for a pip plugin,
-    whose row holds ``module:attr``)."""
-    return tree_alias_use(_plugins_dir(), Path(dir_path)) if dir_path else NO_ALIASES
+    whose row holds ``module:attr``), judged as the loader does: against pip and project plugins too. Pass every
+    row of one :func:`_discover_all_plugins` scan as *entries* to reuse it."""
+    if not dir_path or not declared_aliases(Path(dir_path)).names:
+        return NO_ALIASES
+    rows = _discover_all_plugins() if entries is None else entries
+    return tree_alias_use(_plugins_dir(), Path(dir_path), pip_keys=[row[5] for row in rows if row[3] == "entrypoint"],
+                          project_dir=project_plugins_dir())
 
 
 def _old_names(key: str, *, enable: bool, entries: Optional[list] = None) -> frozenset[str]:
@@ -633,7 +639,7 @@ def _old_names(key: str, *, enable: bool, entries: Optional[list] = None) -> fro
     every one that keeps the plugin off, a shared one too. Disabling drops from ``plugins.enabled`` only those
     that mean this plugin alone, so no other plugin is turned off with it."""
     rows = _discover_all_plugins() if entries is None else entries
-    aliases = _alias_use(next((row[4] for row in rows if row[5] == key), None))
+    aliases = _alias_use(next((row[4] for row in rows if row[5] == key), None), rows)
     return aliases.deny if enable else aliases.allow
 
 
@@ -821,7 +827,10 @@ def _leaf_matches(entries: _PluginInventory, name: str, *, for_maintenance: bool
 
 
 def _old_name_matches(entries, name: str) -> list:
-    """The rows whose manifest declares *name* as an old name (``aliases.names``)."""
+    """The rows whose manifest declares *name* as an old name (``aliases.names``); none when *name* is a project
+    plugin's key, which names only that plugin."""
+    if name in project_plugin_keys(project_plugins_dir()):
+        return []
     keys = find_by_alias(name, (NamedPackage(row[5], row[0], frozenset(), declared_aliases(Path(str(row[4]))))
                                 for row in entries if row[4] and row[3] != "entrypoint"))
     return [row for row in entries if row[5] in keys]

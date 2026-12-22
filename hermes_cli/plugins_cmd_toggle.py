@@ -121,7 +121,7 @@ def _effective_plugin_selection(entries, enabled: set, disabled: set) -> set:
     backends and model providers are active without a ``plugins.enabled`` entry."""
     from hermes_cli.plugins_cmd_listing import _entry_status
     active = _pc()._category_active_names()
-    return {i for i, entry in enumerate(entries) if _entry_status(entry, enabled, disabled, active) == "enabled"}
+    return {i for i, entry in enumerate(entries) if _entry_status(entry, enabled, disabled, active, entries) == "enabled"}
 
 
 def _persist_plugin_selection(plugin_keys, chosen, disabled, initial, *, expected_config=None) -> tuple[list, list]:

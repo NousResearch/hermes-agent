@@ -30,16 +30,15 @@ def _filter_plugin_entries(entries: list, args: Any, enabled: set, disabled: set
         filtered = [entry for entry in filtered if entry[3] != "bundled"]
     if getattr(args, "enabled", False):
         active = _pc()._category_active_names()
-        keys = {entry[5] for entry in entries}
-        filtered = [entry for entry in filtered if _entry_status(entry, enabled, disabled, active, keys) == "enabled"]
+        filtered = [entry for entry in filtered if _entry_status(entry, enabled, disabled, active, entries) == "enabled"]
     return filtered
 
 
-def _entry_status(entry: tuple, enabled: set, disabled: set, active: set, keys=None) -> str:
-    """``_plugin_status`` for one ``_discover_all_plugins`` row."""
+def _entry_status(entry: tuple, enabled: set, disabled: set, active: set, entries: list) -> str:
+    """``_plugin_status`` for one row of *entries*, everything ``_discover_all_plugins`` found."""
     name, _version, _description, source, dir_path, key = entry
     return _pc()._plugin_status(name, enabled, disabled, key, source=source, dir_path=dir_path, active=active,
-                                keys=keys)
+                                keys={row[5] for row in entries}, aliases=_pc()._alias_use(dir_path, entries))
 
 
 _STATUS_MARKUP = {"disabled": "[red]disabled[/red]", "enabled": "[green]enabled[/green]",
@@ -89,8 +88,7 @@ def cmd_list(args: Any | None = None) -> None:
 
     enabled = _pc()._get_enabled_set()
     disabled = _pc()._get_disabled_set()
-    keys = {entry[5] for entry in entries}
-    errors = entries.errors
+    every_entry, errors = entries, entries.errors
     entries = _filter_plugin_entries(entries, args, enabled, disabled)
     from hermes_cli import plugins_cmd_catalog as catalog
     # Source shows catalog provenance (``catalog:<tier>@<sha8>``) or a ``--ref`` pin
@@ -104,7 +102,7 @@ def cmd_list(args: Any | None = None) -> None:
     manifest_errors = []
     for entry in entries:
         name, version, description, source, directory, _key = entry
-        status = _entry_status(entry, enabled, disabled, active, keys)
+        status = _entry_status(entry, enabled, disabled, active, every_entry)
         # Filter by configured activation before replacing the display label with a diagnostic.
         if status == "enabled" and source != "entrypoint" and (error := errors.get(directory)):
             status = "invalid manifest"
@@ -182,7 +180,7 @@ def cmd_show(name: str) -> None:
     emits = manifest.get("emits") or []
     listens = manifest.get("listens") or []
     status = _pc()._plugin_status(pname, _pc()._get_enabled_set(), _pc()._get_disabled_set(), key=key,
-                                  keys={row[5] for row in entries}, aliases=_pc()._alias_use(dir_path))
+                                  keys={row[5] for row in entries}, aliases=_pc()._alias_use(dir_path, entries))
     manifest_error = entries.errors.get(dir_path, "") if source != "entrypoint" else ""
     if status == "enabled" and manifest_error:
         status = "invalid manifest"

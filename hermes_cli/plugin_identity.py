@@ -320,11 +320,16 @@ def _winners(plugins_dir: Path, unreadable: Optional[list] = None) -> dict[str, 
     return winners
 
 
-def _alias_uses(winners: dict[str, _Tree]) -> dict[Path, AliasUse]:
-    """Tree -> :class:`AliasUse` of the home's *winners* and of every bundled plugin none of them overrides."""
-    trees = {tree.key: tree for tree in _all_bundled_trees()} | winners
-    uses = alias_use(named_package(tree.key, tree.name, trees.keys(), tree.path, tree.aliases) for tree in trees.values())
-    return {trees[key].path: use for key, use in uses.items()}
+def _alias_uses(winners: dict[str, _Tree], *, pip_keys: Iterable[str] = (),
+                project: Optional[dict[str, _Tree]] = None) -> dict[Path, AliasUse]:
+    """Tree -> :class:`AliasUse` of the home's *winners* and of every bundled plugin none of them overrides.
+    *pip_keys* and *project* are the plugins only the loader knows; a project plugin overrides as it does there."""
+    home = {tree.key: tree for tree in _all_bundled_trees()} | winners
+    trees = home | (project or {})
+    keys = {*trees, *pip_keys}
+    packages = [named_package(tree.key, tree.name, keys, tree.path, tree.aliases) for tree in trees.values()]
+    packages += [named_package(key, key, keys, None, PluginAliases()) for key in keys - trees.keys()]
+    return {home[key].path: use for key, use in alias_use(packages).items() if key in home}
 
 
 def _any_alias(trees: Iterable[_Tree]) -> bool:
@@ -341,9 +346,24 @@ def home_alias_uses(plugins_dir: Path) -> dict[Path, AliasUse]:
     return _alias_uses(winners) if _any_alias(winners.values()) else {}
 
 
-def tree_alias_use(plugins_dir: Path, tree: Path, *, staged: Optional[Path] = None) -> AliasUse:
+def _project_winners(project_dir: Optional[Path]) -> dict[str, _Tree]:
+    try:
+        return _winners(project_dir) if project_dir is not None else {}
+    except ValueError:
+        return {}  # discovery reads no plugin from an unlistable dir either
+
+
+def project_plugin_keys(project_dir: Optional[Path]) -> frozenset[str]:
+    """Registry keys of the plugins in *project_dir* (``plugins_discovery.project_plugins_dir``)."""
+    return frozenset(_project_winners(project_dir))
+
+
+def tree_alias_use(plugins_dir: Path, tree: Path, *, staged: Optional[Path] = None, pip_keys: Iterable[str] = (),
+                   project_dir: Optional[Path] = None) -> AliasUse:
     """:class:`AliasUse` of one plugin of the home with *plugins_dir*: a tree in it, or a bundled one. *staged* is
-    the tree about to be published at *tree*, read in its place. Reads other plugins only when it has an alias."""
+    the tree about to be published at *tree*, read in its place. Reads other plugins only when it has an alias.
+    A caller that must agree with the loader of this process also passes what only the loader sees: the keys of
+    the pip plugins and the project plugins dir."""
     tree = Path(tree)
     try:
         declared = _manifest_names(staged or tree)
@@ -357,7 +377,7 @@ def tree_alias_use(plugins_dir: Path, tree: Path, *, staged: Optional[Path] = No
         prefix = "" if tree.parent == Path(plugins_dir) else tree.parent.name
         new = _Tree(tree, tree_key(prefix, tree.name, declared.name), declared.name, declared.aliases)
         winners[new.key] = new
-    return _alias_uses(winners).get(tree, NO_ALIASES)
+    return _alias_uses(winners, pip_keys=pip_keys, project=_project_winners(project_dir)).get(tree, NO_ALIASES)
 
 
 def installed_trees(plugins_dir: Path, unreadable: Optional[list] = None) -> dict[Path, ListNames]:

@@ -407,7 +407,7 @@ class CLILoopsMixin:
                     loaded = {}
             print(t("cli.plugins.user_plugins_header", count=len(user_entries)))
             for name, version, _desc, source, _dir, key in sorted(user_entries):
-                state = _plugin_status(name, enabled, disabled, key=key, aliases=_alias_use(_dir))
+                state = _plugin_status(name, enabled, disabled, key=key, aliases=_alias_use(_dir, entries))
                 info = loaded.get(name) or {}
                 bits = [f"{info[k]} {t(f'cli.plugins.count_noun_{k}')}" for k in ("tools", "hooks", "commands") if info.get(k)]
                 glyph = {"enabled": "✓", "disabled": "✗"}.get(state, "○")

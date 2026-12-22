@@ -63,6 +63,16 @@ def _plugin(root: Path, rel: str, name: str, *names: str, body: str = "def regis
     return tree
 
 
+def _pip_plugin(root: Path, monkeypatch, name: str) -> None:
+    """An installed distribution with the plugin entry point *name*."""
+    info = root / "site" / "pipmod-1.0.dist-info"
+    info.mkdir(parents=True)
+    (root / "site" / "pipmod.py").write_text("def register(ctx):\n    pass\n", encoding="utf-8")
+    (info / "METADATA").write_text("Metadata-Version: 2.1\nName: pipmod\nVersion: 1.0\n", encoding="utf-8")
+    (info / "entry_points.txt").write_text(f"[hermes_agent.plugins]\n{name} = pipmod\n", encoding="utf-8")
+    monkeypatch.syspath_prepend(str(root / "site"))
+
+
 def _loaded() -> dict:
     """Registry key -> (enabled, error) after a real discovery."""
     manager = PluginManager()
@@ -71,6 +81,11 @@ def _loaded() -> dict:
         return {key: (plugin.enabled, plugin.error) for key, plugin in manager._plugins.items()}
     finally:
         manager.unload()
+
+
+def _status(key: str) -> str:
+    [row] = [row for row in plugins_cmd._discover_all_plugins() if row[5] == key]
+    return plugins_cmd._plugin_status(row[0], *_saved(), key=key, source=row[3], dir_path=row[4])
 
 
 def _gates(home: Path, enabled=(), disabled=()) -> dict[str, str]:
@@ -424,6 +439,49 @@ def test_the_dashboard_catalog_shows_the_status_an_old_name_gives(home, monkeypa
 
 
 # ── Commands and the plugin API ───────────────────────────────────────────────────────────────
+
+
+@pytest.fixture(params=["pip", "project"])
+def loader_only_x(request, home, tmp_path, monkeypatch) -> None:
+    """A plugin ``x`` that only the loader sees, beside the user plugin ``a`` with the old name ``x``."""
+    _plugin(home / "plugins", "a", "a", "x")
+    if request.param == "pip":
+        _pip_plugin(tmp_path, monkeypatch, "x")
+    else:
+        monkeypatch.setenv("HERMES_ENABLE_PROJECT_PLUGINS", "1")
+        _plugin(tmp_path / "cwd" / ".hermes" / "plugins", "x", "x")
+
+
+def test_commands_leave_the_entry_of_a_pip_or_project_plugin_alone(home, loader_only_x):
+    from hermes_cli.plugins_cmd_toggle import _persist_plugin_selection
+    _lists(home, ["a", "x"])
+    plugins_cmd.cmd_disable("a")
+    assert _saved() == ({"x"}, {"a"}) and _loaded()["x"] == (True, None)
+    _lists(home, ["x"], ["x"])
+    plugins_cmd.cmd_enable("a")
+    assert _saved() == ({"a", "x"}, {"x"}) and not _loaded()["x"][0]
+    _lists(home, [], ["x"])
+    _persist_plugin_selection(["a"], {0}, {"x"}, set())
+    assert _saved() == ({"a"}, {"x"})
+
+
+@pytest.mark.parametrize("enabled, disabled", [(["x"], []), (["a"], ["x"])])
+def test_the_status_agrees_with_the_loader_beside_a_pip_or_project_plugin(home, capsys, loader_only_x, enabled, disabled):
+    _lists(home, enabled, disabled)
+    on = _loaded()["a"][0]
+    assert on == (enabled == ["a"])
+    assert (_status("a") == "enabled") == on
+    capsys.readouterr()
+    plugins_cmd.cmd_show("a")
+    assert ("Status: enabled" in capsys.readouterr().out) == on
+
+
+def test_the_key_of_a_project_plugin_resolves_to_no_plugin_that_lists_it_as_an_old_name(home, tmp_path, monkeypatch):
+    _plugin(home / "plugins", "a", "a", "x")
+    _plugin(tmp_path / "cwd" / ".hermes" / "plugins", "x", "x")
+    assert plugins_cmd._find_plugin_entry("x")[5] == "a"  # project plugins are not read without the opt-in
+    monkeypatch.setenv("HERMES_ENABLE_PROJECT_PLUGINS", "1")
+    assert plugins_cmd._find_plugin_entry("x") is None
 
 
 def test_commands_resolve_an_old_name_write_the_key_and_clear_the_old_entries(home):

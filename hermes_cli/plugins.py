@@ -1423,9 +1423,7 @@ def _resolve_block_from_details(
             if approval_tokens is not None:
                 with suppress(Exception):
                     reset_current_observability_context(approval_tokens)
-    except Exception:
-        # Fail-closed: if the gate itself errors, block rather than silently execute an action a
-        # plugin flagged for approval.
+    except Exception:  # health: allow BLE001 -- fail-closed: a gate error blocks the plugin-flagged action
         return f"BLOCKED: plugin approval gate failed for {tool_name}"
     if not result.get("approved"):
         return str(result.get("message") or f"BLOCKED: plugin approval required for {tool_name}")

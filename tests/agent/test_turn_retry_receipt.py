@@ -39,8 +39,9 @@ def _tool(arguments):
                           tool_calls=[_mock_tool_call(name="web_search", arguments=arguments)])
 
 
-# Exhausted: three rounds of (two silent retries + one error-results round) = 9 attempts, 6 thrown away.
-@pytest.mark.parametrize("bad_rounds, resolution, attempts, discarded", [(2, "repaired", 2, 2), (50, "exhausted", 9, 6)])
+# Exhausted: three rounds of (two silent retries + one error-results round) = 9 attempts;
+# 6 silent retries + the 9th unappended exhausted response = 7 thrown away.
+@pytest.mark.parametrize("bad_rounds, resolution, attempts, discarded", [(2, "repaired", 2, 2), (50, "exhausted", 9, 7)])
 def test_invalid_tool_json_receipt_survives_counter_resets(agent, bad_rounds, resolution, attempts, discarded):
     done = _mock_response(content="Done", finish_reason="stop")
     responses = [_tool("{'query': 'x'}")] * bad_rounds + [_tool('{"query": "x"}'), done]

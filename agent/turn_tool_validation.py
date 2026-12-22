@@ -214,6 +214,7 @@ def _recover_invalid_json_args(
                 for tc in runnable
             )):
         agent._invalid_json_retries = 0
+        agent._malformed_args_recoveries = 0
         turn_retry_receipt.resolve(agent, "invalid_tool_args", turn_retry_receipt.REPAIRED)
         agent._buffer_vprint(
             f"⚠️  Not running {len(malformed)} call(s) with invalid JSON; executing {len(runnable)} read(s)"
@@ -221,10 +222,14 @@ def _recover_invalid_json_args(
         return "ok", None
 
     agent._invalid_json_retries += 1
-    # A silent retry throws this response away; the error-results round keeps it.
+    exhausted_now = (
+        agent._invalid_json_retries >= 3
+        and agent._malformed_args_recoveries >= _MAX_MALFORMED_ARGS_RECOVERIES
+    )
+    # Silent retries and the final exhausted response are never appended to history.
     turn_retry_receipt.note_attempt(
         agent, "invalid_tool_args", response_text=assistant_message.content,
-        discarded=agent._invalid_json_retries < 3,
+        discarded=agent._invalid_json_retries < 3 or exhausted_now,
     )
 
     if agent._invalid_json_retries < 3:

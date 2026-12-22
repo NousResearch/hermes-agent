@@ -361,9 +361,10 @@ _FAILURE_CODE_COPY: dict[str, str] = {
         "/compress once more. Switching to a model with a bigger context window also works."
     ),
     "malformed_tool_call": (
-        "{model} kept sending tool calls whose arguments were not valid JSON objects, so none of "
-        "them ran, even after being shown the error. Nothing was changed. Switch to a different "
-        "model with /model, or ask for the work in smaller steps."
+        "{model} kept sending tool calls whose arguments were not valid JSON objects, so those "
+        "malformed calls did not run, even after being shown the error. Earlier actions in this "
+        "turn may have completed. Switch to a different model with /model, or ask for the work in "
+        "smaller steps."
     ),
     "truncated": (
         "The model's reply was cut off before it finished (it hit its output length limit), so "

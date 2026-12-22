@@ -57,7 +57,7 @@ class LegacyNotices:
             if name in self._seen:
                 return
             self._seen.add(name)
-        logging.getLogger("hermes_cli.plugins").warning(
+        logging.getLogger("hermes_cli.plugins").info(
             "Plugin %s uses register(ctx). New Python catalog entries use hermes_sdk.Plugin. "
             "No removal is scheduled; support continues for at least one full calendar month "
             "and through two subsequent minor releases after notice.",

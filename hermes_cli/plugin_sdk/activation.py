@@ -410,6 +410,20 @@ class Activation:
 
             bind_middleware(self, declaration.wrappers)
 
+    def _abandoned(self) -> bool:
+        """The load deadline passed, so the loader no longer owns what this worker thread still starts."""
+        return getattr(self.ctx, "_load_abandoned", False)
+
+    def _release_abandoned(self, releases: list[Callable[[], object]]) -> None:
+        """The failed load was already swept and ignores new ``on_unload`` callbacks: release here instead."""
+        for release in (*reversed(releases), self.dispose):
+            try:
+                release()
+            except Exception:
+                logging.getLogger(__name__).warning(
+                    "Plugin %s cleanup after its load timed out failed", self.ctx.plugin_id, exc_info=True
+                )
+
     def start(self, declaration: "Plugin") -> None:
         from hermes_sdk import SetupContext
 
@@ -421,8 +435,25 @@ class Activation:
             from .tasks import SetupTasks
 
             tasks = SetupTasks(self.ctx.plugin_id)
+            late: list[Callable[[], object]] = [tasks.close]
+
+            def on_unload(callback: Callable[[], None]) -> object:
+                if self._abandoned():
+                    late.append(callback)
+                    return None
+                return self.ctx.on_unload(callback)
+
             self.ctx.on_unload(tasks.close)
-            cleanup = setup(SetupContext(self.ctx.plugin_id, self.services, self.ctx.on_unload, tasks.spawn))
-            if cleanup is not None:
-                self.ctx.on_unload(cleanup)
+            # Checked after registering: a deadline that passes later sweeps the callbacks above itself.
+            if self._abandoned():
+                return self._release_abandoned(late)
+            try:
+                cleanup = setup(SetupContext(self.ctx.plugin_id, self.services, on_unload, tasks.spawn))
+                if cleanup is not None:
+                    on_unload(cleanup)
+            finally:
+                if self._abandoned():
+                    self._release_abandoned(late)
+        if self._abandoned():
+            return self.dispose()
         self.bind(declaration)

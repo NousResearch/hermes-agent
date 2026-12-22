@@ -362,6 +362,9 @@ class PluginHost:
                     logger.warning("Plugin '%s' cleanup after a failed load failed", plugin_key, exc_info=True)
             raise
         ctx.on_unload(functools.partial(self._unload, plugin_key))
+        if ctx._load_abandoned and self._contexts.get(plugin_key) is ctx:
+            # The deadline passed while the host was loading: that ctx ignores on_unload, so release it here.
+            self._unload(plugin_key)
         if (result or {}).get("legacy_entry") is True:
             self._manager.legacy_notices.report(plugin_key, manifest.source)
         return str((result or {}).get("module") or module_name or "")
@@ -735,6 +738,11 @@ class PluginHost:
     def _serve_facade(self, params: dict[str, Any]) -> Any:
         from hermes_cli.plugin_isolation import HOST_REMOTE_FACADES
         ctx = self._plugin_ctx(params)
+        # A ctx kept from an earlier load must not read or write the current load's state. Refused, not
+        # answered with None: the plugin would take a dropped write for a saved one.
+        current = self._loads.get(str(params.get("plugin")))
+        if params.get("load", current) != current:
+            raise HostCallableReleased(f"plugin {params.get('plugin')!r} was reloaded; this ctx is no longer valid")
         facade, method = str(params.get("facade") or ""), str(params.get("method") or "")
         if facade not in HOST_REMOTE_FACADES or method.startswith("_"):
             raise PluginHostUnsupported(f"ctx.{facade}.{method} is not available in the plugin host")

@@ -489,6 +489,17 @@ function activateSharedPrimary(
   return activated
 }
 
+let sessionStatesImport: Promise<typeof import('@/store/session-states')> | null = null
+
+function loadSessionStates() {
+  sessionStatesImport ??= import('@/store/session-states').catch(error => {
+    sessionStatesImport = null
+    throw error
+  })
+
+  return sessionStatesImport
+}
+
 async function openSecondary(entry: Secondary, wake = false): Promise<void> {
   const desktop = window.hermesDesktop
 
@@ -527,7 +538,7 @@ async function openSecondary(entry: Secondary, wake = false): Promise<void> {
     if (reopening) {
       try {
         const { reconcileBusyStatesOnReconnect, resetRouteOwnedTileRuntimeBindings, resetTileRuntimeBindings } =
-          await import('@/store/session-states')
+          await loadSessionStates()
 
         const scope = { connectionId: entry.connectionId || 'local', profile: entry.profile }
 

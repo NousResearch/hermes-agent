@@ -1217,13 +1217,14 @@ describe('retainGatewayForSessionTurn', () => {
 
 describe('reconnectSecondaryGateways stagger', () => {
   it('dials the first burst immediately and staggers additional closed background profiles', async () => {
-    vi.useFakeTimers()
-
     const getConnectionFor = vi.fn(async ({ connectionId, profile }: { connectionId: string; profile: string }) =>
       descriptorFor(connectionId, profile)
     )
 
-    const getGatewayWsUrlFor = vi.fn(async () => ({ ok: true, wsUrl: 'wss://fleet.invalid/api/ws?ticket=ok' }))
+    const getGatewayWsUrlFor = vi.fn(async ({ profile }: { profile: string }) => ({
+      ok: true,
+      wsUrl: `wss://fleet.invalid/${profile}`
+    }))
     installDesktop({ getConnectionFor, getGatewayWsUrlFor })
 
     for (let i = 0; i < 8; i += 1) {
@@ -1232,22 +1233,59 @@ describe('reconnectSecondaryGateways stagger', () => {
 
     for (const inst of gatewayMocks.instances) {
       inst.connectionState = 'closed'
-      inst.connect.mockClear()
     }
 
-    reconnectSecondaryGateways()
-    await vi.advanceTimersByTimeAsync(0)
-    // Active entry (bot-7) plus the initial burst of 4 background profiles dial immediately = 5.
-    const countConnected = () => gatewayMocks.instances.filter(inst => inst.connect.mock.calls.length > 0).length
-    expect(countConnected()).toBe(5)
+    const scheduled: { delay: number; fn: () => void }[] = []
+    const realSetTimeout = globalThis.setTimeout
+    const timeoutSpy = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((
+      fn: (...args: unknown[]) => void,
+      delay?: number
+    ) => {
+      if (typeof delay === 'number' && delay >= 120 && delay < 1_000) {
+        scheduled.push({ delay, fn: () => fn() })
 
-    await vi.advanceTimersByTimeAsync(120)
-    expect(countConnected()).toBe(6)
+        return scheduled.length as unknown as ReturnType<typeof setTimeout>
+      }
 
-    await vi.advanceTimersByTimeAsync(120)
-    expect(countConnected()).toBe(7)
+      return realSetTimeout(fn, delay)
+    }) as typeof setTimeout)
 
-    await vi.advanceTimersByTimeAsync(120)
-    expect(countConnected()).toBe(8)
+    try {
+      const dialedProfiles = () => gatewayMocks.connect.mock.calls.map(call => call[0].split('/').pop())
+
+      gatewayMocks.connect.mockClear()
+      reconnectSecondaryGateways()
+
+      // First burst (bot-0..3) plus the active route (bot-7) dial with no stagger delay.
+      await vi.waitFor(() => expect(dialedProfiles().sort()).toEqual(['bot-0', 'bot-1', 'bot-2', 'bot-3', 'bot-7']))
+      // Remaining 3 background profiles are scheduled at 120ms, 240ms, and 360ms.
+      expect(scheduled.map(item => item.delay)).toEqual([120, 240, 360])
+
+      scheduled[0].fn()
+      await vi.waitFor(() =>
+        expect(dialedProfiles().sort()).toEqual(['bot-0', 'bot-1', 'bot-2', 'bot-3', 'bot-4', 'bot-7'])
+      )
+
+      scheduled[1].fn()
+      await vi.waitFor(() =>
+        expect(dialedProfiles().sort()).toEqual(['bot-0', 'bot-1', 'bot-2', 'bot-3', 'bot-4', 'bot-5', 'bot-7'])
+      )
+
+      scheduled[2].fn()
+      await vi.waitFor(() =>
+        expect(dialedProfiles().sort()).toEqual([
+          'bot-0',
+          'bot-1',
+          'bot-2',
+          'bot-3',
+          'bot-4',
+          'bot-5',
+          'bot-6',
+          'bot-7'
+        ])
+      )
+    } finally {
+      timeoutSpy.mockRestore()
+    }
   })
 })

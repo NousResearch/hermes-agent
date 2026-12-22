@@ -1,34 +1,32 @@
-"""Regression: `hermes vault add` must not crash-traceback when stdin is
-exhausted (cron / ``</dev/null`` / closed-pipe invocations).
-
-Before the fix, ``_cmd_add`` called bare ``input()`` — with stdin at
-/dev/null the first prompt raised ``EOFError`` (visible traceback, rc 1),
-and the ``while kind not in VAULT_KINDS`` re-prompt loop over an exhausted
-stdin would spin forever on an invalid answer.
-"""
+"""``hermes vault add`` with its input closed (cron, ``</dev/null``, a short pipe)."""
 
 import builtins
+import getpass
 from types import SimpleNamespace
 
+import pytest
+
+from agent.vault_store import get_vault_store
 from hermes_cli import vault as vault_mod
 
 
-def test_add_aborts_cleanly_on_empty_stdin(tmp_path, monkeypatch, capsys):
-    """EOF at any prompt: one clean 'Error: …' line, no traceback, and a
-    re-prompt loop (kind) cannot spin on an exhausted stdin."""
+@pytest.mark.parametrize("answers", [[], ["login", "GitHub", "https://github.com", "email", "me@example.com"]])
+def test_input_that_ends_early_fails_without_storing(answers, tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    replies = iter(answers)
 
-    def _eof(_prompt=""):
-        raise EOFError
+    def _read(_prompt=""):
+        try:
+            return next(replies)
+        except StopIteration:
+            raise EOFError from None
 
-    monkeypatch.setattr(builtins, "input", _eof)
-    home = tmp_path / ".hermes"
-    home.mkdir()
-    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setattr(builtins, "input", _read)
+    monkeypatch.setattr(getpass, "getpass", _read)
 
-    args = SimpleNamespace(vault_action="add", kind=None,
-                           _vault_handler=vault_mod._cmd_add)
-    vault_mod.vault_command(args)  # must not raise
+    with pytest.raises(SystemExit) as stop:
+        vault_mod.vault_command(SimpleNamespace(kind=None, _vault_handler=vault_mod._cmd_add))
 
-    out = capsys.readouterr().out
-    assert "stdin is closed or exhausted" in out
-    assert "Traceback" not in out
+    assert stop.value.code == 1
+    assert "nothing was stored" in " ".join(capsys.readouterr().out.split())
+    assert get_vault_store().list_items() == []

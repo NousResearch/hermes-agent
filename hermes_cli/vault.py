@@ -35,17 +35,6 @@ def _cmd_add(args) -> None:
     )
 
     c = _console()
-
-    def _ask(reader, prompt, default=""):
-        """``reader`` (``input``/``getpass``) that aborts on exhausted
-        stdin: maps ``EOFError``/``ValueError`` to the already-imported
-        ``VaultError`` — re-prompt loops over a closed stdin would
-        otherwise spin forever, and a bare call raises a raw ``EOFError``."""
-        try:
-            return reader(prompt).strip() or default
-        except (EOFError, ValueError):
-            raise VaultError("stdin is closed or exhausted — run `hermes vault add` interactively") from None
-
     c.print(
         "[bold]Add a vault item[/] (the password is encrypted at rest and the "
         "agent never sees it; the identifier is visible metadata the agent "
@@ -54,35 +43,36 @@ def _cmd_add(args) -> None:
 
     kind = (args.kind or "").strip().lower()
     while kind not in VAULT_KINDS:
-        kind = _ask(input, f"Kind ({'/'.join(VAULT_KINDS)}) [login]: ", "login").lower()
+        kind = input(f"Kind ({'/'.join(VAULT_KINDS)}) [login]: ").strip().lower() or "login"
         if kind not in VAULT_KINDS:
             c.print(f"[red]Unknown kind {kind!r}[/]")
             kind = ""
 
     label = ""
     while not label:
-        label = _ask(input, "Label (e.g. 'GitHub work account'): ")
+        label = input("Label (e.g. 'GitHub work account'): ").strip()
 
     try:
         if kind == "login":
             origin = ""
             while not origin:
-                origin = _ask(input, "Site origin (e.g. https://github.com): ")
+                origin = input("Site origin (e.g. https://github.com): ").strip()
             id_type = ""
             while id_type not in LOGIN_IDENTIFIER_TYPES:
-                id_type = _ask(
-                    input, f"Identifier type ({'/'.join(LOGIN_IDENTIFIER_TYPES)}) [email]: ", "email",
-                ).lower()
+                id_type = (
+                    input(f"Identifier type ({'/'.join(LOGIN_IDENTIFIER_TYPES)}) [email]: ")
+                    .strip()
+                    .lower()
+                    or "email"
+                )
             identifier = ""
             while not identifier:
-                identifier = _ask(input, f"{id_type.capitalize()}: ")
+                identifier = input(f"{id_type.capitalize()}: ").strip()
             password = ""
             while not password:
-                password = _ask(getpass.getpass, "Password (hidden): ")
-            otp_secret = _ask(
-                getpass.getpass,
-                "Authenticator key (optional, hidden; the 2FA \"setup key\" or otpauth:// link — Enter to skip): ",
-            )
+                password = getpass.getpass("Password (hidden): ")
+            otp_secret = getpass.getpass(
+                "Authenticator key (optional, hidden; the 2FA \"setup key\" or otpauth:// link — Enter to skip): ")
             # identifier_type/identifier are stored as metadata (not secret);
             # add_item moves them out of the encrypted payload.
             secret = {
@@ -100,22 +90,22 @@ def _cmd_add(args) -> None:
             fields = PAYMENT_FIELDS if kind == "payment" else ADDRESS_FIELDS
             origin = ""
             while not origin:
-                origin = _ask(input, "Site origin the item may be filled on (e.g. https://shop.example.com): ")
+                origin = input("Site origin the item may be filled on (e.g. https://shop.example.com): ").strip()
             c.print(f"[dim]{kind} fields are filled only on that origin; card values are read hidden.[/]")
             secret = {}
             for field in fields:
                 required = field in REQUIRED_FIELDS[kind]
                 prompt = f"{field.replace('_', ' ')}{'' if required else ' (optional)'}: "
                 read = getpass.getpass if kind == "payment" else input
-                value = _ask(read, prompt)
+                value = read(prompt).strip()
                 while required and not value:
-                    value = _ask(read, prompt)
+                    value = read(prompt).strip()
                 if value:
                     secret[field] = value
             meta = get_vault_store().add_item(kind=kind, label=label, secret=secret, origin=origin)
     except VaultError as exc:
         c.print(f"[red]Error:[/] {exc}")
-        return
+        raise SystemExit(1) from None
 
     c.print(f"[green]Stored.[/] handle=[bold]{meta.id}[/] kind={meta.kind} origin={meta.origin or '-'}")
 
@@ -301,5 +291,9 @@ def vault_command(args) -> None:
             _cmd_list(args)
             return
         handler(args)
+    except EOFError:
+        _console().print("\n[red]Error:[/] input ended before every field was given; nothing was stored. "
+                         "Run `hermes vault add` in a terminal.")
+        raise SystemExit(1) from None
     except VaultError as exc:
         _console().print(f"[red]Error:[/] {exc}")

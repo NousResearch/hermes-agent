@@ -69,7 +69,7 @@ class VideoGenProvider(CatalogProviderBase):
         count) widens a reference list's bound when ``model_options.elements`` is given (element
         media are named by index into the flat reference lists, so they stay on the guarded path).
         Optional ``aspect_ratio_follows_input`` (bool): an omitted ``aspect_ratio`` reaches ``generate``
-        as omitted instead of 16:9, because the model matches the start image or source clip. Optional
+        as omitted instead of 16:9, because a start image sets the framing and the model decides beside a reference clip. Optional
         ``strict_duration`` (bool): ``video_generate`` refuses a duration that is not a whole number of
         seconds within the bounds, and any other setting it cannot read, instead of adjusting or dropping it."""
         return {

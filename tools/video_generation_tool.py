@@ -155,7 +155,7 @@ def _strict_setting_error(args: dict[str, Any], caps: dict[str, Any]) -> Optiona
     """For a ``strict_duration`` model, why a raw setting would be coerced into a different (billed) job, else None."""
     if not caps.get("strict_duration"):
         return None
-    given = {key: value for key, value in args.items() if value is not None and value != ""}
+    given = {key: value for key, value in args.items() if value is not None}  # only None is omitted; "" is a value
     lo, hi = caps["min_duration"], caps["max_duration"]
     seconds = whole_number(given.get("duration", lo))
     if type(seconds) is not int or not lo <= seconds <= hi:
@@ -166,8 +166,9 @@ def _strict_setting_error(args: dict[str, Any], caps: dict[str, Any]) -> Optiona
         if key in given and _coerce_bool(given[key]) is None:
             return f"{key} must be true or false, not {given[key]!r}."
     for key in ("aspect_ratio", "resolution", "negative_prompt"):
-        if not isinstance(given.get(key, ""), str):
-            return f"{key} must be text, not {given[key]!r}."
+        value = given.get(key, "omitted")
+        if not isinstance(value, str) or (key != "negative_prompt" and not value.strip()):  # a blank negative prompt asks for nothing
+            return f"{key} must be non-empty text, not {value!r}. Omit it for the default."
     return None
 
 
@@ -342,7 +343,7 @@ def _handle_video_generate(args: dict[str, Any], **_kw: Any) -> str:
             if not args.get(key):
                 optional.pop(key, None)  # let the provider distinguish omissions from conflicting explicit options
     if caps.get("aspect_ratio_follows_input") and not args.get("aspect_ratio"):
-        optional.pop("aspect_ratio", None)  # omitted means "match the input", which a filled-in 16:9 would override
+        optional.pop("aspect_ratio", None)  # the start image or the model decides, which a filled-in 16:9 would override
     if source_media:  # the validated values only: text/image-path defaults would change price or be refused
         optional = {}
 
@@ -603,7 +604,7 @@ def _build_dynamic_video_schema() -> dict[str, Any]:
         properties[key] = param
     if caps.get("aspect_ratio_follows_input"):
         properties["aspect_ratio"].pop("default", None)
-        properties["aspect_ratio"]["description"] = "Output aspect ratio. Omit to match the start image or source clip (otherwise 16:9)."
+        properties["aspect_ratio"]["description"] = "Output aspect ratio. Omit with image_url (the start image sets it) or to let the model decide with reference_video_urls; otherwise 16:9."
     _widen_resolution_for_media(properties["resolution"], caps)
     for flag, key, param in _CAPABILITY_PARAMS:
         if caps.get(flag):

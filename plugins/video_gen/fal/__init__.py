@@ -36,7 +36,7 @@ logger = logging.getLogger(__name__)
 # (required by FAL but filled by the managed gateway, which refuses it from callers), end_image (i2v takes an optional `end_image_url`),
 # end_image_key (direct-FAL end-frame key when not `end_image_url`; managed always sends `end_image_url`), text_drop_keys (t2v endpoint
 # rejects), camera_param_key + camera_motions (an optional camera-move enum, sent under that key), aspect_follows_input (an omitted
-# aspect_ratio stays omitted beside a start image or source clip, so the endpoint matches its framing), strict (a setting the endpoint
+# aspect_ratio stays omitted beside a start image, which sets it, or a reference clip, where the model decides), strict (a setting the endpoint
 # cannot honour is refused by ``controls.strict_error`` instead of clamped or dropped).
 # Media inputs (``media_ops``): video_input (edit a source clip via ``video_url``), audio_input (speech-driven avatar via ``audio_url``);
 # upscale=False hides the SeedVR pass for families whose output the managed upscaler can't bound.
@@ -797,7 +797,7 @@ class FALVideoGenProvider(VideoGenProvider):
             return _fal_error(refusal[0], refusal[1], prompt, model=family_id)
         modality_used = kplan.modality if kplan else base_modality
         if modality_used == "reference":
-            tier = (family.get("resolution_aliases") or {}).get(resolution.lower(), resolution)
+            tier = (family.get("resolution_aliases") or {}).get(str(resolution).lower(), resolution)
             issue = references.control_error(family_id, seed, negative_prompt, tier, duration)
             if issue:
                 return _fal_error(issue, "invalid_reference_control", prompt, model=family_id)

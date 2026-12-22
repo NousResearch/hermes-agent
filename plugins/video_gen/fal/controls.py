@@ -56,7 +56,7 @@ def strict_error(family_id: str, family: dict[str, Any], modality: str, *, durat
     tier = (family.get("resolution_aliases") or {}).get(str(resolution).lower(), resolution)
     aspects = ("auto",) if modality == "image" and "aspect_ratio" in family.get("image_drop_keys", ()) else family["aspect_ratios"]
     for name, value, choices in (("resolution", tier, family["resolutions"]), ("aspect_ratio", aspect_ratio, aspects)):
-        if value not in (None, "", *choices):
+        if value is not None and value not in choices:
             where = " with image_url (the clip takes the image's framing)" if choices == ("auto",) else ""
             return f"{family_id} takes {name} {', '.join(choices)}{where}, not {value!r}."
     for name, value in (("audio", audio), ("upscale", upscale)):

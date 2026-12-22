@@ -12,6 +12,7 @@ import base64
 import io
 import json
 import posixpath
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -243,6 +244,77 @@ async def test_send_uploads_only_paths_the_delivery_filter_accepts(tmp_path, mon
     assert result.success is True
     uploaded = [c.args[1] for c in adapter.send_document.await_args_list + adapter.send_voice.await_args_list]
     assert [os.path.realpath(p) for p in uploaded] == [os.path.realpath(report)]
+
+
+def _recording_adapter(runner=None):
+    """An adapter whose real send_voice / send_document reach a recorded daemon command."""
+    from gateway.platforms.base import SendResult
+
+    adapter = _adapter_with_ws()
+    adapter.gateway_runner = runner
+    adapter._send_items = AsyncMock(return_value=SendResult(success=True))
+    return adapter
+
+
+def _sent(adapter):
+    """``([(msgContent type, file name)], [text])`` handed to the daemon."""
+    items = [call.args[1][0] for call in adapter._send_items.await_args_list]
+    files = [(i["msgContent"]["type"], Path(i.get("filePath") or i["fileSource"]["filePath"]).name) for i in items]
+    commands = [json.loads(call.args[0])["cmd"] for call in adapter._ws.send.await_args_list]
+    return files, [json.loads(cmd.split(" json ", 1)[1])[0]["msgContent"]["text"] for cmd in commands]
+
+
+@pytest.mark.asyncio
+async def test_send_uploads_accepted_files_and_leaves_other_text_alone(tmp_path):
+    for name in ("note.ogg", "build.weird", "Makefile"):
+        (tmp_path / name).write_text("x")
+    adapter = _recording_adapter()
+
+    await adapter.send("4", f"ok MEDIA:{tmp_path}/note.ogg MEDIA:{tmp_path}/build.weird MEDIA:{tmp_path}/Makefile")
+    files, [text] = _sent(adapter)
+    assert sorted(files) == [("file", "Makefile"), ("file", "build.weird"), ("voice", "note.ogg")]
+    assert text.strip() == "ok"
+
+    adapter = _recording_adapter()
+    refused = f"MEDIA:{tmp_path}/missing.pdf"  # nothing to upload: the message must not vanish
+    assert (await adapter.send("4", refused)).success
+    assert _sent(adapter) == ([], [refused])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("chat_id, route, caller", [
+    ("4", {"chat_id": "4"}, None),
+    ("4", {"user_id": "4"}, None),
+    ("group:7", {"user_id": "member"}, None),
+    ("4", {"chat_id": "4", "profile": "other"}, "work"),
+], ids=["routed-chat", "routed-contact", "routed-group-member", "calling-profile"])
+async def test_send_applies_the_policy_of_every_profile_behind_the_text(tmp_path, monkeypatch, chat_id, route, caller):
+    """``gateway.strict`` of the profile that wrote the text decides, not only the launch profile's."""
+    import os
+    from contextlib import nullcontext
+    from gateway.config import GatewayConfig
+    from gateway.profile_routing import parse_profile_routes
+    from gateway.run import GatewayRunner, _profile_runtime_scope
+
+    root = tmp_path / "hermes"
+    work = root / "profiles" / "work"
+    for home in (work, root / "profiles" / "other"):
+        home.mkdir(parents=True)
+        (home / "config.yaml").write_text("{}")
+    monkeypatch.setenv("HERMES_HOME", str(root))
+    (root / "config.yaml").write_text("{}")
+    old = tmp_path / "old.weird"
+    old.write_text("x")
+    os.utime(old, (1, 1))  # outside strict mode's recency window
+    routes = parse_profile_routes([{"name": "r", "platform": "simplex", "profile": "work", **route}])
+    adapter = _recording_adapter(GatewayRunner(GatewayConfig(multiplex_profiles=True, profile_routes=routes)))
+
+    for strict, files in (("false", [("file", "old.weird")]), ("true", [])):
+        (work / "config.yaml").write_text(f"gateway:\n  strict: {strict}\n")
+        adapter._send_items.reset_mock()
+        with _profile_runtime_scope(work) if caller else nullcontext():
+            await adapter.send(chat_id, f"see MEDIA:{old}")
+        assert _sent(adapter)[0] == files
 
 
 # ---------------------------------------------------------------------------

@@ -692,17 +692,35 @@ class SimplexAdapter(BasePlatformAdapter):
         result = await self._send_command(_send_cmd(chat_id, items))
         return SendResult(success=True) if result is not None else SendResult(success=False, error=error)
 
+    def _deliverable_media(self, chat_id: str, content: str) -> tuple[list[str], str]:
+        """``(paths, text without their tags)`` by the shared extractor + delivery filter, never a local
+        regex: callers hand send() text whose refused tags (credential paths, code-fenced examples) were
+        deliberately left in. If nothing may be uploaded the text is returned unchanged.
+
+        send() is not told whose text it is, so a file must pass for every profile that can be behind it:
+        the chat's routed one, in a group also each member's (``user_id`` routes), and the calling scope
+        (a cron job's own profile, delivering to a chat routed elsewhere)."""
+        users: list[Optional[str]] = [chat_id]  # a direct chat's ID is its sender's
+        if chat_id.startswith("group:"):
+            routes = getattr(getattr(self.gateway_runner, "config", None), "profile_routes", None) or ()
+            users = [None, *{route.user_id for route in routes if route.user_id}]
+        text = content
+        media_files: list[tuple[str, bool]] = []
+        for i, user_id in enumerate(users):
+            with self._media_delivery_scope(self.build_source(chat_id=chat_id, user_id=user_id)):
+                if i == 0:
+                    media_files, text = self.extract_media(content)
+                media_files = self.filter_media_delivery_paths(media_files)
+        paths = [path for path, _is_voice in self.filter_media_delivery_paths(media_files)]
+        return (paths, text) if paths else ([], content)
+
     async def send(
         self, chat_id: str, content: str, reply_to: Optional[str] = None, metadata: Optional[dict[str, Any]] = None,
     ) -> SendResult:
         """Send text; ``MEDIA:<path>`` tags (TTS / audio tools) are stripped and sent as native voice
         notes or documents. The text send is fire-and-forget: the daemon doesn't always return a corrId
         reply for chat commands, and waiting would serialise all outbound traffic behind a 30s timeout."""
-        # The shared extractor + delivery filter, never a local regex: callers hand send() text whose
-        # refused tags (credential paths, code-fenced examples) were deliberately left in as text.
-        with self._media_delivery_scope(self.build_source(chat_id=chat_id)):
-            media_files, content = self.extract_media(content)
-            media_paths = [path for path, _is_voice in self.filter_media_delivery_paths(media_files)]
+        media_paths, content = self._deliverable_media(chat_id, content) if "MEDIA:" in content else ([], content)
         if content:
             cmd_str = _send_cmd(chat_id, [{"msgContent": {"type": "text", "text": content}}])
             await self._send_ws({"corrId": self._make_corr_id(), "cmd": cmd_str})

@@ -270,6 +270,11 @@ def test_pinned_url_install_of_a_catalog_entrys_own_source_is_that_entry(world):
     # An install made before this was recorded is adopted the first time its provenance is read.
     pc._update_install_record("cat-plugin", lambda r: {k: v for k, v in r.items() if k != "catalog"})
     (target / cat.CATALOG_SIDECAR).unlink()
+    # Two unlinked copies of one entry: neither is linked (both stay separate installs, as on main).
+    copy = {**pc._read_install_metadata()["cat-plugin"]}
+    pc._update_install_record("cat-copy", lambda _r: copy)
+    assert cat.recorded_catalog_name("cat-plugin", copy) is None
+    pc._update_install_record("cat-copy", lambda _r: None)
     from hermes_cli import plugins_updates
     checks = plugins_updates.run_checks(pc._plugins_dir(), include_pip=False, fetch=str, ls_remote=str)
     assert [r.klass for r in checks if r.name == "cat-plugin"] == ["catalog"]  # read-only check, before adoption

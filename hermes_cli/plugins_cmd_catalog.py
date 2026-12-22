@@ -202,12 +202,17 @@ def same_source_catalog(source: str) -> Optional[dict]:
 
 
 def _entry_owned_elsewhere(name: str, owner: str) -> bool:
-    """Another install record already links catalog entry *name*: a second copy stays a separate install."""
+    """Another install record links catalog entry *name*, or would by the same rule: only a sole claimant is
+    linked, so two copies both stay separate installs (as on main) instead of racing for one card."""
     from hermes_cli.plugins_cmd import _read_install_metadata
     for key, row in _read_install_metadata().items():
-        block = row.get("catalog") if isinstance(row, dict) else None
-        linked = block.get("name") if isinstance(block, dict) else (row or {}).get("catalog_name")
-        if key != owner and linked == name:
+        if key == owner or not isinstance(row, dict):
+            continue
+        block = row.get("catalog")
+        linked = block.get("name") if isinstance(block, dict) else row.get("catalog_name")
+        if linked is None and row.get("pinned") is True:
+            linked = (same_source_catalog(str(row.get("source") or "")) or {}).get("name")
+        if linked == name:
             return True
     return False
 

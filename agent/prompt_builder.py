@@ -26,8 +26,7 @@ from agent.model_metadata import CHARS_PER_TOKEN
 from agent.runtime_cwd import resolve_agent_cwd
 from agent.skill_utils import (
     can_read_skills,
-    EXCLUDED_SKILL_DIRS, SKILL_PROMPT_DESC_LIMIT, SKILL_SUPPORT_DIRS,
-    TIER_LOCAL, clip_skill_description, extract_skill_conditions, extract_skill_description,
+    SKILL_PROMPT_DESC_LIMIT, TIER_LOCAL, clip_skill_description, extract_skill_conditions, extract_skill_description,
     get_disabled_skill_names, get_skill_desc_limit, get_skill_search_roots,
     iter_skill_index_files, parse_frontmatter, scan_matches_manifest, skill_matches_apps, skill_matches_environment,
     skill_matches_platform, skill_matches_platform_list,
@@ -1199,23 +1198,19 @@ def _manifest_file_version(path: str, st: os.stat_result, known: dict, seen: dic
 
 
 def _build_skills_manifest(skills_dir: Path) -> dict[str, list[int]]:
-    """File-signature manifest of every SKILL.md and DESCRIPTION.md."""
+    """File-signature manifest of every SKILL.md and DESCRIPTION.md, listed by the walk the index scan uses.
+    A listed file that cannot be statted (a dangling link) has only the error name the scan's read records."""
     manifest: dict[str, list[int]] = {}
     skills_dir_str = str(skills_dir)
-    prefix_len = len(os.path.join(skills_dir_str, ""))
+    prefix_len = len(str(skills_dir / "_")) - 1
     with _MANIFEST_DIGESTS_LOCK:
         known: dict = _MANIFEST_DIGESTS.get(skills_dir_str, {})
     seen: dict = {}
-    for root, dirs, files in os.walk(skills_dir_str, followlinks=True):
-        has_skill_md = "SKILL.md" in files
-        dirs[:] = [d for d in dirs if d not in EXCLUDED_SKILL_DIRS and not (has_skill_md and d in SKILL_SUPPORT_DIRS)]
-        for filename in ("SKILL.md", "DESCRIPTION.md"):
-            path = os.path.join(root, filename)
-            try:
-                if filename in files:
-                    manifest[path[prefix_len:]] = _manifest_file_version(path, os.stat(path), known, seen)
-            except OSError:
-                pass
+    for path in map(str, iter_skill_index_files(skills_dir, "SKILL.md", "DESCRIPTION.md")):
+        try:
+            manifest[path[prefix_len:]] = _manifest_file_version(path, os.stat(path), known, seen)
+        except OSError as e:
+            manifest[path[prefix_len:]] = [f"<{type(e).__name__}>"]
     with _MANIFEST_DIGESTS_LOCK:  # only files that still exist: no growth across deletes; no entry for an empty root
         if seen:
             _MANIFEST_DIGESTS[skills_dir_str] = seen
@@ -1631,11 +1626,11 @@ def _build_skills_system_prompt_inner(
 
     rows: list[tuple[dict, bool]] = []
     for tier, root, root_manifest in extra_manifests:
-        if tier == TIER_PROJECT and root.exists():
+        if tier == TIER_PROJECT:
             rows += scan_extra(tier, root, root_manifest)
     rows += [({**entry, "tier": TIER_LOCAL, "root": skills_dir}, ok) for entry, ok in candidates]
     for tier, root, root_manifest in extra_manifests:
-        if tier != TIER_PROJECT and root.exists():
+        if tier != TIER_PROJECT:
             rows += scan_extra(tier, root, root_manifest)
     # Store exactly the answers used to render this index. A second check after rendering
     # could associate an old view with a new context and keep returning it indefinitely.

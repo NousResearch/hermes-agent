@@ -6,7 +6,6 @@ import { isNarrowViewport, isPaneVisible, revealTreePane } from '@/components/pa
 import type { HermesReviewFile, HermesReviewScope, HermesReviewShipInfo } from '@/global'
 import { desktopFsCacheKey, type DesktopFsSessionScope, desktopGitRoot } from '@/lib/desktop-fs'
 import { desktopGit, desktopGitFor, type GitOwnerRoute } from '@/lib/desktop-git'
-import { isExcludedPath } from '@/lib/excluded-paths'
 import { hostHas } from '@/lib/host-capabilities'
 import { requestOneShot } from '@/lib/oneshot'
 import { isUnderPath } from '@/lib/path-compare'
@@ -602,12 +601,10 @@ export async function refreshReview(): Promise<boolean> {
 
     $reviewIsRepo.set(true)
 
-    applyRefreshedFiles(
-      cwd,
-      scope,
-      result.files.filter(file => !isExcludedPath(file.path)),
-      selectionSeq
-    )
+    // Every change git reports, with no name filter: Revert all, Stage all and
+    // Commit act on the whole tree, so a change left out here is lost or
+    // committed without the user ever seeing it.
+    applyRefreshedFiles(cwd, scope, result.files, selectionSeq)
 
     return true
   } catch {
@@ -985,7 +982,7 @@ async function listScopeFiles(
   try {
     const result = await review.list(cwd, candidate.scope, candidate.baseRef)
 
-    return result.files.filter(file => !isExcludedPath(file.path))
+    return result.files
   } catch {
     return null
   }

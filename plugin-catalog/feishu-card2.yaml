@@ -2,11 +2,11 @@ name: feishu-card2
 repo: https://github.com/HateYouLittle/hermes-feishu-card2
 sha: 2f9d8d97c10a8ce8320cfd91edf739b28fe8e0b4
 title: Feishu Card 2.0
-description: "Feishu/Lark Card JSON 2.0 and CardKit v1 streaming gateway platform adapter (`feishu_card2`) for Hermes Agent, with typewriter streaming, Stop button, on-demand collapsible thinking/tool/subagent timelines, responsive approval/clarify/model-picker/slash-confirm/vault-code/update-prompt cards, native Opus voice and MP4 video bubbles, processing reactions, runtime footer stats, and budget-aware markdown rollover. Disclosure — opens a per-instance isolated lark-oapi WebSocket listener (no process-wide SDK rebinding) and persistent HTTPS connections to open.feishu.cn or open.larksuite.com (or an explicit https:// domain), reads FEISHU_CARD2_* credentials through Hermes' secret scope, gates all outbound REST reads and inbound media downloads behind fail-closed sender authorization, uploads explicit reply attachments with size caps, and runs in-process as a platform adapter; no telemetry or self-updating code."
+description: "Feishu/Lark Card JSON 2.0 and CardKit v1 streaming gateway platform adapter (`feishu_card2`) for Hermes Agent, with typewriter streaming, Stop button, on-demand collapsible thinking/tool/subagent timelines, responsive approval/clarify/model-picker/slash-confirm/vault-code/update-prompt cards, native Opus voice and MP4 video bubbles, processing reactions, runtime footer stats, and budget-aware markdown rollover. Disclosure — stays connected to Feishu or Lark (or the https address you set) and sends your agent's replies there, including its reasoning, tool activity and commands awaiting approval when those are shown. Only people you allow can talk to it, press its buttons or have attachments downloaded; the \"allow all users\" setting opens it to everyone. When a website asks Hermes for a one-time sign-in code, you can type it into a Feishu card, so the code passes through Feishu. Files the agent attaches to a reply are uploaded."
 maintainer: HateYouLittle
 tier: community
 category: platform
-requires_hermes: ">=0.23.0"
+requires_hermes: ">=1.0.0"
 docs_url: https://github.com/HateYouLittle/hermes-feishu-card2#readme
 version: "0.2.0"
 image: https://raw.githubusercontent.com/HateYouLittle/hermes-feishu-card2/2f9d8d97c10a8ce8320cfd91edf739b28fe8e0b4/docs/media/banner.png

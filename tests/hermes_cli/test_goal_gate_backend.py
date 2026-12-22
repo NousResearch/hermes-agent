@@ -206,6 +206,37 @@ def test_gate_runs_in_a_new_sandbox_when_the_idle_one_was_removed(docker_session
     assert len(terminal_tool._active_environments) == 1
 
 
+@pytest.mark.parametrize("backend", ["modal", "daytona", "vercel_sandbox"])
+@pytest.mark.parametrize("session_key", ["agent:main:telegram:dm:1", ""])
+def test_gate_sees_the_turns_files_in_a_non_persistent_sandbox(docker_session, tmp_path, monkeypatch, backend, session_key):
+    """These sandboxes outlive the turn (its cleanup names the task, not their cache key), so the gate gets the same one."""
+    import json
+    from types import SimpleNamespace
+
+    from agent.chat_completion_helpers import cleanup_task_resources
+    from gateway.session_context import scoped_session_key
+    from tools import terminal_tool
+    docker_session(mount=False)
+    boxes = []
+
+    class Cloud(SandboxStub):
+        env_type, _persistent = backend, False
+
+    def create(*a, **k):
+        (tmp_path / f"box{len(boxes)}").mkdir()
+        boxes.append(Cloud(None, tmp_path / f"box{len(boxes)}"))
+        return boxes[-1]
+    monkeypatch.setattr(terminal_tool, "_create_configured_env", create)
+    monkeypatch.setenv("TERMINAL_ENV", backend)
+    monkeypatch.setenv("TERMINAL_CONTAINER_PERSISTENT", "false")
+    with scoped_session_key(session_key):
+        ran = json.loads(terminal_tool.terminal_tool("touch built.txt", task_id="gate-cloud", force=True))
+        assert ran["exit_code"] == 0
+        cleanup_task_resources(SimpleNamespace(verbose_logging=False), "gate-cloud")
+        assert _check(_goal("gate-cloud", "test -f built.txt"))["verdict"] == "done"
+    assert len(boxes) == 1
+
+
 def test_gate_starts_in_workspace_when_docker_refused_the_mount(docker_session, monkeypatch):
     """An unmounted host folder is not a directory in the container; the agent's commands start in /workspace."""
     from tools.terminal_tool import _task_env_overrides, register_task_env_overrides

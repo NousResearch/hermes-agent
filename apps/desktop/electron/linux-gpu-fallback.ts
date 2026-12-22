@@ -28,6 +28,8 @@
 import fs from 'node:fs'
 import path from 'node:path'
 
+import { INSTALL_STAMP, type InstallStamp } from './install-stamp'
+import { launchBuildIdentity, launchMarkerNeedsReprobe } from './launch-build-identity'
 import { alreadyHasDisableGpu, isHermesDesktopGpuOverrideOff } from './windows-stack-cookie-fallback'
 
 export const LINUX_GPU_FALLBACK_MARKER_FILENAME = 'linux-gpu-fallback.json'
@@ -102,6 +104,9 @@ export interface LinuxGpuMarker {
   reason?: LinuxGpuFallbackReason
   /** App version that entered fallback — a version change triggers a re-probe. */
   version?: string
+  /** Artifact identity beyond the version label (source builds all read 0.0.0):
+   *  a rebuild that changes it triggers the same one-shot GPU re-probe. */
+  build?: string
   /** Consecutive aborted boots observed so far (state === 'booting'). */
   bootAborts?: number
   /** This boot is a GPU re-probe after an app update; an abort returns
@@ -135,6 +140,10 @@ export function parseLinuxGpuMarker(raw: unknown): LinuxGpuMarker | null {
 
   if (typeof record.version === 'string' && record.version) {
     marker.version = record.version
+  }
+
+  if (typeof record.build === 'string' && record.build) {
+    marker.build = record.build
   }
 
   const aborts = Number(record.bootAborts)
@@ -184,11 +193,33 @@ export function writeLinuxGpuMarker(
   writeFileSync(linuxGpuMarkerPath(dir), `${JSON.stringify(marker)}\n`, 'utf8')
 }
 
-export function linuxGpuFallbackMarker(reason: LinuxGpuFallbackReason, appVersion?: string): LinuxGpuMarker {
+/**
+ * Build identity recorded on this launch's marker: the baked install stamp when
+ * the bundle carries one (source installs all report version 0.0.0, so the
+ * stamp is what moves on a rebuild), the version label alone otherwise.
+ */
+export function linuxGpuBuildIdentity(
+  appVersion?: string,
+  installStamp: Readonly<Pick<InstallStamp, 'commit' | 'builtAt' | 'dirty'>> | null = INSTALL_STAMP
+): string {
+  const version = String(appVersion ?? '')
+
+  return version ? launchBuildIdentity({ appVersion: version, installStamp }) : ''
+}
+
+export function linuxGpuFallbackMarker(
+  reason: LinuxGpuFallbackReason,
+  appVersion?: string,
+  buildIdentity: string = linuxGpuBuildIdentity(appVersion)
+): LinuxGpuMarker {
   const marker: LinuxGpuMarker = { state: 'fallback', reason }
 
   if (appVersion) {
     marker.version = appVersion
+  }
+
+  if (buildIdentity && buildIdentity !== appVersion) {
+    marker.build = buildIdentity
   }
 
   return marker
@@ -202,12 +233,17 @@ export function linuxGpuFallbackMarker(reason: LinuxGpuFallbackReason, appVersio
 export function linuxGpuMarkerAfterSuccessfulBoot(options: {
   fallbackActive: boolean
   appVersion?: string
+  buildIdentity?: string
 }): LinuxGpuMarker {
   if (!options.fallbackActive) {
     return { state: 'ok' }
   }
 
-  return linuxGpuFallbackMarker('gpu-launch-failure', options.appVersion)
+  return linuxGpuFallbackMarker(
+    'gpu-launch-failure',
+    options.appVersion,
+    options.buildIdentity ?? linuxGpuBuildIdentity(options.appVersion)
+  )
 }
 
 /**
@@ -249,11 +285,13 @@ export function decideLinuxGpuLaunch(
     env?: NodeJS.ProcessEnv
     marker?: LinuxGpuMarker | null
     appVersion?: string
+    buildIdentity?: string
     remoteDisplayReason?: string | null
     nvidiaFallbackActive?: boolean
   } = {}
 ): LinuxGpuLaunchDecision {
   const appVersion = String(options.appVersion || '')
+  const buildIdentity = options.buildIdentity ?? linuxGpuBuildIdentity(appVersion)
 
   if ((options.platform ?? process.platform) !== 'linux') {
     return { enable: false, reason: null, nextMarker: { state: 'booting' } }
@@ -286,8 +324,10 @@ export function decideLinuxGpuLaunch(
   }
 
   if (marker?.state === 'fallback') {
-    if (marker.version && appVersion && marker.version !== appVersion) {
-      // App updated since the fallback engaged — re-probe the GPU once.
+    if (launchMarkerNeedsReprobe(marker, { appVersion, buildIdentity })) {
+      // App updated (or source checkout rebuilt — every source build reads
+      // 0.0.0, so the install stamp is the identity that moves) since the
+      // fallback engaged: re-probe the GPU once instead of degrading forever.
       return {
         enable: false,
         reason: null,
@@ -310,7 +350,7 @@ export function decideLinuxGpuLaunch(
       return {
         enable: true,
         reason: 'reprobe-failed (boot-loop)',
-        nextMarker: linuxGpuFallbackMarker('boot-loop', appVersion)
+        nextMarker: linuxGpuFallbackMarker('boot-loop', appVersion, buildIdentity)
       }
     }
 
@@ -318,7 +358,7 @@ export function decideLinuxGpuLaunch(
       return {
         enable: true,
         reason: 'boot-loop',
-        nextMarker: linuxGpuFallbackMarker('boot-loop', appVersion)
+        nextMarker: linuxGpuFallbackMarker('boot-loop', appVersion, buildIdentity)
       }
     }
 

@@ -203,16 +203,20 @@ export function cancelCronJobRun(jobId: string, scope?: CronOwnerScope): Promise
   })
 }
 
-/** `undoSession`: the chat whose Undo removed the job; it is told at its next turn. */
+/** `undoSession`: the chat whose Undo removed the job; it is told at its next turn. `scope` is then that
+ *  chat's resolved owner, sent as is: an owner with no connection never borrows the window's. */
 export function deleteCronJob(jobId: string, scope?: CronOwnerScope, undoSession?: string): Promise<{ ok: boolean }> {
   const query = ownerQuery(scope)
   const undo = undoSession ? `${query ? '&' : '?'}undo_session=${encodeURIComponent(undoSession)}` : ''
 
-  return hermesApi<{ ok: boolean }>({
-    ...cronScoped(scope),
-    path: `/api/cron/jobs/${encodeURIComponent(jobId)}${query}${undo}`,
-    method: 'DELETE'
-  })
+  const request = { path: `/api/cron/jobs/${encodeURIComponent(jobId)}${query}${undo}`, method: 'DELETE' }
+
+  return undoSession && scope
+    ? hermesApiAs<{ ok: boolean }>(
+        { connectionId: scope.connectionId ?? null, profile: scope.profile ?? null },
+        request
+      )
+    : hermesApi<{ ok: boolean }>({ ...cronScoped(scope), ...request })
 }
 
 // Automation Blueprints — parameterized cron templates the backend serves from

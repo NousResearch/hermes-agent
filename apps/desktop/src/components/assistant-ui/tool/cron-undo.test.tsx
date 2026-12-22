@@ -3,7 +3,11 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { atom } from 'nanostores'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-const deleteCronJob = vi.fn(async (_id: string, _scope?: unknown) => ({ ok: true }))
+import { setApiRequestConnection } from '@/api/client'
+import type * as CronApi from '@/api/cron'
+import type { CronOwnerScope } from '@/api/cron'
+
+const deleteCronJob = vi.fn(async (_id: string, _scope?: CronOwnerScope, _undoSession?: string) => ({ ok: true }))
 
 const connectionOwnerFor = vi.fn(async (_sessionId: string, _method: string) => ({
   connectionId: 'tile-gw' as null | string,
@@ -12,7 +16,9 @@ const connectionOwnerFor = vi.fn(async (_sessionId: string, _method: string) => 
 
 const $storedId = atom<null | string>('stored-1')
 
-vi.mock('@/api/cron', () => ({ deleteCronJob: (id: string, scope?: unknown) => deleteCronJob(id, scope) }))
+vi.mock('@/api/cron', () => ({
+  deleteCronJob: (id: string, scope?: CronOwnerScope, undoSession?: string) => deleteCronJob(id, scope, undoSession)
+}))
 vi.mock('@/app/chat/session-view', () => ({ useSessionView: () => ({ $storedId }) }))
 vi.mock('@/store/connection-request', () => ({
   connectionOwnerFor: (sessionId: string, method: string) => connectionOwnerFor(sessionId, method)
@@ -48,7 +54,40 @@ describe('Undo on a job Hermes saved without a card', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
     await waitFor(() => expect(screen.getByText('Removed')).toBeTruthy())
     expect(connectionOwnerFor).toHaveBeenCalledWith('stored-1', 'cron.remove')
-    expect(deleteCronJob).toHaveBeenCalledExactlyOnceWith('0a1b2c3d4e5f', { connectionId: 'tile-gw', profile: 'work' })
+    expect(deleteCronJob).toHaveBeenCalledExactlyOnceWith(
+      '0a1b2c3d4e5f',
+      { connectionId: 'tile-gw', profile: 'work' },
+      'stored-1'
+    )
+  })
+
+  it.each([
+    ['a bare profile, never the remote the window is on', null, undefined],
+    ['its own connection', 'tile-gw', 'tile-gw']
+  ])('sends the delete to %s', async (_owner, connectionId, sent) => {
+    const { deleteCronJob: send } = await vi.importActual<typeof CronApi>('@/api/cron')
+    const api = vi.fn(async (_request: Record<string, unknown>) => ({ ok: true }))
+    vi.stubGlobal('hermesDesktop', { api })
+    setApiRequestConnection('remote-1')
+    connectionOwnerFor.mockResolvedValueOnce({ connectionId, profile: 'work' })
+    deleteCronJob.mockImplementationOnce(send)
+
+    try {
+      render(<CronUndoAction jobId="0a1b2c3d4e5f" />)
+      fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
+      await waitFor(() => expect(screen.getByText('Removed')).toBeTruthy())
+      expect(api).toHaveBeenCalledOnce()
+      expect(api.mock.calls[0][0]).toMatchObject({
+        method: 'DELETE',
+        path: '/api/cron/jobs/0a1b2c3d4e5f?profile=work&undo_session=stored-1',
+        priority: 'foreground',
+        profile: 'work'
+      })
+      expect(api.mock.calls[0][0].connectionId).toBe(sent)
+    } finally {
+      setApiRequestConnection(null)
+      vi.unstubAllGlobals()
+    }
   })
 
   it('removes nothing when the owner cannot be resolved', async () => {

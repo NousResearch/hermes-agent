@@ -49,7 +49,7 @@ class _Claim:
 
 async def run(params, board_db):
     from agent.retry_utils import jittered_backoff
-    from hermes_cli.gateway_client import connect_gateway, GatewayClientError, outside_restart_wait
+    from hermes_cli.gateway_client import connect_gateway, GatewayClientError, GatewayRPCError, outside_restart_wait
     from hermes_cli.gateway_owner_restart import restartable
     from websockets.exceptions import WebSocketException
     if os.environ.get('HERMES_TUI_GATEWAY_URL'):
@@ -79,7 +79,11 @@ async def run(params, board_db):
         # A restart also surfaces as a refused or reset dial, a failed handshake, or an answer
         # that never came.
         except (GatewayClientError, WebSocketException, OSError, TimeoutError) as exc:
-            if not restartable(exc):
+            # These operations are idempotent (or read-only), including an ambiguous admission.
+            # Keep the existing silence budget: a refusal is not progress, and disk-full is final.
+            busy = (isinstance(exc, GatewayRPCError) and str(exc) == 'storage_unavailable'
+                    and exc.data.get('cause') != 'disk_full')
+            if not busy and not restartable(exc):
                 raise
             if claim.silent_for() >= OWNER_WAIT_S:
                 # WebSocket errors can embed remote bodies; only our own messages are quoted.

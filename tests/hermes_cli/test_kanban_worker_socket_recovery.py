@@ -151,6 +151,33 @@ async def test_a_claim_with_no_answer_is_resubmitted(monkeypatch, _worker_env, c
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("where", ["kanban.run", "prompt.receipt"])
+async def test_storage_unavailable_retries_same_attempt(monkeypatch, _worker_env, clock, where):
+    busy = gateway_client.GatewayRPCError("storage_unavailable")
+    owner = (_Owner(submits=[busy] * 10) if where == "kanban.run"
+             else _Owner(receipts=["pending"] + [busy] * 10 + ["terminal"]))
+    assert await _run(owner, monkeypatch, _worker_env) == 0
+    assert owner.calls.count("kanban.run") == (11 if where == "kanban.run" else 1)
+
+
+@pytest.mark.asyncio
+async def test_storage_unavailable_is_bounded(monkeypatch, _worker_env, clock):
+    owner = _Owner(submits=[gateway_client.GatewayRPCError("storage_unavailable")] * 200)
+    with pytest.raises(gateway_client.GatewayClientError, match="owner silent"):
+        await _run(owner, monkeypatch, _worker_env)
+    assert clock.now >= kanban_worker_client.OWNER_WAIT_S
+
+
+@pytest.mark.asyncio
+async def test_disk_full_refusal_is_not_retried(monkeypatch, _worker_env, clock):
+    refusal = gateway_client.GatewayRPCError("storage_unavailable", data={"cause": "disk_full"})
+    owner = _Owner(submits=[refusal])
+    with pytest.raises(gateway_client.GatewayRPCError, match="storage_unavailable"):
+        await _run(owner, monkeypatch, _worker_env)
+    assert owner.dials == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("where", ["kanban.run", "prompt.receipt"])
 async def test_an_owner_refusal_is_not_retried(monkeypatch, _worker_env, clock, where):
     refusal = gateway_client.GatewayRPCError("claim_mismatch")
     owner = (_Owner(submits=[refusal]) if where == "kanban.run"

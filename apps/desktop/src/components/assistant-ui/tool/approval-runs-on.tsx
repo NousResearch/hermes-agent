@@ -42,9 +42,13 @@ export interface ApprovalBoundaryFact {
   value: string
 }
 
-/** A listed scope's Files value: the paths (and how many more), none for an explicitly empty
- *  list, and not reported when the list was missing or unreadable. */
-function listedFiles({ moreCount, paths }: ApprovalBoundary['mounts'], copy: ApprovalBoundaryCopy): string {
+/** A listed scope's Files value: the paths (and how many more, saying when those are only the
+ *  backend's own read-only mounts), none for an explicitly empty list, and not reported when the
+ *  list was missing or unreadable. */
+function listedFiles(
+  { moreCount, moreReadOnlyCount, paths }: ApprovalBoundary['mounts'],
+  copy: ApprovalBoundaryCopy
+): string {
   if (!paths) {
     return copy.files.unknown
   }
@@ -53,7 +57,12 @@ function listedFiles({ moreCount, paths }: ApprovalBoundary['mounts'], copy: App
     return copy.filesNone
   }
 
-  return moreCount ? `${paths.join(', ')}, ${copy.filesMore(moreCount)}` : paths.join(', ')
+  const more = [
+    ...(moreCount ? [copy.filesMore(moreCount)] : []),
+    ...(moreReadOnlyCount ? [copy.filesMoreReadOnly(moreReadOnlyCount)] : [])
+  ]
+
+  return [paths.join(', '), ...more].join(', ')
 }
 
 /** The boundary facts as the card lists them, each with how the backend knows it. */

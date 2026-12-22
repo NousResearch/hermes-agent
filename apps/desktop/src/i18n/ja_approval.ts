@@ -67,6 +67,7 @@ export const jaApproval: Partial<ApprovalCopy> = {
     files: { host: 'そのマシン全体', device: 'このコンピューター全体', unknown: '報告なし' },
     filesNone: 'マウントされたフォルダーなし',
     filesMore: count => `ほか ${count} 件`,
+    filesMoreReadOnly: count => `ほか読み取り専用 ${count} 件（自動）`,
     hostAccess: 'ホストアクセス有効',
     networkLabel: 'ネットワーク',
     network: { unrestricted: 'サンドボックス制限なし', on: 'オン', off: 'オフ', unknown: '報告なし' },

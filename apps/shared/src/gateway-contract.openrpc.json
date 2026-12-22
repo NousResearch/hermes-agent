@@ -5711,6 +5711,18 @@
             "default": null,
             "title": "Paths"
           },
+          "automatic_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Automatic Count"
+          },
           "host_access": {
             "anyOf": [
               {

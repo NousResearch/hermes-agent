@@ -71,6 +71,7 @@ export const deApproval: Partial<ApprovalCopy> = {
     files: { host: 'Der ganze Rechner', device: 'Dein ganzer Computer', unknown: 'Nicht gemeldet' },
     filesNone: 'Keine Ordner eingebunden',
     filesMore: count => `+${count} weitere`,
+    filesMoreReadOnly: count => `+${count} weitere schreibgeschützte (automatisch)`,
     hostAccess: 'Host-Zugriff aktiv',
     networkLabel: 'Netzwerk',
     network: { unrestricted: 'Keine Sandbox-Grenze', on: 'An', off: 'Aus', unknown: 'Nicht gemeldet' },

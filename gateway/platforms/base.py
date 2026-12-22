@@ -1525,11 +1525,10 @@ def coerce_plaintext_gateway_command(event: MessageEvent) -> None:
 
 @dataclass
 class ExecApprovalPrompt:
-    """One exec-approval prompt, ready for a platform to render natively (see
-    ``BasePlatformAdapter.send_exec_approval``). ``actions`` rows are ``(label, choice, style)``
-    with ``choice`` in ``once`` / ``session`` / ``always`` / ``deny`` — the vocabulary
-    ``approval.gate.resolve_gateway_approval`` accepts — and ``style`` in ``primary`` /
-    ``danger`` / ``""``."""
+    """One exec-approval prompt, ready for a platform to render natively (see ``BasePlatformAdapter.send_exec_approval``).
+    ``actions`` rows are ``(label, choice, style)`` with ``choice`` in ``once`` / ``session`` / ``always`` / ``deny``
+    (what ``approval.gate.resolve_gateway_approval`` accepts) and ``style`` in ``primary`` / ``danger`` / ``""``.
+    ``audience`` (who may answer, already in ``text``) is for an adapter that builds its own card from the fields."""
     chat_id: str
     session_key: str
     text: str
@@ -1539,6 +1538,7 @@ class ExecApprovalPrompt:
     smart_denied: bool
     metadata: Optional[dict[str, Any]] = None
     request_id: Optional[str] = None  # the ``approval.gate`` request this card answers (and only that one)
+    audience: str = ""  # ``approval_actor.audience_line``; empty when anyone allowed may answer
 
     @property
     def choices(self) -> list[str]:
@@ -2680,7 +2680,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             actions = [row for row in actions if row[1] == "deny"]
         return await self._send_exec_approval_prompt(ExecApprovalPrompt(
             chat_id=chat_id, session_key=session_key, metadata=metadata, command=command, description=description,
-            smart_denied=smart_denied, request_id=request_id, text=text, actions=actions))
+            smart_denied=smart_denied, request_id=request_id, text=text, actions=actions, audience=audience))
 
     async def _send_exec_approval_prompt(self, prompt: ExecApprovalPrompt) -> SendResult:
         """Render ``prompt`` with the platform's native buttons; the default has none."""

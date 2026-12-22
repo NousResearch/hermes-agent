@@ -20,6 +20,7 @@ import threading
 import time
 import uuid
 from itertools import pairwise
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
@@ -634,6 +635,10 @@ _HOST_CWD_FALLBACK_MOUNTS = ("/host-cwd", "/host-cwd-2", "/host-cwd-3")
 # order) before a fresh container is started instead. It bounds the number of inspections, not the
 # total time; a candidate past the cap is not tried even if it would pass.
 _REUSE_CANDIDATE_LIMIT = 5
+# DockerEnvironment.mount_plan of an attached container whose inspected mounts do not match the plan
+# this process proposed (an explicit shared key admits the first creator's binds): the approval card
+# lists its mounts as unknown rather than this process's plan.
+UNVERIFIED_MOUNTS = "unverified"
 
 
 def _volume_spec_parts(spec: str) -> tuple[str, str, str] | None:
@@ -645,6 +650,33 @@ def _volume_spec_parts(spec: str) -> tuple[str, str, str] | None:
     if not match:
         return None
     return match.group("host"), match.group("container"), match.group("mode") or ""
+
+
+def _requested_mount_targets(run_args: list[str]) -> dict[str, bool] | None:
+    """``{container target: writable}`` of the ``-v`` / ``--volume`` / ``--mount`` binds in *run_args*
+    (tmpfs left out, as ``docker inspect .Mounts`` lists none for ``--tmpfs``); None when one of them
+    cannot be read."""
+    targets: dict[str, bool] = {}
+    args = list(run_args)
+    for i, arg in enumerate(args):
+        flag, eq, value = arg.partition("=")
+        if flag not in ("-v", "--volume", "--mount"):
+            continue
+        value = value if eq else (args[i + 1] if i + 1 < len(args) else "")
+        if flag != "--mount":
+            parts = _volume_spec_parts(value)
+            if parts is None:
+                return None
+            targets[parts[1].rstrip("/") or "/"] = "ro" not in parts[2].split(",")
+            continue
+        fields = dict(f.partition("=")[::2] for f in value.split(","))
+        if fields.get("type") == "tmpfs":
+            continue
+        target = fields.get("target") or fields.get("dst") or fields.get("destination")
+        if not target:
+            return None
+        targets[target.rstrip("/") or "/"] = not any(fields.get(k, "false") in ("", "1", "true") for k in ("readonly", "ro"))
+    return targets
 
 
 def _split_volume_spec(spec: str) -> tuple[str, str] | None:
@@ -687,6 +719,63 @@ def _abs_host_cwd(host_cwd: str) -> str:
     if _is_windows_drive_path(expanded) and os.name != "nt":
         return expanded
     return os.path.abspath(expanded)
+
+
+@dataclass(frozen=True)
+class DockerMountPlan:
+    """Where :meth:`DockerEnvironment._mount_args` binds the user volumes, the host cwd and the
+    sandbox's own ``/workspace``. The one owner of those decisions: the backend builds its ``-v``
+    args from it and the approval card (``approval/boundary.py``) lists the same targets."""
+    volume_args: tuple[str, ...]  # ``-v spec`` pairs for docker_volumes, in their configured order
+    host_cwd_abs: str
+    existing_mount: str | None  # a docker_volumes target that already binds the host cwd
+    refusal: str | None  # why the automatic cwd bind was refused
+    bind_target: str | None  # where the automatic cwd bind goes, None when there is none
+    workspace_explicitly_mounted: bool  # a docker_volumes entry owns /workspace
+
+    @property
+    def mount_workspace(self) -> bool:
+        """The sandbox mounts its own (persistent dir or tmpfs) ``/workspace``."""
+        return self.bind_target != "/workspace" and not self.workspace_explicitly_mounted
+
+
+def plan_docker_mounts(volumes, host_cwd, auto_mount_cwd, *, log: bool = False,
+                       assume_cwd_bind: bool = False) -> DockerMountPlan:
+    """The mount decisions for *volumes* / *host_cwd*: no directories are made, only the host cwd
+    is looked at (its existence and :func:`host_cwd_mount_refusal`). *log* reports skipped entries.
+    *assume_cwd_bind* is for a caller that cannot know the host dir (the approval card without a
+    pinned one): with *auto_mount_cwd* it plans the bind a fresh, unrefused dir would get."""
+    volume_args: list[str] = []
+    for vol in (volumes or []):
+        if not isinstance(vol, str):
+            if log:
+                logger.warning("Docker volume entry is not a string: %r", vol)
+            continue
+        vol = vol.strip()
+        if not vol:
+            continue
+        if ":" not in vol:
+            if log:
+                logger.warning("Docker volume '%s' missing colon, skipping", vol)
+            continue
+        volume_args.extend(["-v", vol])
+    workspace_explicitly_mounted = _container_mount_taken(volume_args, "/workspace")
+
+    host_cwd_abs = _abs_host_cwd(host_cwd) if host_cwd else ""
+    windows_cwd = _is_windows_drive_path(host_cwd or "") or _is_windows_drive_path(host_cwd_abs)
+    host_dir_exists = bool(host_cwd_abs) and os.path.isdir(host_cwd_abs)
+    should_bind = host_dir_exists and (auto_mount_cwd or windows_cwd)
+    if log and (auto_mount_cwd or windows_cwd) and host_cwd and not host_dir_exists:
+        logger.debug("Skipping docker cwd mount: host_cwd is not a valid directory: %s", host_cwd)
+
+    existing_mount = _existing_host_mount(volume_args, host_cwd_abs) if should_bind else None
+    # A directory the user mounted through docker_volumes stays theirs; only the automatic bind is judged.
+    refusal = host_cwd_mount_refusal(host_cwd_abs) if should_bind and not existing_mount else None
+    bind_target = None
+    if (should_bind and not refusal and not existing_mount) or (assume_cwd_bind and auto_mount_cwd):
+        bind_target = "/workspace" if not workspace_explicitly_mounted else _free_host_cwd_mount(volume_args)
+    return DockerMountPlan(tuple(volume_args), host_cwd_abs, existing_mount, refusal, bind_target,
+                           workspace_explicitly_mounted)
 
 
 class DockerEnvironment(BaseEnvironment):
@@ -828,6 +917,7 @@ class DockerEnvironment(BaseEnvironment):
         if not reused:
             self._container_id = self._docker_run(cwd)
         else:  # it never stopped, so no teardown stripped what it left
+            self.mount_plan = self._attached_mount_plan()
             strip_sandbox_privileges(self._docker_exe, self._container_id)
         reclaim_sandbox_files(self._docker_exe, self._container_id, self._sandbox_mounts)
 
@@ -911,30 +1001,14 @@ class DockerEnvironment(BaseEnvironment):
         the host — it can never be a path inside the Linux container, and the check
         is the drive shape, not a username.
         """
-        volume_args: list[str] = []
-        for vol in (volumes or []):
-            if not isinstance(vol, str):
-                logger.warning("Docker volume entry is not a string: %r", vol)
-                continue
-            vol = vol.strip()
-            if not vol:
-                continue
-            if ":" not in vol:
-                logger.warning("Docker volume '%s' missing colon, skipping", vol)
-                continue
-            volume_args.extend(["-v", vol])
-        workspace_explicitly_mounted = _container_mount_taken(volume_args, "/workspace")
-
-        host_cwd_abs = _abs_host_cwd(host_cwd) if host_cwd else ""
-        windows_cwd = _is_windows_drive_path(host_cwd or "") or _is_windows_drive_path(host_cwd_abs)
-        host_dir_exists = bool(host_cwd_abs) and os.path.isdir(host_cwd_abs)
-        should_bind = host_dir_exists and (auto_mount_cwd or windows_cwd)
-        if (auto_mount_cwd or windows_cwd) and host_cwd and not host_dir_exists:
-            logger.debug("Skipping docker cwd mount: host_cwd is not a valid directory: %s", host_cwd)
-
-        existing_mount = _existing_host_mount(volume_args, host_cwd_abs) if should_bind else None
-        # A directory the user mounted through docker_volumes stays theirs; only the automatic bind is judged.
-        refusal = host_cwd_mount_refusal(host_cwd_abs) if should_bind and not existing_mount else None
+        plan = plan_docker_mounts(volumes, host_cwd, auto_mount_cwd, log=True)
+        # What a container started from these args binds: the approval card lists a live sandbox from it
+        # (an attached one only while its inspected mounts agree: _attached_mount_plan).
+        self.mount_plan = self._planned_mounts = plan
+        volume_args = list(plan.volume_args)
+        workspace_explicitly_mounted = plan.workspace_explicitly_mounted
+        host_cwd_abs, existing_mount, refusal, bind_target = (
+            plan.host_cwd_abs, plan.existing_mount, plan.refusal, plan.bind_target)
         # Kept apart from host_cwd (the dir actually bound): live cwd updates must not adopt it.
         self.refused_host_cwd = host_cwd_abs if refusal else None
         if refusal:
@@ -942,28 +1016,21 @@ class DockerEnvironment(BaseEnvironment):
                 "Not mounting host directory %s into the Docker sandbox: %s, and the mount would be "
                 "writable from the container. The sandbox keeps its own /workspace instead. Start "
                 "the session in a project directory.", host_cwd_abs, refusal)
-            should_bind = False
         if existing_mount:
             # Already bind-mounted (often the volume that claimed /workspace). Point
             # tools at that container path instead of adding a second -v.
             self.host_cwd = host_cwd_abs
             self.host_cwd_mount = existing_mount
-            bind_target = None
-        elif should_bind:
-            bind_target = (
-                "/workspace" if not workspace_explicitly_mounted
-                else _free_host_cwd_mount(volume_args))
+        elif bind_target:
             self.host_cwd = host_cwd_abs
             self.host_cwd_mount = bind_target
         else:
             self.host_cwd = None
             self.host_cwd_mount = None
-            bind_target = None
         # The automatic bind is judged now; crash recovery replays it later and judges it again.
         self._auto_cwd_bind_source = host_cwd_abs if bind_target else None
 
-        bind_at_workspace = bind_target == "/workspace"
-        mount_workspace = not bind_at_workspace and not workspace_explicitly_mounted
+        mount_workspace = plan.mount_workspace
 
         writable_args: list[str] = []
         if self._persistent:
@@ -1236,8 +1303,11 @@ class DockerEnvironment(BaseEnvironment):
                 logger.info("Recovery: restarted container %s", cid[:12])
             else:
                 logger.warning("Recovery: failed to start container %s: %s", cid[:12], err)
+            if self._container_id:
+                self.mount_plan = self._attached_mount_plan()
 
         if not self._container_id:
+            self.mount_plan = getattr(self, "_planned_mounts", None)  # a fresh one replays the saved run args
             if not self._image:
                 logger.error("Recovery: no saved image name, cannot recreate container")
                 return False
@@ -1328,6 +1398,8 @@ class DockerEnvironment(BaseEnvironment):
         result = _docker_query(
             [self._docker_exe, "inspect", "--format", "{{json .Mounts}}", container_id], timeout=10,
             fail="docker inspect Mounts failed: %s", nonzero="docker inspect Mounts returned %d: %s")
+        # The reuse decision's inspection, kept for _attached_mount_plan (no second inspect).
+        self._inspected_mounts = (container_id, result.stdout if result is not None else None)
         requested: dict[tuple[str, str], bool] = {}
         # The automatic cwd bind is no user request: judge it like any bind, so a path swapped for a
         # link into a home since the env was built is refused on recovery too.
@@ -1339,6 +1411,26 @@ class DockerEnvironment(BaseEnvironment):
                 requested[(_host_path_key(match.group("host")), match.group("container").rstrip("/"))] = writable
         return cwd_bind_refusal(
             result.stdout if result is not None else None, ("/workspace", *_HOST_CWD_FALLBACK_MOUNTS), requested)
+
+    def _attached_mount_plan(self) -> DockerMountPlan | str:
+        """The plan to list for the attached ``self._container_id``: this process's own when the
+        container's inspected mounts (from the reuse check) have the same container targets with the
+        same writability as these run args ask for, else :data:`UNVERIFIED_MOUNTS`. Explicit sharing
+        omits the environment fingerprint, so the first creator's binds can differ; the container is
+        still shared, only the card stops presenting this plan as its binds. Host sources are not
+        compared (the card shows none); tmpfs and Docker-managed volumes no run arg names hold no host files."""
+        cid, mounts_json = getattr(self, "_inspected_mounts", (None, None))
+        if cid != self._container_id or mounts_json is None:
+            return UNVERIFIED_MOUNTS
+        if (expected := _requested_mount_targets(getattr(self, "_all_run_args", None) or [])) is None:
+            return UNVERIFIED_MOUNTS
+        try:
+            actual = {m["Destination"].rstrip("/") or "/": (m.get("Type"), bool(m["RW"]))
+                      for m in json.loads(mounts_json) if m.get("Type") != "tmpfs"}
+        except (TypeError, ValueError, KeyError, AttributeError):
+            return UNVERIFIED_MOUNTS
+        actual = {dest: rw for dest, (kind, rw) in actual.items() if kind != "volume" or dest in expected}
+        return getattr(self, "_planned_mounts", UNVERIFIED_MOUNTS) if actual == expected else UNVERIFIED_MOUNTS
 
     def _container_network_mode(self, container_id: str) -> Optional[str]:
         """``HostConfig.NetworkMode`` of a container, or ``None`` when inspection fails (callers

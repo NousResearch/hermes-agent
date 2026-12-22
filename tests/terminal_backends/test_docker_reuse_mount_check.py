@@ -88,11 +88,11 @@ def layout(tmp_path, monkeypatch):
 
 @pytest.fixture
 def make_env(docker, layout):
-    def build(*, volumes=None, shared_key="team", extra_args=None):
+    def build(*, volumes=None, shared_key="team", extra_args=None, host_cwd=layout["project"]):
         docker.calls.clear()
         return docker_env.DockerEnvironment(
             image="python:3.11", cwd="/workspace", task_id="reuse-check", volumes=volumes or [],
-            host_cwd=layout["project"], auto_mount_cwd=True, persist_across_processes=True,
+            host_cwd=host_cwd, auto_mount_cwd=True, persist_across_processes=True,
             shared_container_key=shared_key, extra_args=extra_args or [])
 
     return build
@@ -111,6 +111,49 @@ def _reuse(docker, make_env, path, **kwargs):
 
 
 PATHS = pytest.mark.parametrize("path", ["attach", "recovery"])
+
+
+def _requested_binds(env):
+    """``(source, destination, rw)`` of every ``-v`` bind *env*'s run args request."""
+    pairs = zip(env._all_run_args, env._all_run_args[1:])
+    return [(p[0], p[1], "ro" not in p[2].split(",")) for f, v in pairs if f == "-v" and (p := docker_env._volume_spec_parts(v))]
+
+
+@PATHS
+@pytest.mark.parametrize("creator_adds_cwd", [True, False])
+def test_an_attached_shared_containers_card_follows_its_inspected_mounts(docker, make_env, layout, tmp_path, path,
+                                                                        creator_adds_cwd):
+    """An explicit shared key omits the environment fingerprint, so the container another process
+    created can bind more than this process plans: here the folder writable at /host-cwd, which this
+    plan (no session folder) lacks. It is still shared, from the one inspection the reuse check made,
+    but the card lists its mounts as unknown instead of this plan. Control: a container whose inspected
+    mounts match the plan keeps the plan's listing."""
+    from approval import boundary
+    srv = tmp_path / "srv"
+    srv.mkdir()
+    kwargs = {"volumes": [f"{srv}:/workspace"], "host_cwd": None}
+    make_env(**kwargs)  # a first start makes the skills dir its read-only mount then binds
+    binds = _requested_binds(make_env(**kwargs))
+    assert all(dest != "/host-cwd" for _, dest, _ in binds)
+    docker.containers = [("shared", "running", binds + ([(layout["project"], "/host-cwd", True)] if creator_adds_cwd else []))]
+    if path == "attach":
+        env = make_env(**kwargs)
+    else:  # started fresh, then recovered onto the shared container (as _reuse does)
+        listed, docker.containers = docker.containers, []
+        env = make_env(**kwargs)
+        docker.containers = listed
+        docker.calls.clear()
+        assert env._recreate_container()
+    assert env._container_id == "shared"
+    assert docker.inspected() == ["shared"]  # the reuse check's inspection, not a second one
+    config = {"docker_volumes": kwargs["volumes"], "docker_mount_cwd_to_workspace": True,
+              "container_persistent": False, "docker_extra_args": []}
+    with boundary.host_cwd(None, live=env):
+        mounts = boundary.boundary_facts("docker", config)["mounts"]
+    if creator_adds_cwd:
+        assert mounts == {"scope": "unknown", "source": "unknown"}
+    else:
+        assert mounts["scope"] == "listed" and "/host-cwd" not in mounts["paths"] and "/workspace" in mounts["paths"]
 
 
 @PATHS

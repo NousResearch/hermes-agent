@@ -56,6 +56,8 @@ export interface ApprovalBoundaryCopy {
   filesNone: string
   /** The listed mounts past the ones the card draws. */
   filesMore: (count: number) => string
+  /** The folded mounts when all of them are the read-only ones the backend adds itself. */
+  filesMoreReadOnly: (count: number) => string
   hostAccess: string
   networkLabel: string
   network: Record<'unrestricted' | 'on' | 'off' | 'unknown', string>

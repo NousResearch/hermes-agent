@@ -405,6 +405,7 @@ export const zhHantAssistant = {
         files: { host: '那台機器的全部', device: '你的整台電腦', unknown: '未回報' },
         filesNone: '未掛載資料夾',
         filesMore: count => `另有 ${count} 個`,
+        filesMoreReadOnly: count => `另有 ${count} 個唯讀（自動）`,
         hostAccess: '已啟用主機存取',
         networkLabel: '網路',
         network: { unrestricted: '無沙盒限制', on: '開啟', off: '關閉', unknown: '未回報' },

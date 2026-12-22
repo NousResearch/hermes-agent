@@ -943,6 +943,8 @@ class TeamsAdapter(BasePlatformAdapter):
             body.append(TextBlock(wrap=True, text=t("gateway.exec_approval.truncated_" + (
                 "full_above" if "once" in prompt.choices else "deny_only"), total=len(prompt.command))))
         body.append(TextBlock(text=format_approval_deadline_line(approval_timeout_seconds()), wrap=True))
+        if prompt.audience:  # who may answer in a shared chat, where the shared text puts it
+            body.append(TextBlock(text=prompt.audience, wrap=True))
         if prompt.smart_denied:
             body.append(TextBlock(text=self._EA_SMART_DENY_LINE.strip(), wrap=True))
         card = AdaptiveCard().with_version("1.4").with_body(body).with_actions(actions)

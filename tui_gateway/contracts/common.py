@@ -214,6 +214,9 @@ class ApprovalBoundaryMounts(OpenModel):
     scope: Literal["host", "device", "listed", "unknown"]
     source: Literal["verified", "configured", "unknown"]
     paths: list[str] | None = None
+    # The trailing ``paths`` entries the backend mounts read-only on its own; a card may fold only
+    # these behind a count. Absent from an older backend: nothing in ``paths`` is known automatic.
+    automatic_count: int | None = None
     host_access: bool | None = None
 
 

@@ -20,6 +20,7 @@ def test_card_separates_verified_device_from_configured_sandbox():
         "docker_network": False})
     assert _configured(docker) == ["/workspace", "/data (read-only)", "/out", "/root"]
     docker["mounts"].pop("paths")
+    docker["mounts"].pop("automatic_count")
     assert docker == {"host": "tool_host", "availability": "configured",
                       "mounts": {"scope": "listed", "source": "configured"},
                       "network": {"policy": "off", "source": "configured"}}
@@ -159,6 +160,108 @@ def test_automatic_read_only_mounts_are_disclosed_without_host_paths():
     assert str(home) not in repr(ephemeral) + repr(persistent)
 
 
+def test_explicit_and_writable_mounts_lead_and_only_the_automatic_tail_is_counted():
+    """More configured mounts than any card cap: every one stays ahead of the automatic read-only
+    entries, and ``automatic_count`` names exactly that tail, the only part a card may fold."""
+    from hermes_constants import get_hermes_home
+    from terminal_backends import credential_files
+
+    (get_hermes_home() / "skills").mkdir(parents=True, exist_ok=True)
+    volumes = [f"/srv/ro{i}:/ro{i}:ro" for i in range(12)] + ["/srv/out:/out"]
+    mounts = boundary_facts("docker", {"docker_volumes": volumes})["mounts"]
+    paths, automatic = mounts["paths"], mounts["automatic_count"]
+    explicit = [f"/ro{i} (read-only)" for i in range(12)] + ["/out", "/root", "/workspace"]
+    assert automatic > 0 and paths[:-automatic] == explicit
+    assert all(p.startswith(_AUTO) and p.endswith(" (read-only)") for p in paths[-automatic:])
+    assert boundary_facts("docker", {"container_persistent": False})["mounts"]["automatic_count"] == len(
+        credential_files.readonly_mount_targets(include_caches=False))
+
+
+def _pinned(config: dict, host_dir) -> list[str]:
+    from approval.boundary import host_cwd
+    with host_cwd(host_dir):
+        return _configured(boundary_facts("docker", config))
+
+
+def test_card_lists_the_cwd_bind_the_backend_plans_for_the_pinned_dir(tmp_path, monkeypatch):
+    """The card takes the cwd bind from the backend's own planner: a volume already binding the dir
+    adds no second mount, a missing or refused dir is not bound, and a free one lands where the
+    backend puts it. Without a pin it lists the bind the flag would make (never fewer mounts)."""
+    from terminal_backends import docker as docker_backend
+    monkeypatch.setattr(docker_backend, "host_cwd_mount_refusal", lambda d: "home" if d.endswith("home") else None)
+    project, home = tmp_path / "project", tmp_path / "home"
+    project.mkdir(), home.mkdir()
+    on = {"docker_mount_cwd_to_workspace": True, "container_persistent": False}
+    own = {**on, "docker_volumes": [f"{project}:/workspace"]}
+    assert _pinned(own, str(project)) == ["/workspace"]  # the backend's existing_mount: one bind
+    assert _configured(boundary_facts("docker", own)) == ["/host-cwd", "/workspace"]  # unpinned: over, never under
+    assert _pinned({**on, "docker_volumes": ["/srv:/workspace"]}, str(project)) == ["/host-cwd", "/workspace"]
+    assert _pinned(on, str(project)) == ["/workspace"]
+    for unbound in (str(home), str(tmp_path / "gone"), None):
+        assert _pinned(on, unbound) == [], unbound
+    # Persistent: the sandbox's own /workspace comes back when the cwd bind does not take it.
+    assert _pinned({**on, "container_persistent": True}, str(home)) == ["/root", "/workspace"]
+
+
+def test_docker_backend_binds_what_the_shared_plan_says(tmp_path, monkeypatch):
+    """``_mount_args`` builds its binds from the same plan the card reads (no daemon needed)."""
+    from terminal_backends import docker as docker_backend
+    from terminal_backends.docker import DockerEnvironment, plan_docker_mounts
+    monkeypatch.setattr(docker_backend, "get_sandbox_dir", lambda: tmp_path / "sandboxes")
+    project = tmp_path / "project"
+    project.mkdir()
+    for volumes in ([], [f"{project}:/workspace"], ["/srv:/workspace"], ["/srv:/workspace", "/o:/host-cwd"]):
+        env = object.__new__(DockerEnvironment)
+        env._persistent = False
+        volume_args, _writable = DockerEnvironment._mount_args(env, volumes, str(project), True, "t")
+        plan = plan_docker_mounts(volumes, str(project), True)
+        bound = {volume_args[i + 1].rsplit(":", 1)[-1] for i in range(0, len(volume_args), 2)}
+        assert (plan.bind_target in bound) if plan.bind_target else plan.existing_mount in bound
+        assert env.host_cwd_mount == (plan.bind_target or plan.existing_mount)
+
+
+_LAYOUTS = ([], ["/srv:/workspace"], ["/srv:/workspace", "/o:/host-cwd"], ["/srv:/workspace:ro", "/o:/host-cwd:ro"],
+            ["/srv:/data"])
+
+
+def test_unpinned_assumed_bind_is_the_backends_bind_for_a_fresh_dir(tmp_path, monkeypatch):
+    """Parity: the unpinned card's assumed cwd bind is exactly what the backend plans for a fresh,
+    unrefused host dir (one owner of the target rule, ``plan_docker_mounts``), and the card lists the
+    same mounts either way; without the flag nothing is assumed."""
+    from terminal_backends import docker as docker_backend
+    from terminal_backends.docker import plan_docker_mounts
+    monkeypatch.setattr(docker_backend, "host_cwd_mount_refusal", lambda d: None)
+    fresh = tmp_path / "fresh"
+    fresh.mkdir()
+    for volumes in _LAYOUTS:
+        assumed = plan_docker_mounts(volumes, None, True, assume_cwd_bind=True)
+        real = plan_docker_mounts(volumes, str(fresh), True)
+        assert (assumed.bind_target, assumed.mount_workspace) == (real.bind_target, real.mount_workspace), volumes
+        assert plan_docker_mounts(volumes, None, False, assume_cwd_bind=True).bind_target is None
+        for persistent in (True, False):
+            config = {"docker_volumes": volumes, "docker_mount_cwd_to_workspace": True, "container_persistent": persistent}
+            assert _configured(boundary_facts("docker", config)) == _pinned(config, str(fresh)), (volumes, persistent)
+
+
+def test_persistent_dirs_are_matched_by_raw_path_not_display_text():
+    """A writable mount at the literal directory ``/root (read-only)`` is not ``/root``: the sandbox's
+    own persistent /root is still disclosed, and the writable target is not marked read-only."""
+    paths = _configured(boundary_facts("docker", {"docker_volumes": ["/srv:/root (read-only)"]}))
+    assert paths == ["/root (read-only)", "/root", "/workspace"]
+    # A real read-only bind at /root still owns it (no second /root).
+    assert _configured(boundary_facts("docker", {"docker_volumes": ["/srv:/root:ro"]})) == [
+        "/root (read-only)", "/workspace"]
+
+
+def test_no_automatic_mounts_counts_zero_and_lists_everything(monkeypatch):
+    """Control: with no automatic read-only mounts the count is 0 (a known empty tail), not absent."""
+    from terminal_backends import credential_files
+    monkeypatch.setattr(credential_files, "readonly_mount_targets", lambda **_: [])
+    volumes = [f"/srv/v{i}:/v{i}" for i in range(14)]
+    mounts = boundary_facts("docker", {"docker_volumes": volumes, "container_persistent": False})["mounts"]
+    assert mounts["automatic_count"] == 0 and mounts["paths"] == [f"/v{i}" for i in range(14)]
+
+
 def test_docker_settings_never_describe_another_container_backend():
     for env_type in ("podman", "singularity"):
         facts = boundary_facts(env_type, {"docker_volumes": ["/a:/a"], "docker_network": False})
@@ -226,3 +329,17 @@ def test_gateway_card_for_a_dropped_device_route_says_unavailable(monkeypatch):
     assert result["approved"] is False
     [card] = cards
     assert card["runs_on"] == "device" and card["boundary"]["availability"] == "unavailable"
+
+
+def test_consent_identity_is_the_raw_mounts_not_their_display():
+    """A writable target literally named "/x (read-only)" renders like the read-only /x, yet they are
+    different boundaries: consent keys on (target, read-only), never the display string, and carries
+    no host source. Control: the same raw mounts give the same key."""
+    from approval.boundary import host_cwd, mounts_key
+    writable = {"docker_volumes": ["/home/u/a:/x (read-only)"], "container_persistent": False}
+    readonly = {"docker_volumes": ["/home/u/a:/x:ro"], "container_persistent": False}
+    with host_cwd(None):
+        assert _configured(boundary_facts("docker", writable)) == _configured(boundary_facts("docker", readonly))
+        assert mounts_key("docker", writable) != mounts_key("docker", readonly)
+        assert mounts_key("docker", writable) == mounts_key("docker", dict(writable))
+        assert "/home/u/a" not in repr(mounts_key("docker", writable))

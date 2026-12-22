@@ -72,6 +72,7 @@ export const esApproval: Partial<ApprovalCopy> = {
     files: { host: 'Toda esa máquina', device: 'Todo tu ordenador', unknown: 'No informado' },
     filesNone: 'Ninguna carpeta montada',
     filesMore: count => `+${count} más`,
+    filesMoreReadOnly: count => `+${count} más de solo lectura (automáticas)`,
     hostAccess: 'acceso al host activado',
     networkLabel: 'Red',
     network: { unrestricted: 'Sin límite de sandbox', on: 'Activada', off: 'Desactivada', unknown: 'No informado' },

@@ -2922,7 +2922,7 @@ class _StreamingCall(StreamingWaitMonitor):
         refusal_parts: list[str] = []
         reasoning_details: list = []  # OpenRouter replay data (signatures, encrypted blocks)
         pending_text_parts: list[str] = []
-        from agent.chat_completion_helpers_tool_calls import _ToolCallAccumulator
+        from agent.chat_completion_helpers_tool_calls import _ToolCallAccumulator, _completed_tool_names
         tool_calls = _ToolCallAccumulator()
         tool_calls_acc = tool_calls.acc
         from agent.reasoning_carriers import StreamCarriers, route_google_thought
@@ -3080,12 +3080,9 @@ class _StreamingCall(StreamingWaitMonitor):
             if delta_tool_calls:
                 _flush_pending_stream_text()
                 for tc_delta in delta_tool_calls:
-                    name = tool_calls.feed(tc_delta)
-                    if name is not None:
-                        self._emit_tool_started(name)
-                        # Lets the stub-builder warn if streaming dies before the args
-                        # complete instead of silently discarding the action.
-                        self.result["partial_tool_names"].append(name)
+                    tool_calls.feed(tc_delta)
+                self.result["partial_tool_names"] = tool_calls.diagnostic_names()
+                self._fire_first_delta()
 
         if runaway:
             _close_half_read_stream("runaway_stream_close_failed")
@@ -3100,6 +3097,8 @@ class _StreamingCall(StreamingWaitMonitor):
             "length" if runaway else finish_reason, model_name, usage_obj, flush_pending=_flush_pending_stream_text,
             response_id=response_id, upstream_provider=upstream_provider, reasoning_details=reasoning_details,
             refusal_parts=refusal_parts)
+        for name in _completed_tool_names(response.choices[0]):
+            self._emit_tool_started(name)
         carriers.apply(response)
         if runaway:
             # Cut, not finished: the length path ends the turn on this mark instead of continuing.

@@ -435,3 +435,78 @@ def test_resets_skip_a_module_another_thread_is_still_importing(monkeypatch):
     monkeypatch.setitem(sys.modules, name, half)
     assert loaded_module(name) is None
     assert loaded_module("sys") is sys
+
+
+def _cross_file():
+    reset_test_state_after_teardown(types.SimpleNamespace(path=Path("tests/hermes_cli/test_a.py")),
+                                    types.SimpleNamespace(path=Path("tests/hermes_cli/test_b.py")))
+
+
+def test_cross_file_teardown_forgets_the_owners_an_update_or_boot_left(tmp_path):
+    """A cached pause refusal, an ignored hangup, a held profile lock and a serving engine each
+    answer the next file as if its own process had done them."""
+    import signal
+
+    from gateway.runtime_ownership import process_ownership
+    from hermes_cli import update_cmd_posix_pause as pause
+    from hermes_cli.local_runtime import bootstrap
+
+    pause._RUN = {"posix_pause_verdict": "gateway PID 1 still running"}
+    bootstrap._SERVING_ENGINE = object()
+    process_ownership.reserve([tmp_path / "home"])
+    process_ownership.start_writer(types.SimpleNamespace(start=lambda: None))  # as bare as the fakes get
+    hangup = signal.getsignal(signal.SIGHUP) if hasattr(signal, "SIGHUP") else None
+    if hangup is not None:
+        signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    _cross_file()
+    assert pause.pause_at_commit_point() is None
+    assert bootstrap.serving_engine() is None
+    assert process_ownership.homes == ()
+    if hangup is not None:
+        assert signal.getsignal(signal.SIGHUP) == hangup
+
+
+def test_cross_file_teardown_restores_module_bindings_monkeypatch_cannot(monkeypatch):
+    """Both sides of ``import a.b`` name one module again, and ``pm``'s lazy API resolves afresh."""
+    import hermes_cli.config
+    import pm
+    from pm import client
+
+    real = client.venv_is_current
+    with monkeypatch.context() as patched:
+        patched.setattr(client, "venv_is_current", lambda **_kw: False)
+        patched.setattr(pm, "venv_is_current", client.venv_is_current)
+    loaded = sys.modules["hermes_cli.config"]
+    hermes_cli.config = types.ModuleType("hermes_cli.config")
+    try:
+        _cross_file()
+        assert pm.venv_is_current is real
+        assert hermes_cli.config is loaded
+    finally:
+        hermes_cli.config = loaded
+
+
+def test_cross_file_teardown_keeps_the_lock_a_live_cron_ticker_still_writes_under(tmp_path):
+    """The real ticker wraps its thread rather than being one: its home stays held until it stops."""
+    import threading
+
+    from cron.scheduler_thread import SupervisedTickerThread
+    from gateway.runtime_ownership import process_ownership
+
+    started, stop = threading.Event(), threading.Event()
+
+    def tick():
+        started.set()
+        stop.wait(60)
+    ticker = SupervisedTickerThread(tick, stop_event=stop)
+    process_ownership.reserve([tmp_path / "home"])
+    try:
+        process_ownership.start_writer(ticker)
+        assert started.wait(10)
+        _cross_file()
+        assert process_ownership.homes == ((tmp_path / "home").resolve(),)
+    finally:
+        stop.set()
+        ticker.join(10)
+        process_ownership.close()
+    assert process_ownership.homes == ()

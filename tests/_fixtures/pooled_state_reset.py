@@ -44,6 +44,7 @@ _WEB_SERVER_INITIAL_SESSION_TOKEN: str | None = None
 _UVICORN_NAMES = ("uvicorn", "uvicorn.error", "uvicorn.access", "uvicorn.asgi")
 _uvicorn_before_file: dict[str, tuple[list[logging.Handler], int, bool, bool]] = {}
 _INITIAL_CWD = os.getcwd()
+_INITIAL_SIGHUP = signal.getsignal(signal.SIGHUP) if hasattr(signal, "SIGHUP") else None  # windows-footgun: ok — guarded
 _SESSION_SSL_CONTEXT = ssl.SSLContext
 _SESSION_SIGNAL_HANDLERS = {
     sig: signal.getsignal(sig)
@@ -565,6 +566,54 @@ def _reset_update_attempt() -> None:
         commit.begin_update_attempt()
 
 
+def _reset_process_owners() -> None:
+    """Forget owners a file left behind that a solo process would not have yet."""
+    ownership = loaded_module("gateway.runtime_ownership")
+    if ownership is not None:
+        # A test's fake writer keeps ``close()`` from releasing any home; a real live one still does
+        # (a thread, or the cron ticker that wraps one). ``start`` is all a registered writer must have.
+        owner = ownership.process_ownership
+        with owner._mutex:
+            owner._writers[:] = [w for w in owner._writers if not _is_test_double(w.start)]
+            owner.close()
+    pause = loaded_module("hermes_cli.update_cmd_posix_pause")
+    if pause is not None:
+        # The run's pause token caches its verdict: one test's "gateway PID N still running" would
+        # refuse every later checkout move in the process.
+        pause._RUN = None
+    runtime = loaded_module("hermes_cli.local_runtime.bootstrap")
+    if runtime is not None:
+        # The booted engine answers hardware probes ahead of the next file's configured one.
+        runtime._SUPERVISOR = runtime._SERVING_ENGINE = None
+    if (_INITIAL_SIGHUP is not None and threading.current_thread() is threading.main_thread()
+            and signal.getsignal(signal.SIGHUP) is not _INITIAL_SIGHUP):
+        # ``cmd_update`` ignores SIGHUP for the rest of its process, and children inherit that: the
+        # next file's terminal programs then outlive their closed terminal.
+        signal.signal(signal.SIGHUP, _INITIAL_SIGHUP)
+
+
+def _restore_module_bindings() -> None:
+    """Undo what a test's patches leave in module namespaces after monkeypatch's own undo.
+
+    ``pm`` resolves its API lazily, so a patch of ``pm.<name>`` reads (and later "restores") whatever
+    the home module held then, which may be the test's own double: drop the resolved names, the next
+    read resolves again. A test that evicts and restores ``sys.modules`` entries leaves the parent
+    package's attribute on the evicted copy, so ``import a.b as x`` and ``from a.b import y`` see
+    different modules: point it back at the loaded one.
+    """
+    pm = loaded_module("pm")
+    if pm is not None:
+        for name in pm._HOME:
+            pm.__dict__.pop(name, None)
+    for name, module in list(sys.modules.items()):
+        parent, _, child = name.rpartition(".")
+        package = sys.modules.get(parent) if parent else None
+        if isinstance(module, types.ModuleType) and isinstance(package, types.ModuleType):
+            bound = package.__dict__.get(child)
+            if isinstance(bound, types.ModuleType) and bound is not module and bound.__name__ == name:
+                setattr(package, child, module)
+
+
 def _reset_truststore_injection() -> None:
     """Undo a mid-run ``truststore.inject_into_ssl()`` so the next file starts on the
     ``ssl.SSLContext`` the session started with, as it would solo.
@@ -700,6 +749,7 @@ def reset_test_state_after_teardown(item: pytest.Item, nextitem: pytest.Item | N
                 for tid in list(tool_context._interrupt_reasons):
                     if tid not in alive:
                         del tool_context._interrupt_reasons[tid]
+        _restore_module_bindings()
         _restore_source_bound_reexports()
         _restore_uvicorn_logging()
         _reset_web_server()
@@ -710,5 +760,6 @@ def reset_test_state_after_teardown(item: pytest.Item, nextitem: pytest.Item | N
         _reset_retirement_and_receipts()
         _reset_startup_snapshots()
         _reset_process_registry()
+        _reset_process_owners()
         _reset_contextvars()
         _reset_truststore_injection()

@@ -131,13 +131,11 @@ def _cache_path() -> Path:
 
 
 def manifest_digest() -> str:
-    """Content hash of the cached manifest ("" when there is none): lists derived from it record the
-    digest :func:`curated_openrouter_snapshot` returned with their rows, and compare it with this to
-    notice a replaced manifest. Not the mtime: two writes in one filesystem tick share it."""
-    try:
-        return hashlib.sha256(_cache_path().read_bytes()).hexdigest()
-    except OSError:
+    """Match the source used for selection: disabled and invalid manifests use bundled rows."""
+    if not _load_catalog_config()["enabled"]:
         return ""
+    copy = _read_disk_cache()
+    return copy.digest if copy is not None else ""
 
 
 def _confirmed_path() -> Path:

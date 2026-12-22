@@ -193,6 +193,30 @@ def test_an_openrouter_list_built_while_the_manifest_is_replaced_records_the_man
     assert [mid for mid, _ in models.fetch_openrouter_models()] == ["vendor/b"]
 
 
+@pytest.mark.parametrize("condition", ["disabled", "corrupt"])
+def test_openrouter_reuses_a_bundled_list_until_a_manifest_is_available(catalog, monkeypatch, condition):
+    from hermes_cli import model_catalog, models
+
+    assert model_catalog.get_curated_nous_models() == ["vendor/a"]
+    path = model_catalog._cache_path()
+    original = path.read_bytes()
+    cfg = model_catalog._load_catalog_config()
+    monkeypatch.setattr(model_catalog, "_load_catalog_config", lambda: cfg)
+    if condition == "disabled":
+        cfg["enabled"] = False
+    else:
+        path.write_bytes(b"{")
+        model_catalog._note_fetch_result("manifest", cfg["url"], False)
+    monkeypatch.setattr(models, "OPENROUTER_MODELS", [("vendor/b", "recommended")])
+    for _ in range(3):
+        assert [mid for mid, _ in models.fetch_openrouter_models()] == ["vendor/b"]
+    assert catalog["openrouter_hits"] == 1
+    cfg["enabled"] = True
+    path.write_bytes(original)
+    assert [mid for mid, _ in models.fetch_openrouter_models()] == ["vendor/a"]
+    assert catalog["openrouter_hits"] == 2
+
+
 def test_a_pre_upgrade_openrouter_list_is_fetched_once_per_profile_while_openrouter_is_down(catalog, tmp_path):
     from hermes_cli import model_catalog, models
     from hermes_constants import reset_hermes_home_override, set_hermes_home_override

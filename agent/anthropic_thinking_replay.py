@@ -268,7 +268,8 @@ def drop_rejected_details(agent: Any, api_messages: Any) -> int:
             rejected = _rejected(agent)
             rejected.update(current)
             _persist(agent, rejected)
-    return sum(message.pop("reasoning_details", None) is not None for message in api_messages if isinstance(message, dict))
+    from agent.reasoning_carriers import strip_replay_carriers
+    return strip_replay_carriers(api_messages)
 
 
 def inherit_rejected_thinking(fork: Any, parent: Any) -> None:

@@ -1,0 +1,117 @@
+"""The catalog name census (evals/plugin_identity/census_catalog.py) reports what the fetched files say.
+
+Fed with bytes and rows: nothing is fetched.
+"""
+from __future__ import annotations
+
+import pytest
+
+from evals.plugin_identity.census_catalog import (
+    package_name, read_desktop_part, read_entry_points, read_manifest, summary,
+)
+
+
+@pytest.mark.parametrize(("file", "content", "name", "name_type"), [
+    ("plugin.yaml", b"name: hello", "hello", "str"),
+    ("plugin.json", b'\xef\xbb\xbf{"name": "hello"}', "hello", "str"),
+    ("plugin.yaml", b"name: on", True, "bool"),
+    ("plugin.yaml", b"name: 001", 1, "int"),
+    ("plugin.yaml", b"name:", None, "NoneType"),
+    ("plugin.json", b'{"name": "hello"}', "hello", "str"),
+])
+def test_a_manifest_name_keeps_the_type_it_parses_as(file, content, name, name_type):
+    found = read_manifest(file, content)
+    assert found == {"name": name, "name_type": name_type}
+    assert type(found["name"]) is type(name)
+
+
+@pytest.mark.parametrize(("file", "content"), [
+    ("plugin.yaml", b"version: 1"), ("plugin.yaml", b"- name"), ("plugin.yaml", b"name: ["),
+    ("plugin.yaml", b"name: \xe9"), ("plugin.json", b"name: hello"),
+])
+def test_a_manifest_without_a_readable_name_is_an_error(file, content):
+    assert set(read_manifest(file, content)) == {"error"}
+
+
+def test_only_hermes_entry_points_are_read():
+    project = b"""
+[project.entry-points."hermes_agent.plugins"]
+hello = "hello_plugin"
+[project.entry-points."other_app.plugins"]
+elsewhere = "hello_plugin.other"
+"""
+    assert read_entry_points(project) == [{"group": "hermes_agent.plugins", "name": "hello", "target": "hello_plugin"}]
+    assert read_entry_points(b"[project]\nname = 'hello'") == []
+
+
+def test_the_root_desktop_file_wins_as_it_does_in_the_app():
+    nested = {"desktop/plugin.js": b"export default { id: 'nested' }"}
+    both = {**nested, "plugin.js": b"export default { id: 'root' }"}
+    assert read_desktop_part({"plugin.yaml": b"name: x"}) is None
+    assert (read_desktop_part(nested)["entry"], read_desktop_part(nested)["id"]) == ("desktop/plugin.js", "nested")
+    assert (read_desktop_part(both)["entry"], read_desktop_part(both)["id"]) == ("plugin.js", "root")
+    unread = read_desktop_part({"plugin.js": b"export default make()"})
+    assert (unread["id"], unread["unresolved"]) == (None, "computed")
+
+
+def _row(name, manifests, desktop=None, **fields):
+    found = {file: {"name": value, "name_type": type(value).__name__} for file, value in manifests.items()}
+    return {"file_stem": name, "name": name, "failure": None, "repo": f"https://github.com/someone/{name}",
+            "manifest_file": next(iter(found), None), "manifests": found, "entry_points": [], "errors": [],
+            "desktop": desktop and read_desktop_part({"desktop/plugin.js": desktop}), **fields}
+
+
+def test_a_dashboard_manifest_does_not_name_the_package():
+    assert package_name(_row("a", {"plugin.yaml": "b", "dashboard/manifest.json": "c"})) == "b"
+    assert package_name(_row("a", {"dashboard/manifest.json": "c"})) is None
+    assert package_name(_row("a", {})) is None
+
+
+def _sections(text):
+    """Each heading, without its count, with the first cell of every row in its table."""
+    tables = {}
+    for part in text.split("\n## ")[1:]:
+        heading, _, body = part.partition("\n")
+        rows = [line.split(" | ")[0].removeprefix("| ") for line in body.splitlines() if line.startswith("| ")][1:]
+        title, _, count = heading.rpartition(": ")
+        assert not title or int(count) == len(rows)
+        tables[title or heading] = rows
+    return tables
+
+
+def test_the_summary_lists_each_entry_under_what_is_different_about_it():
+    text = summary([
+        _row("same", {"plugin.yaml": "same"}, b"export default { id: 'same' }"),
+        _row("other-id", {"plugin.yaml": "other-id"}, b"export default { id: 'old' }"),
+        _row("no-id", {"plugin.yaml": "no-id"}, b"export default make()"),
+        _row("renamed", {"plugin.yaml": "same"}),
+        _row("number", {"plugin.yaml": 7}),
+        _row("moved", {"plugin.json": "moved"}, file_stem="old-file"),
+        _row("capital", {"plugin.json": "capital"}, b"export default { id: 'Capital' }"),
+        _row("halves", {"plugin.yaml": "halves", "dashboard/manifest.json": "tab"}),
+        _row("pip", {"plugin.yaml": "pip"}, entry_points=[
+            {"group": "hermes_agent.plugins", "name": point, "target": "x", "declared_in": "plugin"}
+            for point in ("pip", "pip-old")]),
+        _row("bare", {}, b"export default { id: 'bare' }"),
+        _row("ours", {"plugin.yaml": "ours"}, b"export default { id: 'our' }",
+             repo="https://github.com/NousResearch/ours"),
+        {"file_stem": "gone", "name": "gone", "repo": "https://github.com/someone/gone",
+         "failure": {"kind": "repo_unavailable", "detail": "no answer"}},
+    ])
+    assert "- catalog entries: 12\n- read: 11\n- failed: 1\n" in text
+    assert "- entries with a Desktop part: 6\n- Desktop id equal to the manifest name: 1\n" in text
+    found = _sections(text)
+    assert found["Desktop id different from the manifest name"] == ["other-id", "capital", "ours"]
+    assert "| ours | ours | our | https://github.com/NousResearch/ours | Nous |" in text
+    assert "| other-id | other-id | old | https://github.com/someone/other-id |  |" in text
+    assert found["Desktop id without a package manifest name"] == ["bare"]
+    assert found["Desktop id unresolved"] == ["no-id"]
+    assert found["Catalog name different from the manifest name"] == ["renamed", "number"]
+    assert found["File stem different from the catalog name"] == ["old-file"]
+    assert found["Names outside `^[a-z0-9_-]{1,64}$`"] == ["capital"]
+    assert found["Names that do not parse as text"] == ["number"]
+    assert found["Manifest names used by more than one entry"] == ["same"]
+    assert found["Manifest name different from another manifest in the same package"] == ["halves"]
+    assert found["Entry-point names different from the manifest name"] == ["pip"]
+    assert "| pip | pip | pip-old | hermes_agent.plugins | plugin |" in text
+    assert found["Entries that could not be read"] == ["gone"]

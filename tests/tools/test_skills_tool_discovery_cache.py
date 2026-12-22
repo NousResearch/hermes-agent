@@ -66,3 +66,29 @@ def test_disabled_and_full_views_cached_separately(tmp_path, monkeypatch):
     everything = sorted(s["name"] for s in st.find_all_skills(skip_disabled=True))
     assert filtered == ["skill-one"]
     assert everything == ["skill-one", "skill-two"]
+
+
+def test_cached_listing_follows_kanban_selection_on_every_tier(tmp_path, monkeypatch):
+    """A Kanban-gated skill must appear/disappear with the Kanban selection without a
+    cache clear, on the local tier and on an external tier alike."""
+    import json
+
+    from tools.kanban_toolset_context import scoped_kanban_toolset_selection as kanban
+
+    ext = tmp_path / "ext"
+    monkeypatch.setattr("agent.skill_utils.get_external_skills_dirs", lambda: [ext])
+    for root, name in ((tmp_path / "skills", "local-task"), (ext, "ext-task")):
+        d = root / "review" / name
+        d.mkdir(parents=True)
+        (d / "SKILL.md").write_text(
+            f"---\nname: {name}\ndescription: d\nenvironments: [kanban]\n---\n", encoding="utf-8")
+
+    def listed():
+        return sorted(s["name"] for s in json.loads(st.skills_list())["skills"])
+
+    with kanban([]):
+        off = listed()
+        with kanban(["kanban"]):
+            on = listed()
+        again = listed()
+    assert (off, on, again) == ([], ["ext-task", "local-task"], [])

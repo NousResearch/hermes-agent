@@ -251,9 +251,9 @@ _BUSY_ACK_PROBE = """
 from types import SimpleNamespace
 from gateway.config import Platform
 for _platform in (Platform.WHATSAPP, Platform.EMAIL):
-    _event = SimpleNamespace(source=SimpleNamespace(platform=_platform))
+    _source = SimpleNamespace(platform=_platform)
     _acks = run.GatewayRunner._busy_ack_enabled(
-        object.__new__(run.GatewayRunner), _event, "probe", is_steer_mode=False)
+        object.__new__(run.GatewayRunner), _source, "probe")
     print(f"ack_{_platform.value}={_acks}")
 """
 

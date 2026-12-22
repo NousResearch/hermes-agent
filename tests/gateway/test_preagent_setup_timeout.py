@@ -129,3 +129,65 @@ async def test_setup_timeout_sends_no_notice_to_a_bot_peer(monkeypatch):
                         user_id="bot-1", user_name="peer", is_bot=True)
     result = await GatewayRunner._handle_message_with_agent(runner, _event(), bot, KEY, 1)
     assert result is None
+
+
+def _stalled_setup_runner(monkeypatch, tmp_path, display):
+    """A runner whose turn has been in setup for 400 s, reading *display* from a real config.yaml."""
+    import gateway.run as gateway_run
+    import hermes_yaml as yaml
+
+    monkeypatch.setenv("HERMES_SESSION_STALL_TIMEOUT", "60")
+    monkeypatch.delenv("HERMES_GATEWAY_BUSY_ACK_ENABLED", raising=False)
+    monkeypatch.setattr(gateway_run, "_hermes_home", tmp_path)
+    (tmp_path / "config.yaml").write_text(yaml.safe_dump({"display": display}))
+    runner = _bare_runner()
+    turn = SimpleNamespace(agent=_AGENT_PENDING_SENTINEL, started_ts=time.time() - 400, busy_ack_ts=0.0)
+    runner._peek_session_state = lambda _key: SimpleNamespace(turn=turn)
+    return runner, turn
+
+
+def _source_on(platform: Platform) -> SessionSource:
+    return SessionSource(platform=platform, chat_id="c1", chat_type="dm", user_id="u1")
+
+
+@pytest.mark.parametrize("display, email_acked, telegram_acked", [
+    ({"platforms": {"email": {"busy_ack_enabled": False}}}, False, True),
+    ({"busy_ack_enabled": False, "platforms": {"telegram": {"busy_ack_enabled": True}}}, False, True),
+    ({"busy_ack_enabled": False}, False, False),
+    ({}, True, True),
+], ids=["platform_off", "platform_beats_global", "global_off", "default"])
+def test_pending_setup_notice_honors_busy_ack_setting(monkeypatch, tmp_path, display, email_acked, telegram_acked):
+    """The stalled-setup notice is a busy ack too: ``busy_ack_enabled`` hides it like the running-turn
+    acks, and a hidden notice leaves the debounce window unstarted."""
+    from gateway.run_turn_setup_guard import pending_setup_busy_notice
+
+    for platform, acked in ((Platform.EMAIL, email_acked), (Platform.TELEGRAM, telegram_acked)):
+        runner, turn = _stalled_setup_runner(monkeypatch, tmp_path, display)
+        notice = pending_setup_busy_notice(runner, KEY, _source_on(platform))
+        assert (notice is not None) is acked, platform
+        assert (turn.busy_ack_ts > 0) is acked, platform
+
+
+@pytest.mark.parametrize("env_value, acked", [("true", True), ("false", False)])
+def test_pending_setup_notice_env_override_wins(monkeypatch, tmp_path, env_value, acked):
+    from gateway.run_turn_setup_guard import pending_setup_busy_notice
+
+    runner, _turn = _stalled_setup_runner(
+        monkeypatch, tmp_path, {"platforms": {"email": {"busy_ack_enabled": not acked}}})
+    monkeypatch.setenv("HERMES_GATEWAY_BUSY_ACK_ENABLED", env_value)
+    notice = pending_setup_busy_notice(runner, KEY, _source_on(Platform.EMAIL))
+    assert (notice is not None) is acked
+
+
+def test_pending_setup_notice_reads_the_source_profiles_config(monkeypatch, tmp_path):
+    """Multiplexed: the routed profile's own value decides, not the launch profile's."""
+    from gateway.run_turn_setup_guard import pending_setup_busy_notice
+
+    runner, _turn = _stalled_setup_runner(monkeypatch, tmp_path, {})
+    routed = tmp_path / "routed"
+    routed.mkdir()
+    (routed / "config.yaml").write_text("display:\n  platforms:\n    email:\n      busy_ack_enabled: false\n")
+    runner.config = SimpleNamespace(multiplex_profiles=True)
+    runner._resolve_profile_home_for_source = lambda _source: routed
+    assert pending_setup_busy_notice(runner, KEY, _source_on(Platform.EMAIL)) is None
+    assert pending_setup_busy_notice(runner, KEY, _source_on(Platform.TELEGRAM)) is not None

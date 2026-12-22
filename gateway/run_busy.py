@@ -1107,8 +1107,8 @@ class GatewayBusySessionMixin:
         ("busy_steer_ack_enabled", "HERMES_GATEWAY_BUSY_STEER_ACK_ENABLED"),
     )
 
-    def _busy_ack_enabled(self, event: MessageEvent, session_key: str, *, is_steer_mode: bool) -> bool:
-        """Whether this busy event gets an ack bubble: every toggle that applies must allow it. Each
+    def _busy_ack_enabled(self, source: SessionSource, session_key: str, *, is_steer_mode: bool = False) -> bool:
+        """Whether a follow-up from *source* gets an ack bubble: every toggle that applies must allow it. Each
         reads its env var when set, else ``display.platforms.<platform>.<key>`` → ``display.<key>``
         → on, so an inbound-only surface (email) can stay silent while chat platforms still ack."""
         from gateway.run import _load_gateway_config, _platform_config_key
@@ -1116,11 +1116,8 @@ class GatewayBusySessionMixin:
         toggles = self._BUSY_ACK_TOGGLES if is_steer_mode else self._BUSY_ACK_TOGGLES[:1]
         for setting, env_var in toggles:
             raw = os.environ.get(env_var)
-            if raw is not None:
-                enabled = raw.strip().lower() in {"1", "true", "yes", "on"}
-            else:
-                enabled = bool(resolve_display_setting(
-                    _load_gateway_config(), _platform_config_key(event.source.platform), setting, True))
+            enabled = raw.strip().lower() in {"1", "true", "yes", "on"} if raw is not None else resolve_display_setting(
+                _load_gateway_config(), _platform_config_key(source.platform), setting, True)
             if not enabled:
                 logger.debug("Busy ack suppressed for session %s (%s)", session_key, setting)
                 return False
@@ -1305,7 +1302,7 @@ class GatewayBusySessionMixin:
 
         # Disabled ack: the input above is still handled. Checked before stamping so an undelivered
         # ack never starts the debounce window (nor consumes the one-time onboarding hint).
-        if not self._busy_ack_enabled(event, session_key, is_steer_mode=is_steer_mode):
+        if not self._busy_ack_enabled(event.source, session_key, is_steer_mode=is_steer_mode):
             return
 
         self._session_state(session_key).turn.busy_ack_ts = now

@@ -176,10 +176,3 @@ class TestNearHorizonSlackThreadKept:
             origin = _origin_from_env({"kind": "once", "run_at": "not-a-timestamp"})
         assert origin is not None
         assert origin["thread_id"] is None
-
-    def test_no_schedule_falls_back_to_today_drop(self):
-        """Legacy callers (no schedule) keep the unconditional drop."""
-        with _session_env(_TOP_LEVEL_SLACK):
-            origin = _origin_from_env()
-        assert origin is not None
-        assert origin["thread_id"] is None

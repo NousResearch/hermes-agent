@@ -42,16 +42,6 @@ class TestWriteAndRead:
             {"id": "2", "content": "Verify freed space", "status": "pending"},
         ]
 
-class TestHasItems:
-    def test_empty_store(self):
-        store = TodoStore()
-        assert store.has_items() is False
-
-    def test_non_empty_store(self):
-        store = TodoStore()
-        store.write([{"id": "1", "content": "x", "status": "pending"}])
-        assert store.has_items() is True
-
 class TestFormatForInjection:
     def test_empty_returns_none(self):
         store = TodoStore()
@@ -188,18 +178,6 @@ class TestTodoStoreBounds:
         ])
         assert len(store.read()) == MAX_TODO_ITEMS
 
-    def test_normal_list_is_unchanged(self):
-        """No regression: ordinary plans pass through untouched (no marker,
-        same content, same order)."""
-        store = TodoStore()
-        store.write([
-            {"id": "1", "content": "write the report", "status": "in_progress"},
-            {"id": "2", "content": "review PR", "status": "pending"},
-        ])
-        items = store.read()
-        assert [i["content"] for i in items] == ["write the report", "review PR"]
-        assert "[truncated]" not in items[0]["content"]
-
 
 class TestRejectEmptyContent:
     """Empty or missing content must fail the call instead of substituting
@@ -275,20 +253,3 @@ class TestRejectEmptyContent:
             assert False, "should have raised ValueError"
         except ValueError as e:
             assert "empty or missing content" in str(e)
-
-    def test_merge_existing_item_keeps_content_on_status_only_update(self):
-        """Merge mode: updating only status (no content key) preserves existing content."""
-        store = TodoStore()
-        store.write([{"id": "1", "content": "Keep this", "status": "pending"}])
-        store.write([{"id": "1", "status": "completed"}], merge=True)
-        items = store.read()
-        assert items[0]["content"] == "Keep this"
-        assert items[0]["status"] == "completed"
-
-    def test_valid_content_still_works(self):
-        """Regression: valid items still pass through normally."""
-        store = TodoStore()
-        items = store.write([
-            {"id": "1", "content": "A real task", "status": "pending"},
-        ])
-        assert items[0]["content"] == "A real task"

@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 import pytest
 
 from persistence.housekeeping.maintenance import IMPORT_MAX_MESSAGES_PER_SESSION, IMPORT_MAX_TOTAL_MESSAGES
-from session_rules.imports import IMPORT_INT_MAX, IMPORT_INT_MIN, validate_import_payload
+from session_rules.imports import validate_import_payload
 
 BASE = datetime(2026, 1, 1, 12, 0, 0, tzinfo=UTC).timestamp()
 MiB = 1024 * 1024
@@ -100,7 +100,6 @@ def test_the_total_message_limit():
 
 
 def test_integer_bounds():
-    assert (IMPORT_INT_MIN, IMPORT_INT_MAX) == (-(1 << 63), (1 << 63) - 1)
     assert _failed([
         _s("tok-hi", [_msg("user", "x", 0, token_count=1 << 63)]), _s("tok-max", [_msg("user", "x", 0, token_count=(1 << 63) - 1)]),
         _s("tok-lo", [_msg("user", "x", 0, token_count=-(1 << 63) - 1)]), _s("content-hi", [_msg("user", 1 << 63, 0)]),

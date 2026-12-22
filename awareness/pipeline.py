@@ -594,8 +594,7 @@ def _deliver(store: Any, job: Optional[dict], home: Optional[Home]) -> str:
     text, channel = home_output(job, home)
     if text and job is not None and channel is not None:
         job["deliver"] = channel.deliver
-        if channel.route:
-            job["deliver"] = ":".join(str(part) for part in json.loads(channel.route) if part not in (None, ""))
+        job["_pinned_home"] = json.loads(channel.route) if channel.route else None
     return text
 
 

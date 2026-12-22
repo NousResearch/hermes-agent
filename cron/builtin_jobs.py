@@ -103,6 +103,17 @@ def is_builtin_job(job: dict) -> bool:
     return str(job.get("script") or "").startswith(BUILTIN_PREFIX)
 
 
+def pinned_home(job: dict, platform: str, target: Optional[dict]) -> Optional[dict]:
+    """Keep a queued built-in post on its original chat and thread. Only a still-current home
+    retains home mirroring; a former home follows the explicit destination rules."""
+    pin = job.get("_pinned_home")
+    if not (isinstance(pin, list) and len(pin) == 3 and pin[0] == platform and is_builtin_job(job)):
+        return target
+    if target and [target.get(k) for k in ("platform", "chat_id", "thread_id")] == pin:
+        return target
+    return {"platform": platform, "chat_id": pin[1], "thread_id": pin[2], "_resolved_from": "explicit"}
+
+
 def hand_over_output(job: dict, success: bool) -> bool:
     """Called by the scheduler right before it sends a run's result: for a built-in job's own
     output (a successful run; a failure notice never carries it), book that its delivery starts

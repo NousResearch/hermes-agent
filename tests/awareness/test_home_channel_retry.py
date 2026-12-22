@@ -177,6 +177,28 @@ def test_a_queued_home_post_keeps_its_destination_until_the_gateway_drains_it(mo
     assert pipeline._job(pipeline.DIGEST_RUNNER)["deliver"] == "telegram"
 
 
+def test_a_pinned_home_keeps_mirroring_and_a_separate_thread(monkeypatch):
+    from awareness import posts
+    from cron.scheduler_delivery import _resolve_delivery_targets, _target_mirror_eligible
+
+    _home(monkeypatch)
+    pipeline.ensure_pipeline_jobs()
+    job = pipeline._job(pipeline.TICK_RUNNER)
+    home = pipeline._home_of(pipeline.Target("telegram"))
+    with queue.transaction() as conn:
+        posts.enqueue_in(conn, [posts.Post("Waiting")], home)
+    assert pipeline._deliver(None, job, home) == "Waiting"
+    target, = _resolve_delivery_targets(job)
+    assert _target_mirror_eligible(job, target, global_mirror=True)
+    assert not _target_mirror_eligible(job, target, global_mirror=False)
+    home = posts.Home("mattermost", '["mattermost", "chat:123", "thread:456"]')
+    with queue.transaction() as conn:
+        posts.enqueue_in(conn, [posts.Post("Threaded")], home)
+    assert pipeline._deliver(None, job, home) == "Threaded"
+    target, = _resolve_delivery_targets(job)
+    assert (target["chat_id"], target["thread_id"]) == ("chat:123", "thread:456")
+
+
 def test_a_failed_failure_notice_keeps_the_original_delivery_evidence(monkeypatch):
     from awareness.posts import NOTHING_SENT
     from cron import scheduler

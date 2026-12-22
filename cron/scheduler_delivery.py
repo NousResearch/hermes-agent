@@ -20,7 +20,7 @@ from typing import Any, List, Optional
 from gateway.inbound_reply_context import record_cron_delivery, recording_cron_delivery
 from gateway.outbound.targets import unknown_platform_error
 from gateway.session_context import mask_session_context
-from cron import inbox as _inbox
+from cron import builtin_jobs, inbox as _inbox
 from cron.bot_chat_fallback import with_existing_bot_chats
 
 
@@ -445,6 +445,7 @@ def resolve_cron_destination(
     A bare token for such a platform whose home is saved in config.yaml is that saved home, so its error
     is the skipped-home one ``all``/``origin`` add to *skipped* (:func:`_note_unloaded_homes`): one per home."""
     target = _resolve_single_delivery_target(job, deliver_value, from_broadcast=from_broadcast, skipped=skipped)
+    target = builtin_jobs.pinned_home(job, deliver_value, target)
     platform_name = str(target["platform"] if target else deliver_value.split(":", 1)[0]).strip()
     if not _unloaded.moved_platform_hint(platform_name) or (target and _preflight.shared_route_serves(target)):
         return target, None
@@ -1125,13 +1126,12 @@ def _cron_delivery_notify_enabled(cfg: Optional[dict]) -> bool:
 def _record_delivery_verification(job: dict, unverified_targets: list) -> None:
     """Persist targets acked without evidence, queued Bot Chat receipts and which execution
     failed to reach any target, so a later manual run cannot inherit that result. Never raises."""
-    new_value = list(unverified_targets) or None
     queued = {target: receipt for target, receipt in
               job.get("_bot_chat_delivery_receipts", {}).items()
               if receipt["status"] in ("queued", "claimed")} or None
     reached_none = job.pop("_delivery_reached_none", None) or None
     values = {key: value for key, value in {
-        "last_delivery_unverified": new_value, "last_delivery_queued": queued,
+        "last_delivery_unverified": list(unverified_targets) or None, "last_delivery_queued": queued,
         "last_delivery_reached_none": reached_none,
         "last_delivery_reached_none_execution_id": job.get("execution_id") if reached_none else None,
         **nothing_sent_record(job, bool(reached_none)),

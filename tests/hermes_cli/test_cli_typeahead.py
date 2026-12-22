@@ -128,6 +128,21 @@ def _typed_line(line, key):
     return line + key
 
 
+@pytest.mark.platforms("posix")
+def test_line_completed_during_drain_stays_separate_from_gap_key(monkeypatch):
+    import termios
+
+    # The tty returns the unerasable cbreak key, then the line finished after Ctrl+U.
+    chunks = iter([b"x", b"hello\n", b""])
+    monkeypatch.setattr(cli_typeahead, "_kept", [])
+    monkeypatch.setattr(termios, "tcsetattr", lambda *args: None)
+    monkeypatch.setattr(select, "select", lambda *args: ([0], [], []))
+    monkeypatch.setattr(os, "read", lambda fd, size: next(chunks))
+    cli_typeahead.end_probe(0, [], b"")
+    assert cli_typeahead._one_finished_line(cli_typeahead._kept, b"") is None
+    assert b"".join(cli_typeahead._kept) == b"xhello\n"
+
+
 def _replay_start(monkeypatch, tty, *, before, during, gap, after, raw):
     """One start: *before* a probe, *during* it, in the *gap* after its last read and before line mode is
     back, *after* it, then *raw* once the prompt owns the terminal. Returns ``(submitted lines, box text)``."""

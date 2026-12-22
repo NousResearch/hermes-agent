@@ -51,12 +51,10 @@ def end_probe(fd: int, line_mode: list, read: bytes) -> None:
     with suppress(termios.error, OSError):  # the tty is gone: nothing to restore or read
         termios.tcsetattr(fd, termios.TCSANOW, line_mode)  # no flush: the user may already be typing
     keep_typeahead(read)
-    left = b""
     with suppress(OSError, ValueError):
-        while select.select([fd], [], [], 0)[0] and (chunk := os.read(fd, 256)):
-            left += chunk
-    if left:
-        keep_typeahead(left)
+        # A later read can be a new canonical line, after an erase we never saw.
+        while select.select([fd], [], [], 0)[0] and (chunk := os.read(fd, 4096)):
+            keep_typeahead(chunk)
 
 
 def keep_as_draft() -> None:

@@ -303,8 +303,8 @@ changed or removed, open a PR on its file. Owners keep control of their entries.
 
 ## Renaming an entry
 
-An installed plugin remembers the catalog name it was installed under, and that
-record is never rewritten. A renamed entry therefore lists the names it had in
+An installed plugin remembers the catalog name it was installed under, and updates
+never rewrite that record. A renamed entry therefore lists the names it had in
 `aliases`:
 
 ```yaml
@@ -326,8 +326,12 @@ aliases: [hermes-memory-wiki]
 - Hermes versions that do not know the field look names up exactly. For them the
   published catalog repeats the entry under each old name, so they keep updating;
   their search shows the plugin twice.
-- `removed.yaml` rows match names exactly, not through aliases. Pulling a renamed
-  entry takes one row per name, the current one and every alias.
+- **Pulling a renamed entry takes one `removed.yaml` row per name: the current one
+  and every alias.** Rows match names exactly, and Hermes does not read the catalog
+  when it loads, enables or lists a plugin. A row for the current name alone does
+  not stop an install recorded under a former name from loading, in any version.
+- A forced reinstall (`hermes plugins install <name> --force`, or Update on a
+  dashboard or Desktop catalog card) is a new install and records the current name.
 
 ## Delisting and removal
 

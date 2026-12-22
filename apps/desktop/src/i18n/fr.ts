@@ -2005,6 +2005,7 @@ export const frOverrides = {
       connectedTo: (baseUrl, version) => `Connecté à ${baseUrl}${version ? ` · Hermes ${version}` : ''}`,
       reachableTitle: 'Gateway distant accessible',
       signedOutTitle: 'Déconnecté',
+      signOutUnconfirmed: 'Déconnexion locale effectuée. La déconnexion à distance n’a pas été confirmée.',
       signedOutMessage: 'Session du gateway distant effacée.',
       failedLoad: 'Échec du chargement des paramètres du gateway',
       signInFailed: 'Échec de la connexion',

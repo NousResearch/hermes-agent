@@ -30,7 +30,21 @@ const localSkin = ipcRenderer.sendSync('hermes:skin:local')
 // a preference set in another window or in this machine's Webapp paints at once.
 const uiPreferencesSnapshot = ipcRenderer.sendSync('hermes:ui-preferences:snapshot')
 
+// Remember notifications even while the renderer is still booting with an old descriptor.
+const endedLogins = new Set<string>()
+const logoutListeners = new Set<(id: string) => void>()
+ipcRenderer.on('hermes:remote-logout', (_event, id) => {
+  endedLogins.add(id)
+  logoutListeners.forEach(listener => listener(id))
+})
+
 contextBridge.exposeInMainWorld('hermesDesktop', {
+  onRemoteLogout: callback => {
+    endedLogins.forEach(id => callback(id))
+    logoutListeners.add(callback)
+
+    return () => logoutListeners.delete(callback)
+  },
   glassSupported: translucencySupport?.glass === true,
   translucencySupported: translucencySupport?.translucency === true,
   // Launch-flag fact: the app was started with --local, so the renderer may
@@ -397,7 +411,7 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
   claimStartupLatency: () => ipcRenderer.invoke('hermes:startup-latency:claim'),
   requestMicrophoneAccess: () => ipcRenderer.invoke('hermes:requestMicrophoneAccess'),
   readWindowBelow: () => ipcRenderer.invoke('hermes:window:readBelow'),
-  readFileDataUrl: filePath => ipcRenderer.invoke('hermes:readFileDataUrl', filePath),
+  readFileDataUrl: (filePath, mode) => ipcRenderer.invoke('hermes:readFileDataUrl', filePath, mode),
   readFileDataUrlForAttach: filePath => ipcRenderer.invoke('hermes:readFileDataUrlForAttach', filePath),
   dataUrlReadMax: {
     get: () => ipcRenderer.invoke('hermes:data-url-read-max:get'),
@@ -434,7 +448,8 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
       return ''
     }
   },
-  normalizePreviewTarget: (target, baseDir) => ipcRenderer.invoke('hermes:normalizePreviewTarget', target, baseDir),
+  normalizePreviewTarget: (target, baseDir, mode) =>
+    ipcRenderer.invoke('hermes:normalizePreviewTarget', target, baseDir, mode),
   watchPreviewFile: url => ipcRenderer.invoke('hermes:watchPreviewFile', url),
   watchDirectory: dir => ipcRenderer.invoke('hermes:watchDirectory', dir),
   stopPreviewFileWatch: id => ipcRenderer.invoke('hermes:stopPreviewFileWatch', id),

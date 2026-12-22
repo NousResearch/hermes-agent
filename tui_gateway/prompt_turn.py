@@ -77,6 +77,25 @@ def _sync_client_surface_toolsets(sid: str, session: dict) -> None:
         logger.exception("Client-surface toolset sync failed for %s", sid)
 
 
+def _stage_reply_surface(agent: Any, session: dict) -> None:
+    """Project this turn's client surface onto ``agent._reply_surface``.
+
+    The canonical gateway does this from the committed admission surface
+    (``gateway.session_surface.arm_surface_turn``); the legacy handler path never set the
+    attribute, so ``agent.surface_switch`` staged no note when a session was continued on
+    another interface (desktop-sourced session answered in the TUI kept the stored
+    ``Platform: desktop`` prompt with no correction, #174473).  Mirrors the canonical mapping:
+    hud/voice-live supply their own per-turn note, and an unreported surface is the launch one.
+    """
+    from persistence.authority.vocabulary import REPLY_SURFACES
+    launch = str(getattr(agent, "platform", "") or "")
+    if launch not in REPLY_SURFACES:
+        agent._reply_surface = None
+        return
+    surface = str(session.get("client_surface") or "")
+    agent._reply_surface = "" if surface in ("hud", "voice-live") else surface or launch
+
+
 def _bot_mode_delivery_text(response: Any, *, successful: bool) -> Any:
     """Return the text Bot Mode may render or relay after a completed turn.
 
@@ -874,6 +893,7 @@ def _prepare_turn_input(sid: str, session: dict, st: _TurnRun, text: Any, images
     agent._voice_reasoning_only_pending = isinstance(spoken, str)
     agent._voice_live_transcript = spoken if isinstance(spoken, str) else ""
     agent._voice_aside_pending = session.pop("voice_aside", None)
+    _stage_reply_surface(agent, session)  # cross-interface turn: stage the surface-switch note
     hud_note = _hud_surface_note(session, spoken)
     return (prompt, _prepend_note(run_message, hud_note), _prepend_note(persist_run_message, hud_note),  # ty: ignore[unresolved-reference]
             cols, streamer)

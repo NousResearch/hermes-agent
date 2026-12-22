@@ -1040,10 +1040,11 @@ def _hud_surface_note(session: dict, voice_context: Any = ...) -> str:
         voice_context = session.get("voice_live_context") if surface == "voice-live" else None
     surface = "voice-live" if voice_context is not None else ("" if surface == "voice-live" else surface)
     direct = getattr(agent, "valid_tool_names", None) or set()
-    if surface in ("tui", "cli") and session.get("agent_surface") == "desktop":
-        # A session rebuilt for the Desktop client keeps its desktop tools listed (the tool pin
-        # preserves the cached prefix).  This terminal interface cannot answer them: say so
-        # instead of letting the model plan around a pane it cannot open.
+    if surface in ("tui", "cli"):
+        # A desktop-sourced session (or one rebuilt for the Desktop client) keeps its desktop
+        # tools listed on a terminal turn (the tool pin preserves the cached prefix).  This
+        # interface cannot answer them: say so instead of letting the model plan around a pane
+        # it cannot open.
         from tools.toolsets import resolve_toolset
         desktop_tools = sorted(set(resolve_toolset("desktop_ui", include_registry=False)) & set(direct))
         if desktop_tools:

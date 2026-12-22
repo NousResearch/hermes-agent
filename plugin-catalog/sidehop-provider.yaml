@@ -8,7 +8,8 @@ maintainer: hotairbag
 tier: community
 category: models
 requires_hermes: ">=0.21.5"
-docs_url: https://github.com/SidehopAI/sidehop-hermes-plugin#readme
+docs_url: https://github.com/SidehopAI/sidehop-hermes-plugin/blob/457ae326ca40bf08cb01e1babe962661e3bb3294/README.md
+readme: false
 version: "1.0.0"
 platforms: []
 capabilities:

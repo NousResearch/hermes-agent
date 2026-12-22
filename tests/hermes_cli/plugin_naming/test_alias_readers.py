@@ -673,8 +673,9 @@ def test_a_dependency_is_the_plugin_with_that_name_before_one_that_had_it(home):
     body = "SEEN = {}\ndef register(ctx):\n    SEEN['named'] = ctx.has_plugin('team/named')\n"
     _plugin(home / "plugins", "a", "a", body=body, requires_plugins=[{"id": "n"}])
     _plugin(home / "plugins", "b", "b", "n")
-    _plugin(home / "plugins", "team/named", "n")
-    _lists(home, ["a", "b", "team/named"])
+    _plugin(home / "plugins", "team/named", "n", requires_plugins=[{"id": "z"}])  # ready only after ``b``
+    _plugin(home / "plugins", "z", "z")
+    _lists(home, ["a", "b", "team/named", "z"])
     manager = PluginManager()
     manager.discover_and_load()
     try:

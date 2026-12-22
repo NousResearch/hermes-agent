@@ -376,6 +376,35 @@ def test_a_file_with_too_many_tokens_is_not_read_to_its_end(monkeypatch):
     assert read_desktop_id(source + "; '").unresolved is Unresolved.TOO_MUCH_WORK      # not: the string never ends
 
 
+class _CountedTokens(list):
+    """A token list that counts how many tokens are taken from it."""
+
+    reads = 0
+
+    def __getitem__(self, index):
+        found = super().__getitem__(index)
+        self.reads += len(found) if isinstance(index, slice) else 1
+        return found
+
+
+LONG_EXPRESSION = "(" + "~" * 20_000 + "1)(x)"
+
+
+@pytest.mark.parametrize("source", [
+    f"var o0 = {{ id: {LONG_EXPRESSION}, ...o16 }}\n"
+    + "".join(f"var o{i + 1} = {{ ...o{i}, ...o{i} }}\n" for i in range(16)) + "export default o16",
+    f"const k0 = {{ id: {LONG_EXPRESSION}, id: 'id' }}.id\n"
+    + "".join(f"const k{i + 1} = {{ [k{i}]: k{i}, [k{i}]: k{i} }}.id\n" for i in range(16)) + "export default { id: k16 }",
+], ids=["constants in a circle", "keys read from constants"])
+def test_the_budget_limits_how_many_tokens_are_looked_at(source, monkeypatch):
+    budget = 400_000
+    monkeypatch.setattr(desktop_id, "WORK_BUDGET", budget)
+    read_all, made = desktop_id._tokenize, []
+    monkeypatch.setattr(desktop_id, "_tokenize", lambda text: made.append(_CountedTokens(read_all(text))) or made[0])
+    read_desktop_id(source)
+    assert 0 < made[0].reads < 5 * budget
+
+
 def _at_depth(calls, function, *args):
     return _at_depth(calls - 1, function, *args) if calls else function(*args)
 
@@ -387,6 +416,16 @@ def test_how_deep_values_may_be_nested_does_not_depend_on_the_caller(links, expe
     for calls in (0, 400):
         found = _at_depth(calls, read_desktop_id, source)
         assert (found.id, found.unresolved) == expected
+
+
+@pytest.mark.parametrize("source", [
+    "const a = { v: 1 }\nexport default { id: a.NAME }",
+    "export default { id: NAME }", "var NAME = NAME\nexport default { id: NAME }",
+    "let NAME = 'a'\nNAME = 'b'\nexport default { id: NAME }", "const NAME = { id: 'a' }\nf(NAME)\nexport default NAME",
+    "export default { id: NAME + 'NAME' }", r"export default { NAME\u0069: 1 }", r"export default { id: NAME\u0069 }",
+])
+def test_a_reason_quotes_only_the_start_of_a_long_text(source):
+    assert 0 < len(read_desktop_id(source.replace("NAME", "n" * 5_000)).detail) < 300
 
 
 FRAGMENTS = ("export", "default", "const", "let", "var", "function", "class", "import", "from", "as", "id", "x",

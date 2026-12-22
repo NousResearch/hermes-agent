@@ -1,7 +1,7 @@
 name: advanced-github
 title: Advanced GitHub by catduckgnaf
 repo: "https://github.com/catduckgnaf/hermes-advanced-github"
-sha: "163795ce6e05a97fb3bfcc6b562f73af091bc455"
+sha: "833c70a03032eb5fa08dc890864dfb62e479fb20"
 description: >-
   Advanced plugins by catduckgnaf. Your GitHub notification inbox and open pull requests as their own page in
   Hermes Desktop, in the sidebar as Advanced Git with the unread count; the page header names each service and
@@ -16,7 +16,11 @@ description: >-
   same origin. An optional self-hosted Gitea source, off until its API URL, web URL and GITEA_TOKEN (a profile
   secret) are all set, adds read-only notification, Actions-run and account (GET /user) requests to that one
   HTTPS origin, and a mark-read call per notification for Mark read, Done and Mark all read. Gitea has no Done,
-  so Done also keeps the item out of this inbox until it changes there. The mirror keeps each account's login
+  so Done also keeps the item out of this inbox until it changes there.
+  GitHub rows show the start of the latest comment, and expanding a row loads up to five recent comments (issue,
+  conversation, review summary or inline, at most 4,000 characters shown each) with read-only requests to
+  api.github.com; that does not mark anything read. Comment text is shown as plain text, and the first 400
+  characters of recent comments are kept in the local mirror. The mirror keeps each account's login
   with a short one-way mark of its token, so a changed token is noticed. The gateway polls your notifications and pull-request state in a background thread on the kanban
   dispatcher tick (at most every 30 seconds per mirror). Page buttons mark threads read, done or unsubscribed,
   and merge a pull request after a confirmation dialog (GitHub's normal merge, pinned to the checked head). The
@@ -34,10 +38,10 @@ tier: community
 category: desktop
 requires_hermes: ">=1.0.0"
 docs_url: https://github.com/catduckgnaf/hermes-advanced-github#readme
-version: "0.1.9"
-image: https://raw.githubusercontent.com/catduckgnaf/hermes-advanced-github/163795ce6e05a97fb3bfcc6b562f73af091bc455/assets/catalog-banner.png
+version: "0.2.0"
+image: https://raw.githubusercontent.com/catduckgnaf/hermes-advanced-github/833c70a03032eb5fa08dc890864dfb62e479fb20/assets/catalog-banner.png
 screenshots:
-  - https://raw.githubusercontent.com/catduckgnaf/hermes-advanced-github/163795ce6e05a97fb3bfcc6b562f73af091bc455/assets/screenshot.png
+  - https://raw.githubusercontent.com/catduckgnaf/hermes-advanced-github/833c70a03032eb5fa08dc890864dfb62e479fb20/assets/screenshot.png
 readme: true
 platforms: [linux, macos]
 capabilities:

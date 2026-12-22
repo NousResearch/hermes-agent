@@ -347,6 +347,15 @@ def test_skill_config_home_vars_use_subprocess_home(tmp_path, monkeypatch):
     assert resolved["wiki.tilde_var"] == str(subprocess_home / "leaf")
 
 
+def test_speculative_skill_walk_is_bounded_and_stoppable(tmp_path):
+    for subdir in ("a", "b"):
+        (tmp_path / subdir).mkdir()
+        (tmp_path / subdir / "SKILL.md").touch()
+    assert len(list(iter_skill_index_files(tmp_path, "SKILL.md", limit=1))) == 1
+    assert not list(iter_skill_index_files(tmp_path, "SKILL.md", stopping=lambda: True))
+    assert len(list(iter_skill_index_files(tmp_path, "SKILL.md"))) == 2
+
+
 def test_iter_skill_index_files_prunes_skill_support_dirs(tmp_path):
     """Archived package SKILL.md files under support dirs are not active skills."""
     real = tmp_path / "umbrella"

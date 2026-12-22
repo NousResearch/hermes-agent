@@ -209,6 +209,48 @@ def _retire_sibling(old):
     task.add_done_callback(_log_abandoned_teardown)
 
 
+def _stopping(runner):
+    # Draining resets after teardown, but the runner is no longer running.
+    return getattr(runner, '_draining', False) or not getattr(runner, '_running', True)
+
+
+def _warm_turn_modules(runner, skills):
+    """No agent, credentials, plugins or workspace snapshot. The turn owns all live decisions."""
+    import importlib
+
+    for name in ("gateway.stream_consumer", "agent.tool_executor", "agent.chat_completion_helpers",
+                 "agent.system_prompt"):
+        if _stopping(runner):
+            return
+        try:
+            importlib.import_module(name)
+        except Exception:
+            logger.debug("Deferring first-turn import: %s", name, exc_info=True)
+    if skills:
+        try:
+            from agent.prompt_builder import warm_skill_headers
+            warm_skill_headers(lambda: _stopping(runner))
+        except Exception:
+            logger.debug("Deferring skill index to first turn", exc_info=True)
+
+
+def _warm_if_idle(authority, session_id):
+    runner = authority.runner
+    live = authority.sessions.get(session_id)
+    if live is None or not live.subscribers or live.task is not None or _stopping(runner):
+        return
+    if getattr(runner, '_running_agents', None):
+        return
+    try:
+        from gateway.session_policy import policy_for_source
+        policy = policy_for_source(runner, live.source)
+        skills = (policy is not None and not policy.ignore_user_config and not policy.safe_mode
+                  and 'skills' in policy.toolsets and not getattr(runner.config, 'multiplex_profiles', False))
+        asyncio.get_running_loop().run_in_executor(None, _warm_turn_modules, runner, skills)
+    except Exception:
+        logger.debug("First-turn preparation skipped", exc_info=True)
+
+
 class AuthorityConnection:
     def __init__(self, authority, transport, identity, *, operator=False):
         self.authority = authority
@@ -704,7 +746,15 @@ class AuthorityConnection:
                 await tracked_write(self.authority, partial(title_new_session, self.authority, ref, title))
             if hidden:
                 await tracked_write(self.authority, partial(store.sessions.set_hidden, ref.session_id, True))
-        return await self.resume(ref, {})
+        snapshot = await self.resume(ref, {})
+        # One opportunity per gateway. Give immediate submissions priority over speculative imports.
+        runner = self.authority.runner
+        if (self.native_owner and not hidden and not title and params.get('source') in ('cli', 'tui')
+                and not any(params.get(name) for name in BYPASS_FIELDS)
+                and not getattr(runner, '_turn_imports_scheduled', False)):
+            runner._turn_imports_scheduled = True
+            asyncio.get_running_loop().call_later(0.25, _warm_if_idle, self.authority, ref.session_id)
+        return snapshot
 
     async def ping(self, ref, params):
         if not self.actor.capabilities:

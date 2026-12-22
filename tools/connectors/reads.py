@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import json
 from contextlib import nullcontext
-from typing import Any, Mapping, Optional
+from typing import Any, Mapping, Optional, TypedDict, Unpack
 
 from approval.context import unattended_call
 from hermes_cli.nous_billing import BillingLookupFailure
@@ -40,8 +40,17 @@ __all__ = ["connector_read", "rpc_read"]
 _SIGN_IN = "Run `hermes auth upgrade` to sign in to Nous Portal."
 
 
+class ReadIdentity(TypedDict, total=False):
+    """The caller's call ids a read passes on to the tool pipeline (:class:`CallIds`)."""
+
+    task_id: Optional[str]
+    session_id: Optional[str]
+    turn_id: Optional[str]
+    conversation_id: Optional[str]
+
+
 def connector_read(request: ReadRequest, *, connect_mcp: bool = False, attended: bool = False,
-                   **identity: Any) -> dict[str, Any]:
+                   **identity: Unpack[ReadIdentity]) -> dict[str, Any]:
     """Run one read; ``{"response": ..., "account"?: ...}`` or :class:`ConnectorReadError`.
 
     ``connect_mcp`` starts the named MCP server first (a one-shot CLI process has none running);
@@ -52,7 +61,7 @@ def connector_read(request: ReadRequest, *, connect_mcp: bool = False, attended:
         return _read(request, connect_mcp=connect_mcp, identity=identity)
 
 
-def _read(request: ReadRequest, *, connect_mcp: bool, identity: Mapping[str, Any]) -> dict[str, Any]:
+def _read(request: ReadRequest, *, connect_mcp: bool, identity: ReadIdentity) -> dict[str, Any]:
     if request.mcp:
         # Over the connect and discovery too: nothing this read makes the server ask for reaches a model.
         with read_only_call(request.app):
@@ -71,7 +80,7 @@ _REFUSED_CODES = frozenset({"TOOL_NOT_FOUND", "ALIAS_REQUIRED", "INVALID_ARGUMEN
                             "CONNECTOR_OFF_FOR_AGENT"})
 
 
-def _hosted_read(request: ReadRequest, *, identity: Mapping[str, Any]) -> dict[str, Any]:
+def _hosted_read(request: ReadRequest, *, identity: ReadIdentity) -> dict[str, Any]:
 
     if not gateway_config.load_config().enabled:
         raise_failure(Failure.refused, "Hosted connectors are turned off (tools.connectors.enabled is false).")
@@ -156,7 +165,7 @@ def _hosted_read_slug(app: str, tool: str) -> str:
 
 # ---- MCP servers configured in this profile -------------------------------------------------
 
-def _mcp_read(request: ReadRequest, *, connect: bool, identity: Mapping[str, Any]) -> dict[str, Any]:
+def _mcp_read(request: ReadRequest, *, connect: bool, identity: ReadIdentity) -> dict[str, Any]:
     name = request.grant_key
     # The profile's configured servers have a status row; a server an editor added to this session
     # (ACP) has none, but its registered tools are just as callable, so the registration decides.
@@ -212,7 +221,7 @@ def _mcp_tool_owner(name: str) -> Optional[str]:
     return mcp_manager.lookup_parked_mcp_tool(name)
 
 
-def _mcp_failure_class(value: Mapping[str, Any]) -> Failure:
+def _mcp_failure_class(value: Mapping[str, object]) -> Failure:
     """A call the server rejected after the connect: 401 (or a failed re-auth) is the user's sign-in,
     403 is an access refusal no retry fixes; anything else may pass (an outage, a 429, the tool's error)."""
     status = value.get("http_status")
@@ -223,7 +232,7 @@ def _mcp_failure_class(value: Mapping[str, Any]) -> Failure:
     return Failure.failed
 
 
-def _raise_if_sign_in_failed(app: str, server: Mapping[str, Any], *, fallback: str = "") -> None:
+def _raise_if_sign_in_failed(app: str, server: Mapping[str, object], *, fallback: str = "") -> None:
     """Exit 3 when the server is parked on its sign-in: OAuth needing a login, or configured header
     credentials the server rejected (or none sent where it needs some). The header case keeps the
     MCP client's own guidance (which names config.yaml / .env, or OAuth, and never a header value)."""
@@ -235,7 +244,7 @@ def _raise_if_sign_in_failed(app: str, server: Mapping[str, Any], *, fallback: s
                                                     f"check mcp_servers.{app} in config.yaml or .env."))
 
 
-def _mcp_response(value: dict[str, Any]) -> Any:
+def _mcp_response(value: Mapping[str, object]) -> object:
     """The tool's structured result when it gave one, else its text: JSON text is parsed for the script."""
     if "structuredContent" in value:
         return value["structuredContent"]
@@ -249,12 +258,12 @@ def _mcp_response(value: dict[str, Any]) -> Any:
     return result
 
 
-def _mcp_status_row(name: str) -> Optional[dict[str, Any]]:
+def _mcp_status_row(name: str) -> Optional[dict[str, object]]:
     """The configured server's status row, or None (not configured: unknown, or an editor's server)."""
     return next((row for row in mcp_manager.get_mcp_status() if row.get("name") == name), None)
 
 
-def _dispatch(name: str, arguments: dict[str, Any], identity: Mapping[str, Any], *,
+def _dispatch(name: str, arguments: dict[str, Any], identity: ReadIdentity, *,
               vendor_slug: Optional[str] = None) -> tuple[dict[str, Any], bool]:
     """Through the normal tool pipeline, so plugin hooks and middleware see the call like any other.
     Returns the result and whether the pipeline blocked the call (a pre_tool_call hook or plugin,
@@ -276,7 +285,7 @@ def _dispatch(name: str, arguments: dict[str, Any], identity: Mapping[str, Any],
     return (value if isinstance(value, dict) else {"result": value}), blocked
 
 
-def rpc_read(raw_args: Any, **identity: Any) -> str:
+def rpc_read(raw_args: object, **identity: Unpack[ReadIdentity]) -> str:
     """The RPC host's answer to one granted ``connector_call``: the result JSON or the error class."""
     try:
         return json.dumps(connector_read(ReadRequest.parse(raw_args), attended=True, **identity), ensure_ascii=False, default=str)

@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, Mapping, NoReturn, Optional
+from typing import Any, Iterable, Mapping, NoReturn, Optional
 
 from tools.mcp.schema import mcp_prefixed_tool_name
 
@@ -73,7 +73,7 @@ class ReadRequest:
     mcp: bool = False
 
     @classmethod
-    def parse(cls, raw: Any) -> ReadRequest:
+    def parse(cls, raw: object) -> ReadRequest:
         """The request a script sent; any malformed field is a refusal, never a guess."""
         if not isinstance(raw, Mapping):
             raise_failure(Failure.refused, "connector_call needs app and tool.")
@@ -109,7 +109,7 @@ class ReadRequest:
 
 # ---- execute_code: what a script may read, and the RPC host's two steps ---------------------
 
-def sandbox_grants(enabled_tools: Any) -> frozenset[str]:
+def sandbox_grants(enabled_tools: Iterable[object]) -> frozenset[str]:
     """``connector_call`` plus a grant per thing the session itself can call: the hosted connectors
     when it has ``manage_connections``, each of its MCP tools by name. Empty when none, so no stub."""
     names = {name for name in enabled_tools if isinstance(name, str)}
@@ -137,7 +137,7 @@ def error_payload(exc: ConnectorReadError) -> str:
     return json.dumps({"error": str(exc), "connector_error": exc.failure.value}, ensure_ascii=False)
 
 
-def rpc_grant_refusal(raw_args: Any, allowed: frozenset[str]) -> Optional[str]:
+def rpc_grant_refusal(raw_args: object, allowed: frozenset[str]) -> Optional[str]:
     """The refusal for a script reading past its session's grant, else None. No I/O."""
     try:
         request = ReadRequest.parse(raw_args)

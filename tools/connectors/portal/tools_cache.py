@@ -7,6 +7,7 @@ import hashlib
 import json
 import logging
 import time
+from pathlib import Path
 from typing import Callable, Literal, Protocol
 
 from pydantic import ValidationError
@@ -81,7 +82,7 @@ def _cached(path) -> ToolsRead | None:
         return None
 
 
-def _drop(path, slug: str) -> None:
+def _drop(path: Path, slug: str) -> None:
     """Delete a cached listing, best effort: a delete that fails (a read-only directory) is logged and
     never replaces the caller's own result or error. The copy left behind can then still answer a
     ``refresh=False`` read until its TTL ends."""

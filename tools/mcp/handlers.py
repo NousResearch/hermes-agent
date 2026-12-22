@@ -9,7 +9,7 @@ import json
 import hashlib
 import threading
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Iterable
+from typing import TYPE_CHECKING, AsyncIterator, Iterable
 if TYPE_CHECKING:
     from tools.mcp.connection import MCPServerTask
 from tools.mcp import events as _events
@@ -661,7 +661,7 @@ def _render_content_blocks(result, server_name: str) -> tuple[str, int, list[str
     return "\n".join(parts), usable_parts, image_paths, undelivered
 
 
-def _structured_json_len(structured) -> int:
+def _structured_json_len(structured: object) -> int:
     """Length of ``structuredContent`` as JSON; 0 when absent or not serializable (kept as sent)."""
     try:
         return len(json.dumps(structured, ensure_ascii=False, default=str)) if structured is not None else 0
@@ -677,7 +677,7 @@ def _capped_structured_content(structured):
     return _truncate_mcp_text_result(json.dumps(structured, ensure_ascii=False, default=str))
 
 
-def _script_read_failure(text: str, structured, undelivered: list[str]) -> Optional[str]:
+def _script_read_failure(text: str, structured: object, undelivered: list[str]) -> Optional[str]:
     """A script read gets the whole value or fails. It reads ``structuredContent`` when the tool sent one,
     else the text; the model's view of either may be cut to the cap, or carry a marker where a block's
     content was dropped, which a script would take for the data. None when the value is whole."""
@@ -827,7 +827,7 @@ async def _tool_call_scope(server, parallel: bool, turn_callbacks: tuple, script
 
 
 @asynccontextmanager
-async def _ordinary_rpc_scope(server):
+async def _ordinary_rpc_scope(server: "MCPServerTask") -> AsyncIterator[None]:
     """The RPC lock for a utility request. A script read never runs one, so the server's sampling and
     elicitation requests during it are answered as usual even while a script read waits its turn."""
     async with server._rpc_lock:
@@ -1093,15 +1093,17 @@ def _declared_app_offerable(server_name: str) -> bool:
 _SCOPE_REFRESH_LOCKS = tuple(threading.RLock() for _ in range(16))
 
 _UTILITY_ORIGIN_PREFIX = "generated utility "
+# ``(server_name, tool_timeout)`` -> the registry handler, ``handler(args, **kwargs) -> str``.
+_HandlerFactory = Callable[[str, float], Callable[..., str]]
 
 
-def _refused_in_read_only_calls(op: str, factory):
+def _refused_in_read_only_calls(op: str, factory: _HandlerFactory) -> _HandlerFactory:
     """Utility tools carry no readOnlyHint of their own (``subscribe_event`` writes), so a read-only-only
     call never runs one, whatever a same-named native tool declared: refused before any connect."""
-    def _gated_factory(server_name: str, tool_timeout: float):
+    def _gated_factory(server_name: str, tool_timeout: float) -> Callable[..., str]:
         handler = factory(server_name, tool_timeout)
 
-        def _gated(args: dict, **kwargs) -> str:
+        def _gated(args: dict[str, Any], **kwargs: Any) -> str:
             if (refusal := read_only_refusal(server_name, op, utility=True)) is not None:
                 return refusal
             return handler(args, **kwargs)

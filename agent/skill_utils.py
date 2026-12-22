@@ -637,6 +637,20 @@ def _project_quarantine_key(skill_dir: Path) -> str:
         return str(skill_dir)
 
 
+def scan_matches_manifest(root: Path, manifest: dict, read: dict, tier: Optional[int] = None) -> bool:
+    """True when the scan read exactly the SKILL.md bytes *manifest* lists for *root*. Rows cached under a
+    manifest must come from those bytes: a directory moved out (or in) after the manifest and restored
+    after the scan leaves the same manifest over rows that do not match it."""
+    real = os.path.realpath
+    want = {real(os.path.join(root, rel)): version[-1] for rel, version in manifest.items()
+            if os.path.basename(rel) == "SKILL.md"}
+    got = {real(path): digest for path, digest in read.items()}
+    unread = want.keys() - got.keys()
+    if tier == TIER_PROJECT:  # quarantined project skills are listed but deliberately never read
+        unread = {p for p in unread if not known_project_skill_quarantine(p)}
+    return not unread and got.keys() <= want.keys() and all(want[p] == d for p, d in got.items())
+
+
 def known_project_skill_quarantine(skill_md) -> Optional[bool]:
     """The verdict :func:`is_quarantined_project_skill` already reached for *skill_md*, or ``None``.
     Never scans: a caller checking what an earlier walk skipped must not quarantine a missing dir."""

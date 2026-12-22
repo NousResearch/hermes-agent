@@ -372,23 +372,30 @@ it('finished sends expire after a day in every chat, while a send the owner stil
     put('quiet', { id: 'stub', text: '', status: 'retired' } as never)
     put('quiet', { id: 'unlisted', text: 'secret' } as never)
     put('quiet', { id: 'waiting', text: 'later', status: 'queued' } as never)
-    window.localStorage.setItem(LEGACY, JSON.stringify({ gone: { a: { id: 'a', text: 'x' } }, held: { b: { id: 'b', text: 'y', status: 'unknown' } } }))
+    const stub = window.localStorage.getItem(PREFIX + JSON.stringify(['quiet', 'stub']))
+    window.localStorage.setItem(
+      LEGACY,
+      JSON.stringify({ gone: { a: { id: 'a', text: 'x' } }, held: { b: { id: 'b', text: 'y', status: 'unknown' } } })
+    )
     reconcilePendingSubmissions('busy', [{ admission_id: 'done', status: 'started', user: 'hi' }])
-
-    // A send of unknown age may still be in flight: it gets a full day from now.
-    expect(left('quiet')).toEqual(['unlisted', 'waiting'])
-    expect(Object.keys(JSON.parse(window.localStorage.getItem(LEGACY) ?? '{}'))).toEqual(['held'])
-
     reconcilePendingSubmissions('busy', [])
+
+    // Their day starts now, and the sweep never rewrites a record another window may be updating.
+    expect(left('quiet')).toEqual(['stub', 'unlisted', 'waiting'])
+    expect(window.localStorage.getItem(PREFIX + JSON.stringify(['quiet', 'stub']))).toBe(stub)
+    expect(Object.keys(JSON.parse(window.localStorage.getItem(LEGACY) ?? '{}')).sort()).toEqual(['gone', 'held'])
+
     vi.setSystemTime(Date.now() + 23 * HOUR)
     reconcilePendingSubmissions('other', [])
-    // Inside the day a late snapshot still cannot bring the finished send's card back.
+    // Inside the day a late snapshot still cannot bring a finished send's card back.
     reconcilePendingSubmissions('busy', [{ admission_id: 'done', status: 'queued', user: 'hi' }])
-    expect(getQueuedPrompts('busy')).toEqual([])
+    reconcilePendingSubmissions('quiet', [{ admission_id: 'stub', status: 'queued', user: 'old' }])
+    expect([getQueuedPrompts('busy'), getQueuedPrompts('quiet')]).toEqual([[], []])
 
     vi.setSystemTime(Date.now() + 2 * HOUR)
     reconcilePendingSubmissions('other', [])
     expect([left('busy'), left('quiet')]).toEqual([[], ['waiting']])
+    expect(Object.keys(JSON.parse(window.localStorage.getItem(LEGACY) ?? '{}'))).toEqual(['held'])
   } finally {
     vi.useRealTimers()
   }

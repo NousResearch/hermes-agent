@@ -332,6 +332,48 @@ describe('requestGatewayForProfile', () => {
     pruneSecondaryGateways(new Set())
     expect(secondaryGateways[0].close).toHaveBeenCalledOnce()
   })
+
+  it('an unanswered request keeps its shared socket close logged after a later answer; a fresh dial starts clean', async () => {
+    let releaseConnect: () => void = () => undefined
+    connectGate = new Promise<void>(resolve => {
+      releaseConnect = resolve
+    })
+    const primary = makePrimary()
+    setPrimaryGateway(primary as never, 'default')
+    installDesktop(
+      vi.fn(async (profile: null | string) =>
+        profile ? { port: 5151, profile, token: 'secondary-token' } : { port: 4242, token: 'primary-token' }
+      )
+    )
+    await ensureGatewayForProfile('default')
+
+    // Two requests overlap on one socket: the first goes unanswered, the second is answered last.
+    const first = requestGatewayForProfile('worker', 'session.resume')
+    await vi.waitFor(() => expect(secondaryGateways[0]?.connect).toHaveBeenCalledOnce())
+    const unanswered = deferred<unknown>()
+    const answered = deferred<unknown>()
+    secondaryGateways[0].request
+      .mockImplementationOnce(() => unanswered.promise)
+      .mockImplementationOnce(() => answered.promise)
+    const second = requestGatewayForProfile('worker', 'profiles.list')
+    releaseConnect()
+    await vi.waitFor(() => expect(secondaryGateways[0].request).toHaveBeenCalledTimes(2))
+
+    unanswered.reject(new Error('no reply'))
+    await expect(first).rejects.toThrow('no reply')
+    expect(secondaryGateways[0].close).not.toHaveBeenCalled()
+    answered.resolve({ ok: true })
+    await second
+
+    expect(secondaryGateways[0].close).toHaveBeenCalledOnce()
+    expect(secondaryGateways[0].close.mock.calls[0][1]).toEqual({ routine: false })
+
+    // The next dial is a new socket: an answered request there closes as routine again.
+    connectGate = null
+    await requestGatewayForProfile('worker', 'profiles.list')
+    expect(secondaryGateways).toHaveLength(2)
+    expect(secondaryGateways[1].close.mock.calls[0][1]).toEqual({ routine: true })
+  })
 })
 
 describe('requestGatewayForAgent', () => {

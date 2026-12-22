@@ -5,6 +5,7 @@ import base64
 import binascii
 import hashlib
 import json
+import logging
 import time
 from typing import Callable, Literal, Protocol
 
@@ -17,6 +18,7 @@ from tools.connectors.portal.errors import PortalToolsUnavailable
 from tools.connectors.portal.wire import ConnectorTool, ConnectorToolsListing
 from utils import atomic_json_write, read_json_or_empty
 
+logger = logging.getLogger(__name__)
 
 class ToolsClient(Protocol):
     def origin(self) -> str: ...
@@ -80,17 +82,26 @@ def _cached(path) -> ToolsRead | None:
 
 
 def _store(path, entry: ToolsRead) -> ToolsRead:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    atomic_json_write(
-        path,
-        {
-            "etag": entry.etag,
-            "toolkit_version": entry.toolkit_version,
-            "connector": entry.connector,
-            "tools": [tool.model_dump(by_alias=True) for tool in entry.tools],
-            "fetched_at": entry.fetched_at,
-        },
-    )
+    """Cache ``entry`` and return it. The cache is best effort: a failed write (full disk, read-only
+    directory) still returns the fresh listing, and drops the old copy so it is never served later."""
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        atomic_json_write(
+            path,
+            {
+                "etag": entry.etag,
+                "toolkit_version": entry.toolkit_version,
+                "connector": entry.connector,
+                "tools": [tool.model_dump(by_alias=True) for tool in entry.tools],
+                "fetched_at": entry.fetched_at,
+            },
+        )
+    except OSError as exc:
+        logger.warning("Could not cache the %s tool list at %s: %s", entry.connector, path, exc)
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
     return entry
 
 

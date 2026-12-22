@@ -30,6 +30,8 @@ _BASE = {"session_id": "s1", "task_id": "t1", "turn_id": "turn-1", "api_request_
 @pytest.mark.parametrize(("code", "family", "expected"), [
     ("CONNECTION_REQUIRED", "product", "connection_required"),
     ("CONNECTION_EXPIRED", "product", "connection_required"),
+    ("SIGN_IN_EXPIRED", None, "connection_required"),
+    ("NOT_SET_UP", None, "connection_required"),
     ("TOOL_NOT_ALLOWED", "product", "not_allowed"),
     ("ALIAS_REQUIRED", "product", "alias"),
     ("ALIAS_UNKNOWN", "product", "alias"),
@@ -52,9 +54,11 @@ def test_a_failed_connector_entry_is_classed_by_its_gateway_code(code, family, e
 
 
 def test_every_classed_code_is_a_known_product_code():
+    from tools.connectors.gateway.bridge import _AUTH_ENTRY_CODES
     from tools.connectors.gateway.wire import EXECUTE_ERROR_CODES, FILE_ERROR_FAMILIES
 
-    families = {**{code: family for code, (family, _status) in EXECUTE_ERROR_CODES.items()}, **FILE_ERROR_FAMILIES}
+    families = {**{code: family for code, (family, _status) in EXECUTE_ERROR_CODES.items()}, **FILE_ERROR_FAMILIES,
+                **dict.fromkeys(_AUTH_ENTRY_CODES.values(), "product")}
     assert set(contract._CONNECTOR_CODE_CLASSES) <= set(families)
     assert all(families[code] == "product" for code in contract._CONNECTOR_CODE_CLASSES)
 

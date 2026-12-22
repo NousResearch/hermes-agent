@@ -69,3 +69,77 @@ def test_named_custom_opencode_family_entry_with_declared_api_mode_is_honoured()
     assert resolved == "gpt-5.6-luna"
     assert type(client) is OpenAI
     assert str(client.base_url).rstrip("/") == "https://opencode.ai/zen/go/v1"
+
+
+def test_explicit_base_url_opencode_go_glm5_preserves_user_url(monkeypatch):
+    """opencode-go glm-5 with explicit_base_url https://opencode.ai/zen/v1 returns OpenAI with same URL.
+
+    When a user explicitly provides a base_url, the opencode_transport normalization
+    should NOT be applied — the URL should be preserved exactly as-is.
+    """
+    monkeypatch.setenv("OPENCODE_GO_BASE_URL", "https://opencode.ai/inference/go")
+    client, resolved = aux.resolve_provider_client(
+        "opencode-go", model="glm-5", explicit_base_url="https://opencode.ai/zen/v1"
+    )
+    assert resolved == "glm-5"
+    assert type(client) is OpenAI
+    assert str(client.base_url).rstrip("/") == "https://opencode.ai/zen/v1"
+
+
+@pytest.mark.parametrize(
+    "provider, env_var, raw_url, model, expected_cls, expected_url",
+    [
+        ("opencode-go", "OPENCODE_GO_BASE_URL", "https://opencode.ai/inference/go", "glm-5", OpenAI, "https://opencode.ai/inference/go/v1"),
+        ("opencode-go", "OPENCODE_GO_BASE_URL", "https://opencode.ai/inference/go", "gpt-5.6-luna", aux.CodexAuxiliaryClient, "https://opencode.ai/inference/go/v1"),
+        ("opencode-go", "OPENCODE_GO_BASE_URL", "https://opencode.ai/inference/go", "minimax-m2.5", aux.AnthropicAuxiliaryClient, "https://opencode.ai/inference/go"),
+        ("opencode-zen", "OPENCODE_ZEN_BASE_URL", "https://opencode.ai/zen", "glm-5", OpenAI, "https://opencode.ai/zen/v1"),
+        ("opencode-zen", "OPENCODE_ZEN_BASE_URL", "https://opencode.ai/zen/v1", "claude-sonnet-4-5", aux.AnthropicAuxiliaryClient, "https://opencode.ai/zen"),
+    ],
+)
+def test_opencode_base_url_normalized_for_wire(monkeypatch, provider, env_var, raw_url, model, expected_cls, expected_url):
+    """Built-in OpenCode providers normalize base_url per model wire even when env omits /v1 (#172479)."""
+    monkeypatch.setenv(env_var, raw_url)
+    client, resolved = aux.resolve_provider_client(provider, model=model)
+    assert resolved == model
+    assert type(client) is expected_cls
+    actual = client.base_url if expected_cls is OpenAI else client._real_client.base_url
+    assert str(actual).rstrip("/") == expected_url
+
+
+def test_headless_auto_kanban_estimator_normalizes_opencode_go_base_url(monkeypatch, tmp_path):
+    """Headless auto (no main_runtime, e.g. kanban_estimator) normalizes OPENCODE_GO_BASE_URL without /v1."""
+    home = tmp_path / ".hermes"
+    (home / "config.yaml").write_text("model:\n  provider: opencode-go\n  default: glm-5\n")
+    monkeypatch.setenv("OPENCODE_GO_BASE_URL", "https://opencode.ai/inference/go")
+
+    client, resolved = aux.resolve_provider_client("auto", task="kanban_estimator")
+    assert resolved == "glm-5"
+    assert type(client) is OpenAI
+    assert str(client.base_url).rstrip("/") == "https://opencode.ai/inference/go/v1"
+
+    async_client, _ = aux.resolve_provider_client("auto", task="kanban_estimator", async_mode=True)
+    assert str(async_client.base_url).rstrip("/") == "https://opencode.ai/inference/go/v1"
+
+
+def test_opencode_controls_custom_proxy_and_explicit_v1_and_main_runtime(monkeypatch):
+    """Controls: non-opencode.ai proxy is left alone; explicit /v1 and in-session main_runtime keep /v1."""
+    monkeypatch.setenv("OPENCODE_GO_BASE_URL", "https://my-proxy.internal/go")
+    proxy_client, _ = aux.resolve_provider_client("opencode-go", model="glm-5")
+    assert str(proxy_client.base_url).rstrip("/") == "https://my-proxy.internal/go"
+
+    explicit_client, _ = aux.resolve_provider_client(
+        "opencode-go", model="glm-5", explicit_base_url="https://opencode.ai/inference/go/v1"
+    )
+    assert str(explicit_client.base_url).rstrip("/") == "https://opencode.ai/inference/go/v1"
+
+    runtime_client, _ = aux.resolve_provider_client(
+        "auto",
+        task="kanban_estimator",
+        main_runtime={
+            "provider": "opencode-go",
+            "model": "glm-5",
+            "base_url": "https://opencode.ai/inference/go/v1",
+            "api_key": "sk-go-test",
+        },
+    )
+    assert str(runtime_client.base_url).rstrip("/") == "https://opencode.ai/inference/go/v1"

@@ -608,7 +608,9 @@ def _restore_module_bindings() -> None:
     for name, module in list(sys.modules.items()):
         parent, _, child = name.rpartition(".")
         package = sys.modules.get(parent) if parent else None
-        if isinstance(module, types.ModuleType) and isinstance(package, types.ModuleType):
+        # A bare stub (no spec) or a module still being imported never replaces a real one.
+        if (isinstance(module, types.ModuleType) and isinstance(package, types.ModuleType)
+                and getattr(module, "__spec__", None) is not None and loaded_module(name) is module):
             bound = package.__dict__.get(child)
             if isinstance(bound, types.ModuleType) and bound is not module and bound.__name__ == name:
                 setattr(package, child, module)
@@ -699,7 +701,7 @@ def _restore_source_bound_reexports() -> None:
     By the file boundary every monkeypatch is undone, so the source holds the real function again;
     a module first imported under the patch still holds the double (e.g. ``cron.jobs`` keeps a
     dead ``tmp_path`` as its ambient home and the next file's jobs are not found). Only doubles
-    defined under ``tests/`` (or mocks) are replaced: a production module's own same-named
+    defined under ``tests/`` (or mocks, or a dict's method) are replaced: a production module's own same-named
     function stays.
     """
     sources = [(loaded_module(src), name) for src, name in _SOURCE_BOUND_REEXPORTS]
@@ -713,7 +715,8 @@ def _restore_source_bound_reexports() -> None:
             continue
         for source, name in sources:
             value = namespace.get(name)
-            if value is not None and mod is not source and _is_test_double(value):
+            # A built-in method is a double too: tests patch in a dict's ``get``.
+            if mod is not source and (_is_test_double(value) or isinstance(value, types.BuiltinMethodType)):
                 namespace[name] = getattr(source, name)
 
 

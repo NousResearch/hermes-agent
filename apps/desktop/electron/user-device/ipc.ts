@@ -264,15 +264,18 @@ export function registerUserDeviceIpc(deps: UserDeviceIpcDeps): UserDeviceIpcApi
     return live
   }
 
-  const unpackGit = async () => (await tools?.unpackBundled()) ?? false
   let unpackChecked = false
+  const unpackGit = async () => {
+    unpackChecked = true
+
+    return (await tools?.unpackBundled()) ?? false
+  }
 
   ipcMain.handle('hermes:user-device:state', () => {
     checkTargets()
 
     // Access left on: once per run, so removing the tools is not undone behind the user's back.
     if (!unpackChecked && Object.values(authority.agents).includes('on')) {
-      unpackChecked = true
       void unpackGit()
     }
 

@@ -133,8 +133,9 @@ async function unpackInto(archive: string, target: string, signal: AbortSignal) 
 }
 
 /** A Windows antivirus scan can hold a new folder for a moment. */
-async function moveInto(from: string, to: string) {
+async function moveInto(from: string, to: string, signal?: AbortSignal) {
   for (let attempt = 0; ; attempt++) {
+    signal?.throwIfAborted()
     try {
       return await rename(from, to)
     } catch (error) {
@@ -145,6 +146,9 @@ async function moveInto(from: string, to: string) {
     }
   }
 }
+
+const hasProgram = (name: LightToolName, folder: string) =>
+  ENTRY[name].some(entry => existsSync(path.join(folder, entry)))
 
 const removeTree = (dir: string) => rm(dir, { force: true, maxRetries: 10, recursive: true, retryDelay: 200 })
 
@@ -178,13 +182,21 @@ export class LightTools {
     return this.folders().filter(folder => folder.startsWith(`${name}-`))
   }
 
-  /** Missing from this computer, or installed here at a version Light no longer pins. */
+  /** Missing from this computer, or installed here at a version Light no longer pins or without its program. */
   private wanted(): LightToolName[] {
     const missing = this.host.missing()
     return (Object.keys(this.host.pins) as LightToolName[]).filter(name => {
-      const owned = this.owned(name)
-      return owned.length ? !owned.includes(`${name}-${this.host.pins[name]!.version}`) : missing.includes(name)
+      const pinned = path.join(this.host.root, `${name}-${this.host.pins[name]!.version}`)
+      return this.owned(name).length ? !hasProgram(name, pinned) : missing.includes(name)
     })
+  }
+
+  /** Aside first: Windows refuses to move a folder in use, where deleting it would stop halfway. */
+  private async discard(folder: string) {
+    const aside = `${this.host.root}.removed`
+    await removeTree(aside)
+    await moveInto(folder, aside)
+    await removeTree(aside)
   }
 
   private state(): LightToolsState {
@@ -221,14 +233,20 @@ export class LightTools {
     const { size } = await stat(archive)
     await verifyChannelDownload([archive], { key: pin.url, sha256: pin.sha256, size })
     await unpackInto(archive, target, signal)
-    if (!ENTRY[name].some(entry => existsSync(path.join(target, entry)))) {
+    if (!hasProgram(name, target)) {
       throw new Error(`The ${name} package has no program in it`)
     }
     signal.throwIfAborted()
-    const outdated = this.owned(name)
-    await moveInto(target, path.join(this.host.root, `${name}-${pin.version}`))
-    // An older copy may still be running; the lookups already prefer the newer one.
-    await Promise.allSettled(outdated.map(folder => removeTree(path.join(this.host.root, folder))))
+    const folder = `${name}-${pin.version}`
+    const outdated = this.owned(name).filter(owned => owned !== folder)
+    if (existsSync(path.join(this.host.root, folder))) {
+      await this.discard(path.join(this.host.root, folder))
+    }
+    await moveInto(target, path.join(this.host.root, folder), signal)
+    for (const old of outdated) {
+      // Still running, it stays whole; the lookups already prefer the newer one.
+      await this.discard(path.join(this.host.root, old)).catch(() => undefined)
+    }
   }
 
   private async install(names: LightToolName[], signal: AbortSignal) {
@@ -254,14 +272,9 @@ export class LightTools {
 
   private async remove() {
     this.status = 'removing'
-    // Aside first: Windows refuses to move a folder in use, where deleting it would stop halfway.
-    const aside = `${this.host.root}.removed`
     try {
-      if (existsSync(this.host.root)) {
-        await removeTree(aside)
-        await moveInto(this.host.root, aside)
-      }
-      await removeTree(aside)
+      // Nothing to move when an earlier try got that far: finish deleting it.
+      await (existsSync(this.host.root) ? this.discard(this.host.root) : removeTree(`${this.host.root}.removed`))
       this.status = null
     } catch (error) {
       this.status = 'removeFailed'

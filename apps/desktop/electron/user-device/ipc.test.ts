@@ -239,6 +239,7 @@ describe('Lite device consent', () => {
     call('state')
     expect(unpack).not.toHaveBeenCalled()
     call('set-mode', agent, 'on', deviceTarget(row))
+    call('state')
     expect(unpack).toHaveBeenCalledOnce()
     api.dispose()
 

@@ -61,12 +61,14 @@ it('offers nothing while access is off, but what was downloaded can still be rem
   render(<LightToolsSetting offer={false} />)
   expect(await screen.findByRole('button', { name: 'Remove' })).toBeTruthy()
   expect(screen.getByText('Computer use')).toBeTruthy()
-  cleanup()
-  bridge(state('missing', { installed: ['git'], tools: ['cua-driver'] }))
-  render(<LightToolsSetting offer={false} />)
-  expect(await screen.findByRole('button', { name: 'Remove' })).toBeTruthy()
-  expect(screen.getByText('Commands')).toBeTruthy()
-  expect(screen.getByText('Git Bash')).toBeTruthy()
+  for (const status of ['missing', 'failed', 'cancelled'] as const) {
+    cleanup()
+    bridge(state(status, { installed: ['git'], tools: ['cua-driver'] }))
+    render(<LightToolsSetting offer={false} />)
+    expect(await screen.findByRole('button', { name: 'Remove' })).toBeTruthy()
+    expect(screen.getByText('Commands')).toBeTruthy()
+    expect(screen.getByText('Git Bash')).toBeTruthy()
+  }
 })
 
 it('shows Git being unpacked as soon as access is turned on', async () => {

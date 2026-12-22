@@ -18,6 +18,11 @@ import { zipSync } from 'fflate'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 vi.mock('electron', () => ({ app: { getName: () => 'Hermes Light', getPath: () => '/unused' } }))
+const disk = vi.hoisted(() => ({ rename: null as (() => Promise<void>) | null }))
+vi.mock('node:fs/promises', async importOriginal => {
+  const real = await importOriginal<{ rename: (from: string, to: string) => Promise<void> }>()
+  return { ...real, rename: (from: string, to: string) => (disk.rename ?? (() => real.rename(from, to)))() }
+})
 
 import { type LightToolPin, LightTools } from './light-tools'
 import type { LightToolName } from './user-device/bridge-types'
@@ -66,6 +71,7 @@ afterEach(() => {
   vi.unstubAllGlobals()
   request.mockReset()
   changed.mockReset()
+  disk.rename = null
   rmSync(path.dirname(root), { force: true, recursive: true })
 })
 
@@ -134,6 +140,48 @@ it('offers an update when Light pins a newer version, and the old copy goes once
   request.mockResolvedValueOnce(new Response(driver))
   expect((await light.act('install')).status).toBe('installed')
   expect(readdirSync(root)).toEqual(['cua-driver-2.0.0'])
+})
+
+it('puts back a tool whose program is gone', async () => {
+  const light = tools()
+  request.mockImplementation(async () => new Response(driver))
+  await light.act('install')
+  const program = path.join(root, 'cua-driver-2.0.0', 'cua-driver')
+  rmSync(program)
+  expect((await light.act('state')).status).toBe('missing')
+  expect((await light.act('install')).status).toBe('installed')
+  expect(readFileSync(program, 'utf8')).toBe('driver')
+  expect(readdirSync(path.dirname(root))).toEqual(['tools'])
+})
+
+it.skipIf(process.platform === 'win32')(
+  'an old version that cannot be deleted is out of the lookups first',
+  async () => {
+    const stuck = path.join('cua-driver-1.9.0', 'helpers')
+    mkdirSync(path.join(root, stuck), { recursive: true })
+    writeFileSync(path.join(root, stuck, 'run.sh'), 'old')
+    chmodSync(path.join(root, stuck), 0o500)
+    request.mockResolvedValueOnce(new Response(driver))
+    expect((await tools().act('install')).status).toBe('installed')
+    expect(readdirSync(root)).toEqual(['cua-driver-2.0.0'])
+    chmodSync(path.join(`${root}.removed`, 'helpers'), 0o700)
+  }
+)
+
+it.runIf(process.platform === 'win32')('a cancel still counts while Windows holds the new folder', async () => {
+  const light = tools()
+  request.mockResolvedValueOnce(new Response(driver))
+  const held = Promise.withResolvers<void>()
+  disk.rename = async () => {
+    disk.rename = null
+    held.resolve()
+    throw new Error('EPERM: held by a scan')
+  }
+  const pending = light.act('install')
+  await held.promise
+  expect((await light.act('cancel')).status).toBe('cancelled')
+  await pending
+  expect(readdirSync(root)).toEqual([])
 })
 
 it('drops the wrapping folder of the macOS archive so its app bundle is found', async () => {

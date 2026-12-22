@@ -23,7 +23,8 @@ export function LightToolsSetting({ offer }: { offer: boolean }) {
   }
   const hub = t.skills.hub
   const { installed, percent } = state
-  const removable = state.status === 'missing' && !offer
+  // Access off: an install that did not finish is moot, but what is here can go.
+  const removable = !offer && ['missing', 'cancelled', 'failed'].includes(state.status)
   if (removable && !installed.length) {
     return null
   }

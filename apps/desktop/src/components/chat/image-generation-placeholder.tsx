@@ -319,9 +319,15 @@ export const DiffusionCanvas: FC = () => {
 
     // Re-resolve when the theme repaints (`applyTheme` toggles `.dark` and
     // rewrites inline custom props on the root) instead of per animation frame.
+    // It also fires when a skin's layout variables move (a rail drag), so only
+    // a palette that really changed repaints.
     const unsubscribe = onThemeRepaint(() => {
+      const previous = JSON.stringify(themeRef.current)
       sync()
-      repaint()
+
+      if (JSON.stringify(themeRef.current) !== previous) {
+        repaint()
+      }
     })
 
     return () => {

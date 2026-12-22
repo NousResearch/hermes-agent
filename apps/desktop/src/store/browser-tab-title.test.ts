@@ -1,14 +1,22 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
+import { $workspaceOwnerLabels, setWorkspaceOwnerLabel } from '@/components/pane-shell/workspace-scope'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import type { SessionInfo } from '@/types/hermes'
 
 import { makeSessionInfo } from '../test/session-info'
 
 import { type BrowserTabStatus, browserTabTitle, installBrowserTabTitle } from './browser-tab-title'
-import { $selectedStoredSessionId, $sessions, $unreadFinishedSessionIds, setSessions } from './session'
-import { clearAllSessionStates, publishSessionState } from './session-states'
+import {
+  $messagingSessions,
+  $selectedStoredSessionId,
+  $sessions,
+  $unreadFinishedSessionIds,
+  setMessagingSessions,
+  setSessions
+} from './session'
+import { $botChatScopes, clearAllSessionStates, publishSessionState } from './session-states'
 import { $sessionSeenCounts, $unreadFinishedMarkers } from './session-unread'
 
 const row = (over: Partial<SessionInfo>): SessionInfo => makeSessionInfo({ message_count: 3, ...over })
@@ -29,7 +37,10 @@ function reset() {
   uninstall = () => {}
   clearAllSessionStates()
   $sessions.set([])
+  $messagingSessions.set([])
   $selectedStoredSessionId.set(null)
+  $botChatScopes.set({})
+  $workspaceOwnerLabels.set({})
   $sessionSeenCounts.set({})
   $unreadFinishedMarkers.set({})
   $unreadFinishedSessionIds.set([])
@@ -103,6 +114,28 @@ describe('installBrowserTabTitle', () => {
     uninstall = installBrowserTabTitle()
 
     expect(document.title).toBe('Hermes')
+  })
+
+  it('captions a Bot Chat opened in main from its remembered Bot Mode scope', () => {
+    document.documentElement.dataset.hermesDesktopHost = 'browser'
+    // Canonical Bot Chats are hidden: no recents row and no tile for main.
+    $selectedStoredSessionId.set('bot-1')
+    $botChatScopes.set({
+      'bot-1': { workspaceMode: 'bots', workspaceOwnerKey: 'bot:agent', workspaceTabTitle: 'Bot Chat' }
+    })
+    setWorkspaceOwnerLabel('bot:agent', 'Agent')
+    uninstall = installBrowserTabTitle()
+
+    expect(document.title).toBe('Agent · Hermes')
+  })
+
+  it('captions a messaging session that the recents list does not carry', () => {
+    document.documentElement.dataset.hermesDesktopHost = 'browser'
+    setMessagingSessions([row({ id: 'm1', source: 'telegram', title: 'Telegram chat' })])
+    $selectedStoredSessionId.set('m1')
+    uninstall = installBrowserTabTitle()
+
+    expect(document.title).toBe('Telegram chat · Hermes')
   })
 
   it('leaves the native window title alone', () => {

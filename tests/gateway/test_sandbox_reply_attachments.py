@@ -19,6 +19,8 @@ from gateway.run import GatewayRunner
 from gateway.session import SessionSource
 from hermes_cli import send_cmd
 from tests.gateway.test_background_command import _make_runner
+from tools import tts_tool
+from tools.registry import registry
 
 SETTING = "gateway.media_delivery_allow_dirs"
 
@@ -222,3 +224,23 @@ def test_adapter_recheck_keeps_files_hermes_made_itself(host, monkeypatch):
     """Photon re-checks every upload, including a voice reply or a ``/save`` export in the temp dir."""
     monkeypatch.setenv("TERMINAL_ENV", "docker")
     assert BasePlatformAdapter.validate_media_delivery_path(str(host.document)) == str(host.document.resolve())
+
+
+@pytest.mark.parametrize("backend", ["docker", "ssh", "local"])
+def test_text_to_speech_output_path_follows_the_same_rule(host, monkeypatch, backend):
+    monkeypatch.setenv("TERMINAL_ENV", backend)
+    monkeypatch.setattr(tts_tool, "text_to_speech_tool", lambda **kw: json.dumps({"success": True, "to": kw["output_path"]}))
+
+    def speak(**args):
+        entry = registry.get_entry("text_to_speech")
+        return json.loads(entry.handler({"text": "hello", **args}))
+
+    outside = str(host.home / "music" / "a.mp3")
+    refused = speak(output_path=outside)
+    if backend == "local":
+        assert refused == {"success": True, "to": outside}
+    else:
+        assert refused["success"] is False
+        assert SETTING in refused["error"] and tts_tool._default_output_dir() in refused["error"]
+    assert speak(output_path=str(host.cached.with_name("a.mp3")))["success"] is True
+    assert speak()["success"] is True

@@ -69,7 +69,8 @@ sandbox, so a reply can attach a file on the Hermes computer only from:
 - a folder listed in `gateway.media_delivery_allow_dirs`
 
 Any other path is looked up in the sandbox. A file that is refused is named in a
-warning in the chat. `hermes send` can still attach any file you name,
+warning in the chat. `text_to_speech` follows the same rule when the agent
+chooses where to save audio. `hermes send` can still attach any file you name,
 except credential and system paths.
 
 If an MCP server, plugin or cron script on the Hermes computer saves files

@@ -13,6 +13,7 @@ result keeps it.
 import hashlib
 import json
 import threading
+from pathlib import Path
 from typing import NamedTuple
 
 from tools.skills_tool_plugin import _LinkedFileResult
@@ -24,6 +25,7 @@ class _View(NamedTuple):
     length: int
     delivered: str
     requested: tuple[str, str]
+    link: Path | None
 
 
 _skill_view_tracker: dict[str, dict[tuple, _View]] = {}
@@ -53,11 +55,13 @@ def dedup_skill_view(task_id, name, file_path, payload: dict, result: str) -> st
 
     resolved = str(payload.get("name") or name)
     key = (resolved, file_path or "")
+    link = None
     digest = comparison = _digest(result)
     if isinstance(result, _LinkedFileResult):
         # Name and file echo the request, not the revision. Retain the exact
         # wire digest separately so replacement detection still sees previews.
         key = result.source
+        link = result.source[0] / file_path  # lexical path: normalize ./ and // without following the link
         revision = {k: v for k, v in payload.items() if k not in ("name", "file", "file_type")}
         comparison = _digest(json.dumps(revision, ensure_ascii=False))
     with _skill_view_tracker_lock:
@@ -66,7 +70,7 @@ def dedup_skill_view(task_id, name, file_path, payload: dict, result: str) -> st
             # Once a link changes destinations its former full view is no
             # longer a reliable reference, even if the link later points back.
             for previous, view in list(cache.items()):
-                if previous != key and view.requested == (resolved, file_path):
+                if previous != key and (view.link == link or view.requested == (resolved, file_path)):
                     del cache[previous]
         if (entry := cache.get(key)) and entry.comparison == comparison:
             message = _SKILL_VIEW_DEDUP_MESSAGE
@@ -79,7 +83,7 @@ def dedup_skill_view(task_id, name, file_path, payload: dict, result: str) -> st
             if entry.requested == (resolved, file_path or "") or len(stub) < len(result):
                 return stub
         cache.pop(key, None)  # re-insert at the end: FIFO eviction keeps the recently served
-        cache[key] = _View(comparison, _approval_tool_call_id.get(), len(result), digest, (resolved, file_path or ""))
+        cache[key] = _View(comparison, _approval_tool_call_id.get(), len(result), digest, (resolved, file_path or ""), link)
         while len(cache) > _SKILL_VIEW_DEDUP_CAP:  # FIFO eviction
             del cache[next(iter(cache))]
     return None

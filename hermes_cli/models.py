@@ -180,8 +180,7 @@ def _read_openrouter_catalog_disk() -> _OpenRouterSnapshot | None:
 
 def _write_openrouter_catalog_disk(curated: list[tuple[str, str]], digest: str) -> None:
     try:
-        _write_json_cache(
-            _openrouter_catalog_disk_path(),
+        _write_json_cache(_openrouter_catalog_disk_path(),
             {"fetched_at": time.time(), "manifest_digest": digest, "curated": [list(c) for c in curated]})
     except Exception as exc:
         logger.debug("openrouter curated catalog disk write failed: %s", exc)
@@ -639,9 +638,8 @@ def _fetch_live_catalog_index(url: str, timeout: float, opener) -> Optional[tupl
     live_items = payload.get("data", [])
     if not isinstance(live_items, list):
         return None
-    live_by_id = {
-        mid: item for item in live_items if isinstance(item, dict) and (mid := str(item.get("id") or "").strip())
-    }
+    live_by_id = {mid: item for item in live_items
+                  if isinstance(item, dict) and (mid := str(item.get("id") or "").strip())}
     return live_items, live_by_id
 
 
@@ -660,8 +658,7 @@ def fetch_openrouter_models(
         _spawn_swr_refresh("openrouter")
         return list(snapshot.curated if snapshot is not None else OPENROUTER_MODELS)
 
-    # Remote catalog manifest first, in-repo snapshot when unreachable; the live /v1/models filter
-    # (tool support, free pricing) is applied on top either way.
+    # Filter manifest or bundled defaults through the same live catalog.
     from hermes_cli import model_catalog
     try:
         remote, digest = model_catalog.curated_openrouter_snapshot()
@@ -670,8 +667,7 @@ def fetch_openrouter_models(
     fallback = list(remote) if remote else list(OPENROUTER_MODELS)
     previous = list(snapshot.curated) if snapshot is not None else None
 
-    # A failed live fetch is not retried in the foreground for a while (per profile): offline, a
-    # list from an older manifest would otherwise wait out the timeout on every call.
+    # Avoid a foreground timeout on every offline lookup of an older list.
     if not force_refresh and model_catalog._backing_off("openrouter", _OPENROUTER_CATALOG_URL):
         return previous or fallback
     live = _fetch_live_catalog_index(_OPENROUTER_CATALOG_URL, timeout, _urlopen_model_catalog_request)

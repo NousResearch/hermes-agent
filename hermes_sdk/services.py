@@ -911,6 +911,15 @@ class ModelServices:
         """
         return self._host.login_dir()
 
+    @property
+    def cli_prefix(self) -> str:
+        """How a command for the serving profile starts, for instructions a user copies.
+
+        `hermes` for the default profile, `hermes -p <name>` for a named one. Also `hermes -p default` while
+        another profile is the user's active one, since a bare `hermes` would open that profile.
+        """
+        return self._host.cli_prefix()
+
     def owner_setting(self, key: str) -> tuple[object, ...]:
         """This package's setting *key* as the install owner set it, for guards a served profile must not lift.
 

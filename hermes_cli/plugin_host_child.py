@@ -895,6 +895,9 @@ class _RelayedModelHost:
     def login_dir(self) -> Path:
         return Path(self._fact("login_dir")())
 
+    def cli_prefix(self) -> str:
+        return str(self._fact("cli_prefix")())
+
     def owner_setting(self, key: str) -> tuple[object, ...]:
         return tuple(self._fact("owner_setting")(key))
 

@@ -579,7 +579,7 @@ class _Offline:
 
     request = call = _offline
     list = transcript = usage = search = delete = _offline
-    providers = models = efforts = known = route = account_usage = _offline
+    providers = models = efforts = known = route = account_usage = normalize_provider = service_tier = _offline
     selected = select = section = config = update_config = _offline
     create = update = pause = resume = remove = _offline
     get = _offline

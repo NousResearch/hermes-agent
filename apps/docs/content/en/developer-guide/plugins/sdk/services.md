@@ -595,6 +595,17 @@ Not created. Hermes' own Sign in adds pooled accounts in folders inside it.
 ModelServices.login_dir: Path
 ```
 
+### ModelServices.cli_prefix [#model-services-cli-prefix]
+
+How a command for the serving profile starts, for instructions a user copies.
+
+`hermes` for the default profile, `hermes -p <name>` for a named one. Also `hermes -p default` while
+another profile is the user's active one, since a bare `hermes` would open that profile.
+
+```python
+ModelServices.cli_prefix: str
+```
+
 ### ModelServices.owner_setting [#model-services-owner-setting]
 
 This package's setting *key* as the install owner set it, for guards a served profile must not lift.

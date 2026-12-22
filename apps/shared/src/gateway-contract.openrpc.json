@@ -31783,7 +31783,7 @@
       },
       "PluginActivation": {
         "additionalProperties": false,
-        "description": "What a plugin loaded mid-run does NOW vs later (``hermes_cli.plugins_activation``). ``activated_now``\nkinds (``{kind: [names]}``): ``gateway_commands`` (slash names), ``locales`` (``<lang>.<surface>``\nlanguage-pack layers), ``gateway_transforms`` / ``hooks`` (hook\nnames), ``callbacks`` (platforms / ``slack:<action_id>``) \u2014 live in the running gateway once it reloaded\n(``gateway_reloaded``). ``live_now``: the plugin's MCP servers (connected, with their tools, or the\nerror) and skills, usable in every open chat of the profile from its next turn \u2014 the chats also get a\nnote listing them. ``deferred`` kinds: ``tools`` (Python tool names) and ``prompt`` (section ids)\napply from the next session. ``missing_dependencies``: the plugin's declared Python requirements a\nrunning process cannot import (installed after it booted, or never); ``missing_in`` names which\nprocesses (``gateway``, ``backend`` = the Desktop / dashboard process) \u2014 only restarting them loads them.\n``activated_now.provider``: a model-provider plugin whose current tree serves new sessions. ``load_error``: a\nmodel-provider plugin's updated tree failed to import (the previous version keeps serving).\n``dashboard_api_failed``: plugins whose updated dashboard API did not load (the previous one keeps serving).\n``dashboard_api_kept_modules`` (``{plugin: [modules]}``): modules a plugin imports from outside its dashboard directory; they stay as\nloaded until a restart. ``dashboard_api_removed``: plugins whose update removed their dashboard API; its\nroutes no longer serve. ``dashboard_api_pending``: the gateway was still reloading the API when it answered.",
+        "description": "What a plugin loaded mid-run does NOW vs later (``hermes_cli.plugins_activation``). ``activated_now``\nkinds (``{kind: [names]}``): ``gateway_commands`` (slash names), ``locales`` (``<lang>.<surface>``\nlanguage-pack layers), ``gateway_transforms`` / ``hooks`` (hook\nnames), ``callbacks`` (platforms / ``slack:<action_id>``) \u2014 live in the running gateway once it reloaded\n(``gateway_reloaded``). ``live_now``: the plugin's MCP servers (connected, with their tools, or the\nerror) and skills, usable in every open chat of the profile from its next turn \u2014 the chats also get a\nnote listing them. ``deferred`` kinds: ``tools`` (Python tool names) and ``prompt`` (section ids)\napply from the next session. ``missing_dependencies``: the plugin's declared Python requirements a\nrunning process cannot import (installed after it booted, or never); ``missing_in`` names which\nprocesses (``gateway``, ``backend`` = the Desktop / dashboard process) \u2014 only restarting them loads them.\n``activated_now.provider``: a model-provider plugin whose current tree serves new sessions. ``load_error``: a\nmodel-provider plugin's updated tree failed to import (the previous version keeps serving).\n``dashboard_api_failed``: the plugin's dashboard API did not load when plugins were reloaded; it does not serve, as\nafter a restart (``dashboard_api_error`` says why). ``dashboard_api_removed``: it served a dashboard API and no\nlonger does. ``dashboard_api_pending``: the gateway was still loading dashboard APIs when it answered.",
         "properties": {
           "name": {
             "title": "Name",
@@ -31857,15 +31857,17 @@
             "title": "Dashboard Api Failed",
             "type": "array"
           },
-          "dashboard_api_kept_modules": {
-            "additionalProperties": {
-              "items": {
+          "dashboard_api_error": {
+            "anyOf": [
+              {
                 "type": "string"
               },
-              "type": "array"
-            },
-            "title": "Dashboard Api Kept Modules",
-            "type": "object"
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Dashboard Api Error"
           },
           "dashboard_api_removed": {
             "items": {

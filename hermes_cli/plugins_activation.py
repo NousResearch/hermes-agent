@@ -148,13 +148,11 @@ def activate_plugin_now(name: str, *, in_process: bool = True) -> dict[str, Any]
 
     Returns ``{"gateway_reloaded": bool, "activation": summary | None, "restart_required": bool}``,
     plus ``platforms_restarted`` (platform names) when the gateway rebuilt adapters of an updated
-    platform plugin from its new code. ``activation.live_now.dashboard_apis`` names the plugins whose
-    dashboard API routes were remounted from updated code; ``activation.dashboard_api_failed`` those
-    whose updated API did not load (the previous version keeps serving),
-    ``activation.dashboard_api_kept_modules`` the plugin modules a remount left as they were,
-    ``activation.dashboard_api_removed`` the plugins whose update removed their dashboard API (its
-    routes no longer serve), and ``activation.dashboard_api_pending`` says the gateway was still
-    remounting when it answered.
+    platform plugin from its new code. What the dashboard API reload (:func:`reload_dashboard_apis`) did to
+    this plugin's API, as a restart would have: ``activation.live_now.dashboard_apis`` names it when it
+    was loaded again, ``activation.dashboard_api_failed`` when it did not load (``dashboard_api_error``
+    says why; it does not serve, as after a restart), ``activation.dashboard_api_removed`` when it no
+    longer has one; ``activation.dashboard_api_pending`` says the gateway was still loading it.
     ``activation.live_now`` lists what is usable in open chats now; ``activation.deferred`` what waits
     for the next session. ``restart_required`` is True when no gateway answered (old gateway, not
     running), or when this process or the gateway cannot import the plugin's Python dependencies
@@ -189,33 +187,12 @@ def activate_plugin_now(name: str, *, in_process: bool = True) -> dict[str, Any]
     if reloaded and (answer or {}).get("platforms_restarted"):
         # The gateway rebuilt these adapters from the plugin's new code: no restart is owed for them.
         result["platforms_restarted"] = list((answer or {})["platforms_restarted"])
-    if reloaded:
-        result["activation"] = _with_dashboard_apis(activation, name, (answer or {}).get("dashboard_apis") or {})
+    if reloaded and "dashboard_apis" in (answer or {}):
+        result["activation"] = _with_dashboard_api(activation, name, (answer or {})["dashboard_apis"],
+                                                   pending=bool((answer or {}).get("dashboard_apis_pending")))
     if backend and backend.get("error"):
         result["backend_error"] = backend["error"]
     return result
-
-
-def _with_dashboard_apis(activation: Optional[dict[str, Any]], name: str,
-                         remount: dict[str, Any]) -> Optional[dict[str, Any]]:
-    """``activation`` plus one process's :func:`remount_dashboard_apis` result. An API that failed in
-    either process that serves it is not reported as live."""
-    if not any(remount.values()):
-        return activation
-    merged = {**(activation or {"name": name, "key": name})}
-    live = {**(merged.get("live_now") or {})}
-    failed = {*merged.get("dashboard_api_failed", ()), *remount.get("failed", ())}
-    apis = {*live.pop("dashboard_apis", ()), *remount.get("remounted", ())} - failed
-    kept = {**merged.get("dashboard_api_kept_modules", {}), **remount.get("kept", {})}
-    removed = {*merged.get("dashboard_api_removed", ()), *remount.get("removed", ())}
-    if apis:
-        live["dashboard_apis"] = sorted(apis)
-    merged["live_now"] = live
-    merged.update({key: value for key, value in (
-        ("dashboard_api_failed", sorted(failed)), ("dashboard_api_kept_modules", kept),
-        ("dashboard_api_removed", sorted(removed)),
-        ("dashboard_api_pending", bool(remount.get("pending")))) if value})
-    return merged
 
 
 def reload_running_gateway() -> Optional[dict[str, Any]]:
@@ -293,12 +270,12 @@ def _go_live(name: str) -> tuple[Optional[dict[str, Any]], bool]:
     except Exception:
         logger.debug("in-process plugin reload after change to %r failed", name, exc_info=True)
         return None, True
-    remount = remount_dashboard_apis()
+    outcomes = reload_dashboard_apis()
     if activation is None:
         return blocked, failed
     servers = connect_plugin_mcp(activation, portable)
     activation["live_now"] = {"mcp_servers": servers, "skills": skills}
-    activation = _with_dashboard_apis(activation, name, remount) or activation
+    activation = _with_dashboard_api(activation, name, outcomes) or activation
     activation["deferred"] = {k: v for k, v in (activation.get("deferred") or {}).items() if k != "mcp_servers"}
     import sys
     server = sys.modules.get("tui_gateway.server")  # loaded == this process hosts chats
@@ -312,15 +289,41 @@ def _go_live(name: str) -> tuple[Optional[dict[str, Any]], bool]:
     return activation, False
 
 
-def remount_dashboard_apis() -> dict[str, Any]:
-    """In the process hosting the dashboard app: remount the ``/api/plugins/<name>/`` routes of every
-    plugin whose dashboard code changed (the plugin just updated), so they serve the new version now.
-    ``{"remounted": [names], "failed": [names], "removed": [names]}``; empty lists anywhere else. Never raises."""
+def reload_dashboard_apis() -> dict[str, dict[str, str]]:
+    """In the process hosting the dashboard app: reload the active profile's ``/api/plugins/<name>/``
+    APIs as a restart would (:func:`hermes_cli.web_server_plugin_remount.reload_plugin_apis`), so an
+    updated plugin serves its new code now. ``{plugin: {"status", "error"}}``; empty anywhere else.
+    Never raises."""
     import sys
     if "hermes_cli.web_server" not in sys.modules:
-        return {"remounted": [], "failed": [], "removed": []}
-    from hermes_cli.web_server_plugin_remount import remount_updated_plugin_apis
-    return remount_updated_plugin_apis()
+        return {}
+    from hermes_cli.web_server_plugin_remount import reload_plugin_apis
+    return reload_plugin_apis()
+
+
+def _with_dashboard_api(activation: Optional[dict[str, Any]], name: str, outcomes: Optional[dict[str, Any]], *,
+                        pending: bool = False) -> Optional[dict[str, Any]]:
+    """``activation`` plus what a :func:`reload_dashboard_apis` (``outcomes``) did to plugin ``name``'s
+    own dashboard API; other plugins' outcomes are not this activation's."""
+    keys = {name, *(str((activation or {}).get(k) or "") for k in ("key", "name"))} - {""}
+    outcome: dict[str, Any] = next((o for k, o in (outcomes or {}).items() if k in keys and isinstance(o, dict)), {})
+    if not outcome and not pending:
+        return activation
+    merged = {**(activation or {"name": name, "key": name})}
+    live = {k: v for k, v in (merged.get("live_now") or {}).items() if k != "dashboard_apis"}
+    for key in ("dashboard_api_failed", "dashboard_api_error", "dashboard_api_removed", "dashboard_api_pending"):
+        merged.pop(key, None)
+    status = outcome.get("status")
+    if status == "reloaded":
+        live["dashboard_apis"] = [name]
+    elif status == "failed":
+        merged.update(dashboard_api_failed=[name], dashboard_api_error=str(outcome.get("error") or "unknown error"))
+    elif status == "removed":
+        merged["dashboard_api_removed"] = [name]
+    if pending:
+        merged["dashboard_api_pending"] = True
+    merged["live_now"] = live
+    return merged
 
 
 def _serve_backend_record():
@@ -420,16 +423,11 @@ def activation_hint(result: dict[str, Any]) -> str:
     if missing := act.get("missing_dependencies"):
         return "\n".join([*lines, dependency_restart_hint(missing, act.get("missing_in") or [])])
     if failed := act.get("dashboard_api_failed"):
-        lines.append(f"The updated dashboard API of {', '.join(failed)} failed to load; "
-                     "the previous version keeps serving. The error is in agent.log. If the update also changed "
-                     f"modules the plugin already had loaded, a restart may load it:\n{_RESTART_LINES['gateway']}")
+        lines.append(f"The dashboard API of {', '.join(failed)} failed to load: "
+                     f"{act.get('dashboard_api_error') or 'see agent.log'}. It does not serve until a version "
+                     "that loads is installed; a restart would not load it either.")
     if pending := act.get("dashboard_api_pending"):
-        lines.append("The gateway is still loading updated dashboard APIs; until it finishes, the previous "
-                     "versions keep serving.")
-    if kept := act.get("dashboard_api_kept_modules"):
-        lines.append("".join(f"Modules of {plugin} still loaded from before: {', '.join(modules)}. "
-                             for plugin, modules in kept.items())
-                     + f"If the update changed them, restart to load them:\n{_RESTART_LINES['gateway']}")
+        lines.append("The gateway was still loading the dashboard API when it answered; agent.log has the outcome.")
     if error := act.get("load_error"):
         return "\n".join([*lines, f"The updated provider plugin failed to load ({error}); "
                                   "the previous version keeps serving."])
@@ -451,11 +449,11 @@ def activation_hint(result: dict[str, Any]) -> str:
     if restarted := result.get("platforms_restarted"):
         parts.append("platform adapters restarted on the new version: " + ", ".join(restarted))
     if apis := live.get("dashboard_apis"):
-        parts.append("dashboard API now serving the new version: " + ", ".join(apis))
+        parts.append("dashboard API reloaded: " + ", ".join(apis))
     if removed := act.get("dashboard_api_removed"):
-        parts.append("dashboard API removed by the update, its routes no longer serve: " + ", ".join(removed))
+        parts.append("dashboard API no longer served: " + ", ".join(removed))
     if not parts:
-        if result.get("backend_error") or failed or kept or pending:
+        if result.get("backend_error") or failed or pending:
             return "\n".join([*lines, "Gateway reloaded plugins."])
         return "\n".join([*lines, "Gateway reloaded plugins; nothing of this plugin needs a session or restart."])
     return "\n".join([*lines, "Gateway reloaded plugins — " + "; ".join(parts) + "."])

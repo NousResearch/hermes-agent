@@ -123,8 +123,8 @@ def reload_plugins_verb(runner: Any, loop: asyncio.AbstractEventLoop) -> Callabl
     installed/enabled by another process (CLI, Desktop, ``plugins.manage``) loads now; the loaded event
     then re-wires that profile's adapters. Only the gateway home and served profile homes are accepted.
     A platform plugin whose code changed on disk (an update) has its adapter rebuilt from the reloaded
-    module before the answer goes out (:func:`_settle_platforms`), and its dashboard API routes, which
-    this process serves to Desktop and the Webapp, are remounted from the new code.
+    module before the answer goes out (:func:`_settle_platforms`), and the profile's dashboard plugin APIs,
+    which this process serves to Desktop and the Webapp, are reloaded as a restart loads them.
     Answer: ``{"reloaded", "home", "plugins", "activations", "dashboard_apis", "adapters_rewired",
     "platforms_restarted", "platforms_pending"}``. Runs on the socket executor thread (discovery is blocking); the count is read
     on the loop AFTER the re-wire callback (FIFO), so a truthful "active now" reaches the caller."""
@@ -157,13 +157,8 @@ def reload_plugins_verb(runner: Any, loop: asyncio.AbstractEventLoop) -> Callabl
             names = sorted(manager._plugins)
             activations = activation_summaries(manager) + dependency_blocked_summaries(manager)
         _reconcile_plugin_mcp_servers(runner, requested)
-        if profile_name and "hermes_cli.web_server" in sys.modules:
-            # A secondary profile's dashboard plugins are forwarded from this profile's own discovery
-            # list: refresh it, so an update that renamed or removed an API file is served now.
-            from hermes_cli.web_server_plugin_profiles import profile_dashboard_plugins
-            profile_dashboard_plugins(requested, force_rescan=True)
         return {"reloaded": True, "home": str(requested), "plugins": names, "activations": activations,
-                "dashboard_apis": _remount_dashboard_apis(requested if profile_name else None),
+                **_reload_dashboard_apis(requested if profile_name else None),
                 **_settle_platforms(runner, loop, profile_name, before)}
 
     return _handler
@@ -366,29 +361,31 @@ def _reconcile_plugin_mcp_servers(runner: Any, home: Path) -> None:
     thread.join(timeout=_MCP_CONNECT_WAIT_S)
 
 
-# The reload answer waits this long for updated dashboard APIs; a slower import finishes on its own.
-_DASHBOARD_REMOUNT_WAIT_S = 15.0
+# The reload answer waits this long for the dashboard APIs; a slower import finishes on its own.
+_DASHBOARD_RELOAD_WAIT_S = 15.0
 
 
-def _remount_dashboard_apis(profile_home: Optional[Path] = None) -> dict:
-    """:func:`hermes_cli.plugins_activation.remount_dashboard_apis` on its own thread, so slow plugin
-    code cannot outlast the caller's socket timeout: ``{"pending": True}`` when it is still running.
-    ``profile_home``: a served secondary profile, whose scope the remount runs in, so the APIs its own
-    plugin host serves are covered too."""
-    from hermes_cli.plugins_activation import remount_dashboard_apis
+def _reload_dashboard_apis(profile_home: Optional[Path] = None) -> dict:
+    """:func:`hermes_cli.plugins_activation.reload_dashboard_apis` for the requested profile (the launch
+    profile, or ``profile_home``, a served secondary one, in its scope) on its own thread, so slow
+    plugin code cannot outlast the caller's socket timeout. ``{"dashboard_apis": outcomes}``, plus
+    ``"dashboard_apis_pending": True`` when it is still running."""
+    from hermes_cli.plugins_activation import reload_dashboard_apis
 
-    def remount() -> None:
+    def reload() -> None:
         from gateway.run import _profile_runtime_scope
         scope = (_profile_runtime_scope(profile_home, hydrate_secrets=False) if profile_home is not None
                  else contextlib.nullcontext())
         with scope:
-            result.update(remount_dashboard_apis())
+            result.update(reload_dashboard_apis())
 
     result: dict = {}
-    thread = threading.Thread(target=remount, name="reload-plugins-dashboard-apis", daemon=True)
+    thread = threading.Thread(target=reload, name="reload-plugins-dashboard-apis", daemon=True)
     thread.start()
-    thread.join(timeout=_DASHBOARD_REMOUNT_WAIT_S)
-    return {"pending": True} if thread.is_alive() else result
+    thread.join(timeout=_DASHBOARD_RELOAD_WAIT_S)
+    if thread.is_alive():
+        return {"dashboard_apis": {}, "dashboard_apis_pending": True}
+    return {"dashboard_apis": result}
 
 
 # The reload answer waits this long for an updated platform's adapter to be rebuilt; a longer drain (the

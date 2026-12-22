@@ -321,6 +321,17 @@ def test_complete_slash_returns_plain_string_fields():
         assert isinstance(item["meta"], str), item
 
 
+def test_complete_slash_includes_tui_copy_on_select_command():
+    resp = server.handle_request(
+        {"id": "1", "method": "complete.slash", "params": {"text": "/copy-on"}}
+    )
+
+    assert resp is not None
+    assert any(
+        item["text"] == "/copy-on-select" for item in resp["result"]["items"]
+    )
+
+
 def test_complete_slash_details_args():
     resp_root = server.handle_request(
         {"id": "0", "method": "complete.slash", "params": {"text": "/verbose details"}}

@@ -214,6 +214,98 @@ def test_trailing_bare_key_follows_the_tag(tmp_path, target):
         assert all(m.read_bytes() == b"vanished:keep\n" for m in manifests)
 
 
+def run_two_homes(tmp_path, target="1.0.2", *, override=None, managed=None):
+    machine = replace(Machine.current(), umask=0o027, platform=POSIX, managed_file=(managed or {}).get,
+                      hermes_env=lambda name: override if name == "HERMES_BUNDLED_SKILLS" else None)
+    reg = Registry(PLANS, plan.PASSES, {PASS: replace(BINDING, machine=machine)}, VARIANTS)
+    installation = discover(tmp_path)
+    migration = api.Migration(RELEASES[RELEASES.index(target) - 1], target, reg.steps(target))
+    result = run(installation, [migration], reporter=Mock(spec=api.Reporter), evidence=detect(installation))
+    return sorted(o.home for o in result.owed if "H06" in o.message)
+
+
+@pytest.mark.parametrize(("dotenv", "kept"), [
+    (None, True),
+    (b"OP_SERVICE_ACCOUNT_TOKEN=\n", True),
+    (b"OP_SERVICE_ACCOUNT_TOKEN=set\n", False),
+    (b"OP_SERVICE_ACCOUNT_TOKEN=\nHERMES_BUNDLED_SKILLS=\n", False),
+], ids=["gate-unknown", "gate-open", "gate-closed", "dotenv-wins"])
+def test_op_env_bundle_selection(tmp_path, dotenv, kept):
+    # SK02 (review witness third_round_edges 3): `.op.env` loads after `.env`, fill-only, when the
+    # process then has no OP_SERVICE_ACCOUNT_TOKEN (v1.0.2 hermes_cli/env_loader.py:1013-1025), and
+    # the profile syncs inherit that environment (update_cmd_maint.py:1076-1088, profiles.py:1468-1475).
+    # The selected inventory is unknown offline: kept and reported, never stripped.
+    homes = (tmp_path, tmp_path / "profiles/p")
+    manifests = [file(home, data=b"vanished:keep\n") for home in homes]
+    for home in homes:
+        file(home, ".op.env", b"HERMES_BUNDLED_SKILLS=selected-bundle\n")
+        if dotenv is not None:
+            file(home, ".env", dotenv)
+    owed = run_two_homes(tmp_path)
+    assert owed == (["profile:p", "root"] if kept else [])
+    assert [m.read_bytes() for m in manifests] == [b"vanished:keep\n" if kept else b""] * 2
+
+
+def test_managed_selection_interpolates_the_launch_layers(tmp_path):
+    # SK02: the managed .env resolves against the launch's .env and `.op.env` output, in that order.
+    # `.op.env` fills only: a name the tool cannot see in the process (not a HERMES_* switch) may
+    # already be set there, so its value stays unknown and the manifests are kept.
+    homes = (tmp_path, tmp_path / "profiles/p")
+    manifests = [file(home, data=b"vanished:keep\n") for home in homes]
+    for home in homes:
+        file(home, ".env", b"OP_SERVICE_ACCOUNT_TOKEN=\nFIXTURE_BUNDLE=\n")
+        file(home, ".op.env", b"HERMES_FIXTURE_BUNDLE=\nFIXTURE_OTHER=\n")
+    cases = ((b"HERMES_FIXTURE_BUNDLE", False), (b"FIXTURE_BUNDLE", False), (b"FIXTURE_OTHER", True))
+    for reference, kept in cases:
+        managed = {".env": b"HERMES_BUNDLED_SKILLS=${" + reference + b"}\n"}
+        assert run_two_homes(tmp_path, managed=managed) == (["profile:p", "root"] if kept else []), reference
+        assert [m.read_bytes() for m in manifests] == [b"vanished:keep\n" if kept else b""] * 2
+        for manifest in manifests:
+            manifest.write_bytes(b"vanished:keep\n")
+    for home in homes:
+        file(home, ".op.env", b"HERMES_FIXTURE_BUNDLE=selected-bundle\n")
+    managed = {".env": b"HERMES_BUNDLED_SKILLS=${HERMES_FIXTURE_BUNDLE}\n"}
+    assert run_two_homes(tmp_path, managed=managed) == ["profile:p", "root"]
+    assert [m.read_bytes() for m in manifests] == [b"vanished:keep\n"] * 2
+
+
+@pytest.mark.parametrize(("target", "name", "kept"), [
+    ("0.23.1", b"HERMES_HOME", True), ("0.23.2", b"HERMES_HOME", False),
+    ("0.23.2", b"HERMES_MANAGED_DIR", False),
+    ("0.23.4", b"HERMES_INSTALL_STATE_DIR", True), ("0.23.5", b"HERMES_INSTALL_STATE_DIR", False),
+    ("1.0.0", b"HERMES_POOL_CLAIM_SECRET", True), ("1.0.1", b"HERMES_POOL_CLAIM_SECRET", False),
+])
+def test_launch_only_names_are_not_published(tmp_path, target, name, kept):
+    # SK02-PUBLISH: the target's loader refuses to publish its launch-only names from a dotenv layer
+    # (`LAUNCH_ONLY_ENV_KEYS`: none before 0.23.2; + GATEWAY_STATUS_REPORT_URL 0.23.4,
+    # + HERMES_INSTALL_STATE_DIR 0.23.5, + HERMES_POOL_CLAIM_SECRET 1.0.1; v1.0.2 hermes_constants.py:
+    # 1094-1102, hermes_cli/env_loader.py:634-640). A refused name keeps the launch's own (here unset)
+    # value, so the managed `${NAME:-}` takes the default (stock); a published one selects a bundle.
+    homes = (tmp_path, tmp_path / "profiles/p")
+    manifests = [file(home, data=b"vanished:keep\n") for home in homes]
+    for home in homes:
+        file(home, ".env", name + b"=selected-bundle\n")
+    managed = {".env": b"HERMES_BUNDLED_SKILLS=${" + name + b":-}\n"}
+    assert run_two_homes(tmp_path, target, managed=managed) == (["profile:p", "root"] if kept else [])
+    assert [m.read_bytes() for m in manifests] == [b"vanished:keep\n" if kept else b""] * 2
+
+
+@pytest.mark.parametrize(("target", "marker", "kept"), [
+    ("1.0.2", False, False), ("1.0.2", True, True), ("0.23.4", True, True), ("0.23.3", True, False),
+])
+def test_run_elsewhere_launch_has_no_home_layers(tmp_path, target, marker, kept):
+    # From 0.23.4 a home whose profile a plugin runs elsewhere loads neither home layer
+    # (v1.0.2 hermes_cli/env_loader.py:727-763); the process override then applies to every home.
+    homes = (tmp_path, tmp_path / "profiles/p")
+    manifests = [file(home, data=b"vanished:keep\n") for home in homes]
+    for home in homes:
+        file(home, ".env", b"HERMES_BUNDLED_SKILLS=\n")
+    if marker:
+        (tmp_path / "profiles_run_elsewhere").mkdir()
+    assert run_two_homes(tmp_path, target, override="other") == (["profile:p", "root"] if kept else [])
+    assert all((m.read_bytes() == b"vanished:keep\n") == kept for m in manifests)
+
+
 def test_folded_keys_apply_in_mapping_order(tmp_path):
     # Windows folds dotenv keys onto one variable. The tag applies its resolved mapping in insertion
     # order (v1.0.2 hermes_cli/env_loader.py:634-650): `hermes_bundled_skills` keeps its first

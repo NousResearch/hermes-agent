@@ -222,6 +222,197 @@ def test_trailing_bare_key_in_managed_dotenv(tmp_path, switch, value, owed, skip
     assert not any((home / "config.yaml").exists() for home in homes)
 
 
+LAYERED_VETO = b"HERMES_DISABLE_LAZY_INSTALLS=${FIXTURE_POLICY:-}\n"
+
+
+@pytest.mark.parametrize(("policies", "owed", "skipped"), [
+    ({"root": b"yes", "p": b"yes"}, [], [True, True]),
+    ({"p": b"yes"}, [VETO_REPORT] * 2, [False, False]),
+    ({}, [VETO_REPORT] * 2, [False, False]),
+    ({"root": b"no", "p": b"no"}, [], [False, False]),
+], ids=["every-launch", "one-launch", "launch-environment", "every-launch-lifts"])
+def test_managed_veto_interpolates_the_launch_layer(tmp_path, policies, owed, skipped):
+    # SK02 (review witness third_round_edges 2): the managed .env is applied last and resolves
+    # `${NAME}` against what the launch home's .env published first (v1.0.2 hermes_cli/env_loader.py:
+    # 620-650,1105-1120). A value every launch publishes decides; a process variable no layer binds
+    # is unknown offline, so the launch decides and every home is kept and reported.
+    homes = {"root": tmp_path, "p": tmp_path / "profiles/p"}
+    for name, home in homes.items():
+        (home / "plugins/qqbot").mkdir(parents=True)
+        if name in policies:
+            (home / ".env").write_bytes(b"FIXTURE_POLICY=" + policies[name] + b"\n")
+    assert execute(tmp_path, managed_file={".env": LAYERED_VETO}.get, owed=owed) == skipped
+    recorded = [(home / "config.yaml").exists() for home in homes.values()]
+    assert recorded == [skipped == [False, False] and not owed] * 2
+
+
+@pytest.mark.parametrize(("token", "owed", "skipped"), [
+    (b"OP_SERVICE_ACCOUNT_TOKEN=set\n", [], [False, False]),
+    (b"OP_SERVICE_ACCOUNT_TOKEN=\n", [], [True, True]),
+    (b"", [VETO_REPORT] * 2, [False, False]),
+], ids=["gate-closed", "gate-open", "gate-unknown"])
+def test_op_env_layer_is_bootstrap_gated(tmp_path, token, owed, skipped):
+    # SK02: `.op.env` loads after `.env`, fill-only, and only when the process then has no
+    # OP_SERVICE_ACCOUNT_TOKEN (v1.0.2 hermes_cli/env_loader.py:1013-1025). Its veto is certain when
+    # the home's .env leaves the token empty, absent when the .env sets it, and the launch environment
+    # decides (kept and reported) when no file binds it.
+    homes = (tmp_path, tmp_path / "profiles/p")
+    for home in homes:
+        (home / "plugins/qqbot").mkdir(parents=True)
+        (home / ".env").write_bytes(token)
+        (home / ".op.env").write_bytes(b"HERMES_DISABLE_LAZY_INSTALLS=yes\n")
+    assert execute(tmp_path, owed=owed) == skipped
+    expected = token == b"OP_SERVICE_ACCOUNT_TOKEN=set\n"
+    assert [(home / "config.yaml").exists() for home in homes] == [expected] * 2
+
+
+def test_op_env_fills_only_and_feeds_the_managed_layer(tmp_path):
+    # SK02: the .env value wins over `.op.env` (override=False); a name only `.op.env` binds reaches the
+    # managed layer's interpolation, which then vetoes in every launch. Fill-only cannot replace a
+    # process value, so a name the tool cannot see in the process (not a HERMES_* switch) stays unknown.
+    homes = (tmp_path, tmp_path / "profiles/p")
+    for home in homes:
+        (home / "plugins/qqbot").mkdir(parents=True)
+        (home / ".env").write_bytes(b"OP_SERVICE_ACCOUNT_TOKEN=\nHERMES_DISABLE_LAZY_INSTALLS=no\n")
+        (home / ".op.env").write_bytes(b"HERMES_DISABLE_LAZY_INSTALLS=yes\n")
+    assert execute(tmp_path) == [False, False]
+    assert all(b"qqbot" in (home / "config.yaml").read_bytes() for home in homes)
+    for home in homes:
+        (home / "config.yaml").unlink()
+        (home / ".op.env").write_bytes(b"HERMES_FIXTURE_POLICY=yes\nFIXTURE_POLICY=yes\n")
+    admin = {".env": b"HERMES_DISABLE_LAZY_INSTALLS=${HERMES_FIXTURE_POLICY:-}\n"}
+    assert execute(tmp_path, managed_file=admin.get) == [True, True]
+    layered = {".env": LAYERED_VETO}.get
+    assert execute(tmp_path, managed_file=layered, owed=[VETO_REPORT] * 2) == [False, False]
+    assert not any((home / "config.yaml").exists() for home in homes)
+
+
+@pytest.mark.parametrize(("platform", "dotenv", "managed", "owed", "skipped"), [
+    (WINDOWS, b"fixture_policy=yes\n", b"${FIXTURE_POLICY:-}", [], [True, True]),
+    (WINDOWS, b"FIXTURE_POLICY=yes\n", b"${fixture_policy:-}", [], [False, False]),
+    (POSIX, b"fixture_policy=yes\n", b"${FIXTURE_POLICY:-}", [VETO_REPORT] * 2, [False, False]),
+    (POSIX, b"fixture_policy=yes\n", b"${fixture_policy:-}", [], [True, True]),
+], ids=["windows-stored-key", "windows-exact-reference", "posix-other-case", "posix-same-case"])
+def test_layered_interpolation_key_case(tmp_path, platform, dotenv, managed, owed, skipped):
+    # The Windows key-case rule (launch round LM-ENV-02): a layer publishes under the stored
+    # (upper-case) key and a later layer's `${NAME}` lookup in that snapshot is exact-key.
+    homes = (tmp_path, tmp_path / "profiles/p")
+    for home in homes:
+        (home / "plugins/qqbot").mkdir(parents=True)
+        (home / ".env").write_bytes(dotenv)
+    admin = {".env": b"HERMES_DISABLE_LAZY_INSTALLS=" + managed + b"\n"}
+    family = "win32" if platform is WINDOWS else "linux"
+    assert execute(tmp_path, platform=platform, family=family, managed_file=admin.get, owed=owed) == skipped
+    assert [(home / "config.yaml").exists() for home in homes] == [not owed and skipped == [False, False]] * 2
+
+
+# `yées` loses its non-ASCII character to the tagged credential sanitizer and becomes `yes`.
+NON_ASCII = "yées".encode()
+
+
+def _two_launches(tmp_path, dotenv):
+    homes = (tmp_path, tmp_path / "profiles/p")
+    for home in homes:
+        (home / "plugins/qqbot").mkdir(parents=True)
+        if dotenv is not None:
+            (home / ".env").write_bytes(dotenv)
+    return homes
+
+
+@pytest.mark.parametrize(("platform", "dotenv", "reference", "skipped"), [
+    (WINDOWS, b"fixture_policy_key=" + NON_ASCII + b"\n", b"${FIXTURE_POLICY_KEY:-}", [True, True]),
+    (WINDOWS, b"FIXTURE_POLICY_KEY=" + NON_ASCII + b"\n", b"${FIXTURE_POLICY_KEY:-}", [True, True]),
+    (WINDOWS, b"Fixture_Policy_Token=" + NON_ASCII + b"\n", b"${FIXTURE_POLICY_TOKEN:-}", [True, True]),
+    (POSIX, b"fixture_policy_key=" + NON_ASCII + b"\n", b"${fixture_policy_key:-}", [False, False]),
+    (POSIX, b"FIXTURE_POLICY_KEY=" + NON_ASCII + b"\n", b"${FIXTURE_POLICY_KEY:-}", [True, True]),
+], ids=["windows-lowercase", "windows-uppercase-control", "windows-mixed-token", "posix-lowercase-control",
+        "posix-uppercase"])
+def test_sanitizer_checks_the_stored_key(tmp_path, platform, dotenv, reference, skipped):
+    # SK02-WIN (review fourth_round_edges): the tagged sanitizer runs after the layer is published and
+    # walks `os.environ` by its STORED key (Windows: upper case), so a lowercase `..._key` binding is
+    # credential-shaped there and its `é` is stripped before the managed layer reads `${...}` (exact
+    # key) (v1.0.2 hermes_cli/env_loader.py:384-402,634-661,1105-1120). On POSIX the lowercase key keeps
+    # its spelling: no suffix, nothing stripped, no veto.
+    homes = _two_launches(tmp_path, dotenv)
+    admin = {".env": b"HERMES_DISABLE_LAZY_INSTALLS=" + reference + b"\n"}
+    family = "win32" if platform is WINDOWS else "linux"
+    assert execute(tmp_path, platform=platform, family=family, managed_file=admin.get) == skipped
+    assert [(home / "config.yaml").exists() for home in homes] == [skipped == [False, False]] * 2
+
+
+def test_sanitizer_cleans_launch_values(tmp_path):
+    # SK02-WIN: the sanitizer after the home `.env` load cleans every stored credential, launch values
+    # included (env_loader.py:397-399 iterates `os.environ`), before the managed layer interpolates.
+    _two_launches(tmp_path, b"# loaded\n")
+    admin = {".env": b"HERMES_DISABLE_LAZY_INSTALLS=${HERMES_FIXTURE_TOKEN:-}\n"}
+    launch = {"HERMES_FIXTURE_TOKEN": NON_ASCII.decode()}.get
+    assert execute(tmp_path, managed_file=admin.get, hermes_env=launch) == [True, True]
+
+
+LAUNCH_ONLY_REFERENCE = {".env": b"HERMES_DISABLE_LAZY_INSTALLS=${HERMES_INSTALL_STATE_DIR:-yes}\n"}
+
+
+@pytest.mark.parametrize("platform", [POSIX, WINDOWS], ids=["posix", "windows"])
+@pytest.mark.parametrize(("dotenv", "skipped"), [
+    (b"HERMES_INSTALL_STATE_DIR=no\n", [True, True]),
+    (b"hermes_install_state_dir=no\n", [True, True]),
+    (b"# no assignment\n", [True, True]),
+    (None, [True, True]),
+], ids=["protected-binding", "folded-name", "absent-control", "no-dotenv-control"])
+def test_launch_only_binding_is_not_published(tmp_path, platform, dotenv, skipped):
+    # SK02-PUBLISH (review fourth_round_edges): from 0.23.5 the loader refuses to publish
+    # HERMES_INSTALL_STATE_DIR from any dotenv, in any letter case (v1.0.2 hermes_constants.py:1094-1102;
+    # hermes_cli/env_loader.py:634-640), so the managed layer's `${HERMES_INSTALL_STATE_DIR:-yes}` takes its
+    # default on every launch: the veto is certain and nothing is recorded.
+    homes = _two_launches(tmp_path, dotenv)
+    family = "win32" if platform is WINDOWS else "linux"
+    assert execute(
+        tmp_path, platform=platform, family=family, managed_file=LAUNCH_ONLY_REFERENCE.get
+    ) == skipped
+    assert not any((home / "config.yaml").exists() for home in homes)
+
+
+def test_launch_only_refusal_folds_on_posix(tmp_path):
+    # `is_launch_only_env_key` folds on every platform (hermes_constants.py:1098-1102): a POSIX lowercase
+    # `hermes_install_state_dir` is refused too, so a later exact-case `${hermes_install_state_dir:-yes}`
+    # reads the launch environment's own (unobservable) lowercase variable: the launch decides, every
+    # home is kept and reported. The control with an ordinary lowercase name is published and lifts
+    # the veto.
+    admin = {".env": b"HERMES_DISABLE_LAZY_INSTALLS=${hermes_install_state_dir:-yes}\n"}
+    homes = _two_launches(tmp_path, b"hermes_install_state_dir=no\n")
+    assert execute(tmp_path, managed_file=admin.get, owed=[VETO_REPORT] * 2) == [False, False]
+    assert not any((home / "config.yaml").exists() for home in homes)
+    control = {".env": b"HERMES_DISABLE_LAZY_INSTALLS=${hermes_fixture_dir:-yes}\n"}
+    for home in (tmp_path, tmp_path / "profiles/p"):
+        (home / ".env").write_bytes(b"hermes_fixture_dir=no\n")
+    assert execute(tmp_path, managed_file=control.get) == [False, False]
+
+
+@pytest.mark.parametrize(("inherited", "skipped"), [("yes", [True, True]), ("no", [False, False])])
+def test_launch_only_refusal_keeps_the_inherited_value(tmp_path, inherited, skipped):
+    # SK02-PUBLISH: the refused line leaves the launch value intact; the later layer reads that value.
+    written = b"no" if inherited == "yes" else b"yes"
+    homes = _two_launches(tmp_path, b"HERMES_INSTALL_STATE_DIR=" + written + b"\n")
+    launch = {"HERMES_INSTALL_STATE_DIR": inherited}.get
+    admin = {".env": b"HERMES_DISABLE_LAZY_INSTALLS=${HERMES_INSTALL_STATE_DIR:-yes}\n"}
+    assert execute(tmp_path, managed_file=admin.get, hermes_env=launch) == skipped
+    assert [(home / "config.yaml").exists() for home in homes] == [skipped == [False, False]] * 2
+
+
+def test_launch_only_line_is_readable_in_its_own_file(tmp_path):
+    # SK02-PUBLISH: refusal applies at publication, not while the file resolves its own lines
+    # (env_loader.py:629-640): a same-file `${HERMES_INSTALL_STATE_DIR}` still reads the refused line.
+    homes = _two_launches(
+        tmp_path, b"HERMES_INSTALL_STATE_DIR=yes\nHERMES_DISABLE_LAZY_INSTALLS=${HERMES_INSTALL_STATE_DIR}\n"
+    )
+    assert execute(tmp_path) == [True, True]
+    assert not any((home / "config.yaml").exists() for home in homes)
+    # and the published switch, not the refused name, is what a later layer sees
+    admin = {".env": b"HERMES_DISABLE_LAZY_INSTALLS=${HERMES_INSTALL_STATE_DIR:-no}\n"}
+    assert execute(tmp_path, managed_file=admin.get) == [False, False]
+    assert all(b"qqbot" in (home / "config.yaml").read_bytes() for home in homes)
+
+
 def test_process_bundle_selection_is_not_stripped(tmp_path):
     (tmp_path / "plugins/qqbot").mkdir(parents=True)
     space = {"HERMES_BUNDLED_PLUGINS": " "}.get

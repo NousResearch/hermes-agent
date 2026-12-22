@@ -85,6 +85,7 @@ class Memory:
     order: tuple = ()
     rows: tuple = ()  # the target's sweep order (record slot rows), for a sweep the release stops
     stop: tuple | None = None  # (row the sweep stops at, rows after it), computed once per open
+    stop_reason: str | None = None  # why the sweep stops there (reported with the stop row)
     browser: dict | None = field(default_factory=dict)  # None: first-stamp moves not carried (C52)
     secrets: dict = field(default_factory=dict)  # the home's .env as the profile tokenizer reads it
     rejected: set = field(default_factory=set)  # rows whose write the release refuses (omission guard)
@@ -669,27 +670,66 @@ THRESHOLDS = {"camofox": 52, "dingtalk": 55, "wecom": 55}
 # (TypeError, ValueError) around int(_config_version), after the row's use test and before its write
 # catch. An infinite stamp on an in-use threshold row escapes to the per-home handler: the rows already
 # written stay, this row and every later row in the sweep are left (r1 #7, r2 #11, r3 #15).
-# Original: (row the sweep stops at, rows after it); an unresolved use of that row may stop it too.
+_INFINITE_STAMP = "_config_version is not a finite number"
+
+
+def _stamp_stop(state, name):
+    raw = state.extra.raw
+    if (name not in THRESHOLDS or marked(raw, INSTALLED, name) or marked(raw, USED, name)
+            or "_config_version" not in raw):
+        return None
+    try:
+        int(raw["_config_version"])
+        return None
+    except TypeError, ValueError:
+        return None
+    except OverflowError:
+        pass
+    try:
+        used = uses(state, name, True)
+    except Unknown:
+        used = True
+    return _INFINITE_STAMP if used else None
+
+
+# v0.23.1 hermes_cli/left_core_migration.py:151-169,1092-1102,1213-1219 (v0.23.5 :159-177,1206-1222,
+# 1394-1400): `_pending` walks LEFT_CORE in order, skips a row marked installed, and asks each row's use.
+# Yuanbao's use (after a `plugins.disabled` read that can end it) calls the whole gateway merge
+# (`_merged_platform_block`, v0.23.5 gateway/config_loader.py:158-179), which raises for a non-mapping
+# `extra` in ANY merged block; the TypeError escapes `_pending` to `migrate_all_homes`' per-home catch.
+# The rows written before it stay (`_record_migration` writes per row), Yuanbao and the rest are left.
+# Home Assistant, the first row, is merge_rejected's (the whole home). From 0.23.6 the loader falls back.
+def _merge_stop(state, name):
+    if name != "yuanbao" or not since(state.target, "0.23.1") or since(state.target, "0.23.6"):
+        return None
+    if not state.extra.valid or marked(state.extra.raw, INSTALLED, name):
+        return None
+    certain = True
+    try:
+        if plugins(state, "disabled", "platforms/yuanbao", "yuanbao-platform"):
+            return None
+    except Unknown:
+        certain = False  # the disabled list may end the use test before the merge
+    try:
+        path = merge_rejects(state, name)
+    except Unknown:
+        path, certain = "a platform block's extra", False
+    if path is None:
+        return None
+    return (f"{path} is not a mapping, so the release's gateway platform merge "
+            f"{'fails' if certain else 'may fail'} while this row's use is asked")
+
+
+# Original: (row the sweep stops at, rows after it), the first row in the target's sweep order whose
+# use test escapes the release's per-row handling; an unresolved use of that row may stop it too.
 def sweep_stop(state):
     if state.extra.stop is None:
-        raw, rows, found = state.extra.raw, state.extra.rows, (None, frozenset())
-        for i, name in enumerate(rows):
-            if (name not in THRESHOLDS or marked(raw, INSTALLED, name) or marked(raw, USED, name)
-                    or "_config_version" not in raw):
-                continue
-            try:
-                int(raw["_config_version"])
-                continue
-            except TypeError, ValueError:
-                continue
-            except OverflowError:
-                pass
-            try:
-                used = uses(state, name, True)
-            except Unknown:
-                used = True
-            if used:
-                found = name, frozenset(rows[i + 1:])
+        found = None, frozenset()
+        for i, name in enumerate(state.extra.rows):
+            reason = _merge_stop(state, name) or _stamp_stop(state, name)
+            if reason is not None:
+                found = name, frozenset(state.extra.rows[i + 1:])
+                state.extra.stop_reason = reason
                 break
         state.extra.stop = found
     return state.extra.stop
@@ -838,10 +878,11 @@ def apply_row(work, state, name, rows=None):
         return
     if name == sweep_stop(state)[0]:
         rejected.add(name)
+        reason = state.extra.stop_reason or _INFINITE_STAMP
         state.ctx.owe(
             "damaged",
-            f"left-core: {name}: _config_version is not a finite number; the release stops this home's "
-            "sweep at this row, so it and the later rows are left unconverted.",
+            f"left-core: {name}: {reason}; the release stops this home's sweep at this row, so it and the "
+            "later rows are left unconverted.",
         )
         return
     previous = deepcopy(work)

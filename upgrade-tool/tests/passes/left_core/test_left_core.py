@@ -371,8 +371,102 @@ def test_platform_merge_that_does_not_raise_converts(tmp_path, target, dotenv, c
     (root / "plugins/homeassistant").mkdir(parents=True)
     (root / ".env").write_bytes(dotenv)
     (root / "config.yaml").write_bytes(config)
-    assert run_owed(root, target) == []
+    owed = run_owed(root, target)
+    # From 0.23.1 the later Yuanbao row still asks the whole merge (it is not marked installed here):
+    # the home's sweep stops there, after Home Assistant's own write (test_later_row_reaches_the_merge).
+    later = target == "0.23.5" and b"broken" in config
+    assert [(home, kind) for home, kind, _ in owed] == ([("root", "damaged")] if later else [])
+    assert all(message.startswith("left-core: yuanbao: platforms.discord.extra") for _, _, message in owed)
     assert yaml.safe_load((root / "config.yaml").read_bytes())["_left_core_installed"] == ["homeassistant"]
+
+
+LATER = ("0.23.1", "0.23.5")
+SETTLED = b"_left_core_installed: [homeassistant]\n"
+YUANBAO = b"platforms:\n  discord: {extra: EXTRA}\n  yuanbao: {enabled: true}\n"
+
+
+@pytest.mark.parametrize("target", LATER)
+@pytest.mark.parametrize("extra", [b"{}", b"broken"], ids=["mapping", "scalar"])
+def test_later_row_reaches_the_merge(tmp_path, target, extra):
+    # SK01/HASS (review witness third_round_edges 4-7): a settled Home Assistant row is skipped
+    # unasked, but Yuanbao's use calls the whole gateway merge (v0.23.1 hermes_cli/left_core_migration.py:
+    # 151-169,1092-1102; v0.23.5 :159-177,1206-1222; v0.23.5 gateway/config_loader.py:158-179). A scalar
+    # `extra` raises there and escapes to the per-home catch (v0.23.1 :1213-1219, v0.23.5 :1394-1400):
+    # reported, config.yaml unchanged; the `{}` control converts Yuanbao.
+    root = tmp_path / "home"
+    (root / "plugins/yuanbao").mkdir(parents=True)
+    config = SETTLED + YUANBAO.replace(b"EXTRA", extra)
+    (root / "config.yaml").write_bytes(config)
+    owed = run_owed(root, target)
+    if extra == b"{}":
+        assert owed == []
+        after = yaml.safe_load((root / "config.yaml").read_bytes())
+        assert after["_left_core_installed"] == ["homeassistant", "yuanbao"]
+        assert after["_left_core_scoped"] == ["yuanbao"]
+    else:
+        assert owed == [("root", "damaged", (
+            "left-core: yuanbao: platforms.discord.extra is not a mapping, so the release's gateway platform "
+            "merge fails while this row's use is asked; the release stops this home's sweep at this row, so "
+            "it and the later rows are left unconverted."))]
+        assert (root / "config.yaml").read_bytes() == config
+
+
+@pytest.mark.parametrize("target", LATER)
+def test_later_row_stop_keeps_the_earlier_rows(tmp_path, target):
+    # The rows written before Yuanbao stay (`_record_migration` writes per row): Home Assistant, in use
+    # by its token (read before its own merge), and Camofox are converted; Yuanbao is reported.
+    root = tmp_path / "home"
+    for name in ("homeassistant", "camofox", "yuanbao"):
+        (root / "plugins" / name).mkdir(parents=True)
+    (root / ".env").write_bytes(b"HASS_TOKEN=x\n")
+    config = b"browser: {cloud_provider: camofox}\n" + YUANBAO.replace(b"EXTRA", b"[1]")
+    (root / "config.yaml").write_bytes(config)
+    owed = run_owed(root, target)
+    assert [(home, message.split(":")[1].strip()) for home, _, message in owed] == [("root", "yuanbao")]
+    after = yaml.safe_load((root / "config.yaml").read_bytes())
+    assert after["_left_core_installed"] == ["camofox", "homeassistant"]
+    assert after["_left_core_scoped"] == ["camofox", "homeassistant"]
+    assert after["platforms"]["discord"]["extra"] == [1]
+
+
+@pytest.mark.parametrize("target", ["0.23.0", *LATER, "0.23.6"])
+@pytest.mark.parametrize(
+    "config,asked",
+    [
+        (b"_left_core_installed: [homeassistant, yuanbao]\n", False),
+        (SETTLED + b"plugins: {disabled: [platforms/yuanbao]}\n", False),
+        (SETTLED + b"plugins: {disabled: [yuanbao-platform]}\n", False),
+        (SETTLED, True),
+    ],
+    ids=["yuanbao-installed", "disabled-key", "disabled-manifest", "asked"],
+)
+def test_later_row_that_never_reaches_the_merge(tmp_path, target, config, asked):
+    # Never a blanket rejection: no Yuanbao row before 0.23.1, a Yuanbao row marked installed is skipped,
+    # a `plugins.disabled` entry ends its use test before the merge, and from 0.23.6 the loader falls
+    # back to gateway.json instead of raising. Only the asked row at 0.23.1..0.23.5 stops (even unused:
+    # the release asks its use, and the merge raises before any answer).
+    config += b"platforms:\n  discord: {extra: broken}\n"
+    root = tmp_path / "home"
+    root.mkdir()
+    (root / "config.yaml").write_bytes(config)
+    owed = run_owed(root, target)
+    stops = asked and target in LATER
+    assert [message.split(":")[1].strip() for _, _, message in owed] == (["yuanbao"] if stops else [])
+    assert (root / "config.yaml").read_bytes() == config
+
+
+@pytest.mark.parametrize("target", LATER)
+def test_later_row_merges_its_own_gateway_block(tmp_path, target):
+    # `gateway.<name>` is merged for the asked name (`also=frozenset({name})`): Yuanbao's own block
+    # raises at its row even though Home Assistant's merge would not merge it.
+    root = tmp_path / "home"
+    root.mkdir()
+    config = SETTLED + b"gateway:\n  yuanbao: {enabled: true, extra: 3}\n"
+    (root / "config.yaml").write_bytes(config)
+    owed = run_owed(root, target)
+    assert [message.split(":")[1].strip() for _, _, message in owed] == ["yuanbao"]
+    assert "gateway.yuanbao.extra is not a mapping" in owed[0][2] and "fails" in owed[0][2]
+    assert (root / "config.yaml").read_bytes() == config
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")

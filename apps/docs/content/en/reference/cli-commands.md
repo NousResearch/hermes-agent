@@ -534,6 +534,10 @@ For bot-token platforms (Telegram, Discord, Slack, Signal, SMS, WhatsApp-CloudAP
 | `-f`, `--file <PATH>` | Read the message body from `PATH` (text files only — logs, reports, markdown). Pass `-` to force reading from stdin. To send an image or other binary file, use `MEDIA:<path>` (see below). |
 | `-s`, `--subject <LINE>` | Prepend a subject/header line before the message body. |
 | `--mention <PHONE_OR_JID>` | WhatsApp only: add a native participant mention. Repeat for several people; bare phone numbers are normalized to JIDs. Put each matching `@<number>` near the start of the message text, e.g. `hermes send --to whatsapp:GROUP@g.us --mention 15551234567 "@15551234567 hello"`. |
+| `--silent`, `--notify` | Telegram only: deliver without a notification sound, or with one. Without either flag, the platform's notification mode decides. |
+| `--reply-to <MESSAGE_ID>` | Telegram only: reply to that message in the same chat. The message is still delivered if the original was deleted. |
+| `--edit <MESSAGE_ID>` | Telegram only: replace the text of a message this bot sent. An edit makes no sound, and it takes one message of text at most. |
+| `--no-preview`, `--preview` | Telegram only: hide or allow the link preview for this message, whatever the configuration says. |
 | `-l`, `--list [platform]` | List configured targets across all platforms (or only the given platform). |
 | `-q`, `--quiet` | Suppress stdout on success — useful in scripts (rely on exit code only). |
 | `--json` | Emit raw JSON result instead of human-readable output. |

@@ -45,14 +45,15 @@ def test_closing_suspended_turn_sends_no_error_notice():
     adapter._message_handler = _handler
     source = SessionSource(platform=Platform.TELEGRAM, chat_id="42", chat_type="dm")
     event = MessageEvent(text="hi", message_type=MessageType.TEXT, source=source)
-    loop = asyncio.new_event_loop()
-    try:
-        coro = adapter._process_message_in_task(event, build_session_key(source))
-        task = loop.create_task(coro)
-        loop.run_until_complete(asyncio.wait_for(entered.wait(), timeout=5))
-        assert not task.done()
+    coro = adapter._process_message_in_task(event, build_session_key(source))
+
+    async def suspend_turn():
+        # Drive to the handler without leaving a pending Task owning the closed coroutine.
+        coro.send(None)
+        assert entered.is_set()
+
+    with asyncio.Runner() as runner:
+        runner.run(suspend_turn())
         with contextlib.suppress(RuntimeError):  # the finally's awaits need a running loop
             coro.close()
-    finally:
-        loop.close()
     assert notices == []

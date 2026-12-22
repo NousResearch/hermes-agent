@@ -4336,8 +4336,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             await self._run_processing_hook(
                 "on_processing_complete", event,
                 ProcessingOutcome.SUCCESS if processing_ok else ProcessingOutcome.FAILURE)
-            # Force-flush an unfired debounce timer so this task hands off to a fresh drain task.
-            # Clear the Event BEFORE the stop-typing await so concurrent inbound sees a live guard.
+            # Flush before handoff; clear the guard before awaiting stop-typing.
             await self._flush_text_debounce_now(session_key)
             if session_key in self._pending_messages:
                 pending_event = self._pending_messages[session_key]
@@ -4352,14 +4351,10 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
                 return  # Drain task owns the session now.
         except asyncio.CancelledError:
             expected = asyncio.current_task() in self._expected_cancelled_tasks
-            await self._run_processing_hook(
-                "on_processing_complete", event,
-                ProcessingOutcome.CANCELLED if expected else ProcessingOutcome.FAILURE)
+            outcome = ProcessingOutcome.CANCELLED if expected else ProcessingOutcome.FAILURE
+            await self._run_processing_hook("on_processing_complete", event, outcome)
             raise
-        except GeneratorExit:
-            # The coroutine is being closed (GC of an abandoned turn), not failing: finalizers run on
-            # whatever thread allocated, maybe under registry locks, so the error notice (which can
-            # resolve deferred platform loaders) would deadlock there.
+        except GeneratorExit:  # GC may hold registry locks; a failure notice can re-enter plugin loading.
             raise
         except BaseException as e:
             await self._run_processing_hook("on_processing_complete", event, ProcessingOutcome.FAILURE)

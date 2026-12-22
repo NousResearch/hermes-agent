@@ -1018,6 +1018,16 @@ compression:
 #                                 # budget) — raising "timeout" alone does not widen this
 #                                 # window. Each substantive event re-arms it; a slow but
 #                                 # progressing reasoning/summary stream is not affected.
+#     # Opt-in: ride the session's own route for this task when the session's
+#     # main route matches. Lists: main_models / main_providers / main_base_urls
+#     # (a bare string is a one-item list; exact match after case folding; base
+#     # URLs ignore a trailing slash). Unmatched → the pin above stands. Works
+#     # on every auxiliary task block, not just compression. The pin's api_key
+#     # is never carried onto a different endpoint (cross-vendor leak guard).
+#     # inherit_main_route_when:
+#       main_models:
+#         - "qwen38-relay-8000"
+#         - "qwen38-relay-8001"
 #
 #   # Post-turn memory/skill self-improvement review fork. Runs after a turn
 #   # when the nudge intervals fire; writes skills/memories in a daemon thread.

@@ -1541,6 +1541,11 @@ agent:
   api_max_retries: 3           # Retries per provider before fallback engages (default: 3)
   auto_recovery_cycles: 5      # Wait-and-retry cycles after retries + fallback are spent on an outage (0 = off)
   offline_wait_minutes: 360    # No network to the provider: wait this long for it to return, then continue (0 = off)
+
+  empty_response_guard:
+    enabled: true              # false = fixed max_retries, no cost/deterministic short-circuit
+    cost_threshold_usd: 0.25   # at/above this, empty-retry budget drops to min(max_retries, 1)
+    max_retries: 3             # empty completions only; 0 disables; does not retry API errors
 ```
 
 `agent.max_turns` is **unlimited by default** — the turn cap caused more problems than it solved (silent mid-task truncation), so out of the box Hermes runs a conversation turn to completion. To impose a cap, set a positive integer. To be explicit about "no limit", any of these case-insensitive spellings work: `"none"`, `"null"`, `"unlimited"`, `"infinite"`, `"infinity"`, `"inf"`, `0`, `-1` (they resolve to a `sys.maxsize` sentinel so the loop never exits on a turn count).
@@ -1552,6 +1557,8 @@ Subagents follow the same rule: `delegation.max_iterations` is **unlimited by de
 `agent.api_max_retries` controls how many times Hermes retries a provider API call on transient errors (rate limits, connection drops, 5xx) **before** fallback-provider switching engages. The default is `3` — four attempts total. If you have [fallback providers](./features/fallback-providers.md) configured and want to fail over faster, drop this to `0` so the first transient error on your primary immediately hands off to the fallback instead of churning retries against the flaky endpoint.
 
 `agent.codex_request_compression` (default `true`) zstd-compresses request bodies sent to the official ChatGPT Codex `/responses` endpoint on Python 3.14 or later, as the official Codex client does. That endpoint rejects some valid zstd bodies with a bare HTTP 400 `{"detail":"Bad Request"}`; when it does, Hermes resends that request once as plain JSON, so the turn continues. Set it to `false` to always send plain JSON. Custom endpoint URLs and other providers always send plain JSON. Restart Hermes, including a running gateway, after changing this setting: existing clients keep the encoding they were built with.
+
+`agent.empty_response_guard.max_retries` is a separate ceiling for a completely empty model body (no content and no reasoning). The default is `3`. Set `0` to skip empty-response retries and fall through immediately. Values below `0` clamp to `0`; a non-integer falls back to `3`. It never retries HTTP failures, auth errors, or other real API errors — those stay on `agent.api_max_retries`. When `enabled` is true and one empty attempt's estimated input cost is at least `agent.empty_response_guard.cost_threshold_usd` (default `0.25`), that streak's budget drops to `min(max_retries, 1)`. The legacy top-level key `agent.empty_response_max_retries` is still read when the nested `max_retries` key is absent.
 
 A rate limit that names its reset (`Retry-After` or a `retry_after` body field) is waited out, capped at 600 s per retry. The live status line shows the wait and, when the provider names it, when the limit resets. One exception: on the free Nous tier (no sign-in), a session someone is watching (the Desktop app, the TUI, the `hermes` terminal chat, an ACP editor) does not sit through a cooldown longer than 60 s, because the free tier's pause covers the whole service and a retry before the reset only meets the same refusal. The turn ends at once and says when the limit lifts; a configured fallback runs first. Unattended runs (`hermes chat -q`, cron, messaging platforms, delegated subagents) keep waiting.
 

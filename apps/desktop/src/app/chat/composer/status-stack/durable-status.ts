@@ -18,7 +18,7 @@ import {
 } from '@/store/session'
 import { $sessionControlBySession } from '@/store/session-control'
 import { isSessionOwnerRoute, sessionOwnerMatchesRoute } from '@/store/session-request-router'
-import { $resumeVisit } from '@/store/session-resume-visit'
+import { $resumeVisit, activePopoutVisit, popoutSuccessorAnchor } from '@/store/session-resume-visit'
 import { $runtimeSessionOwnersVersion, runtimeSessionOwner } from '@/store/session-runtime-owners'
 import { $sessionStates } from '@/store/session-states'
 import { sameSessionOwner } from '@/store/session-tile-identity'
@@ -55,6 +55,9 @@ export function durableStatusTarget(
 interface StatusBinding {
   actionSessionId: null | string
   displaySessionId: null | string
+  /** `JSON.stringify([connectionId, profile])` of the routed owner, or '' when the route names none. */
+  ownerRouteKey: string
+  goalStoredId: null | string
   durableId: null | string
   previewTodos: boolean
   storedBound: boolean
@@ -92,32 +95,6 @@ function hasActiveGoal(id: string) {
   return Boolean(goal && goal.status !== 'done')
 }
 
-function activePopoutVisit(routedId: string, search: string, runtimeId: null | string) {
-  const pin = secondaryWindowOwnerRoute()
-  const route = sessionRouteOwner(search)
-  if (!pin || !route || route.connectionId !== pin.connectionId) {
-    return null
-  }
-
-  const pending = $sessionResumeRequest.get()
-  const visit = $resumeVisit.get()
-  const aliases = lineageAliases(routedId, $sessions.get())
-  const request = pending && aliases.includes(pending.sessionId) ? pending : visit.request
-  const sameRuntime = Boolean(request && request === visit.request && visit.runtimeId === runtimeId)
-  const inLineage = Boolean(request && aliases.includes(request.sessionId))
-
-  if (
-    request &&
-    request.sequence > visit.expiredSequence &&
-    (sameRuntime || inLineage) &&
-    sessionOwnerMatchesRoute(request.ownerRoute, route)
-  ) {
-    return { inLineage, route, sameRuntime }
-  }
-
-  return null
-}
-
 function statusRouteOwner(routedId: string, search: string, boundId: null | string) {
   const pin = secondaryWindowOwnerRoute()
   const route = sessionRouteOwner(search)
@@ -125,7 +102,7 @@ function statusRouteOwner(routedId: string, search: string, boundId: null | stri
     return pin ?? route ?? relayedWindowOwnerRoute()
   }
 
-  return activePopoutVisit(routedId, search, boundId)?.route ?? pin
+  return activePopoutVisit(routedId, route, { runtimeId: boundId }) ? route : pin
 }
 
 /** Keep the binding scan off the streaming path. An owner's profile can
@@ -192,7 +169,7 @@ export function useStatusBinding(sessionId: null | string): StatusBinding {
       return false
     }
 
-    const active = activePopoutVisit(routedId, search, sessionId)
+    const active = activePopoutVisit(routedId, sessionRouteOwner(search), { runtimeId: sessionId })
 
     return Boolean(active?.sameRuntime && active.inLineage)
   })
@@ -205,10 +182,36 @@ export function useStatusBinding(sessionId: null | string): StatusBinding {
     Boolean(!bound && id && hasActiveGoal(id))
   )
   const displaySessionId = previewTodos || previewGoal ? id : actionSessionId
+  // The owner this pane's chat is routed to (a pop-out visit's explicit profile wins over the
+  // window pin); goal dialogs key and route on it. Kept as a string so the selector stays stable.
+  const ownerRouteKey = useStoresSelector([$sessions, $sessionResumeRequest, $resumeVisit], () => {
+    const owner = routedId ? statusRouteOwner(routedId, search, bound ? sessionId : null) : null
+
+    return owner ? JSON.stringify([owner.connectionId, owner.profile]) : ''
+  })
+
+  // Anchor only the editor, not the runtime used for actions. The selection
+  // can already name the successor while the URL still names the original.
+  const goalStoredId = useStoresSelector(
+    [$resumeVisit, $sessions, $sessionResumeRequest, $sessionStates, $runtimeSessionOwnersVersion],
+    () => {
+      const request = $resumeVisit.get().request
+      if (!request || !storedSessionId || !routedId || storedSessionId === request.sessionId) {
+        return storedSessionId
+      }
+      const owner = statusRouteOwner(routedId, search, bound ? sessionId : null)
+      const anchor = popoutSuccessorAnchor(storedSessionId, sessionId, owner)
+      // During rotation the URL can still name any verified part of this visit.
+      const onVisit = routedId === storedSessionId || activePopoutVisit(routedId, owner)?.inLineage
+      return anchor && onVisit ? anchor : storedSessionId
+    }
+  )
 
   return {
     actionSessionId,
+    goalStoredId,
     displaySessionId,
+    ownerRouteKey,
     durableId,
     previewTodos,
     storedBound: sameStoredConversation,

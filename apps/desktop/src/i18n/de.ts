@@ -2000,6 +2000,7 @@ export const deOverrides = {
       connectedTo: (baseUrl, version) => `Verbunden mit ${baseUrl}${version ? ` · Hermes ${version}` : ''}`,
       reachableTitle: 'Remote-Gateway erreichbar',
       signedOutTitle: 'Abgemeldet',
+      signOutUnconfirmed: 'Lokal abgemeldet. Die Abmeldung auf dem entfernten Rechner wurde nicht bestätigt.',
       signedOutMessage: 'Die Remote-Gateway-Session wurde geleert.',
       failedLoad: 'Gateway-Einstellungen konnten nicht geladen werden',
       signInFailed: 'Anmeldung fehlgeschlagen',
@@ -4444,6 +4445,7 @@ export const deOverrides = {
       noCriteria: 'Keine Kriterien',
       goalDetailsTitle: 'Ziel-Details',
       objectiveLabel: 'Zielvorgabe',
+      goalChangedReopen: 'Dieses Ziel hat sich geändert, seit du das geöffnet hast. Brich ab und öffne es erneut, um das aktuelle Ziel zu bearbeiten.',
       contractOutcome: 'Ergebnis',
       contractVerification: 'Verifikation',
       contractConstraints: 'Einschränkungen',
@@ -6008,6 +6010,7 @@ export const deOverrides = {
       'Dieser Chat ist als schreibgeschütztes Transkript geöffnet — Senden ist deaktiviert.',
     machineUnreachable: machine => (machine ? `${machine} ist nicht erreichbar` : 'Rechner nicht erreichbar'),
     chatUpdatesPaused: 'Aktualisierungen und Versand pausiert',
+    chatReconnecting: 'Chat wird neu verbunden…',
     sessionReconnectFailed: 'Diese Session konnte nicht neu verbunden werden',
     resumeStrandedTitle: 'Diese Session konnte nicht geladen werden',
     resumeStrandedBody:

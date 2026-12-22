@@ -2005,6 +2005,7 @@ export const frOverrides = {
       connectedTo: (baseUrl, version) => `Connecté à ${baseUrl}${version ? ` · Hermes ${version}` : ''}`,
       reachableTitle: 'Gateway distant accessible',
       signedOutTitle: 'Déconnecté',
+      signOutUnconfirmed: 'Déconnexion locale effectuée. La déconnexion à distance n’a pas été confirmée.',
       signedOutMessage: 'Session du gateway distant effacée.',
       failedLoad: 'Échec du chargement des paramètres du gateway',
       signInFailed: 'Échec de la connexion',
@@ -4452,6 +4453,7 @@ export const frOverrides = {
       noCriteria: 'Aucun critère',
       goalDetailsTitle: "Détails de l'objectif",
       objectiveLabel: 'Objectif',
+      goalChangedReopen: 'Cet objectif a changé depuis que vous avez ouvert cette fenêtre. Annulez et rouvrez-la pour modifier l’objectif actuel.',
       contractOutcome: 'Résultat attendu',
       contractVerification: 'Vérification',
       contractConstraints: 'Contraintes',
@@ -6015,6 +6017,7 @@ export const frOverrides = {
       "Cette conversation est ouverte comme transcription en lecture seule — l'envoi est désactivé.",
     machineUnreachable: machine => (machine ? `${machine} est injoignable` : 'Machine injoignable'),
     chatUpdatesPaused: 'Actualisation et envoi en pause',
+    chatReconnecting: 'Reconnexion de cette conversation…',
     sessionReconnectFailed: 'Impossible de reconnecter cette session',
     resumeStrandedTitle: 'Impossible de charger cette session',
     resumeStrandedBody:

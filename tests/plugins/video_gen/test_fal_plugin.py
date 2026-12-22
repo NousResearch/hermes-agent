@@ -470,10 +470,10 @@ class TestPayloadBuilder:
             "seedance-2.0",
             "seedance-2.0-mini",
             "seedance-2.5",
-            "minimax-h3",
             "flux-3",
             "grok-imagine-1.5",
             "gemini-omni-flash",
+            "kling-v3-4k",
         ],
     )
     def test_seed_dropped_for_families_without_seed_support(self, family_id):
@@ -496,10 +496,10 @@ class TestPayloadBuilder:
 
 
     def test_audio_only_sent_for_families_that_declare_it(self):
-        """minimax-h3 and the i2v-only families have no generate_audio field."""
+        """minimax-h3 and gemini-omni-flash declare no audio toggle or negative_prompt."""
         from plugins.video_gen.fal import FAL_FAMILIES, _build_payload
 
-        for family_id in ("minimax-h3", "grok-imagine-1.5", "gemini-omni-flash"):
+        for family_id in ("minimax-h3", "gemini-omni-flash"):
             p = _build_payload(
                 FAL_FAMILIES[family_id],
                 prompt="x", image_url="https://i.png", duration=None,
@@ -518,7 +518,7 @@ class TestPayloadBuilder:
             ("gemini-omni-flash", 7),
             ("seedance-2.5", "7"),      # FAL enum is strings: "auto","4",...
             ("seedance-2.0-mini", "7"),
-            ("pixverse-v6", "7"),       # unchanged legacy string form
+            ("pixverse-v6", 7),         # v6 schema: integer 1-15
             ("veo3.1", "6s"),           # unchanged suffix form (7 snaps to 6)
         ],
     )
@@ -547,7 +547,9 @@ class TestPayloadBuilder:
             "prompt": "x", "image_url": img, "seed": 3, "resolution": "720p", "duration": "5", "negative_prompt": "blurry"}
         assert build("kling-v2.6-pro", img) == {
             "prompt": "x", "start_image_url": img, "duration": "5", "generate_audio": True, "negative_prompt": "blurry"}
-        assert build("hailuo-02", img) == {"prompt": "x", "image_url": img, "duration": "6"}
+        assert build("hailuo-02", img) == {"prompt": "x", "image_url": img, "resolution": "768P", "duration": "6"}
+        assert build("hailuo-02", img, resolution="480p")["resolution"] == "512P"
+        assert build("hailuo-02") == {"prompt": "x", "duration": "6"}  # t2v declares no resolution
         assert build("hailuo-2.3-pro") == {"prompt": "x"}
         assert build("ltx-2.3-fast", duration=20, resolution="4k")["duration"] == 10
         assert _normalize_family_key("fal-ai/kling-video/v3/turbo/pro/image-to-video") == "kling-v3-turbo-pro"
@@ -562,12 +564,12 @@ class TestPayloadBuilder:
             assert "max_duration" not in caps and "min_duration" not in caps, fid
 
     def test_advertised_modalities_match_family_endpoints(self):
-        from plugins.video_gen.fal import FAL_FAMILIES, FALVideoGenProvider
+        from plugins.video_gen.fal import FAL_FAMILIES, FALVideoGenProvider, video_ops
 
         for row in FALVideoGenProvider().list_models():
             meta = FAL_FAMILIES[row["id"]]
             endpoints = {m for m in ("text", "image") if meta[f"{m}_endpoint"]}
-            media = {k for k in ("video", "audio") if meta.get(f"{k}_input")}
+            media = {k for k in ("video", "audio") if meta.get(f"{k}_input")} | ({"video"} if row["id"] in video_ops.VIDEO_OPS else set())
             if (meta.get("audio_input") or {}).get("requires_image"):
                 endpoints.add("image")  # the avatar's face rides as image_url
             assert set(row["modalities"]) == endpoints | media, row["id"]
@@ -807,9 +809,12 @@ def test_end_frame_rides_image_to_video_only_on_families_that_take_it():
     for fid in takers:
         meta = FAL_FAMILIES[fid]
         i2v = _build_payload(meta, image_url="https://s.png", end_image_url="https://e.png", **_KW)
-        assert i2v["end_image_url"] == "https://e.png", fid
+        key = meta.get("end_image_key") or "end_image_url"
+        assert i2v[key] == "https://e.png", fid
+        managed = _build_payload(meta, image_url="https://s.png", end_image_url="https://e.png", managed=True, **_KW)
+        assert managed["end_image_url"] == "https://e.png", fid  # the gateway's public spelling; it renames per endpoint
         if meta["text_endpoint"]:
-            assert "end_image_url" not in _build_payload(meta, image_url=None, end_image_url="https://e.png", **_KW), fid
+            assert key not in _build_payload(meta, image_url=None, end_image_url="https://e.png", **_KW), fid
 
 
 def test_end_frame_on_a_family_without_one_is_refused_before_submitting(monkeypatch):
@@ -1038,6 +1043,7 @@ class TestMediaInputs:
                 out.append(v if v.startswith("https://") else f"https://v3.fal.media/up/{k}")
             return out
         monkeypatch.setattr(fal_plugin.media_ops, "prepare_media_batch", batch)
+        monkeypatch.setattr(fal_plugin.video_ops, "prepare_media_batch", batch)  # clip operations share the upload seam
         monkeypatch.setattr(fal_plugin, "_fal_video_available", lambda: True)
         monkeypatch.setattr(fal_plugin, "_load_fal_client", lambda: object())
         monkeypatch.setattr(fal_plugin, "_submit_fal_video_request",
@@ -1101,7 +1107,8 @@ class TestMediaInputs:
         ("infinitalk", {"audio_url": "/v.mp3", "image_url": "/f.png", "duration": "abc"}),
         ("infinitalk", {"audio_url": "/v.mp3"}),
         ("infinitalk", {"image_url": "https://e/f.png"}),
-        ("minimax-h3-max", {"video_url": "https://e/c.mp4"}),  # the issue repro: never downgraded to text-to-video
+        ("kling-v4.5-preview", {"video_url": "https://e/c.mp4"}),  # a family with no clip operation: never downgraded to text-to-video
+        ("happy-wan", {"video_url": "https://e/c.mp4"}),  # two operations and none chosen: refused, never guessed
         ("pixverse-v6", {"audio_url": "https://e/a.mp3", "image_url": "https://e/i.png"}),
     ])
     def test_invalid_media_calls_are_refused_before_any_upload_or_submit(self, submitted, monkeypatch, model, kwargs):
@@ -1161,3 +1168,49 @@ class TestMediaInputs:
         result = fal_plugin.FALVideoGenProvider().generate("x", model="infinitalk", **kwargs)
         assert result["success"] is False and result["error_type"] == error_type
         assert calls == [] and uploads == []
+
+
+_VENDOR_SCHEMA_ROWS = {
+    # (family, modality): keys the live fal OpenAPI declares (2026-12-20 audit) for the core controls.
+    ("pixverse-v6", "text"): {"prompt", "aspect_ratio", "resolution", "duration", "generate_audio_switch", "negative_prompt", "seed"},
+    ("pixverse-v6", "image"): {"prompt", "image_url", "resolution", "duration", "generate_audio_switch", "negative_prompt", "seed"},
+    ("kling-v3-4k", "text"): {"prompt", "aspect_ratio", "duration", "generate_audio", "negative_prompt"},
+    ("kling-v3-4k", "image"): {"prompt", "start_image_url", "duration", "generate_audio", "negative_prompt", "end_image_url"},
+    ("kling-v2.5-turbo-pro", "image"): {"prompt", "image_url", "duration", "negative_prompt", "tail_image_url"},
+    ("grok-imagine-1.5", "text"): {"prompt", "aspect_ratio", "resolution", "duration", "generate_audio"},
+    ("grok-imagine-1.5", "image"): {"prompt", "image_url", "resolution", "duration", "generate_audio", "end_image_url"},
+    ("minimax-h3", "text"): {"prompt", "aspect_ratio", "resolution", "duration", "seed"},
+    ("minimax-h3", "image"): {"prompt", "image_url", "resolution", "duration", "seed", "end_image_url"},
+    ("hailuo-02", "text"): {"prompt", "duration"},
+    ("hailuo-02", "image"): {"prompt", "image_url", "resolution", "duration", "end_image_url"},
+}
+
+
+@pytest.mark.parametrize("family_id,modality", sorted(_VENDOR_SCHEMA_ROWS))
+def test_catalog_corrections_send_exactly_the_vendor_keys(family_id, modality):
+    """Direct-FAL payload with every control set carries every declared core key and nothing else."""
+    from plugins.video_gen.fal import FAL_FAMILIES, _build_payload
+
+    meta = FAL_FAMILIES[family_id]
+    image = modality == "image"
+    payload = _build_payload(meta, prompt="x", image_url="https://s.png" if image else None, duration=6, aspect_ratio="16:9",
+                             resolution="720p", negative_prompt="blurry", audio=True, seed=3,
+                             end_image_url="https://e.png" if image and meta["end_image"] else None)
+    assert set(payload) == _VENDOR_SCHEMA_ROWS[(family_id, modality)]
+
+
+def test_catalog_correction_wire_values_match_vendor_enums():
+    from plugins.video_gen.fal import FAL_FAMILIES, _build_payload
+
+    def build(fid, **kw):
+        base = dict(prompt="x", image_url=None, duration=7, aspect_ratio="16:9", resolution="720p", negative_prompt=None, audio=False, seed=None)
+        return _build_payload(FAL_FAMILIES[fid], **{**base, **kw})
+
+    assert build("pixverse-v6", aspect_ratio="21:9")["aspect_ratio"] == "21:9"
+    assert build("pixverse-v6")["generate_audio_switch"] is False
+    assert build("pixverse-v6", managed=True)["generate_audio"] is False  # Portal renames to generate_audio_switch
+    assert build("grok-imagine-1.5", aspect_ratio="5:2")["aspect_ratio"] == "5:2"
+    assert build("grok-imagine-1.5")["generate_audio"] is False
+    assert build("minimax-h3", resolution="480p")["resolution"] == "480P"
+    assert build("minimax-h3-max", resolution="1080p")["resolution"] == "1080P"
+    assert build("happy-wan-prime", resolution="4k")["resolution"] == "4k"

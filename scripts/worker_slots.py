@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Machine-wide pool of test-worker slots shared by every checkout and worktree.
 
-Each test runner (vitest, via scripts/vitest-worker-slots.mjs) sizes its worker pool to the whole
-machine. One run at a time is what CI does and what that sizing is for; several sessions running
+Each test runner (vitest, via scripts/vitest-worker-slots.mjs, and the Python runner
+scripts/run_tests_parallel.py) sizes its worker pool to the whole machine. One run at a time is what CI does and what that sizing is for; several sessions running
 tests at once multiply it, and on a workstation that exhausts RAM, pushes into swap and can stall
 the NVMe controller. The pool caps the total: one slot per hardware thread, one worker per slot,
 held for the whole run.
@@ -19,6 +19,10 @@ else running it takes ``--max`` slots, the runner's usual size; when other runs 
 what is free up to half the pool, at least one, and waits only while every slot is taken. A run
 keeps what it took until it ends: a runner sizes its workers once, at start.
 
+The Python runner imports this module instead and calls ``acquire`` for one slot around each
+pytest process it starts (``stdin_fd=None``, ``report=False``), so concurrent runs share the pool
+file by file rather than each keeping a fixed share.
+
 Stdlib only and runnable on the system python3: callers must not need a provisioned environment.
 POSIX only (fcntl, pwd: the `windows-footgun: ok` marks); callers skip the pool on Windows.
 """
@@ -26,6 +30,7 @@ POSIX only (fcntl, pwd: the `windows-footgun: ok` marks); callers skip the pool 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import errno
 import fcntl  # windows-footgun: ok
 import os
@@ -35,10 +40,15 @@ import signal
 import socket
 import stat
 import sys
+import threading
 import time
 from pathlib import Path
 
 POLL_SECONDS = 0.25
+# An in-process caller (the Python runner) waits for one slot per test process it starts, so a
+# slot freed while it waits must not sit idle a quarter second: the run holding the turn lock
+# polls at this rate. Only that one waiter on the machine polls this fast.
+TURN_POLL_SECONDS = 0.02
 REPORT_SECONDS = 30.0
 # Another run's scan holds acquire.lock for milliseconds; a run that cannot take it
 # for this long is queued behind a run waiting on a full pool.
@@ -46,7 +56,7 @@ CONTENDED_GRACE_SECONDS = 1.0
 
 
 class CallerGone(Exception):
-    """The caller closed our stdin (it exited) before we got any slots."""
+    """The caller closed our stdin (it exited) or set its stop event before we got any slots."""
 
 
 def pool_size() -> int:
@@ -99,6 +109,18 @@ def open_pool(pool_dir: Path) -> Path:
     return pool_dir
 
 
+def check_pool(pool_dir: Path, size: int) -> None:
+    """Raise OSError unless every file of the pool can be created, opened and locked here.
+
+    An existing directory can still refuse new files (read-only, wrong mount); finding that out
+    before the first test beats failing each one. Locks taken by the probe are dropped at once.
+    """
+    for name in ["acquire.lock", *(f"slot-{index}" for index in range(size))]:
+        fd = _try_lock(pool_dir / name)
+        if fd is not None:
+            os.close(fd)
+
+
 def _try_lock(path: Path) -> int | None:
     fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     try:
@@ -122,25 +144,39 @@ def _scan(pool_dir: Path, size: int, ceiling: int, owner: str) -> list[int]:
     """Take this run's share of the free slots now; empty when every slot is held."""
     held: list[int] = []
     busy = 0
-    for index in range(size):
-        fd = _try_lock(pool_dir / f"slot-{index}")
-        if fd is None:
-            busy += 1
-        else:
-            held.append(fd)
-    if not held:
-        return held
-    keep = _target(len(held), busy, size, ceiling)
-    for fd in held[keep:]:
-        os.close(fd)
-    for fd in held[:keep]:
-        os.ftruncate(fd, 0)
-        os.pwrite(fd, owner.encode(), 0)
-    return held[:keep]
+    try:  # never keep a slot this scan locked when any step of it fails
+        for index in range(size):
+            fd = _try_lock(pool_dir / f"slot-{index}")
+            if fd is None:
+                busy += 1
+            else:
+                held.append(fd)
+        if not held:
+            return held
+        keep = _target(len(held), busy, size, ceiling)
+        while len(held) > keep:  # pop first: a failed close is never retried
+            os.close(held.pop())
+        for fd in held:
+            os.ftruncate(fd, 0)
+            os.pwrite(fd, owner.encode("utf-8", errors="replace"), 0)  # a label: never fail on it
+    except BaseException:
+        for fd in held:
+            with contextlib.suppress(OSError):
+                os.close(fd)
+        raise
+    return held
 
 
-def _pause(stdin_fd: int) -> None:
-    """Sleep one poll interval; raise CallerGone when the caller's end of stdin closed."""
+def _pause(stdin_fd: int | None, has_turn: bool, stop: threading.Event | None) -> None:
+    """Sleep one poll interval; raise CallerGone when the caller's end of stdin closed or it
+    asked to stop."""
+    if stdin_fd is None:  # an in-process caller: its own exit drops the locks
+        interval = TURN_POLL_SECONDS if has_turn else POLL_SECONDS
+        if stop is None:
+            time.sleep(interval)
+        elif stop.wait(interval):
+            raise CallerGone
+        return
     readable, _, _ = select.select([stdin_fd], [], [], POLL_SECONDS)
     if readable and not os.read(stdin_fd, 4096):
         raise CallerGone
@@ -158,14 +194,28 @@ def _report_waiting(pool_dir: Path, size: int, hint: str) -> None:
 
 
 def acquire(
-    pool_dir: Path, size: int, ceiling: int, owner: str, hint: str, stdin_fd: int
+    pool_dir: Path,
+    size: int,
+    ceiling: int,
+    owner: str,
+    hint: str,
+    stdin_fd: int | None,
+    report: bool = True,
+    stop: threading.Event | None = None,
 ) -> list[int]:
-    """Lock this run's share of the pool, waiting while every slot is held. Returns the fds."""
+    """Lock this run's share of the pool, waiting while every slot is held. Returns the fds.
+
+    The fds are not inheritable, so a child process never keeps a slot its parent took.
+    ``report=False`` waits silently (a caller acquiring per process reports on its own).
+    ``stop`` (in-process callers) ends the wait at once with CallerGone, turn lock released.
+    """
     turn = None
     reported = None
     started = time.monotonic()
     try:
         while True:
+            if stop is not None and stop.is_set():
+                raise CallerGone
             if turn is None:
                 turn = _try_lock(pool_dir / "acquire.lock")
             if turn is not None:
@@ -175,21 +225,30 @@ def acquire(
             now = time.monotonic()
             # Without the turn lock this run has not seen the pool yet.
             quiet = turn is None and now - started < CONTENDED_GRACE_SECONDS
-            if not quiet and (reported is None or now - reported >= REPORT_SECONDS):
+            if report and not quiet and (reported is None or now - reported >= REPORT_SECONDS):
                 reported = now
                 _report_waiting(pool_dir, size, hint)
-            _pause(stdin_fd)
+            _pause(stdin_fd, turn is not None, stop)
     finally:
         if turn is not None:
             os.close(turn)
 
 
 def describe_holders(pool_dir: Path, size: int) -> str:
-    """One line per run holding slots, from the owner line each holder writes into its slots."""
+    """One line per run holding slots, from the owner line each holder writes into its slots.
+
+    A slot file keeps its last owner's line after release, so only slots this process cannot
+    lock right now count: a finished or killed run is never listed.
+    """
     counts: dict[str, int] = {}
     for index in range(size):
+        path = pool_dir / f"slot-{index}"
         try:
-            owner = (pool_dir / f"slot-{index}").read_text(encoding="utf-8-sig").strip()
+            fd = _try_lock(path)
+            if fd is not None:
+                os.close(fd)
+                continue
+            owner = path.read_text(encoding="utf-8-sig").strip()
         except OSError:
             continue
         if owner:

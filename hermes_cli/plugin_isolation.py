@@ -73,6 +73,7 @@ HOST_REMOTE_FACADES: frozenset[str] = frozenset({
 # Object-taking ctx methods and the ABC the parent checks. The host sends the object's method table
 # and the parent builds a subclass of that ABC whose methods run in the host.
 HOST_OBJECT_BASES: dict[str, str] = {
+    "register_skill_catalog": "hermes_cli.skill_catalog:SkillCatalogProvider",
     "register_image_gen_provider": "agent.image_gen_provider:ImageGenProvider",
     "register_video_gen_provider": "agent.video_gen_provider:VideoGenProvider",
     "register_web_search_provider": "agent.web_search_provider:WebSearchProvider",
@@ -91,6 +92,10 @@ HOST_OBJECT_BASES: dict[str, str] = {
 # callback receives placeholders for those fields, so a plugin that uses them needs in-process.
 HOST_DEGRADED_HOOKS: dict[str, str] = {
     "pre_gateway_dispatch": "receives the live gateway runner and session store",
+}
+
+HOST_UNSUPPORTED_HOOKS: dict[str, str] = {
+    "llm_http_response": "header access and active model context stay in the Hermes process",
 }
 
 

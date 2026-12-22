@@ -2,6 +2,7 @@ export interface ConnectorCardTranslations {
   title: string
   connect: string
   skip: string
+  skipRemaining: string
   cancel: string
   retry: string
   grant: string

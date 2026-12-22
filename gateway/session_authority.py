@@ -23,7 +23,7 @@ from gateway.session_contract import (
     SessionRef, Submission, SubscriptionSnapshot)
 from gateway.run_inbound_reaped import evict_reaped_agent_off_loop
 from gateway.session_events import READ_THEN_LOCK_READS, Overtaken, SessionEvents
-from gateway import session_queue_hold
+from gateway import session_input_cancel, session_queue_hold
 from gateway.session_live_listing import masked_pending, shown_before_read
 from gateway.session_pending_controls import PendingControls
 from gateway.reply_delivery import reconcile_local_replies
@@ -76,6 +76,7 @@ class LiveSession:
     task: asyncio.Task | None = None
     subscribers: dict = field(default_factory=dict)
     event_stream: SessionEvents = field(default_factory=SessionEvents)
+    cancelled_requests: collections.OrderedDict = field(default_factory=collections.OrderedDict)
     controls: PendingControls = field(init=False)
     # The messaging ingress tells the platform user about a pause (unknown head, preflight
     # refusal) once, then at most every few minutes (session_ingress.pause_notice), not per
@@ -1063,10 +1064,9 @@ class SessionAuthority:
             self.authorize(actor, request.ref, 'session:submit')
             from gateway.session_ingress_media import capture_lease
             with capture_lease():  # captured bytes are held from capture until commit or refusal
-                return await self._submit(actor, request, queue_only=queue_while_restarting is True,
-                                          _kanban_card=_kanban_card, replaces=replaces, supersedes=supersedes,
-                                          api_target=api_target, hosted=hosted, resumes_hold=resumes_hold,
-                                          _trace=received)
+                return session_input_cancel.cancelled_input_receipt(self, actor, request) or await self._submit(
+                    actor, request, queue_only=queue_while_restarting is True, _kanban_card=_kanban_card, replaces=replaces,
+                    supersedes=supersedes, api_target=api_target, hosted=hosted, resumes_hold=resumes_hold, _trace=received)
 
     async def _submit(self, actor, request, *, queue_only=False, _kanban_card=None, replaces=None, supersedes=None,
                       api_target=None, hosted=None, resumes_hold=False, _trace=None):
@@ -1131,14 +1131,14 @@ class SessionAuthority:
             session_queue_hold.retire(self, request.ref, request.request_id)
             return self._wake_full_fifo(request.ref, exc)
         stops = self.sessions[request.ref.session_id].hold_stops  # a Stop after this enqueue outranks this input
-        return await tracked_write(self, admit, then=admitted, ordered=True,
+        # A refused media capture can run filesystem collection; keep that path off the store pool.
+        hop = None if payload.get('attachments_v1', {}).get('media') else store.aio.call
+        return await tracked_write(self, admit, then=admitted, ordered=True, runner=hop,
                                    after=partial(self._schedule_admitted, request.ref), refused=refused)
 
     def _release_refused_capture(self, request, payload):
-        """A refused submission's captured bytes have no owner unless another admission holds the
-        same bytes. They become durable retirement candidates (collected again by delete/prune if
-        this pass fails), then a holder-aware release runs. Its failure is logged and never replaces
-        the refusal the client must see (e.g. ``admission_conflict``)."""
+        """Retire refused captures without deleting shared bytes or masking the original refusal.
+        Failed collection is retried by delete/prune."""
         media = payload.get('attachments_v1', {}).get('media', [])
         if not media:
             return
@@ -1689,7 +1689,7 @@ class SessionAuthority:
             # it for the drain's retry of this exact refusal (or an explicit cancel) to pay.
             self.cancel_obligations.add(admission_id)
         try:
-            row = await tracked_write(self, partial(store.admissions.cancel, epoch=self.epoch, admission_id=admission_id))
+            row = await tracked_write(self, partial(store.admissions.cancel, epoch=self.epoch, admission_id=admission_id), runner=store.aio.call)
         except AuthorityRefusal:
             self.cancel_obligations.discard(admission_id)
             return False

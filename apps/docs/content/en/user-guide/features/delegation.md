@@ -112,6 +112,21 @@ delegate_task(
 
 The subagent's first message is your context followed by the goal. Its system prompt instructs it to complete the task and provide a structured summary of what it did, what it found, any files modified, and any issues encountered.
 
+### Check receipts: what the subagent actually ran
+
+A subagent's summary is its own account. Alongside it, the result carries a `checks` record that Hermes builds from the subagent's tool results, so the parent does not have to choose between believing "all tests pass" and running the suite again:
+
+- **`runs`** (at most 6): each test, lint, type-check or build command the subagent ran in the foreground, with its `exit_code`, the verdict line from its output (for example `371 passed in 50.43s`), `passed`, `current`, and `cwd` when the command named a directory.
+- **`passed`** is `true` for one command shape only: checks, optionally after `cd` steps, joined by nothing but `&&` (`cd repo && pytest tests/a && ruff check .`, with `2>&1` allowed), exiting 0. Any other shell syntax can put a different command's status in the exit code, so a pipe (`pytest | tail`), `|| true`, `;`, a multi-line script, a comment, a redirect or a trailing `&& echo ok` is reported as unverified (`passed: null`) even when the output looks green. A non-zero exit is a failure in every shape, and a verdict line that reports failures makes the run failed whatever the exit code. A flag that tells the runner to ignore failures or rewrite files (`--exit-zero`, `make -i`, `--if-present`, `--fix`) or an `*OPTS=` environment prefix also makes the run unverified. A command that only mentions a runner or only lists (`pip install pytest`, `pytest --version`, `pytest --collect-only`, `ruff format` without `--check`) is not recorded. Beyond that the runner's own exit code is trusted: `go test -run NoSuchTest` passes.
+- **`current`** is true when the command ran after the subagent's last `patch` or `write_file` that changed a file, and after its last `execute_code` or nested `delegate_task` call (what those wrote is not visible), so it judged the files as returned. When two or more subagents that report together worked in the same workspace, no check among them stays current, because none of them judged the files as all of them left them (this holds even when the others only read: the record cannot prove that); subagents with their own worktree (`delegation.worktree_isolation`) are exempt. A run from before a later edit is reported as stale; only the newest stale run is kept, and only when nothing ran after it.
+- **`files_changed`** (at most 12, with `files_changed_total` beyond that): paths the subagent wrote with `patch` or `write_file`, relative to `root` when they share one.
+
+Background completion notices show the same record as a `Checks it ran` block. The parent is told to rely on a check marked passed and current, and to run a check itself only when it is missing, failed, unverified or stale, or after it changes files.
+
+After `action="continue"`, checks from the earlier run are reported as stale: the parent or another subagent may have changed files in between.
+
+What the record cannot see: background commands and commands still running have no exit code and are left out; a check wrapped in a subshell, `bash -c`, a loop, or a runner Hermes does not recognise is not recorded; edits made through shell commands (`sed -i`, `git stash`) do not mark an earlier run stale; edits by the parent itself, or by subagents that report separately (a different group, a separate call, `delegation.independent_completions`, a continued subagent), are not known to the record, so the note tells the parent to run the check itself after it or another subagent changes files; a check run in a different directory than the files changed is shown with its directory but still counts as current. A tool result that was compacted away before the subagent returned counts against trust: an unreadable edit makes earlier runs stale, and an unreadable check is reported as unverified.
+
 ### Forwarding Images to a Subagent
 
 Text context is not enough when the task is inherently visual — a screenshot the user sent, a design mock, a rendered chart. Each task accepts an optional `images` list (up to 8 entries; local file paths, `http(s)` URLs or `data:image/...` URLs):

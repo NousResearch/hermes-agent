@@ -166,14 +166,19 @@ async def test_resume_by_the_segment_of_a_room_or_cron_chat_opens_the_logical_ow
 async def test_read_paths_by_the_segment_of_a_room_or_cron_chat_read_the_owner(tmp_path, monkeypatch, cold, label):
     from gateway.session_controls import AuthorityConnection
     reset = await _reset(tmp_path, monkeypatch, label)
+    # A turn after the reset, so a read that lands on the pre-reset row (or on nothing) shows.
+    reset.warm.persistence.messages.append_batch(reset.segment, [NewMessage.from_live(
+        {'role': 'user', 'content': 'after-the-reset'})])
     authority = await _cold(reset) if cold else reset.warm
     connection = AuthorityConnection(authority, object(), {
         'provider': 'local', 'user_id': 'owner', 'profile_id': 'fixture', 'instance_id': authority.instance_id,
         'capabilities': ['session:create', 'session:read', 'session:control']})
     for method in ('session.transcript', 'session.history', 'session.info', 'session.save',
-                   'session.export', 'session.context_breakdown'):
+                   'session.export', 'session.context_breakdown', 'session.stats', 'session.account_usage'):
         reply = await connection.dispatch({'id': 1, 'method': method, 'params': {'session_id': reset.segment}})
         assert 'result' in reply, (method, reply)
+        if method in ('session.transcript', 'session.history', 'session.export'):
+            assert 'after-the-reset' in json.dumps(reply['result']), (method, reply)
 
 
 @pytest.mark.asyncio

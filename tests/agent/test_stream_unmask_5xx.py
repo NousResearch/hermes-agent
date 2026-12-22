@@ -359,9 +359,14 @@ def test_probe_reasoning_field_beside_a_refusal_still_replays(fake_llm, caplog):
 
 
 @pytest.mark.parametrize("extra", [{}, {"reasoning_content": "private notes"}, {"reasoning": "private notes"}])
-def test_probe_google_thought_retains_signed_veto(fake_llm, caplog, extra):
+@pytest.mark.parametrize("content, marker", [
+    ([_SIGNED, {"type": "text", "text": "private thought"}], _THOUGHT),
+    ("private thought", _THOUGHT),
+    ("private thought", {"thought": True}),
+], ids=["signed-block", "google-only", "flat-unsigned"])
+def test_probe_google_thought_never_promoted(fake_llm, caplog, extra, content, marker):
     from tests.fakes.fake_llm_provider import Text
-    message = {"content": [_SIGNED, {"type": "text", "text": "private thought"}], "extra_content": _THOUGHT, **extra}
+    message = {"content": content, "extra_content": marker, **extra}
     after = [Text(text="real answer", chunk_chars=64)] * 4
     result, visible, _, _ = _probe_turn(fake_llm, caplog, message, "stop", *after, answer_in_reasoning=True)
     assert result["final_response"] == "real answer"

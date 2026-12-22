@@ -719,8 +719,7 @@ class ChatCompletionsTransport(ProviderTransport):
             provider_data["reasoning_details"] = msg.reasoning_details
         # Message-level carriers (Gemini text-turn signature, profile-declared reasoning keys):
         # agent/reasoning_carriers.py.
-        from agent.reasoning_carriers import declared_carrier_keys
-
+        from agent.reasoning_carriers import declared_carrier_keys, is_google_thought_delta
         opaque_keys, text_keys = declared_carrier_keys()
         for key in dict.fromkeys(("extra_content", *opaque_keys, *text_keys)):
             if (value := _attr_or_model_extra(msg, key)) is not None:
@@ -744,6 +743,7 @@ class ChatCompletionsTransport(ProviderTransport):
             reasoning=getattr(msg, "reasoning", None) or next(
                 (provider_data[k] for k in text_keys if provider_data.get(k)), None), usage=usage,
             provider_data=provider_data or None,
+            reasoning_promotion_veto=is_google_thought_delta(msg),
         )
 
     def _normalize_tool_call(self, tc: Any) -> ToolCall | None:

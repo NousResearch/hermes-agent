@@ -100,6 +100,25 @@ def _replay_reasoning(message: Any) -> tuple[str, str]:
     return "reasoning_content", ""
 
 
+def typed_block_reasoning(content: Any, *, include_signed: bool = False) -> str:
+    """Decode inline thinking (#21944). Never strip signatures into plain replay fields."""
+    from agent.reasoning_promotion import is_signed_thinking_block
+    from session_rules.turns import flatten_message_text
+
+    if not isinstance(content, list):
+        return ""
+    parts: list[str] = []
+    for block in content:
+        if not include_signed and is_signed_thinking_block(block):
+            return ""
+        if isinstance(block, dict) and block.get("type") in ("thinking", "reasoning"):
+            # Some compatible backends send an array rather than a string (#106006).
+            text = flatten_message_text(block.get("thinking") or block.get("text") or "", sep="").strip()
+            if text and text not in parts:
+                parts.append(text)
+    return "\n\n".join(parts)
+
+
 def replay_message_parts(message: Any) -> tuple[str, str]:
     """``(visible text, reasoning)`` a completed reply replays as deltas. Text is decoded exactly as final
     intake stores the answer (``coerce_content_text``), so the replay never shows text history lacks. A Google
@@ -109,7 +128,7 @@ def replay_message_parts(message: Any) -> tuple[str, str]:
     the transport replaces with a structured refusal is never replayed, its typed thinking included."""
     from agent.stream_diag import has_kept_tool_call
     from agent.transports.chat_completions import _attr_or_model_extra, refusal_replaces_content
-    from agent.turn_response_intake import coerce_content_text, typed_block_reasoning
+    from agent.turn_response_intake import coerce_content_text
 
     name, reasoning = _replay_reasoning(message)
     content = getattr(message, "content", None)
@@ -118,10 +137,8 @@ def replay_message_parts(message: Any) -> tuple[str, str]:
     if text and is_google_thought_delta(message):
         reasoning = (reasoning or typed_block_reasoning(content)) + text
         setattr(message, name, reasoning)
-        # Clear replayed text but keep signed blocks until intake records the promotion veto.
-        from agent.reasoning_promotion import is_signed_thinking_block
-        signed = list(filter(is_signed_thinking_block, content)) if isinstance(content, list) else []
-        message.content = signed or None
+        # Keep extra_content intact: the transport uses the same thought marker to veto promotion.
+        message.content = None
         return "", reasoning
     if refusal_replaces_content(content, _attr_or_model_extra(message, "refusal"),
                                 has_kept_tool_call(getattr(message, "tool_calls", None))):

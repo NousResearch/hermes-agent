@@ -426,13 +426,51 @@ def test_mcp_read_keeps_structured_content_the_model_view_deduplicates(monkeypat
     from mcp.types import CallToolResult, TextContent
 
     data, texts, registry_view, direct_view = _MIXED_RESULTS[case]
+    handler = _real_mcp_handler(monkeypatch, CallToolResult(
+        content=[TextContent(type="text", text=t) for t in texts], structuredContent=data), native_images)
 
+    assert connector_read(ReadRequest(app="inbox", tool="find_items", mcp=True)) == {"response": data}
+    assert json.loads(handler({})) == (registry_view if native_images else direct_view)
+
+
+_BIG = "x" * (handlers._MCP_HARD_RESULT_CAP_CHARS + 1)
+
+
+# (structuredContent, text blocks): what the script would read is over the hard cap.
+_OVERSIZED = {
+    "text-only": (None, [_BIG]),
+    "structured-only": ({"body": _BIG}, []),
+    "structured-and-prose": ({"body": _BIG}, ["Found 1 message"]),
+    "structured-and-copy": ({"body": _BIG}, [json.dumps({"body": _BIG})]),
+}
+
+
+@pytest.mark.parametrize("case", list(_OVERSIZED))
+def test_mcp_script_read_over_the_cap_fails_instead_of_reading_a_cut_value(monkeypatch, case):
+    """The model's head+tail cap would hand a script a truncated value as a success: a script read
+    over the cap is a failed read (exit 1), while an ordinary call keeps the model's capped view."""
+    from mcp.types import CallToolResult, TextContent
+
+    data, texts = _OVERSIZED[case]
+    handler = _real_mcp_handler(monkeypatch, CallToolResult(
+        content=[TextContent(type="text", text=t) for t in texts], structuredContent=data), True)
+
+    with pytest.raises(ConnectorReadError) as raised:
+        connector_read(ReadRequest(app="inbox", tool="find_items", mcp=True))
+    assert raised.value.failure is Failure.failed and "too large" in str(raised.value)
+    model_view = json.loads(handler({}))
+    assert "error" not in model_view and len(json.dumps(model_view)) < len(_BIG) + 1000
+
+
+def _real_mcp_handler(monkeypatch, reply, native_images: bool):
+    """The real MCP tool handler for ``inbox``/``find_items`` answering ``reply``, routed through
+    ``_dispatch``; returns the handler for a direct (model-path) call."""
     @contextlib.asynccontextmanager
     async def _scope(*_a, **_k):
         yield
 
     async def send(*_a, **_k):
-        return CallToolResult(content=[TextContent(type="text", text=t) for t in texts], structuredContent=data)
+        return reply
 
     monkeypatch.setattr(policy, "_untrusted", lambda _s: False)
     monkeypatch.setattr(policy, "classify_retry_safety", lambda *_a, **_k: policy.RetrySafety.SAFE_READ_ONLY)
@@ -451,9 +489,7 @@ def test_mcp_read_keeps_structured_content_the_model_view_deduplicates(monkeypat
     monkeypatch.setattr(reads.mcp_manager, "get_mcp_status", lambda: [{"name": "inbox", "status": "connected"}])
     monkeypatch.setattr(reads, "registry", _INBOX_REGISTRY)
     monkeypatch.setattr(tool_calls, "handle_function_call", lambda _name, args, **_k: handler(args))
-
-    assert connector_read(ReadRequest(app="inbox", tool="find_items", mcp=True)) == {"response": data}
-    assert json.loads(handler({})) == (registry_view if native_images else direct_view)
+    return handler
 
 
 def test_read_only_refusals_inside_the_call_never_open_the_servers_circuit_breaker(monkeypatch):

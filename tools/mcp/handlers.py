@@ -649,18 +649,33 @@ def _render_content_blocks(result, server_name: str) -> tuple[str, int, list[str
         else:
             logger.warning("MCP %s: dropping unsupported content block type %r", server_name, block_type)
             parts.append(_render_mcp_dropped_block_notice(block, block_type))
-    return _truncate_mcp_text_result("\n".join(parts)), usable_parts, image_paths
+    return "\n".join(parts), usable_parts, image_paths
 
 
-def _capped_structured_content(result):
+def _structured_json_len(structured) -> int:
+    """Length of ``structuredContent`` as JSON; 0 when absent or not serializable (kept as sent)."""
+    try:
+        return len(json.dumps(structured, ensure_ascii=False, default=str)) if structured is not None else 0
+    except (TypeError, ValueError):
+        return 0
+
+
+def _capped_structured_content(structured):
     """``structuredContent`` (or None); over the hard cap it degrades to the head+tail
     truncated JSON string (multi-MB JSON flood guard)."""
-    structured = mcp_field(result, "structured_content", "structuredContent")
-    try:
-        as_json = json.dumps(structured, ensure_ascii=False, default=str) if structured is not None else ""
-    except (TypeError, ValueError):
+    if _structured_json_len(structured) <= _MCP_HARD_RESULT_CAP_CHARS:
         return structured
-    return _truncate_mcp_text_result(as_json) if len(as_json) > _MCP_HARD_RESULT_CAP_CHARS else structured
+    return _truncate_mcp_text_result(json.dumps(structured, ensure_ascii=False, default=str))
+
+
+def _script_read_too_large(text: str, structured) -> Optional[str]:
+    """A script read gets ``structuredContent`` when the tool sent one, else the text. The model's
+    head+tail cap would hand it a cut value as a success, so over the cap the read fails instead."""
+    size = _structured_json_len(structured) if structured is not None else len(text)
+    if size <= _MCP_HARD_RESULT_CAP_CHARS:
+        return None
+    return tool_error(f"MCP tool result is too large for a script read ({size:,} characters; the limit is "
+                      f"{_MCP_HARD_RESULT_CAP_CHARS:,}). Ask the tool for less (filters, paging) and read again.")
 
 
 def _content_dual_emits_structured(result, structured) -> bool:
@@ -728,7 +743,8 @@ def _render_call_tool_result(result, server_name: str, image_paths: Optional[lis
     would reach the model twice (kimi-code#3234). ``keep_structured`` (a script's read-only call, which
     reads the data rather than showing it to a model) keeps it as sent, the SDK's ``{"result": v}``
     wrapper included, even on the registry's ``for_model`` path: next to other text the copy is not a
-    usable value on its own. Any other usable text — a status line, a prose
+    usable value on its own, and never cut: over the hard cap a script read fails rather than getting a
+    head+tail value. Any other usable text — a status line, a prose
     summary, a reorganised rendering — keeps ``structuredContent`` alongside it (#115430): the
     earlier "content wins whenever it rendered anything" rule irreversibly lost servers whose
     data lived only in ``structuredContent``, while the residual duplicate for a faithful
@@ -740,7 +756,10 @@ def _render_call_tool_result(result, server_name: str, image_paths: Optional[lis
     text_result, usable_parts, cached_images = _render_content_blocks(result, server_name)
     if image_paths is not None:
         image_paths.extend(cached_images)
-    structured = _capped_structured_content(result)
+    structured = mcp_field(result, "structured_content", "structuredContent")
+    if keep_structured and (too_large := _script_read_too_large(text_result, structured)) is not None:
+        return too_large
+    text_result, structured = _truncate_mcp_text_result(text_result), _capped_structured_content(structured)
     meta = _strip_reserved_meta_keys(mcp_field(result, "meta", "meta"))
     if structured is not None and usable_parts > 0:
         if isinstance(structured, str) or (

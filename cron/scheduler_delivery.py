@@ -1134,7 +1134,7 @@ def _record_delivery_verification(job: dict, unverified_targets: list) -> None:
         "last_delivery_unverified": new_value, "last_delivery_queued": queued,
         "last_delivery_reached_none": reached_none,
         "last_delivery_reached_none_execution_id": job.get("execution_id") if reached_none else None,
-        **nothing_sent_record(job, reached_none),
+        **nothing_sent_record(job, bool(reached_none)),
     }.items() if (job.get(key) or None) != value}
     if not values:
         return

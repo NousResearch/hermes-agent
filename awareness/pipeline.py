@@ -631,10 +631,10 @@ def single_job(script: str) -> Optional[dict]:
     Call under that lock."""
     from cron.jobs import remove_job
 
-    first, *extra = owned_jobs(script) or [None]
-    for job in extra:
+    jobs = owned_jobs(script)
+    for job in jobs[1:]:
         remove_job(job["id"])
-    return first
+    return jobs[0] if jobs else None
 
 
 def _deliver_value() -> str:

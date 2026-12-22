@@ -123,6 +123,8 @@ MATRIX_ALLOW_ROOM_MENTIONS=false
 
 :::tip[Disabling reactions]
 `MATRIX_REACTIONS=false` turns off the processing-lifecycle emoji reactions (👀/✅/❌) the bot posts on inbound messages. Useful for rooms where reaction events are noisy or aren't supported by all participating clients.
+
+Set `MATRIX_REACTION_ROTATION_SECONDS=60` (or `matrix.reaction_rotation_seconds` in `config.yaml`) to rotate the processing reaction (👀 → ⏳ → 🔄 → ✨) every 60 seconds while a turn is still running. Each new reaction redacts the previous one as soon as the new one is accepted (retrying once if the redaction fails), the interval has a floor of 5 seconds, and the rotation runs until the final ✅/❌ is posted. Default is `0` (rotation off).
 :::
 
 :::tip[Room-wide mentions]

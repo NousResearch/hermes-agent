@@ -87,6 +87,11 @@ from plugins.platforms.matrix.voice_mention import ParkedVoices, VoiceGate, has_
 
 logger = logging.getLogger(__name__)
 
+# Processing-reaction rotation frames (👀 is the initial reaction; the loop starts at ⏳).
+_MATRIX_REACTION_ROTATION_FRAMES = ("\U0001f440", "\u23f3", "\U0001f504", "\u2728")
+# Below this the server rate-limits the swaps and redactions faster than clients render them.
+_MATRIX_REACTION_ROTATION_MIN_SECONDS = 5.0
+
 _MATRIX_VOICE_WAVEFORM_BINS = 30
 
 
@@ -708,6 +713,19 @@ class MatrixAdapter(BasePlatformAdapter):
         # clients). 5s is empirically safe; if it must be tunable, use config.yaml not env.
         self._reaction_redaction_delay_seconds = 5.0
         self._reaction_redaction_tasks: set[asyncio.Task] = set()
+        # Rotate the processing reaction every N seconds so the sender can see a
+        # long-running turn is still alive. 0 (the default) keeps the single 👀.
+        raw_rotation = _extra_or_secret(
+            config.extra, "reaction_rotation_seconds", "MATRIX_REACTION_ROTATION_SECONDS", "0"
+        )
+        try:
+            parsed_rotation = float(raw_rotation)
+            self._reaction_rotation_seconds: float = (
+                max(_MATRIX_REACTION_ROTATION_MIN_SECONDS, parsed_rotation) if parsed_rotation > 0 else 0.0
+            )
+        except (TypeError, ValueError):
+            self._reaction_rotation_seconds = 0.0
+        self._reaction_rotation_tasks: dict[tuple[str, str], asyncio.Task] = {}
         self._proxy_url: str | None = resolve_proxy_url(platform_env_var="MATRIX_PROXY")
         if self._proxy_url:
             logger.info("Matrix: proxy configured — %s", safe_proxy_url_for_log(self._proxy_url))
@@ -1206,7 +1224,8 @@ class MatrixAdapter(BasePlatformAdapter):
                 await self._sync_task
             except (asyncio.CancelledError, Exception):
                 pass
-        for tasks in (self._invite_join_tasks.values(), self._reaction_redaction_tasks):
+        for tasks in (self._invite_join_tasks.values(), self._reaction_redaction_tasks,
+                      self._reaction_rotation_tasks.values()):
             pending = list(tasks)
             for task in pending:
                 if not task.done():
@@ -1215,6 +1234,7 @@ class MatrixAdapter(BasePlatformAdapter):
                 await asyncio.gather(*pending, return_exceptions=True)
         self._invite_join_tasks.clear()
         self._reaction_redaction_tasks.clear()
+        self._reaction_rotation_tasks.clear()
         if getattr(self, "_crypto_db", None):
             try:
                 await self._crypto_db.stop()
@@ -2307,14 +2327,33 @@ class MatrixAdapter(BasePlatformAdapter):
     async def _redact_reaction(self, room_id: str, reaction_event_id: str, reason: str = "") -> bool:
         return await self.redact_message(room_id, reaction_event_id, reason)
 
-    def _schedule_reaction_redaction(self, room_id: str, reaction_event_id: str, reason: str = "") -> None:
-        """Redact a reaction after a short delay so message delivery settles."""
+    def _schedule_reaction_redaction(
+        self,
+        room_id: str,
+        reaction_event_id: str,
+        reason: str = "",
+        delay_seconds: float | None = None,
+        retries: int = 0,
+    ) -> None:
+        """Redact a reaction after a short delay so message delivery settles.
+
+        A rotation swap passes ``delay_seconds=0`` because the replacement is already
+        on screen, and ``retries=1`` because a redaction lost to a rate limit would
+        otherwise leave a frame behind for the rest of the turn.
+        """
 
         async def _redact_later() -> None:
             try:
-                if self._reaction_redaction_delay_seconds:
+                delay = self._reaction_redaction_delay_seconds if delay_seconds is None else delay_seconds
+                if delay:
+                    await asyncio.sleep(delay)
+                ok = await self._redact_reaction(room_id, reaction_event_id, reason)
+                for _ in range(retries):
+                    if ok:
+                        break
                     await asyncio.sleep(self._reaction_redaction_delay_seconds)
-                if not await self._redact_reaction(room_id, reaction_event_id, reason):
+                    ok = await self._redact_reaction(room_id, reaction_event_id, reason)
+                if not ok:
                     logger.debug("Matrix: failed to redact reaction %s", reaction_event_id)
             except asyncio.CancelledError:
                 raise
@@ -2324,15 +2363,69 @@ class MatrixAdapter(BasePlatformAdapter):
         self._reaction_redaction_tasks.add(task)
         task.add_done_callback(self._reaction_redaction_tasks.discard)
 
+    def _cancel_reaction_rotation(self, key: tuple[str, str]) -> None:
+        task = self._reaction_rotation_tasks.pop(key, None)
+        if task and not task.done():
+            task.cancel()
+
+    async def _rotate_reaction_while_processing(self, room_id: str, msg_id: str) -> None:
+        """Swap the processing reaction for the next animation frame every interval."""
+        key = (room_id, msg_id)
+        frame = 0
+        try:
+            while True:
+                await asyncio.sleep(self._reaction_rotation_seconds)
+                previous = self._pending_reactions.get(key)
+                if previous is None:
+                    return
+                frame += 1
+                # Shield the send: completion cancels this task, and cancelling an in-flight
+                # HTTP call after the server accepted it would lose the new event id and
+                # leave the frame next to the final ✅/❌ forever.
+                send = asyncio.ensure_future(self._send_reaction(
+                    room_id, msg_id, _MATRIX_REACTION_ROTATION_FRAMES[frame % len(_MATRIX_REACTION_ROTATION_FRAMES)]
+                ))
+                try:
+                    new_event_id = await asyncio.shield(send)
+                except asyncio.CancelledError:
+                    new_event_id = await send
+                    if new_event_id:
+                        self._schedule_reaction_redaction(
+                            room_id, new_event_id, "reaction rotation late", delay_seconds=0.0, retries=1
+                        )
+                    return
+                if not new_event_id:
+                    continue
+                if self._pending_reactions.get(key) != previous:
+                    # The turn completed while the reaction was in flight; do not leave it behind.
+                    self._schedule_reaction_redaction(
+                        room_id, new_event_id, "reaction rotation late", delay_seconds=0.0, retries=1
+                    )
+                    return
+                self._pending_reactions[key] = new_event_id
+                self._schedule_reaction_redaction(
+                    room_id, previous, "reaction rotation", delay_seconds=0.0, retries=1
+                )
+        except asyncio.CancelledError:
+            return
+
     async def on_processing_start(self, event: MessageEvent) -> None:
         msg_id, room_id = event.message_id, event.source.chat_id
         if self._reactions_enabled and msg_id and room_id:
-            reaction_event_id = await self._send_reaction(room_id, msg_id, "\U0001f440")
+            key = (room_id, msg_id)
+            reaction_event_id = await self._send_reaction(room_id, msg_id, _MATRIX_REACTION_ROTATION_FRAMES[0])
             if reaction_event_id:
-                self._pending_reactions[(room_id, msg_id)] = reaction_event_id
+                self._pending_reactions[key] = reaction_event_id
+                self._cancel_reaction_rotation(key)
+                if self._reaction_rotation_seconds > 0:
+                    self._reaction_rotation_tasks[key] = asyncio.create_task(
+                        self._rotate_reaction_while_processing(room_id, msg_id)
+                    )
 
     async def on_processing_complete(self, event: MessageEvent, outcome: ProcessingOutcome) -> None:
         msg_id, room_id = event.message_id, event.source.chat_id
+        if msg_id and room_id:
+            self._cancel_reaction_rotation((room_id, msg_id))
         if not self._reactions_enabled or not msg_id or not room_id or outcome == ProcessingOutcome.CANCELLED:
             return
         eyes_event_id = self._pending_reactions.pop((room_id, msg_id), None)

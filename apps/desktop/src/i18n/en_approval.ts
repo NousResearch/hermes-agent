@@ -65,7 +65,8 @@ export const enApproval: ApprovalCopy = {
   },
   runsOn: {
     device: 'Runs on your computer',
-    deviceHint: 'Through this app, outside the computer or sandbox the agent runs in. Approve only what you want done on this computer.',
+    deviceHint:
+      'Through this app, outside the computer or sandbox the agent runs in. Approve only what you want done on this computer.',
     ssh: 'Runs on the agent’s SSH host',
     docker: 'Runs in the agent’s Docker container',
     sandbox: 'Runs in the agent’s cloud sandbox',
@@ -77,8 +78,14 @@ export const enApproval: ApprovalCopy = {
     toolHost: 'The agent’s tool host',
     device: 'Your computer',
     availabilityLabel: 'Available',
-    availability: { verified: 'Verified now', configured: 'Configured, not checked yet', unavailable: 'Unavailable', unknown: 'Unknown' },
-    unavailableNotice: 'Unavailable right now. This command will not run, and Hermes will not run it anywhere else instead.',
+    availability: {
+      verified: 'Verified now',
+      configured: 'Configured, not checked yet',
+      unavailable: 'Unavailable',
+      unknown: 'Unknown'
+    },
+    unavailableNotice:
+      'Unavailable right now. This command will not run, and Hermes will not run it anywhere else instead.',
     filesLabel: 'Files',
     files: { host: 'That entire host', device: 'Your whole computer', unknown: 'Not reported' },
     filesNone: 'No folders mounted',

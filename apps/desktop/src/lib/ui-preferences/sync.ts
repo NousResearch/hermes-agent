@@ -3,7 +3,14 @@ import type { UiPreferencesSnapshot, UiPreferencesWrite } from '../../../electro
 import { markProvisionalPreference, onPersistenceEvent, previousValueOf, provisionalPreferenceKeys } from '../storage'
 
 import { isSharedPreferenceKey } from './keys'
-import { adoptOrphanedOutboxes, outboxTakenOver, readOutbox, saveOutbox, siblingPendingKeys, watchOutbox } from './outbox'
+import {
+  adoptOrphanedOutboxes,
+  outboxTakenOver,
+  readOutbox,
+  saveOutbox,
+  siblingPendingKeys,
+  watchOutbox
+} from './outbox'
 
 export type { UiPreferencesSnapshot, UiPreferencesWrite }
 

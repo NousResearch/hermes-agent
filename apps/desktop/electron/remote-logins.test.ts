@@ -4,7 +4,14 @@ import { createNativeAccessTokenCoordinator } from './native-access-token'
 import { RemoteLogins, windowLogins } from './remote-logins'
 
 const url = 'https://example.test/gateway'
-const tokens = { loginId: 'native:A', accessToken: 'access-test', refreshToken: 'refresh-test', expiresAt: 12, provider: '', userId: '' }
+const tokens = {
+  loginId: 'native:A',
+  accessToken: 'access-test',
+  refreshToken: 'refresh-test',
+  expiresAt: 12,
+  provider: '',
+  userId: ''
+}
 
 function setup() {
   const ended = vi.fn()
@@ -13,7 +20,9 @@ function setup() {
   const deps = {
     cloud: () => false,
     load,
-    clear: vi.fn(() => { load.mockReturnValue(null) }),
+    clear: vi.fn(() => {
+      load.mockReturnValue(null)
+    }),
     clearCookies: vi.fn().mockResolvedValue(true),
     liveCookies: vi.fn().mockResolvedValue(false),
     post: vi.fn().mockResolvedValue({ revoked: true })
@@ -26,9 +35,15 @@ it('Settings drops a terminally rejected login without selecting its replacement
   const { logins, deps } = setup()
   const status = () => logins.connected(url, false)
   const coordinator = createNativeAccessTokenCoordinator({
-    loadTokens: deps.load, clearTokens: deps.clear, storeTokens: vi.fn(), normalizeBaseUrl: u => u,
-    tokenNeedsRefresh: () => true, isRefreshAuthRejection: () => true,
-    refreshTokens: async () => { throw new Error('terminal') }
+    loadTokens: deps.load,
+    clearTokens: deps.clear,
+    storeTokens: vi.fn(),
+    normalizeBaseUrl: u => u,
+    tokenNeedsRefresh: () => true,
+    isRefreshAuthRejection: () => true,
+    refreshTokens: async () => {
+      throw new Error('terminal')
+    }
   })
   expect(status()).toBe(true)
   expect(await coordinator.ensure(url)).toBeNull()
@@ -43,7 +58,9 @@ it('Settings drops a terminally rejected login without selecting its replacement
 it('reopens Settings for retry after the native store throws', async () => {
   const { logins, deps } = setup()
   logins.dial(url, 'first')
-  deps.clear.mockImplementationOnce(() => { throw new Error('gateway connections store is busy') })
+  deps.clear.mockImplementationOnce(() => {
+    throw new Error('gateway connections store is busy')
+  })
   await expect(logins.logout(url, deps)).rejects.toThrow('store is busy')
   expect(logins.connected(url, false)).toBe(true)
   expect(() => logins.dial(url, 'late')).toThrow()
@@ -153,10 +170,14 @@ it('stops only the selected login before waiting for a gateway reply', async () 
   expect(ended).toHaveBeenCalledWith(first)
   expect(deps.clear).toHaveBeenCalledWith(url, 'login:native:A')
   expect(deps.clearCookies).not.toHaveBeenCalled()
-  expect(deps.post).toHaveBeenCalledWith(url + '/auth/native/logout', { token: tokens.refreshToken, access_token: tokens.accessToken, login_id: tokens.loginId }, { timeoutMs: 5000 })
+  expect(deps.post).toHaveBeenCalledWith(
+    url + '/auth/native/logout',
+    { token: tokens.refreshToken, access_token: tokens.accessToken, login_id: tokens.loginId },
+    { timeoutMs: 5000 }
+  )
   expect(() => id(url)).toThrow()
   await expect(logins.mint(url, async () => 'again')).rejects.toMatchObject({ needsOauthLogin: true })
-  deps.load.mockImplementation((key: string) => key === url ? null : tokens)
+  deps.load.mockImplementation((key: string) => (key === url ? null : tokens))
   expect(id(url + '/other')).toBe(other)
   await expect(logout).resolves.toMatchObject({ remoteConfirmed: true, connected: false })
   deps.load.mockReturnValue(tokens)
@@ -205,7 +226,9 @@ it('signs out with the latest tokens for the selected login', async () => {
   deps.load.mockReturnValue(renewed)
   await logins.logout(url, deps)
   expect(deps.post.mock.calls[0][1]).toEqual({
-    login_id: tokens.loginId, token: renewed.refreshToken, access_token: renewed.accessToken
+    login_id: tokens.loginId,
+    token: renewed.refreshToken,
+    access_token: renewed.accessToken
   })
 })
 
@@ -257,7 +280,11 @@ it('allows a deliberate sign-out of an observed replacement before the first rep
   deps.load.mockReturnValue({ ...tokens, loginId: 'native:B' })
   logins.signIn(url)
   await expect(logins.logout(url, deps)).resolves.toMatchObject({ remoteConfirmed: true })
-  expect(deps.post).toHaveBeenLastCalledWith(expect.any(String), expect.objectContaining({ login_id: 'native:B' }), expect.anything())
+  expect(deps.post).toHaveBeenLastCalledWith(
+    expect.any(String),
+    expect.objectContaining({ login_id: 'native:B' }),
+    expect.anything()
+  )
   reply.resolve({ revoked: true })
   await first
   expect(() => logins.dial(url, 'again')).toThrow()
@@ -269,21 +296,24 @@ it('discards a mint that crossed a replacement login', async () => {
   logins.signIn(url)
   await expect(pending).rejects.toMatchObject({ needsOauthLogin: true })
 })
-it.each(['cookies', 'confirmation'])('keeps Sign in available when another window replaces the login during %s', async phase => {
-  const { logins, deps } = setup()
-  const wait = Promise.withResolvers<boolean>()
-  if (phase === 'cookies') {
-    deps.clearCookies.mockReturnValue(wait.promise)
-  } else {
-    deps.post.mockReturnValue(wait.promise.then(revoked => ({ revoked })))
+it.each(['cookies', 'confirmation'])(
+  'keeps Sign in available when another window replaces the login during %s',
+  async phase => {
+    const { logins, deps } = setup()
+    const wait = Promise.withResolvers<boolean>()
+    if (phase === 'cookies') {
+      deps.clearCookies.mockReturnValue(wait.promise)
+    } else {
+      deps.post.mockReturnValue(wait.promise.then(revoked => ({ revoked })))
+    }
+    logins.signIn(url, phase === 'cookies' ? null : tokens)
+    const result = logins.logout(url, deps)
+    deps.load.mockReturnValue({ ...tokens, loginId: 'native:B' })
+    wait.resolve(true)
+    await expect(result).resolves.toMatchObject({ connected: false, replaced: true })
+    expect(logins.connected(url, false)).toBe(false)
   }
-  logins.signIn(url, phase === 'cookies' ? null : tokens)
-  const result = logins.logout(url, deps)
-  deps.load.mockReturnValue({ ...tokens, loginId: 'native:B' })
-  wait.resolve(true)
-  await expect(result).resolves.toMatchObject({ connected: false, replaced: true })
-  expect(logins.connected(url, false)).toBe(false)
-})
+)
 
 it.each(['cookies', 'confirmation'])('reports the replacement login during %s', async phase => {
   const { logins, deps } = setup()
@@ -301,5 +331,9 @@ it.each(['cookies', 'confirmation'])('reports the replacement login during %s', 
   logins.signIn(url)
   cookies.resolve(true)
   reply.resolve({ revoked: true })
-  await expect(result).resolves.toMatchObject({ connected: true, replaced: true, remoteConfirmed: phase === 'confirmation' })
+  await expect(result).resolves.toMatchObject({
+    connected: true,
+    replaced: true,
+    remoteConfirmed: phase === 'confirmation'
+  })
 })

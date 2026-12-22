@@ -82,10 +82,7 @@ export function defaultAgentDisplayName(name: string, machineName?: null | strin
 // generic one (`"This device"`, an address). *machineName* is the label of the
 // gateway serving that profile. Never used for comparison or routing — canonical
 // `name` remains the identity everywhere.
-export function profileLabel(
-  profile: Pick<ProfileInfo, 'display_name' | 'name'>,
-  machineName?: null | string
-): string {
+export function profileLabel(profile: Pick<ProfileInfo, 'display_name' | 'name'>, machineName?: null | string): string {
   return (profile.display_name ?? '').trim() || defaultAgentDisplayName(profile.name, machineName)
 }
 

@@ -52,7 +52,7 @@ export const zhHantOverrides = {
   },
   gatewayGroupOpen: {
     opening: '正在開啟群組聊天…',
-    lookupFailed: "無法在閘道上查找此群組，請重試。",
+    lookupFailed: '無法在閘道上查找此群組，請重試。',
     missing: '此群組聊天已不存在。'
   },
 
@@ -147,9 +147,15 @@ export const zhHantOverrides = {
       verdicts: { safe: '安全', caution: '注意', dangerous: '危險', unknown: '未知' },
       preview: '技能預覽',
       status: {
-        not_installed: '未安裝', installed: '已安裝', removed: '已在此來源之外移除',
-        unmanaged_local: '未受管理的本機副本', pending: '操作待處理', unavailable: '來源無法使用',
-        unknown: '結果未知', completed: '已完成', failed: '操作遭拒'
+        not_installed: '未安裝',
+        installed: '已安裝',
+        removed: '已在此來源之外移除',
+        unmanaged_local: '未受管理的本機副本',
+        pending: '操作待處理',
+        unavailable: '來源無法使用',
+        unknown: '結果未知',
+        completed: '已完成',
+        failed: '操作遭拒'
       }
     }
   },
@@ -188,10 +194,13 @@ export const zhHantOverrides = {
       'Hermes 可以統計你的使用方式：工作階段長度、執行了哪些模型和工具，以及何時發生失敗。它絕不記錄你的訊息、檔案、路徑或錯誤文字。',
     whatIsCollected: '統計哪些內容',
     collectedActivity: '工作階段：長度、結果、錯誤類型、每日活躍時間',
-    collectedModels: '使用的模型、token 總量、Welcome 或 Portal 路由、重試與備援切換，以及安裝觸發來源、中斷的任務和指標傳送狀態',
-    collectedNames: '功能：使用的內建工具、指令、應用程式區域，以及變更或關閉的設定。每日版面配置：經典或新版介面、已儲存的側邊欄樣式、介面密度與工作階段清單密度（含預設值）',
+    collectedModels:
+      '使用的模型、token 總量、Welcome 或 Portal 路由、重試與備援切換，以及安裝觸發來源、中斷的任務和指標傳送狀態',
+    collectedNames:
+      '功能：使用的內建工具、指令、應用程式區域，以及變更或關閉的設定。每日版面配置：經典或新版介面、已儲存的側邊欄樣式、介面密度與工作階段清單密度（含預設值）',
     collectedMilestones: '設定：完成了哪些步驟、提供方連線、技能、外掛和排程工作的數量',
-    collectedReliability: '應用程式健康狀態：當機、啟動與回覆速度、更新、訊息平台連線、各類型連線的閘道數量、它們的登入與啟動方式以及連線是否成功',
+    collectedReliability:
+      '應用程式健康狀態：當機、啟動與回覆速度、更新、訊息平台連線、各類型連線的閘道數量、它們的登入與啟動方式以及連線是否成功',
     collectedUsage: '代理品質：未成功的編輯、損壞的工具呼叫、卡住的迴圈、每個任務的成本',
     collectedMachine: '機器：作業系統、記憶體範圍、GPU 類型、Hermes 版本、本機模型使用情況',
     sending:

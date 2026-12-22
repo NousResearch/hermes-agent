@@ -41,7 +41,7 @@ except ImportError:
     web = None  # type: ignore[assignment]
 
 from gateway.config import Platform, PlatformConfig
-from gateway.platforms._shared import secrets_match, timestamp_fresh
+from gateway.platforms._shared import bearer_token, secrets_match, timestamp_fresh
 from gateway.platforms.base import BasePlatformAdapter, SendResult
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.platforms.tcp_site import start_tcp_site
@@ -81,6 +81,7 @@ _SIGNATURE_SCHEMES: dict[str, frozenset[str]] = {
     "github": frozenset({"github"}),
     "gitlab": frozenset({"gitlab", "standard"}),
     "linear": frozenset({"linear"}),
+    "bearer": frozenset({"bearer"}),
 }
 _UNPINNED_SIGNATURE_FAMILIES = frozenset().union(*_SIGNATURE_SCHEMES.values())
 _TEMPLATE_KEY_RE = re.compile(r"\{([a-zA-Z0-9_.]+)\}")
@@ -106,14 +107,15 @@ def _signed_content_id(signed: bytes) -> str:
 # covers. An unsigned id header would let a captured request run again under a fresh id. Standard
 # Webhooks / Svix sign their message id. Generic V2 signs "<timestamp>.<body>"; a timestamp is fresh
 # for at most 600 s (300 s either side of now), which the 1 h dedupe TTL outlives, so a signed pair is
-# never admitted twice. GitHub and Linear MAC only the body and GitLab's token authenticates no
-# content, so their identity is the body itself.
+# never admitted twice. GitHub and Linear MAC only the body and GitLab's and Bearer's tokens
+# authenticate no content, so their identity is the body itself.
 _SIGNED_DELIVERY_IDS = {
     "standard": lambda headers, body: headers.get("svix-id") or headers.get("webhook-id"),
     "v2": lambda headers, body: _signed_content_id(headers["X-Webhook-Timestamp"].encode() + b"." + body),
     "github": lambda headers, body: _signed_content_id(body),
     "linear": lambda headers, body: _signed_content_id(body),
     "gitlab": lambda headers, body: _signed_content_id(body),
+    "bearer": lambda headers, body: _signed_content_id(body),
 }
 
 
@@ -1022,7 +1024,7 @@ class WebhookAdapter(BasePlatformAdapter):
 
     def _validate_signature(self, request: web.Request, body: bytes, secret: str,
                             scheme: Optional[str] = None) -> Optional[str]:
-        """Validate webhook signature (GitHub, GitLab, Svix, Standard Webhooks, Linear, generic V2).
+        """Validate webhook signature (GitHub, GitLab, Svix, Standard Webhooks, Linear, Bearer, generic V2).
 
         ``scheme`` is the route's ``signature`` pin; ``None`` accepts every supported family. Returns the
         family that authenticated the request (it picks the delivery identity), or None."""
@@ -1043,7 +1045,8 @@ class WebhookAdapter(BasePlatformAdapter):
         # captured mixed V1+V2 request with its timestamp stripped cannot downgrade to body-only V1.
         present = {"standard": any(svix), "linear": _header("linear-signature"),
                    "github": headers.get("X-Hub-Signature-256", ""), "gitlab": headers.get("X-Gitlab-Token", ""),
-                   "v2": headers.get("X-Webhook-Signature-V2", ""), "v1": headers.get("X-Webhook-Signature", "")}
+                   "v2": headers.get("X-Webhook-Signature-V2", ""), "v1": headers.get("X-Webhook-Signature", ""),
+                   "bearer": bearer_token(headers.get("Authorization", ""))}
         family = next((name for name, value in present.items() if value), None)
         route_name = request.match_info.get("route_name", "")
         if family is None:
@@ -1073,6 +1076,8 @@ class WebhookAdapter(BasePlatformAdapter):
             return family if secrets_match(present["github"], "sha256=" + _hex_hmac(secret, body)) else None
         if family == "gitlab":
             return family if secrets_match(present["gitlab"], secret) else None
+        if family == "bearer":
+            return family if secrets_match(present["bearer"], secret) else None
         # Generic V2: hex HMAC-SHA256 of "<timestamp>.<body>", X-Webhook-Timestamp required. Presence of
         # the V2 header COMMITS to V2 — no fallback to V1 on a missing/bad timestamp.
         v2_timestamp = headers.get("X-Webhook-Timestamp", "")

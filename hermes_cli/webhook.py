@@ -342,7 +342,7 @@ def _cmd_subscribe(args):
     if route.get("script"):
         print(f"  Script: {route['script']}")
     print("\n  Configure your service to POST to the URL above.")
-    print("  Use the route's stored secret for HMAC-SHA256 signature validation.")
+    print("  Use the route's stored secret to authenticate requests, as the signature scheme above expects.")
     print("  The gateway must be running to receive events (hermes gateway run).\n")
 
 
@@ -501,6 +501,8 @@ def _test_signature_headers(scheme, secret: str, body: bytes) -> dict[str, str]:
         return {"Linear-Signature": body_mac}
     if scheme == "gitlab":
         return {"X-Gitlab-Token": secret, "X-Gitlab-Event": "test"}
+    if scheme == "bearer":
+        return {"Authorization": f"Bearer {secret}"}
     timestamp = str(int(time.time()))
     v2 = hmac.new(secret.encode(), timestamp.encode() + b"." + body, hashlib.sha256).hexdigest()
     return {"X-Webhook-Signature-V2": v2, "X-Webhook-Timestamp": timestamp}

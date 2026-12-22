@@ -1408,8 +1408,6 @@ class GoogleChatAdapter(BasePlatformAdapter):
         key = _meta_card_key(chat_id, metadata)
         if key in self._typing_messages:
             return
-        if (turn := _TYPING_TURN.get()) is not None and self._typing_turns.get(_event_card_key(turn)) is not turn:
-            return  # a tick of an abandoned/superseded turn's refresh task: never start another card
         if key in self._typing_card_inflight:
             # Bounded wait for the running create so "the card is up when we return".
             with contextlib.suppress(asyncio.TimeoutError, KeyError):
@@ -1418,6 +1416,11 @@ class GoogleChatAdapter(BasePlatformAdapter):
         thread_id = self._resolve_thread_id(reply_to=None, metadata=metadata, chat_id=chat_id)
         body = _thread_body(getattr(self.config, "typing_status_text", None) or t("platform.google_chat.typing.thinking"), thread_id)
         self._typing_card_inflight[key] = completed = asyncio.Event()
+        # Publish first: a concurrent close either invalidates this token or is visible here.
+        if (turn := _TYPING_TURN.get()) is not None and self._typing_turns.get(_event_card_key(turn)) is not turn:
+            self._typing_card_inflight.pop(key, None)
+            completed.set()
+            return
 
         async def _create_and_record() -> None:
             try:

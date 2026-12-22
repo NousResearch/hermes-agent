@@ -233,6 +233,13 @@ def is_nt_namespace_path(path: str) -> bool:
     return False
 
 
+def names_network_share(path: str) -> bool:
+    """True when Windows reads ``path`` as a share on another computer (``\\\\server\\share``, either
+    slash). Text only: looking such a path up already contacts the server."""
+    s = str(path).strip().replace("/", "\\")
+    return s.startswith("\\\\") and not (s.startswith("\\\\?\\") and s[5:6] == ":")
+
+
 # Other spellings of a LOCAL path that Windows opens like the plain one: the
 # extended-length drive form ``\\?\C:\...`` (allowed above) and the
 # administrative share of the local machine (``\\localhost\C$\...``,

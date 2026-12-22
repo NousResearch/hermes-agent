@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from agent.compression_marker import _COMPRESSION_MARKER_ARTIFACT_RE, _COMPRESSION_MARKER_PREFIX
+from agent.file_safety import names_network_share
 from agent.message_metadata import stamp_message_timestamp
 from agent.redact_secret_sources import redact_secret_source_values
 from tools.builtin.files.v4a import PatchShape, patch_shape
@@ -405,6 +406,8 @@ def _canonical_path(raw_path: str, execution_cwd: Optional[Path] = None) -> Path
     expanded = Path(raw_path).expanduser()
     base = execution_cwd if execution_cwd is not None else Path.cwd()
     candidate = expanded if expanded.is_absolute() else base / expanded
+    if os.name == "nt" and names_network_share(str(candidate)):
+        return Path(os.path.normcase(os.path.abspath(str(candidate))))  # planning alone must not contact the server
     return Path(os.path.normcase(os.path.realpath(os.path.abspath(str(candidate)))))
 
 

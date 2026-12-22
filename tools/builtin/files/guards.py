@@ -26,7 +26,7 @@ from tools.builtin.files.binary import (
     is_sqlite_sidecar,
 )
 from terminal_backends.workspace_paths import (
-    _expand_tilde, _resolve_path_for_task, _ssh_path_escapes_home, _terminal_env_type_for_task)
+    _expand_tilde, _resolve_path_for_task, _ssh_path_escapes_home, _terminal_env_type_for_task, network_share_error)
 from tools.builtin.files.tracking import _file_version
 import itertools
 
@@ -123,7 +123,7 @@ def _check_sensitive_path(filepath: str, task_id: str = "default") -> str | None
     # under the base dir, hiding the prefix from the resolved-path checks,
     # while the same string relayed to a Windows host (remote backend, desktop
     # bridge) triggers the NTLM-leak vector. See agent/file_safety.py.
-    nt_err = get_nt_namespace_error(filepath, verb="Write")
+    nt_err = get_nt_namespace_error(filepath, verb="Write") or network_share_error(filepath, task_id, verb="Write")
     if nt_err:
         return nt_err
     try:

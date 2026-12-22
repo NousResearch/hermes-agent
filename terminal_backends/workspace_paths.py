@@ -11,8 +11,10 @@ import os
 import posixpath
 import sys
 import time
+from contextlib import suppress
 from pathlib import Path, PurePosixPath
 
+from agent.file_safety import names_network_share
 from agent.runtime_cwd import process_cwd
 from agent.runtime_self_protection import split_entry
 from terminal_backends.config import _is_container_backend
@@ -391,6 +393,22 @@ def _resolve_path_for_task(filepath: str, task_id: str = "default") -> Path | Pu
     container_paths = _uses_container_paths(task_id)
     return _anchor(_host_text(filepath, container_paths, task_id),
                    lambda: _resolve_base_dir(task_id, container_paths=container_paths), container_paths)
+
+
+def network_share_error(filepath: str, task_id: str = "default", *, verb: str = "Access",
+                        windows: bool = os.name == "nt") -> str | None:
+    """Refuse a network share on a Windows host whose task files live on another backend. The host's
+    device check and denylists follow links, which would contact the server for a path only the
+    backend should open. The local backend keeps its shares; a hosted path is never looked up here."""
+    from terminal_backends.hosted_scope import hosted_scope  # health: allow PLC0415 -- lazy like every hosted_scope import here
+    if not windows or hosted_scope() is not None or (backend := _terminal_env_type_for_task(task_id)) == "local":
+        return None
+    named = names_network_share(filepath) or names_network_share(_expand_tilde(filepath, task_id))
+    if not named:
+        with suppress(OSError, ValueError, RuntimeError):  # unresolvable: the tool reports it
+            named = names_network_share(str(_resolve_path_for_task(filepath, task_id)))  # a ``//`` working directory
+    return (f"{verb} denied: '{filepath}' names a network share, and this session's files are in the {backend} "
+            "backend. Use the file's path there, starting with a single slash.") if named else None
 
 
 def _resolve_entry_for_task(filepath: str, task_id: str = "default") -> Path | PurePosixPath:

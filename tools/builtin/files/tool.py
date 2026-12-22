@@ -37,7 +37,7 @@ from agent.redact import _is_secret_file_arg, redact_sensitive_text
 from terminal_backends.backends import task_env_type
 from terminal_backends.workspace_paths import (
     _expand_tilde, _hosted_tilde, _path_resolution_warning, _resolve_base_dir, _resolve_entry_for_task,
-    _resolve_path_for_task)
+    _resolve_path_for_task, network_share_error)
 from tools.builtin.files.guards import (
     _READ_DEDUP_STATUS_MESSAGE, _check_approval_required_write, _check_binary_document_write,
     _check_cross_profile_path, _check_protected_instruction_write, _check_sensitive_path,
@@ -258,6 +258,11 @@ def _resolved_match_path(path: str, task_id: str) -> str:
         return path
 
 
+def _match_read_blocked(path: str, task_id: str) -> bool:
+    """Whether a search hit is withheld. The backend names its hits, so a share is refused unresolved here too."""
+    return bool(network_share_error(path, task_id) or get_read_block_error(_resolved_match_path(path, task_id)))
+
+
 def _filter_read_blocked_search_results(result, task_id: str = "default") -> int:
     """Remove credential/cache/env paths from a SearchResult in-place; return the omitted count.
 
@@ -268,7 +273,7 @@ def _filter_read_blocked_search_results(result, task_id: str = "default") -> int
 
     def _allowed(path: str) -> bool:
         nonlocal omitted
-        if get_read_block_error(_resolved_match_path(path, task_id)):
+        if _match_read_blocked(path, task_id):
             omitted += 1
             return False
         return True
@@ -690,7 +695,7 @@ def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, 
         # on Windows resolving \??\UNC\host\share already sends SMB auth (NTLM
         # leak); on POSIX the task-base join would anchor the prefix as a
         # relative segment and hide it from every resolved-path check below.
-        nt_err = get_nt_namespace_error(path, verb="Read")
+        nt_err = get_nt_namespace_error(path, verb="Read") or network_share_error(path, task_id, verb="Read")
         if nt_err:
             return tool_error(nt_err)
         path = _hosted_tilde(path, task_id)  # a hosted read sends the path as given: ``~`` is the sandbox's home
@@ -1245,7 +1250,7 @@ def search_tool(pattern: str, target: str = "content", path: str = ".",
 
         # Raw string before _resolve_path_for_task: resolving is the NTLM-leak
         # trigger and the task-base join would hide the prefix (see read_file_tool).
-        nt_err = get_nt_namespace_error(path, verb="Search")
+        nt_err = get_nt_namespace_error(path, verb="Search") or network_share_error(path, task_id, verb="Search")
         if nt_err:
             return tool_error(nt_err)
         path = _hosted_tilde(path, task_id)
@@ -1344,7 +1349,7 @@ def _note_search_complete(file_ops, result, result_dict: dict, *, pattern: str, 
     if everywhere is None:
         note += ". Hidden and gitignored files were not verified."
     else:
-        if any(get_read_block_error(_resolved_match_path(p, task_id)) for p in everywhere):
+        if any(_match_read_blocked(p, task_id) for p in everywhere):
             return  # same policy as the primary rows: an omitted match means no completeness claim
         skipped = sorted(p for p in everywhere if p not in visible)
         note += (" (hidden and gitignored files checked too, except dependency/build trees such as "

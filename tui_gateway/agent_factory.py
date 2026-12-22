@@ -340,15 +340,19 @@ def _load_tool_progress_mode() -> str:
     return mode if mode in _TOOL_PROGRESS_MODES else "all"
 
 
-def _gui_surface_toolsets(platform: str) -> set[str]:
+def _gui_surface_toolsets(platform: str, surface: str | None = None) -> set[str]:
     """Toolsets that exist because of the CLIENT (off ``_HERMES_CORE_TOOLS``; this is the one gate).
+
     ``platform`` is the SESSION's source, never a process env var: the desktop may drive a URL/cloud
-    backend where ``HERMES_DESKTOP`` is unset (AGENTS.md surface rule)."""
+    backend where ``HERMES_DESKTOP`` is unset (AGENTS.md surface rule).  ``surface`` is the
+    interface answering THIS turn (``session["client_surface"]``): a session created in the TUI
+    keeps its source (``local``/``cli``) when the desktop app continues it, so the source alone
+    would never hand that desktop turn the client-surface toolsets (``desktop_ui``, ``catalog``)."""
     from tools.toolsets import CLIENT_SURFACE_TOOLSETS
-    return set(CLIENT_SURFACE_TOOLSETS) if platform == "desktop" else {"project"}
+    return set(CLIENT_SURFACE_TOOLSETS) if platform == "desktop" or surface == "desktop" else {"project"}
 
 
-def _with_session_toolsets(selection, platform: str) -> list[str]:
+def _with_session_toolsets(selection, platform: str, surface: str | None = None) -> list[str]:
     """*selection* plus the client surface's toolsets the session carries whatever its config says.
 
     The fold-in happens after ``_get_platform_tools`` already subtracted ``agent.disabled_toolsets``,
@@ -356,7 +360,7 @@ def _with_session_toolsets(selection, platform: str) -> list[str]:
     [project]`` is a no-op on desktop/TUI, the only surfaces where the client toolsets exist
     (#54433). ``desktop_ui`` is kept regardless: it is the client's own control surface, not a
     model toolset."""
-    fold_in = _gui_surface_toolsets(platform) - set(selection)
+    fold_in = _gui_surface_toolsets(platform, surface) - set(selection)
     disabled = set(_load_disabled_toolsets() or [])
     if disabled:
         fold_in -= disabled - {"desktop_ui"}
@@ -409,10 +413,12 @@ def _resolve_explicit_toolsets(explicit: list[str], validate_toolset) -> list[st
     return (built_in + mcp_valid) or False
 
 
-def _load_enabled_toolsets(platform: str | None = None) -> list[str] | None:
+def _load_enabled_toolsets(platform: str | None = None, surface: str | None = None) -> list[str] | None:
     """The agent's toolsets for this session (None = all): an explicit HERMES_TUI_TOOLSETS pin; else the
     coding posture (coding_context collapses to coding toolset + enabled MCP servers in a code workspace);
     else the configured CLI toolsets. Client-surface toolsets fold in here — only this surface can answer them.
+    ``surface`` is the per-turn client surface (``session["client_surface"]``): a desktop turn on a
+    TUI-sourced session carries the desktop client's toolsets even though its source is not ``desktop``.
     An explicitly saved EMPTY list (``platform_toolsets.cli: []`` that resolves to nothing) is a
     zero-tool state and returns [] — never None, which would mean unrestricted (#82010)."""
     session_platform = platform or _resolve_session_platform()
@@ -423,7 +429,7 @@ def _load_enabled_toolsets(platform: str | None = None) -> list[str] | None:
             from agent.coding_context import coding_selection
             selection = coding_selection(platform=session_platform)
             if selection is not None:
-                return sorted(_with_session_toolsets(selection, session_platform))
+                return sorted(_with_session_toolsets(selection, session_platform, surface))
     try:
         from tools.toolsets import validate_toolset
     except Exception:
@@ -448,7 +454,7 @@ def _load_enabled_toolsets(platform: str | None = None) -> list[str] | None:
         if fallback_notice is not None:
             _tui_notice(fallback_notice)
         if enabled:
-            return sorted(_with_session_toolsets(enabled, session_platform))
+            return sorted(_with_session_toolsets(enabled, session_platform, surface))
         # An explicitly saved list that resolves to nothing (``platform_toolsets.cli: []`` with no
         # enabled MCP servers) is an explicit zero-tool state, not "no filter": fail closed with []
         # instead of None (#82010). The client-surface fold-in must not resurrect tools the user
@@ -686,6 +692,9 @@ def _make_agent(
     ignore_rules = is_truthy_value(os.environ.get("HERMES_IGNORE_RULES"))
     with _sessions_lock:
         session = _sessions.get(sid)
+    # The interface answering this turn (a desktop turn on a TUI-sourced session still gets the
+    # desktop client-surface toolsets); None until the first prompt names a surface.
+    client_surface = (session or {}).get("client_surface") or None
     # Built for the user's computer a Desktop connection declared (tui_gateway/user_device_sidecar.py).
     with user_device_sidecar.build_scope(sid, (session or {}).get("transport") or current_transport()):
         agent = AIAgent(
@@ -698,7 +707,7 @@ def _make_agent(
             reasoning_config=(
                 reasoning_config_override if reasoning_config_override is not None else _load_reasoning_config(str(model or ""))),
             service_tier=service_tier_override if service_tier_override is not None else _load_service_tier(),
-            enabled_toolsets=onboarding_toolsets(_load_enabled_toolsets(platform),
+            enabled_toolsets=onboarding_toolsets(_load_enabled_toolsets(platform, surface=client_surface),
                                                  session_db if session_db is not None else _get_db(), session_id or key,
                                                  persistence=persistence if session_db is not None else _launch_persistence()),
             disabled_toolsets=_load_disabled_toolsets(),

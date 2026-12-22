@@ -153,3 +153,23 @@ class TestExplicitEmptySelection:
         assert result is not None
         assert "memory" in result
         assert "terminal" not in result
+
+
+class TestClientSurfaceOnSessionSource:
+    """A session keeps its source (local/cli) when the desktop app continues it.
+
+    The turn's ``client_surface`` names the interface answering THIS turn, so a desktop
+    turn on a TUI-created session must still fold in the client-surface toolsets.
+    """
+
+    def test_desktop_surface_adds_desktop_ui_to_a_tui_sourced_session(self, no_desktop_env):
+        assert "desktop_ui" in server._gui_surface_toolsets("local", "desktop")
+        assert "desktop_ui" not in server._gui_surface_toolsets("local")
+
+    def test_load_enabled_toolsets_reads_the_turn_surface(self, no_desktop_env):
+        import agent.coding_context as cc
+
+        no_desktop_env.setattr(cc, "coding_selection", lambda **_: ["coding"])
+
+        assert "desktop_ui" in server._load_enabled_toolsets("local", surface="desktop")
+        assert "desktop_ui" not in server._load_enabled_toolsets("local")

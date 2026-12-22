@@ -46,6 +46,36 @@ def _rebuild_for_user_device(sid: str, session: dict) -> None:
         new.reasoning_config = running["reasoning_config"]
 
 
+def _sync_client_surface_toolsets(sid: str, session: dict) -> None:
+    """Rebuild the agent ONCE when this turn's client surface can answer toolsets the session's
+    source did not build.
+
+    A TUI-created session keeps its stored source (``local``/``cli``) when the desktop app
+    continues it; ``_load_enabled_toolsets`` reads that source, so the desktop turn never gets
+    the client-surface toolsets (``desktop_ui``, ``catalog``).  ``session["client_surface"]``
+    names the interface answering THIS turn: when it is the desktop and the built agent has no
+    desktop tool, rebuild the agent for the same session.  The rebuilt agent is kept for later
+    turns (``agent_surface``), so the cost is one switch turn, not every turn.
+    """
+    surface = session.get("client_surface")
+    if surface != "desktop" or session.get("agent_surface") == surface:
+        return
+    agent = session.get("agent")
+    if agent is None:
+        return
+    if "desktop_preview" in (getattr(agent, "valid_tool_names", None) or ()):
+        session["agent_surface"] = surface
+        return
+    try:
+        _rebuild_session_agent(  # ty: ignore[unresolved-reference]
+            sid, session, session_id=session["session_key"],
+            platform_override=_session_source(session))  # ty: ignore[unresolved-reference]
+        session["agent_surface"] = surface
+    except Exception:  # health: allow BLE001 -- a rebuild failure must not drop the turn; the old agent serves it and the traceback is logged
+        from tui_gateway.server import logger
+        logger.exception("Client-surface toolset sync failed for %s", sid)
+
+
 def _bot_mode_delivery_text(response: Any, *, successful: bool) -> Any:
     """Return the text Bot Mode may render or relay after a completed turn.
 
@@ -780,6 +810,7 @@ def _prepare_turn_input(sid: str, session: dict, st: _TurnRun, text: Any, images
         _sync_agent_compression_with_config(sid, session)
     _sync_agent_fallback_with_config(sid, session)  # chain added after the chat opened reaches this turn
     _sync_bot_capabilities(sid, session)  # Bot Chat: adopt Settings->Capabilities edits
+    _sync_client_surface_toolsets(sid, session)  # desktop turn on a TUI-sourced session: add desktop_ui once
     user_device_sidecar.sync_agent(sid, session, lambda: _rebuild_for_user_device(sid, session))
     _adopt_out_of_band_turns(session)
     st.agent = agent = session["agent"]

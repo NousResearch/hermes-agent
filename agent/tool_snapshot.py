@@ -401,7 +401,11 @@ def restore_agent_tool_prefix(agent, saved) -> bool:
         adopt_built_backend(agent, pinned, saved["delegation_backend"])
     from tools.delegate_task_tool import adopt_session_delegation_mode
     adopt_session_delegation_mode(agent)  # the restored delegate_task decides joined vs background from here on
-    if not same_code or merged != list(pinned):
+    # A narrower toolset selection for this run (it only dropped tools, all still registered) leaves the pin alone:
+    # re-pinned, its few tools would lead the next full restore's tools[] and move every byte already sent.
+    sent = {_def_name(d) for d in pinned_defs}
+    narrowed = merged_names < sent and sent - merged_names <= _frozen_tool_names(registered_names)
+    if not same_code or (merged != list(pinned) and not narrowed):
         persist_agent_tool_names(agent)
     return changed
 

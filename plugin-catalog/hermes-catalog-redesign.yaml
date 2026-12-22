@@ -1,0 +1,21 @@
+name: hermes-catalog-redesign
+title: "Catalog Redesign"
+repo: https://github.com/apoapostolov/hermes-agent-awesome-plugins
+sha: 676f443b31741df4c7a046bed72885319aa2c63e
+subdir: public/catalog-redesign
+description: "Wide one-row-per-item catalog for skills, plugins, connectors and tools, with hover previews and a sliding detail panel. Disclosure: the catalog view fetches the published Hermes plugin and skill snapshots from nousresearch.github.io to populate its rows and keeps a local catalog cache under the Hermes home; skills archive and restore move skill folders between skills/ and skills/.archive; Update all runs hermes plugins update once per selected plugin."
+maintainer: apoapostolov
+tier: community
+category: desktop
+docs_url: https://github.com/apoapostolov/hermes-agent-awesome-plugins/tree/main/public/catalog-redesign
+image: https://raw.githubusercontent.com/apoapostolov/hermes-agent-awesome-plugins/676f443b31741df4c7a046bed72885319aa2c63e/public/catalog-redesign/docs/hero.png
+screenshots:
+  - https://raw.githubusercontent.com/apoapostolov/hermes-agent-awesome-plugins/676f443b31741df4c7a046bed72885319aa2c63e/public/catalog-redesign/docs/screenshot-settings.png
+  - https://raw.githubusercontent.com/apoapostolov/hermes-agent-awesome-plugins/676f443b31741df4c7a046bed72885319aa2c63e/public/catalog-redesign/docs/screenshot.png
+version: "1.0.22"
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

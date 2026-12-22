@@ -10,6 +10,7 @@ tier: community
 category: automation
 description: "Run external ACP v1 agents alongside native Hermes subagents in `delegate_task`, through the `acp` backend or Advanced Delegation's `model_map` for named routes. Disclosure — runs the external ACP agents you configure (such as Codex, Claude or Kiro) as local processes under your OS user, outside Hermes tool restrictions and approvals; they can read and write files, run commands and send data to outside services with their own logins, tools and MCP servers, and can act without asking; the task text you delegate goes to that agent, and a review sent to one includes up to the last 10 chat messages; permission requests an agent sends over ACP are declined by default, and turning on yolo for an agent approves eligible requests one by one with no human review; model discovery starts a temporary agent, may change its remembered settings and can send it /usage to read quota; the session id, model and working folder are saved so a task can be continued; a short, redacted excerpt of an agent's error output can be written to the local log."
 docs_url: https://github.com/anpicasso/hermes-acp-delegation/blob/e5eabf085a9bbb70b1dd8bc2b158a801c9081ab0/README.md
+readme: false
 known_issues:
   - Requires a local terminal, in-process plugins and trusted, separately configured ACP agents.
   - Without streaming, including on legacy placeholder-key routes, ACP progress does not reset the Hermes idle timer.

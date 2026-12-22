@@ -8,11 +8,11 @@ category: desktop
 requires_hermes: ">=1.0.8"
 docs_url: https://senci.github.io/hermes-kanban-graph/
 version: "1.0.8"
-image: https://raw.githubusercontent.com/Senci/hermes-kanban-graph/3fb42dbbc47c7d82efde032ff9821517c5cfa8c3/docs/assets/cover.png
+image: https://raw.githubusercontent.com/Senci/hermes-kanban-graph/3b82f091868c83ccfb946317336e88852e7abaaf/docs/assets/cover.png
 screenshots:
-  - https://raw.githubusercontent.com/Senci/hermes-kanban-graph/9abe4ffd9ce8732b509d34146c360348ce217c42/docs/assets/overview.png
-  - https://raw.githubusercontent.com/Senci/hermes-kanban-graph/9abe4ffd9ce8732b509d34146c360348ce217c42/docs/assets/lanes.png
-  - https://raw.githubusercontent.com/Senci/hermes-kanban-graph/9abe4ffd9ce8732b509d34146c360348ce217c42/docs/assets/card-view.png
+  - https://raw.githubusercontent.com/Senci/hermes-kanban-graph/3b82f091868c83ccfb946317336e88852e7abaaf/docs/assets/overview.png
+  - https://raw.githubusercontent.com/Senci/hermes-kanban-graph/3b82f091868c83ccfb946317336e88852e7abaaf/docs/assets/lanes.png
+  - https://raw.githubusercontent.com/Senci/hermes-kanban-graph/3b82f091868c83ccfb946317336e88852e7abaaf/docs/assets/card-view.png
 platforms: []
 capabilities:
   provides_tools: []

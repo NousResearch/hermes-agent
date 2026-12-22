@@ -533,7 +533,7 @@ from cron.executions import (
     get_execution, mark_execution_handoff_pending, mark_execution_running,
     recover_interrupted_executions, settle_unstarted_execution, terminalize_dead_owner)
 from cron.scheduler_liveness import (
-    ExecutionProgressStamper, _inactivity_watchdog_loop, raise_inactivity_timeout)
+    ExecutionProgressStamper, _inactivity_watchdog_loop, agent_idle_seconds, raise_inactivity_timeout)
 from cron.scheduler_bookkeeping import (
     _BoundedCronSessionDB, _classify_delivery_outcome, end_and_release_cron_session)
 from cron.fire_claim_loss import adopt_worker_fire_claim, record_discarded_result
@@ -1906,13 +1906,7 @@ def _run_agent_with_watchdog(
     _watch_stop = threading.Event()
 
     def _idle_seconds() -> float:
-        if not hasattr(agent, "get_activity_summary"):
-            return 0.0
-        try:
-            _act = agent.get_activity_summary()
-            return float(_act.get("seconds_since_activity", 0.0) or 0.0)
-        except Exception:
-            return 0.0
+        return agent_idle_seconds(agent, now=time.time())
 
     def _watch_inactivity() -> None:
         nonlocal _inactivity_timeout
@@ -1961,7 +1955,7 @@ def _run_agent_with_watchdog(
 
     if _inactivity_timeout:
         raise_inactivity_timeout(agent, job_name, _cron_inactivity_limit,
-                                 tripped_idle=_trip_sample.get("idle_s"))
+                                 tripped_idle=_trip_sample.get("idle_s"), now=time.time())
 
     if not isinstance(result, dict):
         raise RuntimeError(

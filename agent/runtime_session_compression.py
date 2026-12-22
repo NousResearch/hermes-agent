@@ -1,5 +1,11 @@
 """Concrete worker compression APIs; scope and receipts stay in RuntimeSessionStore."""
 import logging
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+    from threading import RLock
+    from typing import Any
 
 logger = logging.getLogger(__name__)
 
@@ -35,6 +41,18 @@ def _held_cas_row(message):
 
 
 class RuntimeSessionCompressionMixin:
+    if TYPE_CHECKING:
+        # RuntimeSessionStore owns the transport, journal lock and receipt operations.
+        compaction_prompt: bool
+        rpc: Callable[..., dict]
+        scope: dict[str, Any]
+        journal: dict[str, Any]
+        lock: RLock
+
+        def _session(self, session_id): ...
+        def _apply(self, operation, payload) -> dict: ...
+        def update_system_prompt(self, session_id, system_prompt): ...
+
     def _append_compression_messages(self, session_id, messages, compression_lock_holder,
                                      turn_lease_holder, turn_lease_ttl_seconds):
         self._session(session_id)

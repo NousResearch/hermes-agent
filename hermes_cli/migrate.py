@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from hermes_cli.colors import Colors, color
-from hermes_cli.config import load_config
+from hermes_cli.config import read_raw_config
 
 
 def cmd_migrate(args: Any) -> int:
@@ -58,7 +58,8 @@ def cmd_migrate_xai(args: Any) -> int:
 
     apply = bool(getattr(args, "apply", False))
     no_backup = bool(getattr(args, "no_backup", False))
-    issues = find_retired_xai_refs(load_config())
+    # Scan the file as written, so each issue names the raw key apply_migration rewrites.
+    issues = find_retired_xai_refs(read_raw_config())
 
     print()
     print(color(f"◆ xAI Model Retirement Migration ({RETIREMENT_DATE})", Colors.CYAN, Colors.BOLD))
@@ -103,6 +104,8 @@ def cmd_migrate_xai(args: Any) -> int:
     print(
         f"  {color('✓', Colors.GREEN)} Updated {len(result.issues_resolved)} "
         f"slot(s) in {result.file_path}")
+    for note in result.notes:
+        print(f"  {color('•', Colors.CYAN)} Note: {note}")
     print()
     print(color("Run `hermes doctor` to confirm no retired xAI models remain.", Colors.DIM))
     return 0

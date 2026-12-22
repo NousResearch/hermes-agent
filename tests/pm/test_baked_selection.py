@@ -7,6 +7,7 @@ image environment and dropped every baked extra (aiohttp, so no API server).
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 import pytest
@@ -78,6 +79,32 @@ def test_all_extras_image_records_a_selection_accepted_by_refresh(tmp_path, monk
     assert _image_covers_selection(root, [])
     volume.record_state("venv", "stale", previous + ["kittentts"])
     assert not _image_covers_selection(root, [])
+
+
+def test_all_extras_build_applies_the_gates_of_its_source_and_python(install, monkeypatch):
+    """Not the running package manager's checkout or interpreter: refresh judges the record by the target's."""
+    import pm
+    from pm import build_env, workspace
+    from pm.lock import Facts
+
+    root, store = install
+    other = root.parent / "other"
+    other.mkdir()
+    (other / "pyproject.toml").write_text(
+        PYPROJECT + "[tool.hermes.extras-platforms]\n"
+        "fal=\"python_version < '3.14'\"\nmessaging=\"python_version >= '3.14'\"\n", encoding="utf-8")
+    builder = workspace._target_environment(Path(sys.executable))
+    monkeypatch.setattr(workspace, "_target_environment", lambda python: {
+        **builder, "python_version": python.name, "python_full_version": python.name + ".0"})
+    monkeypatch.setattr(pm, "build_environment", lambda **kwargs: other / "venv/bin/python")
+
+    recorded = {}
+    for version in ("3.13", "3.14"):
+        assert build_env.main(["--source", str(other), "--out", str(other / "venv"), "--python", version,
+                               "--record-selection", "--all-extras"]) == 0
+        recorded[version] = Facts(store / "facts.json").get("venv")["extras"]
+    assert recorded == {"3.13": ["all", "azure-identity", "fal", "otlp"],
+                        "3.14": ["all", "azure-identity", "messaging", "otlp"]}
 
 
 def _all_extras_image(root: Path) -> None:

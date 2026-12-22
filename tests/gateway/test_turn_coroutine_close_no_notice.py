@@ -72,7 +72,16 @@ async def test_abandoned_turn_redacts_on_owner_loop():
     adapter._reactions_enabled = True
     adapter._reaction_redaction_delay_seconds = 0
     adapter._send_reaction = AsyncMock(return_value="$eyes")
-    adapter._redact_reaction = AsyncMock(return_value=True)
+    adapter.config.typing_indicator = False  # do not cancel a separate typing task from the closing thread
+    redacted = asyncio.Event()
+    owner = asyncio.get_running_loop()
+
+    async def redact(*args):
+        assert asyncio.get_running_loop() is owner
+        redacted.set()
+        return True
+
+    adapter._redact_reaction = AsyncMock(side_effect=redact)
     gate = asyncio.Event()
 
     async def suspend(event):
@@ -85,12 +94,10 @@ async def test_abandoned_turn_redacts_on_owner_loop():
     try:
         await asyncio.to_thread(turn.close)
     except RuntimeError as exc:
-        # Off-loop typing cleanup fails earlier under asyncio debug. Neither failure is a redaction error.
-        assert str(exc) in {
-            "no running event loop",
-            "Non-thread-safe operation invoked on an event loop other than the current one",
-        }
+        # The existing async finally can suspend while the coroutine is being closed.
+        assert str(exc) in {"no running event loop", "coroutine ignored GeneratorExit"}
     assert not adapter._pending_reactions
-    await asyncio.gather(*adapter._reaction_redaction_tasks)
+    # The owner loop may not have created the redaction task yet when to_thread returns.
+    await asyncio.wait_for(redacted.wait(), timeout=5)
     adapter._redact_reaction.assert_awaited_once_with("!room:ex", "$eyes", "processing abandoned")
     adapter._send_reaction.assert_awaited_once()

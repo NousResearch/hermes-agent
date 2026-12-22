@@ -24,6 +24,11 @@ def catalog(tmp_path, monkeypatch):
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
             if self.path == "/openrouter/models":
+                state["openrouter_hits"] = state.get("openrouter_hits", 0) + 1
+                if state.get("openrouter_down"):
+                    self.send_response(503)
+                    self.end_headers()
+                    return
                 self.send_response(200)
                 self.end_headers()
                 self.wfile.write(json.dumps({"data": [
@@ -162,6 +167,54 @@ def test_a_manifest_replaced_within_one_timestamp_tick_reaches_both_model_lists(
     os.utime(manifest, ns=(first.st_atime_ns, first.st_mtime_ns))
 
     assert shown() == (["vendor/a", "vendor/b"], ["vendor/a", "vendor/b"])
+
+
+def test_an_openrouter_list_built_while_the_manifest_is_replaced_records_the_manifest_it_came_from(
+        catalog, monkeypatch):
+    """Another process can replace the manifest after its rows are read but before the list is saved."""
+    from hermes_cli import model_catalog, models
+
+    assert model_catalog.get_curated_nous_models() == ["vendor/a"]
+    rows = {"models": [{"id": "vendor/b"}]}
+    real_read = model_catalog._read_disk_cache
+    replaced = []
+
+    def read_then_replace():
+        copy = real_read()
+        if not replaced:
+            replaced.append(model_catalog._write_disk_cache({"version": 1, "providers": {"nous": rows, "openrouter": rows}}))
+        return copy
+
+    monkeypatch.setattr(model_catalog, "_read_disk_cache", read_then_replace)
+    built = [mid for mid, _ in models.fetch_openrouter_models()]
+    monkeypatch.setattr(model_catalog, "_read_disk_cache", real_read)
+
+    assert (built, replaced) == (["vendor/a"], [None])
+    assert [mid for mid, _ in models.fetch_openrouter_models()] == ["vendor/b"]
+
+
+def test_a_pre_upgrade_openrouter_list_is_fetched_once_per_profile_while_openrouter_is_down(catalog, tmp_path):
+    from hermes_cli import model_catalog, models
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+
+    other = tmp_path / "profiles" / "B"
+    other.mkdir(parents=True)
+    (other / "config.yaml").write_text((tmp_path / "config.yaml").read_text(encoding="utf-8"), encoding="utf-8")
+    catalog["openrouter_down"] = True
+
+    def three_reads(home) -> tuple[list[list[str]], int]:
+        token = set_hermes_home_override(home)
+        try:
+            assert model_catalog.get_curated_nous_models() == ["vendor/a"]
+            path = models._openrouter_catalog_disk_path()
+            path.write_text(json.dumps({"fetched_at": time.time(), "manifest_at": 1.0,
+                                        "curated": [["vendor/a", "recommended"]]}), encoding="utf-8")
+            return [models.model_ids() for _ in range(3)], catalog.get("openrouter_hits", 0)
+        finally:
+            reset_hermes_home_override(token)
+
+    assert three_reads(tmp_path) == ([["vendor/a"]] * 3, 1)
+    assert three_reads(other) == ([["vendor/a"]] * 3, 2)
 
 
 def test_the_cli_preflight_shows_a_quick_answer_and_draws_within_its_wait_when_the_host_is_slow(catalog, clock):

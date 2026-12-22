@@ -662,16 +662,20 @@ def fetch_openrouter_models(
 
     # Remote catalog manifest first, in-repo snapshot when unreachable; the live /v1/models filter
     # (tool support, free pricing) is applied on top either way.
-    from hermes_cli.model_catalog import get_curated_openrouter_models, manifest_digest
+    from hermes_cli import model_catalog
     try:
-        remote = get_curated_openrouter_models()
+        remote, digest = model_catalog.curated_openrouter_snapshot()
     except Exception:
-        remote = None
-    digest = manifest_digest()
+        remote, digest = None, ""
     fallback = list(remote) if remote else list(OPENROUTER_MODELS)
     previous = list(snapshot.curated) if snapshot is not None else None
 
+    # A failed live fetch is not retried in the foreground for a while (per profile): offline, a
+    # list from an older manifest would otherwise wait out the timeout on every call.
+    if not force_refresh and model_catalog._backing_off("openrouter", _OPENROUTER_CATALOG_URL):
+        return previous or fallback
     live = _fetch_live_catalog_index(_OPENROUTER_CATALOG_URL, timeout, _urlopen_model_catalog_request)
+    model_catalog._note_fetch_result("openrouter", _OPENROUTER_CATALOG_URL, live is not None)
     if live is None:
         return previous or fallback
     live_items, live_by_id = live

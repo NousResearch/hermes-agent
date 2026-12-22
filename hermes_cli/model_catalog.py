@@ -55,7 +55,7 @@ SUPPORTED_SCHEMA_VERSION = 1
 _catalog_cache: dict[str, Any] | None = None
 _catalog_cache_source_path: str = ""
 # ``monotonic()`` deadline before which a failed fetch is not retried (see FETCH_RETRY_DELAY_SECONDS),
-# keyed by (profile home key, "manifest" | "override", URL): one gateway process serves many profiles,
+# keyed by (profile home key, "manifest" | "override" | "openrouter", URL): one gateway process serves many profiles,
 # and a dead override must not skip the manifest's fallback chain when both share a URL. Pickers and
 # the background refresh thread touch it concurrently, hence the lock.
 _fetch_retry_after: dict[tuple[str, str, str], float] = {}
@@ -131,8 +131,9 @@ def _cache_path() -> Path:
 
 
 def manifest_digest() -> str:
-    """Content hash of the cached manifest ("" when there is none): lists derived from it record this
-    to notice a replaced manifest. Not the mtime: two writes in one filesystem tick share it."""
+    """Content hash of the cached manifest ("" when there is none): lists derived from it record the
+    digest :func:`curated_openrouter_snapshot` returned with their rows, and compare it with this to
+    notice a replaced manifest. Not the mtime: two writes in one filesystem tick share it."""
     try:
         return hashlib.sha256(_cache_path().read_bytes()).hexdigest()
     except OSError:
@@ -178,6 +179,7 @@ class _DiskCopy:
     body: dict[str, Any]
     mtime: float
     validator: _Validator | None
+    digest: str = ""  # of the bytes ``body`` was parsed from (see manifest_digest)
 
 
 def _body_hash(body: dict[str, Any]) -> str:
@@ -279,11 +281,13 @@ def _read_disk_cache() -> _DiskCopy | None:
     path = _cache_path()
     try:
         mtime = path.stat().st_mtime
-        with open(path, encoding="utf-8-sig") as fh:
-            data = json.load(fh)
+        raw = path.read_bytes()
+        data = json.loads(raw.decode("utf-8-sig"))
     except (OSError, ValueError):
         return None
-    return _DiskCopy(data, mtime, _read_validator(data)) if _validate_manifest(data) else None
+    if not _validate_manifest(data):
+        return None
+    return _DiskCopy(data, mtime, _read_validator(data), hashlib.sha256(raw).hexdigest())
 
 
 def _write_disk_cache(data: dict[str, Any]) -> None:
@@ -368,9 +372,14 @@ def _in_process_catalog() -> dict[str, Any] | None:
 def get_catalog(*, force_refresh: bool = False) -> dict[str, Any]:
     """Parsed model catalog manifest, or ``{}`` on failure — never raises, so the CLI works offline
     (callers treat a missing provider/model as "use the in-repo fallback")."""
+    return _catalog_with_digest(force_refresh=force_refresh)[0]
+
+
+def _catalog_with_digest(*, force_refresh: bool = False) -> tuple[dict[str, Any], str]:
+    """:func:`get_catalog` plus the digest of the very file it parsed ("" when not served from disk)."""
     cfg = _load_catalog_config()
     if not cfg["enabled"]:
-        return {}
+        return {}, ""
     ttl_seconds = max(0.0, cfg["ttl_hours"] * 3600.0)
     copy = _read_disk_cache()
 
@@ -380,16 +389,16 @@ def get_catalog(*, force_refresh: bool = False) -> dict[str, Any]:
             # /model picker (which calls this on every open) never blocks on the manifest fetch.
             # Only a cold cache (no disk copy at all) still blocks.
             _spawn_catalog_swr_refresh(cfg["url"])
-        return _remember(copy.body)
+        return _remember(copy.body), copy.digest
 
     if not force_refresh and copy is None and _backing_off("manifest", cfg["url"]):
-        return {}
+        return {}, ""
     outcome = _revalidate(cfg["url"], DEFAULT_FETCH_TIMEOUT, copy)
     if (new_copy := _read_disk_cache()) is not None:
-        return _remember(new_copy.body)
+        return _remember(new_copy.body), new_copy.digest
     if isinstance(outcome, Changed):  # the cache write failed; serve what was fetched
-        return _remember(outcome.body)
-    return {}
+        return _remember(outcome.body), ""
+    return {}, ""
 
 
 def revalidate_if_stale(wait: float) -> None:
@@ -459,8 +468,19 @@ def _block_ids(block: dict[str, Any] | None) -> list[tuple[str, dict[str, Any]]]
 
 def get_curated_openrouter_models() -> list[tuple[str, str]] | None:
     """OpenRouter's curated ``[(id, description), ...]`` from the manifest."""
-    rows = _block_ids(_get_provider_block("openrouter"))
-    return [(mid, str(m.get("description") or "")) for mid, m in rows] or None
+    return curated_openrouter_snapshot()[0]
+
+
+def curated_openrouter_snapshot() -> tuple[list[tuple[str, str]] | None, str]:
+    """:func:`get_curated_openrouter_models` with the :func:`manifest_digest` to record beside a list
+    derived from them, read from the same file: another process may replace it in between."""
+    if override := _block_of(_fetch_provider_override("openrouter"), "openrouter"):
+        block, digest = override, manifest_digest()  # rows not from the cached manifest
+    else:
+        manifest, digest = _catalog_with_digest()
+        block = _block_of(manifest, "openrouter")
+    rows = _block_ids(block)
+    return [(mid, str(m.get("description") or "")) for mid, m in rows] or None, digest
 
 
 def get_curated_nous_models() -> list[str] | None:

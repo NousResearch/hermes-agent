@@ -22,12 +22,20 @@ drift apart:
    budget (the SSH-tunnel path's 60/600), the transport's own single-strike arithmetic is kept.
 
 3. **Drain guard** (``listener_ws_protocol``, what both builders hand uvicorn): on every bind,
-   loopback included, a peer that acknowledges none of what it is owed for
-   ``WS_WRITE_STALL_ABORT_S`` has its connection reset. A frozen client (SIGSTOP, a suspended
-   terminal) sends no FIN, and no close can be written to it, so without this its socket and
-   session are held indefinitely. Linux only: elsewhere the kernel send queue is not a proven
-   progress measure, so a slow reader cannot be told from a frozen one and the transport is left
-   as it was.
+   loopback included, a connection whose gateway-side TCP writes are stalled (bytes owed, and the
+   peer acknowledged none of them for ``WS_WRITE_STALL_ABORT_S``) is reset, and so is one another
+   path closes while such a stall is in progress or right after the keepalive failed the peer
+   (the kernel would otherwise keep the unread backlog as a FIN-WAIT orphan). A frozen client
+   (SIGSTOP, a suspended terminal) sends no FIN, and no close can be written to it, so without
+   this its socket and session are held indefinitely. Linux only: elsewhere the kernel send queue
+   is not a proven progress measure, so a slow reader cannot be told from a frozen one and the
+   transport is left as it was.
+
+   What it does NOT see: the guard judges only this socket's own TCP peer. A client behind a TCP
+   proxy (Tailscale Serve terminates at tailscaled, which dials 127.0.0.1) has the proxy as that
+   peer, and the proxy keeps draining our writes however frozen the client beyond it is; a frozen
+   client that is owed nothing has no stalled write at all. Both rely on the proxy's and the
+   client's own keepalives (Desktop runs its own liveness check), not on this guard.
 
 The strike policy overrides the sansio keepalive, so it applies only while uvicorn's own
 ``ws="auto"`` transport is a sansio that HAS that keepalive: on an older uvicorn there is nothing
@@ -271,11 +279,16 @@ def _make_drain_guard_protocol(base: type) -> type:
         window: while anything is outstanding, the peer must have acknowledged something within
         the last window, or the transport is aborted with zero linger. The app sees an ordinary
         disconnect. An idle peer has nothing outstanding; a reading one keeps acknowledging.
+
+        Scope: a directly connected peer with queued output. A proxied client's frozen state is
+        invisible here (the proxy is the TCP peer and keeps reading), as is a frozen client owed
+        nothing; those rely on proxy and client keepalives.
         """
 
         _drain_timer: Any = None
         _drain_acked: Optional[int] = None  # the ACK count when the current stall began
         _drain_stalled_at: Optional[float] = None
+        _drain_peer_gone = False  # the keepalive failed this peer for missed pongs
 
         def connection_made(self, transport: Any) -> None:
             super().connection_made(transport)
@@ -286,7 +299,41 @@ def _make_drain_guard_protocol(base: type) -> type:
             if self._drain_timer is not None:
                 self._drain_timer.cancel()
                 self._drain_timer = None
+                self._reset_if_stalled()
             super().connection_lost(exc)
+
+        def keepalive_timeout(self) -> None:
+            # Sansio transports only (the hook is never called on a base without it). A strike
+            # that did not end the connection re-pings; one that did means the peer answered no
+            # pong for a whole detection budget, i.e. it is not reading.
+            super().keepalive_timeout()
+            if self.transport.is_closing():
+                self._drain_peer_gone = True
+
+        def _reset_if_stalled(self) -> None:
+            """Another path ended the connection first (a missed-pong close on a LAN bind, an app
+            close): the transport's buffer is flushed, but the kernel still holds what the peer
+            never acknowledged and keeps it as a FIN-WAIT orphan probing a zero window (a 400 KiB
+            backlog sat there past 96 s). This runs before the socket is closed, and resets it
+            instead when bytes are still owed AND the peer is known not to be reading: the
+            keepalive just failed it, or the guard's stall is in progress with no ACK since. A
+            peer still acknowledging gets its ordinary graceful close."""
+            state = _drain_state(self.transport)
+            if state is None:
+                return
+            outstanding, acked = state
+            stalled = self._drain_stalled_at is not None and acked == self._drain_acked
+            if outstanding and (stalled or self._drain_peer_gone):
+                _log.warning("ws peer %s closed with %d bytes it never acknowledged: resetting the connection",
+                             getattr(self, "client", None), outstanding)
+                self._set_zero_linger()
+
+        def _set_zero_linger(self) -> None:
+            # Zero linger: the close resets the connection. Without it the kernel keeps the
+            # megabytes the peer never read, as an orphan still probing a zero window.
+            with contextlib.suppress(OSError, AttributeError, TypeError):
+                sock = self.transport.get_extra_info("socket")
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
 
         def _schedule_drain_check(self) -> None:
             self._drain_timer = asyncio.get_running_loop().call_later(
@@ -309,15 +356,10 @@ def _make_drain_guard_protocol(base: type) -> type:
             self._schedule_drain_check()
 
         def _abort_stalled(self, outstanding: int) -> None:
-            transport = self.transport
             _log.warning("ws peer %s acknowledged nothing for %.0fs (%d bytes outstanding): resetting the connection",
                          getattr(self, "client", None), WS_WRITE_STALL_ABORT_S, outstanding)
-            # Zero linger: the close resets the connection. Without it the kernel keeps the
-            # megabytes the peer never read, as an orphan still probing a zero window.
-            with contextlib.suppress(OSError, AttributeError, TypeError):
-                sock = transport.get_extra_info("socket")
-                sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
-            transport.abort()
+            self._set_zero_linger()
+            self.transport.abort()
 
     return DrainGuardProtocol
 

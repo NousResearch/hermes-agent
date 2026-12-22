@@ -1,0 +1,18 @@
+name: qusnap
+repo: https://github.com/qusnap/qusnap-mcp
+sha: 8229fc2967d2d0e4d88772239c1d80557e630883
+subdir: hermes
+version: "0.1.0"
+title: qusnap
+description: Browse qusnap photography packages, base prices, and indicative service days for real estate in Poland.
+maintainer: qusnap
+tier: community
+category: tools
+requires_hermes: ">=1.0.8"
+docs_url: https://qusnap.pl/ai/dokumentacja/
+readme: true
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

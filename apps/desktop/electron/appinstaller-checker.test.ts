@@ -143,4 +143,19 @@ describe('runAppInstallerChecker', () => {
     expect(result.code).toBe(1)
     expect(JSON.parse(result.stdout)).toEqual({ available: null, error: 'bad arguments' })
   })
+
+  it('forwards the requested Store mode and window handle without a shell', async () => {
+    const { impl, calls } = stubExecFile(call => call.callback(null, '{"ok":true}', ''))
+    const args = ['--mode', 'install', '--hwnd', '1311768467139281697']
+    await runAppInstallerChecker('packaged-python.exe', 'store.module', { execFileImpl: impl, args })
+    expect(calls[0].args).toEqual(['-P', '-m', 'store.module', ...args])
+  })
+
+  it('passes the caller env through (PYTHONPATH for the payload site-packages)', async () => {
+    const { impl, calls } = stubExecFile(call => call.callback(null, '', ''))
+
+    await runAppInstallerChecker('python.exe', 'check.module', { execFileImpl: impl, env: { PYTHONPATH: 'C:\\sp' } })
+
+    expect(calls[0].options.env).toEqual({ PYTHONPATH: 'C:\\sp' })
+  })
 })

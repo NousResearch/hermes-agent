@@ -60,6 +60,12 @@ import {
 import { payTurnEndReport, runningEdge } from './turn-end-report'
 import type { GatewayEventContext } from './types'
 
+function noteIdleSessionInfoSettled(sessionId: string, running: boolean | undefined, nextBusy: boolean): void {
+  if (running === false && !nextBusy) {
+    noteTurnSettled(sessionId, false)
+  }
+}
+
 /**
  * Whether a `session.info` payload's `stored_session_id` may be treated as the
  * selected conversation's, so its cwd and branch can be claimed for it
@@ -845,8 +851,9 @@ export function handleSessionInfoEvent(ctx: GatewayEventContext): boolean {
         payload?.stored_session_id || undefined
       )
 
+      noteIdleSessionInfoSettled(sessionId, payload?.running, nextState.busy)
+
       if (endedLiveTurn) {
-        noteTurnSettled(sessionId, false)
         // Stays unscoped, like the settle above: a background session's
         // sidebar row has to drop its working dot without the user opening
         // it. This fires on the recovery edge only — once turnLive is false

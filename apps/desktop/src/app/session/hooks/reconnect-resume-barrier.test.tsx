@@ -625,21 +625,20 @@ it('keeps a replay gap idle when error or idle session.info ends the turn during
   expect(settledRunning(fence, false, true)).toBe(false)
   expect(settledRunning(fence, true, true)).toBe(true)
 
-  // Real `error` event and real idle `session.info` event each advance the completion fence during post-attach REST.
-  for (const terminal of [
-    { type: 'error' as const, payload: { message: 'provider timeout' } },
-    { type: 'session.info' as const, payload: { running: false, stored_session_id: storedId } }
+  // Real `error` event and real idle `session.info` event (both locally live and locally idle) advance the fence during REST.
+  for (const scenario of [
+    { initial: { awaitingResponse: true, busy: true, turnLive: true }, terminal: { type: 'error' as const, payload: { message: 'provider timeout' } } },
+    { initial: { awaitingResponse: true, busy: true, turnLive: true }, terminal: { type: 'session.info' as const, payload: { running: false, stored_session_id: storedId } } },
+    { initial: { awaitingResponse: false, busy: false, turnLive: false }, terminal: { type: 'session.info' as const, payload: { running: false, stored_session_id: storedId } } }
   ]) {
     const stream = renderMessageStream(null, {
       states: new Map([
         [
           runtimeId,
           {
-            awaitingResponse: true,
-            busy: true,
+            ...scenario.initial,
             messages: streamingView,
-            storedSessionId: storedId,
-            turnLive: true
+            storedSessionId: storedId
           } as never
         ]
       ])
@@ -648,7 +647,7 @@ it('keeps a replay gap idle when error or idle session.info ends the turn during
     try {
       vi.mocked(getLatestSessionMessages).mockImplementationOnce(async () => {
         act(() => {
-          stream.handleEvent({ session_id: runtimeId, ...terminal })
+          stream.handleEvent({ session_id: runtimeId, ...scenario.terminal })
         })
 
         return { session_id: storedId, messages: committed }

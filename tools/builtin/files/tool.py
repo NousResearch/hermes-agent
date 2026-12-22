@@ -37,7 +37,7 @@ from agent.redact import _is_secret_file_arg, redact_sensitive_text
 from terminal_backends.backends import task_env_type
 from terminal_backends.workspace_paths import (
     _expand_tilde, _hosted_tilde, _path_resolution_warning, _resolve_base_dir, _resolve_entry_for_task,
-    _resolve_path_for_task, network_share_error)
+    _resolve_path_for_task, lookup_contacts_share, network_share_error)
 from tools.builtin.files.guards import (
     _READ_DEDUP_STATUS_MESSAGE, _check_approval_required_write, _check_binary_document_write,
     _check_cross_profile_path, _check_protected_instruction_write, _check_sensitive_path,
@@ -205,8 +205,8 @@ def _rewrite_v4a_patch_paths_for_host(patch: str, path_to_resolved: dict, path_t
         else f"{m.group(1)}{_res(m.group(2), entry=True)} -> {_res(m.group(3), entry=True)}", patch)
 
 
-def _is_blocked_device(filepath: str, base_dir: str | PurePath | None = None) -> bool:
-    """True if the path (literal, any symlink hop, or final realpath) is a blocked device.
+def _is_blocked_device(filepath: str, base_dir: str | PurePath | None = None, *, follow: bool = True) -> bool:
+    """True if the path (literal, any symlink hop unless ``follow`` is off, or final realpath) is a blocked device.
 
     Literal first so /dev/stdin is caught before resolving to a terminal path;
     every symlink hop is checked so an alias cannot bypass the guard.
@@ -218,7 +218,7 @@ def _is_blocked_device(filepath: str, base_dir: str | PurePath | None = None) ->
     normalized = os.path.normpath(expanded)
     if is_blocked_device_path(normalized):
         return True
-    if hosted_scope() is not None:
+    if hosted_scope() is not None or not follow:
         return False  # a sandbox path: its symlinks are not this host's to follow
 
     seen: set[str] = set()
@@ -701,7 +701,7 @@ def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, 
         path = _hosted_tilde(path, task_id)  # a hosted read sends the path as given: ``~`` is the sandbox's home
 
         device_base, unanchored = _read_device_base(path, task_id)
-        if _is_blocked_device(path, base_dir=device_base):
+        if _is_blocked_device(path, base_dir=device_base, follow=not lookup_contacts_share(path, task_id)):
             return tool_error(
                 f"Cannot read '{path}': this is a device file that would "
                 "block or produce infinite output.")

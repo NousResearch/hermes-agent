@@ -3,7 +3,7 @@ without looking it up here: the lookup alone contacts the named server."""
 
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -15,11 +15,12 @@ from agent.file_safety import names_network_share, names_other_share
 from agent.subagents import resumable
 from agent.subdirectory_hints import SubdirectoryHintTracker
 from agent.turn_explainers import TurnExplainersMixin
-from terminal_backends.workspace_paths import network_share_error
+from terminal_backends import workspace_paths
+from terminal_backends.workspace_paths import lookup_contacts_share, network_share_error
 from tests.tools.test_delegate_resumable_pins import _parent, _run
 from tools import results, terminal_tool
 from tools.builtin.files import tool as file_tools
-from tools.builtin.files.models import SearchMatch, SearchResult
+from tools.builtin.files.models import PatchResult, ReadResult, SearchMatch, SearchResult, WriteResult
 from tools.terminal_tool_result import finalize_foreground_result
 
 SHARES = ["//files.example/team/x", "\\\\files.example\\team\\x", "/\\files.example/team/x", " //files.example/team/x"]
@@ -101,7 +102,7 @@ def looked_up(monkeypatch):
 @pytest.fixture
 def windows_rules(monkeypatch):
     """The Windows answers of the two text checks, on any host."""
-    for check in (network_share_error, names_other_share):
+    for check in (network_share_error, lookup_contacts_share, names_other_share):
         monkeypatch.setitem(check.__kwdefaults__, "windows", True)
     monkeypatch.setattr("terminal_backends.workspace_paths._live_or_started_env", lambda _task: None)
 
@@ -224,6 +225,81 @@ def test_delegated_child_in_a_share_like_sandbox_folder(monkeypatch, tmp_path, l
         assert looked_up and saved["cwd"] == "//files.example/team"
     else:
         assert looked_up == [] and saved["cwd"] == os.path.realpath(tmp_path)
+
+
+HOME = "//files.example/users/me"  # this host's own home, kept on a share
+
+
+@pytest.fixture(params=["ssh", "device"])
+def remote_home(request, monkeypatch, looked_up, windows_rules):
+    """A task on another machine whose home is ``/home/u``, while this host's home is on a share."""
+    monkeypatch.setattr("hermes_constants.get_subprocess_home", lambda: HOME)
+    if request.param == "ssh":
+        monkeypatch.setenv("TERMINAL_ENV", "ssh")
+        env = SimpleNamespace(_remote_home="/home/u", _remote_home_detected=True)
+        monkeypatch.setattr(workspace_paths, "_live_or_started_env", lambda _task: env)
+        return env
+    monkeypatch.setattr(workspace_paths, "_bound_env_type", lambda _task: "device")
+    monkeypatch.setattr(workspace_paths, "_device_route",
+                        lambda _task: SimpleNamespace(descriptor={"os": "linux", "home": "/home/u"}))
+    return None
+
+
+def test_remote_home_path_is_judged_by_the_remote_home(remote_home):
+    for path in ("~", "~/notes.txt", "~/a/../notes.txt"):
+        assert network_share_error(path) is None, path
+    for path in (*SHARES[:3], "~///files.example/team/x", "~/\\\\files.example\\team\\x"):
+        assert "network share" in (network_share_error(path) or ""), path
+
+
+def test_unknown_or_share_like_remote_home_is_still_refused(monkeypatch, windows_rules):
+    """Until the ssh home is known, later checks would expand ``~`` here."""
+    monkeypatch.setenv("TERMINAL_ENV", "ssh")
+    monkeypatch.setattr("hermes_constants.get_subprocess_home", lambda: HOME)
+    assert "network share" in (network_share_error("~/notes.txt") or "")
+    env = SimpleNamespace(_remote_home="//srv/u", _remote_home_detected=True)
+    monkeypatch.setattr(workspace_paths, "_live_or_started_env", lambda _task: env)
+    assert "network share" in (network_share_error("~/notes.txt") or "")
+
+
+def test_file_tools_open_a_remote_home_path_without_looking_it_up_here(monkeypatch, remote_home, looked_up):
+    monkeypatch.setattr("tools.skill_lock._guard_state", lambda: ([("kept", "/skills/kept")], None))
+    ops = MagicMock(env=SimpleNamespace(uses_host_filesystem=False))
+    ops.read_file.return_value = ReadResult(content="1|a", total_lines=1, file_size=1)
+    ops.write_file.return_value = WriteResult(bytes_written=4)
+    ops.patch_replace.return_value = PatchResult(success=True, files_modified=["/home/u/notes.txt"])
+    ops.search.return_value = SearchResult(matches=[SearchMatch(path="~/notes.txt", line_number=1, content="hit")], total_count=1)
+    monkeypatch.setattr(file_tools, "_get_file_ops", lambda _task="default": ops)
+    for outcome in (
+        file_tools.read_file_tool("~/notes.txt"),
+        file_tools.write_file_tool("~/notes.txt", "data"),
+        file_tools.patch_tool(path="~/notes.txt", old_string="a", new_string="b"),
+        file_tools.search_tool("hit", path="~/notes.txt"),
+    ):
+        assert "network share" not in outcome and "omitted" not in outcome, outcome
+        assert not json.loads(outcome).get("error"), outcome
+    assert ops.read_file.called and ops.write_file.called and ops.patch_replace.called and ops.search.called
+    # The write guards look up this host's own home whatever the call's path is; the path itself never is.
+    assert [seen for seen in looked_up if "notes.txt" in str(seen[1])] == []
+
+
+def test_no_checkpoint_of_this_hosts_home_for_a_remote_home_path(remote_home):
+    agent = SimpleNamespace(_checkpoint_mgr=MagicMock(enabled=True), quiet_mode=True, tool_progress_callback=None,
+                            tool_start_callback=None, _touch_activity=lambda *_: None)
+    for tool, args in (("terminal", {"command": "rm -rf build", "workdir": "~/app"}), ("write_file", {"path": "~/notes.txt"})):
+        tool_executor._begin_tool_execution(agent, tool_executor._ToolCallRef(tool, args, "default", "call-1", []), None)
+    assert agent._checkpoint_mgr.method_calls == []
+
+
+def test_edit_approval_of_a_remote_home_path(remote_home, looked_up):
+    asked = []
+    token = edit_approval.set_edit_approval_requester(
+        lambda proposal: asked.append(proposal.path) or edit_approval.should_auto_approve_edit(proposal, "session"))
+    try:
+        assert edit_approval.maybe_require_edit_approval("write_file", {"path": "~/notes.txt", "content": "x"}) is None
+    finally:
+        edit_approval.reset_edit_approval_requester(token)
+    assert asked == ["/home/u/notes.txt"] and looked_up == []
 
 
 @pytest.mark.platforms("windows")

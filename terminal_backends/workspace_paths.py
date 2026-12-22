@@ -395,24 +395,43 @@ def _resolve_path_for_task(filepath: str, task_id: str = "default") -> Path | Pu
                    lambda: _resolve_base_dir(task_id, container_paths=container_paths), container_paths)
 
 
+def lookup_contacts_share(filepath: str, task_id: str = "default", *, args: object = None,
+                          windows: bool = os.name == "nt") -> bool:
+    """Whether looking *filepath* up on this Windows host would contact a network share, for a task whose files
+    live on another backend: this host's own ``~`` or project folder can be on one. Text only. The local backend
+    keeps its shares; a hosted path is never looked up here. Callers around the tool pass its ``args``: a
+    ``device`` call runs on that machine, whatever the task's backend."""
+    from terminal_backends.hosted_scope import hosted_scope  # health: allow PLC0415 -- lazy like every hosted_scope import here
+    from tools.user_device.descriptor import remote_device_name  # health: allow PLC0415 -- lazy like every tools.* import here
+    if not windows or hosted_scope() is not None:
+        return False
+    if not remote_device_name(args) and _terminal_env_type_for_task(task_id) == "local":
+        return False
+    if names_network_share(_expand_tilde(filepath, task_id)):
+        return True
+    with suppress(OSError, ValueError, RuntimeError):  # unresolvable: the tool reports it
+        return names_network_share(str(_resolve_path_for_task(filepath, task_id)))  # a ``//`` working directory
+    return False
+
+
 def network_share_error(filepath: str, task_id: str = "default", *, verb: str = "Access", args: object = None,
                         windows: bool = os.name == "nt") -> str | None:
     """Refuse a network share on a Windows host whose task files live on another backend. The host's
     device check and denylists follow links, which would contact the server for a path only the
-    backend should open. The local backend keeps its shares; a hosted path is never looked up here.
-    Callers around the tool pass its ``args``: a ``device`` call runs on that machine, whatever the task's backend."""
-    from terminal_backends.hosted_scope import hosted_scope  # health: allow PLC0415 -- lazy like every hosted_scope import here
+    backend should open. A path that is a share only through this host's home or project folder is
+    judged where the backend opens it; a check that still looks it up here asks ``lookup_contacts_share``."""
     from tools.user_device.descriptor import remote_device_name  # health: allow PLC0415 -- lazy like every tools.* import here
-    if not windows or hosted_scope() is not None:
+    if not lookup_contacts_share(filepath, task_id, args=args, windows=windows):
         return None
-    if (backend := remote_device_name(args) or _terminal_env_type_for_task(task_id)) == "local":
-        return None
-    named = names_network_share(_expand_tilde(filepath, task_id))
-    if not named:
-        with suppress(OSError, ValueError, RuntimeError):  # unresolvable: the tool reports it
-            named = names_network_share(str(_resolve_path_for_task(filepath, task_id)))  # a ``//`` working directory
-    return (f"{verb} denied: '{filepath}' names a network share, and this session's files are in the {backend} "
-            "backend. Use the file's path there, starting with a single slash.") if named else None
+    backend = remote_device_name(args)
+    if not names_network_share(filepath.removeprefix("~/")):  # joining ``~///server/share`` onto a home drops the home
+        if _terminal_env_type_for_task(task_id) == "ssh" or _device_route(task_id) is not None:
+            with suppress(OSError, ValueError, RuntimeError):
+                resolved = str(_resolve_path_for_task(filepath, task_id))
+                if not resolved.startswith("~") and not names_network_share(resolved):  # ``~``: remote home unknown
+                    return None
+    return (f"{verb} denied: '{filepath}' names a network share, and this session's files are in the "
+            f"{backend or _terminal_env_type_for_task(task_id)} backend. Use the file's path there, starting with a single slash.")
 
 
 def _resolve_entry_for_task(filepath: str, task_id: str = "default") -> Path | PurePosixPath:

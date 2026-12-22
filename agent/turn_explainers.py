@@ -163,13 +163,13 @@ class TurnExplainersMixin:
                         with suppress(Exception):
                             mgr.record_agent_write(_p)
         if is_error and not landed:
-            from terminal_backends.workspace_paths import network_share_error
+            from terminal_backends.workspace_paths import lookup_contacts_share
             # Keep the FIRST error per path unless a later success replaces it.
             preview = _extract_error_preview(result)
             for path in targets:
                 identity = _file_mutation_identity(path, task_id)
                 info = {"tool": tool_name, "error_preview": preview, "identity": identity}
-                if not network_share_error(path, task_id or "default", args=args):  # no snapshot: never looked up here
+                if not lookup_contacts_share(path, task_id or "default", args=args):  # no snapshot: never looked up here
                     info["stat"] = _file_stat_signature(identity)
                 state.setdefault(path, info)
         else:

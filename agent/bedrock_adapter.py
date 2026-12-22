@@ -88,10 +88,12 @@ def scoped_aws_session_kwargs() -> dict[str, str]:
         )
     return kwargs
 
-# Geo/global cross-Region inference-profile prefixes Bedrock prepends to a model ID.
-_BEDROCK_PROFILE_PREFIXES: tuple[str, ...] = ("global", "us", "eu", "apac", "ap", "au", "jp", "ca", "sa", "me", "af")
-# The GPT-5.6 Terra/Luna cards also document India geo profiles (``in.openai.gpt-5.6-terra``).
-_BEDROCK_OPENAI_PROFILE_PREFIXES: tuple[str, ...] = _BEDROCK_PROFILE_PREFIXES + ("in",)
+# Geo/global cross-Region inference-profile prefixes Bedrock prepends to a model ID. ap-south-1 lists
+# India profiles for Claude and GPT (``in.anthropic.claude-sonnet-5``, ``in.openai.gpt-5.6-terra``);
+# GovCloud profiles carry ``us-gov.``.
+_BEDROCK_PROFILE_PREFIXES: tuple[str, ...] = (
+    "global", "us", "us-gov", "eu", "apac", "ap", "au", "jp", "in", "ca", "sa", "me", "af")
+_BEDROCK_OPENAI_PROFILE_PREFIXES: tuple[str, ...] = _BEDROCK_PROFILE_PREFIXES
 
 # Bedrock-hosted OpenAI GPT models (bare in-Region IDs). The bare ID is served by the Bedrock Mantle
 # OpenAI-compatible endpoint; its geo/global profile form is served by bedrock-runtime, where these

@@ -1,6 +1,6 @@
 import { afterEach, expect, test, vi } from 'vitest'
 
-import { coalescedCloseLine } from '@/lib/identity-trace'
+import { closeLine, oneOffCloseReason } from '@/lib/identity-trace'
 
 import { HermesGateway } from './client'
 
@@ -79,11 +79,15 @@ test('a close with a reason writes one safe desktop.log line naming the reason, 
   expect(token.lines[0]).toMatch(/ conn=#[0-9a-f]{8} /)
   expect(token.lines[0]).not.toContain('sk-1234567890abcdefgh')
 
-  // A routine one-off close logs once per route and method, then a count at most every 30 minutes.
-  const routine = { connectionId: 'local', profile: 'work', reason: 'disposeSecondary: one-off request bot_relay.roster.sync finished', role: 'secondary', sessions: [] }
-  const written = [0, 60_000, 120_000, 31 * 60_000].map(at => coalescedCloseLine(routine, at))
-  expect(written.map(line => line !== null)).toEqual([true, false, false, true])
-  expect(written[3]).toContain('(x3 since last line)')
+  // A one-off socket that got its reply and served no session is routine and silent; a failed one, or one
+  // that served a session, logs.
+  const oneOff = { connectionId: 'local', profile: 'work', role: 'secondary', sessions: [] as string[] }
+  const failed = Object.assign(new Error('Timed out after 5000ms Bearer abc123'), { kind: 'no_reply' })
+  expect(closeLine({ ...oneOff, reason: `disposeSecondary: ${oneOffCloseReason('bot_relay.roster.sync')}` })).toBeNull()
+  expect(closeLine({ ...oneOff, reason: `disposeSecondary: ${oneOffCloseReason('session.resume', failed)}` })).toContain(
+    'reason="disposeSecondary: one-off request session.resume failed: no_reply"'
+  )
+  expect(closeLine({ ...oneOff, reason: `disposeSecondary: ${oneOffCloseReason('session.resume')}`, sessions: ['s2'] })).toContain('sessions=s2')
 })
 
 test('a refused handshake is not logged as a renderer close, and a throwing log bridge never blocks a close', async () => {

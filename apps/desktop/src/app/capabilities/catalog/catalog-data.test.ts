@@ -45,7 +45,12 @@ describe('public catalog data', () => {
   })
 
   it('finds a renamed plugin by the name it had, and joins no install through a name another entry has or claims', () => {
-    const row = (name: string, aliases?: string[]) => ({ aliases, name, repo: `https://github.com/x/${name}`, tier: 'community' })
+    const row = (name: string, aliases?: string[]) => ({
+      aliases,
+      name,
+      repo: `https://github.com/x/${name}`,
+      tier: 'community'
+    })
 
     const entries = parseCatalog('plugins', [
       row('x2', ['x1', 'shared']),

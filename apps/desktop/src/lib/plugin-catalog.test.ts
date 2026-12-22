@@ -91,7 +91,11 @@ describe('lookupPluginCatalogEntry', () => {
     }
 
     // The entry lists only the names it is found by, so a join on `aliases` cannot answer otherwise.
-    expect(await Promise.all(['old', 'real', 'both'].map(found))).toEqual([['new', ['old']], ['real', undefined], 'unknown'])
+    expect(await Promise.all(['old', 'real', 'both'].map(found))).toEqual([
+      ['new', ['old']],
+      ['real', undefined],
+      'unknown'
+    ])
   })
 
   it('reads an unreachable backend as unavailable, without fetching', async () => {

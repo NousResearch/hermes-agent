@@ -22,9 +22,10 @@ Delivery is per process: the frame goes to the clients of the gateway the
 caller runs in. Under ``hermes serve`` (the Desktop backend, where plugin
 routers, slash commands and the agent turn's tools/hooks run) that is every
 connected window; a call from the ``dashboard.turn_isolation`` compute-host
-child rides the host pipe to ``hermes serve`` and fans out there. A process
-with no Desktop client at all (``hermes gateway run``, ``hermes chat``, cron)
-has nobody to deliver to: the call is a logged no-op.
+child or a ``plugins.isolation: host`` plugin-host child rides the host channel
+to ``hermes serve`` and fans out there. A process with no Desktop client at all
+(``hermes gateway run``, ``hermes chat``, cron) has nobody to deliver to: the
+call is a logged no-op.
 """
 
 from __future__ import annotations
@@ -53,9 +54,10 @@ _PLUGIN_ID_RE = re.compile(r"^[a-z0-9_-]{1,64}$")
 # [A-Za-z0-9_-], so ``../x``, ``a..b``, a leading/trailing dot, slashes and whitespace are refused.
 _EVENT_RE = re.compile(r"^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$")
 
-# Set only inside a ``plugins.isolation: host`` process (``hermes_cli/plugin_host_child.py``): sessions
-# live in the gateway process, so a session event crosses the host channel to it.
+# Set only inside a ``plugins.isolation: host`` process (``hermes_cli/plugin_host_child.py``):
+# client transports and sessions live in the gateway process, so plugin events cross the host channel.
 _session_event_forwarder: Optional[Callable[[str, str, str, dict], bool]] = None
+_broadcast_event_forwarder: Optional[Callable[[str, str, dict], None]] = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -205,6 +207,10 @@ def broadcast_plugin_event(plugin_id: str, event: str, payload: Optional[dict[st
     if payload is not None and not isinstance(payload, dict):
         raise TypeError(f"plugin event payload must be a dict or None, got {type(payload).__name__}")
     name = plugin_event_name(plugin_id, event)
+    if _broadcast_event_forwarder is not None:
+        body = json.loads(json.dumps(payload or {}, allow_nan=False))
+        _broadcast_event_forwarder(plugin_id, event, body)
+        return
 
     # Late import: plugin backends load before the gateway server is up in some
     # hosts (CLI tooling imports plugin_api modules for route inspection), and

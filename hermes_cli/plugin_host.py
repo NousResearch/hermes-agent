@@ -88,6 +88,9 @@ class PluginHost:
         # in, so code left running from an unloaded load is not taken for a reload of the same plugin.
         self._loads: dict[str, int] = {}
         self._load_ids = itertools.count(1)
+        # Dashboard ``plugin_api.py`` plugin names served via ASGI in this host: dashboard-only plugins
+        # have no ``register(ctx)`` entry in ``_contexts``, so their own broadcasts are authorized here.
+        self._asgi_plugins: set[str] = set()
         self._handles: dict[int, Any] = {}
         self._handle_ids = itertools.count(1)
         # Host-side callables a hosted provider may call back (``notice_callback`` crossed inside an
@@ -424,13 +427,18 @@ class PluginHost:
         loaded another one (the plugin was updated)."""
         from hermes_cli.plugin_isolation import refuse_moved_plugin_dir
         self.ensure_started()
+
+        def _prepare() -> None:
+            refuse_moved_plugin_dir(dashboard_dir)
+            self._asgi_plugins.add(plugin_name)
+
         # The request waited in its profile's queue, and the host may have just started or have releases to flush
         # first, since the lookup read ``dashboard_dir``: its name is checked right before the host is sent it.
         return self._call("asgi", {"plugin": plugin_name, "dashboard_dir": dashboard_dir, "api_file": api_file,
                                    "method": method, "path": path, "query": query,
                                    "authenticated": authenticated is True, "revision": revision,
                                    "headers": [list(h) for h in headers], "body": encode(body)},
-                          timeout=timeout, before_send=lambda: refuse_moved_plugin_dir(dashboard_dir))
+                          timeout=timeout, before_send=_prepare)
 
     def asgi_load(self, plugin_name: str, dashboard_dir: str, api_file: str, revision: str, *,
                   timeout: Optional[float] = None) -> None:
@@ -439,13 +447,21 @@ class PluginHost:
         this before it sends ``revision`` with requests and reports the update as live."""
         from hermes_cli.plugin_isolation import refuse_moved_plugin_dir
         self.ensure_started()
+
+        def _prepare() -> None:
+            refuse_moved_plugin_dir(dashboard_dir)
+            self._asgi_plugins.add(plugin_name)
+
         self._call("asgi_load", {"plugin": plugin_name, "dashboard_dir": dashboard_dir, "api_file": api_file,
                                  "revision": revision},
-                   timeout=timeout, before_send=lambda: refuse_moved_plugin_dir(dashboard_dir))
+                   timeout=timeout, before_send=_prepare)
 
     def _unload(self, plugin_key: str) -> None:
-        self._contexts.pop(plugin_key, None)
+        ctx = self._contexts.pop(plugin_key, None)
         self._loads.pop(plugin_key, None)
+        self._asgi_plugins.discard(plugin_key)
+        if ctx is not None and getattr(ctx, "plugin_id", None):
+            self._asgi_plugins.discard(str(ctx.plugin_id))
         channel = self._channel
         if channel is None or channel.closed_reason is not None:
             return
@@ -553,6 +569,8 @@ class PluginHost:
             return self._serve_facade(params)
         if method == "session_event":
             return self._serve_session_event(params)
+        if method == "broadcast_event":
+            return self._serve_broadcast_event(params)
         if method == "dispose":
             handle = self._handles.pop(int(params["handle"]), None)
             if handle is not None:
@@ -630,6 +648,34 @@ class PluginHost:
                                              str(params.get("event")), params.get("payload"))
         finally:
             reset_hermes_home_override(token)
+
+    def _serve_broadcast_event(self, params: dict[str, Any]) -> None:
+        """A hosted plugin's ``broadcast_plugin_event``: fans out over this gateway's live client
+        transports, sent only as the live plugin (or active dashboard ASGI router) whose code ran."""
+        from hermes_cli.plugin_events import broadcast_plugin_event
+        plugin = str(params.get("plugin") or "")
+        plugin_id = params.get("plugin_id")
+        load = params.get("load")
+        ctx = self._contexts.get(plugin)
+        allowed_loaded = (
+            ctx is not None
+            and getattr(ctx, "plugin_id", None) == plugin_id
+            and load == self._loads.get(plugin)
+        )
+        allowed_asgi = (
+            load is None
+            and plugin in self._asgi_plugins
+            and plugin == plugin_id
+        )
+        if not (allowed_loaded or allowed_asgi):
+            logger.warning(
+                "Plugin host broadcast event %r refused: sender %r (load %r) is not that loaded plugin",
+                plugin_id,
+                plugin,
+                load,
+            )
+            return
+        broadcast_plugin_event(str(plugin_id), str(params.get("event")), params.get("payload"))
 
     def _serve_facade(self, params: dict[str, Any]) -> Any:
         from hermes_cli.plugin_isolation import HOST_REMOTE_FACADES

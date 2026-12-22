@@ -1308,7 +1308,7 @@ def _valid_client_env(value, kind: type = str):
         kind is str or all(isinstance(item, str) for item in v)) for k, v in env.items())
 
 
-def turn_surface_toolsets(toolsets, policy, surface=None):
+def turn_surface_toolsets(toolsets, policy, surface=None, config=None):
     """*toolsets* with the client-surface toolsets of the committed turn *surface* (#174473).
 
     The creation fold in ``_resolve_toolsets`` reads the session's SOURCE: a session started in the
@@ -1318,6 +1318,11 @@ def turn_surface_toolsets(toolsets, policy, surface=None):
     folds in ``CLIENT_SURFACE_TOOLSETS``, a terminal surface leaves ``project`` only (desktop ->
     TUI drops the desktop tools; the tool pin names them inert, ``agent/surface_switch.py``).  An
     explicit toolset pick stays as picked, under ``_resolve_toolsets``'s own rule.
+
+    *config* is the turn's resolved config (``policy.config()``); a following session's
+    ``agent.disabled_toolsets`` is a profile setting read from it, not from the frozen
+    ``policy.config_json``, so the fold drops what the profile disables now.  Without *config*
+    the frozen policy's own config is read.
     """
     if not surface:
         return toolsets
@@ -1335,10 +1340,12 @@ def turn_surface_toolsets(toolsets, policy, surface=None):
     if wanted == created:
         return toolsets
     from agent.skill_utils import parse_config_string_list
-    try:
-        agent = json.loads(policy.config_json).get('agent')
-    except (AttributeError, TypeError, ValueError):
-        agent = None
+    if config is None:
+        try:
+            config = json.loads(policy.config_json)
+        except (AttributeError, TypeError, ValueError):
+            config = None
+    agent = config.get('agent') if isinstance(config, dict) else None
     disabled = set(parse_config_string_list((agent if isinstance(agent, dict) else {}).get('disabled_toolsets')))
     fold = lambda names: names - (disabled - {'desktop_ui'})
     kept = set(toolsets) - fold(created)
@@ -1354,7 +1361,7 @@ def policy_turn_toolsets(authority, policy, config, session_id):
     from gateway.session_persistence import authority_persistence
     from gateway.session_surface import committed_turn_surface
     store = authority_persistence(authority) if authority is not None else None
-    toolsets = turn_surface_toolsets(list(policy.current_toolsets(config)), policy, committed_turn_surface())
+    toolsets = turn_surface_toolsets(list(policy.current_toolsets(config)), policy, committed_turn_surface(), config)
     return onboarding_chat_toolsets(toolsets, store, session_id, persistence=store)
 
 

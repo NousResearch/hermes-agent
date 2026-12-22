@@ -68,9 +68,17 @@ def _sync_client_surface_toolsets(sid: str, session: dict) -> None:
         session["agent_surface"] = "desktop"
         return
     try:
-        _rebuild_session_agent(  # ty: ignore[unresolved-reference]
+        # The rebuild builds the agent from the stored model settings; a /model --once pick is not
+        # persisted (the turn-end restore puts the running model back), so carry the runtime the old
+        # agent was serving onto the new one, as _rebuild_for_user_device does.
+        running = {**_snapshot_agent_model_runtime(agent), "primary_runtime": None}  # ty: ignore[unresolved-reference]
+        new = _rebuild_session_agent(  # ty: ignore[unresolved-reference]
             sid, session, session_id=session["session_key"],
             platform_override=_session_source(session))  # ty: ignore[unresolved-reference]
+        if new is not None and any(getattr(new, k, "") != running[k] for k in ("model", "provider", "base_url")):
+            _restore_agent_model_runtime(new, running)  # ty: ignore[unresolved-reference]
+        elif new is not None:
+            new.reasoning_config = running["reasoning_config"]
         session["agent_surface"] = "desktop"
     except Exception:  # health: allow BLE001 -- a rebuild failure must not drop the turn; the old agent serves it and the traceback is logged
         from tui_gateway.server import logger

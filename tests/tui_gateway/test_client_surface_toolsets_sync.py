@@ -67,3 +67,48 @@ def test_sync_ignores_a_tui_surface(monkeypatch):
 
     assert called == []
     assert "agent_surface" not in session
+
+
+def test_sync_keeps_a_one_turn_model_override_on_the_rebuilt_agent(monkeypatch):
+    class _OldAgent:
+        valid_tool_names = {"terminal"}
+        model = "once-model"
+        provider = "once-provider"
+        api_key = "once-key"
+        base_url = "https://once.example/v1"
+        api_mode = "chat_completions"
+        reasoning_config = {"effort": "high"}
+
+    switched = []
+
+    class _NewAgent:
+        valid_tool_names = {"terminal", "desktop_preview"}
+        model = "pinned-model"
+        provider = "pinned-provider"
+        api_key = "pinned-key"
+        base_url = "https://pinned.example/v1"
+        api_mode = "chat_completions"
+        reasoning_config = None
+
+        def switch_model(self, **kwargs):
+            switched.append(kwargs)
+            self.model = kwargs["new_model"]
+            self.provider = kwargs["new_provider"]
+            self.base_url = kwargs["base_url"]
+            self.api_mode = kwargs["api_mode"]
+
+    new_agent = _NewAgent()
+    session = {"session_key": "session-1", "source": "local", "client_surface": "desktop",
+               "agent": _OldAgent()}
+
+    def fake_rebuild(sid, sess, **kw):
+        sess["agent"] = new_agent
+        return new_agent
+
+    monkeypatch.setattr(server, "_rebuild_session_agent", fake_rebuild)
+    server._sync_client_surface_toolsets("sid-1", session)
+
+    assert switched and switched[0]["new_model"] == "once-model"
+    assert new_agent.model == "once-model" and new_agent.provider == "once-provider"
+    assert new_agent.reasoning_config == {"effort": "high"}
+    assert session["agent_surface"] == "desktop"

@@ -8,6 +8,7 @@ import { composerServiceTier } from '@/lib/model-status-label'
 import { normalize } from '@/lib/text'
 import { noteLiveGrantConfig } from '@/lib/voice-live-grant'
 import { $busyInputConfig, busyInputOwnerKey, normalizeBusyInputMode } from '@/store/busy-input-mode'
+import { getComposerEffort } from '@/store/composer-selection'
 import { setDisplayTimestampsFromConfig } from '@/store/display-timestamps'
 import { $activeGatewayProfile } from '@/store/profile'
 import { localShowReasoning, setShowReasoningFromConfig } from '@/store/reasoning-disclosure'
@@ -132,7 +133,9 @@ export function useHermesConfig({ activeSessionIdRef }: HermesConfigOptions) {
             return
           }
 
-          setCurrentReasoningEffort(reasoning)
+          // Not the profile default: sent on session.create it would beat the
+          // model's own `agent.reasoning_overrides` (#168891).
+          setCurrentReasoningEffort(getComposerEffort())
           setCurrentFastMode(tier === 'priority' || tier === 'ultrafast')
           setCurrentServiceTier(tier)
         }

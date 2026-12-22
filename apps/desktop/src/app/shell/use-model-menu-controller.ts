@@ -8,14 +8,20 @@ import { useSessionView } from '@/app/chat/session-view'
 import {
   bumpModelPickEpoch,
   currentModelPickEpoch,
-  modelPickFamilyId,
   modelPickKey,
   readReconciledPickRoute
 } from '@/app/session/hooks/model-pick-ledger'
 import type { HermesGateway } from '@/hermes'
 import { useI18n } from '@/i18n'
-import { modelOptionsQueryKey, requestModelOptions } from '@/lib/model-options'
+import { modelPickFamilyId } from '@/lib/context-variant'
+import { currentModelCapabilities, modelOptionsQueryKey, requestModelOptions } from '@/lib/model-options'
 import { currentPickerSelection } from '@/lib/model-status-label'
+import {
+  getComposerEffort,
+  getComposerEffortPick,
+  pickComposerEffort,
+  restoreComposerEffortPick
+} from '@/store/composer-selection'
 import { $daybreakByProfile, daybreakKey, setDaybreak, syncDaybreak } from '@/store/daybreak'
 import {
   $modelPresets,
@@ -27,7 +33,11 @@ import {
   setModelPreset
 } from '@/store/model-presets'
 import { notify } from '@/store/notifications'
-import { $defaultReasoningEffort, markComposerSelectionManual } from '@/store/session'
+import {
+  $defaultReasoningEffort,
+  markComposerSelectionManual,
+  setCurrentReasoningEffort
+} from '@/store/session'
 
 import type { ModelMenuController } from './model-catalog-menu'
 
@@ -87,7 +97,7 @@ export function useModelMenuController({
   const currentReasoningEffortWire = useStore(view.$reasoningEffortWire)
   const currentReasoningEffortPending = useStore(view.$reasoningEffortPending)
   const modelPresets = useStore($modelPresets)
-  const defaultEffort = useStore($defaultReasoningEffort) || DEFAULT_REASONING_EFFORT
+  const profileEffort = useStore($defaultReasoningEffort) || DEFAULT_REASONING_EFFORT
   const touchesPrimary = view.kind === 'primary'
 
   // Subscribe to the SAME query the menu runs (identical key ⇒ React Query
@@ -105,6 +115,10 @@ export function useModelMenuController({
     { model: currentModel, provider: currentProvider },
     modelOptions.data
   )
+
+  // What this model runs at while nobody picked a level: its `agent.reasoning_overrides` entry, else the profile default.
+  const defaultEffort =
+    currentModelCapabilities(modelOptions.data, optionsProvider, optionsModel)?.configured_effort || profileEffort
 
   const hostScope = `${ownerConnectionId ?? ''}::${profile}`
   const latestHostScope = useRef(hostScope)
@@ -156,13 +170,19 @@ export function useModelMenuController({
     patch: ModelPreset,
     row: { model: string; provider: string },
     failMessage: string,
-    guard?: { pickEpoch?: number; surfaceRoute: { model: string; provider: string } }
+    guard?: { inheritedEffort?: boolean; pickEpoch?: number; surfaceRoute: { model: string; provider: string } }
   ) => {
+    // A level the user never chose is not remembered as their choice: a running chat still gets it with
+    // its new model, a new chat leaves it to the backend (#168891).
+    const { effort, ...speed } = patch
+    const chosen: ModelPreset = guard?.inheritedEffort ? speed : patch
+    const applied = activeSessionId ? patch : chosen
+    const previousPick = getComposerEffortPick()
     const surfaceRoute = guard?.surfaceRoute ?? resolvedSurfaceRoute(row)
     const pickEpoch = guard?.pickEpoch
 
     const dimensions = [
-      ...(patch.effort !== undefined ? ['effort' as const] : []),
+      ...(applied.effort !== undefined ? ['effort' as const] : []),
       ...(modelPresetServiceTier(patch) !== undefined ? ['speed' as const] : [])
     ]
 
@@ -175,13 +195,20 @@ export function useModelMenuController({
       })
     )
 
-    setModelPreset(row.provider, row.model, patch)
+    setModelPreset(row.provider, row.model, chosen)
 
     if (touchesPrimary) {
       markComposerSelectionManual()
+
+      if (chosen.effort !== undefined) {
+        pickComposerEffort(row.model, chosen.effort)
+      } else if (!activeSessionId && effort !== undefined) {
+        // Drop the outgoing model's level from the draft.
+        setCurrentReasoningEffort(getComposerEffort())
+      }
     }
 
-    void applyModelPreset(patch, {
+    void applyModelPreset(applied, {
       failMessage,
       scope: hostScope,
       primary: touchesPrimary,
@@ -214,6 +241,10 @@ export function useModelMenuController({
 
         if (optionEdits.get(stamp.presetKey) !== stamp.preset) {
           return
+        }
+
+        if (dimension === 'effort' && touchesPrimary && chosen.effort !== undefined) {
+          restoreComposerEffortPick(chosen.effort, previousPick)
         }
 
         const current = getModelPreset(row.provider, row.model)
@@ -263,7 +294,11 @@ export function useModelMenuController({
         return
       }
 
-      patchPreset(preset, row, t.shell.modelOptions.updateFailed, { pickEpoch, surfaceRoute })
+      patchPreset(preset, row, t.shell.modelOptions.updateFailed, {
+        inheritedEffort: getModelPreset(row.provider, row.model).effort === undefined,
+        pickEpoch,
+        surfaceRoute
+      })
     },
 
     beginSelect: () => ++nextSelectCallId,

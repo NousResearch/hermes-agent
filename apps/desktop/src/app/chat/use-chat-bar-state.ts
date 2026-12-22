@@ -64,6 +64,7 @@ export function useChatBarState({
 
   const caps = currentModelCapabilities(modelOptionsQuery.data, currentProvider, currentModel)
   const supportsReasoning = caps?.reasoning
+  const configuredEffort = caps?.configured_effort
   const supportsFast = caps ? Boolean(caps.fast) : undefined
   const supportsUltrafast = caps ? Boolean(caps.ultrafast) : undefined
   const contextWindow = caps?.context_window
@@ -74,6 +75,7 @@ export function useChatBarState({
         model: currentModel,
         provider: currentProvider,
         canSwitch: gatewayOpen,
+        configuredEffort,
         contextWindow,
         loading: !gatewayOpen || (!currentModel && !currentProvider),
         modelMenuContent,
@@ -94,6 +96,7 @@ export function useChatBarState({
       }
     }),
     [
+      configuredEffort,
       contextSuggestions,
       contextWindow,
       currentModel,

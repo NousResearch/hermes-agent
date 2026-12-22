@@ -48,11 +48,12 @@ import {
 } from '@/lib/keybinds/composer-focus-keys'
 import { markKeybindHandled } from '@/lib/keybinds/handled-keys'
 import { registerBuiltinActionRunner } from '@/lib/keybinds/plugin-actions'
-import { cachedDeclaredEffortLevels } from '@/lib/model-options'
+import { cachedModelCapabilities } from '@/lib/model-options'
 import { stepReasoningEffort, writeSessionReasoningEffort } from '@/lib/reasoning-step'
 import { $archiveUndoPending } from '@/store/archive-undo'
 import { openWorktreeDialog } from '@/store/coding-status'
 import { $commandPaletteOpen, openCommandPalettePage, toggleCommandPalette } from '@/store/command-palette'
+import { getComposerEffortPick, pickComposerEffort, restoreComposerEffortPick } from '@/store/composer-selection'
 import { $activeConnectionId } from '@/store/connections'
 import { recordAction, recordDislike } from '@/store/desktop-metrics'
 import {
@@ -353,20 +354,23 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
     // session.create); no `config.set` — without a session the RPC falls
     // back to the persistent profile config and would rewrite the default.
     const rollback = $currentReasoningEffort.get()
-    const fallback = $defaultReasoningEffort.get() || undefined
     // The same owner key the composer's reasoning menu reads (surfaces.tsx), never another profile's catalog.
-    const levels = cachedDeclaredEffortLevels(
+    const caps = cachedModelCapabilities(
       { ownerConnectionId: $activeConnectionId.get(), profile: $activeGatewayProfile.get(), sessionId },
       $currentProvider.get(),
       $currentModel.get()
     )
-    const next = stepReasoningEffort(rollback, direction, fallback, levels)
+    const fallback = caps?.configured_effort || $defaultReasoningEffort.get() || undefined
+    const next = stepReasoningEffort(rollback, direction, fallback, caps?.reasoning_efforts ?? undefined)
 
     if (next === rollback.trim().toLowerCase()) {
       return
     }
 
+    const previousPick = getComposerEffortPick()
+
     markComposerSelectionManual()
+    pickComposerEffort($currentModel.get(), next)
     setCurrentReasoningEffort(next)
 
     if (!sessionId) {
@@ -386,6 +390,7 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
       .catch(error => {
         if (reasoningRequestSeqRef.current === requestSeq) {
           setCurrentReasoningEffort(rollback)
+          restoreComposerEffortPick(next, previousPick)
           notifyError(error, translateNow('shell.modelOptions.updateFailed'))
         }
       })

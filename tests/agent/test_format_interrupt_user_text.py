@@ -7,7 +7,7 @@ from agent.interrupt_control import (
     INTERRUPT_UNKNOWN_REASON_TEXT,
     INTERRUPT_WAITING_FOR_MODEL_STEM,
     USER_INTERRUPT_REASONS,
-    ensure_interrupt_final_response,
+    abort_turn_exit_reason,
     ensure_interrupt_result_text,
     format_interrupt_user_text,
     humanize_reason_code,
@@ -16,7 +16,10 @@ from agent.interrupt_control import (
     interrupted_result_text,
     interrupted_turn_result,
     is_bare_interrupt_text,
+    is_interrupt_status_text,
     is_interrupt_waiting_sentinel,
+    is_synthetic_interrupt_text,
+    is_user_interrupt,
     is_user_interrupt_result,
 )
 
@@ -72,13 +75,69 @@ def test_unknown_fallback_never_leaks_session_id_or_log():
     assert "agent.log" not in text
     assert "unknown cause" not in text
     assert "session_id" not in inspect.signature(format_interrupt_user_text).parameters
-    assert "session_id" not in inspect.signature(ensure_interrupt_final_response).parameters
     assert "session_id" not in inspect.signature(ensure_interrupt_result_text).parameters
 
 
 def test_format_prefers_existing_reasoned_response():
     existing = "Operation interrupted: user interrupt."
     assert format_interrupt_user_text(final_response=existing) == existing
+
+
+def test_system_attribution_replaces_stale_site_synthetic_copy():
+    stale = "Operation interrupted: retrying API call after error (retry 1/3)."
+    text = format_interrupt_user_text(
+        final_response=stale,
+        tool_reason="gateway shutdown",
+        turn_exit_reason="interrupted_by_system(gateway_shutdown)",
+    )
+    assert text == "Operation interrupted: system stop (gateway shutdown)."
+
+
+def test_system_stop_with_partial_prose_surfaces_system_cause():
+    text = interrupted_result_text(
+        "Here is the partial answer before the stop.",
+        "interrupted_by_system(gateway_shutdown)",
+        "gateway shutdown",
+    )
+    assert text == "Operation interrupted: system stop (gateway shutdown)."
+
+
+def test_user_stop_with_synthetic_retry_line_is_silent():
+    text = interrupted_result_text(
+        "Operation interrupted: retrying API call after error (retry 1/3).",
+        "interrupted_by_user",
+        "explicit stop requested",
+    )
+    assert text == ""
+    assert is_synthetic_interrupt_text(
+        "Operation interrupted: retrying API call after error (retry 1/3)."
+    )
+    assert is_interrupt_status_text(
+        "Operation interrupted: retrying API call after error (retry 1/3)."
+    )
+
+
+def test_user_stop_during_retry_backoff_is_silent():
+    result = interrupted_turn_result(
+        "Operation interrupted during retry (connection reset, attempt 1/3).",
+        [], 1, "interrupted_by_user", "explicit stop requested",
+    )
+    assert result["interrupted"] is True
+    assert result["final_response"] == ""
+    assert is_synthetic_interrupt_text(
+        "Operation interrupted during retry (connection reset, attempt 1/3)."
+    )
+
+
+def test_abort_turn_exit_reason_without_cause_uses_canonical_unknown():
+    class _Agent:
+        _tool_interrupt_reason = None
+
+    assert abort_turn_exit_reason(_Agent()) == ("unknown", None)
+    assert is_user_interrupt(None, "unknown") is False
+    line = interrupted_result_text("", "unknown", None)
+    assert line == UNKNOWN_LINE
+    assert "unrecorded" not in line
 
 
 def test_format_uses_tool_reason_and_exit_reason():
@@ -125,17 +184,22 @@ def test_desktop_copy_parity_with_python_constants():
 
 
 def test_format_user_stop_reads_as_plain_user_copy():
-    for reason in sorted(USER_INTERRUPT_REASONS):
+    expected = {
+        "explicit stop requested": "Operation interrupted: stopped by user.",
+        "user interrupt": "Operation interrupted: stopped by user.",
+        "user sent a new message": "Operation interrupted: stopped for a new user message.",
+    }
+    assert set(expected) == set(USER_INTERRUPT_REASONS)
+    for reason, line in expected.items():
         text = format_interrupt_user_text(
             tool_reason=reason,
             turn_exit_reason="interrupted_by_user",
         )
-        assert text == "Operation interrupted: stopped by user." or text == (
-            "Operation interrupted: stopped for a new user message."
-        )
+        assert text == line
         assert reason not in text
         assert "explicit stop requested" not in text
         assert "user sent a new message" not in text
+        assert "user interrupt" not in text
 
 
 def test_interrupt_reason_phrase_classifies_user_vs_system():
@@ -157,26 +221,6 @@ def test_humanize_reason_code_shared_snake_case():
 def test_unknown_exit_code_is_not_echoed_as_user_text():
     assert humanize_turn_exit_reason("interrupted") is None
     assert format_interrupt_user_text(turn_exit_reason="interrupted") == UNKNOWN_LINE
-
-
-def test_ensure_interrupt_final_response_fills_empty():
-    class _Agent:
-        _tool_interrupt_reason = "explicit stop requested"
-        _interrupt_message = None
-        session_id = "s1"
-
-    out = ensure_interrupt_final_response(_Agent(), "", turn_exit_reason="interrupted_by_user")
-    assert out == "Operation interrupted: stopped by user."
-
-
-def test_ensure_keeps_partial_assistant_prose():
-    class _Agent:
-        _tool_interrupt_reason = "explicit stop requested"
-        _interrupt_message = None
-        session_id = "s1"
-
-    partial = "Here is what I found before stop."
-    assert ensure_interrupt_final_response(_Agent(), partial) == partial
 
 
 def test_ensure_interrupt_result_text_uses_result_attribution():

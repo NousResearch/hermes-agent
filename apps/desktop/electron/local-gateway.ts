@@ -94,6 +94,10 @@ export function gatewayOwnerProfile(endpoint: GatewayEndpoint): string {
   return path.basename(path.dirname(home)) === 'profiles' ? path.basename(home) : 'default'
 }
 
+// `hermes gateway restart` drains in-flight turns before the owner exits; the CLI client is
+// bounded so a wedged drain cannot hang Restart. The gateway's own drain is unaffected by the kill.
+export const GATEWAY_RESTART_CLIENT_TIMEOUT_MS = 120_000
+
 /** `hermes --profile P gateway restart --detach`: without a service, the CLI would otherwise run the
  *  replacement as this bounded client, a child its timeout kills. A runtime older than `--detach`
  *  names the flag argparse rejects (exit 2); it gets its old restart, which still works wherever a
@@ -277,7 +281,11 @@ export async function ensureLocalGateway(
     throw new Error(`Gateway ${payload.state || 'inaccessible'} (${payload.reason_code || 'ensure_failed'}).${detail} Use hermes gateway ${recovery} for recovery.`)
   }
 
-  const endpoint: GatewayEndpoint = payload.endpoint
+  return localGatewayConnection(payload.endpoint)
+}
+
+/** The connection descriptor of this machine's gateway at `endpoint`, which must pass `assertLocalGatewayEndpoint`. */
+export function localGatewayConnection(endpoint: GatewayEndpoint) {
   assertLocalGatewayEndpoint(endpoint)
 
   return { baseUrl: endpoint.api_origin, wsUrl: `${endpoint.api_origin.replace(/^http/, 'ws')}/api/ws?native_dial=unminted`, mode: 'local', source: 'local', authMode: 'native', token: '', gatewayEndpoint: endpoint }
@@ -434,7 +442,7 @@ export function createLocalGatewayDials() {
 // cannot establish (no xattrs/NSS): a group-writable home returns true so the caller hands the
 // ticket to the Python bridge, which applies that exact policy. The socket, pointer and fallback
 // directory stay owner-only.
-async function privateNode(file: string, kind: 'directory' | 'socket' | 'file' | 'home'): Promise<boolean> {
+export async function privateNode(file: string, kind: 'directory' | 'socket' | 'file' | 'home'): Promise<boolean> {
   const node = await fs.lstat(file)
   const valid = { directory: node.isDirectory(), home: node.isDirectory(), socket: node.isSocket(), file: node.isFile() }[kind]
   const uid = process.getuid?.()
@@ -738,7 +746,7 @@ export async function reservedHome(dir: string): Promise<string> {
   return process.platform === 'win32' ? fs.realpath(dir) : posixRealpath(dir)
 }
 
-async function resolveControlSocket(home: string): Promise<string> {
+export async function resolveControlSocket(home: string): Promise<string> {
   const socketPath = path.join(home, 'gateway.sock')
 
   try { await privateNode(socketPath, 'socket') } catch (error) {

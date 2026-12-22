@@ -7156,11 +7156,11 @@ async def _acreate_with_progress(
     """Gated wrapper: holds the host-wide plan slot across the whole async
     progress/retry ladder (open + consume)."""
     async with _aux_plan_admission_async(client, kwargs, purpose="aux_async_progress"):
-        return await _acreate_with_progress_ungated(client, kwargs, task, force_stream=force_stream)
+        return await _acreate_with_progress_ungated(client, kwargs, task, force_stream=force_stream, provider=provider)
 
 
 async def _acreate_with_progress_ungated(
-    client: Any, kwargs: dict[str, Any], task: Optional[str] = None, *, force_stream: bool = False
+    client: Any, kwargs: dict[str, Any], task: Optional[str] = None, *, force_stream: bool = False, provider: str = ""
 ) -> Any:
     """Async :func:`_create_with_progress`: stream + re-aggregate (ticking the hook per substantive
     chunk) when a progress hook is active or the provider is stream-only; plain create otherwise."""

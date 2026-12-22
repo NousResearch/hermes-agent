@@ -88,9 +88,10 @@ def catalog_files(root: Path) -> list[CatalogFile]:
             continue
         try:
             data = yaml.safe_load(path.read_text(encoding="utf-8-sig"))
-        except yaml.YAMLError:
-            data = None
-        name = data.get("name") if isinstance(data, dict) else None
+            name = data.get("name") if isinstance(data, dict) else None
+            str(name).encode()
+        except (OSError, ValueError, RecursionError, yaml.YAMLError):
+            data = name = None
         files.append(CatalogFile(path.stem, name, entry_from_mapping(data, str(path))))
     return files
 

@@ -71,7 +71,9 @@ class TestFindRetiredPerSlot:
     @pytest.mark.parametrize("main_model, path", [
         ({"provider": "xai", "default": "grok-3"}, "model.default"),
         ({"provider": "xai", "model": "grok-3"}, "model.model"),  # alias read when default unset
-        ({"default": "grok-3", "model": "grok-4.3"}, "model.default"),
+        ({"provider": "xai", "default": "grok-3", "model": "grok-4.3"}, "model.default"),
+        ({"provider": "custom", "base_url": "http://localhost:8000/v1", "default": "grok-3"}, None),  # served elsewhere
+        ({"default": "grok-3"}, None),  # no xAI provider named: may be served by another route
         ({"default": "grok-4.3", "model": "grok-3"}, None),  # inactive alias: runtime never reads it
         ("xai/grok-3", "model"),  # bare root string
     ])

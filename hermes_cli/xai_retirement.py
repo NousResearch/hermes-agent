@@ -84,12 +84,23 @@ def find_retired_xai_refs(config: dict[str, Any]) -> list[RetirementIssue]:
         if section is not None:
             _check(".".join(path) + ".model", section.get("model"))
 
+    def _main_is_xai(model: Any, provider: Any) -> bool:
+        # The main model is only judged when the config itself says it goes to xAI: an explicit
+        # xai provider or an ``x-ai/``/``xai/`` id. A bare grok id on another provider (custom,
+        # local, copilot, auto) may be served by that provider, so it is left alone.
+        if isinstance(model, str) and model.strip().lower().startswith(("x-ai/", "xai/")):
+            return True
+        return isinstance(provider, str) and provider.strip().lower() in ("xai", "x-ai", "grok")
+
     main_model = config.get("model")
     if isinstance(main_model, str):
-        _check("model", main_model)
+        if _main_is_xai(main_model, config.get("provider")):
+            _check("model", main_model)
     elif isinstance(main_model, dict):
         key = "default" if main_model.get("default") else "model"
-        _check(f"model.{key}", main_model.get(key))
+        provider = main_model.get("provider") or config.get("provider")
+        if _main_is_xai(main_model.get(key), provider):
+            _check(f"model.{key}", main_model.get(key))
     for slot_name, slot_cfg in (_section("auxiliary") or {}).items():
         if isinstance(slot_cfg, dict):
             _check(f"auxiliary.{slot_name}.model", slot_cfg.get("model"))
@@ -162,7 +173,7 @@ def _walk_to_parent(yaml_doc: Any, dotted_path: str) -> tuple[Any, str]:
             for key in ("default", "model", "name"):
                 value = raw.get(key)
                 if isinstance(value, dict):  # nested ``default: {provider: xai, model: grok-3}``
-                    for inner in ("model", "default", "name"):
+                    for inner in ("model", "default"):
                         if isinstance(value.get(inner), str) and value.get(inner):
                             return value, inner
                 elif value:

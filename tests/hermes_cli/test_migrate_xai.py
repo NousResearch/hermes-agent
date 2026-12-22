@@ -114,8 +114,8 @@ class TestApplyReplacement:
         ("model:\n  provider: xai\n  default: ${XAI_MAIN}\n", {"XAI_MAIN": "grok-3"},  # env ref kept
          {"provider": "xai", "default": "grok-3"}, "model:\n  provider: xai\n  default: ${XAI_MAIN}\n",
          "model.default reads ${XAI_MAIN} (= grok-3): set XAI_MAIN=grok-4.3"),
-        ("model:\n  default: grok-3\nagent:\n", {}, {"default": "grok-4.3"},
-         "model:\n  default: grok-3\nagent:\n".replace("grok-3", "grok-4.3"), None),  # empty agent:
+        ("model:\n  provider: xai\n  default: grok-3\nagent:\n", {}, {"provider": "xai", "default": "grok-4.3"},
+         "model:\n  provider: xai\n  default: grok-4.3\nagent:\n", None),  # empty agent:
         ("model:\n  default:\n    provider: xai\n    model: grok-3\n", {},  # nested default mapping
          {"provider": "xai", "default": "grok-4.3"},
          "model:\n  default:\n    provider: xai\n    model: grok-4.3\n", None),

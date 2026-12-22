@@ -4356,6 +4356,11 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
                 "on_processing_complete", event,
                 ProcessingOutcome.CANCELLED if expected else ProcessingOutcome.FAILURE)
             raise
+        except GeneratorExit:
+            # The coroutine is being closed (GC of an abandoned turn), not failing: finalizers run on
+            # whatever thread allocated, maybe under registry locks, so the error notice (which can
+            # resolve deferred platform loaders) would deadlock there.
+            raise
         except BaseException as e:
             await self._run_processing_hook("on_processing_complete", event, ProcessingOutcome.FAILURE)
             logger.error("[%s] Error handling message: %s", self.name, e, exc_info=True)

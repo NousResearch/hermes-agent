@@ -1,0 +1,55 @@
+"""Closing an abandoned turn coroutine (what GC does, on any thread) is not a turn failure.
+
+GeneratorExit used to reach the turn-error notice, whose display policy resolves deferred
+platform loaders; run from a finalizer inside a registry lock it deadlocked plugin loading.
+"""
+
+import asyncio
+import contextlib
+
+from gateway.config import Platform, PlatformConfig
+from gateway.platforms.base import BasePlatformAdapter
+from gateway.platforms.event import MessageEvent, MessageType
+from gateway.session import SessionSource, build_session_key
+
+
+class _Adapter(BasePlatformAdapter):
+    async def connect(self, *, is_reconnect: bool = False):
+        pass
+
+    async def disconnect(self):
+        pass
+
+    async def send(self, chat_id, text, **kwargs):
+        return None
+
+    async def get_chat_info(self, chat_id):
+        return {}
+
+
+def test_closing_suspended_turn_sends_no_error_notice():
+    adapter = _Adapter(PlatformConfig(enabled=True, token="t"), Platform.TELEGRAM)
+    notices = []
+
+    async def _notice(event, exc):
+        notices.append(type(exc).__name__)
+
+    adapter._notify_turn_error = _notice
+    gate = asyncio.Event()
+
+    async def _handler(event):
+        await gate.wait()
+
+    adapter._message_handler = _handler
+    source = SessionSource(platform=Platform.TELEGRAM, chat_id="42", chat_type="dm")
+    event = MessageEvent(text="hi", message_type=MessageType.TEXT, source=source)
+    loop = asyncio.new_event_loop()
+    try:
+        coro = adapter._process_message_in_task(event, build_session_key(source))
+        loop.create_task(coro)
+        loop.run_until_complete(asyncio.sleep(0.05))
+        with contextlib.suppress(RuntimeError):  # the finally's awaits need a running loop
+            coro.close()
+    finally:
+        loop.close()
+    assert notices == []

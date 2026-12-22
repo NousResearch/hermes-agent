@@ -2,6 +2,7 @@
 // Pure browser-renderer compilation. The workspace is prepared by the caller
 // (apps/desktop/scripts/build-webapp.mjs); the receipt certifies the checkout.
 import { constants, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync } from 'node:fs'
+import { enableCompileCache } from 'node:module'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { frontendArgs, isInside, isMain, productOutput, withProduct, workspaceTool } from './frontend-common.mjs'
@@ -66,6 +67,7 @@ export function keepPreviousGeneration(previous, next) {
 }
 
 export async function buildWebapp({ source, workspace, out }) {
+  enableCompileCache?.()
   if (!workspace) throw new Error('A prepared Webapp workspace is required')
   const app = 'apps/desktop'
   workspace = resolve(workspace)

@@ -3,31 +3,24 @@ import { createRequire } from 'module'
 import path from 'path'
 import { fileURLToPath } from 'url'
 
-import babel from '@rolldown/plugin-babel'
 import tailwindcss from '@tailwindcss/vite'
-import react, { reactCompilerPreset } from '@vitejs/plugin-react'
+import react from '@vitejs/plugin-react'
 import { defineConfig } from 'vite'
 
 import { directIconImports } from '../../scripts/build/direct-icon-imports.mjs'
-import { withReactCompilerCache } from '../../scripts/build/react-compiler-cache.mjs'
+import { createReactCompilerBuildPlugin } from '../../scripts/build/react-compiler-cache.mjs'
 
 // The runner loads this as ESM without the default bundler's CJS globals.
 const configFile: string = fileURLToPath(import.meta.url)
 const __dirname: string = path.dirname(configFile)
 
 const COMPILER_OPTIONS = {}
-
 /** React Compiler preset scoped to modules that can actually contain
  *  components/hooks (JSX syntax or a react-ish import). The preset's default
  *  code filter matches any PascalCase/use* declaration — effectively every TS
  *  module — which made the babel pass parse all ~1.5k source files when only
  *  ~750 are React-bearing. */
-function compilerPreset() {
-  const preset = reactCompilerPreset(COMPILER_OPTIONS)
-  preset.rolldown.filter.code = /\/>|<\/|from\s*['"][^'"]*react/
-
-  return preset
-}
+const REACT_CODE_FILTER = /\/>|<\/|from\s*['"][^'"]*react/
 
 /** Resolve the shared `.cache/hermes-react-compiler` directory outside `node_modules` so
  *  unrelated lockfile reinstalls never wipe the cache, and Desktop + `.build/webapp-workspace`
@@ -41,21 +34,18 @@ function compilerCacheRoot() {
   return path.join(sharedRoot, '.cache/hermes-react-compiler')
 }
 
-/** Production renderer builds memoize the React Compiler Babel pass outside `node_modules`
- *  (`.cache/hermes-react-compiler`) and fan cold cache misses across a lazy, memory-capped
- *  worker pool. Out-of-tree builders pass `cacheRoot: null` via plugin API so read-only
- *  source trees are never mutated. */
-async function cachedCompilerPass() {
-  // Babel resolves the compiler preset's plugin from its cwd. Pin it here: the
-  // Webapp build runs Vite from the checkout root, which a fresh clone leaves
-  // without node_modules (its dependencies live in the private workspace).
-  const plugin = await babel({ cwd: __dirname, presets: [compilerPreset()] })
-  return withReactCompilerCache(plugin, {
+/** Production renderer builds skip loading `@babel/core` on 100% warm cache hits,
+ *  memoize outside `node_modules` (`.cache/hermes-react-compiler`), and fan cold
+ *  misses across a lazy, memory-capped worker pool. Dev mode compiles lazily with
+ *  sourcemaps and zero disk cache writes. */
+function cachedCompilerPass() {
+  return createReactCompilerBuildPlugin({
     cwd: __dirname,
     cacheRoot: compilerCacheRoot(),
     base: __dirname,
     toolchain: [configFile],
-    compilerOptions: COMPILER_OPTIONS
+    compilerOptions: COMPILER_OPTIONS,
+    codeFilter: REACT_CODE_FILTER
   })
 }
 

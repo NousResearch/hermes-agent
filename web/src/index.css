@@ -1,4 +1,7 @@
 @import 'tailwindcss' source('./');
+/* Exclude test files so Oxide matches freshness.mjs inputs and never emits test-only utilities. */
+@source not './**/*.{test,spec,test-d,spec-d}.*';
+@source not './**/__tests__';
 /* Scan index.html in addition to web/src/ so root shell utility classes stay in the bundle. */
 @source '../index.html';
 /* The DS `fonts.css` is deliberately NOT imported: it would bundle the

@@ -35,8 +35,8 @@ import { isMain } from "./utils.mjs"
 // These four are the documented floor — always checked, even when the app's
 // package.json cannot be read. The full class is wider: EVERY non-optional
 // package the workspace manifest declares is something the build may import
-// (`vite.config.ts` pulls `@rolldown/plugin-babel`, `@vitejs/plugin-react`,
-// `@tailwindcss/vite`; `bundle-electron-main.mjs` pulls `esbuild`; the renderer
+// (`vite.config.ts` pulls `@vitejs/plugin-react`, `@tailwindcss/vite`, `@babel/core`,
+// `babel-plugin-react-compiler`; `bundle-electron-main.mjs` pulls `esbuild`; the renderer
 // imports the rest). A hand-maintained list drifts the moment a new import
 // lands, so `checkRootInstall` unions the floor with the manifest's declared
 // `dependencies` + `devDependencies` — a partial install is refused whichever

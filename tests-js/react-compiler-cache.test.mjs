@@ -1,12 +1,14 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { Worker } from 'node:worker_threads'
 import { afterEach, expect, test } from 'vitest'
 
 import {
   COMPILER_CACHE_ROOT_PLUGIN,
   computeWorkerCount,
+  createReactCompilerBuildPlugin,
   createReactCompilerPool,
   resolveToolchainPackages,
   withReactCompilerCache,
@@ -90,19 +92,22 @@ function setupCacheFixture() {
   return { root, appDir, viteConfig, cacheRoot, calls, wrap, entries }
 }
 
-test.skipIf(!hasWebBabel)('resolveToolchainPackages resolves full transitive dependency closure including both @babel/types majors', () => {
+test.skipIf(!hasWebBabel)('resolveToolchainPackages resolves Babel and React Compiler dependencies without wrapper plugins or unrelated peers', () => {
   const packages = resolveToolchainPackages(webDir)
   const names = packages.map(pkg => pkg.name)
   expect(names).toEqual(expect.arrayContaining([
     '@babel/core',
     'babel-plugin-react-compiler',
-    '@vitejs/plugin-react',
-    '@rolldown/plugin-babel',
     '@babel/parser',
     '@babel/traverse',
     '@babel/generator',
     '@babel/types',
   ]))
+  // Wrapper plugins and peer dependencies do not participate in the cached Babel transform
+  // and must not invalidate compiled React output when bumped.
+  for (const excluded of ['@vitejs/plugin-react', '@rolldown/plugin-babel', 'vite', 'rolldown', 'esbuild', 'postcss']) {
+    expect(names, `unexpected package ${excluded}`).not.toContain(excluded)
+  }
   // babel-plugin-react-compiler depends on @babel/types 7.x while @babel/core 8.x depends on 8.x:
   // both resolved manifests must be present in the closure.
   const babelTypesVersions = packages
@@ -233,8 +238,8 @@ test('failed/watch builds never prune, clean builds prune stale entries, and ser
   await failed.closeBundle.call({ meta: {} })
   expect(t.entries()).toHaveLength(3)
 
-  // Clean build preserves a recently used sibling generation and recent in-flight .tmp files,
-  // while pruning unused entries in the active generation.
+  // Clean build preserves recently used sibling generations, recent entries in the active
+  // generation (so branch switches stay warm), and recent in-flight .tmp files.
   const activeGen = fs.readdirSync(t.cacheRoot).find(name => fs.readdirSync(path.join(t.cacheRoot, name)).length === 2)
   const siblingGen = fs.readdirSync(t.cacheRoot).find(name => name !== activeGen)
   const inflightTmp = path.join(t.cacheRoot, activeGen, 'inflight.1234.1.tmp')
@@ -245,11 +250,14 @@ test('failed/watch builds never prune, clean builds prune stale entries, and ser
   await second.closeBundle.call({ meta: {} })
   expect(fs.readdirSync(t.cacheRoot)).toHaveLength(2)
   expect(fs.existsSync(inflightTmp)).toBe(true)
-  expect(fs.readdirSync(path.join(t.cacheRoot, activeGen)).filter(n => !n.endsWith('.tmp'))).toHaveLength(1)
+  expect(fs.readdirSync(path.join(t.cacheRoot, activeGen)).filter(n => !n.endsWith('.tmp'))).toHaveLength(2)
 
-  // Once a sibling generation ages past generationTtlMs, a clean build prunes it.
+  // Once a sibling generation and an unused entry age past generationTtlMs, a clean build prunes both.
   const oldSec = (Date.now() - 10 * 24 * 60 * 60 * 1000) / 1000
   fs.utimesSync(path.join(t.cacheRoot, siblingGen), oldSec, oldSec)
+  for (const name of fs.readdirSync(path.join(t.cacheRoot, activeGen)).filter(n => !n.endsWith('.tmp'))) {
+    fs.utimesSync(path.join(t.cacheRoot, activeGen, name), oldSec, oldSec)
+  }
   const third = t.wrap()
   await third.transform.handler('<A/>', a)
   await third.buildEnd.call({ meta: {} })
@@ -304,6 +312,7 @@ test('worker pool failure degrades cleanly to in-process compilation', async () 
   // Fixture @babel/core is a stub missing transformSync, so worker startup fails and falls back in-process.
   const plugin = t.wrap({
     useWorkerPool: true,
+    poolMinMisses: 2,
     env: { NODE_ENV: 'production', RAYON_NUM_THREADS: '4' },
     plugins: [{ name: COMPILER_CACHE_ROOT_PLUGIN, api: { cacheRoot: null } }],
   })
@@ -314,16 +323,120 @@ test('worker pool failure degrades cleanly to in-process compilation', async () 
   await plugin.buildEnd.call({ meta: {} })
 })
 
-test.skipIf(!hasDesktopBabel)('createReactCompilerPool compiles TSX/TS in worker threads and surfaces Babel errors', async () => {
+test('small edits on a warm cache stay in-process below poolMinMisses', async () => {
+  const t = setupCacheFixture()
+  const a = path.join(t.appDir, 'src/A.tsx')
+  const b = path.join(t.appDir, 'src/B.tsx')
+  // Seed the cache directory so the next build sees an existing warm generation.
+  const seed = t.wrap()
+  await seed.transform.handler('<A/>', a)
+  // On a warm cache with only 2 misses (< default poolMinMisses=6), worker pool is never spawned
+  // (fixture @babel/core lacks transformSync, so spawning would error if attempted; staying in-process uses origHandler).
+  const warm = t.wrap({
+    useWorkerPool: true,
+    env: { NODE_ENV: 'production', RAYON_NUM_THREADS: '4' },
+  })
+  expect((await warm.transform.handler('<A v2/>', a)).code).toBe('compiled(<A v2/>)')
+  expect((await warm.transform.handler('<B v2/>', b)).code).toBe('compiled(<B v2/>)')
+  expect(t.calls).toEqual([a, a, b])
+  await warm.buildEnd.call({ meta: {} })
+})
+
+test('a single worker crash with 2-deep pipelining falls back only for the crashing module and keeps the pool alive', async () => {
+  const t = setupCacheFixture()
+  // Replace stub @babel/core with a working synchronous stub that kills the worker on a marker.
+  fs.writeFileSync(
+    path.join(t.appDir, 'node_modules/@babel/core/index.js'),
+    `module.exports = {
+      transformSync(code) {
+        const end = Date.now() + 15;
+        while (Date.now() < end) {}
+        if (code.includes('CRASH_WORKER')) process.exit(1);
+        return { code: 'worker(' + code + ')', map: null };
+      }
+    };`,
+  )
+  const plugin = t.wrap({
+    useWorkerPool: true,
+    maxWorkers: 2,
+    env: { NODE_ENV: 'production', RAYON_NUM_THREADS: '4' },
+    plugins: [{ name: COMPILER_CACHE_ROOT_PLUGIN, api: { cacheRoot: null } }],
+  })
+  const crashId = path.join(t.appDir, 'src/Crash.tsx')
+  const jobs = [
+    { id: crashId, code: '<Crash CRASH_WORKER />' },
+    ...Array.from({ length: 11 }, (_, i) => ({
+      id: path.join(t.appDir, `src/Mod${i}.tsx`),
+      code: `<Mod${i}/>`,
+    })),
+  ]
+  const results = await Promise.all(jobs.map(job => plugin.transform.handler(job.code, job.id)))
+  expect(results[0].code).toBe('compiled(<Crash CRASH_WORKER />)')
+  for (let i = 1; i < results.length; i++) {
+    expect(results[i].code).toBe(`worker(<Mod${i - 1}/>)`)
+  }
+  expect(t.calls).toEqual([crashId])
+  await plugin.buildEnd.call({ meta: {} })
+})
+
+test('importing react-compiler-cache.mjs inside an unrelated worker thread with workerData does not trigger the compiler worker', async () => {
+  const cacheUrl = pathToFileURL(path.join(repo, 'scripts/build/react-compiler-cache.mjs')).href
+  const exitCode = await new Promise((resolve, reject) => {
+    const worker = new Worker(
+      `import(${JSON.stringify(cacheUrl)}).then(() => process.exit(0))`,
+      { eval: true, workerData: { unrelated: true } },
+    )
+    worker.on('error', reject)
+    worker.on('exit', resolve)
+  })
+  expect(exitCode).toBe(0)
+})
+
+test.skipIf(!hasDesktopBabel)('createReactCompilerBuildPlugin compiles lazily on miss and serves cached hits without Babel', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'compiler-lazy-plugin-'))
+  temporary.push(root)
+  const cacheRoot = path.join(root, 'cache')
+  const id = path.join(desktopDir, 'src/LazyWidget.tsx')
+  const src = 'export function LazyWidget({ label }: { label: string }) { return <span>{label}</span> }'
+
+  const cold = createReactCompilerBuildPlugin({
+    cwd: desktopDir,
+    cacheRoot,
+    base: desktopDir,
+    codeFilter: /\/>|<\/|from\s*['"][^'"]*react/,
+    useWorkerPool: false,
+  })
+  cold.configResolved({ command: 'build', build: { sourcemap: false }, plugins: [] })
+  const coldOut = await cold.transform.handler(src, id)
+  expect(coldOut.code).toMatch(/react\/compiler-runtime/)
+  expect(coldOut.map).toBeNull()
+
+  const warm = createReactCompilerBuildPlugin({
+    cwd: desktopDir,
+    cacheRoot,
+    base: desktopDir,
+    codeFilter: /\/>|<\/|from\s*['"][^'"]*react/,
+    useWorkerPool: false,
+  })
+  warm.configResolved({ command: 'build', build: { sourcemap: false }, plugins: [] })
+  const warmOut = await warm.transform.handler(src, id)
+  expect(warmOut).toEqual(coldOut)
+})
+
+test.skipIf(!hasDesktopBabel)('createReactCompilerPool pipelines concurrent jobs on workers and surfaces Babel errors', async () => {
   const pool = createReactCompilerPool({ cwd: desktopDir, sourceMap: false, maxWorkers: 2 })
   try {
-    const [a, b] = await Promise.all([
+    const [a, b, c, d] = await Promise.all([
       pool.compile('export function Greeting({ name }: { name: string }) { return <div>{name}</div> }', path.join(desktopDir, 'src/Greeting.tsx')),
       pool.compile('export const double = (n: number) => n * 2', path.join(desktopDir, 'src/math.ts')),
+      pool.compile('export function Badge({ text }: { text: string }) { return <em>{text}</em> }', path.join(desktopDir, 'src/Badge.tsx')),
+      pool.compile('export function Pill({ n }: { n: number }) { return <b>{n}</b> }', path.join(desktopDir, 'src/Pill.tsx')),
     ])
     expect(a.code).toMatch(/react\/compiler-runtime/)
     expect(a.map).toBeNull()
     expect(b.code).toMatch(/double/)
+    expect(c.code).toMatch(/react\/compiler-runtime/)
+    expect(d.code).toMatch(/react\/compiler-runtime/)
     await expect(
       pool.compile('export function Broken( { return <div/> }', path.join(desktopDir, 'src/Broken.tsx')),
     ).rejects.toThrow(/\[BabelError\]/)
@@ -332,9 +445,12 @@ test.skipIf(!hasDesktopBabel)('createReactCompilerPool compiles TSX/TS in worker
   }
 })
 
-test('computeWorkerCount stays inside RAYON_NUM_THREADS, HERMES_WEB_BUILD_LIGHT, and host/cgroup memory caps', () => {
+test('computeWorkerCount defaults to physical-core cap (ceil(cores/2), max 6) and respects thread and memory caps', () => {
   expect(computeWorkerCount({ env: { HERMES_WEB_BUILD_LIGHT: '1' }, cores: 12, totalMemoryMb: 16384, cgroupLimitMb: null })).toBe(0)
-  // 2-vCPU VPS (RAYON_NUM_THREADS=1) and 4-vCPU VPS (RAYON_NUM_THREADS=2) stay in-process within thread budget.
+  // 2-vCPU VPS stays in-process even without RAYON_NUM_THREADS; 4-vCPU VPS defaults to 2 workers.
+  expect(computeWorkerCount({ env: {}, cores: 2, totalMemoryMb: 3788, cgroupLimitMb: null })).toBe(0)
+  expect(computeWorkerCount({ env: {}, cores: 4, totalMemoryMb: 8192, cgroupLimitMb: null })).toBe(2)
+  // Explicit RAYON_NUM_THREADS budgets stay in-process for 1-2 threads and honor explicit count above that.
   expect(computeWorkerCount({ env: { RAYON_NUM_THREADS: '1' }, cores: 2, totalMemoryMb: 3788, cgroupLimitMb: null })).toBe(0)
   expect(computeWorkerCount({ env: { RAYON_NUM_THREADS: '2' }, cores: 4, totalMemoryMb: 3788, cgroupLimitMb: null })).toBe(0)
   // 3.7 GiB host with 4-thread budget caps at 2 workers.
@@ -343,7 +459,8 @@ test('computeWorkerCount stays inside RAYON_NUM_THREADS, HERMES_WEB_BUILD_LIGHT,
   expect(computeWorkerCount({ env: { RAYON_NUM_THREADS: '6' }, cores: 12, totalMemoryMb: 16384, cgroupLimitMb: 2048 })).toBe(0)
   // 8-core / 16 GiB (4-thread budget) gets 3 workers (+ main = 4).
   expect(computeWorkerCount({ env: { RAYON_NUM_THREADS: '4' }, cores: 8, totalMemoryMb: 16384, cgroupLimitMb: null })).toBe(3)
-  // 12-core / 16 GiB with maxWorkers=4 caps at 4; default Desktop cap allows up to 8.
+  // 12-core / 16 GiB with maxWorkers=4 caps at 4; default Desktop cap is 6 (ceil(12/2), max 6).
   expect(computeWorkerCount({ env: { RAYON_NUM_THREADS: '6' }, cores: 12, totalMemoryMb: 16384, cgroupLimitMb: null, maxWorkers: 4 })).toBe(4)
-  expect(computeWorkerCount({ env: {}, cores: 12, totalMemoryMb: 16384, cgroupLimitMb: null })).toBe(8)
+  expect(computeWorkerCount({ env: {}, cores: 12, totalMemoryMb: 16384, cgroupLimitMb: null })).toBe(6)
+  expect(computeWorkerCount({ env: {}, cores: 32, totalMemoryMb: 65536, cgroupLimitMb: null })).toBe(6)
 })

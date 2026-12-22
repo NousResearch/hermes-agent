@@ -2,6 +2,7 @@
 // Pure dashboard compilation; icon/dependency preparation belongs to callers.
 import { spawnSync } from 'node:child_process'
 import { cpSync, existsSync, mkdirSync, readFileSync, statSync } from 'node:fs'
+import { enableCompileCache } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -116,14 +117,15 @@ function typecheckWithTsc(ts, root, scratch) {
   }
 }
 
-async function runTypecheck(source, root, scratch) {
+async function runTypecheck(source, root, scratch, tsBuildInfoDir) {
   const tsrsBin = resolveSourceTsrs(source, root)
-  if (tsrsBin && typecheckWithTsrs(tsrsBin, root, scratch)) return
+  if (tsrsBin && typecheckWithTsrs(tsrsBin, root, tsBuildInfoDir)) return
   const tsModule = await import(pathToFileURL(workspaceTool(source, 'web', 'typescript')).href)
   typecheckWithTsc(tsModule.default ?? tsModule, root, scratch)
 }
 
 export async function buildWeb(options) {
+  enableCompileCache?.()
   const { source, out } = productOutput(options.source, options.out, ['web', 'apps/shared', 'node_modules'])
   if (!options.icons) throw new Error('Prepared icons are required (--icons)')
   const publicIcons = path.resolve(options.icons, 'web/public')
@@ -138,11 +140,15 @@ export async function buildWeb(options) {
   // Only persist the compiler cache inside `source` when publishing into `source`
   // (developer / `hermes update` builds). Builds whose output lives outside `source`
   // (Nix, release staging, isolated tests) treat `source` as strictly read-only.
-  const compilerCacheRoot = isInside(source, out)
+  const inTree = isInside(source, out)
+  const compilerCacheRoot = inTree
     ? path.join(source, '.cache/hermes-react-compiler-web')
     : null
   await withProduct(out, async (product, scratch) => {
-    if (shouldTypecheck) await runTypecheck(source, root, scratch)
+    if (shouldTypecheck) {
+      const tsBuildInfoDir = inTree ? path.join(source, '.cache/hermes-tsbuildinfo') : scratch
+      await runTypecheck(source, root, scratch, tsBuildInfoDir)
+    }
     const publicDir = path.join(scratch, 'public')
     mkdirSync(publicDir)
     if (existsSync(path.join(root, 'public'))) cpSync(path.join(root, 'public'), publicDir, { recursive: true })

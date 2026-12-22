@@ -538,6 +538,15 @@ def test_enabling_a_plugin_does_not_name_one_the_loader_still_refuses(home, caps
     assert "also kept off" not in capsys.readouterr().out
 
 
+def test_enabling_a_plugin_does_not_name_one_with_an_invalid_manifest(home, capsys):
+    (_plugin(home / "plugins", "team/x", "x") / "plugin.yaml").write_text("name: [x\n", encoding="utf-8")
+    _plugin(home / "plugins", "b", "b", "x")
+    _lists(home, ["team/x"], ["x"])
+    plugins_cmd.cmd_enable("b")
+    assert _saved() == ({"b", "team/x"}, set()) and "team/x" not in _loaded()
+    assert "also kept off" not in capsys.readouterr().out
+
+
 @pytest.mark.parametrize("kind, provider", [("exclusive", "m"), ("model-provider", "")])
 def test_enabling_a_plugin_names_a_provider_that_its_own_loader_turns_on_again(home, capsys, monkeypatch, kind, provider):
     def admit(enabled, disabled, **_kwargs):  # keeps the rest of the config, memory.provider included

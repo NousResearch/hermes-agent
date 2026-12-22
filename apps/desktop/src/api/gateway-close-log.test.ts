@@ -1,7 +1,4 @@
-import { JsonRpcGatewayError } from '@hermes/shared'
 import { afterEach, expect, test, vi } from 'vitest'
-
-import { closeLine, oneOffCloseReason } from '@/lib/identity-trace'
 
 import { HermesGateway } from './client'
 
@@ -80,18 +77,17 @@ test('a close with a reason writes one safe desktop.log line naming the reason, 
   expect(token.lines[0]).toMatch(/ conn=#[0-9a-f]{8} /)
   expect(token.lines[0]).not.toContain('sk-1234567890abcdefgh')
 
-  // A one-off socket that got its reply and served no session is routine and silent; a failed one, or one
-  // that served a session, logs.
-  const oneOff = { connectionId: 'local', profile: 'work', role: 'secondary', sessions: [] as string[] }
-  const failed = Object.assign(new Error('Timed out after 5000ms Bearer abc123'), { kind: 'no_reply' })
-  expect(closeLine({ ...oneOff, reason: `disposeSecondary: ${oneOffCloseReason('bot_relay.roster.sync')}` })).toBeNull()
-  expect(closeLine({ ...oneOff, reason: `disposeSecondary: ${oneOffCloseReason('session.resume', failed)}` })).toContain(
-    'reason="disposeSecondary: one-off request session.resume failed: no_reply"'
-  )
-  expect(closeLine({ ...oneOff, reason: `disposeSecondary: ${oneOffCloseReason('session.resume')}`, sessions: ['s2'] })).toContain('sessions=s2')
-  // An error reply is an answer (an older backend's -32601), not a failed request.
-  const answered = new JsonRpcGatewayError('Method not found', { code: -32601 })
-  expect(closeLine({ ...oneOff, reason: `disposeSecondary: ${oneOffCloseReason('bot_relay.roster.sync', answered)}` })).toBeNull()
+  // A routine one-off close that served no session writes nothing; one that served a session logs.
+  const routine = desktopWithLog('local')
+  await routine.gateway.connect('ws://127.0.0.1:9/api/ws?token=x')
+  routine.gateway.close('disposeSecondary: one-off request bot_relay.roster.sync settled', { routine: true })
+  expect(routine.lines).toEqual([])
+
+  const served = desktopWithLog('local')
+  await served.gateway.connect('ws://127.0.0.1:9/api/ws?token=x')
+  ;(served.gateway as unknown as { attached: Set<string> }).attached.add('s2')
+  served.gateway.close('disposeSecondary: one-off request session.resume settled', { routine: true })
+  expect(served.lines[0]).toContain('sessions=s2')
 })
 
 test('a refused handshake is not logged as a renderer close, and a throwing log bridge never blocks a close', async () => {

@@ -19,7 +19,7 @@ import { atom, map, type MapStore } from 'nanostores'
 
 import type { HermesApiRequest, HermesConnection } from '@/global'
 import { desktopClientIdentity, desktopClientIdentitySync } from '@/lib/client-identity'
-import { closeLine, errorKind } from '@/lib/identity-trace'
+import { errorKind, gatewayCloseLine } from '@/lib/identity-trace'
 import { isBrowserHostedDesktop } from '@/lib/platform'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { deviceDeclaration, registerDeviceDeclarer } from '@/store/user-device'
@@ -317,10 +317,12 @@ export class HermesGateway extends JsonRpcGatewayClient {
     }
   }
 
-  override close(reason = 'close'): void {
+  /** *routine*: the caller's typed note that this close is expected housekeeping (see `onClientClose`). */
+  override close(reason = 'close', { routine = false }: { routine?: boolean } = {}): void {
     // close() forgets the attachments before the shared client closes the socket: keep the sessions
     // this socket served for its close line (`onClientClose`).
     this.closingSessions ??= [...this.attached]
+    this.closingRoutine = routine
     remoteChats.delete(this)
     this.readiness.fail()
     this.connectionGeneration++
@@ -341,10 +343,12 @@ export class HermesGateway extends JsonRpcGatewayClient {
       super.close(reason)
     } finally {
       this.closingSessions = null
+      this.closingRoutine = false
     }
   }
 
   private closingSessions: null | string[] = null
+  private closingRoutine = false
 
   /** One desktop.log line per socket this renderer closes itself: the server only logs a bare 1005.
    *  A browser-hosted Desktop (Webapp) keeps no desktop.log. */
@@ -360,14 +364,14 @@ export class HermesGateway extends JsonRpcGatewayClient {
     const saved = target?.connectionId && target.connectionId !== 'local'
     const role = this.role === 'secondary' && saved ? 'saved-connection' : this.role
     const sessions = this.closingSessions ?? [...this.attached]
-    const fields = { connectionId: target?.connectionId, profile: target?.profile, reason, role, sessions }
+
+    // A routine one-off close that served no session is housekeeping, not a disconnect: no line.
+    if (this.closingRoutine && sessions.length === 0) {
+      return
+    }
 
     try {
-      const line = closeLine(fields)
-
-      if (line) {
-        logLine(line)
-      }
+      logLine(gatewayCloseLine({ connectionId: target?.connectionId, profile: target?.profile, reason, role, sessions }))
     } catch {
       // A diagnostic line must not turn a close into a throw.
     }

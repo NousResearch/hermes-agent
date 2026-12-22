@@ -241,6 +241,26 @@ retention is bounded by age and count.
 
 Tool calls may execute sequentially or concurrently depending on the tool mix and interaction requirements.
 
+`agent/tool_dispatch_helpers.py::_plan_tool_batch_segments` splits a batch into parallel and
+sequential runs. Pass `trace=[]` to get one entry per call that was serialized or split a run:
+its index, a reason code (`overlapping_writer` with the `waits_for` index, `interactive_barrier`,
+`unknown_scope`, `server_opt_out`, `extended_deadline`, `unparseable_args`,
+`not_parallel_safe`, or `singleton_run` for a parallel-safe call that ran alone because no
+neighbour could share its run, such as both reads in `[read_file, terminal, read_file]`). Entries
+come in call order, hold call positions only, never arguments or paths, and passing a
+trace never changes the plan. The live dispatcher logs a non-empty trace at debug level.
+
+Malformed arguments are judged per call id (`agent/turn_tool_validation.py::validate_tool_calls`),
+never by tool name, since two calls may share a name. When a fully received answer (not a length
+cutoff) has broken JSON only in calls whose well-formed siblings are all no-effect reads, the
+batch runs as emitted: the reads run once and each broken call gets its own "not executed" result.
+If any sibling may have a side effect, the whole answer is retried, so nothing runs from it; after
+the retries run out, only the broken call ids get the invalid-JSON error and the rest are skipped.
+On the streaming route, `agent/chat_completion_helpers.py::_StreamingCall._assemble_tool_calls`
+treats a call as cut off only when the stream ended without a finish reason or its arguments do
+not end in `}` or `]`; a call that arrived whole with a syntax error reaches this same per-id
+check instead of the output-length path.
+
 ## Related docs
 
 - [Toolsets Reference](../reference/toolsets-reference.md)

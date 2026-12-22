@@ -985,6 +985,29 @@ def test_a_result_the_gateway_marked_untrusted_is_wrapped_as_that_connector_call
 
 
 @pytest.mark.parametrize("executor_mode", ["sequential", "concurrent"])
+def test_a_connector_call_that_may_have_run_is_saved_with_an_unknown_effect(executor_mode):
+    from session_rules.tool_outcomes import is_unfinished_tool_result
+    from tools.connectors.dispatch_facts import record_effect_unknown
+
+    agent = _make_agent()
+    messages = [{"role": "user", "content": "update the page"},
+                {"role": "assistant", "content": "", "tool_calls": [
+                    {"id": "edit-call", "type": "function", "function": {"name": "web_search", "arguments": "{}"}}]}]
+
+    def _dispatch(name, args, task_id, **kwargs):
+        record_effect_unknown("connectors__notion__UPDATE_PAGE")
+        return '{"error": {"code": "OUTCOME_UNKNOWN", "message": "STOPPED: this call was sent"}}'
+
+    with (patch("tools.calls.handle_function_call", side_effect=_dispatch),
+          patch("agent.tool_executor.maybe_persist_tool_result", side_effect=lambda **kw: kw["content"])):
+        getattr(agent, f"_execute_tool_calls_{executor_mode}")(
+            SimpleNamespace(content="", tool_calls=[_mock_tool_call(call_id="edit-call")]), messages, "task-1")
+
+    assert messages[-1]["effect_disposition"] == "unknown"
+    assert is_unfinished_tool_result(messages[-1])
+
+
+@pytest.mark.parametrize("executor_mode", ["sequential", "concurrent"])
 def test_failed_tool_result_persist_blocks_completion_projection(executor_mode):
     agent = _make_agent()
     tool_call = _mock_tool_call(call_id="failed-persist")

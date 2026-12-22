@@ -348,6 +348,76 @@ class TestReaderWriterPathRoles:
             assert not (kind == "parallel" and {"r1", "w1"} <= set(ids))
 
 
+def test_serialization_trace_explains_each_barrier_without_paths_or_reordering(tmp_path, monkeypatch):
+    """Two overlapping reads stay parallel; a write into their parent directory waits for them;
+    an MCP call whose server did not opt in stays serial. The trace names each barrier by call
+    index and reason code, carries no path, and the plan is identical with or without it."""
+    monkeypatch.chdir(tmp_path)
+    calls = [
+        _tc("read_file", '{"path":"pkg/secret_a.py"}', call_id="r1"),
+        _tc("read_file", '{"path":"pkg/secret_a.py"}', call_id="r2"),
+        _tc("write_file", '{"path":"pkg","content":"x"}', call_id="w1"),
+        _tc("mcp__srv__lookup", "{}", call_id="m1"),
+    ]
+    untraced = _plan_tool_batch_segments(calls, execution_cwd=tmp_path)
+    trace: list = []
+    segments = _plan_tool_batch_segments(calls, execution_cwd=tmp_path, trace=trace)
+
+    assert [(k, [tc.id for tc in c]) for k, c in segments] == [(k, [tc.id for tc in c]) for k, c in untraced]
+    assert _kinds(segments) == ["parallel", "sequential"] and _flatten_ids(segments) == ["r1", "r2", "w1", "m1"]
+    assert trace == [
+        {"index": 2, "reason": "overlapping_writer", "waits_for": 0},
+        {"index": 3, "reason": "server_opt_out"},
+    ]
+    assert "pkg" not in json.dumps(trace) and "secret" not in json.dumps(trace)
+
+
+def test_trace_explains_every_serialized_call_and_matches_actual_dispatch(agent, tmp_path, monkeypatch, caplog):
+    """[read_file, terminal, read_file]: both reads run alone, so each gets a ``singleton_run``
+    entry beside terminal's own reason; a read followed by an overlapping write keeps its
+    ``overlapping_writer`` reason. The debug trace carries no path or argument text, and the real
+    dispatcher runs the calls in emission order with one result per call ID."""
+    monkeypatch.chdir(tmp_path)
+    calls = [
+        _tc("read_file", '{"path":"secret_a.txt"}', call_id="r1"),
+        _tc("terminal", '{"command":"echo hidden-arg"}', call_id="t1"),
+        _tc("read_file", '{"path":"secret_b.txt"}', call_id="r2"),
+    ]
+    trace: list = []
+    _plan_tool_batch_segments(calls, execution_cwd=tmp_path, trace=trace)
+    assert trace == [
+        {"index": 0, "reason": "singleton_run"},
+        {"index": 1, "reason": "not_parallel_safe"},
+        {"index": 2, "reason": "singleton_run"},
+    ]
+
+    writer_trace: list = []
+    _plan_tool_batch_segments(
+        [_tc("read_file", '{"path":"secret_a.txt"}', call_id="ra"),
+         _tc("write_file", '{"path":"secret_a.txt","content":"x"}', call_id="wa")],
+        execution_cwd=tmp_path, trace=writer_trace,
+    )
+    assert writer_trace == [
+        {"index": 0, "reason": "singleton_run"},
+        {"index": 1, "reason": "overlapping_writer", "waits_for": 0},
+    ]
+
+    order: list = []
+
+    def fake_handle(name, args, task_id, **kwargs):
+        order.append(kwargs["tool_call_id"])
+        return json.dumps({"ok": name})
+
+    messages: list = []
+    with caplog.at_level("DEBUG", logger="agent.tool_dispatch_helpers"), patch("tools.calls.handle_function_call", side_effect=fake_handle):
+        agent._execute_tool_calls(SimpleNamespace(content="", tool_calls=calls), messages, "task-1")
+    assert order == ["r1", "t1", "r2"]
+    assert [m["tool_call_id"] for m in messages] == ["r1", "t1", "r2"]
+    logged = [r.getMessage() for r in caplog.records if "serialized calls" in r.getMessage()]
+    assert len(logged) == 1 and "singleton_run" in logged[0] and "not_parallel_safe" in logged[0]
+    assert "secret" not in logged[0] and "hidden-arg" not in logged[0]
+
+
 class TestShouldParallelizeBackwardCompat:
     """The boolean gate is now a view over the planner — same answers as before."""
 

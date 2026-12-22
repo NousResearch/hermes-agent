@@ -294,3 +294,75 @@ def test_probe_unsigned_thinking_only_stop_is_promoted_on_a_trusted_route(fake_l
     result, _, thoughts, _ = _probe_turn(fake_llm, caplog, message, "stop", answer_in_reasoning=True)
     assert result["final_response"] == "unsigned answer" == thoughts, (result["final_response"], thoughts)
     assert not _assistant_rows(result)[0].get("content"), _assistant_rows(result)
+
+
+_SIGNED_FORMATS = [
+    [_SIGNED],
+    [{"type": "thinking", "text": "signed plan", "signature": "SIG"}],
+    [{"type": "reasoning", "text": "signed plan", "signature": "SIG"}],
+    [{"type": "redacted_thinking", "data": "opaque", "text": "signed plan"}],
+    [{"type": "thinking", "thinking": "unsigned plan"}, _SIGNED],
+]
+_SIGNED_IDS = ["thinking", "thinking-text", "reasoning-text", "redacted-text", "unsigned-beside-signed"]
+
+
+@pytest.mark.parametrize("field", ["reasoning_content", "reasoning"])
+@pytest.mark.parametrize("blocks", _SIGNED_FORMATS, ids=_SIGNED_IDS)
+def test_probe_signed_thinking_veto_survives_a_separate_reasoning_field(fake_llm, caplog, blocks, field):
+    """Signed thinking blocks beside a separate ``reasoning_content``/``reasoning`` field, clean stop, trusted
+    route: normalization drops the blocks but keeps their veto, so the separate field is never promoted to the
+    answer (nor stored as content) and the turn takes the empty ladder to the real answer."""
+    from tests.fakes.fake_llm_provider import Text
+    after = [Text(text="real answer", chunk_chars=64)] * 4
+    message = {"content": blocks, field: "private notes"}
+    result, visible, _, _ = _probe_turn(fake_llm, caplog, message, "stop", *after, answer_in_reasoning=True)
+    assert result["final_response"] == "real answer", result["final_response"]
+    assert "plan" not in visible and "notes" not in visible, visible
+    for row in _assistant_rows(result):
+        assert "notes" not in str(row.get("content") or "") and "plan" not in str(row.get("content") or ""), row
+
+
+@pytest.mark.parametrize("field", ["reasoning_content", "reasoning"])
+@pytest.mark.parametrize("content", [[{"type": "thinking", "thinking": "unsigned plan"}], None, ""],
+                         ids=["unsigned-block", "null", "empty"])
+def test_probe_unsigned_stop_still_promotes_a_separate_reasoning_field(fake_llm, caplog, content, field):
+    """Control: without a signed block the separate reasoning field is still the promoted answer."""
+    message = {"content": content, field: "promoted notes"}
+    result, _, _, _ = _probe_turn(fake_llm, caplog, message, "stop", answer_in_reasoning=True)
+    assert result["final_response"] == "promoted notes", result["final_response"]
+    assert not _assistant_rows(result)[0].get("content"), _assistant_rows(result)
+
+
+@pytest.mark.parametrize("content", [
+    [{"type": "thinking", "thinking": "private plan"}],
+    [{"type": "reasoning", "text": "private plan"}],
+    [{"type": "thinking", "thinking": "private plan"}, {"type": "text", "text": "partial"}],
+], ids=["thinking", "reasoning", "mixed-text"])
+def test_probe_typed_thinking_the_refusal_replaces_is_not_replayed(fake_llm, caplog, content):
+    """Typed thinking in list content a structured refusal replaces (no tool call): the transport hands intake
+    only the refusal, so the replay emits none of that thinking and the refusal is the first output."""
+    result, visible, thoughts, line = _probe_turn(fake_llm, caplog, {"content": content, "refusal": _REFUSAL}, "stop")
+    assert "private" not in thoughts and "private" not in visible and "partial" not in visible, (visible, thoughts)
+    assert " first_output=refusal " in line, line
+    assert _REFUSAL in (result["final_response"] or ""), result["final_response"]
+
+
+def test_probe_reasoning_field_beside_a_refusal_still_replays(fake_llm, caplog):
+    """Control: a separate reasoning field survives the refusal swap in intake, so the replay still shows it,
+    but typed thinking in the replaced list does not."""
+    message = {"content": [{"type": "thinking", "thinking": "private plan"}], "reasoning_content": "kept notes",
+               "refusal": _REFUSAL}
+    result, visible, thoughts, line = _probe_turn(fake_llm, caplog, message, "stop")
+    assert thoughts == "kept notes" and not visible.strip(), (visible, thoughts)
+    assert " first_output=reasoning " in line, line
+    assert _REFUSAL in (result["final_response"] or ""), result["final_response"]
+
+
+def test_probe_google_thought_with_typed_thinking_beside_a_refusal_keeps_both_as_reasoning(fake_llm, caplog):
+    """Google: a thought-flagged reply is reasoning before the refusal decision, typed thinking first."""
+    message = {"content": [{"type": "thinking", "thinking": "typed "}, {"type": "text", "text": "secret plan"}],
+               "refusal": _REFUSAL, "extra_content": _THOUGHT}
+    result, visible, thoughts, line = _probe_turn(fake_llm, caplog, message, "stop")
+    assert "secret" not in visible and thoughts.startswith("typed") and "secret plan" in thoughts, (visible, thoughts)
+    assert _REFUSAL in (result["final_response"] or "") and "secret" not in result["final_response"]
+    assert " first_output=reasoning " in line, line

@@ -106,26 +106,26 @@ def replay_message_parts(message: Any) -> tuple[str, str]:
     thought-flagged reply is moved IN PLACE onto the message's reasoning field (after its own reasoning) with
     ``content`` cleared, as the live stream files it, so the thought never becomes the answer or history.
     Typed thinking blocks replay as reasoning when the message has none, as intake stores them. Content
-    the transport replaces with a structured refusal is never replayed as text."""
+    the transport replaces with a structured refusal is never replayed, its typed thinking included."""
     from agent.stream_diag import has_kept_tool_call
     from agent.transports.chat_completions import _attr_or_model_extra, refusal_replaces_content
     from agent.turn_response_intake import coerce_content_text, typed_block_reasoning
 
     name, reasoning = _replay_reasoning(message)
     content = getattr(message, "content", None)
-    # Typed thinking blocks are reasoning, as intake stores them (never the replayed text).
-    reasoning = reasoning or typed_block_reasoning(content)
     # Do not stream arbitrary objects via the intake decoder's JSON/str fallback.
     text = coerce_content_text(content) if isinstance(content, (str, list)) else ""
     if text and is_google_thought_delta(message):
-        reasoning += text
+        reasoning = (reasoning or typed_block_reasoning(content)) + text
         setattr(message, name, reasoning)
         message.content = None
         return "", reasoning
     if refusal_replaces_content(content, _attr_or_model_extra(message, "refusal"),
                                 has_kept_tool_call(getattr(message, "tool_calls", None))):
+        # The transport swaps the whole list for the refusal: intake never sees its typed thinking.
         return "", reasoning
-    return text, reasoning
+    # Typed thinking blocks are reasoning, as intake stores them (never the replayed text).
+    return text, reasoning or typed_block_reasoning(content)
 
 
 def carrier_record(assistant_message: Any) -> Optional[dict]:

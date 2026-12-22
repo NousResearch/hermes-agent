@@ -72,6 +72,10 @@ class NormalizedResponse:
     reasoning: str | None = None
     usage: Usage | None = None
     provider_data: dict[str, Any] | None = field(default=None, repr=False)
+    # Internal, never sent to a provider: the raw content held Anthropic-signed thinking that intake
+    # dropped while decoding it to text. Final-answer promotion reads it as it reads a signed
+    # ``reasoning_details`` block, so a separate reasoning field is never promoted in its place.
+    signed_thinking_veto: bool = field(default=False, repr=False)
 
     # Back-compat accessors so NormalizedResponse passes through where the old
     # _nr_to_assistant_message() shim mapped these from provider_data.

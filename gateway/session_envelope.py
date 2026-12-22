@@ -23,7 +23,7 @@ logger = logging.getLogger(__name__)
 _EVENT_FIELDS = (
     'user_id', 'user_name', 'message_id', 'platform_update_id',
     'reply_to_message_id', 'reply_to_text', 'reply_to_author_id',
-    'reply_to_author_name', 'reply_to_is_own_message', 'reply_to_context_explicit',
+    'reply_to_author_name', 'reply_to_is_own_message',
     'allow_gateway_control',
 )
 # ``reply_anchor_override`` = '' is Telegram topic transfer's "do not quote the root DM" (#139136).
@@ -295,6 +295,8 @@ def _snapshot_native(runner, event, provenance, fresh_roles=False, encoded_sourc
     # its fingerprint. Explicit context (including an empty skill list) is exact.
     envelope['event'].update({name: deepcopy(getattr(event, name)) for name in _CONTEXT_FIELDS
                               if getattr(event, name) is not None})
+    if event.reply_to_context_explicit is False:
+        envelope['event']['reply_to_context_explicit'] = False
     if event.inherit_channel_pin is True:  # synthetic goal/resume turn reuses the session's pins (#126109)
         envelope['event']['inherit_channel_pin'] = True
         if event._goal_round:

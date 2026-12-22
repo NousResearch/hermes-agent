@@ -103,7 +103,7 @@ def absorb_claimed_text(adapter: Any, msg: Any, event: MessageEvent) -> None:
     event.absorb_reply_expected(pending)
     if pending.reply_to_message_id and not event.reply_to_message_id:
         for attr in ("reply_to_message_id", "reply_to_text", "reply_to_author_id",
-                     "reply_to_author_name", "reply_to_is_own_message"):
+                         "reply_to_author_name", "reply_to_is_own_message", "reply_to_context_explicit"):
             setattr(event, attr, getattr(pending, attr))
 
 

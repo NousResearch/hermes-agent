@@ -102,11 +102,9 @@ def prepend_inbound_reply_context(event: Any, source: Any, message_text: str) ->
     """Prepend the reply-to pointer, then the Discord triggering-message note (outermost)."""
     from gateway.config import Platform
 
-    # Discord is exempt from the neutral reply-target note below: its triggering-message
-    # note (added at the bottom of this function) already hands the model an actionable
-    # message id for reply/react/pin via the discord tools, and the relay mirrors
-    # reply_to_message_id into send metadata so the connector threads on it
-    # (gateway/relay/adapter.py). A second id note there would duplicate it.
+    # Adapters can mark routing anchors that are not explicit user replies, such as a Slack
+    # thread root or a Telegram topic root. Those IDs already arrive through channel context.
+    reply_is_explicit = getattr(event, "metadata", {}).get("reply_to_context_explicit", True)
     discord_note = False
     if (
         source is not None
@@ -118,7 +116,7 @@ def prepend_inbound_reply_context(event: Any, source: Any, message_text: str) ->
     if (
         getattr(event, "reply_to_message_id", None)
         and not getattr(event, "reply_to_text", None)
-        and not discord_note
+        and reply_is_explicit
     ):
         # Keep the volatile target on this turn, never in the cached system prompt.
         message_text = f"[Reply target message_id: {event.reply_to_message_id}]\n\n{message_text}"

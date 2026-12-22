@@ -237,6 +237,24 @@ class TestShouldProbeOllamaVision:
         assert result is True
         mock_detect.assert_called_once_with("http://127.0.0.1:11434/v1", api_key="")
 
+    @pytest.mark.parametrize("spelling", ["api", "url", "base_url"])
+    def test_providers_entry_endpoint_spelling_is_probed(self, spelling):
+        # ``providers.local`` may spell its endpoint api/url/base_url; the runtime
+        # resolver sends chat to it either way, so the image route must probe it too.
+        cfg = {
+            "model": {"provider": "local", "default": "llava:7b"},
+            "providers": {"local": {spelling: "http://127.0.0.1:11434/v1"}},
+        }
+        with patch("agent.models_dev.get_model_capabilities", return_value=None), \
+             patch("agent.model_metadata.detect_local_server_type", return_value="ollama") as mock_detect, \
+             patch("agent.model_metadata.query_ollama_supports_vision", return_value=True):
+            assert decide_image_input_mode("custom", "llava:7b", cfg, requested_provider="local") == "native"
+        (probed_url,), kwargs = mock_detect.call_args
+        assert probed_url == "http://127.0.0.1:11434/v1"
+        auth = kwargs["api_key"]  # the entry names no key: a ProbeAuth for base_url, plain "" otherwise
+        assert getattr(auth, "api_key", auth) == ""
+        mock_detect.assert_called_once()
+
 
 # ─── decide_image_input_mode with auto + override ────────────────────────────
 

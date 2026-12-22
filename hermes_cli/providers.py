@@ -539,12 +539,17 @@ def resolve_user_provider(name: str, user_config: dict[str, Any]) -> Optional[Pr
     entry = user_config.get(name)
     if not isinstance(entry, dict):
         return None
-    base_url = entry.get("api", "") or entry.get("url", "") or entry.get("base_url", "") or ""
+    base_url = user_provider_base_url(entry)
     if not base_url:
         return None
     return _user_pdef(name, entry.get("name", "") or name, base_url,
                       entry.get("key_env") or entry.get("api_key_env") or "",
                       entry.get("transport", "openai_chat") or "openai_chat")
+
+
+def user_provider_base_url(entry: dict) -> str:
+    """Endpoint URL of a ``providers:`` entry, which may spell it ``api``, ``url`` or ``base_url``."""
+    return entry.get("api", "") or entry.get("url", "") or entry.get("base_url", "") or ""
 
 
 def custom_provider_slug(display_name: str, provider_key: str = "") -> str:

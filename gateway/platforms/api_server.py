@@ -2195,7 +2195,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         if request_service_tier is not _REQUEST_OPTION_MISSING:
             agent_kwargs["service_tier"] = request_service_tier
         agent = AIAgent(**agent_kwargs)
-        agent.reasoning_pinned = reasoning_pinned
+        agent.reasoning_pinned = reasoning_pinned  # ty: ignore[missing-attribute]  # read via getattr in route_binding
         attach_primary_auth_failure(agent, failure_for_route(_primary_auth_failure, resolved_route, runtime_kwargs))
         route_source = (
             "session_model_lock" if confirmed_runtime_lock

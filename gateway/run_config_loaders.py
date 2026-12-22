@@ -373,7 +373,7 @@ class GatewayConfigLoadersMixin:
 
     def _session_reasoning_pinned(self, session_key: Optional[str]) -> bool:
         """Whether the session holds a typed ``/reasoning`` level, which a provider fallback keeps."""
-        state = self._peek_session_state(session_key) if session_key else None
+        state = self._peek_session_state(session_key) if session_key else None  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         return state is not None and state.conversation.reasoning_override is not None
 
     def _set_session_reasoning_override(self, session_key: str, reasoning_config: Optional[dict]) -> None:

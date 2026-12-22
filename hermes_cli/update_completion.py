@@ -368,8 +368,20 @@ def _prepare(request: dict, request_path: Path, result_path: Path) -> int:
                 ensure_tools_for_sync()
                 # An update never fails because of a plugin: misfits are disabled and reported. A
                 # pre-PM tree that reached this code with no recorded selection carries its old venv.
-                pm.sync_venv(first_generation_selection(root), explicit=True, project_root=root,
-                             evict_incompatible_plugins=True)
+                try:
+                    pm.sync_venv(first_generation_selection(root), explicit=True, project_root=root,
+                                 evict_incompatible_plugins=True)
+                except Exception as sync_exc:
+                    try:
+                        from pm.workspace import ResolutionConflict
+                    except ImportError:
+                        ResolutionConflict = ()  # type: ignore[assignment]
+                    if isinstance(sync_exc, ResolutionConflict):
+                        raise
+                    # Self-heal damaged tool contents if verify=False trusted a corrupted entry.
+                    ensure_tools_for_sync(verify=True)
+                    pm.sync_venv(first_generation_selection(root), explicit=True, project_root=root,
+                                 evict_incompatible_plugins=True)
             except Exception:
                 # As a launch's failed sync does: the previous generation stays selected, and the
                 # paused gateways may resume on it instead of waiting for a retry (#145470). Only
@@ -380,10 +392,27 @@ def _prepare(request: dict, request_path: Path, result_path: Path) -> int:
         finally:
             request["pm_receipt"] = receipt.last_for_update(update_id)
             _write_json(request_path, request)
+    selected_python = str(project_python(root))
+    selected_env = activation_environment(root)
+    # Warm source-adjacent __pycache__ with the selected interpreter before starting
+    # --prepared so it can load precompiled stdlib, venv, and checkout bytecode directly
+    # instead of cold-compiling ~645 modules into an ephemeral -X pycache_prefix.
+    # Runs with -I -S -B and imports only stdlib, so stale .pyc files are never trusted.
+    precompiled = False
+    sweep_script = root / "hermes_cli/_bytecode_sweep.py"
+    if sys.platform != "win32" and sweep_script.is_file():
+        try:
+            sweep_result = subprocess.run(
+                [selected_python, "-I", "-S", "-B", "-u", "-X", "utf8", str(sweep_script), str(root)],
+                cwd=root, env=selected_env, stdin=subprocess.DEVNULL, timeout=150, check=False,
+            )
+            precompiled = sweep_result.returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            precompiled = False
     # -X utf8 like the bootstrap child: -I ignores PYTHONIOENCODING, and this child prints ✓/⚠
     # (the follow-up protocol) into the parent's pipe, whatever the console code page.
-    command = [str(project_python(root)),
-               "-I", "-S", "-u", "-X", "utf8", "-X", f"pycache_prefix={request['bytecode_cache']}",
+    command = [selected_python, "-I", "-S", "-u", "-X", "utf8",
+               *([] if precompiled else ["-X", f"pycache_prefix={request['bytecode_cache']}"]),
                str(root / "hermes_cli/update_completion.py"),
                str(request_path), str(result_path), "--prepared"]
     # A second interpreter is mandatory: PM may have selected a different Python
@@ -391,7 +420,7 @@ def _prepare(request: dict, request_path: Path, result_path: Path) -> int:
     from hermes_cli.update_lock import checkout_lock_fds
 
     # health: allow HX006 -- the prepared completion child is the update's build; it runs to the end
-    code = _exit_status(subprocess.call(command, cwd=root, env=activation_environment(root),
+    code = _exit_status(subprocess.call(command, cwd=root, env=selected_env,
                                         pass_fds=checkout_lock_fds(root)))
     if not result_path.exists():
         return _settle_after_commit(request, result_path, "completion",

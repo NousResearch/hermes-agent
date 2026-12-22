@@ -7,7 +7,9 @@ import json
 import threading
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlsplit, urlunsplit
+from tools.results import spill_session_text
 from agent.subagents import config as delegate_tool_config
+from agent.subagents.receipts import mark_shared_workspace
 from agent.subagents.redaction import (
     parent_copy, redact_child_result, redact_child_text, redact_child_value, redact_summary,
 )
@@ -172,10 +174,12 @@ _SUMMARY_HEADROOM_FRACTION = 0.5
 _MIN_SUMMARY_CHARS = 2000
 
 def _spill_summary_to_file(task_index: int, summary: str) -> Optional[str]:
-    """Write the full summary under ``cache/delegation`` (mounted read-only into remote backends via
-    ``credential_files._CACHE_DIRS``, so the parent's terminal/``read_file`` can page it on any backend). Absolute
-    path, or None on failure — the trimmed head+tail is still returned regardless."""
+    """Save the summary in the session container or cache/delegation, returning None on failure."""
     try:
+        from tools.terminal_tool import _docker_session_isolation_enabled
+        content = getattr(summary, "forced", summary)
+        if _docker_session_isolation_enabled():
+            return spill_session_text(content)
         from hermes_constants import get_hermes_dir
         import datetime as _dt
         cache_dir = get_hermes_dir("cache/delegation", "delegation_cache")
@@ -186,7 +190,7 @@ def _spill_summary_to_file(task_index: int, summary: str) -> Optional[str]:
         # remote backends whose container UID must be able to read it.
         # ``summary`` is already the forced, structure-preserving projection (_trim_summary_with_footer); a
         # second whole-text pass here would eat JSON delimiters and corrupt a valid structured answer.
-        write_text_exclusive(path, getattr(summary, "forced", summary), private=False)
+        write_text_exclusive(path, content, private=False)
         return str(path)
     except Exception as exc:
         logger.debug("Failed to spill subagent summary to file: %s", exc)
@@ -279,10 +283,22 @@ def _parent_summary_char_budget(parent_agent, n_summaries: int) -> Optional[int]
         logger.debug("Summary budget computation failed", exc_info=True)
         return None
 
+def _shared_summary_cap(lengths: list[int], share: int, ceiling: int) -> int:
+    """Largest common cap fitting the old batch allowance, before footers (share <= ceiling)."""
+    budget = len(lengths) * share
+    lo, hi = share, ceiling
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if sum(min(size, mid) for size in lengths) <= budget:
+            lo = mid
+        else:
+            hi = mid - 1
+    return lo
+
+
 def _apply_summary_budget(results: list[dict[str, Any]], parent_agent) -> None:
-    """Trim subagent summaries in-place so a batch can't overflow the parent's context window (full text spilled to
-    disk). Per-summary cap = MIN(dynamic headroom budget, static ``delegation.max_summary_chars`` ceiling; 0 =
-    disabled); over-cap summaries become head+tail plus a pointer to the spill file."""
+    """Share unused headroom within this batch, never exceeding the configured per-summary ceiling.
+    Over-cap summaries become head+tail plus a pointer to the spill file."""
     summaries = [r for r in results if isinstance(r, dict) and isinstance(r.get("summary"), str) and r["summary"]]
     if not summaries:
         return
@@ -294,6 +310,12 @@ def _apply_summary_budget(results: list[dict[str, Any]], parent_agent) -> None:
     if not candidates:
         return  # both disabled / unknown → leave summaries untouched
     cap = min(candidates)
+    # The minimum can exceed actual headroom. Never lend it to a sibling.
+    if len(summaries) > 1 and cap > _MIN_SUMMARY_CHARS and (static_ceiling <= 0 or cap < static_ceiling):
+        lengths = [len(entry["summary"]) for entry in summaries]
+        upper = min(max(lengths), static_ceiling) if static_ceiling > 0 else max(lengths)
+        if min(lengths) < cap < upper:
+            cap = _shared_summary_cap(lengths, cap, upper)
     for entry in summaries:
         summary = entry["summary"]
         if len(summary) <= cap:
@@ -415,6 +437,7 @@ def _finalize_child_results(
 ) -> None:
     """Apply host-owned summary, memory, hook, and cost contracts once."""
     with _parent_finalization_lock(parent_agent):
+        mark_shared_workspace(results)
         child_by_index = {index: child for index, _task, child in children}
         for entry in results:
             schema = getattr(child_by_index.get(entry.get("task_index")), "_delegate_output_schema", None)

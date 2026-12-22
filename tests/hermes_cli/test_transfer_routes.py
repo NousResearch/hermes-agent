@@ -6,6 +6,7 @@ The real routes on a FastAPI app; only the spawned ``hermes import`` is recorded
 import base64
 import io
 import zipfile
+from types import SimpleNamespace
 
 import pytest
 
@@ -15,14 +16,15 @@ def client(tmp_path, monkeypatch):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
-    from hermes_cli.web_routers import ops
+    from hermes_cli.web_routers import import_ops
     from hermes_cli.web_routers import transfer
 
     home = tmp_path / "hermes"
     home.mkdir()
     monkeypatch.setenv("HERMES_HOME", str(home))
     spawned: list[list[str]] = []
-    monkeypatch.setattr(ops, "_spawn_action", lambda argv, name, **kw: spawned.append(argv) or {"ok": True, "name": name})
+    monkeypatch.setattr(import_ops, "_spawn_hermes_action",
+                        lambda argv, name, **kw: spawned.append(argv) or SimpleNamespace(pid=1))
     app = FastAPI()
     app.include_router(transfer.router)
     return TestClient(app), spawned
@@ -53,7 +55,7 @@ def test_chunks_assemble_the_archive_and_restore_keeps_the_host(client):
     started = http.post("/api/ops/transfer/restore", json={"upload_id": first["upload_id"], "size": len(archive)})
 
     assert started.status_code == 200 and started.json()["name"] == "import"
-    assert spawned[0][-3:] == ["--force", "--keep-host", "--messaging-off"]
+    assert spawned[0][-4:] == ["--force", "--keep-host", "--messaging-off", "--routines-paused"]
 
 
 def test_a_body_past_one_chunk_is_refused_before_it_is_read(client):

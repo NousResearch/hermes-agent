@@ -449,6 +449,26 @@ export function resolvePosixScriptHandoff(
   }
 }
 
+function windowsSystem32(): string {
+  return path.win32.join(process.env.SystemRoot || process.env.SYSTEMROOT || 'C:\\Windows', 'System32')
+}
+
+// cmd parses even quoted paths. Only this constant crosses its command line;
+// Windows PowerShell 5.1 needs a hashtable (not a string array) for named binding.
+const WINDOWS_HANDOFF_LAUNCHER = Buffer.from(
+  `
+$handoff = ConvertFrom-Json -InputObject $env:HERMES_UPDATE_HANDOFF -ErrorAction Stop
+Remove-Item Env:HERMES_UPDATE_HANDOFF
+Set-Location -LiteralPath $handoff.cwd -ErrorAction Stop
+[Environment]::CurrentDirectory = $handoff.cwd
+$scriptArgs = @{}
+foreach ($entry in $handoff.parameters.PSObject.Properties) { $scriptArgs[$entry.Name] = $entry.Value }
+& $handoff.script @scriptArgs
+exit $LASTEXITCODE
+`,
+  'utf16le'
+).toString('base64')
+
 /**
  * Wrap a PowerShell hand-off invocation so it survives a hidden spawn from
  * Electron without ever showing a console window (#116161).
@@ -466,42 +486,46 @@ export function resolvePosixScriptHandoff(
  * console; only a console-LESS parent forces the OS to allocate a new,
  * visible one. So the wrapper cmd.exe is spawned NON-detached — libuv then
  * honours `windowsHide` (CREATE_NO_WINDOW) and cmd.exe owns one hidden
- * console — and `start "" /b powershell ...` runs the script inside that
- * hidden console (`/min` would tell `start` to allocate a NEW console for the
- * child, which is what flashed a minimized PowerShell window on every
- * hand-off; `/b` shares the wrapper's). The console outlives cmd.exe for as
- * long as powershell is attached to it.
+ * console. Running PowerShell directly shares it and keeps cmd alive as
+ * the cancellation root. Only cmd waits; Desktop watches the script's claim.
  *
- * Survival past our own exit does not need `detached`: libuv's per-process
- * job object has JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK, so grandchildren
- * (`start`'s powershell) are never members and Windows does not tie a
- * process's lifetime to its parent. By default `start` returns immediately, so the
- * spawned pid is the WRAPPER's — callers must not use it as a marker owner
- * (the script claims the marker itself with its own $PID). Set waitForExit for
- * callers that cancel the process tree or read the script's exit code: cmd then
- * runs the command directly in the same hidden console, stays alive until it
- * exits and returns its exit code (`start /wait` always returns 0).
+ * libuv's kill-on-close job covers cmd, but JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK
+ * lets the PowerShell grandchild survive Desktop exit and relaunch the app.
  */
 export function wrapHandoffForDetachedConsole(
-  handoff: UpdateScriptHandoff,
-  extraArgs: string[],
-  waitForExit = false
-): {
-  command: string
-  args: string[]
-  /** Spawn NON-detached so the wrapper gets a hidden console the script inherits. */
-  detached: false
-} {
+  script: string,
+  parameters: Record<string, string | number | boolean>,
+  cwd: string,
+  env: NodeJS.ProcessEnv
+): { command: string; args: string[]; env: NodeJS.ProcessEnv; cwd: string; detached: false } {
+  // Resolve PowerShell relative to System32, never PATH or a package being swapped.
+  const system32 = windowsSystem32()
+  const childEnv = { ...env }
+
+  // Node passes only the first spelling of a case-insensitive Windows key.
+  for (const key of Object.keys(childEnv)) {
+    if (key.toUpperCase() === 'HERMES_UPDATE_HANDOFF') {
+      delete childEnv[key]
+    }
+  }
+
+  childEnv.HERMES_UPDATE_HANDOFF = JSON.stringify({ script, parameters, cwd })
+
   return {
-    command: 'cmd.exe',
+    command: path.win32.join(system32, 'cmd.exe'),
+    cwd: system32,
+    env: childEnv,
     args: [
       '/d',
       '/s',
       '/c',
-      ...(waitForExit ? [] : ['start', '', '/b']),
-      handoff.command,
-      ...handoff.args,
-      ...extraArgs
+      String.raw`.\WindowsPowerShell\v1.0\powershell.exe`,
+      '-NoProfile',
+      '-NonInteractive',
+      '-ExecutionPolicy',
+      'Bypass',
+      '-EncodedCommand',
+      WINDOWS_HANDOFF_LAUNCHER
     ],
     detached: false
   }
@@ -728,25 +752,21 @@ export function spawnUpdaterProcess(
  * Stop a hand-off the Desktop has given up on (C2 timeout), so a script that
  * starts late cannot run an update the UI already reported as "did not start".
  * POSIX: the detached launcher leads its own process group — kill the group.
- * Windows: the `cmd start /b` wrapper exits at once and PowerShell outlives it,
- * so stop the wrapper's recorded children that carry this Desktop's
- * `-DesktopPid` (a reused pid never matches both), then the wrapper's tree if
- * it is still running. Best effort; the script is adopt-only besides (A4).
+ * Windows: cmd waits for PowerShell. Cancel that live tree directly, before
+ * restarting the backend; the Desktop PID is no longer on the command line.
  */
-export function killHandoffTree(
+export async function killHandoffTree(
   child: UpdaterChild & { exitCode?: number | null; signalCode?: string | null },
   {
     isWindows = process.platform === 'win32',
-    desktopPid = process.pid,
     kill = process.kill.bind(process),
     spawnProcess = spawn
   }: {
     isWindows?: boolean
-    desktopPid?: number
     kill?: typeof process.kill
     spawnProcess?: typeof spawn
   } = {}
-): void {
+): Promise<void> {
   const pid = child.pid
 
   if (!Number.isInteger(pid) || !pid || pid <= 0) {
@@ -767,21 +787,24 @@ export function killHandoffTree(
     return
   }
 
-  const wrapperRunning = child.exitCode == null && child.signalCode == null
-
-  const command =
-    `Get-CimInstance Win32_Process -Filter 'ParentProcessId=${pid}' | ` +
-    `Where-Object { $_.CommandLine -match '-DesktopPid\\s+${desktopPid}(\\s|$)' } | ` +
-    `ForEach-Object { taskkill.exe /PID $_.ProcessId /T /F | Out-Null }` +
-    (wrapperRunning ? `; taskkill.exe /PID ${pid} /T /F | Out-Null` : '')
+  // Never target a wrapper PID known to have exited (it may be reused).
+  if (child.exitCode != null || child.signalCode != null) {
+    return
+  }
 
   try {
-    spawnProcess('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command], {
-      stdio: 'ignore',
-      windowsHide: true
-    }).on('error', () => {})
+    await new Promise<void>(resolve => {
+      const command = path.win32.join(windowsSystem32(), 'taskkill.exe')
+      const taskkill = spawnProcess(command, ['/PID', String(pid), '/T', '/F'], {
+        stdio: 'ignore',
+        windowsHide: true,
+        timeout: 10_000
+      })
+      taskkill.once('error', () => resolve())
+      taskkill.once('close', () => resolve())
+    })
   } catch {
-    // Best effort.
+    // Best effort, as on POSIX.
   }
 }
 
@@ -828,8 +851,7 @@ export function describeUpdaterHandoffFailure(outcome: Pick<UpdaterHandoffOutcom
  * event on the detached child would crash the Electron main process outright.
  *
  * Success is: no `error` event AND either the child survives the settle
- * window or it exits 0 inside it (the Windows `cmd start` wrapper exits 0
- * immediately by design — see wrapHandoffForDetachedConsole). Failure is a
+ * window or it exits 0 inside it. Failure is a
  * spawn `error`, a non-zero exit, or a signal death inside the window.
  *
  * Children that expose no event interface (bare test doubles) settle as ok
@@ -900,15 +922,13 @@ export function observeUpdaterHandoff(
         return
       }
 
-      // Clean exit 0 inside the window is expected for wrapper shapes
-      // (cmd.exe `start` on Windows exits immediately after launching the
-      // real script in its own console).
+      // A clean launcher exit is not proof of a claim; checkout checks the marker.
       finish({ ok: true, code: code ?? 0, signal: null })
     }
 
     const timer = setTimeoutFn(() => finish({ ok: true }), settleMs)
 
-    observable.once('error', onError)
-    observable.once('exit', onExit)
+    observable.once?.('error', onError)
+    observable.once?.('exit', onExit)
   })
 }

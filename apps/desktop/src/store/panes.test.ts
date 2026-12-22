@@ -1,7 +1,10 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import {
+  $paneHeightOverride,
   $paneOpen,
+  $paneState,
   $paneStates,
   $paneWidthOverride,
   clearPaneWidthOverride,
@@ -122,5 +125,18 @@ describe('panes store', () => {
       setPaneWidthOverride('files', 240)
       expect(width$.get()).toBe(240)
     })
+  })
+})
+
+describe('per-pane atom caches', () => {
+  it('release each pane id once nothing subscribes', () => {
+    const ids = Array.from({ length: 50 }, (_, index) => `session-tile:${index}`)
+    const factories = [$paneOpen, $paneState, $paneWidthOverride, $paneHeightOverride]
+    const mounted = factories.flatMap(factory => ids.map(id => ({ atom: factory(id), factory, id })))
+
+    mounted.forEach(entry => entry.atom.subscribe(() => undefined)())
+
+    // Closed session tiles used to keep four atoms each for the window's lifetime.
+    expect(mounted.filter(entry => entry.factory(entry.id) === entry.atom)).toHaveLength(0)
   })
 })

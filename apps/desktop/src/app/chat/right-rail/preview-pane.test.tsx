@@ -1,4 +1,5 @@
-import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react'
+import { EditorView } from '@codemirror/view'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { onComposerAttachImagesRequest } from '@/app/chat/composer/focus'
@@ -131,6 +132,46 @@ describe('PreviewPane console state', () => {
     expect(previewConsoleState(tabId).$logs.get().at(-1)?.message).toBe('streamed log line')
 
     forgetPreviewConsole(tabId)
+  })
+
+  it('scales console panel resize drag delta by Webapp CSS zoom', async () => {
+    const tabId = 'url:http://localhost:5175'
+    forgetPreviewConsole(tabId)
+    const consoleState = previewConsoleState(tabId)
+    consoleState.setHeight(180)
+    consoleState.setOpen(true)
+    window.document.documentElement.style.setProperty('--browser-ui-scale', '1.25')
+
+    let rendered!: ReturnType<typeof render>
+
+    try {
+      await act(async () => {
+        rendered = render(
+          <PreviewPane
+            tabId={tabId}
+            target={{
+              kind: 'url',
+              label: 'Preview',
+              source: 'http://localhost:5175',
+              url: 'http://localhost:5175'
+            }}
+          />
+        )
+      })
+
+      const separator = rendered.getByRole('separator')
+      Object.defineProperty(separator, 'currentCSSZoom', { configurable: true, value: 1.25 })
+
+      // Drag up -100 screen px = -80 CSS px -> 180 + 80 = 260 (not 280).
+      fireEvent.pointerDown(separator, { button: 0, clientY: 500, pointerId: 1 })
+      fireEvent.pointerMove(window, { clientY: 400, pointerId: 1 })
+      fireEvent.pointerUp(window, { clientY: 400, pointerId: 1 })
+
+      expect(consoleState.$height.get()).toBe(260)
+    } finally {
+      window.document.documentElement.style.removeProperty('--browser-ui-scale')
+      forgetPreviewConsole(tabId)
+    }
   })
 
   it.each([false, true])('keeps the browser iframe sandbox with V2=%s and gates its address bar', async simplified => {
@@ -499,6 +540,133 @@ describe('PreviewPane console state', () => {
     expect((rendered.getByRole('textbox', { name: 'Address' }) as HTMLInputElement).value).toBe(
       'http://localhost:5174/two'
     )
+  })
+
+  // #167906: Electron's `<webview>` methods throw until the guest attaches,
+  // and a throw inside an effect takes the whole tile to its error boundary.
+  describe('before the guest attaches', () => {
+    const UNATTACHED = new Error('The WebView must be attached to the DOM and the dom-ready event emitted')
+    const at = (url: string) => ({ kind: 'url', label: 'Preview', source: url, url }) as const
+
+    it('holds a steer until dom-ready and replays only the latest address', async () => {
+      const rendered = render(<PreviewPane tabId="early-steer" target={at('https://example.com/one')} />)
+      const webview = rendered.container.querySelector('webview') as HTMLElement
+      const loaded: string[] = []
+      let attached = false
+
+      Object.assign(webview, {
+        loadURL: (url: string) => {
+          if (!attached) {
+            throw UNATTACHED
+          }
+
+          loaded.push(url)
+
+          return Promise.resolve()
+        }
+      })
+
+      await act(async () => rendered.rerender(<PreviewPane tabId="early-steer" target={at('https://example.com/two')} />))
+      await act(async () => rendered.rerender(<PreviewPane tabId="early-steer" target={at('https://example.com/three')} />))
+      expect(loaded).toEqual([])
+
+      attached = true
+      act(() => void webview.dispatchEvent(new Event('dom-ready')))
+      expect(loaded).toEqual(['https://example.com/three'])
+    })
+
+    it('waits for dom-ready to load only the last typed address without showing a load error', async () => {
+      const rendered = render(<PreviewPane tabId="early-address" target={at('https://example.com/one')} />)
+      const webview = rendered.container.querySelector('webview') as HTMLElement
+      const address = rendered.getByRole('textbox', { name: 'Address' })
+      Object.assign(webview, {
+        loadURL: () => {
+          throw UNATTACHED
+        }
+      })
+
+      for (const value of ['https://example.com/two', 'https://example.com/three']) {
+        await act(async () => {
+          fireEvent.change(address, { target: { value } })
+          fireEvent.keyDown(address, { key: 'Enter' })
+        })
+        expect(rendered.container.textContent).not.toContain(UNATTACHED.message)
+        expect(webview.parentElement?.className).not.toContain('opacity-0')
+      }
+
+      const attachedLoad = vi.fn(async () => undefined)
+      Object.assign(webview, { loadURL: attachedLoad })
+      act(() => void webview.dispatchEvent(new Event('dom-ready')))
+      expect(attachedLoad.mock.calls).toEqual([['https://example.com/three']])
+    })
+
+    it('does not let a late address lookup override a newer target', async () => {
+      const lookup = Promise.withResolvers<string>()
+      const reachPreviewUrl = vi.fn(() => lookup.promise)
+      $connection.set({ mode: 'remote' } as never)
+      vi.stubGlobal('hermesDesktop', { reachPreviewUrl })
+      const rendered = render(<PreviewPane tabId="probe" target={at('https://example.com/one')} />)
+      const loadURL = vi.fn(async () => undefined)
+      Object.assign(rendered.container.querySelector('webview')!, { loadURL })
+      const address = rendered.getByRole('textbox', { name: 'Address' })
+      fireEvent.change(address, { target: { value: 'http://localhost:5174/old' } })
+      fireEvent.keyDown(address, { key: 'Enter' })
+      expect(reachPreviewUrl).toHaveBeenCalledOnce()
+      rendered.rerender(<PreviewPane tabId="probe" target={at('https://example.com/new')} />)
+      await act(async () => lookup.resolve('http://localhost:5174/old'))
+      expect(loadURL.mock.calls).toEqual([['https://example.com/new']])
+    })
+
+    it('ignores early DevTools, Escape and registered history commands', () => {
+      const target = at('https://example.com/one')
+      const tabId = previewTabId(target)
+      $previewTabs.set([{ id: tabId, target }])
+      const rendered = render(<PreviewPane tabId={tabId} target={target} />)
+      const webview = rendered.container.querySelector('webview') as HTMLElement
+      const refuse = vi.fn(() => {
+        throw UNATTACHED
+      })
+      Object.assign(webview, { canGoBack: refuse, canGoForward: refuse, isDevToolsOpened: refuse, openDevTools: refuse })
+
+      fireEvent.click(rendered.getByRole('button', { name: /DevTools/i }))
+      expect(fireEvent.keyDown(webview, { key: 'Escape' })).toBe(true)
+      const nav = activePreviewNav()!
+      expect(nav.back).not.toThrow()
+      expect(nav.forward).not.toThrow()
+      expect(refuse).toHaveBeenCalledTimes(4)
+    })
+
+    it('builds a rebuilt guest at the new address instead of steering it there', async () => {
+      const loadURL = vi.fn(() => {
+        throw UNATTACHED
+      })
+
+      Object.assign(HTMLElement.prototype, { loadURL })
+
+      try {
+        const rendered = render(<PreviewPane tabId="tab-one" target={at('https://example.com/one')} />)
+
+        await act(async () => rendered.rerender(<PreviewPane tabId="tab-two" target={at('https://example.com/two')} />))
+        expect(rendered.container.querySelector('webview')?.getAttribute('src')).toBe('https://example.com/two')
+        expect(loadURL).not.toHaveBeenCalled()
+      } finally {
+        delete (HTMLElement.prototype as { loadURL?: unknown }).loadURL
+      }
+    })
+
+    it('has nothing to reload yet', async () => {
+      const target = at('http://localhost:5174')
+      const rendered = render(<PreviewPane reloadRequest={0} tabId="early-reload" target={target} />)
+
+      Object.assign(rendered.container.querySelector('webview') as HTMLElement, {
+        reloadIgnoringCache: () => {
+          throw UNATTACHED
+        }
+      })
+
+      await act(async () => rendered.rerender(<PreviewPane reloadRequest={1} tabId="early-reload" target={target} />))
+      expect(rendered.container.querySelector('webview')).not.toBeNull()
+    })
   })
 
   it('continues comment numbering in one conversation and resets it when the conversation changes', async () => {
@@ -1382,5 +1550,441 @@ describe('PreviewPane local HTML Render|Source toggle', () => {
     })
     expect(rendered.queryByRole('button', { name: 'PREVIEW' })).toBeNull()
     expect(rendered.container.querySelector('webview')).toBeNull()
+  })
+})
+
+describe('PreviewPane browser-hosted auto-refresh', () => {
+  const desktopWindow = window as unknown as { hermesDesktop?: Window['hermesDesktop'] }
+
+  beforeEach(() => {
+    globalThis.document.documentElement.dataset.hermesDesktopHost = 'browser'
+    $connection.set({ connectionId: 'local', mode: 'remote', profile: 'default' } as never)
+    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) =>
+      window.setTimeout(() => callback(Date.now()), 0)
+    )
+    vi.stubGlobal('cancelAnimationFrame', (id: number) => window.clearTimeout(id))
+  })
+
+  afterEach(() => {
+    cleanup()
+    globalThis.document.documentElement.removeAttribute('data-hermes-desktop-host')
+    $connection.set(null)
+    delete desktopWindow.hermesDesktop
+    vi.unstubAllGlobals()
+  })
+
+  it('watches rendered HTML previews in browser mode, reloads updated HTML on change, and stops watching on unmount', async () => {
+    let emitChange: ((payload: { id: string; path: string; url: string }) => void) | null = null
+    const watchPreviewFile = vi.fn(async () => ({ id: 'browser-watch-1', path: '/srv/report.html' }))
+    const stopPreviewFileWatch = vi.fn(async () => true)
+    const onPreviewFileChanged = vi.fn((cb: (payload: { id: string; path: string; url: string }) => void) => {
+      emitChange = cb
+
+      return () => {
+        if (emitChange === cb) {
+          emitChange = null
+        }
+      }
+    })
+
+    const initialDataUrl = `data:text/html;base64,${btoa('<h1>Version 1</h1>')}`
+    const updatedDataUrl = `data:text/html;base64,${btoa('<h1>Version 2</h1>')}`
+    let serverDataUrl = initialDataUrl
+    const api = vi.fn(async () => ({ dataUrl: serverDataUrl }))
+
+    desktopWindow.hermesDesktop = {
+      api,
+      onPreviewFileChanged,
+      stopPreviewFileWatch,
+      watchPreviewFile
+    } as unknown as Window['hermesDesktop']
+
+    const posted: unknown[] = []
+    let rendered!: ReturnType<typeof render>
+
+    await act(async () => {
+      rendered = render(
+        <PreviewPane
+          target={{
+            dataUrl: initialDataUrl,
+            kind: 'file',
+            label: 'report.html',
+            path: '/srv/report.html',
+            previewKind: 'html',
+            source: '/srv/report.html',
+            url: 'file:///srv/report.html'
+          }}
+        />
+      )
+    })
+
+    await waitFor(() => expect(watchPreviewFile).toHaveBeenCalledWith('file:///srv/report.html'))
+    expect(onPreviewFileChanged).toHaveBeenCalledOnce()
+
+    const iframe = rendered.container.querySelector('iframe') as HTMLIFrameElement
+    expect(iframe).toBeInstanceOf(HTMLIFrameElement)
+    Object.defineProperty(iframe, 'contentWindow', {
+      configurable: true,
+      value: { postMessage: (msg: unknown) => posted.push(msg) }
+    })
+
+    serverDataUrl = updatedDataUrl
+    await act(async () => {
+      emitChange?.({ id: 'browser-watch-1', path: '/srv/report.html', url: 'file:///srv/report.html' })
+      await new Promise(resolve => window.setTimeout(resolve, 260))
+    })
+
+    await waitFor(() =>
+      expect(api).toHaveBeenCalledWith(
+        expect.objectContaining({ path: `/api/fs/read-data-url?path=${encodeURIComponent('/srv/report.html')}` })
+      )
+    )
+    await waitFor(() =>
+      expect(posted).toContainEqual(
+        expect.objectContaining({
+          html: expect.stringContaining('<h1>Version 2</h1>'),
+          type: 'hermes-preview-document'
+        })
+      )
+    )
+
+    rendered.unmount()
+    expect(stopPreviewFileWatch).toHaveBeenCalledWith('browser-watch-1')
+  })
+
+  it('watches markdown file previews in browser mode and reloads content on file change', async () => {
+    let emitChange: ((payload: { id: string; path: string; url: string }) => void) | null = null
+    let diskText = '# Initial Note'
+    const watchPreviewFile = vi.fn(async () => ({ id: 'browser-watch-md', path: '/srv/notes.md' }))
+    const stopPreviewFileWatch = vi.fn(async () => true)
+    const onPreviewFileChanged = vi.fn((cb: (payload: { id: string; path: string; url: string }) => void) => {
+      emitChange = cb
+
+      return () => {
+        if (emitChange === cb) {
+          emitChange = null
+        }
+      }
+    })
+    const api = vi.fn(async (req: { path: string }) => {
+      if (req.path.startsWith('/api/fs/read-text')) {
+        return {
+          binary: false,
+          byteSize: diskText.length,
+          language: 'markdown',
+          path: '/srv/notes.md',
+          text: diskText
+        }
+      }
+
+      return { root: null }
+    })
+
+    desktopWindow.hermesDesktop = {
+      api,
+      onPreviewFileChanged,
+      stopPreviewFileWatch,
+      watchPreviewFile
+    } as unknown as Window['hermesDesktop']
+
+    let rendered!: ReturnType<typeof render>
+    await act(async () => {
+      rendered = render(
+        <PreviewPane
+          target={{
+            kind: 'file',
+            label: 'notes.md',
+            language: 'markdown',
+            path: '/srv/notes.md',
+            previewKind: 'text',
+            source: '/srv/notes.md',
+            url: 'file:///srv/notes.md'
+          }}
+        />
+      )
+    })
+
+    await waitFor(() => expect(rendered.container.textContent).toContain('Initial Note'))
+    await waitFor(() => expect(watchPreviewFile).toHaveBeenCalledWith('file:///srv/notes.md'))
+
+    diskText = '# Updated Note'
+    await act(async () => {
+      emitChange?.({ id: 'browser-watch-md', path: '/srv/notes.md', url: 'file:///srv/notes.md' })
+      await new Promise(resolve => window.setTimeout(resolve, 260))
+    })
+
+    await waitFor(() => expect(rendered.container.textContent).toContain('Updated Note'))
+
+    rendered.unmount()
+    expect(stopPreviewFileWatch).toHaveBeenCalledWith('browser-watch-md')
+  })
+
+  it('rebinds preview watches when the active connection/profile changes and refreshes rendered HTML after source mode edits', async () => {
+    let emitChange: ((payload: { id: string; path: string; url: string }) => void) | null = null
+    let watchSeq = 0
+    const watchPreviewFile = vi.fn(async () => ({ id: `browser-watch-${++watchSeq}`, path: '/srv/report.html' }))
+    const stopPreviewFileWatch = vi.fn(async () => true)
+    const onPreviewFileChanged = vi.fn((cb: (payload: { id: string; path: string; url: string }) => void) => {
+      emitChange = cb
+
+      return () => {
+        if (emitChange === cb) {
+          emitChange = null
+        }
+      }
+    })
+
+    const initialDataUrl = `data:text/html;base64,${btoa('<h1>Before</h1>')}`
+    const updatedDataUrl = `data:text/html;base64,${btoa('<h1>After Switch</h1>')}`
+    const api = vi.fn(async (req: { path: string }) => {
+      if (req.path.startsWith('/api/fs/read-data-url')) {
+        return { dataUrl: updatedDataUrl }
+      }
+
+      if (req.path.startsWith('/api/fs/read-text')) {
+        return { binary: false, byteSize: 21, language: 'html', path: '/srv/report.html', text: '<h1>After Switch</h1>' }
+      }
+
+      return {}
+    })
+
+    desktopWindow.hermesDesktop = {
+      api,
+      onPreviewFileChanged,
+      stopPreviewFileWatch,
+      watchPreviewFile
+    } as unknown as Window['hermesDesktop']
+
+    const posted: unknown[] = []
+    let rendered!: ReturnType<typeof render>
+
+    await act(async () => {
+      rendered = render(
+        <PreviewPane
+          target={{
+            dataUrl: initialDataUrl,
+            kind: 'file',
+            label: 'report.html',
+            path: '/srv/report.html',
+            previewKind: 'html',
+            renderMode: 'source',
+            source: '/srv/report.html',
+            url: 'file:///srv/report.html'
+          }}
+        />
+      )
+    })
+
+    await waitFor(() => expect(watchPreviewFile).toHaveBeenCalledTimes(1))
+
+    // Changing active profile tears down the first watch and establishes a fresh one.
+    await act(async () => {
+      $connection.set({ connectionId: 'local', mode: 'remote', profile: 'research' } as never)
+    })
+
+    await waitFor(() => expect(stopPreviewFileWatch).toHaveBeenCalledWith('browser-watch-1'))
+    await waitFor(() => expect(watchPreviewFile).toHaveBeenCalledTimes(2))
+
+    // File changes while viewing source, then user switches back to rendered preview.
+    await act(async () => {
+      emitChange?.({ id: 'browser-watch-2', path: '/srv/report.html', url: 'file:///srv/report.html' })
+      await new Promise(resolve => window.setTimeout(resolve, 260))
+    })
+
+    await act(async () => {
+      rendered.rerender(
+        <PreviewPane
+          target={{
+            dataUrl: initialDataUrl,
+            kind: 'file',
+            label: 'report.html',
+            path: '/srv/report.html',
+            previewKind: 'html',
+            renderMode: 'preview',
+            source: '/srv/report.html',
+            url: 'file:///srv/report.html'
+          }}
+        />
+      )
+    })
+
+    const iframe = rendered.container.querySelector('iframe') as HTMLIFrameElement
+    expect(iframe).toBeInstanceOf(HTMLIFrameElement)
+    Object.defineProperty(iframe, 'contentWindow', {
+      configurable: true,
+      value: { postMessage: (msg: unknown) => posted.push(msg) }
+    })
+
+    await act(async () => {
+      iframe.dispatchEvent(new Event('load'))
+    })
+
+    await waitFor(() =>
+      expect(posted).toContainEqual(
+        expect.objectContaining({
+          html: expect.stringContaining('<h1>After Switch</h1>'),
+          type: 'hermes-preview-document'
+        })
+      )
+    )
+
+    rendered.unmount()
+    expect(stopPreviewFileWatch).toHaveBeenCalledWith('browser-watch-2')
+  })
+
+  it('preserves unsaved editor drafts and surfaces conflict UI when an automatic file refresh arrives mid-edit', async () => {
+    let emitChange: ((payload: { id: string; path: string; url: string }) => void) | null = null
+    let diskText = '# Original Note'
+    const watchPreviewFile = vi.fn(async () => ({ id: 'browser-watch-edit', path: '/srv/draft.md' }))
+    const stopPreviewFileWatch = vi.fn(async () => true)
+    const onPreviewFileChanged = vi.fn((cb: (payload: { id: string; path: string; url: string }) => void) => {
+      emitChange = cb
+
+      return () => {
+        if (emitChange === cb) {
+          emitChange = null
+        }
+      }
+    })
+    const api = vi.fn(async (req: { path: string }) => {
+      if (req.path.startsWith('/api/fs/read-text')) {
+        return { binary: false, byteSize: diskText.length, language: 'markdown', path: '/srv/draft.md', text: diskText }
+      }
+
+      return { root: null }
+    })
+
+    desktopWindow.hermesDesktop = {
+      api,
+      onPreviewFileChanged,
+      stopPreviewFileWatch,
+      watchPreviewFile
+    } as unknown as Window['hermesDesktop']
+
+    const rangeDescriptors = {
+      getBoundingClientRect: Object.getOwnPropertyDescriptor(Range.prototype, 'getBoundingClientRect'),
+      getClientRects: Object.getOwnPropertyDescriptor(Range.prototype, 'getClientRects')
+    }
+    Object.defineProperties(Range.prototype, {
+      getBoundingClientRect: { configurable: true, value: () => new DOMRect() },
+      getClientRects: { configurable: true, value: () => [] }
+    })
+
+    try {
+      let rendered!: ReturnType<typeof render>
+      await act(async () => {
+        rendered = render(
+          <PreviewPane
+            target={{
+              kind: 'file',
+              label: 'draft.md',
+              language: 'markdown',
+              path: '/srv/draft.md',
+              previewKind: 'text',
+              source: '/srv/draft.md',
+              url: 'file:///srv/draft.md'
+            }}
+          />
+        )
+      })
+
+      await waitFor(() => expect(rendered.container.textContent).toContain('Original Note'))
+      await waitFor(() => expect(watchPreviewFile).toHaveBeenCalledWith('file:///srv/draft.md'))
+
+      fireEvent.click(await screen.findByRole('button', { name: 'Edit' }))
+      const editor = EditorView.findFromDOM(rendered.container.querySelector('.cm-content')!)!
+      act(() => editor.dispatch({ changes: { from: 0, to: editor.state.doc.length, insert: 'My unsaved user draft' } }))
+      expect(editor.state.doc.toString()).toBe('My unsaved user draft')
+
+      // Agent edits the file on disk while the user has unsaved edits open.
+      diskText = '# Agent edit on disk'
+      await act(async () => {
+        emitChange?.({ id: 'browser-watch-edit', path: '/srv/draft.md', url: 'file:///srv/draft.md' })
+        await new Promise(resolve => window.setTimeout(resolve, 260))
+      })
+
+      // Editor must remain open with the user's unsaved draft intact and show the conflict banner.
+      await screen.findByRole('button', { name: /Overwrite/ })
+      expect(editor.dom.isConnected).toBe(true)
+      expect(editor.state.doc.toString()).toBe('My unsaved user draft')
+
+      // Canceling the editor after a mid-edit watch notification must refresh the read view to disk's new text.
+      fireEvent.click(screen.getByRole('button', { name: /Cancel/ }))
+      await waitFor(() => expect(rendered.container.textContent).toContain('Agent edit on disk'))
+
+      rendered.unmount()
+    } finally {
+      for (const key of ['getClientRects', 'getBoundingClientRect'] as const) {
+        if (rangeDescriptors[key]) {
+          Object.defineProperty(Range.prototype, key, rangeDescriptors[key]!)
+        } else {
+          delete (Range.prototype as unknown as Record<string, unknown>)[key]
+        }
+      }
+    }
+  })
+
+  it('reconciles stale preloaded HTML previews once the browser watch establishes even with no later change event', async () => {
+    const staleDataUrl = `data:text/html;base64,${btoa('<h1>Stale v1</h1>')}`
+    const fresherDataUrl = `data:text/html;base64,${btoa('<h1>Edited Before Watch v2</h1>')}`
+    const watchPreviewFile = vi.fn(async () => ({ id: 'browser-watch-race', path: '/srv/race.html' }))
+    const stopPreviewFileWatch = vi.fn(async () => true)
+    const onPreviewFileChanged = vi.fn(() => () => undefined)
+    const api = vi.fn(async (req: { path: string }) => {
+      if (req.path.startsWith('/api/fs/read-data-url')) {
+        return { dataUrl: fresherDataUrl }
+      }
+
+      return {}
+    })
+
+    desktopWindow.hermesDesktop = {
+      api,
+      onPreviewFileChanged,
+      stopPreviewFileWatch,
+      watchPreviewFile
+    } as unknown as Window['hermesDesktop']
+
+    const posted: unknown[] = []
+    let rendered!: ReturnType<typeof render>
+
+    await act(async () => {
+      rendered = render(
+        <PreviewPane
+          target={{
+            dataUrl: staleDataUrl,
+            kind: 'file',
+            label: 'race.html',
+            path: '/srv/race.html',
+            previewKind: 'html',
+            source: '/srv/race.html',
+            url: 'file:///srv/race.html'
+          }}
+        />
+      )
+    })
+
+    const iframe = rendered.container.querySelector('iframe') as HTMLIFrameElement
+    expect(iframe).toBeInstanceOf(HTMLIFrameElement)
+    Object.defineProperty(iframe, 'contentWindow', {
+      configurable: true,
+      value: { postMessage: (msg: unknown) => posted.push(msg) }
+    })
+
+    await act(async () => {
+      iframe.dispatchEvent(new Event('load'))
+    })
+
+    // No onPreviewFileChanged event fires — reconciliation after watch start must still catch v2.
+    await waitFor(() =>
+      expect(posted).toContainEqual(
+        expect.objectContaining({
+          html: expect.stringContaining('<h1>Edited Before Watch v2</h1>'),
+          type: 'hermes-preview-document'
+        })
+      )
+    )
+
+    rendered.unmount()
   })
 })

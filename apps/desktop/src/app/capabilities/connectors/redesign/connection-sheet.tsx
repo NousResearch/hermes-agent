@@ -10,19 +10,18 @@ import { useRootAttribute } from '@/lib/root-attribute'
 import { notify, readableError } from '@/store/notifications'
 
 import type { McpServersController } from '../../mcp/use-mcp-servers'
-import { $accountOperations, accountOperationFor } from '../data/account-operations'
-import { accountName, memberRevision } from '../data/join'
-import { invalidatePluginProbe } from '../data/keys'
+import { $accountOperations, type AccountOperation, accountOperationFor, retryable } from '../data/account-operations'
+import { memberRevision } from '../data/join'
 import type { WriteOutcome } from '../data/mutations'
 import { type HostedConnectorsView, useConnectorTools } from '../data/queries'
 import { localServerName } from '../derive'
 import { type PendingRename, renameLinkTarget } from '../hosted-dialog'
-import type { InstallField } from '../local-server-control'
 import type { AccountRow, ConnectorCardModel } from '../types'
 
 import {
   AccountSection,
   AvailabilitySection,
+  canReauthenticateLocal,
   DisconnectModal,
   HeaderMenu,
   SheetBanner,
@@ -31,6 +30,7 @@ import {
   ToolPermissionsCard,
   useLocalTools
 } from './connection-sheet-parts'
+import { useRemovalIntents } from './connection-sheet-removal'
 import { useConnectionsCopy } from './connections-copy'
 
 const NO_ACCOUNTS: readonly AccountRow[] = []
@@ -38,12 +38,11 @@ const NO_ACCOUNTS: readonly AccountRow[] = []
 function canEditSheetTools(
   localMode: boolean,
   agentControls: boolean,
-  card: ConnectorCardModel,
   hostedConnected: boolean,
   hosted: HostedConnectorsView
 ): boolean {
   if (localMode) {
-    return agentControls && card.plugin === undefined
+    return agentControls
   }
 
   return hostedConnected && agentControls && !hosted.rulesFailed && memberRevision(hosted.policy) !== undefined
@@ -56,25 +55,32 @@ export interface ConnectionSheetProps {
   hosted: HostedConnectorsView
   /** Opens the drawer on its disconnect confirmation (the Tools page's own Disconnect action). */
   initialDisconnect?: boolean
-  installFields?: readonly InstallField[]
-  installing: boolean
   onClose: () => void
   onConnect: (alias?: string) => Promise<WriteOutcome | void>
-  onDisconnectApp: () => Promise<WriteOutcome>
+  /** Signs out the accounts the confirmation named; a retry repeats that same set. */
+  onDisconnectApp: (connectionIds: readonly string[]) => Promise<WriteOutcome>
   /** The tools page opened the drawer's confirmation; clearing it keeps the parent key in sync. */
   onDisconnectDismiss?: () => void
+  /** "Remove one account instead": the disconnect request is done, but the drawer stays open on its accounts. */
+  onDisconnectChooseOne?: () => void
+  onExitComplete?: () => void
   onGiveUp: (opId: string) => void
-  onInstall: (env: Record<string, string>) => void
+  onOpenPlugins?: (plugin: string) => void
   onOpenToolsPage: (card: ConnectorCardModel) => void
   onReconnect: (account?: AccountRow) => void
   onRemoveAccount: (account: AccountRow) => Promise<WriteOutcome>
   onRemoveLocalServer: () => void
   onRenameAccount: (connectionId: string, alias: string) => Promise<WriteOutcome>
   onRenameOpened?: () => void
+  /** Sends a failed sign-in's own request again, so the backend mints a fresh link on that operation. */
+  onRetry?: (operation: AccountOperation) => void
   onStopWaiting?: (card: ConnectorCardModel) => void
   onToggleForMe?: (next: boolean) => void
+  open?: boolean
   pendingRename?: PendingRename | null
   profile: ProfileScope
+  /** A sign-in request for this app is in flight; Try again stays disabled until it settles. */
+  retrying?: boolean
   togglePending: boolean
 }
 
@@ -84,24 +90,27 @@ export function ConnectionSheet({
   controller,
   hosted,
   initialDisconnect = false,
-  installFields,
-  installing,
   onClose,
   onConnect,
   onDisconnectApp,
   onDisconnectDismiss,
+  onDisconnectChooseOne,
+  onExitComplete,
   onGiveUp,
-  onInstall,
+  onOpenPlugins,
   onOpenToolsPage,
   onReconnect,
   onRemoveAccount,
   onRemoveLocalServer,
   onRenameAccount,
   onRenameOpened,
+  onRetry,
   onStopWaiting,
   onToggleForMe,
+  open = true,
   pendingRename = null,
   profile,
+  retrying = false,
   togglePending
 }: ConnectionSheetProps) {
   const copy = useConnectionsCopy()
@@ -118,7 +127,7 @@ export function ConnectionSheet({
   const accounts = hostedWay?.accounts ?? NO_ACCOUNTS
   const operation = accountOperationFor(operations, card.slug, profile)
   const hostedConnected = hostedWay?.connected === true
-  const localInstalled = local?.installed === true
+  const localInstalled = local !== null
   const localMode = !hostedConnected && localInstalled
   const tools = useConnectorTools(
     profile,
@@ -127,21 +136,36 @@ export function ConnectionSheet({
   )
   const localTools = useLocalTools(controller, card, localMode)
   const connected = hostedConnected || localInstalled
-  const waiting = !hostedConnected && (hostedWay?.state === 'connecting' || (operation !== null && !operation.settled))
+  // A sign-in whose every app failed or expired waits on no browser: the account card shows why instead.
+  // Read `operation` before `retryable`: its type guard narrows `operation` to never on the false branch.
+  const waiting =
+    !hostedConnected &&
+    (hostedWay?.state === 'connecting' || (operation !== null && !operation.settled)) &&
+    !retryable(operation)
 
   const [banner, setBanner] = useState<SheetBannerState | null>(null)
   const [busy, setBusy] = useState(false)
   const [disconnectOpen, setDisconnectOpen] = useState(initialDisconnect)
   const [renameAccountId, setRenameAccountId] = useState<null | string>(null)
   const [handledRename, setHandledRename] = useState<null | string>(null)
-
-  // A Tools page Disconnect request can arrive while the sheet is already mounted: open on the
-  // flip to true, with no `key` churn and no remount.
-  useEffect(() => {
-    if (initialDisconnect) {
-      setDisconnectOpen(true)
-    }
-  }, [initialDisconnect])
+  const removal = useRemovalIntents({
+    accounts,
+    appName: card.name,
+    busy,
+    copy,
+    initialDisconnect,
+    loaded: hosted.accountsLoaded,
+    onClose,
+    onDisconnectApp,
+    onRemoveAccount,
+    refetch: hosted.refetch,
+    setBanner,
+    setBusy,
+    setDisconnectOpen,
+    status: hosted.accountsStatus
+  })
+  const { confirmDisconnect, namesById, newIntent, openDisconnect, runRemoval } = removal
+  const shownBanner = removal.resolveBanner(banner)
 
   const closeDisconnect = useCallback(() => {
     setDisconnectOpen(false)
@@ -197,62 +221,7 @@ export function ConnectionSheet({
     }
   }
 
-  const removeAccount = async (account: AccountRow) => {
-    if (busy) {
-      return
-    }
-
-    const name = accountName(account)
-    setBanner(null)
-    setBusy(true)
-
-    try {
-      const outcome = await onRemoveAccount(account)
-
-      if (!outcome.ok) {
-        setBanner({
-          kind: 'error',
-          retry: () => void removeAccount(account),
-          text: copy.sheet.removeFailed(name)
-        })
-
-        return
-      }
-
-      setBanner({ kind: 'success', text: copy.sheet.removedSuccess(name) })
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  const disconnectApp = async () => {
-    if (busy) {
-      return
-    }
-
-    setBanner(null)
-    setDisconnectOpen(false)
-    setBusy(true)
-
-    try {
-      const outcome = await onDisconnectApp()
-
-      if (!outcome.ok) {
-        setBanner({
-          kind: 'error',
-          retry: () => void disconnectApp(),
-          text: copy.sheet.disconnectFailed(card.name)
-        })
-
-        return
-      }
-    } finally {
-      setBusy(false)
-    }
-
-    onClose()
-  }
-
+  const serverName = localServerName(card)
   const refreshTools = () => {
     if (hostedConnected) {
       tools.refresh()
@@ -260,22 +229,29 @@ export function ConnectionSheet({
       return
     }
 
-    const name = localServerName(card)
-
-    if (card.plugin) {
-      invalidatePluginProbe(profile, name)
-    }
-
-    void controller.runProbe(name)
+    void controller.runProbe(serverName, { refresh: true })
   }
 
-  const reconnect = () => onReconnect(accounts.length === 1 ? accounts[0] : undefined)
-  const toolsEditable = canEditSheetTools(localMode, agentControls, card, hostedConnected, hosted)
+  const canReconnectLocal = localMode && canReauthenticateLocal(controller.servers[serverName], local)
+  const reconnect = () => {
+    if (hostedConnected) {
+      onReconnect(accounts.length === 1 ? accounts[0] : undefined)
+
+      return
+    }
+
+    void controller.authenticate(serverName)
+  }
+  const toolsEditable = canEditSheetTools(localMode, agentControls, hostedConnected, hosted)
+  const plugin = card.plugin
+  const openPlugins = plugin && onOpenPlugins ? () => onOpenPlugins(plugin) : undefined
   const menu = connected ? (
     <HeaderMenu
+      canReconnect={canReconnectLocal}
       disabled={busy}
       kind={hostedConnected ? 'hosted' : 'local'}
-      onDisconnect={() => setDisconnectOpen(true)}
+      onDisconnect={openDisconnect}
+      onOpenPlugins={openPlugins}
       onReconnect={reconnect}
       onRefreshTools={refreshTools}
       onRemoveLocal={card.plugin === undefined ? onRemoveLocalServer : undefined}
@@ -289,7 +265,7 @@ export function ConnectionSheet({
           onClose()
         }
       }}
-      open
+      open={open}
     >
       <SheetContent
         aria-describedby={undefined}
@@ -303,6 +279,7 @@ export function ConnectionSheet({
             closeDisconnect()
           }
         }}
+        onExitComplete={onExitComplete}
         ref={sheet}
         showCloseButton={false}
         side="right"
@@ -310,10 +287,10 @@ export function ConnectionSheet({
         <div aria-hidden={disconnectOpen || undefined} className="flex min-h-0 flex-1 flex-col" inert={disconnectOpen}>
           <SheetHeader card={card} connected={connected} menu={menu} onClose={onClose} />
 
-          <div className="conn-sheet-body min-h-0 flex-1 overflow-y-auto px-6 pb-6">
-            {banner ? <SheetBanner banner={banner} busy={busy} onDismiss={() => setBanner(null)} /> : null}
+          <div className="conn-sheet-body min-h-0 flex-1 overflow-y-auto px-6 pb-6" data-sheet-scroll="">
+            {shownBanner ? <SheetBanner banner={shownBanner} busy={busy} onDismiss={() => setBanner(null)} /> : null}
 
-            <div className="grid gap-3">
+            <div className="grid grid-cols-[minmax(0,1fr)] gap-3" data-sheet-reveal="children">
               <AvailabilitySection
                 agentControls={agentControls}
                 hostedWay={hostedWay}
@@ -330,21 +307,25 @@ export function ConnectionSheet({
                 busy={busy}
                 card={card}
                 hostedConnected={hostedConnected}
-                installFields={installFields}
-                installing={installing}
-                key={card.slug}
+                key={`account-${card.slug}`}
                 local={local}
                 localInstalled={localInstalled}
+                names={namesById}
                 onAdd={connect}
-                onAuthenticate={() => void controller.authenticate(localServerName(card))}
+                onAuthenticate={() => void controller.authenticate(serverName)}
                 onGiveUp={onGiveUp}
-                onInstall={onInstall}
-                onRemove={account => void removeAccount(account)}
+                onOpenPlugins={onOpenPlugins}
+                onPickRemove={newIntent}
+                onRemove={(account, label) =>
+                  void runRemoval({ account, ids: [account.connection_id], kind: 'one', label })
+                }
                 onRename={onRenameAccount}
                 onRenamed={alias => setBanner({ kind: 'success', text: copy.toast.renamed(alias) })}
+                onRetry={onRetry}
                 onStopWaiting={onStopWaiting}
                 operation={operation}
                 renameAccountId={renameAccountId}
+                retrying={retrying}
                 waiting={waiting}
               />
 
@@ -353,7 +334,7 @@ export function ConnectionSheet({
                 connected={connected}
                 disabledTools={hostedWay?.disabledTools}
                 editable={toolsEditable}
-                key={card.slug}
+                key={`tools-${card.slug}`}
                 localTools={localMode ? localTools : undefined}
                 onError={message => setBanner({ kind: 'error', text: message })}
                 onOpen={() => onOpenToolsPage(card)}
@@ -367,10 +348,28 @@ export function ConnectionSheet({
 
         {disconnectOpen ? (
           <DisconnectModal
+            accountNames={removal.confirmingLabels}
             appName={card.name}
+            blocked={removal.blocked}
             busy={busy}
+            notice={removal.disconnectNotice}
             onCancel={closeDisconnect}
-            onConfirm={() => void disconnectApp()}
+            onChooseOne={() => {
+              // Not closeDisconnect: a Tools page request would return to Tools and close this drawer.
+              setDisconnectOpen(false)
+              // The failed app-wide attempt is no longer what the user wants: its Try again must not linger.
+              newIntent()
+              onDisconnectChooseOne?.()
+              sheet.current?.focus()
+              // The Accounts card lists a Remove for each one.
+              requestAnimationFrame(() => {
+                document
+                  .querySelector<HTMLElement>('[data-slot="connection-sheet"] .conn-card-accounts')
+                  ?.scrollIntoView({ block: 'center' })
+              })
+            }}
+            onConfirm={confirmDisconnect}
+            showKeeps
           />
         ) : null}
       </SheetContent>

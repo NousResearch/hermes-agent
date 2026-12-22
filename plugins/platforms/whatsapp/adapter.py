@@ -9,11 +9,13 @@ import platform
 import re
 import signal
 import subprocess
-from contextlib import contextmanager, suppress
+import threading
+from contextlib import ExitStack, contextmanager, suppress
 from functools import wraps
 from pathlib import Path
 from typing import Dict, Optional, Any
 
+from agent.context_references import inert_references
 from gateway.platforms._shared import (
     apply_yaml_bridge as _apply_yaml_bridge, extra_or_secret as _extra_or_secret, get_scoped_secret, send_error
 )
@@ -426,28 +428,27 @@ _BRIDGE_TOKEN_FILE = ".bridge-token"
 
 
 @contextmanager
-def _bridge_token_lock(lock_path: Path):
-    """Exclusive, crash-released file lock (flock / msvcrt) so concurrent first-use callers mint ONE token."""
-    with open(lock_path, "a+b") as handle:
-        if os.name == "nt":
-            import msvcrt
-            if handle.seek(0, os.SEEK_END) == 0:
-                handle.write(b"\0")
-                handle.flush()
+def _bridge_token_lock(handle):
+    """Exclusive, crash-released file lock for token creation and bridge installs."""
+    if os.name == "nt":
+        import msvcrt
+        if handle.seek(0, os.SEEK_END) == 0:
+            handle.write(b"\0")
+            handle.flush()
+        handle.seek(0)
+        msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+        try:
+            yield
+        finally:
             handle.seek(0)
-            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
-            try:
-                yield
-            finally:
-                handle.seek(0)
-                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
-        else:
-            import fcntl
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
-            try:
-                yield
-            finally:
-                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+    else:
+        import fcntl
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
 def _load_or_create_bridge_token(session_path: Path, *, rotate: bool = False) -> str:
@@ -461,7 +462,8 @@ def _load_or_create_bridge_token(session_path: Path, *, rotate: bool = False) ->
     import tempfile
     session_path.mkdir(parents=True, exist_ok=True)
     token_path = session_path / _BRIDGE_TOKEN_FILE
-    with _bridge_token_lock(token_path.with_name(_BRIDGE_TOKEN_FILE + ".lock")):
+    lock_path = token_path.with_name(_BRIDGE_TOKEN_FILE + ".lock")
+    with open(lock_path, "a+b") as handle, _bridge_token_lock(handle):
         with suppress(OSError):
             existing = "" if rotate else token_path.read_text(encoding="utf-8-sig").strip()
             if len(existing) >= 32:
@@ -535,12 +537,19 @@ async def _authenticated_bridge_health(session, base_url: str, token: str, timeo
             return True, None
 
 
+_node_probe_tls = threading.local()
+
+
 def check_whatsapp_requirements() -> bool:
     """
     Check if WhatsApp dependencies are available.
 
     WhatsApp requires a Node.js bridge for most implementations.
+    Records whether a failure was a transient ``TimeoutExpired`` on ``_node_probe_tls.timed_out``
+    so ``_preflight()`` can keep timeouts retryable while preserving ``check_whatsapp_requirements``
+    as the single patchable seam.
     """
+    _node_probe_tls.timed_out = False
     _node = find_node_executable("node")
     if not _node:
         from pm import lazy_installs_allowed
@@ -548,8 +557,14 @@ def check_whatsapp_requirements() -> bool:
         # Let connect prepare a missing runtime, but never install during discovery.
         return lazy_installs_allowed()
     try:
-        return subprocess.run([_node, "--version"], timeout=5, env=with_hermes_node_path(), **_RUN_TEXT, check=False).returncode == 0
-    except Exception:
+        proc = subprocess.run(  # ty: ignore[no-matching-overload]  # _RUN_TEXT kwargs dict
+            [_node, "--version"], timeout=5, env=with_hermes_node_path(), **_RUN_TEXT, check=False,
+        )
+        return proc.returncode == 0
+    except subprocess.TimeoutExpired:
+        _node_probe_tls.timed_out = True
+        return False
+    except (OSError, subprocess.SubprocessError):
         return False
 
 
@@ -614,6 +629,9 @@ _BRIDGE_CONSUMED_ENV = _BRIDGE_PASSTHROUGH_ENV + (
 )
 _BRIDGE_FINGERPRINT_FILE = "bridge.env-fingerprint"
 _TEXT_INJECT_EXTS = {".txt", ".md", ".csv", ".json", ".xml", ".yaml", ".yml", ".log", ".py", ".js", ".ts", ".html", ".css"}
+# Bridge bodies rendered from a shared contact's name/vCard or a place's name: not the sender's words, so
+# their ``@`` references stay literal.
+_THIRD_PARTY_TEXT_TYPES = frozenset({"contact", "contacts", "location", "live_location"})
 _MAX_TEXT_INJECT_BYTES = 100 * 1024  # matches Telegram/Discord/Slack
 _NATIVE_MEDIA_TYPES = {"location": MessageType.LOCATION, "live_location": MessageType.LOCATION, "sticker": MessageType.STICKER}
 # Inbound mediaType substring → kind; ptt = WhatsApp voice note, so "ptt" must precede "audio".
@@ -652,6 +670,7 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         if WhatsAppAdapter._DEFAULT_BRIDGE_DIR is None:
             from gateway.platforms.whatsapp_common import resolve_whatsapp_bridge_dir
             WhatsAppAdapter._DEFAULT_BRIDGE_DIR = resolve_whatsapp_bridge_dir()
+        bridge_dir = WhatsAppAdapter._DEFAULT_BRIDGE_DIR
         extra = config.extra
         from hermes_constants import get_hermes_home
         self._profile_home = get_hermes_home()
@@ -659,6 +678,7 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         self._foreign_bridge_session: Optional[str] = None  # set by _reuse_running_bridge when /health names another profile's session
         self._bridge_probe_timed_out = False  # set by _reuse_running_bridge when the port's holder gave no /health answer
         self._bridge_holder_unproven = False  # set by _reuse_running_bridge when the port's holder failed the token proof
+        self._session_desync_message: Optional[str] = None  # set while the bridge reports decrypt failures
         from .bridge_ownership import standalone_bridge_port
         try:
             # Same resolution as out-of-process sends, so a profile that recorded a port while serving as a
@@ -667,7 +687,7 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         except ValueError as exc:
             logger.warning("[whatsapp] %s; using port 3000", exc)
             self._bridge_port = 3000
-        self._bridge_script: str = extra.get("bridge_script", str(self._DEFAULT_BRIDGE_DIR / "bridge.js"))
+        self._bridge_script: str = extra.get("bridge_script", str(bridge_dir / "bridge.js"))
         self._session_path = _session_dir(extra)
         self._reply_prefix: Optional[str] = extra.get("reply_prefix")
         self._web_version_pin = extra.get("web_version")  # whatsapp.web_version; connect() validates it
@@ -710,39 +730,50 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
 
     def _ensure_bridge_deps(self, bridge_dir: Path) -> bool:
         """npm install when node_modules is missing OR package.json hash != stamp file. False = fatal error set."""
-        _dep_stamp = bridge_dir / "node_modules" / ".hermes-pkg-hash"  # holds the package.json hash of the last install
-        _pkg_hash = _file_content_hash(bridge_dir / "package.json")
-        try:
-            if (bridge_dir / "node_modules").exists() and _dep_stamp.read_text(encoding="utf-8-sig").strip() == _pkg_hash and bool(_pkg_hash):
-                return True
-        except OSError:
-            pass
-        print(f"[{self.name}] Installing WhatsApp bridge dependencies...")
-        detail = ""
-        try:  # Default 300s accommodates slow systems like an Unraid NAS.
-            import pm
+        # A cancelled connect leaves its worker running. Profiles share the bridge directory,
+        # not plugin globals, so keep the file lock through npm exit and stamp publication.
+        _dep_stamp = bridge_dir / "node_modules" / ".hermes-pkg-hash"
+        with ExitStack() as stack:
+            open_error = None
+            try:
+                handle = stack.enter_context(open(bridge_dir / ".hermes-npm-install.lock", "a+b"))
+            except OSError as exc:
+                open_error = exc  # A read-only installation can still have a current stamp.
+            else:
+                try:
+                    stack.enter_context(_bridge_token_lock(handle))
+                except OSError as exc:  # Windows LK_LOCK can time out while npm is running.
+                    self._set_fatal_error("whatsapp_npm_install_failed",
+                                          f"Cannot lock WhatsApp bridge dependencies in {bridge_dir}: {exc}",
+                                          retryable=True)
+                    return False
+            _pkg_hash = _file_content_hash(bridge_dir / "package.json")
+            with suppress(OSError):
+                if _pkg_hash and _dep_stamp.read_text(encoding="utf-8-sig").strip() == _pkg_hash:
+                    return True
+            if open_error is not None:
+                self._set_fatal_error("whatsapp_npm_install_failed",
+                                      f"Cannot open WhatsApp bridge install lock: {open_error}", retryable=False)
+                return False
+            print(f"[{self.name}] Installing WhatsApp bridge dependencies...")
+            detail = ""
+            try:  # Default 300s accommodates slow systems like an Unraid NAS.
+                import pm
 
-            _npm_bin = find_node_executable("npm")
-            env = with_hermes_node_path()
-            if _npm_bin is None:
-                env = pm.ensure("npm").env
-                installed = pm.installed_package("npm")
-                if installed is None or installed.binary is None:
-                    raise pm.InstallError("npm", "ensured but no selected binary was recorded")
-                _npm_bin = str(installed.binary)
-            install_result = subprocess.run([_npm_bin, "install", "--silent"], cwd=str(bridge_dir), timeout=env_int("WHATSAPP_NPM_INSTALL_TIMEOUT", 300),
-                                            env=env, **_RUN_TEXT, check=False)
-            if install_result.returncode == 0:
-                print(f"[{self.name}] Dependencies installed")
-                with suppress(OSError):  # Stamp is an optimization; install still succeeded
-                    if _pkg_hash:
-                        _dep_stamp.write_text(_pkg_hash, encoding="utf-8")
-                return True
-            print(f"[{self.name}] npm install failed: {install_result.stderr}")
-            detail = f" ({install_result.stderr.strip()[-500:]})" if install_result.stderr else ""
-        except Exception as e:
-            print(f"[{self.name}] Failed to install dependencies: {e}")
-            detail = f" ({e})"
+                _npm_bin, env = pm.npm_command()
+                install_result = subprocess.run([_npm_bin, "install", "--silent"], cwd=str(bridge_dir), timeout=env_int("WHATSAPP_NPM_INSTALL_TIMEOUT", 300),
+                                                env=env, **_RUN_TEXT, check=False)
+                if install_result.returncode == 0:
+                    print(f"[{self.name}] Dependencies installed")
+                    with suppress(OSError):  # Stamp is an optimization; install still succeeded
+                        if _pkg_hash:
+                            _dep_stamp.write_text(_pkg_hash, encoding="utf-8")
+                    return True
+                print(f"[{self.name}] npm install failed: {install_result.stderr}")
+                detail = f" ({install_result.stderr.strip()[-500:]})" if install_result.stderr else ""
+            except Exception as e:
+                print(f"[{self.name}] Failed to install dependencies: {e}")
+                detail = f" ({e})"
         self._set_fatal_error("whatsapp_npm_install_failed", f"WhatsApp bridge npm install failed{detail}. "
                               "Run `hermes whatsapp`, then restart `hermes gateway`.", retryable=False)
         return False
@@ -776,6 +807,7 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         self._foreign_bridge_session = None
         self._bridge_probe_timed_out = False
         self._bridge_holder_unproven = False
+        self._session_desync_message = None  # a bridge we spawn instead starts with healthy sessions
         try:
             ok, data = await self._probe_bridge_health()
             if not ok:
@@ -802,6 +834,7 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             receipts_match = bool(data.get("sendReadReceipts", False)) == self._send_read_receipts
             if running_hash and disk_hash and running_hash == disk_hash and receipts_match and self._adopted_config_matches():
                 print(f"[{self.name}] Using existing bridge (status: {bridge_status}, uptime: {_fmt_uptime(data.get('uptime')) or 'unknown'})")
+                self._apply_session_health(data.get("decrypt"))  # before _mark_connected: it publishes a desync as degraded
                 self._mark_connected()
                 self._attach_to_bridge(None)  # Not managed by us
                 self._wire_plugin_handlers(None)
@@ -925,9 +958,24 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             logger.warning("[%s] %s", self.name, exc)
             self._set_fatal_error("whatsapp_web_version_invalid", str(exc), retryable=False)
             return False
+        _node_probe_tls.timed_out = False
+        if not check_whatsapp_requirements():
+            if getattr(_node_probe_tls, "timed_out", False):
+                logger.warning("[%s] Node.js version probe timed out; will retry.", self.name)
+                self._set_fatal_error(
+                    "whatsapp_node_probe_timeout",
+                    "Node.js version check timed out — retrying automatically.",
+                    retryable=True,
+                )
+            else:
+                logger.warning("[%s] Node.js not found. WhatsApp requires Node.js.", self.name)
+                self._set_fatal_error(
+                    "whatsapp_node_missing",
+                    "Node.js is not installed — install Node.js and re-run `hermes gateway`.",
+                    retryable=False,
+                )
+            return False
         checks = (
-            (check_whatsapp_requirements, ("[%s] Node.js not found. WhatsApp requires Node.js.", self.name),
-             "whatsapp_node_missing", "Node.js is not installed — install Node.js and re-run `hermes gateway`."),
             (bridge_path.exists, ("[%s] Bridge script not found: %s", self.name, bridge_path),
              "whatsapp_bridge_missing", f"WhatsApp bridge script missing at {bridge_path}."),
             (creds_path.exists, ("[%s] WhatsApp is enabled but not paired (no creds.json at %s). Pair from the dashboard or run "
@@ -1339,7 +1387,13 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             try:
                 async with self._bridge_req("get", "messages", 30) as resp:
                     if resp.status == 200:
-                        for msg_data in await resp.json():
+                        batch = await resp.json()
+                        # Every poll carries the current decrypt health: apply it before any handler can raise.
+                        for health in [m for m in batch if m.get("event") == "session_health"]:
+                            self._apply_session_health(health)
+                        for msg_data in batch:
+                            if msg_data.get("event") == "session_health":
+                                continue
                             if msg_data.get("event") == "delivery_status":
                                 self._log_delivery_status(msg_data)
                                 continue
@@ -1376,6 +1430,43 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         """A group ``ptt`` the spoken-wake-word gate may transcribe (opt-in ``voice_mention_patterns``)."""
         return bool(data.get("isGroup") and str(data.get("mediaType") or "") == "ptt"
                     and voice_mention_gate_enabled(self.config.extra))
+
+    # A desynced bridge is published through base's degraded-adapter contract, which the gateway's startup and
+    # reconnect writers also read, so their "connected" stamp cannot overwrite it.
+    DEGRADED_STATUS_CODE = "whatsapp_session_desync"
+
+    @property
+    def send_path_degraded(self) -> bool:
+        return getattr(self, "_session_desync_message", None) is not None  # getattr: tests build adapters via __new__
+
+    @property
+    def DEGRADED_STATUS_MESSAGE(self) -> str:  # overrides base's class constant with the desync detail
+        return getattr(self, "_session_desync_message", None) or BasePlatformAdapter.DEGRADED_STATUS_MESSAGE
+
+    def _apply_session_health(self, health: Any) -> None:
+        """Track the bridge's decrypt health (#163178): a socket that is open but cannot decrypt
+        inbound reads as degraded with the re-pair hint, not connected; the next decrypt clears it.
+        Level-triggered: every poll repeats the state, so a repeat is a no-op."""
+        if not isinstance(health, dict) or health.get("state") not in {"failing", "ok"}:
+            return
+        was_desynced = self.send_path_degraded
+        if health["state"] == "ok":
+            self._session_desync_message = None
+            if was_desynced and self._running:
+                logger.info("[%s] WhatsApp bridge decrypts incoming messages again.", self.name)
+                self._mark_connected()
+            return
+        message = (
+            f"WhatsApp is connected but cannot decrypt incoming messages ({health.get('failedMessages')} failed, "
+            f"last: {health.get('lastError') or 'unknown'}); the paired session is out of sync. "
+            "Re-pair from the dashboard or run `hermes whatsapp`.")
+        if message == getattr(self, "_session_desync_message", None):
+            return  # the same state repeated by the next poll
+        self._session_desync_message = message
+        if not was_desynced:
+            logger.error("[%s] %s", self.name, message)
+        if self._running:
+            self._mark_degraded()
 
     def _log_delivery_status(self, data: dict[str, Any]) -> None:
         """One gateway.log line per delivery/read status change of a message Hermes sent (Baileys
@@ -1434,11 +1525,12 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
                 accepted.append((url, "unknown"))
         return [u for u, _ in accepted], [m for _, m in accepted]
 
-    def _inject_document_text(self, cached_urls: list, body: str) -> tuple[str, list[bool]]:
+    def _inject_document_text(self, cached_urls: list, body: str, own: Optional[int] = None) -> tuple[str, list[bool]]:
         """Prepend text-readable document contents (≤100KB) so the agent reads them inline; returns
-        ``(body, media_text_inlined)`` with one flag per ``cached_urls`` entry (True = injected)."""
+        ``(body, media_text_inlined)`` with one flag per ``cached_urls`` entry (True = injected). Only the
+        sender's ``own`` leading entries (default: all) are injected; a quoted message's file keeps its path note."""
         inlined = [False] * len(cached_urls)
-        for i, doc_path in enumerate(cached_urls):
+        for i, doc_path in enumerate(cached_urls[:own]):
             p = Path(doc_path)
             if p.suffix.lower() not in _TEXT_INJECT_EXTS:
                 continue
@@ -1510,18 +1602,19 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             body = data.get("body", "")
             if data.get("isGroup"):
                 body = self._clean_bot_mention_text(body, data)
+            if data.get("mediaType") in _THIRD_PARTY_TEXT_TYPES:
+                body = inert_references(body)
             if msg_type == MessageType.VOICE and cached_urls and str(body).strip().lower() == "[ptt received]":
                 body = ""  # Bridge placeholder for captionless voice notes; the audio is the payload.
             # Quoted message stays in structured fields only — GatewayRunner renders the "[Replying to: ...]" pointer.
             quoted = bool(data.get("hasQuotedMessage"))
             raw_reply_id = data.get("quotedMessageId") if quoted else None
-            if quoted:
-                for path, mime in self._quoted_media(data, raw_reply_id):
-                    cached_urls.append(path)
-                    media_types.append(mime)
+            quoted_media = self._quoted_media(data, raw_reply_id) if quoted else []
+            cached_urls += [path for path, _ in quoted_media]
+            media_types += [mime for _, mime in quoted_media]
             media_text_inlined: list[bool] = []
             if msg_type == MessageType.DOCUMENT and cached_urls and not caption_is_command(body):
-                body, media_text_inlined = self._inject_document_text(cached_urls, body)
+                body, media_text_inlined = self._inject_document_text(cached_urls, body, len(cached_urls) - len(quoted_media))
             native_metadata = data.get("nativeMetadata")
             metadata: dict[str, Any] = {k: v for k, v in (
                 ("whatsapp_native_type", str(data.get("nativeType") or "").strip()),

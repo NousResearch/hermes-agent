@@ -60,6 +60,9 @@ def _provider_model_key(agent: Any) -> tuple[str, str]:
 class VisionMessagePrepMixin:
     """Vision probes + image-part fallbacks for outgoing messages (see module docstring)."""
 
+    # Per-agent route-scoped cache of shrunk inline image data URLs (populated on 413/400 recovery).
+    _shrunk_image_cache: Optional[Any] = None
+
     @staticmethod
     def _content_has_image_parts(content: Any) -> bool:
         return isinstance(content, list) and any(_is_image_part(part) for part in content)
@@ -138,7 +141,8 @@ class VisionMessagePrepMixin:
             from agent.image_routing import _lookup_supports_vision
             provider = (getattr(self, "provider", "") or "").strip()
             model = (getattr(self, "model", "") or "").strip()
-            return _lookup_supports_vision(provider, model, load_config()) is True
+            requested_provider = (getattr(self, "requested_provider", "") or "").strip()
+            return _lookup_supports_vision(provider, model, load_config(), requested_provider=requested_provider) is True
         except Exception:
             return False
 
@@ -187,7 +191,9 @@ class VisionMessagePrepMixin:
 
     def _prepare_messages_for_non_vision_model(self, api_messages: list) -> list:
         """Replace native image parts with cached vision_analyze text when the active model lacks vision;
-        vision-capable models pass through unchanged (the provider adapter handles image parts natively)."""
+        vision-capable models pass through unchanged (the provider adapter handles image parts natively).
+        Audio and video groups first go through the route's audio policy (``agent.audio_eviction_policy``)."""
+        api_messages = self._prepare_audio_for_route(api_messages)
         if not any(
             isinstance(msg, dict) and self._content_has_image_parts(msg.get("content")) for msg in api_messages
         ) or self._model_supports_vision():
@@ -200,6 +206,12 @@ class VisionMessagePrepMixin:
                     msg.get("content"), str(msg.get("role", "user") or "user")
                 )
         return transformed
+
+    def _prepare_audio_for_route(self, api_messages: list) -> list:
+        """Audio parts the active route can carry: markers when it takes no audio (fallback, model
+        switch, resumed session), else the oldest clips retired past the request's audio budget."""
+        from agent.audio_eviction_policy import prepare_audio_for_route
+        return prepare_audio_for_route(self, api_messages)
 
     # Same transform for the Anthropic route (callers/tests patch this name independently).
     _prepare_anthropic_messages_for_api = _prepare_messages_for_non_vision_model

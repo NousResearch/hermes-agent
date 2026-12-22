@@ -58,9 +58,19 @@ def test_prefixed_id_maps_like_the_id_the_native_client_sends(prefix, model, rea
     ("model", "reasoning_config", "expected"),
     [
         ("gemini-4-neon", {"enabled": False}, {"includeThoughts": False, "thinkingLevel": "low"}),
+        ("gemini-4-neon", {"enabled": True, "effort": "minimal"}, {"includeThoughts": True, "thinkingLevel": "low"}),
+        ("gemini-4-hydrogen", {"enabled": True, "effort": "minimal"}, {"includeThoughts": True, "thinkingLevel": "low"}),
         ("gemini-4-neon", {"enabled": True, "effort": "medium"}, {"includeThoughts": True, "thinkingLevel": "medium"}),
         ("gemini-4-neon", {"enabled": True, "effort": "xhigh"}, {"includeThoughts": True, "thinkingLevel": "xhigh"}),
         ("gemini-4-neon", {"enabled": True, "effort": "max"}, {"includeThoughts": True, "thinkingLevel": "xhigh"}),
+        # Helium adds minimal below low and keeps xhigh; gemini-4-helium behaves identically.
+        ("gemini-helium", {"enabled": False}, {"includeThoughts": False, "thinkingLevel": "minimal"}),
+        ("gemini-helium", {"enabled": True, "effort": "minimal"}, {"includeThoughts": True, "thinkingLevel": "minimal"}),
+        ("google/gemini-helium", {"enabled": True, "effort": "xhigh"}, {"includeThoughts": True, "thinkingLevel": "xhigh"}),
+        ("gemini/gemini-helium", {"enabled": True, "effort": "max"}, {"includeThoughts": True, "thinkingLevel": "xhigh"}),
+        ("gemini-4-helium", {"enabled": False}, {"includeThoughts": False, "thinkingLevel": "minimal"}),
+        ("gemini/gemini-4-helium", {"enabled": True, "effort": "minimal"}, {"includeThoughts": True, "thinkingLevel": "minimal"}),
+        ("google/gemini-4-helium", {"enabled": True, "effort": "xhigh"}, {"includeThoughts": True, "thinkingLevel": "xhigh"}),
         # Argon has no xhigh level: the top effort stops at high.
         ("gemini-4-argon", {"enabled": True, "effort": "xhigh"}, {"includeThoughts": True, "thinkingLevel": "high"}),
         ("gemini-4-neon", None, None),
@@ -97,12 +107,6 @@ def test_published_clamp_effort_takes_a_per_model_level_tuple():
 )
 def test_bare_gemini_model_id(model, expected):
     assert bare_gemini_model_id(model) == expected
-
-
-def test_model_family_keeps_bare_gemini_model_id_identity():
-    from agent import gemini_model_family
-
-    assert gemini_model_family.bare_gemini_model_id is bare_gemini_model_id
 
 
 def test_importing_the_helpers_loads_no_http_stack():

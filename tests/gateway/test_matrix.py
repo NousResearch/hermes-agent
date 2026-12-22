@@ -1823,7 +1823,7 @@ class TestMatrixReactions:
         await self.adapter.on_processing_complete(event, ProcessingOutcome.SUCCESS)
         self.adapter._redact_reaction.assert_not_awaited()
         self.adapter._send_reaction.assert_called_once_with("!room:ex", "$msg1", "\u2705")
-        await asyncio.sleep(0.03)
+        await asyncio.wait_for(asyncio.gather(*self.adapter._reaction_redaction_tasks), 5)
         self.adapter._redact_reaction.assert_awaited_once_with(
             "!room:ex",
             "$eyes_reaction_123",
@@ -1846,7 +1846,7 @@ class TestMatrixReactions:
         await self.adapter._redact_bot_approval_reactions("!room:ex", prompt)
 
         self.adapter._redact_reaction.assert_not_awaited()
-        await asyncio.sleep(0.03)
+        await asyncio.wait_for(asyncio.gather(*self.adapter._reaction_redaction_tasks), 5)
         self.adapter._redact_reaction.assert_any_await(
             "!room:ex",
             "$allow_reaction",

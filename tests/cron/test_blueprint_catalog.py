@@ -158,8 +158,6 @@ def isolated_home(tmp_path, monkeypatch):
     home = tmp_path / ".hermes"
     home.mkdir()
     monkeypatch.setenv("HERMES_HOME", str(home))
-    import hermes_constants
-    importlib.reload(hermes_constants)
     from cron import jobs
     importlib.reload(jobs)
     return jobs
@@ -219,7 +217,7 @@ class TestDocsGenerator:
 
         script = (
             Path(__file__).resolve().parents[2]
-            / "website" / "scripts" / "extract-automation-blueprints.py"
+            / "apps" / "docs" / "scripts" / "extract-automation-blueprints.py"
         )
         spec = importlib.util.spec_from_file_location("extract_cron_blueprints", script)
         assert spec is not None and spec.loader is not None

@@ -20,6 +20,8 @@ from pm import Lockfile, get_package, paths
 from pm.install import _prepare_artifacts
 from pm.store import ALL_TARGETS
 
+pytestmark = pytest.mark.usefixtures("isolated_store")  # package selection reads the store layout
+
 
 def _tarball(path: Path, members: dict[str, bytes]) -> Path:
     with tarfile.open(path, "w:gz") as tar:
@@ -53,6 +55,38 @@ def test_every_target_with_a_pinned_node_can_install_the_js_workspaces():
             continue
         assert package.missing_reason(target) is None, target
         assert [a["url"] for a in lock.artifacts("pnpm", target)] == package.fetch_urls(version, target), target
+
+
+def test_drift_skips_the_build_only_pnpm_on_a_sealed_install(tmp_path, monkeypatch):
+    """The official image stages pnpm only in its frontend build stages and ships
+    no pnpm in the runtime image, so drift() must not report it there: the
+    "must rebuild the artifact" remedy cannot fix it (#161394)."""
+    from pm import install, registry
+
+    monkeypatch.setenv("HERMES_RUNTIME_DIR", str(tmp_path / "tools"))  # no host store answers for pnpm
+    # A target that requires pnpm up front (Termux's on_demand makes it optional everywhere).
+    monkeypatch.setattr(install, "current_target", lambda: "linux-x64")
+    monkeypatch.setattr("pm.store.current_target", lambda: "linux-x64")
+    monkeypatch.setattr(install.paths, "facts_path", lambda: tmp_path / "facts.json")
+    monkeypatch.setattr(install.paths, "runtime_facts_path", lambda: tmp_path / "runtime-facts.json")
+    (tmp_path / "facts.json").write_text("{}", encoding="utf-8")
+
+    lock = json.loads(paths.lockfile_path().read_text(encoding="utf-8"))
+    lock["packages"] = {name: lock["packages"][name] for name in ("pnpm",)}
+    (tmp_path / "lock.json").write_text(json.dumps(lock), encoding="utf-8")
+    lockfile = Lockfile(tmp_path / "lock.json")
+    monkeypatch.setattr(install, "_lockfile", lambda: lockfile)
+
+    # Unsealed (git checkout): the missing pnpm is a real drift problem.
+    monkeypatch.setattr(install, "sealed", lambda: False)
+    assert install.drift() == {"pnpm": "not installed or outdated"}
+    assert registry.tool_roots(["pnpm"]) == ["pnpm"]
+
+    # Sealed install (docker/desktop): build-only packages are absent by design, so neither the
+    # startup check nor the tool publish before a venv sync (`hermes pm install --extra`) owes it.
+    monkeypatch.setattr(install, "sealed", lambda: True)
+    assert install.drift() == {}
+    assert registry.tool_roots(["pnpm"]) == []
 
 
 def test_a_bare_install_provisions_pnpm_only_where_it_builds_the_frontends(monkeypatch):

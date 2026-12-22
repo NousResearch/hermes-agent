@@ -15,13 +15,18 @@ from __future__ import annotations
 import copy
 from typing import Any
 
+from agent.turn_retry_state import RouteAttemptTally
+
 ROUTE_REJECTION_FIELDS = (
     "_reasoning_disable_rejected", "_reasoning_floor_required", "_reasoning_effort_rejected",
-    "_stream_options_unsupported",
+    "_stream_options_unsupported", "_native_compaction_rejected",
 )
+# Level tuples a route's rejection listed as accepted (#164122); reset to ``()``, not ``False``.
+ROUTE_LEARNED_LEVEL_FIELDS = ("_reasoning_effort_levels",)
 # Everything ``reset_route_verdicts`` touches, for code that saves and restores a route's verdicts.
 ROUTE_VERDICT_FIELDS = (
-    *ROUTE_REJECTION_FIELDS, "_disable_streaming", "_codex_reasoning_replay_enabled", "_codex_reasoning_replay_rejected",
+    *ROUTE_REJECTION_FIELDS, *ROUTE_LEARNED_LEVEL_FIELDS, "_disable_streaming", "_codex_reasoning_replay_enabled",
+    "_codex_reasoning_replay_rejected",
 )
 
 
@@ -30,6 +35,8 @@ def reset_route_verdicts(agent: Any) -> None:
     agent._route_visit = route_visit(agent) + 1  # re-arms the one-shot repairs (TurnRetryState)
     for name in ROUTE_REJECTION_FIELDS:
         setattr(agent, name, False)
+    for name in ROUTE_LEARNED_LEVEL_FIELDS:
+        setattr(agent, name, ())
     if hasattr(agent, "_disable_streaming"):  # back to the configured ``model.streaming`` seed (agent_init)
         agent._disable_streaming = bool(getattr(agent, "_disable_streaming_seed", False))
     from agent.turn_recovery_codex import reset_codex_reasoning_replay
@@ -71,6 +78,12 @@ def route_visit(agent: Any) -> int:
     """Counts ``reset_route_verdicts`` calls: a one-shot repair is spent for one route visit."""
     visit = getattr(agent, "_route_visit", 0)
     return visit if isinstance(visit, int) else 0  # test doubles with a catch-all __getattr__
+
+
+def count_failed_route_attempt(agent: Any, tally: RouteAttemptTally | None) -> int:
+    """Record one failed request on the agent's current route in ``tally``; returns the route's
+    total this turn. A caller outside the turn loop (``tally`` None) counts a lone request."""
+    return (tally if tally is not None else RouteAttemptTally()).record(route_visit(agent))
 
 
 def _stamp_primary_verdicts(agent: Any, rt: Any) -> Any:

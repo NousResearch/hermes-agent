@@ -223,7 +223,9 @@ def spawned_by_this_process(pid: int) -> bool:
 
     try:
         tag = parse_spawn_tag(psutil.Process(int(pid)).environ().get(SPAWN_ENV_VAR))
-    except (psutil.Error, OSError):
+    # SystemError: psutil's macOS C extension can fail sysctl(KERN_PROCARGS2) without raising
+    # its own AccessDenied, surfacing "proc_environ returned a result with an exception set".
+    except (psutil.Error, OSError, SystemError):
         return False
     if tag is None or tag.spawner_pid != os.getpid():
         return False

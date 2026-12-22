@@ -4,10 +4,10 @@ Reuse upstream authority-only value shapes; these overrides do not widen METHODS
 """
 from typing import Literal
 
-from pydantic import RootModel
+from pydantic import Field, RootModel
 
 from .base import JsonValue, Params, Result
-from .common import CanonicalClientIdentity, ProfileParams, TranscriptMessage
+from .common import CanonicalClientIdentity, ProfileParams, TranscriptMessage, VoiceAside
 from .connectors_operation import ConnectionRequestPayload
 from .sessions import OpenRequestEntry, TodoState
 from .canonical import (AdmissionStatus, CanonicalClientLabel, CanonicalSessionRef, PromptResponseResult,
@@ -26,6 +26,8 @@ class CanonicalCreateParams(ProfileParams):
     # The sessions-row ``cwd`` when it differs from the execution ``cwd`` (the classic CLI records
     # main's stamp: the launch dir, ``""`` = none); ``cwd`` stays where the tools run.
     row_cwd: str | None = None
+    # Explicit project id stamped on the new sessions row (row metadata only; never enters policy/prompt).
+    project_id: str | None = None
     model: str | None = None
     provider: str | None = None
     base_url: str | None = None
@@ -56,6 +58,8 @@ class CanonicalCreateParams(ProfileParams):
     client_env: dict[str, str] | None = None
     # The creating client's self-declared label, echoed as ``session.info.client``; no policy reads it.
     client: CanonicalClientIdentity | None = None
+    # The client's terminal width, as session.resume takes it: the Hermes-Relay app sends it on every create.
+    cols: int | None = None
 
 
 class CanonicalResumeParams(ProfileParams):
@@ -86,7 +90,22 @@ class CanonicalSessionHandle(Result):
     execution_state: Literal['idle', 'running', 'waiting', 'unknown', 'terminal']
 
 
+class CanonicalInterruptResult(CanonicalSessionHandle):
+    """``session.interrupt``'s handle. ``hold_stored`` is ``false`` only when a Stop's ``hold_queue``
+    held queued input but the owner could not store that hold: the turn is stopped and this owner keeps
+    the queue paused, but an owner restart releases it. Absent otherwise."""
+    hold_stored: bool | None = None
+
+
+class CanonicalDetachedHold(Result):
+    """Epoch seconds and time left on the owner clock. Expiry ends checks, not the hold."""
+    first_detected_at: float
+    check_deadline_at: float
+    remaining_s: float
+
+
 class CanonicalPendingAdmission(AdmissionStatus):
+    detached_hold: CanonicalDetachedHold | None = None
     input_id: str
     text: str
     # The queued-row verbs the owner serves for this row: ``steer`` (``prompt.steer_queued``) and
@@ -117,6 +136,20 @@ class CanonicalPendingPrompt(Result):
     multi_select: bool | None = None
     # Local viewer turns: the seconds the gateway waits before it gives up on this prompt.
     timeout_s: int | None = None
+    # A prompt with a deadline: when it opened and when it ends (epoch seconds), and the seconds left as of
+    # this snapshot, so a reconnecting viewer counts down from the original deadline. Absent from an
+    # owner that predates them.
+    created_at: float | None = None
+    deadline_at: float | None = None
+    remaining_s: float | None = None
+    # A clarify question an earlier owner asked before a restart: answering it queues the answer as the
+    # person's next input. Absent from an owner that predates it.
+    restored: bool | None = None
+    # Approvals: which policy asked and what the chat's and profile's saved choices already cover.
+    why: str | None = None
+    # A connector approval's effect summary (tools/connectors/effects.py::redact_effect), so a resumed
+    # viewer redraws the same card. Absent for every other prompt and from an owner that predates it.
+    effect: dict[str, JsonValue] | None = None
 
 
 class CanonicalSnapshotInfo(SessionInventoryFields):
@@ -127,6 +160,8 @@ class CanonicalSnapshotInfo(SessionInventoryFields):
     profile_id: str | None = None
     profile_name: str | None = None
     cwd: str | None = None
+    # The session's frozen terminal backend (``local``, ``docker``, ``ssh``, ...), as the dashboard reports it.
+    terminal_backend: str | None = None
     edit_approval_policy: Literal['ask', 'workspace_session', 'session'] | None = None
     launch_request: dict[str, JsonValue] | None = None
     # ``session.info``'s ``client``: create and resume return the same projection.
@@ -141,6 +176,8 @@ class CanonicalSnapshotInfo(SessionInventoryFields):
     started_at: float | None = None
     last_active_at: float | None = None
     yolo: bool | None = None
+    # The owning profile's ``approvals.mode`` (manual / smart / off). Absent from an owner that predates it.
+    approval_mode: str | None = None
     api_mode: str | None = None
     tool_count: int | None = None
     credential_hint: str | None = None
@@ -165,6 +202,9 @@ class CanonicalSnapshot(Result):
     revision: int
     execution_generation: int
     pending: list[CanonicalPendingAdmission]
+    # A person's Stop holds the queued rows (``session.interrupt hold_queue``). Absent from an owner
+    # that predates the hold, whose clients must not send ``hold_queue``.
+    queue_held: bool | None = None
     prompts: list[CanonicalPendingPrompt]
     info: CanonicalSnapshotInfo
     # The open ``manage_connections`` card, so a resume restores it while the tool waits.
@@ -250,27 +290,38 @@ class CanonicalSubmitParams(CanonicalSessionParams):
     submission_id: str | None = None
     input_id: str | None = None
     queued: bool = False
+    # Stop only this admission, and only after its replacement is safely stored.
+    interrupt_admission_id: str | None = None
     attachments: list[CanonicalAttachment] | None = None
     finite: bool = False
     unattended: bool = False
+    # A Hermes turn ran this finite submitter (``agent.turn_lineage``). It only removes trust (no
+    # remote repository writes under ``single_query_mode: deny``); ``false`` is the same as omitting it.
+    hermes_launched: bool = False
     surface: str | None = None
     voice_context: str | None = None
     interrupted: bool = False
     voice_turn: bool = False
+    voice_aside: VoiceAside | None = None
     # Desktop composer presentation, committed per admission (``display_v1``): a hidden widget
     # intent persists ``display_kind=hidden`` (never a user bubble); a large paste's preview is
     # titler input only, never model input.
     display_kind: Literal['hidden'] | None = None
     title_preview: str | None = None
+    # Desktop quote-reply target (HADESK-838), committed per admission as display_v1.reply_to.
+    reply_to: dict[str, JsonValue] | None = None
     # Classic CLI per-turn inputs, committed per admission (``cli_turn_v1``): who wrote the turn
     # (memory attribution only), the model-facing text when it differs from the persisted ``text``
     # (voice prefix, model-switch / skills-reload notes) and a one-turn ``/model --once`` override.
     turn_author: CanonicalTurnAuthor | None = None
     api_text: str | None = None
+    goal_resume: str | None = None
     model_override: CanonicalModelOverride | None = None
     # The submitter answers the clarify tool's whole batch in one ``clarify`` server request (main's
     # batch panel); without it the turn's viewers get one ``clarify.request`` card per question.
     clarify_batch: bool = False
+    # Interactive CLI with explicitly selected computer_use only; never a grant of input permission.
+    observe_computer: bool = False
 
 
 class CanonicalVoiceStopped(Result):
@@ -296,17 +347,30 @@ class CanonicalReplaceQueuedParams(CanonicalSessionParams):
     admission_id: str
     submission_id: str
     text: str
+    surface: Literal['desktop', 'tui', 'cli'] | None = None
     attachments: list[CanonicalAttachment] | None = None
     display_kind: Literal['hidden'] | None = None
     title_preview: str | None = None
+    # The edited prompt keeps (or sets) its quote target (HADESK-838).
+    reply_to: dict[str, JsonValue] | None = None
 
 
 class CanonicalControlParams(CanonicalSessionParams):
     execution_generation: int
 
 
+class CanonicalInterruptParams(CanonicalControlParams):
+    # A person's Stop pauses the running goal. True also parks queued input until ``prompt.resume_queue``
+    # or their next ``prompt.submit``; false leaves it flowing. Non-Stop interrupts (send-now) omit it.
+    hold_queue: bool | None = None
+
+
 class CanonicalCorrectionParams(CanonicalControlParams):
     text: str
+    voice_aside: VoiceAside | None = None
+    # ``session.steer`` only (a redirect refuses them): staged media, the ``prompt.submit`` shape. The
+    # owner captures the bytes and the running turn reads them as path notes (text may then be empty).
+    attachments: list[CanonicalAttachment] | None = None
 
 
 class CanonicalCorrectionAck(Result):
@@ -364,7 +428,7 @@ for _name, _params, _result in (
     ('session.create', CanonicalCreateParams, CanonicalSnapshot),
     ('session.resume', CanonicalResumeParams, CanonicalSnapshot),
     ('session.list', CanonicalListParams, CanonicalListResult),
-    ('session.interrupt', CanonicalControlParams, CanonicalSessionHandle),
+    ('session.interrupt', CanonicalInterruptParams, CanonicalInterruptResult),
     ('session.steer', CanonicalCorrectionParams, CanonicalCorrectionResult),
     ('session.redirect', CanonicalCorrectionParams, CanonicalCorrectionResult),
     ('session.events.since', CanonicalEventsParams, CanonicalEventsResult),
@@ -382,8 +446,33 @@ canonical_method('prompt.steer_queued', params=CanonicalSteerQueuedParams, resul
                      "goes back to its queue place. "
                      "Refusals: admission_started, session_idle, steer_unavailable (no agent to take "
                      "it: the admission stays queued), unsupported_control, not_found.")
+canonical_method('prompt.resume_queue', params=CanonicalSessionParams, result=CanonicalSessionHandle,
+                 doc="Release the queued input a Stop held (session.interrupt hold_queue) and let the "
+                     "FIFO run. A no-op when nothing is held.")
 canonical_method('prompt.replace_queued', params=CanonicalReplaceQueuedParams, result=AdmissionStatus,
                  doc="Cancel a still-queued admission and admit the edited prompt as a new admission "
                      "at the back of the FIFO, in one write bound to the replaced admission. "
                      "Refusals: admission_started, admission_conflict (the submission_id replaced "
                      "another admission), queue_full, unsupported_control, not_found.")
+
+
+class SessionWorktree(Result):
+    """One checkout a lane of the conversation worked in (``agent/session_worktrees.py``)."""
+
+    path: str
+    #: The branch checked out there now; None when HEAD is detached.
+    branch: str | None = None
+    #: The main checkout ``path`` is a linked worktree of (``path`` itself for a main checkout).
+    repo: str
+    #: The delegated child that worked there; None for the conversation itself.
+    subagent_id: str | None = None
+    goal: str | None = None
+
+
+class SessionWorktreesResult(Result):
+    worktrees: list[SessionWorktree] = Field(default_factory=list)
+
+
+canonical_method("session.worktrees", params=CanonicalSessionParams, result=SessionWorktreesResult,
+                 doc="The git checkouts this conversation and its subagents ran commands or edited files in, one row per "
+                     "(folder, lane); folders that no longer exist are omitted.")

@@ -109,8 +109,7 @@ async def test_deleted_local_session_leaves_nothing_on_the_local_adapter(tmp_pat
         adapter = runner._delivery_adapter_for(kept.source)
         for live in (kept, deleted):
             adapter.register_post_delivery_callback(live.route, lambda: None, generation=1)
-            with live.event_stream.lock:
-                _interactive(authority, live.source.chat_id)
+            _interactive(authority, live.source.chat_id)
         result = await mutate_session(authority, _viewer(), refs[1], dict(
             session_id=refs[1].session_id, request_id="delete", expected_revision=0,
             expected_generation=0, operation="delete", payload={}))

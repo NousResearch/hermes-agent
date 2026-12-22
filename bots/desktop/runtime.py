@@ -15,6 +15,7 @@ Chromium spawns merge in so the agent acts on this profile's screen and nowhere 
 from __future__ import annotations
 
 import contextlib
+import importlib
 import logging
 import math
 import os
@@ -31,6 +32,18 @@ from typing import Callable, Dict, Optional
 from agent.deadline import poll_until
 from hermes_constants import get_hermes_home
 from bots.desktop import placement
+
+
+def _noop_reap_in_background(_proc: subprocess.Popen) -> None:
+    """Pre-update fallback: detached child stays unreaped until this process exits/restarts."""
+
+
+# v0.23.6 processes cache hermes_cli._subprocess_compat at boot before reap_in_background existed.
+reap_in_background = getattr(
+    importlib.import_module("hermes_cli._subprocess_compat"),
+    "reap_in_background",
+    _noop_reap_in_background,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -341,6 +354,7 @@ def desktop_env(base_env: Optional[dict[str, str]] = None) -> dict[str, str]:
     if published:
         touch_activity()  # a browser / cua-driver spawn is the agent using its screen
         env.update(published)
+        env["XDG_SESSION_TYPE"] = "x11"  # the published screen, not the gateway’s login session
         env.pop("WAYLAND_DISPLAY", None)  # X11 desktop; a leaked Wayland socket flips GTK/Chromium backends
     elif sandbox_host._read_marker():
         for key in ("DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS", "WAYLAND_DISPLAY"):
@@ -600,9 +614,11 @@ def is_running() -> bool:
 
 
 def open_rfb_stream() -> subprocess.Popen:
-    """Popen whose stdin/stdout carry RFB bytes for a sandbox-hosted screen (``in_sandbox()`` only)."""
+    """Popen whose stdin/stdout carry RFB bytes for a sandbox-hosted screen (``in_sandbox()`` only). Reaches
+    the sandbox the way status and the thumbnail do (:func:`_owned_sandbox_env`), so a viewer served by a
+    process that did not start the screen (a restarted gateway) re-attaches instead of going black."""
     from bots.desktop import sandbox_host
-    env = _sandbox_env(create=False)
+    env = _owned_sandbox_env()
     if env is None:
         raise RuntimeError("the sandbox hosting this screen is not running")
     return sandbox_host.open_rfb_stream(env, _profile_name())
@@ -838,6 +854,9 @@ def _spawn_and_wait(sd: Path, wait_seconds: float) -> DesktopStatus:
             if env_file.exists() and (sd / "rfb.sock").exists():
                 logger.info("Bot Desktop for profile %s up on :%s", _profile_name(), num)
                 touch_activity()
+                # The screen outlives this call but often not its starter (a gateway): once the launcher
+                # ends, a stop from any other process would keep finding it as a zombie of this one.
+                reap_in_background(proc)
                 return status()
             time.sleep(0.1)
         # Giving up must take the launch down: left alone, the launcher publishes DISPLAY and rfb.sock a moment

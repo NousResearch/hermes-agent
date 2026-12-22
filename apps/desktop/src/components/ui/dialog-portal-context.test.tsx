@@ -1,10 +1,12 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { afterEach, beforeAll, describe, expect, it } from 'vitest'
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from './context-menu'
 import { Dialog, DialogContent, DialogTitle } from './dialog'
 import { type BrowserPortalLayer, getBrowserPortalContainer, usePopoverPortalContainer } from './dialog-portal-context'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from './dropdown-menu'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from './select'
+import { Sheet, SheetContent, SheetDescription, SheetTitle } from './sheet'
 import { RootTooltipProvider, Tooltip, TooltipContent, TooltipTrigger } from './tooltip'
 
 beforeAll(() => {
@@ -137,4 +139,52 @@ describe('browser portal hosts', () => {
       window.document.querySelector('[data-slot="tooltip-content"]')?.closest('[data-browser-portal-host="tooltip"]')
     ).not.toBeNull()
   })
+
+  it.each([
+    { extraProps: {}, label: 'right (animated)', side: 'right' as const },
+    { extraProps: {}, label: 'left (static)', side: 'left' as const },
+    { extraProps: {}, label: 'bottom (static)', side: 'bottom' as const },
+    {
+      extraProps: { 'data-sidebar': 'sidebar', 'data-slot': 'sidebar' },
+      label: 'mobile sidebar (static)',
+      side: 'right' as const
+    }
+  ])(
+    'portals SheetContent ($label) poppers inside a layout-contained sheet without closing it on menu pick',
+    async ({ extraProps, side }) => {
+      window.document.documentElement.dataset.hermesDesktopHost = 'browser'
+      const onOpenChange = vi.fn()
+      const onSelect = vi.fn()
+
+      render(
+        <Sheet onOpenChange={onOpenChange} open>
+          <SheetContent side={side} {...extraProps}>
+            <SheetTitle>Sheet poppers</SheetTitle>
+            <SheetDescription>Nested dropdown containment</SheetDescription>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <button type="button">Open sheet menu</button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent>
+                <DropdownMenuItem onSelect={onSelect}>Sheet menu action</DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </SheetContent>
+        </Sheet>
+      )
+
+      const sheet = screen.getByRole('dialog', { name: 'Sheet poppers' })
+      expect(sheet.classList.contains('[contain:layout]')).toBe(true)
+
+      fireEvent.pointerDown(screen.getByRole('button', { name: 'Open sheet menu' }), { button: 0, ctrlKey: false })
+      const menuItem = await screen.findByRole('menuitem', { name: 'Sheet menu action' })
+      expect(sheet.contains(menuItem)).toBe(true)
+      expect(menuItem.closest('[data-browser-portal-host]')).toBeNull()
+
+      fireEvent.click(menuItem)
+      expect(onSelect).toHaveBeenCalledTimes(1)
+      expect(onOpenChange).not.toHaveBeenCalledWith(false)
+      expect(screen.getByRole('dialog', { name: 'Sheet poppers' })).toBe(sheet)
+    }
+  )
 })

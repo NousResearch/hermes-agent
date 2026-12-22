@@ -1,16 +1,16 @@
-import { JsonRpcGatewayError } from '@hermes/shared'
-import type { GatewayEventName } from '@hermes/shared'
+import { type GatewayEventName, JsonRpcGatewayError } from '@hermes/shared'
 import { act, cleanup, render, waitFor } from '@testing-library/react'
 import type { MutableRefObject } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { USER_STOP } from '@/api/pending-stops'
 import { getLatestSessionMessages, getSession } from '@/hermes'
 import { en } from '@/i18n/en'
 import { textPart } from '@/lib/chat-messages'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { $compactingSessions, setSessionCompacting } from '@/store/compaction'
 import { $composerAttachments, $composerDraft, type ComposerAttachment, setComposerDraft } from '@/store/composer'
-import { $queuedPromptsBySession, getQueuedPrompts } from '@/store/composer-queue'
+import { $queuedPromptsBySession, getQueuedPrompts, reconcileOwnerQueueHold } from '@/store/composer-queue'
 import { $confirmRequest, settleConfirm } from '@/store/confirm'
 import { requestGatewayForAgent } from '@/store/gateway'
 import { $goalsBySession, setSessionGoal } from '@/store/goals'
@@ -72,10 +72,10 @@ describe('durable submit acknowledgement', () => {
     const os = await import('node:os')
     const path = await import('node:path')
     vi.doMock('electron', () => ({ app: {}, ipcMain: {} }))
-    // Exercise the native module at runtime without importing its separate,
-    // non-strict Electron project into the renderer's TypeScript project.
+    // Exercise the native module at runtime without pulling it into the renderer tsconfig.
     const nativeJournalModule = '../../../../../electron/prepared-submissions'
     const { preparedJournal } = await import(nativeJournalModule)
+    vi.doUnmock('electron')
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'desktop-retire-'))
     const journal = preparedJournal(home, 'http://native-fixture')
     const previous = window.hermesDesktop
@@ -112,7 +112,7 @@ describe('durable submit acknowledgement', () => {
     const entries = new Map<string, string>()
     const previous = window.hermesDesktop
     // The private-file journal accepts the preparation write, then the disk fills before retirement.
-    window.hermesDesktop = { ...previous, preparedSubmissions: {
+    window.hermesDesktop = { ...previous, notify: vi.fn(async () => true), preparedSubmissions: {
       read: async () => JSON.stringify(Object.fromEntries([...entries].map(([key, entry]) => [key, JSON.parse(entry)]))),
       update: async (key, entry) => {
         if (entry === null) {throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' })}
@@ -392,7 +392,7 @@ describe('Stop and shared-owner execution', () => {
     send('message.start')
     expect(handle!.state().busy).toBe(true)
     await handle!.cancelRun()
-    expect(requestGateway).toHaveBeenCalledWith('session.interrupt', { session_id: RUNTIME_SESSION_ID })
+    expect(requestGateway).toHaveBeenCalledWith('session.interrupt', { session_id: RUNTIME_SESSION_ID, [USER_STOP]: true })
     send('message.start')
     send('message.delta', 1, 4, { text: 'stopped tail' })
     expect(handle!.state()).toMatchObject({ interrupted: true, busy: false })
@@ -523,11 +523,11 @@ describe('usePromptActions /stop', () => {
     await actRender(
       <Harness onReady={h => (handle = h)} refreshSessions={async () => undefined} requestGateway={requestGateway} />
     )
-
+    reconcileOwnerQueueHold('rt-target-session', false)
     await handle!.submitText('/stop', { sessionId: 'rt-target-session' })
 
     expect(calls).toEqual([
-      { method: 'session.interrupt', params: { session_id: 'rt-target-session' } },
+      { method: 'session.interrupt', params: { session_id: 'rt-target-session', hold_queue: false } },
       { method: 'process.stop', params: { session_id: 'rt-target-session' } }
     ])
     expect(requestGateway).not.toHaveBeenCalledWith('slash.exec', expect.anything())
@@ -2977,7 +2977,7 @@ describe('usePromptActions redirectPrompt', () => {
       text: 'nudge the run'
     })
     expect(requestGateway).not.toHaveBeenCalledWith('prompt.submit', expect.anything())
-    expect((capturedStates.at(-1)?.messages as unknown[]).at(-1)).toMatchObject({
+    expect((capturedStates.at(-1)?.messages as unknown[] | undefined)?.at(-1)).toMatchObject({
       role: 'user',
       parts: [{ type: 'text', text: 'nudge the run' }]
     })
@@ -3116,7 +3116,7 @@ describe('usePromptActions redirectPrompt', () => {
       text: 'build-window nudge'
     })
     expect(requestGateway).not.toHaveBeenCalledWith('prompt.submit', expect.anything())
-    expect((capturedStates.at(-1)?.messages as unknown[]).at(-1)).toMatchObject({
+    expect((capturedStates.at(-1)?.messages as unknown[] | undefined)?.at(-1)).toMatchObject({
       role: 'user',
       parts: [{ type: 'text', text: 'build-window nudge' }]
     })
@@ -3427,7 +3427,7 @@ describe('usePromptActions file attachment sync', () => {
     // allowed workspace").
     $connection.set({ mode: 'remote' } as never)
     Object.defineProperty(window, 'hermesDesktop', {
-      configurable: true,
+      configurable: true, writable: true,
       value: { readFileDataUrl: vi.fn(async () => 'data:text/plain;base64,aGVsbG8=') }
     })
 
@@ -3475,7 +3475,7 @@ describe('usePromptActions file attachment sync', () => {
     $currentCwd.set('/root')
     const readFileDataUrl = vi.fn(async () => 'data:text/plain;base64,aGVsbG8=')
     Object.defineProperty(window, 'hermesDesktop', {
-      configurable: true,
+      configurable: true, writable: true,
       value: { readFileDataUrl }
     })
 
@@ -3536,7 +3536,7 @@ describe('usePromptActions file attachment sync', () => {
     const thumbnailUrl = 'data:image/jpeg;base64,dGh1bWJuYWls'
 
     Object.defineProperty(window, 'hermesDesktop', {
-      configurable: true,
+      configurable: true, writable: true,
       value: { readFileDataUrl: vi.fn(async () => 'data:image/jpeg;base64,aGVsbG8=') }
     })
 
@@ -3605,7 +3605,7 @@ describe('usePromptActions file attachment sync', () => {
     })
 
     Object.defineProperty(window, 'hermesDesktop', {
-      configurable: true,
+      configurable: true, writable: true,
       value: { readFileDataUrl: vi.fn(async () => 'data:image/jpeg;base64,aGVsbG8=') }
     })
 
@@ -3697,7 +3697,7 @@ describe('usePromptActions file attachment sync', () => {
     const original = fileAttachment()
 
     Object.defineProperty(window, 'hermesDesktop', {
-      configurable: true,
+      configurable: true, writable: true,
       value: { readFileDataUrl: vi.fn(async () => 'data:text/plain;base64,aGVsbG8=') }
     })
 
@@ -3732,7 +3732,7 @@ describe('usePromptActions file attachment sync', () => {
     $terminalBackend.set('docker')
     const readFileDataUrl = vi.fn(async () => 'data:text/plain;base64,aGVsbG8=')
     Object.defineProperty(window, 'hermesDesktop', {
-      configurable: true,
+      configurable: true, writable: true,
       value: { readFileDataUrl }
     })
 
@@ -3787,7 +3787,7 @@ describe('usePromptActions file attachment sync', () => {
     $connection.set({ mode: 'remote' } as never)
     const readFileDataUrl = vi.fn(async () => 'data:application/pdf;base64,JVBERi0=')
     Object.defineProperty(window, 'hermesDesktop', {
-      configurable: true,
+      configurable: true, writable: true,
       value: { readFileDataUrl }
     })
 
@@ -3826,7 +3826,7 @@ describe('usePromptActions file attachment sync', () => {
     $currentCwd.set('C:\\Users\\alice\\project')
     const readFileDataUrl = vi.fn(async () => 'data:text/plain;base64,c2hvdWxkLW5vdC1iZS1yZWFk')
     Object.defineProperty(window, 'hermesDesktop', {
-      configurable: true,
+      configurable: true, writable: true,
       value: { readFileDataUrl }
     })
 
@@ -3891,7 +3891,7 @@ describe('usePromptActions eager-upload races', () => {
     // and reuse its gateway-side ref.
     $connection.set({ mode: 'remote' } as never)
     Object.defineProperty(window, 'hermesDesktop', {
-      configurable: true,
+      configurable: true, writable: true,
       value: { readFileDataUrl: vi.fn(async () => 'data:application/pdf;base64,JVBERi0=') }
     })
 
@@ -4437,7 +4437,7 @@ describe('usePromptActions new-chat first-send delivery (#63078)', () => {
 
     $connection.set({ mode: 'remote' } as never)
     Object.defineProperty(window, 'hermesDesktop', {
-      configurable: true,
+      configurable: true, writable: true,
       value: { readFileDataUrl: vi.fn(async () => 'data:text/plain;base64,aGVsbG8=') }
     })
 
@@ -4524,7 +4524,7 @@ describe('usePromptActions new-chat first-send delivery (#63078)', () => {
 
     $connection.set({ mode: 'remote' } as never)
     Object.defineProperty(window, 'hermesDesktop', {
-      configurable: true,
+      configurable: true, writable: true,
       value: { readFileDataUrl: vi.fn(async () => 'data:application/pdf;base64,JVBERi0=') }
     })
 
@@ -5089,7 +5089,7 @@ describe('usePromptActions cancelRun', () => {
     await handle!.cancelRun()
 
     expect($compactingSessions.get()[RUNTIME_SESSION_ID]).toBeUndefined()
-    expect(requestGateway).toHaveBeenCalledWith('session.interrupt', { session_id: RUNTIME_SESSION_ID })
+    expect(requestGateway).toHaveBeenCalledWith('session.interrupt', { session_id: RUNTIME_SESSION_ID, [USER_STOP]: true })
   })
 })
 
@@ -5108,7 +5108,7 @@ describe('usePromptActions eager attachment upload (drop-time)', () => {
     // waiting for submit.
     $connection.set({ mode: 'remote' } as never)
     const readFileDataUrl = vi.fn(async () => 'data:application/pdf;base64,JVBERi0=')
-    Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: { readFileDataUrl } })
+    Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: { readFileDataUrl }, writable: true })
 
     const calls: string[] = []
 
@@ -5146,7 +5146,7 @@ describe('usePromptActions eager attachment upload (drop-time)', () => {
   it('flags the chip uploadState=error when the eager upload fails, keeping the path so submit can retry', async () => {
     $connection.set({ mode: 'remote' } as never)
     Object.defineProperty(window, 'hermesDesktop', {
-      configurable: true,
+      configurable: true, writable: true,
       value: { readFileDataUrl: vi.fn(async () => 'data:application/pdf;base64,JVBERi0=') }
     })
 
@@ -5571,7 +5571,7 @@ describe('usePromptActions live-owner refusal (#106217)', () => {
 
     expect(await handle!.submitText('continue here')).toBe(false)
 
-    const bubble = (latest?.messages as { error?: string; errorSurface?: Record<string, unknown> }[]).at(-1)
+    const bubble = (latest?.messages as { error?: string; errorSurface?: Record<string, unknown> }[] | undefined)?.at(-1)
 
     expect(bubble?.error).toBeTruthy()
     expect(bubble?.errorSurface).toEqual({ layer: 'gateway', code: 'SESSION_NOT_OWNED', retryable: false })
@@ -5631,11 +5631,7 @@ describe('usePromptActions send from a window behind the stored transcript', () 
   })
 
   it('refuses a slash command sent alongside an attachment instead of silently degrading to a chat message (#81798)', async () => {
-    // The attachment's refText gets prepended ahead of the typed text by
-    // buildContextText, so the merged wire text no longer starts with "/".
-    // Before the fix, submitText's attachment-count gate silently fell through
-    // to a normal prompt.submit — /goal (and every other slash command) with an
-    // attachment vanished into a regular chat message with no feedback.
+    // A status query cannot deliver a file; never turn it into a plain chat message.
     const requestGateway = vi.fn(async (method: string) => {
       if (method === 'slash.exec') {
         throw new Error('slash.exec must never be called when an attachment is present')
@@ -5653,7 +5649,7 @@ describe('usePromptActions send from a window behind the stored transcript', () 
       <Harness onReady={h => (handle = h)} refreshSessions={async () => undefined} requestGateway={requestGateway} />
     )
 
-    const ok = await handle!.submitText('/goal align with the handoff doc', {
+    const ok = await handle!.submitText('/status', {
       attachments: [
         {
           id: 'file:handoff.md',

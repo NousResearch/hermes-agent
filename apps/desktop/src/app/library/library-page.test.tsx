@@ -69,12 +69,45 @@ const mount = (path = '/') =>
     </MemoryRouter>
   )
 
-it('counts each kind in the panel and pages the images 24 at a time', async () => {
+it.each(['file://nas/share/', String.raw`\\nas\share` + '\\'])(
+  'reads only the selected share image in preview and full size: %s',
+  async root => {
+    listAllProfileSessions.mockResolvedValue({
+      sessions: [{ id: 'art', profile: 'design', connection_id: 'local', last_active: 10, message_count: 2 }]
+    })
+    getSessionMessages.mockResolvedValue({
+      session_id: 'art',
+      messages: ['chart.png', 'neighbor.png'].map((name, timestamp) => ({
+        role: 'assistant',
+        timestamp: 1000 + timestamp,
+        content: `MEDIA:${root}${name}`
+      }))
+    })
+    const src = 'data:image/png;base64,AA=='
+    const readFileDataUrl = vi.fn(async () => src)
+    vi.stubGlobal('hermesDesktop', { readFileDataUrl })
+    mount('/?tab=image')
+    const chart = await screen.findByRole('button', { name: /chart\.png/ })
+    expect(screen.getByRole('button', { name: /neighbor\.png/ })).toBeTruthy()
+    expect(readFileDataUrl).not.toHaveBeenCalled()
+    fireEvent.click(chart)
+    await waitFor(() => expect(readFileDataUrl).toHaveBeenCalledTimes(1), { timeout: 1000 })
+    fireEvent.click(await screen.findByRole('button', { name: 'Open full size' }))
+    const dialog = await screen.findByRole('dialog', { name: 'chart.png' })
+    expect((await within(dialog).findByAltText('chart.png')).getAttribute('src')).toBe(src)
+    expect(readFileDataUrl.mock.calls).toEqual([
+      [String.raw`\\nas\share\chart.png`, undefined],
+      [String.raw`\\nas\share\chart.png`, undefined]
+    ])
+  }
+)
+
+it('counts each kind in the horizontal tab bar and pages the images 24 at a time', async () => {
   mount('/?tab=image')
 
-  const nav = await screen.findByRole('complementary', { name: 'Library' })
-  await waitFor(() => expect(within(nav).getByRole('button', { name: /Images\s*30/ })).toBeTruthy())
-  expect(within(nav).getByRole('button', { name: /All\s*32/ })).toBeTruthy()
+  const tabs = await screen.findByRole('tablist', { name: 'Library' })
+  await waitFor(() => expect(within(tabs).getByRole('tab', { name: /Images,\s*30/ })).toBeTruthy())
+  expect(within(tabs).getByRole('tab', { name: /All,\s*32/ })).toBeTruthy()
   expect(screen.getByText('1–24 of 30 images')).toBeTruthy()
 
   fireEvent.click(screen.getByRole('button', { name: 'Page 2' }))
@@ -181,4 +214,50 @@ it('previews markdown files inline in Library with Rendered/Source toggle and Es
 
   fireEvent.keyDown(preview.closest('[data-slot="library-markdown-preview"]')!, { key: 'Escape' })
   await waitFor(() => expect(window.document.querySelector('[data-slot="library-markdown-preview"]')).toBeNull())
+})
+
+it('gives the Links table one set of column tracks, its Added date inside the chat cell (HADESK-274)', async () => {
+  mount('/?tab=link')
+
+  const table = await screen.findByRole('table')
+  const headers = [...table.querySelectorAll('thead th')]
+  const row = table.querySelector('tbody tr')
+  expect(row).toBeTruthy()
+
+  // Header and body cells name the same tracks, so the columns cannot drift apart.
+  const cells = [...row!.querySelectorAll('td')]
+  expect(headers.map(th => th.className)).toEqual([
+    'library-col-tag',
+    'library-col-name',
+    'library-col-location',
+    'library-col-chat'
+  ])
+  expect(cells.map(td => td.className)).toEqual(headers.map(th => th.className))
+
+  // "Added" is the second line of the chat cell, under the column's own header.
+  expect(headers[3].textContent).toBe('Chat')
+  expect(cells[3].querySelector('.library-chat-title')?.textContent).toBeTruthy()
+  expect(cells[3].querySelector('.library-chat-date')?.textContent).toBeTruthy()
+})
+
+it('keeps the item details copy path control on the path row, not in the left padding (HADESK-274)', async () => {
+  mount('/?tab=file')
+
+  fireEvent.click(await screen.findByRole('button', { name: 'brief.md' }))
+
+  const preview = await screen.findByRole('heading', { name: 'brief.md' })
+  const meta = preview.closest<HTMLElement>('.library-preview')!.querySelector<HTMLElement>('.library-preview-meta')!
+  const pathRow = meta.querySelector<HTMLElement>('.library-preview-path')!
+  const actions = meta.querySelector<HTMLElement>('.library-preview-actions')!
+
+  // The path and the copy control sit in the one meta row — the value's own row —
+  // so the button stays beside the value it copies instead of wrapping away from it.
+  expect(meta.contains(pathRow)).toBe(true)
+  expect(meta.contains(actions)).toBe(true)
+  expect(pathRow.contains(actions)).toBe(false)
+
+  const copy = within(actions).getByRole('button', { name: 'Copy path' })
+  expect(within(pathRow).getByText(/brief\.md/)).toBeTruthy()
+  expect(meta.querySelectorAll('.library-preview-actions')).toHaveLength(1)
+  expect(copy.closest('.library-preview-meta')).toBe(meta)
 })

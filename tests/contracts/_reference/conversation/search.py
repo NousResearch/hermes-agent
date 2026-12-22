@@ -24,6 +24,7 @@ from persistence.conversation.search import (
     SearchHit,
     SearchIndexRebuildStatus,
     SearchSort,
+    SenderScope,
 )
 
 from ..backend import InMemoryBackend, register_repository
@@ -363,6 +364,8 @@ class _Session:
     model: Optional[str]
     started_at: Optional[float]
     delegate_child: bool = False
+    #: Stored ``(user_id, chat_id, chat_type)``, what a ``SenderScope`` judges.
+    origin: tuple = (None, None, None)
 
 
 @dataclass
@@ -453,7 +456,8 @@ class InMemorySessionSearch:
         for sid, row in store.get("sessions", {}).items():
             started = row["started_at"]
             sessions[sid] = _Session(sid, row["source"], row["model"], started.timestamp() if started is not None else None,
-                                     "_delegate_from" in (row.get("model_config") or {}))
+                                     "_delegate_from" in (row.get("model_config") or {}),
+                                     (row.get("user_id"), row.get("chat_id"), row.get("chat_type")))
         out: dict[str, list[_Row]] = {}
         for sid, transcript in transcripts_of(self._backend, scope).items():
             if sid not in sessions:
@@ -548,7 +552,7 @@ class InMemorySessionSearch:
                         limit: int = 20, offset: int = 0, sort: SearchSort = SearchSort.RELEVANCE, include_inactive: bool = False,
                         fields: Optional[Collection[str]] = None, after_ts: Optional[int] = None,
                         before_ts: Optional[int] = None, session_ids: Optional[Sequence[str]] = None,
-                        compacted_in_session: Optional[str] = None) -> tuple[SearchHit, ...]:
+                        compacted_in_session: Optional[str] = None, sender_scope: Optional[SenderScope] = None) -> tuple[SearchHit, ...]:
         scope = self._backend.scope
         projection = _search_fields(fields)
         if not query or not query.strip():
@@ -561,7 +565,7 @@ class InMemorySessionSearch:
         pool = [row for rows in transcripts.values() for row in rows if _eligible(
             row, include_inactive=include_inactive or left_live is not None, source_filter=source_filter,
             exclude_sources=exclude_sources, role_filter=role_filter, after_ts=after_ts, before_ts=before_ts,
-            session_ids=session_ids) and (left_live is None or row.id in left_live)]
+            session_ids=session_ids, sender_scope=sender_scope) and (left_live is None or row.id in left_live)]
         tool_route = bool(role_filter) and "tool" in (role_filter or ())
         if tool_route:
             found = _tool_route(pool, text, sort, limit, offset)
@@ -586,7 +590,7 @@ class InMemorySessionSearch:
 
 def _eligible(row: _Row, *, include_inactive: bool, source_filter: Optional[Sequence[str]], exclude_sources: Optional[Sequence[str]],
               role_filter: Optional[Sequence[str]], after_ts: Optional[int], before_ts: Optional[int],
-              session_ids: Optional[Sequence[str]] = None) -> bool:
+              session_ids: Optional[Sequence[str]] = None, sender_scope: Optional[SenderScope] = None) -> bool:
     """The filters every route shares (``_search_filter_clauses``); SQL NULL comparisons exclude a session without a source or start."""
     session = row.session
     checks = (
@@ -598,6 +602,7 @@ def _eligible(row: _Row, *, include_inactive: bool, source_filter: Optional[Sequ
         after_ts is None or (session.started_at is not None and session.started_at >= int(after_ts)),
         before_ts is None or (session.started_at is not None and session.started_at < int(before_ts)),
         session_ids is None or session.session_id in session_ids,
+        sender_scope is None or sender_scope.admits(session.source, *session.origin),
     )
     return all(checks)
 

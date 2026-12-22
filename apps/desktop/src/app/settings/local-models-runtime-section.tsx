@@ -9,7 +9,8 @@ import type { LocalModelsStatus, LocalRuntimeJob } from '@/types/hermes'
 
 import { LocalModelDownloadActions, LocalModelDownloadProgress } from './local-model-download-progress'
 import { type LocalModelsActionScope, setServerRunning, useLocalModelsActionScope } from './local-models-actions'
-import { ListRow, Pill, SettingsSection } from './primitives'
+import { LocalModelsSectionFrame } from './local-models-section'
+import { ListRow, Pill } from './primitives'
 
 export interface LocalModelsRuntimeSectionProps {
   status: LocalModelsStatus
@@ -24,29 +25,62 @@ function updateDescription(copy: LocalModelsActionScope['copy'], status: LocalMo
     : copy.updateDetail(status.configured_tag, status.tag)
 }
 
-export function LocalModelsRuntimeSection({ status, jobs, lastError }: LocalModelsRuntimeSectionProps): ReactElement {
-  const scope: LocalModelsActionScope = useLocalModelsActionScope()
-  const { client, copy, owner } = scope
-  const installStarting: boolean = useIsMutating({ mutationKey: localModelsKey(owner, 'install') }) > 0
+interface ServerRowProps {
+  scope: LocalModelsActionScope
+  status: LocalModelsStatus
+}
+
+function ServerRow({ scope, status }: ServerRowProps): ReactElement {
+  const { copy } = scope
   const [serverBusy, setServerBusy] = useState<boolean>(false)
-  const rJob: LocalRuntimeJob | null = runningRuntimeInstall(jobs)
+  const Icon = status.server_running ? StopFilled : Zap
 
-  // Up to date = the authority (status) says the configured tag is what's
-  // serving. Shown whenever true — not only right after an update.
-  const updateApplied = status.runtime_installed && !status.update_available && status.tag === status.configured_tag
-
-  async function handleServer(action: 'start' | 'stop'): Promise<void> {
+  async function handleServer(): Promise<void> {
     setServerBusy(true)
 
     try {
-      await setServerRunning(scope, action)
+      await setServerRunning(scope, status.server_running ? 'stop' : 'start')
     } finally {
       setServerBusy(false)
     }
   }
 
   return (
-    <SettingsSection
+    <ListRow
+      action={
+        <Button
+          className={cn(serverBusy && '[&_svg]:animate-spin')}
+          disabled={serverBusy}
+          onClick={() => void handleServer()}
+          size="sm"
+          variant="outline"
+        >
+          {serverBusy ? <Loader2 /> : <Icon />}
+          {status.server_running ? copy.stopServer : copy.startServer}
+        </Button>
+      }
+      description={
+        status.server_running
+          ? copy.runtimeRunningDetail
+          : copy.runtimeInstalledDetail(status.tag, status.runtime_backend ?? 'cpu')
+      }
+      title={status.runtime_installed ? copy.runtimeInstalled : copy.serverRunning}
+    />
+  )
+}
+
+export function LocalModelsRuntimeSection({ status, jobs, lastError }: LocalModelsRuntimeSectionProps): ReactElement {
+  const scope: LocalModelsActionScope = useLocalModelsActionScope()
+  const { client, copy, owner } = scope
+  const installStarting: boolean = useIsMutating({ mutationKey: localModelsKey(owner, 'install') }) > 0
+  const rJob: LocalRuntimeJob | null = runningRuntimeInstall(jobs)
+
+  // Up to date = the authority (status) says the configured tag is what's
+  // serving. Shown whenever true — not only right after an update.
+  const updateApplied = status.runtime_installed && !status.update_available && status.tag === status.configured_tag
+
+  return (
+    <LocalModelsSectionFrame
       aside={
         status.runtime_installed ? (
           <Pill tone="primary">
@@ -58,41 +92,10 @@ export function LocalModelsRuntimeSection({ status, jobs, lastError }: LocalMode
       meta={status.tag}
       title={copy.runtimeTitle}
     >
-      {status.runtime_installed ? (
-        <ListRow
-          action={
-            status.server_running ? (
-              <Button
-                className={cn(serverBusy && '[&_svg]:animate-spin')}
-                disabled={serverBusy}
-                onClick={() => void handleServer('stop')}
-                size="sm"
-                variant="outline"
-              >
-                {serverBusy ? <Loader2 /> : <StopFilled />}
-                {copy.stopServer}
-              </Button>
-            ) : (
-              <Button
-                className={cn(serverBusy && '[&_svg]:animate-spin')}
-                disabled={serverBusy}
-                onClick={() => void handleServer('start')}
-                size="sm"
-                variant="outline"
-              >
-                {serverBusy ? <Loader2 /> : <Zap />}
-                {copy.startServer}
-              </Button>
-            )
-          }
-          description={
-            status.server_running
-              ? copy.runtimeRunningDetail
-              : copy.runtimeInstalledDetail(status.tag, status.runtime_backend ?? 'cpu')
-          }
-          title={copy.runtimeInstalled}
-        />
-      ) : rJob ? (
+      {/* The shared server can be running on another profile's engine. */}
+      {(status.runtime_installed || status.server_running) && <ServerRow scope={scope} status={status} />}
+
+      {!status.runtime_installed && rJob && (
         <ListRow
           action={<LocalModelDownloadActions job={rJob} owner={owner} />}
           below={<LocalModelDownloadProgress job={rJob} />}
@@ -108,7 +111,9 @@ export function LocalModelsRuntimeSection({ status, jobs, lastError }: LocalMode
             </span>
           }
         />
-      ) : (
+      )}
+
+      {!status.runtime_installed && !rJob && (
         <ListRow
           action={
             <Button disabled={installStarting} onClick={() => void startLocalRuntimeInstall(owner, client)} size="sm">
@@ -157,14 +162,16 @@ export function LocalModelsRuntimeSection({ status, jobs, lastError }: LocalMode
           description={copy.upToDateDetail(status.tag, status.runtime_backend ?? 'cpu')}
           title={
             <span className="inline-flex items-center gap-2">
-              <CheckCircle2 className="size-4 text-emerald-600 dark:text-emerald-400" />
+              <CheckCircle2 className="size-4 text-ds-success" />
               {copy.upToDateTitle}
             </span>
           }
         />
       )}
 
-      {lastError?.kind === 'runtime-install' && <p className="text-[0.75rem] text-destructive">{lastError.error}</p>}
-    </SettingsSection>
+      {lastError?.kind === 'runtime-install' && (
+        <p className="global-settings-card-body text-[0.75rem] text-destructive">{lastError.error}</p>
+      )}
+    </LocalModelsSectionFrame>
   )
 }

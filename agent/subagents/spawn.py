@@ -36,7 +36,7 @@ from agent.subagents.config import (
     _resolve_child_runtime,
     _subagent_auto_approve, _subagent_auto_deny,
 )
-from agent.subagents.batch import _Batch, _announce_batch, _capture_origin, _run_batch
+from agent.subagents.batch import _Batch, _announce_batch, _capture_origin, _run_batch, _settle_refused_transcripts
 from agent.subagents.progress import (
     SUBAGENT_FAILURE_STATUSES, _build_child_progress_callback,
     _build_child_system_prompt, _clean_error_text, _emit_parent_console, _quiet, _resolve_workspace_hint,
@@ -51,9 +51,10 @@ from agent.subagents.registry import (
 from tools.delegate_tool_tasks import (
     _MAX_TASK_IMAGES, _coerce_task_images, _coerce_task_schemas, _normalize_task_images, _normalize_task_list,
 )
+from agent.subagents.resumable import refused_start
 from agent.subagents.tuning import pin_child_service_tier
 from agent.subagents.toolsets import (
-    DELEGATE_BLOCKED_TOOLS, _expand_parent_toolsets, _resolve_child_toolsets, _strip_blocked_tools,
+    DELEGATE_BLOCKED_TOOLS, _expand_parent_toolsets, _resolve_child_toolsets, _strip_blocked_tools, child_role,
 )
 from agent.subagents.results import (
     _apply_summary_budget, _build_child_preserving_parent_tools, _run_child_lifecycle, _summarize_tool_arguments,
@@ -105,9 +106,6 @@ def _normalize_role(r: Optional[str]) -> str:
         logger.warning("Unknown delegate_task role=%r, coercing to 'leaf'", r)
         return "leaf"
     return r_norm
-
-DEFAULT_MAX_ITERATIONS = 250
-
 
 def _open_child_session_db(parent_agent) -> Any:
     """DEDICATED store handle for the child, or None: the parent's handle can be closed by its own lifecycle while
@@ -233,6 +231,8 @@ def _build_child_agent(
     override_reasoning_effort: Any = None,
     profile_home: Optional[Path] = None,
     override_service_tier: Optional[str] = None,  # a route's checked speed tier (agent/subagents/tuning.py)
+    route_instructions: Optional[str] = None,  # a route's standing instructions (system prompt addendum)
+    route_toolsets: Optional[list[str]] = None,  # a route's toolset cap, used when no explicit toolsets are given
     # action='continue' rebuilds a finished child under its own id and session (agent/subagents/continuation.py).
     subagent_id: Optional[str] = None,
     session_id: Optional[str] = None,
@@ -250,7 +250,12 @@ def _build_child_agent(
     # depth budget remains below max_spawn_depth. The `role` arg is ignored.
     child_depth = getattr(parent_agent, "_delegate_depth", 0) + 1
     max_spawn = _get_max_spawn_depth()
-    effective_role = "orchestrator" if _get_orchestrator_enabled() and child_depth < max_spawn else "leaf"
+    # A route's toolset cap is the whole tool list its author wrote: it promotes to orchestrator only when it names
+    # the delegation toolset itself. A continued child's saved toolsets (the only other explicit list) carry
+    # delegation exactly when it was an orchestrator, so the same rule keeps a capped leaf a leaf on continue.
+    # route_cap_error judges a cap with the same rule (agent/subagents/toolsets.py::child_role).
+    effective_role = child_role(toolsets or route_toolsets, orchestrator_enabled=_get_orchestrator_enabled(),
+                                child_depth=child_depth, max_spawn=max_spawn)
 
     # One subagent_id shared by the progress callback, spawn_requested event and
     # the live registry; parent_id is set when THIS parent is itself a subagent.
@@ -261,11 +266,16 @@ def _build_child_agent(
     # global. Only fallback policy follows the owner of a per-call route such
     # as auxiliary.review.
     delegation_cfg = delegate_tool_config._load_config()
-    child_toolsets, child_disabled_toolsets = _resolve_child_toolsets(parent_agent, toolsets, effective_role)
+    # A route's cap applies to a fresh spawn; a continued child keeps its own resolved toolsets. An empty cap was
+    # already refused per task in resolve_task_routes (route_cap_error).
+    child_toolsets, child_disabled_toolsets = _resolve_child_toolsets(
+        parent_agent, toolsets or route_toolsets, effective_role)
     child_prompt = _build_child_system_prompt(
         workspace_path=_resolve_workspace_hint(parent_agent), role=effective_role,
         max_spawn_depth=max_spawn, child_depth=child_depth,
     )
+    if route_instructions:
+        child_prompt += f"\n\nSTANDING INSTRUCTIONS FOR THIS SUBAGENT:\n{route_instructions}"
     parent_api_key = getattr(parent_agent, "api_key", None)
     if (not parent_api_key) and hasattr(parent_agent, "_client_kwargs"):
         parent_api_key = parent_agent._client_kwargs.get("api_key")
@@ -348,6 +358,8 @@ def _build_child_agent(
             effective_requested_provider=rt.get("requested_provider"),
         )
     child._print_fn = getattr(parent_agent, "_print_fn", None)
+    # An inherited launch key stays the child's credential too (#142362); a different key never matches it.
+    child._launch_api_key = getattr(parent_agent, "_launch_api_key", None)
     _apply_child_cache_ttl(child)
     if child_session_db is not None:
         child._owns_session_db = True  # released by the child's close(), never by the parent
@@ -442,11 +454,15 @@ def _run_single_child(
         heartbeat.start()
         _safe_progress(child_progress_cb, "subagent.start", preview=goal)
         run.seed_workspace()
-        if isinstance(cancelled := getattr(child, "_delegate_auto_cancelled", None), str):  # the parent's stop won
+        if (refused := refused_start(child)) is not None:  # the parent's stop won, or it could not be checked
+            status, cancelled = refused
             run.worktree_info = None  # still the parent's to keep or release; finalizing it here could prune it
-            # Never ran: not a terminal outcome. A cancel reports nothing; a failed start stays owed (next attempt or
-            # its give-up is the one report). ``unstarted_auto`` keeps the completion silent, ledger included.
-            entry = {**_fabricated_entry(task_index, "interrupted", cancelled, child), "unstarted_auto": True}
+            # An automatic run that never ran is not a terminal outcome: a cancel reports nothing; a failed start
+            # stays owed (next attempt or its give-up is the one report). ``unstarted_auto`` keeps that completion
+            # silent, ledger included. The parent's own continue was promised one result: interrupted or error.
+            entry = _fabricated_entry(task_index, status, cancelled, child)
+            if getattr(child, "_delegate_run_origin", None) == "auto":
+                entry["unstarted_auto"] = True
             return run.settle(run.finish_failed(entry, run.close_steering(), preview=cancelled, summary=cancelled))
         result, failure_entry, _child_close_deferred = run.await_child()
         if failure_entry is not None:
@@ -497,7 +513,16 @@ def _route_overrides(route: Any) -> dict[str, Any]:
     return {
         **_credential_overrides(route.creds, route.routing_cfg),
         "override_reasoning_effort": route.reasoning_effort, "profile_home": route.profile_home,
+        "route_instructions": getattr(route, "instructions", None), "route_toolsets": getattr(route, "toolsets", None),
     }
+
+
+def _discard_built_children(children: list[tuple], parent_agent) -> None:
+    """A child built before a failed sibling is never handed to a runner: detach it and release
+    whatever it reserved (timers, transcripts, model clients) instead of leaking it."""
+    for _, _, built in children:
+        _detach_child(parent_agent, built)
+        _close_child(built, "Failed to close child after a failed sibling")
 
 
 def _build_children(
@@ -518,47 +543,52 @@ def _build_children(
             continue  # refused by its backend: no child; its result entry is the refusal
         _task_schema = task_schemas[i] if i < len(task_schemas) else None
         _child_context = t.get("context")
-        if _task_schema is not None:
-            _child_context = append_output_contract(_child_context, _task_schema)
         try:
+            if _task_schema is not None:
+                _child_context = append_output_contract(_child_context, _task_schema)
             child = _build_child_preserving_parent_tools(
                 task_index=i, goal=t["goal"], context=_child_context, max_iterations=max_iterations,
                 task_count=len(task_list), parent_agent=parent_agent, role=_normalize_role(t.get("role") or top_role),
                 **_route_overrides(route),
-                # A spawn always inherits the parent's toolsets; a continued child keeps its own.
+                # A spawn inherits the parent's toolsets (narrowed by a route cap); a continued child keeps its own.
                 **{"toolsets": None, "model": route.creds["model"], **(rebuild[i] if rebuild else {})},
             )
+            # Registered before any post-build setup: a failure below (a route report, a progress
+            # tee, a resumed child's route write) must release child ``i`` too, not only 0..i-1.
+            children.append((i, t, child))
+            pin_child_service_tier(child, route.creds)
+            if isinstance(getattr(child, "_delegate_resume", None), dict):
+                child._delegate_resume["route"] = route
+            if _task_schema is not None:
+                with _quiet("Could not attach output schema to child %d", i):
+                    child._delegate_output_schema = _task_schema
+            # Validated per-task images; absent on image-less tasks, which keep the text-only goal turn.
+            _t_images = task_images[i] if task_images and i < len(task_images) else None
+            if _t_images:
+                with _quiet("Could not attach images to child %d", i):
+                    child._delegate_images = _t_images
+            # Tee progress events into the live transcript (wrapper keeps the
+            # _flush contract and swallows writer failures).
+            _writer = live_writers[i] if i < len(live_writers) else None
+            if _writer is not None:
+                child.tool_progress_callback = wrap_progress_callback(getattr(child, "tool_progress_callback", None), _writer)
+                child._live_transcript_path = str(_writer.path)
+            if route.report() is not None:
+                child._delegate_route = route.report()
+            if live_deleg_id:
+                child._delegation_id = live_deleg_id
+                _ident_ref = getattr(child, "_progress_identity_ref", None)
+                if isinstance(_ident_ref, dict):
+                    _ident_ref["delegation_id"] = live_deleg_id
         except ValueError as exc:
             # An owner refusal can land mid-batch: the siblings built so far hold reservations.
-            for _, _, built in children:
-                _detach_child(parent_agent, built)
-                _close_child(built, "Failed to close child after a refused sibling")
+            _discard_built_children(children, parent_agent)
             return [], str(exc)
-        pin_child_service_tier(child, route.creds)
-        if isinstance(getattr(child, "_delegate_resume", None), dict):
-            child._delegate_resume["route"] = route
-        if _task_schema is not None:
-            with _quiet("Could not attach output schema to child %d", i):
-                child._delegate_output_schema = _task_schema
-        # Validated per-task images; absent on image-less tasks, which keep the text-only goal turn.
-        _t_images = task_images[i] if task_images and i < len(task_images) else None
-        if _t_images:
-            with _quiet("Could not attach images to child %d", i):
-                child._delegate_images = _t_images
-        # Tee progress events into the live transcript (wrapper keeps the
-        # _flush contract and swallows writer failures).
-        _writer = live_writers[i] if i < len(live_writers) else None
-        if _writer is not None:
-            child.tool_progress_callback = wrap_progress_callback(getattr(child, "tool_progress_callback", None), _writer)
-            child._live_transcript_path = str(_writer.path)
-        if route.report() is not None:
-            child._delegate_route = route.report()
-        if live_deleg_id:
-            child._delegation_id = live_deleg_id
-            _ident_ref = getattr(child, "_progress_identity_ref", None)
-            if isinstance(_ident_ref, dict):
-                _ident_ref["delegation_id"] = live_deleg_id
-        children.append((i, t, child))
+        except Exception:
+            # Any other mid-batch failure (a full disk reserving a transcript, a failed child build)
+            # leaves the same reservations behind; nothing runs, so release every sibling first.
+            _discard_built_children(children, parent_agent)
+            raise
     return children, None
 
 
@@ -576,17 +606,6 @@ def _routes_for(task_list: list[dict[str, Any]], cfg: dict[str, Any], credential
     return [route] * len(task_list), None
 
 
-def _settle_refused_transcripts(refused: list[dict[str, Any]], live_deleg_id: Optional[str], live_writers: list,
-                                live_home: Any) -> None:
-    from agent.subagents.live_log import update_manifest_statuses
-    for entry in refused:
-        _writer = live_writers[entry["task_index"]] if entry["task_index"] < len(live_writers) else None
-        if _writer is not None:
-            with _quiet("Live transcript finalize failed", exc_info=True):
-                _writer.finalize(entry)
-    update_manifest_statuses(live_deleg_id, refused, home=live_home, completed=False)
-
-
 def _oneshot_spawn_budget(parent_agent: Any, requested: int) -> Optional[str]:
     """Charge *requested* children against the finite one-shot session's total (delegation.oneshot_max_children);
     the error text tells the model to do the work inline. Interactive and gateway sessions are never charged."""
@@ -598,6 +617,12 @@ def _oneshot_spawn_budget(parent_agent: Any, requested: int) -> Optional[str]:
         return None
     spent = getattr(parent_agent, "_oneshot_children_spawned", 0)
     if spent + requested > cap:
+        if spent < cap:
+            return (
+                f"This batch exceeds the one-shot delegation budget ({requested} runnable, "
+                f"{cap - spent} remaining; delegation.oneshot_max_children). No subagents started. "
+                "Use a smaller batch and do the remaining work yourself."
+            )
         return (
             f"Delegation budget for this one-shot run is exhausted ({spent}/{cap} subagents used; "
             f"delegation.oneshot_max_children). Do the remaining work yourself in this session — reviewing "
@@ -655,7 +680,7 @@ def delegate_task(
         )
 
     cfg = delegate_tool_config._load_config()
-    default_max_iter = cfg.get("max_iterations", DEFAULT_MAX_ITERATIONS)
+    default_max_iter = delegate_tool_config._get_max_iterations()
     # Caller-supplied max_iterations is ignored: the config value is authoritative
     # so budgets stay predictable (kwarg kept for internal callers/tests).
     if max_iterations is not None and max_iterations != default_max_iter:

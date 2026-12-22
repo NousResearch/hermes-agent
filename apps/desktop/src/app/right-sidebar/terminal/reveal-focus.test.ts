@@ -342,28 +342,31 @@ describe('terminal reveal keyboard focus', () => {
   })
 })
 
-it.each([false, true])('hides the closed terminal rail only in the redesign (%s), preserving shells on reopen', redesigned => {
-  installRaf()
-  setInterfaceMode('advanced')
-  $shellChoice.set(redesigned)
-  seedLayout()
-  const terminal = { id: 'retained-shell', kind: 'user' as const, title: 'Shell', cwd: '/tmp', auto: true }
-  $terminals.set([terminal])
-  $activeTerminalId.set(terminal.id)
+it.each([false, true])(
+  'hides the closed terminal rail only in the redesign (%s), preserving shells on reopen',
+  redesigned => {
+    installRaf()
+    setInterfaceMode('advanced')
+    $shellChoice.set(redesigned)
+    seedLayout()
+    const terminal = { id: 'retained-shell', kind: 'user' as const, title: 'Shell', cwd: '/tmp', auto: true }
+    $terminals.set([terminal])
+    $activeTerminalId.set(terminal.id)
 
-  try {
-    showTerminalPane()
-    paletteRun()
-    expect(isPaneVisible('terminal')).toBe(false)
-    expect($hiddenTreePanes.get().has('terminal')).toBe(redesigned)
-    paletteRun()
-    expect(isPaneVisible('terminal')).toBe(true)
-    expect($hiddenTreePanes.get().has('terminal')).toBe(false)
-    expect($terminals.get()).toEqual([terminal])
-    expect($activeTerminalId.get()).toBe(terminal.id)
-  } finally {
-    $terminals.set([])
-    $activeTerminalId.set(null)
-    $shellChoice.set(null)
+    try {
+      showTerminalPane()
+      paletteRun()
+      expect(isPaneVisible('terminal')).toBe(false)
+      expect($hiddenTreePanes.get().has('terminal')).toBe(redesigned)
+      paletteRun()
+      expect(isPaneVisible('terminal')).toBe(true)
+      expect($hiddenTreePanes.get().has('terminal')).toBe(false)
+      expect($terminals.get()).toEqual([terminal])
+      expect($activeTerminalId.get()).toBe(terminal.id)
+    } finally {
+      $terminals.set([])
+      $activeTerminalId.set(null)
+      $shellChoice.set(null)
+    }
   }
-})
+)

@@ -48,7 +48,9 @@ describe('the first run of a routine still being set up', () => {
 
     expect(weekly).toEqual({ at: new Date(at(20, 9)), style: 'date' })
     expect(firstRunText(weekly, 'en-US', NOW)).toBe('Fri, Nov 20, 9:00 AM')
-    expect(nextFirstRun(pick({ frequency: 'weekly', weekday: '4', time: '08:00' }), NOW)?.at).toEqual(new Date(at(26, 8)))
+    expect(nextFirstRun(pick({ frequency: 'weekly', weekday: '4', time: '08:00' }), NOW)?.at).toEqual(
+      new Date(at(26, 8))
+    )
     expect(nextFirstRun(pick({ frequency: 'monthly', monthday: '19', time: '11:00' }), NOW)).toEqual({
       at: new Date(at(19, 11)),
       style: 'date'
@@ -59,7 +61,9 @@ describe('the first run of a routine still being set up', () => {
   it('skips months without the day, as the scheduler does', () => {
     const january = new Date(2027, 0, 31, 12).getTime()
 
-    expect(nextFirstRun(pick({ frequency: 'monthly', monthday: '31' }), january)?.at).toEqual(new Date(2027, 2, 31, 9, 0))
+    expect(nextFirstRun(pick({ frequency: 'monthly', monthday: '31' }), january)?.at).toEqual(
+      new Date(2027, 2, 31, 9, 0)
+    )
   })
 
   it('names the one run of a one-off routine, with the year once it is not this year', () => {

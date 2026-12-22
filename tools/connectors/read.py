@@ -14,7 +14,8 @@ from typing import Any, Iterable, Mapping, NoReturn, Optional
 from agent.memory_provider import spawn_context_thread
 from tools.connectors.gateway.bridge import NOT_SET_UP, SIGN_IN_EXPIRED, _leg_failure
 from tools.connectors.gateway.client import ConnectorClient
-from tools.connectors.gateway.config import connector_allowed, connectors_available, load_config
+from tools.connectors.gateway.config import connector_allowed, connectors_available, guest_identity_pending, load_config
+from tools.connectors.gateway.downloads import _replace as replace_file_markers
 from tools.connectors.gateway.errors import ToolGatewayError
 from tools.connectors.gateway.merge import PlannedCall
 from tools.connectors.gateway.names import format_connector_name, vendor_slug_candidates
@@ -96,6 +97,9 @@ def _read_hosted(connector: str, tool: str, arguments: dict[str, Any], expired: 
     if not connector_allowed(connector):
         raise ConnectorReadError("CONNECTOR_OFF_FOR_AGENT", f"{connector} is turned off for this agent.")
     try:
+        if guest_identity_pending():
+            raise ConnectorReadError("SETUP_REQUIRED", "Run `hermes connectors list` to set up guest access "
+                                                       "or `hermes auth upgrade` to sign in.", sign_in=True)
         portal = PortalConnectorClient()
         portal.require_authentication()
         if not connectors_available():
@@ -119,10 +123,12 @@ def _read_hosted(connector: str, tool: str, arguments: dict[str, Any], expired: 
         raise ConnectorReadError(error["code"], error["message"], details=error.get("details"))
     # Kept beside the data: whoever hands it to a model must honour data_use and untrusted.
     facts = {key: result[key] for key in ("account", "data_use", "untrusted") if result.get(key)}
+    data = result.get("data")
     if result.get("files"):
         # The download links work without a sign-in, so they stay out of a script's output and logs.
         facts["files"] = [{"name": f.name, "mimetype": f.mimetype, "size": f.size} for f in result["files"]]
-    return {"connector": connector, "tool": slug, "data": result.get("data"), **facts}
+        data = replace_file_markers(data, facts["files"])
+    return {"connector": connector, "tool": slug, "data": data, **facts}
 
 
 def _read_mcp(name: str, tool: str, arguments: dict[str, Any], expired: threading.Event) -> dict[str, Any]:
@@ -142,7 +148,7 @@ def _read_mcp(name: str, tool: str, arguments: dict[str, Any], expired: threadin
         raise ConnectorReadError("NOT_READ_ONLY", f"{tool} was not run: MCP server {name} is configured as untrusted, "
                                                   "so its read-only labels do not count.")
     costs = policy.config_cost_policy(name, config)
-    if costs is not None and tool in costs.costs:
+    if costs is not None and tool in costs.costs and costs.costs[tool].high > 0:
         raise ConnectorReadError("PAID_TOOL", f"{tool} was not run: it has a cost that needs approval.")
     config = {**config, "sampling": {"enabled": False}, "elicitation": {"enabled": False}}
 
@@ -167,7 +173,10 @@ def _read_mcp(name: str, tool: str, arguments: dict[str, Any], expired: threadin
                 # The SDK can fold a tools/call HTTP 401 into an opaque protocol error.
                 token = errors._TOOL_CALL_STATUSES.set(statuses)
                 try:
-                    return await session.call_tool(tool, arguments=arguments)
+                    async with handlers._tool_call_scope(server, False, ()), handlers._track_inflight_rpc(
+                        server, name, f"tools/call {tool}"
+                    ):
+                        return await session.call_tool(tool, arguments=arguments)
                 finally:
                     errors._TOOL_CALL_STATUSES.reset(token)
         finally:
@@ -182,8 +191,6 @@ def _read_mcp(name: str, tool: str, arguments: dict[str, Any], expired: threadin
             result = runtime._run_on_mcp_loop(call, timeout=READ_TIMEOUT_SECONDS)
     except ConnectorReadError:
         raise
-    except TimeoutError as exc:
-        raise ConnectorReadError("TIMEOUT", f"MCP server {name} did not answer in time.") from exc
     except Exception as exc:  # health: allow BLE001 -- any transport or protocol failure ends the read
         if handlers._claim_tool_call_401(statuses) or any(
             errors._is_auth_error(node) or isinstance(node, errors.McpCredentialsRejectedError)
@@ -191,6 +198,8 @@ def _read_mcp(name: str, tool: str, arguments: dict[str, Any], expired: threadin
         ):
             raise ConnectorReadError("SIGN_IN_REQUIRED", f"MCP server {name} refused the sign-in. Run `hermes mcp "
                                                          f"login {name}` or update its credentials.", sign_in=True) from exc
+        if isinstance(exc, TimeoutError):
+            raise ConnectorReadError("TIMEOUT", f"MCP server {name} did not answer in time.") from exc
         raise ConnectorReadError("MCP_ERROR", errors._sanitize_error(f"{type(exc).__name__}: {exc}")) from exc
     finally:
         runtime._stop_mcp_loop_if_idle()

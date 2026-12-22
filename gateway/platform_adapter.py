@@ -160,6 +160,11 @@ class Receipt:
     Hermes retries a failed send, or repeats it as plain text. It does neither when the receipt says
     that part of the message is or may be visible (`delivered_ids`, `uncertain`). Delivery recovery
     can still repeat a lost reply later, marked as a possible duplicate.
+
+    A failed send or edit that put only the start of the text on screen should name that part in
+    `delivered_text`. A streamed reply then continues right after it. Without `delivered_text`, Hermes
+    cannot tell where to continue: it treats a new message as shown in full and leaves the rest to
+    delivery recovery, and after an edit it sends everything the last successful update did not show.
     """
 
     success: bool
@@ -176,6 +181,8 @@ class Receipt:
     """Whether nothing left this machine, so sending again is safe."""
     link_fallback: bool = False
     """Whether a file went out as a link instead of an upload."""
+    delivered_text: str | None = None
+    """The start of the text that is certainly visible after a failure, exactly as Hermes passed it."""
 
 
 @dataclass(frozen=True, slots=True)

@@ -2,7 +2,6 @@
 
 import functools
 import hashlib
-import inspect
 import itertools
 import re
 import types
@@ -25,6 +24,7 @@ from gateway.platforms.base import (
 from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome
 from gateway.platforms.helpers import authorization_ready
 from gateway.session_context import get_session_env
+from hermes_sdk.tools import declaration
 
 if TYPE_CHECKING:
     from aiohttp import web
@@ -51,19 +51,24 @@ def send_result(receipt: Receipt) -> SendResult:
     """``receipt`` for core's delivery paths. A failure that is or may be visible carries the markers each of
     them checks before it sends again: ``partial_overflow`` (the retry loop, the delivery router and cron's
     standalone lane), ``delivery_uncertain`` (the stream consumer) and ``ambiguous`` (prompts, media and an
-    edit that may have replaced the whole message)."""
+    edit that may have replaced the whole message). ``delivered_prefix`` is the text the chat shows for
+    certain, so the stream consumer sends only what follows it."""
     ids = [str(item) for item in receipt.delivered_ids]
     # Core edits ``message_id`` as the newest part of a split message and keeps the others beside it.
     message_id = receipt.message_id or (ids[-1] if ids else None)
     success = receipt.success or not receipt.final
-    visible = bool(ids) or receipt.uncertain
+    prefix = receipt.delivered_text or ""
+    visible = bool(ids or prefix) or receipt.uncertain
     raw: dict[str, object] = {}
     if ids:
         raw["delivered_message_ids"] = ids
-    if receipt.uncertain or not receipt.final or (not success and visible):
-        raw["delivery_uncertain"] = True
     if not success and visible:
         raw["partial_overflow"] = True
+        if prefix:
+            raw["delivered_prefix"] = prefix
+            raw["delivery_uncertain"] = receipt.uncertain  # the plugin's verdict, whatever its error text says
+    if receipt.uncertain or not receipt.final or (not success and visible and not prefix):
+        raw["delivery_uncertain"] = True
     if receipt.uncertain:
         raw["ambiguous"] = True
     return SendResult(
@@ -136,7 +141,7 @@ class PluginAdapter(BasePlatformAdapter):
 
         # A hosted transport reaches these through weak references; they live until the next connect.
         self._callbacks = (dispatch, report_failure, report_status, authorized)
-        accepted = inspect.signature(self.transport.connect).parameters
+        accepted = declaration(self.transport.connect).parameters
         optional = {fn.__name__: fn for fn in (report_status, authorized) if fn.__name__ in accepted}
         connected = False
         try:

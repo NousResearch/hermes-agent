@@ -157,7 +157,7 @@ class SendPolicy:
     while_disabled: bool = False
     """Also while the user has the platform turned off. Needs `all_sends` and `Platform.configured`."""
     max_length: int = 0
-    """Longest message in characters. Hermes splits longer text. `0` uses `PlatformTraits`."""
+    """Longest text `standalone_send` takes. Hermes splits longer text. `0` uses `PlatformTraits`."""
 
     def __post_init__(self) -> None:
         if self.max_length < 0:

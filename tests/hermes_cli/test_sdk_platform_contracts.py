@@ -4,6 +4,7 @@ gateway's registry, config loader and delivery paths. Every test runs in both pl
 import asyncio
 import json
 import os
+import queue
 import subprocess
 import sys
 from pathlib import Path
@@ -12,21 +13,26 @@ from types import SimpleNamespace
 import pytest
 
 import hermes_yaml as yaml
-from cron import scheduler_delivery
+from cron import scheduler_delivery, scheduler_delivery_standalone
 from gateway.config import Platform, PlatformConfig, load_gateway_config
 from gateway.delivery import DeliveryRouter, DeliveryTarget, PartialDeliveryError
-from gateway.outbound.send import _send_to_platform
+from gateway.outbound.send import _send_to_platform, send_message_tool
 from gateway.outbound.targets import entry_parsed_target
 from gateway.platform_registry import platform_registry
 from gateway.platforms._shared import NONE, PARTIAL, UNCERTAIN, delivery_state
 from gateway.platforms.base import BasePlatformAdapter
 from gateway.platforms.event import MessageEvent, ProcessingOutcome
-from gateway.platforms.plugin import PluginAdapter, credential_digest
+from gateway.platform_adapter import Receipt
+from gateway.platforms.plugin import PluginAdapter, credential_digest, send_result
 from gateway.run import _own_policy_open_startup_violation
+from gateway.run_turn import GatewayTurnMixin
+from gateway.run_turn_progress import GatewayTurnProgressMixin
 from gateway.stream_consumer import GatewayStreamConsumer, StreamConsumerConfig
 from hermes_cli import plugins
+from hermes_cli.gateway_setup_wizard import _platform_status
 from hermes_cli.plugin_sdk import cli
 from hermes_cli.plugins_manifest import PluginManifest
+from hermes_cli.web_routers.messaging import _platform_enablement
 from tests.hermes_cli.plugin_host_support import _home_with_plugins
 from tests.waiting import async_wait_until
 
@@ -73,6 +79,8 @@ class Beacon:
             await self.status(*json.loads(message.text))
         if message.chat_id == "authorized":
             return Receipt(True, message_id=str(await self.authorized(message.text, "group", "room")))
+        if message.chat_id == "cut" and len(message.text) > 24:
+            return Receipt(False, error="read timed out", delivered_ids=("head",), delivered_text=message.text[:12])
         if message.chat_id == "receipt":
             return Receipt(**json.loads(message.text))
         return Receipt(True, message_id="sent")
@@ -81,7 +89,11 @@ class Beacon:
         log.append(["edit", chat_id, message_id, text, final])
         if chat_id == "lost-ack":
             return Receipt(False, error="connection reset", uncertain=True)
-        return Receipt(text != "locked", error="locked")
+        if chat_id == "flaky" and sum(row[0] == "edit" for row in log) < 3:
+            return Receipt(False, error="connection reset", uncertain=True)
+        if chat_id == "cut-edit":
+            return Receipt(False, error="too long", delivered_ids=(message_id, "m2"), delivered_text=text[:20])
+        return Receipt(text != "locked" and chat_id != "refused-edit", error="locked")
 
     async def delete(self, chat_id, message_id):
         log.append(["delete", chat_id, message_id])
@@ -180,6 +192,60 @@ class Plain:
 plugin.platform(Platform(name="plain", label="Plain", available=lambda services: True, create=Plain))
 '''
 
+# Two platforms that share one seed, which reads both; no send policy on one, a files-only policy on the other.
+_PAIR = '''
+import json, os
+from hermes_sdk import Plugin, ToolCall
+from hermes_sdk.platform import ChatInfo, Platform, PlatformTraits, Receipt, SendPolicy
+
+plugin = Plugin()
+seeds, sent = [], []
+
+
+class Pair:
+    def __init__(self, services):
+        pass
+
+    async def connect(self, dispatch, *, report_failure, is_reconnect):
+        return True
+
+    async def disconnect(self):
+        pass
+
+    async def get_chat_info(self, chat_id):
+        return ChatInfo(json.dumps(sent), "group")
+
+    async def send(self, message):
+        sent.append(["live", len(message.text), None if message.payload is None else message.payload.kind])
+        return Receipt(True, message_id="live")
+
+
+def seed(services):
+    seeds.append(1)
+    return {"peers": [services.settings.platform(name).token for name in ("left", "right")]}
+
+
+async def deliver(services, message):
+    sent.append(["standalone", len(message.text), None if message.payload is None else message.payload.kind])
+    return Receipt(True, message_id=json.dumps(dict(message.metadata or {})))
+
+
+for name, policy in (("left", None), ("right", SendPolicy(media=True, max_length=100))):
+    plugin.platform(Platform(
+        name=name, label=name, available=lambda: "PAIR_OFF" not in os.environ, create=Pair, seed=seed,
+        configured=lambda services, settings: bool(settings.token), standalone_send=deliver, send_policy=policy,
+        traits=PlatformTraits(max_message_length=400)))
+
+
+@plugin.tool()
+def pair_settings(ctx: ToolCall, name: str) -> str:
+    """Read a platform."""
+    seeds.clear()
+    found = ctx.services.settings.platform(name)
+    return json.dumps([found.enabled, list(found.extra["peers"]), len(seeds)])
+'''
+
+_PAIR_OWN = {"left": {"token": "l"}, "right": {"token": "r"}}
 _OWN = {"beacon": {"enabled": True, "token": "s3cret", "tags": ["a", "b"]}}
 
 
@@ -190,8 +256,8 @@ def load(tmp_path, monkeypatch, request):
     monkeypatch.setenv("BEACON_HOME", "h1")
     monkeypatch.setenv("BEACON_HOME_THREAD_ID", "t1")
 
-    def start(platforms: dict | None = None) -> plugins.PluginManager:
-        home = _home_with_plugins(tmp_path, monkeypatch, {"beacon": _BEACON, "plain": _PLAIN},
+    def start(platforms: dict | None = None, **sources: str) -> plugins.PluginManager:
+        home = _home_with_plugins(tmp_path, monkeypatch, {"beacon": _BEACON, "plain": _PLAIN, **sources},
                                   isolation=request.param)
         path = home / "config.yaml"
         path.write_text(yaml.safe_dump({
@@ -366,7 +432,8 @@ def test_inbound_fields_metadata_and_optional_methods_round_trip(load, monkeypat
     assert adapter.SUPPORTS_MESSAGE_EDITING is False and adapter.MAX_MESSAGE_LENGTH == 900
     assert adapter.typed_command_prefix == "!"
     entry = platform_registry.get("beacon")
-    assert (entry.max_message_length, entry.display_tier, entry.listen_port) == (50, "low", ("port", 8123))
+    assert (entry.max_message_length, entry.standalone_max_message_length) == (900, 50)
+    assert (entry.display_tier, entry.listen_port) == ("low", ("port", 8123))
 
 
 @pytest.mark.parametrize("receipt, attempts, state", [
@@ -641,3 +708,298 @@ def test_standalone_success_names_the_newest_delivered_message(load):
 
     assert send("m-id") == {"success": True, "message_id": "m-id"}
     assert send("m1 m2") == {"success": True, "message_id": "m2", "delivered_message_ids": ["m1", "m2"]}
+
+
+def test_a_disabled_platform_is_checked_and_sent_with_its_environment_values(load):
+    # ``configured`` raises without the seeded room, so an unseeded block reads as "not configured".
+    load({"beacon": {**_OWN["beacon"], "enabled": False, "room": "stale", "home_channel": {"platform": "beacon", "chat_id": "old"}}})
+    entry = platform_registry.get("beacon")
+    assert _platform_status({"_registry_entry": entry}) == "configured"
+    enabled, configured, home = _platform_enablement("beacon", {"required_env": []}, {}, False)
+    assert (enabled, configured, home["chat_id"], home["thread_id"]) == (False, True, "h1", "t1")
+    for target, chat in (("beacon", "h1:t1"), ("beacon:#dev", "dev:7")):
+        result = json.loads(send_message_tool({"target": target, "message": "hi"}))
+        assert result["success"] and result["message_id"].endswith(f":s3cret:{chat}:text")
+    saved = _config()
+    assert not saved.enabled and saved.extra["room"] == "stale"  # asking turned nothing on
+
+
+def test_an_unconfigured_platform_reads_as_such_everywhere(load):
+    load({"beacon": {"enabled": False}})
+    assert _platform_status({"_registry_entry": platform_registry.get("beacon")}) == "not configured"
+    assert _platform_enablement("beacon", {"required_env": []}, {}, False)[:2] == (False, False)
+    assert "is not configured" in json.loads(send_message_tool({"target": "beacon", "message": "hi"}))["error"]
+
+
+def test_platforms_that_read_each_other_resolve_once(load):
+    load(_PAIR_OWN, pair=_PAIR)
+    # Each read runs the asked platform's seed, and inside it the sibling's, but never the first one again.
+    assert json.loads(_tool("pair_settings", {"name": "left"})) == [True, ["l", "r"], 2]
+    assert json.loads(_tool("pair_settings", {"name": "right"})) == [True, ["l", "r"], 2]
+
+
+@pytest.mark.parametrize("saved, off, enabled", [({}, False, True), ({}, True, False), ({"enabled": True}, True, True),
+                                                 ({"enabled": False}, False, False)])
+def test_settings_report_enabled_as_the_gateway_does(load, monkeypatch, saved, off, enabled):
+    if off:
+        monkeypatch.setenv("PAIR_OFF", "1")
+    load({"left": {"token": "l", **saved}}, pair=_PAIR)
+    own_enabled, peers, _seeds = json.loads(_tool("pair_settings", {"name": "left"}))
+    assert (own_enabled, peers[0]) == (enabled, "l")
+    config = load_gateway_config().platforms.get(Platform("left"))
+    assert bool(config and config.enabled) is enabled
+
+
+def test_an_installable_or_failing_requirement_decides_enabled(load, monkeypatch):
+    load({"left": {"token": "l"}}, pair=_PAIR)
+    entry = platform_registry.get("left")
+
+    def broken() -> bool:
+        raise OSError("no library")
+
+    monkeypatch.setattr(entry, "check_fn", broken)
+    assert json.loads(_tool("pair_settings", {"name": "left"}))[0] is False
+    monkeypatch.setattr(entry, "ensure_deps_fn", lambda: True)
+    assert json.loads(_tool("pair_settings", {"name": "left"}))[0] is True
+
+
+def _sent(adapter: PluginAdapter) -> list:
+    return json.loads(asyncio.run(adapter.get_chat_info("log"))["name"])
+
+
+def test_standalone_send_without_a_policy_takes_files_and_cron_facts(load, tmp_path):
+    load(_PAIR_OWN, pair=_PAIR)
+    photo = tmp_path / "a.png"
+    photo.write_bytes(b"x")
+    media = [(str(photo), False)]
+    platform = Platform("left")
+    config = load_gateway_config().platforms[platform]
+    only_file = asyncio.run(_send_to_platform(platform, config, "c", "", media_files=media))
+    assert only_file["success"] and only_file["media_delivered"] and "warnings" not in only_file
+    both = asyncio.run(_send_to_platform(platform, config, "c", "text", media_files=media))
+    assert both["success"] and "warnings" not in both
+    assert _sent(platform_registry.create_adapter("left", config)) == [
+        ["standalone", 0, "image"], ["standalone", 4, None], ["standalone", 0, "image"]]
+    for name in ("left", "right"):
+        target = SimpleNamespace(
+            job={"id": "j1"}, platform=Platform(name), platform_name=name, chat_id="c", thread_id=None, pconfig=config,
+            where=name, notify_delivery=True, force_document=False, standalone_in_flight=False)
+        for files in ([], media):
+            result, error = scheduler_delivery_standalone._standalone_send(target, "brief", files)
+            assert error is None and json.loads(result["message_id"]) == {"notify": True, "job_id": "j1"}
+
+
+def test_text_is_split_for_the_transport_that_sends_it(load, monkeypatch, tmp_path):
+    load(_PAIR_OWN, pair=_PAIR)
+    platform = Platform("right")
+    config = load_gateway_config().platforms[platform]
+    adapter = platform_registry.create_adapter("right", config)
+    photo = tmp_path / "a.png"
+    photo.write_bytes(b"x")
+
+    def send(text: str, media: list | None = None) -> list:
+        before = len(_sent(adapter))
+        assert asyncio.run(_send_to_platform(platform, config, "c", text, media_files=media))["success"]
+        return _sent(adapter)[before:]
+
+    alone = send("x" * 300)
+    assert {row[0] for row in alone} == {"standalone"} and len(alone) > 2 and max(row[1] for row in alone) <= 100
+
+    runner = SimpleNamespace(adapters={platform: adapter}, _gateway_loop=None)
+    monkeypatch.setattr("gateway.run._gateway_runner_ref", lambda: runner)
+    assert send("x" * 300) == [["live", 300, None]]
+    long = send("x" * 1000)
+    assert {row[0] for row in long} == {"live"} and len(long) == 3 and max(row[1] for row in long) <= 400
+    # The policy sends files past the live adapter, at the standalone limit.
+    files = send("x" * 300, [(str(photo), False)])
+    assert {row[0] for row in files} == {"standalone"} and max(row[1] for row in files) <= 100
+
+    # Without a policy a connected adapter still comes first, files included.
+    left = Platform("left")
+    runner.adapters[left] = platform_registry.create_adapter("left", config)
+    before = len(_sent(adapter))
+    assert asyncio.run(_send_to_platform(left, config, "c", "", media_files=[(str(photo), False)]))["success"]
+    assert _sent(adapter)[before:] == [["live", 0, "image"]]
+
+
+def _stream(adapter: PluginAdapter, monkeypatch, chat: str, deltas: list[str], *, cursor: str = "",
+            offline_after: int | None = None) -> tuple[list, GatewayStreamConsumer]:
+    """Stream *deltas*, each only after the transport answered for the previous one, then the whole as the final.
+    From answer *offline_after* on, no new message is accepted."""
+    monkeypatch.setattr(adapter, "SUPPORTS_MESSAGE_EDITING", True)
+    answers, send = [], adapter.send
+
+    def watched(call):
+        async def answered(*args, **kwargs):
+            offline = call == send and offline_after is not None and len(answers) >= offline_after
+            answers.append(send_result(Receipt(False, never_sent=True, error="offline")) if offline
+                           else await call(*args, **kwargs))
+            return answers[-1]
+
+        return answered
+
+    for name in ("send", "edit_message"):
+        monkeypatch.setattr(adapter, name, watched(getattr(adapter, name)))
+
+    async def exercise() -> tuple[list, GatewayStreamConsumer]:
+        _serve(monkeypatch)
+        assert await adapter.connect()
+        start = len(await _log(adapter))
+        consumer = GatewayStreamConsumer(adapter, chat, StreamConsumerConfig(buffer_threshold=1, edit_interval=0.01, cursor=cursor))
+        task = asyncio.create_task(consumer.run())
+        for index, delta in enumerate(deltas):
+            consumer.on_delta(delta)
+            if cursor or index + 1 < len(deltas):  # with a cursor, the final edit only takes it off
+                await async_wait_until(lambda seen=index: len(answers) > seen, what="the transport's answer")
+        consumer.finish("".join(deltas))
+        await asyncio.wait_for(task, 10)
+        rows = (await _log(adapter))[start:]
+        await adapter.disconnect()
+        return rows, consumer
+
+    return asyncio.run(exercise())
+
+
+def test_an_uncertain_preview_edit_keeps_its_text_for_the_final_send(load, monkeypatch):
+    load()
+    rows, consumer = _stream(_adapter(), monkeypatch, "lost-ack", ["Hello alpha ", "LOST_MIDDLE ", "omega"])
+    assert [row[0] for row in rows if isinstance(row[1], dict)] == ["Hello alpha ", "LOST_MIDDLE omega"]
+    assert consumer.final_content_delivered and consumer.delivery_uncertain
+
+
+@pytest.mark.parametrize("deltas", [["The parcel left the depot at noon."], ["The parcel left the depot ", "at noon."]])
+def test_a_partly_sent_stream_continues_after_the_delivered_text(load, monkeypatch, deltas):
+    load()
+    rows, consumer = _stream(_adapter(), monkeypatch, "cut", deltas)
+    sends = [row[0] for row in rows if isinstance(row[1], dict)]
+    assert sends[0].startswith("The parcel left") and sends[1:] == ["left the depot at noon."]
+    assert consumer.final_content_delivered and not consumer.delivery_uncertain
+
+
+def test_a_partly_landed_edit_continues_after_the_delivered_text(load, monkeypatch):
+    load()
+    rows, consumer = _stream(_adapter(), monkeypatch, "cut-edit", ["The parcel ", "left the depot at noon."])
+    sends = [row[0] for row in rows if isinstance(row[1], dict)]
+    assert sends == ["The parcel ", "depot at noon."]
+    assert consumer.final_content_delivered and not consumer.delivery_uncertain
+
+
+@pytest.mark.parametrize("offline_after", [None, 2])
+def test_a_partly_landed_cursor_removal_is_a_partial_delivery(load, monkeypatch, offline_after):
+    load()
+    full = "The parcel left the depot at noon."
+    rows, consumer = _stream(_adapter(), monkeypatch, "cut-edit", [full], cursor=" ▉", offline_after=offline_after)
+    assert ["edit", "cut-edit", "sent", full, True] in rows
+    sends = [row[0] for row in rows if isinstance(row[1], dict)]
+    response = {"final_response": full}
+    ctx = SimpleNamespace(stream_consumer_holder=[consumer], source=SimpleNamespace(chat_id="cut-edit", platform="beacon"),
+                          session_key="s")
+    asyncio.run(GatewayTurnMixin()._run_agent_mark_streamed_delivery(response, ctx))
+    # The edit cut the message back to its first 20 characters: only a delivered tail completes the answer.
+    if offline_after is None:
+        assert sends == [f"{full} ▉", "depot at noon."]
+        assert consumer.delivered_final_matches(full) and response["already_sent"]
+    else:
+        assert sends == [f"{full} ▉"]
+        assert not consumer.final_content_delivered and not response.get("already_sent")
+
+
+@pytest.mark.parametrize("chat, uncertain", [("refused-edit", False), ("lost-ack", True)])
+def test_a_failed_cursor_removal_with_nothing_cut_leaves_the_answer_delivered(load, monkeypatch, chat, uncertain):
+    load()
+    full = "The parcel left the depot at noon."
+    rows, consumer = _stream(_adapter(), monkeypatch, chat, [full], cursor=" ▉")
+    assert [row[0] for row in rows if isinstance(row[1], dict)] == [f"{full} ▉"]
+    assert consumer.delivered_final_matches(full) and consumer.delivery_uncertain is uncertain
+
+
+def test_a_partial_send_without_its_text_is_left_to_delivery_recovery():
+    known = send_result(Receipt(False, delivered_ids=("m1",), delivered_text="head"))
+    assert known.raw_response["delivered_prefix"] == "head" and not known.raw_response["delivery_uncertain"]
+    unknown = send_result(Receipt(False, delivered_ids=("m1",)))
+    assert "delivered_prefix" not in unknown.raw_response and unknown.raw_response["delivery_uncertain"]
+    assert unknown.raw_response["partial_overflow"] and not unknown.retryable
+
+
+def _progress(adapter: PluginAdapter, chat: str, lines: list[str]):
+    loop = GatewayTurnProgressMixin()
+    loop._ctx = SimpleNamespace(
+        source=SimpleNamespace(chat_id=chat), _progress_metadata={}, _progress_reply_to=None,
+        _cleanup_progress=False, _run_still_current=lambda: True, progress_grouping="edit",
+        agent_holder=[SimpleNamespace(is_interrupted=False)], progress_queue=queue.Queue(),
+        last_progress_msg=[None], repeat_count=[0])
+    state = loop._progress_edit_state(adapter)
+    state.progress_msg_id, state.progress_lines = "7", lines
+    return loop, state
+
+
+@pytest.mark.parametrize("shape", ["bubble", "overflow", "closed"])
+def test_an_uncertain_progress_edit_is_repeated_on_the_same_message(load, monkeypatch, shape):
+    load()
+    adapter = _adapter()
+    lines = [f"step {index} {'x' * 80}" for index in range(12 if shape == "overflow" else 2)]
+    loop, state = _progress(adapter, "flaky", list(lines))
+
+    async def exercise() -> list:
+        _serve(monkeypatch)
+        assert await adapter.connect()
+        if shape == "closed":
+            state.flood_pending = True
+            loop._reset_progress_bubble(state)
+            await loop._deliver_flood_pending_progress(state)
+            assert state.owed_bubbles == [("7", "\n".join(lines))]
+        elif shape == "overflow":
+            assert await loop._roll_progress_overflow_if_needed(state)
+            assert (state.progress_msg_id, state.progress_lines) == ("7", lines)
+        else:
+            assert not await loop._progress_send_or_edit(state, lines[-1])
+            assert (state.progress_msg_id, state.progress_lines) == ("7", lines)
+        for _ in range(4):  # idle ticks, with no further tool line
+            await loop._deliver_flood_pending_progress(state)
+        rows = await _log(adapter)
+        await adapter.disconnect()
+        return rows
+
+    rows = asyncio.run(exercise())
+    edits = [row for row in rows if row[0] == "edit"]
+    assert len(edits) == 3 and len({(row[2], row[3]) for row in edits}) == 1 and edits[0][2] == "7"
+    sends = [row[0] for row in rows if isinstance(row[1], dict)]
+    assert "\n".join([edits[-1][3], *sends]) == "\n".join(lines) and len(sends) == (shape == "overflow")
+    assert not state.owed_bubbles and (shape == "closed" or not state.flood_pending)
+
+
+def test_progress_edits_that_never_get_confirmed_stop_repeating(load, monkeypatch):
+    load()
+    adapter = _adapter()
+
+    async def exercise() -> None:
+        _serve(monkeypatch)
+        assert await adapter.connect()
+        for closed in (False, True):
+            loop, state = _progress(adapter, "lost-ack", ["one"])
+            state.flood_pending = True
+            if closed:
+                loop._reset_progress_bubble(state)
+            before = len(await _log(adapter))
+            for _ in range(12):
+                await loop._deliver_flood_pending_progress(state)
+            assert len(await _log(adapter)) - before == 5 and not state.owed_bubbles
+            assert closed or (state.progress_msg_id, state.progress_lines) == ("7", ["one"])
+        await adapter.disconnect()
+
+    asyncio.run(exercise())
+
+
+def test_a_real_partial_progress_split_is_still_settled(load, monkeypatch):
+    load()
+    adapter = _adapter()
+    loop, state = _progress(adapter, "cut-edit", ["one " * 10])
+
+    async def exercise() -> None:
+        _serve(monkeypatch)
+        assert await adapter.connect()
+        assert await loop._progress_send_or_edit(state, "one")
+        await adapter.disconnect()
+
+    asyncio.run(exercise())
+    assert state.progress_msg_id is None and not state.progress_lines and not state.flood_pending

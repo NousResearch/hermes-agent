@@ -2,10 +2,12 @@
 
 import subprocess
 import sys
+from collections.abc import Mapping
+from typing import Optional
 
 import pytest
 
-from hermes_cli.plugin_sdk.platform import _with_settings
+from hermes_cli.plugin_sdk.platform import _is_settings, _predicate, _with_settings
 from hermes_sdk.platform import (
     Platform,
     PlatformSettings,
@@ -52,6 +54,63 @@ def test_settings_reach_only_a_callback_that_asks_for_them():
     assert _with_settings(optional, 1)("s", "settings") == ("s", 3)
     for asks in (annotated, keyword, lambda services, config: (services, config)):
         assert _with_settings(asks, 1)("s", "settings") == ("s", "settings")
+
+
+@pytest.mark.parametrize("annotation, expected", [
+    (PlatformSettings, True), ("PlatformSettings", True), (PlatformSettings | None, True),
+    (Optional[PlatformSettings], True), (Optional["PlatformSettings"], True), ("PlatformSettings | None", True),
+    ("None | PlatformSettings", True), ("typing.Optional[PlatformSettings]", True), ("platform.PlatformSettings", True),
+    ("'PlatformSettings'", True), (Mapping[str, PlatformSettings], False), ("Mapping[str, PlatformSettings]", False),
+    ("Mapping[str, PlatformSettings] | None", False), (Mapping[str, PlatformSettings] | None, False),
+    ("list[PlatformSettings]", False), ("MyPlatformSettings", False), ("PlatformSettings | str", False),
+    (PlatformSettings | str, False), ("PlatformSettingsMap", False), (None, False), (str, False),
+])
+def test_only_the_settings_type_itself_asks_for_the_settings(annotation, expected):
+    assert _is_settings(annotation) is expected
+
+
+def test_an_unrelated_optional_argument_keeps_its_default():
+    def create(services, peers: Mapping[str, PlatformSettings] | None = None):
+        return services, peers
+
+    def check(services, peers: "Mapping[str, PlatformSettings] | None" = None):
+        return services == "s" and peers is None
+
+    assert _with_settings(create, 1)("s", "settings") == ("s", None)
+    assert _predicate(check, "s")(lambda: pytest.fail("read the settings"))
+
+
+def test_predicates_and_factories_follow_one_call_plan():
+    own = PlatformSettings(enabled=True)
+
+    def named_first(services, *, own: PlatformSettings, retries=3):
+        return services == "s" and own.enabled and retries == 3
+
+    def by_position(services, settings, /):
+        return services == "s" and settings.enabled
+
+    for check in (named_first, by_position, lambda services, settings: settings.enabled):
+        assert _predicate(check, "s")(lambda: own)
+        assert _with_settings(check, 1)("s", own)
+    assert _predicate(lambda: True, "s")(lambda: None) and _predicate(lambda services: True, "s")(lambda: None)
+
+
+@pytest.mark.parametrize("callback, message", [
+    (lambda services, settings, extra: True, "no value for extra"),
+    (lambda *, settings: True, "must come after"),
+])
+def test_a_callback_hermes_could_never_call_is_refused(callback, message):
+    for bind in (lambda: _with_settings(callback, 1), lambda: _predicate(callback, "s")):
+        with pytest.raises(TypeError, match=message):
+            bind()
+
+
+def test_settings_in_place_of_the_services_are_refused():
+    def swapped(settings: PlatformSettings, services=None):
+        return True
+
+    with pytest.raises(TypeError, match="after the 1 other"):
+        _with_settings(swapped, 1)
 
 
 def test_settings_cannot_be_changed_or_printed_with_their_credentials():

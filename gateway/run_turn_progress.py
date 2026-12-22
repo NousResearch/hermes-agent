@@ -86,6 +86,27 @@ def _owed_send_failed(st) -> bool:
     return True
 
 
+def _is_unconfirmed_edit(result) -> bool:
+    """True when an edit may have landed and nothing shows that any of it did (an SDK transport's
+    ``uncertain`` receipt). Repeating it on the same message posts nothing twice."""
+    if result.success or not BasePlatformAdapter._is_partial_delivery(result):
+        return False
+    raw = result.raw_response
+    return bool(raw.get("ambiguous")) and not (
+        raw.get("delivered_message_ids") or raw.get("delivered_prefix") or result.continuation_message_ids)
+
+
+def _owe_unconfirmed_edit(st, result) -> bool:
+    """True when *result* leaves its edit owed: the caller keeps the lines and the message id. The idle
+    tick repeats it a bounded number of times; after that the next tool line or the final flush does."""
+    if not _is_unconfirmed_edit(result):
+        return False
+    st.unconfirmed_edits += 1
+    _note_flood(st, result)
+    st.flood_pending = st.unconfirmed_edits < _OWED_SEND_ATTEMPTS
+    return True
+
+
 def _settle_progress_send(st, result) -> None:
     """A fresh progress send retires the owed update unless flood control refused it: a 429 is a
     confirmed non-delivery (the window reopens, the update stays owed), while any other failure
@@ -650,6 +671,7 @@ class GatewayTurnProgressMixin:
         # (``raw_response["undelivered_chunks"]``): only that tail is retried, ahead of newer lines.
         owed_tail: Any = None
         owed_tail_failures: int = 0
+        unconfirmed_edits: int = 0  # edits in a row that may not have landed (``_owe_unconfirmed_edit``)
 
     def _progress_edit_state(self, adapter) -> TurnRunner._ProgressEditState:
         ctx = self._ctx
@@ -682,7 +704,10 @@ class GatewayTurnProgressMixin:
             kwargs["finalize"] = True
         if st._edit_accepts_metadata:
             kwargs["metadata"] = ctx._progress_metadata
-        return await st.adapter.edit_message(**kwargs)
+        result = await st.adapter.edit_message(**kwargs)
+        if result.success:
+            st.unconfirmed_edits = 0
+        return result
 
     @staticmethod
     def _progress_text(lines: list) -> str:
@@ -780,6 +805,8 @@ class GatewayTurnProgressMixin:
             return True  # newer bubbles wait behind the owed tail of an earlier split
         if st.progress_msg_id is not None:
             result = await self._edit_progress_message(st, st.progress_msg_id, self._progress_text(groups[0]))
+            if _owe_unconfirmed_edit(st, result):
+                return True
             if self._settle_partial_progress(st, result, [line for g in groups[1:] for line in g]):
                 return True
             if not result.success:
@@ -893,6 +920,8 @@ class GatewayTurnProgressMixin:
             if result.success:
                 st.flood_pending = False
                 return True
+            if _owe_unconfirmed_edit(st, result):
+                return False
             if self._settle_partial_progress(st, result, []):
                 return True
             if getattr(result, "retryable", False):
@@ -933,7 +962,16 @@ class GatewayTurnProgressMixin:
         if not self._ctx._run_still_current() or self._agent_interrupted():
             return False
         if st.owed_bubbles:
+            pending = st.flood_pending
             result = await self._edit_progress_message(st, *st.owed_bubbles[0])
+            if _owe_unconfirmed_edit(st, result):
+                if not st.flood_pending:
+                    logger.warning("Progress: gave up on a closed tool-progress message after %d unconfirmed edits",
+                                   st.unconfirmed_edits)
+                    st.owed_bubbles.pop(0)
+                    st.unconfirmed_edits = 0
+                st.flood_pending = pending  # it says whether the current bubble is owed, not this closed one
+                return True
             # A partial split already put its head on screen: replaying it re-posts those
             # continuations, so it is settled once (a flood refusal still opens the window) and
             # only the tail the adapter reports certain-undelivered stays owed.

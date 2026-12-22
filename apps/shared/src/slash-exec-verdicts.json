@@ -27,6 +27,7 @@
   "/deny": true,
   "/diff": true,
   "/discard": false,
+  "/execute": true,
   "/exit": false,
   "/fast": true,
   "/footer": true,

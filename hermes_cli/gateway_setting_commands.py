@@ -5,8 +5,9 @@ agent or config. Rewired, the session's agent lives in the gateway, so the gatew
 decides and applies the change (gateway/session_setting_commands.py; RULING §1: one behaviour per
 command, every surface) and the CLI prints its reply. Client-side state the CLI itself enforces
 (``/busy``: what Enter does while a turn runs) is mirrored locally after the owner accepts it.
-``/refine`` and ``/review`` take the same route: their background reviewer must run beside the
-session's agent in the gateway (as on messaging), where its result is delivered back to the session.
+``/refine``, ``/review`` and ``/execute`` take the same route: their background subagent (reviewer, plan
+executor) must run beside the session's agent in the gateway (as on messaging), where its result is
+delivered back to the session; spawned from this process's stand-in agent it would never return.
 ``/cron`` too: the profile's cron store belongs to the gateway that fires its jobs, so the gateway runs
 main's handler (one writer); ``/cron run`` lasts as long as the job, so a write waits with no deadline.
 ``/toolsets`` too: the gateway builds the report from its own registry (MCP and plugin toolsets
@@ -25,8 +26,8 @@ def _mirror_busy(cli, arg):
         cli.busy_input_mode = arg.lower()
 
 
-def _watch_reviewer(cli, _arg):
-    """/review spawns its reviewer off-turn: have the live-work dock poll for it right away."""
+def _watch_subagents(cli, _arg):
+    """/review and /execute spawn their subagent off-turn: have the live-work dock poll for it right away."""
     from hermes_cli.gateway_tools import process_view
     view = process_view()
     if view is not None:
@@ -36,7 +37,7 @@ def _watch_reviewer(cli, _arg):
 # Reports the owner already lays out (main's own line builders): printed as is.
 _VERBATIM = frozenset({"toolsets"})
 GATEWAY_SETTINGS = {"personality": None, "busy": _mirror_busy, "approvals": None, "footer": None, "fast": None,
-                    "refine": None, "review": _watch_reviewer, "cron": None,
+                    "refine": None, "review": _watch_subagents, "execute": _watch_subagents, "cron": None,
                     "toolsets": None}
 
 

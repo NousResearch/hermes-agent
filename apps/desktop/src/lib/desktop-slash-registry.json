@@ -27,6 +27,7 @@
   "/deny": null,
   "/diff": null,
   "/discard": "terminal",
+  "/execute": null,
   "/exit": "terminal",
   "/fast": "advanced",
   "/footer": "terminal",

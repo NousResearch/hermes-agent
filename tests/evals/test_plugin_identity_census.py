@@ -1,10 +1,12 @@
 """The catalog name census (evals/plugin_identity/census_catalog.py) reports what the fetched files say.
 
-Fed with bytes and rows: nothing is fetched.
+Fed with bytes, rows and git repositories in a temporary folder: nothing comes from the network.
 """
 from __future__ import annotations
 
 import json
+import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -229,3 +231,51 @@ def test_an_answer_about_the_repository_is_final(answer, kind, monkeypatch):
 def test_only_a_refusal_that_lasts_makes_a_repository_unavailable(monkeypatch):
     assert _fetch(monkeypatch, [REFUSED] * 9)[1] == "repo_unavailable"
     assert _fetch(monkeypatch, [f"remote: rate limit\n{REFUSED}"] * 99)[1] == "fetch_failed"
+
+
+# Git repositories
+
+def _git(folder, *args, stdin=""):
+    env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+    return subprocess.run(["git", "-c", "user.name=a", "-c", "user.email=a@example.invalid", *args], cwd=folder, env=env,
+                          input=stdin, capture_output=True, text=True, check=True).stdout.strip()
+
+
+@pytest.fixture
+def publish(tmp_path, monkeypatch):
+    """Commits *files* and symbolic *links* (path to text) to a repository; returns its URL and the commit."""
+    monkeypatch.setenv("GIT_ALLOW_PROTOCOL", "file")
+
+    def commit(files, links=()):
+        source = tmp_path / "source"
+        source.mkdir()
+        _git(source, "init", "-q")
+        _git(source, "config", "uploadpack.allowFilter", "true")
+        _git(source, "config", "uploadpack.allowAnySHA1InWant", "true")
+        for mode, entries in (("100644", files), ("120000", dict(links))):
+            for path, text in entries.items():
+                oid = _git(source, "hash-object", "-w", "--stdin", stdin=text)
+                _git(source, "update-index", "--add", "--cacheinfo", f"{mode},{oid},{path}")
+        _git(source, "commit", "-q", "-m", "plugin")
+        return source.as_uri(), _git(source, "rev-parse", "HEAD")
+    return commit
+
+
+def _stopped_before_origin(cache, url):
+    _git(cache, "init", "-q", "--bare")
+
+
+def _stopped_during_a_fetch(cache, url):
+    _git(cache, "init", "-q", "--bare")
+    _git(cache, "remote", "add", "origin", url)
+    (cache / "shallow.lock").touch()
+
+
+@pytest.mark.parametrize("interrupted", [_stopped_before_origin, _stopped_during_a_fetch])
+def test_an_interrupted_run_can_be_continued(interrupted, publish, tmp_path, monkeypatch):
+    monkeypatch.setattr(census_catalog.time, "sleep", lambda seconds: None)
+    url, sha = publish({"plugin.yaml": "name: hello"})
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    interrupted(cache, url)
+    assert PinnedRepo(url, cache).read(sha, "", ["plugin.yaml"]) == {"plugin.yaml": b"name: hello"}

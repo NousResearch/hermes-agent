@@ -7,11 +7,13 @@ miss, and re-send the block plus the entire reply.
 """
 
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
 from acp_adapter.gateway_server import GatewayACPAgent
 from gateway.config import Platform
+from gateway.runtime_footer import FooteredReply
 
 REASONING_BLOCK = "💭 **Reasoning:**\n```\nTHINKING\n```\n\n"
 REASONING_WITH_REPLY_PREFIX = (
@@ -162,3 +164,47 @@ def test_without_streaming_the_whole_final_is_still_sent():
 
     assert _remainder(agent, "a13", "", REASONING_BLOCK + "THE-ANSWER") == (
         REASONING_BLOCK + "THE-ANSWER")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("with_reasoning", [False, True], ids=["plain", "with-reasoning-block"])
+@pytest.mark.parametrize("streamed, remainder", [
+    ("\n\nAnswer.", "\n\nmodel-x"),
+    ("\n\nAnswer.\n", "\nmodel-x"),
+    ("\n\nAnswer. ", "\n\nmodel-x"),
+    ("\n\nAnswer. \n", "\n\nmodel-x"),
+    ("\n\nAns", "wer.\n\nmodel-x"),
+])
+async def test_runtime_footer_appends_once_after_streamed_answer_with_trailing_whitespace(
+    with_reasoning, streamed, remainder,
+):
+    agent = GatewayACPAgent()
+    agent._snapshots["s"] = {}
+    agent._gateway = AsyncMock()
+    agent._conn = AsyncMock()
+    await agent._project({"session_id": "s", "type": "message.delta", "admission_id": "a",
+                          "payload": {"text": streamed}})
+    final = str(FooteredReply("Answer.", "model-x"))
+    payload = {"outcome": "completed", "text": (REASONING_BLOCK + final) if with_reasoning else final}
+    if with_reasoning:
+        payload["reasoning"] = "weigh it"
+    await agent._project({"session_id": "s", "type": "message.complete", "admission_id": "a",
+                          "payload": payload})
+    updates = [call.kwargs["update"] for call in agent._conn.session_update.await_args_list]
+    assert len(updates) == 2
+    assert updates[0].message_id and updates[1].message_id == updates[0].message_id
+    assert [u.content.text for u in updates] == [streamed, remainder]
+
+
+@pytest.mark.parametrize("with_reasoning", [False, True], ids=["plain", "with-reasoning-block"])
+def test_trailing_space_does_not_truncate_a_word_rewrite(with_reasoning):
+    agent = GatewayACPAgent()
+    final = (REASONING_BLOCK + "Planet Earth") if with_reasoning else "Planet Earth"
+    agent._streamed["a16"] = "\n\nPlan "
+    agent._segments["a16"] = []
+    agent._cut["a16"] = None
+    payload = {"text": final, "outcome": "completed"}
+    if with_reasoning:
+        payload["reasoning"] = "weigh it"
+
+    assert agent._final_remainder("a16", payload) == "\n\n" + final

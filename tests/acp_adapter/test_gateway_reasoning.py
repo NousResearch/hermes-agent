@@ -69,6 +69,16 @@ async def test_every_session_the_editor_attaches_streams_its_reasoning_live(daem
         await _turn(acp, forked["result"]["sessionId"])
 
 
+@pytest.mark.platforms("linux")
+@pytest.mark.asyncio
+@pytest.mark.parametrize("daemon", [{"display": {"show_reasoning": True}}], indirect=True)
+async def test_a_profile_that_shows_reasoning_gives_the_editor_the_answer_once(daemon, tmp_path):
+    async with editor(daemon, tmp_path) as acp:
+        await acp.rpc("initialize", protocolVersion=1, clientCapabilities={})
+        created = await acp.rpc("session/new", cwd=str(tmp_path), mcpServers=[])
+        await _turn(acp, created["result"]["sessionId"])
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("attach", ["new", "load", "resume", "fork", "reconnect"])
 @pytest.mark.parametrize("failure", [None, GatewayRPCError("not_found"), GatewayClientError("Gateway disconnected"),

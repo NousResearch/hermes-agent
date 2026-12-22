@@ -162,6 +162,15 @@ describe('actionAllowedInInput', () => {
     expect(actionAllowedInInput('composer.reasoningUp', 'shift+.')).toBe(false)
     expect(actionAllowedInInput('composer.reasoningDown', ',')).toBe(false)
   })
+
+  it.each(['session.archive', 'session.togglePin'])(
+    'fires %s from an editable target on a modified chord, never on typed letters',
+    actionId => {
+      expect(actionAllowedInInput(actionId, 'alt+shift+a')).toBe(true)
+      expect(actionAllowedInInput(actionId, 'a')).toBe(false)
+      expect(actionAllowedInInput(actionId, 'shift+a')).toBe(false)
+    }
+  )
 })
 
 describe('comboFromEvent — IME composition keydowns never resolve to combos (#84957)', () => {

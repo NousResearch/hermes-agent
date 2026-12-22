@@ -229,14 +229,15 @@ export const KEYBIND_ACTIONS: readonly KeybindActionMeta[] = [
   hostAction('session.prev', 'session', ['ctrl+shift+tab', 'ctrl+pageup'], { mac: 'mod+ctrl+[', other: 'alt+[' }),
   ...SESSION_SLOT_ACTIONS,
   { id: 'session.focusSearch', category: 'session', defaults: ['mod+shift+f'] },
-  { id: 'session.togglePin', category: 'session', defaults: [] },
+  { id: 'session.togglePin', category: 'session', defaults: [], editableTargetPolicy: 'modified' },
   { id: 'conversation.scrollPageUp', category: 'session', defaults: ['pageup'] },
   { id: 'conversation.scrollPageDown', category: 'session', defaults: ['pagedown'] },
   // Archive the active session. Ships unbound (like `session.togglePin`) so an
   // irreversible-feeling, mouse-only action doesn't silently claim a chord for
   // every user — surfaced in the panel for opt-in binding (the issue suggests
-  // ⌘⇧⌫ / Ctrl+Shift+⌫).
-  { id: 'session.archive', category: 'session', defaults: [] },
+  // ⌘⇧⌫ / Ctrl+Shift+⌫). Like the pin, an assigned Alt chord must also fire
+  // from the composer, which usually has focus.
+  { id: 'session.archive', category: 'session', defaults: [], editableTargetPolicy: 'modified' },
   // ⌘Z / Ctrl+Z — undo the last archive, matching Mail and Finder. Never fires
   // from an editable target, so the input keeps its own text undo. Ships bound
   // (unlike `session.archive`) because undo is the safety net, not the action.

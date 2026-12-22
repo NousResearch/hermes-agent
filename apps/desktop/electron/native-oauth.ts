@@ -42,7 +42,13 @@ export interface NativePkcePair {
   method: 'S256'
 }
 
+// Keep a local fingerprint through legacy rotations, never a gateway-issued identity.
+export const nativeLoginKey = (tokens?: NativeTokenSet | null) =>
+  tokens?.loginId ? `login:${tokens.loginId}` : tokens ? tokens.legacyKey ?? createHash('sha256').update(tokens.accessToken).digest('hex') : ''
+
 export interface NativeTokenSet {
+  legacyKey?: string
+  loginId?: string
   accessToken: string
   refreshToken: string
   expiresAt: number
@@ -246,6 +252,7 @@ export function parseTokenResponse(body: any): NativeTokenSet {
   return {
     accessToken,
     refreshToken: String(body?.refresh_token || ''),
+    ...(body?.login_id && { loginId: String(body.login_id) }),
     expiresAt: Number.isFinite(expiresAt) ? expiresAt : 0,
     provider: DESKTOP_RESERVED_PROVIDERS.has(provider) ? '' : provider,
     userId: String(body?.user_id || '')
@@ -271,6 +278,8 @@ export function parseStoredTokenSet(body: any): NativeTokenSet {
   return {
     accessToken,
     refreshToken: String(body?.refreshToken || ''),
+    ...(body?.loginId && { loginId: String(body.loginId) }),
+    ...(body?.legacyKey && { legacyKey: String(body.legacyKey) }),
     expiresAt: Number.isFinite(expiresAt) ? expiresAt : 0,
     provider: String(body?.provider || ''),
     userId: String(body?.userId || ''),

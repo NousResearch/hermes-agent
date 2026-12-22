@@ -252,8 +252,6 @@ export const zhHantChrome = {
       statusNeedsInput: '需要輸入',
       statusDelegatingSimple: count => `${count} 個執行中`,
       statusDelegatingAdvanced: count => `${count} 個子代理`,
-      statusBackgroundSimple: '執行中',
-      statusBackgroundAdvanced: '背景工作',
       popoverWorkingSimple: count => `正在撰寫回覆 · ${count} 個任務執行中`,
       popoverWorkingAdvanced: count => `正在撰寫回覆 · ${count} 個子代理執行中`,
       popoverDelegatingSimple: count => `正在收尾 · 剩餘 ${count} 個任務`,

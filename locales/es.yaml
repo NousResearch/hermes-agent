@@ -2504,6 +2504,7 @@ cli:
     failed: "Falló la redirección: {error}"
     queued: "⏩ Redirección en cola — llegará después de la siguiente llamada a herramienta: {preview}"
     rejected_empty: "Redirección rechazada (contenido vacío)."
+    unconfirmed: "No se pudo confirmar la entrega de la corrección; no se reenvió para evitar duplicados. Pulsa Flecha arriba para recuperar tu texto si lo necesitas."
     no_agent_queued: "Sin agente en ejecución; en cola como siguiente turno: {preview}"
   title:
     session_id: "ID de sesión: {session_id}"

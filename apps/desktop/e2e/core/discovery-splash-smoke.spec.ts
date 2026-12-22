@@ -8,11 +8,11 @@
 
 import * as http from 'node:http'
 
-import { type Browser, chromium, type ElectronApplication, expect, test } from '@playwright/test'
+import { type Browser, type ElectronApplication, expect, test } from '@playwright/test'
 
 import { type DismissibleDiscoverySplash, waitForChatReady } from '../../../../tests-js/scripts/desktop-chat-smoke'
 
-import { waitForInteractive } from './harness'
+import { launchCoreChromium, waitForInteractive } from './harness'
 
 const COMPOSER_STYLE = `
   body { margin: 0; }
@@ -23,7 +23,7 @@ const COMPOSER_STYLE = `
 `
 
 function launchHeadlessBrowser(): Promise<Browser> {
-  return chromium.launch({ executablePath: process.env.HERMES_E2E_CHROMIUM || undefined })
+  return launchCoreChromium()
 }
 
 async function withHtmlPage(

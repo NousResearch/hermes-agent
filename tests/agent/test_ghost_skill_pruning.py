@@ -277,6 +277,17 @@ class TestMarkerSurvivesRealCompress:
         assert (_skill_pruned_marker("odd") in summary_text) == (field == "result")
         assert _skill_pruned_marker("nope") not in summary_text
 
+    @pytest.mark.parametrize("prefix, suffix", [('{"a":', "}"), ("[", "]")])
+    def test_deep_raw_result_survives_excerpt_spill_and_archive_paging(self, prefix, suffix):
+        from agent.context_compressor_prune import tool_output_text
+        from tools.results import _pageable_text, pageable_archive_text
+
+        raw = prefix * 100_000 + "0" + suffix * 100_000
+        assert tool_output_text("terminal", raw) == raw
+        assert _pageable_text(raw).content == raw
+        page, wrapped = pageable_archive_text(raw, "result.json", 2000)
+        assert wrapped and page.replace("\n", "") == raw
+
     def test_failed_summary_lists_files_from_deeply_nested_arguments(self):
         """Arguments that decode but nest past Python's recursion limit still reach the local fallback
         summary, whose file list keeps document order and stops at 12."""

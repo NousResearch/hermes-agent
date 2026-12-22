@@ -6,13 +6,14 @@ from __future__ import annotations
 
 import json
 import sys
+from pathlib import Path
 
 import pytest
 
 from evals.plugin_identity import census_catalog
 from evals.plugin_identity.census_catalog import (
-    PinnedRepo, catalog_files, census_row, package_name, read_desktop_part, read_entry_points, read_manifest,
-    summary,
+    CensusError, PinnedRepo, catalog_files, census_row, package_name, read_desktop_part, read_entry_points,
+    read_manifest, summary,
 )
 
 DEEP = 200_000   # more nested lists than any supported Python decodes
@@ -180,3 +181,51 @@ def test_a_catalog_file_that_cannot_be_read_is_an_invalid_entry(tmp_path):
     bad, good = catalog_files(tmp_path)
     assert (bad.stem, bad.entry, good.entry.name) == ("bad", None, "good")
     assert census_row(bad, {})["failure"]["kind"] == "invalid_entry"
+
+
+# Fetching
+
+BUSY = 120
+REFUSED = "fatal: unable to access 'https://example.invalid/x/': The requested URL returned error: 403"
+
+
+def _fetch(monkeypatch, answers):
+    """The waits of a fetch that gets *answers* (error texts) in turn and then succeeds, and how it failed."""
+    left, waits = list(answers), []
+
+    def git(self, *args, **options):
+        if args[0] == "fetch" and left:
+            raise CensusError("git_failed", left.pop(0))
+        return b"a public repository answers"
+    monkeypatch.setattr(PinnedRepo, "_git", git)
+    monkeypatch.setattr(census_catalog.time, "sleep", waits.append)
+    try:
+        PinnedRepo("https://example.invalid/x", Path("unused"))._fetch("0" * 40)
+    except CensusError as exc:
+        return waits, exc.kind
+    return waits, None
+
+
+@pytest.mark.parametrize(("answer", "wait"), [
+    (f"remote: You have exceeded a secondary rate limit.\n{REFUSED}", BUSY),
+    ("fatal: unable to access 'https://example.invalid/x/': The requested URL returned error: 429", BUSY),
+    ("remote: API rate limit exceeded\nfatal: repository 'https://example.invalid/x/' not found", BUSY),
+    (REFUSED, 5),
+    ("fatal: unable to access 'https://example.invalid/x/': Could not resolve proxy: proxy host not found", 5),
+], ids=["rate limit", "429", "rate limit as 404", "403", "proxy"])
+def test_a_temporary_fetch_error_is_tried_again(answer, wait, monkeypatch):
+    assert _fetch(monkeypatch, [answer]) == ([wait], None)
+
+
+@pytest.mark.parametrize(("answer", "kind"), [
+    ("remote: Repository not found.", "repo_unavailable"),
+    ("fatal: repository 'https://example.invalid/x/' not found", "repo_unavailable"),
+    ("fatal: remote error: upload-pack: not our ref 0", "commit_unavailable"),
+])
+def test_an_answer_about_the_repository_is_final(answer, kind, monkeypatch):
+    assert _fetch(monkeypatch, [answer]) == ([], kind)
+
+
+def test_only_a_refusal_that_lasts_makes_a_repository_unavailable(monkeypatch):
+    assert _fetch(monkeypatch, [REFUSED] * 9)[1] == "repo_unavailable"
+    assert _fetch(monkeypatch, [f"remote: rate limit\n{REFUSED}"] * 99)[1] == "fetch_failed"

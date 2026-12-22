@@ -53,13 +53,16 @@ _ASKS_FOR_LOGIN = "could not read Username"
 _PUBLIC_REPO = "https://github.com/NousResearch/hermes-official-plugins"
 _SLOWED_DOWN_WAIT_SECONDS = 120
 _SLOWED_DOWN_WAITS = 30
-# Answers that a second try cannot change.
+# Answers that say so when a host slows a client down, whatever the status code.
+_SLOWED_DOWN_RE = re.compile(r"rate limit|too many requests|returned error: 429", re.IGNORECASE)
+# Answers about this repository that a second try cannot change. The last is git's own text for a 404.
 _PERMANENT_FETCH_ERRORS = {
-    "not our ref": "commit_unavailable",
-    "Repository not found": "repo_unavailable",
-    "not found": "repo_unavailable",
-    "returned error: 403": "repo_unavailable",
+    re.compile(r"not our ref"): "commit_unavailable",
+    re.compile(r"Repository not found"): "repo_unavailable",
+    re.compile(r"repository '[^']*' not found"): "repo_unavailable",
 }
+# A host refuses a blocked repository and a busy client alike, so only a refusal that lasts counts.
+_REFUSED = "returned error: 403"
 
 
 class CensusError(Exception):
@@ -162,17 +165,20 @@ class PinnedRepo:
                           "origin", *wanted, offline=False)
                 return
             except CensusError as exc:
-                for text, kind in _PERMANENT_FETCH_ERRORS.items():
-                    if text in exc.detail:
+                slowed_down = bool(_SLOWED_DOWN_RE.search(exc.detail))
+                for answer, kind in _PERMANENT_FETCH_ERRORS.items():
+                    if not slowed_down and answer.search(exc.detail):
                         raise CensusError(kind, exc.detail) from exc
                 asks_for_login = _ASKS_FOR_LOGIN in exc.detail
-                if asks_for_login and waits < _SLOWED_DOWN_WAITS and not self._public_repo_answers():
+                if waits < _SLOWED_DOWN_WAITS and (
+                        slowed_down or (asks_for_login and not self._public_repo_answers())):
                     waits += 1
                     time.sleep(_SLOWED_DOWN_WAIT_SECONDS)
                     continue
                 attempt += 1
                 if attempt == _FETCH_ATTEMPTS:
-                    raise CensusError("repo_unavailable" if asks_for_login else "fetch_failed", exc.detail) from exc
+                    unavailable = not slowed_down and (asks_for_login or _REFUSED in exc.detail)
+                    raise CensusError("repo_unavailable" if unavailable else "fetch_failed", exc.detail) from exc
                 time.sleep(5 * attempt * attempt)
 
     def _public_repo_answers(self) -> bool:

@@ -726,7 +726,7 @@ def _rebuild_primary_client(agent, rt: dict[str, Any], *, reason: str) -> None:
         _build_anthropic_client_from_runtime(agent, rt)
     else:
         agent.client = agent._create_openai_client(dict(rt["client_kwargs"]), reason=reason, shared=True)
-    from agent.turn_usage import retire_moa_facade
+    from agent.moa_accounting import retire_moa_facade
     retire_moa_facade(agent, old_client, getattr(agent, "client", None))
 
 
@@ -1922,7 +1922,7 @@ def switch_model(
     if hasattr(agent, "context_compressor") and agent.context_compressor:
         _update_switch_compressor(agent, custom_providers, effective_context_length, snapshot)
     # Switch is now committed (past all rollback points): retire any outgoing MoA facade once.
-    from agent.turn_usage import retire_moa_facade
+    from agent.moa_accounting import retire_moa_facade
     retire_moa_facade(agent, snapshot.get("client"), getattr(agent, "client", None), model=old_model)
     # Re-read the per-model reasoning_effort override so it applies immediately (per-model > global;
     # YAML False = disabled).

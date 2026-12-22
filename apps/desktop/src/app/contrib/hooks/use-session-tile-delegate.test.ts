@@ -713,8 +713,23 @@ describe('useSessionTileDelegate resumeTile', () => {
       .mockRejectedValueOnce(new Error('down 1'))
       .mockRejectedValueOnce(new Error('down 2'))
       .mockRejectedValueOnce(new Error('down 3'))
-    await sessionTileDelegate()!.resumeTile('stored-tile', { authoritativeSnapshot: true })
+    await expect(
+      sessionTileDelegate()!.resumeTile('stored-tile', { authoritativeSnapshot: true })
+    ).rejects.toThrow()
     expect($sessionTiles.get()[0]?.error).toBeTruthy()
+
+    // Manual Retry (fresh + requireTranscript, no authoritativeSnapshot) must bypass warm cache and recover.
+    vi.mocked(getLatestSessionMessages).mockResolvedValueOnce({
+      messages: [
+        { id: 1, content: 'old prompt', role: 'user', timestamp: 1 },
+        { id: 2, content: 'recovered on manual retry', role: 'assistant', timestamp: 2 }
+      ],
+      session_id: 'stored-tile',
+      total: 2
+    } as never)
+    await sessionTileDelegate()!.resumeTile('stored-tile', { fresh: true, requireTranscript: true })
+    expect(JSON.stringify(states.current.get('runtime-tile')?.messages)).toContain('recovered on manual retry')
+    expect($sessionTiles.get()[0]?.error).toBeUndefined()
     $sessionTiles.set([])
   })
 

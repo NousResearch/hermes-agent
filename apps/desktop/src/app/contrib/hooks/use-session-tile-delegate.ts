@@ -85,6 +85,14 @@ import type { GatewayRequester } from '../types'
 
 type SessionStateCache = ReturnType<typeof useSessionStateCache>
 
+// Tiles whose post-attach replay-gap REST read failed after retries; manual Retry
+// must bypass the warm cache and run the authoritative gap recovery again.
+const _unrecoveredGapTiles = new Set<string>()
+
+function isAuthoritativeTileResume(authoritativeSnapshot: boolean | undefined, storedSessionId: string): boolean {
+  return authoritativeSnapshot === true || _unrecoveredGapTiles.has(storedSessionId)
+}
+
 function missingTileHistory(required?: boolean, refreshed?: number, resumed?: number) {
   return required && !refreshed && !resumed
 }
@@ -337,10 +345,17 @@ async function refreshedTileTranscript(
 
     if (authoritativeSnapshot && !resumed.messages?.length) {
       if (gap.page) {
+        _unrecoveredGapTiles.delete(storedSessionId)
         patchSessionTile(storedSessionId, { error: undefined })
       } else if (shouldContinue()) {
-        patchSessionTile(storedSessionId, { error: translateNow('desktop.sessionReconnectFailed') })
+        _unrecoveredGapTiles.add(storedSessionId)
+        const message = translateNow('desktop.sessionReconnectFailed')
+        patchSessionTile(storedSessionId, { error: message })
+
+        throw new Error(message)
       }
+    } else if (authoritativeSnapshot && resumed.messages?.length) {
+      _unrecoveredGapTiles.delete(storedSessionId)
     }
 
     return gap.page ? gap.page.transcript : null
@@ -659,7 +674,7 @@ export function useSessionTileDelegate({
         const cached = existing ? sessionStateByRuntimeIdRef.current.get(existing) : undefined
         const resumeRequestBaselineMessages = cached?.messages ?? []
         const refreshTranscript = options?.refreshTranscript === true
-        const authoritativeSnapshot = options?.authoritativeSnapshot === true
+        const authoritativeSnapshot = isAuthoritativeTileResume(options?.authoritativeSnapshot, storedSessionId)
 
         // Warm path: reuse a live binding — but only when it still carries a
         // transcript (or is mid-turn, where messages legitimately stream in).

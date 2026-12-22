@@ -60,6 +60,7 @@ import { $voiceStreamPaintOwners } from '@/store/voice-stream-paint'
 
 import type { ClientSessionState } from '../../../types'
 import { retireStop } from '../use-prompt-actions/stop-turn'
+import { noteTurnSettled } from '../use-session-actions/settled-turns'
 
 import {
   collapseDuplicateFinalAfterToolInterim,
@@ -1345,6 +1346,7 @@ export function useMessageStream({
 
   const failAssistantMessage = useCallback(
     (sessionId: string, errorMessage: string, occurredAt = Date.now() / 1000, surface?: ErrorSurface | null) => {
+      let endedTurn = false
       updateSessionState(sessionId, state => {
         const groupId = state.pendingBranchGroup ?? undefined
         const prev = state.messages
@@ -1361,8 +1363,8 @@ export function useMessageStream({
         // compute_host_bridge also reports a failed manual compression through
         // the generic error channel. It isn't a turn and owns no turn slot.
         const standalone = !state.turnLive && error.startsWith('compression failed:')
+        endedTurn = !standalone
         const streamId = (!standalone && failureTarget(state)) || nextStreamMessageId('assistant-error')
-
         const failedCard = (message?: ChatMessage): ChatMessage => ({
           ...(message ?? { id: streamId, role: 'assistant' as const, timestamp: occurredAt, branchGroupId: groupId }),
           completedAt: occurredAt,
@@ -1396,6 +1398,9 @@ export function useMessageStream({
           turnLive: false
         }
       })
+      if (endedTurn) {
+        noteTurnSettled(sessionId, false)
+      }
     },
     [updateSessionState]
   )

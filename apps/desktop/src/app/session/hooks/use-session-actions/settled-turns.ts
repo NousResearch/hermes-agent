@@ -15,8 +15,12 @@ const settledAt = new Map<string, { paintedAt?: number }>()
 const MAX_TRACKED_SESSIONS = 64
 
 export function noteTurnSettled(runtimeSessionId: string, onView: boolean, at = Date.now()): void {
+  const prev = settledAt.get(runtimeSessionId)
   settledAt.delete(runtimeSessionId)
-  settledAt.set(runtimeSessionId, onView ? { paintedAt: at } : {})
+  settledAt.set(
+    runtimeSessionId,
+    onView ? { paintedAt: at } : prev?.paintedAt !== undefined ? { paintedAt: prev.paintedAt } : {}
+  )
 
   if (settledAt.size > MAX_TRACKED_SESSIONS) {
     settledAt.delete(settledAt.keys().next().value as string)

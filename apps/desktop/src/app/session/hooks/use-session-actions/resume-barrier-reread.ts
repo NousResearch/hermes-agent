@@ -121,25 +121,36 @@ async function readReplayGapPage(
   gap: ReplayGapRereadOptions,
   owner: OwnerPendingTurns | undefined
 ): Promise<ResumeBarrierReread> {
-  const page = await fetchLatestWithRetry(
-    storedSessionId,
-    scope,
-    gap.retries ?? 0,
-    gap.retryDelayMs ?? 100,
-    gap.shouldContinue
-  )
+  const retries = gap.retries ?? 0
+  const retryDelayMs = gap.retryDelayMs ?? 100
+  const page = await fetchLatestWithRetry(storedSessionId, scope, retries, retryDelayMs, gap.shouldContinue)
 
   if (!page) {
     return { page: null, owner: owner && { ...owner, replyUnread: true } }
   }
 
-  return {
-    page: await graftTranscriptPage(page, gap.previousMessages(), storedSessionId, scope, {
-      maxPages: Number.POSITIVE_INFINITY,
-      shouldContinue: gap.shouldContinue
-    }),
-    owner
+  for (let attempt = 0; attempt <= retries; attempt += 1) {
+    if (attempt > 0) {
+      await new Promise<void>(resolve => setTimeout(resolve, retryDelayMs * attempt))
+      if (gap.shouldContinue && !gap.shouldContinue()) {
+        return { page: null, owner: owner && { ...owner, replyUnread: true } }
+      }
+    }
+
+    try {
+      const grafted = await graftTranscriptPage(page, gap.previousMessages(), storedSessionId, scope, {
+        maxPages: Number.POSITIVE_INFINITY,
+        propagateError: true,
+        shouldContinue: gap.shouldContinue
+      })
+
+      return { page: grafted, owner }
+    } catch {
+      // Retry bounded older-page read failures; on exhaustion fall back without dropping painted history.
+    }
   }
+
+  return { page: null, owner: owner && { ...owner, replyUnread: true } }
 }
 
 export async function rereadPageAfterResumeBarrier(

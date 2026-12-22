@@ -101,6 +101,24 @@ async def test_transcript_only_frames_do_not_overtake_omitted_resume_but_re_read
     full_reply = await _resume(authority, actor, ref, omit_messages=False)
     assert len(full_calls) == 2
     assert any(row['content'] == f'row-{event_type}' for row in full_reply['messages'])
+
+
+@pytest.mark.asyncio
+async def test_compacted_status_update_invalidates_omitted_resume_so_child_target_is_read(tmp_path, monkeypatch):
+    """Rotating compaction announces ``status.update`` with ``kind='compacted'``; ``attach(history=False)``
+    must re-read so ``_resume_transcript`` resolves the rotated child transcript rather than the parent."""
+    authority, actor, ref, physical = await _local_session(tmp_path, monkeypatch)
+    stream = authority.sessions[ref.session_id].event_stream
+    seed_messages(authority.persistence, physical, {'role': 'user', 'content': 'before compaction'})
+
+    def emit_compacted(n):
+        if n == 0:
+            stream.publish(ref.session_id, {'kind': 'compacted', 'text': 'Compacted'}, event_type='status.update')
+
+    calls = _reads(monkeypatch, authority, emit_compacted)
+    reply = await _resume(authority, actor, ref, omit_messages=True)
+    assert len(calls) == 2
+    assert reply['messages_omitted'] is True
 @pytest.mark.asyncio
 async def test_a_durable_frame_during_the_read_makes_the_resume_read_again(tmp_path, monkeypatch):
     """A message completing during the read may be missing from it while its frame is already past the join:

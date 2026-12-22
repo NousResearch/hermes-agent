@@ -44,6 +44,7 @@ import {
   shouldHoldBackSessionInfoModel
 } from '../../model-pick-ledger'
 import { sessionInfoApprovalOwner } from '../../use-session-actions/runtime-owner'
+import { noteTurnSettled } from '../../use-session-actions/settled-turns'
 import {
   applySessionInfoStatePatch,
   hasSessionInfoStatePatch,
@@ -845,6 +846,7 @@ export function handleSessionInfoEvent(ctx: GatewayEventContext): boolean {
       )
 
       if (endedLiveTurn) {
+        noteTurnSettled(sessionId, false)
         // Stays unscoped, like the settle above: a background session's
         // sidebar row has to drop its working dot without the user opening
         // it. This fires on the recovery edge only — once turnLive is false
@@ -853,7 +855,6 @@ export function handleSessionInfoEvent(ctx: GatewayEventContext): boolean {
         // not one per tick.
         scheduleSessionsRefresh()
         void refreshBackgroundProcesses(sessionId)
-
         // The transcript catch-up IS scoped, and skipped when a streamed
         // bubble survived the settle (its late complete owns it, see above).
         // The stream died, but the turn itself may have completed and been

@@ -608,3 +608,78 @@ it('retains painted history across replay gaps larger than five REST pages', asy
   expect(extended[0].rowId).toBe(1)
   expect(extended.at(-1)?.rowId).toBe(610)
 })
+
+it('keeps a replay gap idle when error or idle session.info ends the turn during REST', async () => {
+  const { captureCompletionFence, noteTurnSettled, settledRunning, turnSettledSince } = await import(
+    './use-session-actions/settled-turns'
+  )
+  const { renderMessageStream } = await import('./use-message-stream/test-harness')
+
+  // Preserves prior paintedAt when an off-screen settle (error / idle session.info) lands later.
+  noteTurnSettled('rt-fence', true, 1000)
+  const fence = captureCompletionFence('rt-fence')
+  expect(fence()).toBe(false)
+  noteTurnSettled('rt-fence', false)
+  expect(fence()).toBe(true)
+  expect(turnSettledSince('rt-fence', 1000)).toBe(true)
+  expect(settledRunning(fence, false, true)).toBe(false)
+  expect(settledRunning(fence, true, true)).toBe(true)
+
+  // Real `error` event and real idle `session.info` event each advance the completion fence during post-attach REST.
+  for (const terminal of [
+    { type: 'error' as const, payload: { message: 'provider timeout' } },
+    { type: 'session.info' as const, payload: { running: false, stored_session_id: storedId } }
+  ]) {
+    const stream = renderMessageStream(null, {
+      states: new Map([
+        [
+          runtimeId,
+          {
+            awaitingResponse: true,
+            busy: true,
+            messages: streamingView,
+            storedSessionId: storedId,
+            turnLive: true
+          } as never
+        ]
+      ])
+    })
+    resumedIdle.running = true
+    try {
+      vi.mocked(getLatestSessionMessages).mockImplementationOnce(async () => {
+        act(() => {
+          stream.handleEvent({ session_id: runtimeId, ...terminal })
+        })
+
+        return { session_id: storedId, messages: committed }
+      })
+      const hook = mount()
+
+      await act(async () => {
+        await hook.result.current.resumeSession(storedId, true, undefined, { authoritativeSnapshot: true })
+      })
+
+      expect($sessionStates.get()[runtimeId]).toMatchObject({ busy: false, turnLive: false })
+    } finally {
+      resumedIdle.running = false
+      cleanup()
+    }
+  }
+})
+
+it('propagates older-page overlap read failures during replay-gap recovery instead of dropping painted history', async () => {
+  const { extendRefreshPageToOverlap } = await import('@/app/chat/transcript-backfill')
+  const painted: ChatMessage[] = [{ id: '1-user', parts: [{ type: 'text', text: 'first' }], role: 'user', rowId: 1 }]
+  const newest: ChatMessage[] = [{ id: '200-assistant', parts: [{ type: 'text', text: 'latest' }], role: 'assistant', rowId: 200 }]
+
+  await expect(
+    extendRefreshPageToOverlap(
+      newest,
+      painted,
+      async () => {
+        throw new Error('older page network error')
+      },
+      { maxPages: Number.POSITIVE_INFINITY, propagateError: true }
+    )
+  ).rejects.toThrow('older page network error')
+})

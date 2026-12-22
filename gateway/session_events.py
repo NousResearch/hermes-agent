@@ -228,7 +228,9 @@ class SessionEvents:
             self.sequence = frame['params']['seq']
             if not _is_ephemeral_event(event_type):
                 self.durable_sequence = self.sequence
-                if event_type not in _TRANSCRIPT_ONLY_EVENT_TYPES:
+                # Rotating compaction moves the session to a child transcript (``transcript_target``).
+                compacted = event_type == 'status.update' and isinstance(payload, dict) and payload.get('kind') == 'compacted'
+                if compacted or event_type not in _TRANSCRIPT_ONLY_EVENT_TYPES:
                     self.state_sequence = self.sequence
             def overflow(transport):
                 # The peer's socket is healthy; only its event subscription ended. Same

@@ -221,9 +221,10 @@ periodic wake** of a sleeping agent — that would negate scale-to-zero.
 
 The agent keeps no record of what NAS holds. It asks for the full armed list only
 from a cold provider, before that reconcile arms anything, and the provider's own
-map is per process. `GET /api/cron/jobs` therefore only marks who starts the jobs
-(`external_scheduler: true`), from config and the built-in ticker's heartbeat. It
-loads no provider and makes no NAS call.
+map is per process. `GET /api/cron/jobs` therefore only marks jobs configured to use
+an external scheduler (`external_scheduler: true`), and only on a single-profile host
+where the built-in ticker has not run lately. It loads no provider and makes no NAS
+call.
 
 ## Config (agent side)
 

@@ -13,7 +13,7 @@ import { PageCard } from '../redesign/page-section'
 
 import {
   deliveryTargets,
-  routineGroup,
+  nextRunIsExternal,
   routinePaused,
   routineSpent,
   routineStatus,
@@ -192,7 +192,7 @@ function RoutineSummary({ job }: { job: CronJob }) {
             <dt>{label}</dt>
             <dd>
               {value}
-              {label === copy.nextRunLabel && routineGroup(job) === 'external' && (
+              {label === copy.nextRunLabel && nextRunIsExternal(job) && (
                 <p className="routines-field-note">{copy.externalSchedulerHint}</p>
               )}
             </dd>

@@ -7,6 +7,7 @@ import {
   filterRoutines,
   groupRoutines,
   neighbourInList,
+  nextRunIsExternal,
   outputRunStatus,
   remembersLastRun,
   routineGroup,
@@ -58,7 +59,7 @@ describe('needs attention', () => {
   })
 })
 
-describe('a routine an external scheduler starts', () => {
+describe('a routine configured to use an external scheduler', () => {
   const external = (patch: Partial<CronJob> = {}) => job({ external_scheduler: true, ...patch })
 
   it('has its own neutral group, stays On, and gives way to a failure or a pause', () => {
@@ -66,6 +67,21 @@ describe('a routine an external scheduler starts', () => {
     expect(routineIssue(external(), NOW)).toBeNull()
     expect(routineGroup(external({ latest_execution: failedRun }), NOW)).toBe('attention')
     expect(routineGroup(external({ state: 'paused' }), NOW)).toBe('paused')
+  })
+
+  it('explains the next run in every state that has one, and never without one', () => {
+    const states: Partial<CronJob>[] = [{}, { latest_execution: failedRun }, { next_run_at: '2026-11-12T08:00:00Z' }]
+    expect(states.map(patch => nextRunIsExternal(external(patch)))).toEqual([true, true, true])
+
+    const without: Partial<CronJob>[] = [
+      { next_run_at: null },
+      { latest_execution: failedRun, next_run_at: null },
+      { state: 'paused' },
+      { enabled: false, state: null },
+      { latest_execution: failedRun, state: 'completed' },
+      { external_scheduler: false }
+    ]
+    expect(without.map(patch => nextRunIsExternal(external(patch)))).toEqual(without.map(() => false))
   })
 
   it('leaves the built-in scheduler and older backends on Scheduled', () => {

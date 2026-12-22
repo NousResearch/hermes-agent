@@ -1387,7 +1387,7 @@ The rows show in `hermes cron runs <job>` and in the dashboard/Desktop run histo
 
 When an external scheduler provider is active (managed cron on hosted deployments), the gateway also runs a catch-up sweep: a job whose scheduled time passed with no fire delivered — and whose grace window has elapsed — is claimed and run locally, so an outage in the fire hand-off costs minutes instead of the whole day. The sweep is de-duplicated against late scheduler retries by the same store claim used for normal fires.
 
-With an external scheduler active, the Desktop **Routines** page lists active routines under **External scheduler** instead of **Scheduled**. This is not a warning: that scheduler starts the runs, and Hermes has no local record of whether it holds the next one. Jobs run by the built-in scheduler stay under **Scheduled**.
+When a profile is configured to use an external scheduler, the Desktop **Routines** page lists its active routines under **External scheduler** instead of **Scheduled**. This is not a warning: Hermes has no local record of whether that scheduler holds the next run. On a host with more than one profile the built-in scheduler runs the jobs, so they stay under **Scheduled**.
 
 ```yaml
 cron:

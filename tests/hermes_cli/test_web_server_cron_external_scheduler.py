@@ -1,7 +1,9 @@
-"""``external_scheduler`` on listed cron jobs: who starts them, answered without loading the provider."""
+"""``external_scheduler`` on listed cron jobs: whether they use one, answered without loading it."""
 
+import os
 import socket
 import time
+from pathlib import Path
 
 import pytest
 
@@ -25,53 +27,58 @@ def register(ctx):
 
 
 @pytest.fixture
-def worker(tmp_path, monkeypatch):
-    """A default home on the built-in ticker and a worker home on a real user-installed external scheduler."""
-    from hermes_cli import profiles
-
-    default = tmp_path / ".hermes"
-    worker = default / "profiles" / "worker"
-    plugin = worker / "plugins" / "remote"
-    for path in (default / "cron", worker / "cron", plugin):
-        path.mkdir(parents=True)
-    (default / "config.yaml").write_text("model: test-model\n")
-    (worker / "config.yaml").write_text("cron:\n  provider: remote\nplugins:\n  enabled: [remote]\n")
+def root():
+    """The host's default home, configured to use a real user-installed external scheduler."""
+    home = Path(os.environ["HERMES_HOME"])
+    plugin = home / "plugins" / "remote"
+    plugin.mkdir(parents=True)
+    (home / "config.yaml").write_text("cron:\n  provider: remote\nplugins:\n  enabled: [remote]\n")
     (plugin / "__init__.py").write_text(PLUGIN)
     (plugin / "plugin.yaml").write_text("name: remote\nversion: 1.0.0\ndescription: test\n")
-    monkeypatch.setattr(profiles, "_get_default_hermes_home", lambda: default)
-    monkeypatch.setattr(profiles, "_get_profiles_root", lambda: default / "profiles")
-    monkeypatch.setattr("cron.scheduler_provider.cron_registry_profile_count", lambda *_a, **_k: 1)
-    return worker
+    return home
 
 
 def _create(profile, name):
     return web_cron._call_cron_for_profile(profile, "create_job", prompt="p", schedule="every 1h", name=name)
 
 
-def test_accepted_and_refused_jobs_list_alike_without_loading_the_provider(worker, monkeypatch):
-    _create("default", "local")
-    _create("worker", "accepted")
-    with pytest.raises(CronSchedulerRegistrationError):
-        _create("worker", "refused")
-
+def _listed(monkeypatch):
+    """Every job's flag, from a listing that may neither load the provider nor open a connection."""
     def forbidden(*_args, **_kwargs):
         raise AssertionError("listing jobs loaded the scheduler provider or opened a connection")
 
-    monkeypatch.setattr("plugins.cron_providers.load_cron_scheduler", forbidden)
-    monkeypatch.setattr("cron.scheduler_provider.resolve_cron_scheduler", forbidden)
-    monkeypatch.setattr(socket.socket, "connect", forbidden)
+    with monkeypatch.context() as patch:
+        patch.setattr("plugins.cron_providers.load_cron_scheduler", forbidden)
+        patch.setattr("cron.scheduler_provider.resolve_cron_scheduler", forbidden)
+        patch.setattr(socket.socket, "connect", forbidden)
+        return {job["name"]: job["external_scheduler"] for job in routes._list_cron_jobs_sync("all")}
 
-    listed = {job["name"]: job["external_scheduler"] for job in routes._list_cron_jobs_sync("all")}
-    assert listed == {"local": False, "accepted": True, "refused": True}
+
+def _stamp(home, age_s):
+    (home / "cron" / "ticker_heartbeat").write_text(str(time.time() - age_s))
 
 
-def test_a_built_in_ticker_standing_in_for_the_provider_owns_the_jobs(worker):
-    """It stamps the store when the provider is unavailable, rejected, or cannot serve several profiles."""
-    _create("worker", "accepted")
-    external = lambda: routes._list_cron_jobs_sync("worker")[0]["external_scheduler"]
-    stamp = worker / "cron" / "ticker_heartbeat"
+def test_on_a_single_profile_host_accepted_and_refused_jobs_are_both_external(root, monkeypatch):
+    _create("default", "accepted")
+    with pytest.raises(CronSchedulerRegistrationError):
+        _create("default", "refused")
 
-    stamp.write_text(str(time.time()))
-    assert external() is False
-    stamp.write_text(str(time.time() - 3600))  # left from before the provider was selected
-    assert external() is True
+    assert _listed(monkeypatch) == {"accepted": True, "refused": True}
+    _stamp(root, 3600)  # left from before the provider was selected
+    assert _listed(monkeypatch) == {"accepted": True, "refused": True}
+    _stamp(root, 0)  # the built-in ticker is standing in for the provider
+    assert _listed(monkeypatch) == {"accepted": False, "refused": False}
+
+
+def test_on_a_two_profile_host_no_job_is_external_even_without_a_recent_heartbeat(root, monkeypatch):
+    worker = root / "profiles" / "worker"
+    (worker / "cron").mkdir(parents=True)
+    (worker / "config.yaml").write_text((root / "config.yaml").read_text())
+    _create("default", "main job")
+    _create("worker", "worker job")
+    built_in = {"main job": False, "worker job": False}
+
+    assert _listed(monkeypatch) == built_in  # never stamped
+    for home in (root, worker):
+        _stamp(home, 3600)
+    assert _listed(monkeypatch) == built_in

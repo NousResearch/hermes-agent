@@ -138,7 +138,7 @@ def _plugin_load_failed(manager: Any, name: str) -> bool:
     return False
 
 
-def activate_plugin_now(name: str, *, in_process: bool = True) -> dict[str, Any]:
+def activate_plugin_now(name: str, *, in_process: bool = True, restart_mcp: frozenset[str] = frozenset()) -> dict[str, Any]:
     """After an install/enable/update: load the plugin in THIS process (so ``on_plugin_loaded``
     subscribers here — the TUI/Desktop server — see it), connect its MCP servers and hand them plus
     its skills to the open chats of this profile (:func:`load_and_go_live`), and nudge the running
@@ -158,14 +158,20 @@ def activate_plugin_now(name: str, *, in_process: bool = True) -> dict[str, Any]
     ``backend``, the Desktop / dashboard process): a running process never switches to the dependency
     generation an enable just installed, so only restarting that process loads them. ``backend_error``,
     when present, reports a separate dashboard / Desktop activation failure even if the gateway
-    reloaded successfully."""
+    reloaded successfully. ``restart_mcp`` names MCP servers to reconnect here and in the gateway even
+    though their launch inputs are unchanged (the code they run changed: a reload from disk); the
+    ones reconnected here are ``mcp_restarted``. ``mcp_unrestarted`` names those still running their
+    old process here or in the gateway (a connection borrowed from another profile with the same
+    launch route, or a reconnect that failed); they make ``restart_required`` True."""
     from hermes_constants import get_hermes_home
     activation: Optional[dict[str, Any]] = load_and_go_live(name) if in_process else None
+    restarted, unrestarted = _restart_mcp_servers(restart_mcp) if in_process and restart_mcp else ([], [])
     backend = None
     if not in_process:
         backend = notify_serve_backend(name, Path(get_hermes_home()))
         activation = (backend or {}).get("activation")
-    answer = reload_running_gateway()
+    # Only a reload names servers: every other caller keeps the plain verb an older gateway answers.
+    answer = reload_running_gateway(restart_mcp=restart_mcp) if restart_mcp else reload_running_gateway()
     reloaded = bool(answer and answer.get("reloaded"))
     gateway_activation = find_activation((answer or {}).get("activations"), name) if reloaded else None
     gaps = {"gateway": (gateway_activation or {}).get("missing_dependencies") or [],
@@ -180,29 +186,103 @@ def activate_plugin_now(name: str, *, in_process: bool = True) -> dict[str, Any]
         # The gateway's own import result decides what the gateway serves, whatever this process loaded.
         now = {k: v for k, v in ((activation or {}).get("activated_now") or {}).items() if k != "provider"}
         activation = {**(activation or gateway_activation), "activated_now": now, "load_error": gateway_error}
+    if reloaded and restart_mcp:  # a gateway that did not answer for its MCP servers did not restart them
+        unrestarted = [*unrestarted, *(answer or {}).get("mcp_unrestarted", restart_mcp)]
+    unrestarted = sorted(set(unrestarted))
     result = {"gateway_reloaded": reloaded, "activation": activation,
-              "restart_required": not reloaded or bool(missing)}
+              "restart_required": not reloaded or bool(missing) or bool(unrestarted)}
     if reloaded and (answer or {}).get("platforms_restarted"):
         # The gateway rebuilt these adapters from the plugin's new code: no restart is owed for them.
         result["platforms_restarted"] = list((answer or {})["platforms_restarted"])
     if backend and backend.get("error"):
         result["backend_error"] = backend["error"]
+    if restarted:
+        result["mcp_restarted"] = restarted
+    if unrestarted:
+        result["mcp_unrestarted"] = unrestarted
     return result
 
 
-def reload_running_gateway() -> Optional[dict[str, Any]]:
+def _restart_mcp_servers(names: frozenset[str]) -> tuple[list[str], list[str]]:
+    """Reconnect *names* in this process (a connected server keeps the code it started with):
+    ``(restarted, still on the old process)``. Never raises."""
+    try:
+        from tools.mcp.manager import mcp_servers_borrowed, restart_mcp_servers_with_new_inputs
+        return restart_mcp_servers_with_new_inputs(set(names), force=True), mcp_servers_borrowed(set(names))
+    except Exception:
+        logger.warning("MCP servers %s were not restarted after a plugin reload", sorted(names), exc_info=True)
+        return [], sorted(names)
+
+
+CODE_SKEW_REFUSAL = ("Hermes itself was updated under this running process, so it does not load new plugin "
+                     "code; restart it to load the plugin as it is on disk: hermes gateway restart")
+
+
+def reload_from_disk(name: str) -> dict[str, Any]:
+    """Load plugin ``name``'s files as they are on disk now (an in-place edit, a pull, a same-version
+    commit), with no download, reinstall or restart: the activation an update runs after it moved the
+    files (:func:`activate_plugin_now`), under the plugin's update lock so it never loads a tree an
+    update is replacing. ``{"ok": True, "name": <key>, **activation}``, or ``{"ok": False, "error"}``
+    when it is refused (unknown, bundled or pip-installed, or Hermes was updated under this process:
+    new plugin code must not load into a pre-update process, the same rule the auto-update tick keeps).
+    Whether the reload took is the plugin row's ``load_state`` read afterwards, never this reply.
+
+    The activation re-reads every installed plugin, so it holds every installed plugin's update lock
+    (a busy one refuses: nothing changed), drops their bytecode (an edit that keeps a file's size and
+    timestamp would otherwise import the old ``.pyc``), and reconnects the plugin's own MCP servers,
+    whose connected processes keep running the code they started with."""
+    from contextlib import ExitStack
+
+    from gateway.code_skew import detect_code_skew
+    from hermes_cli import plugins_cmd
+    from hermes_cli.plugins import get_plugin_manager
+    from hermes_cli.plugins_auto_update import plugin_update_lock
+    from hermes_cli.plugins_cmd_update import _clear_plugin_bytecode
+    from hermes_cli.plugins_revision import UNTRACKED_SOURCES
+
+    found = plugins_cmd._find_plugin_entry(name)
+    if found is None:
+        return {"ok": False, "error": f"Plugin '{name}' is not installed."}
+    source, key = found[3], found[5]
+    if source in UNTRACKED_SOURCES:
+        return {"ok": False, "error": f"Plugin '{key}' is {'part of Hermes' if source == 'bundled' else 'pip-installed'}; "
+                                     "it loads new code when the process that runs it restarts."}
+    if detect_code_skew() is not None:
+        return {"ok": False, "error": CODE_SKEW_REFUSAL}
+    servers = frozenset(server for server, owner in list(get_plugin_manager()._portable_mcp_server_plugins.items())
+                        if owner == key)
+    # The install targets the updater locks (a category plugin's leaf, never its category directory),
+    # one per lock name, in lock-name order.
+    root = plugins_cmd._plugins_dir().resolve()
+    targets = {Path(entry[4]).name: Path(entry[4]) for entry in plugins_cmd._discover_all_plugins()
+               if entry[4] and Path(entry[4]).resolve().is_relative_to(root)}
+    trees = [targets[lock_name] for lock_name in sorted(targets)]
+    try:
+        with ExitStack() as locks:
+            for tree in trees:  # one order for every reload, so two never wait on each other
+                locks.enter_context(plugin_update_lock(tree))
+            for tree in trees:
+                _clear_plugin_bytecode(tree)
+            return {"ok": True, "name": key, **activate_plugin_now(key, restart_mcp=servers)}
+    except plugins_cmd.PluginOperationError as exc:  # another updater holds one of them
+        return {"ok": False, "error": str(exc)}
+
+
+def reload_running_gateway(*, restart_mcp: frozenset[str] = frozenset()) -> Optional[dict[str, Any]]:
     """Ask the gateway serving this profile (its own socket, else the multiplexer's for a served
     secondary) to force plugin re-discovery, so an enable loads and a disable unloads in the running
-    gateway now. The ``reload-plugins`` answer, or None when no gateway answered."""
+    gateway now (and to reconnect the ``restart_mcp`` servers). The ``reload-plugins`` answer, or None
+    when no gateway answered."""
     try:
         from gateway.control_socket import reload_gateway_plugins
         from hermes_constants import get_default_hermes_root, get_hermes_home
         home = Path(get_hermes_home())
-        answer = reload_gateway_plugins(home)
+        extra: dict[str, Any] = {"restart_mcp": restart_mcp} if restart_mcp else {}
+        answer = reload_gateway_plugins(home, **extra)
         if answer is None:
             root = Path(get_default_hermes_root())
             if root.resolve() != home.resolve():  # a served secondary: the multiplexer's socket
-                answer = reload_gateway_plugins(root, profile_home=home)
+                answer = reload_gateway_plugins(root, profile_home=home, **extra)
         return answer
     except Exception:
         logger.debug("gateway reload-plugins nudge failed", exc_info=True)

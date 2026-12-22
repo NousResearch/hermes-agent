@@ -74,7 +74,17 @@ export interface AgentPluginRow {
   settings_schema?: PluginSettingField[]
   /** Full snapshot of declared application-backed MCP servers. */
   servers?: AgentPluginServer[]
+  /** The code the answering backend runs against the files on disk now: `stale` after an in-place change
+   *  (a pull, a same-version commit, an edit), `failed` when its last load raised. Absent when that
+   *  process has not loaded it (disabled, bundled, pip) and on backends that predate the field. */
+  load_state?: AgentPluginLoadState | null
+  loaded_version?: string | null
+  loaded_digest?: string | null
+  disk_digest?: string | null
+  load_error?: string | null
 }
+
+export type AgentPluginLoadState = 'current' | 'failed' | 'stale'
 
 export type PluginSettingFieldType = 'boolean' | 'enum' | 'json' | 'number' | 'secret' | 'string'
 
@@ -97,6 +107,21 @@ export const normalizeAgentPluginRow = (row: AgentPluginRow): AgentPluginRow => 
   ...row,
   servers: row.servers ?? []
 })
+
+/** What the answering process loaded: a refreshed row that omits them (switched off, not loaded) means none. */
+const LOAD_FIELDS = ['load_state', 'loaded_version', 'loaded_digest', 'disk_digest', 'load_error'] as const
+
+/** Patch a cached row with the backend's refreshed copy. The load fields describe one moment of one
+ *  process, so absent ones are cleared, never kept from the older row. */
+export function mergeRefreshedRow(row: AgentPluginRow, refreshed: AgentPluginRow): AgentPluginRow {
+  const kept: AgentPluginRow = { ...row }
+
+  for (const field of LOAD_FIELDS) {
+    delete kept[field]
+  }
+
+  return { ...kept, ...normalizeAgentPluginRow(refreshed) }
+}
 
 /** A `--ref` pin is a full 40-hex commit SHA; branches and tags are refused server-side. */
 export const COMMIT_SHA_RE = /^[0-9a-f]{40}$/i
@@ -163,9 +188,17 @@ export const isCurrentAgentPluginRequest = (request: GatewayRequest) => request.
 // overwrite the newer scope's list (async results can land out of order).
 let loadGeneration = 0
 
+/** The load generation an action captures before its request, for {@link ownsAgentPluginList}. */
+export const agentPluginLoadGeneration = () => loadGeneration
+
+/** Whether the shared list still belongs to the owner, profile and load an action started under: only
+ *  then may its reply patch rows or refetch (a scope switch mid-action keeps the other profile's view). */
+export const ownsAgentPluginList = (request: GatewayRequest, generation: number, scope: null | string) =>
+  generation === loadGeneration && $agentPluginsOwnerKey.get() === request.ownerKey && $agentPluginsProfile.get() === scope
+
 /** Scope a `plugins.manage` payload to a profile. Omitted (null) = the
  *  backend's launch profile — older backends ignore the extra param. */
-const withProfile = (params: Record<string, unknown>, profile?: string | null) =>
+export const withProfile = (params: Record<string, unknown>, profile?: string | null) =>
   profile ? { ...params, profile } : params
 
 /** Fetch the backend plugin list, optionally scoped to another profile's
@@ -318,9 +351,7 @@ export async function toggleAgentPlugin(
 
     // Patch only a list loaded for the profile this toggle targeted.
     if (refreshed && $agentPluginsProfile.get() === scope) {
-      const snapshot = normalizeAgentPluginRow(refreshed)
-
-      $agentPlugins.set($agentPlugins.get().map(row => (row.key === key ? { ...row, ...snapshot } : row)))
+      $agentPlugins.set($agentPlugins.get().map(row => (row.key === key ? mergeRefreshedRow(row, refreshed) : row)))
     } else {
       await loadAgentPlugins(request, profile)
     }
@@ -947,7 +978,7 @@ export async function saveAgentPluginSettings(
     if (ownsList && result?.plugin) {
       const refreshed = result.plugin
 
-      $agentPlugins.set($agentPlugins.get().map(row => (row.key === opts.key ? { ...row, ...refreshed } : row)))
+      $agentPlugins.set($agentPlugins.get().map(row => (row.key === opts.key ? mergeRefreshedRow(row, refreshed) : row)))
     } else if (ownsList) {
       await loadAgentPlugins(request, opts.profile)
     }

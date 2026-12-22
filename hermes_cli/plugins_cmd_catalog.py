@@ -112,23 +112,13 @@ def _install_record(plugin_dir: Path) -> Optional[dict]:
     return record if isinstance(record, dict) else None
 
 
-def _write_catalog_block(plugin_dir: Path, record: dict, block: dict) -> Optional[dict]:
+def _write_catalog_block(plugin_dir: Path, record: dict, block: dict) -> dict:
     """Migrate one trusted installer record to the nested catalog contract."""
     from hermes_cli.plugins_cmd import _update_install_record
 
-    written: list = []
-
     def migrate(current: Optional[dict]) -> Optional[dict]:
-        # The record read before the catalog lookup may have been replaced since (a reinstall):
-        # never graft this identity onto a different source or revision.
-        # A record that already carries a catalog block (a fresh install) is never overwritten either.
-        if current is None or any(current.get(k) != record.get(k) for k in ("source", "revision", "pinned")):
-            return current
-        stored = current.get("catalog")
-        if isinstance(stored, dict):  # another reader linked it first: report what is stored, if the same entry
-            written.extend([stored] if stored.get("name") == block.get("name") else [])
-            return current
-        written.append(block)
+        if current is None:
+            return None
         migrated = dict(current)
         migrated["catalog"] = block
         migrated.pop("catalog_name", None)
@@ -136,7 +126,7 @@ def _write_catalog_block(plugin_dir: Path, record: dict, block: dict) -> Optiona
         return migrated
 
     _update_install_record(plugin_dir.name, migrate)
-    return written[0] if written else None
+    return block
 
 
 def _adopt_legacy_sidecar(plugin_dir: Path, record: dict) -> Optional[dict]:
@@ -205,12 +195,14 @@ def same_source_catalog(source: str) -> Optional[dict]:
 
 
 def _entry_owned_elsewhere(name: str, owner: str) -> bool:
-    """Another install record links catalog entry *name*, or would by the same rule: only a sole claimant is
-    linked, so two copies both stay separate installs (as on main) instead of racing for one card."""
-    from hermes_cli.plugins_cmd import _read_install_metadata
+    """Another installed plugin links catalog entry *name*, or would by the same rule. A catalog-name
+    install therefore always owns its entry, and two repo-link copies both stay separate installs (as on
+    main) instead of racing for one card."""
+    from hermes_cli.plugins_cmd import _plugins_dir, _read_install_metadata
+    plugins = _plugins_dir()
     for key, row in _read_install_metadata().items():
-        if key == owner or not isinstance(row, dict):
-            continue
+        if key == owner or not isinstance(row, dict) or not (plugins / key).is_dir():
+            continue  # a record whose folder was deleted claims nothing
         block = row.get("catalog")
         linked = block.get("name") if isinstance(block, dict) else row.get("catalog_name")
         if linked is None and row.get("pinned") is True:
@@ -223,8 +215,9 @@ def _entry_owned_elsewhere(name: str, owner: str) -> bool:
 def same_source_link(owner: Optional[str], row: dict) -> Optional[dict]:
     """The catalog block a pinned clone of a catalog entry's own repo + subdirectory carries, exactly as
     ``install <name> --ref <sha>`` records it (``pin`` = the reviewed sha when installed at it, else empty),
-    or ``None``: unpinned (keeps its git-pull updates), no match, or *owner* is not the record linking that
-    entry. Every reader (install, adoption, check-updates, holds) applies this one rule."""
+    or ``None``: unpinned (keeps its git-pull updates), no match, or *owner* is not the sole installed
+    claimant of that entry. Computed against the current catalog on every read (provenance, check-updates,
+    holds) and never stored, so it follows catalog refreshes and record changes."""
     source, sha = str(row.get("source") or ""), str(row.get("revision") or "").lower()
     with same_source_snapshot():  # the claimant scan below reuses this one catalog read
         same = same_source_catalog(source) if source and sha and row.get("pinned") is True else None
@@ -243,20 +236,16 @@ def recorded_catalog_name(owner: str, row: dict) -> Optional[str]:
 
 
 def _adopt_handoff_install(plugin_dir: Path, record: dict) -> Optional[dict]:
-    """A URL install is adopted as the catalog entry it came from: the entry that superseded an archived
-    handoff repo, or its :func:`same_source_link` (``install <repo>#<subdir> --ref X`` and ``install
-    <name>`` are the same plugin, so the Marketplace card must show it installed)."""
-    source = str(record.get("source") or "")
-    sha = str(record.get("revision") or "").lower()
-    handoff = _HANDOFF_REPOS.get(_normalize_repo(source.split("#", 1)[0]))
-    if not handoff:
-        link = same_source_link(plugin_dir.name, record)
-        return _write_catalog_block(plugin_dir, record, link) if link else None
-    entry = get_live_catalog_entry(handoff)
+    source = str(record.get("source") or "").split("#", 1)[0]
+    name = _HANDOFF_REPOS.get(_normalize_repo(source))
+    if not name:
+        return None
+    entry = get_live_catalog_entry(name)
     if entry is None:
         return None
-    return _write_catalog_block(plugin_dir, record, {"name": entry.name, "repo": source.split("#", 1)[0],
-                                                     "tier": entry.tier, "pin": sha, "sha": sha})
+    sha = str(record.get("revision") or "").lower()
+    return _write_catalog_block(plugin_dir, record, {"name": entry.name, "repo": source, "tier": entry.tier,
+                                                     "pin": sha, "sha": sha})
 
 
 def read_catalog_sidecar(plugin_dir) -> Optional[dict]:
@@ -288,7 +277,8 @@ def read_catalog_sidecar(plugin_dir) -> Optional[dict]:
             }
             block = _write_catalog_block(plugin_dir, record, block)
         else:
-            block = _adopt_legacy_sidecar(plugin_dir, record) or _adopt_handoff_install(plugin_dir, record)
+            block = (_adopt_legacy_sidecar(plugin_dir, record) or _adopt_handoff_install(plugin_dir, record)
+                     or same_source_link(plugin_dir.name, record))
     if not block or not block.get("name"):
         return None
     return {"catalog_name": block["name"], "repo": block.get("repo", ""), "sha": block.get("sha", ""),

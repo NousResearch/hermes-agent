@@ -14,6 +14,7 @@ import inspect
 import json
 import os
 import queue
+import sys
 import threading
 import time
 from agent.i18n import t
@@ -26,6 +27,7 @@ from gateway.config import Platform
 from gateway.platform_registry import registered_trait
 from gateway.platforms.base import BasePlatformAdapter, ProcessingOutcome, describe_proxy_error, safe_proxy_url_for_log
 from gateway.platforms.event import MessageEvent, abandon_processing
+from gateway.run_turn_followup_ack import _cancel_abandoned_tasks, _close_superseded_followup, _closing, _followup_cancel_outcome, _run_followup_processing_hook
 from gateway.platforms.helpers import hash_for_log, typing_metadata_for_turn
 from gateway.reply_delivery import settle_queued_local_reply, settle_stale_local_reply
 from gateway.response_filters import (
@@ -1650,7 +1652,6 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             return result
         # Acknowledge the follow-up like an idle-session message (base.py's hook site never sees an in-band
         # drain), via the adapter of its OWN source: only that profile's instance holds its reaction state.
-        from gateway.run_turn_followup_ack import _close_superseded_followup, _followup_cancel_outcome, _run_followup_processing_hook
         await _run_followup_processing_hook(_hook_adapter, _turn_event, "on_processing_start")
         # The re-baseline sits inside the try: a /stop landing on its DB await must still close the marker.
         try:
@@ -1679,22 +1680,19 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             await _run_followup_processing_hook(
                 _hook_adapter, _turn_event, "on_processing_complete", _followup_cancel_outcome(_hook_adapter))
             raise
-        except GeneratorExit:
-            abandon_processing(_hook_adapter, _turn_event)
-            raise
-        except BaseException:
+        except BaseException as exc:
+            if _closing(exc):  # never await while closing; outer frames must still see a close
+                abandon_processing(_hook_adapter, _turn_event)
+                raise GeneratorExit from exc
             await _run_followup_processing_hook(
                 _hook_adapter, _turn_event, "on_processing_complete", ProcessingOutcome.FAILURE)
             raise
         await _run_followup_processing_hook(
             _hook_adapter, _turn_event, "on_processing_complete", ProcessingOutcome.SUCCESS)
         merged = _preserve_queued_followup_history_offset(result, followup_result)
-        # The TERMINAL turn of the chain owns the ledger identity for the outer final send, which
-        # the adapter brackets against the event that OPENED the chain. Without this the terminal
-        # reply is recorded under the first message's id, so a first reply that was refused (flood
-        # control) has its outstanding row replaced and marked delivered by an identical-text
-        # terminal reply, and is never redelivered. A deeper recursion has already set its own id,
-        # so only fill the key while it is still absent: the innermost turn wins.
+        # The TERMINAL turn owns the ledger identity of the outer final send (bracketed against the chain's
+        # first event): else an identical-text terminal reply marks a refused first reply delivered and it is
+        # never redelivered. Fill only while absent: the innermost recursion wins.
         if isinstance(merged, dict) and "queued_terminal_inbound_id" not in merged:
             merged = {
                 **merged,
@@ -1710,14 +1708,19 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
 
     async def _run_agent_cleanup_turn_tasks(
         self, turn_ctx: TurnContext, *, progress_task: Any, log_task: Any, interrupt_monitor: asyncio.Task,
-        _notify_task: asyncio.Task, tracking_task: asyncio.Task, stream_task: Any,
+        _notify_task: asyncio.Task, tracking_task: asyncio.Task, stream_task: Any, abandoned: bool = False,
     ) -> None:
-        """``finally`` half of a turn: cancel background tasks, flush stream, release the session slot."""
+        """``finally`` half of a turn: cancel background tasks, flush stream, release the session slot. An ``abandoned``
+        turn (GC closing it, maybe off-loop) never awaits: suspending would turn the close into a failed turn."""
         stream_consumer_holder, session_key = turn_ctx.stream_consumer_holder, turn_ctx.session_key
-        for task in (progress_task, log_task, interrupt_monitor, _notify_task):
+        tasks = (progress_task, log_task, interrupt_monitor, _notify_task)
+        if abandoned:
+            _cancel_abandoned_tasks(tracking_task, (*tasks, stream_task, tracking_task), turn_ctx.streaming_tts_consumer_holder[0])
+            self._release_running_agent_state(session_key, run_generation=turn_ctx.run_generation)
+            return
+        for task in tasks:
             if task:
                 task.cancel()
-
         if stream_task:
             # No stream consumer was created: nothing to flush, cancel instead of waiting out 5s.
             if not (stream_consumer_holder and stream_consumer_holder[0] is not None):
@@ -1729,16 +1732,14 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
 
         # Abort + bounded wait for streaming TTS: covers paths where normal finalisation was skipped.
         _stts_finally = turn_ctx.streaming_tts_consumer_holder[0]
-        # See #60671.
-        if _stts_finally is not None and not _stts_finally.done:
+        if _stts_finally is not None and not _stts_finally.done:  # See #60671.
             _stts_finally.abort("cleanup")
             with suppress(Exception):
                 await _stts_finally.wait_complete(timeout=2.0)
 
         tracking_task.cancel()
         if session_key:
-            # Release the slot only if this run's generation still owns it (/stop or /new may have
-            # installed its own state).
+            # Release the slot only if this run's generation still owns it (/stop or /new may own it now).
             self._release_running_agent_state(session_key, run_generation=turn_ctx.run_generation)
         if self._draining:
             self._update_runtime_status("draining")
@@ -2003,8 +2004,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             turn_ctx, turn_runner, source, event_message_id, disp._native_slack_task_cards,
         )
         self._voice_consult_mark_turn(turn_ctx, message_type)  # ty: ignore[missing-attribute]
-        # No streaming TTS for a muted diagnostic wake (ours), a scheduled heartbeat, or a Grok
-        # Voice hand-off (the voice speaks for it; raw output would talk over it).
+        # Muted wakes, heartbeats and voice hand-offs must not speak over the active output.
         if not (scheduled_heartbeat or turn_ctx.mute_notification_reply or turn_ctx.voice_consult_turn):
             self._run_agent_start_streaming_tts(  # ty: ignore[missing-attribute]
                 source, message_type, _status_thread_metadata, turn_ctx.streaming_tts_consumer_holder,
@@ -2014,7 +2014,6 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         spawn = asyncio.create_task
         progress_task = spawn(turn_runner.send_progress_messages()) if disp.needs_progress_queue else None
         log_task = spawn(self._run_agent_write_tool_log(disp.log_queue)) if disp.log_mode_enabled else None
-        # The stream consumer is created inside run_sync; this task polls for it.
         stream_task = spawn(run_turn_stream_consumer(turn_ctx.stream_consumer_holder, turn_ctx.session_id))
         tracking_task = spawn(self._run_agent_track_agent(turn_ctx))
         _interrupt_detected = asyncio.Event()  # shared with backup check
@@ -2050,6 +2049,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             await self._run_agent_cleanup_turn_tasks(
                 turn_ctx, progress_task=progress_task, log_task=log_task, interrupt_monitor=interrupt_monitor,
                 _notify_task=_notify_task, tracking_task=tracking_task, stream_task=stream_task,
+                abandoned=isinstance(sys.exc_info()[1], GeneratorExit),
             )
 
         await self._run_agent_mark_streamed_delivery(response, turn_ctx)

@@ -5,7 +5,6 @@ platform loaders; run from a finalizer inside a registry lock it deadlocked plug
 """
 
 import asyncio
-import contextlib
 from unittest.mock import AsyncMock
 
 import pytest
@@ -57,8 +56,7 @@ def test_closing_suspended_turn_sends_no_error_notice():
 
     with asyncio.Runner() as runner:
         runner.run(suspend_turn())
-        with contextlib.suppress(RuntimeError):  # the finally's awaits need a running loop
-            coro.close()
+        coro.close()
     assert notices == []
 
 
@@ -72,7 +70,7 @@ async def test_abandoned_turn_redacts_on_owner_loop():
     adapter._reactions_enabled = True
     adapter._reaction_redaction_delay_seconds = 0
     adapter._send_reaction = AsyncMock(return_value="$eyes")
-    adapter.config.typing_indicator = False  # do not cancel a separate typing task from the closing thread
+    adapter.config.typing_indicator = True
     redacted = asyncio.Event()
     owner = asyncio.get_running_loop()
 
@@ -91,11 +89,7 @@ async def test_abandoned_turn_redacts_on_owner_loop():
     turn = adapter._process_message_in_task(event, build_session_key(source))
     turn.send(None)
     assert adapter._pending_reactions
-    try:
-        await asyncio.to_thread(turn.close)
-    except RuntimeError as exc:
-        # The existing async finally can suspend while the coroutine is being closed.
-        assert str(exc) in {"no running event loop", "coroutine ignored GeneratorExit"}
+    await asyncio.to_thread(turn.close)
     assert not adapter._pending_reactions
     # The owner loop may not have created the redaction task yet when to_thread returns.
     await asyncio.wait_for(redacted.wait(), timeout=5)

@@ -10,6 +10,7 @@ interrupting and steer-demoted messages (#72502, salvage #72503).
 from __future__ import annotations
 
 import asyncio
+from contextlib import suppress
 
 from gateway.platforms.base import BasePlatformAdapter, MessageEvent, ProcessingOutcome
 
@@ -58,6 +59,31 @@ async def _run_followup_processing_hook(adapter, event: MessageEvent | None, hoo
     if not callable(run_hook):
         return
     await run_hook(hook_name, event, *args)
+
+
+def _cancel_abandoned_tasks(owner, tasks, tts) -> None:
+    """Do not touch asyncio futures from a finalizer thread, even with debug disabled."""
+    def cancel() -> None:
+        for task in tasks:
+            if task is not None:
+                task.cancel()
+        if tts is not None and not tts.done:
+            tts.abort("cleanup")
+
+    with suppress(RuntimeError):  # already closed loop
+        owner.get_loop().call_soon_threadsafe(cancel)
+
+
+def _closing(exc: BaseException | None) -> bool:
+    """GC is closing the coroutine: a GeneratorExit, or an error a cleanup raised while one propagated
+    (a ContextVar reset run from the closing thread's context raises ValueError)."""
+    seen = set()
+    while exc is not None and id(exc) not in seen:
+        if isinstance(exc, GeneratorExit):
+            return True
+        seen.add(id(exc))
+        exc = exc.__context__
+    return False
 
 
 async def _close_superseded_followup(adapter, event: MessageEvent | None, result):

@@ -541,7 +541,12 @@ it('sweeps every tail scope in the redesign when no twin claims the id', async (
   expect(loadTranscriptTail(id)).toBeNull()
 })
 
-it.each([true, false])('deleting a compressed chat drops sends saved under its earlier ids (redesign: %s)', async redesign => {
+it.each([
+  [true, false],
+  [true, true],
+  [false, false],
+  [false, true]
+])('deleting a compressed chat drops sends saved under its earlier ids (redesign: %s, from search: %s)', async (redesign, fromSearch) => {
   const previous = $shellChoice.get()
   $shellChoice.set(redesign)
 
@@ -551,8 +556,10 @@ it.each([true, false])('deleting a compressed chat drops sends saved under its e
     const removed = { ...row(ownerA), _lineage_root_id: 'first-id', _lineage_ids: ['first-id', 'earlier-tip', id] }
     setSessions([removed])
     const view = mountDeletion(ownerA)
+    // A search result names only the chat and its root.
+    const passed = fromSearch ? { ...removed, _lineage_ids: undefined } : removed
 
-    await act(() => view.result.current.removeSession(id, removed))
+    await act(() => view.result.current.removeSession(id, passed))
 
     expect(readPendingSubmissions('earlier-tip')).toEqual({})
   } finally {

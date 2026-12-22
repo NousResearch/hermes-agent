@@ -172,6 +172,7 @@ _NATIVE_TABLE_SPECS: tuple[tuple[str, Optional[str]], ...] = (
     ("event_middlewares", None),          # mautrix Client: dict[EventType, list[EventMiddleware]]
 )
 _NATIVE_LIST_ATTRS: tuple[str, ...] = (
+    "error_handlers",         # PTB Application: dict[callback, block]
     "_async_listeners",       # slack_bolt AsyncApp: list[AsyncListener]
     "global_event_handlers",  # mautrix Client: dict[EventHandler, props] (EventType.ALL)
 )
@@ -267,44 +268,69 @@ def snapshot_platform_factories(manager: Any, platform: str) -> list[tuple]:
                 for factory, name in manager.get_platform_handler_factories(platform)]
 
 
+def _undo_factory(adapter: Any, before: dict[str, Any], replaced: dict[str, Any],
+                  retire_native: Optional[Callable[[], None]]) -> None:
+    """Restore the adapter methods a factory *replaced* (``adapter.send = wrapper``) unless something else has
+    replaced them since, then retire its native handlers."""
+    for name, value in replaced.items():
+        if vars(adapter).get(name) is not value:
+            continue
+        if name in before:
+            setattr(adapter, name, before[name])
+        else:
+            delattr(adapter, name)
+    if retire_native is not None:
+        retire_native()
+
+
+# aiohttp refusing a route: a new path, a sub-application, and the path added last, which it already serves.
+_ROUTE_REFUSALS = ("frozen router", "sub application to frozen application", "Added route will never be executed")
+
+
+def _refused_by_frozen_router(native: Any, exc: Exception) -> bool:
+    """Whether *exc* is aiohttp refusing a route because the server already runs."""
+    return (isinstance(exc, RuntimeError) and getattr(getattr(native, "router", None), "frozen", False) is True
+            and any(text in str(exc) for text in _ROUTE_REFUSALS))
+
+
 def wire_platform_handlers(adapter: Any, native: Any, factories: list[tuple]) -> None:
-    """Wire *factories* onto *native* for *adapter*, retiring any previous generation's native
-    handlers before re-wiring a reloaded plugin or dropping a removed factory (#166360)."""
+    """Wire *factories* onto *native* for *adapter*, first retiring what a reloaded plugin's previous
+    generation or a removed factory left there (#166360). All of it goes, newest first, before anything is
+    wired: methods several plugins wrapped unwind, and handlers return in registration order."""
     wired = adapter._plugin_handlers_wired
-    active_keys = {
-        (plugin_name, getattr(factory, "__qualname__", None) or repr(factory))
-        for factory, plugin_name, _owner in factories
-    }
-    for stale_key in [k for k in wired if k not in active_keys]:
-        _prev_owner, prev_cleanup = wired.pop(stale_key)
-        _retire_native_handlers(prev_cleanup, adapter, stale_key[0])
+    owners = {(plugin_name, getattr(factory, "__qualname__", None) or repr(factory)): owner
+              for factory, plugin_name, owner in factories}
+    stale = [key for key, (prev_owner, _cleanup) in wired.items()
+             if key not in owners or (owners[key] is not None and (prev_owner is None or prev_owner() is not owners[key]))]
+    for key in reversed(stale):
+        _retire_native_handlers(wired.pop(key)[1], adapter, key[0])
     for factory, plugin_name, owner in factories:
         key = (plugin_name, getattr(factory, "__qualname__", None) or repr(factory))
         if key in wired:
-            prev_owner, prev_cleanup = wired[key]
-            if owner is None or (prev_owner is not None and prev_owner() is owner):
-                continue
-            _retire_native_handlers(prev_cleanup, adapter, plugin_name)
-        before = _snapshot_native_handlers(native)
+            continue
+        before, methods = _snapshot_native_handlers(native), dict(vars(adapter))
         try:
             factory(native, adapter)
             logger.info("[%s] Wired native handlers from plugin '%s'", adapter.name, plugin_name)
         except Exception as exc:
-            logger.error("[%s] Plugin '%s' handler factory raised: %s", adapter.name, plugin_name,
-                         exc, exc_info=True)
-        cleanup = _build_native_handler_cleanup(native, before)
+            if _refused_by_frozen_router(native, exc):
+                logger.info("[%s] Native API routes from plugin '%s' take effect after a restart: %s",
+                            adapter.name, plugin_name, exc)
+            else:
+                logger.error("[%s] Plugin '%s' handler factory raised: %s", adapter.name, plugin_name,
+                             exc, exc_info=True)
+        replaced = {name: value for name, value in vars(adapter).items()
+                    if callable(value) and value is not methods.get(name)}
+        previous = {name: methods[name] for name in replaced if name in methods}
+        cleanup = functools.partial(_undo_factory, adapter, previous, replaced,
+                                    _build_native_handler_cleanup(native, before))
         wired[key] = (weakref.ref(owner) if owner is not None else None, cleanup)
 
 
 def factory_owner(factory: Any, manager: Any, plugin_name: str) -> Optional[LoadedPlugin | types.ModuleType]:
-    """Return the object whose replacement means *factory* must be wired again (#166360).
-
-    An SDK button or route is retired with the activation that registered it, so its owner is the plugin's
-    ``LoadedPlugin`` record: new on every load, even when the module is reused or lives in the plugin host.
-    Any other factory stays valid as long as its module does, and an installed package's module survives a
-    forced discovery. Wiring it again would stack what the factory did to the native client or adapter, which
-    cannot all be undone. Its owner is the plugin's module, or the defining module without one."""
-    from gateway.platforms.plugin import ApiRoute, TelegramButtons
+    """Return the activation that registered *factory*: its plugin's ``LoadedPlugin`` record, new on every
+    load even when the module is reused or lives in the plugin host, so a reload re-wires the live native
+    client while repeated re-wires stay idempotent (#166360). Without a record, the defining module."""
     plugins = getattr(manager, "_plugins", None)
     if isinstance(plugins, dict):
         loaded = plugins.get(plugin_name)
@@ -314,11 +340,8 @@ def factory_owner(factory: Any, manager: Any, plugin_name: str) -> Optional[Load
                  if getattr(getattr(p, "manifest", None), "name", None) == plugin_name),
                 None,
             )
-        if loaded is not None and isinstance(factory, (ApiRoute, TelegramButtons)):
+        if loaded is not None:
             return loaded
-        mod = getattr(loaded, "module", None)
-        if isinstance(mod, types.ModuleType):
-            return mod
     target = factory
     seen: set[int] = set()
     while isinstance(target, functools.partial) or (

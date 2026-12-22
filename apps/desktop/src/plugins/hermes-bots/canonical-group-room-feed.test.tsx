@@ -101,6 +101,36 @@ afterEach(async () => {
   Object.assign(await sdkHost(), { retainProfile: await defaultRetain })
 })
 
+it('bounds mounted history and lets the reader reveal older messages', async () => {
+  const room = { log: Array.from({ length: 101 }, (_, i) => message(i + 1)), changeEvents: true }
+  serveRoom(room)
+  render(<CanonicalGroupWorkspace binding={binding} />)
+  await screen.findByText('m101')
+  expect(screen.queryByText('m1')).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: 'Show earlier messages' }))
+  await screen.findByText('m1')
+  expect(screen.getByText('m101')).toBeTruthy()
+})
+
+it('keeps history out of draft edits but renders incoming events with the draft intact', async () => {
+  const room = { log: [message(1)], changeEvents: true }
+  const readText = vi.fn(() => 'm1')
+  Object.defineProperty(room.log[0]!.payload, 'text', { get: readText })
+  serveRoom(room)
+  render(<CanonicalGroupWorkspace binding={binding} />)
+  await screen.findByText('m1')
+  const composer = screen.getByRole('textbox') as HTMLTextAreaElement
+
+  expect(readText).toHaveBeenCalled()
+  readText.mockClear()
+  fireEvent.change(composer, { target: { value: 'unsent' } })
+  expect(readText).not.toHaveBeenCalled()
+  room.log.push(message(2))
+  emit('groups.changed')
+  await screen.findByText('m2')
+  expect(composer.value).toBe('unsent')
+})
+
 it('applies a page only from cursor+1, skipping events the view already holds', () => {
   expect(roomLogPageAfter(2, [message(3), message(4)])?.map(event => event.seq)).toEqual([3, 4])
   expect(roomLogPageAfter(2, [message(2), message(3)])?.map(event => event.seq)).toEqual([3])

@@ -252,7 +252,15 @@ export function CanonicalGroupHistory({ avatarFor, binding, events, members = []
     ['authority.lost', labels.authorityLost]
   ])
 
-  return <>{events.map(event => <Fragment key={event.seq}>
+  // Keep the complete log for attribution, handoffs and tool associations above.
+  const { t } = sdk.useI18n()
+  const [limit, setLimit] = useState(60)
+
+  return <>
+    {events.length > limit && <button type="button" className="py-2 text-sm underline" onClick={() => setLimit(count => count + 60)}>
+      {t.assistant.thread.showEarlier}
+    </button>}
+    {events.slice(-limit).map(event => <Fragment key={event.seq}>
     {event.kind === ASSIGNMENT_EVENT_KIND ? <CanonicalGroupAssignmentRow event={event} members={attributedMembers} />
       : event.kind === ROUTED_EVENT_KIND ? <CanonicalGroupRoutedRow event={event} members={attributedMembers} />
         : event.kind === CONTINUED_EVENT_KIND ? <CanonicalGroupContinuedRow />

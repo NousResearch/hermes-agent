@@ -1,9 +1,9 @@
 name: autorag
 title: AutoRAG
 repo: https://github.com/Marker-Inc-Korea/AutoRAG
-sha: 3765e39155ee7cfeb8ee539b1813a25c2434361a
+sha: 5d3686cebdd0d0ac8a33c54e9cc288e2359f5c10
 subdir: plugins/hermes
-version: "1.1.0"
+version: "1.2.0"
 description: >-
   Search your own files and configured chat/mail archives from Hermes with AutoRAG Lite
   locally (stdio) or across a remote computer via the Dazzi OAuth 2.1 relay
@@ -12,7 +12,7 @@ description: >-
   DOCX, PPTX, XLSX, Markdown and Korean HWP/HWPX; existing integrations include Slack,
   Discord, Telegram, WhatsApp, KakaoTalk, email, Notion and Obsidian. Bundles four
   skills and a Hermes Desktop Finder pane.
-  Disclosure — local mode requires Node.js 24+ and runs pinned @autorag/librarian@2.16.4
+  Disclosure — local mode requires Node.js 24+ and runs pinned @autorag/librarian@2.18.0
   through npx stdio; the Desktop pane installs that same pinned package once under
   $HERMES_HOME/plugin-data/autorag with npm lifecycle scripts disabled, though its
   dependencies use version ranges (plus an xlsx tarball from cdn.sheetjs.com allowed

@@ -332,7 +332,53 @@ def test_rotated_here_n_cuts_only_a_tail_equal_to_its_stored_projection(session_
         assert "edited 6464" in returned
 
 
-@pytest.mark.parametrize("shape", ["trailing whitespace", "image", "persist override"])
+@pytest.mark.parametrize("rollback", [False, True], ids=["commit", "rollback"])
+@pytest.mark.parametrize("shape", ["image", "audio", "tool screenshot"])
+def test_rotated_here_n_hands_live_media_back_only_to_the_open_chat(session_db, tmp_path, shape, rollback):
+    """A re-cut kept tail holds the parent's stored rows (media as text markers). The open chat gets each original
+    attachment back once, whether the child was published or the publication rolled back; the child's rows, its
+    resume and the parent's memory commit keep the markers and never the payload bytes."""
+    import sqlite3
+    agent, live = _stored_agent(session_db, _exchanges(10))
+    image = {"type": "image_url", "image_url": {"url": "data:image/png;base64,PAYLOAD7171"}}
+    audio = {"type": "input_audio", "input_audio": {"data": "PAYLOAD7171", "format": "wav"}}
+    text = {"type": "text", "text": "question 77 tail 5151"}
+    if shape == "tool screenshot":
+        call = {"type": "function", "id": "c1", "function": {"name": "browser_vision", "arguments": "{}"}}
+        media = {"_multimodal": True, "text_summary": "screenshot 5151", "content": [text, image]}
+        live += [{"role": "user", "content": "look 5151"}, {"role": "assistant", "content": "", "tool_calls": [call]},
+                 {"role": "tool", "tool_call_id": "c1", "tool_name": "browser_vision", "content": media}]
+    else:
+        media = [text, image if shape == "image" else audio]
+        live.append({"role": "user", "content": media})
+    live.append({"role": "assistant", "content": "answer 77 kept 5252 " + "lorem " * 300})
+    agent._flush_messages_to_session_db(live, None)
+    seed_messages(session_db, "sid", {"role": "user", "content": "late row 5353"})
+    agent.compression_in_place = False
+    seen = []
+    agent.commit_memory_session = lambda rows: seen.append(copy.deepcopy(rows))
+    conn = sqlite3.connect(tmp_path / "state.db")
+    if rollback:
+        conn.execute("CREATE TRIGGER no_child BEFORE INSERT ON sessions WHEN NEW.parent_session_id IS NOT NULL "
+                     "BEGIN SELECT RAISE(ABORT, 'publication refused'); END")
+        conn.commit()
+    try:
+        result = _compress_here(agent, live, 1)
+    finally:
+        conn.execute("DROP TRIGGER IF EXISTS no_child")
+        conn.commit()
+
+    assert result.status == "compressed" and (agent.session_id == "sid") == rollback
+    assert [m.get("content") for m in result.after_messages].count(media) == 1
+    stored = conn.execute("SELECT content FROM messages WHERE session_id = ? AND active = 1",
+                          (agent.session_id,)).fetchall()
+    conn.close()
+    assert "late row 5353" in str(stored) and "PAYLOAD7171" not in str(stored)
+    assert "PAYLOAD7171" not in str(_resume(session_db, agent.session_id))
+    assert "late row 5353" in str(seen[-1]) and "PAYLOAD7171" not in str(seen[-1])
+
+
+@pytest.mark.parametrize("shape", ["trailing whitespace", "image", "persist override", "lone surrogate"])
 def test_rotated_here_n_cuts_a_live_tail_that_differs_only_in_its_stored_form(session_db, shape):
     """A live kept row the session flushed itself differs from its stored row without being edited: images are
     stored as markers, whitespace is stripped on read, a persist override stores the clean prompt. Rotation must
@@ -342,9 +388,14 @@ def test_rotated_here_n_cuts_a_live_tail_that_differs_only_in_its_stored_form(se
     question = {"trailing whitespace": "question 77 tail 5151  \n",
                 "image": [{"type": "text", "text": "question 77 tail 5151"},
                           {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}],
-                "persist override": "injected context 9090\n\nquestion 77 tail 5151"}[shape]
+                "persist override": "injected context 9090\n\nquestion 77 tail 5151",
+                "lone surrogate": "question 77 tail 5151"}[shape]
     live = [*live, {"role": "user", "content": question},
             {"role": "assistant", "content": "answer 77 kept 5252 " + "lorem " * 300 + "\n"}]
+    if shape == "lone surrogate":  # scraped text: storage replaces the half pair with U+FFFD
+        call = {"type": "function", "id": "c1", "function": {"name": "web_extract", "arguments": "{}"}}
+        live[-1:-1] = [{"role": "assistant", "content": "", "tool_calls": [call]},
+                       {"role": "tool", "tool_call_id": "c1", "tool_name": "web_extract", "content": "page \ud83d text"}]
     if shape == "persist override":
         agent._persist_user_message_idx, agent._persist_user_message_override = len(live) - 2, "question 77 tail 5151"
     agent._flush_messages_to_session_db(live, None)
@@ -417,6 +468,34 @@ def test_rolled_back_rotated_here_n_returns_the_parent_once(session_db, tmp_path
     stored = [m["content"] for m in conversation(session_db, "sid")]
     assert (len(result.after_messages), len(stored)) == (61, 61)
     assert [m["content"] for m in result.after_messages] == stored
+
+
+def test_compress_after_a_rolled_back_rotated_here_n_stores_a_resumed_merge_once(session_db, tmp_path):
+    """The tail a rolled-back rotation hands back holds a resume merge, a projection of stored rows with no stored
+    row of its own. It is already in the parent: retrying with a full ``/compress`` writes neither half again."""
+    import sqlite3
+    agent, _ = _stored_agent(session_db, _exchanges(15))
+    seed_messages(session_db, "sid", {"role": "user", "content": "first half 4141"},
+                  {"role": "user", "content": "second half 4242"})
+    held = _resume(session_db, "sid")[0]
+    seed_messages(session_db, "sid", {"role": "user", "content": "late row 4343"})
+    agent.compression_in_place = False
+    conn = sqlite3.connect(tmp_path / "state.db")
+    conn.execute("CREATE TRIGGER no_child BEFORE INSERT ON sessions WHEN NEW.parent_session_id IS NOT NULL "
+                 "BEGIN SELECT RAISE(ABORT, 'publication refused'); END")
+    conn.commit()
+    try:
+        rolled_back = _compress_here(agent, held, 1)
+    finally:
+        conn.execute("DROP TRIGGER no_child")
+        conn.commit()
+    assert agent.session_id == "sid"
+
+    assert _compress(agent, rolled_back.after_messages, "").status == "compressed"
+    rows = conn.execute("SELECT content FROM messages WHERE session_id = 'sid'").fetchall()
+    conn.close()
+    for token in ("first half 4141", "second half 4242", "late row 4343"):
+        assert str(rows).count(token) == 1, token
 
 
 def test_in_place_here_n_folds_the_seam_once(session_db):

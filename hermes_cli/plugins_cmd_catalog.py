@@ -248,11 +248,13 @@ def _adopt_handoff_install(plugin_dir: Path, record: dict) -> Optional[dict]:
                                                      "pin": sha, "sha": sha})
 
 
-def read_catalog_sidecar(plugin_dir) -> Optional[dict]:
+def read_catalog_sidecar(plugin_dir, *, linked: bool = False) -> Optional[dict]:
     """Catalog provenance of an installed plugin (``catalog_name``/``repo``/``sha``/``tier``/``pin``), or
     ``None`` for a non-catalog install. Read from the installer-owned metadata record, never from the
     tree: a URL-installed repo that ships its own ``.hermes-catalog.json`` must not render as a reviewed
-    catalog install nor mark the real entry installed."""
+    catalog install nor mark the real entry installed. *linked* also answers for a pinned repo-link clone
+    of an entry (:func:`same_source_link`): for what the user sees and explicitly updates (the Market
+    card, listings, ``update <name>``), never for unattended reuse (default installs, alias lookups)."""
     if not plugin_dir:
         return None
     plugin_dir = Path(plugin_dir)
@@ -278,7 +280,7 @@ def read_catalog_sidecar(plugin_dir) -> Optional[dict]:
             block = _write_catalog_block(plugin_dir, record, block)
         else:
             block = (_adopt_legacy_sidecar(plugin_dir, record) or _adopt_handoff_install(plugin_dir, record)
-                     or same_source_link(plugin_dir.name, record))
+                     or (same_source_link(plugin_dir.name, record) if linked else None))
     if not block or not block.get("name"):
         return None
     return {"catalog_name": block["name"], "repo": block.get("repo", ""), "sha": block.get("sha", ""),
@@ -318,9 +320,9 @@ def stale_catalog_pin(plugin_dir: Path, entry: PluginCatalogEntry) -> Optional[s
             "was changed; the update is checked again once the live catalog is reachable.")
 
 
-def catalog_install_record(plugin_dir) -> Optional[dict]:
-    """Catalog fields from the authoritative installer-owned record."""
-    return read_catalog_sidecar(plugin_dir)
+def catalog_install_record(plugin_dir, *, linked: bool = False) -> Optional[dict]:
+    """Catalog fields from the authoritative installer-owned record (*linked*: see :func:`read_catalog_sidecar`)."""
+    return read_catalog_sidecar(plugin_dir, linked=linked)
 
 
 LOGIN_BACKEND_TIERS = frozenset({"official", "verified"})
@@ -368,7 +370,7 @@ def login_backend_provenance_error(manifest, rule: str = LOGIN_BACKEND_RULE) -> 
 
 def catalog_annotation(dir_path) -> Optional[str]:
     """``catalog:<tier>@<sha8>`` for a catalog install (``list`` Source column), else ``None``."""
-    sidecar = catalog_install_record(dir_path)
+    sidecar = catalog_install_record(dir_path, linked=True)
     if not sidecar:
         return None
     return f"catalog:{sidecar.get('tier') or 'community'}@{str(sidecar.get('sha') or '')[:8]}"
@@ -381,7 +383,7 @@ def removed_annotation(name: str, dir_path, removed_entries: list[RemovedEntry])
     resolve the kill list once with :func:`plugin_catalog.resolved_removed_entries` and pass it in.
     Resolving per row cost one live-catalog fetch — one network timeout, offline — per plugin.
     """
-    sidecar = catalog_install_record(dir_path) or {}
+    sidecar = catalog_install_record(dir_path, linked=True) or {}
     for candidate in (name, sidecar.get("catalog_name"), sidecar.get("repo")):
         removed = match_removed(str(candidate), removed_entries) if candidate else None
         if removed is not None:
@@ -1096,7 +1098,7 @@ def installed_catalog_state(installed: dict[str, dict[str, Any]]) -> dict[str, A
     sidecar's ``catalog_name`` first and by name only as a fallback."""
     by_catalog_name: dict[str, dict[str, Any]] = {}
     for local in installed.values():
-        sidecar = catalog_install_record(local["dir"])
+        sidecar = catalog_install_record(local["dir"], linked=True)
         if sidecar:
             by_catalog_name[str(sidecar["catalog_name"])] = {**local, "sidecar": sidecar}
     entries = []
@@ -1123,7 +1125,7 @@ def catalog_row_fields(dir_path, pins: dict[str, str], versions: Optional[dict[s
     name/tier/installed SHA and, when *pins* has the entry, the current pin (+ its version label from
     *versions*) and ``update_available``."""
     versions = versions or {}
-    sidecar = catalog_install_record(dir_path)
+    sidecar = catalog_install_record(dir_path, linked=True)
     if not sidecar:
         return {}
     installed_sha = str(sidecar.get("sha") or "").lower()

@@ -102,13 +102,19 @@ def carrier_record(assistant_message: Any) -> Optional[dict]:
 
 def strip_replay_carriers(messages: Any) -> int:
     """Drop every reasoning replay carrier from a request copy: ``reasoning_details`` and the top-level
-    carrier keys that live history holds beside it. Returns how many messages lost a carrier."""
+    carrier keys that live history holds beside it, declared or named by the message's own record (its
+    plugin may be gone). Returns how many messages lost a carrier."""
     if not isinstance(messages, list):
         return 0
-    keys = ("reasoning_details", *_message_keys())
+    declared = _message_keys()
     removed = 0
     for message in messages:
-        present = [k for k in keys if k in message] if isinstance(message, dict) else []
+        if not isinstance(message, dict):
+            continue
+        details = message.get("reasoning_details")
+        recorded = [k for d in (details if isinstance(details, list) else ())
+                    if isinstance(d, dict) and d.get("type") == CARRIER_TYPE for k in d if k != "type"]
+        present = [k for k in dict.fromkeys(("reasoning_details", *declared, *recorded)) if k in message]
         for key in present:
             message.pop(key)
         removed += bool(present)

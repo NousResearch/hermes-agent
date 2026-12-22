@@ -236,3 +236,57 @@ def test_a_profiles_names_never_reach_another_profiles_shells(tmp_path, monkeypa
                                              owner="b_plugin")
     assert as_profile(home_a, lambda: plugins_session_env.resolve_session_env("s")) == {"PANE": "a-s"}
     assert as_profile(home_b, lambda: plugins_session_env.resolve_session_env("s")) == {"PANE": "b-s"}
+
+
+# ── session-scoped skill roots (ctx.register_session_skill_dirs) ───────────────────────────────
+
+def test_session_skill_dirs_register_resolve_release_and_survive_bad_resolvers(monkeypatch):
+    from hermes_constants import hermes_home_key
+
+    monkeypatch.setattr(plugins_session_env, "_SKILL_REGISTRATIONS", {})
+    scope = hermes_home_key()
+    r1 = plugins_session_env.register_session_skill_dirs(scope, lambda sid: ["/a", "/a", "  "])
+    r2 = plugins_session_env.register_session_skill_dirs(scope, lambda sid: "/b")
+
+    def boom(sid):
+        raise RuntimeError("unreadable marker")
+
+    bad = plugins_session_env.register_session_skill_dirs(scope, boom)
+    assert plugins_session_env.resolve_session_skill_dirs("s") == ["/a", "/b"]
+    r1(); r2(); bad()
+    assert plugins_session_env.resolve_session_skill_dirs("s") == []
+
+
+_SKILL_PLUGIN = """
+DIRS = {}
+
+def resolve(session_id):
+    return DIRS.get(session_id)
+
+def register(ctx):
+    ctx.register_session_skill_dirs(resolve)
+"""
+
+
+def test_plugin_context_registers_session_skill_dirs_and_unload_releases(tmp_path, monkeypatch):
+    from hermes_cli import plugins as plugins_mod
+
+    monkeypatch.setattr(plugins_session_env, "_SKILL_REGISTRATIONS", {})
+    monkeypatch.setattr(plugins_session_env, "_REGISTRATIONS", {})
+    monkeypatch.setattr(plugins_session_env, "_DECLARED", {})
+    monkeypatch.setattr(plugins_mod, "get_bundled_plugins_dir", lambda: tmp_path / "no-bundled")
+    monkeypatch.setenv("HOME", str(tmp_path / "os-home"))
+    monkeypatch.setenv("HERMES_HOME", str(_home(tmp_path / "home", {"skills_probe": _SKILL_PLUGIN})))
+    plugins_mod._reset_plugin_managers_for_tests()
+    manager = plugins_mod.get_plugin_manager()
+    try:
+        manager.discover_and_load()
+        assert manager._plugins["skills_probe"].error is None
+        manager._plugins["skills_probe"].module.DIRS["chat-a"] = ["/tmp/a"]
+        assert plugins_session_env.resolve_session_skill_dirs("chat-a") == ["/tmp/a"]
+        assert plugins_session_env.resolve_session_skill_dirs("chat-b") == []
+        assert any(r.kind == "session_skill_dirs" for r in manager._ownership_ledger["skills_probe"])
+        manager.unload("skills_probe")
+        assert plugins_session_env.resolve_session_skill_dirs("chat-a") == []
+    finally:
+        plugins_mod._reset_plugin_managers_for_tests()

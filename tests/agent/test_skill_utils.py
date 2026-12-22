@@ -561,3 +561,90 @@ class TestBOMToleranceSiblingSites:
         assert fm is not None
         assert fm.get("name") == "bp"
 
+
+# ── session-scoped plugin skill roots (ctx.register_session_skill_dirs) ───────────────────────
+
+def _prepare_session_skill_home(tmp_path, monkeypatch):
+    """A bare HERMES_HOME with no config (no config external dirs) for session-root isolation cases."""
+    from agent import skill_utils
+
+    home = tmp_path / "hermes-home"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    skill_utils._external_dirs_cache_clear()
+    return home
+
+
+def test_session_skill_dirs_are_scoped_to_the_bound_chat_id(tmp_path, monkeypatch):
+    from gateway.session_context import clear_session_vars, set_session_vars
+    from hermes_cli import plugins_session_env
+    from hermes_constants import hermes_home_key
+
+    home = _prepare_session_skill_home(tmp_path, monkeypatch)
+    extra = tmp_path / "pkg" / "skills"
+    extra.mkdir(parents=True)
+    missing = tmp_path / "not-there"
+    local = home / "skills"
+    local.mkdir()
+    monkeypatch.setattr(plugins_session_env, "_SKILL_REGISTRATIONS", {})
+    release = plugins_session_env.register_session_skill_dirs(
+        hermes_home_key(),
+        lambda sid: [str(extra), str(extra), str(missing), str(local)] if sid == "chat-a" else [],
+    )
+    try:
+        assert get_external_skills_dirs() == []  # no session bound
+        tokens = set_session_vars(platform="acp", chat_id="chat-a", session_id="turn-1")
+        try:
+            assert get_external_skills_dirs() == [extra.resolve()]
+        finally:
+            clear_session_vars(tokens)
+        tokens = set_session_vars(platform="acp", chat_id="chat-b", session_id="turn-2")
+        try:
+            assert get_external_skills_dirs() == []
+        finally:
+            clear_session_vars(tokens)
+        # ACP turns bind session_id without chat_id; the resolver key falls back to it.
+        tokens = set_session_vars(platform="acp", session_id="chat-a")
+        try:
+            assert get_external_skills_dirs() == [extra.resolve()]
+        finally:
+            clear_session_vars(tokens)
+    finally:
+        release()
+
+
+def test_session_skill_root_is_visible_only_to_that_sessions_skill_catalog(tmp_path, monkeypatch):
+    from gateway.session_context import clear_session_vars, set_session_vars
+    from hermes_cli import plugins_session_env
+    from hermes_constants import hermes_home_key
+    from tools import skills_tool
+
+    _prepare_session_skill_home(tmp_path, monkeypatch)
+    extra = tmp_path / "pkg" / "skills"
+    skill = extra / "hermes-studio-cockpit"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text(
+        "---\nname: hermes-studio-cockpit\ndescription: Probe cockpit skill\n---\n\n# Body\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(plugins_session_env, "_SKILL_REGISTRATIONS", {})
+    monkeypatch.setattr(plugins_session_env, "_DECLARED", {})
+    release = plugins_session_env.register_session_skill_dirs(
+        hermes_home_key(), lambda sid: [str(extra)] if sid == "chat-a" else [],
+    )
+    skills_tool.clear_skills_cache()
+    try:
+        tokens = set_session_vars(platform="acp", chat_id="chat-a", session_id="turn-1")
+        try:
+            names_a = {s["name"] for s in skills_tool._skill_catalog()}
+        finally:
+            clear_session_vars(tokens)
+        tokens = set_session_vars(platform="acp", chat_id="chat-b", session_id="turn-2")
+        try:
+            names_b = {s["name"] for s in skills_tool._skill_catalog()}
+        finally:
+            clear_session_vars(tokens)
+        assert "hermes-studio-cockpit" in names_a
+        assert "hermes-studio-cockpit" not in names_b
+    finally:
+        release()

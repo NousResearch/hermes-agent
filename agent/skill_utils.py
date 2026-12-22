@@ -302,7 +302,67 @@ def _config_str_list(raw) -> list[str]:
     return [e for e in (str(entry).strip() for entry in raw) if e]
 
 
+def _session_external_skills_dirs() -> list[Path]:
+    """Skill roots plugins contribute for the current session (``ctx.register_session_skill_dirs``).
+
+    The gateway is one long-lived process serving many sessions, so neither a per-home config key
+    nor a per-process env var can scope a skill root to the session that asked for it. Skill
+    discovery runs inside the turn with the gateway's session context bound; the chat id (or, for
+    ACP turns that bind only a session id, the session id) is the key a plugin's resolver uses.
+    Outside any session (CLI startup, cron, web routes) the context is empty and this contributes
+    nothing. Not cached: the answer is per session and a resolver may change between turns.
+    """
+    try:
+        from gateway.session_context import get_session_env
+    except ImportError:
+        return []
+    # ACP turns bind session_id but not chat_id; messaging turns bind chat_id. Either one is
+    # the key a plugin's resolver expects (Studio's identity file is named by the ACP session id).
+    key = (
+        get_session_env("HERMES_SESSION_CHAT_ID", "")
+        or get_session_env("HERMES_SESSION_ID", "")
+        or ""
+    ).strip()
+    if not key:
+        return []
+    try:
+        from hermes_cli.plugins_session_env import resolve_session_skill_dirs
+        raw = resolve_session_skill_dirs(key)
+    except Exception:
+        logger.debug("session skill dirs lookup failed", exc_info=True)
+        return []
+    local_skills = get_skills_dir().resolve()
+    out: list[Path] = []
+    for entry in raw:
+        if not isinstance(entry, str) or not entry.strip():
+            continue
+        try:
+            p = _home_relative(_expand_path(entry.strip())).resolve()
+        except OSError:
+            continue
+        if p == local_skills or p in out:
+            continue
+        if p.is_dir():
+            out.append(p)
+        else:
+            logger.debug("session skill dir is not a directory, skipping: %s", p)
+    return out
+
+
+
 def get_external_skills_dirs() -> list[Path]:
+    """Validated, deduplicated ``skills.external_dirs`` (existing dirs only) plus any session-scoped
+    plugin skill roots (see :func:`_session_external_skills_dirs`). Entries are ``~``/``${VAR}``
+    expanded, relative to HERMES_HOME; the local skills dir is skipped. The config half is cached,
+    the session half is not (the bound session changes between turns in one gateway)."""
+    dirs = _config_external_skills_dirs()
+    for p in _session_external_skills_dirs():
+        if p not in dirs:
+            dirs.append(p)
+    return dirs
+
+
+def _config_external_skills_dirs() -> list[Path]:
     """Validated, deduplicated ``skills.external_dirs`` (existing dirs only). Entries
     are ``~``/``${VAR}`` expanded, relative to HERMES_HOME; the local skills dir is skipped."""
     from hermes_cli.config_backend import config_exists

@@ -878,6 +878,13 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         release = register_session_env(self._manager.scope_key, names, resolver, owner=self.plugin_id)
         return self._track("session_env", getattr(resolver, "__qualname__", "resolver"), release)
 
+    def register_session_skill_dirs(self, resolver: Callable[[str], Any]) -> PluginRegistration:
+        """Contribute extra skill roots for one session (``resolver(session_id) -> paths``), resolved by
+        skill discovery inside that session's context. Nothing outside the session sees these roots."""
+        from hermes_cli.plugins_session_env import register_session_skill_dirs
+        release = register_session_skill_dirs(self._manager.scope_key, resolver, owner=self.plugin_id)
+        return self._track("session_skill_dirs", getattr(resolver, "__qualname__", "resolver"), release)
+
     def _track_callback(
         self, kind: str, key: str, callback: Callable, mapping: dict[str, list[Callable]],
         valid: set[str],

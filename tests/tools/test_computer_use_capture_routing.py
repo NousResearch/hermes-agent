@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import base64
 import json
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -202,6 +202,23 @@ class TestCaptureResponseRoutedToAuxVision:
         assert isinstance(resp, str)
         body = json.loads(resp)
         assert body.get("vision_unavailable") is True
+
+    def test_provider_failure_is_not_presented_as_an_analysis(self, tmp_cache_dir):
+        """#89114: ``analysis`` explains the error when ``success`` is false. Real vision_analyze_tool;
+        only the provider call is stubbed."""
+        from tools.computer_use import tool as cu_tool
+
+        error = "Error code: 400 - This model does not support image inputs"
+        provider = AsyncMock(side_effect=RuntimeError(error))
+        with patch.object(cu_tool, "_should_route_through_aux_vision", return_value=True), \
+             patch("tools.vision_tools.async_call_llm", provider):
+            resp = cu_tool._capture_response(_make_capture(mode="som"))
+
+        provider.assert_awaited()
+        body = json.loads(resp)
+        assert body.get("vision_unavailable") is True
+        assert "vision_analysis" not in body and error not in resp
+        assert [e["label"] for e in body["elements"]] == ["Sign in", "username"]
 
 
 # ---------------------------------------------------------------------------

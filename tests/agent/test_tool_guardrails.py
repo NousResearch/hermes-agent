@@ -463,6 +463,18 @@ def test_distinct_failing_terminal_commands_warn_but_never_halt():
     assert last.should_halt and last.code == "same_tool_failure_halt"
 
 
+def test_distinct_browser_scripts_can_fail_without_halting_and_a_success_allows_retry():
+    c = _HARD()
+    for i in range(10):
+        args = {"code": f"print(items[{i}])"}
+        assert not c.after_call("browser_exec", args, '{"error":"script failed"}').should_halt
+    for _ in range(4):
+        c.after_call("browser_exec", args, '{"error":"script failed"}')
+    assert not c.before_call("browser_exec", args).allows_execution
+    c.after_call("browser_exec", {"code": "page.reload()"}, '{"success":true,"exit_code":0,"output":""}')
+    assert c.before_call("browser_exec", args).allows_execution
+
+
 def test_browser_retry_after_action_is_not_a_replay():
     c = _HARD()
     nav = {"url": "https://example.test/app"}

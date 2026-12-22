@@ -24,6 +24,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, NamedTuple, Optional
 
+from agent.redact import redact_sensitive_text
 from hermes_cli.process_identity import (
     own_process_groups, register_child, release_process_group_once_empty, spawn_env, spawned_by_this_process)
 from hermes_constants import get_hermes_home, hermes_home_key
@@ -1027,10 +1028,35 @@ def _exec_refusal(code: str, verdict: _CodeUrlVerdict,
     return None, (shown.digests() if reviewed else None)
 
 
+def _script_result(proc: subprocess.CompletedProcess[str], workspace: Optional[str],
+                   session: str, route_key: str) -> dict[str, Any]:
+    # browser_vault fill registers injected values with this forced model-egress
+    # boundary. Preserve raw stdout only for screenshot-path detection below.
+    result = {
+        "success": proc.returncode == 0,
+        "exit_code": proc.returncode,
+        "output": redact_sensitive_text(proc.stdout, force=True),
+    }
+    if proc.returncode:
+        # Both the executor and the loop guard read the top-level error. Keep page
+        # output and stderr out of the short failure message shown in the UI.
+        result["error"] = f"Browser script exited with code {proc.returncode}"
+    if workspace:
+        result["workspace"] = workspace
+    if session:
+        result["session"] = session
+    result.update(_take_real_profile_note(route_key))
+    stderr = redact_sensitive_text((proc.stderr or "").strip(), force=True)
+    if len(stderr) > _STDERR_CAP_CHARS:
+        stderr = stderr[:_STDERR_CAP_CHARS] + "\n… (stderr truncated)"
+    if stderr:
+        result["stderr"] = stderr
+    return result
+
+
 def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT_S,
                  task_id: Optional[str] = None, local: bool = False):
     """Run Python code through the browser-use CLI, and return its output"""
-    from agent.redact import redact_sensitive_text
     from tools.context import hosted_tool_refusal
     from tools.registry import tool_error, tool_result
     # A direct (non-dispatch) entry meets the same allowlist, before any setup.
@@ -1150,28 +1176,14 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
         return tool_result(dispatched)
     proc = dispatched["proc"]
 
-    # browser_vault fill registers injected values with this forced model-egress
-    # boundary. Preserve raw stdout only for screenshot-path detection below.
-    result = {
-        "success": proc.returncode == 0,
-        "exit_code": proc.returncode,
-        "output": redact_sensitive_text(proc.stdout, force=True),
-    }
-    if workspace:
-        result["workspace"] = workspace
-    if session:
-        result["session"] = session
-    result.update(_take_real_profile_note(route_key))
-    stderr = redact_sensitive_text((proc.stderr or "").strip(), force=True)
-    if len(stderr) > _STDERR_CAP_CHARS:
-        stderr = stderr[:_STDERR_CAP_CHARS] + "\n… (stderr truncated)"
-    if stderr:
-        result["stderr"] = stderr
+    result = _script_result(proc, workspace, session, route_key)
     screenshot = _find_screenshot(proc.stdout, started)
     if screenshot:
         result["screenshot_path"] = screenshot
         native = _native_screenshot_result(result, screenshot)
         if native is not None:
+            if "error" in result:
+                native["error"] = result["error"]
             return native
     return tool_result(result)
 

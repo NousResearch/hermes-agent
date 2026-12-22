@@ -502,32 +502,23 @@ def test_run_conversation_bounds_successful_replays_with_fresh_results(tool_name
     assert result["final_response"] == "done" and "guardrail" not in result
 
 
-def test_browser_exec_steers_a_stuck_script_and_allows_a_different_probe():
-    """#173680: a post-execution note alone let an ignored steer keep running the same script."""
+@pytest.mark.parametrize(("response", "reason"), [
+    ({"success": True, "exit_code": 0, "output": "same page\n" * 80}, "idempotent_no_progress_steer"),
+    ({"success": False, "exit_code": 3, "output": "partial", "error": "Browser script exited with code 3"},
+     "repeated_exact_failure_steer"),
+])
+def test_browser_exec_steers_a_stuck_script_and_allows_a_different_probe(response, reason):
+    """#173680: an ignored post-execution notice must not keep the same script running."""
     agent = _make_agent("browser_exec")
-    script = "print(page.text())"
-    probe = "print(page.url)"
-    agent.client.chat.completions.create.side_effect = [
-        _mock_response(content="", finish_reason="tool_calls", tool_calls=[
-            _mock_tool_call("browser_exec", json.dumps({"code": code}), f"c{i}"),
-        ])
-        for i, code in enumerate([script] * 7 + [probe])
-    ] + [_mock_response(content="done", finish_reason="stop")]
-    body = json.dumps({"success": True, "exit_code": 0, "output": "same page\n" * 80})
-    with (
-        patch("tools.calls.handle_function_call", return_value=body) as dispatch,
-        patch.object(agent, "_persist_session"),
-        patch.object(agent, "_save_trajectory"),
-        patch.object(agent, "_cleanup_task_resources"),
-    ):
-        result = agent.run_conversation("Check the page.")
+    calls = [{"code": "print(page.text())"}] * 7 + [{"code": "print(page.url)"}]
+    body = json.dumps(response)
+    result, dispatched, contents = _run_scripted_calls(agent, "browser_exec", calls, body)
 
-    contents = [m["content"] for m in result["messages"] if m["role"] == "tool"]
-    assert dispatch.call_count == 6
-    assert "attempt 6 of the exact same browser_exec call" in contents[5]
-    assert "attempt 7 of the exact same browser_exec call" in contents[6]
-    assert body in contents[7]
-    assert result["final_response"] == "done" and "guardrail" not in result
+    assert dispatched == 6
+    for i in (5, 6):
+        assert reason in contents[i] and f"attempt {i + 1} of the exact same browser_exec call" in contents[i]
+    assert body in json.loads(contents[7])
+    assert result["final_response"] == "MODEL-ANSWERED" and "guardrail" not in result
 
 
 def test_run_conversation_successful_replay_notice_lands_on_multimodal_result():

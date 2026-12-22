@@ -57,14 +57,14 @@ _RESULT_STUB_ARGS_PREVIEW_CHARS = 120
 # same_tool_failure (DIFFERENT commands) never halts these; only an exact-args replay with
 # no intervening change, or an identical-result streak, can.
 FAILURE_TOLERANT_TOOL_NAMES = frozenset({
-    "terminal", "execute_code", "process_manage", "process", "browser_navigate", "web_extract",
+    "terminal", "execute_code", "process_manage", "process", "browser_navigate", "browser_exec", "web_extract",
 })
 
 # A successful call to one of these marks progress for every failing signature still counted
 # this turn: the next retry is a new experiment (edit -> re-run), not a replay.
 PROGRESS_RESET_TOOL_NAMES = frozenset({
     "write_file", "patch", "terminal", "execute_code", "browser_click", "browser_type", "browser_press",
-    "browser_navigate", "process_manage", "process", "delegate_task", "send_message", "cronjob",
+    "browser_navigate", "browser_exec", "process_manage", "process", "delegate_task", "send_message", "cronjob",
     "cronjob_manage", "todo", "todo_list", "memory", "skill_manage",
 })
 

@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import base64
 import json
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -219,6 +220,29 @@ class TestCaptureResponseRoutedToAuxVision:
         assert body.get("vision_unavailable") is True
         assert "vision_analysis" not in body and error not in resp
         assert [e["label"] for e in body["elements"]] == ["Sign in", "username"]
+
+    def test_empty_vision_reply_is_unavailable_and_retried_on_the_same_screen(self, tmp_cache_dir):
+        """A model that answers with nothing described nothing: no filler text as ``vision_analysis``, and the
+        identical next capture is analysed again. Real vision_analyze_tool; only the provider is stubbed."""
+        from tools.computer_use import tool as cu_tool
+
+        def reply(text):
+            return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=text))])
+
+        provider = AsyncMock(side_effect=[reply(""), reply("  "), reply("A sign-in form.")])  # empty, its retry, recovery
+        cu_tool._reset_screenshot_dedup()
+        try:
+            with patch.object(cu_tool, "_should_route_through_aux_vision", return_value=True), \
+                 patch("tools.vision_tools.async_call_llm", provider):
+                empty, recovered, unchanged = [
+                    json.loads(cu_tool._capture_response(_make_capture(mode="som"), session_id="s1")) for _ in range(3)]
+        finally:
+            cu_tool._reset_screenshot_dedup()
+
+        assert empty.get("vision_unavailable") is True and "vision_analysis" not in empty
+        assert recovered["vision_analysis"] == "A sign-in form."
+        assert unchanged["screen_unchanged"] is True
+        assert provider.await_count == 3
 
 
 # ---------------------------------------------------------------------------

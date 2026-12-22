@@ -206,6 +206,7 @@ def _external_scheduler_runs(heartbeat_age: Optional[float]) -> bool:
     try:
         name = str(cfg_get(load_config(), "cron", "provider", default="") or "").strip()
     except Exception:
+        _log.debug("Could not read cron.provider; assuming the built-in scheduler", exc_info=True)
         return False  # resolve_cron_scheduler() runs the built-in ticker here too
     return name not in _BUILTIN_PROVIDER_NAMES and not _ticker_age_is_fresh(heartbeat_age)
 

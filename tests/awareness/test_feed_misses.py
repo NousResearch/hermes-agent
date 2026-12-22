@@ -1,0 +1,207 @@
+"""A feed answer that says the read can never work as asked ends the stall it would cause, and only
+that one: a Gmail message deleted after its history listed it is handled history, and a Calendar
+cursor older than Google keeps changes for (410 ``updatedMinTooLongAgo``) restarts that listing from a
+recent lower bound and tells the user changes in the gap may have been missed. A temporary failure
+still keeps everything for the next tick to retry."""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime, timedelta
+
+import pytest
+
+from awareness import notices, pull, queue
+from awareness.consent import WatchAccount, set_watching
+from awareness.watch_jobs import ensure_watcher_job
+from awareness.queue import commit_tick, list_changes, moved_out_key, read_cursor, read_state, write_state
+from tests.awareness import test_calendar_moves as moves
+from tools.connectors.read_request import ConnectorReadError, Failure, ReadRequest
+
+portal = moves.portal
+
+_DELETED = ('<HttpError 404 when requesting https://gmail.googleapis.com/gmail/v1/users/me/messages/m0 returned '
+            '"Requested entity was not found.". Details: "[{\'message\': \'Requested entity was not found.\', '
+            '\'domain\': \'global\', \'reason\': \'notFound\'}]">')
+_EXPIRED = ('<HttpError 410 when requesting https://www.googleapis.com/calendar/v3/calendars/primary/events '
+            'returned "The requested minimum modification time lies too far in the past.". Details: '
+            '"[{\'domain\': \'calendar\', \'reason\': \'updatedMinTooLongAgo\'}]">')
+_OLD = "2020-01-01T00:00:00+00:00"
+
+
+# --- Gmail: a message deleted between its history listing and its detail read -------------------
+
+def _gmail(fail: dict[str, str]):
+    details: list[str] = []
+
+    def read(request: ReadRequest, *, connect_mcp: bool = False) -> dict:
+        args = request.arguments
+        if request.tool == "GMAIL_LIST_HISTORY":
+            history = [{"id": "1", "messagesAdded": [{"message": {"id": "m0"}}, {"message": {"id": "m1"}}]}] \
+                if int(args["start_history_id"]) < 1 else []
+            return {"response": {"data": {"history": history, "historyId": "1"}}}
+        if request.tool == "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID":
+            mid = args["message_id"]
+            details.append(mid)
+            if mid in fail:
+                raise ConnectorReadError(Failure.failed, fail[mid])
+            return {"response": {"data": {"id": mid, "labelIds": ["INBOX"],
+                                          "payload": {"headers": [{"name": "Subject", "value": "hi"}]}}}}
+        raise AssertionError(request.tool)
+
+    return read, details
+
+
+@pytest.fixture
+def gmail():
+    set_watching(WatchAccount.parse("gmail"), True)
+    commit_tick("gmail", [], "0")
+    return WatchAccount.parse("gmail")
+
+
+def _queued() -> list[str]:
+    return sorted(c.item_id for c in list_changes(None, limit=1000))
+
+
+def test_a_message_deleted_before_its_detail_read_is_handled_and_newer_mail_still_arrives(gmail, monkeypatch):
+    read, details = _gmail({"m0": _DELETED})
+    monkeypatch.setattr(pull, "connector_read", read)
+    pull.run_watch_tick(gmail)
+    assert _queued() == ["m1"] and read_cursor("gmail") == "1"
+    pull.run_watch_tick(gmail)
+    assert details == ["m0", "m1"]  # never asked for again
+
+
+def test_a_temporary_detail_failure_still_keeps_the_cursor_for_a_retry(gmail, monkeypatch):
+    read, _ = _gmail({"m0": "PROVIDER_ERROR: the gmail backend answered 503"})
+    monkeypatch.setattr(pull, "connector_read", read)
+    with pytest.raises(pull.WatcherBroken):
+        pull.run_watch_tick(gmail)
+    assert _queued() == [] and read_cursor("gmail") == "0"
+    read, _ = _gmail({})
+    monkeypatch.setattr(pull, "connector_read", read)
+    pull.run_watch_tick(gmail)
+    assert _queued() == ["m0", "m1"] and read_cursor("gmail") == "1"
+
+
+def test_only_a_vendor_not_found_answer_is_a_missing_item():
+    assert pull.missing_item(ConnectorReadError(Failure.failed, _DELETED))
+    for failure, message in ((Failure.refused, _DELETED), (Failure.failed, "tool gateway request failed with status 404"),
+                             (Failure.failed, "MCP server 'g' is not connected (failed)."),
+                             (Failure.not_signed_in, "Requested entity was not found.")):
+        assert not pull.missing_item(ConnectorReadError(failure, message))
+
+
+# --- Calendar: a cursor older than Google keeps changes for -------------------------------------
+
+@pytest.fixture
+def cal(portal, monkeypatch):
+    """The watched calendar of ``test_calendar_moves``, its ticks sharing its clock."""
+    c = moves.Cal()
+    monkeypatch.setattr(pull, "connector_read", c.read)
+    monkeypatch.setattr(moves, "_CAL", [c])
+    account = WatchAccount.parse("googlecalendar/cal@conn_2")
+    set_watching(account, True)
+    ensure_watcher_job(account)
+    return c
+
+
+class _Expiring:
+    """Google's answer to an ``updatedMin`` older than its change history: 410 for that listing."""
+
+    def __init__(self, c: moves.Cal, monkeypatch) -> None:
+        self.c, self.real = c, c.read
+        self.limit = timedelta(days=20)
+        self.transient: set[str] = set()
+        monkeypatch.setattr(pull, "connector_read", self.read)
+
+    def read(self, request, *, connect_mcp: bool = False) -> dict:
+        since = request.arguments.get("updatedMin")
+        name = "moved_out" if request.arguments.get("singleEvents") is False else "window"
+        if since and name in self.transient:
+            raise ConnectorReadError(Failure.failed, f"the {name} listing answered 503")
+        if since and datetime.fromisoformat(since) < moves.hermes_now() - self.limit:
+            raise ConnectorReadError(Failure.failed, _EXPIRED)
+        return self.real(request, connect_mcp=connect_mcp)
+
+
+def _expire_cursors(*, frozen: bool = False) -> None:
+    commit_tick(moves.KEY, [], _OLD)
+    state = {"cursor": _OLD}
+    if frozen:
+        state.update(values={"cursor": _OLD, "now": _OLD, "horizon": "2020-01-15T00:00:00+00:00"}, page="P2")
+    write_state(moved_out_key(moves.KEY), json.dumps(state))
+
+
+def _side_cursor() -> dict:
+    return json.loads(read_state(moved_out_key(moves.KEY))[0])
+
+
+def _gap() -> dict:
+    row = read_state(queue.coverage_gap_key(moves.KEY))
+    return json.loads(row[0]) if row else {}
+
+
+@pytest.mark.parametrize("frozen", [False, True], ids=["fresh", "frozen"])
+def test_an_expired_calendar_cursor_restarts_both_listings_from_a_recent_bound(cal, monkeypatch, frozen):
+    feed = _Expiring(cal, monkeypatch)
+    cal.set("e1", 0)
+    moves._tick()
+    _expire_cursors(frozen=frozen)
+    edited = cal.set("e2", 1)  # changed after the recent bound: still a change
+    cal.lists.clear()
+    result = moves._tick()
+    since = [a.get("updatedMin") for a in cal.lists if a.get("updatedMin")]
+    assert since and all(datetime.fromisoformat(s) >= moves.hermes_now() - feed.limit for s in since)
+    assert result.cursor and result.cursor != _OLD and read_cursor(moves.KEY) == result.cursor
+    assert _side_cursor().get("cursor") != _OLD and "page" not in _side_cursor()
+    assert f"e2:{edited['updated']}" in {c.item_id for c in list_changes(None, limit=100)}
+    assert _gap()["since"] == _OLD  # the user is told what may have been missed
+    cal.lists.clear()
+    moves._tick()  # the next tick reads on normally
+    assert all(datetime.fromisoformat(a["updatedMin"]) >= moves.hermes_now() - feed.limit
+               for a in cal.lists if a.get("updatedMin"))
+
+
+def test_an_expired_moved_out_cursor_alone_restarts_from_the_window_feed_cursor(cal, monkeypatch):
+    """The window feed read on while the moved-out listing kept failing: only that listing restarts."""
+    feed = _Expiring(cal, monkeypatch)
+    cal.set("e1", 0)
+    moves._tick()
+    moves._tick()
+    main = read_cursor(moves.KEY)
+    write_state(moved_out_key(moves.KEY), json.dumps({"cursor": _OLD}))
+    moves._tick()
+    assert _side_cursor()["cursor"] != _OLD and datetime.fromisoformat(_side_cursor()["cursor"]) >= \
+        moves.hermes_now() - feed.limit
+    assert _gap() and _gap()["since"] == _OLD and _gap()["until"] == main
+
+
+def test_a_temporary_calendar_failure_keeps_its_cursors(cal, monkeypatch):
+    feed = _Expiring(cal, monkeypatch)
+    cal.set("e1", 0)
+    moves._tick()
+    moves._tick()  # the side listings' own cursors exist from the second tick on
+    cursor = read_cursor(moves.KEY)
+    feed.transient = {"window"}
+    with pytest.raises(pull.WatcherBroken):
+        moves._tick()
+    assert read_cursor(moves.KEY) == cursor and not _gap()
+    feed.transient = {"moved_out"}
+    side = _side_cursor()
+    moves._tick()
+    assert _side_cursor()["cursor"] == side["cursor"] and not _gap()  # retried next tick from where it was
+
+
+def test_the_gap_notice_names_the_account_and_the_window(cal, monkeypatch):
+    _Expiring(cal, monkeypatch)
+    moves._tick()
+    _expire_cursors()
+    moves._tick()
+    gaps = notices.due_coverage_gaps()
+    assert [g.account for g in gaps] == [moves.KEY]
+    text = notices.gap_notice_text(gaps)
+    assert "may have been missed" in text and ("2020-01-01" in text or "2019-12-31" in text)
+    assert notices.gap_notice_headline(gaps).startswith("Hermes may have missed changes in")
+    notices.clear_coverage_gaps(gaps)
+    assert notices.due_coverage_gaps() == []

@@ -352,7 +352,8 @@ def drain_waiting_posts() -> None:
 
 def run_awareness_tick(*, now: Optional[datetime] = None, job: Optional[dict] = None) -> str:
     """One tick; returns the job output (empty = nothing for the scheduler to deliver)."""
-    from awareness.notices import due_watcher_notices, mark_told, notice_headline, notice_text
+    from awareness.notices import (clear_coverage_gaps, due_coverage_gaps, due_watcher_notices, gap_notice_headline,
+                                   gap_notice_text, mark_told, notice_headline, notice_text)
     from awareness.session import ensure_session, open_store, resolve_target
 
     if not main_profile_watches():
@@ -362,11 +363,14 @@ def run_awareness_tick(*, now: Optional[datetime] = None, job: Optional[dict] = 
     try:
         session_id = ensure_session(store)
         broken = due_watcher_notices()
+        gaps = due_coverage_gaps()
         refresh_people(store, now)
         _triage_all(store, session_id, now)
         # Where it goes is known before a wake consumes anything: a failure finding it loses nothing.
         target = _route(job, resolve_target(store))
         notes = [Post(notice_text(broken), notice_headline(broken), "Watching")] if broken else []
+        if gaps:
+            notes.append(Post(gap_notice_text(gaps), gap_notice_headline(gaps), "Watching"))
         post: Optional[Post] = None
         kept = False
         try:
@@ -381,6 +385,10 @@ def run_awareness_tick(*, now: Optional[datetime] = None, job: Optional[dict] = 
                 flush_posts(store)
             else:
                 output = "\n\n".join(p.text for p in posts)
+            if gaps:
+                clear_coverage_gaps(gaps)
+                for gap in gaps:
+                    queue.record_event("notice", account=gap.account, ref=f"coverage_gap:{gap.since}")
             if broken:
                 mark_told(broken)
                 for incident in broken:

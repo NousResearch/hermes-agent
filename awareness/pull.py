@@ -19,12 +19,12 @@ from typing import Any, Callable, Iterator, Mapping, Optional, Sequence
 
 from approval.context import unattended_call
 from awareness.accounts import AccountGone, confirm_addressed, readable
-from awareness.calendar_listings import SideRead, frozen_horizon, moved_out_changes, read_side_listings
+from awareness.calendar_listings import EXPIRED, SideListings, SideRead, frozen_horizon, moved_out_changes, read_side_listings
 from awareness.consent import WatchAccount, watch_change_lock, watched_accounts
 from awareness.filters import CATCH_UP, FILTERS, TickContext, automated_mail, calendar_at_commit, caught_up
 from awareness.people_signals import sent_from_watcher
 from awareness.queue import (EVENT_SORTED_IN_CODE, Change, EventRevision, commit_tick, delete_state,
-                             detail_progress_key, known_item_ids, prune, read_cursor, read_state, record_event, resume_key, watch_generation,
+                             detail_progress_key, known_item_ids, note_coverage_gap, prune, read_cursor, read_state, record_event, resume_key, watch_generation,
                              write_state)
 from awareness.watchers import BODY_EXCERPT_CHARS, DEFINITIONS, Call, CursorFrom, WatcherDefinition, path_get, path_values
 from cron.builtin_jobs import builtin_script, check_run
@@ -34,7 +34,8 @@ from tools.connectors.reads import connector_read
 from tools.mcp.policy import read_only_call
 
 __all__ = ["READ_OK", "NoFeed", "TickResult", "WatchPaused", "WatcherBroken", "account_reader",
-           "connect_unattended", "current_watch", "definition_for", "detail_arguments", "event_revision", "last_read", "note_read", "paused", "run_watch_tick", "settled"]
+           "connect_unattended", "current_watch", "cursor_expired", "definition_for", "detail_arguments", "event_revision",
+           "last_read", "missing_item", "note_read", "paused", "run_watch_tick", "settled"]
 
 logger = logging.getLogger(__name__)
 
@@ -48,6 +49,26 @@ class WatcherBroken(Exception):
     def __init__(self, failure: Failure, message: str) -> None:
         super().__init__(message)
         self.failure = failure
+
+
+# The provider's own reason for a read that can never work as asked; the vendor's error text reaches
+# Hermes inside the failed read's message (a hosted ``PROVIDER_ERROR``, an MCP tool's error). Only a
+# failed read (never a refusal or a sign-in) carrying exactly these reasons counts: anything else,
+# a gateway's own 404 or an outage included, stays a temporary failure retried next tick.
+_CURSOR_EXPIRED = re.compile(r"\bupdatedMinTooLongAgo\b|minimum modification time lies too far in the past")
+_NOT_FOUND = re.compile(r"\bnotFound\b|Requested entity was not found")
+
+
+def cursor_expired(exc: BaseException) -> bool:
+    """Google Calendar refused an ``updatedMin`` older than the changes it keeps (410
+    ``updatedMinTooLongAgo``): asking again with the same cursor can never work."""
+    return getattr(exc, "failure", None) is Failure.failed and bool(_CURSOR_EXPIRED.search(str(exc)))
+
+
+def missing_item(exc: BaseException) -> bool:
+    """The provider confirmed the item asked for does not exist (Google's 404 ``notFound``): a
+    message deleted after its listing named it. Asking again can never work."""
+    return getattr(exc, "failure", None) is Failure.failed and bool(_NOT_FOUND.search(str(exc)))
 
 
 READ_OK = "read_ok:"  # awareness_state: when a read of the account (key) last worked
@@ -446,7 +467,15 @@ def _with_details(reader: _Reader, definition: WatcherDefinition, account: str, 
         if reads == _MAX_DETAILS:
             return detailed, index
         reads += 1
-        response = reader.read(definition.detail, {**values, "id": item_id})
+        try:
+            response = reader.read(definition.detail, {**values, "id": item_id})
+        except WatcherBroken as exc:
+            if not missing_item(exc):
+                raise  # a temporary failure: the tick fails and its cursor stays for the retry
+            # Deleted since the listing named it: handled history (nothing left to tell), so a later
+            # tick never asks for it again and the mail after it still arrives.
+            logger.info("Watcher %s: %s no longer exists; nothing to read", account, item_id)
+            continue
         body = path_get(response, ())
         detailed.append({**item, **body} if isinstance(body, Mapping) else item)
     return detailed, len(items)
@@ -545,6 +574,14 @@ def _next_cursor(definition: WatcherDefinition, response: Any, items: list[Mappi
     return max(stamps, key=_as_number) if stamps else None
 
 
+def _instant_or_none(stamp: str) -> Optional[datetime]:
+    try:
+        parsed = datetime.fromisoformat(stamp)
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+
+
 def _as_number(value: str) -> float:
     try:
         return float(value)
@@ -633,7 +670,7 @@ def _side_reader(reader: _Reader, definition: WatcherDefinition, account: str) -
             raise  # the tick ends: no other listing is read either
         except WatcherBroken as exc:
             logger.info("Watcher %s: a side listing failed: %s", account, exc)
-            return None
+            return EXPIRED if cursor_expired(exc) else None
         if handled < len(listing.items):  # cut by the detail budget: this tick's pages again
             return items[:handled], False, page
         return items, listing.complete, listing.next_page
@@ -656,6 +693,53 @@ def run_watch_tick(account: WatchAccount, *, now: Optional[datetime] = None) -> 
         return TickResult(app=exc.app, seen=0, queued=0, filtered=0, cursor=read_cursor(account.key))
 
 
+@dataclass(frozen=True)
+class _Restart:
+    """The window feed's cursor (or its backlog's frozen query) was older than the provider keeps
+    changes: this tick read from ``values`` (a recent cursor) instead; ``expired`` is where it was."""
+
+    expired: str
+    values: dict[str, Optional[str]]
+
+
+def _main_listing(reader: _Reader, definition: WatcherDefinition, cursor: Optional[str],
+                  values: dict[str, Optional[str]], query_values: dict[str, Optional[str]], first_page: Optional[str],
+                  started: datetime) -> tuple[_Listing, Optional[_Restart]]:
+    """The tick's main listing: the bootstrap of a new watch, else the feed from the cursor. A feed
+    whose cursor is a time (Calendar's ``updatedMin``) refused as too old restarts from a recent bound
+    (the same catch-up a new watch counts as new): every retry with it would be refused the same way.
+    Any other failure, a temporary one included, is raised so the tick keeps its cursor for the retry."""
+    if cursor is None and definition.bootstrap is not None:
+        return _fetch(reader, definition.bootstrap, definition.bootstrap_items, definition, values, scoped=False), None
+    try:
+        return _fetch(reader, definition.feed, definition.items, definition, query_values, scoped=True,
+                      page=first_page), None
+    except WatcherBroken as exc:
+        bound, asked = started - CATCH_UP, str(query_values.get("cursor") or cursor)
+        if cursor is None or definition.cursor_from is not CursorFrom.tick_start or not cursor_expired(exc) \
+                or (asked_at := _instant_or_none(asked)) is None or asked_at >= bound:
+            raise  # a temporary failure, or no newer bound to restart from: retried next tick
+    fresh = {**values, "cursor": bound.isoformat(timespec="seconds"), "now": started.isoformat(timespec="seconds"),
+             "query": definition.search_query or None,
+             "horizon": (started + timedelta(days=definition.window_days)).isoformat(timespec="seconds")}
+    logger.warning("Watcher %s: cursor %s is older than the provider keeps changes; reading from %s",
+                   reader.account.key, asked, fresh["cursor"])
+    listing = _fetch(reader, definition.feed, definition.items, definition, fresh, scoped=True)
+    return listing, _Restart(expired=asked, values=fresh)
+
+
+def _keep_restarts(account: str, app: str, restart: Optional[_Restart], side: SideListings) -> None:
+    """Inside the tick's commit: a restarted feed's backlog is dropped, and every span a listing could
+    no longer read is recorded for the user (``queue.note_coverage_gap``, told by ``awareness.notices``)."""
+    if restart is not None:
+        delete_state(resume_key(account))
+    spans = [(restart.expired, restart.values["cursor"]) if restart else (None, None),
+             side.moved_out.gap, side.window_slice.gap]
+    for since, until in spans:
+        if since and until:
+            note_coverage_gap(account, app, since, until)
+
+
 def _run_watch_tick(account: WatchAccount, *, now: Optional[datetime] = None) -> TickResult:
     generation = watch_generation(account.key)
     definition = definition_for(account)
@@ -674,11 +758,9 @@ def _run_watch_tick(account: WatchAccount, *, now: Optional[datetime] = None) ->
     start_response: Any = None
     if cursor is None and definition.start_cursor is not None:
         start_response = reader.read(definition.start_cursor, values)
-    if cursor is None and definition.bootstrap is not None:
-        listing = _fetch(reader, definition.bootstrap, definition.bootstrap_items, definition, values, scoped=False)
-    else:
-        listing = _fetch(reader, definition.feed, definition.items, definition, query_values, scoped=True,
-                         page=first_page)
+    listing, restart = _main_listing(reader, definition, cursor, values, query_values, first_page, started)
+    if restart is not None:  # its cursor had expired: read from a recent bound, its backlog discarded
+        cursor, values, query_values, backlog = restart.values["cursor"], restart.values, restart.values, None
     # Items an earlier tick at this cursor already read and committed are not read (or judged) again.
     done, pending = _unread(definition, account.key, cursor, generation, listing.items)
     items, handled = _with_details(reader, definition, account.key, pending, values)
@@ -776,6 +858,7 @@ def _run_watch_tick(account: WatchAccount, *, now: Optional[datetime] = None) ->
             delete_state(resume_key(account.key))
         progress.keep(definition, account.key)
         side.save(account.key)
+        _keep_restarts(account.key, definition.app, restart, side)
         record_event("tick", account=account.key, items=seen, filtered=filtered)
         if automated:  # clear machine mail sorted without a model call: counts among the items sorted
             record_event(EVENT_SORTED_IN_CODE, account=account.key, items=automated)

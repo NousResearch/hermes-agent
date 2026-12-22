@@ -33,15 +33,18 @@ from awareness.filters import FILTERS, TickContext, calendar_moved_out
 from awareness.queue import Change, moved_out_key, read_state, window_slice_key, write_state
 from awareness.watchers import Call, WatcherDefinition
 
-__all__ = ["SideListing", "SideListings", "SideRead", "frozen_horizon", "is_series", "moved_out_changes",
+__all__ = ["EXPIRED", "SideListing", "SideListings", "SideRead", "frozen_horizon", "is_series", "moved_out_changes",
            "read_side_listings"]
 
 logger = logging.getLogger(__name__)
 
 Item = Mapping[str, Any]
+# A side read's answer when the provider refused its cursor as older than the changes it keeps
+# (``awareness.pull.cursor_expired``): no retry with that cursor can work.
+EXPIRED: Any = object()
 # Read one listing from ``page`` (None: the first) with ``values``: (items read in full, complete, the
-# page to continue from), or None when the read failed.
-SideRead = Callable[[Call, dict[str, Any], Optional[str]], Optional[tuple[list[Item], bool, Optional[str]]]]
+# page to continue from), None when the read failed (retried next tick), or :data:`EXPIRED`.
+SideRead = Callable[[Call, dict[str, Any], Optional[str]], Any]
 # Entered around a write made before the tick commits: True while the watch the tick began in is
 # still current (``awareness.pull.current_watch``); False writes nothing.
 Current = Callable[[], ContextManager[bool]]
@@ -77,6 +80,9 @@ class SideListing:
     state: Optional[dict[str, Any]] = None
 
     current_horizon: Optional[datetime] = None
+    # (expired cursor, the recent bound it restarted from) when its cursor was too old to read from:
+    # changes in between may have been missed (``queue.note_coverage_gap``); (None, None) otherwise.
+    gap: tuple[Optional[str], Optional[str]] = (None, None)
 
     def context(self, definition: WatcherDefinition, cursor: Optional[str]) -> Optional[TickContext]:
         if self.values is None or (now := _when(self.values.get("now"))) is None:
@@ -116,13 +122,31 @@ def _side(read: SideRead, call: Call, key: str, fresh: Callable[[Optional[str]],
                 return SideListing([])
             write_state(key, json.dumps({"cursor": cursor}))
     result = read(call, values, page)
+    gap: tuple[Optional[str], Optional[str]] = (None, None)
+    if result is EXPIRED:
+        # Its cursor (or frozen query) is older than the provider keeps changes: discard both and read
+        # again from the fresh lower bound (the window feed's cursor, already recent), pinned first.
+        expired, values, page = values.get("cursor"), fresh(None), None
+        if values is None or not values.get("cursor") or values.get("cursor") == expired:
+            logger.info("Calendar side listing %s: cursor expired with no newer bound; retried next tick", key)
+            return SideListing([])
+        cursor = values["cursor"]
+        gap = (str(expired or ""), str(cursor))
+        with current() as still:
+            if not still:
+                return SideListing([])
+            write_state(key, json.dumps({"cursor": cursor}))
+        logger.warning("Calendar side listing %s: cursor %s expired; restarted from %s", key, expired, cursor)
+        result = read(call, values, page)
+        if result is None or result is EXPIRED:
+            return SideListing([], state={"cursor": cursor}, gap=gap)
     if result is None:
         logger.info("Calendar side listing %s failed; retried next tick", key)
         return SideListing([], state={"cursor": cursor, "values": values} if isinstance(frozen, dict) else None)
     items, complete, next_page = result
     if complete:
-        return SideListing(items, values, {"cursor": values[done]})
-    return SideListing(items, values, {"cursor": cursor, "values": values, "page": next_page})
+        return SideListing(items, values, {"cursor": values[done]}, gap=gap)
+    return SideListing(items, values, {"cursor": cursor, "values": values, "page": next_page}, gap=gap)
 
 
 @dataclass(frozen=True)

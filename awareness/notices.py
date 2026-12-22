@@ -6,15 +6,23 @@ turns each one that is due into ONE notice line in its own output: due = never t
 told longer ago than ``cron.failure_repeat_alert_hours`` (the reminder the scheduler gives every other
 job). Marking the incident ``alerted`` once the notice went out restarts that cooldown; a good watcher
 tick resolves it, and the user's ``hermes cron incidents ack`` closes it for good.
+
+A watcher whose cursor is older than the provider keeps changes restarts from a recent bound: no
+failure, so no incident; the span it could not read (``CoverageGap``) is told by the next tick, once.
 """
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
+from datetime import UTC, datetime
 
+from awareness.queue import coverage_gap_key, delete_state, read_state, state_keys
 from cron.builtin_jobs import builtin_script
+from hermes_time import now as _hermes_now
 
-__all__ = ["WatcherIncident", "due_watcher_notices", "mark_told", "notice_headline", "notice_text",
+__all__ = ["CoverageGap", "WatcherIncident", "clear_coverage_gaps", "due_coverage_gaps", "due_watcher_notices",
+           "gap_notice_headline", "gap_notice_text", "mark_told", "notice_headline", "notice_text",
            "open_watcher_incidents"]
 
 
@@ -74,6 +82,72 @@ def notice_headline(incidents: list[WatcherIncident]) -> str:
     labels = account_labels()
     names = sorted({labels.get(i.account, i.account) for i in incidents})
     return f"Hermes can't check {names[0]}" if len(names) == 1 else f"Hermes can't check {len(names)} accounts"
+
+
+@dataclass(frozen=True)
+class CoverageGap:
+    """A span a watcher could no longer read (``queue.note_coverage_gap``): its cursor was older than
+    the provider keeps changes, so it restarted from a recent bound. Not a failure (the watcher reads
+    on), so no incident: the next awareness tick tells the user once, then forgets it."""
+
+    account: str
+    since: str
+    until: str
+    raw: str  # the stored value, so clearing never drops a gap widened after it was read
+
+
+def due_coverage_gaps() -> list[CoverageGap]:
+    prefix = coverage_gap_key("")
+    gaps = []
+    for key in state_keys(prefix):
+        row = read_state(key)
+        if row is None:
+            continue
+        try:
+            value = json.loads(row[0])
+        except ValueError:
+            continue
+        if isinstance(value, dict) and isinstance(value.get("since"), str) and isinstance(value.get("until"), str):
+            gaps.append(CoverageGap(account=key[len(prefix):], since=value["since"], until=value["until"],
+                                    raw=row[0]))
+    return gaps
+
+
+def _when(stamp: str) -> str:
+    try:
+        parsed = datetime.fromisoformat(stamp)
+    except ValueError:
+        return stamp
+    parsed = parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(_hermes_now().tzinfo).strftime("%Y-%m-%d %H:%M")
+
+
+def gap_notice_text(gaps: list[CoverageGap]) -> str:
+    from awareness.consent import account_labels
+
+    labels = account_labels()
+    lines = [f"- {labels.get(g.account, g.account)}: changes made between {_when(g.since)} and {_when(g.until)}"
+             for g in gaps]
+    return ("Hermes could not look far enough back in some of the accounts it watches (the provider no longer "
+            "keeps changes from that long ago), so changes in these spans may have been missed:\n"
+            + "\n".join(lines) + "\nIt is watching them again from the later time; check them yourself if it matters.")
+
+
+def gap_notice_headline(gaps: list[CoverageGap]) -> str:
+    from awareness.consent import account_labels
+
+    labels = account_labels()
+    names = sorted({labels.get(g.account, g.account) for g in gaps})
+    return (f"Hermes may have missed changes in {names[0]}" if len(names) == 1
+            else f"Hermes may have missed changes in {len(names)} accounts")
+
+
+def clear_coverage_gaps(gaps: list[CoverageGap]) -> None:
+    """Forget the told gaps; one widened since it was read stays to be told."""
+    for gap in gaps:
+        row = read_state(coverage_gap_key(gap.account))
+        if row is not None and row[0] == gap.raw:
+            delete_state(coverage_gap_key(gap.account))
 
 
 def mark_told(incidents: list[WatcherIncident]) -> None:

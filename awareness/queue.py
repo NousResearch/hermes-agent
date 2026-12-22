@@ -39,6 +39,7 @@ __all__ = [
     "claim_interval",
     "commit_tick",
     "count_changes_since",
+    "coverage_gap_key",
     "delete_state",
     "detail_progress_key",
     "drain_changes",
@@ -52,6 +53,7 @@ __all__ = [
     "list_changes",
     "list_in_states",
     "moved_out_key",
+    "note_coverage_gap",
     "prune",
     "read_cursor",
     "read_state",
@@ -892,6 +894,38 @@ def detail_progress_key(account: str) -> str:
     return f"detail_progress:{account}"
 
 
+def coverage_gap_key(account: str) -> str:
+    """The awareness_state key of the span an account's feed could no longer read (its cursor was older
+    than the provider keeps changes, so it restarted from a recent bound): ``{app, since, until}``,
+    until the user is told (``awareness.notices``)."""
+    return f"coverage_gap:{account}"
+
+
+def note_coverage_gap(account: str, app: str, since: str, until: str) -> None:
+    """Record that changes of ``account`` between ``since`` and ``until`` may have been missed, widened
+    over one not told yet. Called inside the tick's commit (``awareness.pull.current_watch``)."""
+    key = coverage_gap_key(account)
+    with _transaction() as conn:
+        row = conn.execute("SELECT value FROM awareness_state WHERE key=?", (key,)).fetchone()
+        try:
+            held = json.loads(row["value"]) if row is not None else {}
+        except ValueError:
+            held = {}
+        if isinstance(held, dict) and isinstance(held.get("since"), str) and isinstance(held.get("until"), str):
+            since, until = min(since, held["since"], key=_instant_key), max(until, held["until"], key=_instant_key)
+        conn.execute("INSERT INTO awareness_state (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO "
+                     "UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+                     (key, json.dumps({"app": app, "since": since, "until": until}), _hermes_now().isoformat()))
+
+
+def _instant_key(stamp: str) -> float:
+    try:
+        parsed = datetime.fromisoformat(stamp)
+    except ValueError:
+        return 0.0
+    return (parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)).timestamp()
+
+
 def read_cursor(account: str) -> Optional[str]:
     with _transaction() as conn:
         row = conn.execute("SELECT cursor FROM awareness_cursors WHERE account=?", (account,)).fetchone()
@@ -1365,9 +1399,9 @@ def retire_account(account: str) -> int:
     with _transaction() as conn:
         cur = conn.execute("DELETE FROM awareness_changes WHERE account=? AND state IN "
                            "('new', 'drained', 'wake', 'digest')", (account,))
-        conn.execute("DELETE FROM awareness_state WHERE key IN (?, ?, ?, ?)",
+        conn.execute("DELETE FROM awareness_state WHERE key IN (?, ?, ?, ?, ?)",
                      (resume_key(account), moved_out_key(account), window_slice_key(account),
-                      detail_progress_key(account)))
+                      detail_progress_key(account), coverage_gap_key(account)))
         # Its place in the feed too: watching it again starts from a fresh baseline, never from where
         # an earlier watch left off (whatever arrived while it was not watched is not the user's to see).
         conn.execute("DELETE FROM awareness_cursors WHERE account=?", (account,))

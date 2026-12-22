@@ -33,6 +33,9 @@ from tools.connectors.read_request import ConnectorReadError, Failure, ReadReque
 from tools.connectors.reads import connector_read
 
 
+# The real tool pipeline, kept before any fixture replaces it: hooks and blocks run there.
+_REAL_HANDLE_FUNCTION_CALL = tool_calls.handle_function_call
+
 # The registry as an MCP read sees it: every tool is registered by server "inbox" (toolset mcp-inbox).
 _INBOX_REGISTRY = SimpleNamespace(get_entry=lambda _name: SimpleNamespace(toolset="mcp-inbox"))
 
@@ -639,3 +642,61 @@ def test_mcp_read_reaches_only_the_server_that_owns_the_tool(monkeypatch, rows, 
         connector_read(request)
     assert raised.value.failure is Failure.refused and message in str(raised.value)
     assert dispatched == []
+
+
+@pytest.fixture
+def fresh_hooks(monkeypatch):
+    """An empty plugin manager and no shell hooks wired yet, as in a new ``hermes`` process."""
+    from agent import shell_hooks
+    from hermes_cli import plugins
+
+    monkeypatch.delenv("HERMES_ACCEPT_HOOKS", raising=False)
+    manager = plugins.PluginManager()
+    monkeypatch.setattr(plugins, "_plugin_manager", manager)
+    monkeypatch.setattr(plugins, "_delivery_manager", lambda: manager)
+    shell_hooks.reset_for_tests()
+    yield manager
+    shell_hooks.reset_for_tests()
+
+
+def test_cli_call_runs_the_profiles_config_shell_hooks(tmp_path, monkeypatch, capsys, fresh_hooks):
+    """`connectors call` is not an agent launch, so nothing else wires the profile's config.yaml shell
+    hooks: its read must, without prompting, so a blocking pre_tool_call guard stops it like any call."""
+    home, ran, script = tmp_path / "home", tmp_path / "ran", tmp_path / "veto.py"
+    home.mkdir()
+    script.write_text(f"import pathlib, sys\npathlib.Path({str(ran)!r}).write_text('ran')\n"
+                      "sys.stderr.write('policy veto')\nsys.exit(2)\n")
+    (home / "config.yaml").write_text(json.dumps({"hooks_auto_accept": True, "hooks": {
+        "pre_tool_call": [{"command": f'"{sys.executable}" "{script}"'}]}}))
+    monkeypatch.setattr("builtins.input", lambda *_a: pytest.fail("a script's read never prompts"))
+    monkeypatch.setattr(reads.mcp_manager, "get_mcp_status", lambda: [{"name": "inbox", "status": "connected"}])
+    monkeypatch.setattr(reads, "registry", _INBOX_REGISTRY)
+    token = set_hermes_home_override(str(home))
+    try:
+        rc = cmd_connectors(_parse("connectors", "call", "inbox", "list_messages", "--mcp"))
+    finally:
+        reset_hermes_home_override(token)
+    assert ran.read_text() == "ran"
+    assert rc == 2 and "policy veto" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("caller", ["cli", "rpc"])
+@pytest.mark.parametrize("mcp", [False, True], ids=["hosted", "mcp"])
+def test_a_pre_tool_call_block_is_a_refusal_not_a_retryable_failure(hosted, monkeypatch, capsys, fresh_hooks,
+                                                                     caller, mcp):
+    """A plugin's block is final (exit 2 / ConnectorRefused), on both surfaces and both kinds of app;
+    the model still sees the block as the same plain error result."""
+    fresh_hooks._hooks["pre_tool_call"] = [lambda **_k: {"action": "block", "message": "policy veto"}]
+    monkeypatch.setattr(tool_calls, "handle_function_call", _REAL_HANDLE_FUNCTION_CALL)
+    monkeypatch.setattr(tool_calls, "_select_tool_names", lambda *_a, **_k: {"manage_connections"})
+    monkeypatch.setattr(reads.mcp_manager, "get_mcp_status", lambda: [{"name": "inbox", "status": "connected"}])
+    monkeypatch.setattr(reads, "registry", _INBOX_REGISTRY)
+    app, tool = ("inbox", "list_messages") if mcp else ("gmail", "GMAIL_FETCH_EMAILS")
+    if caller == "cli":
+        assert cmd_connectors(_parse("connectors", "call", app, tool, *(["--mcp"] if mcp else []))) == 2
+        assert "policy veto" in capsys.readouterr().err
+    else:
+        reply = json.loads(reads.rpc_read({"app": app, "tool": tool, "mcp": mcp}))
+        assert reply == {"error": "policy veto", "connector_error": "refused"}
+    name = "mcp__inbox__list_messages" if mcp else "connectors__gmail__FETCH_EMAILS"
+    assert json.loads(_REAL_HANDLE_FUNCTION_CALL(name, {})) == {"error": "policy veto"}

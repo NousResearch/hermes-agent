@@ -244,6 +244,21 @@ _LOCAL_ACTIONS: dict[str, Callable[[Any], int]] = {
 }
 
 
+def _register_config_hooks(args) -> None:
+    """The read runs through the tool pipeline, but this command is not an agent launch, so nothing
+    else wires this profile's config.yaml shell hooks and outbound webhooks: a blocking pre_tool_call
+    hook must see the read as it sees any tool call. Consent as for every caller that cannot prompt
+    (a script has no one at the terminal): the allowlist, or an opt-in (--accept-hooks,
+    HERMES_ACCEPT_HOOKS, hooks_auto_accept); any other hook is skipped with a warning."""
+    from agent.outbound_webhooks import register_from_config as register_outbound_webhooks
+    from agent.shell_hooks import register_from_config
+    from hermes_cli.config import load_config
+
+    config = load_config()
+    register_from_config(config, accept_hooks=bool(getattr(args, "accept_hooks", False)), interactive=False)
+    register_outbound_webhooks(config)
+
+
 def _call(args) -> int:
     """Exit statuses are the script contract: 0 ok, 3 not signed in, 2 refused, 1 any other failure."""
     import json
@@ -258,6 +273,7 @@ def _call(args) -> int:
     if not isinstance(arguments, dict):
         print("--args must be a JSON object, for example '{\"limit\": 5}'.", file=sys.stderr)
         return 2
+    _register_config_hooks(args)
     try:
         request = ReadRequest.parse({"app": args.app, "tool": args.tool, "account": args.account,
                                      "arguments": arguments, "mcp": args.mcp})

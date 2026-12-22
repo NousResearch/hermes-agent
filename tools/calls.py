@@ -436,6 +436,7 @@ def handle_function_call(
     skip_tool_execution_middleware: bool = False, tool_request_middleware_trace: Optional[list[dict[str, Any]]] = None,
     enabled_toolsets: Optional[list[str]] = None, disabled_toolsets: Optional[list[str]] = None,
     conversation_id: Optional[str] = None, tool_policy_checked: bool = False,
+    blocked: Optional[list[str]] = None,
 ) -> str:
     """Route a tool call through hooks/middleware to the registry; returns a JSON string.
 
@@ -445,6 +446,8 @@ def handle_function_call(
     it (single-fire contract). enabled/disabled_toolsets scope the Tool Search
     bridge catalog to this session's grant (None = unrestricted). tool_policy_checked: the agent
     loop already enforced ``approvals.tools`` on the final args (never forwarded to a bridged tool).
+    blocked: when given, a block (``plugin_block``, ``tool_policy_block``, ...) appends its error type,
+    so a direct caller can tell a refusal from a failure; the returned result is the same either way.
     """
     received_args = copy.deepcopy(function_args)
     function_args = coerce_tool_args(function_name, function_args)
@@ -453,6 +456,7 @@ def handle_function_call(
     if not isinstance(function_args, dict):
         function_args = {}
     trace = list(tool_request_middleware_trace or [])
+    blocked = [] if blocked is None else blocked
     function_name = _LEGACY_TOOL_ALIASES.get(function_name, function_name)
     ids = CallIds(task_id, session_id, tool_call_id, turn_id, api_request_id, conversation_id)
     start = time.monotonic()
@@ -496,7 +500,7 @@ def handle_function_call(
                 underlying_name, underlying_args, **asdict(ids), user_task=user_task, enabled_tools=enabled_tools,
                 skip_pre_tool_call_hook=False, skip_tool_request_middleware=False,
                 skip_tool_execution_middleware=False, tool_request_middleware_trace=list(trace),
-                enabled_toolsets=enabled_toolsets, disabled_toolsets=disabled_toolsets,
+                enabled_toolsets=enabled_toolsets, disabled_toolsets=disabled_toolsets, blocked=blocked,
             )
         finally:
             _validate_deferred_after_revival.reset(validate_token)
@@ -518,10 +522,11 @@ def handle_function_call(
             return tool_error(f"{function_name} must be handled by the agent loop")
 
         with approvals_checked() as approved_effects:
-            function_args, blocked = _pre_dispatch_guards(function_name, function_args, skip_pre_tool_call_hook,
-                                                          ids, trace)
-        if blocked is not None:
-            result, error_type, error_message = blocked
+            function_args, block = _pre_dispatch_guards(function_name, function_args, skip_pre_tool_call_hook,
+                                                        ids, trace)
+        if block is not None:
+            result, error_type, error_message = block
+            blocked.append(error_type)
             return _emit(result, status="blocked", error_type=error_type, error_message=error_message)
         # Frozen the moment the approval clears, before any observer below can touch function_args in place.
         # The agent loop's gate ran before this call (hook skipped here) and bound its own.
@@ -552,6 +557,7 @@ def handle_function_call(
                                approved=approved)
         duration_ms = _elapsed_ms(start)
         if policy_blocks:
+            blocked.append("tool_policy_block")
             return _emit(result, duration_ms=duration_ms, status="blocked", error_type="tool_policy_block",
                          error_message=policy_blocks[0])
         _emit(result, duration_ms=duration_ms)

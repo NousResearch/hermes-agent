@@ -79,8 +79,10 @@ def _hosted_read(request: ReadRequest, *, identity: Mapping[str, Any]) -> dict[s
     arguments = dict(request.arguments)
     if request.account:
         arguments[ACCOUNT_ARGUMENT] = request.account
-    value = _dispatch(format_connector_name(app, slug), arguments, identity)
+    value, blocked = _dispatch(format_connector_name(app, slug), arguments, identity)
     error = value.get("error")
+    if blocked:
+        raise_failure(Failure.refused, str(error or "The call was blocked."))
     if isinstance(error, Mapping):
         code = str(error.get("code") or "")
         message = str(error.get("message") or code or "The connector call failed.")
@@ -170,7 +172,9 @@ def _mcp_read(request: ReadRequest, *, connect: bool, identity: Mapping[str, Any
     # The MCP handler decides read-only on the live session, after hooks and the call path's connect
     # (a lazy server's cached hints may be stale either way), and refuses before the server is reached.
     with read_only_call():
-        value = _dispatch(name, request.arguments, identity)
+        value, blocked = _dispatch(name, request.arguments, identity)
+    if blocked:
+        raise_failure(Failure.refused, str(value.get("error") or "The call was blocked."))
     if "error" in value:
         if not value.get(READ_ONLY_REFUSED) and not value.get("needs_reauth"):
             # A lazy server's first connect happens inside the call: its rejection shows in the status row.
@@ -231,12 +235,15 @@ def _mcp_status_row(name: str) -> Optional[dict[str, Any]]:
     return next((row for row in mcp_manager.get_mcp_status() if row.get("name") == name), None)
 
 
-def _dispatch(name: str, arguments: dict[str, Any], identity: Mapping[str, Any]) -> dict[str, Any]:
-    """Through the normal tool pipeline, so plugin hooks and middleware see the call like any other."""
+def _dispatch(name: str, arguments: dict[str, Any], identity: Mapping[str, Any]) -> tuple[dict[str, Any], bool]:
+    """Through the normal tool pipeline, so plugin hooks and middleware see the call like any other.
+    Returns the result and whether the pipeline blocked the call (a pre_tool_call hook or plugin, or
+    ``approvals.tools``): a block is a refusal no retry fixes, though its result is a plain error."""
     # health: allow PLC0415 -- tools.calls scans the tool registry, which imports code_execution_tool -> this module
     from tools import calls as tool_calls
 
-    raw = tool_calls.handle_function_call(name, arguments, **identity)
+    blocked: list[str] = []
+    raw = tool_calls.handle_function_call(name, arguments, blocked=blocked, **identity)
     if isinstance(raw, Mapping) and raw.get("_multimodal"):
         # On a native-vision route an MCP result carrying images is the model-facing envelope; its
         # text_summary is the handler's ordinary JSON result, which _mcp_response then reads as usual.
@@ -244,8 +251,8 @@ def _dispatch(name: str, arguments: dict[str, Any], identity: Mapping[str, Any])
     try:
         value = json.loads(raw) if isinstance(raw, str) else raw
     except ValueError:
-        return {"result": raw}
-    return value if isinstance(value, dict) else {"result": value}
+        return {"result": raw}, bool(blocked)
+    return (value if isinstance(value, dict) else {"result": value}), bool(blocked)
 
 
 def rpc_read(raw_args: Any, **identity: Any) -> str:

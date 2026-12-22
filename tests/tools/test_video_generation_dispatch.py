@@ -165,6 +165,20 @@ class TestUnifiedDispatch:
         result = self._run({"prompt": "a dog", **args}, configured="fake")
         assert error in result["error"] and provider.last_kwargs == {}
 
+    def test_only_an_omitted_start_image_means_text_to_video(self):
+        """A blank or malformed ``image_url`` is a lost start frame: refused before the provider, never billed as a text job."""
+        provider = _RecordingProvider()
+        video_gen_registry.register_provider(provider)
+        for bad in ("", "  \n", 7, ["https://e/s.png"]):
+            result = self._run({"prompt": "a dog", "image_url": bad}, configured="fake")
+            assert "image_url must be a non-empty string" in result["error"] and provider.last_kwargs == {}, bad
+        for omitted in ({}, {"image_url": None}):
+            provider.last_kwargs = {}
+            assert self._run({"prompt": "a dog", **omitted}, configured="fake")["modality"] == "text"
+            assert provider.last_kwargs["prompt"] == "a dog" and "image_url" not in provider.last_kwargs
+        assert self._run({"prompt": "a dog", "image_url": " https://e/s.png "}, configured="fake")["modality"] == "image"
+        assert provider.last_kwargs["image_url"] == "https://e/s.png"
+
     def test_declared_reference_media_end_frame_and_camera_reach_the_provider(self):
         provider = _RecordingProvider()
         provider.capabilities = lambda: {"modalities": ["text", "image"], "max_reference_images": 2, "max_reference_videos": 1,

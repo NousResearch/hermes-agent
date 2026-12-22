@@ -221,6 +221,8 @@ def check_api_response(
 
     # HTTP-200 refusals are deterministic: one fallback try, else return the refusal.
     if finish_reason == "content_filter":
+        from agent.interrupt_control import note_model_response as _note_steer_response
+        _note_steer_response(agent)
         _rv = handle_content_policy_refusal(
             agent, response, _retry, thinking_spinner=thinking_spinner, messages=messages,
             api_messages=api_messages, api_kwargs=api_kwargs,

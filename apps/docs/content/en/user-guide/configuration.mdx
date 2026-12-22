@@ -2532,6 +2532,10 @@ agent:
 
 Legitimately slow work is not penalized: streaming responses, tool heartbeats (every 30s while a tool runs), and approval waits all keep touching the clock, so only a turn making *zero* progress for the full bound fires the watchdog. Invalid values (a typo, `NaN`, `Inf`, non-positive `poll_s`) log a warning and fall back to the defaults — they never crash startup or silently disable the watchdog. A fired abort reports the stall as it begins recovery, and publishes the definitive aborted/lease-stopped outcome only once the interrupt has actually committed.
 
+If you steered a queued message into the turn before it stalled, the abort notice reports each one by its queue ID instead of a blanket "retry your message": **read by the model** (a model response came back after it was sent; do not resend), **sent but unanswered** (no response came back, but the correction may already be in the chat history; do not resend it. Check what changed before continuing), **could not be confirmed** (no delivery evidence; check before resending), or **not yet read** (it goes back to its place in the queue and runs once on its own). "Read" only means a response came back, not that the model acted on it. A delivered correction never re-runs, and a resend is offered only when the turn held no correction; if the check itself fails, the notice says so and offers no resend.
+
+A client that lost the acknowledgement for a steered queued message can reconcile it after reconnecting: `prompt.receipt` for that admission answers `outcome: "interrupted"` with an optional `steer_evidence` of `consumed`, `needs_confirmation` or `unknown`, kept durably by admission ID. Retrying `prompt.steer_queued` for it is still refused with `admission_started`, now with `field: "admission_id"` and a `detail` naming the same evidence (`steer_evidence=<state>: ...`), so it never runs twice.
+
 ## TTS Configuration
 
 ```yaml

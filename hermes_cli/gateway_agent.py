@@ -1588,6 +1588,10 @@ class GatewayAgent:
         if status in {"interrupted", "cancelled"} or (complete or {}).get("outcome") == "cancelled":
             out["interrupted"] = True
             out["completed"] = False
+            # A recovered ``/queue`` admission another client steered into a turn that then stalled:
+            # say what its delivery reached instead of a bare interrupted turn inviting a resend.
+            from agent.turn_liveness import steer_evidence_notice
+            out["steer_notice"] = steer_evidence_notice(receipt.get("steer_evidence"))
         elif status in {"error", "failed"} and not stored:
             out.update(failed=True, completed=False)
         suffix = stored.get("messages") if isinstance(stored.get("messages"), list) else None

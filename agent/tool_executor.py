@@ -1193,8 +1193,8 @@ def _tool_result_row(agent, ref: _ToolCallRef, spilled, subdir_hints: str, facts
     elif subdir_hints:
         spilled += subdir_hints
     content = agent._tool_result_content_for_active_model(ref.name, spilled)
-    return spilled, make_tool_result_message(
-        ref.name, content, ref.call_id, effect_disposition=effect_disposition,
+    return spilled, make_tool_result_message(  # the executor's own disposition outranks what dispatch recorded
+        ref.name, content, ref.call_id, effect_disposition=effect_disposition or facts.effect_disposition,
         untrusted_source=facts.untrusted_source or untrusted_bridge_entry(ref.name, ref.args),
     )
 
@@ -1965,7 +1965,7 @@ def _execute_tool_calls_sequential(agent, assistant_message, messages: list, eff
 def plan_tool_execution(agent, tool_calls, effective_task_id: str) -> list[tuple]:
     active_env = get_active_env(effective_task_id)
     cwd = Path(active_env.cwd) if active_env is not None and active_env.cwd else None
-    return _plan_tool_batch_segments(tool_calls, agent=agent, execution_cwd=cwd)
+    return _plan_tool_batch_segments(tool_calls, agent=agent, execution_cwd=cwd, log_trace=True)
 
 
 def execute_tool_calls_segmented(agent, assistant_message, messages: list, effective_task_id: str, api_call_count: int = 0, segments=None) -> None:

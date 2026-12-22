@@ -756,7 +756,11 @@ def heal_shallow_history(repo_root: Path, branch: str, **run_kwargs) -> bool:
 # A tags-only refresh is a ref listing plus a few small tag objects; when GitHub is slow it can
 # stall for minutes, and a miss only leaves the version label stale until the next update. Filling
 # shallow history really transfers the commit graph, so it keeps the long budget.
-_TAG_REFRESH_TIMEOUT_SECONDS = 30
+# 30s sit inside the stall distribution: GitHub's upload-pack intermittently sends its first
+# response byte 28-40s late, so 10 of 791 updates on one host printed "Could not refresh release
+# history" — 3 of the last 20 — even though the same fetch finished normally on the next run.
+# 120s clears those stalls and still stays well clear of the 15-minute budget this bound replaces.
+_TAG_REFRESH_TIMEOUT_SECONDS = 120
 _HISTORY_FETCH_TIMEOUT_SECONDS = 900
 
 

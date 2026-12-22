@@ -174,8 +174,8 @@ def test_streams_pcm_frames_then_end(stream_client, monkeypatch):
         start = conn.receive_json()
         assert start == {"type": "start", "sample_rate": 24000, "channels": 1}
 
-        assert conn.receive_bytes() == b"\x01\x02\x03\x04"
-        assert conn.receive_bytes() == b"\x05\x06"
+        # Both chunks coalesce into a single frame for the piece.
+        assert conn.receive_bytes() == b"\x01\x02\x03\x04\x05\x06"
         assert conn.receive_json() == {"type": "end"}
 
     assert streamer.requests == ["Hello there."]

@@ -38,6 +38,55 @@ from typing import Any, Dict, Optional
 _log = logging.getLogger("hermes_cli.web_server")
 router = APIRouter()
 
+# Coalesce bounds for speak-stream WS frames (see _coalesced_piece).
+_COALESCE_MAX_BYTES = 512 * 1024  # stays under the 1 MiB iOS WS frame cap (#156154)
+_COALESCE_QUIET_S = 0.25  # flush early when the provider streams in real time
+
+
+def _coalesced_piece(chunks_iter, stop):
+    """Yield PCM to send as single WS frames, bounded by size and quiet time.
+
+    Providers that synthesize faster than real time finish a whole piece before
+    the quiet window ever fires, so each piece becomes one frame and the
+    resampler seams land in sentence gaps. Real-time providers hit the quiet
+    window and flush per chunk, keeping first-frame latency and barge-in close
+    to the uncoalesced path.
+    """
+    q: queue.Queue = queue.Queue()
+    error: list = []
+
+    def _feeder():
+        try:
+            for chunk in chunks_iter:
+                q.put(chunk)
+        except Exception as exc:  # surface provider failures to the caller
+            error.append(exc)
+        finally:
+            q.put(None)
+
+    threading.Thread(target=_feeder, daemon=True).start()
+    buf = bytearray()
+    while True:
+        try:
+            item = q.get(timeout=_COALESCE_QUIET_S)
+        except queue.Empty:
+            if stop.is_set():
+                return
+            if buf:
+                yield bytes(buf)
+                buf = bytearray()
+            continue
+        if item is None:
+            if buf:
+                yield bytes(buf)
+            if error:
+                raise error[0]
+            return
+        buf += item
+        if len(buf) >= _COALESCE_MAX_BYTES:
+            yield bytes(buf)
+            buf = bytearray()
+
 # Late-bound so a test's monkeypatch on the owning module wins at call time.
 _config_profile_scope = late("_config_profile_scope", "hermes_cli.web_server_profiles")
 _voice_list_error_logged_once = late("_voice_list_error_logged_once")
@@ -810,11 +859,13 @@ async def speak_stream_ws(ws: WebSocket) -> None:
                     # 48k context) — HTTP chunk boundaries become audible
                     # resampler seams mid-sentence (the reported buzz).
                     # Whole-piece frames move the seams to sentence gaps,
-                    # where they are masked by pauses.
-                    buf = b"".join(streamer.stream(piece))
-                    if stop.is_set():
-                        return
-                    if buf:
+                    # where they are masked by pauses. The coalesce is bounded
+                    # (see _coalesced_piece): a quiet window keeps first-frame
+                    # latency sane for real-time providers, and a size cap keeps
+                    # frames under the 1 MiB iOS WebSocket frame limit (#156154).
+                    for buf in _coalesced_piece(streamer.stream(piece), stop):
+                        if stop.is_set():
+                            return
                         produced_audio = True
                         loop.call_soon_threadsafe(chunks.put_nowait, buf)
         except Exception as exc:

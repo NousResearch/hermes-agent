@@ -24,7 +24,7 @@ from gateway.bot_peer_notices import mark_public_followup, public_failure_notice
 from gateway.config import Platform
 from gateway.run_compression_hold import compression_active_for_decision
 from gateway.run_topics import telegram_dm_io
-from gateway.inbound_reply_context import prepend_inbound_reply_context
+from gateway.inbound_reply_context import discord_triggering_note, prepend_inbound_reply_context
 from gateway.platforms.base_delivery_ledger import reply_is_private
 from gateway.platforms.event import MessageEvent, MessageType, clean_attachment_filename
 from gateway.run_inbound_media import clarify_reply, record_vision_note, rehome_inbound_media
@@ -59,14 +59,6 @@ logger = logging.getLogger("gateway.run")
 # ``RelayMediaClient.download`` temp-file prefix: the rest of such a basename is random, not a name.
 _RELAY_MEDIA_PREFIX = "relay_media_"
 _UNKNOWN_ATTACHMENT_NAME = "(original filename unknown)"
-
-
-def discord_triggering_note(message_id: Any) -> str:
-    """Model-facing routing note for a Discord turn (rides the API-bound user message only)."""
-    return (
-        f"[Triggering message id: `{message_id}` — use as `message_id` for reply/react/pin "
-        f"via the discord tools.]"
-    )
 
 
 def strip_discord_triggering_note(event: Any, message_text: Any) -> Any:

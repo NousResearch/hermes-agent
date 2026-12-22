@@ -86,7 +86,7 @@ gateway:
     - ~/reports
 ```
 
-:::note Existing sandbox setups
+:::note[Existing sandbox setups]
 Earlier versions attached any file on the Hermes computer outside the credential
 and system paths, even with a sandboxed terminal. If attachments stop arriving
 after an update, add their folder as shown above and restart the gateway.

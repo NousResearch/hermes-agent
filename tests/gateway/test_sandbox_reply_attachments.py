@@ -64,6 +64,8 @@ def host(tmp_path, monkeypatch):
         path.write_text(name)
     for var in ("HOME", "USERPROFILE"):
         monkeypatch.setenv(var, str(home))
+    # The mount guard also reads the OS account's profiles, from the password database, not HOME.
+    monkeypatch.setattr("hermes_constants._account_home", lambda: home)
     monkeypatch.setenv("HERMES_HOME", str(hermes_home))
     monkeypatch.setattr(base, "_HERMES_HOME", hermes_home)
     monkeypatch.setattr(base, "_HERMES_ROOT", hermes_home)

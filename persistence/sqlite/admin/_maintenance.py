@@ -64,6 +64,10 @@ def _stage_fts_rebuild(holder: StoreHolder, optimizer: _FtsStorageOptimizer, res
     # A restart can still have trash from its previous attempt.
     optimizer._demote_fts_tables(conn, f"{_FTS_TRASH_PREFIX}{time.time_ns()}_")
     _execute_ddl_script_transactional(conn.cursor(), FTS_SQL + (FTS_TRIGRAM_SQL if holder._trigram_available else ""))
+    # The v30 trigram migration was deferred on cold repair. Only advance with the new
+    # filtered view and its backfill claim, so a normal opener cannot restart it mid-fill.
+    if holder._trigram_available:
+        conn.execute("UPDATE schema_version SET version = ? WHERE version < 30", (SCHEMA_VERSION,))
     return "start"
 
 

@@ -1151,7 +1151,7 @@ def _init_schema(holder: StoreHolder, *, for_fts_repair: bool = False):
              (LEGACY_REFUSAL_REPAIR_DONE, "1")],
         )
     else:
-        _run_data_migrations(holder, cursor, row[0], fts5_available)
+        _run_data_migrations(holder, cursor, row[0], fts5_available, for_fts_repair=for_fts_repair)
 
     _ensure_unique_title_index(holder, cursor)
     if for_fts_repair:
@@ -1204,7 +1204,8 @@ def _best_effort_backfill(version: int, *, stamps: bool, swallow: type[Exception
         logger.debug("v%d data migration skipped: %s", version, exc)
 
 
-def _run_data_migrations(holder: StoreHolder, cursor: sqlite3.Cursor, current_version: int, fts5_available: bool) -> None:
+def _run_data_migrations(holder: StoreHolder, cursor: sqlite3.Cursor, current_version: int, fts5_available: bool,
+                         *, for_fts_repair: bool = False) -> None:
     """Version-gated chain for DATA migrations only (row backfills); column additions never
     belong here. Advances schema_version at the end unless FTS5 is unavailable."""
     # Renew the lease: the chain can rewrite whole tables on large DBs.
@@ -1314,8 +1315,8 @@ def _run_data_migrations(holder: StoreHolder, cursor: sqlite3.Cursor, current_ve
     if current_version < 30 and fts5_available:
         # v29: cron sessions leave the trigram substring index (they stay in the word index);
         # v30: delegate-child transcripts too (FTS_TRIGRAM_EXCLUDED_SOURCES + _delegate_from).
-        # Rebuild once so rows indexed by older view/trigger definitions do not linger.
-        fts_migrations_complete = _migrate_trigram_cron_exclusion(holder, cursor)
+        # Repair installs the current view and claims its backfill atomically; never rebuild twice.
+        fts_migrations_complete = not for_fts_repair and _migrate_trigram_cron_exclusion(holder, cursor)
 
     # The FTS layout stamp is written by _stamp_settled_fts_layout after _init_fts, not here.
     # v23: FTS storage redesign (issues #22478, #43690, #55233). The v11 inline-mode FTS tables each

@@ -15,6 +15,7 @@ import pytest
 
 import persistence.sqlite._holder as holder_module
 import persistence.sqlite._registry as registry
+import persistence.sqlite._schema as schema
 import persistence.sqlite.admin._maintenance as maintenance
 from persistence import StoreContention, StoreReplaced
 from persistence.core.errors import PersistenceError
@@ -403,6 +404,30 @@ def test_pending_recovery_after_cold_admission_is_not_consumed(tmp_path, monkeyp
         SQLiteStoreAdmin(path, read_only=False).rebuild_fts_indexes()
     assert quick_check(path) == [LEGACY_FINDING]
     assert hits(path, "zebra") == (30, 29)
+
+
+def test_peer_detach_during_v29_upgrade_leaves_trigram_and_version_untouched(tmp_path, monkeypatch):
+    path = _store(tmp_path / "state.db")
+    damage_index_blob(path)
+    before = quick_check(path)
+    assert before != ["ok"]
+    with connect(path) as conn:
+        conn.execute("UPDATE schema_version SET version = 29")
+    advance = schema._advance_message_uid_backfill
+
+    def detach_after_backfill(holder, cursor):
+        advance(holder, cursor)
+        with connect(path) as peer:
+            peer.execute("INSERT INTO state_meta (key, value) VALUES ('fts_stale', '1')")
+            schema._drop_fts_triggers(peer.cursor())
+
+    monkeypatch.setattr(schema, "_advance_message_uid_backfill", detach_after_backfill)
+    with pytest.raises(StoreContention):
+        SQLiteStoreAdmin(path, read_only=False).rebuild_fts_indexes()
+    with connect(path) as conn:
+        assert conn.execute("SELECT version FROM schema_version").fetchone() == (29,)
+        assert not conn.execute("SELECT 1 FROM sqlite_master WHERE type='trigger' AND name GLOB 'messages_fts*'").fetchone()
+    assert quick_check(path) == before
 
 
 def test_an_old_optimizer_cannot_finish_a_new_rebuild(tmp_path, monkeypatch):

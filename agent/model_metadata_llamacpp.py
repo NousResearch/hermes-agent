@@ -118,3 +118,63 @@ def _apply_llamacpp_props(cache: dict[str, dict[str, Any]], request_candidate: s
         child_ctx = child_ctx or launch_ctx_from_args(status.get("args"), cache[child_id].get("context_length"))
         if child_ctx:
             cache[child_id]["context_length"] = child_ctx
+
+
+def _openai_models_list_context(client, server_url: str, model: str) -> Optional[int]:
+    """/v1/models list: match by id, else the sole model on single-model servers (llama.cpp reports a GGUF path as id)."""
+    from agent.model_metadata import _context_length_from_model_payload, _model_id_matches, _positive_int
+
+    resp = client.get(f"{server_url}/v1/models")
+    if resp.status_code != 200:
+        return None
+    models_list = resp.json().get("data", [])
+    matched = next((m for m in models_list if isinstance(m, dict) and _model_id_matches(m.get("id", ""), model)), None)
+    if matched is None and len(models_list) == 1:
+        matched = models_list[0]
+    if matched is None:
+        return None
+    # Runtime n_ctx (llama.cpp nests it under meta) beats n_ctx_train, which can exceed what the server allocates.
+    sources = [s for s in (matched, matched.get("meta") or {}) if isinstance(s, dict)]
+    for reader in (lambda src: _positive_int(src.get("n_ctx")), _context_length_from_model_payload):
+        for source in sources:
+            ctx = reader(source)
+            if ctx is not None:
+                return ctx
+    return None
+
+
+def _props_reported_n_ctx(payload: Any) -> Optional[int]:
+    """The runtime ``n_ctx`` from a llama.cpp ``/props`` payload: ``default_generation_settings.n_ctx`` is the
+    context the server actually allocated, authoritative over ``n_ctx_train`` and over /v1/models metadata."""
+    from agent.model_metadata import _coerce_reasonable_int
+
+    if not isinstance(payload, dict):
+        return None
+    gen_settings = payload.get("default_generation_settings")
+    if not isinstance(gen_settings, dict):
+        return None
+    return _coerce_reasonable_int(gen_settings.get("n_ctx"))
+
+
+def _llamaswap_context(client, server_url: str, model: str) -> Optional[int]:
+    """llama-swap /props per model, resident-gated. Any model-scoped route STARTS a non-resident model, and a
+    metadata probe must never load a model: consult /running first and query /props only for resident ids.
+    A non-resident model yields None; callers keep the cached or default value until a real request starts it."""
+    resp = client.get(f"{server_url}/running")
+    if resp.status_code != 200:
+        return None
+    try:
+        entries = resp.json().get("running") or []
+    except (ValueError, AttributeError):  # not JSON, or not an object
+        entries = []
+    resident = {str(entry.get("model")) for entry in entries if isinstance(entry, dict) and entry.get("model")}
+    if model not in resident:
+        return None
+    resp = client.get(f"{server_url}/props?model={quote(model, safe='')}")
+    if resp.status_code != 200:
+        return None
+    try:
+        payload = resp.json()
+    except ValueError:
+        return None
+    return _props_reported_n_ctx(payload)

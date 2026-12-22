@@ -22,7 +22,7 @@ from agent.model_metadata_cache import (
     _write_context_cache, locked_context_cache, parse_context_limit_from_error, validate_cached_context_length,
 )
 from agent.context_default_record import mark_context_defaulted, mark_context_unconfirmed, records_context_defaults
-from agent.model_metadata_llamacpp import _apply_llamacpp_props, llamacpp_context
+from agent.model_metadata_llamacpp import _apply_llamacpp_props, _llamaswap_context, _openai_models_list_context, llamacpp_context
 from agent.model_metadata_memo_bounds import MEMO_LOCK, bound_codex_caches, remember_endpoint_models as _remember_endpoint_models
 from agent.process_transport import is_local_server as _is_local_server
 from agent.model_metadata_auth import probe_api_key, probe_headers, probe_memo_key
@@ -729,7 +729,7 @@ def _localhost_to_ipv4(url: str) -> str:
 
 
 def detect_local_server_type(base_url: str, api_key: object = "") -> Optional[str]:
-    """Probe known endpoints: "ollama", "lm-studio", "vllm", "llamacpp", or None (TTL-cached)."""
+    """Probe known endpoints: "ollama", "lm-studio", "vllm", "llamacpp", "llama-swap", or None (TTL-cached)."""
     import httpx
     # IPv4-resolve BEFORE deriving server/LM Studio URLs and the cache lookup, so localhost and 127.0.0.1 share a cache entry.
     normalized = _localhost_to_ipv4(_normalize_base_url(base_url))
@@ -758,6 +758,10 @@ def detect_local_server_type(base_url: str, api_key: object = "") -> Optional[st
         ("lm-studio", (f"{lmstudio_url}/api/v1/models",), lambda r: True),
         ("ollama", (f"{server_url}/api/tags",), lambda r: "models" in r.json()),
         ("llamacpp", (f"{server_url}/v1/props", f"{server_url}/props"), lambda r: "default_generation_settings" in r.text),
+        # llama-swap serves /props only per model, so the llamacpp leg never matches it. Detect it via its
+        # management route /running (200 with {"running": [...]}; bare llama-server 404s). Never detect through
+        # a model-scoped route: those start the named model.
+        ("llama-swap", (f"{server_url}/running",), lambda r: "running" in r.json()),
         ("vllm", (f"{server_url}/version",), lambda r: "version" in r.json()),
     )
     result: Optional[str] = None
@@ -1514,27 +1518,6 @@ def _lmstudio_context(client, lmstudio_url: str, model: str) -> Optional[int]:
     return None
 
 
-def _openai_models_list_context(client, server_url: str, model: str) -> Optional[int]:
-    """/v1/models list: match by id, else the sole model on single-model servers (llama.cpp reports a GGUF path as id)."""
-    resp = client.get(f"{server_url}/v1/models")
-    if resp.status_code != 200:
-        return None
-    models_list = resp.json().get("data", [])
-    matched = next((m for m in models_list if isinstance(m, dict) and _model_id_matches(m.get("id", ""), model)), None)
-    if matched is None and len(models_list) == 1:
-        matched = models_list[0]
-    if matched is None:
-        return None
-    # Runtime n_ctx (llama.cpp nests it under meta) beats n_ctx_train, which can exceed what the server allocates.
-    sources = [s for s in (matched, matched.get("meta") or {}) if isinstance(s, dict)]
-    for reader in (lambda src: _positive_int(src.get("n_ctx")), _context_length_from_model_payload):
-        for source in sources:
-            ctx = reader(source)
-            if ctx is not None:
-                return ctx
-    return None
-
-
 def _query_local_context_length_uncached(model: str, base_url: str, api_key: str = "") -> Optional[int]:
     """Query a local server for the model's context length."""
     import httpx
@@ -1566,7 +1549,11 @@ def _query_local_context_length_uncached(model: str, base_url: str, api_key: str
         "lm-studio": lambda client: _lmstudio_context(client, lmstudio_url, model),
         "llamacpp": lambda client: llamacpp_context(client, server_url, model),
     }.get(server_type)
-    probes = ([typed] if typed else []) + [_model_detail_ctx, lambda client: _openai_models_list_context(client, server_url, model)]
+    if server_type == "llama-swap":
+        # The /v1/models/{model} leg is model-scoped too and would start the model; only the resident-gated probe runs.
+        probes = [lambda client: _llamaswap_context(client, server_url, model)]
+    else:
+        probes = ([typed] if typed else []) + [_model_detail_ctx, lambda client: _openai_models_list_context(client, server_url, model)]
     try:
         with httpx.Client(timeout=3.0, headers=_auth_headers(api_key, base_url), verify=model_metadata_http.resolve_verify(base_url)) as client:
             return next((ctx for ctx in (probe(client) for probe in probes) if ctx is not None), None)

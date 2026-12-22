@@ -15,6 +15,7 @@ import time
 from dataclasses import dataclass, field, fields
 from typing import Any, Dict, List, Optional
 
+from agent.agent_init_prompt_warmer import take_prebuilt_prompt
 from agent.agent_runtime_helpers_placeholders import hidden_interrupt_placeholder_row
 from agent.codex_responses_adapter import _summarize_user_message_for_log, extract_developer_prompt
 from agent.fast_mode import begin_turn as begin_fast_mode_turn
@@ -948,7 +949,9 @@ def _restore_or_build_system_prompt(agent, system_message, conversation_history)
     built_for_this_surface = _restore_pinned_tools(agent, session_row)
     # Read before the build: a refresh request landing mid-build still fires next turn.
     refresh_epoch = requested_epoch(agent)
-    agent._cached_system_prompt = agent._build_system_prompt(system_message)
+    agent._cached_system_prompt = take_prebuilt_prompt(
+        agent, system_message, built_for_this_surface, refresh_epoch, _stored_prompt_matches_runtime,
+    ) or agent._build_system_prompt(system_message)
     if conversation_history:
         record_prompt_rebuild(agent, stored_prompt, stored_state, agent._cached_system_prompt)
 

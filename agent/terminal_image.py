@@ -112,12 +112,14 @@ def probe_vscode_images() -> bool | None:
         # without a newline is invisible to select and would reach the prompt as typed text).
         # Skipped once the DA1 fence arrived, so a normal start pays no extra wait.
         drain = time.monotonic() + (0 if _DA1_REPLY.search(buf) else 0.05)
-        while (left := drain - time.monotonic()) > 0 and select.select([fd], [], [], left)[0]:
-            chunk = os.read(fd, 256)
-            buf += chunk
-            if not chunk or _DA1_REPLY.search(buf):
-                break
-        termios.tcsetattr(fd, termios.TCSANOW, old)  # no flush: the user may already be typing
+        try:
+            while (left := drain - time.monotonic()) > 0 and select.select([fd], [], [], left)[0]:
+                chunk = os.read(fd, 256)
+                buf += chunk
+                if not chunk or _DA1_REPLY.search(buf):
+                    break
+        finally:
+            termios.tcsetattr(fd, termios.TCSANOW, old)  # no flush: the user may already be typing
         keep_typeahead(buf)
     _VSCODE_IMAGES = _SIXEL_REPLY in buf
     return _VSCODE_IMAGES

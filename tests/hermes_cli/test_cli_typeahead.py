@@ -10,6 +10,7 @@ import re
 import select
 import sys
 import time
+from itertools import combinations_with_replacement, product
 from types import SimpleNamespace
 
 import pytest
@@ -93,7 +94,8 @@ def _launch_and_type(typed: bytes, start: str) -> str:
 @pytest.mark.platforms("posix")
 @pytest.mark.parametrize(("typed", "start", "result"), [
     pytest.param(b"fix the tests\r", "plain", "['fix the tests']|''", id="message-submits-once"),
-    pytest.param(b"one\rtwo\rthree\r", "plain", r"[]|'one\ntwo\nthree\n'", id="multi-line-paste-stays-a-draft"),
+    pytest.param(b"!touch x\r", "plain", "[]|'!touch x'", id="shell-command-stays-a-draft"),
+    pytest.param(b"one\rtwo\rthree\r", "plain", r"[]|'one\ntwo\nthree'", id="multi-line-paste-stays-a-draft"),
     pytest.param(b"fix the tests\r", "question", "[]|'fix the tests'", id="typed-before-a-startup-question-stays-a-draft"),
     pytest.param(b"fix the tests\r", "seeded", "['hello']|'fix the tests'", id="never-interrupts-the-q-message"),
 ])
@@ -101,22 +103,136 @@ def test_keys_typed_during_launch_reach_the_prompt(typed, start, result):
     assert _launch_and_type(typed, start) == result
 
 
+# One key per entry. The strings are what a terminal sends for it.
+_KEYS = ["fix it", " now", "!ls", "\x7f", "\x15", "\x17", "\r", "\x1b", "\x04"]
+
+
+def _line_mode(keys, unfinished=""):
+    """What the kernel has queued after *keys* in line mode: finished lines, and the line it can still edit."""
+    done = ""
+    for key in keys:
+        if key == "\r" or key == "\x04":  # Ctrl+D also ends the editable line, and reads back as NUL
+            done, unfinished = done + unfinished + ("\n" if key == "\r" else "\0"), ""
+        else:
+            unfinished = _typed_line(unfinished, key)
+    return done, unfinished
+
+
+def _typed_line(line, key):
+    if key == "\x7f":
+        return line[:-1]
+    if key == "\x15":
+        return ""
+    if key == "\x17":
+        return line.rstrip(" ").rpartition(" ")[0] + " " if " " in line.rstrip(" ") else ""
+    return line + key
+
+
+def _replay_start(monkeypatch, tty, *, before, during, after, raw):
+    """One start: *before* a probe, *during* it, *after* it, then *raw* once the prompt owns the terminal.
+    Returns ``(submitted lines, text in the input box)``."""
+    monkeypatch.setattr(cli_typeahead, "_kept", [])
+    monkeypatch.setattr(cli_typeahead, "_draft_only", False)
+    done, unfinished = _line_mode(before)
+    cli_typeahead.keep_typeahead((done + unfinished + "".join(during) + "\x1b]11;rgb:1e/1e/2e\x07\x1b[?62c").encode())
+    done, unfinished = _line_mode(after)
+    if waiting := done + unfinished + "".join(raw):
+        tty.send_text(waiting)
+    sent, box = [], []
+    processor = SimpleNamespace(feed_multiple=sent.extend, process_keys=lambda: None)
+    cli_typeahead._replay(SimpleNamespace(
+        input=tty, is_running=True, key_processor=processor, invalidate=lambda: None,
+        current_buffer=SimpleNamespace(insert_text=box.append)))
+    typed = "".join(key.data for key in sent)
+    assert typed.count("\r") == (1 if typed else 0)
+    return ([typed[:-1]] if typed else []), "".join(box)
+
+
 @pytest.mark.platforms("posix")
-@pytest.mark.parametrize(("probed", "waiting", "replayed"), [
-    pytest.param("café".encode()[:-1], "café".encode()[-1:] + b" noir\n", "café noir\r", id="character-cut-in-half"),
-    pytest.param(b"hi\x1b]11;rgb:1e1e/1", b"e1e/2e2e\x1b\\\x1b[?62;22c there\n", "hi there\r", id="late-colour-reply"),
-    pytest.param(b"", b"x" * 4095 + b"\n", "x" * 4095, id="line-the-kernel-may-have-cut-stays-a-draft"),
-])
-def test_bytes_left_by_a_probe_and_the_tty_are_one_stream(monkeypatch, probed, waiting, replayed):
-    """A probe can stop reading anywhere; what it read and what is still in the tty belong together."""
+def test_only_a_line_the_user_finished_is_ever_sent(monkeypatch):
+    """Every short key sequence, with the probe at every position in it. The kernel drops an erase key when a
+    probe already took the line, so a start cannot always know the final text; then it must not send."""
     from prompt_toolkit.input import create_pipe_input
 
-    monkeypatch.setattr(cli_typeahead, "_kept", b"")
-    monkeypatch.setattr(cli_typeahead, "_draft_only", False)
-    keys = []
     with create_pipe_input() as tty:
-        cli_typeahead.keep_typeahead(probed)
-        tty.send_bytes(waiting)
-        processor = SimpleNamespace(feed_multiple=keys.extend, process_keys=lambda: None)
-        cli_typeahead._replay(SimpleNamespace(input=tty, is_running=True, key_processor=processor))
-    assert "".join(key.data for key in keys) == replayed
+        for length in range(1, 5):
+            for keys in product(_KEYS, repeat=length):
+                finished, line = [], ""
+                for key in keys:
+                    if key == "\r":
+                        finished, line = [*finished, line], ""
+                    else:
+                        line = _typed_line(line, key)
+                for start, end in combinations_with_replacement(range(length + 1), 2):
+                    for raw_at in {end, length}:
+                        phases = {"before": keys[:start], "during": keys[start:end],
+                                  "after": keys[end:raw_at], "raw": keys[raw_at:]}
+                        sent, box = _replay_start(monkeypatch, tty, **phases)
+                        assert not (sent and box), phases
+                        if sent:
+                            assert sent == finished and not line, phases
+                            assert not sent[0].startswith("!"), phases
+                        elif keys in {("fix it", "\r"), ("fix it", " now", "\r")} and end in {0, length}:
+                            raise AssertionError(f"a plain message was not sent: {phases}")
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize(("probed", "waiting", "box"), [
+    pytest.param("café".encode()[:-1], "café".encode()[-1:] + b" noir\n", "café noir", id="character-cut-in-half"),
+    pytest.param(b"hi\x1b]11;rgb:1e1e/1", b"e1e/2e2e\x1b\\\x1b[?62;22c there\n", "hi there", id="late-colour-reply"),
+    pytest.param(b"\x1b]10;rgb:ff/ff/ff\x1b\\\x1bP>|term 1\x1b\\\x1b[>1;2c\x1b[?2026;2$y\x1b[?1uhi\n", b"", "hi", id="other-replies"),
+    pytest.param(b"teh\x7f\x7fhe tests\n", b"", "the tests", id="edited-while-the-probe-read"),
+    pytest.param(b"", b"x" * 1023 + b"\n", "x" * 1023, id="line-the-kernel-may-have-cut"),
+])
+def test_an_uncertain_line_is_a_clean_draft(monkeypatch, probed, waiting, box):
+    from prompt_toolkit.input import create_pipe_input
+
+    monkeypatch.setattr(cli_typeahead, "_kept", [probed])
+    monkeypatch.setattr(cli_typeahead, "_draft_only", False)
+    inserted = []
+    with create_pipe_input() as tty:
+        if waiting:
+            tty.send_bytes(waiting)
+        cli_typeahead._replay(SimpleNamespace(  # no key_processor: sending would raise
+            input=tty, is_running=True, invalidate=lambda: None,
+            current_buffer=SimpleNamespace(insert_text=inserted.append)))
+    assert inserted == [box]
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize(("probe", "reply"), [("colour", b"\x1b[?62;22c"), ("vscode-images", b"")],
+                         ids=["colour", "vscode-images"])
+def test_ctrl_c_while_a_probe_drains_restores_the_terminal(monkeypatch, probe, reply):
+    """Otherwise the shell the user returns to neither echoes nor edits a line."""
+    import pty
+    import termios
+
+    from agent import terminal_image
+    from hermes_cli.cli_render import _query_osc11_background
+
+    for name in ("SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("TERM_PROGRAM", "vscode")
+    monkeypatch.setattr(terminal_image, "_VSCODE_IMAGES", None)
+    monkeypatch.setattr(cli_typeahead, "_kept", [])
+    real_select, calls = select.select, []
+
+    def interrupted_in_the_drain(*args):
+        calls.append(args)
+        if len(calls) > 1:
+            raise KeyboardInterrupt
+        return real_select(*args)
+
+    terminal, tty_fd = pty.openpty()
+    try:
+        with os.fdopen(tty_fd, "r+b", buffering=0) as raw, open(os.dup(tty_fd), "w", encoding="utf-8") as out:
+            before = termios.tcgetattr(raw)
+            monkeypatch.setattr(sys, "stdin", raw)
+            monkeypatch.setattr(sys, "stdout", out)
+            monkeypatch.setattr(select, "select", interrupted_in_the_drain)
+            os.write(terminal, reply)
+            with pytest.raises(KeyboardInterrupt):
+                (_query_osc11_background if probe == "colour" else terminal_image.probe_vscode_images)()
+            assert termios.tcgetattr(raw) == before
+    finally:
+        os.close(terminal)

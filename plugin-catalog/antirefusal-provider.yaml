@@ -2,12 +2,7 @@ name: antirefusal-provider
 title: Anti-Refusal
 repo: "https://github.com/AntiRefusalAPI/antirefusal-provider"
 sha: "194e5d10154e0d5725169fee9da9f72ab982e4e2"
-description: >-
-  Select DeepSeek V4.1 Flash 1214 (Abliterated or Original) in Hermes.
-  The plugin registers a static model list and estimates cost before rounding.
-  Hermes sends paid Chat Completions (including history and tool results) with
-  ANTI_REFUSAL_API_KEY to https://api.antirefusal.com/v1. The plugin makes no network
-  calls, reads no user files, stores no keys and adds no tools, hooks or background work.
+description: "Select DeepSeek V4.1 Flash 1214 (Abliterated or Original) in Hermes. The plugin registers a static model list and estimates cost before rounding. Disclosure — Hermes sends your prompts, chat history, tool definitions and tool results, with your ANTI_REFUSAL_API_KEY, to https://api.antirefusal.com/v1, and requests are paid. Anti-Refusal passes every request for the original model to an outside AI provider that may keep conversations; the uncensored model may also use partners at busy times, and Anti-Refusal says it cannot verify deletion. The uncensored model is tuned to refuse less, so keep Hermes's approvals on when it can use tools. Costs shown are estimates before per-request rounding. The plugin itself makes no network calls, reads no files and stores nothing."
 maintainer: AntiRefusalAPI
 tier: community
 category: models

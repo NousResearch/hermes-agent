@@ -3,25 +3,7 @@ title: Provider Lens
 repo: https://github.com/ChrisDOE7/hermes-provider-lens
 sha: 9e410df1bd92d5832dc4e48a4cfe3aa91c8e6846
 version: "0.1.2"
-description: >-
-  A Hermes Desktop status-bar chip that names the provider actually serving
-  the focused chat, with its logo and the payer: (sub) or (API) where the
-  provider ID says which, e.g. Claude Code (sub), ChatGPT (sub), OpenRouter
-  (API). It is confirmed from the running agent rather than guessed from the
-  model name, and the selected route shows muted until a turn confirms it.
-  The popover shows the subscription's remaining 5-hour and weekly quota as
-  two small bars. When Hermes reports a fallback the chip turns amber and a
-  plain-language popup says where it switched, why, when the primary is
-  retried and whether it is now billed per token; a second notice says when
-  the primary is back. Disclosure — Desktop-only (desktop/plugin.js inside the
-  plugin SDK surface); reads the focused chat's gateway events and makes
-  read-only gateway calls to that chat's own profile (session.info, and
-  model.options for the selected provider, catalog names and the usage Hermes
-  already caches, read with and without the chat, after each turn and every
-  3 minutes); stores its display settings in Desktop plugin storage; posts in-app notices and, only
-  when enabled, OS notifications. Provider logos are embedded Lobe Icons
-  paths (MIT). No network calls, file access, shell commands, credentials,
-  agent tools, hooks, middleware or telemetry.
+description: "A Hermes Desktop status-bar chip that names the provider actually serving the focused chat, with its logo and the payer: (sub) or (API) where the provider ID says which, e.g. Claude Code (sub), ChatGPT (sub), OpenRouter (API). It is confirmed from the running agent rather than guessed from the model name, and the selected route shows muted until a turn confirms it. The popover shows the subscription's remaining 5-hour and weekly quota as two small bars. When Hermes reports a fallback the chip turns amber and a plain-language popup says where it switched, why, when the primary is retried and whether it is now billed per token; a second notice says when the primary is back. Disclosure — Desktop-only (desktop/plugin.js inside the plugin SDK surface); reads the focused chat's gateway events and makes read-only gateway calls to that chat's own profile (session.info, and model.options for the selected provider, catalog names and plan usage, read with and without the chat, after each turn and every 3 minutes). Each model.options call can also make Hermes refresh the user's plan usage from their signed-in providers in the background. Stores its display settings in Desktop plugin storage; posts in-app notices and, only when enabled, OS notifications. Provider logos are embedded Lobe Icons paths (MIT). The plugin itself makes no network calls and has no file access, shell commands, credentials, agent tools, hooks, middleware or telemetry."
 maintainer: ChrisDOE7
 tier: community
 category: desktop

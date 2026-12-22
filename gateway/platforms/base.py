@@ -1280,14 +1280,13 @@ def _mask_media_scan_text(text: str) -> str:
     return masked
 
 
-def _deliverable_tag_spans(text: str) -> list:
-    """Spans to delete from ``text``: its deliverable MEDIA tags (located on the masked copy)
-    plus a terminal ``<|eos|>`` sentinel, which is a control token and never user content."""
-    spans = _real_media_tag_spans(_mask_media_scan_text(text))
+def remove_media_tags(text: str, spans: list[tuple[int, int]]) -> str:
+    """Delete the tags at ``spans`` (from ``media_tags``) and, with them, a terminal ``<|eos|>``
+    sentinel, which is a control token and never user content."""
     start = _terminal_sentinel_start(text)
     if spans and start >= 0:
-        spans.append((start, len(text.rstrip())))
-    return spans
+        spans = [*spans, (start, len(text.rstrip()))]
+    return _delete_spans(text, spans)
 
 
 _BACKUP_END = re.compile(r"\.(?:" + _MEDIA_EXT_ALTERNATION + r")_\S+(?=\s)", re.IGNORECASE)
@@ -1318,12 +1317,14 @@ def _extensionless_media_matches(masked: str):
                 yield match, resolved[0], resolved[1]
 
 
-def _real_media_tag_spans(masked: str) -> list:
-    """(start, end) spans of deliverable MEDIA tags on a masked copy: known-extension tags
-    unconditionally, extension-less / unknown ones only if validate_media_delivery_path accepts."""
-    spans: list = [m.span() for m in _media_tag_matches(masked)]
-    spans.extend((match.start(), end) for match, _, end in _extensionless_media_matches(masked))
-    return spans
+def media_tags(text: str) -> list[tuple[tuple[int, int], str]]:
+    """``((start, end), path)`` of each deliverable MEDIA tag in ``text``, located on a masked copy: known-extension
+    tags unconditionally, extension-less / unknown ones only if validate_media_delivery_path accepts."""
+    masked = _mask_media_scan_text(text)
+    tags = [(m.span(), _normalize_media_tag_path(m.group("path"))) for m in _media_tag_matches(masked)]
+    # Never expanduser a NUL path: it raises, and the caller must still see it to drop its tag.
+    tags = [(span, path if "\x00" in path else os.path.expanduser(path)) for span, path in tags]
+    return tags + [((match.start(), end), path) for match, path, end in _extensionless_media_matches(masked)]
 
 
 _FENCED_CODE_RE = re.compile(r'```[^\n]*\n.*?```', re.DOTALL)
@@ -1371,7 +1372,7 @@ def _strip_media_tag_directives(text: str) -> str:
     if not text or not _has_media_directives(text):
         return text
     cleaned = text.replace("[[audio_as_voice]]", "").replace("[[as_document]]", "")
-    return _delete_spans(cleaned, _deliverable_tag_spans(cleaned))
+    return remove_media_tags(cleaned, [span for span, _ in media_tags(cleaned)])
 
 
 def cache_document_from_bytes(data: bytes, filename: str) -> str:
@@ -3088,7 +3089,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         # Scan a masked copy so example/stored MEDIA paths (code, quotes, JSON values) are never
         # delivered: code blocks / inline code / blockquotes hold prose examples (#35695), serialized
         # JSON string values hold stored tool-result text (#34375); both maskers preserve offsets.
-        scan_content = _mask_media_scan_text(content)
+        tags = media_tags(content)
         # Dedupe on the expanded path (first occurrence wins) so the same file referenced twice in one
         # response — e.g. a MEDIA tag inline AND in a summary footer — is uploaded once, not twice (#29131).
         seen_paths: set = set()
@@ -3103,18 +3104,15 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             if path not in seen_paths:
                 seen_paths.add(path)
                 media.append((path, has_voice_tag and os.path.splitext(path)[1].lower() in _AUDIO_EXTS))
-        for match in _media_tag_matches(scan_content):
-            path = _normalize_media_tag_path(match.group("path"))
-            if path:  # never expanduser a NUL path: it raises, and _add must still see it to drop its tag
-                _add(path if "\x00" in path else os.path.expanduser(path))
-        for _, safe_path, _ in _extensionless_media_matches(scan_content):
-            _add(safe_path)
+        for _, path in tags:
+            if path:
+                _add(path)
         # Locate tag spans on a masked copy, delete them from the unmasked text (protected spans
         # survive).
         if media or dropped_nul:
-            spans = _deliverable_tag_spans(cleaned)
+            spans = [span for span, _ in media_tags(cleaned)]
             if spans:
-                cleaned = re.sub(r'\n{3,}', '\n\n', _delete_spans(cleaned, spans)).strip()
+                cleaned = re.sub(r'\n{3,}', '\n\n', remove_media_tags(cleaned, spans)).strip()
         return media, cleaned
 
     @staticmethod

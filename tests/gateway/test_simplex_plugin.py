@@ -17,6 +17,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from plugins.platforms.simplex.outbound_media import deliverable_media
 from tests.gateway._plugin_adapter_loader import load_plugin_adapter
 
 _simplex = load_plugin_adapter("simplex")
@@ -482,6 +483,17 @@ async def test_send_removes_only_the_tags_it_uploads(tmp_path, text, left):
     assert _sent(adapter) == ([("file", "ok.pdf")], [left.format(d=tmp_path)])
 
 
+@pytest.mark.asyncio
+async def test_send_leaves_tags_in_stored_json_alone(tmp_path):
+    """The whole message decides what is stored text, not each tag on its own."""
+    (tmp_path / "ok.pdf").write_text("x")
+    adapter = _recording_adapter()
+    text = f"""{{"result": "MEDIA:'{tmp_path}/ok.pdf' then MEDIA:{tmp_path}/ok.pdf"}}"""
+
+    await adapter.send("4", text)
+    assert _sent(adapter) == ([], [text])
+
+
 def test_group_member_policies_are_read_in_route_order(tmp_path, monkeypatch):
     members = ["m5", "m1", "m4", "m2", "m6", "m3"]
     root = tmp_path / "hermes"
@@ -492,7 +504,7 @@ def test_group_member_policies_are_read_in_route_order(tmp_path, monkeypatch):
     monkeypatch.setattr(adapter.gateway_runner, "_media_delivery_scope_for_source",
                         lambda source: judged.append(source.user_id) or scope(source))
 
-    adapter._deliverable_media("group:7", "see MEDIA:/nowhere/x.pdf")
+    deliverable_media(adapter, "group:7", "see MEDIA:/nowhere/x.pdf")
     assert judged == [None, *members]
 
 

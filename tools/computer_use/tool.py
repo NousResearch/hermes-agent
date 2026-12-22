@@ -239,8 +239,7 @@ _escalation_warned: set = set()               # sids already warned that a bypas
 # (app, window) in the SAME session is byte-identical, the tool returns the normal text metadata (element index
 # included) plus an explicit "screen unchanged" note and omits the image block. Append-only — no prior transcript
 # message is rewritten, so prompt-cache prefixes stay intact. Staleness is bounded by a consecutive-omission streak
-# cap: full pixels are re-delivered before compaction (which keeps only the newest image-bearing tool results)
-# could evict the image the note refers to. State is per session; sessionless calls never dedup.
+# cap, but compaction can still evict the previous image. State is per session; sessionless calls never dedup.
 # A frame counts as seen only after its image or analysis is delivered: a call the runner abandoned (Stop, timeout)
 # may still finish and record its frame, so each record carries that call's abandoned event and is void once it is set.
 _screenshot_dedup_lock = threading.Lock()
@@ -1455,7 +1454,7 @@ def _capture_view(cap: CaptureResult, max_elements: int) -> SimpleNamespace:
                            screenshot_path=_persist_capture_image(cap) if has_image else None,
                            dims_omitted=dims if too_small else None, has_image=has_image)
 
-def _capture_summary_lines(v: SimpleNamespace) -> list[str]:
+def _capture_summary_lines(v: SimpleNamespace, *, has_elements_field: bool = False) -> list[str]:
     """Human-readable capture summary; line ORDER is contract. Lists only what `elements` surfaces, otherwise the
     summary names indices the model can't find."""
     notes = (
@@ -1468,24 +1467,25 @@ def _capture_summary_lines(v: SimpleNamespace) -> list[str]:
                              "text or elements beyond the cap"),
         v.ax_capped and (f"accessibility walk capped at {v.ax_capped} elements; pass app= to narrow"),
     )
+    # A single control doubles as a useful inline preview for summary-only clients.
+    if has_elements_field and len(v.visible) > 1:
+        unknown = any(_bounds_unknown(e.bounds) for e in v.visible)
+        controls = ["  (listed in `elements`" + ("; null bounds = unknown, click by element index)" if unknown else ")")]
+    else:
+        controls = _format_elements(v.visible)
     return [
         f"capture mode={v.cap.mode} {v.width}x{v.height}"
         + (f" app={v.cap.app}" if v.cap.app else "") + (f" window={v.cap.window_title!r}" if v.cap.window_title else ""),
         f"{v.total} interactable element(s):",
         *(f"  ({note})" for note in notes if note),
-        *_format_elements(v.visible),
+        *controls,
         *([f"  (screenshot omitted: {v.dims_omitted[0]}x{v.dims_omitted[1]} is below the "
            f"{_MIN_PROVIDER_IMAGE_DIMENSION}x{_MIN_PROVIDER_IMAGE_DIMENSION} provider minimum)"] if v.dims_omitted else []),
     ]
 
 def _text_capture_payload(v: SimpleNamespace, summary: str, extra: Optional[dict[str, Any]] = None) -> str:
     """JSON text payload shared by the AX, vision-unavailable and aux-vision branches. Key order is contract:
-    fixed fields, ``extra`` branch markers, then set optionals. ``elements`` already carries every row the summary
-    prints (same controls, longer labels), so the summary points at it instead of listing up to 40 of them twice."""
-    if v.visible:
-        where = "  (listed in `elements`" + ("; null bounds = unknown, click by element index)"
-                                             if any(_bounds_unknown(e.bounds) for e in v.visible) else ")")
-        summary = summary.replace("\n".join(_format_elements(v.visible)), where, 1)
+    fixed fields, ``extra`` branch markers, then set optionals."""
     return json.dumps({
         "mode": v.cap.mode, "width": v.width, "height": v.height, "app": v.cap.app, "window_title": v.cap.window_title,
         "elements": [_element_to_dict(e) for e in v.visible], "total_elements": v.total, "summary": summary,
@@ -1501,8 +1501,8 @@ def _capture_digest(cap: CaptureResult) -> str:
 def _capture_response(cap: CaptureResult, max_elements: int = _DEFAULT_MAX_ELEMENTS,
                       session_id: Optional[str] = None) -> Any:
     v = _capture_view(cap, max_elements)
-    lines = _capture_summary_lines(v)
-    summary, extra = "\n".join(lines), None  # multimodal/aux paths use this; text paths append notes and rebuild
+    lines = _capture_summary_lines(v, has_elements_field=True)
+    extra = None
     dedup = (_scoped_sid(session_id), _capture_digest(cap), (str(cap.app or ""), str(cap.window_title or ""))) \
         if v.has_image and session_id else None
     if dedup and _screenshot_dedup_check(*dedup):
@@ -1515,6 +1515,7 @@ def _capture_response(cap: CaptureResult, max_elements: int = _DEFAULT_MAX_ELEME
                      + ". The element indices in this result are fresh and remain the preferred way to act.)")
         extra = {"screen_unchanged": True}
     elif v.has_image:
+        summary = "\n".join(_capture_summary_lines(v))
         # Hand the screenshot to auxiliary.vision (text-only result) when the main model may not consume images
         # natively; returning the multimodal envelope unconditionally tripped HTTP 404/400 at the provider.
         if not _should_route_through_aux_vision():  # envelope carrying the screenshot (not the elements array, so no truncation note)
@@ -1533,7 +1534,7 @@ def _capture_response(cap: CaptureResult, max_elements: int = _DEFAULT_MAX_ELEME
         # multimodal envelope was returned unconditionally, so non-vision main models tripped HTTP 404 / 400
         # at the provider boundary even when auxiliary.vision was explicitly configured to handle this.
         routed = _route_capture_through_aux_vision(
-            cap, summary, visible_elements=v.visible, truncated_elements=v.truncated,
+            cap, summary, text_summary="\n".join(lines), visible_elements=v.visible, truncated_elements=v.truncated,
             elements_file=v.elements_file, screenshot_path=v.screenshot_path)
         if routed is not None:
             if dedup:
@@ -1746,7 +1747,7 @@ _VISION_PROMPT = ("Describe what is visible in this desktop application screensh
 
 def _route_capture_through_aux_vision(cap: CaptureResult, summary: str, *, visible_elements: Optional[list[UIElement]] = None,
                                       truncated_elements: int = 0, elements_file: Optional[str] = None,
-                                      screenshot_path: Optional[str] = None) -> Optional[str]:
+                                      screenshot_path: Optional[str] = None, text_summary: Optional[str] = None) -> Optional[str]:
     """Pre-analyse the capture via ``vision_analyze_tool`` (temp file under ``$HERMES_HOME/cache/vision/``) and merge
     the description with the AX/SOM summary into one text payload. JSON, or None on any failure."""
     if not cap.png_b64:
@@ -1789,7 +1790,7 @@ def _route_capture_through_aux_vision(cap: CaptureResult, summary: str, *, visib
     view = SimpleNamespace(cap=cap, visible=cap.elements if visible_elements is None else visible_elements,
                            total=len(cap.elements), width=cap.width, height=cap.height, truncated=truncated_elements,
                            elements_file=elements_file, screenshot_path=screenshot_path, bounds_scale=None)
-    return _text_capture_payload(view, summary, {"vision_analysis": analysis_text,
+    return _text_capture_payload(view, text_summary or summary, {"vision_analysis": analysis_text,
                                                  "vision_analysis_routed_via": "auxiliary.vision"})
 
 # ── Availability check (used by the tool registry check_fn) ─────────────────

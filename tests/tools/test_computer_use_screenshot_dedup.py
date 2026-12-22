@@ -166,6 +166,16 @@ class TestScreenshotDedup:
         assert "still shows" not in summary
 
 
+def test_control_reference_does_not_replace_matching_window_title():
+    cap = _cap()
+    cap.png_b64 = None
+    cap.elements = [UIElement(1, "AXButton", "Save", (1, 2, 8, 9), "kate")]
+    cap.window_title = cu_tool._format_elements(cap.elements)[0]
+    data = json.loads(cu_tool._capture_response(cap))
+    assert f"window={cap.window_title!r}" in data["summary"]
+    assert data["summary"].endswith(cap.window_title)
+
+
 def test_text_capture_lists_each_control_once_without_losing_any(monkeypatch):
     """`elements` is the complete list in a text result; the summary must not repeat its rows. The aux vision
     prompt has no `elements` array, so it keeps them."""

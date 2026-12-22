@@ -26,6 +26,8 @@ def dismiss_job_suggestions(authority, ref) -> int:
     for prompt_id, entry in list(getattr(controls, 'pending', {}).items()):
         if not (isinstance(entry, tuple) and entry and entry[0]):
             continue
+        if entry[1].get('kind') == 'clarify':  # a question holds its (unhashable) entry, not an approval route
+            continue
         if (respond := remote.get(prompt_id)) is None:
             shown.setdefault(entry[0], set()).add(prompt_id)
         elif is_suggestion_prompt(entry[1]):

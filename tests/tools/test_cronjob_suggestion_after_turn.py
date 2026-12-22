@@ -259,6 +259,43 @@ async def test_typing_past_a_turn_end_card_returns_the_message_for_readmission(t
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("verb", ["submit", "steer"])
+async def test_input_past_an_open_question_dismisses_only_the_suggestion(tmp_path, monkeypatch, verb):
+    """A clarification waits in the same table as the cards, under its own entry instead of an approval
+    route. Input sent past it is accepted (it failed after its commit as an internal error), the question
+    stays open, and a suggestion beside it is still withdrawn."""
+    from approval import gate
+    from approval.clarify_gateway import _ClarifyEntry
+    from approval.gateway_wait import _ApprovalEntry
+    from approval.schedule_card import DISMISSED_BY_INPUT
+    from gateway.session_busy_controls import correct
+    from tests.gateway.test_session_authority_cancel_settlement import ACTOR, REF, _authority, _submit
+
+    db, authority = _authority(tmp_path, monkeypatch)
+    monkeypatch.setattr(authority, "_schedule", lambda ref: None)
+    authority.executing["s"] = 1
+    authority.adopt_agent("s", 1, object())
+    question = _ClarifyEntry(clarify_id="ask", session_key="route", question="Pick a color", choices=["BLUE", "GREEN"])
+    suggestion = _ApprovalEntry(_card("jobs"))
+    controls = authority.sessions["s"].controls
+    controls.register_clarify("s", 1, question)
+    controls.pending["jobs"] = ("route", suggestion.data)
+    gate._gateway_queues["route"] = [suggestion]
+    try:
+        with db:
+            if verb == "submit":
+                assert (await _submit(authority, "typed-past-the-question")).admission_id
+            else:
+                reply = await correct(SimpleNamespace(authority=authority, actor=ACTOR), REF,
+                                      {"text": "and book a taxi", "execution_generation": 1}, verb=verb)
+                assert (reply["status"], reply["delivered"]) == ("rejected", False)
+        assert suggestion.cancelled == DISMISSED_BY_INPUT
+        assert not question.event.is_set() and "ask" in controls.pending
+    finally:
+        gate._gateway_queues.pop("route", None)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("verb", ["redirect", "steer"])
 async def test_a_second_message_before_the_dismissed_cards_turn_returns_is_handed_back_too(tmp_path, monkeypatch, verb):
     """The first message closed the card, but the turn is still writing its outcome: its loop is over, so no

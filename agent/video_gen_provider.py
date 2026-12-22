@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import abc
 import logging
+import re
 import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -66,7 +67,11 @@ class VideoGenProvider(CatalogProviderBase):
         schema) advertises model-specific options the tool nests under its ``model_options``
         object and passes to ``generate`` as a dict; ``model_options_media`` (reference list ->
         count) widens a reference list's bound when ``model_options.elements`` is given (element
-        media are named by index into the flat reference lists, so they stay on the guarded path)."""
+        media are named by index into the flat reference lists, so they stay on the guarded path).
+        Optional ``aspect_ratio_follows_input`` (bool): an omitted ``aspect_ratio`` reaches ``generate``
+        as omitted instead of 16:9, because the model matches the start image or source clip. Optional
+        ``strict_duration`` (bool): ``video_generate`` refuses a duration that is not a whole number of
+        seconds within the bounds, and any other setting it cannot read, instead of adjusting or dropping it."""
         return {
             "modalities": ["text"], "aspect_ratios": list(COMMON_ASPECT_RATIOS),
             "resolutions": list(COMMON_RESOLUTIONS), "max_duration": 10, "min_duration": 1,
@@ -100,6 +105,13 @@ MEDIA_TUNABLES = ("duration", "aspect_ratio", "resolution", "negative_prompt", "
 # Generation inputs excluded from source operations unless explicitly supported.
 MEDIA_EXCLUSIVE = ("reference_image_urls", "reference_video_urls", "reference_audio_urls", "end_image_url", "camera_motion")
 SEED_RANGE = (0, 2**32 - 1)
+
+
+def whole_number(value: Any) -> Any:
+    """``value`` as an int when it states one exactly (``8``, ``"8"``, ``8.0``); anything else comes back unchanged."""
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    return int(value) if isinstance(value, str) and re.fullmatch(r"\s*-?\d{1,18}\s*", value) else value
 
 
 def _given(value: Any) -> bool:

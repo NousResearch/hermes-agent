@@ -17,7 +17,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from agent.video_gen_provider import (
     MediaArgumentError, VideoGenProvider, check_media_request, checked_media_list, checked_media_str, error_response,
-    success_response,
+    success_response, whole_number,
 )
 
 from . import controls, creative, kling, media_ops, references, video_ops
@@ -35,7 +35,9 @@ logger = logging.getLogger(__name__)
 # `generate_audio` and maps it), resolution_aliases (tool value → endpoint enum), static_payload (always required), direct_static_payload
 # (required by FAL but filled by the managed gateway, which refuses it from callers), end_image (i2v takes an optional `end_image_url`),
 # end_image_key (direct-FAL end-frame key when not `end_image_url`; managed always sends `end_image_url`), text_drop_keys (t2v endpoint
-# rejects), camera_param_key + camera_motions (an optional camera-move enum, sent under that key).
+# rejects), camera_param_key + camera_motions (an optional camera-move enum, sent under that key), aspect_follows_input (an omitted
+# aspect_ratio stays omitted beside a start image or source clip, so the endpoint matches its framing), strict (a setting the endpoint
+# cannot honour is refused by ``controls.strict_error`` instead of clamped or dropped).
 # Media inputs (``media_ops``): video_input (edit a source clip via ``video_url``), audio_input (speech-driven avatar via ``audio_url``);
 # upscale=False hides the SeedVR pass for families whose output the managed upscaler can't bound.
 def _family(display: str, speed: str, tier: str, strengths: str, text: Optional[str], image: Optional[str], **caps: Any) -> dict[str, Any]:
@@ -86,7 +88,7 @@ FAL_FAMILIES: dict[str, dict[str, Any]] = {
     "seedance-2.6": _family("Seedance 2.6", "~60-300s", "premium", "ByteDance. 4-30s single-pass up to 4K, native audio, clip editing and extension.",
                             "bytedance/seedance-2.6/text-to-video", "bytedance/seedance-2.6/image-to-video", aspect_ratios=("auto", *_SIX_ASPECTS),
                             image_drop_keys=("aspect_ratio",), resolutions=("720p", "1080p", "4k"), resolution_aliases={"2160p": "4k"},
-                            durations=(4, 30), audio=True, end_image=True),  # 2.5's shape without 480p or drafts
+                            durations=(4, 30), audio=True, end_image=True, aspect_follows_input=True, strict=True),  # 2.5's shape without 480p or drafts
     "minimax-h3": _family("MiniMax H3", "~60-180s", "premium", "MiniMax frontier. Native 2K (up to 4K), 5-15s, seven aspect ratios.",
                           "minimax/h3/text-to-video", "minimax/h3/image-to-video", duration_int=True, image_drop_keys=("aspect_ratio",),  # i2v follows image
                           aspect_ratios=_SIX_ASPECTS, resolutions=("480P", "768P", "2K", "4K"), resolution_aliases=_H3_ALIASES, durations=(5, 15),
@@ -318,7 +320,7 @@ _MODALITY_LEAVES = ("text-to-video", "image-to-video")
 
 def _normalize_family_key(c: str) -> Optional[str]:
     """Family id for a selection, or None. Accepted forms, tried in this order: a family id, a declared endpoint,
-    ``<vendor>/<family id>`` (``lightricks/ltx-2.5``), then an endpoint stem whose next segment is the modality leaf
+    including a reference one, ``<vendor>/<family id>`` (``lightricks/ltx-2.5``), then an endpoint stem whose next segment is the modality leaf
     (``bytedance/seedance-2.0/mini``) when exactly one family owns it. Surrounding whitespace and trailing slashes are
     ignored. No segment scan: ``.../seedance-2.0/mni/...`` must not bill full-price Seedance 2.0."""
     c = c.strip().rstrip("/")
@@ -326,7 +328,7 @@ def _normalize_family_key(c: str) -> Optional[str]:
         return c or None
     endpoints = [(fid, ep) for fid, meta in FAL_FAMILIES.items() for ep in _family_endpoints(meta)]
     vendor, _, bare = c.partition("/")
-    for hits in ({fid for fid, ep in endpoints if c == ep},
+    for hits in ({fid for fid, ep in endpoints if c == ep} | references.families_at(c, FAL_FAMILIES),
                  {fid for fid, ep in endpoints if fid == bare and ep.split("/", 1)[0] == vendor},
                  {fid for fid, ep in endpoints if ep.startswith(c + "/") and ep[len(c) + 1:].split("/", 1)[0] in _MODALITY_LEAVES}):
         if hits:
@@ -700,6 +702,8 @@ class FALVideoGenProvider(VideoGenProvider):
                     "supports_upscale": family.get("upscale", True),  # SeedVR chains for any family unless it opts out
                     "supports_end_image": _takes_end_image(family, managed=managed),
                     "camera_motions": list(family["camera_motions"] or []), **_reference_capabilities(family_id, family, managed=managed),
+                    **({"aspect_ratio_follows_input": True} if family.get("aspect_follows_input") else {}),
+                    **({"strict_duration": True} if family.get("strict") else {}),
                     "accepts_local_image_paths": True, **media}  # generate() uploads (managed) or inlines (direct) local files itself
         spans = [m["durations"] for m in FAL_FAMILIES.values() if m["durations"]]
         motions = sorted({m for meta in FAL_FAMILIES.values() for m in meta["camera_motions"] or ()})
@@ -764,9 +768,16 @@ class FALVideoGenProvider(VideoGenProvider):
                          duration, aspect_ratio, resolution, negative_prompt, audio, seed, upscale, model_options, task_id):
         requested_resolution, requested_aspect = resolution, aspect_ratio
         resolution = resolution or "720p"
-        aspect_ratio = aspect_ratio or "16:9"
+        follows_input = family.get("aspect_follows_input") and (image_url_norm or refs.get("video"))
+        aspect_ratio = aspect_ratio or ("" if follows_input else "16:9")
         base_modality = "reference" if refs else "image" if image_url_norm else "text"
         supplied = model_options or {}
+        if family.get("strict"):
+            duration, seed = whole_number(duration), whole_number(seed)
+        if issue := controls.strict_error(family_id, family, base_modality, duration=duration, aspect_ratio=requested_aspect,
+                                          resolution=requested_resolution, negative_prompt=negative_prompt, audio=audio, seed=seed,
+                                          upscale=upscale, model_options=supplied):
+            return _fal_error(issue, "unsupported_setting", prompt, model=family_id)
         kplan, krefusal = kling.plan(family_id, {k: v for k, v in supplied.items() if k in kling.OPTION_KEYS},
                                      prompt=prompt, image_url=image_url_norm, end_image_url=end_image_norm, camera_motion=camera_norm,
                                      refs=refs, duration=duration, managed=managed, base_modality=base_modality)

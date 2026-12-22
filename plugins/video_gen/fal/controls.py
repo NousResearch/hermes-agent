@@ -40,7 +40,36 @@ def capabilities(family_id: str) -> dict[str, Any]:
     caps: dict[str, Any] = {"model_options": props} if props else {}
     if family_id == "flux-3":
         caps.update(description_notes=["For keyframes pair reference_image_urls with model_options.frame_indices."])
+    if family_id == "seedance-2.6":
+        caps.update(description_notes=["With image_url the clip takes the image's framing; aspect_ratio applies to text and reference jobs."])
     return caps
+
+
+def strict_error(family_id: str, family: dict[str, Any], modality: str, *, duration: Any, aspect_ratio: Any, resolution: Any,
+                 negative_prompt: Any, audio: Any, seed: Any, upscale: Any, model_options: dict[str, Any]) -> str | None:
+    """Why a ``strict`` family cannot run these settings exactly as given (None when it can, or the family is not strict)."""
+    if not family.get("strict"):
+        return None
+    lo, hi = family["durations"]
+    if duration is not None and (type(duration) is not int or not lo <= duration <= hi):
+        return f"{family_id} takes a whole-second duration from {lo} to {hi}, not {duration!r}."
+    tier = (family.get("resolution_aliases") or {}).get(str(resolution).lower(), resolution)
+    aspects = ("auto",) if modality == "image" and "aspect_ratio" in family.get("image_drop_keys", ()) else family["aspect_ratios"]
+    for name, value, choices in (("resolution", tier, family["resolutions"]), ("aspect_ratio", aspect_ratio, aspects)):
+        if value not in (None, "", *choices):
+            where = " with image_url (the clip takes the image's framing)" if choices == ("auto",) else ""
+            return f"{family_id} takes {name} {', '.join(choices)}{where}, not {value!r}."
+    for name, value in (("audio", audio), ("upscale", upscale)):
+        if value is not None and type(value) is not bool:
+            return f"{family_id}: {name} must be true or false, not {value!r}."
+    if negative_prompt and not family["negative"]:
+        return f"{family_id} does not take negative_prompt. Leave it out."
+    if seed is not None and modality != "reference" and not family["seed"]:
+        return f"{family_id} takes seed only with reference inputs. Leave it out."
+    if seed is not None and (type(seed) is not int or model_options.get("seed", seed) != seed):
+        return f"{family_id}: seed must be one whole number, not {seed!r}" + (
+            f" with model_options.seed {model_options['seed']!r}." if "seed" in model_options else ".")
+    return None
 
 
 def _validate_frames(indices: Any, refs: dict, duration: int | None) -> None:

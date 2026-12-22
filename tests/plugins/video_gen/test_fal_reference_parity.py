@@ -144,8 +144,9 @@ def _seedance_26_jobs() -> dict[str, tuple[str, dict, dict]]:
              "output_format": "mov", "bitrate_mode": "high", "return_last_frame": True}),
         "text-auto": ("text", {"aspect_ratio": "auto"}, {"aspect_ratio": "auto", "resolution": "720p"}),
         "image": ("image", {"image_url": img, "duration": 4, "audio": True}, {"image_url": img, "duration": "4", "generate_audio": True}),
+        "image-auto": ("image", {"image_url": img, "aspect_ratio": "auto"}, {"image_url": img, "aspect_ratio": None}),
         "start-end": ("image", {"image_url": img, "end_image_url": img2, "resolution": "1080p"},
-                      {"image_url": img, "end_image_url": img2, "resolution": "1080p"}),
+                      {"image_url": img, "end_image_url": img2, "resolution": "1080p", "aspect_ratio": None}),
         "person-swap": ("reference", {"prompt": "Replace the person in @Video1 with the person in @Image1.", media[0]: [img],
                                       media[1]: [clip], "resolution": "4k", "model_options": {"task": "editing", "seed": 7}},
                         {**swap, "seed": 7, "resolution": "4k"}),
@@ -154,6 +155,8 @@ def _seedance_26_jobs() -> dict[str, tuple[str, dict, dict]]:
                         {**swap, "resolution": "4k"}),
         "extension": ("reference", {media[1]: [clip], "duration": 12, "model_options": {"task": "extension"}},
                       {"video_urls": [clip], "task": "extension", "duration": "12", "aspect_ratio": "auto"}),
+        "clip-framing": ("reference", {media[1]: [clip], "duration": "8", "seed": 5},
+                         {"video_urls": [clip], "duration": "8", "seed": 5, "aspect_ratio": None}),
         "audio-only": ("reference", {media[2]: [song], "aspect_ratio": "9:16"}, {"audio_urls": [song], "aspect_ratio": "9:16"}),
         "mixed": ("reference", {media[0]: [img, img2], media[1]: [clip, clip2], media[2]: [song], "duration": 8, "aspect_ratio": "1:1",
                                 "model_options": {"task": "reference", "seed": 42}},
@@ -190,7 +193,7 @@ def test_seedance_26_every_operation_reaches_its_endpoint_with_the_callers_choic
     tool, sent, managed = seedance_26
     schema = tool._build_dynamic_video_schema()["parameters"]["properties"]
     for label, (operation, args, want) in _seedance_26_jobs().items():
-        assert args.keys() <= schema.keys(), label  # the agent can see every argument it needs
+        assert args.keys() - {"seed"} <= schema.keys(), label  # the agent sees every argument it needs (seed: in model_options)
         assert args.get("model_options", {}).keys() <= schema["model_options"]["properties"].keys(), label
         result = json.loads(tool._handle_video_generate(args))
         assert result.get("success") is True, (label, result)
@@ -199,6 +202,7 @@ def test_seedance_26_every_operation_reaches_its_endpoint_with_the_callers_choic
         body = _upstream(endpoint, payload) if managed else payload
         assert _schema_errors(endpoint, body) == [] and {k: body.get(k) for k in want} == want, (label, body)
     assert (result["seed"], result["last_frame_url"]) == (7, "https://example.org/last.png")
+    assert "default" not in schema["aspect_ratio"]  # omitted follows the picture or clip
     assert schema["resolution"]["enum"] == ["720p", "1080p", "4k"] and "draft" not in schema["model_options"]["properties"]
 
 
@@ -221,3 +225,36 @@ def test_seedance_26_refuses_what_it_cannot_honour_before_submitting(seedance_26
                  {"video_url": clip[0], "model_options": {"operation": "edit"}}):
         assert json.loads(tool._handle_video_generate({"prompt": "go", **args})).get("error"), args
         assert sent == [], args
+
+
+@pytest.mark.parametrize("seedance_26", [False, True], ids=["direct", "managed"], indirect=True)
+def test_seedance_26_never_turns_a_setting_into_a_different_paid_job(seedance_26, monkeypatch):
+    """Through the tool and the provider alike: refused before any upload or submit, never clamped, coerced or dropped."""
+    tool, sent, _managed = seedance_26
+    uploads: list = []
+    for name in ("prepare_media_inputs", "prepare_media_batch"):
+        monkeypatch.setattr(f"tools.fal_media_inputs.{name}", lambda items, **_: uploads.append(items) or [str(i) for i in items])
+    monkeypatch.setattr(references, "prepare_media_batch", lambda items, **_: uploads.append(items) or [i for i, _kind in items])
+    provider = fal_plugin.FALVideoGenProvider()
+    img, clip = "https://example.org/a.png", "https://example.org/a.mp4"
+    jobs = ({}, {"image_url": img}, {"image_url": img, "end_image_url": img}, {"reference_video_urls": [clip]})
+    settings = [{"duration": d} for d in (0, 3, 31, 45, -8, 4.5, "4.5", True, False, "abc", "8s", [8], float("inf"))]
+    settings += [{"resolution": r} for r in ("480p", "2k", "abc", 720, False)] + [{"aspect_ratio": a} for a in ("2:1", "abc", 1, False)]
+    settings += [{"audio": "loud"}, {"upscale": "maybe"}, {"negative_prompt": "blur"}, {"seed": 4.5}, {"seed": "abc"}, {"seed": True}]
+    cases = [{**job, **setting} for job in jobs for setting in settings]
+    cases += [{**job, "seed": 7} for job in jobs[:3]]  # only the reference endpoint takes a seed
+    cases += [{**job, "aspect_ratio": a} for job in jobs[1:3] for a in ("16:9", "9:16", "1:1")]  # a picture sets the framing
+    cases += [{**jobs[3], "seed": 7, "model_options": {"seed": 8}}]
+    for args in cases:
+        assert json.loads(tool._handle_video_generate({"prompt": "go", **args})).get("error"), args
+        assert provider.generate("go", model="seedance-2.6", **args)["success"] is False, args
+        assert sent == [] and uploads == [], args
+    for job in jobs:  # the forms that do state a supported setting still run, unchanged
+        for seconds in (4, "4", 30, "30", 8.0, None):
+            args = {**job, "resolution": "2160p", **({} if seconds is None else {"duration": seconds})}
+            for run in (lambda: json.loads(tool._handle_video_generate({"prompt": "go", **args})),
+                        lambda: provider.generate("go", model="seedance-2.6", **args)):
+                assert run()["success"] is True, args
+                payload = sent.pop()[1]
+                assert (payload.get("duration"), payload["resolution"]) == (None if seconds is None else str(int(seconds)), "4k"), args
+                assert payload.get("aspect_ratio") == (None if job else "16:9"), args

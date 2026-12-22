@@ -122,6 +122,11 @@ REFERENCE_SPECS: dict[str, RefSpec] = {
 }
 
 
+def families_at(endpoint: str, catalog: Any) -> set[str]:
+    """Catalog families whose reference jobs run on this endpoint."""
+    return {fid for fid, spec in REFERENCE_SPECS.items() if spec.endpoint == endpoint and fid in catalog}
+
+
 def _rollout_key(spec: RefSpec, kind: str) -> Optional[str]:
     return spec.managed_rollout.get(kind) or spec.managed_rollout.get("*")
 

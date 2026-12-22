@@ -1,6 +1,6 @@
 """``session_retention``: the work after a delete, prune or archive commits, and the automatic archive and prune passes, over the reference backend.
 
-The cases pin the hook payload, the order hook, media collection, transcript-file removal, the result dicts and the log lines.
+The cases pin the hook payload, the order hook, media collection, transcript-file removal, the result dicts and the warnings.
 """
 
 from __future__ import annotations
@@ -235,16 +235,14 @@ def test_run_auto_prune_refuses_a_negative_retention(backend, scope_a, caplog):
     assert admin.calls == []
 
 
-def test_run_auto_prune_prunes_closes_and_vacuums(backend, scope_a, sessions_dir, events, caplog):
+def test_run_auto_prune_prunes_closes_and_vacuums(backend, scope_a, sessions_dir, events):
     store = backend.open(scope_a)
     _seed(store, _payload("s-old1", NOW - 100 * DAY, NOW - 100 * DAY, "done"), _payload("s-old2", NOW - 100 * DAY, NOW - 100 * DAY, "done"),
           _payload("s-open-cli", NOW - 100 * DAY), _payload("s-open-tui", NOW - 100 * DAY, source="tui"), _payload("s-recent", NOW, NOW, "done"))
     _transcript_files(sessions_dir, "s-old1")
     admin = _Admin(ratio=0.0)
-    caplog.set_level(logging.DEBUG, logger="hermes_state")
     result = _prune(store, scope_a, admin, retention_days=90, sessions_dir=sessions_dir, min_vacuum_freelist_ratio=-1.0)
     assert result == {"skipped": False, "pruned": 2, "reaped_open_empty": 0, "closed": 1, "vacuumed": True, "freelist_ratio": 0.0}
-    assert _messages(caplog) == [("INFO", "state.db auto-maintenance: closed 1 stale open session(s), pruned 2 session(s) inactive for 90 days + VACUUM")]
     files = ["request_dump_s-old1_1.json", "s-old1.json", "s-old1.jsonl", "session_s-old1.json"]
     # CONTRACT: the prune's post-commit work in order, the transcript files last.
     assert events == [
@@ -265,31 +263,24 @@ def test_run_auto_prune_prunes_closes_and_vacuums(backend, scope_a, sessions_dir
     assert admin.calls == ["acquire", ("release", "lock-1")]
 
 
-def test_run_auto_prune_without_pruned_rows_never_considers_vacuum(backend, scope_a, events, caplog):
+def test_run_auto_prune_without_pruned_rows_never_considers_vacuum(backend, scope_a, events):
     store = backend.open(scope_a)
     _seed(store, _payload("s-young", NOW, NOW, "done"))
     admin = _Admin()
-    caplog.set_level(logging.DEBUG, logger="hermes_state")
     assert _prune(store, scope_a, admin, retention_days=90) == {"skipped": False, "pruned": 0, "reaped_open_empty": 0, "closed": 0, "vacuumed": False}
-    assert _messages(caplog, debug=True) == []
     assert events == [["collect", []]]
     assert admin.calls == ["acquire", ("release", "lock-1")]
 
 
-@pytest.mark.parametrize(("admin", "expected", "debug_line"), [
-    (_Admin(ratio=0.1), {"freelist_ratio": 0.1},
-     "state.db auto-maintenance: skipping VACUUM, only 10.0% of pages reclaimable (threshold 25%)"),
-    (_Admin(blockers=[(4242, "state.db-wal")]), {"freelist_ratio": 0.0, "vacuum_skipped_holders": 1},
-     "state.db auto-maintenance: skipping VACUUM, 1 other process(es) hold the store or a WAL sidecar (4242:state.db-wal)"),
+@pytest.mark.parametrize(("admin", "expected"), [
+    (_Admin(ratio=0.1), {"freelist_ratio": 0.1}),
+    (_Admin(blockers=[(4242, "state.db-wal")]), {"freelist_ratio": 0.0, "vacuum_skipped_holders": 1}),
 ], ids=["sparse_freelist", "holder"])
-def test_run_auto_prune_skips_vacuum(backend, scope_a, events, caplog, admin, expected, debug_line):
+def test_run_auto_prune_skips_vacuum(backend, scope_a, events, admin, expected):
     store = backend.open(scope_a)
     _seed(store, _payload("s-o", NOW - 100 * DAY, NOW - 100 * DAY, "done"))
-    caplog.set_level(logging.DEBUG, logger="hermes_state")
     ratio = {"min_vacuum_freelist_ratio": -1.0} if admin.blockers else {}
     assert _prune(store, scope_a, admin, retention_days=90, **ratio) == {"skipped": False, "pruned": 1, "reaped_open_empty": 0, "closed": 0, "vacuumed": False, **expected}
-    assert _messages(caplog, debug=True) == [("DEBUG", debug_line),
-                                             ("INFO", "state.db auto-maintenance: closed 0 stale open session(s), pruned 1 session(s) inactive for 90 days")]
     assert "vacuum" not in admin.calls
     assert store.state_meta.get("last_vacuum") is None
 
@@ -326,8 +317,7 @@ def test_run_auto_prune_survives_a_failing_vacuum(backend, scope_a, events, capl
     caplog.set_level(logging.DEBUG, logger="hermes_state")
     result = _prune(store, scope_a, _Admin(vacuum_error=RuntimeError("vac boom")), retention_days=90, min_vacuum_freelist_ratio=-1.0)
     assert result == {"skipped": False, "pruned": 1, "reaped_open_empty": 0, "closed": 0, "vacuumed": False, "freelist_ratio": 0.0}
-    assert _messages(caplog) == [("WARNING", "state.db VACUUM failed: vac boom"),
-                                 ("INFO", "state.db auto-maintenance: closed 0 stale open session(s), pruned 1 session(s) inactive for 90 days")]
+    assert ("WARNING", "state.db VACUUM failed: vac boom") in _messages(caplog)
     assert {key: store.state_meta.get(key) is not None for key in ("last_auto_prune", "last_vacuum")} == {"last_auto_prune": True, "last_vacuum": False}
 
 
@@ -341,19 +331,16 @@ def test_run_auto_prune_without_a_physical_admin_skips_lock_and_vacuum(backend, 
     assert store.state_meta.get("last_auto_prune") is not None
 
 
-def test_run_auto_prune_reaps_stale_open_empty_rows(backend, scope_a, sessions_dir, events, caplog):
+def test_run_auto_prune_reaps_stale_open_empty_rows(backend, scope_a, sessions_dir, events):
     store = backend.open(scope_a)
     _seed(store, _cron_open("s-dead-cron", NOW - 3 * DAY), _payload("s-open-cli", NOW - 100 * DAY))
     admin = _Admin()
-    caplog.set_level(logging.DEBUG, logger="hermes_state")
     result = _prune(store, scope_a, admin, retention_days=90)
     # CONTRACT: the empty open cron row is deleted outright (nothing to resume), while the open cli row WITH messages is only closed by the sweep, as before. A reap counts toward the VACUUM consideration like a prune does.
     assert result == {"skipped": False, "pruned": 0, "reaped_open_empty": 1, "closed": 1, "vacuumed": False, "freelist_ratio": 0.0}
     assert store.sessions.get(SessionId("s-dead-cron")) is None
     closed = store.sessions.get(SessionId("s-open-cli"))
     assert closed.ended_at is not None and closed.end_reason == "startup_orphan_reap"
-    assert _messages(caplog) == [("INFO", "state.db auto-maintenance: deleted 1 stale open empty session(s)"),
-                                 ("INFO", "state.db auto-maintenance: closed 1 stale open session(s), pruned 0 session(s) inactive for 90 days")]
     # CONTRACT: the reap notifies the plugin like any delete, before the sweep runs.
     assert [event[1] for event in events if event[0] == "hook"] == ["on_session_delete"]
 

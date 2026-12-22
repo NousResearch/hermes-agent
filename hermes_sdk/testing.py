@@ -123,6 +123,7 @@ class FakeSettings(_Guarded):
         )
 
     def get(self, key: str, default: object = None) -> object:
+        """Return a copy of the stored value, or `default`."""
         self._check()
         node: object = self._values
         for part in _segments(key):
@@ -132,6 +133,7 @@ class FakeSettings(_Guarded):
         return deepcopy(node)
 
     def set(self, key: str, value: object) -> None:
+        """Store a copy of the value under a dotted key."""
         self._check()
         parts = _segments(key)
         node = self._values
@@ -146,6 +148,7 @@ class FakeSettings(_Guarded):
     def provider(
         self, family: str, name: str, key: str, default: object = None
     ) -> object:
+        """Return a configured provider setting, or `default`. Raises `ValueError` for a provider you did not supply."""
         self._check()
         if family not in ("image_gen", "video_gen", "tts", "transcription") or key not in ("api", "key_env", "model"):
             raise ValueError("Expected a public media setting: api, key_env or model")
@@ -180,12 +183,14 @@ class FakeSecrets(_Guarded):
         self._declared = None if declared is None else frozenset(declared)
 
     def get(self, name: str) -> str | None:
+        """Return the value. Raises `ValueError` for a name missing from `declared`, when supplied."""
         self._check()
         if self._declared is not None and name not in self._declared:
             raise ValueError(f"Secret not declared: {name}")
         return self._values.get(name)
 
     def set(self, name: str, value: str) -> None:
+        """Store a value. Raises `ValueError` for reserved or undeclared names."""
         self._check()
         if not isinstance(value, str):
             raise TypeError("A secret value must be a string")
@@ -195,6 +200,7 @@ class FakeSecrets(_Guarded):
         self._values[name] = value
 
     def location(self) -> str:
+        """Return the configured label."""
         self._check()
         return self._location
 
@@ -215,15 +221,18 @@ class FakeState(_Guarded):
         return key
 
     def get(self, key: str, default: object = None) -> object:
+        """Return a copy of the stored value, or `default`."""
         self._check()
         self._key(key)
         return thaw(self._values[key]) if key in self._values else default
 
     def set(self, key: str, value: object) -> None:
+        """Store a copy of a JSON value."""
         self._check()
         self._values[self._key(key)] = thaw(value)
 
     def delete(self, key: str) -> None:
+        """Remove the key if present."""
         self._check()
         self._values.pop(self._key(key), None)
 
@@ -240,7 +249,9 @@ class FakeSession(_Guarded):
         self.key = key
         self.origin = origin
         self.posts: dict[str, str] = {}
+        """Posted messages by ID, with edits applied."""
         self.injected: list[str] = []
+        """Text of every injected turn, oldest first."""
 
     def _edit(self, message_id: str, text: str) -> PostedMessage:
         self._check()
@@ -274,6 +285,7 @@ class FakeSession(_Guarded):
         self._check()
 
     def to_session_service(self) -> SessionService:
+        """Return a `SessionService` that records into this fake."""
         self._check()
         return SessionService(self.session_id, self._cwd, self._surface, self._cron,
                               self._identity, self._post, self._ask, self._inject)
@@ -293,6 +305,7 @@ class FakeRedaction(_Guarded):
         self._registered = tuple(item for item in registered if item)
 
     def redact(self, text: str) -> str:
+        """Replace every configured value with `[REDACTED]`."""
         self._check()
         output = text
         for token in (*self._secrets, *self._registered):
@@ -300,6 +313,7 @@ class FakeRedaction(_Guarded):
         return output
 
     def redact_registered(self, text: str) -> str:
+        """Replace only the `registered` values with `[REDACTED]`."""
         self._check()
         output = text
         for token in self._registered:
@@ -327,10 +341,12 @@ class FakePolicy(_Guarded):
         self._blocked_hosts = frozenset(blocked_hosts)
 
     def version(self) -> str:
+        """Return the configured version."""
         self._check()
         return self._version
 
     def is_managed(self, key: str) -> bool:
+        """Whether the key overlaps a configured `managed` key."""
         self._check()
         return any(
             key == pin or key.startswith(pin + ".") or pin.startswith(key + ".")
@@ -338,16 +354,19 @@ class FakePolicy(_Guarded):
         )
 
     def check_read(self, path: str | Path) -> str | None:
+        """Return a refusal for a path in `denied_reads`, else `None`."""
         self._check()
         target = str(path)
         return f"Read denied: {target}" if target in self._denied_reads else None
 
     def check_write(self, path: str | Path) -> str | None:
+        """Return a refusal for a path in `denied_writes`, else `None`."""
         self._check()
         target = str(path)
         return f"Write denied: {target}" if target in self._denied_writes else None
 
     def check_navigation(self, url: str) -> NavigationDecision:
+        """Refuse a URL whose host is in `blocked_hosts`."""
         self._check()
         host = urlsplit(url).hostname
         if host and host in self._blocked_hosts:
@@ -361,12 +380,14 @@ class FakePolicy(_Guarded):
         return {"url": url, "error": None, "host": host, "rule": None, "source": None}
 
     def check_fetch(self, url: str) -> str | None:
+        """Return a refusal for a blocked host or an invalid URL, else `None`."""
         try:
             return self.check_navigation(url)["error"]
         except ValueError:
             return "Blocked: invalid URL"
 
     def cache_path(self, path: str) -> str:
+        """Return the path unchanged."""
         self._check()
         return path
 
@@ -386,6 +407,7 @@ class FakeLlm(_Guarded):
         self._structured = structured
         self._default_reply = default_reply
         self.calls: list[dict[str, object]] = []
+        """Every model call, oldest first."""
 
     @staticmethod
     def _supplied(**options: object) -> dict[str, object]:
@@ -403,6 +425,7 @@ class FakeLlm(_Guarded):
         temperature: float | None = None,
         timeout: float | None = None,
     ) -> str:
+        """Record the call and return the stubbed reply."""
         self._check()
         record = deepcopy({"messages": list(messages), **self._supplied(
             images=images, max_tokens=max_tokens, task=task, purpose=purpose,
@@ -422,6 +445,7 @@ class FakeLlm(_Guarded):
         temperature: float | None = None,
         timeout: float | None = None,
     ) -> str:
+        """Async form of `complete`."""
         return self.complete(
             messages, images=images, max_tokens=max_tokens, task=task, purpose=purpose,
             temperature=temperature, timeout=timeout,
@@ -440,6 +464,7 @@ class FakeLlm(_Guarded):
         temperature: float | None = None,
         timeout: float | None = None,
     ) -> Completion:
+        """Record the call and return the stubbed completion. Raises `RuntimeError` without one."""
         self._check()
         record = deepcopy({"instructions": instructions, "inputs": list(inputs), **self._supplied(
             schema=schema, system=system, max_tokens=max_tokens, task=task, purpose=purpose,
@@ -463,6 +488,7 @@ class FakeLlm(_Guarded):
         temperature: float | None = None,
         timeout: float | None = None,
     ) -> Completion:
+        """Async form of `structured`."""
         return self.structured(
             instructions, inputs, schema=schema, system=system, max_tokens=max_tokens, task=task, purpose=purpose,
             temperature=temperature, timeout=timeout,
@@ -482,8 +508,10 @@ class FakeOAuth(_Guarded):
         self._statuses: dict[str, OAuthStatus] = dict(statuses or {})
         self._responder = responder
         self.requests: list[dict[str, object]] = []
+        """Every OAuth request, oldest first."""
 
     def status(self, client: str) -> OAuthStatus:
+        """Return the configured status for this client."""
         self._check()
         return self._statuses.get(
             client, OAuthStatus(client=client, state="signed_out")
@@ -500,6 +528,7 @@ class FakeOAuth(_Guarded):
         headers: Mapping[str, str] | None = None,
         timeout: float = 30.0,
     ) -> OAuthResponse:
+        """Record the request and return the stubbed response. Raises `OAuthError` without one."""
         self._check()
         record: dict[str, object] = {
             "client": client,
@@ -524,6 +553,7 @@ class FakeOAuth(_Guarded):
         open_browser: bool = True,
         timeout: float | None = None,
     ) -> OAuthStatus:
+        """Mark the client signed in without opening a browser."""
         self._check()
         del open_browser, timeout
         granted = OAuthStatus(client=client, state="signed_in")
@@ -531,6 +561,7 @@ class FakeOAuth(_Guarded):
         return granted
 
     def sign_out(self, client: str) -> bool:
+        """Mark the client signed out. `False` when it already was."""
         self._check()
         current = self._statuses.get(client)
         if current is None or current.state == "signed_out":
@@ -824,6 +855,7 @@ class TestHost:
         self._closing = False
         self._disposed = False
         self.echoed: list[str] = []
+        """Lines that CLI handlers printed with `echo`."""
 
     def _spawn(self, coro: Coroutine[object, object, object], name: str | None) -> None:
         if self._closing or self._disposed:

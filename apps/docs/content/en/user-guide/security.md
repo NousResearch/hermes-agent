@@ -630,7 +630,7 @@ Useful flags: `--days N` (history window, default 90), `--min-count N`
 
 ## File Write Safety [#file-write-safety]
 
-Before `write_file` or `patch` touches disk, Hermes checks the target path against a denylist and an optional sandbox. Blocked writes return an error to the agent immediately — **there is no approval prompt** and no way to override from the chat UI. The model may still claim the edit succeeded; when `display.file_mutation_verifier` is on (default), trust the [file-mutation verifier footer](./configuration.mdx#file-mutation-verifier) over the assistant's closing summary.
+Before `write_file` or `patch` touches disk, Hermes checks the target path against a denylist and an optional sandbox. Blocked writes return an error to the agent immediately — **there is no approval prompt** and no way to override from the chat UI. The agent sees the refusal in the tool result and reports it.
 
 ### Protected paths (always blocked)
 

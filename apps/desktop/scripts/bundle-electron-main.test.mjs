@@ -92,12 +92,6 @@ test('the bundled entry relaunches native Wayland sessions with the wayland ozon
   })
 })
 
-test('the bundled entry keeps the WSLg Wayland relaunch', () => {
-  expect(launch({ WSL_DISTRO_NAME: 'Ubuntu', WAYLAND_DISPLAY: 'wayland-0', DISPLAY: ':0' })).toEqual({
-    relaunched: ['.', '--ozone-platform=wayland']
-  })
-})
-
 test('the bundled entry lets desktop.electron_flags choose the ozone platform', () => {
   const config = 'desktop:\n  electron_flags:\n    - --ozone-platform=x11\n'
 

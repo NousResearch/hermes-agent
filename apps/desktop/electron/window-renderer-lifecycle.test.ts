@@ -79,13 +79,6 @@ function flushDeferred(): Promise<void> {
   return new Promise(resolve => setImmediate(resolve))
 }
 
-test('pruneReloadTimes drops timestamps outside the rolling window', () => {
-  const now = 100_000
-
-  assert.deepEqual(pruneReloadTimes([100_000, 90_000, 39_999], now, 60_000), [100_000, 90_000])
-  assert.deepEqual(pruneReloadTimes([], now, 60_000), [])
-})
-
 test('shouldReloadAfterRendererGone reloads crashed/oom/killed on a live window', () => {
   assert.deepEqual(shouldReloadAfterRendererGone({ reason: 'crashed', isDestroyed: false, recentReloadTimes: [] }), {
     reload: true

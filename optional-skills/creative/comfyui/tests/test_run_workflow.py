@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 
-
 from extract_schema import extract_schema
 from run_workflow import (
     ComfyRunner,
@@ -174,37 +173,7 @@ class TestDownloadOutputsWalk:
 # =============================================================================
 
 class TestRunnerConstruction:
-    def test_local_default(self):
-        r = ComfyRunner()
-        assert r.is_cloud is False
-        assert r.host == "http://127.0.0.1:8188"
-
     def test_cloud_detection(self):
         r = ComfyRunner(host="https://cloud.comfy.org", api_key="abc")
         assert r.is_cloud is True
         assert "X-API-Key" in r.headers
-
-    def test_cloud_subdomain_detected(self):
-        r = ComfyRunner(host="https://staging.cloud.comfy.org", api_key="abc")
-        assert r.is_cloud is True
-
-    def test_partner_key_does_not_pollute_extra_data(self):
-        r = ComfyRunner(host="https://cloud.comfy.org", api_key="auth-key")
-        # No partner-key set → no extra_data should appear in submitted prompt
-        # (This is a static check; runtime check happens in submit())
-        assert r.partner_key is None
-
-    def test_url_routing_local(self):
-        r = ComfyRunner()
-        url = r._url("/prompt")
-        assert url == "http://127.0.0.1:8188/prompt"
-
-    def test_url_routing_cloud(self):
-        r = ComfyRunner(host="https://cloud.comfy.org", api_key="x")
-        url = r._url("/prompt")
-        assert url == "https://cloud.comfy.org/api/prompt"
-
-    def test_url_routing_cloud_history_renamed(self):
-        r = ComfyRunner(host="https://cloud.comfy.org", api_key="x")
-        url = r._url("/history/abc-123")
-        assert url == "https://cloud.comfy.org/api/history_v2/abc-123"

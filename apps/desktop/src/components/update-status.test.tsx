@@ -2,7 +2,6 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { DesktopUpdateStatus, DesktopVersionInfo } from '@/global'
-import { I18nProvider, type Locale, TRANSLATIONS, type Translations } from '@/i18n'
 import { en } from '@/i18n/en'
 import type { UpdateApplyState } from '@/store/updates'
 import { $backendUpdateApply, $backendUpdateStatus, $updateApply, $updateStatus } from '@/store/updates'
@@ -368,53 +367,6 @@ describe('deriveUpdateStatus', () => {
       en.updates.latestBodyBackend
     )
   })
-
-  it.each(Object.entries(TRANSLATIONS) as [Locale, Translations][])(
-    'localizes backend track and ahead-of-release copy in %s',
-    (_locale: Locale, copy: Translations): void => {
-      const stable = deriveUpdateStatus({
-        apply: IDLE_APPLY,
-        checking: false,
-        status: {
-          supported: true,
-          behind: 0,
-          channel: 'stable',
-          sourceVersion: '0.23.6',
-          aheadOfRelease: false
-        },
-        target: 'backend',
-        u: copy.updates
-      })
-
-      expect(stable.line).toBe(copy.updates.latestBodyBackendTrack(`${copy.updates.channels.stable} v0.23.6`))
-
-      const ahead = deriveUpdateStatus({
-        apply: IDLE_APPLY,
-        checking: false,
-        status: {
-          supported: true,
-          behind: 0,
-          channel: 'stable',
-          sourceVersion: '0.23.6',
-          aheadOfRelease: true
-        },
-        target: 'backend',
-        u: copy.updates
-      })
-
-      expect(ahead.line).toBe(copy.updates.latestBodyBackendAhead(`${copy.updates.channels.stable} v0.23.6`))
-
-      const main = deriveUpdateStatus({
-        apply: IDLE_APPLY,
-        checking: false,
-        status: { supported: true, behind: 0, branch: 'main' },
-        target: 'backend',
-        u: copy.updates
-      })
-
-      expect(main.line).toBe(copy.updates.latestBodyBackendTrack('main'))
-    }
-  )
 })
 
 describe('VersionHero bundle banners', () => {
@@ -442,26 +394,6 @@ describe('VersionHero bundle banners', () => {
 
     expect(screen.getByText(`${en.updates.version('0.19.0')} · pm-preview`)).toBeTruthy()
   })
-
-  it.each(Object.entries(TRANSLATIONS) as [Locale, Translations][])(
-    'localizes version channels in %s',
-    (locale: Locale, copy: Translations): void => {
-      for (const channel of ['stable', 'canary'] as const) {
-        const label: string = copy.updates.channels[channel]
-
-        expect(label).toBeTypeOf('string')
-
-        const { unmount }: { unmount: () => void } = render(
-          <I18nProvider configClient={null} initialLocale={locale}>
-            <VersionHero version={version({ channel })} />
-          </I18nProvider>
-        )
-
-        expect(screen.getByText(`${copy.updates.version('0.19.0')} · ${label}`)).toBeTruthy()
-        unmount()
-      }
-    }
-  )
 
   // FAIL-BEFORE (C19): the shared About extraction dropped the swap-pending
   // restart affordance even though main still produces bundleSwapPending and

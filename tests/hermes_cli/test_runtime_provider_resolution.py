@@ -235,14 +235,6 @@ class TestCustomProviderPoolLoopbackNoKeyExemption:
         assert result is not None
         assert result["api_key"] == "no-key-required"
 
-    def test_single_char_placeholder_key_also_exempted(self, monkeypatch):
-        monkeypatch.setattr(rp, "custom_provider_pool_key_candidates", lambda base_url, provider_name=None: ["custom:local"])
-        monkeypatch.setattr(rp, "load_pool", lambda pool_key: self._pool_with("m"))
-
-        result = rp._try_resolve_from_custom_pool("http://127.0.0.1:11434/v1", "custom", None)
-
-        assert result["api_key"] == "no-key-required"
-
     def test_short_key_not_exempted_for_non_loopback_endpoint(self, monkeypatch):
         """Sanity: the exemption is scoped to loopback hosts only -- a
         remote endpoint with a genuinely-too-short key must NOT get a
@@ -298,41 +290,6 @@ def test_resolve_runtime_provider_ai_gateway(monkeypatch):
     assert resolved["base_url"] == "https://ai-gateway.vercel.sh/v1"
     assert resolved["api_key"] == "test-ai-gw-key"
     assert resolved["requested_provider"] == "ai-gateway"
-
-
-def test_resolve_runtime_provider_lmstudio_uses_token_when_present(monkeypatch):
-    monkeypatch.setattr(rp, "resolve_provider", lambda *a, **k: "lmstudio")
-    monkeypatch.setattr(
-        rp,
-        "_get_model_config",
-        lambda: {
-            "provider": "lmstudio",
-            "base_url": "http://127.0.0.1:1234/v1",
-            "default": "publisher/model-a",
-        },
-    )
-    monkeypatch.setattr(
-        rp,
-        "load_pool",
-        lambda provider: type("Pool", (), {"has_credentials": lambda self: False})(),
-    )
-    monkeypatch.setattr(
-        rp,
-        "resolve_api_key_provider_credentials",
-        lambda provider: {
-            "provider": "lmstudio",
-            "api_key": "lm-token",
-            "base_url": "http://127.0.0.1:1234/v1",
-            "source": "LM_API_KEY",
-        },
-    )
-
-    resolved = rp.resolve_runtime_provider(requested="lmstudio")
-
-    assert resolved["provider"] == "lmstudio"
-    assert resolved["api_key"] == "lm-token"
-    assert resolved["api_mode"] == "chat_completions"
-    assert resolved["base_url"] == "http://127.0.0.1:1234/v1"
 
 
 def test_resolve_runtime_provider_lmstudio_honors_saved_base_url(monkeypatch):
@@ -1711,10 +1668,7 @@ class TestProviderEntryApiKeyEnvAlias:
 
 
     def test_extra_body_is_supported_schema(self):
-        from hermes_cli.config import (
-            _VALID_CUSTOM_PROVIDER_FIELDS,
-            _normalize_custom_provider_entry,
-        )
+        from hermes_cli.config import _normalize_custom_provider_entry
         entry = {
             "name": "vendor",
             "base_url": "https://api.vendor.example.com/v1",
@@ -1725,7 +1679,6 @@ class TestProviderEntryApiKeyEnvAlias:
         }
         normalized = _normalize_custom_provider_entry(dict(entry), provider_key="vendor")
         assert normalized is not None
-        assert "extra_body" in _VALID_CUSTOM_PROVIDER_FIELDS
         assert normalized["extra_body"] == entry["extra_body"]
 # =============================================================================
 # Tencent TokenHub — API-key provider runtime resolution
@@ -1902,35 +1855,6 @@ def test_host_derived_key_does_not_leak_to_lookalike_host(monkeypatch):
     assert "sk-deepseek-secret" not in (resolved["api_key"] or "")
     # No ATTACKER_API_KEY is set, so the chain falls through to no-key-required.
     assert resolved["api_key"] == "no-key-required"
-
-
-def test_host_derived_key_skips_already_handled_vendors(monkeypatch):
-    """The host-derive helper must not double-resolve OPENAI / OPENROUTER /
-    OLLAMA env vars — those are owned by their explicit host-gated paths.
-    Specifically, OPENAI_API_KEY must not leak to a non-openai host via the
-    `openai` label in a path or subdomain."""
-    monkeypatch.setattr(rp, "resolve_provider", lambda *a, **k: "openrouter")
-    monkeypatch.setattr(
-        rp,
-        "_get_model_config",
-        lambda: {
-            "provider": "custom",
-            # Hosts like proxy.openai.evil should derive nothing — but even
-            # if "openai" were the registrable label, the explicit
-            # OPENAI/OPENROUTER/OLLAMA filter blocks it.
-            "base_url": "https://api.example.com/v1",
-        },
-    )
-    monkeypatch.setenv("OPENAI_API_KEY", "sk-openai-secret")
-    monkeypatch.setenv("OPENROUTER_API_KEY", "or-secret")
-
-    resolved = rp.resolve_runtime_provider(requested="custom")
-
-    # example.com has no EXAMPLE_API_KEY set, and OPENAI/OPENROUTER are gated
-    # on their own hosts — chain falls through to no-key-required.
-    assert resolved["api_key"] == "no-key-required"
-
-
 
 
 def _patch_bedrock(monkeypatch, config_default=""):

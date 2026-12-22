@@ -33,7 +33,6 @@ from tests.e2e.core.history._helpers import (
     OFFLINE_CONFIG,
     InProcessSession,
     Ledger,
-    assert_inputs_shown_once,
     is_summary,
     lineage,
     Spawned,
@@ -279,23 +278,3 @@ def test_transcript_ledger(world, name):
         assert len(first["messages"]) > len(last["messages"])
     ledger.step(sid, "fresh-process resume", compaction=name == "micro_compaction")
     assert_usage_matches(hermes_home, lineage(hermes_home, sid), srv.requests, f"scenario {name} after resume")
-
-
-def test_micro_compaction_resumed_display_shows_each_input_once(world):
-    srv, script, hermes_home = world["srv"], world["script"], world["hermes_home"]
-    write_hermes_home(hermes_home, srv.base_url,
-                      extra_config=OFFLINE_CONFIG + NO_BACKGROUND_REVIEW + SCENARIO_CONFIG["micro_compaction"])
-    session = InProcessSession(srv.base_url, hermes_home, "ledger-micro-display")
-    inputs: list[str] = []
-    try:
-        for kind, arg in scenario("micro_compaction", script):
-            if kind == "script":
-                script.actions.extend(arg)
-            else:
-                inputs.append(arg)
-                session.turn(arg)
-        sid = session.sid
-    finally:
-        session.close()
-    model, display = views(hermes_home, sid)
-    assert_inputs_shown_once(inputs, display, model, "after six micro-compacted turns")

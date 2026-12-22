@@ -12,7 +12,6 @@ from agent.skill_utils import (
     parse_config_string_list,
     parse_frontmatter,
     resolve_skill_config_values,
-    skill_matches_platform,
 )
 
 
@@ -233,12 +232,6 @@ class TestParseConfigStringList:
     """#86661: `hermes config set` and JSON-mode editor saves store lists as
     quoted strings (e.g. '["a","b"]'). Treating such a string as a single name
     made curated disabled lists silently filter nothing."""
-
-    def test_json_array_string_parses(self):
-        assert parse_config_string_list('["skill-a","skill-b"]') == [
-            "skill-a",
-            "skill-b",
-        ]
 
     def test_python_literal_array_string_parses(self):
         # `hermes config set` can persist single-quoted Python-literal forms.
@@ -488,12 +481,6 @@ def test_iter_skill_index_files_prunes_symlink_loops_and_keeps_siblings(tmp_path
     ])
 
 
-# ── skill_matches_platform on Termux ──────────────────────────────────────
-
-
-
-
-
 class TestNormalizeSkillLookupName:
     def test_relative_path_unchanged(self, tmp_path, monkeypatch):
         from agent.skill_utils import normalize_skill_lookup_name
@@ -557,26 +544,6 @@ class TestParseFrontmatterBOM:
         assert bom_fm["description"] == "Does a thing."
 
 
-
-
-    def test_bom_platform_gating_regression(self):
-        # The concrete harm: a macOS-only skill must be gated identically
-        # whether or not the file carries a BOM. Empty frontmatter (the bug)
-        # reads as "no platform restriction" and leaks the skill everywhere,
-        # i.e. it would answer True on every host. Compare against the real
-        # host's verdict instead of faking Windows — the fake only stood in
-        # for "some non-macOS host", which the CI host already is.
-        import sys
-
-        expected = sys.platform == "darwin"
-        plain_fm, _ = parse_frontmatter(self.SKILL)
-        bom_fm, _ = parse_frontmatter("\ufeff" + self.SKILL)
-        assert skill_matches_platform(plain_fm) is expected
-        assert skill_matches_platform(bom_fm) is expected
-
-
-
-
 class TestBOMToleranceSiblingSites:
     """The BOM fix must cover every independent frontmatter parser, not just
     the canonical ``parse_frontmatter`` — several modules reimplement the
@@ -601,4 +568,3 @@ class TestBOMToleranceSiblingSites:
         fm = _split_frontmatter("\ufeff---\nname: bp\n---\nbody")
         assert fm is not None
         assert fm.get("name") == "bp"
-

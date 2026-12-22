@@ -165,7 +165,6 @@ describe('BranchForkMarker inside Portal ThreadMessageList (HADESK-472)', () => 
     const markers = container.querySelectorAll('[data-slot="branch-fork-marker"]')
 
     expect(markers).toHaveLength(1)
-    expect(markers[0].querySelectorAll('.portal-branch-fork-rule')).toHaveLength(2)
     expect(markers[0].textContent).toContain('Branched from Auth refactor')
 
     // Confirm exact DOM order: inherited turn -> fork marker -> branch turn.

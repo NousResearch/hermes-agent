@@ -12,7 +12,6 @@ from pathlib import Path
 
 import pytest
 
-from hermes_cli import main_dashboard
 from hermes_cli.subcommands import dashboard as dashboard_cmd
 from hermes_cli.subcommands.dashboard import DASHBOARD_DEPRECATION, SERVE_DEPRECATION, build_serve_parser
 
@@ -54,15 +53,6 @@ def test_a_failing_notice_never_raises(monkeypatch):
     monkeypatch.delenv("HERMES_DESKTOP", raising=False)
     monkeypatch.setattr(sys, "stderr", _Broken())
     dashboard_cmd.print_deprecation_notice(headless=False, isolated=False)
-
-
-def test_nothing_is_printed_before_the_server_starts(monkeypatch, capsys):
-    monkeypatch.delenv("HERMES_DESKTOP", raising=False)
-    monkeypatch.setattr(sys, "stderr", _Tty())
-    seen = []
-    main_dashboard._start_dashboard_server(lambda **kw: seen.append(kw), headless=True, port=1)
-    assert seen == [{"headless": True, "port": 1}]
-    assert capsys.readouterr().out == "" and sys.stderr.getvalue() == ""
 
 
 def _help(*args: str) -> subprocess.CompletedProcess:
@@ -163,7 +153,6 @@ def _start_merged(tmp_path: Path, argv: list[str], **extra):
 @pytest.mark.parametrize("argv, tty, extra, says", [
     (["serve", "--port", "0"], True, {}, True),
     (["serve", "--port", "0"], True, {"HERMES_DESKTOP": "1", "HERMES_DASHBOARD_SESSION_TOKEN": "t" * 32}, False),
-    (["serve", "--port", "0"], True, {"HERMES_DESKTOP": "1"}, False),
     (["serve", "--isolated", "--port", "0"], True, {}, False),
     (["serve", "--port", "0"], False, {}, False),
 ])

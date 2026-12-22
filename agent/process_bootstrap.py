@@ -141,6 +141,9 @@ def _load_openai_cls() -> type:
         if _OPENAI_CLS_CACHE is None:
             from openai import OpenAI as cls
 
+            from agent.sse_keepalive import install_keepalive_safe_sse_decoder
+
+            install_keepalive_safe_sse_decoder()
             if not prewarm_openai_resource_modules():
                 return cls
             _OPENAI_CLS_CACHE = cls

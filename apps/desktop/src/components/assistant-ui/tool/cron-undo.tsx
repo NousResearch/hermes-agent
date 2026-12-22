@@ -1,12 +1,26 @@
 import { useStore } from '@nanostores/react'
 import { type QueryClient, useMutation, useMutationState, useQuery, useQueryClient } from '@tanstack/react-query'
 
+import type { ResolvedOwner } from '@/api/client'
 import { deleteCronJob, getCronJobAs, getCronJobsAs, isCronJobGone } from '@/api/cron'
+import { useComposerScope } from '@/app/chat/composer/scope'
 import { useSessionView } from '@/app/chat/session-view'
 import { Button } from '@/components/ui/button'
 import { useI18n } from '@/i18n'
 import { toolLabels } from '@/lib/connector-tools'
-import { connectionOwnerFor } from '@/store/connection-request'
+import { useStoresSelector } from '@/lib/use-session-slice'
+import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
+import { $activeGatewayProfile, $profiles } from '@/store/profile'
+import {
+  $cronSessions,
+  $messagingSessions,
+  $sessionOwnerHintsVersion,
+  $sessions,
+  $unlistedSessionOwnerRows,
+  getSessionOwnerHint
+} from '@/store/session'
+import { ambientGatewayOwnsEverySession } from '@/store/session-owner-resolution'
+import { $sessionTiles, knownOwnerForSession } from '@/store/session-states'
 
 // Only the cron tool's own result: a tool_call bridge result is the inner tool's output (a web page,
 // an email), so text there must never become a delete button.
@@ -37,6 +51,46 @@ export function cronUndoJobId(toolName: string, result: unknown): string | undef
   return typeof jobId === 'string' && JOB_ID.test(jobId) ? jobId : undefined
 }
 
+/** A chat and its owner, in every cache key: chat and job ids survive copying a profile to another machine. */
+type ChatKey = readonly (null | string)[]
+
+/** Where this chat's job requests go: the owner its surface publishes, which follows the opened route, so
+ *  a copy of the chat on another machine (same chat and job ids) is never mistaken for it. Null while
+ *  the owner is unknown. */
+function useJobOwner(storedId: null | string): null | ResolvedOwner {
+  const { connectionId, profile } = useComposerScope()
+
+  // The scope fills in the primary for a chat known only by its profile. Sending that would pin the
+  // request past the profile's own remote override, so it goes by profile alone.
+  const profileOnly = useStoresSelector(
+    [
+      $primaryGatewayRoute,
+      $sessionTiles,
+      $sessions,
+      $cronSessions,
+      $messagingSessions,
+      $unlistedSessionOwnerRows,
+      $sessionOwnerHintsVersion
+    ],
+    () =>
+      Boolean(storedId && connectionId && profile) &&
+      connectionId === $primaryGatewayRoute.get().connectionId &&
+      typeof knownOwnerForSession(storedId) === 'string' &&
+      !getSessionOwnerHint(storedId!, { connectionId: connectionId!, profile: profile! })
+  )
+
+  // One backend serves everything: older ones leave the profile off their rows.
+  const only = useStoresSelector([$activeGatewayProfile, $profiles], () =>
+    ambientGatewayOwnsEverySession() ? $activeGatewayProfile.get() : null
+  )
+
+  if (profile) {
+    return { connectionId: profileOnly ? null : connectionId || null, profile }
+  }
+
+  return only ? { connectionId: null, profile: only } : null
+}
+
 /** "Undo" beside a job Hermes saved without a card: removes that job through the job-remove path
  *  (`DELETE /api/cron/jobs/<id>`) on the gateway and profile that own this row's session, which can
  *  differ from the window's foreground connection in a session tile.
@@ -46,25 +100,29 @@ export function cronUndoJobId(toolName: string, result: unknown): string | undef
 export function CronUndoAction({ jobId }: { jobId: string }) {
   const { t } = useI18n()
   const storedId = useStore(useSessionView().$storedId)
+  const owner = useJobOwner(storedId)
+  // The connection shown for a profile-only owner is part of its identity: it moves with the primary.
+  const shownOn = useComposerScope().connectionId || null
+  const chat: ChatKey = [owner?.connectionId ?? null, owner?.profile ?? null, shownOn, storedId]
   const copy = t.assistant.approval.schedule
   const queryClient = useQueryClient()
-  const mutationKey = ['cron-undo', storedId, jobId]
+  const mutationKey = ['cron-undo', ...chat, jobId]
   const clicks = useMutationState({ filters: { exact: true, mutationKey }, select: click => click.state.status })
   const last = clicks.at(-1)
 
   // networkMode: a gateway on this machine answers while the computer is offline.
   const undo = useMutation({
     gcTime: Infinity,
-    mutationFn: () => removeForOwner(storedId, jobId),
+    mutationFn: () => removeForOwner(owner, storedId, jobId),
     mutationKey,
     networkMode: 'always'
   })
 
   const gone = useQuery({
-    enabled: Boolean(storedId) && last !== 'pending' && last !== 'success',
+    enabled: Boolean(storedId && owner) && last !== 'pending' && last !== 'success',
     networkMode: 'always',
-    queryFn: () => jobIsGone(queryClient, storedId!, jobId),
-    queryKey: ['cron-undo-gone', storedId, jobId],
+    queryFn: () => jobIsGone(queryClient, owner!, chat, jobId),
+    queryKey: ['cron-undo-gone', ...chat, jobId],
     retry: false,
     // A removed job's id never comes back.
     staleTime: query => (query.state.data ? Infinity : JOBS_STALE_MS)
@@ -102,15 +160,13 @@ export function CronUndoAction({ jobId }: { jobId: string }) {
 
 const JOBS_STALE_MS = 60_000
 
-async function removeForOwner(sessionId: null | string, jobId: string): Promise<void> {
-  const owner = sessionId ? await connectionOwnerFor(sessionId, 'cron.remove') : null
-
-  if (!owner) {
+async function removeForOwner(owner: null | ResolvedOwner, sessionId: null | string, jobId: string): Promise<void> {
+  if (!owner || !sessionId) {
     throw new Error('The chat that saved this job has no known owner')
   }
 
   try {
-    const result = await deleteCronJob(jobId, owner, sessionId ?? undefined)
+    const result = await deleteCronJob(jobId, owner, sessionId)
 
     if (!result.ok) {
       throw new Error('The job was not removed')
@@ -126,19 +182,16 @@ async function removeForOwner(sessionId: null | string, jobId: string): Promise<
 /** Whether the job was removed, by Undo or anywhere else. One job list per chat covers all its rows; only
  *  a job missing from it is looked up by itself, because the list can predate the job or be another
  *  profile's. A failed read says nothing, so Undo stays. */
-async function jobIsGone(queryClient: QueryClient, sessionId: string, jobId: string): Promise<boolean> {
-  const { ids, owner } = await queryClient.fetchQuery({
+async function jobIsGone(
+  queryClient: QueryClient,
+  owner: ResolvedOwner,
+  chat: ChatKey,
+  jobId: string
+): Promise<boolean> {
+  const ids = await queryClient.fetchQuery({
     networkMode: 'always',
-    queryFn: async () => {
-      const owner = await connectionOwnerFor(sessionId, 'cron.list')
-
-      if (!owner) {
-        throw new Error('The chat that saved this job has no known owner')
-      }
-
-      return { ids: (await getCronJobsAs(owner)).map(job => job.id), owner }
-    },
-    queryKey: ['cron-undo-jobs', sessionId],
+    queryFn: async () => (await getCronJobsAs(owner)).map(job => job.id),
+    queryKey: ['cron-undo-jobs', ...chat],
     retry: false,
     staleTime: JOBS_STALE_MS
   })

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render as renderBare, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render as renderBare, screen, waitFor } from '@testing-library/react'
 import { atom } from 'nanostores'
 import type { ReactElement } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -8,13 +8,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { setApiRequestConnection } from '@/api/client'
 import type * as CronApi from '@/api/cron'
 import type { CronOwnerScope } from '@/api/cron'
+import { ComposerScopeProvider, MAIN_COMPOSER_SCOPE } from '@/app/chat/composer/scope'
+import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
+import { $profiles } from '@/store/profile'
+import { $sessions, _resetSessionOwnerHintsForTests, setSessionOwnerHint } from '@/store/session'
+import { makeSessionInfo } from '@/test/session-info'
 
 const deleteCronJob = vi.fn(async (_id: string, _scope?: CronOwnerScope, _undoSession?: string) => ({ ok: true }))
-
-const connectionOwnerFor = vi.fn(async (_sessionId: string, _method: string) => ({
-  connectionId: 'tile-gw' as null | string,
-  profile: 'work'
-}))
 
 const $storedId = atom<null | string>('stored-1')
 
@@ -29,21 +29,30 @@ vi.mock('@/api/cron', async importActual => ({
   deleteCronJob: (id: string, scope?: CronOwnerScope, undoSession?: string) => deleteCronJob(id, scope, undoSession)
 }))
 vi.mock('@/app/chat/session-view', () => ({ useSessionView: () => ({ $storedId }) }))
-vi.mock('@/store/connection-request', () => ({
-  connectionOwnerFor: (sessionId: string, method: string) => connectionOwnerFor(sessionId, method)
-}))
 
 const { CronUndoAction, CronUndoOnReply, cronUndoJobId } = await import('./cron-undo')
 
 let queryClient = new QueryClient()
 
-const render = (ui: ReactElement) => renderBare(<QueryClientProvider client={queryClient}>{ui}</QueryClientProvider>)
+type Owner = { connectionId?: string; profile?: string }
+
+const TILE: Owner = { connectionId: 'tile-gw', profile: 'work' }
+
+const inChat = (ui: ReactElement, owner: Owner) => (
+  <QueryClientProvider client={queryClient}>
+    <ComposerScopeProvider value={{ ...MAIN_COMPOSER_SCOPE, ...owner }}>{ui}</ComposerScopeProvider>
+  </QueryClientProvider>
+)
+
+const render = (ui: ReactElement, owner = TILE) => renderBare(inChat(ui, owner))
 
 describe('Undo on a job Hermes saved without a card', () => {
   afterEach(() => {
     cleanup()
     deleteCronJob.mockClear()
-    connectionOwnerFor.mockClear()
+    $sessions.set([])
+    $primaryGatewayRoute.set({ connectionId: null, mode: null })
+    _resetSessionOwnerHintsForTests({ storage: true })
     getCronJobsAs.mockClear()
     getCronJobAs.mockClear()
     queryClient = new QueryClient()
@@ -69,7 +78,6 @@ describe('Undo on a job Hermes saved without a card', () => {
     render(<CronUndoAction jobId="0a1b2c3d4e5f" />)
     fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
     await waitFor(() => expect(screen.getByText('Removed')).toBeTruthy())
-    expect(connectionOwnerFor).toHaveBeenCalledWith('stored-1', 'cron.remove')
     expect(deleteCronJob).toHaveBeenCalledExactlyOnceWith(
       '0a1b2c3d4e5f',
       { connectionId: 'tile-gw', profile: 'work' },
@@ -78,18 +86,28 @@ describe('Undo on a job Hermes saved without a card', () => {
   })
 
   it.each([
-    ['a bare profile, never the remote the window is on', null, undefined],
-    ['its own connection', 'tile-gw', 'tile-gw']
-  ])('sends the delete to %s', async (_owner, connectionId, sent) => {
+    // The scope names the primary for a chat known only by its profile; pinning it would skip that
+    // profile's own remote override, so the request goes by profile alone.
+    ['a bare profile, by profile alone', 'primary-gw', undefined, false],
+    ['the primary, when the chat was opened on it', 'primary-gw', 'primary-gw', true],
+    ['its own connection', 'tile-gw', 'tile-gw', false]
+  ])('sends the delete to %s', async (_owner, connectionId, sent, hinted) => {
     const { deleteCronJob: send } = await vi.importActual<typeof CronApi>('@/api/cron')
     const api = vi.fn(async (_request: Record<string, unknown>) => ({ ok: true }))
     vi.stubGlobal('hermesDesktop', { api })
     setApiRequestConnection('remote-1')
-    connectionOwnerFor.mockResolvedValue({ connectionId, profile: 'work' })
+    $primaryGatewayRoute.set({ connectionId: 'primary-gw', mode: 'local' })
+    $sessions.set([makeSessionInfo({ id: 'stored-1', profile: 'work' })])
+
+    if (hinted) {
+      setSessionOwnerHint('stored-1', { connectionId, profile: 'work' })
+      setSessionOwnerHint('stored-1', { connectionId: 'copy-gw', profile: 'work' })
+    }
+
     deleteCronJob.mockImplementationOnce(send)
 
     try {
-      render(<CronUndoAction jobId="0a1b2c3d4e5f" />)
+      render(<CronUndoAction jobId="0a1b2c3d4e5f" />, { connectionId, profile: 'work' })
       fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
       await waitFor(() => expect(screen.getByText('Removed')).toBeTruthy())
       expect(api).toHaveBeenCalledOnce()
@@ -101,22 +119,103 @@ describe('Undo on a job Hermes saved without a card', () => {
       })
       expect(api.mock.calls[0][0].connectionId).toBe(sent)
     } finally {
-      connectionOwnerFor.mockResolvedValue({ connectionId: 'tile-gw', profile: 'work' })
       setApiRequestConnection(null)
       vi.unstubAllGlobals()
     }
   })
 
-  it('removes nothing when the owner cannot be resolved', async () => {
-    connectionOwnerFor.mockResolvedValue(null as never)
+  it('removes and reads nothing while the chat has no known owner', async () => {
+    $sessions.set([])
+    $profiles.set([{ name: 'default' }, { name: 'work' }] as never)
 
     try {
-      render(<CronUndoAction jobId="0a1b2c3d4e5f" />)
+      render(<CronUndoAction jobId="0a1b2c3d4e5f" />, {})
       fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
       await waitFor(() => expect(screen.getByRole('button', { name: 'Could not remove' })).toBeTruthy())
       expect(deleteCronJob).not.toHaveBeenCalled()
+      expect(getCronJobsAs).not.toHaveBeenCalled()
     } finally {
-      connectionOwnerFor.mockResolvedValue({ connectionId: 'tile-gw', profile: 'work' })
+      $profiles.set([])
+    }
+  })
+
+  // Copying a profile to another machine keeps every chat and job id.
+  it.each<[string, Owner, Owner]>([
+    ['another machine', TILE, { connectionId: 'copy-gw', profile: 'work' }],
+    ['another profile', TILE, { connectionId: 'tile-gw', profile: 'home' }],
+    ['another profile-only owner', { profile: 'work' }, { profile: 'home' }],
+    [
+      'a profile-only owner once the primary moves',
+      { connectionId: 'primary-1', profile: 'work' },
+      { connectionId: 'primary-2', profile: 'work' }
+    ]
+  ])('keeps one chat apart from its copy on %s, in place and reopened, mid-delete and after', async (what, a, b) => {
+    if (what.includes('primary')) {
+      $sessions.set([makeSessionInfo({ id: 'stored-1', profile: 'work' })])
+      $primaryGatewayRoute.set({ connectionId: 'primary-1', mode: 'remote' })
+    }
+
+    const sentTo = (owner: Owner) => ({
+      connectionId: what.includes('primary') ? null : (owner.connectionId ?? null),
+      profile: owner.profile
+    })
+
+    const lands: ((result: { ok: boolean }) => void)[] = []
+    deleteCronJob.mockImplementation(() => new Promise(resolve => lands.push(resolve)))
+    const row = <CronUndoAction jobId="0a1b2c3d4e5f" />
+    const button = () => screen.getByRole<HTMLButtonElement>('button', { name: 'Undo' })
+
+    try {
+      const view = render(row, a)
+
+      const movePrimary = (owner: Owner) => {
+        if (what.includes('primary')) {
+          $primaryGatewayRoute.set({ connectionId: owner.connectionId!, mode: 'remote' })
+        }
+      }
+
+      const show = (owner: Owner) => {
+        movePrimary(owner)
+        view.rerender(inChat(row, owner))
+      }
+
+      // The cache tells its observers on a later timer.
+      const land = (index: number) =>
+        act(async () => {
+          lands[index]({ ok: true })
+          await new Promise(resolve => setTimeout(resolve, 20))
+        })
+
+      fireEvent.click(button())
+      await waitFor(() => expect(deleteCronJob).toHaveBeenCalledOnce())
+
+      act(() => show(b))
+      expect(button().disabled).toBe(false)
+      act(() => show(a))
+      expect(button().disabled).toBe(true)
+      act(() => show(b))
+      await land(0)
+      expect(button().disabled).toBe(false)
+
+      // The copy's own store was read, and its own Undo removes its own job.
+      expect(getCronJobsAs.mock.calls.map(([owner]) => owner)).toEqual([sentTo(a), sentTo(b)])
+      fireEvent.click(button())
+      await waitFor(() => expect(deleteCronJob).toHaveBeenCalledTimes(2))
+      expect(deleteCronJob.mock.calls.map(([, owner]) => owner)).toEqual([sentTo(a), sentTo(b)])
+
+      act(() => show(a))
+      expect(screen.getByText('Removed')).toBeTruthy()
+      view.unmount()
+
+      movePrimary(b)
+      const reopened = render(row, b)
+      expect(button().disabled).toBe(true)
+      await land(1)
+      expect(screen.getByText('Removed')).toBeTruthy()
+      reopened.unmount()
+      expect(getCronJobsAs).toHaveBeenCalledTimes(2)
+    } finally {
+      deleteCronJob.mockImplementation(async () => ({ ok: true }))
     }
   })
 

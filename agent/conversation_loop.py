@@ -39,6 +39,7 @@ from agent.surface_switch import (
 from agent.turn_context import PRE_LLM_BLOCK_EXIT_REASON, PreflightCompressionTimedOut, build_turn_context
 from hermes_cli.observability.shared_metrics_efficiency import record_cache_break, record_prompt_rebuild
 from hermes_cli.plugins_dispatch import held_stream_transforms
+from agent import turn_retry_receipt
 from agent.turn_retry_state import RouteAttemptTally, TurnRetryState
 from agent.turn_scripted_prelude import Prelude, play_prelude
 # Phase helpers of the turn loop, bound at import so a source-tree swap cannot load a
@@ -1804,6 +1805,7 @@ def _run_conversation_turn(
     return result
 
 
+@turn_retry_receipt.turn_scoped
 def run_conversation(
     agent,
     user_message: Any,
@@ -1880,6 +1882,7 @@ def run_conversation(
     if isinstance(result, dict):
         result["user_intervened"] = bool(getattr(agent, "_turn_user_intervened", False))
     turn_tool_tally.export(agent, result)
+    turn_retry_receipt.export(agent, result)
     _close_durable_failed_turn(agent, result)
     from agent.reply_delivery import export_pending_reply
     export_pending_reply(agent, result)

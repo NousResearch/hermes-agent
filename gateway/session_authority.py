@@ -29,7 +29,7 @@ from gateway.session_pending_controls import PendingControls
 from gateway.reply_delivery import reconcile_local_replies
 from gateway.session_persistence import authority_persistence
 from gateway.session_busy_controls import accept_person_input
-from gateway.session_runtime_workers import track_mutation, tracked_write
+from gateway.session_runtime_workers import cancel_turn_warmup, track_mutation, tracked_write
 from gateway.session_producer_lifecycle import drop_producer_turn, mark_producer_admission
 from gateway.user_device_bridge import note_connection as note_device_connection, release_if_not_local
 from agent.stream_diag import TurnTrace, park_turn_trace
@@ -205,9 +205,8 @@ class SessionAuthority:
         self.persistence = persistence
         self.epoch = epoch
         self.sessions = {}
-        # gateway.detached_workers: verified survivors waiting for their drain, unverified holds waiting
-        # for their first re-check, the running re-check per hold, and the sessions whose worker handshake
-        # is in flight (set True by a stop a successor follows: the worker is handed on, not Stopped).
+        # Detached workers: survivors awaiting drain, holds awaiting verification, re-checks per hold,
+        # and in-flight handshakes (True on handoff: a successor inherits the worker rather than stopping it).
         self.detached_resume_slots = {}
         self.detached_hold_slots = {}
         self._detached_hold_checks = {}
@@ -746,6 +745,7 @@ class SessionAuthority:
                 live.pending_retry_local_info = False
 
     def _schedule(self, ref):
+        cancel_turn_warmup(self.runner)
         from gateway.session_retirement import restore_retired
         restore_retired(self, ref.session_id)
         live = self.sessions[ref.session_id]
@@ -788,12 +788,14 @@ class SessionAuthority:
                 waiter.set_exception(AuthorityRefusal(reason))
 
     async def admit_automation(self, adapter, event, identity, replaces=None, fold=None, *, replay=None, coalesce=None):
+        cancel_turn_warmup(self.runner)
         from gateway.session_automation import admit_automation
         return await admit_automation(self, adapter, event, identity, replaces, fold, replay=replay, coalesce=coalesce)
 
     async def admit_native(self, event, *, after_prepare=None):
         """Await current connector policy, then commit before ACK or scheduling execution."""
         from gateway.session_ingress_media import abandon_capture, capture_lease
+        cancel_turn_warmup(self.runner)
         async with self._route_turn(event) as fence:
             with capture_lease(self) as scope:  # captured bytes are held until commit or refusal
                 try:
@@ -807,11 +809,8 @@ class SessionAuthority:
 
     @contextlib.asynccontextmanager
     async def _route_turn(self, event):
-        """One route's inputs commit in the order they entered ``admit_native``: a photo's off-loop
-        capture must not let the chat's next text take the earlier FIFO position. asyncio's Lock is
-        FIFO and a cancelled waiter gives up only its own place, so a later input never overtakes an
-        earlier one still in flight. Other routes never wait; an unroutable event (refused by
-        ``prepare_native``) is not held. Yields the messaging input's fence check (else None)."""
+        """Per-route FIFO: text cannot overtake off-loop photo capture; cancellation drops only its
+        own slot. Unroutable events bypass the lock. Yield the messaging fence check or None."""
         ingress = messaging_admission.get()
         messaging_admission.set(None)  # not inherited by the drain this admission schedules
         try:
@@ -981,8 +980,7 @@ class SessionAuthority:
         return self._receipt(row)
 
     def _schedule_admitted(self, ref, _receipt=None):
-        # tracked_write's ``after``: in the admitting caller's own step (see tracked_write).
-        self._schedule(ref)
+        self._schedule(ref)  # tracked_write's after hook runs in the admitting caller's step.
 
     def _wake_full_fifo(self, ref, exc=None):
         """Schedule a drain when a full FIFO refused new input (#166476); also ``tracked_write``'s
@@ -1053,6 +1051,7 @@ class SessionAuthority:
 
         See ``AdmissionRepository.admit`` for the typed write checks. ``resumes_hold`` marks a
         person's new input: only a fresh commit resumes the queue or interrupts its target."""
+        cancel_turn_warmup(self.runner)
         received = TurnTrace(session_id=request.ref.session_id)  # per-turn hop trace (agent.stream_diag)
         self.authorize(actor, request.ref, 'session:submit')
         if request.interrupt_admission_id:

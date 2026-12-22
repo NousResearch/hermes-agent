@@ -49,6 +49,7 @@ from tools.mcp.policy import (
     _StdioChildExited,
     _UndeliverableRead,
     _check_circuit_breaker,
+    _ended_cell_refusal,
     _never_reached_server,
     _record_call_outcome,
     _result_is_error,
@@ -57,6 +58,7 @@ from tools.mcp.policy import (
     classify_retry_safety,
     read_only_call_active,
     read_only_refusal,
+    reading_cell_active,
 )
 
 logger = logging.getLogger("tools.mcp.client")
@@ -918,6 +920,7 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
             return error
         read_only = classify_retry_safety(server_name, tool_name) is RetrySafety.SAFE_READ_ONLY
         read_only_only = read_only_call_active()  # captured here: _call runs in the MCP loop's context
+        cell_active = reading_cell_active()
         attended = not is_unattended_call()
         with _store.lock:
             parallel = _caller_policy_key(server_name) in _store.parallel_safe
@@ -951,6 +954,10 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
                 # Every attempt, retries too: a recovery rebuilds the session and refreshes the hints.
                 if (refused := read_only_refusal(server_name, tool_name, active=read_only_only)) is not None:
                     return _RefusedRetry(refused)  # a local refusal: no breaker strike, never sent
+                # The connect and the RPC lock can outlast a script read's cell: then this attempt is not sent.
+                if cell_active is not None and (
+                        ended := _ended_cell_refusal(server_name, tool_name, active=cell_active)) is not None:
+                    return _RefusedRetry(ended)
                 prev_reached = reached_server
                 reached_server = dispatched["this_attempt"] = True
                 try:

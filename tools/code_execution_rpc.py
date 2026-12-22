@@ -30,11 +30,13 @@ logger = logging.getLogger("tools.code_execution_tool")
 _TERMINAL_BLOCKED_PARAMS = {"background", "pty", "notify", "notify_on_complete", "watch_patterns", "heartbeat", "persist_on_release"}
 
 
-def dispatch_sandbox_call(tool_name: str, tool_args: dict, task_id: str, **identity) -> str:
-    """Run one tool call a sandbox script made, then record it like the same call made directly."""
+def dispatch_sandbox_call(tool_name: str, tool_args: dict, task_id: str, *,
+                          cell_active: Callable[[], bool] | None = None, **identity) -> str:
+    """Run one tool call a sandbox script made, then record it like the same call made directly.
+    ``cell_active`` tells a connector read, which may wait on an approval, whether its cell is still running."""
     if tool_name == CONNECTOR_CALL:
         # Runs here, inside the cell's context, so the read uses the cell's profile scope.
-        return rpc_read(tool_args, task_id=task_id, **identity)
+        return rpc_read(tool_args, task_id=task_id, cell_active=cell_active, **identity)
     # health: allow PLC0415 -- tools.calls triggers discovery of code_execution_tool, which imports this module.
     from tools import calls as tool_calls
 
@@ -44,10 +46,14 @@ def dispatch_sandbox_call(tool_name: str, tool_args: dict, task_id: str, **ident
     return result
 
 
-def _default_dispatch(task_id, session_id=None, turn_id=None, conversation_id=None):
+def _default_dispatch(task_id, session_id=None, turn_id=None, conversation_id=None,
+                      stop_event: threading.Event | None = None):
+    # The host sets the cell's stop event when the cell settles, on a timeout too.
+    cell_active = (lambda: not stop_event.is_set()) if stop_event is not None else None
+
     def dispatch(tool_name, tool_args):
         return dispatch_sandbox_call(tool_name, tool_args, task_id, session_id=session_id,
-                                     turn_id=turn_id, conversation_id=conversation_id)
+                                     turn_id=turn_id, conversation_id=conversation_id, cell_active=cell_active)
     return dispatch
 
 
@@ -184,7 +190,7 @@ def _rpc_server_loop(server_sock: socket.socket, task_id: str, tool_call_log: li
     session's MCP tools.
     """
     if dispatch is None:
-        dispatch = _default_dispatch(task_id)
+        dispatch = _default_dispatch(task_id, stop_event=stop_event)
     conn = None
     try:
         server_sock.settimeout(0.05)
@@ -242,7 +248,7 @@ def _rpc_poll_loop(env, rpc_dir: str, task_id: str, tool_call_log: list, tool_ca
     """Poll the remote filesystem for request files and answer them. Background thread; each
     ``env.execute()`` is an independent process, so this is safe alongside the script-execution
     thread. Malformed or unauthorized requests are removed without a response."""
-    dispatch = _default_dispatch(task_id, session_id, turn_id, conversation_id)
+    dispatch = _default_dispatch(task_id, session_id, turn_id, conversation_id, stop_event)
     poll_interval = 0.1
     quoted_rpc_dir = shlex.quote(rpc_dir)
     while not stop_event.is_set():

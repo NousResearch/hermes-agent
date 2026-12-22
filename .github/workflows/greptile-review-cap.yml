@@ -32,11 +32,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           MAX_REVIEWS: "2"
           BODY: ${{ github.event.comment.body }}
+          OLD_BODY: ${{ github.event.changes.body.from }}
           LABELS_URL: repos/${{ github.repository }}/issues/${{ github.event.issue.number }}/labels
         run: |
           # The counter is in the footer, so the last match wins over anything quoted above it.
-          reviews=$(grep -oE '<sub>Reviews \([0-9]+\)' <<<"$BODY" | tail -n 1 | tr -dc '0-9' || true)
-          echo "Greptile reviews so far: ${reviews:-unknown}"
-          if [ "${reviews:-0}" -ge "$MAX_REVIEWS" ]; then
+          count() { grep -oE '<sub>Reviews \([0-9]+\)' <<<"$1" | tail -n 1 | tr -dc '0-9' || true; }
+          reviews=$(count "$BODY")
+          previous=$(count "$OLD_BODY")
+          echo "Greptile reviews: ${previous:-none} -> ${reviews:-none}"
+          # Only a finished review raises the counter. Any other edit must not put back a label
+          # someone removed to get another round.
+          if [ "${reviews:-0}" -ge "$MAX_REVIEWS" ] && [ "${reviews:-0}" -gt "${previous:-0}" ]; then
             gh api -X POST "$LABELS_URL" -f 'labels[]=no-greptile' --silent
           fi

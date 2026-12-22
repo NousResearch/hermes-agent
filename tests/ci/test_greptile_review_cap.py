@@ -22,16 +22,29 @@ def _footer(count):
 
 @pytest.mark.platforms("linux")
 @pytest.mark.parametrize(
-    "body, capped", [(_footer(1), False), (_footer(2), True), (_footer(12), True), ("<sub>Reviews (", False)]
+    "old, body, capped",
+    [
+        ("", _footer(1), False),
+        (_footer(1), _footer(2), True),
+        ("", _footer(12), True),  # a PR already past the cap when this shipped
+        (_footer(2), _footer(2), False),  # an edit without a new review: a removed label stays off
+        ("", "<sub>Reviews (", False),
+    ],
 )
-def test_second_review_adds_the_label_greptile_skips(tmp_path, body, capped):
+def test_second_review_adds_the_label_greptile_skips(tmp_path, old, body, capped):
     step = JOB["steps"][0]
     stub = 'gh() { printf "%s\\n" "$@" > call; }\n'
     subprocess.run(
         ["bash", "-eo", "pipefail", "-c", stub + step["run"]],
         cwd=tmp_path,
         check=True,
-        env={"PATH": "/usr/bin:/bin", "BODY": body, "LABELS_URL": "labels", "MAX_REVIEWS": step["env"]["MAX_REVIEWS"]},
+        env={
+            "PATH": "/usr/bin:/bin",
+            "OLD_BODY": old,
+            "BODY": body,
+            "LABELS_URL": "labels",
+            "MAX_REVIEWS": step["env"]["MAX_REVIEWS"],
+        },
     )
     call = tmp_path / "call"
     added = [a.removeprefix("labels[]=") for a in call.read_text().splitlines() if a.startswith("labels[]=")] if call.exists() else []

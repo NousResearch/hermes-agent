@@ -5,8 +5,8 @@
  * A large roster mounts hundreds of faces, so the clock must not burn frames
  * (or 1Hz whole-document shadow walks) on faces nobody can see. It therefore
  * parks itself whenever there is nothing worth animating — no faces mounted,
- * or none intersecting — and is woken by exactly two events: a `BotFace`
- * render re-entering `startFaceClock`, and a face scrolling into view.
+ * none intersecting, or all idle — and wakes on committed `BotFace` changes
+ * and faces scrolling into view.
  *
  * Newer desktops delegate scheduling to the SDK's `createBudgetedLoop`
  * (15fps budget, hidden/minimized pause, dormancy, teardown); older shells
@@ -97,6 +97,7 @@ function mountFace() {
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
 
   svg.setAttribute('data-hb-math', '1')
+  svg.setAttribute('data-hb-mood', 'work')
   document.body.append(svg)
 
   return svg
@@ -117,6 +118,7 @@ beforeEach(() => {
   document.body.innerHTML = ''
   delete window.__hbFaceClock
   vi.stubGlobal('IntersectionObserver', FakeIntersectionObserver)
+  vi.spyOn(performance, 'now').mockImplementation(() => now)
 
   window.requestAnimationFrame = (callback: FrameRequestCallback) => {
     frameSeq += 1
@@ -132,7 +134,103 @@ beforeEach(() => {
 
 afterEach(() => {
   window.__hbFaceClock?.stop()
+  vi.restoreAllMocks()
   vi.unstubAllGlobals()
+})
+
+describe.each(['fallback', 'SDK'] as const)('%s idle face contract', scheduler => {
+  it('leaves idle faces untouched and parks without recurring scans', async () => {
+    if (scheduler === 'SDK') {
+      budgetedLoopMock.impl = (await import('@/lib/budgeted-loop')).createBudgetedLoop
+    }
+
+    const { startFaceClock } = await loadClock()
+    const idleFace = mountFace()
+    idleFace.setAttribute('data-hb-mood', 'idle')
+    const idleMarkup = idleFace.outerHTML
+    const scans = vi.spyOn(document, 'querySelectorAll')
+    startFaceClock()
+    pump()
+    observer!.emit([{ isIntersecting: true, target: idleFace }])
+    pump()
+    expect(idleFace.outerHTML).toBe(idleMarkup)
+    expect(frames.size).toBe(0)
+    const scanCount = scans.mock.calls.length
+    pump(5000)
+    expect(scans).toHaveBeenCalledTimes(scanCount)
+
+    const workingFace = mountFace()
+    startFaceClock()
+    pump()
+    observer!.emit([{ isIntersecting: true, target: workingFace }])
+    pump()
+    expect(frames.size).toBe(1)
+    expect(workingFace.style.transform).not.toBe('')
+    pump(1500)
+    expect(idleFace.outerHTML).toBe(idleMarkup)
+    scans.mockRestore()
+  })
+})
+
+describe.each(['fallback', 'SDK'] as const)('%s committed mood contract', scheduler => {
+  it.each([true, false])('wakes and rests real mounted faces (IntersectionObserver: %s)', async withObserver => {
+    if (scheduler === 'SDK') {
+      budgetedLoopMock.impl = (await import('@/lib/budgeted-loop')).createBudgetedLoop
+    }
+    if (!withObserver) {
+      vi.stubGlobal('IntersectionObserver', undefined)
+    }
+    const { BotFace } = await loadClock()
+    const { act, createElement } = await import('react')
+    const { createRoot } = await import('react-dom/client')
+    const container = document.createElement('div')
+    document.body.append(container)
+    const root = createRoot(container)
+    const render = async (mood: 'idle' | 'think' | 'work') => {
+      await act(async () => {
+        root.render(createElement(BotFace, { shape: 'circle', color: '#8b5cf6', mood }))
+      })
+    }
+    try {
+      await render('idle')
+      pump()
+      const face = container.querySelector('svg')!
+      if (withObserver) {
+        observer!.emit([{ isIntersecting: true, target: face }])
+        pump()
+      }
+      const restingBody = face.querySelector('[data-hb-body]')!.getAttribute('d')
+      expect(frames.size).toBe(0)
+      const wakeMoods: (string | null)[] = []
+      const wake = window.__hbFaceClock!.wake
+      vi.spyOn(window.__hbFaceClock!, 'wake').mockImplementation(() => {
+        wakeMoods.push(face.getAttribute('data-hb-mood'))
+        wake()
+      })
+      for (const mood of ['think', 'work'] as const) {
+        await render(mood)
+        expect(wakeMoods).toContain(mood)
+        pump(1300)
+        expect(frames.size).toBe(1)
+        expect(face.style.transform).not.toBe('rotate(0deg)')
+        await render('idle')
+        pump()
+        expect(frames.size).toBe(0)
+        expect(face.style.transform).toBe('rotate(0deg)')
+        expect(face.querySelector('[data-hb-body]')!.getAttribute('d')).toBe(restingBody)
+        expect(face.querySelector('[data-hb-open]')!.getAttribute('opacity')).toBe('1')
+        expect(face.querySelector('[data-hb-shut]')!.getAttribute('opacity')).toBe('0')
+        expect([...face.querySelectorAll('[data-hb-dot]')].every(dot => dot.getAttribute('opacity') === '0')).toBe(true)
+      }
+    } finally {
+      await act(async () => root.unmount())
+      pump()
+      expect(frames.size).toBe(0)
+      if (withObserver) {
+        expect(observer!.observed.size).toBe(0)
+      }
+    }
+  })
 })
 
 describe('the hand-rolled rAF path (older shells)', () => {
@@ -154,7 +252,7 @@ describe('the hand-rolled rAF path (older shells)', () => {
     expect(frames.size).toBe(0)
 
     mountFace()
-    // The BotFace render path — re-entry is the wake signal.
+    // The BotFace commit path — re-entry is the wake signal.
     startFaceClock()
     expect(frames.size).toBe(1)
   })

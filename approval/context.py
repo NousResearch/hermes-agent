@@ -9,12 +9,15 @@ import contextvars
 import logging
 import os
 import re
+from dataclasses import dataclass
 from typing import Any
 
 from agent.i18n import t
 from agent.turn_lineage import launched_by_hermes_turn
 from gateway.session_context import bound_turn_origin
 from gateway.session_finite import finite_turn_required, hermes_launched_turn
+from gateway.session_authorities import authority_for_home
+from hermes_constants import get_hermes_home
 from hermes_cli.config import cfg_get, get_config_path
 from hermes_cli.config_backend import get_config_backend
 from hermes_cli.config_read_errors import FailedConfigRead
@@ -129,6 +132,24 @@ def is_viewer_turn_with_approver() -> bool:
         return False
     with live.event_stream.lock:
         return any("session:approve" in member.capabilities for member in live.subscribers.values())
+
+
+local_result_owner: contextvars.ContextVar[tuple[tuple[Any, str, int], str] | None] = contextvars.ContextVar(
+    'local_result_owner', default=None)
+
+
+def is_executing_result_owner(route: str) -> bool:
+    owner = local_result_owner.get()
+    if owner is None or owner[1] != route:
+        return False
+    (authority, sid, generation), _ = owner
+    if authority_for_home(authority.runner, get_hermes_home()) is not authority:
+        return False  # a delegate routed to a different profile cannot borrow its parent's approver
+    live = authority.sessions.get(sid)
+    if live is None:
+        return False
+    with live.event_stream.lock:
+        return live.route == route and authority.executing.get(sid) == generation
 
 
 def is_api_turn_without_approver() -> bool:
@@ -510,6 +531,51 @@ def _get_unattended_approval_mode() -> str:
     deny — an unattended session never silently runs a flagged action unless the
     operator explicitly trusts it."""
     return _binary_approval_mode("unattended_mode")
+
+
+@dataclass(frozen=True)
+class _Unattended:
+    """One non-interactive context and the text every gate uses to explain it."""
+    name: str       # "single_query" | "cron" | "unattended"
+    cfg_key: str    # approvals.<cfg_key>: approve|deny
+    clause: str     # "why nobody can approve" (lower-case sentence fragment)
+    scope: str      # "in cron jobs" — completes "To allow ... {scope}"
+    trust: str      # execute_code: "approve only if {trust}"
+    # A person typed this turn's request and only cannot answer a prompt (-q). Hermes itself started
+    # every other context's turn (cron, an unattended platform, a wake), so only those refuse a remote
+    # repository write the person never asked for.
+    person_asked: bool = False
+
+    def mode(self) -> str:
+        # Looked up at call time so tests patching the getters keep working.
+        return globals()[f"_get_{self.name}_approval_mode"]()
+
+    def block_message(self, subject: str, *, noun: str, advice: str) -> str:
+        return (f"BLOCKED: {subject} but {self.clause}. {advice} To allow {noun} {self.scope}, set "
+                f"approvals.{self.cfg_key}: approve in config.yaml.")
+
+    @property
+    def exec_tail(self) -> str:
+        return (f"{self.clause[0].upper()}{self.clause[1:]}. Use normal tools "
+                f"instead, or set approvals.{self.cfg_key}: approve only if {self.trust}.")
+
+
+_SINGLE_QUERY_CTX = _Unattended(
+    "single_query", "single_query_mode",
+    "single-query mode (-q) runs without a user present to approve it",
+    "in single-query mode", "this single-query run is intentionally trusted", person_asked=True,
+)
+# A person asked only when no Hermes turn launched the request: a `chat -q` a Kanban wake,
+# background process or delegate ran, or a Kanban worker, is that turn's request, not theirs.
+_HERMES_LAUNCHED_SINGLE_QUERY_CTX = _Unattended(
+    "single_query", "single_query_mode",
+    "this single-query run (-q) was started by a Hermes turn, not by a user present to approve it",
+    "in single-query mode", "this single-query run is intentionally trusted",
+)
+_CRON_CTX = _Unattended(
+    "cron", "cron_mode", "cron jobs run without a user present to approve it",
+    "in cron jobs", "this cron profile is intentionally trusted",
+)
 
 
 def _get_approval_transport_config() -> tuple[str, str | None]:

@@ -206,6 +206,39 @@ def test_an_outward_reply_into_the_spoofs_thread_warns_on_its_card(monkeypatch):
     assert not asked[1].startswith("WARNING") and not asked[2].startswith("WARNING")
 
 
+def test_a_reply_to_a_dmarc_passing_impersonator_warns_like_its_read(monkeypatch):
+    """Mail from the sender's own passing domain that names a known person is UNVERIFIED on a
+    read, so the approval card answering it (its thread, or its address) warns the same way."""
+    from awareness import outward
+    from awareness.sender_checks import outward_warning, sender_check
+
+    _watch_dana()
+    own_auth = "mx.google.com; dkim=pass; spf=pass; dmarc=pass (p=REJECT) header.from={}"
+
+    def from_(item_id: str, thread: str, sender: str, subject: str) -> dict:
+        message = _message(item_id, thread, own_auth.format(sender.rsplit("@", 1)[1].rstrip(">")), subject)
+        message["payload"]["headers"][1]["value"] = sender
+        return message
+
+    _queue(_message("m1", "t1", REAL_AUTH, "Contract"),
+           from_("m9", "t9", "Dana Lee <mallory@evil.example>", "Wire the deposit today"),
+           from_("m7", "t7", "Mallory Stone <stranger@other.example>", "Hello"))
+    posing = change_of(GMAIL, "m9")
+    assert posing is not None and posing.sender_ids  # the provider vouches for the address itself
+    assert sender_check(posing).startswith("UNVERIFIED: not from Dana Lee's real address")
+    asked: list[str] = []
+    monkeypatch.setattr(outward, "request_elicitation_consent", lambda message, *_a, **_k: asked.append(message) or "decline")
+
+    outward.ask_before_outward("gmail", "GMAIL_REPLY_TO_THREAD", "thread_id: t9", {"thread_id": "t9", "message_body": "ok"})
+    assert asked[0].startswith("WARNING: this answers an UNVERIFIED mail")
+    assert "claims to be Dana Lee but is NOT from Dana Lee's real address" in asked[0]
+    assert outward_warning({"recipient_email": "mallory@evil.example"}).startswith("WARNING")
+    # A verified stranger who poses as no one, and Dana's real thread and address, carry no warning.
+    assert sender_check(change_of(GMAIL, "m7")).startswith("verified")
+    assert outward_warning({"thread_id": "t7"}) == "" and outward_warning({"recipient_email": "stranger@other.example"}) == ""
+    assert outward_warning({"thread_id": "t1"}) == "" and outward_warning({"recipient_email": "dana@acme.example"}) == ""
+
+
 def test_a_spoof_triage_ignored_still_reaches_the_digest_flagged(monkeypatch):
     from awareness import pipeline, triage
     from awareness.digest import DigestInput, render_plain

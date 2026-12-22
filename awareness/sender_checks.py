@@ -205,20 +205,25 @@ def outward_warning(arguments: Mapping[str, Any]) -> str:
     wanted = _target_values(arguments)
     if not wanted:
         return ""
+    from awareness.people import people
+
+    known = list(people())
     verified_addresses: set[str] = set()
-    suspects: list[tuple[QueuedChange, str]] = []
+    suspects: list[tuple[QueuedChange, str, str]] = []
     for change in recent_changes():
         if "dmarc_pass" not in change.summary or "from" not in change.summary:
             continue
         address = parseaddr(str(change.summary["from"]))[1].strip().lower()
-        if change.sender_ids:
+        # The judgment ``sender_check`` shows on a read: a vouched-for address that names a known
+        # person it is not (``Dana Lee <mallory@evil.example>``) is as unverified as a failed check.
+        shown = show_sender(change, known)
+        if shown.verified and not shown.pretends_to_be:
             verified_addresses.add(address)
         else:
-            suspects.append((change, address))
-    for change, address in suspects:
+            suspects.append((change, address, shown.pretends_to_be))
+    for change, address, claimed in suspects:
         ids = {change.item_id.lower(), str(change.summary.get("thread") or "").lower()} - {""}
         if ids & wanted or (address in wanted and address not in verified_addresses):
-            claimed = show_sender(change).pretends_to_be
             who = f"claims to be {claimed} but is NOT from {claimed}'s real address" if claimed else \
                 "could not be confirmed as its sender"
             subject = change.summary.get("subject") or "(no subject)"

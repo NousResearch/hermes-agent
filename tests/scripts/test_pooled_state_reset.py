@@ -10,6 +10,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from tests._fixtures import pooled_state_reset as reset
 from tests._fixtures.pooled_state_reset import (
     install_importorskip_stub_guard,
     loaded_module,
@@ -510,3 +511,32 @@ def test_cross_file_teardown_keeps_the_lock_a_live_cron_ticker_still_writes_unde
         ticker.join(10)
         process_ownership.close()
     assert process_ownership.homes == ()
+
+
+@pytest.mark.parametrize("importing", [False, True], ids=["bare-stub", "still-importing"])
+def test_cross_file_teardown_keeps_a_real_module_over_a_leftover_stand_in(monkeypatch, importing):
+    import importlib.machinery
+
+    import hermes_cli.config
+
+    real, name = hermes_cli.config, "hermes_cli.config"
+    stand_in = types.ModuleType(name)
+    if importing:
+        stand_in.__spec__ = importlib.machinery.ModuleSpec(name, None)
+        stand_in.__spec__._initializing = True
+    with monkeypatch.context() as patched:
+        patched.setitem(sys.modules, name, stand_in)
+        reset._restore_module_bindings()
+        bound = hermes_cli.config
+    hermes_cli.config = real
+    assert bound is real
+
+
+def test_cross_file_teardown_rebinds_a_from_import_of_a_dicts_get(monkeypatch):
+    """The setup-wizard tests patch ``get_env_value`` with a dict's ``get``."""
+    import hermes_cli.config
+    import hermes_cli.gateway
+
+    monkeypatch.setattr(hermes_cli.gateway, "get_env_value", {"H3": "stale"}.get)
+    _cross_file()
+    assert hermes_cli.gateway.get_env_value is hermes_cli.config.get_env_value

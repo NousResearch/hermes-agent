@@ -257,7 +257,7 @@ export function CanonicalGroupHistory({ avatarFor, binding, events, members = []
   const [limit, setLimit] = useState(60)
 
   return <>
-    {events.length > limit && <button type="button" className="py-2 text-sm underline" onClick={() => setLimit(count => count + 60)}>
+    {events.length > limit && <button className="py-2 text-sm underline" onClick={() => setLimit(count => count + 60)} type="button">
       {t.assistant.thread.showEarlier}
     </button>}
     {events.slice(-limit).map(event => <Fragment key={event.seq}>

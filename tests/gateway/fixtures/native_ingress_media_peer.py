@@ -218,6 +218,18 @@ async def probe(mode, peer):
     anchor_retry = await authority.admit_native(anchor_event)
     assert anchor_retry.admission_id == anchor_row['admission_id'] and anchor_retry.status == 'terminal'
 
+    explicit_anchor = replace(anchor_event, message_id='legacy-anchor-true', reply_to_context_explicit=True)
+    explicit_legacy = snapshot_native(runner, explicit_anchor)
+    explicit_legacy['native_text_v1'].pop('provenance', None)
+    explicit_legacy['native_text_v1']['event'].pop('reply_to_context_explicit', None)
+    explicit_ref = authority.register(source)
+    explicit_row = admission_row(authority.persistence.admissions.admit(
+        epoch=authority.epoch, principal_id=principal, session_id=explicit_ref.session_id,
+        request_id=explicit_anchor.message_id, payload=explicit_legacy)[0])
+    authority.persistence.admissions.cancel(epoch=authority.epoch, admission_id=explicit_row['admission_id'])
+    explicit_retry = await authority.admit_native(explicit_anchor)
+    assert explicit_retry.admission_id == explicit_row['admission_id'] and explicit_retry.status == 'terminal'
+
     # Closed owner context: lists are copied, public source codec never carries trust.
     event = MessageEvent(text='context', source=source, auto_skill=['first', 'second'],
                          channel_prompt='channel policy', channel_context='backfilled history')

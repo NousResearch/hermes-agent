@@ -411,17 +411,22 @@ class RedactionService(Protocol):
     def redact_value(self, value: object) -> Json:
         """Copy a JSON value with secrets masked in its strings, keys and credential-named fields.
 
+        Keys that become equal once masked are numbered, as in `*** (2)`, so no entry is lost.
+
         Tuples become lists. A structure Hermes cannot verify comes back as a placeholder. Raises
         `TypeError` or `ValueError` for a value that is not JSON or is too large.
         """
         ...
 
-    def proxy_error(self, exc: BaseException | str, *urls: str) -> str:
+    def proxy_error(self, exc: BaseException | str, *urls: str, proxy: str | None = None) -> str:
         """Text for a failed request that repeats no proxy credential.
 
-        Pass the request's target URLs, and the proxy URL when your plugin chose it. If a proxy that
-        could have carried the request holds credentials, the answer names only the error type and
-        the proxy host. Otherwise it is the error text after `redact`.
+        Pass the request's target URLs, and name a proxy your plugin chose with `proxy`. If a proxy
+        that could have carried the request holds credentials, a path or a query, the answer names
+        only the error type and the proxy host. Otherwise it is the error text after `redact`.
+
+        A proxy URL with a login is also recognized among `urls`, but one without an `@` is not. A
+        target with both an explicit port and an `@` in its path may be taken for such a proxy.
         """
         ...
 

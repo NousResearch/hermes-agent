@@ -1,10 +1,10 @@
 """The https loopback listener of a PKCE sign-in, over a real TLS connection."""
 
 import logging
-import os
 import socket
 import ssl
 import stat
+import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import parse_qs, urlsplit
 
@@ -12,6 +12,7 @@ import pytest
 
 from agent.memory_provider import spawn_context_thread
 from agent.ssl_verify import _stdlib_ssl_context_class
+from hermes_cli.auth_device_flow import LoopbackHTTPServer
 from hermes_cli.auth_loopback_tls import serve_loopback_tls
 from hermes_cli.auth_oauth_pkce_plugin import OAuthPKCEConfig, PKCELoopbackSession
 
@@ -52,7 +53,7 @@ def test_a_browsers_certificate_warning_leaves_no_traceback(capfd, caplog):
     assert record.levelno == logging.DEBUG and record.exc_info is None
 
 
-@pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
+@pytest.mark.platforms("posix")
 def test_the_key_file_is_private_and_gone_afterwards(monkeypatch):
     seen = []
     load = ssl.SSLContext.load_cert_chain
@@ -93,3 +94,64 @@ def test_https_redirect_completes_beside_an_idle_connection():
         waiter.join(20)
     assert answer.startswith(b"HTTP/1") and b" 200 " in answer.split(b"\r\n", 1)[0]
     assert result[0]["access_token"] == "at" and grants[0]["redirect_uri"] == session.redirect_uri
+
+
+def _insecure_client() -> ssl.SSLContext:
+    context = _stdlib_ssl_context_class()(ssl.PROTOCOL_TLS_CLIENT)
+    context.check_hostname, context.verify_mode = False, ssl.CERT_NONE  # the user continues past the warning
+    return context
+
+
+def test_closing_the_listener_keeps_a_response_in_flight_encrypted():
+    head, tail = b"<p>sign-in ", b"cancelled</p>"
+    mid_write, resume = threading.Event(), threading.Event()
+
+    class _SlowPage(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(head)
+            mid_write.set()
+            resume.wait(10)
+            self.wfile.write(tail)
+
+        def log_message(self, *_args):
+            pass
+
+    server = LoopbackHTTPServer(("127.0.0.1", 0), _SlowPage)
+    serve_loopback_tls(server)
+    serving = spawn_context_thread(server.handle_request, name="serve")
+    serving.start()
+    try:
+        with socket.create_connection(server.server_address, timeout=10) as raw:
+            with _insecure_client().wrap_socket(raw, server_hostname="localhost") as tls:
+                tls.sendall(b"GET /cb?error=access_denied HTTP/1.1\r\nHost: localhost\r\n\r\n")
+                assert mid_write.wait(10), "handler never started writing"
+                server.server_close()
+                resume.set()
+                answer = b""
+                while chunk := tls.recv(65536):  # plain text here is an SSLError
+                    answer += chunk
+        assert answer.endswith(b"\r\n\r\n" + head + tail)
+    finally:
+        resume.set()
+        serving.join(5)
+
+
+@pytest.mark.parametrize("handshake", [False, True])
+def test_closing_the_listener_ends_an_idle_tls_connection(capfd, handshake):
+    server = LoopbackHTTPServer(("127.0.0.1", 0), BaseHTTPRequestHandler)
+    serve_loopback_tls(server)
+    serving = spawn_context_thread(server.handle_request, name="serve")
+    serving.start()
+    with socket.create_connection(server.server_address, timeout=10) as raw:
+        client = _insecure_client().wrap_socket(raw, server_hostname="localhost") if handshake else raw
+        with client:
+            serving.join(5)
+            server.server_close()
+            try:  # a timeout here is a spare connection that outlived the closed listener
+                while client.recv(65536):
+                    pass
+            except (ssl.SSLError, ConnectionError) as ended:
+                assert not isinstance(ended, TimeoutError)
+    assert "Traceback" not in capfd.readouterr().err

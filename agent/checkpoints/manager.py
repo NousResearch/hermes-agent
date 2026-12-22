@@ -850,6 +850,17 @@ def _touch_project(store: Path, working_dir: str) -> None:
         logger.debug("Could not update project metadata %s: %s", meta_path, exc)
 
 
+def _touch_or_forget_project(store: Path, working_dir: str) -> None:
+    """Bookkeeping for a refused directory: with snapshots it is still in use, so retention must
+    keep them; without any, the registration came from a build that wrote it before the size check."""
+    dir_hash = _project_hash(working_dir)
+    ok, has_snapshot, _ = _run_git(["for-each-ref", _ref_name(dir_hash)], store, working_dir)
+    if ok and not has_snapshot:
+        _unlink_quiet(_project_meta_path(store, dir_hash))
+    else:
+        _touch_project(store, working_dir)
+
+
 def _list_projects(store: Path) -> list[dict]:
     """Return all registered projects under the store."""
     projects_dir = store / _PROJECTS_DIRNAME
@@ -1629,11 +1640,7 @@ class CheckpointManager:
         # projects: a registered root claims every write below it, so none would get a snapshot.
         if oversized:
             logger.debug("Checkpoint skipped: >%d files in %s", _MAX_FILES, working_dir)
-            ok, has_snapshot, _ = _run_git(["for-each-ref", ref], store, working_dir)
-            if ok and not has_snapshot:
-                _unlink_quiet(_project_meta_path(store, dir_hash))  # registered by an older build
-            else:
-                _touch_project(store, working_dir)  # still in use: retention must keep its snapshots
+            _touch_or_forget_project(store, working_dir)
             return False
         _touch_project(store, working_dir)
 

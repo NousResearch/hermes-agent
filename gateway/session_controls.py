@@ -928,12 +928,14 @@ class AuthorityConnection:
                 opening.release()
         from gateway.session_connections import pending_connection
         from gateway.session_queue_hold import queue_held
-        from gateway.session_server_requests import open_requests
+        from gateway.session_server_requests import may_settle, open_requests
         history, display = list(snapshot.history), {}
         if params.get('display_projection'):
             # A micro-compaction merge stays in ``messages`` (an undo target); its originals are what shows.
             display['display_messages'] = display_projection(
                 [row for row in history if not model_only(row)], self.authority.profile_id)
+        sid = snapshot.handle.ref.session_id
+        stream = self.authority.sessions[sid].event_stream
         return {'session_id': ref.session_id, 'stored_session_id': ref.session_id,
                 **await _resume_transcript(self.authority, ref, snapshot, history, omit), **display,
                 'running': snapshot.handle.execution_state == 'running',
@@ -942,12 +944,13 @@ class AuthorityConnection:
                 'subscription_id': snapshot.subscription_id, 'revision': snapshot.handle.revision,
                 'execution_generation': snapshot.handle.execution_generation,
                 'pending': (pending := [asdict(r) for r in snapshot.pending]),
-                'queue_held': queue_held(self.authority.sessions[snapshot.handle.ref.session_id], pending),
+                'queue_held': queue_held(self.authority.sessions[sid], pending),
                 'prompts': list(snapshot.prompts), 'info': info,
                 'pending_connection': pending_connection(self.authority, ref.session_id),
                 # Still-waiting server→client requests: the event ring cannot say "still open".
-                'open_requests': open_requests(self.authority.sessions[snapshot.handle.ref.session_id].event_stream,
-                                               snapshot.handle.ref.session_id)}
+                'open_requests': open_requests(
+                    stream, sid,
+                    recipient=self.transport if may_settle(self.authority, self.actor, sid, stream) else None)}
 
     def _spawn_notice(self, ref):
         """Low-disk auto-prune question for this viewer, off the resume reply's path."""
@@ -998,7 +1001,7 @@ class AuthorityConnection:
         epoch = params.get('replay_epoch')
         if type(sequence) is not int or sequence < 0 or (epoch is not None and not isinstance(epoch, str)):
             raise AuthorityRefusal('invalid_params')
-        from gateway.session_server_requests import open_requests
+        from gateway.session_server_requests import may_settle, open_requests
         stream = self.authority.sessions[ref.session_id].event_stream
         replay = stream.since(epoch, sequence)
         # A read by a viewer holding the session (clarify recovery), or one this connection itself
@@ -1009,7 +1012,9 @@ class AuthorityConnection:
         if not replay['snapshot_required']:
             self.replay_cursors[ref.session_id] = (
                 replay['replay_epoch'], max((frame['seq'] for frame in replay['events']), default=sequence))
-        return {**replay, 'open_requests': open_requests(stream, ref.session_id)}
+        return {**replay, 'open_requests': open_requests(
+            stream, ref.session_id,
+            recipient=self.transport if may_settle(self.authority, self.actor, ref.session_id, stream) else None)}
 
     async def submit(self, ref, params):
         if self._voice_stop_replay(ref, params) or await self._typed_voice_stop(ref, params):

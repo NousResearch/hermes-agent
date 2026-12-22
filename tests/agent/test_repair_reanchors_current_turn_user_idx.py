@@ -145,6 +145,7 @@ def test_generated_turns_select_the_current_row_by_identity_only(data: st.DataOb
     import copy
     import json
 
+    import hermes_logging
     from agent.conversation_compression import _fold_todo_snapshot
     from agent.message_metadata import append_message
     from agent.prompt_builder import steer_user_row
@@ -294,6 +295,8 @@ def test_generated_turns_select_the_current_row_by_identity_only(data: st.DataOb
             agent.close()
             agent._session_db.close()
             close_stores_under(home)
+            # The log writer thread would re-create ``logs`` while the home is being removed.
+            hermes_logging._reset_queued_handlers()
 
 
 def test_run_conversation_keeps_history_when_the_turn_merges_after_a_notice(tmp_path, monkeypatch):

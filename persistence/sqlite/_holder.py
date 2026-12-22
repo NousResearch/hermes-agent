@@ -1658,9 +1658,11 @@ class StoreHolder:
         ``prefix`` — e.g. ``loop:<session_id>`` rows."""
         if not prefix:
             return []
-        last_ord = ord(prefix[-1])
-        if last_ord < 0x10FFFF:
-            upper = prefix[:-1] + chr(last_ord + 1)
+        next_ord = ord(prefix[-1]) + 1
+        if 0xD800 <= next_ord <= 0xDFFF:
+            next_ord = 0xE000
+        if next_ord <= 0x10FFFF:
+            upper = prefix[:-1] + chr(next_ord)
             rows = self._read_all(
                 "SELECT key, value FROM state_meta WHERE key >= ? AND key < ?",
                 (prefix, upper),

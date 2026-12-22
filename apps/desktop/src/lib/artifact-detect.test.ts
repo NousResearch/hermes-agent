@@ -72,6 +72,25 @@ describe('detectArtifact', () => {
     expect(detection?.title).toBe('server.py')
   })
 
+  it('keeps non-ASCII filename comments, so different files stay different artifacts', () => {
+    const body = longCode(60)
+      .replace(/export function/g, 'def')
+      .replace(/\{|\}/g, '')
+    const first = detectArtifact('python', `# données.py\n${body}`)
+    const second = detectArtifact('python', `# résumé.py\n${body}`)
+
+    expect(first?.title).toBe('données.py')
+    expect(second?.title).toBe('résumé.py')
+    expect(artifactSlug(first!)).not.toBe(artifactSlug(second!))
+  })
+
+  it('derives whole non-ASCII declaration names', () => {
+    const body = longCode(60)
+
+    expect(detectArtifact('python', `def données():\n${body}`)?.title).toBe('données')
+    expect(detectArtifact('python', `def donnée_brute():\n${body}`)?.title).toBe('donnée_brute')
+  })
+
   it('never promotes prose-ish or terminal fences', () => {
     expect(detectArtifact('text', longCode(80))).toBeNull()
     expect(detectArtifact('diff', longCode(80))).toBeNull()

@@ -84,11 +84,14 @@ function titleFromTag(content: string, tag: 'h1' | 'title'): string {
 }
 
 const CODE_DECLARATION_RE =
-  /(?:^|\n)\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:function|class|struct|interface|enum|trait|impl|def|fn)\s+([A-Za-z_$][\w$]*)/
+  /(?:^|\n)\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:function|class|struct|interface|enum|trait|impl|def|fn)\s+([\p{L}_$][\p{L}\p{N}\p{M}_$]*)/u
 
 // `// app.py`, `# server.ts`, `<!-- index.html -->`, `/* main.rs */` on the
 // first meaningful line — the de-facto LLM convention for naming a file.
-const FILENAME_COMMENT_RE = /^\s*(?:\/\/|#|--|<!--|\/\*)\s*([\w./-]+\.[a-z0-9]{1,8})\b/i
+// Names may use any script (`données.py`, `résumé.py`): an ASCII-only match
+// drops the title, and every such block of a language then shares one slug.
+const FILENAME_COMMENT_RE =
+  /^\s*(?:\/\/|#|--|<!--|\/\*)\s*([\p{L}\p{N}\p{M}_./-]+\.[a-z0-9]{1,8})(?![\p{L}\p{N}\p{M}_])/iu
 
 function codeTitle(language: string, content: string): string {
   const head = content.slice(0, 2000)

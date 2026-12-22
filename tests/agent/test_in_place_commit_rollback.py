@@ -199,6 +199,7 @@ _REJECT_WRITE = {
 @pytest.mark.parametrize("in_place, fault, commits", [
     (True, None, True), (True, "handoff", False), (True, "prompt", False), (True, "after commit", True),
     (False, None, True), (False, "handoff", False), (False, "after commit", True),
+    (True, "annotation", True), (False, "annotation", True),
 ])
 def test_prompt_and_tools_follow_the_commit(monkeypatch, tmp_path, in_place, fault, commits):
     """The running prompt, its cached prefix and the tools must be the ones stored with the transcript: the
@@ -233,13 +234,20 @@ def test_prompt_and_tools_follow_the_commit(monkeypatch, tmp_path, in_place, fau
         messages = [{"role": "user" if i % 2 == 0 else "assistant", "content": f"m{i} " * 50} for i in range(8)]
         agent._flush_messages_to_session_db(messages)
 
+        failed = []
         if fault in _REJECT_WRITE:
             raw_holder(db)._conn.execute(
                 f"CREATE TEMP TRIGGER reject {_REJECT_WRITE[fault]} BEGIN SELECT RAISE(ABORT, 'store failed'); END")
         elif fault:
             def _fail(*_a, **_k):
+                failed.append(fault)
                 raise RuntimeError("bookkeeping failed")
-            target = (context_compressor, "stamp_db_persisted_markers") if in_place else (cc, "_carry_session_state_to_child")
+            if fault == "annotation":
+                from agent import conversation_compression_archive
+                from persistence.conversation import messages as message_store
+                target = (conversation_compression_archive if in_place else message_store, "stamp_live")
+            else:
+                target = (context_compressor, "stamp_db_persisted_markers") if in_place else (cc, "_carry_session_state_to_child")
             monkeypatch.setattr(*target, _fail)
         compressed, returned = cc.compress_context(agent, messages, approx_tokens=900_000, system_message="sys")
         if fault in _REJECT_WRITE:
@@ -258,3 +266,14 @@ def test_prompt_and_tools_follow_the_commit(monkeypatch, tmp_path, in_place, fau
             for name in fields:
                 assert getattr(agent, name, None) is before[name], name
             assert db.sessions.get(sid).tool_pin == pin
+        if fault == "annotation":
+            assert failed == [fault]
+            assert (agent.session_id == sid) is in_place
+            assert agent._last_compaction_in_place is in_place
+            assert [m["content"] for m in compressed] == stored
+            agent._flush_messages_to_session_db([*compressed, {"role": "user", "content": "next question"}])
+
+    if fault == "annotation":
+        with _session_db(str(tmp_path / "state")) as resumed:
+            assert resumed.sessions.get(agent.session_id).system_prompt == returned
+            assert [m["content"] for m in conversation(resumed, agent.session_id)] == [*stored, "next question"]

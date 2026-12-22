@@ -3158,19 +3158,19 @@ def _publish_rotated_compaction(
     from session_rules.recovery import without_projected_orphans
     durable = without_projected_orphans(compressed)
     if store is not None:
+        from agent.conversation_compression_archive import post_commit_annotations
         from persistence.conversation.lineage import CompressionChild
         from persistence.conversation.messages import NewMessage, ReplaceResult, stamp_live
         stamps = store.lineage.publish_compression_child(
             old_session_id, CompressionChild(session_id=new_session_id, **child),
             [NewMessage.from_live(m) for m in durable], **lease_terms)
-        stamp_live(durable, ReplaceResult(rows=stamps))
+        with post_commit_annotations():
+            stamp_live(durable, ReplaceResult(rows=stamps))
     else:
         agent._session_db.publish_compression_child(parent_session_id=old_session_id, child_session_id=new_session_id, messages=durable, **child, **lease_terms)
-    # `already_present` stamping is done by run_agent's _sync_persisted_markers;
-    # this branch covers inserted/merged only; direct callers must use that wrapper.
+    # The wrapper's _sync_persisted_markers handles `already_present`.
     if compressed_user_turn_outcome in {"inserted", "merged"}:
-        # Stamp the anchor source row itself, not the (drifted, possibly out-of-range)
-        # persist index; don't match the HANDOFF row — for `merged` it is a superset.
+        # Stamp the anchor source: the persist index can drift, and a merged handoff row is a superset.
         _compressed_anchor_source = next((m for m in reversed(messages) if _is_real_user_message(m)), None)
         if isinstance(_compressed_anchor_source, dict):
             _compressed_anchor_source[_DB_PERSISTED_MARKER] = True

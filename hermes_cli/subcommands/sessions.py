@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Callable
 
 from hermes_cli.subcommands._shared import add_json_flag, add_yes_flag
+from hermes_cli.subcommands.sessions_list import _ALL_HELP, add_sessions_list_parser
 
 
 def _flag(parser, *names, help, **kw):
@@ -43,9 +44,6 @@ def _add_refresh_prompts(sessions_subparsers) -> None:
     _flag(refresh, "--json", help="Machine-readable output")
 
 
-_ALL_HELP = "Show every source (cron, webhook, push, kanban, tool, one-shot) and sessions with no messages"
-
-
 def _add_browse(sessions_subparsers) -> None:
     browse = sessions_subparsers.add_parser(
         "browse", help="Interactive session picker — browse, search, and resume sessions")
@@ -62,13 +60,7 @@ def build_sessions_parser(subparsers, *, cmd_sessions: Callable) -> None:
             "conversation to resume (prints the list when not on a terminal)")
     sessions_subparsers = sessions_parser.add_subparsers(dest="sessions_action")
 
-    sessions_list = sessions_subparsers.add_parser("list", help="List recent sessions")
-    sessions_list.add_argument("--source", help="Filter by source (cli, telegram, discord, etc.)")
-    _flag(sessions_list, "--all", help=_ALL_HELP)
-    sessions_list.add_argument("--limit", type=int, default=20, help="Max sessions to show")
-    sessions_list.add_argument("--workspace", metavar="NEEDLE",
-        help="Only sessions in one workspace: a git repo root or project dir "
-        "(matched by path substring or basename).")
+    add_sessions_list_parser(sessions_subparsers)
 
     _filter_args = (
         ("--newer-than", dict(metavar="AGE", help="Only match sessions active within the last AGE "

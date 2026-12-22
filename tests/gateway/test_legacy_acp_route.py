@@ -1,6 +1,6 @@
 """A thread main's in-process ACP server wrote resumes on the route it saved (``model_config``).
 
-Main's ``SessionManager._persist`` stored the session's provider, base_url and api_mode in
+ACP's in-process server (removed since) stored the session's provider, base_url and api_mode in
 ``model_config`` (and, on older rows, the workspace too) and ``_restore`` rebuilt the agent from them.
 Adoption under the gateway must keep that route rather than the profile's current endpoint.
 """

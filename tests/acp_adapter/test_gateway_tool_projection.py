@@ -5,7 +5,7 @@ import pytest
 from acp.schema import ToolCallProgress, ToolCallStart
 
 from acp_adapter.gateway_server import GatewayACPAgent
-from acp_adapter.server import _history_replay_updates
+from acp_adapter.history import _history_replay_updates
 
 
 def agent():

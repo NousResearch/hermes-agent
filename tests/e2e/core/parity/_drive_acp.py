@@ -29,7 +29,7 @@ from tests.e2e.core.parity._helpers import (
 )
 from tests.fakes.fake_llm_provider import FakeLLMServer
 
-ACP_TOOLSET = "hermes-acp"  # acp_adapter/session.py::_expand_acp_enabled_toolsets default
+ACP_TOOLSET = "hermes-acp"  # the ``acp`` platform's default toolset
 EOF_EXIT_TIMEOUT = 30.0
 
 

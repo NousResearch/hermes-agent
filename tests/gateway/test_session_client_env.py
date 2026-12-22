@@ -458,6 +458,13 @@ async def test_idle_headers_require_local_skill_policy(monkeypatch):
     calls = []
     with monkeypatch.context() as patch:
         patch.setattr(asyncio.get_running_loop(), 'run_in_executor', lambda *args: calls.append(args[-1]))
+        # A managed turn on another authority is absent from the legacy agent map.
+        closed = asyncio.Event()
+        other = SimpleNamespace(_managed_workers={'other': SimpleNamespace(closed=closed)})
+        runner.session_authorities = [owner, other]
+        session_controls._warm_if_idle(owner, 's')
+        assert not calls
+        closed.set()
         session_controls._warm_if_idle(owner, 's')
         for target, key, value in ((runner.config, 'multiplex_profiles', True), (policy, 'safe_mode', True),
                                    (policy, 'ignore_user_config', True), (policy, 'toolsets', ())):

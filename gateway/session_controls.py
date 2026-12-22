@@ -239,9 +239,10 @@ def _warm_if_idle(authority, session_id):
     live = authority.sessions.get(session_id)
     if live is None or not live.subscribers or live.task is not None or _stopping(runner):
         return
-    if getattr(runner, '_running_agents', None):
-        return
     try:
+        from gateway.session_runtime_workers import uncounted_runtime_work
+        if getattr(runner, '_running_agents', None) or uncounted_runtime_work(runner):
+            return
         from gateway.session_policy import policy_for_source
         policy = policy_for_source(runner, live.source)
         skills = (policy is not None and not policy.ignore_user_config and not policy.safe_mode

@@ -85,8 +85,8 @@ def summarize_manual_compression(
     ``outcome`` is the agent's ``_last_compression_outcome``; without one the message lists decide."""
     if not isinstance(outcome, CompressionOutcome):  # none recorded, or a MagicMock agent's attribute
         outcome = None
-    if outcome is not None and outcome.status != "committed":
-        after_messages, after_tokens = before_messages, before_tokens
+    if outcome is not None and outcome.status != "committed":  # the history the session now holds is preserved
+        before_messages, before_tokens = after_messages, after_tokens
     commit_failed = outcome is not None and outcome.status == "commit_failed"
     before_count = len(before_messages)
     after_count = len(after_messages)
@@ -100,7 +100,9 @@ def summarize_manual_compression(
     fallback_used = flag("_last_summary_fallback_used")
     dropped_count = getattr(compression_state, "_last_summary_dropped_count", None)
     failure_reason = getattr(compression_state, "_last_summary_error", None)
-    if commit_failed:  # nothing the summary did was kept, and the store's error is in the log
+    if outcome is not None and outcome.status == "unchanged":  # a discarded candidate's fallback was never used
+        fallback_used, dropped_count = False, None
+    elif commit_failed:  # nothing the summary did was kept, and the store's error is in the log
         fallback_used, failure_reason = False, None
     elif outcome is not None and outcome.status == "committed":
         fallback_used, dropped_count = outcome.fallback_used, outcome.dropped_count

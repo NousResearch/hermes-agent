@@ -3766,11 +3766,8 @@ def _begin_compression_attempt(
     agent._last_compression_attempt_in_place = None
     agent._last_compression_outcome = None
     agent._compression_skipped_due_to_lock = None
-    # Clear the lock-skip signal at the VERY TOP, before the codex route and the breaker gates below can
-    # early-return (per-attempt state rule, #58630/#69853). A stale ``True``/holder value from a prior
-    # lock-skip must never make a later breaker/codex no-op look like lock contention to the automatic-path
-    # consumers (compression_deferred, #49874) — the second clear before lock acquisition below stays for
-    # the same reason it was added in #69870 and is simply idempotent now.
+    # Clear before early returns so breaker and Codex skips never inherit a lock holder (#58630, #69853).
+    # The second reset before acquisition is intentionally idempotent (#49874).
     # Transient-block signal (#97488): cleared with the same per-attempt rule; set by the breaker gates
     # below when a TRANSIENT guard (cooldown / structural backoff) no-ops this pass.
     agent._compression_blocked_transient = None
@@ -3979,13 +3976,8 @@ def compress_context(
         _emit_blocked_attempt_telemetry(agent, attempt.started_at, approx_tokens, attempt.seed, block_reason)
         return messages, _existing_system_prompt(agent, system_message)
 
-    # Interrupts/redirects must not tear a summary in half. Use the explicit stop
-    # Event (message fields race) + fence timeout so pool slots free promptly.
-    # Explicit stop surfaces set a separate Event atomically; never infer cause from the racy message
-    # fields. A host timeout also cancels the attempt's commit fence. Feed BOTH into the protected
-    # auxiliary-call seam so the compression owner unwinds promptly while an isolated provider stream
-    # finishes or closes in its daemon worker. Otherwise four timed-out streams retain all four shared
-    # compression-pool slots until the auxiliary stream's longer absolute ceiling expires. See #23975.
+    # Stop and timeout must cancel the commit fence and free the pool slot even if the provider
+    # stream outlives this call (#23975). Use the explicit event, not racy message fields.
     _hard_cancel_event = getattr(agent, "_hard_interrupt_requested", None)
     # From here the returned list may be an adopted longer one: every exit but the commit's left the chat as it was.
     agent._last_compression_outcome = CompressionOutcome("unchanged")

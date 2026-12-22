@@ -8,6 +8,7 @@ import { createClientSessionState } from '@/lib/chat-runtime'
 import { migrateInFlightTurnJournal, persistInFlightTurnState } from '@/lib/inflight-turn-journal'
 import { setMutableRef } from '@/lib/mutable-ref'
 import { adoptPendingRuntimeTabs, rekeyPreviewTabsSession } from '@/store/preview'
+import { markTranscriptReleased } from '@/store/released-transcripts'
 import {
   $activeSessionId,
   $currentFastMode,
@@ -230,6 +231,7 @@ export function useSessionStateCache({
         }
 
         releaseSessionTranscript(runtimeId, state)
+        markTranscriptReleased(runtimeId)
       }
     })
   }

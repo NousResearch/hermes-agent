@@ -52,6 +52,7 @@ import { useMachineState } from '@/store/machine-status'
 import { $activeGatewayProfile, $gatewaySwapTarget, $profiles } from '@/store/profile'
 import { $projectTree } from '@/store/projects'
 import { sessionAwaitingInput } from '@/store/prompts'
+import { $releasedTranscripts, clearTranscriptReleased } from '@/store/released-transcripts'
 import {
   $activeSessionId,
   $connection,
@@ -706,18 +707,16 @@ export function SessionTilePane({ storedSessionId }: { storedSessionId: string }
   const paneVisible = usePaneVisible()
 
   // The binding outlives a dropped transcript (close prompts, approval cards and
-  // preview requests all find the chat by it), so reload while the tab is shown.
-  const $transcriptReleased = useMemo(
-    () =>
-      computed($sessionStates, states => {
-        const state = runtimeId ? states[runtimeId] : undefined
-
-        return Boolean(state?.transcriptReleased && !state.busy && state.messages.length === 0)
-      }),
+  // preview requests all find the chat by it), so reload while the tab is shown
+  // and no turn is writing into it.
+  const $boundBusy = useMemo(
+    () => computed($sessionStates, states => Boolean(runtimeId && states[runtimeId]?.busy)),
     [runtimeId]
   )
 
-  const transcriptReleased = useStore($transcriptReleased) && paneVisible
+  const boundBusy = useStore($boundBusy)
+  const releasedTranscripts = useStore($releasedTranscripts)
+  const transcriptReleased = Boolean(runtimeId && releasedTranscripts.has(runtimeId)) && paneVisible && !boundBusy
 
   useEffect(() => {
     const alreadyListed = storedSessionStillExists
@@ -790,7 +789,14 @@ export function SessionTilePane({ storedSessionId }: { storedSessionId: string }
     const generation = ++resumeGenerationRef.current
     const isCurrentAttempt = () => generation === resumeGenerationRef.current
 
-    const options = { ...(fresh ? { fresh: true } : {}), ...(hasMessages ? { requireTranscript: true } : {}) }
+    // A reload after eviction must merge the full history over whatever later events rebuilt.
+    const releasedRuntimeId = transcriptReleased ? runtimeId : null
+
+    const options = {
+      ...(fresh ? { fresh: true } : {}),
+      ...(hasMessages || releasedRuntimeId ? { requireTranscript: true } : {}),
+      ...(releasedRuntimeId ? { refreshTranscript: true } : {})
+    }
     const resume = Object.keys(options).length
       ? delegate.resumeTile(storedSessionId, options)
       : delegate.resumeTile(storedSessionId)
@@ -798,6 +804,10 @@ export function SessionTilePane({ storedSessionId }: { storedSessionId: string }
     resume
       .then(id => {
         if (isCurrentAttempt()) {
+          if (releasedRuntimeId) {
+            clearTranscriptReleased(releasedRuntimeId, id)
+          }
+
           patchSessionTile(storedSessionId, { error: undefined, runtimeId: id })
         }
       })
@@ -826,7 +836,7 @@ export function SessionTilePane({ storedSessionId }: { storedSessionId: string }
         const error = sessionTileResumeFailure(
           message,
           Boolean(durableSession),
-          Boolean(current && !current.runtimeId),
+          Boolean(current && (!current.runtimeId || current.runtimeId === releasedRuntimeId)),
           identityChanged
         )
 

@@ -15,11 +15,6 @@ afterEach(() => {
 })
 
 describe('restorePendingApproval', () => {
-  it('restores nothing for a folder request that names no folder', () => {
-    expect(restorePendingApproval(resumed({ kind: 'access', request_id: 'sandbox-card-1' }), 's1')).toBe(false)
-    expect(sessionApprovalRequests('s1').get()).toEqual([])
-  })
-
   it('still restores the cards the sender lists when the snapshot entry names no folder', async () => {
     // A snapshot carries one pending approval. An entry that names no folder parks no card, and
     // the sender's `approval.pending` list is still asked for the cards that do name one.

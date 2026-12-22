@@ -111,6 +111,10 @@ class StoreAdmin(Protocol):
         """The integrity check's answer, ``"ok"`` for a sound file."""
         ...
 
+    def integrity_findings(self, *, deadline_s: Optional[float] = None, limit: int = 100, quick: bool = True) -> tuple[str, ...]:
+        """Every problem the integrity check reports, up to ``limit``: ``("ok",)`` for a sound file, else one entry per problem, or the single answer ``integrity_check`` gives when the check could not run or finish. ``quick=False`` also compares every index with its table."""
+        ...
+
     def journal_mode(self) -> Optional[str]:
         """The store's journal mode on disk."""
         ...
@@ -141,6 +145,14 @@ class StoreAdmin(Protocol):
 
     def optimize_fts_storage(self, *, progress_cb: Optional[Callable[[dict[str, Any]], None]] = None, vacuum: bool = True) -> dict[str, Any]:
         """Rebuild the search index storage; ``progress_cb`` is called between its transactions, never inside one."""
+        ...
+
+    def fts_rebuild_interrupted(self) -> bool:
+        """Whether a rebuild started by ``rebuild_fts_indexes`` has not finished."""
+        ...
+
+    def rebuild_fts_indexes(self, *, restart: bool = True, expected_identity: Optional[tuple[int, int]] = None, progress_cb: Optional[Callable[[dict[str, Any]], None]] = None) -> dict[str, Any]:
+        """Rebuild every search index from the stored messages in short transactions while the store stays in use (an older layout moves to the current one on the way); ``restart=False`` resumes an interrupted rebuild from its saved progress. ``StoreReplaced`` when the file is not ``expected_identity`` (device, inode); ``StoreContention`` when another process holds the rebuild authority or the store's own index recovery is pending. Returns ``optimize_fts_storage``'s answer."""
         ...
 
     def fts_layout_drift(self) -> list[str]:

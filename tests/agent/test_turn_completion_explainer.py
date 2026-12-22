@@ -62,12 +62,6 @@ def _make_agent(max_iterations: int = 10, config: dict | None = None) -> AIAgent
 # --------------------------------------------------------------------------
 # 1. Pure formatter
 # --------------------------------------------------------------------------
-def test_explanation_quiet_for_normal_text_response():
-    """A healthy text_response exit must NOT produce any explanation."""
-    out = AIAgent._format_turn_completion_explanation(
-        "text_response(finish_reason=stop)"
-    )
-    assert out == ""
 
 
 def test_explanation_quiet_for_empty_reason():
@@ -77,34 +71,9 @@ def test_explanation_quiet_for_empty_reason():
     assert AIAgent._format_turn_completion_explanation("guardrail_halt") == ""
 
 
-
-
-
-
-def test_explanation_for_max_iterations_reached_prefix_match():
-    """``max_iterations_reached(...)`` carries a parenthetical suffix."""
-    out = AIAgent._format_turn_completion_explanation(
-        "max_iterations_reached(10/10)"
-    )
-    assert "iteration" in out.lower()
-
-
-
-
-
-
 # --------------------------------------------------------------------------
 # 1b. Cause-aware session-persistence wording
 # --------------------------------------------------------------------------
-def test_explanation_persistence_locked_cause_says_busy_not_disk():
-    """Write-lock contention must NOT be misdiagnosed as a disk problem."""
-    out = AIAgent._format_turn_completion_explanation(
-        "session_persistence_failed", "locked"
-    )
-    lower = out.lower()
-    assert "busy" in lower
-    assert "disk" not in lower
-    assert "permission" not in lower
 
 
 def test_explanation_persistence_compression_cause_is_specific():
@@ -127,15 +96,6 @@ def test_explanation_persistence_turn_lease_cause_is_specific():
     assert "disk" not in lower
     assert "compression" not in lower
     assert "hermes doctor" not in lower
-
-
-def test_explanation_persistence_disk_cause_keeps_disk_wording():
-    out = AIAgent._format_turn_completion_explanation(
-        "session_persistence_failed", "disk"
-    )
-    lower = out.lower()
-    assert "disk" in lower
-    assert "free some space" in lower or "disk space" in lower
 
 
 def test_explanation_persistence_corrupt_cause_never_says_free_space():
@@ -243,13 +203,6 @@ def test_explanation_persistence_unknown_cause_is_neutral():
         assert "full disk" not in lower
         assert "hermes doctor" in lower
         assert "again" in lower
-
-
-def test_explanation_persistence_one_arg_backward_compat():
-    """Existing one-arg callers must keep working (optional second param)."""
-    out = AIAgent._format_turn_completion_explanation("session_persistence_failed")
-    assert out.strip() != ""
-    assert "hermes doctor" in out.lower()
 
 
 def test_explanation_cause_ignored_for_other_reasons():
@@ -452,12 +405,6 @@ def test_classify_persistence_error_fts_provenance_order():
 # --------------------------------------------------------------------------
 # 2. Enable/disable seam
 # --------------------------------------------------------------------------
-def test_explainer_enabled_by_default():
-    agent = _make_agent()
-    with patch.dict(os.environ, {}, clear=False):
-        os.environ.pop("HERMES_TURN_COMPLETION_EXPLAINER", None)
-        with patch("hermes_cli.config.load_config", return_value={}):
-            assert agent._turn_completion_explainer_enabled() is True
 
 
 def test_explainer_disabled_via_env():

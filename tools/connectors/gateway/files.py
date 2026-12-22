@@ -229,6 +229,8 @@ def _failure(exc: Exception, default: str) -> dict:
 
 
 _TRANSIENT_STATUSES = frozenset({429, 502, 503, 504})
+RAN_OUTPUT_NOT_SAVED_HINT = (
+    "The call already ran in the app; only saving its output here failed. Do not repeat the call.")
 
 
 def _prepare_failure(exc: Exception, trace: CallTrace) -> dict:
@@ -298,5 +300,9 @@ def execute_with_files(client, planned: list[PlannedCall], task_id: str | None, 
                     saved["data"] = {**saved["data"], "skipped": list(call.skipped[:50])}
                 results[slot] = saved
             except _FAILURES as exc:
-                results[slot] = _failure(exc, "DOWNLOAD_FAILED")
+                # The app already ran the call; only bringing its output here failed. Any repair the failure
+                # names (a pull_to, a permitted path) would mean running the call again.
+                failed = _failure(exc, "DOWNLOAD_FAILED")
+                failed["error"]["hint"] = RAN_OUTPUT_NOT_SAVED_HINT
+                results[slot] = failed
     return results

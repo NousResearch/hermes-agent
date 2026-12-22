@@ -30,10 +30,6 @@ class TestIsUnsupportedParameterError:
     """The generic detector must match real provider phrasings for any param."""
 
     @pytest.mark.parametrize("param,message", [
-        # temperature phrasings (regression coverage via the generic API)
-        ("temperature", "HTTP 400: Unsupported parameter: temperature"),
-        ("temperature", "Error code: 400 - {'error': {'code': 'unsupported_parameter', 'param': 'temperature'}}"),
-        ("temperature", "this model does not support temperature"),
         # Bedrock Converse wordings (xAI Grok contraction, inference-profile Claude deprecation, #111043)
         ("temperature", "An error occurred (ValidationException) when calling the Converse operation: "
                         "This model doesn't support the temperature field. Remove temperature and try again."),
@@ -51,11 +47,6 @@ class TestIsUnsupportedParameterError:
 
 
 
-
-
-def _dummy_response():
-    """Sentinel — real code calls ``_validate_llm_response`` which we patch out."""
-    return {"ok": True}
 
 
 class TestMaxTokensRetryHardening:

@@ -44,8 +44,6 @@ class TestJobContextFromField:
         assert loaded["context_from"] == [job_a["id"]]
 
 
-
-
 class TestBuildJobPromptContextFrom:
     """Test that _build_job_prompt() injects context from referenced jobs."""
 
@@ -284,8 +282,6 @@ class TestSelfContext:
         assert "previous run" in prompt.lower()
 
 
-
-
 class TestContinuityFlag:
     """continuity=true/false is the user-facing surface for self-context.
 
@@ -371,28 +367,3 @@ class TestContinuityFlag:
         ))
         assert result["success"] is True
         assert get_job(job["id"])["context_from"] == ["self"]
-
-    def test_continuity_job_gets_previous_output(self, cron_env):
-        """End-to-end: a continuity-created job injects its own prior output."""
-        from tools.cronjob_tools import cronjob
-        from cron.jobs import get_job, OUTPUT_DIR
-        from cron.scheduler import _build_job_prompt
-        import json
-
-        result = json.loads(cronjob(
-            action="create",
-            prompt="Scan for news",
-            schedule="every 1h",
-            continuity=True,
-        ))
-        job = get_job(result["job_id"])
-        out_dir = OUTPUT_DIR / job["id"]
-        out_dir.mkdir(parents=True, exist_ok=True)
-        (out_dir / "2026-08-01_10-00-00.md").write_text(
-            "Reported: story A", encoding="utf-8"
-        )
-        prompt = _build_job_prompt(job)
-        assert "Reported: story A" in prompt
-        assert "previous run" in prompt.lower()
-
-

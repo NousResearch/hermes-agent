@@ -63,7 +63,7 @@ def collapse_continuation_trail(
     if parts is None and not (valid_idx and idx < len(messages)):
         return ""
     turn_start = idx + 1 if valid_idx else 0
-    fragment_parts: list[str] = []
+    fragment_parts: list[tuple[str, bool]] = []
     retained: list[Any] = []
     found_trail = False
     for message in messages[turn_start:]:
@@ -73,7 +73,7 @@ def collapse_continuation_trail(
             found_trail = True
             content = message.get("content")
             if message.get("_length_continuation_fragment") and isinstance(content, str) and content:
-                fragment_parts.append(content)
+                fragment_parts.append((content, message["_length_continuation_fragment"] == "loose"))
             continue
         retained.append(message)
     if parts is None and not found_trail:
@@ -321,10 +321,11 @@ def _continue_text(st: _Trunc, _retry: TurnRetryState, assistant_message: Any) -
         agent._ephemeral_reasoning_off = True
     if _interim_content:
         interim_msg = agent._build_assistant_message(assistant_message, st.finish_reason)
-        interim_msg["_length_continuation_fragment"] = True  # ceiling exit drops these
-        append_message(messages, interim_msg)
-        # The flag marks a loose seam for _join_truncated_parts: the next piece won't resume at the cut.
+        # A loose seam (_join_truncated_parts): the next piece won't resume at the cut. The row carries it
+        # too, for a turn that ends on an error and rebuilds the reply from the rows.
         loose_seam = st.is_stub or getattr(st.response, "_stop_read_as_length", False) is True
+        interim_msg["_length_continuation_fragment"] = "loose" if loose_seam else True  # ceiling exit drops these
+        append_message(messages, interim_msg)
         st.truncated_response_parts.append((_interim_content, loose_seam))
         if not st.is_stub and str(agent._strip_think_blocks(_interim_content)).strip():
             # This path skips the response intake: a real partial reply is the response boundary for

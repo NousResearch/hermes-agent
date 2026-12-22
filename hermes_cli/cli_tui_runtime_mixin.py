@@ -590,7 +590,7 @@ class CLITuiRuntimeMixin:
         # Without this line the terminal sits silent through the whole cleanup window.
         with suppress(Exception):
             print(f"{_DIM}{t('cli.tui.shutting_down')}{_RST}", flush=True)
-        from hermes_cli.cli_shutdown import _gateway_owns_session_end
+        from hermes_cli.cli_shutdown import _gateway_owns_session_end, _is_gateway_viewer
         if self.agent and self._agent_running and not (
                 self._detach_on_exit and _gateway_owns_session_end(self.agent)):
             # A gateway turn left by Ctrl+D is not interrupted: ``end_session`` below detaches this
@@ -659,6 +659,6 @@ class CLITuiRuntimeMixin:
             with suppress(Exception, KeyboardInterrupt):
                 ask_exit_choice(_cli_mod._active_worktree)
                 apply_exit_choice(_cli_mod._active_worktree, _cprint)
-        _run_cleanup()
+        _run_cleanup(notify_session_finalize=not _is_gateway_viewer(self))
         self._print_exit_summary()
         self._release_active_session()

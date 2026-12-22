@@ -3,7 +3,9 @@
 import json
 import logging
 import sys
+import threading
 from collections.abc import Callable, Mapping
+from functools import wraps
 from inspect import isawaitable, iscoroutinefunction
 from pathlib import Path
 from types import MappingProxyType
@@ -41,6 +43,20 @@ _PROVIDER_REGISTRARS: Mapping[tuple[str, str], str] = MappingProxyType({
     ("agent.browser_provider", "BrowserProvider"): "register_browser_provider",
     ("agent.terminal_env_provider", "TerminalEnvironmentProvider"): "register_sdk_terminal",
 })
+
+
+def _once(callback: Callable[[], None]) -> Callable[[], None]:
+    """*callback*, run by whichever comes first: the unload that holds it, or its abandoned load."""
+    if not callable(callback):
+        raise TypeError("A cleanup callback must be callable")
+    claim = threading.Lock()  # taken by the first run and never released
+
+    @wraps(callback)
+    def release() -> None:
+        if claim.acquire(blocking=False):
+            return callback()
+
+    return release
 
 
 class Activation:
@@ -415,8 +431,8 @@ class Activation:
         return getattr(self.ctx, "_load_abandoned", False)
 
     def _release_abandoned(self, releases: list[Callable[[], object]]) -> None:
-        """The failed load was already swept and ignores new ``on_unload`` callbacks: release here instead."""
-        for release in (*reversed(releases), self.dispose):
+        """Release everything this load registered now, not when a replacement load unloads."""
+        for release in reversed(releases):
             try:
                 release()
             except Exception:
@@ -427,33 +443,29 @@ class Activation:
     def start(self, declaration: "Plugin") -> None:
         from hermes_sdk import SetupContext
 
+        registered: list[Callable[[], object]] = []
+
+        def on_unload(callback: Callable[[], None]) -> object:
+            release = _once(callback)
+            registered.append(release)
+            return None if self._abandoned() else self.ctx.on_unload(release)
+
         # Register dispose first so reverse-order unload runs plugin cleanup and task shutdown first,
         # then fences any retained Services/SessionService handles (including after failed setup).
-        self.ctx.on_unload(self.dispose)
+        on_unload(self.dispose)
         setup = declaration.initializer
-        if setup is not None:
-            from .tasks import SetupTasks
+        try:
+            if setup is not None:
+                from .tasks import SetupTasks
 
-            tasks = SetupTasks(self.ctx.plugin_id)
-            late: list[Callable[[], object]] = [tasks.close]
-
-            def on_unload(callback: Callable[[], None]) -> object:
-                if self._abandoned():
-                    late.append(callback)
-                    return None
-                return self.ctx.on_unload(callback)
-
-            self.ctx.on_unload(tasks.close)
-            # Checked after registering: a deadline that passes later sweeps the callbacks above itself.
+                tasks = SetupTasks(self.ctx.plugin_id)
+                on_unload(tasks.close)
+                if not self._abandoned():
+                    cleanup = setup(SetupContext(self.ctx.plugin_id, self.services, on_unload, tasks.spawn))
+                    if cleanup is not None:
+                        on_unload(cleanup)
+            if not self._abandoned():
+                self.bind(declaration)
+        finally:
             if self._abandoned():
-                return self._release_abandoned(late)
-            try:
-                cleanup = setup(SetupContext(self.ctx.plugin_id, self.services, on_unload, tasks.spawn))
-                if cleanup is not None:
-                    on_unload(cleanup)
-            finally:
-                if self._abandoned():
-                    self._release_abandoned(late)
-        if self._abandoned():
-            return self.dispose()
-        self.bind(declaration)
+                self._release_abandoned(registered)

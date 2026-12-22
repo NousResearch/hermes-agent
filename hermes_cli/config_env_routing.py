@@ -66,6 +66,7 @@ def is_env_owned_elsewhere(name: str, plugin_dir: Path | None) -> bool:
     from hermes_cli.setup_hidden_env import is_setup_hidden_env
     from pm.plugin_declarations import read_native_manifest
 
+    name = name.strip().upper()
     own = plugin_dir.resolve() if plugin_dir else None
     names = set(core_declared_env_names() | _EXTRA_ENV_KEYS)
     for _dir, path, must_say_platform, _stat in _platform_manifest_paths():
@@ -80,9 +81,10 @@ def is_env_owned_elsewhere(name: str, plugin_dir: Path | None) -> bool:
     providers.list_providers()  # finish discovery, so the registries below are complete
     layer = providers._home_layer()
     others = [p for key, p in layer.registry.items()
-              if own is None or not layer.packages.get(layer.owner.get(key, ""), Path()).resolve().is_relative_to(own)]
-    names.update(var for p in (*providers._REGISTRY.values(), *others) for var in p.env_vars)
-    names.update(var for key in BUILTIN_PROVIDER_IDS for var in dict.__getitem__(PROVIDER_REGISTRY, key).api_key_env_vars)
+              if own is None or (pkg := layer.packages.get(layer.owner.get(key, ""))) is None
+              or not pkg.resolve().is_relative_to(own)]
+    names.update(var.upper() for p in (*providers._REGISTRY.values(), *others) for var in p.env_vars)
+    names.update(var.upper() for key in BUILTIN_PROVIDER_IDS for var in dict.__getitem__(PROVIDER_REGISTRY, key).api_key_env_vars)
     prefix = name.split("_", 1)[0] + "_"
     return name in names or (is_setup_hidden_env(name) and any(other.startswith(prefix) for other in names))
 

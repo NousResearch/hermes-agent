@@ -98,8 +98,7 @@ def test_setup_that_outlives_its_deadline_leaves_nothing_running(tmp_path, monke
 
         from tools.registry import registry
         assert registry.get_entry("slow_probe") is None
-        # In process, a load that times out before setup never runs it. The host cannot see the deadline and does.
-        ran = mode == "host" or where == "AT_START"
+        ran = where == "AT_START"  # a load that times out before setup never runs it
         assert (box / "ready").exists() == ran
         if ran:  # to its end, after the deadline: everything it started is released
             assert (box / "released").exists() and (box / "cleaned").exists()
@@ -136,6 +135,57 @@ def test_hosted_setup_that_outlives_a_replacement_load_leaves_nothing_running(tm
         assert "new" in handle_function_call("slow_probe", {})
     finally:
         (box / "resume").touch()
+        _stop(manager)
+
+
+@pytest.mark.parametrize("mode", ["in_process", "host"])
+def test_replacing_a_timed_out_load_releases_what_its_setup_registered_before_the_deadline(tmp_path, monkeypatch, mode):
+    source = _SLOW.replace("AT_IMPORT", "").replace("AT_START", """(BOX / "started").touch()
+    def check():
+        while not (BOX / "check").exists():
+            time.sleep(0.02)
+        try:
+            ctx.services.data_dir
+        except RuntimeError:
+            (BOX / "disposed").touch()
+        (BOX / "checked").touch()
+    import threading
+    threading.Thread(target=check, daemon=True).start()""")
+    source = source.replace("lambda: (BOX / \"released\").touch()", "lambda: (BOX / \"released\").open(\"a\").write(\"x\")")
+    source = source.replace("    (BOX / \"ready\")", "    stall()\n    (BOX / \"ready\")")
+    home = _home_with_plugins(tmp_path, monkeypatch, {"slow": source}, isolation=mode)
+    box = home / "plugins" / "slow"
+    (home / "config.yaml").write_text(yaml.safe_dump(
+        {"plugins": {"enabled": ["slow"], "isolation": mode, "load_timeout_seconds": 3}}), encoding="utf-8")
+    manager = plugins.get_plugin_manager()
+    try:
+        manager.discover_and_load(force=True)
+        assert manager.failed_loads() and (box / "stalled").exists()
+        workers = [t for t in threading.enumerate() if t.name == "plugin-load:slow"]
+        assert workers
+        (box / "__init__.py").write_text(
+            "from pathlib import Path\nfrom hermes_sdk import Plugin\nplugin = Plugin()\n"
+            "@plugin.setup\ndef start(ctx): return lambda: (Path(__file__).parent / 'new-cleaned').touch()\n"
+            "@plugin.tool\ndef slow_probe(): return 'new'\n", encoding="utf-8")
+        manager.discover_and_load(force=True)
+        assert not manager.failed_loads()
+        (box / "resume").touch()
+        for worker in workers:
+            worker.join(20)
+            assert not worker.is_alive()
+        (box / "check").touch()
+        _wait((box / "checked").exists)
+        expected = ["started", "ready", "stopped", "released", "cleaned", "disposed"]
+        assert [name for name in expected if (box / name).exists()] == expected
+        assert not (box / "new-cleaned").exists()
+        from tools.calls import handle_function_call
+        assert "new" in handle_function_call("slow_probe", {})
+        manager.unload("slow")
+        assert (box / "new-cleaned").exists()
+        assert (box / "released").read_text() == "x"  # once, although the unload holds it too
+    finally:
+        (box / "resume").touch()
+        (box / "check").touch()
         _stop(manager)
 
 

@@ -230,8 +230,8 @@ class _ProcessProfile(ProviderProfile):
     def create_client(self, **client_kwargs: Unpack[ClientOptions]) -> ProcessClient:
         from hermes_cli.plugins_dispatch import PluginDispatchMixin
 
-        # A factory written before `env` existed keeps its own environment policy.
-        if PluginDispatchMixin._hook_callback_kwargs(self._client, {"env": None}):
+        # A factory written before `env` existed, or one that cannot say, keeps its own environment policy.
+        if PluginDispatchMixin._hook_callback_kwargs(self._client, {"env": None}, on_uninspectable_all=False):
             client_kwargs["env"] = self._process_env(self._keep_env)
         client = self._client(**client_kwargs)
         acreate = getattr(getattr(getattr(client, "chat", None), "completions", None), "acreate", None)

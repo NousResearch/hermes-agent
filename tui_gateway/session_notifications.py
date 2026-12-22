@@ -11,6 +11,8 @@ from .method_ctx import bind_module
 
 # Supplied by server.py when bind_module installs these functions.
 _session_profile_runtime_scope: Any
+_session_db: Any
+_persistence_for: Any
 logger: Any
 
 
@@ -40,13 +42,19 @@ def _notif_live_session_matches(keys, exclude: dict | None = None) -> bool:
         False)
 
 
+def _notif_lineage_tip(persistence, evt_key: str) -> str:
+    if persistence is None:
+        return evt_key
+    return persistence.lineage.resolve_resume_target(evt_key) or evt_key
+
+
 def _notif_resolve_event_key(evt_key: str, session: dict | None = None) -> str:
     """Resolve a compression-rotated session key to its continuation tip (or itself). Looked up in
     ``session``'s own store: a named-profile session's lineage lives in ``profiles/<x>/state.db``,
     where the launch handle cannot see it."""
     try:
         with _session_db(session or {}) as db, _persistence_for(db) as persistence:
-            return (persistence.lineage.resolve_resume_target(evt_key) if persistence is not None else evt_key) or evt_key
+            return _notif_lineage_tip(persistence, evt_key)
     except Exception:
         return evt_key
 
@@ -98,7 +106,7 @@ def _notif_other_profile_session_owns(sid: str, session: dict, evt: dict) -> boo
     return any(_session_owns_notification_event(other_sid, other, evt) for other_sid, other in candidates)
 
 
-def _session_owns_notification_event(sid: str, session: dict, evt: dict) -> bool:
+def _session_owns_notification_event(sid: str, session: dict, evt: dict, *, resolve=None) -> bool:
     """True iff *this* session PROVABLY owns ``evt`` (UI origin is this live session, or ``session_key`` raw/compression-
     resolved matches) — the fail-closed gate for addressed notifications, without the orphan-adoption fallback."""
     if session.get("_finalized"):
@@ -116,7 +124,35 @@ def _session_owns_notification_event(sid: str, session: dict, evt: dict) -> bool
         return True
     evt_key = str(evt.get("session_key") or "")
     current_keys = _notif_current_keys(sid, session)
-    return bool(evt_key) and (evt_key in current_keys or _notif_resolve_event_key(evt_key, session) in current_keys)
+    if not evt_key or evt_key in current_keys:
+        return bool(evt_key)
+    tip = resolve(evt_key) if resolve is not None else _notif_resolve_event_key(evt_key, session)
+    return tip in current_keys
+
+
+def _notif_claim_parked(sid: str, session: dict) -> list:
+    """Share one lazy profile handle and one lookup per key within a park snapshot.
+
+    Recheck UI origin and liveness per event. A new poll must see any new compression tip.
+    """
+    from functools import cache
+    from tui_gateway import notification_park
+
+    with contextlib.ExitStack() as stack:
+        @cache
+        def store():
+            db = stack.enter_context(_session_db(session))
+            return stack.enter_context(_persistence_for(db))
+
+        @cache
+        def resolve(key):
+            try:
+                return _notif_lineage_tip(store(), key)
+            except Exception:
+                logger.debug("Could not resolve parked notification lineage", exc_info=True)
+                return key
+
+        return notification_park.claim(lambda evt: _session_owns_notification_event(sid, session, evt, resolve=resolve))
 
 
 def _notification_event_requires_owner(evt: dict) -> bool:
@@ -938,7 +974,7 @@ def _notification_poller_scoped_loop(stop_event: threading.Event, sid: str, sess
         # owner session stays protected from the reapers (it is in neither the queue nor ``running`` meanwhile).
         # Addressed events parked while their owner was not live (notification_park): once this session proves it
         # owns one, it is this session's to deliver, ahead of the shared queue.
-        parked = notification_park.claim(lambda evt: _session_owns_notification_event(sid, session, evt))
+        parked = _notif_claim_parked(sid, session)
         ready = []
         try:
             ready = take_ready(queue, 0 if parked else 0.5)

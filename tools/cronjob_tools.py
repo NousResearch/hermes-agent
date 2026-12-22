@@ -1340,7 +1340,7 @@ Jobs run in a fresh session with no current-chat context, so prompts must be sel
             "enabled_toolsets": {
                 "type": "array",
                 "items": {"type": "string"},
-                "description": "Optional toolset names to restrict the job's agent to (e.g. [\"web\", \"terminal\"]) — cuts token overhead. Infer from the prompt. Omit for all default tools. [] = an explicit zero-tool allowlist (the job's agent gets no toolsets, MCP servers included unless named); it is preserved as [], never widened back to the default."
+                "description": "Toolsets the job's agent gets (e.g. [\"web\", \"terminal\"]). Omitted on create, a job that only messages the user gets just web, search, x_search, vision and session_search, no MCP servers; one that runs a script or posts elsewhere gets the cron platform's configured toolsets. Name every toolset the prompt needs whenever that is more than read-only (terminal, file, browser, an MCP server). A non-empty list also gets all enabled MCP servers unless it names some (only those) or includes \"no_mcp\" (none). [] = no tools at all."
             },
             "workdir": {
                 "type": "string",

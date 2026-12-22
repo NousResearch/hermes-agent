@@ -33,7 +33,7 @@ Hermes is proactive with jobs: when you mention something time-bound or worth wa
 | Hermes suggested | Hermes proposed it, and it only messages you | Nothing is saved while Hermes works. When its reply is done, one card (**Schedule these jobs?** when it holds several) lists every job it proposed in that turn, however many steps it took. The CLI, TUI and Desktop give each job its own checkbox; on messaging platforms the buttons allow or deny the whole card. Hermes learns your answer at your next message. A turn you stop or that fails shows no card: its proposals are dropped and Hermes is told so. |
 | Acts outward | It can post somewhere other than your own chat, runs a script (its code is shown), or uses toolsets that write, run code or reach your apps | Its own card every time, with the reason it asks. **Always allow new jobs** never covers it. |
 
-A job Hermes makes without toolsets you named runs with the read-only set `web`, `search`, `x_search`, `vision`, `session_search` (no MCP servers), so its tier is true of the job that runs. Each card says why it appeared (quoting what you said), when the job runs and when it stops (`1 run only`, `3 runs, last ...`, `runs until you stop it`), the model it runs on, and who sees the result.
+A job Hermes makes without naming toolsets, and that only messages you, runs with the read-only set `web`, `search`, `x_search`, `vision`, `session_search` (no MCP servers), so its tier is true of the job that runs. One that needs more (terminal, files, a browser, an MCP server) has to name those toolsets, and then counts as acting outward. Each card says why it appeared (quoting what you said), when the job runs and when it stops (`1 run only`, `3 runs, last ...`, `runs until you stop it`), the model it runs on, and who sees the result.
 
 **Deny** saves nothing. **Always allow new jobs** is permanent: it is stored as `cron_create` in `command_allowlist` in `config.yaml` and holds in every later session until you delete that entry (**Allow for this chat** lasts only for the session). It stops the *Hermes suggested* cards: those jobs save at once and Hermes says in one line what it saved. It still asks for jobs that act outward, and for every edit. **Change this job?** lists each change to an existing job's prompt, schedule, runs, delivery, monitor, script, toolsets, working directory or model as old → new, and also asks before Hermes resumes a job you paused; pausing, running and removing never ask. A card answered after the run time it showed has passed saves nothing; when that run comes before the card's own deadline, the card says *Answer before …*.
 
@@ -1539,7 +1539,7 @@ synchronous execution automatically.
 
 ## Toolsets available to cron jobs
 
-Cron runs each job in a fresh agent session with no chat platform attached. By default the cron agent gets **the toolset you configured for the `cron` platform in `hermes tools`** — not the CLI default, not everything under the sun.
+Cron runs each job in a fresh agent session with no chat platform attached. By default the cron agent gets **the toolset you configured for the `cron` platform in `hermes tools`** — not the CLI default, not everything under the sun. The exception is a job Hermes creates itself that only messages you: unless it names toolsets, it is saved with a [read-only set](#jobs-hermes-schedules-for-you).
 
 ```bash
 hermes tools
@@ -1552,9 +1552,11 @@ Tighter per-job control is available via the `enabled_toolsets` field on `cronjo
 ```text
 cronjob_manage(action="create", name="weekly-news-summary",
         schedule="every sunday 9am",
-        enabled_toolsets=["web", "file"],      # just web + file, no terminal/browser/etc.
+        enabled_toolsets=["web", "file", "no_mcp"],  # just web + file, no terminal/browser/MCP
         prompt="Summarize this week's AI news: ...")
 ```
+
+A non-empty list also gets every enabled MCP server, unless it names specific servers (then only those) or includes `no_mcp` (then none). An empty list (`[]`) means no tools at all.
 
 When `enabled_toolsets` is set on a job it wins; otherwise the `hermes tools` cron-platform config wins; otherwise Hermes falls back to the built-in defaults. If the cron-platform toolset config cannot be read at all (for example a malformed `platform_toolsets` block in `config.yaml`), the run fails with a recorded error instead of quietly running with every tool — check `hermes cron list` / `hermes cron doctor`. This matters for cost control: carrying `browser`, `delegation` into every tiny "fetch news" job bloats the tool-schema prompt on every LLM call.
 

@@ -105,23 +105,30 @@ export interface TipControls {
   open: () => void
 }
 
-/** Sits between Radix's trigger and the child, and holds Radix's hover back until the owner calls
- *  `open`: a hover that never earns its tip is one Radix never hears about. */
+/** Takes Radix's trigger handlers before they reach the child, and holds back the hover ones: a hover
+ *  that never earns its tip is one Radix never hears about. The owner opens with Radix's focus handler,
+ *  its plain "open now". Its hover handler is not that: it drops an open while the pointer is in
+ *  another tip's grace area, or if the last `pointerleave` never came. */
 function HeldTrigger({
   controlsRef,
-  onPointerMove,
+  onPointerMove: _hover,
   ...props
 }: React.ComponentProps<typeof Slot.Root> & { controlsRef: React.Ref<TipControls> }) {
-  const { onClick } = props
+  const { onClick, onFocus } = props
 
   React.useImperativeHandle(controlsRef, () => {
-    // All Radix reads from the event is its pointer type. Its click handler is a plain close.
-    const event = { pointerType: 'mouse' } as React.PointerEvent<HTMLElement>
+    // Radix reads nothing from these events but `defaultPrevented`.
+    const event = { defaultPrevented: false }
 
-    return { close: () => onClick?.(event), open: () => onPointerMove?.(event) }
-  }, [onClick, onPointerMove])
+    return {
+      close: () => onClick?.(event as React.MouseEvent<HTMLElement>),
+      open: () => onFocus?.(event as React.FocusEvent<HTMLElement>)
+    }
+  }, [onClick, onFocus])
 
-  return <Slot.Root {...props} />
+  // Radix's own press handler also closes, but then blocks `open` until a `pointerup`, and a cancelled
+  // press (a drag, a touch scroll) never sends one.
+  return <Slot.Root {...props} onPointerDown={onClick} />
 }
 
 /** True when `el` holds a keyboard-driven focus ring: the last real interaction
@@ -150,7 +157,15 @@ function TooltipTrigger({
   ...props
 }: React.ComponentProps<typeof TooltipPrimitive.Trigger> & { controlsRef?: React.Ref<TipControls> }) {
   const anchor = React.useContext(TooltipAnchor)
-  const { ref, ...triggerProps } = props
+  const { asChild, ref, ...ownProps } = props
+
+  const triggerProps = {
+    onFocus: (event: React.FocusEvent<HTMLButtonElement>) => {
+      onFocus?.(event)
+      suppressNonKeyboardFocusOpen(event)
+    },
+    ...ownProps
+  }
 
   const setRef = React.useCallback(
     (node: HTMLButtonElement | null) => {
@@ -181,17 +196,19 @@ function TooltipTrigger({
     [anchor, ref]
   )
 
+  if (controlsRef) {
+    return (
+      <TooltipPrimitive.Trigger asChild data-slot="tooltip-trigger" ref={setRef}>
+        <HeldTrigger controlsRef={controlsRef}>
+          <Slot.Root {...triggerProps}>{children}</Slot.Root>
+        </HeldTrigger>
+      </TooltipPrimitive.Trigger>
+    )
+  }
+
   return (
-    <TooltipPrimitive.Trigger
-      data-slot="tooltip-trigger"
-      onFocus={event => {
-        onFocus?.(event)
-        suppressNonKeyboardFocusOpen(event)
-      }}
-      {...triggerProps}
-      ref={setRef}
-    >
-      {controlsRef ? <HeldTrigger controlsRef={controlsRef}>{children}</HeldTrigger> : children}
+    <TooltipPrimitive.Trigger asChild={asChild} data-slot="tooltip-trigger" {...triggerProps} ref={setRef}>
+      {children}
     </TooltipPrimitive.Trigger>
   )
 }
@@ -495,8 +512,7 @@ function OverflowTip({
 
     const onFocus = () => {
       if (isKeyboardFocusVisible(focusable) && isTruncated(trigger)) {
-        cancel()
-        setOpen(true)
+        controls.current?.open()
       }
     }
 
@@ -533,10 +549,9 @@ function OverflowTip({
 
   const tip = (
     // Controlled: Radix's closes (Escape, pointer-down, leaving the grace area)
-    // are honored as they come; it opens on hover only when our timer says so,
-    // gated on the measured overflow, and then with no delay of its own.
+    // are honored as they come; it opens only when we ask, gated on the measured
+    // overflow.
     <Tooltip
-      delayDuration={0}
       disableHoverableContent={!hoverable}
       onOpenChange={next => {
         cancel()
@@ -553,10 +568,7 @@ function OverflowTip({
           // must not pop its title tip. `onFocus` is `focusin`, so a directly
           // focusable trigger also lands here; a title inside a row button is
           // handled by the ancestor listener above.
-          if (isKeyboardFocusVisible(event.currentTarget) && isTruncated(event.currentTarget)) {
-            cancel()
-            setOpen(true)
-          } else {
+          if (!isKeyboardFocusVisible(event.currentTarget) || !isTruncated(event.currentTarget)) {
             suppressRadixOpen(event)
           }
         }}

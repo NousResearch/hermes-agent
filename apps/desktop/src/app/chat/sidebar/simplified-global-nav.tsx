@@ -384,6 +384,7 @@ function useGlobalNavResize() {
 
   const closeResizeTip = useCallback(() => {
     cancelTipTimer()
+    // A drag's press is `preventDefault`ed, so Radix never closes the hint for it by itself.
     tipControlsRef.current?.close()
     setTipOpen(false)
   }, [cancelTipTimer])
@@ -1043,7 +1044,6 @@ export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavP
       )}
       <Tip
         controlsRef={tipControlsRef}
-        delayDuration={0}
         label={resizeHint}
         onOpenChange={onResizeTipOpenChange}
         open={tipOpen}

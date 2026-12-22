@@ -299,4 +299,53 @@ describe('OverflowTip and the shared warm window', () => {
       expect(hoverPlain()).toBe('closed')
     })
   })
+
+  // Radix drops a hover it thinks it already handled, or one that starts inside another tip's grace
+  // area. Our delay fires once per hover, so a dropped open would leave the title without its tip.
+  it.each([
+    [
+      'the pointer is still in the grace area of the tip it left',
+      (first: HTMLElement) => fireEvent.pointerLeave(first, { clientX: 0, clientY: 0, pointerType: 'mouse' }),
+      'second'
+    ],
+    ['the last hover ended without a pointerleave', () => fireEvent.blur(window), 'first'],
+    [
+      'the last press was cancelled, so no pointerup came',
+      (first: HTMLElement) => {
+        fireEvent.pointerDown(first, { pointerType: 'mouse' })
+        fireEvent.pointerCancel(first, { pointerType: 'mouse' })
+        fireEvent.pointerLeave(first, { clientX: 900, clientY: 900, pointerType: 'mouse' })
+      },
+      'first'
+    ]
+  ])('opens on the next hover when %s', async (_name, endFirstHover, next) => {
+    const wait = (ms: number) => act(() => new Promise<void>(resolve => setTimeout(resolve, ms)))
+
+    render(
+      <RootTooltipProvider>
+        {['first', 'second'].map(id => (
+          <OverflowTip key={id} label={`${TITLE} ${id}`}>
+            <span data-testid={id}>{TITLE}</span>
+          </OverflowTip>
+        ))}
+      </RootTooltipProvider>
+    )
+
+    const hover = async (id: string) => {
+      const title = screen.getByTestId(id)
+      measure(title, { clientWidth: 120, scrollWidth: 420 })
+      fireEvent.pointerEnter(title, { clientX: 3, clientY: 0, pointerType: 'mouse' })
+      fireEvent.pointerMove(title, { clientX: 3, clientY: 0, pointerType: 'mouse' })
+      await wait(450)
+
+      return title
+    }
+
+    const first = await hover('first')
+    expect(first.dataset.state).not.toBe('closed')
+    act(() => void endFirstHover(first))
+
+    expect((await hover(next)).dataset.state).not.toBe('closed')
+    expect(window.document.querySelectorAll('[data-slot="tooltip-content"]')).toHaveLength(1)
+  })
 })

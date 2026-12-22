@@ -235,6 +235,24 @@ def test_the_agent_predicate_is_conservative_when_the_route_facts_are_missing():
     assert agent_stale_thinking_reaches_wire(_Broken()) is True
 
 
+def test_the_bind_helper_hands_the_compressor_a_live_agent_predicate():
+    """The real bind path (agent_init) installs an evaluator the compressor follows."""
+    from agent.agent_init import _bind_stale_thinking_wire_predicate
+
+    provider, base_url = _SINGLE
+    agent = _Agent(provider=provider, base_url=base_url, rejected=frozenset({RC}))
+    compressor = _compressor(provider, base_url)
+    assert compressor._stale_thinking_on_wire_provider is None
+
+    _bind_stale_thinking_wire_predicate(agent, compressor)
+
+    assert callable(compressor._stale_thinking_on_wire_provider)
+    assert compressor._stale_thinking_on_wire() is False
+    # The bound evaluator reads the agent live, not a snapshot of its route.
+    agent._rejected = frozenset()
+    assert compressor._stale_thinking_on_wire() is True
+
+
 def test_codex_responses_never_replays_the_text_keys():
     assert stale_thinking_reaches_wire(
         "codex_responses", "openai", "gpt-5", "https://api.openai.com/v1",

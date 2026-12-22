@@ -1758,6 +1758,28 @@ def _compressor_max_tokens(agent):
     return GEMINI_DEFAULT_MAX_OUTPUT_TOKENS if is_native_gemini_base_url(agent.base_url) else None
 
 
+def _bind_stale_thinking_wire_predicate(agent, compressor) -> None:
+    """Bind the agent-bound wire-truth predicate onto *compressor*.
+
+    The closure keys off the live agent (via a weak reference, so the compressor does
+    not keep it alive): the answer follows route changes and runtime rejections.
+    """
+    # Lazy import (function level): message_sanitization and agent_init are mutually lazy.
+    from agent.message_sanitization import agent_stale_thinking_reaches_wire
+
+    # Weak reference: the evaluator closes over the agent, and
+    # agent -> compressor -> closure -> agent would otherwise be a reference cycle.
+    agent_ref = weakref.ref(agent)
+
+    def _stale_thinking_on_wire() -> bool:
+        _a = agent_ref()
+        if _a is None:            # agent collected: conservative full charge
+            return True
+        return agent_stale_thinking_reaches_wire(_a)
+
+    compressor._stale_thinking_on_wire_provider = _stale_thinking_on_wire
+
+
 def _build_context_engine(agent, _agent_cfg, cs, _custom_providers, _effective_context_length, session_db,
                           persistence=None):
     _selected_engine = _select_context_engine(_agent_cfg)
@@ -1808,22 +1830,9 @@ def _build_context_engine(agent, _agent_cfg, cs, _custom_providers, _effective_c
     # EVALUATOR (not a snapshot value) so a rejection recorded mid-session is reflected
     # immediately, and so every route change is covered (the predicate follows the agent).
     try:
-        # Lazy import (function level): message_sanitization and agent_init are mutually
-        # lazy, and a failure here must degrade to "no provider bound" (the compressor
-        # then falls back to its own route facts) rather than abort the agent build.
-        from agent.message_sanitization import agent_stale_thinking_reaches_wire
-
-        # Weak reference: the evaluator closes over the agent, and
-        # agent -> compressor -> closure -> agent would otherwise be a reference cycle.
-        _agent_ref = weakref.ref(agent)
-
-        def _stale_thinking_on_wire() -> bool:
-            _a = _agent_ref()
-            if _a is None:            # agent collected: conservative full charge
-                return True
-            return agent_stale_thinking_reaches_wire(_a)
-
-        _cc._stale_thinking_on_wire_provider = _stale_thinking_on_wire
+        # A failure here must degrade to "no provider bound" (the compressor then
+        # falls back to its own route facts) rather than abort the agent build.
+        _bind_stale_thinking_wire_predicate(agent, _cc)
     except Exception as exc:
         # A failed bind silently reverts the compressor to rejection-blind route
         # facts, which is the disagreement this binding exists to prevent. Warn,

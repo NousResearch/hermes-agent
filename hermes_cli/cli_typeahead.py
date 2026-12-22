@@ -12,26 +12,33 @@ from __future__ import annotations
 
 import re
 
-# Replies to the startup probes: OSC 11 (background colour), DA1 and XTSMGRAPHICS; the second form is one
-# cut off at the end of the read. Any other escape sequence is a key the user pressed.
-_PROBE_REPLY_RE = re.compile(rb"\x1b\]11;[^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[\?[0-9;]*[cS]")
-_CUT_REPLY_RE = re.compile(rb"\x1b(?:\][^\x07\x1b]*\x1b?|\[\?[0-9;]*)$")
+# Replies to the startup probes: OSC 11 (background colour), DA1 and XTSMGRAPHICS; the last form is one still
+# arriving. Any other escape sequence is a key the user pressed.
+_PROBE_REPLY_RE = re.compile(
+    r"\x1b\]11;[^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[\?[0-9;]*[cS]|\x1b(?:\][^\x07\x1b]*\x1b?|\[\?[0-9;]*)$")
+# In line mode the kernel cuts a line at 1024 (macOS) or 4096 (Linux) bytes and says nothing.
+_LINE_MODE_LIMIT = 1023
 
 _kept = b""
-_question_asked = False
+_draft_only = False
 
 
 def keep_typeahead(raw: bytes) -> None:
-    """Keep what the user typed out of *raw*, bytes a startup probe read from the tty."""
+    """Keep *raw*, bytes a startup probe read from the tty: the user's keys are among the replies."""
     global _kept
-    _kept += _CUT_REPLY_RE.sub(b"", _PROBE_REPLY_RE.sub(b"", raw))
+    _kept += raw
+
+
+def keep_as_draft() -> None:
+    """Put this start's type-ahead in the input box without its Enter: it may have been meant as the answer
+    to a startup question, or a ``-q`` message is already running and Enter would interrupt it."""
+    global _draft_only
+    _draft_only = True
 
 
 def ask_startup_question(prompt: str = "") -> str:
-    """``input()`` for a question asked before the prompt exists. Keys typed around it may have been meant
-    as its answer, so what is left of them only becomes a draft and never submits itself."""
-    global _question_asked
-    _question_asked = True
+    """``input()`` for a question asked before the prompt exists."""
+    keep_as_draft()
     return input(prompt)
 
 
@@ -48,15 +55,17 @@ def _replay(app) -> None:
     reader = getattr(app.input, "stdin_reader", None)  # POSIX only: the Windows console queues key events
     if reader is None or not app.is_running:
         return
-    # Through the reader's own decoder: a probe may have stopped reading in the middle of a character.
+    # One stream through the reader's own decoder: a probe may have stopped reading in the middle of a
+    # character or of a late reply, whose other half is still in the tty.
     typed = reader._stdin_decoder.decode(kept)
     while chunk := reader.read():
         typed += chunk
-    typed = typed.replace("\n", "\r")
+    typed = _PROBE_REPLY_RE.sub("", typed).replace("\n", "\r")
     text = typed.rstrip("\r")
     if not text:
         return
-    if typed != text and not _question_asked:
+    cut = any(len(line.encode("utf-8", "surrogateescape")) >= _LINE_MODE_LIMIT for line in text.split("\r"))
+    if typed != text and not (_draft_only or cut):
         text += "\r"  # Enter pressed again while nothing seemed to happen is still one Enter
     app.input.vt100_parser.feed(text)
     app.key_processor.feed_multiple(app.input.read_keys())

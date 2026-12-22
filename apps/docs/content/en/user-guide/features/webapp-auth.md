@@ -581,14 +581,34 @@ A provider can accept **peer passes** (`supports_peer_pass = True` + `verify_pee
 - Permissions are scoped per route:
   - `agents:message` covers what `hermes peer` uses in the agent's Bot Chat only (health, capabilities, finding/creating/reading Bot Chat, plain/streaming turns, and runs). Turns execute with the agent's tools (terminal included), so a messaging pass lets its holder ask the agent to perform tasks, while overriding model, system prompt, or history requires `agents:control`.
   - `agents:control` includes messaging in any session plus run approvals, clarify/steer/resolve-unknown, session listing/fork/messages/model/rename/delete, scheduled jobs (which keep running after the pass expires), models/skills/toolsets, and chat completions/responses. Only `agents:control` may set or receive `X-Hermes-Session-Key`.
+  - `agents:files` covers `/api/peer/files` and nothing else; neither of the others includes it (see [Files](#files-with-a-peer-pass)).
 - Every chat turn and run is attributed to the verified pass holder regardless of the request body.
 - Non-allowlisted paths (including `/api/cron/fire`, platform event intake, RoomLink grants, and `/health/detailed`) are never forwarded.
 - A sleeping or restarting gateway returns `503` with `Retry-After`; a request dropped after receipt returns `502 peer_gateway_dropped` with no retry hint.
 - Peer passes are verified independently of `verify_token` and interactive sessions: a peer pass never authorizes other token routes or opens a Webapp session.
-- `GET /api/status` advertises `peer_access` (`1` when a registered provider accepts peer passes, else `0`). Issuers should mint passes only for agents reporting `peer_access >= 1`.
-- Control actions log `peer_control` events to `logs/dashboard-auth.log` and record `peer_principal` on created jobs.
+- `GET /api/status` advertises `peer_access`: `0` when no registered provider accepts peer passes, `1` for messaging and control, `2` when `agents:files` works too. Issuers should mint a pass only for agents reporting the level it needs.
+- File requests log `peer_file` events to `logs/dashboard-auth.log`. Control actions log `peer_control` events to `logs/dashboard-auth.log` and record `peer_principal` on created jobs.
 
 The bundled Nous provider verifies peer passes against the same Portal JWKS and audience, separating scopes cleanly: interactive sign-in requires `agent_dashboard:access` (a Portal token without it, or with no `scope` claim, never opens a Webapp session), while peer passes carry only peer permissions.
+
+### Files with a peer pass
+
+`/api/peer/files` is answered by the listener itself, not forwarded. It reaches two trees of the agent's home:
+
+| Request | Does |
+|---|---|
+| `GET files?dir=workspace/out` | List one directory (default `workspace`) |
+| `GET files/workspace/out/report.pdf` | Download, with `Range` support |
+| `PUT files/workspace/in/data.csv` | Upload the request body, replacing any existing file |
+| `PUT files/skills/<skill>/SKILL.md` | Create or replace a skill; then its `references/`, `templates/`, `scripts/` and `assets/` files |
+| `DELETE files/...` | Remove a file, an empty directory, or a whole skill (`files/skills/<skill>`) |
+
+- Send `X-Content-SHA256` (hex) with an upload to have it checked before anything is written. Downloads carry the same header for the whole file.
+- An upload replaces its target in one step, so an interrupted one leaves the old file as it was. The answer's `file` is the path to give the agent.
+- Workspace files are limited to 100 MB. Skill files are UTF-8 text and follow the same rules as skills the agent writes itself; new sessions pick them up.
+- Credential file names (`.env`, `config.yaml`, `auth.json` and others) are refused, as in the Files tab. To send a project that contains one, upload an archive.
+
+A skill or script changes what the agent does, so treat `agents:files` as able to run code on the agent.
 
 ## Verifying the gate
 

@@ -11,6 +11,7 @@ from pathlib import Path
 from session_rules.automation import DEFAULT_MAX_TURNS
 
 from .method_ctx import HandlerRegistry, bind_module
+from .session_history import _skill_scaffold_projection
 
 _registry = HandlerRegistry()
 method = _registry.method

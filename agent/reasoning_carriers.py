@@ -88,6 +88,43 @@ def route_google_thought(delta: Any, content: Any, reasoning: Any) -> tuple[str,
     return text, reasoning
 
 
+def _replay_reasoning(message: Any) -> tuple[str, str]:
+    """``(field, text)`` of a completed message's readable reasoning, as the live stream reads a delta's."""
+    extra = getattr(message, "model_extra", None)
+    for name in ("reasoning_content", "reasoning"):
+        value = getattr(message, name, None)
+        if value is None and isinstance(extra, dict):
+            value = extra.get(name)
+        if isinstance(value, str) and value:
+            return name, value
+    return "reasoning_content", ""
+
+
+def replay_message_parts(message: Any) -> tuple[str, str]:
+    """``(visible text, reasoning)`` a completed reply replays as deltas. Text is decoded exactly as final
+    intake stores the answer (``coerce_content_text``), so the replay never shows text history lacks. A Google
+    thought-flagged reply is moved IN PLACE onto the message's reasoning field (after its own reasoning) with
+    ``content`` cleared, as the live stream files it, so the thought never becomes the answer or history.
+    Content the transport replaces with a structured refusal is never replayed as text."""
+    from agent.stream_diag import has_kept_tool_call
+    from agent.transports.chat_completions import _attr_or_model_extra, refusal_replaces_content
+    from agent.turn_response_intake import coerce_content_text
+
+    name, reasoning = _replay_reasoning(message)
+    content = getattr(message, "content", None)
+    # Do not stream arbitrary objects via the intake decoder's JSON/str fallback.
+    text = coerce_content_text(content) if isinstance(content, (str, list)) else ""
+    if text and is_google_thought_delta(message):
+        reasoning += text
+        setattr(message, name, reasoning)
+        message.content = None
+        return "", reasoning
+    if refusal_replaces_content(content, _attr_or_model_extra(message, "refusal"),
+                                has_kept_tool_call(getattr(message, "tool_calls", None))):
+        return "", reasoning
+    return text, reasoning
+
+
 def carrier_record(assistant_message: Any) -> Optional[dict]:
     """The private ``reasoning_details`` record for one response message, or None when it has no carrier."""
     record: dict[str, Any] = {}

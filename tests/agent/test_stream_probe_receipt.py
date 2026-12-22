@@ -251,6 +251,7 @@ def test_nonstream_probe_worker_revalidates_before_client_creation(agent, monkey
     err = openai.InternalServerError(
         "opaque", response=httpx.Response(500, request=httpx.Request("POST", "http://x.invalid")), body=None
     )
+    dead_clock = agent._api_timing = {"send": 1.0}
     if trigger == "route":
         assert call._issue_unmask_probe(err) is False
     else:
@@ -258,6 +259,7 @@ def test_nonstream_probe_worker_revalidates_before_client_creation(agent, monkey
             call._issue_unmask_probe(err)
     assert created == []
     assert agent._stream_5xx_probe_ts is None
+    assert agent._api_timing is dead_clock  # never dispatched: no probe clock, no counted send
 
 
 @pytest.mark.parametrize("mode", ["cli", "cron"])
@@ -282,8 +284,10 @@ def test_completed_probe_interrupted_before_wrapper_return_still_books_receipt(a
     err = openai.InternalServerError(
         "opaque", response=httpx.Response(500, request=httpx.Request("POST", "http://x.invalid")), body=None
     )
+    dead_clock = agent._api_timing = {"send": 1.0}
     with pytest.raises(InterruptedError):
         call._issue_unmask_probe(err)
+    assert agent._api_timing is dead_clock  # sent, but a stop landed first: a newer attempt may own the clock
     assert call._has_held_receipt() is True
     call._book_owned_receipts()
     assert [agent.session_api_calls, agent.session_prompt_tokens, agent.session_completion_tokens] == [1, 17, 3]
@@ -314,6 +318,7 @@ def test_probe_revalidates_after_client_construction_before_provider_send(agent,
     err = openai.InternalServerError(
         "opaque", response=httpx.Response(500, request=httpx.Request("POST", "http://x.invalid")), body=None
     )
+    dead_clock = agent._api_timing = {"send": 1.0}
     if trigger == "route":
         assert call._issue_unmask_probe(err) is False
     else:
@@ -321,6 +326,7 @@ def test_probe_revalidates_after_client_construction_before_provider_send(agent,
             call._issue_unmask_probe(err)
     assert sent == []
     assert agent._stream_5xx_probe_ts is None
+    assert agent._api_timing is dead_clock  # cancelled before the provider send: nothing timed
 
 
 @pytest.mark.parametrize("mode", ["cli", "cron"])
@@ -412,11 +418,49 @@ def test_timed_out_probe_worker_cannot_dispatch_or_stamp_throttle_after_watchdog
     err = openai.InternalServerError(
         "opaque", response=httpx.Response(500, request=httpx.Request("POST", "http://x.invalid")), body=None
     )
+    dead_clock = agent._api_timing = {"send": 1.0}
     assert call._issue_unmask_probe(err) is False
     assert reached_stage.is_set()
     assert sent == []
     assert agent._stream_5xx_probe_ts is None
     assert len(closed) == 1
+    assert agent._api_timing is dead_clock  # the retired worker's late resume opens no clock
+
+
+@pytest.mark.parametrize("mode", ["cli", "cron"], ids=["pool-dispatch", "inline-dispatch"])
+def test_probe_clock_opens_at_its_send_and_is_owned_by_the_replaying_thread(agent, monkeypatch, mode):
+    """The probe may be sent from a pool worker, but its replay runs here: the probe clock starts at the
+    provider send and belongs to this thread, which already owned the dead stream's clock, so the replayed
+    text stamps the probe's attempt."""
+    import time
+    import agent.chat_completion_helpers as h
+    from agent import stream_diag
+
+    agent.platform = mode
+    agent.model = "test/model"
+    agent.stream_delta_callback = lambda _t: None
+    agent._stream_5xx_probe_ts = None
+    sends = []
+
+    def _create(**_kw):
+        sends.append((threading.current_thread(), time.monotonic()))
+        return NS(choices=[NS(message=NS(content="hi", reasoning_content=None))], usage=None)
+
+    fake_client = NS(chat=NS(completions=NS(create=_create)), close=lambda: None)
+    monkeypatch.setattr(agent, "_create_request_openai_client", lambda **kw: fake_client)
+    monkeypatch.setattr(agent, "_close_request_openai_client", lambda c, **kw: None)
+    dead_clock = stream_diag.api_timing_owned_start(agent)  # the failed stream's attempt, opened on this thread
+    call = h._StreamingCall(agent, {"model": "test/model", "messages": []}, None)
+    err = openai.InternalServerError(
+        "opaque", response=httpx.Response(500, request=httpx.Request("POST", "http://x.invalid")), body=None
+    )
+    before = time.monotonic()
+    assert call._issue_unmask_probe(err) is True
+    [(sender, sent_at)] = sends
+    clock = agent._api_timing
+    assert clock is not dead_clock and before <= clock["send"] <= sent_at
+    assert clock.get("first_kind") == "text" and "first_kind" not in dead_clock
+    assert (sender is threading.current_thread()) is (mode == "cron")
 
 
 def test_interrupted_probe_handoff_does_not_block_on_wedged_worker_cleanup(agent, monkeypatch):

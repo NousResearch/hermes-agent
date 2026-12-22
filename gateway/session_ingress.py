@@ -494,16 +494,36 @@ async def _execute_claimed(authority, ref, row):
 
 def note_claim_worker(worker):
     """``start_turn_worker``: *worker* runs this claim's agent; ``mark_worker_returned`` waits for its
-    ``worker_done``. A no-op outside an authority claim."""
+    ``worker_done``. The claim runs model work again (a queued follow-up under the same claim), so
+    its returned mark is dropped. A no-op outside an authority claim."""
     claim = claimed_execution.get()
     if claim is not None:
         claim[3].append(worker)
+        reopen_claim()
+
+
+def reopen_claim():
+    """The running claim is about to do more turn work (a drained follow-up, its worker): drop its
+    returned mark under the stream lock, so Stops reach and latch for that work again."""
+    claim = claimed_execution.get()
+    live = None if claim is None else claim[0].sessions.get(claim[1])
+    if live is not None:
+        with live.event_stream.lock:
+            clear_worker_returned(claim[0], claim[1], claim[2])
+
+
+def worker_completed(result):
+    """``_run_agent_await_turn_worker``: the turn's worker returned *result* normally. Mark the claim
+    now, before ``_run_agent`` awaits stream cleanup and delivery; -> *result*."""
+    mark_worker_returned()
+    return result
 
 
 def mark_worker_returned():
-    """The running claim's turn got its worker's (``_run_agent``) result back; only post-turn work
-    (response shaping, hooks, transcript, delivery) is left before ``_execute_claimed`` stores the
-    result. From here a Stop or steer has no live turn to reach (``worker_returned``). Not written
+    """The running claim's turn got its worker's result back (``worker_completed``, and again once the
+    outer ``_run_agent`` returned, for paths without a local worker); only delivery and post-turn work
+    (stream cleanup, response shaping, hooks, transcript) is left before ``_execute_claimed`` stores the
+    result, unless a follow-up reopens the claim (``reopen_claim``). From here a Stop or steer has no live turn to reach (``worker_returned``). Not written
     when that await was cancelled or raised, nor when it returned on an inactivity timeout with a
     worker of this claim unfinished: that worker may still be running (hard-interrupted, yet perhaps
     stuck in a tool, or still building an agent no Stop has reached), so Stops must keep reaching

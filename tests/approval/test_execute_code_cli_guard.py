@@ -3,7 +3,9 @@ when scripts invoke direct process-spawning APIs instead of terminal()."""
 
 import pytest
 
-from approval.gate import _script_bypasses_terminal_guard, check_execute_code_guard
+from approval.detection.script_process import script_bypasses_terminal_guard
+from approval.context import reset_current_session_key, set_current_session_key
+from approval.gate import approve_session, check_execute_code_guard, clear_session
 
 
 @pytest.mark.parametrize(
@@ -13,16 +15,19 @@ from approval.gate import _script_bypasses_terminal_guard, check_execute_code_gu
         'from subprocess import Popen; Popen(["id"])',
         'import subprocess as sp; sp.check_output(["ls"])',
         'import os; os.system("rm -rf /tmp/x")',
+        'import os as operating_system; operating_system.system("id")',
         'from os import system; system("id")',
         'from os import execvp; execvp("sh", ["sh"])',
         'import pty; pty.spawn(["sh"])',
+        'import os; os.fork()',
+        'import multiprocessing',
         'import ctypes',
         'import asyncio; asyncio.create_subprocess_exec("ls")',
         '__import__("subprocess").run(["id"])',
     ],
 )
 def test_detects_direct_process_apis(script):
-    assert _script_bypasses_terminal_guard(script) is True
+    assert script_bypasses_terminal_guard(script) is True
 
 
 @pytest.mark.parametrize(
@@ -34,10 +39,12 @@ def test_detects_direct_process_apis(script):
         "# import os; os.system('noop')",
         "import json\njson.dumps({'a': 1})",
         "role = msg.system",
+        "import platform; print(platform.system())",
+        "import platform as p; print(p.system())",
     ],
 )
 def test_allows_benign_scripts_without_prompt(script):
-    assert _script_bypasses_terminal_guard(script) is False
+    assert script_bypasses_terminal_guard(script) is False
 
 
 def test_interactive_cli_prompts_for_subprocess_and_skips_benign(monkeypatch, tmp_path):
@@ -88,3 +95,18 @@ def test_interactive_cli_prompts_for_os_system(monkeypatch, tmp_path):
         assert len(prompts) == 1
     finally:
         set_approval_callback(None)
+
+def test_interactive_cli_session_grant_does_not_build_code(monkeypatch):
+    monkeypatch.setenv("HERMES_INTERACTIVE", "1")
+    session_key = "execute-code-grant-test"
+    token = set_current_session_key(session_key)
+    approve_session(session_key, "execute_code")
+
+    def build_code():
+        pytest.fail("An existing grant must not evaluate the code callback")
+
+    try:
+        assert check_execute_code_guard(build_code, env_type="local")["approved"] is True
+    finally:
+        clear_session(session_key)
+        reset_current_session_key(token)

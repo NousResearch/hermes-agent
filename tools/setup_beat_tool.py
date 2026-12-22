@@ -32,9 +32,11 @@ def _connected() -> dict:
 
 def _installed() -> dict:
     from hermes_cli.plugin_catalog_presence import onboarding_names
-    from hermes_cli.plugins_cmd import _catalog_installed_dir
+    from hermes_cli.plugins_cmd import _catalog_installed_dirs  # health: allow PLC0415 -- lazy like the import above
 
-    return {"installed": [name for name in onboarding_names() if _catalog_installed_dir(name) is not None]}
+    names = onboarding_names()
+    installed = _catalog_installed_dirs(names)
+    return {"installed": [name for name in names if name in installed]}
 
 
 # A card closed without its own answer (words, a value, a skip, the deadline) still reports these.

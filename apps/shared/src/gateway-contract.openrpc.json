@@ -13437,7 +13437,7 @@
       },
       "CatalogPluginPresence": {
         "additionalProperties": false,
-        "description": "A named catalog plugin this OS runs. ``state`` is the pinned ``plugin.json`` app declaration judged\non this host; ``sentence`` names what is missing (empty when present or unknown); ``disclosure`` is the\ncatalog description's ``Disclosure:`` sentence (empty when it has none).",
+        "description": "A named catalog plugin this OS runs. ``state`` is the pinned ``plugin.json`` app declaration judged\non this host; ``sentence`` names what is missing (empty when present or unknown); ``disclosure`` is the\ncatalog description's ``Disclosure:`` sentence (empty when it has none). ``name`` is the name asked for,\n``aliases`` the entry's other names, current and former (an install record may hold any of them).",
         "properties": {
           "name": {
             "title": "Name",
@@ -13457,6 +13457,13 @@
           "disclosure": {
             "title": "Disclosure",
             "type": "string"
+          },
+          "aliases": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Aliases",
+            "type": "array"
           }
         },
         "required": [
@@ -31973,7 +31980,7 @@
       },
       "PluginCatalogLookupEntry": {
         "additionalProperties": false,
-        "description": "The fields an install needs: the same ones the embedded catalog picker posts on a pick.",
+        "description": "The fields an install needs: the same ones the embedded catalog picker posts on a pick. ``aliases`` are the\nnames the entry had before: an install record, and so a plugin row's ``catalog_name``, may still hold one.",
         "properties": {
           "name": {
             "title": "Name",
@@ -31995,6 +32002,13 @@
             "default": "community",
             "title": "Tier",
             "type": "string"
+          },
+          "aliases": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Aliases",
+            "type": "array"
           }
         },
         "required": [

@@ -21,7 +21,8 @@ _profile_scoped = _registry.profile_scoped
 @method("plugins.catalog.lookup")
 @_profile_scoped
 def _(rid, params: dict) -> dict:
-    from hermes_cli.plugin_catalog import load_catalog_live, match_removed, resolved_removed_entries
+    from hermes_cli.plugin_catalog import (
+        entry_by_name, load_catalog_live, match_removed, resolved_removed_entries)
     from hermes_cli.plugins_cmd_catalog import looks_like_catalog_name
 
     name = str(params.get("name") or "").strip()
@@ -32,13 +33,14 @@ def _(rid, params: dict) -> dict:
     entries = load_catalog_live()
     if not entries:
         return _ok(rid, {"status": "unavailable"})
-    entry = next((e for e in entries if e.name == name), None)
+    entry = entry_by_name(entries, name)  # a link may hold the name the entry had before a rename
     # A removed name or repo is never offered: install would refuse it anyway.
     removed = resolved_removed_entries() if entry else []
-    if entry is None or match_removed(entry.name, removed) or match_removed(entry.repo, removed):
+    if entry is None or any(match_removed(it, removed) for it in (entry.name, name, entry.repo)):
         return _ok(rid, {"status": "unknown"})
     return _ok(rid, {"status": "found", "entry": {"name": entry.name, "repo": entry.repo, "sha": entry.sha,
-                                                  "subdir": entry.subdir, "tier": entry.tier}})
+                                                  "subdir": entry.subdir, "tier": entry.tier,
+                                                  **({"aliases": list(entry.aliases)} if entry.aliases else {})}})
 
 
 def register(server) -> None:

@@ -74,6 +74,21 @@ def test_platform_names_are_published_or_proven_by_the_installer_record(tmp_path
         catalog._catalog_platform_owner.cache_clear()
 
 
+def test_a_platform_installed_before_its_entry_was_renamed_counts_under_the_current_name(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from hermes_cli import plugin_catalog
+    home = tmp_path / ".hermes"
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setattr(plugin_catalog, "load_catalog", lambda *_: [SimpleNamespace(name="vk-platform", aliases=("vk-old",))])
+    undo = _install_platform_plugin(home, monkeypatch, dir_name="vk", platform="vk", catalog_name="vk-old")
+    try:
+        assert contract.adapter_platform("vk") == "vk-platform"
+    finally:
+        undo()
+        catalog._catalog_platform_owner.cache_clear()
+
+
 def test_every_gateway_row_is_contract_valid_and_disabled_config_records_nothing(marks, monkeypatch):
     class Adapter:
         platform = "telegram"

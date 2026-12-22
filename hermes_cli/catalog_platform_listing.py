@@ -143,7 +143,7 @@ def available_catalog_platforms(provided: Optional[Collection[str]] = None) -> l
 
     home = get_hermes_home()
     have = (provided_platforms() if provided is None else frozenset(provided)) | installed_catalog_names()
-    entries = [e for e in load_catalog_live() if e.category == "platform" and e.name not in have]
+    entries = [e for e in load_catalog_live() if e.category == "platform" and have.isdisjoint((e.name, *e.aliases))]
     offered: list[tuple[Any, Badge]] = []
     for entry in entries:
         badge = badge_for(entry)
@@ -202,10 +202,13 @@ def _already_installed(name: str) -> Optional[dict[str, Any]]:
     page listed it before the background default install finished), else None. ``platforms`` is
     empty when this process cannot load the plugin yet; its card appears after a restart."""
     from hermes_cli.plugins_cmd import _catalog_installed_dir, _read_manifest
+    from hermes_cli.plugins_cmd_catalog import catalog_install_record
     refresh_platform_plugins()
-    if name not in installed_catalog_names():
+    installed = installed_catalog_names()
+    target = _catalog_installed_dir(name) if installed else None
+    record = catalog_install_record(target) if target else None  # may hold a former name of the entry
+    if (record["catalog_name"] if record else name) not in installed:
         return None
-    target = _catalog_installed_dir(name)
     plugin_name = str((_read_manifest(target).get("name") if target else None) or name)
     platforms = platforms_of(plugin_name)
     warnings = [] if platforms else [_RESTART_HINT.format(name=plugin_name)]

@@ -619,7 +619,7 @@ def test_the_default_installer_leaves_a_plugin_alone_that_an_old_name_settles(ho
     settled = {}
     for enabled, disabled in (([], []), (["old"], []), (["shared"], []), ([], ["shared"])):
         _lists(home, enabled, disabled)
-        settled[*enabled, "|", *disabled] = _settled(home, SimpleNamespace(name="new"))
+        settled[*enabled, "|", *disabled] = _settled(home, SimpleNamespace(name="new", aliases=()))
     assert settled == {("|",): False, ("old", "|"): True, ("shared", "|"): False, ("|", "shared"): True}
 
 

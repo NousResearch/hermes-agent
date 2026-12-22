@@ -756,6 +756,7 @@ def cmd_install(
     """
     from hermes_cli import plugins_cmd_catalog as catalog
     console = _pc()._console()
+    typed = identifier
     entry, identifier = _announce_source(identifier, console, brief=brief)
     if allow_removed:
         console.print(
@@ -765,7 +766,7 @@ def cmd_install(
     try:
         git_url, _subdir = _pc()._resolve_git_url(identifier)
         if not allow_removed:
-            catalog.raise_if_removed(identifier, git_url, *((entry.name,) if entry else ()))
+            catalog.raise_if_removed(identifier, git_url, *((entry.name, typed) if entry else ()))
     except (ValueError, _pc().PluginOperationError) as e:
         _pc()._fail(console, f"[red]Error:[/red] {e}")
     if git_url.startswith(("http://", "file://")):
@@ -965,19 +966,20 @@ def _resolve_source(identifier: str, catalog_name: Optional[str]) -> tuple:
     from hermes_cli import plugins_cmd_catalog as catalog
     warnings: list[str] = []
     entry = None
+    names: tuple[str, ...] = ()
     if catalog_name:
         entry = catalog.get_live_catalog_entry(catalog_name)
         if entry is None:
             return None, identifier, warnings, {"ok": False, "error": f"'{catalog_name}' is not in the Hermes plugin catalog."}
         warnings.extend(_known_issue_warnings(entry))
-        identifier = entry.install_identifier
+        identifier, names = entry.install_identifier, (entry.name, catalog_name)
     else:
         warnings.append("Custom (unreviewed) source — not from the Hermes catalog.")
     try:
         git_url = _pc()._resolve_git_url(identifier)[0]
         if git_url.startswith(("http://", "file://")):
             warnings.append("Insecure URL scheme; prefer https:// or git@ for production installs.")
-        catalog.raise_if_removed(identifier, git_url, *((entry.name,) if entry else ()))
+        catalog.raise_if_removed(identifier, git_url, *names)
     except ValueError:
         pass
     except _pc().PluginOperationError as exc:

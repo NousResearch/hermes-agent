@@ -18,7 +18,8 @@ from pathlib import Path
 from typing import Any, Dict, List, NamedTuple, Optional
 
 from hermes_cli.plugin_catalog import (
-    CATALOG_TIERS, PluginCatalogEntry, RemovedEntry, cached_removed_entries, entry_capability_summary, entry_from_mapping,
+    CATALOG_TIERS, PluginCatalogEntry, RemovedEntry, cached_removed_entries, entry_by_name,
+    entry_capability_summary, entry_from_mapping,
     filter_entries,
     find_catalog_entry_for_user, find_removed, get_live_catalog_entry, load_catalog_live, match_removed,
     resolved_removed_entries,
@@ -145,7 +146,8 @@ def _adopt_legacy_sidecar(plugin_dir: Path, record: dict) -> Optional[dict]:
     source = str(record.get("source") or "").split("#", 1)[0]
     if _normalize_repo(source) != _normalize_repo(entry.repo):
         return None
-    block = {"name": entry.name, "repo": entry.repo, "tier": str(data.get("tier") or entry.tier), "pin": sha, "sha": sha}
+    block = {"name": str(data["catalog_name"]), "repo": entry.repo, "tier": str(data.get("tier") or entry.tier),
+             "pin": sha, "sha": sha}
     return _write_catalog_block(plugin_dir, record, block)
 
 
@@ -378,9 +380,10 @@ def install_catalog_entry(entry: PluginCatalogEntry, *, force: bool, ref: Option
     return target, manifest, installed_name
 
 
-def installed_plugin_removal(name: str, plugin_dir) -> Optional[RemovedEntry]:
+def installed_plugin_removal(name: str, plugin_dir, *, entry_name: str = "") -> Optional[RemovedEntry]:
     """Kill-list verdict for an INSTALLED plugin (manifest name, dir name, catalog name or recorded
-    source), or ``None``. A record carrying ``allow_removed`` (the user bypassed the list at install) is
+    source), or ``None``. *entry_name* is what the catalog calls the recorded entry now, from a caller that looked
+    it up. A record carrying ``allow_removed`` (the user bypassed the list at install) is
     honoured; the check is offline (in-tree list + cached live copy) so load time never blocks on the
     catalog host."""
     plugin_dir = Path(plugin_dir) if plugin_dir else None
@@ -389,7 +392,8 @@ def installed_plugin_removal(name: str, plugin_dir) -> Optional[RemovedEntry]:
         return None
     block = record.get("catalog") if isinstance(record.get("catalog"), dict) else {}
     source = str(record.get("source") or "").split("#", 1)[0]
-    candidates = [name, source, block.get("name"), block.get("repo"), plugin_dir.name if plugin_dir else None]
+    candidates = [name, source, block.get("name"), block.get("repo"), plugin_dir.name if plugin_dir else None,
+                  entry_name]
     entries = cached_removed_entries()
     for candidate in candidates:
         removed = match_removed(str(candidate), entries) if candidate else None
@@ -398,11 +402,11 @@ def installed_plugin_removal(name: str, plugin_dir) -> Optional[RemovedEntry]:
     return None
 
 
-def refuse_if_installed_removed(name: str, plugin_dir) -> None:
+def refuse_if_installed_removed(name: str, plugin_dir, *, entry_name: str = "") -> None:
     """``PluginOperationError`` form of :func:`installed_plugin_removal` for ``update``/``enable``, which
     otherwise keep pulling and activating code the catalog recalled."""
     from hermes_cli.plugins_cmd import PluginOperationError
-    removed = installed_plugin_removal(name, plugin_dir)
+    removed = installed_plugin_removal(name, plugin_dir, entry_name=entry_name)
     if removed is not None:
         raise PluginOperationError(
             f"Plugin '{name}' was removed from the Hermes plugin catalog: "
@@ -713,7 +717,7 @@ def repin_catalog_plugin(
         raise PluginOperationError(
             f"Plugin '{catalog_name}' is no longer in the catalog — it may have been removed. "
             "See `hermes plugins info` and the removed blocklist.")
-    refuse_if_installed_removed(catalog_name, target)
+    refuse_if_installed_removed(catalog_name, target, entry_name=entry.name)
     if at_catalog_pin(sidecar, entry.sha):
         return RepinResult(entry.sha, False, target.name, [])
     stale = stale_catalog_pin(target, entry)
@@ -737,6 +741,7 @@ def repin_catalog_plugin(
         except Exception as exc:  # health: allow BLE001 -- mirrors update_plugin's boundary before staging
             raise PluginOperationError(f"Plugin '{target.name}' update was not published: {exc}") from exc
 
+    pin = entry.sha
     official_active = entry.tier == "official" and _is_installed_active()
     local, modified = _local_changes(target)
     old_sha8 = str(sidecar.get("sha") or "old")[:8]
@@ -754,7 +759,7 @@ def repin_catalog_plugin(
         if not (official_active and _is_installed_active()):
             delta = surface_delta(installed_surface, plugin_surface(manifest, tree))
             if delta and not (consent_cb is not None and consent_cb(delta)):
-                raise RepinConsentRequired(catalog_name, entry.sha, delta)
+                raise RepinConsentRequired(catalog_name, pin, delta)
         _stash_local_files(target, modified, backup)
 
     from hermes_cli.plugins_transaction import update_plugin
@@ -776,7 +781,7 @@ def repin_catalog_plugin(
         block = row.get("catalog")
         if (
             isinstance(block, dict)
-            and block.get("name") == entry.name
+            and block.get("name") == catalog_name  # an update keeps the recorded name
             and at_catalog_pin(block, entry.sha)
         ):
             matches.append(installed_name)
@@ -929,7 +934,7 @@ def cmd_info(name: str) -> None:
                          ("Middleware", caps.provides_middleware), ("Env vars", caps.requires_env)):
         console.print(f"[dim]{label + ':':<12}[/dim] {', '.join(items) or '(none)'}")
     console.print()
-    removed = find_removed(entry.name) or find_removed(entry.repo)
+    removed = find_removed(entry.name) or find_removed(name) or find_removed(entry.repo)
     if removed is not None:
         console.print(f"[red bold]✗ REMOVED from catalog: {removed.reason or 'no reason recorded'}"
                       f"{f' ({removed.date})' if removed.date else ''}[/red bold]")
@@ -1010,15 +1015,18 @@ def installed_catalog_state(installed: dict[str, dict[str, Any]]) -> dict[str, A
     """Catalog entries merged with local state for the dashboard. *installed* maps every alias (name
     and registry key) of a discovered plugin to ``{"dir", "runtime_status"}``. A catalog name rarely
     equals the manifest name (``hermes-plugin-x`` vs ``x``), so installs are matched through the
-    sidecar's ``catalog_name`` first and by name only as a fallback."""
+    sidecar's ``catalog_name`` (the entry's name or a former one) first and by name only as a fallback."""
     by_catalog_name: dict[str, dict[str, Any]] = {}
     for local in installed.values():
         sidecar = catalog_install_record(local["dir"])
         if sidecar:
             by_catalog_name[str(sidecar["catalog_name"])] = {**local, "sidecar": sidecar}
+    catalog = load_catalog_live()
+    by_former_name = {entry.name: local for recorded, local in by_catalog_name.items()
+                      if (entry := entry_by_name(catalog, recorded)) is not None and entry.name != recorded}
     entries = []
-    for entry in load_catalog_live():
-        local = by_catalog_name.get(entry.name) or installed.get(entry.name)
+    for entry in catalog:
+        local = by_catalog_name.get(entry.name) or by_former_name.get(entry.name) or installed.get(entry.name)
         sidecar = local.get("sidecar") if local else None
         installed_sha = str(sidecar["sha"]) if sidecar and sidecar.get("sha") else None
         entries.append({
@@ -1055,43 +1063,52 @@ def catalog_row_fields(dir_path, pins: dict[str, str], versions: Optional[dict[s
     return row
 
 
+def _by_recorded_name(entries: list[PluginCatalogEntry]) -> dict[str, PluginCatalogEntry]:
+    """Every catalog name an install record can hold -> its entry: each entry's name, then the former names
+    :func:`entry_by_name` resolves."""
+    named = {e.name: e for e in entries}
+    former = {alias: entry_by_name(entries, alias) for e in entries for alias in e.aliases if alias not in named}
+    return {**named, **{alias: e for alias, e in former.items() if e is not None}}
+
+
 def catalog_pins() -> dict[str, str]:
-    """``{catalog_name: pinned_sha}`` from the live catalog; empty on failure (best effort)."""
+    """``{recorded catalog name: pinned_sha}`` from the live catalog; empty on failure (best effort)."""
     try:
-        return {e.name: e.sha for e in load_catalog_live()}
+        return {name: e.sha for name, e in _by_recorded_name(load_catalog_live()).items()}
     except Exception:
         return {}
 
 
 def catalog_titles() -> dict[str, str]:
-    """``{catalog_name: title}`` for entries that carry one — the Plugins hub server-sentence display
+    """``{recorded catalog name: title}`` for entries that carry one — the Plugins hub server-sentence display
     name. One resolution for a whole listing: callers that annotate every installed plugin must not
     pay a live-catalog fetch per candidate (see ``resolved_removed_entries``); empty on failure."""
     try:
-        return {e.name: e.title for e in load_catalog_live() if e.title}
+        return {name: e.title for name, e in _by_recorded_name(load_catalog_live()).items() if e.title}
     except Exception:
         return {}
 
 
 def catalog_versions() -> dict[str, str]:
-    """``{catalog_name: version_label}`` for entries that carry one; empty on failure (best effort)."""
+    """``{recorded catalog name: version_label}`` for entries that carry one; empty on failure (best effort)."""
     try:
-        return {e.name: e.version for e in load_catalog_live() if e.version}
+        return {name: e.version for name, e in _by_recorded_name(load_catalog_live()).items() if e.version}
     except Exception:
         return {}
 
 
 def catalog_rows_maps() -> tuple[dict[str, str], dict[str, str], dict[str, str], set[str]]:
-    """Resolve pins, versions, titles and this runtime's defaults in one catalog pass.
+    """Resolve pins, versions, titles and this runtime's defaults in one catalog pass, each by the name an
+    install record holds (current or former).
 
     Defaults are already tier- and version-checked by the catalog loader. On a lookup
     failure leave discovery unfiltered, just as we omit update badges.
     """
     try:
-        entries = load_catalog_live()
+        entries = _by_recorded_name(load_catalog_live())
     except Exception:
         return {}, {}, {}, set()
-    return ({e.name: e.sha for e in entries},
-            {e.name: e.version for e in entries if e.version},
-            {e.name: e.title for e in entries if e.title},
-            {e.name for e in entries if e.default})
+    return ({name: e.sha for name, e in entries.items()},
+            {name: e.version for name, e in entries.items() if e.version},
+            {name: e.title for name, e in entries.items() if e.title},
+            {name for name, e in entries.items() if e.default})

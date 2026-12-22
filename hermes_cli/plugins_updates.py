@@ -167,14 +167,17 @@ def check_provenanced(
         from hermes_cli.plugin_catalog import find_removed, get_live_catalog_entry
 
         result = CheckResult(name=prov.name, klass="catalog", current=row.get("revision"))
-        removed = None if row.get("allow_removed") is True else (
+        exempt = row.get("allow_removed") is True
+        removed = None if exempt else (
             find_removed(str(catalog_name))
             or find_removed(str(catalog.get("repo") or row.get("source", "")).split("#", 1)[0])
         )
+        entry = None if removed else get_live_catalog_entry(str(catalog_name))
+        if entry is not None and not exempt and entry.name != catalog_name:
+            removed = find_removed(entry.name)  # renamed since the install: a recall may name it either way
         if removed:
             result.reason = f"removed from catalog: {removed.reason}"
             return result
-        entry = get_live_catalog_entry(str(catalog_name))
         if entry is None:
             result.reason = "catalog entry is unavailable; installed pin retained"
             return result

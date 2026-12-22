@@ -79,11 +79,11 @@ def world(client, tmp_path, monkeypatch):
 
     # Catalog: one entry pinned to sha1, mutable via state["pin"]; kill list via state["removed"]. The
     # real loader is https-only, so the fixture entry is built directly (file:// repo).
-    state = {"pin": sha1, "removed": [], "tier": "community"}
+    state = {"pin": sha1, "removed": [], "tier": "community", "name": "cat-plugin", "aliases": ()}
 
     def _entries():
-        return [pc_cat.PluginCatalogEntry(name="cat-plugin", repo=repo.as_uri(), sha=state["pin"],
-                                          description="d", maintainer="t", tier=state["tier"])]
+        return [pc_cat.PluginCatalogEntry(name=state["name"], repo=repo.as_uri(), sha=state["pin"],
+                                          description="d", maintainer="t", tier=state["tier"], aliases=state["aliases"])]
 
     monkeypatch.setattr(pc_cat, "load_catalog", lambda catalog_dir=None: _entries())
     monkeypatch.setattr(pc_cat, "fetch_live_catalog", lambda **_: None)  # in-tree only, no network
@@ -129,6 +129,38 @@ def test_catalog_name_installs_pinned_sha_with_sidecar_then_update_repins(world,
     world["state"]["pin"] = world["sha2"]
     assert pc.dashboard_update_user_plugin("cat-plugin")["unchanged"] is False
     assert _head(world["plugins_dir"] / "cat-plugin") == world["sha2"]
+
+
+def _recorded_name(target: Path) -> tuple[str, str]:
+    """The catalog name in the installer's record and in its copy inside the tree."""
+    copy = json.loads((target / cat.CATALOG_SIDECAR).read_text(encoding="utf-8"))
+    return pc._read_install_metadata()[target.name]["catalog"]["name"], copy["catalog_name"]
+
+
+@pytest.mark.parametrize("typed", ["old-entry", "cat-plugin"])
+def test_an_install_from_before_a_rename_keeps_updating_under_the_name_it_recorded(world, typed):
+    state = world["state"]
+    state["name"] = "old-entry"
+    assert pc.dashboard_install_plugin("", force=False, enable=True, catalog_name="old-entry")["ok"] is True
+    target = world["plugins_dir"] / "cat-plugin"
+
+    state.update(name="cat-plugin", aliases=("old-entry",), pin=world["sha2"])
+    assert pc.dashboard_update_user_plugin(typed)["unchanged"] is False
+    assert _head(target) == world["sha2"] and _recorded_name(target) == ("old-entry", "old-entry")
+    assert pc.dashboard_update_user_plugin(typed)["unchanged"] is True
+    assert pc._get_enabled_set() == {"cat-plugin"}
+
+
+@pytest.mark.parametrize("typed", ["old-entry", "cat-plugin"])
+def test_a_new_install_by_either_name_records_the_current_one(world, typed, monkeypatch):
+    world["state"].update(name="cat-plugin", aliases=("old-entry",))
+    pc.cmd_install(typed, enable=False)
+    target = world["plugins_dir"] / "cat-plugin"
+    assert _head(target) == world["sha1"] and _recorded_name(target) == ("cat-plugin", "cat-plugin")
+    lines = []
+    monkeypatch.setattr(pc, "_console", lambda: type("C", (), {"print": lambda _s, *a, **k: lines.extend(a)})())
+    cat.cmd_info(typed)
+    assert any("cat-plugin" in str(line) and "community" in str(line) for line in lines)
 
 
 def test_catalog_repin_does_not_start_git_auto_maintenance(world, tmp_path, monkeypatch):

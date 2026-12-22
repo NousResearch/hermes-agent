@@ -172,6 +172,7 @@ def update_plugin(
     import tempfile
 
     from hermes_cli import plugins_cmd as pc
+    from hermes_cli.plugin_catalog import record_is_of_entry
     from hermes_cli.plugins_cmd_catalog import RepinConsentRequired, refuse_if_installed_removed
     from hermes_cli.plugins_cmd_git import _refuse_foreign_checkout
     from pm.store import tree_digest
@@ -211,8 +212,11 @@ def update_plugin(
                 revision = pc._clone_plugin_repo(staged, git_url, catalog_entry.sha, subdir)
                 staged = pc._resolve_subdir_within(staged, subdir) if subdir else staged
                 output = f"Updated to catalog pin {revision}"
+                # The record keeps the name it has: an entry renamed since is found through its former names.
+                block = record.get("catalog")
+                recorded = str((block.get("name") if isinstance(block, dict) else record.get("catalog_name")) or "")
                 catalog_record = {
-                    "name": catalog_entry.name,
+                    "name": recorded if record_is_of_entry(recorded, catalog_entry) else catalog_entry.name,
                     "repo": catalog_entry.repo,
                     "tier": catalog_entry.tier,
                     "pin": catalog_entry.sha,

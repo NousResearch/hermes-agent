@@ -186,7 +186,7 @@ def _plugin_rows(query: str) -> list[dict[str, Any]]:
     except PluginOperationError:
         installed = set()
     return [{"id": e.name, "kind": "plugin", "display": _display(e.name), "tier": e.tier,
-             "platforms": list(e.platforms), "installed": e.name in installed}
+             "platforms": list(e.platforms), "installed": not installed.isdisjoint((e.name, *e.aliases))}
             for e in filter_entries(load_catalog_live(), query)[:SEARCH_LIMIT]]
 
 

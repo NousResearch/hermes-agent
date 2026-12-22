@@ -73,18 +73,19 @@ def _resolve_source(identifier: str, catalog_name: Optional[str]) -> tuple[str, 
     ``http://``): the Webapp opens only for the signed-in owner of this host, whose keys and disk these are."""
     pc = _pc()
     revision = None
+    names: tuple[str, ...] = ()
     if catalog_name:
         from hermes_cli import plugins_cmd_catalog as catalog
         entry = catalog.get_live_catalog_entry(catalog_name)
         if entry is None:
             raise pc.PluginOperationError(f"'{catalog_name}' is not in the Hermes plugin catalog.")
-        identifier, revision = entry.install_identifier, entry.sha or None
+        identifier, revision, names = entry.install_identifier, entry.sha or None, (entry.name, catalog_name)
     try:
         git_url, subdir = pc._resolve_git_url(identifier)
     except ValueError as exc:
         raise pc.PluginOperationError(str(exc)) from exc
     from hermes_cli.plugins_cmd_catalog import raise_if_removed
-    raise_if_removed(identifier, git_url, *((catalog_name,) if catalog_name else ()))
+    raise_if_removed(identifier, git_url, *names)
     return git_url, subdir, revision
 
 

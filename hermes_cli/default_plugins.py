@@ -164,24 +164,30 @@ def _record(home: Path, names: set[str]) -> None:
 
 
 def _recorded_dir(home: Path, entry) -> Optional[Path]:
-    """The dir *home*'s install record ties to *entry*'s catalog name, in either record shape
+    """The dir *home*'s install record ties to *entry*'s catalog name, else to a former one, in either record shape
     (``catalog.name``, or the older top-level ``catalog_name``), else None. Read by path, not by binding
     *home* (the installer's lookup reads the bound home only, and a bind at boot would freeze the launch
     environment)."""
+    from hermes_cli.plugin_catalog import record_is_of_entry
     from hermes_cli.plugins_provenance import read_sidecar_rows
     plugins = home / "plugins"
+    former: Optional[Path] = None
     for name, row in read_sidecar_rows(plugins).items():
         block = row.get("catalog") if isinstance(row, dict) else None
         named = block.get("name") if isinstance(block, dict) else (row.get("catalog_name") if isinstance(row, dict) else None)
-        if named == entry.name and (plugins / name).is_dir():
+        if not isinstance(named, str) or not record_is_of_entry(named, entry) or not (plugins / name).is_dir():
+            continue
+        if named == entry.name:
             return plugins / name
-    return None
+        former = former or plugins / name
+    return former
 
 
 def _installed_dir(home: Path, entry) -> Optional[Path]:
-    """*home*'s install of *entry*: :func:`_recorded_dir`, else the dir of that name."""
+    """*home*'s install of *entry*: :func:`_recorded_dir`, else the dir of that name (or a former one)."""
     plugins = home / "plugins"
-    return _recorded_dir(home, entry) or (plugins / entry.name if (plugins / entry.name).is_dir() else None)
+    return _recorded_dir(home, entry) or next(
+        (plugins / name for name in (entry.name, *entry.aliases) if (plugins / name).is_dir()), None)
 
 
 def _resumable(home: Path, entry, leftover: Optional[Path]) -> bool:

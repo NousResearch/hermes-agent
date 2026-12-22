@@ -234,6 +234,7 @@ class ResolvedPackPlugin:
 
     entry: PackPluginEntry
     identifier: Optional[str]        # None when index resolution failed
+    catalog_name: Optional[str] = None  # the catalog entry a bare name resolved to (a renamed one has a new name)
     index_capabilities: list[str] = field(default_factory=list)
     resolve_error: Optional[str] = None
 
@@ -249,20 +250,20 @@ def resolve_pack_plugins(pack: PluginPack) -> list[ResolvedPackPlugin]:
             continue
         try:
             if catalog_entries is None:
-                from hermes_cli.plugin_catalog import load_catalog_live
+                from hermes_cli.plugin_catalog import entry_by_name, load_catalog_live
                 catalog_entries = load_catalog_live()
         except Exception as exc:  # catalog load must not crash pack handling
             resolved.append(ResolvedPackPlugin(
                 entry=entry, identifier=None, resolve_error=f"plugin catalog unavailable: {exc}"))
             continue
-        match = next((e for e in catalog_entries if e.name == (entry.name or "")), None)
+        match = entry_by_name(catalog_entries, entry.name or "")
         if match is None:
             resolved.append(ResolvedPackPlugin(
                 entry=entry, identifier=None, resolve_error="not found in the plugin catalog"))
             continue
         caps = match.capabilities
         resolved.append(ResolvedPackPlugin(
-            entry=entry, identifier=match.install_identifier,
+            entry=entry, identifier=match.install_identifier, catalog_name=match.name,
             index_capabilities=[*caps.provides_tools, *caps.provides_hooks, *caps.provides_middleware]))
     return resolved
 
@@ -377,12 +378,12 @@ def install_pack_plugins(
         console.print(f"[dim]Installing {display} @ {rp.entry.ref[:12]}...[/dim]")
         try:
             if not rp.entry.repo:  # a name-only recall names the catalog entry; the core sees only its repo
-                raise_if_removed(rp.entry.name or "")
+                raise_if_removed(rp.entry.name or "", rp.catalog_name or "")
             # A bare pack name resolved through the plugin catalog; repo entries are custom sources.
             with install_origin("user"):
                 _target, manifest, installed_name = recorded_install(
                     lambda: _install_plugin_core(rp.identifier, force=force, ref=rp.entry.ref),
-                    catalog_name=None if rp.entry.repo else rp.entry.name, identifier=rp.identifier)
+                    catalog_name=None if rp.entry.repo else rp.catalog_name or rp.entry.name, identifier=rp.identifier)
         except PluginOperationError as exc:
             _fail(display, str(exc))
             continue

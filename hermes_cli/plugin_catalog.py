@@ -23,7 +23,7 @@ import re
 import threading
 import time
 import zlib
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -34,6 +34,7 @@ from typing import Any, Dict, List, Optional
 import hermes_yaml as yaml
 from datetime import UTC
 from hermes_cli._startup_fast import project_root_str
+from hermes_cli.plugin_naming import parse_catalog_aliases
 
 logger = logging.getLogger(__name__)
 
@@ -164,6 +165,7 @@ class PluginCatalogEntry:
     known_issues: list[str] = field(default_factory=list)  # #124058: informational; drivers come from plugin-catalog/*.yaml
     # Maintainer-set: scanner findings reviewed at ``sha`` that stop counting toward the scan verdict there.
     reviewed_scan_findings: tuple[ReviewedScanFinding, ...] = ()
+    aliases: tuple[str, ...] = ()  # names this entry had in the catalog; install records may still hold one
     # Lookup-time, not catalog data: True when the live catalog could not be read and this entry is the
     # copy shipped with the checkout (see ``plugins_cmd_catalog.stale_catalog_pin``).
     shipped_fallback: bool = field(default=False, compare=False)
@@ -188,6 +190,7 @@ class PluginCatalogEntry:
                 "provides_middleware": list(caps.provides_middleware), "requires_env": list(caps.requires_env),
             },
             "known_issues": list(self.known_issues),
+            **({"aliases": list(self.aliases)} if self.aliases else {}),
         }
 
 
@@ -280,6 +283,9 @@ def entry_from_mapping(data: Any, label: str) -> Optional[PluginCatalogEntry]:
     screenshots = [s for s in _str_list(data.get("screenshots")) if is_allowed_image_url(s)]
     if len(screenshots) != len(_str_list(data.get("screenshots"))):
         logger.warning("Plugin catalog: %s: ignoring screenshots off GitHub hosts", label)
+    aliases, alias_findings = parse_catalog_aliases(data, where=label)
+    for finding in alias_findings:
+        logger.warning("Plugin catalog: %s", finding.message)
     return PluginCatalogEntry(
         name=name, repo=repo, sha=sha,
         description=str(data.get("description") or "").strip(),
@@ -290,7 +296,7 @@ def entry_from_mapping(data: Any, label: str) -> Optional[PluginCatalogEntry]:
         platforms=_str_list(data.get("platforms")),
         title=str(data.get("title") or "").strip(), onboarding=data.get("onboarding") is True, default=default,
         known_issues=_str_list(data.get("known_issues")),
-        reviewed_scan_findings=_reviewed_scan_findings(data.get("reviewed_scan_findings"), label),
+        reviewed_scan_findings=_reviewed_scan_findings(data.get("reviewed_scan_findings"), label), aliases=aliases,
         capabilities=CatalogCapabilities(
             provides_tools=_str_list(caps.get("provides_tools")), provides_hooks=_str_list(caps.get("provides_hooks")),
             provides_middleware=_str_list(caps.get("provides_middleware")),
@@ -364,17 +370,34 @@ def load_removed_list(catalog_dir: Optional[Path] = None) -> list[RemovedEntry]:
     return _removed_from_list(data.get("removed")) if isinstance(data, dict) else []
 
 
+def entry_by_name(entries: Iterable[PluginCatalogEntry], name: str) -> Optional[PluginCatalogEntry]:
+    """THE name lookup in a catalog: the entry called *name*, else the one entry that had this name before. A name
+    that several entries claim to have had finds none of them."""
+    entries = list(entries)
+    exact = next((e for e in entries if e.name == name), None)
+    if exact is not None:
+        return exact
+    renamed = [e for e in entries if name in e.aliases]
+    return renamed[0] if len(renamed) == 1 else None
+
+
+def record_is_of_entry(recorded_name: str, entry: PluginCatalogEntry) -> bool:
+    """An install record that names *recorded_name* is an install of *entry*. Names only, as the lookup of a saved
+    record always was: an entry's repository may move, and recalls compare it separately."""
+    return recorded_name == entry.name or recorded_name in entry.aliases
+
+
 def get_catalog_entry(name: str, catalog_dir: Optional[Path] = None) -> Optional[PluginCatalogEntry]:
-    return next((e for e in load_catalog(catalog_dir) if e.name == name), None)
+    return entry_by_name(load_catalog(catalog_dir), name)
 
 
 def filter_entries(entries: list[PluginCatalogEntry], query: str) -> list[PluginCatalogEntry]:
-    """Case-insensitive substring match over name, description and declared tools; empty query = all."""
+    """Case-insensitive substring match over name, former names, description and declared tools; empty query = all."""
     q = (query or "").strip().lower()
     if not q:
         return entries
     return [e for e in entries
-            if any(q in h.lower() for h in (e.name, e.description, *e.capabilities.provides_tools))]
+            if any(q in h.lower() for h in (e.name, *e.aliases, e.description, *e.capabilities.provides_tools))]
 
 
 def search_catalog(query: str) -> list[PluginCatalogEntry]:
@@ -691,25 +714,49 @@ def _prefer_in_tree_entry(tree: PluginCatalogEntry, live: PluginCatalogEntry, tr
     return False
 
 
+def _published_entries(data: Any) -> list[PluginCatalogEntry]:
+    """The entries of a live-catalog document as published. A row with ``alias_of`` repeats an entry under a former
+    name, for releases that only look a name up exactly; here ``aliases`` answers for it."""
+    rows = data.get("entries") if isinstance(data, dict) else None
+    return [e for i, raw in enumerate(rows if isinstance(rows, list) else ())
+            if not (isinstance(raw, dict) and raw.get("alias_of"))
+            and (e := entry_from_mapping(raw, f"{LIVE_CATALOG_URLS[0]}#{i}")) is not None]
+
+
+def _merge_entry(live: PluginCatalogEntry, raw: dict[str, Any], tree: Optional[PluginCatalogEntry],
+                 tree_is_newer: Optional[bool]) -> PluginCatalogEntry:
+    """*live* or *tree*, this checkout's copy of the same entry, whichever has the newer pin. The winner keeps the
+    former names of both: a published one is never taken back, and an install record may hold any of them."""
+    if tree is None:
+        return live
+    if _prefer_in_tree_entry(tree, live, tree_is_newer):
+        entry = tree
+    else:
+        entry = _with_curated_fields(live, tree if tree.name == live.name else None, raw)
+    known = dict.fromkeys((live.name, *live.aliases, tree.name, *tree.aliases))
+    aliases = tuple(name for name in known if name != entry.name)
+    return entry if aliases == entry.aliases else dataclasses.replace(entry, aliases=aliases)
+
+
 def entries_from_live_payload(data: Any) -> Optional[list[PluginCatalogEntry]]:
     """Parse and merge a live-catalog JSON payload with the in-tree catalog (newer pin wins).
     Returns ``None`` when *data* is not a valid non-empty catalog payload."""
-    if not isinstance(data, dict):
-        return None
-    raw_entries = data.get("entries")
-    if not isinstance(raw_entries, list) or not raw_entries:
-        return None
-    entries = [e for i, raw in enumerate(raw_entries)
-               if (e := entry_from_mapping(raw, f"{LIVE_CATALOG_URLS[0]}#{i}")) is not None]
+    entries = _published_entries(data)
     if not entries:
         return None
     in_tree = {e.name: e for e in load_catalog()}
     live_t, tree_t = _live_generated_time(data), in_tree_catalog_time()
     tree_is_newer = (tree_t > live_t) if (live_t is not None and tree_t is not None) else None
-    raw_by_name = {str(raw.get("name")): raw for raw in raw_entries if isinstance(raw, dict)}
-    return [in_tree[e.name] if e.name in in_tree and _prefer_in_tree_entry(in_tree[e.name], e, tree_is_newer)
-            else _with_curated_fields(e, in_tree.get(e.name), raw_by_name.get(e.name) or {})
-            for e in entries]
+    raw_by_name = {str(raw.get("name")): raw for raw in data["entries"]
+                   if isinstance(raw, dict) and not raw.get("alias_of")}
+    # Only one side may know a rename: an in-tree entry the live doc lists under another of its names.
+    unmatched = {name: e for name, e in in_tree.items() if name not in raw_by_name}
+    renamed = [e for e in unmatched.values() if e.aliases]
+
+    def tree_copy(live: PluginCatalogEntry) -> Optional[PluginCatalogEntry]:
+        return in_tree.get(live.name) or next(
+            (unmatched[name] for name in live.aliases if name in unmatched), None) or entry_by_name(renamed, live.name)
+    return [_merge_entry(e, raw_by_name.get(e.name) or {}, tree_copy(e), tree_is_newer) for e in entries]
 
 
 def live_cache_signature(max_age: float = LIVE_CATALOG_TTL_SECONDS) -> Optional[str]:
@@ -737,6 +784,17 @@ def load_catalog_cached(max_age: float = LIVE_CATALOG_TTL_SECONDS) -> Optional[l
     except (OSError, ValueError):
         return None
     return entries_from_live_payload(data)
+
+
+def offline_catalogs() -> tuple[list[PluginCatalogEntry], list[PluginCatalogEntry]]:
+    """``(last fetched catalog, this checkout's catalog)``, each as it stands, with no network. The fetched copy
+    counts at any age, so read names and former names here, never a pin. Not merged: either side may be the only one
+    that knows a rename."""
+    try:
+        saved = json.loads(_live_cache_path().read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        saved = None
+    return _published_entries(saved), load_catalog()
 
 
 # One snapshot for the kill list, pin checks and re-pins in a manual operation.
@@ -792,18 +850,18 @@ def live_removed_list() -> list[RemovedEntry]:
 
 
 def get_live_catalog_entry(name: str) -> Optional[PluginCatalogEntry]:
-    """Exact lookup: saved install records name their entry, and must never drift to another one."""
-    return next((e for e in load_catalog_live() if e.name == name), None)
+    """The entry a saved install record names, now or by the name it had then. A record must never drift to
+    another entry, so only the entry that lists the former name answers for it (:func:`entry_by_name`)."""
+    return entry_by_name(load_catalog_live(), name)
 
 
 def find_catalog_entry_for_user(name: str) -> Optional[PluginCatalogEntry]:
-    """What a user typed (``hermes plugins install|info <name>``): the exact entry, else the one a bundled
-    name that left core (``google_meet``) now names (``google-meet``)."""
+    """What a user typed (``hermes plugins install|info <name>``): the entry of that name or former
+    name, else the one a bundled name that left core (``google_meet``) now names (``google-meet``)."""
     from hermes_cli.left_core_migration import legacy_plugin_alias
     alias = legacy_plugin_alias(name)
     entries = load_catalog_live()
-    return next((e for e in entries if e.name == name), None) or (
-        next((e for e in entries if e.name == alias), None) if alias else None)
+    return entry_by_name(entries, name) or (entry_by_name(entries, alias) if alias else None)
 
 
 # ── Human summaries ──────────────────────────────────────────────────────────

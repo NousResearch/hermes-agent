@@ -162,25 +162,27 @@ def onboarding_entries() -> list[dict[str, Any]]:
 
 def presence_for(names: list[str]) -> list[dict[str, Any]]:
     """The named catalog plugins this OS runs, in the order asked, each with its app state and the
-    catalog description's disclosure. A name the live catalog does not carry (unknown or removed) is dropped."""
+    catalog description's disclosure and the entry's other names. A name the live catalog does not carry (unknown or removed) is dropped."""
     from concurrent.futures import ThreadPoolExecutor
 
-    from hermes_cli.plugin_catalog import load_catalog_live
+    from hermes_cli.plugin_catalog import entry_by_name, load_catalog_live
     from hermes_cli.plugins_cmd_catalog import normalized_platforms
     from hermes_platform.host.facts import os_family
 
     here = os_family()
-    by_name = {entry.name: entry for entry in load_catalog_live()}
-    entries = [by_name[name] for name in dict.fromkeys(names) if name in by_name
-               and (not by_name[name].platforms or here in normalized_platforms(by_name[name].platforms))]
-    if not entries:
+    catalog = load_catalog_live()
+    asked = {name: entry for name in dict.fromkeys(names) if (entry := entry_by_name(catalog, name)) is not None
+             and (not entry.platforms or here in normalized_platforms(entry.platforms))}
+    if not asked:
         return []
+    entries = list(asked.values())
     # Each manifest read is bounded by _TIMEOUT; in parallel the whole answer waits one timeout, not one per name.
     with ThreadPoolExecutor(max_workers=len(entries)) as pool:
         found = list(pool.map(presence, entries))
-    return [{"name": entry.name, "title": entry.title or entry.name, "state": state.state,
-             "sentence": state.sentence, "disclosure": disclosure(entry.description)}
-            for entry, state in zip(entries, found)]
+    return [{"name": name, "title": entry.title or entry.name, "state": state.state,
+             "sentence": state.sentence, "disclosure": disclosure(entry.description),
+             **({"aliases": [n for n in (entry.name, *entry.aliases) if n != name]} if entry.aliases else {})}
+            for (name, entry), state in zip(asked.items(), found)]
 
 
 def disclosure(text: str) -> str:

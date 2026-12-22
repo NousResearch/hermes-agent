@@ -77,6 +77,13 @@ def test_row_shape_state_and_disclosure(catalog):
     assert rows["broken"]["disclosure"] == ""
 
 
+def test_a_former_name_is_answered_under_the_name_asked_with_the_others(catalog):
+    catalog[1] = pc.entry_from_mapping({"name": "dashed", "repo": "https://github.com/fx/dashed", "sha": SHA,
+                                        "aliases": ["hermes-dashed"]}, "dashed")
+    rows = {row["name"]: row for row in presence_mod.presence_for(["app", "hermes-dashed", "broken"])}
+    assert rows["hermes-dashed"]["aliases"] == ["dashed"] and rows["hermes-dashed"]["title"] == "dashed"
+
+
 def test_plugins_manage_presence_over_the_wire(catalog):
     from tui_gateway import server
 

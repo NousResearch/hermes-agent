@@ -5111,13 +5111,14 @@ export interface OnboardingCatalogPlugin {
   app_state: CatalogAppState
   sentence: string
 }
-/** A named catalog plugin this OS runs. ``state`` is the pinned ``plugin.json`` app declaration judged on this host; ``sentence`` names what is missing (empty when present or unknown); ``disclosure`` is the catalog description's ``Disclosure:`` sentence (empty when it has none). */
+/** A named catalog plugin this OS runs. ``state`` is the pinned ``plugin.json`` app declaration judged on this host; ``sentence`` names what is missing (empty when present or unknown); ``disclosure`` is the catalog description's ``Disclosure:`` sentence (empty when it has none). ``name`` is the name asked for, ``aliases`` the entry's other names, current and former (an install record may hold any of them). */
 export interface CatalogPluginPresence {
   name: string
   title: string
   state: CatalogAppState
   sentence: string
   disclosure: string
+  aliases?: string[]
 }
 /** One plugin ``update_all`` tried. ``needs_review``: nothing changed because the update widens the plugin or its scan returned caution; the plugin's own ``update`` walks that review. */
 export interface PluginUpdateAllRow {
@@ -5151,13 +5152,14 @@ export interface PluginCatalogLookupResult {
   entry?: PluginCatalogLookupEntry | null
 }
 export type PluginCatalogLookupStatus = 'found' | 'invalid_name' | 'unknown' | 'unavailable'
-/** The fields an install needs: the same ones the embedded catalog picker posts on a pick. */
+/** The fields an install needs: the same ones the embedded catalog picker posts on a pick. ``aliases`` are the names the entry had before: an install record, and so a plugin row's ``catalog_name``, may still hold one. */
 export interface PluginCatalogLookupEntry {
   name: string
   repo: string
   sha: string
   subdir: string
   tier?: string
+  aliases?: string[]
 }
 export interface GroupsAttachmentUploadParams {
   profile?: string | null

@@ -176,7 +176,13 @@ def _catalog_platform_owner(home: str, platform: str) -> str | None:
         row = row if isinstance(row, dict) else {}
         block = row.get("catalog")
         name = _norm(block.get("name") if isinstance(block, dict) else row.get("catalog_name"))
-        return name if name in _safe(catalog_platform_names) else None
+        names = _safe(catalog_platform_names)
+        if name and name not in names:  # the entry may have been renamed since the install
+            from hermes_cli.plugin_catalog import get_catalog_entry
+
+            entry = get_catalog_entry(name)
+            name = entry.name if entry is not None else name
+        return name if name in names else None
     except Exception:
         logger.debug("Shared-metrics platform provenance unavailable", exc_info=True)
         return None

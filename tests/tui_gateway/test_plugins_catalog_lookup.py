@@ -8,9 +8,9 @@ from tui_gateway import server
 SHA = "a" * 40
 
 
-def _entry(name, repo=None, subdir="", tier="community"):
+def _entry(name, repo=None, subdir="", tier="community", **extra):
     return pc.entry_from_mapping({"name": name, "repo": repo or f"https://github.com/fx/{name}", "sha": SHA,
-                                  "description": "d.", "maintainer": "fx", "subdir": subdir, "tier": tier}, name)
+                                  "description": "d.", "maintainer": "fx", "subdir": subdir, "tier": tier, **extra}, name)
 
 
 def _lookup(name, **extra):
@@ -36,6 +36,15 @@ def test_a_listed_name_returns_what_the_install_dialog_needs(catalog):
     # The tier rides along so a deep link's dialog badges Official/Verified/Community like an in-app pick.
     assert _lookup(" weather ")["entry"]["subdir"] == ""
     assert _lookup("weather")["entry"]["tier"] == "community"
+
+
+def test_a_link_with_a_former_name_opens_the_renamed_entry_unless_either_name_is_removed(catalog, monkeypatch):
+    catalog.append(_entry("memory-wiki", aliases=["hermes-memory-wiki"]))
+    entry = _lookup("hermes-memory-wiki")["entry"]
+    assert (entry["name"], entry["aliases"]) == ("memory-wiki", ["hermes-memory-wiki"])
+    for removed in ("memory-wiki", "hermes-memory-wiki"):
+        monkeypatch.setattr(pc, "load_removed_list", lambda catalog_dir=None, name=removed: [pc.RemovedEntry(name=name)])
+        assert _lookup("hermes-memory-wiki") == {"status": "unknown"}
 
 
 def test_an_unlisted_or_removed_name_is_unknown_never_a_guess(catalog):

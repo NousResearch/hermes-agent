@@ -12,6 +12,7 @@ import os
 import shutil
 import sys
 import threading
+from collections.abc import Iterable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NoReturn, Optional
 
@@ -829,19 +830,34 @@ def _resolve_plugin_key(name: str) -> Optional[str]:
     return resolved[0] if resolved else None
 
 
-def _catalog_installed_dir(name: str) -> Optional[Path]:
-    """Install dir whose installer-owned record names catalog entry *name* (``hermes-memory-wiki`` is
-    installed as ``plugins/memory-wiki``), else None (also when two dirs claim it). Read through
-    :func:`catalog_install_record` (``.install-metadata.json``), never the tree, so a URL-installed
-    repo cannot claim a catalog entry's name."""
+def _catalog_installed_dirs(names: Iterable[str]) -> dict[str, Path]:
+    """``{name: install dir}`` for the catalog *names* that one install's record holds (``hermes-memory-wiki`` is
+    installed as ``plugins/memory-wiki``); a name two dirs claim is left out. A name no record holds is looked up
+    as another name of a recorded entry (the entry was renamed, before or after the install), in the catalogs on
+    disk, read once for all *names* and without network. Records come through :func:`catalog_install_record`
+    (``.install-metadata.json``), never the tree, so a URL-installed repo cannot claim a catalog entry's name."""
+    from hermes_cli.plugin_catalog import entry_by_name, offline_catalogs
+    from hermes_cli.plugin_naming import IDENTIFIER_RE
     from hermes_cli.plugins_cmd_catalog import catalog_install_record
     try:
         keys = list(_read_install_metadata())
     except PluginOperationError:
-        return None
-    hits = [target for key in keys if (target := _plugins_dir() / key).is_dir()
-            and (record := catalog_install_record(target)) and record["catalog_name"] == name]
-    return hits[0] if len(hits) == 1 else None
+        return {}
+    recorded = [(str(record["catalog_name"]), target) for key in keys if (target := _plugins_dir() / key).is_dir()
+                and (record := catalog_install_record(target))]
+    hits = {name: {target for held, target in recorded if held == name} for name in names}
+    other_names = [name for name, found in hits.items() if not found and IDENTIFIER_RE.fullmatch(name)]
+    for catalog in offline_catalogs() if recorded and other_names else ():
+        entries = [(entry_by_name(catalog, held), target) for held, target in recorded]
+        for name in other_names:
+            entry = entry_by_name(catalog, name)
+            hits[name] |= {target for held, target in entries if entry is not None and held is entry}
+    return {name: next(iter(found)) for name, found in hits.items() if len(found) == 1}
+
+
+def _catalog_installed_dir(name: str) -> Optional[Path]:
+    """:func:`_catalog_installed_dirs` for one name: its install dir, or None."""
+    return _catalog_installed_dirs([name]).get(name)
 
 
 class _PluginInventory(list):

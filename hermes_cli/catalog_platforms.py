@@ -92,10 +92,11 @@ def pending_entries(home: Path, *, _catalog: list | None = None) -> list:
     owned = {feature.plugin for feature in LEFT_CORE}
     done = _recorded(home)
     catalog = _catalog if _catalog is not None else _catalog_entries(allow_network=fetch_allowed(home))
+    # A home may still know a renamed entry by a former name, in each of these places.
     candidates = [entry for entry in catalog
-                  if entry.category == "platform" and entry.name not in owned and entry.name not in done
+                  if entry.category == "platform" and (owned | done).isdisjoint((entry.name, *entry.aliases))
                   and _configured(entry, home) and _installed_dir(home, entry) is None
-                  and not _plugins_listed(home, plugin_identity(entry.name))[1]]
+                  and not _plugins_listed(home, plugin_identity(entry.name).union(*map(plugin_identity, entry.aliases)))[1]]
     served = _served_env(home) | _left_core_env() if candidates else set()
     return [entry for entry in candidates if not set(entry.capabilities.requires_env) <= served]
 

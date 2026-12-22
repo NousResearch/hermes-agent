@@ -32,7 +32,7 @@ from typing import Any, Callable, Iterator, Optional, Sequence
 from awareness import people, queue
 from awareness.choices import footer, without_footer
 from awareness.people_signals import refresh as refresh_people
-from awareness.posts import Post, enqueue, enqueue_in, waiting_count
+from awareness.posts import Post, enqueue_in, waiting_count
 from awareness.posts import flush as flush_waiting
 from awareness.queue import ChangeState, Held, QueuedChange, StateChange, Verdict
 from awareness.session import Target
@@ -313,18 +313,6 @@ def _save_notes(store: Any, notes: Sequence[str]) -> None:
         append_note(store, tip, note)
 
 
-def _deliver(store: Any, target: Target, posts: Sequence[Post]) -> str:
-    """Main Hermes's chat: each post is its own message there (never a turn: its words came from mail
-    someone else wrote) and its own Inbox row; one the chat's owner cannot take now (no gateway in this
-    process, a turn holding the chat) waits, in order, for a later tick. The job output stays empty.
-    A home channel: the text is the job's output, which the scheduler posts."""
-    posts = [post for post in posts if post.text]
-    if not target.chat:
-        return "\n\n".join(post.text for post in posts)
-    flush_posts(store, posts)
-    return ""
-
-
 def flush_posts(store: Any, posts: Sequence[Post] = ()) -> None:
     """Post what waits, then ``posts``, into main Hermes's chat, stopping at the first the owner
     refuses (the rest keep their order, durably, for the next tick or the gateway's drain)."""
@@ -352,8 +340,9 @@ def drain_waiting_posts() -> None:
 
 def run_awareness_tick(*, now: Optional[datetime] = None, job: Optional[dict] = None) -> str:
     """One tick; returns the job output (empty = nothing for the scheduler to deliver)."""
-    from awareness.notices import (clear_coverage_gaps, due_coverage_gaps, due_watcher_notices, gap_notice_headline,
-                                   gap_notice_text, mark_told, notice_headline, notice_text)
+    from awareness import notices
+    from awareness.notices import (due_coverage_gaps, due_watcher_notices, gap_notice_headline, gap_notice_text,
+                                   notice_headline, notice_text)
     from awareness.session import ensure_session, open_store, resolve_target
 
     if not main_profile_watches():
@@ -378,23 +367,18 @@ def run_awareness_tick(*, now: Optional[datetime] = None, job: Optional[dict] = 
                 post = _ration_and_wake(store, session_id, now)
                 _save_notes(store, [note.text for note in notes])
             posts = [p for p in (*notes, *([post] if post else [])) if p.text]
-            output = ""
-            if target.chat:
-                enqueue(posts)  # durable: from here a later tick or the gateway's drain posts it
-                kept = True
-                flush_posts(store)
-            else:
-                output = "\n\n".join(p.text for p in posts)
-            if gaps:
-                clear_coverage_gaps(gaps)
-                for gap in gaps:
-                    queue.record_event("notice", account=gap.account, ref=f"coverage_gap:{gap.since}")
-            if broken:
-                mark_told(broken)
-                for incident in broken:
-                    queue.record_event("notice", account=incident.account, ref=incident.incident_id)
-            kept = True  # a home channel's text is kept once it is the job's output
-            return output
+            # The notices are told in the same commit that keeps them: for the chat, the one that queues
+            # them (from there a later tick or the gateway's drain posts them, so a failed flush never
+            # composes them again); for a home channel, right before the text is the job's output.
+            with queue.transaction() as conn:
+                if target.chat:
+                    enqueue_in(conn, posts)
+                notices.acknowledge_in(conn, broken, gaps)
+            kept = True
+            if not target.chat:
+                return "\n\n".join(p.text for p in posts)
+            flush_posts(store)
+            return ""
         except BaseException:
             if not kept:
                 _alert_failed(getattr(post, "items", ()))
@@ -586,9 +570,14 @@ def run_checkin_job(job: dict, _argument: str) -> tuple[bool, str]:
     store = open_store()
     try:
         session_id = ensure_session(store)
+        # Where it goes is known before the check-in consumes its accounts' coverage.
+        target = _route(job, resolve_target(store))
         with _delivery_lock(store):
-            post = run_checkin(store, session_id, now=_hermes_now())
-        return True, _deliver(store, _route(job, resolve_target(store)), [post] if post else [])
+            post = run_checkin(store, session_id, now=_hermes_now(), chat=target.chat)
+        if not target.chat:
+            return True, post.text if post else ""
+        flush_posts(store)  # what waits, this check-in's post (kept by run_checkin) included
+        return True, ""
     finally:
         store.close()
 

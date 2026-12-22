@@ -136,12 +136,15 @@ def _due(now: datetime) -> Optional[str]:
     return None
 
 
-def run_checkin(store: Any, session_id: str, *, now: datetime) -> Optional[Any]:
-    """One check-in when due: returns the ``Post`` to deliver, or None (not due, nothing to read, or
-    nothing worth saying). The time is recorded before the turn, so a crash never retries it at once."""
+def run_checkin(store: Any, session_id: str, *, now: datetime, chat: bool) -> Optional[Any]:
+    """One check-in when due: returns the ``Post`` it has to say, or None (not due, nothing to read, or
+    nothing worth saying). The time is recorded before the turn, so a crash never retries it at once.
+    ``chat``: the post goes to main Hermes's chat, so it is queued there (``awareness.posts``) in the
+    same commit that moves the accounts' coverage past this check-in; else (a home channel) the caller
+    returns it as the job's output right after that commit."""
     import uuid
 
-    from awareness.posts import Post
+    from awareness.posts import Post, enqueue_in
     from awareness.wake import staged_turn
     from tools.connectors.read_tool import collecting_reads
     from cron.builtin_jobs import check_run
@@ -161,12 +164,16 @@ def run_checkin(store: Any, session_id: str, *, now: datetime) -> Optional[Any]:
     with collecting_reads() as reads:  # this turn's own reads, its parallel tool calls too
         result = staged_turn(store, payload, "checkin_accounts", _PROMPT)
     queue.record_event("checkin_cost", items=len(accounts), cost_usd=result.cost_usd, ref=ref)
+    post = None if result.silent else Post(result.reply, result.headline or headline_of(result.reply.split("\n", 1)[0]),
+                                           "From your check-in")
     # Covered through this check-in's start: only the accounts this turn itself read with every read
     # working (one shown with no tools, never read, or with any failed read, a later page say, is looked
-    # at again from where it was).
-    for account in accounts:
-        if reads.get(account.key):
-            queue.write_state(CHECKED_THROUGH + account.key, now.isoformat())
-    if result.silent:
-        return None
-    return Post(result.reply, result.headline or headline_of(result.reply.split("\n", 1)[0]), "From your check-in")
+    # at again from where it was). Never before what it found is kept: a post that could not be saved
+    # leaves the window where it was, so the next check-in looks again.
+    with queue.transaction() as conn:
+        for account in accounts:
+            if reads.get(account.key):
+                queue.write_state_in(conn, CHECKED_THROUGH + account.key, now.isoformat())
+        if post is not None and chat:
+            enqueue_in(conn, [post])
+    return post

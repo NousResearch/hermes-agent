@@ -173,7 +173,6 @@ def test_the_digest_and_a_broken_watcher_notice_are_their_own_messages_and_rows(
     broken = [notices.WatcherIncident(incident_id="i1", account="gmail", error="gmail: sign-in expired",
                                       state="detected")]
     monkeypatch.setattr(notices, "due_watcher_notices", lambda: broken)
-    monkeypatch.setattr(notices, "mark_told", lambda incidents: None)
     monkeypatch.setattr(pipeline, "_ration_and_wake", lambda store, session_id, now: None)
     monkeypatch.setattr(pipeline, "_triage_all", lambda store, session_id, now: None)
     tick = _job(pipeline.TICK_RUNNER)

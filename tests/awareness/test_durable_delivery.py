@@ -116,7 +116,7 @@ def test_a_home_channel_wake_returns_to_the_digest_when_the_tick_fails_before_re
     broken = [notices.WatcherIncident(incident_id="i1", account="gmail", error="gmail: sign-in expired",
                                       state="detected")]
     monkeypatch.setattr(notices, "due_watcher_notices", lambda: broken)
-    monkeypatch.setattr(notices, "mark_told", lambda incidents: (_ for _ in ()).throw(LOCKED))
+    monkeypatch.setattr(notices, "acknowledge_in", lambda conn, incidents, gaps: (_ for _ in ()).throw(LOCKED))
     with pytest.raises(sqlite3.OperationalError):
         pipeline.run_awareness_tick(now=_later())
     assert urgent == [["m1"]] and main_chat.posts == []
@@ -179,3 +179,30 @@ def test_a_home_channel_digest_is_the_job_output_once_its_items_are_consumed(mon
     assert pipeline.run_digest() == "Hey, Ana sent photos. No rush."
     assert main_chat.posts == [] and posts.waiting_count() == 0
     assert _states() == [("d1", "digested", "digest")] and _digests() == 1
+
+
+def test_notices_kept_for_the_chat_are_told_once_when_posting_them_fails(monkeypatch, main_chat):
+    """A broken watcher and a coverage gap are told in the commit that keeps their notices: a flush that
+    fails after it leaves them waiting for the next tick, which posts them and never composes them again."""
+    from awareness import notices
+    from awareness.watch_jobs import WATCH_RUNNER
+    from cron.builtin_jobs import builtin_script
+    from cron.incidents import get_incident, upsert_incident
+    from cron.jobs import create_job
+
+    job = create_job(prompt=None, schedule="every 5m", name="Watch gmail", no_agent=True,
+                     script=builtin_script(WATCH_RUNNER, "gmail@conn_1"))
+    incident_id, _ = upsert_incident(job["id"], "Watcher for gmail is broken: signed out")
+    queue.note_coverage_gap("gmail@conn_1", "gmail", "2026-01-01T00:00:00+00:00", "2026-01-02T00:00:00+00:00")
+    assert notices.due_watcher_notices() and notices.due_coverage_gaps()
+    real = pipeline.flush_posts
+    monkeypatch.setattr(pipeline, "flush_posts", lambda store, items=(): (_ for _ in ()).throw(LOCKED))
+    with pytest.raises(sqlite3.OperationalError):
+        pipeline.run_awareness_tick(now=_later())
+    assert posts.waiting_count() == 2 and main_chat.posts == []
+    assert get_incident(incident_id)["state"] == "alerted" and notices.due_coverage_gaps() == []
+    monkeypatch.setattr(pipeline, "flush_posts", real)
+    pipeline.run_awareness_tick(now=_later())
+    texts = main_chat.texts()
+    assert len(texts) == 2 and texts[0].startswith("Hermes could not check") and "may have been missed" in texts[1]
+    assert posts.waiting_count() == 0

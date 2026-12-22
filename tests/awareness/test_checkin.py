@@ -268,3 +268,26 @@ def test_a_page_whose_account_lookup_failed_keeps_the_accounts_window(turns, mai
     turns.workers = 1
     assert run_checkin_job(_checkin_job(), "") == (True, "")
     assert checkin.checked_through(account.key) == ""
+
+
+def test_a_check_in_whose_message_could_not_be_kept_covers_nothing(turns, main_chat, watch, monkeypatch):
+    """The accounts' window moves past a check-in only in the commit that keeps what it found for the
+    chat: a failure saving the message leaves the window where it was, so the next check-in tells it."""
+    import sqlite3
+
+    from awareness import posts
+
+    account = watch("linear/work@conn_7")
+    assert run_watch_job(ensure_watcher_job(account), account.key) == (True, "")
+    job = _checkin_job()
+    turns.reads = [{"app": "linear", "tool": "LINEAR_SEARCH_ISSUES", "account": "work"}]
+    real = posts._insert
+    monkeypatch.setattr(posts, "_insert", lambda conn, items: (_ for _ in ()).throw(
+        sqlite3.OperationalError("database is locked")))
+    with pytest.raises(sqlite3.OperationalError):
+        run_checkin_job(job, "")
+    assert checkin.checked_through(account.key) == "" and posts.waiting_count() == 0 and main_chat.posts == []
+    monkeypatch.setattr(posts, "_insert", real)
+    queue.write_state("checkin_last", (hermes_now() - checkin.SPACING - timedelta(minutes=1)).isoformat())
+    assert run_checkin_job(job, "") == (True, "")
+    assert main_chat.texts() == [turns.reply] and checkin.checked_through(account.key)

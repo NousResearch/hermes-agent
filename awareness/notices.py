@@ -17,12 +17,12 @@ import json
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from awareness.queue import coverage_gap_key, delete_state, read_state, state_keys
+from awareness.queue import coverage_gap_key, read_state, record_event_in, state_keys, transaction
 from cron.builtin_jobs import builtin_script
 from hermes_time import now as _hermes_now
 
-__all__ = ["CoverageGap", "WatcherIncident", "clear_coverage_gaps", "due_coverage_gaps", "due_watcher_notices",
-           "gap_notice_headline", "gap_notice_text", "mark_told", "notice_headline", "notice_text",
+__all__ = ["CoverageGap", "WatcherIncident", "acknowledge_in", "clear_coverage_gaps", "due_coverage_gaps",
+           "due_watcher_notices", "gap_notice_headline", "gap_notice_text", "notice_headline", "notice_text",
            "open_watcher_incidents"]
 
 
@@ -144,14 +144,27 @@ def gap_notice_headline(gaps: list[CoverageGap]) -> str:
 
 def clear_coverage_gaps(gaps: list[CoverageGap]) -> None:
     """Forget the told gaps; one widened since it was read stays to be told."""
+    with transaction() as conn:
+        _clear_gaps_in(conn, gaps)
+
+
+def _clear_gaps_in(conn, gaps: list[CoverageGap]) -> None:
     for gap in gaps:
-        row = read_state(coverage_gap_key(gap.account))
-        if row is not None and row[0] == gap.raw:
-            delete_state(coverage_gap_key(gap.account))
+        conn.execute("DELETE FROM awareness_state WHERE key = ? AND value = ?", (coverage_gap_key(gap.account), gap.raw))
 
 
-def mark_told(incidents: list[WatcherIncident]) -> None:
-    from cron.incidents import set_incident_state
-
+def acknowledge_in(conn, incidents: list[WatcherIncident], gaps: list[CoverageGap]) -> None:
+    """Inside the transaction that keeps the notices for delivery (``awareness.queue.transaction()``): the
+    told gaps are forgotten and the told incidents marked ``alerted`` (restarting their cooldown, as
+    ``cron.incidents.set_incident_state`` does; a closed one stays closed), so a notice that is kept is
+    never composed again, and one that was not kept is still due. The incidents table lives in the same
+    database (``cron/executions.db``), so this is one commit with the kept post."""
+    _clear_gaps_in(conn, gaps)
+    for gap in gaps:
+        record_event_in(conn, "notice", account=gap.account, ref=f"coverage_gap:{gap.since}")
+    if incidents and conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'cron_incidents'").fetchone():
+        at = _hermes_now().isoformat()
+        conn.executemany("UPDATE cron_incidents SET state = 'alerted', alerted_at = ? WHERE id = ? AND state != 'closed'",
+                         [(at, incident.incident_id) for incident in incidents])
     for incident in incidents:
-        set_incident_state(incident.incident_id, "alerted")
+        record_event_in(conn, "notice", account=incident.account, ref=incident.incident_id)

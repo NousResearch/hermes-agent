@@ -126,6 +126,7 @@ UNRESOLVED = {
     "re-export": ("export { default } from './main.js'", Unresolved.COMPUTED),
     "re-export under a name that also exists here": (
         "const plugin = { id: 'hello' }\nexport { plugin as default } from './main.js'", Unresolved.COMPUTED),
+    "function made from Object.freeze": ("export default Object.freeze.bind({ id: 'a' })", Unresolved.COMPUTED),
     "class instance": ("export default new Plugin()", Unresolved.COMPUTED),
     "template with expressions": ("const P = 'he'\nexport default { id: `${P}llo` }", Unresolved.TEMPLATE),
     "constant built from a template": (
@@ -352,10 +353,14 @@ def test_the_work_does_not_multiply_with_the_uses_of_a_name(source, growth, uses
 
 
 def test_a_file_is_read_as_long_as_the_work_stays_within_the_budget(monkeypatch):
+    source = "const a = { v: 1 }\nconst b = { ...a, ...a, ...a, ...a }\nexport default { ...b, id: 'hello' }"
+    module = desktop_id._Module(desktop_id._tokenize(source))
+    module.member(module.default_export(), "id", 0)
+    needed = module.steps
+
     def read(budget):
         monkeypatch.setattr(desktop_id, "WORK_BUDGET", budget)
-        return read_desktop_id("const a = { v: 1 }\nconst b = { ...a, ...a, ...a, ...a }\nexport default { ...b, id: 'hello' }")
-    needed = next(budget for budget in range(10_000) if read(budget).id)
+        return read_desktop_id(source)
     assert {read(budget).unresolved for budget in range(needed)} == {Unresolved.TOO_MUCH_WORK}
     assert str(needed - 1) in read(needed - 1).detail
     assert read(needed) == read(20 * needed) == desktop_id.DesktopId(id="hello")
@@ -378,6 +383,14 @@ def test_a_file_with_too_many_tokens_is_not_read_to_its_end(monkeypatch):
     assert read_desktop_id(source + "; '").unresolved is Unresolved.TOO_MUCH_WORK      # not: the string never ends
 
 
+@pytest.mark.parametrize("source", ["const NAME = 'hello'\nexport default { id: NAME }", "export default { NAME: 1, id: 'hello' }"],
+                         ids=["constant", "key"])
+def test_the_length_of_a_name_counts_as_work(source, monkeypatch):
+    monkeypatch.setattr(desktop_id, "WORK_BUDGET", 200)
+    assert read_desktop_id(source).id == "hello"
+    assert read_desktop_id(source.replace("NAME", "n" * 300_000)).unresolved is Unresolved.TOO_MUCH_WORK
+
+
 class _CountedTokens(list):
     """A token list that counts how many tokens are taken from it."""
 
@@ -396,10 +409,10 @@ LONG_EXPRESSION = "(" + "~" * 20_000 + "1)(x)"
     f"var o0 = {{ id: {LONG_EXPRESSION}, ...o16 }}\n"
     + "".join(f"var o{i + 1} = {{ ...o{i}, ...o{i} }}\n" for i in range(16)) + "export default o16",
     f"const k0 = {{ id: {LONG_EXPRESSION}, id: 'id' }}.id\n"
-    + "".join(f"const k{i + 1} = {{ [k{i}]: k{i}, [k{i}]: k{i} }}.id\n" for i in range(16)) + "export default { id: k16 }",
+    + "".join(f"const k{i + 1} = {{ [k{i}]: k{i}, [k{i}]: k{i} }}.id\n" for i in range(5)) + "export default { id: k5 }",
 ], ids=["constants in a circle", "keys read from constants"])
 def test_the_budget_limits_how_many_tokens_are_looked_at(source, monkeypatch):
-    budget = 400_000
+    budget = 200_000
     monkeypatch.setattr(desktop_id, "WORK_BUDGET", budget)
     read_all, made = desktop_id._tokenize, []
     monkeypatch.setattr(desktop_id, "_tokenize", lambda text: made.append(_CountedTokens(read_all(text))) or made[0])
@@ -411,7 +424,8 @@ def _at_depth(calls, function, *args):
     return _at_depth(calls - 1, function, *args) if calls else function(*args)
 
 
-@pytest.mark.parametrize(("links", "expected"), [(90, ("hello", None)), (200, (None, Unresolved.UNREADABLE))])
+@pytest.mark.parametrize(("links", "expected"), [
+    (90, ("hello", None)), (150, (None, Unresolved.UNREADABLE)), (200, (None, Unresolved.UNREADABLE))])
 def test_how_deep_values_may_be_nested_does_not_depend_on_the_caller(links, expected):
     source = "const o0 = { id: 'hello' }\n" + "".join(
         f"const o{i + 1} = {{ ...o{i} }}\n" for i in range(links)) + f"export default o{links}"
@@ -424,7 +438,7 @@ def test_how_deep_values_may_be_nested_does_not_depend_on_the_caller(links, expe
     "const a = { v: 1 }\nexport default { id: a.NAME }",
     "export default { id: NAME }", "var NAME = NAME\nexport default { id: NAME }",
     "let NAME = 'a'\nNAME = 'b'\nexport default { id: NAME }", "const NAME = { id: 'a' }\nf(NAME)\nexport default NAME",
-    "export default { id: NAME + 'NAME' }", r"export default { NAME\u0069: 1 }", r"export default { id: NAME\u0069 }",
+    "export default { id: [NAME, NAME, NAME, NAME] }", r"export default { NAME\u0069: 1 }", r"export default { id: NAME\u0069 }",
 ])
 def test_a_reason_quotes_only_the_start_of_a_long_text(source):
     assert 0 < len(read_desktop_id(source.replace("NAME", "n" * 5_000)).detail) < 300

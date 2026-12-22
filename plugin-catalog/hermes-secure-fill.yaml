@@ -1,0 +1,35 @@
+name: hermes-secure-fill
+title: Secure Fill
+repo: https://github.com/sykuang/hermes-secure-fill
+sha: "062819701cc46230217a76108224194e1c22b12e"
+version: "1.0.0"
+description: >-
+  Owner-configured HTTPS form-field filler for the local built-in Browser with exact-match tool-text redaction.
+  Exposes secure_fill (and alias secure_fill_chat) with check, fill and clear operations keyed by configured
+  rule_id or unique field ID so secret values and environment variable names never pass through model tool
+  arguments; never submits forms automatically. Disclosure — attaches over local CDP (ws://127.0.0.1, localhost
+  or ::1 only) to the active built-in Browser tab tracked by Hermes's browser supervisor, evaluates DOM checks
+  and sets CSS -webkit-text-security: disc plus input value in an isolated world on the owner-configured HTTPS
+  origin/path (the destination page itself can read the populated input and receives input/change events), while
+  keeping ownership-checked clear available after rule expiry or revocation (when enabled: true). Reads
+  SECURE_FILL_* secrets for enabled rules strictly via agent.secret_scope.get_secret (never reads .env files
+  directly or writes credentials). Registers a transform_tool_result hook that replaces exact values (4+ chars,
+  raw and JSON-escaped) of enabled rules (including expired or revoked rules) with [SECURE-FILL-MASKED] in string
+  tool results, and fails closed with text_hook_unavailable on check and fill unless Secure Fill's callback is the
+  first active transform_tool_result listener and passes a synthetic canary redaction check; does not redact
+  screenshots, attachments, or encoded/fragmented values. No outbound network requests, background processes,
+  shell commands, model calls, self-updater, or telemetry.
+maintainer: sykuang
+tier: community
+category: tools
+requires_hermes: ">=1.0.0"
+docs_url: https://github.com/sykuang/hermes-secure-fill#readme
+readme: true
+capabilities:
+  provides_tools:
+    - secure_fill
+    - secure_fill_chat
+  provides_hooks:
+    - transform_tool_result
+  provides_middleware: []
+  requires_env: []

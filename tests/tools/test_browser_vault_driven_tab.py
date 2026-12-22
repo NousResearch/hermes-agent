@@ -20,7 +20,7 @@ import threading
 
 import pytest
 
-from tools.browser_supervisor import _SupervisorRegistry
+from browser.supervisor import _SupervisorRegistry
 
 _ORIGIN = "https://accounts.example"
 _TABS = [
@@ -36,6 +36,7 @@ class _FakeCDP:
     def __init__(self) -> None:
         self.attached: list[str] = []
         self.formless: set[str] = set()  # sessions whose form probe is falsy (form not rendered yet)
+        self.tabs = _TABS
         self.url = ""
         self.loop = asyncio.new_event_loop()
         ready = threading.Event()
@@ -59,7 +60,7 @@ class _FakeCDP:
             method, params = msg["method"], msg.get("params") or {}
             result: dict = {}
             if method == "Target.getTargets":
-                result = {"targetInfos": _TABS}
+                result = {"targetInfos": self.tabs}
             elif method == "Target.attachToTarget":
                 self.attached.append(params["targetId"])
                 result = {"sessionId": f"S-{params['targetId']}"}
@@ -103,33 +104,72 @@ def test_driven_tab_elsewhere_falls_back_to_the_origin_walk(supervisor):
     assert cdp.attached == ["T-stale"]
 
 
+def test_the_driven_tab_wins_across_every_saved_origin_of_the_item(supervisor):
+    """A login saved for two sites (#129715): another session's login tab on the first site must not
+    outrank the tab browser_exec drives on the second, or the password lands in the wrong tab."""
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    from tools import browser_vault_tool
+
+    sup, cdp = supervisor
+    cdp.tabs = [{"targetId": "T-other", "type": "page", "url": "https://first.example/login"},
+                {"targetId": "T-own", "type": "page", "url": f"{_ORIGIN}/login"}]
+    sup.set_driven_target("T-own")
+    meta = SimpleNamespace(id="h", kind="login", origin="https://first.example",
+                           allowed_origins=("https://first.example", _ORIGIN))
+    with patch.object(browser_vault_tool, "_ensure_supervisor", return_value=sup):
+        page = browser_vault_tool._bound_page_origin("t", meta, "login")
+    assert (page.origin, page.session) == (_ORIGIN, "S-T-own")
+    assert cdp.attached == ["T-own"]
+
+
 @pytest.mark.platforms("linux", "macos")
-def test_harness_current_target_reads_the_daemons_attached_tab():
-    """The daemon socket the harness binds for ``env`` answers ``current_tab`` with its targetId."""
+@pytest.mark.parametrize(("owners", "expected"), [
+    ({"BH_OWNER": "selected", "CLAUDE_CODE_SESSION_ID": "parent"}, "selected"),
+    ({"CLAUDE_CODE_SESSION_ID": "parent", "CODEX_THREAD_ID": "thread"}, "parent"),
+    ({"CODEX_THREAD_ID": "thread"}, "thread"),
+    ({}, "default"),
+])
+def test_harness_current_target_reads_the_daemons_attached_tab(owners, expected):
+    """Both vault and teardown query the actual owner without allocating a tab."""
+    from browser import session_lifecycle
     from hermes_constants import socket_safe_tmpdir
-    from tools.browser_harness_dirs import harness_current_target
+    from tools import browser_use_cli as cli
+    from tools.browser_harness_dirs import daemon_identity, harness_current_target, harness_owner
 
     runtime = tempfile.mkdtemp(prefix="bhct-", dir=socket_safe_tmpdir())
-    env = {"BH_RUNTIME_DIR": runtime, "BH_RUNTIME_DIR_SHARED": "1", "BU_NAME": "s1"}
+    env = {"BH_RUNTIME_DIR": runtime, "BU_NAME": "s1", **owners}
     server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)  # windows-footgun: ok — posix-only test
     server.bind(os.path.join(runtime, "bu-s1.sock"))
     server.listen(1)
     requests: list[dict] = []
 
+    daemon = daemon_identity(env)
+    current = {"target_id": "T-own", "page": None}  # a live blank tab
+    replies = [current, current, {"target_id": None}, {"error": "No target with given id found"}]
+
     def answer():
-        conn, _ = server.accept()
-        with conn:
-            requests.append(json.loads(conn.recv(4096)))
-            conn.sendall(b'{"targetId": "T-own", "url": "https://accounts.example/login", "title": ""}\n')
+        for reply in replies:
+            conn, _ = server.accept()
+            with conn:
+                requests.append(json.loads(conn.recv(4096)))
+                conn.sendall((json.dumps(reply) + "\n").encode())
 
     thread = threading.Thread(target=answer, daemon=True)
     thread.start()
     try:
         assert harness_current_target(env) == "T-own"
+        cli.register_driven_daemon(daemon, harness_owner(env))
+        cli.release_driven_daemon(daemon)
+        assert session_lifecycle._daemon_current_targets([daemon]) == {"T-own"}
+        assert harness_current_target(env) is None
+        assert harness_current_target(env) is None
         thread.join(5)
-        assert requests == [{"meta": "current_tab"}]
+        assert requests == [{"meta": "connection_status", "owner": expected}] * len(replies)
         assert harness_current_target({**env, "BU_NAME": "no-daemon"}) is None
     finally:
+        cli.forget_driven_daemons([daemon])
         server.close()
         shutil.rmtree(runtime, ignore_errors=True)
 
@@ -139,8 +179,8 @@ def test_browser_exec_records_its_daemons_tab_on_the_vault_supervisor(tmp_path, 
     import stat
 
     import tools.browser_use_cli as bu_cli
-    from tools import browser_session as bs
-    from tools import browser_supervisor
+    from browser import session as bs
+    from browser import supervisor as browser_supervisor
 
     recorded: list = []
 
@@ -174,8 +214,8 @@ def test_a_call_the_bot_desktop_fence_refuses_leaves_the_driven_tab_alone(tmp_pa
     import stat
 
     import tools.browser_use_cli as bu_cli
-    from tools import browser_session as bs
-    from tools import browser_supervisor
+    from browser import session as bs
+    from browser import supervisor as browser_supervisor
 
     recorded: list = []
 

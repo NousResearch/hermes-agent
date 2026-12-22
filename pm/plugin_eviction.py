@@ -22,19 +22,16 @@ sits out until its config is fixed.
 """
 from __future__ import annotations
 
-import base64
-import hashlib
 import io
-import json
 import subprocess
 import sys
 from pathlib import Path
 
 from pm.environment import BuildFailure, ResolutionConflict  # noqa: TID251
-from pm.environments import install_state_dir, runtime_facts_path
-from pm.filesystem import durable_write_bytes, file_digest, native, read_bytes_or_none
+from pm.filesystem import native, read_bytes_or_none
 from pm.package import InstallError
 from pm.plugins_state import RECORD
+from pm.publication import ConfigEdit, publish_configs
 
 Entry = tuple[Path, str, Path]  # (home plugins dir, selection key, plugin dir)
 
@@ -94,11 +91,26 @@ def _list(plugins, key: str) -> list:
     return plugins[key]
 
 
-def _disable(plugins, name: str, plugin_dir: Path, reason: str, tried: str | None = None) -> None:
-    """Park *name* in plugins.disabled, drop it from plugins.enabled and record what to undo."""
+def _tree_names(plugins_dir: Path, plugin_dir: Path, name: str) -> tuple[set[str], set[str]]:
+    """``(identity, own)``: every entry that names *plugin_dir* (``hermes_cli.plugin_identity``, the loader's
+    rule) and those that name no other tree discovery loads from *plugins_dir*, so dropping *own* from
+    plugins.enabled turns off this tree alone. A tree outside the home (bundled) keeps its spellings."""
+    from hermes_cli.plugin_identity import installed_trees
     from pm.plugins_state import plugin_spellings
 
-    spellings = plugin_spellings(plugin_dir, name)
+    trees = installed_trees(plugins_dir)
+    identity = trees.get(plugin_dir)
+    if identity is None:
+        spellings = plugin_spellings(plugin_dir, name)
+        return spellings, spellings
+    others = {entry for tree, names in trees.items() if tree != plugin_dir for entry in names}
+    return set(identity), set(identity) - others
+
+
+def _disable(plugins, plugins_dir: Path, name: str, plugin_dir: Path, reason: str, tried: str | None = None) -> None:
+    """Park *name* (the tree's registry key) in plugins.disabled, drop the entries that enable this tree alone
+    from plugins.enabled and record what to undo."""
+    identity, own = _tree_names(plugins_dir, plugin_dir, name)
     disabled, enabled = _list(plugins, "disabled"), plugins.get("enabled")
     if not isinstance(plugins.get(RECORD), dict):
         plugins[RECORD] = {}
@@ -106,26 +118,25 @@ def _disable(plugins, name: str, plugin_dir: Path, reason: str, tried: str | Non
     if name in disabled and isinstance(earlier, dict):
         was_enabled = bool(earlier.get("enabled"))  # a retry that still fails keeps the first record
     else:
-        was_enabled = isinstance(enabled, list) and bool(spellings & set(enabled))
+        was_enabled = isinstance(enabled, list) and bool(identity & set(enabled))
     if name not in disabled:
         disabled.append(name)
     if isinstance(enabled, list):
-        _discard(enabled, spellings)
+        _discard(enabled, own)
     plugins[RECORD][name] = {"enabled": was_enabled, "reason": " ".join(reason.split())[:300]}
     if tried:
         plugins[RECORD][name]["tried"] = tried
 
 
-def _rejoin(plugins, name: str, plugin_dir: Path) -> None:
+def _rejoin(plugins, plugins_dir: Path, name: str, plugin_dir: Path) -> None:
     """Undo an earlier update's _disable now that the plugin fits again."""
-    from pm.plugins_state import plugin_spellings
-
     record = plugins.get(RECORD) if isinstance(plugins.get(RECORD), dict) else {}
     earlier = record.get(name)
     if not isinstance(earlier, dict):
         return  # the user settled it since this update read the config: their choice stands
-    _discard(_list(plugins, "disabled"), plugin_spellings(plugin_dir, name))
-    if earlier.get("enabled") and name not in _list(plugins, "enabled"):
+    identity, own = _tree_names(plugins_dir, plugin_dir, name)
+    _discard(_list(plugins, "disabled"), own | {name})
+    if earlier.get("enabled") and not identity & set(_list(plugins, "enabled")):
         plugins["enabled"].append(name)
 
 
@@ -155,7 +166,7 @@ def recorded_evictions() -> dict[Entry, dict]:
     """Plugins an earlier update disabled that their home still has disabled, with their record.
     A provider-only record (never in plugins.enabled) is retried only while memory.provider still
     names it, so a rejoin never installs a provider the user has since switched away from."""
-    from pm.plugins_state import dependency_homes, plugin_spellings, read_home_selection
+    from pm.plugins_state import _model_provider_manifest_name, dependency_homes, plugin_spellings, read_home_selection
     from pm.workspace import selected_plugin_dir
 
     entries: dict[Entry, dict] = {}
@@ -167,7 +178,9 @@ def recorded_evictions() -> dict[Entry, dict]:
         plugins = selection.get("plugins") or {}
         provider = str((selection.get("memory") or {}).get("provider") or "").strip()
         record, disabled = plugins.get(RECORD), plugins.get("disabled") or []
-        for name in record if isinstance(record, dict) else ():
+        if not isinstance(record, dict):
+            continue
+        for name in record:
             if not isinstance(name, str) or name not in disabled:
                 continue
             try:
@@ -175,7 +188,11 @@ def recorded_evictions() -> dict[Entry, dict]:
             except InstallError:
                 continue  # a hand-edited key that names no plugin tree
             earlier = record[name] if isinstance(record[name], dict) else {}
-            if plugin_dir is not None and (earlier.get("enabled") or provider in plugin_spellings(plugin_dir, name)):
+            if plugin_dir is not None and (
+                earlier.get("enabled")
+                or provider in plugin_spellings(plugin_dir, name)
+                or _model_provider_manifest_name(plugin_dir, nested=plugin_dir.parent.name == "model-providers") is not None
+            ):
                 entries[(home / "plugins", name, plugin_dir)] = earlier
     return entries
 
@@ -197,21 +214,28 @@ class PluginEviction:
         # The snapshot the update decided from: a user edit since then refuses publication.
         self.configs = selection_snapshot() if configs is None else configs
         self.tried = tried = tried or {}
+        from hermes_cli.plugin_identity import registry_key
+
         by_home: dict[Path, list[tuple[str, Path, str | None]]] = {}
         for plugins_dir, name, plugin_dir in entries:
             if plugin_dir.resolve() in reasons:
-                by_home.setdefault(plugins_dir.parent, []).append((name, plugin_dir, reasons[plugin_dir.resolve()]))
+                # By the tree's own registry key: the entry that enabled it may name a working copy too.
+                key = registry_key(plugins_dir, plugin_dir) or name
+                if all(change[1] != plugin_dir for change in by_home.get(plugins_dir.parent, ())):
+                    by_home.setdefault(plugins_dir.parent, []).append((key, plugin_dir, reasons[plugin_dir.resolve()]))
         for plugins_dir, name, plugin_dir in rejoined:
             by_home.setdefault(plugins_dir.parent, []).append((name, plugin_dir, None))
         self.changes = by_home
-        self.edits: list[tuple[Path, bytes | None, bytes]] = [self._render(home) for home in by_home]
+        self.edits: list[ConfigEdit] = []
+        for home in by_home:
+            path = home / "config.yaml"
+            previous = read_bytes_or_none(path)  # config-reader: ok — PM previews the local file before publication
+            self.edits.append((path, previous, self._render(home, previous)))
 
-    def _render(self, home: Path) -> tuple[Path, bytes | None, bytes]:
+    def _render(self, home: Path, previous: bytes | None) -> bytes:
         """*home*'s config.yaml as it is now, with this update's edits to its ``plugins`` section."""
         from hermes_yaml import roundtrip_yaml
 
-        path = home / "config.yaml"
-        previous = read_bytes_or_none(path)  # config-reader: ok — pm publication: byte-level compare-and-swap rewrite of the local file
         yaml = roundtrip_yaml()
         config = (yaml.load(previous.decode("utf-8-sig")) if previous else None) or {}
         # read_home_selection already proved plugins is a mapping and the lists are lists.
@@ -220,29 +244,16 @@ class PluginEviction:
             plugins = config["plugins"] = {}
         for name, plugin_dir, reason in self.changes[home]:
             if reason is None:
-                _rejoin(plugins, name, plugin_dir)
+                _rejoin(plugins, home / "plugins", name, plugin_dir)
             else:
-                _disable(plugins, name, plugin_dir, reason, self.tried.get(plugin_dir.resolve()))
+                _disable(plugins, home / "plugins", name, plugin_dir, reason, self.tried.get(plugin_dir.resolve()))
         _prune_record(plugins)
         output = io.StringIO()
         yaml.dump(config, output)
-        return path, previous, output.getvalue().encode("utf-8")
+        return output.getvalue().encode("utf-8")
 
     def publish(self, project: Path) -> None:
-        from pm.publication import SelectionChanged, selection_snapshot
-
-        if selection_snapshot() != self.configs:
-            raise SelectionChanged("plugin configuration changed while preparing publication; retry")
-        # Keys outside the plugin selection may have moved since: re-applied to the bytes as they are.
-        self.edits = [self._render(home) for home in self.changes]
-        row = {"configs": [{"config": str(path),
-                            "previous": base64.b64encode(previous).decode() if previous is not None else None,
-                            "config_after": hashlib.sha256(proposed).hexdigest()}
-                           for path, previous, proposed in self.edits],
-               "facts_before": file_digest(runtime_facts_path(project))}
-        durable_write_bytes(install_state_dir(project) / "publication.json", json.dumps(row).encode())
-        for path, _previous, proposed in self.edits:
-            durable_write_bytes(path, proposed)
+        publish_configs(project, self.configs, self.edits, self._render)
 
 
 def _trial(package, enabled, explicit: bool, plugin_dirs: list[Path]) -> tuple[str, bool] | None:
@@ -306,7 +317,7 @@ class _EvictingUpdate:
                  entries: list[Entry], recorded: dict[Entry, dict], reasons: dict[Path, str],
                  waiting: dict[Path, str]):
         from pm.plugin_declarations import read_python_declaration
-        from pm.workspace import select_workspace_members
+        from pm.workspace import select_workspace_members, shared_member_key
 
         self.package, self.facts, self.fact, self.selection = package, facts, fact, selection
         self.explicit, self.configs, self.entries, self.reasons = explicit, configs, entries, reasons
@@ -338,11 +349,16 @@ class _EvictingUpdate:
             entry[2] for entry in self.joined if read_python_declaration(entry[2]).installs_packages
         ))
         baseline = list(dict.fromkeys([*self.kept, *self._static_joined_packages]))
+        # A metadata-only plugin another profile now builds as an enabled member is due whatever
+        # its fingerprint: the stamp counts the shared member once, so the copy enabled beside it
+        # gives the same fingerprint as the attempt that failed, yet that member now builds.
+        kept_shared = {key for plugin_dir in self.kept if (key := shared_member_key(plugin_dir)) is not None}
         # Those whose last failure was no verdict on the plugin (a download failure, a static
         # misfit since fixed) go first: they fitted beside the rest before.
         self.due = sorted((entry for entry, record in recorded.items()
                            if fits(entry[2]) and _needs_trial(entry[2])
-                           and record.get("tried") != self.fingerprint(entry[2], baseline)),
+                           and (record.get("tried") != self.fingerprint(entry[2], baseline)
+                                or shared_member_key(entry[2]) in kept_shared)),
                           key=lambda entry: "tried" in recorded[entry])
 
     def _effective_members(self, candidates: list[Path]) -> list[Path]:

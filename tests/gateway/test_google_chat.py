@@ -12,6 +12,7 @@ We shim the imports at module load so collection doesn't fail.
 """
 
 import asyncio
+import contextlib
 import html
 import json
 import os
@@ -133,6 +134,7 @@ import plugins.platforms.google_chat.adapter as _gc_mod
 _gc_mod.GOOGLE_CHAT_AVAILABLE = True
 
 from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome
+from gateway.session_envelope import restore_native, snapshot_native
 from plugins.platforms.google_chat.adapter import (
     GoogleChatAdapter,
     _is_google_owned_host,
@@ -801,7 +803,8 @@ class TestSend:
 
     @pytest.mark.asyncio
     async def test_with_typing_card_patches_instead_of_creating(self, adapter):
-        adapter._typing_messages["spaces/S"] = "spaces/S/messages/THINK"
+        card_key = _gc_mod._card_key("spaces/S", "spaces/S/threads/T")
+        adapter._typing_messages[card_key] = "spaces/S/messages/THINK"  # the card lives in the turn's thread
         adapter._patch_message = AsyncMock(
             return_value=type("R", (), {"success": True,
                                         "message_id": "spaces/S/messages/THINK",
@@ -819,8 +822,7 @@ class TestSend:
         # base class's _keep_typing loop cannot post a fresh marker that
         # the cleanup pass would later delete and tombstone.
         from plugins.platforms.google_chat.adapter import _TYPING_CONSUMED_SENTINEL
-        assert adapter._typing_messages["spaces/S"] == _TYPING_CONSUMED_SENTINEL
-
+        assert adapter._typing_messages[card_key] == _TYPING_CONSUMED_SENTINEL
 
     @pytest.mark.asyncio
     async def test_send_clarify_posts_choice_card(self, adapter):
@@ -1290,6 +1292,171 @@ class TestPerUserAttachmentRouting:
         # Legacy fallback survives an unrelated user's revoke.
         assert adapter._user_chat_api is legacy_api
         assert adapter._user_credentials is legacy_creds
+
+
+    async def _arrives(self, adapter, email, msg_name, *, drop_sender=False):
+        """Build the MessageEvent of a message *email* writes in space S (records it as latest)."""
+        body = _make_chat_envelope(text="hi", sender_email=email, msg_name=msg_name)["chat"]["messagePayload"]
+        body["space"]["spaceType"] = "SPACE"
+        if drop_sender:
+            del body["message"]["sender"]
+        return await adapter._build_message_event(body["message"], body)
+
+    @contextlib.contextmanager
+    def _tokens(self, adapter, tmp_path, monkeypatch):
+        """Every account has a per-user token, plus a legacy one; yields the accounts whose token
+        uploaded a file, in order ("legacy" for the legacy token)."""
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        used = []
+
+        def _api_for(creds):
+            api = MagicMock()
+            api.media.return_value.upload.side_effect = lambda **_: used.append(creds.email) or MagicMock(
+                execute=MagicMock(return_value={"attachmentDataRef": {"resourceName": "ref"}}))
+            api.spaces.return_value.messages.return_value.create.return_value.execute.return_value = {
+                "name": "spaces/S/messages/OUT"}
+            return api
+
+        legacy = _api_for(MagicMock(email="legacy"))
+        adapter._user_chat_api, adapter._user_credentials = legacy, MagicMock(valid=True)
+        adapter._refresh_or_none = AsyncMock(side_effect=lambda creds, *_: creds)
+        adapter._consume_typing_card_with_text = AsyncMock(return_value=None)
+        adapter.send_typing = AsyncMock()
+        from plugins.platforms.google_chat import oauth as helper
+        with patch.object(helper, "load_user_credentials",
+                          side_effect=lambda email: MagicMock(valid=True, email=email)), \
+                patch.object(helper, "build_user_chat_service", side_effect=_api_for):
+            yield used
+
+    async def _send_report(self, adapter, tmp_path):
+        (tmp_path / "report.pdf").write_bytes(b"%PDF")
+        return await adapter.send_document("spaces/S", str(tmp_path / "report.pdf"))
+
+    async def _reply_accounts(self, adapter, tmp_path, monkeypatch, alice_email, *, raw_message=True,
+                              drop_sender=False):
+        """Alice's turn through the real per-event path; bob writes in the same space before the
+        turn returns a file."""
+        (tmp_path / "report.pdf").write_bytes(b"%PDF")
+
+        async def _handler(event):
+            await self._arrives(adapter, "bob@example.com", "spaces/S/messages/B.B")
+            return f"Here is the report.\nMEDIA:{tmp_path / 'report.pdf'}"
+
+        del adapter.handle_message  # the real per-event path, not the fixture stub
+        adapter.set_message_handler(_handler)
+        with self._tokens(adapter, tmp_path, monkeypatch) as used:
+            event = await self._arrives(adapter, alice_email, "spaces/S/messages/A.A", drop_sender=drop_sender)
+            if not raw_message:
+                event.raw_message = None  # a turn no Chat message started
+            await adapter.handle_message(event)
+            await asyncio.gather(*list(adapter._session_tasks.values()), return_exceptions=True)
+        return used
+
+    @pytest.mark.asyncio
+    async def test_attachment_reply_keeps_the_askers_token_after_a_later_sender(
+        self, adapter, tmp_path, monkeypatch
+    ):
+        """A file produced for alice's turn is uploaded with alice's token even
+        when bob writes in the same space while that turn is still running."""
+        assert await self._reply_accounts(
+            adapter, tmp_path, monkeypatch, "alice@example.com") == ["alice@example.com"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("drop_sender", [False, True], ids=["no-email", "no-sender"])
+    async def test_asker_without_email_never_gets_another_senders_token(
+        self, adapter, tmp_path, monkeypatch, drop_sender
+    ):
+        """No per-user key for the asker: the legacy token, never bob's."""
+        assert await self._reply_accounts(
+            adapter, tmp_path, monkeypatch, "", drop_sender=drop_sender) == ["legacy"]
+
+    @pytest.mark.asyncio
+    async def test_turn_without_a_chat_message_keeps_the_latest_sender(self, adapter, tmp_path, monkeypatch):
+        """A turn no Chat message started has no asker to bind: the space's latest sender."""
+        assert await self._reply_accounts(
+            adapter, tmp_path, monkeypatch, "alice@example.com", raw_message=False) == ["bob@example.com"]
+
+    @pytest.mark.asyncio
+    async def test_busy_session_inline_dispatch_uses_its_own_sender(self, adapter, tmp_path, monkeypatch):
+        """A command answered inline while the session is busy sends with its sender's token."""
+        async def _handler(event):
+            await self._arrives(adapter, "carol@example.com", "spaces/S/messages/C.C")
+            await self._send_report(adapter, tmp_path)
+
+        del adapter.handle_message
+        adapter.set_message_handler(_handler)
+        with self._tokens(adapter, tmp_path, monkeypatch) as used:
+            bob = await self._arrives(adapter, "bob@example.com", "spaces/S/messages/B.B")
+            bob.text = "/status"
+            adapter._active_sessions[adapter._event_session_key(bob)] = asyncio.Event()
+            await adapter.handle_message(bob)
+        assert used == ["bob@example.com"]
+
+    @pytest.mark.asyncio
+    async def test_pending_message_drained_after_a_turn_uses_its_own_sender(self, adapter, tmp_path, monkeypatch):
+        """The adapter drains a pending message from the finished turn's task: the drained
+        turn's file uses its own sender's token, not the earlier turn's."""
+        (tmp_path / "report.pdf").write_bytes(b"%PDF")
+        adapter.set_message_handler(AsyncMock(return_value=f"Here is the report.\nMEDIA:{tmp_path / 'report.pdf'}"))
+        with self._tokens(adapter, tmp_path, monkeypatch) as used:
+            alice = await self._arrives(adapter, "alice@example.com", "spaces/S/messages/A.A")
+            bob = await self._arrives(adapter, "bob@example.com", "spaces/S/messages/B.B")
+            await self._arrives(adapter, "carol@example.com", "spaces/S/messages/C.C")
+
+            with _gc_mod._turn_sender_bound(alice.raw_message):  # base ``_drain_after``, in the finished task
+                await asyncio.create_task(adapter._process_message_background(bob, adapter._event_session_key(bob)))
+        assert used == ["bob@example.com"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("recovered", [False, True])
+    async def test_each_shared_drain_row_uses_its_own_sender(self, adapter, tmp_path, monkeypatch, recovered):
+        """One shared-session drain task runs the rows of several senders: each row's files use
+        the token of the sender who admitted it, not the drain opener's."""
+        from gateway.session_ingress import _adapter_turn
+        with self._tokens(adapter, tmp_path, monkeypatch) as used:
+            alice = await self._arrives(adapter, "alice@example.com", "spaces/S/messages/A.A")
+            bob = await self._arrives(adapter, "bob@example.com", "spaces/S/messages/B.B")
+            await self._arrives(adapter, "carol@example.com", "spaces/S/messages/C.C")
+            if recovered:
+                runner = MagicMock(config=types.SimpleNamespace(multiplex_profiles=False))
+                runner._adapter_for_source.return_value = adapter
+                runner.session_store._generate_session_key.return_value = "route"
+                bob = restore_native(snapshot_native(runner, bob))
+            else:
+                bob._admission_raw = bob.raw_message
+
+            async def _drain():  # the drain task the opener's turn started
+                with _adapter_turn(adapter, bob):
+                    await self._send_report(adapter, tmp_path)
+
+            with _gc_mod._turn_sender_bound(alice.raw_message):
+                await asyncio.create_task(_drain())
+        assert used == ["bob@example.com"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("follower,expected", [("bob@example.com", "legacy"),
+                                                   ("alice@example.com", "alice@example.com"),
+                                                   (None, "alice@example.com")])  # carry-over text
+    async def test_in_band_follow_up_reply_gets_no_other_users_token(
+            self, adapter, tmp_path, monkeypatch, follower, expected):
+        """A follow-up the runner drains in-band is answered from the opener's task: unless both came
+        from one sender, neither the opener's nor the latest sender's token may upload what follows."""
+        from gateway.run_busy import GatewayBusySessionMixin
+        runner = MagicMock(_intake_adapter_for=MagicMock(return_value=adapter))
+        with self._tokens(adapter, tmp_path, monkeypatch) as used:
+            alice = await self._arrives(adapter, "alice@example.com", "spaces/S/messages/A.A")
+            bob = await self._arrives(adapter, follower or "alice@example.com", "spaces/S/messages/B.B")
+            bob.raw_message = bob.raw_message if follower else None
+
+            async def _opener_turn():
+                with _gc_mod._turn_sender_bound(alice.raw_message):
+                    with GatewayBusySessionMixin._follow_up_turn_event(
+                            runner, bob.source, "k", alice.source, bob, bob.text):
+                        pass
+                    await self._send_report(adapter, tmp_path)
+
+            await asyncio.create_task(_opener_turn())
+        assert used == [expected]
 
 
 # ===========================================================================

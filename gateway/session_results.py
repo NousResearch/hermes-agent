@@ -1,4 +1,5 @@
 """Exact execution results commit with settlement, before delivery/publication."""
+import re
 from contextvars import ContextVar
 
 execution_result: ContextVar[dict | None] = ContextVar("execution_result", default=None)
@@ -29,11 +30,19 @@ def record_terminal_failure(result):
     return result
 
 
+# Inline media (a tool result's image): masking a token-shaped run inside the base64 corrupts
+# the payload the next turn replays to the provider (#160176). Anything else after ``data:``
+# is still scrubbed.
+_INLINE_MEDIA = re.compile(r"data:[\w.+-]+/[\w.+-]+;base64,[A-Za-z0-9+/=\s]*")
+
+
 def _redacted(value):
     """The stored result is a state.db copy of the model's answer and history: redacted at this
-    storage boundary like every transcript row (``security.redact_secrets``). The live viewer
-    prints the completion event, never this copy."""
+    storage boundary like every transcript row (``security.redact_secrets``), except base64
+    inline media. The live viewer prints the completion event, never this copy."""
     if isinstance(value, str):
+        if _INLINE_MEDIA.fullmatch(value):
+            return value
         from agent.redact import redact_sensitive_text
         return redact_sensitive_text(value)
     if isinstance(value, dict):
@@ -63,6 +72,11 @@ def prepare_result(row, response, outcome, result=None):
     if outcome in ('failed', 'interrupted'):
         value['failed' if outcome == 'failed' else 'interrupted'] = True
         value['completed'] = False
+    if value.get('silenced') is True and outcome == 'completed':
+        # Preserve the structured receipt and model-facing rows, but never replay the
+        # suppressed marker or the prose that a transform replaced.
+        value = {**value, 'final_response': '', 'pre_transform_response': None}
+        result = {**result, 'result': value}
     # Compact before redacting, so the walk covers this turn's output, not every earlier turn.
     from session_rules.results import compact_result
     return outcome, _redacted(compact_result(result, user_message=row['payload'].get('text')))
@@ -99,6 +113,9 @@ def finish_result(store, *, epoch, row, response, outcome, result=None, prepared
         notice=notice, replace_after=row.get('transcript_mark'), display_metadata=display_metadata)
     settled = store.admissions.settle(epoch=epoch, admission_id=row['admission_id'], generation=row['generation'],
                                       outcome=outcome, result=stored, transfers=transfers, boundary=boundary)
+    from gateway.reply_delivery import reconcile_local_replies
+    if 'local_automation_v1' in row['payload']:
+        reconcile_local_replies(store, stored['result'].get('session_id') or row['target_session_id'])
     return admission_row(settled), response
 
 

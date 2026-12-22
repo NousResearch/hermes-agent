@@ -1,6 +1,6 @@
 """The gateway's ``delegation.auto_resume`` scheduler: one watcher per gateway process, a tick per served profile.
 
-The policy (what is due, supersession, the attempt cap) lives in ``tools/delegate_tool_auto_resume.py``; this module
+The policy (what is due, supersession, the attempt cap) lives in ``agent/subagents/auto_resume.py``; this module
 binds each profile's scope (``_profile_runtime_scope``, never ``os.environ``) and performs the continue the way a
 parent turn would: a stand-in parent agent built on the parent conversation's own next-turn route with its session id,
 the parent conversation's routing bound in a fresh context, then ``delegate_task(action='continue')``'s own entry point. The
@@ -23,17 +23,17 @@ TICK_SECONDS = 15
 
 def _session_route(unit: dict[str, Any]) -> dict[str, str]:
     """``set_session_vars`` kwargs that route a completion back to the parent conversation (its ledger row)."""
-    from gateway.run import _parse_session_key
+    from gateway.session import parse_session_key
     task = unit.get("task") or {}
     key = str(unit.get("origin_session") or "")
-    parsed = _parse_session_key(key) or {}
+    parsed = parse_session_key(key) or {}
     # An api_server parent is addressed by its raw session id (what ``_current_origin_session_id`` reads back).
     chat_id = str(unit.get("origin_session_id") or "") or parsed.get("chat_id", "")
     return {
         "platform": "api_server" if unit.get("origin_session_id") else parsed.get("platform", ""), "chat_id": chat_id,
         "chat_type": parsed.get("chat_type", ""), "thread_id": parsed.get("thread_id", ""),
         "user_id": str(task.get("user_id") or ""), "user_name": str(task.get("user_name") or ""),
-        "scope_id": str(task.get("scope_id") or ""), "session_key": key,
+        "scope_id": str(task.get("scope_id") or parsed.get("scope_id") or ""), "session_key": key,
         "session_id": str(unit.get("parent_session_id") or ""),
         "ui_session_id": str(unit.get("origin_ui_session_id") or ""),
         # An api_server parent that resumes server history is addressed by its session id (``origin_session_id``).
@@ -56,15 +56,20 @@ def _stand_in_parent(runner: Any, db: Any, record: dict[str, Any], source: Any, 
     (``_resolve_session_agent_runtime``: its ``/model``, channel override or launch policy; its own ``/fast`` tier,
     never the runner-wide one the last turn of another conversation left), with the parent's session id and the
     profile's own store. It runs no turn. Its toolsets are the child's own, so the rebuild keeps every tool it had."""
+    from gateway.session_authorities import active_authority
+    from gateway.session_worker_construct import session_routing
     from run_agent import AIAgent
+    pr = session_routing(active_authority(runner), policy) if policy else runner._provider_routing
     key = route["session_key"] or None
     model, runtime = runner._resolve_session_agent_runtime(source=source, session_key=key)
-    runner._pre_agent_fallback_notice = None  # a turn's notice; this agent runs none
     tier = (policy.current_service_tier(runner, key) if policy else
             runner._resolve_session_service_tier(source=source, session_key=key))
     turn = runner._resolve_turn_agent_config("", model, runtime, tier=tier)
     parent = AIAgent(model=turn["model"], **turn["runtime"], request_overrides=turn.get("request_overrides"),
                      service_tier=tier,
+                     providers_allowed=pr.get("only"), providers_ignored=pr.get("ignore"), providers_order=pr.get("order"),
+                     provider_sort=pr.get("sort"), provider_require_parameters=pr.get("require_parameters", False),
+                     provider_data_collection=pr.get("data_collection"),
                      quiet_mode=True, verbose_logging=False, session_id=route["session_id"], platform="gateway",
                      gateway_session_key=route["session_key"] or None, skip_memory=True, skip_context_files=True,
                      session_db=db, enabled_toolsets=record.get("toolsets") or None)
@@ -78,8 +83,8 @@ def _continue_as_parent(runner: Any, db: Any, record: dict[str, Any], unit: dict
     from gateway.session_authorities import active_authority
     from gateway.session_local_recovery import restore_completion_route
     from gateway.session_policy import policy_for_source, policy_scope
-    from tools.delegate_tool_auto_resume import STAND_IN_FAILED
-    from tools.delegate_tool_continue import continue_subagent
+    from agent.subagents.auto_resume import STAND_IN_FAILED
+    from agent.subagents.continuation import continue_subagent
     try:
         # As a completion's delivery does: boot leaves an automatically ended local parent unrestored, and without
         # its frozen policy the stand-in would run on the launch route.
@@ -113,6 +118,9 @@ def _start_continue(runner: Any, record: dict[str, Any], unit: dict[str, Any], m
         out = _continue_as_parent(runner, db, record, unit, route, message)
     if out.get("status") == "dispatched":
         return None
+    from agent.subagents.background import ADMISSION_FAILED
+    if out.get("reason") == ADMISSION_FAILED:
+        return f"{ADMISSION_FAILED}: {out.get('error')}"
     return str(out.get("error") or out.get("note") or "the continue returned no dispatch")
 
 
@@ -127,8 +135,8 @@ def _profile_homes(runner: Any) -> list[tuple[str, Path]]:
 def _capacity() -> int:
     """The bound profile's ``delegation.max_concurrent_children`` minus the units THIS profile has running."""
     from hermes_constants import get_hermes_home
-    from tools.async_delegation import active_count
-    from tools.delegate_tool_config import _get_max_concurrent_children
+    from agent.subagents.background import active_count
+    from agent.subagents.config import _get_max_concurrent_children
     return _get_max_concurrent_children() - active_count(home=get_hermes_home())
 
 
@@ -136,7 +144,7 @@ def tick_profiles(runner: Any) -> list[str]:
     """One scheduler pass over every served profile, each under its own scope (blocking: run off the loop)."""
     from gateway.run import _profile_runtime_scope
     from persistence_assembly import profile_scope, store_exists
-    from tools.delegate_tool_auto_resume import tick
+    from agent.subagents.auto_resume import tick
     resumed: list[str] = []
     for name, home in _profile_homes(runner):
         if not store_exists(profile_scope(home=home)):

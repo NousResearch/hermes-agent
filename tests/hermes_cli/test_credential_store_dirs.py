@@ -101,6 +101,6 @@ def test_ordinary_files_with_similar_names_stay_usable(home):
 
 
 def test_terminal_write_to_op_env_needs_approval():
-    from tools.approval_detection import detect_dangerous_command
+    from approval.detection.patterns import detect_dangerous_command
 
     assert detect_dangerous_command("echo X > ~/.hermes/.op.env")[0] is True

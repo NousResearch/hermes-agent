@@ -15,7 +15,7 @@ import pytest
 import tools.browser_use_cli as bu_cli
 from tools import browser_harness_dirs as harness_dirs
 from tools.browser_harness_dirs import claim_private_dir as _REAL_CLAIM  # conftest stubs it per test
-from tools import browser_session as bs
+from browser import session as bs
 
 
 @pytest.fixture
@@ -26,7 +26,7 @@ def harness_env(tmp_path, monkeypatch):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setattr(bs, "get_session_info", lambda key: {
         "cdp_url": "ws://127.0.0.1:47000/devtools/browser/x", "features": {"local": True}})
-    from tools import browser_supervisor
+    from browser import supervisor as browser_supervisor
 
     class _Registry:
         def get_or_start(self, *a, **kw):
@@ -37,7 +37,7 @@ def harness_env(tmp_path, monkeypatch):
 
     monkeypatch.setattr(browser_supervisor, "SUPERVISOR_REGISTRY", _Registry())
     monkeypatch.setattr("hermes_cli.config_effective.load_user_config_effective", lambda: {"browser": {}})
-    monkeypatch.setattr("tools.browser_session_cdp.resolve_cdp_override", lambda url: url)
+    monkeypatch.setattr("browser.session_cdp.resolve_cdp_override", lambda url: url)
     cli = tmp_path / "browser-harness"
     cli.write_text('#!/bin/sh\ncat > /dev/null\necho "{\\"home\\": \\"$HOME\\", \\"runtime\\": \\"$BH_RUNTIME_DIR\\", '
                    '\\"shared\\": \\"$BH_RUNTIME_DIR_SHARED\\", \\"name\\": \\"${BU_NAME:-default}\\"}"\n',
@@ -107,6 +107,25 @@ def test_each_cli_profile_drives_its_own_harness_daemon(tmp_path, monkeypatch):
     (work_id, work_pid, work_tmp), (personal_id, personal_pid, personal_tmp) = seen.values()
     assert work_id != personal_id and work_pid != personal_pid
     assert work_tmp and personal_tmp and work_tmp != personal_tmp  # screenshots and daemon logs too
+
+
+def test_bot_desktop_screen_keeps_the_profiles_daemon_identity(tmp_path, monkeypatch):
+    """The Bot Desktop publishes its own XDG_CONFIG_HOME into the browser env; the profile's harness daemon
+    dirs (and so the daemon a session name drives) stay the same whether its screen is up or not."""
+    from bots.desktop import runtime as bd_runtime
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hh"))
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    published = {"DISPLAY": ":20", "XDG_CONFIG_HOME": str(tmp_path / "sbx" / "xdg" / "config")}
+    seen = []
+    # Screen down, screen up, and a screen that stops between two reads of the publication.
+    for reads in ([{}], [published], [published, {}]):
+        replies = iter(reads)
+        monkeypatch.setattr(bd_runtime, "host_published_env", lambda replies=replies: dict(next(replies, {})))
+        monkeypatch.setattr(bs, "build_browser_env",
+                            lambda: {"HOME": str(tmp_path / "u"), **bd_runtime.host_published_env()})
+        env = bu_cli._base_subprocess_env()
+        seen.append(harness_dirs.daemon_identity(env))
+    assert seen[0] == seen[1] == seen[2]
 
 
 @pytest.mark.platforms("posix")

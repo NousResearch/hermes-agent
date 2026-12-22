@@ -35,8 +35,9 @@ import logging
 import os
 import threading
 from pathlib import Path
-from typing import TYPE_CHECKING, Dict, Iterator, List, Optional, Tuple
+from typing import TYPE_CHECKING, Dict, Generator, List, Optional, Tuple
 
+from persistence.core.errors import StoreReplaced
 from persistence.sqlite._state.common import path_is_under as _path_is_under
 from persistence.sqlite._state.common import stat_db_file_identity as _stat_db_file_identity
 
@@ -104,6 +105,17 @@ def _open_holder(path: Path) -> StoreHolder:
     from persistence.sqlite._holder import StoreHolder
 
     return StoreHolder(db_path=path)
+
+
+def _open_repair_holder(path: Path, identity: tuple[int, int]) -> StoreHolder:
+    """Never publish an old connection under a replacement's inode."""
+    from persistence.sqlite._holder import StoreHolder
+
+    db = StoreHolder(path, fts_repair_identity=identity, record_init_error=False)
+    if db._db_file_identity != identity or _stat_db_file_identity(path) != identity:
+        _teardown(db)
+        raise StoreReplaced(f"{path} is not the file that was checked")
+    return db
 
 
 def _teardown(db: StoreHolder) -> None:
@@ -193,7 +205,7 @@ def _finish_opening(path: Path, opening: threading.Event) -> None:
     opening.set()
 
 
-def acquire(db_path: Path) -> StoreHolder:
+def acquire(db_path: Path, *, fts_repair_identity: Optional[tuple[int, int]] = None) -> StoreHolder:
     """Return the shared StoreHolder for *db_path*, incrementing its refcount. If the file was
     replaced (different inode) since the generation opened, that generation is RETIRED
     but stays alive for its holders, and a fresh one is opened in its place. Raises
@@ -245,9 +257,13 @@ def acquire(db_path: Path) -> StoreHolder:
         # serialising other files, the lifecycle mutex keeps the open off a same-path close.
         try:
             with lifecycle_lock:
-                db = _open_holder(path)
+                if fts_repair_identity is None:
+                    db = _open_holder(path)
+                    identity = _stat_db_file_identity(path)
+                else:
+                    db = _open_repair_holder(path, fts_repair_identity)
+                    identity = fts_repair_identity  # A later swap retires this generation on the next acquire.
                 db._shared_registry_owned = True
-                identity = _stat_db_file_identity(path)
         except BaseException:
             with _lock:
                 _finish_opening(path, opening)
@@ -469,6 +485,39 @@ def other_generations_for_path(
         ]
 
 
+def wal_active(db_path: Path) -> bool:
+    """Whether the live shared holder for *db_path* writes in WAL mode, read from its open state without a
+    connection; False when no holder for that file is open, or when the file now at *db_path* is not the one the
+    holder opened (replaced out of band, or its identity unreadable)."""
+    return wal_active_on(db_path, _stat_db_file_identity(db_path))
+
+
+def wal_active_on(
+    db_path: Path,
+    identity: Optional[tuple[int, int]],
+    *,
+    application_id: Optional[int] = None,
+) -> bool:
+    """Whether the live shared holder for *db_path* writes in WAL mode on the file whose ``(st_dev, st_ino)`` is
+    *identity* (and, when supplied and recorded on the holder, whose SQLite ``application_id`` matches
+    *application_id*); False when no holder for that file is open, or either identity is unknown."""
+    try:
+        path = Path(db_path).resolve()
+    except OSError:
+        path = Path(db_path)
+    with _lock:
+        generation = _generations.get(path)
+        if generation is None or generation.retired or not generation.db._wal_active:
+            return False
+        if identity is None or generation.identity != identity:
+            return False
+        if application_id is not None:
+            holder_app_id = int(generation.db._db_file_application_id or 0)
+            if holder_app_id and int(application_id or 0) != holder_app_id:
+                return False
+        return True
+
+
 def live_shared_session_dbs() -> list[StoreHolder]:
     """Snapshot of every live (non-retired) shared StoreHolder (refcounts untouched), for
     in-process maintenance. A concurrent final release may close an instance, in which
@@ -478,7 +527,7 @@ def live_shared_session_dbs() -> list[StoreHolder]:
 
 
 @contextlib.contextmanager
-def borrow_live_shared_session_dbs() -> Iterator[list[StoreHolder]]:
+def borrow_live_shared_session_dbs() -> Generator[list[StoreHolder], None, None]:
     """Borrow live handles with registry references pinned for the whole block.
 
     Maintenance must not operate on the unowned snapshot returned by

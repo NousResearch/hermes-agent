@@ -17,6 +17,9 @@ from pathlib import Path
 
 import pytest
 
+from tests._fixtures.provider_registry_isolation import forget_discovery as _clear_provider_caches
+from tests._fixtures.provider_registry_isolation import isolated_provider_registry
+
 _PROFILE_SOURCE = textwrap.dedent(
     """
     from providers import register_provider
@@ -26,18 +29,6 @@ _PROFILE_SOURCE = textwrap.dedent(
                                       base_url="acp://{name}", auth_type="external_process"))
     """
 )
-
-
-def _clear_provider_caches():
-    import providers as _pkg
-
-    _pkg._REGISTRY.clear()
-    _pkg._ALIASES.clear()
-    _pkg._PROVIDER_LIST_CACHE = None
-    _pkg._discovered = False
-    for mod in list(sys.modules):
-        if mod.startswith(("plugins.model_providers", "_hermes_user_provider")):
-            del sys.modules[mod]
 
 
 def _write_plugin(directory: Path, *, name: str, manifest: str | None):
@@ -51,9 +42,8 @@ def _write_plugin(directory: Path, *, name: str, manifest: str | None):
 @pytest.fixture
 def hermes_home(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    _clear_provider_caches()
-    yield tmp_path
-    _clear_provider_caches()
+    with isolated_provider_registry():
+        yield tmp_path
 
 
 def test_flat_installed_model_provider_plugins_are_discovered_alongside_nested_ones(hermes_home):
@@ -78,6 +68,33 @@ def test_other_plugins_in_the_flat_directory_are_left_to_the_plugin_manager(herm
 
     assert not [p for p in list_providers() if p.name in ("other-standalone", "manifestless", "broken-manifest")]
     assert get_provider_profile("openrouter") is not None  # bundled set still intact
+
+
+@pytest.mark.parametrize("manifest", [
+    b"name: unparsed\nbad: [unclosed\nkind: model-provider\n",
+    b"- name: unparsed\n  kind: model-provider\n",
+    b"name: unparsed\nauthor: Ren\xe9\nkind: model-provider\n",  # not UTF-8
+])
+def test_a_flat_plugin_whose_manifest_does_not_parse_is_not_a_provider(hermes_home, manifest):
+    """The plugin list and dependency planning treat such a manifest as no provider; so does discovery."""
+    from hermes_cli.plugins_cmd import _default_on
+    from providers import list_providers
+
+    plugin_dir = hermes_home / "plugins" / "unparsed"
+    _write_plugin(plugin_dir, name="unparsed", manifest=None)
+    (plugin_dir / "plugin.yaml").write_bytes(manifest)
+
+    assert "unparsed" not in [p.name for p in list_providers()]
+    assert _default_on(plugin_dir, "user") is False
+
+
+def test_a_disabled_nested_provider_stays_off_when_its_manifest_does_not_parse(hermes_home):
+    (hermes_home / "config.yaml").write_text("plugins:\n  disabled:\n    - declared-name\n", encoding="utf-8")
+    _write_plugin(hermes_home / "plugins" / "model-providers" / "nested-dir", name="nested-dir",
+                  manifest="name: declared-name\nbad: [unclosed\nkind: model-provider\n")
+    from providers import list_providers
+
+    assert "nested-dir" not in [p.name for p in list_providers()]
 
 
 def test_disabled_plugins_are_never_imported_or_registered(hermes_home):

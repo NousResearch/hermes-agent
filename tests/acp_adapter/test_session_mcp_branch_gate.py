@@ -1,13 +1,16 @@
 """A fork's editor MCP discovery runs only after the branch's own fences pass (#134889 ACP-12).
 
-Discovery launches every requested server, so a stale, busy or exact-retry ``branch`` must be
-answered by the receipt, revision, generation and idle checks before any server starts.
-Real authority and SQLite, real ``session.mutate`` dispatch; the discovery entry point is a spy.
+Discovery launches every requested server, so a stale, unknown or compression-locked ``branch``
+must be answered by the receipt, revision, generation and object checks before any server starts;
+an in-flight (queued or started) turn passes them, because the child copies a prefix that ends
+before it (HADESK-1042). Real authority and SQLite, real ``session.mutate`` dispatch; the
+discovery entry point is a spy.
 """
 import asyncio
 from types import SimpleNamespace
 
 import pytest
+from tests.fixtures.storage_holder import raw_holder
 from tests.fixtures.storage_read import session_row
 
 pytestmark = pytest.mark.usefixtures("authority_cwd_in_tmp")  # symbolic profile ids are relative homes
@@ -59,7 +62,7 @@ def owner(tmp_path, monkeypatch, server_spec):
     try:
         yield build, discovered, {'mcp_servers': [server_spec]}
     finally:
-        from tools.mcp_tool_lifecycle import shutdown_mcp_servers
+        from tools.mcp.runtime import shutdown_mcp_servers
         for authority in built:
             for scope in list(getattr(authority, '_editor_mcp_held', {})):
                 shutdown_mcp_servers(scope=scope)
@@ -81,16 +84,56 @@ async def test_stale_branch_starts_no_editor_server(owner):
 
 
 @pytest.mark.asyncio
-async def test_busy_branch_starts_no_editor_server(owner):
+async def test_compression_lock_branch_starts_no_editor_server(owner):
     build, discovered, payload = owner
     authority, client, sid = await build()
-    # A queued input: the branch commit's own idle rule refuses it (require_idle).
-    await asyncio.to_thread(authority.persistence.admissions.admit, epoch=authority.epoch, principal_id='human',
-                            session_id=sid, request_id='queued', payload={'text': 'waiting'})
+    assert authority.persistence.coordination.try_acquire_compression_lock(session_id=sid, holder='compressor')
     row = session_row(authority.persistence, sid)
     fence = dict(revision=row['runtime_revision'], generation=row['runtime_generation'])
     assert await client.rpc('session.mutate', **_branch(sid, payload, **fence)) == 'session_busy'
     assert discovered == []
+
+
+@pytest.mark.asyncio
+async def test_unknown_turn_branch_starts_no_editor_server(owner):
+    build, discovered, payload = owner
+    authority, client, sid = await build()
+    admitted, _created = authority.persistence.admissions.admit(
+        epoch=authority.epoch, principal_id='human', session_id=sid, request_id='lost', payload={'text': 'lost'})
+    assert authority.persistence.admissions.claim(epoch=authority.epoch, session_id=sid)
+    raw_holder(authority.persistence)._execute_write(lambda conn: conn.execute(
+        "UPDATE session_admissions SET status='unknown' WHERE admission_id=?", (admitted.admission_id,)))
+    row = session_row(authority.persistence, sid)
+    fence = dict(revision=row['runtime_revision'], generation=row['runtime_generation'])
+    assert await client.rpc('session.mutate', **_branch(sid, payload, **fence)) == 'unknown_execution'
+    assert discovered == []
+
+
+@pytest.mark.asyncio
+async def test_queued_turn_branch_passes_the_fence_and_discovers(owner):
+    build, discovered, payload = owner
+    authority, client, sid = await build()
+    authority.persistence.admissions.admit(epoch=authority.epoch, principal_id='human', session_id=sid,
+                                           request_id='queued', payload={'text': 'waiting'})
+    row = session_row(authority.persistence, sid)
+    fence = dict(revision=row['runtime_revision'], generation=row['runtime_generation'])
+    result = await client.rpc('session.mutate', **_branch(sid, payload, **fence))
+    assert isinstance(result, dict) and result['branched_session_id'], result
+    assert discovered == [result['branched_session_id']]
+
+
+@pytest.mark.asyncio
+async def test_running_turn_branch_passes_the_fence_and_discovers(owner):
+    build, discovered, payload = owner
+    authority, client, sid = await build()
+    authority.persistence.admissions.admit(epoch=authority.epoch, principal_id='human', session_id=sid,
+                                           request_id='running', payload={'text': 'running'})
+    assert authority.persistence.admissions.claim(epoch=authority.epoch, session_id=sid)
+    row = session_row(authority.persistence, sid)
+    fence = dict(revision=row['runtime_revision'], generation=row['runtime_generation'])
+    result = await client.rpc('session.mutate', **_branch(sid, payload, **fence))
+    assert isinstance(result, dict) and result['branched_session_id'], result
+    assert discovered == [result['branched_session_id']]
 
 
 @pytest.mark.asyncio

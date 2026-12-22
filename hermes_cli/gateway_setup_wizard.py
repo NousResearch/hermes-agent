@@ -10,6 +10,8 @@ import shutil
 import subprocess
 import sys
 
+from hermes_cli.gateway_service_owner import separate_service_operations
+
 
 def _gw():
     from hermes_cli import gateway  # late: the facade imports this module
@@ -43,7 +45,7 @@ _PLATFORMS = [
              "password": False, "is_allowlist": True,
              "help": "Your user ID from step 4 above (26 characters, not your @username)."},
             {"name": "MATTERMOST_HOME_CHANNEL",
-             "prompt": "Home channel ID (for cron/notification delivery, or empty to set later with /set-home)",
+             "prompt": "Home channel ID (for cron/notification delivery, or empty to set later with /sethome)",
              "password": False, "help": "Channel ID where Hermes delivers cron results and notifications."},
             {"name": "MATTERMOST_REPLY_MODE",
              "prompt": "Reply mode — 'off' for flat messages, 'thread' for threaded replies (default: off)",
@@ -343,7 +345,7 @@ def _builtin_setup_fn(key: str):
     """Resolve a built-in platform's setup function; late-bound to dodge the hermes_cli.setup cycle."""
     from hermes_cli import setup as _s
     return {
-        # telegram/discord/slack/whatsapp/dingtalk/feishu/wecom setup_fns come from their plugins.
+        # telegram/discord/slack/whatsapp/feishu setup_fns come from their plugins.
         "webhooks": _gw().setup_platforms._setup_webhooks,
     }.get(key)
 
@@ -584,6 +586,9 @@ def _wizard_post_setup() -> None:
         _gw()._print_info_lines(*(line.format(home=home) for line in _WIZARD_NO_SERVICE_LINES[reason]))
 
 
+# A system unit's start/install adopts its HERMES_HOME; the platform loop and post-setup checks after
+# it must run for this home, so each service call restores it on return, not at the dispatcher's end.
+@separate_service_operations()
 def gateway_setup():
     """Interactive setup for messaging platforms + gateway service."""
     if _gw().is_managed():

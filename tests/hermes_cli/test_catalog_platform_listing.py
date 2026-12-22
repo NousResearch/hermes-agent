@@ -4,9 +4,13 @@ Also: a platform plugin installed after this process imported config is labelled
 its own manifest on the Channels card, not shown as raw env names in plain text.
 """
 
+import os
+
 import pytest
 
 from gateway.platform_registry import PlatformEntry, platform_registry
+from hermes_cli import catalog_platform_listing, gateway, plugins_cmd, setup
+from hermes_cli.config import load_config, save_config
 from hermes_constants import get_hermes_home
 
 
@@ -63,6 +67,85 @@ def test_setup_menu_lists_catalog_platforms_and_lazy_off_says_why(fixture_catalo
     assert refused["install_command"] == "hermes plugins install chatone"
 
 
+@pytest.fixture
+def gateway_catalog_setup(fixture_catalog, monkeypatch):
+    def admit(enabled, disabled, **kwargs):
+        saved = load_config()
+        saved["plugins"].update(enabled=sorted(enabled), disabled=sorted(disabled))
+        save_config(saved)
+
+    monkeypatch.setattr("hermes_cli.plugins_admission.admit_plugin_set_change", admit)
+    monkeypatch.setattr(gateway, "_is_service_running", lambda: False)
+    monkeypatch.setattr("hermes_cli.gateway_setup_service.ensure_gateway_service", lambda **kwargs: None)
+
+
+@pytest.mark.parametrize("existing_config", [False, True])
+def test_gateway_setup_keeps_catalog_enable_and_earlier_wizard_choices(gateway_catalog_setup, monkeypatch, existing_config):
+    def install(name):
+        assert plugins_cmd._set_plugin_enabled(name, enable=True)
+        assert name in load_config()["plugins"]["enabled"]
+        return {"ok": True, "plugin_name": name, "platforms": []}
+
+    monkeypatch.setattr(catalog_platform_listing, "install_catalog_platform", install)
+    monkeypatch.setattr(setup, "prompt_checklist", lambda _, items, pre: [next(
+        i for i, item in enumerate(items) if "chatone" in item)])
+    monkeypatch.setattr(gateway, "prompt_yes_no", lambda *args: True)
+    if existing_config:
+        save_config(load_config())
+    config = load_config()
+    config["agent"]["max_turns"] = 37
+    setup._run_setup_section(config, "gateway")
+
+    saved = load_config()
+    assert "chatone" in saved["plugins"].get("enabled", [])
+    assert saved["agent"]["max_turns"] == 37
+
+
+def test_gateway_setup_keeps_catalog_enable_after_back_from_plugin_form(gateway_catalog_setup, monkeypatch):
+    navigate = setup._handle_setup_menu_navigation
+    event = setup.MenuNavigationEvent
+    scope = platform_registry.current_scope_key()
+    visits = []
+
+    def prompt(answer):
+        start = navigate(event.BEGIN)
+        assert start is not None
+        if start.should_replay:
+            answer = start.replay_value
+            visits.append("replay")
+        navigate(event.RESOLVE, answer)
+        return answer
+
+    def form():
+        visits.append("form")
+        navigate(event.BEGIN)
+        if visits.count("form") == 1:
+            navigate(event.BACK)
+        navigate(event.RESOLVE, True)
+
+    def install(name):
+        visits.append("install")
+        assert plugins_cmd._set_plugin_enabled(name, enable=True)
+        entry = PlatformEntry(name=name, label=name, plugin_name=name, setup_fn=form,
+                              adapter_factory=lambda cfg: None, check_fn=lambda: True, required_env=["CHATONE_TOKEN"])
+        platform_registry.register(entry, scope=scope)
+        return {"ok": True, "plugin_name": name, "platforms": [name]}
+
+    monkeypatch.setattr(catalog_platform_listing, "install_catalog_platform", install)
+    monkeypatch.setattr(catalog_platform_listing, "refresh_platform_plugins", lambda: None)
+    monkeypatch.setattr(setup, "prompt_checklist", lambda _, items, pre: prompt([
+        next(i for i, item in enumerate(items) if "chatone" in item)]))
+    monkeypatch.setattr(gateway, "prompt_yes_no", lambda *args: prompt(True))
+    save_config(load_config())
+    try:
+        with setup._setup_navigation_scope():
+            setup._run_setup_section(load_config(), "gateway")
+    finally:
+        platform_registry.unregister("chatone", scope=scope)
+    assert visits == ["install", "form", "replay", "form"]
+    assert "chatone" in load_config()["plugins"].get("enabled", [])
+
+
 def test_platform_plugin_installed_after_import_is_labelled_and_masked():
     from hermes_cli.web_routers.messaging import _messaging_env_info
     from hermes_cli.web_server_messaging import _messaging_platform_catalog
@@ -115,6 +198,64 @@ def test_channels_page_open_before_an_install_elsewhere_lists_it_on_the_next_rea
     assert "lateplug" not in {card["id"] for card in _messaging_platform_catalog()}  # discovery ran, cached
     _install_late_platform("lateplug", "lateplug")
     assert "lateplug" in {card["id"] for card in _messaging_platform_catalog()}
+
+
+def test_install_between_a_backends_start_and_its_first_channels_read_is_listed():
+    from hermes_cli.plugins import discover_plugins
+    from hermes_cli.web_server_messaging import _messaging_platform_catalog
+
+    discover_plugins()  # the backend's start loads the plugins of that moment
+    _install_late_platform("lateplug", "lateplug")  # the background default install lands
+    assert "lateplug" in {card["id"] for card in _messaging_platform_catalog()}
+
+
+@pytest.mark.parametrize("home_named", ["by its full path", "relative to the working directory"])
+def test_first_channels_read_keeps_the_plugins_a_backend_loaded_at_start(home_named, monkeypatch):
+    """A backend holds live objects of the plugins it loaded at start (a plugin's own server, the
+    callbacks it registered). With no install since, its first Channels read finds the registry
+    current and loads nothing again: a second load leaves those objects on one copy of the plugin's
+    modules and every later import on another. ``HERMES_HOME=./root`` is supported and names the
+    directory the plugin manager holds by its full path: the read compares the tree as the load saw it."""
+    from hermes_cli.plugins import discover_plugins
+    from hermes_cli.web_server_messaging import _messaging_platform_catalog
+
+    if home_named == "relative to the working directory":
+        home = get_hermes_home()
+        monkeypatch.chdir(home.parent)
+        monkeypatch.setenv("HERMES_HOME", os.path.join(".", home.name))
+        assert not get_hermes_home().is_absolute()
+    plugin_dir = get_hermes_home() / "plugins" / "stayplug"
+    plugin_dir.mkdir(parents=True)
+    (plugin_dir / "plugin.yaml").write_text("name: stayplug\nversion: 1.0.0\n", encoding="utf-8")
+    (plugin_dir / "__init__.py").write_text(  # one more character each time this process runs the module
+        "from pathlib import Path\n"
+        "with open(Path(__file__).with_name('loads'), 'a') as f:\n    f.write('x')\n"
+        "def register(ctx):\n    pass\n", encoding="utf-8")
+    (get_hermes_home() / "config.yaml").write_text("plugins:\n  enabled:\n    - stayplug\n", encoding="utf-8")
+
+    discover_plugins()  # the backend's start
+    assert (plugin_dir / "loads").read_text() == "x"
+    _messaging_platform_catalog()  # its first Channels read; nothing was installed in between
+    assert (plugin_dir / "loads").read_text() == "x"
+
+
+@pytest.mark.parametrize("missing", [[], ["chat-sdk"]])
+def test_catalog_install_without_a_card_keeps_warnings_and_explains_restart(fixture_catalog, monkeypatch, missing):
+    def install(source, *, force, enable, catalog_name):
+        assert enable and catalog_name == "chatone"
+        return {"ok": True, "plugin_name": catalog_name, "warnings": ["Installer note"],
+                "restart_required": bool(missing),
+                "activation": {"missing_dependencies": missing, "missing_in": ["backend"]} if missing else None}
+
+    monkeypatch.setattr("hermes_cli.plugins_cmd_install.dashboard_install_plugin", install)
+    monkeypatch.setattr("hermes_cli.plugins_loader.installed_in_selected_environment", lambda deps: True)
+    result = catalog_platform_listing.install_catalog_platform("chatone")
+    assert result["ok"] and result["platforms"] == []
+    assert "Installer note" in result["warnings"]
+    advice = " ".join(result["warnings"]).lower()
+    assert "restart" in advice
+    if missing:
+        assert "chat-sdk" in advice and "dashboard" in advice
 
 
 def test_catalog_platform_installed_by_another_process_is_not_offered_and_install_says_already(fixture_catalog):

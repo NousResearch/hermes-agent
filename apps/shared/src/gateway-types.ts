@@ -18,6 +18,7 @@ export interface SessionInfo extends SessionLiveInfo {
   execution_epoch?: string
   execution_generation?: number
   execution_state?: string
+  queue_held?: boolean | null
   install_warning?: string
   pending_submissions?: Array<{
     admission_id: string
@@ -56,6 +57,8 @@ export interface CanonicalApprovalPrompt extends CanonicalSharedPrompt {
   command?: string
   description?: string
   smart_denied?: boolean
+  /** Which policy asked and what the chat's and profile's saved choices already cover. */
+  why?: string
 }
 
 export interface CanonicalClarifyPrompt extends CanonicalSharedPrompt {
@@ -98,7 +101,12 @@ export interface GatewayCompletionItem {
 export interface CommandsCatalogResponse {
   canon?: Record<string, string>
   categories?: SlashCategory[]
+  /** Registry commands (every name and alias): `slash_exec` false = the shared gateway's slash.exec refuses it. */
+  commands?: Record<string, { slash_exec?: boolean | null }>
   pairs?: [string, string][]
+  /** `/old` (lowercase, hyphen spelling) -> the localized notice naming its replacement. Retired
+   *  names are absent from `pairs`/`canon`; a client answers them with the notice and runs nothing. */
+  retired?: Record<string, string>
   skill_count?: number
   sub?: Record<string, string[]>
   warning?: string
@@ -194,6 +202,7 @@ export interface ConfigVoiceConfig {
   // Callers must normalize/validate at runtime.
   record_key?: unknown
   submit_mode?: unknown
+  auto_tts?: unknown
 }
 
 export interface ConfigApprovalsConfig {
@@ -502,6 +511,8 @@ export interface VoiceRecordResponse {
 export interface WakeStartResponse {
   enabled_persisted?: boolean
   hint?: string
+  /** Started, but `wake_word.enabled: true` could not be written: why. */
+  persist_error?: null | string
   owner_surface?: null | string
   phrase?: string
   provider?: string
@@ -521,6 +532,8 @@ export interface WakeStatusResponse {
   available?: boolean
   /** Config truth (wake_word.enabled). */
   enabled?: boolean
+  /** Armed, but the engine fails on every frame (see `hint`). */
+  engine_error?: string
   hint?: string
   listening?: boolean
   owned_by_caller?: boolean
@@ -546,15 +559,6 @@ export interface SessionExportResponse {
   content: string
   filename?: string
   format: string
-}
-
-export interface ReloadMcpResponse {
-  status?: string
-  message?: string
-  /** The mcp_rev the server actually loaded (re-hashed after discovery).
-   *  The client records THIS as its accepted revision, not the one it
-   *  requested — a reload that raced a config edit reports the newer rev. */
-  loaded_rev?: string
 }
 
 export interface ReloadEnvResponse {

@@ -5,8 +5,13 @@ import { MemoryRouter, Route, Routes, useLocation } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { type SessionView, SessionViewProvider } from '@/app/chat/session-view'
-import { connectionRequestOwnsPart, ConnectorOffer, ConnectorTool } from '@/components/assistant-ui/connector-tool'
-import { I18nProvider } from '@/i18n'
+import {
+  connectionRequestOwnsPart,
+  CONNECTOR_CARD_PHASES,
+  ConnectorOffer,
+  ConnectorTool
+} from '@/components/assistant-ui/connector-tool'
+import { I18nProvider, resolveTranslations } from '@/i18n'
 import {
   $connectionRequests,
   type ConnectionRequest,
@@ -16,6 +21,9 @@ import {
 import { $gateway, setPrimaryGateway, setPrimaryGatewayConnectionId } from '@/store/gateway'
 import { $notifications } from '@/store/notifications'
 import { _resetSessionOwnerHintsForTests, setSessionOwnerHint } from '@/store/session'
+
+// The wording the active shell renders (the redesign by default).
+const en = resolveTranslations('en')
 
 const SESSION_ID = 'session-1'
 const OWNER = { connectionId: 'connection-1', profile: 'default' }
@@ -81,6 +89,7 @@ function view(sessionId: string): SessionView {
     $reasoningEffortWire: atom(''),
     $runtimeId: atom(sessionId),
     $storedId: atom(sessionId),
+    $transcriptStoredId: atom(sessionId),
     $turnStartedAt: atom(null),
     kind: 'primary'
   }
@@ -127,7 +136,7 @@ function Where() {
 }
 
 describe('ConnectorOffer named-account notice', () => {
-  it('says which name Hermes chose once the account connected, and Rename opens that account (by id) on the Connectors tab', () => {
+  it('names the connected account and opens Rename for that account id on the Connectors tab', () => {
     const request = {
       ...REQUEST,
       settled: true,
@@ -146,9 +155,9 @@ describe('ConnectorOffer named-account notice', () => {
       </I18nProvider>
     )
 
-    expect(screen.getAllByText('Hermes named this Gmail account work.')).toHaveLength(1)
+    expect(screen.getAllByText(en.connectors.namedAccount('Gmail', 'work'))).toHaveLength(1)
 
-    fireEvent.click(screen.getByRole('button', { name: 'Rename' }))
+    fireEvent.click(screen.getByRole('button', { name: en.connectors.renameAccount }))
 
     expect(screen.getByTestId('where').textContent).toBe(
       '/capabilities?tab=connectors&connector=gmail&profile=default&rename=ca_work'
@@ -157,24 +166,6 @@ describe('ConnectorOffer named-account notice', () => {
 })
 
 describe('ConnectorTool operation card', () => {
-  it('offers one verb per row and Continue below; nothing per row says no', () => {
-    renderOffer({
-      ...REQUEST,
-      targets: [
-        { ...GMAIL, state: 'initiated' },
-        { ...GMAIL, connectUrl: null, name: 'notion', state: 'failed' },
-        { ...GMAIL, name: 'linear', state: 'connected' }
-      ]
-    })
-
-    expect(screen.getAllByRole('button').map(button => button.textContent)).toEqual([
-      'Connect',
-      'Try again',
-      'Continue'
-    ])
-    expect(screen.queryByRole('button', { name: 'Not now' })).toBeNull()
-  })
-
   it('opens the stored link from Connect on a waiting row, without an RPC', async () => {
     const request = vi.fn()
     // SAFETY: the store calls only `request`; the rest of the client is never touched in these tests.
@@ -237,7 +228,7 @@ describe('ConnectorTool operation card', () => {
     expect(screen.queryByText('LINK_STILL_VALID')).toBeNull()
   })
 
-  it('Continue settles the whole operation', async () => {
+  it('Not now settles an operation where nothing has resolved yet', async () => {
     const request = vi.fn().mockResolvedValue({ status: 'ok' })
     // SAFETY: the card calls only `request`; the rest of the client is never touched in this test.
     setPrimaryGateway({ request } as never)
@@ -245,15 +236,103 @@ describe('ConnectorTool operation card', () => {
 
     renderConnector()
 
-    fireEvent.click(await waitFor(() => screen.getByRole('button', { name: 'Continue' })))
+    fireEvent.click(await waitFor(() => screen.getByRole('button', { name: en.connectors.skip })))
 
     await waitFor(() => {
       expect(request).toHaveBeenCalledWith('connection.respond', {
         op_id: 'operation-1',
         owner: { session_id: SESSION_ID, type: 'session' },
-        result: { settled_by: 'continue' }
+        result: { targets: [{ name: 'gmail', status: 'skipped' }] }
       })
     })
+  })
+
+  it('Skip remaining settles only the rest, leaving the confirmed connection in place', async () => {
+    const request = vi.fn().mockResolvedValue({ status: 'ok' })
+    // SAFETY: the card calls only `request`; the rest of the client is never touched in this test.
+    setPrimaryGateway({ request } as never)
+    setPrimaryGatewayConnectionId('connection-1')
+
+    renderOffer({
+      ...REQUEST,
+      targets: [
+        { ...GMAIL, state: 'connected' },
+        { ...GMAIL, name: 'notion', state: 'pending' }
+      ]
+    })
+
+    fireEvent.click(await waitFor(() => screen.getByRole('button', { name: en.connectors.skipRemaining })))
+
+    await waitFor(() => {
+      expect(request).toHaveBeenCalledWith('connection.respond', {
+        op_id: 'operation-1',
+        owner: { session_id: SESSION_ID, type: 'session' },
+        result: { targets: [{ name: 'notion', status: 'skipped' }] }
+      })
+    })
+    expect(screen.getByText(en.connectors.connected)).toBeTruthy()
+  })
+
+  it('keeps every row live while another one connects, and never marks it connected', () => {
+    const openExternal = vi.fn()
+    // SAFETY: the card reads only `openExternal` from the preload bridge.
+    window.hermesDesktop = { openExternal } as never
+
+    renderOffer({
+      ...REQUEST,
+      targets: [GMAIL, { ...GMAIL, connectUrl: 'https://connect.example/notion', name: 'notion' }]
+    })
+
+    const [gmail, notion] = screen.getAllByRole('button', { name: en.connectors.connect })
+    fireEvent.click(gmail)
+
+    const status = (button: HTMLElement) => button.closest('[data-connector-row]')?.querySelector('[role="status"]')
+    expect(notion.hasAttribute('disabled')).toBe(false)
+    expect(status(gmail)?.textContent).toBe(en.connectors.waiting)
+    expect(status(notion)?.textContent).toBe(en.connectors.notConnected)
+    expect(screen.queryByText(en.connectors.connected)).toBeNull()
+  })
+
+  it('leaves the other rows live while one reissues its link', async () => {
+    const request = vi.fn().mockReturnValue(new Promise(() => {}))
+    // SAFETY: the card calls only `request` on the primary socket; nothing else is touched.
+    setPrimaryGateway({ request } as never)
+
+    renderOffer({
+      ...REQUEST,
+      targets: [
+        { ...GMAIL, connectUrl: null, state: 'failed' },
+        { ...GMAIL, connectUrl: null, name: 'notion', state: 'failed' }
+      ]
+    })
+
+    const [first, second] = screen.getAllByRole('button', { name: en.connectors.retry })
+    fireEvent.click(first)
+
+    await waitFor(() => expect(first.getAttribute('aria-busy')).toBe('true'))
+    expect(second.hasAttribute('disabled')).toBe(false)
+  })
+
+  it('offers no resting mark and no type badge on a connector row', () => {
+    renderOffer({
+      ...REQUEST,
+      targets: [GMAIL, { ...GMAIL, name: 'notion' }]
+    })
+
+    for (const row of window.document.querySelectorAll('[data-connector-row]')) {
+      expect(row.querySelector('[role="status"] svg')).toBeNull()
+    }
+    expect(screen.queryByText(en.assistant.catalogInstall.kind.plugin)).toBeNull()
+    expect(screen.queryByText(en.assistant.catalogInstall.kind.skill)).toBeNull()
+  })
+
+  it('maps every backend state to the card phase the row renders', () => {
+    expect(CONNECTOR_CARD_PHASES.pending.mark).toBe('none')
+    expect(CONNECTOR_CARD_PHASES.not_connected.mark).toBe('none')
+    expect(CONNECTOR_CARD_PHASES.initiated.mark).toBe('none')
+    expect(CONNECTOR_CARD_PHASES.connected.mark).toBe('connected')
+    expect(CONNECTOR_CARD_PHASES.expired.mark).toBe('failed')
+    expect(CONNECTOR_CARD_PHASES.failed.mark).toBe('failed')
   })
 
   it('never binds to a tool row from a different call, even for the same apps', () => {
@@ -282,7 +361,8 @@ describe('ConnectorTool operation card', () => {
     const buttons = [...window.document.querySelectorAll('[data-connector-offer] button')]
 
     expect(buttons.every(button => button.hasAttribute('disabled'))).toBe(true)
-    expect(screen.queryByRole('button', { name: 'Continue' })).toBeNull()
+    expect(screen.queryByRole('button', { name: en.connectors.skip })).toBeNull()
+    expect(screen.queryByRole('button', { name: en.connectors.skipRemaining })).toBeNull()
     expect(screen.getByText('Connected')).toBeTruthy()
     expect(screen.getByText('Skipped')).toBeTruthy()
     expect(screen.getByText('Not connected')).toBeTruthy()

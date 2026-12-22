@@ -456,7 +456,7 @@ json.dump(sorted(leaf_paths(DEFAULT_CONFIG)), sys.stdout, indent=2)
                 # default would look correct while it shipped a second
                 # runtime to anyone who customises theirs. The group must be
                 # one the default package does not already ship.
-                extraDependencyGroups = [ "google-meet" ];
+                extraDependencyGroups = [ "mistral" ];
                 backend = {
                   mode = "serve";
                   port = 9231;
@@ -752,6 +752,61 @@ json.dump(sorted(leaf_paths(DEFAULT_CONFIG)), sys.stdout, indent=2)
         # ── The NixOS module ─────────────────────────────────────────────
         # This check runs on Linux only. The evaluation of a NixOS module
         # needs a Linux hostPlatform.
+        workspace-activation-boundary =
+          let
+            common = import ./moduleCommon.nix { inherit lib; };
+            state = "/var/lib/hermes";
+            evaluate = stateDir: workingDirectory: (evalNixosModule {
+              enable = true;
+              container.enable = true;
+              inherit stateDir workingDirectory;
+            }).config;
+            check = stateDir: workingDirectory: external: cwd:
+              let
+                cfg = evaluate stateDir workingDirectory;
+                script = cfg.system.activationScripts."hermes-agent-setup".text;
+                installs = lib.count (line: lib.hasInfix "install -d -o hermes -g hermes -m 2770 " line) (
+                  lib.splitString "\n" script
+                );
+                # The generated config's store path includes its terminal.cwd setting.
+                expected = common.mkConfigFiles {
+                  inherit pkgs;
+                  cfg = cfg.services.hermes-agent;
+                  workingDirectory = cwd;
+                };
+              in
+              lib.optional (installs != (if external then 2 else 1)) "root installs: ${stateDir} -> ${workingDirectory}"
+              ++ lib.optional (
+                !lib.hasInfix (builtins.unsafeDiscardStringContext "${expected.generated}") script
+              ) "terminal.cwd: ${workingDirectory} -> ${cwd}"
+              ++ lib.optional (!lib.all (a: a.assertion) cfg.assertions) "rejected ${stateDir} -> ${workingDirectory}";
+            reject = option: value:
+              let
+                cfg = if option == "stateDir" then evaluate value "${state}/workspace" else evaluate state value;
+                matches = a: !a.assertion && lib.hasInfix "services.hermes-agent.${option}" a.message
+                  && lib.hasInfix value a.message;
+              in
+              lib.optional (!lib.any matches cfg.assertions) "missing assertion for ${option} = ${value}";
+            failures =
+              check state "${state}/workspace" false "/data/workspace"
+              ++ check "${state}/" "${state}/workspace" false "/data/workspace"
+              ++ check "${state}//" "${state}/workspace/" false "/data/workspace"
+              ++ check state "/var//lib/hermes//nested/workspace" false "/data/nested/workspace"
+              ++ check state state false "/data"
+              ++ check state "${state}2/workspace" true "${state}2/workspace"
+              ++ reject "workingDirectory" "/var/lib/../lib/hermes/workspace"
+              ++ reject "stateDir" "/var/lib/../lib/hermes"
+              ++ reject "workingDirectory" "${state}/../hermes2/workspace"
+              ++ reject "workingDirectory" "/var//lib/./hermes/workspace"
+              ++ reject "stateDir" "//var/./lib/hermes"
+              ++ reject "workingDirectory" "relative/workspace"
+              ++ reject "stateDir" "relative/state";
+          in
+          if failures != [ ] then
+            throw "workspace boundary: ${lib.concatStringsSep ", " failures}"
+          else
+            pkgs.runCommand "hermes-workspace-activation-boundary" { } "touch $out";
+
         nixos-module =
           let
             cfg = (evalNixosModule {
@@ -766,6 +821,15 @@ json.dump(sorted(leaf_paths(DEFAULT_CONFIG)), sys.stdout, indent=2)
             names = lib.attrNames units;
             execOf = name: units.${name}.serviceConfig.ExecStart;
             activation = cfg.system.activationScripts."hermes-agent-setup".text;
+
+            # Container mode installs a regular root:root copy of the routing
+            # file under /etc, outside every container mount; without
+            # container mode there is none.
+            containerModeEtc =
+              (evalNixosModule {
+                enable = true;
+                container.enable = true;
+              }).config.environment.etc."hermes/container-mode" or null;
 
             failures =
               lib.optional (names != [
@@ -783,7 +847,17 @@ json.dump(sorted(leaf_paths(DEFAULT_CONFIG)), sys.stdout, indent=2)
               ) "gateway and backend must share one HERMES_HOME"
               ++ lib.optional (
                 !lib.hasInfix "/var/lib/hermes/.hermes/SOUL.md" activation
-              ) "hermesHomeFiles must install into HERMES_HOME";
+              ) "hermesHomeFiles must install into HERMES_HOME"
+              ++ lib.optional (
+                containerModeEtc == null
+                || containerModeEtc.mode != "0644"
+                || containerModeEtc.user != "+0"
+                || !lib.hasInfix "container_name=hermes-agent" containerModeEtc.text
+                || !lib.hasInfix "\nhermes_home=/var/lib/hermes/.hermes\n" containerModeEtc.text
+              ) "container mode must install a 0644 root copy of the routing file, naming hermes_home, at /etc/hermes/container-mode"
+              ++ lib.optional (
+                cfg.environment.etc ? "hermes/container-mode"
+              ) "without container mode there must be no /etc/hermes/container-mode";
 
             # You cannot use container mode and the backend together. The
             # module says so with an assertion. Without the assertion it
@@ -1018,6 +1092,150 @@ json.dump(sorted(leaf_paths(DEFAULT_CONFIG)), sys.stdout, indent=2)
             echo "ok" > $out/result
           '';
 
+        # ── Activation works below stateDir as the service user ──────────
+        # The service user owns the tree below stateDir and can put a link
+        # anywhere in it. Activation runs as root on each rebuild. This VM
+        # check plants links as the service user, activates again, and proves
+        # that the files the links name did not change, and that a root-only
+        # environmentFile still reaches .env.
+        #
+        # The package is a stub: the check needs only the activation, and
+        # the stub keeps the real package out of the VM closure.
+        activation-as-service-user =
+          let
+            savePython = pkgs.python3.withPackages (ps: [ ps.ruamel-yaml ps.python-dotenv ps.pyyaml ps.requests ps.rich ]);
+            stubVenv = pkgs.runCommand "hermes-stub-venv" { } ''
+              mkdir -p $out/bin $out/lib/hermes_cli
+              touch $out/lib/hermes_cli/__init__.py
+              echo 'DEFAULT_CONFIG = {"_config_version": 1}' > $out/lib/hermes_cli/config_defaults.py
+              printf '#!${pkgs.runtimeShell}\nPYTHONPATH=%s exec ${pkgs.python3}/bin/python3 "$@"\n' $out/lib > $out/bin/python3
+              chmod +x $out/bin/python3
+            '';
+            stubPackage =
+              (pkgs.writeShellScriptBin "hermes" "exit 0").overrideAttrs (_: {
+                passthru.hermesVenv = stubVenv;
+              });
+          in
+          pkgs.testers.runNixOSTest {
+            name = "hermes-activation-as-service-user";
+            nodes.machine =
+              { lib, ... }:
+              {
+                imports = [ inputs.self.nixosModules.default ];
+                users.users.localuser = {
+                  isNormalUser = true;
+                  extraGroups = [ "hermes" ];
+                };
+                services.hermes-agent = {
+                  enable = true;
+                  addToSystemPackages = true;
+                  package = stubPackage;
+                  settings.model.default = "test/model";
+                  # env-later is missing until the last step of the test.
+                  environmentFiles = [
+                    "/run/hermes-test/env"
+                    "/run/hermes-test/env-later"
+                  ];
+                  authFile = "/run/hermes-test/auth.json";
+                  workingDirectory = "/var/lib/hermes/workspace";
+                  documents."AGENTS.md" = "test document";
+                  documents."notes/oncall.md" = "updated";
+                  hermesHomeFiles."extra/docs.md" = "updated";
+                };
+                systemd.services.hermes-agent.wantedBy = lib.mkForce [ ];
+                # Named like the sops-nix snippet, so the module orders its
+                # setup after it. Both secrets are readable by root only.
+                system.activationScripts.setupSecrets.text = ''
+                  mkdir -p /run/hermes-test
+                  printf 'TEST_TOKEN=tok-TEST\n' > /run/hermes-test/env
+                  printf '{"probe": "auth"}\n' > /run/hermes-test/auth.json
+                  chmod 0400 /run/hermes-test/env /run/hermes-test/auth.json
+                '';
+              };
+            testScript = ''
+              machine.wait_for_unit("multi-user.target")
+              home = "/var/lib/hermes/.hermes"
+              machine.succeed("/run/current-system/activate >&2")
+              machine.succeed(f"grep -qx TEST_TOKEN=tok-TEST {home}/.env")
+              machine.succeed(f"grep -q auth {home}/auth.json")
+              # A group member saves through the same writer as /personality.
+              machine.succeed(
+                  f"runuser -u localuser -- env HERMES_HOME={home} PYTHONPATH=${inputs.self} "
+                  "${savePython}/bin/python3 -c 'from hermes_cli.personality import persist_personality; "
+                  "assert persist_personality(\"concise\")'"
+              )
+              machine.succeed(f"test $(stat -c %U:%G:%a {home}/config.yaml) = localuser:hermes:660")
+              machine.succeed("/run/current-system/activate >&2")
+              machine.succeed(f"grep -q concise {home}/config.yaml && grep -q test/model {home}/config.yaml")
+
+              # The global switch writes a whole document instead of a key.
+              machine.succeed(
+                  f"runuser -u localuser -- env HERMES_HOME={home} PYTHONPATH=${inputs.self} "
+                  "${savePython}/bin/python3 -c 'from hermes_cli.model_switch import ModelSwitchResult, persist_model_selection; "
+                  "persist_model_selection(ModelSwitchResult(success=True, new_model=\"test/other\", "
+                  "target_provider=\"openrouter\", is_global=True))'"
+              )
+              machine.succeed(f"grep -q test/other {home}/config.yaml")
+              machine.succeed(f"test $(stat -c %U:%G:%a {home}/config.yaml) = localuser:hermes:660")
+              machine.succeed("/run/current-system/activate >&2")
+              machine.succeed(f"grep -q concise {home}/config.yaml && grep -q test/model {home}/config.yaml")
+
+              # Older activations used root's install -D for nested documents.
+              parents = ["/var/lib/hermes/workspace/notes", f"{home}/extra"]
+              for parent, name in zip(parents, ["oncall.md", "docs.md"]):
+                  machine.succeed(f"chown root:hermes {parent} && chmod 2755 {parent} && echo old > {parent}/{name}")
+              machine.fail("/run/current-system/activate >&2")
+              machine.succeed(f"grep -qx old {parents[0]}/oncall.md && grep -qx old {parents[1]}/docs.md")
+              for parent in parents:
+                  machine.succeed(
+                      f"runuser -u hermes -- sh -c 'mv {parent} {parent}.old && mkdir {parent} "
+                      f"&& cp -R {parent}.old/. {parent}/'"
+                  )
+              machine.succeed("/run/current-system/activate >&2")
+              machine.succeed(f"grep -qx updated {parents[0]}/oncall.md && grep -qx updated {parents[1]}/docs.md")
+
+              machine.succeed(f"rm {home}/auth.json {home}/.env")
+              machine.succeed("printf 'probe: original\\n' > /etc/hermes-probe && chmod 0644 /etc/hermes-probe")
+
+              probe = "stat -c '%U:%G %a' /etc /etc/shadow /etc/hermes-probe; cat /etc/hermes-probe"
+              before = machine.succeed(probe)
+              machine.succeed(
+                  "runuser -u hermes -- sh -c '"
+                  "mv /var/lib/hermes/workspace /var/lib/hermes/workspace.old"
+                  " && ln -s /etc /var/lib/hermes/workspace"
+                  f" && ln -s /etc/shadow {home}/x.db"
+                  f" && rm -f {home}/config.yaml && ln -s /etc/hermes-probe {home}/config.yaml"
+                  "'"
+              )
+              # A step that would reach through a link now fails as the
+              # service user, so the activation may report an error here.
+              print(machine.execute("/run/current-system/activate 2>&1")[1])
+              after = machine.succeed(probe)
+              assert before == after, f"activation changed files outside stateDir:\n{before}\n->\n{after}"
+              machine.succeed("test ! -e /etc/AGENTS.md")
+
+              machine.succeed(f"test -f {home}/config.yaml && ! test -L {home}/config.yaml")
+              machine.succeed(f"grep -q test/model {home}/config.yaml")
+              machine.succeed(f"grep -qx TEST_TOKEN=tok-TEST {home}/.env")
+              machine.succeed(f"test \"$(stat -c '%U %a' {home}/.env)\" = 'hermes 640'")
+              machine.succeed(f"grep -q auth {home}/auth.json")
+              machine.succeed(f"test \"$(stat -c '%U' {home}/config.yaml)\" = hermes")
+
+              # An environmentFile that fails to read keeps the old .env and
+              # fails the activation.
+              machine.succeed(
+                  "runuser -u hermes -- sh -c '"
+                  "rm /var/lib/hermes/workspace && mv /var/lib/hermes/workspace.old /var/lib/hermes/workspace"
+                  "'"
+              )
+              machine.succeed("/run/current-system/activate >&2")
+              env_before = machine.succeed(f"sha256sum {home}/.env")
+              machine.succeed("mkdir /run/hermes-test/env-later")
+              machine.fail("/run/current-system/activate >&2")
+              assert machine.succeed(f"sha256sum {home}/.env") == env_before, ".env changed after a failed read"
+            '';
+          };
+
         # ── The command lines of the services ────────────────────────────
         # The modules build these command lines. This check runs each one
         # through the real parser of the CLI. A subcommand or a flag with a
@@ -1235,34 +1453,6 @@ json.dump(sorted(leaf_paths(DEFAULT_CONFIG)), sys.stdout, indent=2)
           echo "ok" > $out/result
         '';
 
-        # Verify bundled optional-mcps catalog is present and resolvable.
-        # optional-mcps/ is a bare data dir shipped via symlink +
-        # HERMES_OPTIONAL_MCPS (not via wheel data-files).
-        bundled-mcps = pkgs.runCommand "hermes-bundled-mcps" { } ''
-          set -e
-          echo "=== Checking bundled optional-mcps ==="
-          test -d ${hermes-agent}/share/hermes-agent/optional-mcps || (echo "FAIL: optional-mcps directory missing"; exit 1)
-          echo "PASS: optional-mcps directory exists"
-
-          MANIFEST_COUNT=$(find -L ${hermes-agent}/share/hermes-agent/optional-mcps -name "manifest.yaml" | wc -l)
-          test "$MANIFEST_COUNT" -gt 0 || (echo "FAIL: no manifest.yaml files found"; exit 1)
-          echo "PASS: $MANIFEST_COUNT catalog manifests found"
-
-          grep -q "HERMES_OPTIONAL_MCPS" ${hermes-agent}/bin/hermes || \
-            (echo "FAIL: HERMES_OPTIONAL_MCPS not in wrapper"; exit 1)
-          echo "PASS: HERMES_OPTIONAL_MCPS set in wrapper"
-
-          export HOME=$(mktemp -d)
-          CATALOG=$(cd "$HOME" && ${hermes-agent}/bin/hermes mcp catalog 2>/dev/null || true)
-          echo "catalog output: $CATALOG"
-          test -n "$CATALOG" || (echo "FAIL: hermes mcp catalog returned empty"; exit 1)
-          echo "PASS: mcp catalog resolves entries"
-
-          echo "=== All bundled optional-mcps checks passed ==="
-          mkdir -p $out
-          echo "ok" > $out/result
-        '';
-
         # Verify bundled TUI is present and compiled
         bundled-tui = pkgs.runCommand "hermes-bundled-tui" { } ''
           set -e
@@ -1327,7 +1517,9 @@ json.dump(sorted(leaf_paths(DEFAULT_CONFIG)), sys.stdout, indent=2)
             # Case-insensitive: the message names the managing system as the
             # identifier it is keyed by, and the display form is not the
             # property under test here.
-            echo "$OUTPUT" | grep -qi "managed by nixos" || (echo "FAIL: $label not guarded"; echo "$OUTPUT"; exit 1)
+            # A here-string, not `echo | grep -q`: grep exits at the first match, and an echo still
+            # writing its second line then fails the pipeline under pipefail.
+            grep -qi "managed by nixos" <<<"$OUTPUT" || (echo "FAIL: $label not guarded"; echo "$OUTPUT"; exit 1)
             echo "PASS: $label blocked in managed mode"
           }
 
@@ -1340,7 +1532,9 @@ json.dump(sorted(leaf_paths(DEFAULT_CONFIG)), sys.stdout, indent=2)
           echo "ok" > $out/result
         '';
 
-        # Verify extraPythonPackages PYTHONPATH injection
+        # extraPythonPackages join the venv itself: importable with PYTHONPATH cleared (the TUI and
+        # the test runner start Python that way), named in the stamp PM admits against, and never
+        # carried by a wrapper PYTHONPATH.
         extra-python-packages = let
           # Built with the lock-derived interpreter, so this check fails
           # loudly if the package set and the lock drift apart.
@@ -1350,19 +1544,26 @@ json.dump(sorted(leaf_paths(DEFAULT_CONFIG)), sys.stdout, indent=2)
           };
         in pkgs.runCommand "hermes-extra-python-packages" { } ''
           set -e
-          echo "=== Checking extraPythonPackages PYTHONPATH injection ==="
+          echo "=== Checking extraPythonPackages join the venv ==="
 
-          grep -q "PYTHONPATH" ${hermesWithExtra}/bin/hermes || \
-            (echo "FAIL: PYTHONPATH not in wrapper"; exit 1)
-          echo "PASS: PYTHONPATH present in wrapper"
+          env -u PYTHONPATH ${hermesWithExtra.hermesVenv}/bin/python3 -c 'import pyfiglet' || \
+            (echo "FAIL: pyfiglet not importable from the venv without PYTHONPATH"; exit 1)
+          echo "PASS: pyfiglet imports from the venv"
 
-          grep -q "${testPkg}" ${hermesWithExtra}/bin/hermes || \
-            (echo "FAIL: test package path not in PYTHONPATH"; exit 1)
-          echo "PASS: test package path found in wrapper"
+          if grep -q "PYTHONPATH" ${hermesWithExtra}/bin/hermes; then
+            echo "FAIL: the wrapper should not carry PYTHONPATH"; exit 1
+          fi
+          echo "PASS: wrapper carries no PYTHONPATH"
 
-          echo "=== Checking base package has no PYTHONPATH ==="
-          if grep -q "PYTHONPATH" ${hermes-agent}/bin/hermes; then
-            echo "FAIL: base package should not have PYTHONPATH"; exit 1
+          ${hermesVenv}/bin/python3 -c '
+          import json, sys
+          stamp = json.load(open("${hermesWithExtra}/share/hermes-agent/install-stamp.json"))
+          assert stamp["pythonPath"] == ["${hermesWithExtra.hermesVenv}/${pythonLock.interpreter.sitePackages}"], stamp["pythonPath"]
+          '
+          echo "PASS: the stamp names the venv PM admits against"
+
+          if env -u PYTHONPATH ${hermesVenv}/bin/python3 -c 'import pyfiglet' 2>/dev/null; then
+            echo "FAIL: the base venv should not carry the extra"; exit 1
           fi
           echo "PASS: base package clean"
 
@@ -1381,7 +1582,7 @@ json.dump(sorted(leaf_paths(DEFAULT_CONFIG)), sys.stdout, indent=2)
         extras-extend-package = let
           testPkg = pythonLock.interpreter.pkgs.pyfiglet;
           # Not in the default package's groups, so adding it must show.
-          newGroup = "google-meet";
+          newGroup = "mistral";
           path = drv: builtins.unsafeDiscardStringContext drv.drvPath;
           modulePackage = settings:
             (evalHomeModule ({ enable = true; } // settings)).config.programs.hermes-agent.package;
@@ -1416,12 +1617,12 @@ json.dump(sorted(leaf_paths(DEFAULT_CONFIG)), sys.stdout, indent=2)
 
           cases = [
             {
-              what = "module extraPythonPackages reaches the package (wrapper PYTHONPATH)";
+              what = "module extraPythonPackages reaches the package";
               ok = path viaModulePlugin != path hermes-agent;
             }
             {
-              what = "module extraPythonPackages keeps the default sealed venv";
-              ok = path viaModulePlugin.hermesVenv == path hermesVenv;
+              what = "module extraPythonPackages join the venv";
+              ok = path viaModulePlugin.hermesVenv != path hermesVenv;
             }
             {
               what = "a new group changes the venv (not ignored)";
@@ -1564,7 +1765,7 @@ json.dump(sorted(leaf_paths(DEFAULT_CONFIG)), sys.stdout, indent=2)
           '';
 
         # ── Config merge + round-trip test ────────────────────────────────
-        # Tests the merge script (Nix activation behavior) across 7
+        # Tests the merge script (Nix activation behavior) across 8
         # scenarios, then verifies Python's load_config() reads correctly.
         config-roundtrip = let
           # Nix settings used across scenarios
@@ -1762,6 +1963,36 @@ json.dump(load_config(), sys.stdout, default=str)
           echo "PASS: Scenario G"
 
           # ═══════════════════════════════════════════════════════════════
+          # Scenario H: A dump fault must leave the previous config intact
+          # ═══════════════════════════════════════════════════════════════
+          echo "=== Scenario H: Dump fault preservation ==="
+          H_HOME=$(mktemp -d)
+          install -m 0644 ${fixtureB} "$H_HOME/config.yaml"
+          H_ORIG=$(cat "$H_HOME/config.yaml")
+          MERGE_PY=$(head -n1 ${configMergeScript} | sed 's/^#!//')
+          if "$MERGE_PY" -c '
+import runpy, sys
+import ruamel.yaml as ry
+def _boom(self, data, stream=None, **kw):
+    raise OSError("synthetic dump fault")
+ry.YAML.dump = _boom
+script = sys.argv[1]
+sys.argv = ["hermes-config-merge", sys.argv[2], sys.argv[3]]
+runpy.run_path(script, run_name="__main__")
+' "${configMergeScript}" "${nixSettings}" "$H_HOME/config.yaml" 2>/dev/null; then
+            fail "H: synthetic dump fault did not fail the merge"
+          fi
+          if [ "$(cat "$H_HOME/config.yaml")" != "$H_ORIG" ]; then
+            fail "H: config bytes changed after a failed merge"
+          fi
+          # find and not ls: under nullglob, a glob with no match is
+          # dropped, and ls without arguments then succeeds.
+          if [ -n "$(find "$H_HOME" -name 'config.yaml.*.tmp')" ]; then
+            fail "H: temporary file left behind after a failed merge"
+          fi
+          echo "PASS: Scenario H"
+
+          # ═══════════════════════════════════════════════════════════════
           # Report
           # ═══════════════════════════════════════════════════════════════
           if [ -n "$ERRORS" ]; then
@@ -1772,7 +2003,7 @@ json.dump(load_config(), sys.stdout, default=str)
           fi
 
           echo ""
-          echo "=== All 7 merge scenarios passed ==="
+          echo "=== All 8 merge scenarios passed ==="
           mkdir -p $out
           echo "ok" > $out/result
         '';

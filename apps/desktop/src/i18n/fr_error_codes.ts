@@ -24,6 +24,11 @@ export const frErrorCodes: Partial<ThreadCopy['errorCodes']> = {
     title: 'Impossible de joindre le serveur de modèles local',
     body: 'Le serveur de modèles local ne tourne pas encore : il est peut-être encore en train de démarrer. Réessayez dans un instant, ou passez à un autre modèle.',
     bodyNoRetry:
-      'Le serveur de modèles local est arrêté. Démarrez-le depuis l’application de bureau Hermes ou avec `hermes model` dans un terminal, ou passez à un autre modèle.'
+      'Dans l’application de bureau Hermes, choisissez « Installer le moteur » s’il manque ou « Activer » s’il est déjà installé. Vous pouvez aussi lancer `hermes model` dans un terminal ou changer de modèle.'
+  },
+  data_policy_denied: {
+    title: 'Cette conversation nécessite un modèle qui ne s’entraîne pas sur vos données',
+    body: (provider, model) =>
+      `Cette conversation contient un résultat provenant d’une application connectée. ${model || 'Ce modèle'} sur ${provider} peut s’entraîner sur vos données, donc Hermes ne l’a pas envoyée. Choisissez un modèle qui ne le fait pas, ou démarrez une nouvelle conversation.`
   }
 }

@@ -19,6 +19,9 @@ _TRUNCATION_MARKER = "… [truncated]"
 # Persisted as ordinary message content; ContextCompressor keys on this stable header to
 # tell the synthetic post-compaction row from a real user message.
 TODO_INJECTION_HEADER = "[Your active task list was preserved across context compression]"
+# Closes a folded snapshot block (after any skill-reload notice), so stripping a stale block keeps user
+# text merged after it (agent/conversation_compression_todo.py).
+TODO_INJECTION_FOOTER = "[End of preserved task list]"
 _STATUS_MARKERS = {"completed": "[x]", "in_progress": "[>]", "pending": "[ ]", "cancelled": "[~]"}
 _ACTIVE_STATUSES = {"pending", "in_progress"}
 
@@ -282,7 +285,7 @@ TODO_SCHEMA = {
                 "type": "boolean",
                 "description": (
                     "true: update existing items by id, add new ones. "
-                    "false (default): replace the entire list with a fresh plan."
+                    "false: replace the entire list with a fresh plan."
                 ),
                 "default": False
             }
@@ -291,9 +294,11 @@ TODO_SCHEMA = {
     }
 }
 
-# Pre-rename names that replay as the Todo tool. model_tools._LEGACY_TOOL_ALIASES derives its todo
-# entries from this, so the alias map and the transcript/TUI predicates below cannot drift.
-TODO_LEGACY_ALIASES = ("todo",)
+# Pre-rename names that replay as the Todo tool, derived from the canonical alias map in
+# session_rules.recovery so dispatch, replay, and transcript/TUI predicates cannot drift.
+from session_rules.recovery import LEGACY_TOOL_ALIASES as _LEGACY_TOOL_ALIASES
+
+TODO_LEGACY_ALIASES = tuple(k for k, v in _LEGACY_TOOL_ALIASES.items() if v == TODO_SCHEMA["name"])
 TODO_TOOL_NAMES = frozenset((TODO_SCHEMA["name"], *TODO_LEGACY_ALIASES))
 
 
@@ -320,7 +325,7 @@ def is_todo_tool_call(tool_call: Any) -> bool:
     # unicode-escaped name slips past, which json.dumps never writes for ASCII.
     if isinstance(raw_args, str) and "todo" not in raw_args:
         return False
-    from tools.tool_search_catalog import TOOL_CALL_NAME
+    from session_rules.recovery import TOOL_CALL_NAME
 
     if name != TOOL_CALL_NAME:
         return False
@@ -330,7 +335,7 @@ def is_todo_tool_call(tool_call: Any) -> bool:
         return False
     if not isinstance(args, dict):
         return False
-    from tools.tool_search_validation import normalize_tool_call_entries
+    from session_rules.recovery import normalize_tool_call_entries
 
     entries, error = normalize_tool_call_entries(args)
     return not error and len(entries) == 1 and is_todo_tool_name(entries[0]["name"])

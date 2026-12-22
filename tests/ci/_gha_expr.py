@@ -9,7 +9,10 @@ asserting booleans in isolation. Anything outside the subset raises
 Semantics follow the Actions docs: ``&&``/``||`` return an operand, ``!``
 negates truthiness, ``==``/``!=`` compare strings case-insensitively and coerce
 mismatched types to numbers (so ``'true' == true`` is false), and a missing
-property is ``null``.
+property is ``null``. ``format()`` fills ``{N}`` and turns ``{{``/``}}`` into
+braces. An object filter ``x.*.y`` lists ``y`` across ``x``'s items (or an
+object's values), skipping those without it, as the Actions runner does; a
+second ``*`` in the path is not modelled.
 """
 
 from __future__ import annotations
@@ -26,6 +29,7 @@ _TOKEN = re.compile(r"""\s*(?:
   | (?P<path>[A-Za-z_][A-Za-z0-9_-]*(?:\.[A-Za-z_*][A-Za-z0-9_-]*)*)
 )""", re.VERBOSE)
 _TEMPLATE = re.compile(r"\$\{\{(.*?)\}\}", re.DOTALL)
+_FORMAT = re.compile(r"\{\{|\}\}|\{(\d+)\}|[{}]")
 
 
 class Unsupported(ValueError):
@@ -89,6 +93,33 @@ def to_string(value: Any) -> str:
     if isinstance(value, (dict, list)):
         return json.dumps(value)
     return str(value)
+
+
+def _format(template: str, values: list[Any]) -> str:
+    """``format()``: ``{N}`` is the Nth value, ``{{``/``}}`` a literal brace."""
+    def piece(match: re.Match[str]) -> str:
+        if match.group(1) is None:
+            if len(match.group(0)) == 1:
+                raise Unsupported(f"format() string {template!r} has a lone brace")
+            return match.group(0)[0]
+        index = int(match.group(1))
+        if index >= len(values):
+            raise Unsupported(f"format() placeholder {{{index}}} has no value in {template!r}")
+        return to_string(values[index])
+    return _FORMAT.sub(piece, template)
+
+
+def _members(node: Any) -> list[Any]:
+    """What ``*`` selects: an array's items, an object's values, else nothing."""
+    if isinstance(node, list):
+        return list(node)
+    if isinstance(node, Mapping):
+        return list(node.values())
+    return []
+
+
+def _child(node: Any, key: str) -> Any:
+    return node.get(key) if isinstance(node, Mapping) else None
 
 
 class _Parser:
@@ -187,6 +218,8 @@ class _Parser:
             if isinstance(hay, list):
                 return any(_equal(h, needle) for h in hay)
             return to_string(needle).lower() in to_string(hay).lower()
+        if name == "format":
+            return _format(args[0], args[1:])
         if name in ("startsWith", "endsWith"):
             text, affix = (to_string(a).lower() for a in args)
             return text.startswith(affix) if name == "startsWith" else text.endswith(affix)
@@ -194,10 +227,16 @@ class _Parser:
 
     def lookup(self, path: str) -> Any:
         node: Any = self.ctx
+        filtered = False
         for part in path.split("."):
             if part == "*":
-                raise Unsupported(f"object filter in {self.text!r}")
-            node = node.get(part) if isinstance(node, Mapping) else None
+                if filtered:
+                    raise Unsupported(f"nested object filter in {self.text!r}")
+                node, filtered = _members(node), True
+            elif filtered:
+                node = [item[part] for item in node if isinstance(item, Mapping) and part in item]
+            else:
+                node = _child(node, part)
         return node
 
 

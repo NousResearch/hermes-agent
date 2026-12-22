@@ -25,9 +25,10 @@ import { mapPool } from '@/lib/pool'
 import { clearSessionDraft, isFreshDraftScope, stashedDraftScopes } from '@/store/composer'
 import { dropInterruptedSends, interruptedSendScopes } from '@/store/composer-outbox'
 import { $queuedPromptsBySession, clearQueuedPrompts } from '@/store/composer-queue'
-import { $pinnedSessionIds, unpinSession } from '@/store/layout'
+import { $pinnedSessionIds, dropPinnedSession } from '@/store/layout'
 import { $activeGatewayProfile, $profiles, normalizeProfileKey } from '@/store/profile'
 import { $sessions } from '@/store/session'
+import { isSessionNotFoundError } from '@/store/session-gone-latch'
 
 import { forgetPinSyncState } from './session-pin-sync'
 
@@ -59,10 +60,6 @@ let sweepTimer: ReturnType<typeof setTimeout> | undefined
 
 type Verdict = 'alive' | 'dead' | 'unknown'
 
-function isNotFoundError(error: unknown): boolean {
-  return /session not found/i.test(error instanceof Error ? error.message : String(error))
-}
-
 /**
  * A stored id is dead only if a by-id lookup 404s on the active profile AND on
  * every named profile. The active-scope probe covers single-profile installs;
@@ -89,7 +86,7 @@ async function sessionVerdict(id: string): Promise<Verdict> {
 
     return 'alive'
   } catch (error) {
-    if (!isNotFoundError(error)) {
+    if (!isSessionNotFoundError(error)) {
       return 'unknown'
     }
   }
@@ -110,7 +107,7 @@ async function sessionVerdict(id: string): Promise<Verdict> {
 
       return 'alive'
     } catch (error) {
-      if (!isNotFoundError(error)) {
+      if (!isSessionNotFoundError(error)) {
         return 'unknown'
       }
     }
@@ -143,7 +140,7 @@ function collectCandidates(): string[] {
   }
 
   for (const scope of stashedDraftScopes()) {
-    if (!covered.has(scope)) {
+    if (!covered.has(scope) && !isFreshDraftScope(scope)) {
       candidates.add(scope)
     }
   }
@@ -185,7 +182,7 @@ function dropDeadId(id: string): void {
   // re-PATCH the dead id (a fresh 404 on every boot — the noise we're removing).
   if ($pinnedSessionIds.get().includes(id)) {
     forgetPinSyncState(id)
-    unpinSession(id)
+    dropPinnedSession(id)
   }
 
   // No-ops for surfaces that don't hold the id — the guards also skip the

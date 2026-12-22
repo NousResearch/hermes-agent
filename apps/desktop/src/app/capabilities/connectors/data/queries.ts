@@ -9,6 +9,7 @@ import { isMissingRpcMethod, isOutOfSyncRpcParams } from '@/lib/gateway-rpc'
 import { queryClient } from '@/lib/query-client'
 import { $freeTierTurnCompleted, noteFreeTierAppConnected } from '@/store/free-tier-sign-in'
 import { notifyError } from '@/store/notifications'
+import { $gatewayState } from '@/store/session'
 
 import { hostedPhase } from '../derive'
 import { toolReadStatus } from '../derive-tools'
@@ -60,10 +61,28 @@ const read = (of: keyof typeof CONNECTOR_LIFETIMES) => ({
   staleTime: CONNECTOR_LIFETIMES[of].staleTime
 })
 
+/**
+ * The account read as one state every entry path reads. `pending`: no list yet and a read is underway
+ * (a first read, or a retry after a failure). `failed`: no list and the read stopped with an error, so
+ * only a new read can help. `ready`: a list is held, empty or not; a background refresh, or its failure,
+ * keeps the list it had (an account missing from it is judged by `accountsLoaded`).
+ */
+export type AccountsReadStatus = 'failed' | 'pending' | 'ready'
+
+export function accountsReadStatus(read: { data: unknown; isError: boolean; isFetching: boolean }): AccountsReadStatus {
+  if (read.data !== undefined) {
+    return 'ready'
+  }
+
+  return read.isError && !read.isFetching ? 'failed' : 'pending'
+}
+
 export interface HostedConnectorsView {
   accounts: readonly ConnectorAccountRow[]
   /** The account list has answered and no read is in flight, so an account missing from it is gone. */
   accountsLoaded: boolean
+  /** Where the account list stands; see `accountsReadStatus`. */
+  accountsStatus: AccountsReadStatus
   listSlugs: ReadonlySet<string>
   phase: HostedPhase
   policy: ConnectorPolicyView
@@ -75,20 +94,27 @@ export interface HostedConnectorsView {
   titles: Record<string, string>
 }
 
-export function useHostedConnectors(scope: ProfileScope): HostedConnectorsView {
+/** The hosted connector list read, shared by the Connectors page and every count of it, so a count
+ *  never fetches what the page already has (and paints from the persisted seed when there is one). */
+export function useConnectorsListQuery(scope: ProfileScope, enabled = true) {
   const listSeed = useMemo(() => seedOptions<Awaited<ReturnType<typeof listConnectors>>>(scope, 'list'), [scope])
 
+  return useQuery({
+    ...read('list'),
+    ...listSeed,
+    enabled,
+    queryFn: () => listConnectors(scope).catch(reportVersionSkew),
+    queryKey: connectorsListQueryKey(scope)
+  })
+}
+
+export function useHostedConnectors(scope: ProfileScope): HostedConnectorsView {
   const catalogSeed = useMemo(
     () => seedOptions<Awaited<ReturnType<typeof connectorCatalog>>>(scope, 'catalog'),
     [scope]
   )
 
-  const list = useQuery({
-    ...read('list'),
-    ...listSeed,
-    queryFn: () => listConnectors(scope).catch(reportVersionSkew),
-    queryKey: connectorsListQueryKey(scope)
-  })
+  const list = useConnectorsListQuery(scope)
 
   const catalog = useQuery({
     ...read('catalog'),
@@ -181,6 +207,7 @@ export function useHostedConnectors(scope: ProfileScope): HostedConnectorsView {
   return {
     accounts: accounts.data?.accounts ?? [],
     accountsLoaded: accounts.data !== undefined && !accounts.isFetching,
+    accountsStatus: accountsReadStatus(accounts),
     listSlugs,
     phase,
     policy: policyView,
@@ -195,8 +222,9 @@ export function useHostedConnectors(scope: ProfileScope): HostedConnectorsView {
 
 const NO_PLUGIN_SERVERS: LocalServerInput[] = []
 
-export function usePluginServers(scope: ProfileScope): LocalServerInput[] {
+export function usePluginServers(scope: ProfileScope, enabled = true): LocalServerInput[] {
   const plugins = useQuery({
+    enabled,
     gcTime: CONNECTOR_GC_TIME,
     queryFn: async () => {
       const [list, runtime] = await Promise.all([listMcpServers(scope), mcpServerStatus(scope)])
@@ -204,9 +232,25 @@ export function usePluginServers(scope: ProfileScope): LocalServerInput[] {
       return pluginServerRows({ runtime: runtime.servers, servers: list.servers })
     },
     queryKey: pluginServersQueryKey(scope),
-    retry: false,
+    retry: (count, error) =>
+      count < 3 && error instanceof Error && error.message.includes(GATEWAY_NOT_CONNECTED_MESSAGE),
+    retryDelay: 800,
     staleTime: PLUGIN_SERVERS_STALE_TIME
   })
+
+  useEffect(() => {
+    if (!enabled) {
+      return
+    }
+
+    const queryKey = pluginServersQueryKey(scope)
+
+    return $gatewayState.listen((next, prev) => {
+      if (prev !== 'open' && next === 'open' && queryClient.getQueryState(queryKey)?.status === 'error') {
+        void queryClient.invalidateQueries({ queryKey })
+      }
+    })
+  }, [enabled, scope])
 
   return plugins.data ?? NO_PLUGIN_SERVERS
 }

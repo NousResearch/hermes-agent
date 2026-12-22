@@ -8,6 +8,7 @@ bounded preflight/CLI runner each stay focused and compact. Callers continue to 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import logging
 import subprocess
@@ -27,6 +28,7 @@ DEFAULT_ENSURE_TIMEOUT = 300.0
 PROFILE_CREATE_ENSURE_TIMEOUT = 120.0
 _CHILD_LOCK_WAIT = 900.0  # an ensure child waits out another installer instead of exiting with nothing done
 _RESULT_MAX_AGE = 3600.0  # prune orphaned per-run result files older than 1 hour
+_DEPENDENCY_BACKOFF = "desktop-plugin-dependencies"
 
 
 def _launch_ensure_child(run_id: str, home: Optional[Path]) -> subprocess.Popen:
@@ -75,6 +77,8 @@ def _write_child_result(root: Path, run_id: str, outcome: dict) -> None:
         "installed": [str(x) for x in outcome.get("installed") or ()],
         "owed": [str(x) for x in outcome.get("owed") or ()],
     }
+    if outcome.get("background"):
+        payload["background"] = [str(x) for x in outcome["background"]]
     atomic_write_text(path, json.dumps(payload), tmp_prefix=f"{path.name}.tmp-")
 
 
@@ -91,7 +95,28 @@ def _read_child_result(root: Path, run_id: str) -> Optional[dict]:
     if not isinstance(data, dict) or data.get("run_id") != run_id:
         return None
     path.unlink(missing_ok=True)
-    return {key: [str(x) for x in data.get(key) or ()] for key in ("installed", "owed")}
+    keys = ("installed", "owed", "background") if data.get("background") else ("installed", "owed")
+    return {key: [str(x) for x in data.get(key) or ()] for key in keys}
+
+
+class _StartReady:
+    """The ensure child's early answer: once the defaults a start waits for are settled (installed or owed),
+    the waiting ``ensure`` gets the outcome so far plus the platform defaults this child goes on installing
+    (``background``). The run's only answer once sent (the platform installs after it are logged); with
+    nothing left for later, the final result is the answer."""
+
+    def __init__(self, root: Path, run_id: str) -> None:
+        self.root, self.run_id, self.sent = root, run_id, False
+
+    def __call__(self, outcome: dict, background: list[str]) -> None:
+        from hermes_cli import default_plugins as _dp
+
+        if self.sent or not background:
+            return
+        self.sent = True
+        _dp._write_child_result(self.root, self.run_id, {**outcome, "background": background})
+        logger.info("default plugins: the start goes on; %s install in the background (a running gateway "
+                    "serves each platform as it lands)", ", ".join(background))
 
 
 def _install_subset_and_record(
@@ -101,11 +126,13 @@ def _install_subset_and_record(
     *,
     say: Callable[[str], None],
     wait: float,
+    on_start_ready: Optional[Callable[[dict, list[str]], None]] = None,
 ) -> dict:
     from hermes_cli import default_plugins as _dp
     from hermes_cli.memory_provider_migration import _note_failure
 
-    outcome = _dp._install_defaults_for_homes(target_homes, say=say, wait=wait, entries=entries)
+    outcome = _dp._install_defaults_for_homes(target_homes, say=say, wait=wait, entries=entries,
+                                              on_start_ready=on_start_ready)
     if outcome["owed"]:
         failed = set(outcome["owed"]) - set(outcome.get("raced", ()))
         if failed:
@@ -114,12 +141,104 @@ def _install_subset_and_record(
     return outcome
 
 
+def _desktop_dependencies_pending(root: Path, policies: dict[Path, str]) -> bool:
+    """A restored home can have every plugin on disk but only the new app's core venv."""
+    from hermes_cli.steward import is_bundled_payload
+    from pm import paths
+    from pm.environments import named_install_state_dir
+
+    # The environment is shared. Never admit a denied or unreadable profile through a sibling.
+    if not policies or any(policy != "allowed" for policy in policies.values()):
+        return False
+    if not is_bundled_payload(paths.repo_root()) or named_install_state_dir() is not None:
+        return False
+    from hermes_cli.memory_provider_migration import _failed_recently
+    from pm.install import enabled_extras, venv_is_current
+    from pm.plugin_inputs import Members
+    from pm.workspace import build_member_dirs
+
+    if _failed_recently(root, _DEPENDENCY_BACKOFF):
+        return False
+    # Discovery parses every profile's config and plugin manifests: skip it on a start whose inputs
+    # match the last start that found the environment current, so a settled launch stays cheap.
+    from hermes_cli import default_plugins as _dp
+
+    marker = _dp._state(root, "dependencies-current")
+    try:
+        signature = _dependency_inputs_signature(policies)
+        with contextlib.suppress(OSError, ValueError):  # a missing or damaged marker is a miss
+            if marker.read_text(encoding="utf-8-sig") == signature:
+                return False
+        members = build_member_dirs(enabled_extras())
+        pending = bool(members) and not venv_is_current(plugins=Members(members))
+    except Exception:  # health: allow BLE001 -- runs ahead of every Desktop start: a bad plugin must not stop it
+        # An unreadable selection must neither replace the environment nor prevent default installs.
+        logger.exception("Could not check Desktop plugin dependencies")
+        return False
+    if not pending:
+        try:
+            marker.parent.mkdir(parents=True, exist_ok=True)
+            marker.write_text(signature, encoding="utf-8")
+        except OSError:
+            pass
+    return pending
+
+
+_DECLARATION_FILES = ("plugin.yaml", "pyproject.toml")
+
+
+def _dependency_inputs_signature(policies: dict[Path, str]) -> str:
+    """Stats of what decides the enabled plugin set and the selected environment: the install, PM's
+    recorded environment (runtime and fallback facts, the selected generation), each home's config, and
+    every plugin's dependency declarations, nested providers included (a restore rewrites these)."""
+    import hashlib
+
+    from hermes_cli import default_plugins as _dp
+    from pm import paths
+    from pm.environments import runtime_facts_path, selected_venv
+
+    parts = [_dp._identity()]
+    inputs = [runtime_facts_path(paths.repo_root()), paths.facts_path(),
+              selected_venv(paths.repo_root()) / "pyvenv.cfg"]
+    for home in sorted(policies):
+        plugins = Path(home) / "plugins"
+        inputs += [Path(home) / "config.yaml", plugins]
+        for pattern in ("*", "*/*"):
+            inputs += sorted(path for name in _DECLARATION_FILES for path in plugins.glob(f"{pattern}/{name}"))
+    for path in inputs:
+        try:
+            stat = path.stat()
+            parts.append(f"{path}:{stat.st_mtime_ns}:{stat.st_size}")
+        except OSError:
+            parts.append(f"{path}:-")
+    return hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()
+
+
+def _sync_desktop_dependencies(root: Path, say: Callable[[str], None]) -> list[str]:
+    """Sync the environment; what is still owed. A failure backs off this sync only: default plugin
+    installs in the same pass go ahead."""
+    from hermes_cli.memory_provider_migration import _note_failure, _note_success
+    from pm.client import sync_venv
+
+    # Re-discover under PM's lock. Repair would only replay the old dependency graph.
+    say("Preparing Python dependencies for enabled plugins")
+    try:
+        sync_venv()
+    except (OSError, ValueError, RuntimeError) as exc:
+        logger.exception("Desktop plugin dependency sync failed")
+        _note_failure(root, _DEPENDENCY_BACKOFF)
+        return [f"plugin dependencies: {exc}"]
+    _note_success(root, _DEPENDENCY_BACKOFF)
+    return []
+
+
 def _ensure_child_work(run_id: str, home: Optional[Path], *, say: Callable[[str], None]) -> int:
     """The ensure child's pass (every home, or *home* only), its outcome written under *run_id* whatever
     happens short of the process dying (that leaves no result: the waiting ensure reports it owed).
 
     Catalog discovery and offline fail-open run here so the parent's ``--timeout`` bounds slow
-    catalog responses as well as git/uv installs.
+    catalog responses as well as git/uv installs. The waiting ensure is answered early (:class:`_StartReady`)
+    once only platform defaults are left: those install here while the start goes on.
     """
     from hermes_cli import default_plugins as _dp
     from hermes_cli.memory_provider_migration import _note_failure
@@ -127,12 +246,20 @@ def _ensure_child_work(run_id: str, home: Optional[Path], *, say: Callable[[str]
     from pm.plugins_state import dependency_homes
 
     root = Path(dependency_home_root())
+    start_ready = _StartReady(root, run_id)
     outcome: dict = {"installed": [], "owed": []}
     try:
         target_homes = list(dependency_homes()) if home is None else [Path(home)]
         policies = {h: _dp.fetch_policy(h) for h in target_homes}
+        dependencies_owed = (_sync_desktop_dependencies(root, say)
+                             if home is None and _desktop_dependencies_pending(root, policies) else [])
         allowed_homes = [h for h, policy in policies.items() if policy == "allowed"]
         unreadable_homes = [str(h) for h, policy in policies.items() if policy == "unreadable"]
+
+        def answer(early: dict, background: list[str]) -> None:
+            # Every early answer carries the dependency failure: the final result is not written after one.
+            start_ready({**early, "owed": [*dependencies_owed, *early["owed"]]}, background)
+
         entries = _dp.default_entries() if allowed_homes else []
         pending = _dp._pending_names(allowed_homes, entries)
         if allowed_homes and _dp._live_catalog_unreachable():
@@ -143,16 +270,23 @@ def _ensure_child_work(run_id: str, home: Optional[Path], *, say: Callable[[str]
             if pending:
                 say("  ⚠ Default plugins not installed: the plugin catalog is unreachable (offline?). "
                     "Hermes retries at a later start.")
-            outcome = {"installed": [], "owed": ["live catalog", *unreadable_homes, *pending]}
-        elif home is None:
-            outcome = _dp.install_and_record(say=say, wait=_CHILD_LOCK_WAIT)
+            outcome = {"installed": [], "owed": ["live catalog", *dependencies_owed, *unreadable_homes, *pending]}
         else:
-            outcome = _install_subset_and_record([home], entries, root, say=say, wait=_CHILD_LOCK_WAIT)
+            # Nothing a start waits for is pending: answer now, before waiting out another installer's lock.
+            if not any(_dp.start_waits_for(entry) for entry in entries if entry.name in pending):
+                answer({"installed": [], "owed": unreadable_homes}, pending)
+            if home is None:
+                outcome = _dp.install_and_record(say=say, wait=_CHILD_LOCK_WAIT, on_start_ready=answer)
+            else:
+                outcome = _install_subset_and_record([home], entries, root, say=say, wait=_CHILD_LOCK_WAIT,
+                                                     on_start_ready=answer)
+            outcome = {**outcome, "owed": [*dependencies_owed, *outcome["owed"]]}
     except Exception as exc:  # health: allow BLE001 -- reported to the waiting ensure as owed, and backed off
         logger.exception("default plugin install failed")
         _note_failure(root, _dp._BACKOFF)
         outcome = {"installed": [], "owed": [f"error: {exc}"]}
-    _dp._write_child_result(root, run_id, outcome)  # not on a BaseException: no result reads as owed
+    if not start_ready.sent:  # one answer per run; not on a BaseException: no result reads as owed
+        _dp._write_child_result(root, run_id, outcome)
     return 1 if outcome["owed"] else 0
 
 
@@ -185,22 +319,31 @@ def _ensure_payload(
     installed: list[str],
     owed: list[str],
     started_monotonic: float,
+    background: Optional[list[str]] = None,
 ) -> dict:
-    return {
+    """The ensure's answer; ``background`` (present only when non-empty) names the platform defaults the
+    installer child still installs after this start went on."""
+    payload: dict = {
         "state": state,
         "pending_before": list(pending_before),
         "installed": list(installed),
         "owed": list(owed),
         "elapsed_ms": max(0, round((time.monotonic() - started_monotonic) * 1000)),
     }
+    if background:
+        payload["background"] = list(background)
+    return payload
 
 
 def _outcome_exit(pending_before: list[str], outcome: dict, t0: float) -> tuple[int, dict]:
     installed, owed = list(outcome.get("installed") or []), list(outcome.get("owed") or [])
+    background = list(outcome.get("background") or [])
     if owed:
-        return ENSURE_EXIT_OWED, _ensure_payload("owed", pending_before, installed, owed, t0)
+        return ENSURE_EXIT_OWED, _ensure_payload("owed", pending_before, installed, owed, t0, background)
     if installed:
-        return ENSURE_EXIT_OK, _ensure_payload("installed", pending_before, installed, [], t0)
+        return ENSURE_EXIT_OK, _ensure_payload("installed", pending_before, installed, [], t0, background)
+    if background:
+        return ENSURE_EXIT_OK, _ensure_payload("background", pending_before, [], [], t0, background)
     return ENSURE_EXIT_OK, _ensure_payload("nothing-pending", pending_before, [], [], t0)
 
 
@@ -212,14 +355,17 @@ def _check_ensure_fast_path(
     entries: list,
     pending_before: list[str],
     t0: float,
+    live_sig: Optional[str] = None,
 ) -> Optional[tuple[int, dict]]:
-    """Return a settled/owed response immediately when no install or record write is needed."""
+    """Return a settled/owed response immediately when no install or record write is needed (a settled
+    answer adds this home's catalog-copy signature to the settled record)."""
     from hermes_cli import default_plugins as _dp
 
     if pending_before or unreadable_homes:
         return None
     if homes is None:
         if _dp._is_settled_for(root, entries) and _dp._all_recorded(allowed_homes, entries):
+            _dp._note_home_settled(root, entries, live_sig)
             return ENSURE_EXIT_OK, _ensure_payload("nothing-pending", [], [], [], t0)
         return None
     if allowed_homes and _dp._live_catalog_unreachable():
@@ -325,15 +471,20 @@ def ensure_defaults(
     homes: Optional[list[Path]] = None,
     say: Optional[Callable[[str], None]] = None,
 ) -> tuple[int, dict]:
-    """Ensure every default catalog plugin is installed before a service starts (bounded foreground pass).
+    """Ensure every default catalog plugin a start waits for is installed before a service starts (bounded
+    foreground pass); platform defaults (:func:`hermes_cli.default_plugins.start_waits_for`) are left to the
+    installer child, which installs them after the rest while the service starts.
 
-    Checks local state and fresh on-disk cache first (zero network). Whenever the catalog cache is
-    missing/expired or defaults are pending, launches one detached child (:func:`_launch_ensure_child`)
+    Checks local state and fresh on-disk cache first (zero network). A cache past its TTL but within
+    ``LIVE_CATALOG_MAX_STALE_SECONDS`` whose default set is already settled answers ``nothing-pending`` at
+    once and is refreshed by a background pass (:func:`hermes_cli.default_plugins.refresh_in_background`).
+    Whenever the catalog cache is otherwise missing/expired or defaults are pending, launches one detached child (:func:`_launch_ensure_child`)
     so ``timeout`` bounds the entire foreground wait (catalog HTTP fetch + installs) while the child
     survives a deadline and finishes cleanly in the background.
 
     Returns ``(exit_code, payload)`` where ``exit_code`` is:
-    - ``0`` (``nothing-pending`` or ``installed``)
+    - ``0`` (``nothing-pending``, ``installed`` or ``background``: only platform defaults are left, and the
+      child goes on installing them, see :func:`hermes_cli.default_plugins.start_waits_for`)
     - ``2`` (``owed`` — offline / failed / unreadable home; retried next start)
     - ``3`` (``timeout`` — hard deadline hit; the detached installer child keeps going and finishes)
     - ``4`` (``skipped`` — fetch policy denied for all target homes)
@@ -356,17 +507,34 @@ def ensure_defaults(
     unreadable_homes = [home for home, policy in policies.items() if policy == "unreadable"]
     root = Path(dependency_home_root())
 
+    # A catalog hit alone cannot settle a dependency change. Keep the build in the bounded child.
+    if homes is None and _desktop_dependencies_pending(root, policies):
+        return _run_installer(root, None, None, emit, t0, budget)
+
     # Zero-parse fast path: install identity, fresh live catalog cache, and recorded defaults unchanged.
     if homes is None and not unreadable_homes and _dp._fast_settled_hit(root, allowed_homes):
         return ENSURE_EXIT_OK, _ensure_payload("nothing-pending", [], [], [], t0)
 
     # Local-only cache check (ZERO network): missing/expired cache delegates discovery to the child
     # so slow catalog HTTP fetches are strictly bounded by --timeout.
+    live_sig = _dp._live_cache_signature() if allowed_homes else None  # taken before the parse it settles
     cached_entries = _dp._cached_default_entries() if allowed_homes else []
+    # Past the TTL but settled for the stale copy's default set: answer from it and refresh in the
+    # background, so a start never waits on the catalog download + parse (only on a pending default).
+    if (cached_entries is None and homes is None and not unreadable_homes
+            and _dp._settled_on_stale_cache(root, allowed_homes)):
+        try:
+            refreshing = _dp.refresh_in_background()
+        except OSError as exc:  # owed, not settled: the next start retries the refresh
+            emit(f"default plugins ensure failed: could not start the catalog refresh: {exc}")
+            return ENSURE_EXIT_OWED, _ensure_payload("owed", [], [], [str(exc)], t0)
+        if refreshing:
+            emit("default plugins: the plugin catalog cache is past its TTL; refreshing it in the background")
+        return ENSURE_EXIT_OK, _ensure_payload("nothing-pending", [], [], [], t0)
     pending_before: Optional[list[str]] = None
     if cached_entries is not None:
         pending_before = _dp._pending_names(allowed_homes, cached_entries)
-        fast = _check_ensure_fast_path(homes, allowed_homes, unreadable_homes, root, cached_entries, pending_before, t0)
+        fast = _check_ensure_fast_path(homes, allowed_homes, unreadable_homes, root, cached_entries, pending_before, t0, live_sig)
         if fast is not None:
             return fast
         if not pending_before:
@@ -379,13 +547,21 @@ def ensure_defaults(
                 return detail
             pending_before = detail
 
+    subset_home = target_homes[0] if homes is not None and len(target_homes) == 1 else None
+    return _run_installer(root, subset_home, pending_before, emit, t0, budget)
+
+
+def _run_installer(root: Path, subset_home: Optional[Path], pending_before: Optional[list[str]],
+                   emit: Callable[[str], None], t0: float, budget: float) -> tuple[int, dict]:
+    from hermes_cli import default_plugins as _dp
+
+    deadline = t0 + budget
     if time.monotonic() >= deadline:
         owed = list(pending_before) if pending_before else ["live catalog"]
         return ENSURE_EXIT_TIMEOUT, _ensure_payload("timeout", list(pending_before or ()), [], owed, t0)
 
     run_id = uuid.uuid4().hex
     log_tail = _LogTail(root / "logs" / "default-plugins.log")
-    subset_home = target_homes[0] if homes is not None and len(target_homes) == 1 else None
     try:
         child = _dp._launch_ensure_child(run_id, subset_home)
     except OSError as exc:
@@ -406,8 +582,13 @@ def ensure_defaults(
     effective_pending = (
         list(pending_before)
         if pending_before is not None
-        else sorted(set(result["installed"]) | {x for x in result["owed"] if x != "live catalog"})
+        else sorted(set(result["installed"]) | set(result.get("background") or ())
+                    | {x for x in result["owed"] if x != "live catalog"})
     )
+    if result.get("background"):
+        emit(f"default plugins: {', '.join(result['background'])} go on installing in the background "
+             f"(pid {child.pid}, log {root / 'logs' / 'default-plugins.log'}); a running gateway serves "
+             "each platform as it lands")
     return _outcome_exit(effective_pending, result, t0)
 
 

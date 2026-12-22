@@ -212,6 +212,33 @@ def test_open_waits_out_lock_lost_inside_fts_constructor(tmp_path, monkeypatch, 
         db.close()
 
 
+def test_open_reruns_init_when_sibling_ddl_lands_inside_fts_constructor(tmp_path, monkeypatch):
+    """Openers migrating one store together commit DDL while another's FTS5 xConnect reads
+    %_config; once sqlite3_prepare's single schema retry is spent SQLite reports SQLITE_SCHEMA as
+    "vtable constructor failed: messages_fts_trigram". The store is healthy: the open must rerun
+    init, not surface a PermanentStoreError (the cross-process hosted-room migration flake)."""
+    db_path = tmp_path / "state.db"
+    StoreHolder(db_path).close()
+    real_probe = _schema._fts_table_probe
+    raised = []
+
+    def probe_losing_schema_race(self, cursor, table_name):
+        if table_name == "messages_fts_trigram" and not raised:
+            exc = sqlite3.OperationalError(f"vtable constructor failed: {table_name}")
+            exc.sqlite_errorcode, exc.sqlite_errorname = sqlite3.SQLITE_SCHEMA, "SQLITE_SCHEMA"
+            raised.append(exc)
+            raise exc
+        return real_probe(self, cursor, table_name)
+
+    monkeypatch.setattr(_schema, "_fts_table_probe", probe_losing_schema_race)
+    db = StoreHolder(db_path)
+    try:
+        assert raised, "the schema race was never placed"
+        assert db._fts_enabled is True and db._trigram_available is True
+    finally:
+        db.close()
+
+
 def test_lock_lost_inside_fts_constructor_classifies_as_busy(tmp_path):
     """When patience does run out, the same error must read as "busy" (HTTP 503, "locked"
     guidance), not as an internal error: SQLite keeps SQLITE_BUSY but not the wording."""

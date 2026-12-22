@@ -3,7 +3,14 @@ import { afterEach, describe, expect, it } from 'vitest'
 import type { Contribution } from '@/contrib/types'
 import { setTabStripDefault } from '@/store/tabstrip-prefs'
 
-import { resolveTabStripVisible, type StripPane, tabStripVisibleForZone } from './strip-visibility'
+import { rememberActivePane } from '../../workspace-scope'
+
+import {
+  resolveDisplayedGroupPanes,
+  resolveTabStripVisible,
+  type StripPane,
+  tabStripVisibleForZone
+} from './strip-visibility'
 
 const tile = (): StripPane => ({ collapsePane: false, placement: 'main' })
 const workspace = (): StripPane => ({ collapsePane: false, placement: 'main', uncloseable: true })
@@ -150,5 +157,74 @@ describe('tabStripVisibleForZone', () => {
 
     setTabStripDefault('always')
     expect(visible(['workspace', 'terminal'], 'never')).toBe(false)
+  })
+})
+
+describe('resolveDisplayedGroupPanes', () => {
+  const contributions: Record<string, Contribution> = {
+    files: { area: 'panes', data: { collapsible: true, placement: 'right' }, id: 'files', render: () => null, title: 'Files' },
+    plugin: { area: 'panes', data: { placement: 'main' }, id: 'plugin', render: () => null, title: 'Plugin' },
+    workspace: {
+      area: 'panes',
+      data: { placement: 'main', uncloseable: true },
+      id: 'workspace',
+      render: () => null,
+      title: 'Chat'
+    }
+  }
+  const paneFor = (id: string) => contributions[id]
+
+  it('filters unregistered, hidden, route-collapsed, and narrow-collapsible panes with explicit inputs', () => {
+    const group = { active: 'files', panes: ['workspace', 'files', 'plugin', 'missing'] }
+    const base = { hiddenPanes: new Set(['files']), narrow: false, paneFor }
+
+    // Outside edit mode: toggle-hidden `files` and unregistered `missing` drop out, falling back to `workspace`.
+    expect(resolveDisplayedGroupPanes(group, base)).toEqual({
+      activeId: 'workspace',
+      shown: ['workspace', 'plugin']
+    })
+
+    // Inside Advanced edit mode (`revealsHidden: true`): `files` stays displayed and remains active.
+    expect(resolveDisplayedGroupPanes(group, { ...base, revealsHidden: true })).toEqual({
+      activeId: 'files',
+      shown: ['workspace', 'files', 'plugin']
+    })
+
+    // Narrow viewport drops collapsible panes even when revealed.
+    expect(resolveDisplayedGroupPanes(group, { ...base, narrow: true, revealsHidden: true })).toEqual({
+      activeId: 'workspace',
+      shown: ['workspace', 'plugin']
+    })
+
+    // Callers that omit `routeCollapsed` (TreeGroup) keep route-collapsed panes mounted; callers that pass it drop them.
+    const pluginActive = { ...group, active: 'plugin' }
+    expect(resolveDisplayedGroupPanes(pluginActive, { ...base, hiddenPanes: new Set() })).toEqual({
+      activeId: 'plugin',
+      shown: ['workspace', 'files', 'plugin']
+    })
+    expect(
+      resolveDisplayedGroupPanes(pluginActive, {
+        ...base,
+        hiddenPanes: new Set(),
+        routeCollapsed: new Set(['plugin'])
+      })
+    ).toEqual({
+      activeId: 'workspace',
+      shown: ['workspace', 'files']
+    })
+  })
+
+  it('uses remembered active pane when stored active is not displayed', () => {
+    rememberActivePane('test-scope-display', 'plugin')
+
+    expect(
+      resolveDisplayedGroupPanes(
+        { active: 'missing', panes: ['workspace', 'plugin', 'missing'] },
+        { hiddenPanes: new Set(), memoryKey: 'test-scope-display', narrow: false, paneFor }
+      )
+    ).toEqual({
+      activeId: 'plugin',
+      shown: ['workspace', 'plugin']
+    })
   })
 })

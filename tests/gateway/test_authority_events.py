@@ -6,6 +6,7 @@ import sys
 
 import pytest
 from tests.fixtures.storage_seed import seed_session
+from tests.fixtures.child_env import hermes_child_env
 
 
 @pytest.mark.platforms("linux")
@@ -14,7 +15,7 @@ def test_full_observer_cannot_block_real_authority_execution(tmp_path):
     home, state = tmp_path / 'home', tmp_path / 'state'
     home.mkdir()
     state.mkdir()
-    env = {key: os.environ[key] for key in ('PATH', 'LANG', 'TZ') if key in os.environ}
+    env = hermes_child_env(('PATH', 'LANG', 'TZ'))
     env.update(HOME=str(home), USERPROFILE=str(home), HERMES_HOME=str(state),
                PYTHONPATH=str(repo), PYTHONUNBUFFERED='1')
     result = subprocess.run(
@@ -113,9 +114,9 @@ async def test_replay_matches_subscription_watermark_or_requires_snapshot(tmp_pa
         assert after['events'][-2]['payload']['text'] == '5'
         before_race = await b.resume(ref, {})
         stamp = event_replay._stamp_event
-        def evict_then_stamp(frame):
+        def evict_then_stamp(frame, **kwargs):
             stamp({'method': 'event', 'params': {'session_id': 'competing-owner'}})
-            stamp(frame)
+            return stamp(frame, **kwargs)
         with monkeypatch.context() as race:
             race.setattr(event_replay, '_stamp_event', evict_then_stamp)
             await turn(6)

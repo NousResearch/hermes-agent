@@ -40,8 +40,8 @@ from hermes_cli.web_server_messaging import (
     _TelegramOnboardingPairing, _WhatsAppOnboardingSession, _messaging_platform_catalog, _telegram_onboarding_error_message, _telegram_onboarding_lock, _telegram_onboarding_pairings, _whatsapp_onboarding_payload, _whatsapp_onboarding_sessions,
 )
 from hermes_cli.web_routers._common import (
-    REDACTED_CREDENTIAL_WRITE_DETAIL, http_failure, is_redacted_credential_preview,
-    redacted_credential_preview,
+    REDACTED_CREDENTIAL_WRITE_DETAIL, config_write_allowed_or_409, env_write_allowed_or_409,
+    http_failure, is_redacted_credential_preview, redacted_credential_preview,
 )
 from hermes_cli.web_models import (
     MessagingCatalogInstall, MessagingPlatformUpdate, TelegramOnboardingApply, TelegramOnboardingStart,
@@ -90,22 +90,10 @@ _MESSAGING_ENV_FALLBACKS: dict[str, dict[str, Any]] = {
         ("EMAIL_SMTP_HOST", "SMTP server host (e.g. smtp.gmail.com)", "SMTP host", {}),
         ("TWILIO_ACCOUNT_SID", "Twilio Account SID", "Twilio Account SID", {"url": "https://www.twilio.com/console"}),
         ("TWILIO_AUTH_TOKEN", "Twilio Auth Token", "Twilio Auth Token", {"password": True}),
-        ("WECOM_BOT_ID", "WeCom group bot ID", "WeCom Bot ID", {}),
-        ("WECOM_SECRET", "WeCom group bot secret", "WeCom Secret", {"password": True}),
-        ("WECOM_CALLBACK_CORP_ID", "WeCom corp ID", "WeCom Corp ID", {}),
-        ("WECOM_CALLBACK_CORP_SECRET", "WeCom app corp secret", "WeCom Corp Secret", {"password": True}),
-        ("WECOM_CALLBACK_AGENT_ID", "WeCom app agent ID", "WeCom Agent ID", {}),
-        ("WECOM_CALLBACK_TOKEN", "WeCom callback verification token", "WeCom Token", {}),
-        ("WECOM_CALLBACK_ENCODING_AES_KEY", "WeCom callback AES encoding key", "WeCom AES Key", {"password": True}),
-        ("WEIXIN_ACCOUNT_ID", "iLink Bot account ID obtained through QR login in hermes gateway setup", "iLink Bot account ID", {}),
-        ("WEIXIN_TOKEN", "iLink Bot token obtained through QR login in hermes gateway setup", "iLink Bot token", {"password": True}),
-        ("WEIXIN_BASE_URL", "iLink API base URL saved by QR login (default: https://ilinkai.weixin.qq.com)", "iLink API base URL", {}),
-        ("FEISHU_APP_ID", "Feishu / Lark app ID", "App ID", {}),
-        ("FEISHU_APP_SECRET", "Feishu / Lark app secret", "App secret", {"password": True}),
-        ("FEISHU_ENCRYPT_KEY", "Feishu / Lark encrypt key", "Encrypt key", {"password": True}),
-        ("FEISHU_VERIFICATION_TOKEN", "Feishu / Lark verification token", "Verification token", {"password": True}),
         ("DINGTALK_CLIENT_ID", "DingTalk client ID (App key)", "Client ID", {}),
         ("DINGTALK_CLIENT_SECRET", "DingTalk client secret (App secret)", "Client secret", {"password": True}),
+        ("QQ_APP_ID", "QQ Bot App ID from QQ Open Platform (q.qq.com)", "QQ App ID", {"url": "https://q.qq.com"}),
+        ("QQ_CLIENT_SECRET", "QQ Bot Client Secret from QQ Open Platform", "QQ Client Secret", {"password": True}),
     )
 }
 
@@ -424,20 +412,11 @@ def _ensure_whatsapp_bridge_dependencies(bridge_dir: Path) -> None:
     if (bridge_dir / "node_modules").exists():
         return
 
-    from hermes_constants import find_node_executable, with_hermes_node_path
     from utils import env_int
     import pm
 
-    npm = find_node_executable("npm")
-
     try:
-        env = with_hermes_node_path()
-        if npm is None:
-            env = pm.ensure("npm", explicit=True).env
-            installed = pm.installed_package("npm")
-            if installed is None or installed.binary is None:
-                raise pm.InstallError("npm", "npm binary is missing after preparation")
-            npm = str(installed.binary)
+        npm, env = pm.npm_command(explicit=True)
         # npm output is UTF-8; encoding= guards the Windows ANSI-code-page
         # default against undefined bytes crashing the reader thread.
         result = subprocess.run(
@@ -456,8 +435,9 @@ def _ensure_whatsapp_bridge_dependencies(bridge_dir: Path) -> None:
         raise HTTPException(status_code=500, detail=f"npm install failed for WhatsApp bridge: {detail or 'no output'}")
 
 
-def _spawn_whatsapp_pairing_process(session_path: Path, mode: str) -> subprocess.Popen:
-    from gateway.platforms.whatsapp_common import resolve_whatsapp_bridge_dir
+def _spawn_whatsapp_pairing_process(session_path: Path, mode: str, web_version: str = "") -> subprocess.Popen:
+    """*web_version* is the pin the start route validated before it touched the session ("" = automatic)."""
+    from gateway.platforms.whatsapp_common import apply_web_version_env, resolve_whatsapp_bridge_dir
     from hermes_constants import ensure_private_store, find_node_executable, with_hermes_node_path
 
     bridge_dir = resolve_whatsapp_bridge_dir()
@@ -479,11 +459,12 @@ def _spawn_whatsapp_pairing_process(session_path: Path, mode: str) -> subprocess
             raise HTTPException(status_code=500, detail=f"Node.js preparation failed: {exc}") from exc
     store_umask = ensure_private_store(session_path)  # pairing writes creds.json + signal keys (#80090)
 
-    from tools.environments.local import hermes_subprocess_env
-    # bridge.js and its npm deps never see Hermes' credentials; it needs only the mode and policy below.
+    from terminal_backends.local import hermes_subprocess_env
+    # bridge.js and its npm deps never see Hermes' credentials; it needs only the mode, policy and version pin below.
     env = with_hermes_node_path(hermes_subprocess_env())
     env["WHATSAPP_MODE"] = mode
     env["WHATSAPP_DM_POLICY"] = "pairing"
+    apply_web_version_env(env, web_version)
     # Owned: a SIGKILLed dashboard must not leave a pairing bridge holding the session dir.
     return spawn_owned(
         [node, str(bridge_script), "--pair-only", "--pair-json", "--session", str(session_path)],
@@ -580,7 +561,7 @@ def _watch_whatsapp_pairing(pairing_id: str, proc: subprocess.Popen) -> None:
         proc=proc)
 
 
-def _run_whatsapp_pairing(pairing_id: str, session_path: Path, mode: str) -> None:
+def _run_whatsapp_pairing(pairing_id: str, session_path: Path, mode: str, web_version: str = "") -> None:
     with _whatsapp_onboarding_lock:
         record = _whatsapp_onboarding_sessions.get(pairing_id)
         if not record or record.status in _WHATSAPP_ONBOARDING_TERMINAL_STATUSES:
@@ -592,7 +573,7 @@ def _run_whatsapp_pairing(pairing_id: str, session_path: Path, mode: str) -> Non
 
     try:
         try:
-            proc = _spawn_whatsapp_pairing_process(session_path, mode)
+            proc = _spawn_whatsapp_pairing_process(session_path, mode, web_version)
         except Exception as exc:
             _fail_whatsapp_pairing(pairing_id, str(exc))
             return
@@ -698,12 +679,24 @@ def _launch_whatsapp_pairing(pairing_id: str, record: _WhatsAppOnboardingSession
     try:
         record.expiry_timer.start()
         spawn_context_thread(_run_whatsapp_pairing, name="whatsapp-pairing",
-                             args=(pairing_id, session_path, record.mode)).start()
+                             args=(pairing_id, session_path, record.mode, record.web_version)).start()
         launched = True
     finally:
         if not launched:
             record.status = "error"
             _release_whatsapp_reservation(record)
+
+
+def _validated_web_version() -> str:
+    """This profile's whatsapp.web_version, read once before a reset moves the session aside and handed
+    to the pairing worker, so a config edit in between cannot launch with a pin nobody validated; 400
+    when malformed (the pairing meant to replace the session would fail on it)."""
+    from gateway.platforms.whatsapp_common import web_version_from_config, whatsapp_web_version
+
+    try:
+        return whatsapp_web_version(web_version_from_config(get_hermes_home()))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.post("/api/messaging/whatsapp/onboarding/start")
@@ -732,6 +725,7 @@ async def start_whatsapp_onboarding(body: WhatsAppOnboardingStart, profile: Opti
         if already_linked:
             pairing_id = _register_whatsapp_session(session_path, record)
         else:
+            record.web_version = _validated_web_version()
             _reserve_whatsapp_session(record)
             launched = False
             try:
@@ -781,6 +775,12 @@ async def apply_whatsapp_onboarding(pairing_id: str, body: WhatsAppOnboardingApp
     effective_profile = body.profile or profile or record_profile
     with _onboarding_save_errors("WhatsApp onboarding apply failed", "Failed to save WhatsApp setup."):
         with _config_profile_scope(effective_profile):
+            config_write_allowed_or_409("save WhatsApp setup")
+            keys = ["WHATSAPP_MODE", "WHATSAPP_DM_POLICY", "WHATSAPP_ENABLED"]
+            if allowed_users:
+                keys.append("WHATSAPP_ALLOWED_USERS")
+            for key in keys:
+                env_write_allowed_or_409(key, "set")
             save_env_value("WHATSAPP_MODE", mode)
             save_env_value("WHATSAPP_DM_POLICY", "pairing")
             # Blank means "keep the existing allowlist"; explicit clearing
@@ -963,6 +963,9 @@ async def apply_telegram_onboarding(pairing_id: str, body: TelegramOnboardingApp
 
     def _apply():
         with _profile_scope(effective_profile):
+            config_write_allowed_or_409("save Telegram setup")
+            env_write_allowed_or_409("TELEGRAM_BOT_TOKEN", "set")
+            env_write_allowed_or_409("TELEGRAM_ALLOWED_USERS", "set")
             save_env_value("TELEGRAM_BOT_TOKEN", bot_token)
             save_env_value("TELEGRAM_ALLOWED_USERS", ",".join(allowed_user_ids))
             _write_platform_enabled("telegram", True)
@@ -1115,6 +1118,7 @@ async def update_messaging_platform(platform_id: str, body: MessagingPlatformUpd
 
     def _apply():
         with _profile_scope(target_profile):
+            config_write_allowed_or_409(f"save messaging platform {platform_id}")
             updates: dict[str, str] = {}
 
             # Validate the whole request before clearing or replacing anything.
@@ -1129,6 +1133,13 @@ async def update_messaging_platform(platform_id: str, body: MessagingPlatformUpd
                     raise HTTPException(status_code=400, detail=REDACTED_CREDENTIAL_WRITE_DETAIL)
                 _validate_messaging_env_value(env_value_rules, key, trimmed)
                 updates[key] = trimmed
+
+            # Every target `.env` key is checked before the first write, so a
+            # locked key refuses the whole update instead of a partial save.
+            for key in body.clear_env:
+                env_write_allowed_or_409(key, "remove")
+            for key in updates:
+                env_write_allowed_or_409(key, "set")
 
             for key in body.clear_env:
                 remove_env_value(key)
@@ -1276,7 +1287,7 @@ def _messaging_platform_posture(
     - pairing grants: approved users in the profile's pairing store (the gateway honors
       the store as a UNION with the allowlists)
     - adapter/config-enforced policy (``dm_policy: allowlist`` with an ``allow_from``):
-      the own-policy adapters (WeCom, Weixin, QQBot, WhatsApp) gate at intake
+      the own-policy adapters (WeCom, WhatsApp, plugins such as Weixin and QQ Bot) gate at intake
 
     Everything failing → deny-all: the connection is up but no sender can get through,
     which the Channels "Test" button must not render as a plain green "connected".

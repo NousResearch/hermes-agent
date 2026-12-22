@@ -5,6 +5,7 @@ match what boot_bootstrap gates them with, a failing step must not stop the
 rest, and step_migrate_config must restore its backups when a migration
 fails or does not advance the version.
 """
+import os
 from pathlib import Path
 
 import pytest
@@ -68,6 +69,42 @@ def test_migrate_config_noop_when_current(monkeypatch):
     monkeypatch.setattr(cfg, "check_config_version", lambda: (34, 34))
     result = step_migrate_config()
     assert result == {"ok": True, "skipped": "up-to-date"}
+
+
+def test_migrate_config_retries_on_unreadable_config_without_restoring_backup(tmp_path, monkeypatch):
+    """A transient FailedConfigRead leaves the file untouched and reports failed_step so boot retries."""
+    import hermes_cli.config as cfg
+    from hermes_cli.config_read_errors import FailedConfigRead
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    config_path = tmp_path / "config.yaml"
+    original = "_config_version: 40\ncustom_setting: preserved\n"
+    config_path.write_text(original, encoding="utf-8")
+    monkeypatch.setattr(cfg, "read_raw_config", lambda: FailedConfigRead(error=OSError("EIO")))
+
+    outcome = step_migrate_config()
+    assert outcome["ok"] is False
+    assert outcome["failed_step"] > 40
+    assert "could not be read" in outcome["failed_warning"]
+    assert config_path.read_text(encoding="utf-8") == original
+
+
+def test_migrate_config_restores_env_and_raises_when_commit_write_fails(tmp_path, monkeypatch):
+    """If the single commit write raises (e.g. ENOSPC), boot restores .env (undoing v49) and re-raises."""
+    import hermes_cli.config as cfg
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    (tmp_path / "config.yaml").write_text("_config_version: 30\n", encoding="utf-8")
+    env_path = tmp_path / ".env"
+    env_path.write_text("TERMINAL_VERCEL_RUNTIME=node24\n", encoding="utf-8")
+
+    def disk_full(_config):
+        raise OSError("No space left on device")
+
+    monkeypatch.setattr(cfg, "_persist_migration", disk_full)
+    with pytest.raises(OSError, match="No space left on device"):
+        step_migrate_config()
+    assert env_path.read_text(encoding="utf-8") == "TERMINAL_VERCEL_RUNTIME=node24\n"
 
 
 def test_migrate_config_restores_backup_when_version_does_not_advance(
@@ -383,3 +420,84 @@ def test_migration_backups_are_owner_only_even_from_a_world_readable_source(tmp_
     assert len(backups) == 2
     for dest in backups.values():
         assert dest.stat().st_mode & 0o777 == 0o600, dest
+
+
+def test_a_store_update_rebuilds_plugin_packages_once_per_install_and_stays_owed_until_verified(tmp_path, monkeypatch):
+    """A Store (MSIX) update starts a new install key with no dependency environment, so plugins whose
+    packages were built for the old key stopped importing (#168426). Driven through boot maintenance for
+    two profiles of one install and the detached child's own entry point."""
+    import json
+
+    import pm
+    import pm.install
+    import pm.workspace
+    from hermes_cli import boot_bootstrap, default_plugins
+    from hermes_cli import profiles
+    from pm import paths
+    from pm.environments import install_state_dir
+    from pm.filesystem import lock_path
+
+    state = {"current": False, "fail": True}
+    spawned: list[list[str]] = []
+    synced: list[dict] = []
+
+    def sync_venv(**kwargs):
+        synced.append(kwargs)
+        if state["fail"]:
+            raise RuntimeError("uv lock exited 1: Recv failure: Connection was reset")
+        state["current"] = True
+
+    monkeypatch.setattr(pm.install, "sealed", lambda: True)
+    monkeypatch.setattr(pm.install, "lazy_installs_allowed", lambda: True)
+    monkeypatch.setattr(pm.workspace, "enabled_member_dirs", lambda: [tmp_path / "plugins" / "dingtalk"])
+    monkeypatch.setattr(pm, "venv_is_current", lambda: state["current"])
+    monkeypatch.setattr(pm, "sync_venv", sync_venv)
+    refusals = [PermissionError(13, "Permission denied")]  # the first launch cannot start the child
+
+    def launch(argv):
+        if refusals:
+            raise refusals.pop()
+        spawned.append(argv)
+
+    monkeypatch.setattr(default_plugins, "_popen_detached", launch)
+    monkeypatch.setattr("hermes_logging.setup_logging", lambda **kw: None)
+    monkeypatch.setattr(boot_bootstrap, "current_install_identity", lambda root: "1234567abcdef")
+    monkeypatch.setattr(boot_bootstrap, "_home_runs_elsewhere", lambda: False)
+    monkeypatch.setattr(post_update, "BOOT_HOME_STEPS",
+                        tuple(s for s in post_update.BOOT_HOME_STEPS if s[0] == "rebuild_plugin_dependencies"))
+
+    def boot(profile: str) -> dict:
+        monkeypatch.setattr(profiles, "get_active_profile_name", lambda: profile)
+        boot_bootstrap.run_boot_bootstrap(paths.repo_root())
+        record = boot_bootstrap.read_last_known(boot_bootstrap.record_path(paths.repo_root()))
+        return (record.get("results") or {}).get("rebuild_plugin_dependencies") or {}
+
+    record_file = install_state_dir(paths.repo_root()) / "plugin-deps-rebuild.json"
+
+    def backoff_passes() -> None:
+        record = json.loads(record_file.read_text(encoding="utf-8-sig"))
+        record_file.write_text(json.dumps({**record, "at": 0}), encoding="utf-8")
+
+    first = boot("default")  # the launch failed: owed (not spent for this revision) and backed off
+    assert first.get("owed") and "could not start" in str(first.get("error")) and spawned == [], first
+    assert boot("default").get("owed") and spawned == []
+    backoff_passes()
+    assert boot("default").get("owed") and len(spawned) == 1, spawned
+    assert "plugin-deps" in " ".join(spawned[0]) and "hermes_cli.post_update" in " ".join(spawned[0])
+    claim = lock_path(install_state_dir(paths.repo_root()) / "locks" / "plugin-deps-rebuild.lock", timeout=0,
+                      create_dir=True)
+    try:  # a rebuild in flight: the other profile starts none, and a second child does no work
+        assert boot("second").get("owed") and len(spawned) == 1
+        assert post_update.main(["--scope", "plugin-deps"]) == 0 and synced == []
+    finally:
+        os.close(claim)
+    assert post_update.main(["--scope", "plugin-deps"]) == 1 and len(synced) == 1  # failed: recorded, owed
+    # A second child launched before that failure was recorded (a delayed concurrent launch) waits it out.
+    assert post_update.main(["--scope", "plugin-deps"]) == 0 and len(synced) == 1
+    assert boot("default").get("owed") and len(spawned) == 1  # inside the failure backoff: no new child
+    backoff_passes()
+    state["fail"] = False
+    assert post_update.main(["--scope", "plugin-deps"]) == 0 and state["current"]
+    record = json.loads(record_file.read_text(encoding="utf-8-sig"))
+    assert record["state"] == "done"
+    assert not boot("default").get("owed") and not boot("second").get("owed") and len(spawned) == 1

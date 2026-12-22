@@ -193,12 +193,23 @@ function startMessages(
   return continueStoppedReply(beforeContinue(markQueuedPromptStarted(messages)), payload)
 }
 
-function hasExistingTurnPrompt(messages: readonly ChatMessage[], submissionId: string): boolean {
+function hasExistingTurnPrompt(
+  messages: readonly ChatMessage[],
+  submissionId: string,
+  awaitingLocalStart: boolean
+): boolean {
   if (submissionId) {
     const expectedId = `user-${submissionId}`
 
     for (let i = messages.length - 1; i >= 0; i -= 1) {
-      if (messages[i].role === 'user' && messages[i].id === expectedId) {
+      const message = messages[i]
+
+      if (
+        message.role === 'user' &&
+        (message.id === expectedId ||
+          message.submissionId === submissionId ||
+          Boolean(message.submissionIds?.includes(submissionId)))
+      ) {
         return true
       }
     }
@@ -206,7 +217,7 @@ function hasExistingTurnPrompt(messages: readonly ChatMessage[], submissionId: s
 
   const lastVisible = messages.findLast(message => !message.hidden)
 
-  return lastVisible?.role === 'user' && lastVisible.rowId === undefined
+  return lastVisible?.role === 'user' && (lastVisible.rowId === undefined || awaitingLocalStart)
 }
 
 function dedupeAttachmentRefs(extracted: readonly string[] | undefined, wireRefs: readonly string[]): string[] {
@@ -228,11 +239,12 @@ function dedupeAttachmentRefs(extracted: readonly string[] | undefined, wireRefs
 function appendPeerUserPrompt(
   messages: ChatMessage[],
   payload: GatewayEventPayload | undefined,
+  alreadyHasPrompt: boolean,
   admissionId: null | string,
   turnId: string,
   occurredAt: number
 ): ChatMessage[] {
-  if (!payload || payload.display_kind || payload.user_prompt_deferred) {
+  if (!payload || payload.display_kind || payload.user_prompt_deferred || alreadyHasPrompt) {
     return messages
   }
 
@@ -246,11 +258,6 @@ function appendPeerUserPrompt(
   }
 
   const submissionId = typeof payload.user_submission_id === 'string' ? payload.user_submission_id.trim() : ''
-
-  if (hasExistingTurnPrompt(messages, submissionId)) {
-    return messages
-  }
-
   const extracted = rawText ? userTurnAttachmentRefs(rawText) : { refs: undefined, text: '' }
   const attachmentRefs = dedupeAttachmentRefs(extracted.refs, wireRefs)
   const id = submissionId ? `user-${submissionId}` : `user-peer-${turnId || admissionId || occurredAt}`
@@ -340,17 +347,19 @@ function handleMessageStart(ctx: GatewayEventContext): boolean {
     // client's human prompt arrives here before continueStoppedReply so it
     // keeps any preceding stopped mark intact.
     const admissionId = executionAdmission(ctx.event)
+    const admissionId = executionAdmission(ctx.event)
+    const startedMessages = markQueuedPromptStarted(state.messages)
+    const submissionId = typeof payload?.user_submission_id === 'string' ? payload.user_submission_id.trim() : ''
+    const alreadyHasPrompt = hasExistingTurnPrompt(startedMessages, submissionId, state.awaitingResponse && !state.turnLive)
     const messages = startMessages(state.messages, ctx, messages =>
-      appendPeerUserPrompt(messages, payload, admissionId, turnId, ctx.occurredAt)
+      appendPeerUserPrompt(messages, payload, alreadyHasPrompt, admissionId, turnId, ctx.occurredAt)
     )
     const serverStartAdmissionId = state.turnStartedAt === null && !ctx.event.replayed ? admissionId : null
 
     return {
       ...state,
       messages,
-      adoptedRunningTurn: state.adoptedRunningTurn || payload?.user_prompt_deferred === true,
-      // Rows on screen now are earlier turns (or this turn's prompt): an
-      // interim seal on one of them no longer means its call is running.
+      adoptedRunningTurn: state.adoptedRunningTurn || (payload?.user_prompt_deferred === true && !alreadyHasPrompt),
       turnAnchorId: messages.at(-1)?.id ?? null,
       turnAnchorAdmissionId: admissionId,
       failedTurnMessageId: null,

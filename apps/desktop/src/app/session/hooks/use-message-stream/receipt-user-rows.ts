@@ -107,12 +107,21 @@ export function hasMissingReceiptUserRow(
     return false
   }
 
-  const lastAssistant = messages.findLast(message => message.role === 'assistant' && !message.hidden)
+  // `persisted_turn.user_row_ids` is populated by the backend only for visible user rows
+  // (display_kind == "hidden" is excluded in agent/persisted_turn_receipt.py). Only the
+  // legacy single `user_row_id` fallback (without `user_row_ids`) can name a hidden turn.
+  const hasExplicitVisibleUserRows = Array.isArray(receipt?.user_row_ids) && receipt.user_row_ids.length > 0
 
-  if (ids.length === 1 && lastAssistant?.afterHiddenPrompt === true) {
-    return false
+  if (!hasExplicitVisibleUserRows) {
+    const lastUserIndex = messages.findLastIndex(message => message.role === 'user' && !message.hidden)
+    const turnOpenedHidden = messages.some(
+      (message, index) => index > lastUserIndex && message.role === 'assistant' && !message.hidden && message.afterHiddenPrompt === true
+    )
+
+    if (turnOpenedHidden) {
+      return false
+    }
   }
-
   if (ids.length === 1) {
     const target = ids[0]
 

@@ -192,4 +192,131 @@ describe('peer client user messages on an open Desktop session', () => {
     expect(prevAssistant?.continued).toBeUndefined()
     expect(h.state().messages.at(-1)?.role).toBe('user')
   })
+
+  it('does not duplicate a local send whose ACK already stamped rowId or a Regenerate/Edit rewind', () => {
+    const hydrate = vi.fn(async () => undefined)
+    const states = new Map<string, ClientSessionState>([
+      [
+        SID,
+        {
+          ...createClientSessionState(),
+          storedSessionId: STORED,
+          awaitingResponse: true,
+          turnLive: false,
+          messages: [{ id: 'history-synthetic-user-row-5', role: 'user', rowId: 5, parts: [textPart('Retry this')] }]
+        }
+      ]
+    ])
+    const h = renderMessageStream(SID, { hydrateFromStoredSession: hydrate, states })
+
+    // Standalone tui_gateway & Regenerate emit user_text without user_submission_id while awaitingResponse=true.
+    h.handleEvent({
+      session_id: SID,
+      type: 'message.start',
+      payload: { turn_id: 'turn-regen-1', user_text: 'Retry this' }
+    })
+
+    expect(h.state().messages.filter(m => m.role === 'user')).toHaveLength(1)
+  })
+
+  it('does not duplicate a hydrated user bubble when message.start replays with matching submissionId', () => {
+    const states = seededState([
+      {
+        id: 'history-synthetic-user-row-8',
+        role: 'user',
+        rowId: 8,
+        submissionId: 'mob-replayed-8',
+        parts: [textPart('Already hydrated')]
+      }
+    ])
+    const h = renderMessageStream(SID, { states })
+
+    h.handleEvent({
+      session_id: SID,
+      type: 'message.start',
+      payload: {
+        turn_id: 'turn-replay-8',
+        user_submission_id: 'mob-replayed-8',
+        user_text: 'Already hydrated'
+      }
+    })
+
+    expect(h.state().messages.filter(m => m.role === 'user')).toHaveLength(1)
+  })
+
+  it('hydrates a legacy gateway peer turn even when a prior assistant reply triggers afterHiddenPrompt', () => {
+    const hydrate = vi.fn(async () => undefined)
+    const states = seededState([
+      { id: '1-user', role: 'user', rowId: 1, parts: [textPart('First')] },
+      { id: '2-assistant', role: 'assistant', rowId: 2, parts: [textPart('First reply')] }
+    ])
+    const h = renderMessageStream(SID, { hydrateFromStoredSession: hydrate, states })
+
+    // Legacy gateway emits bare message.start, so opensHiddenTurn stamps afterHiddenPrompt on the reply,
+    // but persisted_turn.user_row_ids explicitly names the visible peer user row [3].
+    h.handleEvent({ session_id: SID, type: 'message.start', payload: { turn_id: 'turn-legacy-3' } })
+    h.handleEvent({ session_id: SID, type: 'message.delta', payload: { text: 'Answering mobile.' } })
+    h.handleEvent({
+      session_id: SID,
+      type: 'message.complete',
+      payload: {
+        text: 'Answering mobile.',
+        persisted_turn: {
+          complete: true,
+          final_assistant_row_id: 4,
+          row_ids: [3, 4],
+          user_row_id: 3,
+          user_row_ids: [3]
+        }
+      }
+    })
+
+    expect(hydrate).toHaveBeenCalledWith(3, STORED, SID)
+  })
+
+  it('does not unnecessarily hydrate Desktop’s own oversized prompt and preserves stopped marks for deferred peer turns', () => {
+    const localHydrate = vi.fn(async () => undefined)
+    const localStates = seededState([
+      { id: 'user-desk-big', role: 'user', parts: [textPart('huge local prompt')] }
+    ])
+    const local = renderMessageStream(SID, { hydrateFromStoredSession: localHydrate, states: localStates })
+
+    local.handleEvent({
+      session_id: SID,
+      type: 'message.start',
+      payload: { turn_id: 'turn-desk-big', user_submission_id: 'desk-big', user_prompt_deferred: true }
+    })
+    local.handleEvent({ session_id: SID, type: 'message.delta', payload: { text: 'Got it.' } })
+    local.handleEvent({
+      session_id: SID,
+      type: 'message.complete',
+      payload: {
+        text: 'Got it.',
+        persisted_turn: {
+          complete: true,
+          final_assistant_row_id: 31,
+          row_ids: [30, 31],
+          submission_id: 'desk-big',
+          user_row_id: 30,
+          user_row_ids: [30]
+        }
+      }
+    })
+
+    expect(localHydrate).not.toHaveBeenCalled()
+
+    const peerStates = seededState([
+      { id: '1-user', role: 'user', rowId: 1, parts: [textPart('Earlier')] },
+      { id: '2-assistant', role: 'assistant', rowId: 2, interrupted: true, parts: [textPart('Stopped')] }
+    ])
+    const peer = renderMessageStream(SID, { states: peerStates })
+
+    peer.handleEvent({
+      session_id: SID,
+      type: 'message.start',
+      payload: { turn_id: 'turn-peer-big', user_submission_id: 'mob-big', user_prompt_deferred: true }
+    })
+
+    expect(peer.state().messages.find(m => m.id === '2-assistant')?.continued).toBeUndefined()
+  })
 })

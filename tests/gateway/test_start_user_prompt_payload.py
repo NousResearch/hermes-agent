@@ -93,3 +93,17 @@ def test_tui_start_user_prompt_payload_handles_images_and_hidden_turns():
         "user_attachment_refs": ["@image:/tmp/a.png"],
     }
     assert tui_start_user_prompt_payload("hidden prompt", [], "hidden", {"submission_id": "s2"}) == {}
+
+
+def test_start_user_prompt_payload_defers_compiled_queue_batches_without_leaking_scaffolding():
+    batched_row = {
+        "request_id": "auto-req-1",
+        "batch_ids": ("adm-human-2",),
+        "submission_ids": ["sub-human-2"],
+        "payload": {
+            "text": "[Internal notification, not user input]\njob done\n\n[User message]\nhello from mobile",
+        },
+    }
+    fields = start_user_prompt_payload(batched_row)
+    assert fields == {"user_submission_id": "sub-human-2", "user_prompt_deferred": True}
+    assert "Internal notification" not in str(fields)

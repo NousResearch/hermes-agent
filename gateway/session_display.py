@@ -175,6 +175,21 @@ def start_user_prompt_payload(row: dict) -> dict:
         return {}
     if (payload.get('display_v1') or {}).get('kind') == HIDDEN:
         return {}
+    submission_ids = row.get('submission_ids')
+    submission_id = (
+        submission_ids[0]
+        if isinstance(submission_ids, list) and submission_ids and isinstance(submission_ids[0], str)
+        else row.get('request_id')
+    )
+    out: dict = {}
+    if isinstance(submission_id, str) and submission_id:
+        out['user_submission_id'] = submission_id
+    # A compiled queue batch can combine automation notices ("[Internal notification, not user
+    # input]") with one or more queued prompts: defer to canonical stored hydration on settle
+    # rather than painting internal scaffolding as a user bubble.
+    if row.get('batch_ids'):
+        out['user_prompt_deferred'] = True
+        return out
     text = payload.get('text')
     if text is None:
         native_event = (payload.get('native_text_v1') or {}).get('event')
@@ -183,10 +198,6 @@ def start_user_prompt_payload(row: dict) -> dict:
     refs = _media_refs_from_payload(payload)
     if not text.strip() and not refs:
         return {}
-    out: dict = {}
-    submission_id = row.get('request_id')
-    if isinstance(submission_id, str) and submission_id:
-        out['user_submission_id'] = submission_id
     if len(text) > _START_USER_TEXT_LIMIT:
         out['user_prompt_deferred'] = True
         return out

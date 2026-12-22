@@ -139,7 +139,7 @@ def test_killed_runner_frees_its_slot(tmp_path):
         holder.wait()
 
 
-@pytest.mark.skipif(os.geteuid() == 0, reason="root opens a mode-000 file anyway")
+@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root opens a mode-000 file anyway")
 def test_a_scan_that_fails_midway_keeps_no_slot(tmp_path, monkeypatch):
     mod = _slots_module()
     pool = tmp_path / "pool"

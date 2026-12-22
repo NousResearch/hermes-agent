@@ -64,9 +64,9 @@ def _credential_pool_notice(provider: str) -> tuple:
     startup notice. *cooling* is True when the first line is a live cooldown with its remaining
     time; a dead (quarantined) sign-in adds a line naming the re-login."""
     import time
-    from agent.credential_pool import STATUS_DEAD, STATUS_EXHAUSTED, load_pool
+    from agent.credential_pool import STATUS_DEAD, STATUS_EXHAUSTED, load_pool, runtime_pool_owner
     try:
-        pool = load_pool(provider)
+        pool = load_pool(runtime_pool_owner(provider))
         if not pool.has_credentials() or pool.has_available():
             return False, []
         next_at = pool.next_available_at()

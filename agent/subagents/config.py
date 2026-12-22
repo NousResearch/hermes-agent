@@ -7,6 +7,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any, Dict, Iterator, List, NamedTuple, Optional
 from utils import base_url_hostname, is_truthy_value, same_base_url_origin
+from agent.credential_pool import account_spelling, runtime_pool_owner
 from hermes_cli.config import resolve_turn_limit
 from hermes_cli.fallback_config import scoped_fallback_chain
 
@@ -338,18 +339,19 @@ def _resolve_child_credential_pool(
             # would pass the endpoint check and lease the built-in's key to the entry's host.
             pool = load_runtime_pool(effective_provider, effective_base_url, effective_requested_provider)
             return pool if pool is not None and pool.has_credentials() else None
+        owner = runtime_pool_owner(effective_provider, effective_requested_provider)
         if effective_provider == parent_provider:
             # A same-provider parent with no pool is using a fixed credential.
             # Loading a separate provider pool here can replace the inherited
             # endpoint and key when the child acquires its startup lease (#71424).
             if parent_pool is None:
                 return None
-            if not effective_base_url or _pool_serves_endpoint(parent_pool, effective_provider, effective_base_url):
+            if not effective_base_url or _pool_serves_endpoint(parent_pool, owner, effective_base_url):
                 return parent_pool
             logger.debug("Parent %s pool has no entry for child endpoint %s; not sharing it",
                          effective_provider, effective_base_url)
-        pool = _loaded_pool(effective_provider)
-        if pool is not None and effective_base_url and not _pool_serves_endpoint(pool, effective_provider, effective_base_url):
+        pool = _loaded_pool(owner)
+        if pool is not None and effective_base_url and not _pool_serves_endpoint(pool, owner, effective_base_url):
             return None  # child keeps its fixed credential
         return pool
     except Exception as exc:
@@ -506,6 +508,8 @@ def _runtime_provider_credentials(v: dict, explicit_request_overrides, explicit_
         runtime.get("base_url"), api_key, runtime.get("api_mode"),
         _merge_request_overrides(runtime.get("request_overrides"), explicit_request_overrides) or {},
         command=pinned_command, args=list(runtime.get("args") or []),
+        # A built-in runtime keeps its canonical id; a separate account's alias rides beside it as the spelling.
+        requested_provider=account_spelling(runtime.get("provider"), configured_provider),
     )
 
     if explicit_base_url and not backup:
@@ -642,6 +646,7 @@ def _resolve_child_runtime(
     override_base_url: Optional[str], override_api_key: Optional[str], override_api_mode: Optional[str],
     override_acp_command: Optional[str], override_acp_args: Optional[list[str]],
     routing_cfg: Optional[dict[str, Any]] = None, override_reasoning_effort: Any = None,
+    override_requested_provider: Optional[str] = None,
 ) -> dict[str, Any]:
     """Child credentials, transport and routing (config override > parent inherit) as ``AIAgent`` kwargs. Rules that
     are easy to break: api_mode is re-derived (not inherited) when the child's provider differs from the parent's
@@ -701,9 +706,10 @@ def _resolve_child_runtime(
     # A pinned command arrives only with the runtime of the provider that resolved it, so the selected
     # provider (and its api_mode) is kept as is.
 
-    # A named provider identity is endpoint-scoped. Preserve it only when the
-    # child inherits the exact parent route; an override owns its final identity.
-    effective_requested_provider = effective_provider
+    # A named provider identity is endpoint-scoped. Preserve it when the child inherits the exact parent route,
+    # and a separate account's alias when a URL-only override keeps the parent's key on its origin (below); an
+    # override owns its final identity (its bundle's spelling: a separate account's alias beside the canonical id).
+    effective_requested_provider = (override_provider and override_requested_provider) or effective_provider
     if not override_provider and not override_base_url and not override_acp_command:
         effective_requested_provider = (
             getattr(parent_agent, "requested_provider", None) or effective_provider
@@ -720,6 +726,9 @@ def _resolve_child_runtime(
                                                              parent_api_key, for_pin=True)
         if not same_base_url_origin(parent_url or "", effective_base_url or ""):
             parent_api_key = None
+        elif not (override_provider or override_api_key or override_acp_command):  # the parent's key, so its account
+            effective_requested_provider = account_spelling(
+                effective_provider, getattr(parent_agent, "requested_provider", None)) or effective_provider
     kwargs: dict[str, Any] = {
         "base_url": effective_base_url, "api_key": override_api_key or parent_api_key, "model": effective_model,
         "provider": effective_provider, "requested_provider": effective_requested_provider,

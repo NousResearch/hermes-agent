@@ -30,6 +30,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from agent import compression_lock_attestation
 from gateway.config import GatewayConfig, Platform, PlatformConfig
 from gateway.platforms.base import BasePlatformAdapter, SendResult
 from gateway.platforms.event import MessageEvent
@@ -169,11 +170,13 @@ async def _drain_deferred(runner, timeout=10.0):
 _SESSION_KEY = "agent:main:telegram:dm:12345"
 
 
-def _hygiene_agent(*, fenced, commits, holder=None, acquire_gate=None):
+def _hygiene_agent(*, fenced, commits, holder=None, acquire_gate=None, in_place=True):
     """Fake hygiene agent whose summary streams (progress, no commit) until ``ev.release`` is set.
 
     ``fenced`` marks the watermark fence the way real compress_context does right after capturing the
-    active-row watermark; ``acquire_gate`` delays the durable lock acquisition until the test sets it.
+    active-row watermark; a fenced ``in_place`` attempt also attests its holder as real compress_context
+    does, and withdraws it when the attempt ends. A rotating attempt (``in_place=False``) is fenced
+    but never attested. ``acquire_gate`` delays the durable lock acquisition until the test sets it.
     Every wait is bounded so a failing assertion never strands the executor thread.
     """
     ev = SimpleNamespace(**{n: threading.Event() for n in (
@@ -206,6 +209,8 @@ def _hygiene_agent(*, fenced, commits, holder=None, acquire_gate=None):
                 if holder is not None:
                     self._active_compression_lock_acquired_at = time.monotonic()
                     self._active_compression_lock_holder = holder
+                    if fenced and in_place:
+                        compression_lock_attestation.attest_in_place_fenced(holder)
                 ev.started.set()
                 if commit_fence is not None:
                     commit_fence.touch_progress()  # thinking-model shape: progress, no commit yet
@@ -223,6 +228,8 @@ def _hygiene_agent(*, fenced, commits, holder=None, acquire_gate=None):
                     if commit_fence is not None:
                         commit_fence.finish_commit()
             finally:
+                if holder is not None:
+                    compression_lock_attestation.withdraw(holder)
                 ev.done.set()
 
     return _Agent
@@ -297,6 +304,23 @@ async def test_turn_hold_keeps_admission_and_adopts_watermark_fenced_summary(mon
     assert any("deferred" in c.lower() or "still streaming" in c.lower() for c in sent), (
         f"turn-hold must send deferral notice, got: {sent}"
     )
+
+
+@pytest.mark.asyncio
+async def test_rotating_turn_hold_charges_no_credit(monkeypatch, tmp_path):
+    """A watermark-fenced but rotating hygiene attempt keeps admission as before, yet earns no
+    credit: its commit reads the tail ceiling before the parent flush, so a later turn released
+    early could append rows the child never receives. The next fresh turn waits its full budget."""
+    agent_cls = _hygiene_agent(fenced=True, commits=False, holder="rotating-holder", in_place=False)
+    ev = agent_cls.events
+    _adapter, runner, _handle = _setup(monkeypatch, tmp_path, agent_cls)
+
+    assert await asyncio.wait_for(runner._handle_message(_make_event()), timeout=15) == "ok"
+    assert ev.started.is_set() and not ev.done.is_set()  # still running when the turn was released
+    assert _SESSION_KEY not in getattr(runner, "_compression_hold_spent", {})
+    ev.release.set()
+    await _thread_event(ev.done)
+    await _drain_deferred(runner)
 
 
 @pytest.mark.asyncio

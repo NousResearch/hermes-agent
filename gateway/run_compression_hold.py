@@ -10,7 +10,11 @@ is the history the turn loads. Past the budget the turn proceeds as documented: 
 watermark-fenced commit keeps the turn's rows as concurrent tail. Until settings arrive, a
 held or unanswered lock waits for a clear reading or displacement, not a guessed deadline.
 
-The budget is charged per compression attempt (its unique lock holder), not per turn, and only for
+For an in-place attempt that attested its captured watermark in this process
+(``agent.compression_lock_attestation``), the budget is charged per attempt, not per turn. Every
+other holder (rotating, watermark-less, another process's, unidentified) keeps the full per-turn
+wait, because a turn released early can append rows that holder's commit would lose. Credit is
+charged per compression attempt (its unique lock holder) and only for
 time the lock was actually observed held by that holder: the gap between two consecutive reads in one
 hold that both returned it (read durations themselves are not counted, so a stalled first read can
 never charge its own latency, or a predecessor's hold, to the holder it finally returns). Turns
@@ -31,6 +35,7 @@ import time
 from contextvars import ContextVar
 from typing import Any, NamedTuple
 
+from agent.compression_lock_attestation import is_in_place_fenced
 from gateway.platforms.helpers import bounded_put, hash_for_log
 from gateway.turn_setup_io import DECISION_PROBE, read_hold_budget
 
@@ -102,7 +107,7 @@ def _confirm_pending(runner: Any, session_key: str, holder: str, read_started: f
 
 def note_turn_hold_observed(runner: Any, session_key: str, holder: Any, start: Any, end: float) -> None:
     """Charge ``holder`` for [start, end], a span a turn waited while it held the lock."""
-    if not session_key or not isinstance(holder, str) or not holder:
+    if not session_key or not is_in_place_fenced(holder):
         return
     if not isinstance(start, (int, float)) or isinstance(start, bool) or start >= end:
         return
@@ -153,8 +158,10 @@ async def hold_for_inflight_compression(runner: Any, session_key: str, run_gener
 
     def charged() -> float:
         # Early release needs the current holder positively identified: while broken, the lock may
-        # have passed to another attempt, so proven spans stay recorded but authorize nothing.
-        return observed().seconds if run[0] is not None and not broken else 0.0
+        # have passed to another attempt, so proven spans stay recorded but authorize nothing. Only
+        # an attested in-place, watermark-fenced attempt keeps a turn released early: any other
+        # holder may drop rows appended before it commits, so its turns each wait the full budget.
+        return observed().seconds if not broken and is_in_place_fenced(run[0]) else 0.0
 
     def observed() -> _Observed:
         entry = _entry(runner, session_key, run[0])
@@ -243,7 +250,7 @@ async def hold_for_inflight_compression(runner: Any, session_key: str, run_gener
     finished = time.monotonic()
     # A stop can also arrive while cancelled reads unwind.
     current = runner._is_session_run_current(session_key, run_generation)
-    if commit and current and run[0] is not None:
+    if commit and current and is_in_place_fenced(run[0]):
         # Counted: the proven span. Pending: the waited tail after the last read, proven only if a
         # later read sees this holder again. A displaced or cancelled hold commits nothing.
         # After an unknown last read the tail is unobserved, so nothing is pending.

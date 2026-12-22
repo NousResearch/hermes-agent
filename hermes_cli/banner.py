@@ -102,6 +102,8 @@ _available_skills_cache: Optional[tuple] = None
 _git_banner_state_cache: Optional[tuple] = None
 _latest_release_cache: Optional[tuple] = None
 
+_MEMO_LOCKS = {name: threading.Lock() for name in (
+    "_available_skills_cache", "_git_banner_state_cache", "_latest_release_cache")}
 _UNCACHED = object()  # compute() result that must not be memoized
 
 
@@ -113,13 +115,14 @@ def _memo(cache_name: str, compute):
     from hermes_constants import get_hermes_home_override
     if get_hermes_home_override() is not None:
         return compute()
-    cached = globals()[cache_name]
-    if cached is not None:
-        return cached[0]
-    value = compute()
-    if value is not _UNCACHED:
-        globals()[cache_name] = (value,)
-    return value
+    with _MEMO_LOCKS[cache_name]:  # a reader arriving while the prefetch computes waits for that answer
+        cached = globals()[cache_name]
+        if cached is not None:
+            return cached[0]
+        value = compute()
+        if value is not _UNCACHED:
+            globals()[cache_name] = (value,)
+        return value
 
 
 def get_available_skills() -> dict[str, list[str]]:
@@ -297,11 +300,12 @@ _banner_data_prefetch_started = False
 
 
 def prefetch_banner_data():
-    """Warm the banner's subprocess/I/O-heavy inputs in a daemon thread.
+    """Warm the banner title's git inputs, each on its own daemon thread.
 
-    Git state (~130ms) and the skills index (~110ms) are cached per-process by their own modules,
-    so warming them while the main thread pays the CPU-bound imports overlaps GIL-releasing I/O
-    with import work. Idempotent; failures don't matter because the banner recomputes anything missing.
+    On a source checkout the version (~0.5s), the latest tag (~0.25s) and the git state (~0.1s) are all
+    git subprocesses: run side by side they overlap the main thread's imports, and a banner drawn first
+    waits for the one still running instead of repeating it. Skills are not warmed: a chat's banner lists
+    the gateway session's. Idempotent; failures don't matter because the banner recomputes anything missing.
     """
     global _banner_data_prefetch_started
     if _banner_data_prefetch_started:
@@ -314,8 +318,10 @@ def prefetch_banner_data():
         _banner_data_prefetch_started = True
         return
     _banner_data_prefetch_started = True
-    _daemon("banner-data-prefetch", lambda: [_quiet(warm) for warm in (
-        get_git_banner_state, get_latest_release_tag, get_available_skills)])
+    from hermes_cli.version_info import prefetch_version_info
+    prefetch_version_info()
+    _daemon("banner-git-state", get_git_banner_state)
+    _daemon("banner-latest-release", get_latest_release_tag)
 
 
 def get_update_result(timeout: float = 0.5) -> Optional[int]:

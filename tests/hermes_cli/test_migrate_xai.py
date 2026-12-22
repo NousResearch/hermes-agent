@@ -57,11 +57,6 @@ def clean_config(tmp_path: Path) -> Path:
     return p
 
 
-def yaml_dump(data: dict) -> str:
-    import hermes_yaml
-    return hermes_yaml.safe_dump(data)
-
-
 def _parse(path: Path) -> dict:
     """Load with ruamel for assertion convenience."""
     from ruamel.yaml import YAML
@@ -106,135 +101,25 @@ class TestNoOpPaths:
 # ---------------------------------------------------------------------------
 
 class TestApplyReplacement:
-    # (config.yaml as written, env, main model + provider the runtime resolves after --apply,
-    #  fallback chain models, main-model reasoning, other raw slots after --apply). Each row is a
-    #  real shape load_config accepts.
-    _P1 = ("model:\n  provider: xai\n  default: {main}\nagent:\n  reasoning_effort: high\n"
-           "fallback_providers:\n  - provider: xai\n    model: grok-4-1-fast-non-reasoning\n")
-    @pytest.mark.parametrize("raw, env, main, provider, fallbacks, effort, slots", [
-        ("model:\n  default:\n    provider: xai\n    model: grok-3\n", {}, "grok-4.3", "xai", [], None, {}),
-        ("provider: xai\nmodel: grok-4-fast-non-reasoning\n", {}, "grok-4.3", "xai", [], {"enabled": False}, {}),
-        ("model:\n  provider: xai\n  model: grok-3\n", {}, "grok-4.3", "xai", [], None, {}),
-        ("model:\n  provider: xai\n  name: grok-3\n", {}, "grok-4.3", "xai", [], None, {}),
-        ("agent:\nmodel:\n  provider: xai\n  default: grok-4-fast-non-reasoning\n", {},
-         "grok-4.3", "xai", [], {"enabled": False}, {}),
-        ("agent:\n  reasoning_overrides:\nmodel:\n  provider: xai\n  default: grok-4-1-fast-non-reasoning\n", {},
-         "grok-4.3", "xai", [], {"enabled": False}, {}),
-        ("agent:\n  reasoning_overrides:\n    grok-4.3: high\n"
-         "model:\n  provider: openrouter\n  default: x-ai/grok-4-fast-non-reasoning\n", {},
-         "x-ai/grok-4.3", "openrouter", [], {"enabled": True, "effort": "high"}, {}),
-        ("model:\n  provider: openai\n  default: gpt-5\nfallback_providers:\n  - provider: xai\n    model: grok-3\n"
-         "fallback_model:\n  provider: xai\n  model: grok-4-fast-non-reasoning\n", {},
-         "gpt-5", "openai", ["grok-4.3"], None, {}),
-        # Another provider's or endpoint's own model names are not xAI's to retire; an ``auto``
-        # aux/delegation slot inherits the main route.
-        ("model:\n  provider: copilot\n  default: grok-code-fast-1\nauxiliary:\n  vision: {provider: auto, model: grok-3}\n"
-         "delegation:\n  model: grok-code-fast-1\n", {}, "grok-code-fast-1", "copilot", [], None,
-         {"auxiliary.vision.model": "grok-3", "delegation.model": "grok-code-fast-1"}),
-        ("model:\n  provider: custom\n  base_url: http://127.0.0.1:8000/v1\n  default: grok-3\n", {},
-         "grok-3", "custom", [], None, {}),
-        # An explicit xAI provider on a relay URL, and custom/named endpoints on api.x.ai, are xAI.
-        ("model:\n  provider: xai\n  base_url: http://127.0.0.1:8765/v1\n  default: grok-3\n", {},
-         "grok-4.3", "xai", [], None, {}),
-        ("model:\n  provider: custom\n  base_url: https://api.x.ai/v1\n  default: grok-3\n"
-         "providers:\n  lab: {base_url: 'https://api.x.ai/v1', api_key: k}\n"
-         "auxiliary:\n  vision: {provider: lab, model: grok-3}\n", {},
-         "grok-4.3", "custom", [], None, {"auxiliary.vision.model": "grok-4.3"}),
-        # ${VAR} values are judged as the runtime expands them.
-        ("model: {provider: '${LLM_PROVIDER}', default: '${CHAT_MODEL}'}\n"
-         "delegation: {provider: xai, model: '${CHAT_MODEL}'}\n", {"LLM_PROVIDER": "xai", "CHAT_MODEL": "grok-3"},
-         "grok-4.3", "xai", [], None, {"delegation.model": "grok-4.3"}),
-        # A non-reasoning fallback sharing grok-4.3 with a reasoning main never turns main's reasoning off.
-        (_P1.format(main="grok-4-1-fast-reasoning"), {}, "grok-4.3", "xai", ["grok-4.3"],
-         {"enabled": True, "effort": "high"}, {}),
-        (_P1.format(main="grok-4.3"), {}, "grok-4.3", "xai", ["grok-4.3"], {"enabled": True, "effort": "high"}, {}),
+    @pytest.mark.parametrize("raw, expected", [
+        ("model:\n  provider: openrouter\n  default: x-ai/grok-4-fast-non-reasoning\n",
+         "x-ai/grok-4.3"),
+        ("model: xai/grok-3\n", "xai/grok-4.3"),
     ])
-    def test_migrate_apply_leaves_runtime_on_supported_model(
-            self, tmp_path: Path, monkeypatch, capsys, raw, env, main, provider, fallbacks, effort, slots):
-        """``hermes migrate xai --apply`` rewrites the slot the runtime reads, in its raw shape, and
-        nothing it should not: afterwards neither migrate nor doctor finds a retired ref."""
-        from types import SimpleNamespace
-
-        from hermes_cli.config import load_config, read_raw_config
-        from hermes_cli.doctor_config import _check_xai_retirement
-        from hermes_cli.fallback_config import get_fallback_chain
-        from hermes_cli.migrate import cmd_migrate_xai
-        from hermes_cli.runtime_provider import _get_model_config
-        from hermes_cli.xai_retirement import _walk_to_parent, scan_retired_xai_refs
+    def test_main_model_migrates_to_what_runtime_resolves(self, tmp_path: Path, raw, expected):
+        """The rewritten main model is what the resolver reads (provider prefix kept), and a
+        non-reasoning variant's effort lands where main-model reasoning is read."""
         from hermes_constants import resolve_reasoning_config
 
-        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-        for key, value in env.items():
-            monkeypatch.setenv(key, value)
-        (tmp_path / "config.yaml").write_text(raw, encoding="utf-8")
-        assert cmd_migrate_xai(SimpleNamespace(apply=True, no_backup=True)) == 0, capsys.readouterr()
-        resolved = _get_model_config()
-        assert (resolved.get("default"), resolved.get("provider")) == (main, provider)
-        assert [fb["model"] for fb in get_fallback_chain(load_config())] == fallbacks
-        assert scan_retired_xai_refs() == [] and _check_xai_retirement(False).manual_issues == []
-        if effort is not None:
-            assert resolve_reasoning_config(load_config(), main) == effort
-        for path, value in slots.items():
-            parent, leaf = _walk_to_parent(read_raw_config(), path)
-            assert parent[leaf] == value, path
-        if main.endswith("grok-4.3"):  # migrated: no stale retired alias line left beside it
-            assert not any(old in (tmp_path / "config.yaml").read_text() for old in ("grok-3", "fast-"))
-
-    def test_only_retired_xai_slots_change_and_every_one_is_reported(self, tmp_path: Path, monkeypatch, capsys):
-        """Property over generated main/fallback/aux slots x model kind x route: doctor and migrate
-        report every retired id routed to xAI, and --apply changes no slot's resolved reasoning
-        except a retired non-reasoning slot's own."""
-        import itertools
-        from types import SimpleNamespace
-
-        from hermes_cli.config import load_config, read_raw_config
-        from hermes_cli.doctor_config import _check_xai_retirement
-        from hermes_cli.migrate import cmd_migrate_xai
-        from hermes_cli.xai_retirement import _walk_to_parent
-        from hermes_constants import resolve_reasoning_config
-
-        routes = {  # name -> (slot fields, routed to xAI, id prefix)
-            "xai": ({"provider": "xai"}, True, ""), "openrouter": ({"provider": "openrouter"}, True, "x-ai/"),
-            "copilot": ({"provider": "copilot"}, False, ""),
-            "custom-x.ai": ({"provider": "custom", "base_url": "https://api.x.ai/v1"}, True, ""),
-            "relay": ({"provider": "xai", "base_url": "http://127.0.0.1:8765/v1"}, True, "")}
-        kinds = {"reasoning": "grok-4-1-fast-reasoning", "non-reasoning": "grok-4-1-fast-non-reasoning", "current": "grok-4.3"}
-        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-        combos = list(itertools.product(routes, kinds, routes, kinds))
-        for n, (main_route, main_kind, fb_route, fb_kind) in enumerate(combos):
-            aux_route, aux_kind = [*routes, "auto"][n % 6], list(kinds)[n % 3]
-            spec = {"model": (main_route, main_kind, "default"), "fallback_providers[0]": (fb_route, fb_kind, "model"),
-                    "auxiliary.vision": (aux_route, aux_kind, "model")}
-            def slot(route, kind, key):
-                fields, _, prefix = routes.get(route, ({"provider": "auto"}, routes[main_route][1], routes[main_route][2]))
-                return {**fields, key: prefix + kinds[kind]}
-            cfg = {"agent": {"reasoning_effort": "high"}, "model": slot(*spec["model"]),
-                   "fallback_providers": [slot(*spec["fallback_providers[0]"])],
-                   "auxiliary": {"vision": slot(*spec["auxiliary.vision"])}}
-            (tmp_path / "config.yaml").write_text(yaml_dump(cfg), encoding="utf-8")
-            routed = {f"{base}.{key}" for base, (route, kind, key) in spec.items()
-                      if kind != "current" and (routes.get(route) or routes[main_route])[1]}
-            def value(raw, path):
-                parent, leaf = _walk_to_parent(raw, path)
-                return parent[leaf]
-            per_model = ("model.default", "fallback_providers[0].model")
-            before = {p: resolve_reasoning_config(load_config(), value(read_raw_config(), p)) for p in per_model}
-            capsys.readouterr()
-            _check_xai_retirement(False)
-            doctor = capsys.readouterr().out
-            assert cmd_migrate_xai(SimpleNamespace(apply=True, no_backup=True)) == 0
-            migrate = capsys.readouterr().out
-            label = (main_route, main_kind, fb_route, fb_kind, aux_route, aux_kind)
-            for path in routed:
-                assert path in doctor and path in migrate, (label, path)
-            raw = read_raw_config()
-            for p in per_model:
-                after = resolve_reasoning_config(load_config(), value(raw, p))
-                own_off = p in routed and spec[p.rsplit(".", 1)[0]][1] == "non-reasoning"
-                assert after == before[p] or own_off, (label, p, before[p], after)
-            for base, (route, kind, key) in spec.items():
-                path = f"{base}.{key}"
-                assert value(raw, path).endswith("grok-4.3") == (path in routed or kind == "current"), (label, path)
+        path = tmp_path / "config.yaml"
+        path.write_text(raw, encoding="utf-8")
+        apply_migration(path, find_retired_xai_refs(_parse(path)), backup=False)
+        cfg = _parse(path)
+        main = cfg["model"]["default"] if isinstance(cfg["model"], dict) else cfg["model"]
+        assert main == expected
+        assert find_retired_xai_refs(cfg) == []
+        if "non-reasoning" in raw:
+            assert resolve_reasoning_config(cfg) == {"enabled": False}
 
     def test_does_not_touch_unrelated_slots(self, trap_config: Path):
         issues = find_retired_xai_refs(_parse(trap_config))

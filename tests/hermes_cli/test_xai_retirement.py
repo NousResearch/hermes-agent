@@ -1,6 +1,8 @@
 """Unit tests for hermes_cli.xai_retirement (May 15, 2026 model retirement)."""
 from __future__ import annotations
 
+import pytest
+
 import hermes_yaml as yaml
 
 from hermes_cli.xai_retirement import (
@@ -64,6 +66,18 @@ class TestFindRetiredEdgeCases:
             "delegation": {"model": "openai/o3"},
         }
         assert find_retired_xai_refs(cfg) == []
+
+class TestFindRetiredPerSlot:
+    @pytest.mark.parametrize("main_model, path", [
+        ({"provider": "xai", "default": "grok-3"}, "model.default"),
+        ({"provider": "xai", "model": "grok-3"}, "model.model"),  # alias read when default unset
+        ({"default": "grok-3", "model": "grok-4.3"}, "model.default"),
+        ({"default": "grok-4.3", "model": "grok-3"}, None),  # inactive alias: runtime never reads it
+        ("xai/grok-3", "model"),  # bare root string
+    ])
+    def test_main_model_scanned_at_the_slot_runtime_reads(self, main_model, path):
+        """The main model lives where runtime_provider._get_model_config reads it."""
+        assert _paths(find_retired_xai_refs({"model": main_model})) == ([path] if path else [])
 
 # ---------------------------------------------------------------------------
 # Migration semantics

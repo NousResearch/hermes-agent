@@ -812,8 +812,9 @@ def _check_config_drift(should_fix: bool, f: Finding) -> None:
 
 @doctor_check("xAI retirement check skipped", "({e})")
 def _check_xai_retirement(should_fix: bool, f: Finding) -> None:
-    from hermes_cli.xai_retirement import MIGRATION_GUIDE_URL, format_issue, scan_retired_xai_refs
-    retired_refs = scan_retired_xai_refs()
+    from hermes_cli.config import load_config
+    from hermes_cli.xai_retirement import MIGRATION_GUIDE_URL, find_retired_xai_refs, format_issue
+    retired_refs = find_retired_xai_refs(load_config())
     if not retired_refs:
         check_ok("No retired xAI models in config")
         return

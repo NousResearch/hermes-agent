@@ -296,7 +296,7 @@ _MAX_DESCRIBE_NAMES_PER_CALL = 10
 @dataclass(frozen=True)
 class ToolSearchConfig:
     """Resolved, validated tool-search configuration for a single assembly."""
-    enabled: str  # "auto" | "on" | "off" — "auto" is an alias of "on" today
+    enabled: str  # "auto" | "on" | "off" — auto honours keep_visible; explicit on stays legacy all-defer
     # Listing budget as % of context; does NOT gate activation, only bounds how much
     # the embedded manifest may consume before it degrades (full -> names -> bare).
     threshold_pct: float  # 0..100
@@ -306,10 +306,17 @@ class ToolSearchConfig:
     listing_max_tokens: int = 4000  # budget = min(this, threshold_pct% of context)
     # None = curated default; an explicit list replaces it wholesale ([] = defer no core tools).
     defer_tools: Optional[frozenset] = None
+    # Tool names kept directly visible in auto mode instead of being deferred.
+    keep_visible: frozenset = frozenset()
 
     @property
     def effective_defer_tools(self) -> frozenset:
         return _DEFAULT_DEFERRED_TOOLS if self.defer_tools is None else self.defer_tools
+
+    @property
+    def effective_keep_visible(self) -> frozenset:
+        # Legacy explicit ``on`` pins the old defer-everything behavior; only ``auto`` honours this opt-in.
+        return self.keep_visible if self.enabled == "auto" else frozenset()
 
     @classmethod
     def from_raw(cls, raw: Any) -> ToolSearchConfig:
@@ -327,6 +334,20 @@ class ToolSearchConfig:
                 "(e.g. [todo_list, computer_use]; [] keeps every tool eager) - "
                 "using the curated default set.", defer_raw)
             defer_raw = None
+        keep_raw = raw.get("keep_visible")
+        if keep_raw is not None and not isinstance(keep_raw, (list, tuple, set)):
+            logger.warning(
+                "tools.tool_search.keep_visible is %r, expected a YAML list of tool names "
+                "(e.g. [mcp_server_tool]; [] keeps the old behavior) - ignoring it.", keep_raw)
+            keep_raw = None
+        keep_names = set()
+        if isinstance(keep_raw, (list, tuple, set)):
+            for item in keep_raw:
+                if isinstance(item, str) and item.strip():
+                    keep_names.add(item.strip())
+                elif not isinstance(item, str):
+                    logger.warning(
+                        "tools.tool_search.keep_visible contains non-string entry %r - ignoring it.", item)
         return cls(
             enabled=_tri_state(raw.get("enabled", "auto")),
             threshold_pct=max(0.0, min(100.0, _safe_float(raw.get("threshold_pct"), 5.0))),
@@ -336,7 +357,8 @@ class ToolSearchConfig:
             listing=_tri_state(raw.get("listing", "auto")),
             listing_max_tokens=_clamped_int(raw.get("listing_max_tokens"), 4000, 200, 60000),
             defer_tools=(frozenset(str(n).strip() for n in defer_raw if str(n).strip())
-                         if isinstance(defer_raw, (list, tuple, set)) else None))
+                         if isinstance(defer_raw, (list, tuple, set)) else None),
+            keep_visible=frozenset(keep_names))
 
 
 _TRI_STATE_ALIASES = {"true": "on", "1": "on", "yes": "on", "false": "off", "0": "off", "no": "off"}
@@ -394,11 +416,14 @@ _DIRECT_SURFACE_TOOLSETS = CLIENT_SURFACE_TOOLSETS | TOOLSET_SESSION_PLATFORMS.k
 _DEFAULT_DEFERRED_TOOLS: frozenset[str] = frozenset(DEFAULT_CONFIG["tools"]["tool_search"]["defer"])
 
 
-def is_deferrable_tool_name(name: str, defer_tools: Optional[frozenset] = None) -> bool:
+def is_deferrable_tool_name(name: str, defer_tools: Optional[frozenset] = None,
+                            keep_visible: Optional[frozenset] = None) -> bool:
     """True if a tool is *eligible* for deferral: named in ``defer_tools`` (curated set or
     user override), OR an MCP tool, OR neither core nor a session-gated GUI surface (i.e. a
-    plugin tool). Bridge names never defer."""
+    plugin tool). Bridge names never defer; a pinned ``keep_visible`` name stays direct."""
     if name in BRIDGE_TOOL_NAMES:
+        return False
+    if keep_visible and name in keep_visible:
         return False
     if defer_tools is not None and name in defer_tools:
         return True
@@ -422,6 +447,7 @@ def session_tool_names(tool_defs: Iterable[dict[str, Any]]) -> frozenset[str]:
 
 
 def classify_tools(tool_defs: list[dict[str, Any]], defer_tools: Optional[frozenset] = None,
+                   keep_visible: Optional[frozenset] = None,
                    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Split a tool-defs list into (visible, deferrable); bridge tools are dropped (re-added
     after classification)."""
@@ -429,13 +455,16 @@ def classify_tools(tool_defs: list[dict[str, Any]], defer_tools: Optional[frozen
     deferrable: list[dict[str, Any]] = []
     for td, name in zip(tool_defs, _tool_def_names(tool_defs)):
         if name not in BRIDGE_TOOL_NAMES:
-            (deferrable if is_deferrable_tool_name(name, defer_tools) else visible).append(td)
+            (deferrable if is_deferrable_tool_name(name, defer_tools, keep_visible) else visible).append(td)
     return visible, deferrable
 
 
-def _deferrable_in(tool_defs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _deferrable_in(tool_defs: list[dict[str, Any]],
+                   config: Optional[ToolSearchConfig] = None) -> list[dict[str, Any]]:
     """Deferrable subset of pre-assembly ``tool_defs`` under the read-only user config."""
-    return classify_tools(tool_defs, load_config_readonly().effective_defer_tools)[1]
+    cfg = config or load_config_readonly()
+    return classify_tools(tool_defs, cfg.effective_defer_tools,
+                          getattr(cfg, "effective_keep_visible", frozenset()))[1]
 
 
 def estimate_tokens_from_schemas(tool_defs: Iterable[dict[str, Any]]) -> int:
@@ -450,9 +479,9 @@ def estimate_tokens_from_schemas(tool_defs: Iterable[dict[str, Any]]) -> int:
 
 def should_activate(config: ToolSearchConfig, deferrable_tokens: int,
                     context_length: Optional[int], *, connections_granted: bool = False) -> bool:
-    """``"off"`` never activates; ``"on"``/``"auto"`` activate whenever any deferrable tool
-    exists ("auto" is reserved for a future budget-gated mode — do not distinguish them
-    without that design). ``context_length`` is kept for caller compatibility."""
+    """``off`` never activates; ``"on"``/``"auto"`` activate whenever any deferrable tool
+    exists (the modes differ only in whether ``auto`` honours keep_visible). ``context_length``
+    is kept for caller compatibility."""
     if config.enabled == "off":
         return False
     if deferrable_tokens > 0:
@@ -595,7 +624,8 @@ def assemble_tool_defs(tool_defs: list[dict[str, Any]], *, context_length: Optio
     config = config or load_config()
     incoming = [td for td, name in zip(tool_defs, _tool_def_names(tool_defs))
                 if name not in BRIDGE_TOOL_NAMES]
-    visible, deferrable = classify_tools(incoming, config.effective_defer_tools)
+    visible, deferrable = classify_tools(incoming, config.effective_defer_tools,
+                                         config.effective_keep_visible)
     connections_granted = connections_in_scope(incoming)
     if not deferrable:
         if should_activate(config, 0, context_length, connections_granted=connections_granted):
@@ -745,15 +775,16 @@ def dispatch_tool_search(args: dict[str, Any], *, current_tool_defs: list[dict[s
     queries, err = _string_list_arg(args, "queries", dedupe=False, max_items=_MAX_QUERIES_PER_CALL,
                                     retry_hint="Retry with fewer, more targeted queries.")
     if err or queries is None:
-        _record_search_metric(current_tool_defs, hits=0, outcome="error")
+        _record_search_metric(current_tool_defs, hits=0, outcome="error", config=config)
         return err or tool_error("queries must be a non-empty list of strings")
     raw_limit = args.get("limit")
     limit = (config.search_default_limit if raw_limit is None
              else _clamped_int(raw_limit, config.search_default_limit, 1, config.max_search_limit))
-    visible, deferred = classify_tools(current_tool_defs, config.effective_defer_tools)
+    visible, deferred = classify_tools(current_tool_defs, config.effective_defer_tools,
+                                       config.effective_keep_visible)
     ledger = _turn_ledger(call.task_id, call.turn_id) if call and call.turn_id else None
     if ledger and ledger.refused():
-        _record_search_metric(current_tool_defs, hits=0, outcome="no_hits")
+        _record_search_metric(current_tool_defs, hits=0, outcome="no_hits", config=config)
         return json.dumps({"queries": queries, "total_available": len(deferred), "tools": {}, "results": [
             {"query": q, "outcome": "none", "matches": [], "refused": True,
              "notice": "Search stopped for this turn. Use another approach."} for q in queries]})
@@ -782,16 +813,18 @@ def dispatch_tool_search(args: dict[str, Any], *, current_tool_defs: list[dict[s
     if hosted_failure:
         payload["connectors"] = connectors_unavailable(hosted_failure, verb="searched")
     _record_search_metric(current_tool_defs, catalog=catalog, hits=len(tools_map),
-                          outcome="connector_unavailable" if hosted_failure else "hits" if tools_map else "no_hits")
+                          outcome="connector_unavailable" if hosted_failure else "hits" if tools_map else "no_hits",
+                          config=config)
     return json.dumps(payload, ensure_ascii=False)
 
 
 def _record_search_metric(current_tool_defs: list[dict[str, Any]], *, hits: int, outcome: str,
-                          catalog: Optional[list[CatalogEntry]] = None) -> None:
+                          catalog: Optional[list[CatalogEntry]] = None,
+                          config: Optional[ToolSearchConfig] = None) -> None:
     """One ``hermes.tool_search.count`` row: which corpora the search read, never the query."""
     from hermes_cli.observability.shared_metrics_events import record_tool_search
 
-    local = bool(catalog if catalog is not None else _deferrable_in(current_tool_defs))
+    local = bool(catalog if catalog is not None else _deferrable_in(current_tool_defs, config))
     hosted = connections_in_scope(current_tool_defs)
     scope = "both" if local and hosted else "connector" if hosted else "local"
     record_tool_search(scope=scope, hits=hits, outcome=outcome)
@@ -806,7 +839,7 @@ def dispatch_tool_describe(args: dict[str, Any], *, current_tool_defs: list[dict
         retry_hint="Retry with fewer names per call.")
     if err or names is None:
         return err or tool_error("names must be a non-empty list of strings")
-    deferrable = _deferrable_in(current_tool_defs)
+    deferrable = _deferrable_in(current_tool_defs, config)
     by_name = {name: _fn(td) for td, name in zip(deferrable, _tool_def_names(deferrable)) if name}
     remote_schemas, hosted_failure = remote_schemas_for(names, current_tool_defs, connector_describe, call=call)
 
@@ -830,7 +863,7 @@ def dispatch_tool_describe(args: dict[str, Any], *, current_tool_defs: list[dict
             # A core tool absent here, deferred or not: tool_search cannot surface it.
             errors[name] = unavailable
         elif _registry_entry(name) is not None and not is_deferrable_tool_name(
-            name, load_config_readonly().effective_defer_tools):
+            name, config.effective_defer_tools, config.effective_keep_visible):
             # Registered but bridge/core/GUI-surface: a real name, wrong door.
             errors[name] = not_deferrable_error(name, session_names)
         else:
@@ -850,9 +883,11 @@ def scoped_deferrable_names(tool_defs: list[dict[str, Any]]) -> frozenset[str]:
     """Deferrable names in the *pre-assembly* ``tool_defs`` of the session scope — the
     universe ``tool_call`` may reach. Gates bridge dispatch AND the executor unwrap so a
     restricted session cannot invoke an out-of-scope tool via the bridge."""
-    defer_tools = load_config_readonly().effective_defer_tools
+    cfg = load_config_readonly()
+    defer_tools = cfg.effective_defer_tools
+    keep_visible = getattr(cfg, "effective_keep_visible", frozenset())
     return frozenset(n for n in _tool_def_names(tool_defs)
-                     if n and is_deferrable_tool_name(n, defer_tools))
+                     if n and is_deferrable_tool_name(n, defer_tools, keep_visible))
 
 
 def out_of_scope_reason(name: str) -> Optional[str]:
@@ -915,7 +950,9 @@ def resolve_underlying_call(args: dict[str, Any], session_tool_names: Optional[I
     unavailable = session_unavailable_error(name, session_tool_names)
     if unavailable:
         return None, {}, unavailable
-    if not is_deferrable_tool_name(name, load_config_readonly().effective_defer_tools):
+    cfg = load_config_readonly()
+    if not is_deferrable_tool_name(name, cfg.effective_defer_tools,
+                                   getattr(cfg, "effective_keep_visible", frozenset())):
         return None, {}, not_deferrable_error(name, session_tool_names)
     return name, raw_args, None
 

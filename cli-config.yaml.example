@@ -1460,6 +1460,12 @@ gateway:
 # =============================================================================
 # Control which tools the agent has access to.
 # Use `hermes tools` to interactively enable/disable tools per platform.
+#
+# Tool Search (progressive disclosure of MCP/plugin and explicitly deferred tools):
+#   tools:
+#     tool_search:
+#       enabled: auto
+#       keep_visible: []   # auto-only: exact tool names kept directly visible instead of deferred
 
 # =============================================================================
 # Platform Toolsets (per-platform tool configuration)

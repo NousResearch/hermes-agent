@@ -1925,9 +1925,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
             # name+description manifest when it fits the budget (degrades to names-only); tier 2
             # (over budget even names-only, e.g. ~3,300-tool APIs) = bare bridge + a
             # one-line-per-server summary (name + tool count). "auto"|"on" = activate when at least
-            # one deferred tool exists ("auto" is an alias of "on" today, reserved for a future
-            # budget-gated mode; keep it the default so explicit "on"/"off" pins are unaffected).
-            # "off" = pass-through, no bridge.
+            # one deferred tool exists; "auto" (default) honours keep_visible, while explicit "on"
+            # pins the legacy defer-everything behavior; "off" = pass-through, no bridge.
             "enabled": "auto",
             # Listing budget as % of the model's context length; effective budget = min(this % of
             # context, listing_max_tokens). Range 0..100.
@@ -1944,9 +1943,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
             # Absolute cap on the embedded listing in tokens (chars/4), regardless of context size.
             # Range 200..60000.
             "listing_max_tokens": 4000,
-            # Tools replaced by the bridge by default. This list intentionally includes cold,
-            # event-triggered built-ins; an explicit list replaces it wholesale and [] keeps every
-            # tool eager. The runtime fallback in tools/deferral.py derives from this value.
+            # Exact names override defer in auto only; pins never enable unavailable tools.
+            "keep_visible": [],
+            # Cold built-ins. An explicit list replaces these defaults; [] clears this list,
+            # not automatic MCP/plugin deferral. tools/deferral.py derives its fallback here.
             "defer": [
                 "computer_use", "session_search", "image_generate",
                 "todo_list", "process_manage", "cronjob_manage", "browser_vault", "text_to_speech",

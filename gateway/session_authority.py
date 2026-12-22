@@ -1351,7 +1351,7 @@ class SessionAuthority:
         handle = self._handle(ref)
         if handle.execution_generation != generation:
             raise AuthorityRefusal('stale_generation')
-        live, agent = self.sessions[ref.session_id], None
+        live, agent, parent = self.sessions[ref.session_id], None, None
         if handle.execution_state == 'running' and live.handed_off_generation == generation:
             raise AuthorityRefusal('runtime_draining')
         if handle.execution_state == 'running':
@@ -1359,6 +1359,9 @@ class SessionAuthority:
             with live.event_stream.lock:
                 adopted_generation, agent = self.adopted.get(ref.session_id, (None, None))
                 returned = self._execution_returned(ref, generation)
+                # A returned turn's finished agent is not stopped, only the children it registered
+                # (background reviews, plugin forks), which can outlive its turn.
+                parent = agent if returned and adopted_generation == generation else None
                 if returned or adopted_generation != generation:
                     agent = None if returned else self.agent(ref)
                     if not returned and not self._runs_own_agent(ref):
@@ -1368,11 +1371,13 @@ class SessionAuthority:
                 if agent is not None:
                     self.delivered_stops[ref.session_id] = generation
         # Stop hard-cancels this turn (aborts compression too) before hold/await so hold errors never skip Stop.
-        from agent.interrupt_compat import request_hard_interrupt
+        from agent.interrupt_compat import request_children_hard_interrupt, request_hard_interrupt
         from gateway.run_plugin_injection import wake_background_wait
         wake_background_wait(self, ref, person_input=True)  # a Stop never sits out a plugin turn's grace
         if agent is not None:
             request_hard_interrupt(agent)
+        if parent is not None:
+            request_children_hard_interrupt(parent)
         if on_stopped is not None:
             on_stopped()  # after Stop is latched/delivered, strictly before wait_for_hold_stop awaits
         if handle.execution_state == 'running':
@@ -1409,12 +1414,14 @@ class SessionAuthority:
         return agent is not None and agent is not _AGENT_PENDING_SENTINEL
 
     def _execution_returned(self, ref, generation):
-        """This generation's execution returned and only its settlement is left (adopted or not): a Stop
-        or steer has no live turn to reach, and the route's agent may already be the NEXT turn's (own-agent
-        runs install it before their claim). Callers hold event_stream.lock."""
-        live = self.sessions[ref.session_id]
-        return (live.event_stream.execution.get('execution_generation') == generation
-                and self.executing.get(ref.session_id) != generation)
+        """This generation's claim has stored its result (``pending_results``, kept until settlement
+        commits), adopted or not: a Stop or steer has no live turn to reach, and the route's agent may
+        already be the NEXT turn's (own-agent runs install it before their claim). Only the code that
+        awaited the worker stores it, once the worker returned; a turn cancelled or failed mid-worker
+        stores none, so its live worker still takes the Stop. Callers hold event_stream.lock."""
+        execution = self.sessions[ref.session_id].event_stream.execution
+        return (execution.get('execution_generation') == generation
+                and execution.get('admission_id') in self.pending_results)
 
     def steer_agent(self, ref, generation, text, voice=None, *, client=None):
         """The agent a steer for this running generation reaches; the caller holds the session's

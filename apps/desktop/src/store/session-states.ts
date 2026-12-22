@@ -944,10 +944,8 @@ export function clearAllSessionStates() {
  *
  *  A respawned backend re-mints runtime ids (the same fact that drives
  *  resetTileRuntimeBindings), so a pre-reconnect `busy` can never receive its
- *  terminal `busy: false` publish — the runtime id it would arrive under is
- *  dead. Left alone, that state keeps its session in $workingSessionIds
- *  forever: the sidebar running arc and agents-panel "running" chrome lie for
- *  hours after the turn actually ended (#53902, #73082 — stale-flag half).
+ *  terminal `busy: false` publish. Left alone, that state keeps its session in
+ *  $workingSessionIds, shown as running, for hours (#53902, #73082 — stale-flag half).
  *
  *  `scope` picks which socket's sessions to reconcile, keyed by the event-
  *  source scope recorded at fan-in: a SECONDARY (registry or local secondary)
@@ -956,13 +954,10 @@ export function clearAllSessionStates() {
  *  runtimes (primary events record no scope). Neither can clear live
  *  work riding a different, still-healthy connection.
  *
- *  Direction of failure is deliberate: a turn that IS still live (transient
- *  socket blip, same backend) re-asserts busy on its next event or inflight
- *  snapshot within a beat, so at worst its arc blinks once. A dead turn's
- *  state, by contrast, would never clear on its own. `needsInput` is left
- *  untouched — a blocking prompt is the one claim the user must explicitly
- *  answer, and post-reconnect refresh re-asserts or retires it via its own
- *  path. Transition side-effects run through publishSessionState, so
+ *  A turn that IS still live (socket blip, same backend) re-asserts busy on its
+ *  next event, so at worst its arc blinks once; a dead turn's would never clear.
+ *  `needsInput` is left untouched — only the user can answer a blocking prompt,
+ *  and the post-reconnect refresh re-asserts or retires it. Transition side-effects run through publishSessionState, so
  *  watchdogs disarm and stall hints drop — but the unread dot is deferred:
  *  a PRIMARY downgrade is blind, so the completion is parked until the
  *  post-reconnect `session.active_list` snapshot confirms the turn is gone
@@ -977,7 +972,9 @@ export function clearAllSessionStates() {
  *  fallback for runtimes the cache never held (background-sync rows, no
  *  wiring mounted). A PRIMARY reconcile also clears the focused draft
  *  latches, which outlive the state they mirrored; a scoped one leaves them
- *  alone — a background socket says nothing about the primary composer. */
+ *  alone — a background socket says nothing about the primary composer.
+ *
+ *  Each chat's terminal backend (the focused one's too) is dropped until its resume or session.info names it. */
 export function reconcileBusyStatesOnReconnect(scope?: ReconcileBusyReconnectScope) {
   const states = $sessionStates.get()
   const focusedRuntimeId = $activeSessionId.get()
@@ -987,15 +984,18 @@ export function reconcileBusyStatesOnReconnect(scope?: ReconcileBusyReconnectSco
 
   try {
     for (const [runtimeId, state] of Object.entries(states)) {
-      if (!state || (!state.busy && !state.awaitingResponse)) {
+      const source = sessionEventScopeFor(runtimeId)
+      const focused = runtimeId === focusedRuntimeId
+
+      if (state?.terminalBackend && matchesReconnectScope(source, scope)) {
+        writeSessionState(runtimeId, current => ({ ...current, terminalBackend: undefined }))
+      }
+
+      if (!(state?.busy || state?.awaitingResponse) || !matchesReconnectScope(source, scope, focused)) {
         continue
       }
 
-      if (!matchesReconnectScope(sessionEventScopeFor(runtimeId), scope, runtimeId === focusedRuntimeId)) {
-        continue
-      }
-
-      if (runtimeId === focusedRuntimeId) {
+      if (focused) {
         retiredFocusedTurn = true
       }
 

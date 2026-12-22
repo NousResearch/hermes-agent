@@ -76,7 +76,7 @@ export function ReviewShipBar() {
     }
 
     void commitChanges(message, { push: action === 'commitPush' })
-      .then(() => setMessage(''))
+      .then(committed => committed && setMessage(''))
       .catch(err => notifyError(err, c.commit))
   }
 

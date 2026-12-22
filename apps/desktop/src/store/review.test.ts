@@ -519,7 +519,7 @@ describe('mutations', () => {
     const review = stubReview()
     $reviewOpen.set(true) // afterMutation's refreshReview only lists when the pane is open
     await stageReviewFile('a.ts')
-    expect(review.stage).toHaveBeenCalledWith('/repo', 'a.ts')
+    expect(review.stage).toHaveBeenCalledWith('/repo', 'a.ts', { programs: undefined })
     expect(review.list).toHaveBeenCalled()
   })
 })
@@ -537,7 +537,7 @@ describe('revert confirm dialog', () => {
     await confirmRevert()
 
     expect($reviewRevertTarget.get()).toBeUndefined()
-    expect(review.revert).toHaveBeenCalledWith('/repo', 'a.ts')
+    expect(review.revert).toHaveBeenCalledWith('/repo', 'a.ts', { programs: undefined })
   })
 
   it('confirmRevert is a no-op when nothing is pending', async () => {
@@ -558,7 +558,7 @@ describe('ship flow', () => {
 
     await commitChanges('  a message  ', { push: true })
 
-    expect(review.commit).toHaveBeenCalledWith('/repo', 'a message', true)
+    expect(review.commit).toHaveBeenCalledWith('/repo', 'a message', true, { programs: undefined })
     expect(seen).toContain(true)
     expect($reviewShipBusy.get()).toBe(false)
     unsub()
@@ -588,7 +588,7 @@ describe('ship flow', () => {
 
     await createOrOpenPr()
 
-    expect(review.createPr).toHaveBeenCalledWith('/repo')
+    expect(review.createPr).toHaveBeenCalledWith('/repo', { programs: undefined })
     expect(
       (window.hermesDesktop as unknown as { openExternal: ReturnType<typeof vi.fn> }).openExternal
     ).toHaveBeenCalledWith('https://example.com/pr/new')
@@ -760,6 +760,6 @@ describe('mutation gating', () => {
 
     await stageReviewFile('a.ts')
 
-    expect(review.stage).toHaveBeenCalledWith('/repo', 'a.ts')
+    expect(review.stage).toHaveBeenCalledWith('/repo', 'a.ts', { programs: undefined })
   })
 })

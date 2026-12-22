@@ -6,7 +6,8 @@ import type {
   HermesRepoPullRequests,
   HermesRepoStatus,
   HermesReviewList,
-  HermesReviewShipInfo
+  HermesReviewShipInfo,
+  HermesReviewWriteOptions
 } from '@/global'
 import { hermesApi } from '@/hermes'
 import { cleanPath, comparisonPath, isUnderPath } from '@/lib/path-compare'
@@ -34,10 +35,19 @@ const windowApi: GitApi = <T>(path: string, body?: Record<string, unknown>) => {
     throw new Error('Hermes Desktop bridge is unavailable')
   }
 
+  // The repository's own programs (tests, linters, uploads) may take longer than a plain git write.
+  const timeoutMs = body?.programs === 'run' ? 600_000 : undefined
+
   return hermesApi<T>(
-    body ? { body, method: 'POST', path, profile: desktopFsProfile() } : { path, profile: desktopFsProfile() }
+    body ? { body, method: 'POST', path, profile: desktopFsProfile(), timeoutMs } : { path, profile: desktopFsProfile() }
   )
 }
+
+const writeFields = (options?: HermesReviewWriteOptions) => ({
+  programs: options?.programs,
+  session_id: options?.sessionId,
+  session_profile: options?.sessionProfile
+})
 
 const ownerApi =
   (owner: GitOwnerRoute): GitApi =>
@@ -207,27 +217,31 @@ function remoteGitVia(api: GitApi): GitBridge {
           })
         ).diff,
 
-      stage: (repoPath, filePath) => gitPost('review/stage', { file: filePath || null, path: repoPath }),
+      stage: (repoPath, filePath, options) =>
+        gitPost('review/stage', { file: filePath || null, path: repoPath, ...writeFields(options) }),
 
-      unstage: (repoPath, filePath) => gitPost('review/unstage', { file: filePath || null, path: repoPath }),
+      unstage: (repoPath, filePath, options) =>
+        gitPost('review/unstage', { file: filePath || null, path: repoPath, ...writeFields(options) }),
 
-      revert: (repoPath, filePath) => gitPost('review/revert', { file: filePath || null, path: repoPath }),
+      revert: (repoPath, filePath, options) =>
+        gitPost('review/revert', { file: filePath || null, path: repoPath, ...writeFields(options) }),
 
       revParse: async (repoPath, ref) =>
         (await gitGet<{ sha: null | string }>('review/rev-parse', { path: repoPath, ref })).sha,
 
-      commit: (repoPath, message, push) => gitPost('review/commit', { message, path: repoPath, push }),
+      commit: (repoPath, message, push, options) =>
+        gitPost('review/commit', { message, path: repoPath, ...writeFields(options), push }),
 
       commitContext: repoPath => gitGet('review/commit-context', { path: repoPath }),
 
-      push: repoPath => gitPost('review/push', { path: repoPath }),
+      push: (repoPath, options) => gitPost('review/push', { path: repoPath, ...writeFields(options) }),
 
       shipInfo: repoPath => gitGet<HermesReviewShipInfo>('review/ship-info', { path: repoPath }),
 
       prList: (repoPath, branches, numbers) =>
         gitPost<HermesRepoPullRequests>('review/pr-list', { branches, numbers: numbers ?? [], path: repoPath }),
 
-      createPr: repoPath => gitPost('review/create-pr', { path: repoPath })
+      createPr: (repoPath, options) => gitPost('review/create-pr', { path: repoPath, ...writeFields(options) })
     },
 
     // Host owns `desktop.repo_scan_roots` and crawls its own disk via

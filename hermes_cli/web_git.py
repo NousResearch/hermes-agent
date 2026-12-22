@@ -14,20 +14,27 @@ import os
 import re
 import shutil
 import subprocess
-from collections.abc import Callable
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
+from functools import wraps
 from pathlib import Path
+from typing import NamedTuple
 
 from hermes_cli._subprocess_compat import (
     FILTER_DISCOVERY_FAILED,
+    NO_LAZY_FETCH_ENV,
     UPLOAD_PACK_ARGS,
     _git_argv0_unusable,
     harden_git_argv,
     noninteractive_git_env,
+    repo_write_programs,
     workspace_git,
 )
 
 _GIT_TIMEOUT = 30
 _GH_TIMEOUT = 30
+_REPO_PROGRAMS_TIMEOUT = 600  # the repository's own tests, linters or uploads
 # How much of a failed gh command's stderr rides into the surfaced error. A
 # toast can carry the informative tail; the full traceback helps nobody (#87731).
 _GH_ERR_TAIL_CHARS = 400
@@ -76,13 +83,30 @@ def _git(cwd: str, args: list[str], *, timeout: int = _GIT_TIMEOUT) -> tuple[int
     return _git_in(cwd, args, timeout, guarded[1], guarded[0])
 
 
-def _git_write(cwd: str, args: list[str], *, timeout: int = _GIT_TIMEOUT) -> tuple[int, str, str]:
+class _WriteOverrides(NamedTuple):
+    """How the review-pane write in progress changes noninteractive_git_env."""
+
+    config: Mapping[str, str | None] = {}
+    env: Mapping[str, str] = {}
+    timeout: int = _GIT_TIMEOUT
+
+
+_NO_OVERRIDES = _WriteOverrides()
+_WRITE_OVERRIDES: ContextVar[_WriteOverrides] = ContextVar("_WRITE_OVERRIDES", default=_NO_OVERRIDES)
+
+
+def _write_env(base: Mapping[str, str] | None = None) -> dict[str, str]:
+    overrides = _WRITE_OVERRIDES.get()
+    return {**noninteractive_git_env(base, overrides.config), **overrides.env}
+
+
+def _git_write(cwd: str, args: list[str]) -> tuple[int, str, str]:
     """``_git`` for a MUTATING call, and for the reads that decide one, under ``noninteractive_git_env``.
 
     Repository filters stay active: staging or checking out with an emptied clean/smudge filter
     would store or write unconverted content (encrypted files, large-file pointers).
     """
-    return _git_in(cwd, args, timeout, noninteractive_git_env())
+    return _git_in(cwd, args, _WRITE_OVERRIDES.get().timeout, _write_env())
 
 
 _GitRunner = Callable[..., tuple[int, str, str]]
@@ -374,16 +398,82 @@ def file_diff_vs_head(cwd: str, file_path: str) -> str:
     return _all_add_diff(cwd, file_path) if status.strip().startswith("??") else ""
 
 
+class RepoProgramsFound(RuntimeError):
+    """A write refused until the user answers for the programs it would run (or skip)."""
+
+    def __init__(self, hooks: list[str], settings: list[str]):
+        super().__init__(f"This repository runs its own programs for this action ({', '.join(hooks + settings)}). "
+                         "Hermes asks before running them on this machine, outside any sandbox, unless the chat's "
+                         "terminal backend is known to be local. Update Hermes Desktop to answer, or use git in a "
+                         "terminal.")
+        # A config name may hold bytes that are not UTF-8, which JSON cannot carry.
+        self.found = {key: [name.encode("utf-8", "replace").decode() for name in names]
+                      for key, names in (("hooks", hooks), ("settings", settings))}
+
+
+@contextmanager
+def review_programs(cwd: str, backend: str, programs: str | None, actions: Sequence[str]) -> Iterator[None]:
+    """Run a review-pane write (*actions*) with the repository's own programs as the user chose.
+
+    With a non-local terminal *backend* the agent's commands belong in that sandbox, but they can edit this
+    repository, whose programs git would start on this machine. Anything but ``local`` counts as such, an
+    unknown backend ("") included. Hooks stay off (noninteractive_git_env) and
+    only network addresses are reachable: a push to a repository on this disk runs that one's hooks. Programs
+    this would skip or cannot stop raise :class:`RepoProgramsFound` until *programs*, the user's answer for
+    this one request, is ``run`` or, for hook scripts alone, ``skip``. Filters cannot be emptied instead: that
+    would store unconverted content (see :func:`_git_write`).
+    """
+    overrides = _NO_OVERRIDES
+    if backend != "local" and programs == "run":
+        overrides = _WriteOverrides({"core.hooksPath": None}, timeout=_REPO_PROGRAMS_TIMEOUT)
+    elif backend != "local":
+        if _git_argv0_unusable(["git"], cwd=cwd):
+            raise RuntimeError("git is not available")
+        found = repo_write_programs(cwd, actions)
+        if found is None:
+            raise RuntimeError("This repository could not be checked for programs git would run, which is "
+                               "needed unless the chat's terminal backend is known to be local. Use git in a "
+                               "terminal instead.")
+        if found.settings or (found.hooks and programs != "skip"):
+            raise RepoProgramsFound(found.hooks, found.settings)
+        # A nested repository that only older commits record is not checked above: with recursion on, a push
+        # stops when a nested commit is not on its remote yet, instead of pushing it from there.
+        overrides = _WriteOverrides(
+            {"submodule.recurse": "false", "push.recurseSubmodules": "check"} if found.recurses else {},
+            {"GIT_ALLOW_PROTOCOL": "https:http:ssh:git", **(NO_LAZY_FETCH_ENV if found.recurses else {})})
+    token = _WRITE_OVERRIDES.set(overrides)
+    try:
+        yield
+    finally:
+        _WRITE_OVERRIDES.reset(token)
+
+
+def _review_write(actions: Callable[..., Sequence[str]]):
+    """Run a review-pane write under :func:`review_programs`; *actions* names what its arguments do. A caller
+    that names no ``backend`` is treated as sandboxed."""
+    def wrap(fn):
+        @wraps(fn)
+        def write(cwd: str, *args, backend: str = "", programs: str | None = None, **kwargs) -> dict:
+            with review_programs(cwd, backend, programs, actions(*args, **kwargs)):
+                return fn(cwd, *args, **kwargs)
+        return write
+    return wrap
+
+
+@_review_write(lambda file_path: ("stage",))
 def review_stage(cwd: str, file_path: str | None) -> dict:
     _git_ok(cwd, ["add", "--", file_path] if file_path else ["add", "-A"])
     return {"ok": True}
 
 
+# Unstaging one file leaves the references alone, like staging it.
+@_review_write(lambda file_path: ("stage",) if file_path else ("unstage",))
 def review_unstage(cwd: str, file_path: str | None) -> dict:
     _git_ok(cwd, ["reset", "-q", "HEAD", *(["--", file_path] if file_path else [])])
     return {"ok": True}
 
 
+@_review_write(lambda file_path: ("revert",))
 def review_revert(cwd: str, file_path: str | None) -> dict:
     """Discard changes back to the committed state (restore tracked, remove untracked)."""
     if _git_argv0_unusable(["git"], cwd=cwd):
@@ -417,7 +507,7 @@ def _review_commit_env(cwd: str) -> dict[str, str]:
     status, staging and the commit itself retain all noninteractive isolation.
     """
     base = dict(os.environ)
-    env = noninteractive_git_env(base)
+    env = _write_env(base)
     probe_env = dict(env)
     for key in ("GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM"):
         if key in base:
@@ -437,13 +527,14 @@ def _review_commit_env(cwd: str) -> dict[str, str]:
     return env
 
 
+@_review_write(lambda message, push: ("commit", "push") if push else ("commit",))
 def review_commit(cwd: str, message: str, push: bool) -> dict:
     """Commit the working tree; stage everything first when nothing is staged."""
     env = _review_commit_env(cwd)
     if not _has_staged(_status_z(cwd, run=_git_write)[1]):
         _git_ok(cwd, ["add", "-A"])
     proc = _run(
-        ["git", *harden_git_argv(["commit", "-m", message])], cwd, _GIT_TIMEOUT, env
+        ["git", *harden_git_argv(["commit", "-m", message])], cwd, _WRITE_OVERRIDES.get().timeout, env
     )
     if proc is None or proc.returncode != 0:
         raise RuntimeError(
@@ -463,6 +554,7 @@ def _review_push(cwd: str) -> None:
         _git_ok(cwd, ["push", "-u", "origin", branch])
 
 
+@_review_write(lambda: ("push",))
 def review_push(cwd: str) -> dict:
     if _git_argv0_unusable(["git"], cwd=cwd):
         raise RuntimeError("git is not available")
@@ -510,7 +602,7 @@ def _gh(cwd: str, args: list[str]) -> tuple[bool, str, str]:
     if not shutil.which("gh"):
         return False, "", ""
     # GH_PROMPT_DISABLED: gh's documented kill-switch for interactive prompts.
-    env = noninteractive_git_env()
+    env = _write_env()
     env["GH_PROMPT_DISABLED"] = "1"
     proc = _run(["gh", *args], cwd, _GH_TIMEOUT, env)
     if proc is None:
@@ -609,6 +701,7 @@ def review_pr_list(cwd: str, branches: list[str], numbers: list[int] | None = No
     return {"ghReady": True, "prs": prs}
 
 
+@_review_write(lambda: ("push",))
 def review_create_pr(cwd: str) -> dict:
     """Create a PR for the current branch (push first), letting gh fill title/body."""
     if _git_argv0_unusable(["git"], cwd=cwd):  # gh pr create --fill reads the branch and commits with git

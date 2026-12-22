@@ -4537,6 +4537,11 @@ export const deOverrides = {
         'Änderungen an dieser Datei verwerfen und sie in den committeten Zustand zurücksetzen? Das kann nicht rückgängig gemacht werden.',
       revertAllConfirm:
         'Alle Änderungen verwerfen und alle Dateien in den committeten Zustand zurücksetzen? Das kann nicht rückgängig gemacht werden.',
+      repoProgramsTitle: 'Programme dieses Repositorys ausführen?',
+      repoProgramsBody: (remote, canSkip) =>
+        `Git würde für diese Aktion normalerweise die unten genannten Programme ausführen. Sie stammen aus diesem Repository und laufen ${remote ? 'auf dem Computer des Gateways' : 'auf diesem Computer'}, außerhalb jeder Sandbox. Führe sie nur aus, wenn du diesem Repository und allen darin enthaltenen Repositorys vertraust. Deine Antwort gilt nur für diese Aktion.${canSkip ? '' : ' Programme aus Git-Einstellungen lassen sich nicht abschalten.'}`,
+      repoProgramsRun: 'Ausführen (ich vertraue diesem Repository)',
+      repoProgramsSkip: 'Ohne sie fortfahren',
       staged: 'Gestaged',
       noChanges: 'Keine Änderungen',
       notRepo: 'Kein git-Repository',

@@ -766,6 +766,8 @@ def _prepare_turn_input(sid: str, session: dict, st: _TurnRun, text: Any, images
     # member's hosted-room turn otherwise died with UnscopedSecretError, and ambient TERMINAL_* a
     # secondary context poisoned must never become the launch turn's authority.
     scopes.profile = _profile_runtime_scope_tokens(session.get("profile_home"))
+    from terminal_backends.terminal_scope import bound_terminal_backend  # health: allow PLC0415 -- bind_module rebinds this body onto server.py's globals, which do not carry it
+    session["turn_terminal_backend"] = bound_terminal_backend(_launch_home())  # ty: ignore[unresolved-reference]
     # The sudo password callback is thread-local: without re-wiring here, sudo prompts
     # fall through to /dev/tty and hang the headless gateway (re-run is a no-op).
     _wire_callbacks(sid)

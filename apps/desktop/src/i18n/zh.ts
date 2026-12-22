@@ -3974,6 +3974,11 @@ export const zhOverrides = {
       revertAll: '全部还原',
       revertConfirm: '放弃对此文件的更改并将其恢复到已提交状态？此操作无法撤销。',
       revertAllConfirm: '放弃所有更改并将文件恢复到已提交状态？此操作无法撤销。',
+      repoProgramsTitle: '运行此仓库的程序？',
+      repoProgramsBody: (remote, canSkip) =>
+        `对于此操作，Git 通常会运行以下程序。它们来自此仓库，并在任何沙盒之外、${remote ? '网关所在的计算机上' : '这台计算机上'}运行。仅当你信任此仓库及其中包含的仓库时才运行。你的回答仅适用于此操作。${canSkip ? '' : 'git 设置中指定的程序无法关闭。'}`,
+      repoProgramsRun: '运行（我信任此仓库）',
+      repoProgramsSkip: '不运行并继续',
       staged: '已暂存',
       noChanges: '没有更改',
       notRepo: '不是 Git 仓库',

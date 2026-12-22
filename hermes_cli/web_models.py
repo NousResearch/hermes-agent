@@ -223,11 +223,15 @@ class FsRename(BaseModel):
     path: str
     name: str
 
-class GitPathBody(BaseModel):
+class GitReviewWriteBody(BaseModel):
     path: str
+    # The chat whose repository this is, and the profile that owns it (default: the request's).
+    session_id: Optional[str] = None
+    session_profile: Optional[str] = None
+    # The user's answer, for this request only, about the repository's own programs (web_git.review_programs).
+    programs: Optional[Literal["run", "skip"]] = None
 
-class GitFileBody(BaseModel):
-    path: str
+class GitFileBody(GitReviewWriteBody):
     file: Optional[str] = None
 
 class GitPrListBody(BaseModel):
@@ -239,8 +243,7 @@ class GitPrListBody(BaseModel):
 class SessionPrScanBody(BaseModel):
     ids: list[str] = []
 
-class GitCommitBody(BaseModel):
-    path: str
+class GitCommitBody(GitReviewWriteBody):
     message: str
     push: bool = False
 

@@ -17,7 +17,9 @@ import {
   READ_ONLY_GIT_CONFIG,
   REPO_PROGRAM_GIT_CONFIG,
   REPO_PROGRAM_GIT_CONFIG_UNSAFE,
-  repoProgramEnv
+  repoProgramEnv,
+  type RepoWrite,
+  repoWritePrograms
 } from './git-repo-programs'
 import { resolveRequestedPathForIpc } from './hardening'
 import { execGit, noConsoleGitEnv, simpleGitBinary, windowsGitHost } from './no-console-git'
@@ -91,22 +93,36 @@ export function simpleGitHostEnv(base: NodeJS.ProcessEnv | undefined, gitBin: st
 // /opt/homebrew/bin or /usr/local/bin), so `gh` — and the `git` gh shells out
 // to — aren't found. Augment PATH with the resolved gh dir + the common
 // package-manager bins so gh runs the same way it does in a terminal.
-function ghEnv(ghBin) {
+function ghEnv(ghBin, pins?: WriteGit) {
   const extra = [ghBin ? path.dirname(ghBin) : '', '/opt/homebrew/bin', '/usr/local/bin', '/usr/bin'].filter(
     dir => dir && dir !== '.'
   )
 
-  return { ...process.env, PATH: [...extra, process.env.PATH].filter(Boolean).join(path.delimiter) }
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    ...pins?.env,
+    PATH: [...extra, process.env.PATH].filter(Boolean).join(path.delimiter)
+  }
+
+  // The git that gh starts takes the same config, from the environment.
+  for (const pin of pins?.config ?? []) {
+    const count = Number(env.GIT_CONFIG_COUNT) || 0
+    const [key, value] = pin.split(/=(.*)/s)
+
+    Object.assign(env, { [`GIT_CONFIG_KEY_${count}`]: key, [`GIT_CONFIG_VALUE_${count}`]: value, GIT_CONFIG_COUNT: String(count + 1) })
+  }
+
+  return env
 }
 
 // Run the `gh` CLI in a repo. Resolves { ok, stdout, stderr } so callers branch
 // on availability/auth without a throw. gh missing/unauthed → ok:false.
-function runGh(args, cwd, ghBin): Promise<{ ok: boolean; stdout: string; stderr: string }> {
+function runGh(args, cwd, ghBin, pins?: WriteGit): Promise<{ ok: boolean; stdout: string; stderr: string }> {
   return new Promise(resolve => {
     execFile(
       ghBin || 'gh',
       args,
-      { cwd, env: ghEnv(ghBin), windowsHide: true, timeout: 30_000, maxBuffer: 8 * 1024 * 1024 },
+      { cwd, env: ghEnv(ghBin, pins), windowsHide: true, timeout: 30_000, maxBuffer: 8 * 1024 * 1024 },
       (err, stdout, stderr) =>
         resolve({ ok: !err, stdout: String(stdout || ''), stderr: String(err?.stderr ?? stderr ?? '') })
     )
@@ -124,6 +140,57 @@ function requireGit(gitBin: string | null | undefined): string | undefined {
 // User-clicked git (stage, commit, push, revert) and inert ref lookups; the repository's hooks run.
 function gitFor(cwd, gitBin) {
   return simpleGitFor(cwd, gitBin, GIT_CONFIG)
+}
+
+/** What the renderer sends with a write: the terminal backend of the chat whose repository it is, when known,
+ *  and the user's answer when asked. */
+export interface ReviewWriteOptions {
+  backend?: string
+  programs?: 'run' | 'skip'
+}
+
+interface WriteGit {
+  config: string[]
+  env: NodeJS.ProcessEnv
+  git: ReturnType<typeof gitFor>
+}
+
+// Git for a clicked write. With a non-local terminal backend the agent's commands belong in that sandbox,
+// but they can edit this repository, whose programs git would start on this machine. Anything but `local`
+// counts as such, a missing backend included. So hooks are off for
+// this git and every git it starts, and only network addresses are reachable (a push to a repository on
+// this disk runs that one's hooks), unless the user answered 'run' for this write. Programs that this would
+// skip or cannot stop reject the write with what was found; the renderer asks (src/store/review-programs.ts).
+// Mirrors hermes_cli/web_git.py::review_programs.
+async function writeGitFor(cwd, gitBin, actions: RepoWrite[], { backend, programs }: ReviewWriteOptions = {}): Promise<WriteGit> {
+  const bin = requireGit(gitBin)
+
+  if (backend === 'local' || programs === 'run') {
+    return { config: [], env: {}, git: gitFor(cwd, bin) }
+  }
+
+  const base = simpleGitHostEnv(process.env, bin || 'git')
+  const found = await repoWritePrograms(cwd, bin || 'git', base, GIT_CONFIG, actions)
+
+  if (!found) {
+    throw new Error(
+      "This repository could not be checked for programs git would run, which is needed unless the chat's terminal backend is known to be local. Use git in a terminal instead."
+    )
+  }
+
+  const { hooks, recurses, settings } = found
+
+  if (settings.length > 0 || (hooks.length > 0 && programs !== 'skip')) {
+    throw new Error(`review_programs: ${JSON.stringify({ code: 'review_programs', hooks, settings })}`)
+  }
+
+  // A nested repository that only older commits record is not checked above: with recursion on, a push
+  // stops when a nested commit is not on its remote yet, instead of pushing it from there.
+  const recursion = recurses ? ['submodule.recurse=false', 'push.recurseSubmodules=check'] : []
+  const config = [...READ_ONLY_GIT_CONFIG, ...GIT_CONFIG, ...recursion]
+  const env = { GIT_ALLOW_PROTOCOL: 'https:http:ssh:git', ...(recurses ? { GIT_NO_LAZY_FETCH: '1' } : {}) }
+
+  return { config, env, git: simpleGitFor(cwd, gitBin, config, { env: { ...base, ...env }, pinned: Object.keys(env) }) }
 }
 
 // Git for an automatic read (status, diff, log of whatever project is open), with the repository's
@@ -163,6 +230,7 @@ function simpleGitFor(cwd, gitBin, config: string[], read?: { env: NodeJS.Proces
 
   const git = simpleGit({
     allowEnvironment: [...SIMPLE_GIT_ALLOWED_ENV, ...(read?.pinned ?? [])],
+    allowConfig: ['submodule.recurse', 'push.recurseSubmodules'],
     baseDir: cwd,
     binary,
     config,
@@ -561,27 +629,30 @@ async function fileDiffVsHead(repoPath, filePath, gitBin) {
   )
 }
 
-async function reviewStage(repoPath, filePath, gitBin) {
+async function reviewStage(repoPath, filePath, gitBin, options?: ReviewWriteOptions) {
   const cwd = resolveRequestedPathForIpc(repoPath, { purpose: 'Review stage' })
+  const { git } = await writeGitFor(cwd, gitBin, ['stage'], options)
 
-  await gitFor(cwd, requireGit(gitBin)).raw(filePath ? ['add', '--', filePath] : ['add', '-A'])
+  await git.raw(filePath ? ['add', '--', filePath] : ['add', '-A'])
 
   return { ok: true }
 }
 
-async function reviewUnstage(repoPath, filePath, gitBin) {
+async function reviewUnstage(repoPath, filePath, gitBin, options?: ReviewWriteOptions) {
   const cwd = resolveRequestedPathForIpc(repoPath, { purpose: 'Review unstage' })
+  // Unstaging one file leaves the references alone, like staging it.
+  const { git } = await writeGitFor(cwd, gitBin, [filePath ? 'stage' : 'unstage'], options)
 
-  await gitFor(cwd, requireGit(gitBin)).raw(filePath ? ['reset', '-q', 'HEAD', '--', filePath] : ['reset', '-q', 'HEAD'])
+  await git.raw(filePath ? ['reset', '-q', 'HEAD', '--', filePath] : ['reset', '-q', 'HEAD'])
 
   return { ok: true }
 }
 
 // Discard changes back to the committed state. Destructive — the renderer
 // confirms first. Restores tracked files and removes untracked ones.
-async function reviewRevert(repoPath, filePath, gitBin) {
+async function reviewRevert(repoPath, filePath, gitBin, options?: ReviewWriteOptions) {
   const cwd = resolveRequestedPathForIpc(repoPath, { purpose: 'Review revert' })
-  const git = gitFor(cwd, requireGit(gitBin))
+  const { git } = await writeGitFor(cwd, gitBin, ['revert'], options)
 
   if (filePath) {
     await git.raw(['checkout', 'HEAD', '--', filePath]).catch(() => undefined)
@@ -618,9 +689,9 @@ async function reviewRevParse(repoPath, ref, gitBin) {
 // Commit the working tree. Mirrors VS Code: if nothing is staged, stage
 // everything first ("commit all"), then commit. Optionally push afterward,
 // setting upstream on the first push.
-async function reviewCommit(repoPath, message, push, gitBin) {
+async function reviewCommit(repoPath, message, push, gitBin, options?: ReviewWriteOptions) {
   const cwd = resolveRequestedPathForIpc(repoPath, { purpose: 'Review commit' })
-  const git = gitFor(cwd, requireGit(gitBin))
+  const { git } = await writeGitFor(cwd, gitBin, push ? ['commit', 'push'] : ['commit'], options)
   const status = await git.status()
 
   if (status.staged.length === 0) {
@@ -630,13 +701,7 @@ async function reviewCommit(repoPath, message, push, gitBin) {
   await git.commit(message)
 
   if (push) {
-    const fresh = await git.status()
-
-    if (fresh.tracking) {
-      await git.push()
-    } else if (fresh.current) {
-      await git.raw(['push', '-u', 'origin', fresh.current])
-    }
+    await pushBranch(git)
   }
 
   return { ok: true }
@@ -704,9 +769,7 @@ async function reviewCommitContext(repoPath, gitBin) {
   return { diff: diff || '', recent: String(recent || '').trim() }
 }
 
-async function reviewPush(repoPath, gitBin) {
-  const cwd = resolveRequestedPathForIpc(repoPath, { purpose: 'Review push' })
-  const git = gitFor(cwd, requireGit(gitBin))
+async function pushBranch(git: WriteGit['git']) {
   const status = await git.status()
 
   if (status.tracking) {
@@ -714,6 +777,12 @@ async function reviewPush(repoPath, gitBin) {
   } else if (status.current) {
     await git.raw(['push', '-u', 'origin', status.current])
   }
+}
+
+async function reviewPush(repoPath, gitBin, options?: ReviewWriteOptions) {
+  const cwd = resolveRequestedPathForIpc(repoPath, { purpose: 'Review push' })
+
+  await pushBranch((await writeGitFor(cwd, gitBin, ['push'], options)).git)
 
   return { ok: true }
 }
@@ -867,13 +936,13 @@ async function reviewPrList(repoPath, ghBin, branches, numbers, gitBin?: string 
 
 // Create a PR for the current branch (pushing first so gh has a remote ref),
 // letting gh fill title/body from the commits. Returns the new PR url.
-async function reviewCreatePr(repoPath, gitBin, ghBin) {
+async function reviewCreatePr(repoPath, gitBin, ghBin, options?: ReviewWriteOptions) {
   const cwd = resolveRequestedPathForIpc(repoPath, { purpose: 'Review create PR' })
-  const usableGit = requireGit(gitBin)
+  const write = await writeGitFor(cwd, gitBin, ['push'], options)
 
-  await reviewPush(repoPath, usableGit).catch(() => undefined)
+  await pushBranch(write.git).catch(() => undefined)
 
-  const created = await runGh(['pr', 'create', '--fill'], cwd, ghBin)
+  const created = await runGh(['pr', 'create', '--fill'], cwd, ghBin, write)
 
   if (!created.ok) {
     // gh's own stderr says why the create failed (e.g. "no commits between

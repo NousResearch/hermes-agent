@@ -21,6 +21,7 @@ export type SessionRuntimeStatePatch = Partial<
     | 'reasoningEffortWire'
     | 'revision'
     | 'serviceTier'
+    | 'terminalBackend'
     | 'yolo'
   >
 >
@@ -33,7 +34,7 @@ export function monotonicRevision(current: number | undefined, next: number | un
   return current === undefined || next > current ? next : current
 }
 
-/** Model, policy and revision fields a frame older than the cached revision must not write. */
+/** Model, policy, backend and revision fields a frame older than the cached revision must not write. */
 export const STALE_REVISION_PATCH_KEYS: readonly (keyof SessionRuntimeStatePatch)[] = [
   'model',
   'provider',
@@ -43,12 +44,13 @@ export const STALE_REVISION_PATCH_KEYS: readonly (keyof SessionRuntimeStatePatch
   'reasoningEffortPending',
   'reasoningEffortWire',
   'fast',
-  'serviceTier'
+  'serviceTier',
+  'terminalBackend'
 ]
 
 /** Model and policy fields held back while an in-flight pick owns the slice; the revision still advances. */
 export const HELD_MODEL_PATCH_KEYS: readonly (keyof SessionRuntimeStatePatch)[] = STALE_REVISION_PATCH_KEYS.filter(
-  key => key !== 'revision'
+  key => key !== 'revision' && key !== 'terminalBackend'
 )
 
 export function stripPatchKeys(
@@ -118,6 +120,10 @@ export function sessionInfoStatePatch(payload: GatewayEventPayload | undefined):
     patch.branch = payload.branch
   }
 
+  if (typeof payload?.terminal_backend === 'string') {
+    patch.terminalBackend = payload.terminal_backend
+  }
+
   if (typeof payload?.personality === 'string') {
     patch.personality = normalizePersonalityValue(payload.personality)
   }
@@ -160,6 +166,7 @@ const SESSION_INFO_PATCH_KEYS = [
   'reasoningEffort',
   'reasoningEffortWire',
   'serviceTier',
+  'terminalBackend',
   'yolo'
 ] as const
 

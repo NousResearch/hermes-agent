@@ -175,7 +175,7 @@ def test_repository_without_filter_returns_the_same_views(tmp_path):
 def test_staging_keeps_the_repository_filter_active_for_mutations(tmp_path):
     repo, marker = _make_repo(tmp_path)
 
-    assert web_git.review_stage(str(repo), "notes.txt") == {"ok": True}
+    assert web_git.review_stage(str(repo), "notes.txt", backend="local") == {"ok": True}
 
     assert marker.exists()
     assert _git(repo, "diff", "--cached", "--name-only").split() == ["notes.txt"]

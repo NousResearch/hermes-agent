@@ -64,6 +64,16 @@ const INCLUDE_IF_KEY = /^includeif\..*\.path$/is
 // Any include inside an include target: discovery does not walk it twice.
 const INCLUDE_KEY = /^include(?:if\..*)?\.path$/is
 const DISCOVERY_KEYS_REGEXP = String.raw`^(filter\..*\.(clean|smudge|process)|hook\..*\..*|extensions\.partialclone|remote\..*\.(promisor|partialclonefilter)|include\.path|includeif\..*\.path)$`
+// What a clicked write runs besides filters: for repoWritePrograms. `protocol.allow` and `protocol.ext.allow`
+// enable `ext::` URLs, whose text is a command. Git LFS starts its own `lfs.*` programs.
+const WRITE_PROGRAM_KEYS = String.raw`filter\..*\.(clean|smudge|process)|hook\..*\.(event|command)|gpg\.(.*\.)?program|gpg\.ssh\.defaultkeycommand|gc\.recentobjectshook|lfs\.extension\..*\.(clean|smudge)|lfs\.customtransfer\..*\.path`
+const PUSH_PROGRAM_KEYS = String.raw`remote\..*\.(receivepack|vcs)|core\.(gitproxy|sshcommand|askpass)|credential\.(.*\.)?helper|protocol\.(ext\.)?allow`
+// A partial clone fetches a missing object over the same transport, plus the remote's upload-pack command.
+const PARTIAL_CLONE_KEYS = String.raw`remote\..*\.uploadpack|extensions\.partialclone|remote\..*\.(promisor|partialclonefilter)`
+const WRITE_DISCOVERY_REGEXP = String.raw`^(${WRITE_PROGRAM_KEYS}|${PUSH_PROGRAM_KEYS}|${PARTIAL_CLONE_KEYS}|push\.recursesubmodules|submodule\.recurse|include\.path|includeif\..*\.path)$`
+// Makes push and checkout start git in nested repositories, whichever config turns it on.
+const RECURSE_KEY = /^(?:push\.recursesubmodules|submodule\.recurse)$/
+const RECURSE_OFF = /^(?:|no|off|false|0)$/i
 // Only the repository's own config is untrusted; the user's global/system config stays theirs.
 const REPOSITORY_SCOPES = new Set(['local', 'worktree'])
 const MAX_INCLUDE_TARGETS = 16
@@ -99,6 +109,10 @@ type Probe = (
 
 interface Scan {
   probe: Probe
+  top: string
+  keys: string
+  // The write stages everything first, which records repositories that are still untracked.
+  untracked?: boolean
   deadline: number
   config: { bytes: number }
   repos: number
@@ -350,6 +364,10 @@ async function originFile(
   return null
 }
 
+// Selects *repo* as git itself does: a nested repository is opened by its `.git`. Looked up like the top one,
+// a repository owned by another user (a container's root) would read as having no config.
+const inRepo = (repo: string, scan: Scan) => ['-C', repo, ...(repo === scan.top ? [] : ['--git-dir=.git'])]
+
 // Keys of one conditional include target, read directly whatever its condition. [] for a missing
 // or already-read target (git skips a missing include file); null refuses the read.
 async function includeIfNames(target: string, targets: Set<string>, scan: Scan): Promise<string[] | null> {
@@ -374,7 +392,7 @@ async function includeIfNames(target: string, targets: Set<string>, scan: Scan):
 
   targets.add(real)
 
-  const included = await configOutput(scan, ['config', '--file', real, '--name-only', '-z', '--get-regexp', DISCOVERY_KEYS_REGEXP])
+  const included = await configOutput(scan, ['config', '--file', real, '--name-only', '-z', '--get-regexp', scan.keys])
 
   if (included === null) {
     return null
@@ -390,15 +408,14 @@ async function includeIfNames(target: string, targets: Set<string>, scan: Scan):
 // config at *repo*.
 async function repoProgramNames(repo: string, scan: Scan): Promise<string[] | null> {
   const listed = await configOutput(scan, [
-    '-C',
-    repo,
+    ...inRepo(repo, scan),
     'config',
     '--includes',
     '--show-scope',
     '--show-origin',
     '-z',
     '--get-regexp',
-    DISCOVERY_KEYS_REGEXP
+    scan.keys
   ])
 
   if (listed === null) {
@@ -411,7 +428,7 @@ async function repoProgramNames(repo: string, scan: Scan): Promise<string[] | nu
 
   const gitDir = () =>
     (dir ??= scan
-      .probe(['-C', repo, 'rev-parse', '--absolute-git-dir', '--is-inside-git-dir'], 2000, 64 * 1024)
+      .probe([...inRepo(repo, scan), 'rev-parse', '--absolute-git-dir', '--is-inside-git-dir'], 2000, 64 * 1024)
       .then(result => {
         if (!result || result.code !== 0 || result.stdout.includes(LOSSY)) {
           return null
@@ -436,7 +453,7 @@ async function repoProgramNames(repo: string, scan: Scan): Promise<string[] | nu
       return null
     }
 
-    if (!REPOSITORY_SCOPES.has(scope)) {
+    if (RECURSE_KEY.test(key) ? RECURSE_OFF.test(newline < 0 ? 'true' : entry.slice(newline + 1)) : !REPOSITORY_SCOPES.has(scope)) {
       continue
     }
 
@@ -466,9 +483,13 @@ async function repoProgramNames(repo: string, scan: Scan): Promise<string[] | nu
 async function initializedSubmodules(repo: string, scan: Scan): Promise<string[] | null> {
   // `--full-name` with `:/` lists the whole index relative to the worktree top level, so both
   // `core.worktree` and a symlinked subdirectory resolve to the physical paths git walks.
-  const listed = await scan.probe(['-C', repo, 'ls-files', '--full-name', '--stage', '-z', ':/'], 5000, MAX_INDEX_OUTPUT)
+  const list = (...args: string[]) =>
+    scan.probe([...inRepo(repo, scan), 'ls-files', '--full-name', ...args, '-z', ':/'], 5000, MAX_INDEX_OUTPUT)
 
-  if (!listed) {
+  const listed = await list('--stage')
+  const untracked = scan.untracked && repo === scan.top ? await list('--others', '--exclude-standard') : { stdout: '' }
+
+  if (!listed || !untracked) {
     return null
   }
 
@@ -480,7 +501,10 @@ async function initializedSubmodules(repo: string, scan: Scan): Promise<string[]
   let top: string | null | undefined
   const roots: string[] = []
 
-  for (const entry of listed.stdout.split('\0')) {
+  // `--others` ends only a nested repository in a slash.
+  const added = untracked.stdout.split('\0').flatMap(entry => (entry.endsWith('/') ? [`160000 \t${entry}`] : []))
+
+  for (const entry of [...listed.stdout.split('\0'), ...added]) {
     const tab = entry.indexOf('\t')
 
     if (!entry.startsWith('160000 ') || tab < 0) {
@@ -496,7 +520,7 @@ async function initializedSubmodules(repo: string, scan: Scan): Promise<string[]
     }
 
     if (top === undefined) {
-      const resolved = await scan.probe(['-C', repo, 'rev-parse', '--show-toplevel'], 2000, 64 * 1024)
+      const resolved = await scan.probe([...inRepo(repo, scan), 'rev-parse', '--show-toplevel'], 2000, 64 * 1024)
 
       top =
         !resolved || resolved.code !== 0 || resolved.stdout.includes(LOSSY)
@@ -620,6 +644,8 @@ export async function repoProgramEnv(
 
     const names = await discoveredNames(cwd, {
       probe: prober(gitBin, base, config, deadline),
+      top: cwd,
+      keys: DISCOVERY_KEYS_REGEXP,
       deadline,
       config: { bytes: 0 },
       repos: 1,
@@ -656,6 +682,79 @@ export async function repoProgramEnv(
     base.GIT_CONFIG_COUNT = String(pins.length)
 
     return base
+  } catch {
+    return null
+  }
+}
+
+export type RepoWrite = 'stage' | 'unstage' | 'revert' | 'commit' | 'push'
+
+// Hook scripts each write normally runs, besides post-index-change, which all of them can.
+const HOOK_SCRIPTS: Record<RepoWrite, string> = {
+  stage: '',
+  unstage: '|reference-transaction',
+  revert: '|post-checkout',
+  commit: '|reference-transaction|pre-commit|prepare-commit-msg|commit-msg|post-commit|pre-auto-gc',
+  push: '|reference-transaction|pre-push'
+}
+
+/**
+ * What a clicked git write (*actions*) at *cwd* would normally run: hook scripts of that repository, and
+ * programs its own config (or that of a repository nested in it) names. *recurses*: the write would also
+ * start git in nested repositories. Null when that cannot be told. The answer only decides whether the
+ * user is asked: the caller switches hooks off whatever is found here.
+ */
+export async function repoWritePrograms(
+  cwd: string,
+  gitBin: string,
+  env: NodeJS.ProcessEnv,
+  config: string[],
+  actions: RepoWrite[]
+): Promise<{ hooks: string[]; settings: string[]; recurses: boolean } | null> {
+  const deadline = performance.now() + DISCOVERY_BUDGET_MS
+  const base: NodeJS.ProcessEnv = { ...env, GIT_NO_LAZY_FETCH: '1' }
+
+  try {
+    const names = await discoveredNames(cwd, {
+      probe: prober(gitBin, base, [...READ_ONLY_GIT_CONFIG, ...config], deadline),
+      top: cwd,
+      keys: WRITE_DISCOVERY_REGEXP,
+      untracked: actions.includes('commit'),
+      deadline,
+      config: { bytes: 0 },
+      repos: 1,
+      gitlinks: 0,
+      lazyFetchOff: true, // the write itself may fetch, over a transport checked below
+      home: env.HOME
+    })
+
+    // Without the hooksPath pin, so that git names the directory it would use.
+    const dir = await prober(gitBin, base, config, deadline)(['-C', cwd, 'rev-parse', '--git-path', 'hooks'], 2000, 64 * 1024)
+
+    if (!names || !dir || dir.stdout.includes(LOSSY)) {
+      return null
+    }
+
+    const lazyFetch = names.some(name => PARTIAL_CLONE_KEY.test(name)) // any write may fetch a missing object
+    const transport = lazyFetch || actions.includes('push') ? `|${PUSH_PROGRAM_KEYS}` : ''
+    const runs = new RegExp(`^(?:${WRITE_PROGRAM_KEYS}${transport}${lazyFetch ? String.raw`|remote\..*\.uploadpack` : ''})$`, 'is')
+    const script = new RegExp(`^(?:post-index-change${actions.map(action => HOOK_SCRIPTS[action]).join('')})(?:\\.exe)?$`, 'i')
+    const hooksDir = path.resolve(cwd, dir.stdout.replace(process.platform === 'win32' ? /\r?\n$/ : /\n$/, ''))
+    const hooks: string[] = []
+
+    // Not a repository: the write fails with git's own message.
+    for (const entry of dir.code === 0 ? await fs.readdir(hooksDir).catch(error => (isMissing(error) ? [] : Promise.reject(error))) : []) {
+      // Git skips a script that is not executable.
+      if (script.test(entry) && (await fs.access(path.join(hooksDir, entry), fs.constants.X_OK).then(() => true, () => false))) {
+        hooks.push(entry)
+      }
+    }
+
+    return {
+      hooks: hooks.sort(),
+      settings: [...new Set(names.filter(name => runs.test(name)))],
+      recurses: names.some(name => RECURSE_KEY.test(name))
+    }
   } catch {
     return null
   }

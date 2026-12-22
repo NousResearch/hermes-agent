@@ -7,6 +7,8 @@ wrappers (git/gh can block).
 """
 
 import asyncio
+import json
+import logging
 import os
 import shutil
 import time
@@ -29,13 +31,14 @@ from hermes_cli.web_models import (
     GitBranchSwitchBody,
     GitCommitBody,
     GitFileBody,
-    GitPathBody,
     GitPrListBody,
+    GitReviewWriteBody,
     GitWorktreeAddBody,
     GitWorktreeRemoveBody,
 )
 
 router = APIRouter()
+_log = logging.getLogger(__name__)
 
 # Late-bound so a test's monkeypatch on the owning module wins at call time.
 
@@ -54,8 +57,40 @@ async def _git_op(fn, *args):
             "message": f"{exc} Free some disk space, or create the worktree anyway.",
             **exc.shortfall.as_detail(),
         }) from None
+    except _web_git.RepoProgramsFound as exc:
+        raise HTTPException(status_code=409, detail={"code": "review_programs", "message": str(exc), **exc.found}) from None
     except RuntimeError as exc:
         raise HTTPException(status_code=400, detail=str(exc) or "git operation failed")
+
+
+def _session_backend(session_id: Optional[str], profile: Optional[str]) -> str:
+    """Where *session_id*'s commands run, from the session's own record: the terminal policy its gateway froze
+    for it, in *profile*'s store, or the one its latest turn in this process was bound to. "" when neither is
+    known. *profile*'s settings never answer for a session: they may have changed since."""
+    if not session_id:
+        return ""
+    from hermes_cli.web_routers.sessions import _profile_store
+    from terminal_backends.terminal_scope import known_terminal_backend
+    from tui_gateway import server as in_process
+    if (live := in_process._sessions.get(session_id)) is not None:
+        return known_terminal_backend(live)
+    try:
+        with _profile_store(profile, read_only=True) as store:
+            policy = store.bindings.receipt(session_id).policy
+        return str(json.loads(policy["terminal_json"]).get("TERMINAL_ENV") or "").strip().lower()
+    except Exception:  # health: allow BLE001 -- whatever hides the record, the answer is "not known"
+        _log.debug("no terminal policy for session %s", session_id, exc_info=True)
+        return ""
+
+
+async def _review_write(fn, body: GitReviewWriteBody, *args, profile: Optional[str]):
+    """:func:`_git_op` for a review-pane write (``hermes_cli.web_git.review_programs``)."""
+    cwd = _git_path(body.path)
+
+    def write():
+        backend = _session_backend(body.session_id, body.session_profile or profile)
+        return fn(cwd, *args, backend=backend, programs=body.programs)
+    return await _git_op(write)
 
 
 def _git_path(path: str) -> str:
@@ -243,33 +278,33 @@ async def git_pr_list_route(body: GitPrListBody):
 
 
 @router.post("/api/git/review/stage")
-async def git_stage_route(body: GitFileBody):
-    return await _git_op(_web_git.review_stage, _git_path(body.path), body.file)
+async def git_stage_route(body: GitFileBody, profile: Optional[str] = None):
+    return await _review_write(_web_git.review_stage, body, body.file, profile=profile)
 
 
 @router.post("/api/git/review/unstage")
-async def git_unstage_route(body: GitFileBody):
-    return await _git_op(_web_git.review_unstage, _git_path(body.path), body.file)
+async def git_unstage_route(body: GitFileBody, profile: Optional[str] = None):
+    return await _review_write(_web_git.review_unstage, body, body.file, profile=profile)
 
 
 @router.post("/api/git/review/revert")
-async def git_revert_route(body: GitFileBody):
-    return await _git_op(_web_git.review_revert, _git_path(body.path), body.file)
+async def git_revert_route(body: GitFileBody, profile: Optional[str] = None):
+    return await _review_write(_web_git.review_revert, body, body.file, profile=profile)
 
 
 @router.post("/api/git/review/commit")
-async def git_commit_route(body: GitCommitBody):
-    return await _git_op(_web_git.review_commit, _git_path(body.path), body.message, body.push)
+async def git_commit_route(body: GitCommitBody, profile: Optional[str] = None):
+    return await _review_write(_web_git.review_commit, body, body.message, body.push, profile=profile)
 
 
 @router.post("/api/git/review/push")
-async def git_push_route(body: GitPathBody):
-    return await _git_op(_web_git.review_push, _git_path(body.path))
+async def git_push_route(body: GitReviewWriteBody, profile: Optional[str] = None):
+    return await _review_write(_web_git.review_push, body, profile=profile)
 
 
 @router.post("/api/git/review/create-pr")
-async def git_create_pr_route(body: GitPathBody):
-    return await _git_op(_web_git.review_create_pr, _git_path(body.path))
+async def git_create_pr_route(body: GitReviewWriteBody, profile: Optional[str] = None):
+    return await _review_write(_web_git.review_create_pr, body, profile=profile)
 
 
 @router.post("/api/git/worktree/add")

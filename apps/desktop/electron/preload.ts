@@ -611,17 +611,18 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
       list: (repoPath, scope, baseRef) => ipcRenderer.invoke('hermes:git:review:list', repoPath, scope, baseRef),
       diff: (repoPath, filePath, scope, baseRef, staged) =>
         ipcRenderer.invoke('hermes:git:review:diff', repoPath, filePath, scope, baseRef, staged),
-      stage: (repoPath, filePath) => ipcRenderer.invoke('hermes:git:review:stage', repoPath, filePath),
-      unstage: (repoPath, filePath) => ipcRenderer.invoke('hermes:git:review:unstage', repoPath, filePath),
-      revert: (repoPath, filePath) => ipcRenderer.invoke('hermes:git:review:revert', repoPath, filePath),
+      stage: (repoPath, filePath, options) => ipcRenderer.invoke('hermes:git:review:stage', repoPath, filePath, options),
+      unstage: (repoPath, filePath, options) => ipcRenderer.invoke('hermes:git:review:unstage', repoPath, filePath, options),
+      revert: (repoPath, filePath, options) => ipcRenderer.invoke('hermes:git:review:revert', repoPath, filePath, options),
       revParse: (repoPath, ref) => ipcRenderer.invoke('hermes:git:review:revParse', repoPath, ref),
-      commit: (repoPath, message, push) => ipcRenderer.invoke('hermes:git:review:commit', repoPath, message, push),
+      commit: (repoPath, message, push, options) =>
+        ipcRenderer.invoke('hermes:git:review:commit', repoPath, message, push, options),
       commitContext: repoPath => ipcRenderer.invoke('hermes:git:review:commitContext', repoPath),
-      push: repoPath => ipcRenderer.invoke('hermes:git:review:push', repoPath),
+      push: (repoPath, options) => ipcRenderer.invoke('hermes:git:review:push', repoPath, options),
       shipInfo: repoPath => ipcRenderer.invoke('hermes:git:review:shipInfo', repoPath),
       prList: (repoPath, branches, numbers) =>
         ipcRenderer.invoke('hermes:git:review:prList', repoPath, branches, numbers),
-      createPr: repoPath => ipcRenderer.invoke('hermes:git:review:createPr', repoPath)
+      createPr: (repoPath, options) => ipcRenderer.invoke('hermes:git:review:createPr', repoPath, options)
     }
   },
   terminal: {

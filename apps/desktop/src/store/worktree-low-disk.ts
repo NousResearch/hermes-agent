@@ -31,13 +31,19 @@ function jsonTail(message: string): unknown {
   }
 }
 
-/** The refusal an error carries, or null for any other failure. */
-export function worktreeLowDiskOf(error: unknown): null | WorktreeLowDisk {
+/** The structured detail an error from either git path carries, or null when it is not *code*. */
+export function gitRefusalOf(error: unknown, code: string): null | Record<string, unknown> {
   const parsed = jsonTail(error instanceof Error ? error.message : String(error ?? ''))
   const detail = isRecord(parsed) && isRecord(parsed.detail) ? parsed.detail : parsed
 
-  return isRecord(detail) &&
-    detail.code === 'worktree_low_disk' &&
+  return isRecord(detail) && detail.code === code ? detail : null
+}
+
+/** The refusal an error carries, or null for any other failure. */
+export function worktreeLowDiskOf(error: unknown): null | WorktreeLowDisk {
+  const detail = gitRefusalOf(error, 'worktree_low_disk')
+
+  return detail &&
     typeof detail.free_bytes === 'number' &&
     typeof detail.need_bytes === 'number'
     ? (detail as unknown as WorktreeLowDisk)

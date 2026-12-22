@@ -158,6 +158,9 @@ export interface ClientSessionState {
   messages: ChatMessage[]
   branch: string
   cwd: string
+  /** Where this session's commands run (`local`, `docker`, ...), as its own gateway last reported it on this
+   *  connection. Absent means not known, which is never the same as `local`. */
+  terminalBackend?: string
   model: string
   provider: string
   revision?: number

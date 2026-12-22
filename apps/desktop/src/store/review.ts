@@ -1,20 +1,43 @@
+import { LOCAL_CONNECTION_ID } from '@hermes/shared'
 import { atom, computed } from 'nanostores'
 
+import { sessionFileOwnerScope } from '@/api/client'
 import { togglePaneReveal } from '@/components/pane-shell'
 import { isNarrowViewport, isPaneVisible, revealTreePane } from '@/components/pane-shell/tree/store'
-import type { HermesReviewFile, HermesReviewScope, HermesReviewShipInfo } from '@/global'
+import type {
+  HermesReviewFile,
+  HermesReviewScope,
+  HermesReviewShipInfo,
+  HermesReviewWriteOptions
+} from '@/global'
 import { desktopGit } from '@/lib/desktop-git'
 import { isExcludedPath } from '@/lib/excluded-paths'
 import { requestOneShot } from '@/lib/oneshot'
+import { isSamePath } from '@/lib/path-compare'
 import { Codecs, persistentAtom } from '@/lib/persisted'
 import { modeBound } from '@/store/interface-mode'
 
 import { refreshRepoStatus, repoStatusForCwd } from './coding-status'
 import { noteAreaClosed, recordFeatureUse } from './desktop-metrics'
 import { stampSessionPrBranch } from './pull-requests'
-import { $busy, $currentCwd, $selectedStoredSessionId, $sessions } from './session'
+import { withRepoPrograms } from './review-programs'
+import {
+  $activeSessionId,
+  $busy,
+  $currentCwd,
+  $selectedStoredSessionId,
+  $sessions,
+  $workspaceCwdOwner,
+  idsShareLineage
+} from './session'
 import { $focusedStoredSessionId } from './session-focus'
-import { $focusedWorkspaceCwd, $sessionStates, $sessionTiles, storedSessionCwd } from './session-states'
+import {
+  $focusedWorkspaceCwd,
+  $sessionStates,
+  $sessionTiles,
+  isSessionRemote,
+  storedSessionCwd
+} from './session-states'
 import { $workspaceChangeTick } from './workspace-events'
 
 // State for the review pane: the working-tree changed-file list, the selected
@@ -187,6 +210,46 @@ function reviewCtx(): { cwd: string; review: ReviewBridge } | null {
   const review = desktopGit()?.review
 
   return cwd && review ? { cwd, review } : null
+}
+
+// Another connection's chat stays on its machine once that connection is removed, when isSessionRemote no longer
+// knows its mode and answers with the window's.
+const runsElsewhere = (sessionId: string, connectionId = LOCAL_CONNECTION_ID): boolean =>
+  connectionId !== LOCAL_CONNECTION_ID || isSessionRemote(sessionId)
+
+// The live chat whose repository the pane shows, for a write: the tile or main chat the pane is pinned to, else
+// the chat that owns the window's folder. {} means "not known", and git then asks before it runs the repository's
+// programs. Read at the click, together with the folder. A gateway looks the session up itself
+// (hermes_cli/web_routers/git.py) and ignores `backend`, which is for this computer's git: another machine's
+// `local` says nothing about it.
+function reviewChat(): HermesReviewWriteOptions {
+  const pinned = Boolean($reviewScopeCwd.get()?.trim())
+  const target = $reviewScopeTarget.get()
+  const selected = $selectedStoredSessionId.get()
+  const chat = !pinned ? $workspaceCwdOwner.get() : target.startsWith('tile:') ? target.slice('tile:'.length) : selected
+  const tile = $sessionTiles.get().find(candidate => candidate.storedSessionId === chat)?.runtimeId
+  const main = chat === selected ? $activeSessionId.get() : null
+  const sessionId = target === 'main' ? main || tile : tile || main
+  const state = sessionId ? $sessionStates.get()[sessionId] : undefined
+  const stored = state?.storedSessionId ?? null
+
+  if (
+    !sessionId ||
+    !state ||
+    !(stored === chat || (stored && chat && idsShareLineage(stored, chat, $sessions.get()))) ||
+    // The folder on screen can move before its chat does, or without it.
+    !isSamePath(chat ? storedSessionCwd(chat, state.cwd) : state.cwd, repoCwd() ?? '')
+  ) {
+    return {}
+  }
+
+  const owner = sessionFileOwnerScope(sessionId)
+
+  return {
+    backend: runsElsewhere(sessionId, owner?.connectionId) ? undefined : state.terminalBackend,
+    // The write goes to the window's gateway, which does not know another connection's chats.
+    ...(owner?.connectionId ? {} : { sessionId, sessionProfile: owner?.profile })
+  }
 }
 
 // The scope + base ref for the current read. 'lastTurn' diffing is baseRef-
@@ -582,32 +645,21 @@ async function afterMutation(): Promise<void> {
   }
 }
 
-export async function stageReviewFile(path: null | string): Promise<void> {
+async function writeReviewFile(op: 'revert' | 'stage' | 'unstage', path: null | string): Promise<void> {
   if ($reviewScope.get() !== 'uncommitted') {
     return
   }
 
-  await desktopGit()?.review?.stage(repoCwd() ?? '', path)
+  const cwd = repoCwd() ?? ''
+  const review = desktopGit()?.review
+
+  await withRepoPrograms(reviewChat(), async options => review?.[op](cwd, path, options))
   await afterMutation()
 }
 
-export async function unstageReviewFile(path: null | string): Promise<void> {
-  if ($reviewScope.get() !== 'uncommitted') {
-    return
-  }
-
-  await desktopGit()?.review?.unstage(repoCwd() ?? '', path)
-  await afterMutation()
-}
-
-export async function revertReviewFile(path: null | string): Promise<void> {
-  if ($reviewScope.get() !== 'uncommitted') {
-    return
-  }
-
-  await desktopGit()?.review?.revert(repoCwd() ?? '', path)
-  await afterMutation()
-}
+export const stageReviewFile = (path: null | string): Promise<void> => writeReviewFile('stage', path)
+export const unstageReviewFile = (path: null | string): Promise<void> => writeReviewFile('unstage', path)
+export const revertReviewFile = (path: null | string): Promise<void> => writeReviewFile('revert', path)
 
 // Revert is destructive (discards working-tree edits with no undo), so it always
 // routes through a confirm dialog. The target is `{ path }` where `path === null`
@@ -648,18 +700,26 @@ async function runShip<T>(action: () => Promise<T>): Promise<T> {
   }
 }
 
-export async function commitChanges(message: string, opts: { push?: boolean } = {}): Promise<void> {
+/** False when nothing was committed because the user cancelled. */
+export async function commitChanges(message: string, opts: { push?: boolean } = {}): Promise<boolean> {
   const ctx = reviewCtx()
 
   if (!ctx || !message.trim()) {
-    return
+    return false
   }
 
-  await runShip(async () => {
-    await ctx.review.commit(ctx.cwd, message.trim(), Boolean(opts.push))
+  const chat = reviewChat()
+
+  return runShip(async () => {
+    const done = await withRepoPrograms(chat, options =>
+      ctx.review.commit(ctx.cwd, message.trim(), Boolean(opts.push), options)
+    )
+
     await refreshReview()
     void refreshRepoStatus(repoCwd())
     void refreshShipInfo()
+
+    return done !== null
   })
 }
 
@@ -718,8 +778,10 @@ export async function pushChanges(): Promise<void> {
     return
   }
 
+  const chat = reviewChat()
+
   await runShip(async () => {
-    await ctx.review.push(ctx.cwd)
+    await withRepoPrograms(chat, options => ctx.review.push(ctx.cwd, options))
     void refreshShipInfo()
   })
 }
@@ -741,11 +803,17 @@ export async function createOrOpenPr(): Promise<void> {
     return
   }
 
-  await runShip(async () => {
-    const { url } = await ctx.review.createPr(ctx.cwd)
+  const chat = reviewChat()
 
-    if (url) {
-      void window.hermesDesktop?.openExternal?.(url)
+  await runShip(async () => {
+    const created = await withRepoPrograms(chat, options => ctx.review.createPr(ctx.cwd, options))
+
+    if (!created) {
+      return
+    }
+
+    if (created.url) {
+      void window.hermesDesktop?.openExternal?.(created.url)
     }
 
     // The session recorded its branch when it started; the checkout may have

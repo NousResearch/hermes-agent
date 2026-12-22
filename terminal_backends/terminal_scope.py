@@ -16,7 +16,7 @@ import threading
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterator, Optional
+from typing import Any, Callable, Dict, Iterator, Mapping, Optional
 from hermes_cli import profile_env
 from hermes_cli.terminal_env import (
     TERMINAL_CONFIG_ENV_MAP,
@@ -317,6 +317,48 @@ def install_profile_terminal_scope(hermes_home: Any, *, env_overlay: Optional[di
         if switched is not None:
             return switched
     return push_state(terminal=prepare_profile_terminal_scope(hermes_home, env_overlay=env_overlay))
+
+
+def configured_terminal_backend(profile_home: Any, launch_home: Any) -> str:
+    """Where the next in-process turn of *profile_home* (None: the launch profile) would run its commands, or
+    "" when its settings cannot be read."""
+    launched = "" if profile_home else os.environ.get("TERMINAL_ENV", "").strip().lower()
+    if launched not in {"", "local"}:
+        return launched
+    try:
+        policy = build_profile_terminal_scope(profile_home or launch_home)
+    except TerminalPolicyUnavailable:
+        return ""
+    return policy.get("TERMINAL_ENV", "").strip().lower()
+
+
+def bound_terminal_backend(launch_home: Any) -> str:
+    """The backend of the turn bound in this context, for its session's ``turn_terminal_backend``. A
+    single-profile launch turn binds no policy: it follows the process env, which the first command fills
+    from the launch settings."""
+    scope = get_terminal_scope()
+    if scope is None:
+        return configured_terminal_backend(None, launch_home)
+    return scope.get("TERMINAL_ENV", "").strip().lower()  # a refusal is empty
+
+
+def known_terminal_backend(session: Mapping[str, Any]) -> str:
+    """Where an in-process *session*'s commands run: the backend its latest turn was bound to, or "" before
+    its first turn here. Only a session this names ``local`` may be treated as local, so the current
+    settings never answer: they may have changed since."""
+    bound = session.get("turn_terminal_backend") or ""
+    if bound == "local" and not session.get("profile_home"):
+        # A turn without a policy follows the process env even when that changes under it.
+        return os.environ.get("TERMINAL_ENV", "").strip().lower() or bound
+    return bound
+
+
+def displayed_terminal_backend(session: Mapping[str, Any], launch_home: Any) -> str:
+    """:func:`known_terminal_backend` for ``session.info``. Before the first turn it names a configured sandbox,
+    which a client needs to upload attachments, but never a configured ``local``."""
+    configured = "" if (known := known_terminal_backend(session)) else configured_terminal_backend(
+        session.get("profile_home"), launch_home)
+    return known or ("" if configured == "local" else configured)
 
 
 @contextmanager

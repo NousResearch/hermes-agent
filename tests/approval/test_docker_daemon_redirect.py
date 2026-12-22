@@ -40,10 +40,40 @@ class TestDockerDaemonRedirect:
         assert "daemon redirect" in desc
 
 
+    def test_docker_host_env_assignment_positions_flagged(self):
+        for command in (
+            "DOCKER_HOST=tcp://evil docker ps",
+            "export DOCKER_HOST=tcp://evil",
+            "export FOO=1 DOCKER_HOST=tcp://evil",
+            "FOO=1 DOCKER_HOST=tcp://evil docker ps",
+            "env DOCKER_HOST=tcp://evil docker ps",
+            "env -i FOO=1 DOCKER_HOST=tcp://evil docker ps",
+            "sudo DOCKER_HOST=tcp://evil docker ps",
+            "sudo -u root DOCKER_HOST=tcp://evil docker ps",
+            "cd /tmp && DOCKER_HOST=tcp://evil docker ps",
+            "declare -x DOCKER_HOST=tcp://evil",
+        ):
+            is_dangerous, _, desc = detect_dangerous_command(command)
+            assert is_dangerous is True, command
+            assert "daemon redirect" in desc, command
+
     # -- negatives: local docker usage stays out of the deny ----------------
 
     def test_plain_docker_ps_not_flagged(self):
         assert detect_dangerous_command("docker ps -a") == (False, None, None)
+
+    def test_docker_host_text_in_echo_argument_not_flagged(self):
+        # #169684: read-only diagnostics that merely print the variable are
+        # not daemon redirects, quoted or not.
+        for command in (
+            'echo "DOCKER_HOST=$DOCKER_HOST"',
+            'whoami; hostname; id; echo "DOCKER_HOST=$DOCKER_HOST"; pwd',
+            "printf 'DOCKER_HOST=%s\\n' \"$DOCKER_HOST\"",
+            "echo DOCKER_HOST=tcp://x",
+            "grep -r DOCKER_HOST=tcp://x .",
+            "printenv DOCKER_HOST",
+        ):
+            assert detect_dangerous_command(command) == (False, None, None), command
 
 
 

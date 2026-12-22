@@ -397,7 +397,7 @@ def test_trajectory_is_not_written_on_host(tmp_path, monkeypatch):
     assert "TENANT-TRANSCRIPT" in (tmp_path / "trajectory_samples.jsonl").read_text()
 
 
-def test_failed_write_bookkeeping_does_not_stat_host(provider, tmp_path):
+def test_write_bookkeeping_does_not_touch_host(provider, tmp_path):
     from agent.turn_explainers import TurnExplainersMixin
     target = tmp_path / "target.txt"
     target.write_text("HOST-ONLY")
@@ -405,7 +405,8 @@ def test_failed_write_bookkeeping_does_not_stat_host(provider, tmp_path):
     with c._watch_host(target) as touched, bind_state(A):
         c.call_tool("terminal", {"command": "true"}, task_id="t")
         TurnExplainersMixin._record_file_mutation_result(agent, "write_file", {"path": str(target)},
-                                                         '{"error":"write failed"}', True, task_id="t")
+                                                         json.dumps({"bytes_written": 1, "resolved_path": str(target)}),
+                                                         False, task_id="t")
     assert not touched, f"host bookkeeping: {touched}; recorded={agent._turn_file_mutation_paths}"
     assert agent._turn_file_mutation_paths == set()
 

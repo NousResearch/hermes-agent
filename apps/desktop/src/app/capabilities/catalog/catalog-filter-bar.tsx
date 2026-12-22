@@ -36,6 +36,7 @@ interface CatalogFilterBarProps {
   onCategory: (value: string | readonly string[] | null) => void
   onTag: (value: string | null) => void
   onInstalled: () => void
+  onLocked: () => void
   onUpdates: () => void
   /** Installed entries with an upstream update; the chip shows only when > 0. */
   updateCount: number
@@ -69,6 +70,7 @@ interface CatalogFacetFieldsProps {
   kind: CatalogKind
   onCategory: CatalogFilterBarProps['onCategory']
   onInstalled: () => void
+  onLocked: () => void
   onSource: CatalogFilterBarProps['onSource']
   onTag: CatalogFilterBarProps['onTag']
   resultCount: number
@@ -87,6 +89,7 @@ function CatalogFacetFields({
   kind,
   onCategory,
   onInstalled,
+  onLocked,
   onSource,
   onTag,
   resultCount,
@@ -125,21 +128,31 @@ function CatalogFacetFields({
 
   return (
     <>
-      {showInstalledToggle ? (
-        <div className="flex items-center justify-between gap-3">
-          <Button
-            aria-pressed={facets.installedOnly}
-            onClick={onInstalled}
-            size="xs"
-            variant={facets.installedOnly ? 'default' : 'outline'}
-          >
-            {c.installed}
-          </Button>
-          <span className="text-xs text-(--ui-text-tertiary)">{c.results(resultCount)}</span>
+      <div className="flex items-center justify-between gap-3">
+        <div className="flex flex-wrap gap-1.5">
+          {showInstalledToggle && (
+            <Button
+              aria-pressed={facets.installedOnly}
+              onClick={onInstalled}
+              size="xs"
+              variant={facets.installedOnly ? 'default' : 'outline'}
+            >
+              {c.installed}
+            </Button>
+          )}
+          {kind === 'skills' && (
+            <Button
+              aria-pressed={facets.lockedOnly}
+              onClick={onLocked}
+              size="xs"
+              variant={facets.lockedOnly ? 'default' : 'outline'}
+            >
+              {t.skills.locked}
+            </Button>
+          )}
         </div>
-      ) : (
         <span className="text-xs text-(--ui-text-tertiary)">{c.results(resultCount)}</span>
-      )}
+      </div>
       <CatalogCategoryFacet
         grouping={grouping}
         onCategory={onCategory}
@@ -249,7 +262,8 @@ export function CatalogFilterBar(props: CatalogFilterBarProps) {
     categoryCount +
     props.facets.sources.length +
     props.facets.tags.length +
-    Number(props.facets.updatesOnly)
+    Number(props.facets.updatesOnly) +
+    Number(props.facets.lockedOnly)
 
   return (
     <div className="catalog-filter-bar" data-catalog-filters>
@@ -365,6 +379,7 @@ export function CatalogFilterBar(props: CatalogFilterBarProps) {
                   kind={props.kind}
                   onCategory={props.onCategory}
                   onInstalled={props.onInstalled}
+                  onLocked={props.onLocked}
                   onSource={props.onSource}
                   onTag={props.onTag}
                   resultCount={props.resultCount}
@@ -452,6 +467,7 @@ interface CatalogToolbarProps {
   /** Drops an explicit sort back to the kind's browse default (the sort chip's `×`). */
   onClearSort: () => void
   onInstalled: () => void
+  onLocked: () => void
   onQueryChange?: (value: string) => void
   onSource: CatalogFilterBarProps['onSource']
   onTag: CatalogFilterBarProps['onTag']
@@ -487,6 +503,7 @@ export function CatalogToolbar({
   onClear,
   onClearSort,
   onInstalled,
+  onLocked,
   onQueryChange,
   onSource,
   onTag,
@@ -518,7 +535,7 @@ export function CatalogToolbar({
     ? grouping.categories.filter(category => categoryCheckState(category.values, facets.categories) !== 'unchecked')
         .length
     : facets.categories.length
-  const activeCount = categoryCount + facets.sources.length + facets.tags.length
+  const activeCount = categoryCount + facets.sources.length + facets.tags.length + Number(facets.lockedOnly)
 
   const chips = catalogConstraintChips({
     facets,
@@ -531,6 +548,10 @@ export function CatalogToolbar({
     sortActive,
     sortChip: c.sortedBy(sortLabel)
   })
+
+  if (facets.lockedOnly) {
+    chips.push({ key: 'locked', label: t.skills.locked, remove: onLocked })
+  }
 
   const hasQuickFilter = facets.installedOnly || facets.updatesOnly
   const showUpdates = updateCount > 0 || facets.updatesOnly
@@ -633,6 +654,7 @@ export function CatalogToolbar({
                   kind={kind}
                   onCategory={onCategory}
                   onInstalled={onInstalled}
+                  onLocked={onLocked}
                   onSource={onSource}
                   onTag={onTag}
                   resultCount={resultCount}

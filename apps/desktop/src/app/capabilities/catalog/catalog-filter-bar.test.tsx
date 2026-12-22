@@ -16,6 +16,7 @@ const renderBar = (sources: string[], onSource = vi.fn(), updateCount = 0) => {
       onCategory={vi.fn()}
       onClear={vi.fn()}
       onInstalled={vi.fn()}
+      onLocked={vi.fn()}
       onSource={onSource}
       onTag={vi.fn()}
       onUpdates={vi.fn()}
@@ -96,6 +97,7 @@ const renderSkills = (
       onCategory={onCategory}
       onClear={vi.fn()}
       onInstalled={vi.fn()}
+      onLocked={vi.fn()}
       onSource={vi.fn()}
       onTag={vi.fn()}
       onUpdates={vi.fn()}
@@ -308,6 +310,7 @@ describe('plugins category group stays untouched', () => {
         onCategory={vi.fn()}
         onClear={vi.fn()}
         onInstalled={vi.fn()}
+        onLocked={vi.fn()}
         onSource={vi.fn()}
         onTag={vi.fn()}
         onUpdates={vi.fn()}
@@ -320,6 +323,7 @@ describe('plugins category group stays untouched', () => {
     )
     fireEvent.click(screen.getByRole('button', { name: /^filters/i }))
 
+    expect(screen.queryByRole('button', { name: 'Locked' })).toBeNull()
     expect(screen.queryByRole('textbox', { name: 'Search categories' })).toBeNull()
     expect(screen.queryByRole('checkbox', { name: 'AI' })).toBeNull()
   })

@@ -15,7 +15,7 @@ import {
 
 const entry = (name: string, source: string) => ({ id: name, name, source, category: 'tools', tags: [], search: name }) as unknown as CatalogEntry
 
-const facets = (sources: string[]): CatalogFacets => ({ sources, categories: [], tags: [], installedOnly: false, updatesOnly: false })
+const facets = (sources: string[]): CatalogFacets => ({ ...EMPTY_FACETS, sources })
 
 const plugins = [entry('a', 'community'), entry('b', 'user'), entry('c', 'verified'), entry('d', 'bundled'), entry('e', 'official')]
 

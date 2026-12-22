@@ -584,6 +584,7 @@ function CatalogControlRows({
           onCategory={onCategory}
           onClear={onClear}
           onInstalled={filters.toggleInstalled}
+          onLocked={filters.toggleLocked}
           onSource={filters.toggleSource}
           onTag={filters.toggleTag}
           onUpdates={filters.toggleUpdates}
@@ -615,6 +616,7 @@ function CatalogControlRows({
           onClear={onClear}
           onClearSort={() => onSortChange('auto')}
           onInstalled={filters.toggleInstalled}
+          onLocked={filters.toggleLocked}
           onQueryChange={onQueryChange}
           onSource={filters.toggleSource}
           onTag={filters.toggleTag}
@@ -805,7 +807,8 @@ const isDiscoverView = (
     !facets.tags.length &&
     !query &&
     !facets.installedOnly &&
-    !facets.updatesOnly
+    !facets.updatesOnly &&
+    !facets.lockedOnly
   )
 }
 
@@ -1154,7 +1157,8 @@ const catalogFilterKey = (facets: CatalogFacets, query: string, sort: CatalogSor
     query,
     sort,
     String(facets.installedOnly),
-    String(facets.updatesOnly)
+    String(facets.updatesOnly),
+    String(facets.lockedOnly)
   ].join(':')
 
 /** The redesigned catalog is cards-only; classic keeps the list/card choice it persisted. */

@@ -815,7 +815,8 @@ class PluginActivation(Result):
     after a restart (``dashboard_api_error`` says why). ``dashboard_api_removed``: it served a dashboard API and no
     longer does. ``dashboard_api_pending``: the gateway was still loading dashboard APIs when it answered.
     ``dashboard_api_restart``: its dashboard API reloaded, but its router runs startup code (a FastAPI lifespan or
-    startup handlers), which only a restart runs."""
+    startup handlers), which only a restart runs; with ``dashboard_api_failed``, the reload could not run and the
+    old version may still serve until a restart."""
 
     name: str
     key: str

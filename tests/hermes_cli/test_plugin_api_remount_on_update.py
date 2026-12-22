@@ -145,6 +145,29 @@ async def version():
     return {"version": popped_helper_probe.V, "file": str(Path(popped_helper_probe.__file__).resolve())}
 '''
 
+# A plain-named helper both halves import: the API says which agent half marked the copy it holds.
+_SHARED_IMPORT = '''
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent{parent}))
+import shared_helper_probe
+'''
+_SHARED_API = _SHARED_IMPORT.format(parent=".parent") + '''
+from fastapi import APIRouter
+
+router = APIRouter()
+
+
+@router.get("/push/version")
+async def version():
+    return {"version": shared_helper_probe.V, "agent_half": getattr(shared_helper_probe, "AGENT", None)}
+'''
+_SHARED_AGENTS = {
+    "plain": "\nshared_helper_probe.AGENT = shared_helper_probe.V\n\n\ndef register(ctx):\n    pass\n",
+    "sdk": "\nfrom hermes_sdk import Plugin\nshared_helper_probe.AGENT = shared_helper_probe.V\nplugin = Plugin()\n",
+}
+
 _BROKEN = "\nraise RuntimeError('broken update')\n"
 
 # A handler that looks its sibling up again when it runs, as a lazy import does.
@@ -210,6 +233,14 @@ def _write_popped(home: Path, version: str) -> Path:
         plugins_dir.symlink_to(home / "external-plugins", target_is_directory=True)
     return _write_plugin(home, "connector", {"plugin_api.py": _POPPED_API,
                                              "popped_helper_probe.py": f"V = '{version}'\n"})
+
+
+def _write_shared(home: Path, version: str, agent: str = "plain") -> Path:
+    plugin = _write_plugin(home, "connector", {"plugin_api.py": _SHARED_API})
+    (plugin / "__init__.py").write_text(_SHARED_IMPORT.format(parent="") + _SHARED_AGENTS[agent], encoding="utf-8")
+    (plugin / "shared_helper_probe.py").write_text(f"V = '{version}'\n", encoding="utf-8")
+    shutil.rmtree(plugin / "__pycache__", ignore_errors=True)
+    return plugin
 
 
 def _write_moving(home: Path, version: str, directory: str = "connector") -> None:
@@ -310,7 +341,13 @@ _CASES = {
         _LOWER[0] / "connector", home / "plugins" / "connector")),
     "disabled": (_write_connector, lambda home, _: consent_gate._plugins(
         home, disabled=["connector"], isolation=_ISOLATION[0])),
+    "helper shared with the agent half": (_write_shared, lambda home, _: _write_shared(home, "v222")),
+    "helper shared with the agent half, API not requested before": (
+        _write_shared, lambda home, _: _write_shared(home, "v222")),
+    "helper shared with an unchanged SDK agent half": (
+        lambda home, version: _write_shared(home, version, "sdk"), lambda _home, _: None),
 }
+_UNREQUESTED = {"helper shared with the agent half, API not requested before"}
 
 
 def _cold_start(pristine_routes: list, roots: tuple) -> None:
@@ -375,19 +412,22 @@ def test_a_reload_serves_what_a_cold_start_serves(daemon, monkeypatch, tmp_path,
     stop = _gateway_verb(monkeypatch, runner)
     token = set_hermes_home_override(home if secondary else None)  # the CLI's profile
     try:
-        assert get()[0] == 200
+        plugins.discover_plugins(force=True)  # as at startup: the agent halves, then the APIs
+        assert case in _UNREQUESTED or get()[0] == 200
         change(home, aside)
         # What the CLI runs: update and install name the directory they changed.
         plugins_activation.activate_plugin_now(name, in_process=False, plugin_dir=home / "plugins" / name)
         reloaded = get()
         _cold_start(pristine, roots)
+        plugins.discover_plugins(force=True)
         assert reloaded == get()
     finally:
         reset_hermes_home_override(token)
         stop()
         _shutdown_hosts()
         sys.path[:] = path
-        for name in [n for n in sys.modules if n.startswith(("inside_helper_probe", "linked_helper_probe", "popped_helper_probe"))]:
+        for name in [n for n in sys.modules if n.startswith(("inside_helper_probe", "linked_helper_probe", "popped_helper_probe",
+                                                             "shared_helper_probe"))]:
             sys.modules.pop(name, None)
 
 
@@ -698,6 +738,39 @@ def test_the_cli_says_what_the_reload_did_to_the_dashboard_api(daemon, monkeypat
     assert result["restart_required"] is (case in _RESTARTS), result
 
 
+@pytest.mark.platforms("posix")  # the plugin host is a real child process
+@pytest.mark.parametrize("mode", ["host launch", "host secondary"])
+def test_a_plugin_host_that_cannot_forget_the_old_api_is_reported(daemon, monkeypatch, mode):
+    """The old API still serves, so the CLI says why and asks for a restart."""
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+    monkeypatch.setattr(PluginHost, "asgi_request", _REAL_ASGI_REQUEST)
+    secondary = mode == "host secondary"
+    home = daemon.beta if secondary else daemon.launch
+    if secondary:
+        consent_gate._plugins(daemon.launch)
+    _write_connector(home, "v1")
+    consent_gate._plugins(home, enabled=["connector"], isolation="in_process" if secondary else "host")
+
+    def refuse(*_a, **_kw):
+        raise TimeoutError("the plugin host did not answer")
+
+    monkeypatch.setattr(PluginHost, "asgi_reset", refuse)
+    runner = SimpleNamespace(adapters={}, _served_profile_homes={"beta": daemon.beta}, _primary_profile_name="default")
+    stop = _gateway_verb(monkeypatch, runner)
+    token = set_hermes_home_override(home if secondary else None)
+    try:
+        assert daemon.client.get(_VERSION, headers=daemon.beta_ticket() if secondary else daemon.owner).status_code == 200
+        _write_connector(home, "v2")
+        result = plugins_activation.activate_plugin_now("connector", in_process=False)
+    finally:
+        reset_hermes_home_override(token)
+        stop()
+        _shutdown_hosts()
+    hint = plugins_activation.activation_hint(result)
+    assert "could not be reloaded: the plugin host did not answer" in hint and "restart Hermes" in hint, result
+    assert result["restart_required"] is True, result
+
+
 # --- Every update surface reaches the reload --------------------------------------------------------
 
 _STEADY_API = '''
@@ -715,12 +788,20 @@ async def count():
 
 
 @pytest.fixture
-def backend(tmp_path, monkeypatch):
-    """The real dashboard app on a disposable home with two enabled user plugins, both mounted."""
+def backend(tmp_path, monkeypatch, request):
+    """The real dashboard app on a disposable home with two enabled user plugins, both mounted. A test's
+    parameter for it names what is a link: the ``home`` or its ``plugins`` directory."""
     from starlette.testclient import TestClient
 
-    home = tmp_path / "hermes-home"
-    home.mkdir()
+    home, linked = tmp_path / "hermes-home", getattr(request, "param", "nothing")
+    if linked == "home":
+        (tmp_path / "store").mkdir()
+        home.symlink_to(tmp_path / "store", target_is_directory=True)
+    else:
+        home.mkdir()
+    if linked == "plugins":
+        (home / "store" / "plugins").mkdir(parents=True)
+        (home / "plugins").symlink_to(home / "store" / "plugins", target_is_directory=True)
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     monkeypatch.setenv("HERMES_HOME", str(home))
     plugins._reset_plugin_managers_for_tests()
@@ -812,6 +893,52 @@ def test_an_updated_plugin_serves_its_new_dashboard_api_without_a_restart(backen
         assert result["platforms_restarted"] == ["push"], result
 
 
+@pytest.mark.parametrize("gateway", ["this process", "another process"])
+def test_each_process_reloads_the_api_once(backend, monkeypatch, gateway):
+    """A Desktop update reloads the API here, then asks the gateway: one that is this process leaves it
+    alone, so an API that cannot be imported twice serves and keeps its restart notice."""
+    client, home = backend
+    stop = _gateway_verb(monkeypatch)
+    if gateway != "this process":
+        from gateway import control_socket
+        verb = control_socket.reload_gateway_plugins
+        monkeypatch.setattr(control_socket, "reload_gateway_plugins", lambda *a, **kw: verb(
+            *a, **{k: v for k, v in kw.items() if k != "reloaded_in"}, reloaded_in="another process"))
+    log = home / "imports"
+    api = _LIFESPAN_API + f"\nwith open({str(log)!r}, 'a') as log:\n    log.write('x')\n"
+    from hermes_cli import plugins_cmd_update
+    monkeypatch.setattr(plugins_cmd_update, "_pull_plugin_update", lambda *_a, **_kw: (
+        _write_plugin(home, "connector", {"plugin_api.py": api}), "Updated")[1])
+    try:
+        result = client.post("/api/dashboard/agent-plugins/connector/update", json={}).json()
+    finally:
+        stop()
+    assert log.read_text() == ("x" if gateway == "this process" else "xx")
+    assert client.get("/api/plugins/connector/push/version").json() == {"version": "v2"}
+    assert result["gateway_reloaded"] and result["restart_required"], result
+    assert result["activation"]["dashboard_api_restart"] == ["connector"], result
+
+
+@pytest.mark.parametrize("update, hint, version", [
+    (_NEW_ROUTE, "dashboard API reloaded: connector", "v2"),
+    (_BROKEN, "The dashboard API of connector failed to load: RuntimeError: broken update", None)])
+def test_a_separate_backend_reports_a_dashboard_only_plugins_reload(backend, monkeypatch, update, hint, version):
+    """``hermes serve`` beside a gateway that hosts no dashboard; the plugin has no agent half to activate."""
+    client, home = backend
+    for file in ("plugin.yaml", "__init__.py"):
+        (home / "plugins/connector" / file).unlink()
+    dashboard = _write_connector(home.parent / "new", "v2", update) / "dashboard"
+    shutil.copytree(dashboard, home / "plugins/connector/dashboard", dirs_exist_ok=True)
+    monkeypatch.setattr(plugins_activation, "notify_serve_backend", lambda name, home, **dirs: client.post(
+        ACTIVATE, json={"name": name, "home": str(home), **{k: v for k, v in dirs.items() if v}}).json())
+    monkeypatch.setattr(plugins_activation, "reload_running_gateway", lambda *_a: {
+        "reloaded": True, "activations": [], "dashboard_apis": {}})
+    result = plugins_activation.activate_plugin_now("connector", in_process=False,
+                                                    plugin_dir=home / "plugins" / "connector")
+    assert hint in plugins_activation.activation_hint(result), result
+    assert client.get("/api/plugins/connector/push/version").json().get("version") == version
+
+
 def test_no_gateway_answering_still_asks_for_a_restart(backend, monkeypatch):
     client, home = backend
     monkeypatch.setattr(plugins_activation, "reload_running_gateway", lambda *_a: None)
@@ -834,9 +961,12 @@ def test_an_updated_plugin_that_is_now_disabled_is_not_imported_again(backend):
     assert client.get("/api/plugins/connector/push/version").status_code == 404  # the runtime gate
 
 
+@pytest.mark.platforms("posix")  # symlinks
+@pytest.mark.parametrize("backend", ["nothing", "plugins", "home"], indirect=True)
 def test_install_force_without_enable_of_an_active_plugin_serves_the_new_api(backend, monkeypatch):
     """``hermes plugins install <src> --force`` with no ``--enable``, through the real CLI dispatcher: the
-    replaced plugin was live, so its new dashboard API is. Only the clone and publication are played."""
+    replaced plugin was live, so its new dashboard API is, also when ``plugins/`` or the Hermes home is a
+    link. Only the clone and publication are played."""
     from hermes_cli import plugins_cmd, plugins_cmd_install
     from hermes_cli._parser import build_top_level_parser
     from hermes_cli.subcommands.plugins import build_plugins_parser
@@ -845,12 +975,10 @@ def test_install_force_without_enable_of_an_active_plugin_serves_the_new_api(bac
 
     def place(identifier, **_kwargs):  # the published tree of the source's newest commit
         plugin = _write_connector(home, "v2")
-        return plugin, {"name": "connector"}, "connector"
+        return plugin.resolve(), {"name": "connector"}, "connector"  # as ``_sanitize_plugin_name`` returns it
 
     monkeypatch.setattr(plugins_cmd, "_install_plugin_core", place)
     monkeypatch.setattr(plugins_cmd_install, "recorded_install", lambda install, **_kwargs: install())
-    monkeypatch.setattr("pm.workspace.enabled_plugin_dirs",
-                        lambda **_kwargs: [(home / "plugins" / n).resolve() for n in ("connector", "steady")])
     parser, subparsers, _chat = build_top_level_parser()
     build_plugins_parser(subparsers, cmd_plugins=plugins_cmd.plugins_command)
     args = parser.parse_args(["plugins", "install", f"file://{home}/src#connector", "--force", "--yes-deps"])

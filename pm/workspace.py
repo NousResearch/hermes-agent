@@ -491,12 +491,18 @@ def enabled_plugin_dirs(*, proposed_home=None, enabled=None, disabled=None,
     return list(dict.fromkeys(plugin_dir for _plugins_dir, _name, plugin_dir in entries))
 
 
+def plugin_dir_selected(target: Path, selected: Iterable[Path]) -> bool:
+    """Whether *target* is one of the *selected* plugin dirs (:func:`enabled_plugin_dirs`). Both sides are
+    resolved: a selected dir keeps the spelling of its home, whose ``plugins/`` (or itself) may be a link."""
+    return target.resolve() in {path.resolve() for path in selected}
+
+
 def staged_plugin_active(staged: Path, target: Path) -> bool:
     """Whether *target* is selected once *staged* replaces it: enabled by config, or a default-on
     model-provider judged on the STAGED manifest (an update may add or drop ``kind: model-provider``)."""
     from pm.plugins_state import is_active_model_provider_dir
 
-    return (target.resolve() in enabled_plugin_dirs(installing=target, staged=staged)
+    return (plugin_dir_selected(target, enabled_plugin_dirs(installing=target, staged=staged))
             or is_active_model_provider_dir(staged, target))
 
 

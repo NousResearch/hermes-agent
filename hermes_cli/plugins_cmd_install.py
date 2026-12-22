@@ -586,9 +586,9 @@ def _install_plugin_core(
         if not python_deps:
             from pm.plugin_declarations import read_python_declaration
             from pm.plugins_state import is_active_model_provider_dir
-            from pm.workspace import enabled_plugin_dirs
+            from pm.workspace import enabled_plugin_dirs, plugin_dir_selected
 
-            if target.resolve() in enabled_plugin_dirs(installing=target) or (
+            if plugin_dir_selected(target, enabled_plugin_dirs(installing=target)) or (
                 is_active_model_provider_dir(tmp_target, target)
                 and read_python_declaration(tmp_target).installs_packages
             ):
@@ -785,9 +785,9 @@ def cmd_install(
             identifier, force=force, ref=ref, scan_decision_cb=_interactive_scan_decision,
             python_deps=not no_deps, allow_removed=allow_removed, assume_deps_consent=yes_deps)
 
-    from pm.workspace import enabled_plugin_dirs
+    from pm.workspace import enabled_plugin_dirs, plugin_dir_selected
 
-    was_active = {path.resolve() for path in enabled_plugin_dirs()}
+    was_active = enabled_plugin_dirs()
     from hermes_cli.observability.shared_metrics.install_origin import install_origin
 
     try:
@@ -807,9 +807,9 @@ def cmd_install(
     # Active replacements (and default-on model providers) settled consent against the staged tree
     # before PM prepared or published it. Do not present a second, ineffective veto.
     from providers import _plugin_disabled
-    active_after = target.resolve() in enabled_plugin_dirs()
+    active_after = plugin_dir_selected(target, enabled_plugin_dirs())
     is_default_on_provider = _pc()._default_on(target, "user") and not _plugin_disabled(target)
-    already_active = active_after and (target.resolve() in was_active or not is_default_on_provider)
+    already_active = active_after and (plugin_dir_selected(target, was_active) or not is_default_on_provider)
     should_enable = False if no_deps else enable
     if no_deps:
         console.print("[dim]--no-deps: skipping dependency consent; the plugin stays disabled.[/dim]")

@@ -126,12 +126,22 @@ def test_yes_deps_carries_consent_through_non_interactive_install(admission_env,
     assert 'dependency install skipped (non-interactive)' not in output
 
 
-def test_dashboard_install_publishes_a_plugin_the_config_already_selects(admission_env, monkeypatch):  # health: allow F811 -- pytest injects the imported admission_env fixture by parameter name
+@pytest.mark.platforms('posix')  # symlinks
+@pytest.mark.parametrize('linked', ['nothing', 'plugins', 'home'])
+def test_dashboard_install_publishes_a_plugin_the_config_already_selects(admission_env, monkeypatch, linked):  # health: allow F811 -- pytest injects the imported admission_env fixture by parameter name
     """The Desktop/dashboard Install click on a plugin memory.provider already names (a provider that
     left core, a synced config, a re-install after remove) publishes like any fresh install instead of
     the non-interactive 'Install declined' that a retry can never get past. A forced replacement of an
-    installed plugin keeps the veto: that is the reinstall the click did not review."""
+    installed plugin keeps the veto: that is the reinstall the click did not review. The same holds when
+    ``plugins/`` or the Hermes home is a link."""
     root, home = admission_env
+    if linked != 'nothing':
+        link = home / 'plugins' if linked == 'plugins' else home
+        link.mkdir(exist_ok=True)
+        store = (home if linked == 'plugins' else root) / 'store' / link.name  # a plugins link stays inside its home
+        store.parent.mkdir()
+        link.rename(store)
+        link.symlink_to(store, target_is_directory=True)
     source = root / 'mem-source'
     source.mkdir()
     (source / 'plugin.yaml').write_text(yaml.safe_dump({'name': 'mem-twin'}), encoding='utf-8')

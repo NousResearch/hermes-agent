@@ -128,7 +128,8 @@ def reload_plugins_verb(runner: Any, loop: asyncio.AbstractEventLoop) -> Callabl
     A platform plugin whose code changed on disk (an update) has its adapter rebuilt from the reloaded
     module before the answer goes out (:func:`_settle_platforms`), and the dashboard APIs of the plugins in
     the directories ``params["plugin_dirs"]`` (the ones the caller changed), which this process serves to Desktop and
-    the Webapp, are reloaded as a restart loads them; other plugins' APIs keep running untouched.
+    the Webapp, are reloaded as a restart loads them, unless the caller is this process and did so
+    (``params["reloaded_in"]``); other plugins' APIs keep running untouched.
     Answer: ``{"reloaded", "home", "plugins", "activations", "dashboard_apis", "adapters_rewired",
     "platforms_restarted", "platforms_pending"}``. Runs on the socket executor thread (discovery is blocking); the count is read
     on the loop AFTER the re-wire callback (FIFO), so a truthful "active now" reaches the caller."""
@@ -136,9 +137,14 @@ def reload_plugins_verb(runner: Any, loop: asyncio.AbstractEventLoop) -> Callabl
     def _handler(params: Optional[dict] = None) -> dict:
         from hermes_constants import get_hermes_home, hermes_home_key
         from hermes_cli.plugins import discover_plugins, get_plugin_manager
-        from hermes_cli.plugins_activation import activation_summaries, dependency_blocked_summaries
+        from hermes_cli.plugins_activation import PROCESS_ID, activation_summaries, dependency_blocked_summaries
+        from hermes_cli.web_server_plugin_remount import forget_changed_plugins
         from gateway.run import _profile_runtime_scope
         params = params or {}
+        plugin_dirs, replaced_dir = params.get("plugin_dirs"), params.get("replaced_dir")
+        if params.get("reloaded_in") == PROCESS_ID:
+            plugin_dirs = replaced_dir = None
+        changed = [str(d) for d in plugin_dirs if d] if isinstance(plugin_dirs, list) else []
         gateway_home = Path(get_hermes_home())
         requested = Path(str(params.get("home") or gateway_home)).expanduser()
         req_key = hermes_home_key(requested)
@@ -154,6 +160,7 @@ def reload_plugins_verb(runner: Any, loop: asyncio.AbstractEventLoop) -> Callabl
                  else contextlib.nullcontext())
         before = _on_loop(loop, _live_adapters(runner, profile_name), 5.0) or {}
         with scope:
+            not_forgotten = forget_changed_plugins(changed, replaced_dir)
             discover_plugins(force=True)
             manager = get_plugin_manager()
             # A plugin that failed on a dependency this gateway booted without rides along, so the
@@ -162,8 +169,7 @@ def reload_plugins_verb(runner: Any, loop: asyncio.AbstractEventLoop) -> Callabl
             activations = activation_summaries(manager) + dependency_blocked_summaries(manager)
         _reconcile_plugin_mcp_servers(runner, requested)
         return {"reloaded": True, "home": str(requested), "plugins": names, "activations": activations,
-                **_reload_dashboard_apis(params.get("plugin_dirs"), params.get("replaced_dir"),
-                                         requested if profile_name else None),
+                **_reload_dashboard_apis(changed, replaced_dir, requested if profile_name else None, not_forgotten),
                 **_settle_platforms(runner, loop, profile_name, before)}
 
     return _handler
@@ -369,15 +375,15 @@ def _reconcile_plugin_mcp_servers(runner: Any, home: Path) -> None:
 _DASHBOARD_RELOAD_WAIT_S = 15.0
 
 
-def _reload_dashboard_apis(plugin_dirs: Any, replaced_dir: Any = None, profile_home: Optional[Path] = None) -> dict:
-    """:func:`hermes_cli.plugins_activation.reload_dashboard_apis` of ``plugin_dirs`` (and the
+def _reload_dashboard_apis(requested: list[str], replaced_dir: Any = None, profile_home: Optional[Path] = None,
+                           not_forgotten: str = "") -> dict:
+    """:func:`hermes_cli.plugins_activation.reload_dashboard_apis` of ``requested`` (and the
     ``replaced_dir`` an update moved one of them out of) for the requested
     profile (the launch profile, or ``profile_home``, a served secondary one, in its scope) on its own
     thread, so slow plugin code cannot outlast the caller's socket timeout. ``{"dashboard_apis":
     outcomes}``, plus ``"dashboard_apis_pending": True`` when it is still running; ``{}`` when the
     caller named no plugin directory (its change touches no dashboard API)."""
     from hermes_cli.plugins_activation import reload_dashboard_apis
-    requested = [str(d) for d in plugin_dirs if d] if isinstance(plugin_dirs, list) else []
     replaced = str(replaced_dir) if replaced_dir else None
     if not requested and not replaced:
         return {}
@@ -387,7 +393,7 @@ def _reload_dashboard_apis(plugin_dirs: Any, replaced_dir: Any = None, profile_h
         scope = (_profile_runtime_scope(profile_home, hydrate_secrets=False) if profile_home is not None
                  else contextlib.nullcontext())
         with scope:
-            result.update(reload_dashboard_apis(requested, replaced))
+            result.update(reload_dashboard_apis(requested, replaced, not_forgotten))
 
     result: dict = {}
     thread = threading.Thread(target=reload, name="reload-plugins-dashboard-apis", daemon=True)

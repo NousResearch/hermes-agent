@@ -334,8 +334,9 @@ async def post_agent_plugin_activate(request: Request):
                 raise HTTPException(status_code=400, detail="Home is not served by this backend.")
             activation, failed = go_live_outcome(name, plugin_dir=plugin_dir, replaced_dir=replaced_dir)
             # No summary is also the answer for a deferred bundled platform; only a failed load errors.
-            if activation is None and failed:
-                return {"ok": False, "error": "Plugin did not load in the backend"}
+            if failed:
+                return {"ok": False, "error": "Plugin did not load in the backend",
+                        **({"activation": activation} if activation else {})}  # its dashboard API's outcome
             return {"ok": True, "activation": activation}
 
     return await asyncio.to_thread(_run)

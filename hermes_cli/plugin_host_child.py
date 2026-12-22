@@ -657,6 +657,9 @@ class HostRuntime:
                     _forget_api_modules(cache.params)
                 if self.asgi_apps.get(key) is cache:
                     self.asgi_apps.pop(key, None)
+        # The agent half runs here too: a helper it imported is dropped even when no API was loaded yet.
+        from hermes_cli.web_server_plugin_remount import forget_plugin_code
+        forget_plugin_code(plugin_dirs)
         return encode(True)
 
     def op_asgi(self, params: dict[str, Any]) -> Any:

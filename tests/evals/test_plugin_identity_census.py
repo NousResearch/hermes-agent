@@ -313,8 +313,17 @@ def test_an_interrupted_run_can_be_continued(interrupted, publish, tmp_path, mon
     assert PinnedRepo(url, cache).read(sha, "", ["plugin.yaml"]) == {"plugin.yaml": b"name: hello"}
 
 
-@pytest.mark.parametrize("subdir", ["a\\ud800", "a\\0"], ids=["not text", "NUL"])
-def test_a_catalog_value_git_cannot_be_given_is_an_error_of_its_own_entry(subdir, publish, tmp_path, monkeypatch):
+FAR = "https://example.invalid/"
+
+
+@pytest.mark.parametrize(("field", "value", "kind"), [
+    ("subdir", "a\\ud800", "invalid_entry"), ("subdir", "a\\0", "invalid_entry"),
+    ("repo", FAR + "a\\ud800", "invalid_entry"), ("repo", FAR + "a\\0", "invalid_entry"),
+    ("repo", FAR + "a" * 300, "os_error"), ("repo", FAR + "a" * 200_000, "os_error"),
+], ids=["subdir not text", "subdir with NUL", "repo not text", "repo with NUL", "repo too long for a folder",
+        "repo too long for a command"])
+def test_a_catalog_value_git_cannot_be_given_is_an_error_of_its_own_entry(
+        field, value, kind, publish, tmp_path, monkeypatch):
     url, sha = publish({"plugin.yaml": "name: good"})
     repo = "https://example.invalid/repo"
     monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
@@ -323,14 +332,23 @@ def test_a_catalog_value_git_cannot_be_given_is_an_error_of_its_own_entry(subdir
     catalog = tmp_path / "catalog"
     catalog.mkdir()
     (catalog / "good.yaml").write_text(_entry("good", repo, sha), encoding="utf-8")
-    bad_entry = _entry("bad", repo, sha).replace("subdir: ''", f'subdir: "{subdir}"')
-    (catalog / "bad.yaml").write_text(bad_entry, encoding="utf-8")
+    values = {"repo": repo, "subdir": "", field: value}
+    (catalog / "bad.yaml").write_text(
+        f"name: bad\nsha: '{sha}'\n" + "".join(f'{key}: "{text}"\n' for key, text in values.items()), encoding="utf-8")
     monkeypatch.setattr(census_catalog, "get_catalog_dir", lambda: catalog)
     monkeypatch.setattr(sys, "argv", ["census_catalog.py", "--out", str(tmp_path)])
     census_catalog.main()
     bad, good = json.loads((tmp_path / "results.json").read_text(encoding="utf-8"))
-    assert (bad["file_stem"], bad["failure"]["kind"]) == ("bad", "invalid_entry")
+    assert (bad["file_stem"], bad["failure"]["kind"]) == ("bad", kind)
     assert (package_name(good), good["failure"]) == ("good", None)
+
+
+def test_a_census_without_git_stops_and_leaves_the_previous_report(run_census, tmp_path, monkeypatch):
+    (tmp_path / "results.json").write_text("[{}]", encoding="utf-8")
+    monkeypatch.setenv("PATH", str(tmp_path))
+    with pytest.raises(SystemExit):
+        run_census({"good": {"plugin.yaml": b"name: good"}})
+    assert (tmp_path / "results.json").read_text(encoding="utf-8") == "[{}]"
 
 
 @pytest.fixture

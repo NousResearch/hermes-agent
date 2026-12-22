@@ -31,6 +31,7 @@ import json
 import os
 import posixpath
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -89,7 +90,8 @@ class CensusError(Exception):
 
 @dataclass(frozen=True)
 class CatalogFile:
-    """One ``plugin-catalog/*.yaml``: ``entry`` is ``None`` when Hermes would not accept the file, or git its values."""
+    """One ``plugin-catalog/*.yaml``: ``entry`` is ``None`` when Hermes would not accept the file, or when a
+    value in it cannot be encoded or holds a NUL character."""
 
     stem: str
     name: Any
@@ -114,7 +116,7 @@ def catalog_files(root: Path) -> list[CatalogFile]:
 
 
 def _check_text(*values: Any) -> None:
-    """Raise ``ValueError`` for a value that cannot be encoded or that no command line can hold."""
+    """Raise ``ValueError`` for a value that cannot be encoded or that holds a NUL character."""
     if b"\0" in "\n".join(map(str, values)).encode():
         raise ValueError("a value holds a NUL character")
 
@@ -310,6 +312,8 @@ def census_row(item: CatalogFile, repos: dict[str, PinnedRepo]) -> dict[str, Any
         link = desktop and repo.desktop_link(entry.sha, folder, desktop["entry"])
     except CensusError as exc:
         return {**row, "failure": {"kind": exc.kind, "detail": exc.detail[-_STORED_DETAIL:]}}
+    except OSError as exc:                                   # its cache folder or git: a value may be too long for either
+        return {**row, "failure": {"kind": "os_error", "detail": f"{type(exc).__name__}: {exc.strerror}"}}
     manifests = {name: read_manifest(name, files[name]) for name in (*MANIFEST_FILES, DASHBOARD_MANIFEST)
                  if name in files}
     errors = [f"{name}: {found['error']}" for name, found in manifests.items() if "error" in found]
@@ -424,6 +428,8 @@ def main() -> int:
     parser.add_argument("--jobs", type=int, default=8)
     parser.add_argument("--limit", type=int, default=0)
     args = parser.parse_args()
+    if not shutil.which("git"):
+        parser.error("git is not on the PATH")
     items = catalog_files(get_catalog_dir())
     if args.limit:
         items = items[: args.limit]

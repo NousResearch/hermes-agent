@@ -1358,6 +1358,7 @@ export const ruOverrides = {
       connectedTo: (baseUrl, version) => `Подключено к ${baseUrl}${version ? ` · Hermes ${version}` : ''}`,
       reachableTitle: 'Удалённый шлюз доступен',
       signedOutTitle: 'Вы вышли',
+      signOutUnconfirmed: 'Локальный сеанс завершён. Завершение удалённого сеанса не подтверждено.',
       signedOutMessage: 'Сессия удалённого шлюза сброшена.',
       failedLoad: 'Не удалось загрузить настройки шлюза',
       signInFailed: 'Не удалось войти',

@@ -1309,6 +1309,7 @@ export const jaOverrides = {
       connectedTo: (baseUrl, version) => `${baseUrl}${version ? ` · Hermes ${version}` : ''} に接続しました`,
       reachableTitle: 'リモートゲートウェイに到達可能',
       signedOutTitle: 'サインアウトしました',
+      signOutUnconfirmed: 'ローカルでサインアウトしました。リモートでのサインアウトは確認できませんでした。',
       signedOutMessage: 'リモートゲートウェイセッションをクリアしました。',
       failedLoad: 'ゲートウェイ設定の読み込みに失敗しました',
       signInFailed: 'サインインに失敗しました',

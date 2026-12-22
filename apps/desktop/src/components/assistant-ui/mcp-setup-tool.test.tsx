@@ -233,7 +233,7 @@ describe('the MCP setup card', () => {
   })
 
   it('lists every target once settled, in the same three words as the connector card', () => {
-    renderTool({
+    const { container } = renderTool({
       settled_by: 'continue',
       status: 'settled',
       targets: [
@@ -244,10 +244,19 @@ describe('the MCP setup card', () => {
       ]
     })
 
-    expect(screen.getByText('Installed Linear · 2 tools')).toBeTruthy()
-    expect(screen.getByText('Installed Github · 2 tools')).toBeTruthy()
-    expect(screen.getByText('Updated Sentry · 1 tool')).toBeTruthy()
+    expect(container.querySelectorAll('[data-slot="connector-card"]')).toHaveLength(4)
+    expect(screen.getAllByText('Linear').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('Github').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('Sentry').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('Postgres').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('Connected')).toHaveLength(3)
     expect(screen.getByText('Not connected')).toBeTruthy()
+    expect(screen.getAllByText('2 tools')).toHaveLength(2)
+    expect(screen.getByText('1 tool')).toBeTruthy()
+
+    // Only the status word carries the success ink; a tool count never does.
+    expect(screen.getAllByText('Connected').every(span => span.className.includes('text-ds-success'))).toBe(true)
+    expect(screen.getByText('Not connected').className.includes('text-ds-success')).toBe(false)
     expect(screen.queryByText(/catalog write failed/)).toBeNull()
     expect(screen.queryAllByRole('button').filter(button => !button.hasAttribute('disabled'))).toHaveLength(0)
   })

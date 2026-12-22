@@ -2,7 +2,7 @@
  "counts": {
   "http": {
    "keep-host-wide": 1,
-   "undecided": 388
+   "undecided": 389
   },
   "rpc": {
    "authority": 128,
@@ -374,6 +374,7 @@
   {"current_path": "hermes_cli.web_routers.ops:create_webhook", "decision": "undecided", "handler": "POST /api/webhooks", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.ops:enable_webhooks", "decision": "undecided", "handler": "POST /api/webhooks/enable", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.dashboard_auth.routes:auth_logout", "decision": "undecided", "handler": "POST /auth/logout", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.dashboard_auth.routes:auth_native_logout", "decision": "undecided", "handler": "POST /auth/native/logout", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.dashboard_auth.routes:auth_native_refresh", "decision": "undecided", "handler": "POST /auth/native/refresh", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.dashboard_auth.routes:auth_native_token", "decision": "undecided", "handler": "POST /auth/native/token", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.dashboard_auth.routes:auth_password_login", "decision": "undecided", "handler": "POST /auth/password-login", "kind": "http", "ref": ""},

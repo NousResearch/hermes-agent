@@ -159,23 +159,23 @@ def _read_mcp(name: str, tool: str, arguments: dict[str, Any], expired: threadin
         try:
             async with asyncio.timeout(_MCP_TIMEOUT_SECONDS):
                 server = await manager._connect_server(name, config)
-                offered = handlers._make_tool_filter(name, config)
-                rows = [row for row in server._tools if row.name == tool and offered(tool)]
-                if not rows:
-                    raise ConnectorReadError("TOOL_NOT_FOUND", f"MCP server {name} offers no tool called {tool}.")
-                if not all(map(handlers._annotation_read_only_hint, rows)):
-                    _refuse_write(tool, f"MCP server {name}")
-                if expired.is_set():  # the caller has already been told this read did not happen
-                    raise TimeoutError
-                session = server.session
-                if session is None:
-                    raise ConnectorReadError("MCP_ERROR", f"MCP server {name} disconnected before the read.")
                 # The SDK can fold a tools/call HTTP 401 into an opaque protocol error.
                 token = errors._TOOL_CALL_STATUSES.set(statuses)
                 try:
                     async with handlers._tool_call_scope(server, False, ()), handlers._track_inflight_rpc(
                         server, name, f"tools/call {tool}"
                     ):
+                        offered = handlers._make_tool_filter(name, config)
+                        rows = [row for row in server._tools if row.name == tool and offered(tool)]
+                        if not rows:
+                            raise ConnectorReadError("TOOL_NOT_FOUND", f"MCP server {name} offers no tool called {tool}.")
+                        if not all(map(handlers._annotation_read_only_hint, rows)):
+                            _refuse_write(tool, f"MCP server {name}")
+                        if expired.is_set():  # the caller has already been told this read did not happen
+                            raise TimeoutError
+                        session = server.session
+                        if session is None:
+                            raise ConnectorReadError("MCP_ERROR", f"MCP server {name} disconnected before the read.")
                         return await session.call_tool(tool, arguments=arguments)
                 finally:
                     errors._TOOL_CALL_STATUSES.reset(token)

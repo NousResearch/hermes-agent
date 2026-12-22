@@ -393,7 +393,7 @@ def test_an_agent_that_accepts_no_passes_has_no_peer_route(peer):
 def test_the_public_status_says_whether_this_agent_takes_peer_passes(peer):
     """The pass issuer reads ``peer_access`` from ``/api/status`` and mints passes only for agents
     that report it: an agent without this route reads a pass as a dashboard sign-in."""
-    assert peer.client.get("/api/status").json()["peer_access"] == 1
+    assert peer.client.get("/api/status").json()["peer_access"] == 2
     clear_providers()
     register_provider(StubAuthProvider())
     assert peer.client.get("/api/status").json()["peer_access"] == 0

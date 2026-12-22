@@ -39,6 +39,11 @@ def _record(job: Mapping[str, object]) -> JsonRecord:
     }
 
 
+def _names(skills: Sequence[str]) -> tuple[str, ...]:
+    """``skills`` as names; a bare string is one name, not a sequence of letters."""
+    return (skills,) if isinstance(skills, str) else tuple(skills)
+
+
 def _check(reply: object) -> None:
     """Raise the cron tool's refusal: `RuntimeError` when the job was saved anyway, else `ValueError`."""
     if not isinstance(reply, dict):
@@ -91,7 +96,7 @@ class HostCron:
             raise PermissionError("Scheduled runs in this profile may not create cron jobs (cron.allow_agent_scheduling)")
         with self._bound():
             reply = json.loads(cronjob(
-                "create", _owner_plugin=self._ctx.plugin_id, schedule=schedule, prompt=prompt, name=name, deliver=deliver, skills=list(skills), repeat=repeat,
+                "create", _owner_plugin=self._ctx.plugin_id, schedule=schedule, prompt=prompt, name=name, deliver=deliver, skills=list(_names(skills)), repeat=repeat,
             ))
             job_id = reply.get("job_id") if isinstance(reply, dict) else None
             _check(reply)
@@ -113,7 +118,7 @@ class HostCron:
             self._owned(job_id)
             _check(json.loads(cronjob(
                 "update", job_id=job_id, name=name, schedule=schedule, prompt=prompt, deliver=deliver,
-                skills=None if skills is None else list(skills), repeat=repeat,
+                skills=None if skills is None else list(_names(skills)), repeat=repeat,
             )))
             return self._owned(job_id)
 
@@ -169,7 +174,7 @@ class _Cron:
     ) -> "CronJob":
         self._check()
         return _cron_job(self._ctx.cron.create(
-            schedule, prompt, name=name, deliver=deliver, skills=tuple(skills), repeat=repeat,
+            schedule, prompt, name=name, deliver=deliver, skills=_names(skills), repeat=repeat,
         ))
 
     def update(
@@ -186,7 +191,7 @@ class _Cron:
         self._check()
         return _cron_job(self._ctx.cron.update(
             job_id, name=name, schedule=schedule, prompt=prompt, deliver=deliver,
-            skills=None if skills is None else tuple(skills), repeat=repeat,
+            skills=None if skills is None else _names(skills), repeat=repeat,
         ))
 
     def pause(self, job_id: str, *, reason: str | None = None) -> "CronJob":

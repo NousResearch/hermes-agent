@@ -124,3 +124,40 @@ it('puts the source and client options on the session.create frame', async () =>
   FakeSocket.instances = []
   expect(await createdFrame({ source: 'cli', client }, ['source', 'request_id'])).toEqual({ source: 'cli' })
 })
+
+it('reports the exit when a request replaces a socket whose close handshake never finishes', async () => {
+  vi.stubGlobal('WebSocket', FakeSocket)
+
+  const gw = new GatewayClient({
+    connect: async () => ({ url: 'ws://127.0.0.1:9/api/ws', protocols: [], profile_id: '/home/p', instance_id: 'owner' })
+  })
+  const seen: string[] = []
+
+  gw.on('event', (event: { type: string }) => event.type === 'gateway.ready' && seen.push('ready'))
+  gw.on('exit', () => seen.push('exit'))
+  gw.start()
+  gw.drain()
+  await vi.waitFor(() => expect(FakeSocket.instances).toHaveLength(1))
+  const frozen = FakeSocket.instances[0]!
+
+  frozen.open()
+  await vi.waitFor(() => expect(frozen.sent).toHaveLength(1))
+  frozen.reply('runtime.describe', {})
+  await vi.waitFor(() => expect(seen).toEqual(['ready']))
+
+  // The peer is frozen: the heartbeat closed the socket, and no close event arrives.
+  frozen.readyState = 2
+  void gw.request('process.list', {}).catch(() => undefined)
+  await vi.waitFor(() => expect(FakeSocket.instances).toHaveLength(2))
+  const next = FakeSocket.instances[1]!
+
+  next.open()
+  await vi.waitFor(() => expect(next.sent.some(frame => frame.method === 'runtime.describe')).toBe(true))
+  next.reply('runtime.describe', {})
+
+  // The UI arms its session resume on the exit, so it must come before the second ready.
+  await vi.waitFor(() => expect(seen).toEqual(['ready', 'exit', 'ready']))
+  frozen.emit('close', { code: 1006 })
+  expect(seen).toEqual(['ready', 'exit', 'ready'])
+  gw.kill()
+})

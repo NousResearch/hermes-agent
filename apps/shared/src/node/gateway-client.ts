@@ -877,6 +877,13 @@ export class GatewayClient extends EventEmitter {
     }
 
     if (!this.ws || this.ws.readyState === WS_CLOSED || this.ws.readyState === WS_CLOSING) {
+      // start() orphans a dying socket, whose late close event is then ignored. Report its exit
+      // here, or the UI never arms its session resume and opens a new session on the next ready.
+      if (this.ws) {
+        this.closeGatewaySocket()
+        this.handleTransportExit(1006, this.text('libText.gateway.websocketClosed'), 'disconnected')
+      }
+
       this.start()
 
       if (!this.options.attachUrl?.()) { await this.bootstrapFlight }

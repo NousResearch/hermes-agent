@@ -14,6 +14,8 @@ import os
 import shutil
 import stat
 import sys
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Dict, List, NamedTuple, Optional
 
@@ -154,6 +156,87 @@ def _adopt_legacy_sidecar(plugin_dir: Path, record: dict) -> Optional[dict]:
 _HANDOFF_REPOS = {"github.com/nousresearch/hermes-plugin-holographic": "holographic"}
 
 
+_same_source_scope: ContextVar[Optional[dict]] = ContextVar("same_source_scope", default=None)
+
+
+@contextmanager
+def same_source_snapshot():
+    """One catalog read for every same-source lookup inside the block (a plugin listing asks once per
+    pinned URL install, and parsing the catalog each time is ~0.15 s). Scoped, never process-wide: a
+    later listing always sees the catalog as it is then. Inside an outer snapshot, that one is reused."""
+    if _same_source_scope.get() is not None:
+        yield
+        return
+    token = _same_source_scope.set({})
+    try:
+        yield
+    finally:
+        _same_source_scope.reset(token)
+
+
+def _same_source_index() -> dict:
+    """``{(repo, subdir): entry}`` over the live catalog, first entry winning."""
+    scope = _same_source_scope.get()
+    if scope is not None and "index" in scope:
+        return scope["index"]
+    entries = scope.get("entries") if scope is not None else None
+    index = {(_normalize_repo(e.repo), e.subdir.strip("/")): e for e in reversed(entries or load_catalog_live())}
+    if scope is not None:
+        scope["index"] = index
+    return index
+
+
+def same_source_catalog(source: str) -> Optional[dict]:
+    """The catalog block for the entry whose repo + subdirectory ARE this installer-recorded ``url#subdir``
+    source, else ``None``: ``install <repo>#<subdir> --ref X`` clones what ``install <name>`` clones."""
+    repo, _, subdir = source.partition("#")
+    entry = _same_source_index().get((_normalize_repo(repo), subdir.strip("/")))
+    return {"name": entry.name, "repo": entry.repo, "tier": entry.tier, "pin": entry.sha} if entry else None
+
+
+def _entry_owned_elsewhere(name: str, owner: str) -> bool:
+    """Another installed plugin links catalog entry *name*, or would by the same rule. A catalog-name
+    install therefore always owns its entry, and two repo-link copies both stay separate installs (as on
+    main) instead of racing for one card."""
+    from hermes_cli.plugins_cmd import _plugins_dir, _read_install_metadata
+    plugins = _plugins_dir()
+    for key, row in _read_install_metadata().items():
+        if key == owner or not isinstance(row, dict) or not (plugins / key).is_dir():
+            continue  # a record whose folder was deleted claims nothing
+        block = row.get("catalog")
+        linked = block.get("name") if isinstance(block, dict) else row.get("catalog_name")
+        if linked is None and row.get("pinned") is True:
+            linked = (same_source_catalog(str(row.get("source") or "")) or {}).get("name")
+        if linked == name:
+            return True
+    return False
+
+
+def same_source_link(owner: Optional[str], row: dict) -> Optional[dict]:
+    """The catalog block a pinned clone of a catalog entry's own repo + subdirectory carries, exactly as
+    ``install <name> --ref <sha>`` records it (``pin`` = the reviewed sha when installed at it, or the
+    ``reviewed_pin`` the install recorded when it was at an earlier pin; else empty),
+    or ``None``: unpinned (keeps its git-pull updates), no match, or *owner* is not the sole installed
+    claimant of that entry. Computed against the current catalog on every read (provenance, check-updates,
+    holds) and never stored, so it follows catalog refreshes and record changes."""
+    source, sha = str(row.get("source") or ""), str(row.get("revision") or "").lower()
+    with same_source_snapshot():  # the claimant scan below reuses this one catalog read
+        same = same_source_catalog(source) if source and sha and row.get("pinned") is True else None
+        if same is None or (owner is not None and _entry_owned_elsewhere(same["name"], owner)):
+            return None
+    reviewed = str(row.get("reviewed_pin") or "")  # installed at the then-reviewed pin (install records it)
+    pin = same["pin"] if at_catalog_pin({"sha": sha, "pin": reviewed}, same["pin"]) else reviewed
+    return {"name": same["name"], "repo": source.split("#", 1)[0], "tier": same["tier"], "pin": pin, "sha": sha}
+
+
+def recorded_catalog_name(owner: str, row: dict) -> Optional[str]:
+    """Catalog entry name of one raw install record, without writing it: its catalog block, the PM-era
+    top-level field, or the same-source link a pinned clone recorded before installs linked it."""
+    block = row.get("catalog")
+    name = (block.get("name") if isinstance(block, dict) else None) or row.get("catalog_name")
+    return name or (same_source_link(owner, row) or {}).get("name")
+
+
 def _adopt_handoff_install(plugin_dir: Path, record: dict) -> Optional[dict]:
     source = str(record.get("source") or "").split("#", 1)[0]
     name = _HANDOFF_REPOS.get(_normalize_repo(source))
@@ -167,11 +250,13 @@ def _adopt_handoff_install(plugin_dir: Path, record: dict) -> Optional[dict]:
                                                      "pin": sha, "sha": sha})
 
 
-def read_catalog_sidecar(plugin_dir) -> Optional[dict]:
+def read_catalog_sidecar(plugin_dir, *, linked: bool = False) -> Optional[dict]:
     """Catalog provenance of an installed plugin (``catalog_name``/``repo``/``sha``/``tier``/``pin``), or
     ``None`` for a non-catalog install. Read from the installer-owned metadata record, never from the
     tree: a URL-installed repo that ships its own ``.hermes-catalog.json`` must not render as a reviewed
-    catalog install nor mark the real entry installed."""
+    catalog install nor mark the real entry installed. *linked* also answers for a pinned repo-link clone
+    of an entry (:func:`same_source_link`): for what the user sees and explicitly updates (the Market
+    card, listings, ``update <name>``), never for unattended reuse (default installs, alias lookups)."""
     if not plugin_dir:
         return None
     plugin_dir = Path(plugin_dir)
@@ -196,7 +281,8 @@ def read_catalog_sidecar(plugin_dir) -> Optional[dict]:
             }
             block = _write_catalog_block(plugin_dir, record, block)
         else:
-            block = _adopt_legacy_sidecar(plugin_dir, record) or _adopt_handoff_install(plugin_dir, record)
+            block = (_adopt_legacy_sidecar(plugin_dir, record) or _adopt_handoff_install(plugin_dir, record)
+                     or (same_source_link(plugin_dir.name, record) if linked else None))
     if not block or not block.get("name"):
         return None
     return {"catalog_name": block["name"], "repo": block.get("repo", ""), "sha": block.get("sha", ""),
@@ -236,9 +322,9 @@ def stale_catalog_pin(plugin_dir: Path, entry: PluginCatalogEntry) -> Optional[s
             "was changed; the update is checked again once the live catalog is reachable.")
 
 
-def catalog_install_record(plugin_dir) -> Optional[dict]:
-    """Catalog fields from the authoritative installer-owned record."""
-    return read_catalog_sidecar(plugin_dir)
+def catalog_install_record(plugin_dir, *, linked: bool = False) -> Optional[dict]:
+    """Catalog fields from the authoritative installer-owned record (*linked*: see :func:`read_catalog_sidecar`)."""
+    return read_catalog_sidecar(plugin_dir, linked=linked)
 
 
 LOGIN_BACKEND_TIERS = frozenset({"official", "verified"})
@@ -286,7 +372,7 @@ def login_backend_provenance_error(manifest, rule: str = LOGIN_BACKEND_RULE) -> 
 
 def catalog_annotation(dir_path) -> Optional[str]:
     """``catalog:<tier>@<sha8>`` for a catalog install (``list`` Source column), else ``None``."""
-    sidecar = catalog_install_record(dir_path)
+    sidecar = catalog_install_record(dir_path, linked=True)
     if not sidecar:
         return None
     return f"catalog:{sidecar.get('tier') or 'community'}@{str(sidecar.get('sha') or '')[:8]}"
@@ -299,7 +385,7 @@ def removed_annotation(name: str, dir_path, removed_entries: list[RemovedEntry])
     resolve the kill list once with :func:`plugin_catalog.resolved_removed_entries` and pass it in.
     Resolving per row cost one live-catalog fetch — one network timeout, offline — per plugin.
     """
-    sidecar = catalog_install_record(dir_path) or {}
+    sidecar = catalog_install_record(dir_path) or {}  # what the load guard enforces: stored identity only
     for candidate in (name, sidecar.get("catalog_name"), sidecar.get("repo")):
         removed = match_removed(str(candidate), removed_entries) if candidate else None
         if removed is not None:
@@ -1006,6 +1092,7 @@ def cmd_validate(path: str, as_json: bool = False, install_deps: bool = False,
 
 # ── Dashboard / TUI payloads ─────────────────────────────────────────────────
 
+@same_source_snapshot()
 def installed_catalog_state(installed: dict[str, dict[str, Any]]) -> dict[str, Any]:
     """Catalog entries merged with local state for the dashboard. *installed* maps every alias (name
     and registry key) of a discovered plugin to ``{"dir", "runtime_status"}``. A catalog name rarely
@@ -1013,7 +1100,7 @@ def installed_catalog_state(installed: dict[str, dict[str, Any]]) -> dict[str, A
     sidecar's ``catalog_name`` first and by name only as a fallback."""
     by_catalog_name: dict[str, dict[str, Any]] = {}
     for local in installed.values():
-        sidecar = catalog_install_record(local["dir"])
+        sidecar = catalog_install_record(local["dir"], linked=True)
         if sidecar:
             by_catalog_name[str(sidecar["catalog_name"])] = {**local, "sidecar": sidecar}
     entries = []
@@ -1040,7 +1127,7 @@ def catalog_row_fields(dir_path, pins: dict[str, str], versions: Optional[dict[s
     name/tier/installed SHA and, when *pins* has the entry, the current pin (+ its version label from
     *versions*) and ``update_available``."""
     versions = versions or {}
-    sidecar = catalog_install_record(dir_path)
+    sidecar = catalog_install_record(dir_path, linked=True)
     if not sidecar:
         return {}
     installed_sha = str(sidecar.get("sha") or "").lower()
@@ -1091,6 +1178,9 @@ def catalog_rows_maps() -> tuple[dict[str, str], dict[str, str], dict[str, str],
         entries = load_catalog_live()
     except Exception:
         return {}, {}, {}, set()
+    scope = _same_source_scope.get()
+    if scope is not None:  # the listing's same-source lookups reuse this read
+        scope.setdefault("entries", entries)
     return ({e.name: e.sha for e in entries},
             {e.name: e.version for e in entries if e.version},
             {e.name: e.title for e in entries if e.title},

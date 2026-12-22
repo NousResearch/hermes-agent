@@ -353,7 +353,7 @@ def geocode_single(query):
 # Overpass helpers
 # ---------------------------------------------------------------------------
 
-def build_overpass_nearby(tag_key, tag_val, lat, lon, radius, limit,
+def build_overpass_nearby(tag_key, tag_val, lat, lon, radius,
                           religion=None, tag_pairs=None):
     """Build an Overpass QL query for nearby POIs around a point.
 
@@ -361,6 +361,10 @@ def build_overpass_nearby(tag_key, tag_val, lat, lon, radius, limit,
     ``(key, value)`` pair (used for categories like ``bakery`` that are
     tagged under more than one OSM key). Otherwise falls back to the
     single ``tag_key``/``tag_val`` pair for back-compat.
+
+    No result cap in the query: Overpass cannot sort by distance, so its
+    ``out <N>`` keeps the lowest ids (nodes before ways) and can drop the
+    nearest place. The caller sorts by distance, then applies its limit.
     """
     pairs = tag_pairs if tag_pairs else [(tag_key, tag_val)]
     religion_filter = ""
@@ -382,7 +386,7 @@ def build_overpass_nearby(tag_key, tag_val, lat, lon, radius, limit,
         f'(\n'
         f'{body}\n'
         f');\n'
-        f'out center {limit};\n'
+        'out center;\n'
     )
 
 
@@ -650,7 +654,7 @@ def cmd_nearby(args):
     for category in categories:
         tag_pairs = _tags_for(category)
         religion = RELIGION_FILTER.get(category)
-        query = build_overpass_nearby(None, None, lat, lon, radius, limit,
+        query = build_overpass_nearby(None, None, lat, lon, radius,
                                       religion=religion, tag_pairs=tag_pairs)
         raw = overpass_query(query)
         elements = raw.get("elements", [])

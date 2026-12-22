@@ -429,6 +429,24 @@ never matched and no PID file has to survive the crash. Treat it as a best-effor
 rather than a guarantee: an unreachable systemd manager or an unnameable unit means no stop
 at all, and the reaper enqueues the stop instead of waiting for it.
 
+#### Memory limits for commands and workers
+
+Background commands, cron workers and kanban workers may each use the machine's RAM minus a
+reserve of 2 GiB or 10%, whichever is larger; on hosts with less than 4 GiB the limit is half
+of RAM. That is about 6 GiB on an 8 GiB host, 14 GiB on 16 GiB and 115 GiB on 128 GiB. If the
+gateway itself, or a slice or container around it, has a lower cgroup v2 `MemoryMax`, that
+lower limit applies. Foreground commands have no limit of their own.
+
+The limit is per worker, so several at once can still fill the machine. For that case every
+command and worker started in its own scope is marked as the first thing the kernel should
+kill (`oom_score_adj` 1000, set with `choom` from util-linux), so the gateway keeps running.
+If `choom` is missing or refused, commands run normally and the gateway logs one warning.
+Programs a command leaves running, such as `tmux`, a dev server or a browser, keep that mark. To
+clear it for one of them, run `choom -n 200 -p <pid>`.
+
+To give background workers less, set `TERMINAL_LOCAL_MEMORY_MAX_MB` (a whole number of MiB, at
+least 64) in the `.env` file. It can only lower the limit, never raise it.
+
 #### `terminal.home_mode`
 
 | Mode | Host installs | Containers | Tradeoff |
@@ -2513,6 +2531,10 @@ agent:
 ```
 
 Legitimately slow work is not penalized: streaming responses, tool heartbeats (every 30s while a tool runs), and approval waits all keep touching the clock, so only a turn making *zero* progress for the full bound fires the watchdog. Invalid values (a typo, `NaN`, `Inf`, non-positive `poll_s`) log a warning and fall back to the defaults — they never crash startup or silently disable the watchdog. A fired abort reports the stall as it begins recovery, and publishes the definitive aborted/lease-stopped outcome only once the interrupt has actually committed.
+
+If you steered a queued message into the turn before it stalled, the abort notice reports each one by its queue ID instead of a blanket "retry your message": **read by the model** (a model response came back after it was sent; do not resend), **sent but unanswered** (no response came back, but the correction may already be in the chat history; do not resend it. Check what changed before continuing), **could not be confirmed** (no delivery evidence; check before resending), or **not yet read** (it goes back to its place in the queue and runs once on its own). "Read" only means a response came back, not that the model acted on it. A delivered correction never re-runs, and a resend is offered only when the turn held no correction; if the check itself fails, the notice says so and offers no resend.
+
+A client that lost the acknowledgement for a steered queued message can reconcile it after reconnecting: `prompt.receipt` for that admission answers `outcome: "interrupted"` with an optional `steer_evidence` of `consumed`, `needs_confirmation` or `unknown`, kept durably by admission ID. Retrying `prompt.steer_queued` for it is still refused with `admission_started`, now with `field: "admission_id"` and a `detail` naming the same evidence (`steer_evidence=<state>: ...`), so it never runs twice.
 
 ## TTS Configuration
 

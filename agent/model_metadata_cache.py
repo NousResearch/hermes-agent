@@ -111,6 +111,52 @@ def parse_context_limit_from_error(error_msg: str) -> Optional[int]:
     return None
 
 
+# Measured prompt/input token counts reported in provider context-overflow errors.
+# Distinct from output-cap limits and vLLM's derived "at least N input tokens" bound.
+_PROMPT_TOKENS_SPLIT_RE = re.compile(
+    r"\((\d+)\s+(?:tokens\s+)?in (?:the messages|your prompt|the prompt)\s*[;,]\s*"
+    r"\d+\s+(?:tokens\s+)?(?:in|for) the completion\)"
+)
+_OPENROUTER_INPUT_SPLIT_RE = re.compile(
+    r"\((\d+)\s+of text input,\s*(\d+)\s+of tool input,\s*\d+\s+in the output\)"
+)
+_PROMPT_TOKENS_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"""['"]?n_prompt_tokens['"]?\s*[:=]\s*(\d+)"""),
+    re.compile(r"\bprompt\s+(?:is\s+)?too\s+long\s*:\s*(\d+)\s+tokens?\b"),
+    re.compile(r"\brequest\s*\(\s*(\d+)\s+tokens?\s*\)\s+exceeds\b"),
+    re.compile(r"\binput\s+token\s+count\s+(?:is|:)\s*(\d+)\b"),
+    re.compile(r"\byour\s+messages\s+resulted\s+in\s+(\d+)\s+tokens?\b"),
+    re.compile(r"\b(\d+)\s+tokens?\s+from\s+the\s+input\s+messages\b"),
+    re.compile(r"\bprompt\s+contains\s+(\d+)\s+input\s+tokens?\b"),
+    re.compile(r"\blength\s+of\s+prompt_tokens\s*\(\s*(\d+)\s*\)"),
+)
+
+
+def parse_prompt_tokens_from_error(error_msg: str) -> Optional[int]:
+    """Provider-measured input prompt token count from an overflow error, else None.
+
+    Only unambiguous provider measurements qualify (llama.cpp ``n_prompt_tokens`` / ``request (N
+    tokens) exceeds``, Anthropic ``prompt is too long: N tokens``, OpenAI/vLLM/SGLang/OpenRouter/
+    Google/SiliconFlow input counts). Derived bounds such as vLLM's ``prompt contains at least N
+    input tokens`` are deliberately excluded.
+    """
+    if not error_msg:
+        return None
+    error_lower = error_msg.lower()
+    if split := _OPENROUTER_INPUT_SPLIT_RE.search(error_lower):
+        total = int(split.group(1)) + int(split.group(2))
+        return total if total >= 1 else None
+    if split := _PROMPT_TOKENS_SPLIT_RE.search(error_lower):
+        count = int(split.group(1))
+        return count if count >= 1 else None
+    for pattern in _PROMPT_TOKENS_PATTERNS:
+        if match := pattern.search(error_lower):
+            count = int(match.group(1))
+            if count >= 1:
+                return count
+    return None
+
+
 def validate_cached_context_length(model: str, base_url: str, cached: int, *, api_key: str = "") -> Optional[int]:
     """Step 1: reject invalid or stale cached windows before provider-specific handling;
     return a validated persisted value, or None to re-resolve."""

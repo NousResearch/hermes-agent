@@ -32,7 +32,7 @@ from hermes_cli.config_worker_save import ABSENT as _ABSENT
 from hermes_cli.config_strict_read import require_readable_strict_config
 from approval import context as approval_context
 from approval.allowlist_file import allowlist_of, roll_back_allowlist
-from approval.boundary import card_boundary
+from approval.boundary import card_boundary, name_machine
 from approval.context import (
     _get_session_platform, _is_cron_approval_context,
     _is_gateway_approval_context, _is_interactive_cli, _is_single_query_approval_context,
@@ -1867,9 +1867,7 @@ def _command_guards(command: str, env_type: str, approval_callback, has_host_acc
     if pending is None:
         return _approved_with_provenance(findings, scopes)
     keys, description = pending
-    from tools.user_device.binding import current_machine_id  # health: allow PLC0415 -- breaks circular import with tools.terminal_tool
-    if machine_id := current_machine_id():
-        description = f"[machine: {machine_id}] {description}"
+    runs_on, description = name_machine(env_type, description)
     # One combined prompt; a session/always answer persists every key in it.
     return _human_decision(
         _COMMAND_GATE, command=command, description=description,
@@ -1881,7 +1879,7 @@ def _command_guards(command: str, env_type: str, approval_callback, has_host_acc
         # hardline scan finished still reaches a human.
         is_cli=is_cli, is_gateway=is_gateway, is_ask=is_ask,
         smart=approval_mode == "smart" and not unread and _SCAN_INCOMPLETE_DESCRIPTION not in keys,
-        runs_on=env_type, boundary=lambda: card_boundary(env_type, has_host_access),
+        runs_on=runs_on, boundary=(lambda: card_boundary(env_type, has_host_access)) if runs_on == env_type else None,
     )
 
 
@@ -1986,13 +1984,14 @@ def check_execute_code_guard(code: str | Callable[[], str], env_type: str, has_h
     # run independently. The gateway renders the pending payload to Discord/Slack, so the script body is redacted for
     # display; the raw code is what gets assessed and run.
     from agent.redact import redact_approval_display
+    runs_on, description = name_machine(env_type, description)
     return _human_decision(
         gate_spec, command=command, description=description, pattern_key=pattern_key,
         pattern_keys=[pattern_key], session_key=session_key,
         approval_callback=approval_callback, is_cli=is_cli, is_gateway=is_gateway, is_ask=is_ask,
         smart=approval_mode == "smart",
         pending_body=lambda: f"**Code:**\n```python\n{redact_approval_display(script)}\n```",
-        runs_on=env_type, boundary=lambda: card_boundary(env_type, has_host_access),
+        runs_on=runs_on, boundary=(lambda: card_boundary(env_type, has_host_access)) if runs_on == env_type else None,
     )
 
 

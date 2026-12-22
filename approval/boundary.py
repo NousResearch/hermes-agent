@@ -18,11 +18,15 @@ knows, and labels each fact by how it knows it:
 
 ``unavailable`` is reserved for a backend the call asked for that is not reachable right now (the
 user's computer is not connected). The card then says so; nothing falls back to another backend.
+
+A remote worker runs under the ``device`` backend too, but none of the facts above describe it:
+:func:`name_machine` names it on the card instead, and the card then carries no boundary.
 """
 from __future__ import annotations
 
 import contextvars
 import logging
+import re
 from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
@@ -169,6 +173,44 @@ def _docker_facts(config: dict | None, has_host_access: bool) -> dict:
     if has_host_access:
         mounts["host_access"] = True
     return {"mounts": mounts, "network": network}
+
+
+_WORKER_NAME_MAX = 50  # with the suffix below, within the 64 characters Desktop accepts in ``runs_on``
+
+
+def _remote_worker(env_type: str) -> str | None:
+    """The name of the remote worker the guarded call is bound to (``""`` when it has none that can be
+    shown), or None when it is not a worker's call: another backend, or the viewer's own computer.
+    Read from what dispatch and placement bound, never from the call's arguments."""
+    if env_type != "device":
+        return None
+    # health: allow PLC0415 -- these import approval.gate through tools.terminal_tool; read only for a device card
+    from agent.subagents.placement import _sanitize_field
+    from tools.builtin.files.state import current_target_id
+    from tools.user_device.binding import current_machine_id, route_for_task
+    from tools.user_device.routes import current_call
+    kind, _, target = current_target_id().partition(":")
+    if bound := (target if kind == "device" else "") or current_machine_id():
+        return _sanitize_field(bound, _WORKER_NAME_MAX)
+    held = current_call.get()
+    viewer = route_for_task(held.owner_task_id) if held is not None else None
+    return None if held is None or viewer is None or held.route is viewer else ""
+
+
+def name_machine(env_type: str, description: str) -> tuple[str, str]:
+    """``(runs_on, description)`` for a card. A remote worker's ``runs_on`` is its name plus
+    ``-remote-worker`` (so one named ``local`` or ``device`` is never read as that backend), spelled in the
+    only characters Desktop draws there (``BACKEND_NAME`` in its ``store/prompts.ts``; it drops anything else).
+    Every other backend keeps its own name. The description names a machine for the surfaces that show it."""
+    worker = _remote_worker(env_type)
+    if worker is not None:
+        slug = re.sub(r"[^A-Za-z0-9_.-]+", "-", worker).strip("-")
+        return (f"{slug}-remote-worker" if slug else "remote-worker",
+                f"[machine: {worker or 'a remote worker'}] {description}")
+    # health: allow PLC0415 -- breaks circular import with tools.terminal_tool
+    from tools.user_device.binding import current_machine_id
+    machine_id = current_machine_id()
+    return env_type, f"[machine: {machine_id}] {description}" if machine_id else description
 
 
 def boundary_facts(env_type: str, config: dict | None = None, *, has_host_access: bool = False,

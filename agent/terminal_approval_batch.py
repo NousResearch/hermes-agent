@@ -55,6 +55,7 @@ class _TerminalSlot:
             raise _CancelledPreparation("Terminal approval preparation cancelled; command was not started")
 
     def prepare(self, ref):
+        from agent.subagents.placement import active_placed_task  # health: allow PLC0415 -- placement pulls in the tool stack
         from tools import terminal_tool as tt
         self.check_cancelled()
         self.args = copy.deepcopy(ref.args)
@@ -64,8 +65,15 @@ class _TerminalSlot:
             # shell state later, after the previous result has been persisted.
             # Mirror device_dispatch before preparing consent. A user-device call uses
             # its own terminal environment, not the agent's backend or bind mounts.
-            config = {"env_type": "device"} if ref.args.get("device") == "user" else tt._get_env_config()
-            if isinstance(ref.args.get("command"), str):
+            device = ref.args.get("device")
+            config = {"env_type": "device"} if device == "user" else tt._get_env_config()
+            has_host_access = tt._docker_has_host_access(config)
+            # A placed child runs on its bound remote target, not on the agent's backend.
+            if device != "user" and (placed := active_placed_task(self.batch.task_id)) is not None:
+                config = {"env_type": placed.kind}
+            # A hook can add a named device after the batch was formed: device_dispatch binds that
+            # machine later, so its card is left to the live guard.
+            if isinstance(ref.args.get("command"), str) and (device == "user" or not _is_non_agent_device(ref.args)):
                 from approval.context import set_current_observability_context, reset_current_observability_context
                 tokens = set_current_observability_context(
                     tool_call_id=ref.call_id, session_id=self.batch.agent.session_id or "",
@@ -76,7 +84,7 @@ class _TerminalSlot:
                     command = ref.args["command"]
                     if not ref.args.get("background"):
                         command = tt.trailing_amp_background_command(command) or command
-                    self.guard_key = (command, config["env_type"], tt._docker_has_host_access(config))
+                    self.guard_key = (command, config["env_type"], has_host_access)
                     # Consent is prepared before device_dispatch checks the route, so check it here:
                     # the card says the computer is unavailable instead of implying it will run there.
                     with boundary_availability(_device_availability(self.batch.task_id, config)):

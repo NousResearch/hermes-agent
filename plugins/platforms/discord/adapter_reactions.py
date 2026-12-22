@@ -98,7 +98,8 @@ class DiscordReactionsMixin:
         if message_id:
             writes[message_id] = write
             write.add_done_callback(lambda done: writes.get(message_id) is done and writes.pop(message_id, None))
-        await write
+        # Cancelling the await cannot stop the DB thread. Keep its completion visible to later writes.
+        await asyncio.shield(write)
 
     async def on_processing_complete(self, event: MessageEvent, outcome: ProcessingOutcome) -> None:
         """Swap the in-progress reaction for final reaction and durable state."""

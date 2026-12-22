@@ -432,7 +432,7 @@ from gateway.platforms.helpers import (
     append_text as _append_text, consume_detached_handler_exception as _consume_detached_handler_exception, defer_turn_cleanup,
     fence_state_after, reply_file_off, try_reply_file, typing_metadata_for_turn, sender_may_see_activity, typing_pause_key,
     typing_refresh_wanted, hash_for_log)
-from gateway.platforms.base_post_delivery import run_post_delivery_callback
+from gateway.platforms.base_post_delivery import run_post_delivery_callback, turn_run_generation
 from gateway.platforms.base_delivery_ledger import (
     finalize_final_obligation, ledger_attempted, record_final_obligation, send_ledgered_final)
 from gateway.platforms.base_exec_approval import (
@@ -4216,10 +4216,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             session_key, generation=generation), _POST_DELIVERY_CALLBACK_TIMEOUT_SECONDS)
 
     def _finish_session_task(self, session_key: str, interrupt_event: asyncio.Event) -> None:
-        """End-of-task guard/ownership reconciliation. A late ``_pending_messages`` arrival must not
-        drop: re-queue it if another task already owns the session (drain handoff), else spawn the
-        drain task and leave it the guard. Nothing pending: release the guard only if we still own
-        it."""
+        """Requeue late arrivals for a new owner or spawn a drain; release only our own guard."""
         late_pending = self._pending_messages.pop(session_key, None)
         current_task = asyncio.current_task()
         if late_pending is not None:
@@ -4360,6 +4357,8 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
                 event._turn_marker_handoff = False  # a later run of this object clears its own marker
                 run_gen = getattr(interrupt_event, "_hermes_run_generation", None) if generation is None else generation
                 if not owned:
+                    if (stamped := turn_run_generation(event)) is not None:
+                        run_gen = stamped  # a command may have held the guard at bind time
                     if run_gen is not None:  # an unscoped pop would take a newer turn's callback
                         await self._fire_post_delivery_callback(session_key, run_gen)
                     return

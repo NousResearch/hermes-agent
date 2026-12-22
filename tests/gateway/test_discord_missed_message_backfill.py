@@ -736,3 +736,22 @@ async def test_start_write_of_an_abandoned_turn_cannot_clobber_a_newer_turn(adap
     if adapter._background_tasks:
         await asyncio.gather(*adapter._background_tasks)
     assert _status(adapter, "99") == "responded"
+
+
+@pytest.mark.asyncio
+async def test_cancelled_start_write_cannot_restore_processing(adapter):
+    event = _turn_event(make_message(message_id=100))
+    entered, release, landed = _hold_start_write(adapter, "100")
+    start = asyncio.create_task(adapter.on_processing_start(event))
+    assert await asyncio.to_thread(entered.wait, 5)
+    start.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await start
+    finish = asyncio.create_task(adapter.on_processing_complete(event, ProcessingOutcome.CANCELLED))
+    try:
+        await asyncio.wait({finish}, timeout=0.2)
+    finally:
+        release.set()
+    await asyncio.wait_for(finish, timeout=5)
+    assert await asyncio.to_thread(landed.wait, 5)
+    assert _status(adapter, "100") == "cancelled"

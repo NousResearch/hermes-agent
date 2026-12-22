@@ -205,9 +205,10 @@ this host. Delete an old Group Chat and try again.** Starting another room on
 the same host does not reset the shared budget. Some gateway control events
 have extra reserved capacity beyond these limits.
 
-Under storage pressure, the gateway can reclaim the history of disbanded rooms.
-It does not automatically trim active rooms to make space, so disbanding a room
-can make its history eligible for removal.
+There is no warning before the limit and no setting that raises it. Active rooms
+are never trimmed. To make space, disband a room you no longer need: when the
+gateway next needs the space, it permanently removes the history of disbanded
+rooms, oldest first. Copy anything you want to keep before you disband a room.
 
 ## Agent-to-agent messaging [#bot-to-bot-messaging]
 

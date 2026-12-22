@@ -25,7 +25,8 @@ from agent.video_gen_provider import (
     check_media_request,
     checked_media_list,
     checked_media_str,
-    error_response)
+    error_response,
+    whole_number)
 from tools.registry import registry, tool_error
 from utils.booleans import parse_bool_token
 
@@ -196,6 +197,31 @@ def _unsupported_input(caps: dict[str, Any], media: dict[str, Any], camera_motio
     return None
 
 
+def _lossy_control(args: dict[str, Any], caps: dict[str, Any]) -> Optional[str]:
+    """Why a raw control cannot be read exactly, or a duration is out of bounds, for a model that opted in
+    (``strict_duration`` / ``strict_controls`` / ``aspect_ratio_follows_input``). Judged before the coercion below, which would round it or read it as omitted and
+    bill a different job; only an absent (None) control is omitted, never a blank one."""
+    strict = caps.get("strict_controls")
+    given = {name: value for name, value in args.items() if value is not None}
+    try:
+        seconds = whole_number("duration", given.get("duration")) if caps.get("strict_duration") else None
+        if strict:
+            whole_number("seed", given.get("seed"))
+    except ValueError as exc:
+        return str(exc)
+    if seconds is not None and not caps["min_duration"] <= seconds <= caps["max_duration"]:
+        return f"duration must be from {caps['min_duration']} to {caps['max_duration']} seconds, not {seconds}."
+    for name in ("audio", "upscale"):
+        if strict and name in given and _coerce_bool(given[name]) is None:
+            return f"{name} must be true or false, not {given[name]!r}."
+    for name, on in (("resolution", strict), ("aspect_ratio", strict or caps.get("aspect_ratio_follows_input"))):
+        if on and name in given and not (isinstance(given[name], str) and given[name].strip()):
+            return f"{name} must be one of the listed values, not {given[name]!r}. Omit it for the default."
+    if strict and not isinstance(given.get("negative_prompt", ""), str):  # a blank one asks for nothing
+        return f"negative_prompt must be text, not {given['negative_prompt']!r}."
+    return None
+
+
 def _confine_reference_media(media: dict[str, Any], task_id: Optional[str]) -> Optional[str]:
     """Sandbox confinement for reference videos/audio, in place; returns an error JSON or None. Videos resolve through the
     same guarded reader as images; audio has no sandbox reader, so a local audio path is refused off the local backend."""
@@ -290,7 +316,7 @@ def _handle_video_generate(args: dict[str, Any], **_kw: Any) -> str:
     if options_error is not None:
         return tool_error(options_error)
     unsupported = _unsupported_input(caps, media, camera_motion, model_options) if provider is not None and not source_media else None
-    if unsupported:
+    if unsupported := unsupported or _lossy_control(args, caps):
         return tool_error(unsupported)
 
     # Confinement chokepoint (mirrors image_generate): non-local backends hand providers data: URLs.
@@ -318,6 +344,8 @@ def _handle_video_generate(args: dict[str, Any], **_kw: Any) -> str:
         for key in ("resolution", "aspect_ratio"):
             if not args.get(key):
                 optional.pop(key, None)  # let the provider distinguish omissions from conflicting explicit options
+    if caps.get("aspect_ratio_follows_input") and not args.get("aspect_ratio"):
+        optional.pop("aspect_ratio", None)  # the start image or the model decides, which a filled-in 16:9 would override
     if source_media:  # the validated values only: text/image-path defaults would change price or be refused
         optional = {}
 
@@ -576,6 +604,10 @@ def _build_dynamic_video_schema() -> dict[str, Any]:
         if caps.get(caps_key):
             param["enum"] = list(caps[caps_key])
         properties[key] = param
+    if caps.get("aspect_ratio_follows_input"):
+        properties["aspect_ratio"].pop("default", None)
+        properties["aspect_ratio"]["description"] = (
+            "Output aspect ratio. When omitted: the start image sets it with image_url, the model decides with reference_video_urls, otherwise 16:9.")
     _widen_resolution_for_media(properties["resolution"], caps)
     for flag, key, param in _CAPABILITY_PARAMS:
         if caps.get(flag):

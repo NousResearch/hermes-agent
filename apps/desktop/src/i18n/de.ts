@@ -5773,6 +5773,10 @@ export const deOverrides = {
       statusDone: 'Fertig',
       resultUnavailable: 'Ergebnis nicht verfügbar',
       resultInterrupted: 'Unterbrochen',
+      connectorOutcome: {
+        unknown: 'Ergebnis unbekannt',
+        unknownDetail: 'Es kam keine Antwort, daher ist dies in der App möglicherweise schon passiert. Falls es dort etwas ändert, prüfe es, bevor du es erneut versuchst.'
+      },
       memoryWriteNoted: 'Speicher-Schreiben notiert',
       previewSummary: size => `Vorschau (${size} gesamt)`,
       previewSummaryUnknown: 'Vorschau wird angezeigt',

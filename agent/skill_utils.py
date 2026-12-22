@@ -56,6 +56,14 @@ def is_skill_support_path(path, *, root: Optional[Path] = None) -> bool:
     )
 
 
+def can_read_skills() -> bool:
+    """Only read local profile skills outside safe workers and host-restricted scopes."""
+    from agent.safe_worker_policy import safe_worker_enabled
+    from tools.context import host_feature_enabled
+
+    return not safe_worker_enabled() and host_feature_enabled("skills")
+
+
 _yaml_load_fn = None
 
 
@@ -874,19 +882,53 @@ def _is_dir_redirect(path: str) -> bool:
     return is_junction is not None and is_junction(path)
 
 
-def iter_skill_index_files(skills_dir: Path, filename: str):
+def _bounded_skill_walk(root: str, budget: int, stopping):
+    """Top-down walk with the same in-place pruning as os.walk, but interruptible within a directory."""
+    pending = [root]
+    while pending and budget > 0:
+        current = pending.pop()
+        dirs, files = [], []
+        try:
+            with os.scandir(current) as entries:
+                for entry in entries:
+                    if stopping is not None and stopping():
+                        return
+                    budget -= 1
+                    (dirs if entry.is_dir(follow_symlinks=False) else files).append(entry.name)
+                    if not budget:
+                        return  # Never classify a partially scanned skill root.
+        except OSError:
+            continue
+        yield current, dirs, files
+        pending.extend(os.path.join(current, name) for name in reversed(dirs))
+
+
+def iter_skill_index_files(skills_dir: Path, filename: str, *, limit: int | None = None,
+                           stopping: Callable[[], bool] | None = None):
     """Walk skills_dir yielding sorted paths matching *filename*; prunes
     EXCLUDED_SKILL_DIRS, support dirs of skill roots, and symlink/junction loops."""
+    # Budget child directories too: a sparse tree may never hit the file limit.
+    remaining = None if limit is None else 4 * limit
     matches: list[str] = []
     # Logical dir path -> real ancestor targets collected across symlink jumps along the active
     # DFS branch. Prunes self-loops, upward links, and mutual cycles without hiding sibling links.
     ancestors: dict[str, tuple[str, ...]] = {}
-    for root, dirs, files in os.walk(str(skills_dir), followlinks=True):
+    walk = (os.walk(str(skills_dir), followlinks=True) if limit is None
+            else _bounded_skill_walk(str(skills_dir), 32 * limit, stopping))
+    for root, dirs, files in walk:
+        if stopping is not None and stopping():
+            return
         chain = ancestors.pop(root, ())
         has_skill_md = "SKILL.md" in files
         kept: list[str] = []
         real_root: Optional[str] = None
         for d in dirs:
+            if remaining is not None:
+                if not remaining:
+                    break
+                remaining -= 1
+                if stopping is not None and stopping():
+                    return
             if d in EXCLUDED_SKILL_DIRS or (has_skill_md and d in SKILL_SUPPORT_DIRS):
                 continue
             child = os.path.join(root, d)
@@ -904,6 +946,8 @@ def iter_skill_index_files(skills_dir: Path, filename: str):
         dirs[:] = kept
         if filename in files:
             matches.append(os.path.join(root, filename))
+            if limit is not None and len(matches) >= limit:
+                break  # Only speculative callers may accept a partial index.
     yield from map(Path, sorted(matches))
 
 

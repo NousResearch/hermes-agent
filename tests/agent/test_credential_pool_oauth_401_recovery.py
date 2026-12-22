@@ -309,7 +309,7 @@ def test_a_truncated_reply_ends_the_episode_before_its_continuation(endpoint, fa
     monkeypatch.setattr("agent.turn_usage.note_response_reasoning_tokens", lambda agent, response: None)
     monkeypatch.setattr("hermes_cli.observability.shared_metrics_harness.record_reply_finish", lambda *a: None)
     monkeypatch.setattr(trc, "record_response_usage", lambda *a, **k: None)
-    monkeypatch.setattr(trc, "_derive_finish_reason", lambda agent, response, messages: "length")
+    monkeypatch.setattr(trc, "_derive_finish_reason", lambda agent, response, messages: ("length", False))
     monkeypatch.setattr(trc, "recover_from_truncation", lambda *a, **k: types.SimpleNamespace(
         action="continue", result=None, messages=[], length_continue_retries=1, truncated_response_parts=[],
         truncated_tool_call_retries=0, retry_count=0, compression_attempts=0))

@@ -1,15 +1,15 @@
 name: hindsight
 repo: https://github.com/hindsightai/hindsight
-sha: 924e61eedfd0086c6031fd62fbd7c25cdfb15da4
+sha: b353c2240375ec8293b2189516b112676be9e68b
 subdir: hindsight-integrations/hermes
-version: "2.1.1"
+version: "2.1.2"
 description: "Hindsight long-term memory provider — knowledge graph, entity resolution and multi-strategy retrieval (recall/reflect/retain and page tools plus automatic per-turn capture). Maintained by Vectorize; cloud, local external and local embedded modes are available. `hermes memory setup` fetches its bank-template catalog from raw.githubusercontent.com (vectorize-io/hindsight main). Disclosure — in cloud mode (and local external) every turn's conversation, and every entry the agent adds or replaces in Hermes's built-in MEMORY/USER stores, is sent to api.hindsight.ai or the URL you configure, into every bank it writes to. By default (sessions_api) each turn goes to Hindsight's sessions API whole, including the agent's tool calls and their outputs: the server keeps them as the session's turns, and the memory document it saves keeps one short line per tool call instead of the output. With sessions_api: false each turn is retained directly, with the names and arguments (each argument cut to 120 characters, never the output) of the tools the agent called; saves still unsent when Hermes exits are kept in $HERMES_HOME/hindsight/unsent-retains/ and sent by the next session; local embedded mode starts a background Hindsight daemon (fetched with uvx, version-pinned, on first run when hindsight-api is not installed) and keeps its LLM settings in ~/.hindsight/profiles/<profile>.env; setup writes the keys you enter to the profile .env; repositories under folders you list in trusted_project_dirs may choose their bank with .hindsight/config.toml; `hermes memory setup` fetches its bank-template catalog from raw.githubusercontent.com (vectorize-io/hindsight main)."
 maintainer: vectorize-io
 tier: community
 category: memory
 requires_hermes: ">=0.21.4"
 docs_url: https://hindsight.ai/oss/sdks/integrations/hermes
-image: https://raw.githubusercontent.com/hindsightai/hindsight/924e61eedfd0086c6031fd62fbd7c25cdfb15da4/hindsight-integrations/hermes/docs/banner.png
+image: https://raw.githubusercontent.com/hindsightai/hindsight/b353c2240375ec8293b2189516b112676be9e68b/hindsight-integrations/hermes/docs/banner.png
 capabilities:
   provides_tools: []
   provides_hooks: []

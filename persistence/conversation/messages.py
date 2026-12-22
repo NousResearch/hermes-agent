@@ -201,7 +201,7 @@ class NewMessage:
 
     ``timestamp`` ``None`` takes the store's clock; ``message_uid`` ``None`` is minted at insert. ``repair_target`` and ``db_row_snapshot`` name the stored row a batch row already has and its ownership version, so ``append_batch`` repairs or adopts that row instead of inserting a duplicate; ``compact`` reads them too, to tell a replacement message that carries a row newer than its watermark (see ``MessageRepository.compact``). ``append_batch`` folds ``data_use`` into ``display_metadata`` as the store keeps it; a single ``append`` drops it. String ``content`` reads back as written (lone surrogates replaced), including a string that starts with the store's reserved ``\\x00json:`` prefix, which the store escapes on write; structured content reads back as its JSON round trip.
 
-    ``restored_from_store`` marks a row the writer saw durable in this session or a retry of a row whose uid it reserved in this session for a tool batch. ``append_batch`` does not insert such a row when it has no ``repair_target`` and no ``db_row_snapshot``, its uid names an active row of the session, and it replays exactly like that row: the same owned payload, ``api_content`` and ``codex_reasoning_items``, the stored content compared as a load returns it, and the stored token count, summary flag and uid maps standing in where the row lacks them. Its outcome is then ``REPAIRED`` with the stamp of the newest active row of its role carrying that uid. An edited copy, one with a new replay sidecar, or one whose uid names no active row is inserted as usual; nothing stores the mark. ``tool_write_retry`` marks a ``restored_from_store`` row that retries the writer's own tool-batch write still awaiting acknowledgement: that write may have committed and lost the row's compaction checkpoint to a newer one, so such a row also replays like its stored row without its checkpoint items, but only when a later ``tool_write_retry`` row of the batch still carries the checkpoint its own stored row holds. An exact replay is always tried first; nothing stores this mark either.
+    ``restored_from_store`` marks a row the writer saw durable in this session or a retry of a row whose uid it reserved in this session for a tool batch or an input-only write. ``append_batch`` does not insert such a row when it has no ``repair_target`` and no ``db_row_snapshot``, its uid names an active row of the session, and it replays exactly like that row: the same owned payload, ``api_content`` and ``codex_reasoning_items``, the stored content compared as a load returns it, and the stored token count, summary flag and uid maps standing in where the row lacks them. Its outcome is then ``REPAIRED`` with the stamp of the newest active row of its role carrying that uid. An edited copy, one with a new replay sidecar, or one whose uid names no active row is inserted as usual; nothing stores the mark. ``tool_write_retry`` marks a ``restored_from_store`` row that retries the writer's own tool-batch write still awaiting acknowledgement: that write may have committed and lost the row's compaction checkpoint to a newer one, so such a row also replays like its stored row without its checkpoint items, but only when a later ``tool_write_retry`` row of the batch still carries the checkpoint its own stored row holds. An exact replay is always tried first; nothing stores this mark either.
 
     ``merged_durable_rows``, ``unnamed_durable_rows`` and ``absorbed_row_ids`` are the alternation repair's markers, named as on ``HeldMessage``; they name no column and no read returns them: the user rows merged into the message (two or more; 0 for none), the further durable rows it stands for on a reload without row ids (rows the repair dropped behind it or folded into it), and the row ids merged into it. A ``compact`` without a holding coverage proof widens the carried tail's rewind by them for each carried row without a ``repair_target``.
     """
@@ -749,10 +749,11 @@ class ConversationMessage:
 
 @dataclass(frozen=True, slots=True)
 class ResumeConversations:
-    """The two projections a resume loads from one read: ``model``, the tip's active rows alternation-repaired with row ids, and ``display``, the lineage's deduped display history with row ids."""
+    """Resume projections from one lineage read: ``model`` (tip's active rows, alternation-repaired with row ids), ``display`` (lineage's deduped display history with row ids), and optional ``ancestor_prefix`` (``ancestor_display_prefix`` from the same read; ``None`` unless requested via ``read_resume_with_prefix``)."""
 
     model: tuple[ConversationMessage, ...]
     display: tuple[ConversationMessage, ...]
+    ancestor_prefix: Optional[tuple[ConversationMessage, ...]] = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1329,6 +1330,10 @@ class MessageRepository(Protocol):
 
     def read_resume_conversations(self, session_id: SessionId) -> ResumeConversations:
         """Both resume projections from one read, each equal to its separate ``read_conversation``."""
+        ...
+
+    def read_resume_with_prefix(self, session_id: SessionId) -> ResumeConversations:
+        """``read_resume_conversations`` plus ``ancestor_prefix`` (equal to ``lineage.ancestor_display_prefix``) from the same lineage read, decoded independently of ``display``."""
         ...
 
     def assert_resume_safe(self, session_id: SessionId, *, max_messages: int, tip_only: bool = False) -> int:

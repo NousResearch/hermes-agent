@@ -662,8 +662,9 @@ def _validate_child_output_schema(
         with child_profile_scope(child), delegated_child_context(
             str(getattr(child, "session_id", "") or ""), delegation_id=_kernel_owner_session_id(child),
         ):
+            _retry_prompt = append_output_contract(build_retry_message(_schema_errors), _output_schema)
             _retry_result = child.run_conversation(
-                user_message=append_output_contract(build_retry_message(_schema_errors), _output_schema),
+                user_message=_retry_prompt,
                 task_id=child_task_id,
                 stream_callback=relay_child_text, conversation_history=_history,
             )
@@ -679,18 +680,26 @@ def _validate_child_output_schema(
             pass
         _retry_messages = _retry_result.get("messages")
         if isinstance(_retry_messages, list) and _history is not None:
-            # A compaction inside the retry rewrites the history it was given: keep the first turn whole.
-            # The loop exports where the correction turn starts; a steer inside it adds a later user row.
-            _start = _retry_result.get("current_turn_user_idx")
-            if not isinstance(_start, int):
-                _start = max((i for i, m in enumerate(_retry_messages) if m.get("role") == "user"), default=0)
+            from session_rules.results import result_turn_start
+
+            # Unlike stored API output, the child trace includes the correction opener.
+            _start, _opener = result_turn_start(_retry_result, _retry_prompt)
+            if _opener is not None:
+                _start = _opener
+            # A missing opener can leave the fallback pointing into unchanged history.
+            if _start < len(_history) and _retry_messages[:len(_history)] == _history:
+                _start = len(_history)
             result["messages"] = _history + _retry_messages[_start:]
         _schema_valid, _schema_errors = validate_output(_retry_text, _output_schema)
     return _SchemaOutcome(_output_schema, _schema_valid, _schema_errors, 1)
 
 def _build_tool_trace(messages: Any) -> list[dict[str, Any]]:
-    """Tool trace from the child's conversation messages, pairing parallel
-    tool calls with their results by tool_call_id."""
+    """Count a retained call once, even if a compacted retry repeats its row."""
+    from agent.message_metadata import TOOL_CALL_UID
+    from session_rules.turns import TOOL_CALL_UIDS, ordered_tool_call_uids
+
+    by_uid: dict[str, list[dict[str, Any]]] = {}
+    answered: dict[str, int] = {}
     tool_trace: list[dict[str, Any]] = []
     trace_by_id: dict[str, dict[str, Any]] = {}
     if not isinstance(messages, list):
@@ -699,26 +708,67 @@ def _build_tool_trace(messages: Any) -> list[dict[str, Any]]:
         if not isinstance(msg, dict):
             continue
         if msg.get("role") == "assistant":
-            for tc in msg.get("tool_calls") or []:
-                fn = tc.get("function", {})
-                arguments = fn.get("arguments", "")
-                entry_t = {
-                    "tool": fn.get("name", "unknown"), "args_bytes": len(arguments),
-                    "input_summary": _summarize_tool_arguments(arguments),
-                }
-                tool_trace.append(entry_t)
+            calls = msg.get("tool_calls") or []
+            slots: dict[str, int] = {}
+            for tc, uid in zip(calls, ordered_tool_call_uids(calls, msg.get(TOOL_CALL_UIDS))):
+                # Repeated ids in one response can share a uid. Match the same slot on replay.
+                entries = by_uid.setdefault(uid, []) if uid else []
+                slot = slots.get(uid, 0) if uid else 0
+                if uid:
+                    slots[uid] = slot + 1
+                if slot < len(entries):
+                    entry_t = entries[slot]
+                else:
+                    fn = tc.get("function", {})
+                    arguments = fn.get("arguments", "")
+                    entry_t = {
+                        "tool": fn.get("name", "unknown"), "args_bytes": len(arguments),
+                        "input_summary": _summarize_tool_arguments(arguments),
+                    }
+                    tool_trace.append(entry_t)
+                    entries.append(entry_t)
                 if tc.get("id"):
                     trace_by_id[tc["id"]] = entry_t
         elif msg.get("role") == "tool":
             content = _stringify_tool_content(msg.get("content", ""))
             result_meta = {"result_bytes": len(content), "status": "error" if _looks_like_error_output(content) else "ok"}
             tc_id = msg.get("tool_call_id")
-            target = trace_by_id.get(tc_id) if tc_id else None
+            uid = msg.get(TOOL_CALL_UID)
+            if isinstance(uid, str) and uid:
+                # Shared uids cannot disambiguate parallel completions. Preserve their
+                # observed order; a repeated result must not overwrite an earlier failure.
+                slot = answered.get(uid, 0)
+                if uid not in by_uid or slot >= len(by_uid[uid]):
+                    continue
+                target = by_uid[uid][slot]
+                answered[uid] = slot + 1
+            else:
+                target = trace_by_id.get(tc_id) if tc_id else None
             if target is not None:
                 target.update(result_meta)
             elif tool_trace:
                 tool_trace[-1].update(result_meta)  # no tool_call_id: pair with the latest call
     return tool_trace
+
+def _check_receipts(child: Any, result: dict[str, Any]) -> dict[str, Any]:
+    """``{"checks": ...}``: what the child ran and how it ended, from its tool results rather than its summary.
+    A transcript this cannot read costs the receipt, never the child's result."""
+    from agent.subagents.receipts import build_receipts
+
+    try:
+        messages, prior = result.get("messages") or [], getattr(child, "_delegate_continue_history", None)
+        since = 0
+        if prior:  # a continue replays the earlier run first; compaction may have rewritten it, then nothing is current
+            start = result.get("current_turn_user_idx")
+            if type(start) is not int or not 0 <= start < len(messages) or messages[start].get("role") != "user":
+                start = len(prior) if messages[:len(prior)] == prior else len(messages)
+            since = start
+        checks = build_receipts(messages, since)
+    except Exception:
+        logger.debug("check receipts skipped for a malformed child transcript", exc_info=True)
+        return {}
+    return {"checks": checks} if checks else {}
+
 
 def _build_result_entry(
     child: Any, result: dict[str, Any], task_index: int, duration: float, schema: _SchemaOutcome,
@@ -738,7 +788,14 @@ def _build_result_entry(
         # text — and keep the placeholder as the error.
         from session_rules.turns import flatten_message_text
         placeholders = {"", summary.strip(), "Operation interrupted."}
-        partial = next((t for m in reversed(result.get("messages") or []) if m.get("role") == "assistant"
+        # Compaction can rewrite a continue's saved prefix. Never borrow the earlier run's answer.
+        messages, prior = result.get("messages") or [], getattr(child, "_delegate_continue_history", None)
+        if prior:
+            start = result.get("current_turn_user_idx")
+            if type(start) is not int or not 0 <= start < len(messages) or messages[start].get("role") != "user":
+                start = len(prior) if messages[:len(prior)] == prior else len(messages)
+            messages = messages[start:]
+        partial = next((t for m in reversed(messages) if m.get("role") == "assistant"
                         and (t := flatten_message_text(m.get("content")).strip()) not in placeholders), "")
         if partial:
             interrupt_note, summary = summary.strip(), partial
@@ -788,6 +845,7 @@ def _build_result_entry(
     }
     # Model-visible per-delegation spend (unlike _child_cost_usd above).
     entry["cost_usd"] = round(entry["_child_cost_usd"], 6)
+    entry.update(_check_receipts(child, result))
     entry["cost_status"] = _cost_status if isinstance(_cost_status, str) and _cost_status else "unknown"
     _route = _route_report(child)
     if _route is not None:

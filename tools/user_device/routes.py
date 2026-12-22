@@ -127,11 +127,12 @@ class CallGrant:
 
     def __init__(self, grant: str,
                  reauthorize: Optional[Callable[[Callable[[], bool]], Optional[str]]] = None,
-                 *, owner_task_id: Optional[str] = None) -> None:
+                 route: Optional[DeviceRoute] = None, *, owner_task_id: Optional[str] = None) -> None:
         self.owner_task_id = owner_task_id
         self.background_id: Optional[str] = None
         self.grant = grant
         self.active = True
+        self.route = route  # what an approval card checks live (approval.gate._device_availability)
         self._reauthorize = reauthorize
 
     def current(self) -> Optional[str]:

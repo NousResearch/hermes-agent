@@ -82,6 +82,17 @@ def _runner(adapter, loop, monkeypatch, timeout=5):
     return runner
 
 
+def test_abandoned_worker_cannot_register_a_late_question(loop, monkeypatch):
+    adapter = _CardAdapter(None)
+    runner = _runner(adapter, loop, monkeypatch, timeout=2)
+    runner._ctx.abandoned = threading.Event()
+    runner._ctx.abandoned.set()
+    _answer_once_text_prompt_is_seen(adapter, "beta")
+    assert runner._ask_clarify_question("Pick?", ["alpha", "beta"], False) == (cm.CANCELLED, False)
+    assert not cm.has_pending("sk-fallback")
+    assert not adapter.cards and not adapter.sent_text
+
+
 def _answer_once_text_prompt_is_seen(adapter, text):
     """Answer causally from the adapter's plain-text send, never from a timing poll."""
     adapter.on_text_sent = lambda: cm.attempt_text_response(

@@ -431,7 +431,7 @@ export const frRedesign: RedesignOverlay = {
       fileReadMaxChars: 'Nombre maximal de caractères que l’agent peut lire dans une demande de fichier.',
       'approvals.mode': 'Comment l’agent gère les commandes nécessitant une approbation explicite.',
       'voice.voiceChatMode':
-        'chained : reconnaissance vocale → agent → synthèse vocale avec les fournisseurs ci-dessous. gpt-live : un modèle vocal OpenAI full-duplex (gpt-live-1.1) écoute et parle, et confie chaque vraie demande à l’agent — le modèle que vous avez sélectionné répond avec l’ensemble des outils. Nécessite une clé API OpenAI ; la couche vocale est facturée 0,05 $ par minute.',
+        'chained : reconnaissance vocale → agent → synthèse vocale avec les fournisseurs ci-dessous. gpt-live : un modèle vocal OpenAI full-duplex écoute et parle, et confie chaque vraie demande à l’agent — le modèle que vous avez sélectionné répond avec l’ensemble des outils. Nécessite une clé API OpenAI ; la couche vocale est facturée 0,05 $ par minute.',
       'voice.gptLive.instructions':
         'Phrases supplémentaires pour la personnalité vocale en direct (ton, rythme, langue). L’agent conserve ses propres instructions système.',
       'display.personality': 'Style par défaut de l’assistant pour les nouvelles discussions.',
@@ -998,7 +998,8 @@ export const frRedesign: RedesignOverlay = {
     sessionExported: 'Discussion exportée',
     sessionExportFailed: 'Impossible d’exporter la discussion',
     yoloSystem: active => `YOLO ${active ? 'on' : 'off'} pour cette discussion`,
-    sessionOpenFailed: 'Impossible d’ouvrir cette discussion'
+    sessionOpenFailed: 'Impossible d’ouvrir cette discussion',
+    sessionReconnectFailed: 'Impossible de reconnecter cette discussion'
   },
   tips: {
     items: {

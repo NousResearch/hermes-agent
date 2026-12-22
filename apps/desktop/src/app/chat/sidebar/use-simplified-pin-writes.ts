@@ -6,7 +6,7 @@ import { mutateSessionHttp } from '@/api/sessions'
 import type { SessionInfo } from '@/hermes'
 import { captureIaRecorder } from '@/store/ia-metrics'
 import { $cronSessions, $messagingSessions, $sessions, sessionPinId } from '@/store/session'
-import { $sessionPinWriteIntent, localPinToggles, settleRemotePinWrite } from '@/store/session-pin-sync'
+import { $sessionPinWriteIntent, capturePinEdits, settleRemotePinWrite } from '@/store/session-pin-sync'
 import {
   $removedSessionIds,
   captureSessionTombstoneGenerations,
@@ -171,7 +171,7 @@ export function useSimplifiedPinWrites(owner: string | null, refresh: () => void
     })
     // A pin or unpin of this chat made elsewhere in the app while the write is out is newer intent too. It
     // may publish no write intent (an unloaded row waits as pending), or name the owner differently.
-    const togglesBefore = localPinToggles(row)
+    const edits = capturePinEdits(row)
 
     const record = captureIaRecorder()
     const previous = writes.get(key)
@@ -213,7 +213,7 @@ export function useSimplifiedPinWrites(owner: string | null, refresh: () => void
     } finally {
       stopIntent()
 
-      if (localPinToggles(row) !== togglesBefore) {
+      if (edits.superseded()) {
         supersede(key)
       }
 
@@ -231,7 +231,7 @@ export function useSimplifiedPinWrites(owner: string | null, refresh: () => void
       }
 
       // The local pin set follows, or a stale id there re-pins an older chat when it next loads.
-      settleRemotePinWrite(capturedRow, value)
+      settleRemotePinWrite(capturedRow, value, edits)
 
       $simplifiedPinnedRows.set(retained)
       setWrites(current =>

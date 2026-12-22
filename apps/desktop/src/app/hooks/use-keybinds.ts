@@ -426,7 +426,7 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
     'nav.artifacts': () => navigateToWorkspacePage(navigate, ARTIFACTS_ROUTE),
     'nav.cron': () => navigate(CRON_ROUTE),
     'nav.agents': () => navigate(AGENTS_ROUTE),
-    'nav.back': () => goBack(navigate),
+    'nav.back': () => goBack(navigate, location),
     'nav.forward': historyForward,
 
     'session.new': () => {

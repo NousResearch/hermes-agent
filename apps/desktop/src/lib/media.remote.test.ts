@@ -224,7 +224,7 @@ describe('resolveMediaDisplaySrc', () => {
     await expect(resolveMediaDisplaySrc('file:///Users/me/project/a%20b.png')).resolves.toBe(
       'data:image/png;base64,bG9jYWw='
     )
-    expect(readFileDataUrl).toHaveBeenCalledWith('/Users/me/project/a b.png')
+    expect(readFileDataUrl).toHaveBeenCalledWith('/Users/me/project/a b.png', 'automatic')
   })
 
   it('reads Windows file URLs from the local desktop shell by their native path', async () => {
@@ -234,8 +234,8 @@ describe('resolveMediaDisplaySrc', () => {
     $connection.set({ mode: 'local' } as never)
 
     await resolveMediaDisplaySrc('file:///C:/Users/me/a%20b.png')
-    await resolveMediaDisplaySrc('file://nas/share/a.png')
-    expect(readFileDataUrl.mock.calls).toEqual([['C:\\Users\\me\\a b.png'], ['\\\\nas\\share\\a.png']])
+    await expect(resolveMediaDisplaySrc('file://nas/share/a.png')).resolves.toBe('')
+    expect(readFileDataUrl.mock.calls).toEqual([['C:\\Users\\me\\a b.png', 'automatic']])
   })
 
   it('reads an owner-pinned Windows file URL through the gateway by its native path', async () => {

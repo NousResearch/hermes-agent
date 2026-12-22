@@ -169,7 +169,7 @@ describe('PendingStopBuffer: a Stop bound to the run it was clicked on', () => {
     buffer.releaseHold('sess-1', undefined)
 
     const claimed = buffer.claimForSnapshot('sess-1', 'default', { execution_generation: 3, running: true })
-    expect(buffer.paramsForSend(claimed!)).toEqual({ session_id: 'sess-1', execution_generation: 3 })
+    expect(buffer.paramsForSend(claimed!)).toEqual({ session_id: 'sess-1', execution_generation: 3, hold_queue: false })
   })
 
   test('resuming the queue releases every held Stop clicked before it, sent or not, and none clicked after', () => {
@@ -191,7 +191,7 @@ describe('PendingStopBuffer: a Stop bound to the run it was clicked on', () => {
     const fresh = held()
 
     for (const before of [older, newer, routing]) {
-      expect(buffer.paramsForSend(before)).not.toHaveProperty('hold_queue')
+      expect(buffer.paramsForSend(before).hold_queue).toBe(false)
     }
 
     expect(buffer.paramsForSend(fresh).hold_queue).toBe(true)
@@ -213,7 +213,7 @@ describe('PendingStopBuffer: a Stop bound to the run it was clicked on', () => {
     buffer.releaseHold('sess-1', 'beta')
 
     expect(buffer.paramsForSend(alpha).hold_queue).toBe(true)
-    expect(buffer.paramsForSend(beta)).not.toHaveProperty('hold_queue')
+    expect(buffer.paramsForSend(beta).hold_queue).toBe(false)
   })
 
   test('classifies transport errors and runtime_draining as transient, and other refusals as terminal', () => {

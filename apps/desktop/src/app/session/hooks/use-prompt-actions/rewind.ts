@@ -827,6 +827,13 @@ export function planReload(messages: ChatMessage[], parentId: null | string): nu
     return null
   }
 
+  const nextUserOffset = messages.slice(userIndex + 1).findIndex(m => m.role === 'user')
+  const turnEnd = nextUserOffset >= 0 ? userIndex + 1 + nextUserOffset : messages.length
+
+  if (messages.slice(userIndex + 1, turnEnd).some(m => m.role === 'assistant' && m.errorSurface?.toolsMayHaveRun)) {
+    return null
+  }
+
   const targetAssistant =
     parentId && messages[parentIndex]?.role === 'assistant'
       ? messages[parentIndex]

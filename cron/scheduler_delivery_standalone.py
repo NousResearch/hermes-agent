@@ -38,7 +38,7 @@ def _standalone_send(
     ``t.standalone_in_flight``: the dispatch shield keeps a timed-out send un-cancelled, so the
     payload may STILL be delivered and the caller must not queue it for redelivery (a replay
     would duplicate it)."""
-    from gateway.outbound.send import _send_to_platform
+    from gateway.outbound.send import _send_pinned_to_platform
     job = t.job
     shutdown_msg = f"delivery to {t.where} skipped — interpreter is shutting down"
 
@@ -48,7 +48,7 @@ def _standalone_send(
         # The bound lives inside the coroutine: the running-loop fallback below closes ``coro``
         # unstarted, and a wait_for wrapper created out here would be left never awaited.
         # notify: the live lane's metadata["notify"] (cron.delivery.notify), so a brief rings either way.
-        return await asyncio.wait_for(_send_to_platform(
+        return await asyncio.wait_for(_send_pinned_to_platform(
             t.platform, t.pconfig, t.chat_id, content, thread_id=t.thread_id,
             media_files=media_files, notify=t.notify_delivery, force_document=t.force_document),
             timeout=send_timeout)

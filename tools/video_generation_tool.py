@@ -25,7 +25,8 @@ from agent.video_gen_provider import (
     check_media_request,
     checked_media_list,
     checked_media_str,
-    error_response)
+    error_response,
+    whole_number)
 from tools.registry import registry, tool_error
 from utils.booleans import parse_bool_token
 
@@ -156,12 +157,30 @@ _REFERENCE_ARGS = (("reference_image_urls", "max_reference_images", "image"),
                    ("reference_audio_urls", "max_reference_audios", "audio"))
 
 
-def _unsupported_input(caps: dict[str, Any], media: dict[str, Any], camera_motion: Optional[str]) -> Optional[str]:
+def _model_options(args: dict[str, Any], caps: dict[str, Any]) -> tuple[Optional[dict[str, Any]], Optional[str]]:
+    """The nested ``model_options`` object, checked against the names the model advertises (``caps["model_options"]``);
+    values are validated by the provider. Returns ``(options or None, error)``."""
+    value = args.get("model_options")
+    if value is None or value == {}:
+        return None, None
+    if not isinstance(value, dict):
+        return None, "model_options must be an object."
+    unknown = sorted(set(value) - set(caps.get("model_options") or {}))
+    if unknown:
+        return None, (f"model_options {', '.join(unknown)} are not taken by the configured video model"
+                      + (f" (it takes: {', '.join(caps['model_options'])})." if caps.get("model_options") else "."))
+    return value, None
+
+
+def _unsupported_input(caps: dict[str, Any], media: dict[str, Any], camera_motion: Optional[str],
+                       model_options: Optional[dict[str, Any]] = None) -> Optional[str]:
     """Why the configured model cannot take these inputs exactly as given (None when it can). Refused, never dropped:
     a dropped reference, end frame or camera move would bill a job that ignores the caller's choice."""
     reasons = caps.get("unsupported_reasons") or {}  # inputs the provider holds back on its current route, with the reason
+    # Element media ride in the flat reference lists (guarded like any other input); the provider checks each index.
+    element_media = (caps.get("model_options_media") or {}) if (model_options or {}).get("elements") else {}
     for key, cap, _kind in _REFERENCE_ARGS:
-        allowed = int(caps.get(cap) or 0)
+        allowed = max(int(caps.get(cap) or 0), int(element_media.get(key) or 0))
         if media.get(key) and len(media[key]) > allowed:
             if allowed:
                 return f"{key} takes at most {allowed} items with the configured video model; got {len(media[key])}. Pass fewer."
@@ -175,6 +194,31 @@ def _unsupported_input(caps: dict[str, Any], media: dict[str, Any], camera_motio
     if camera_motion and camera_motion not in motions:
         return (f"camera_motion '{camera_motion}' is not one of the configured model's: {', '.join(motions)}." if motions
                 else "The configured video model has no camera controls (camera_motion).")
+    return None
+
+
+def _lossy_control(args: dict[str, Any], caps: dict[str, Any]) -> Optional[str]:
+    """Why a raw control cannot be read exactly, or a duration is out of bounds, for a model that opted in
+    (``strict_duration`` / ``strict_controls`` / ``aspect_ratio_follows_input``). Judged before the coercion below, which would round it or read it as omitted and
+    bill a different job; only an absent (None) control is omitted, never a blank one."""
+    strict = caps.get("strict_controls")
+    given = {name: value for name, value in args.items() if value is not None}
+    try:
+        seconds = whole_number("duration", given.get("duration")) if caps.get("strict_duration") else None
+        if strict:
+            whole_number("seed", given.get("seed"))
+    except ValueError as exc:
+        return str(exc)
+    if seconds is not None and not caps["min_duration"] <= seconds <= caps["max_duration"]:
+        return f"duration must be from {caps['min_duration']} to {caps['max_duration']} seconds, not {seconds}."
+    for name in ("audio", "upscale"):
+        if strict and name in given and _coerce_bool(given[name]) is None:
+            return f"{name} must be true or false, not {given[name]!r}."
+    for name, on in (("resolution", strict), ("aspect_ratio", strict or caps.get("aspect_ratio_follows_input"))):
+        if on and name in given and not (isinstance(given[name], str) and given[name].strip()):
+            return f"{name} must be one of the listed values, not {given[name]!r}. Omit it for the default."
+    if strict and not isinstance(given.get("negative_prompt", ""), str):  # a blank one asks for nothing
+        return f"negative_prompt must be text, not {given['negative_prompt']!r}."
     return None
 
 
@@ -223,12 +267,18 @@ def _prepare_images(images: dict[str, list[str]], caps: dict[str, Any],
 
 
 def _media_input_request(args: dict[str, Any], caps: dict[str, Any], provider_name: str,
-                         model: Optional[str]) -> tuple[dict[str, Any], Optional[str]]:
+                         model: Optional[str], provider: Any = None) -> tuple[dict[str, Any], Optional[str]]:
     """``check_media_request`` plus the tool-only checks: ``operation`` is never a parameter, and a
     resolution only a source-media spec accepts (Grok edit's ``auto``) needs that source."""
     if "operation" in args:
         return {}, ("`operation` is not a video_generate parameter: pass video_url to edit a clip or "
                     "audio_url to drive a talking avatar, when the configured model supports it")
+    request_caps = getattr(provider, "media_request_caps", None)
+    if callable(request_caps) and isinstance(args.get("video_url"), str):  # the spec of the operation THIS call runs
+        try:
+            caps = request_caps(args.get("model_options"), has_video=True)
+        except ValueError as exc:
+            return {}, str(exc)
     media, error = check_media_request(caps, args)
     if error and error.startswith("the configured video model cannot"):
         error = error.replace("the configured video model", f"the configured video model ({provider_name}/{model or 'default'})", 1)
@@ -244,9 +294,9 @@ def _media_input_request(args: dict[str, Any], caps: dict[str, Any], provider_na
 
 def _handle_video_generate(args: dict[str, Any], **_kw: Any) -> str:
     prompt = (args.get("prompt") or "").strip()
-    image_url = (args.get("image_url") or "").strip() or None
     try:  # validated before any normalization: a blank or malformed entry is refused, never dropped into a text job
         media: dict[str, Any] = {key: checked_media_list(key, args.get(key)) for key, _cap, _kind in _REFERENCE_ARGS}
+        image_url = checked_media_str("image_url", args.get("image_url"))
         media["end_image_url"] = checked_media_str("end_image_url", args.get("end_image_url"))
         camera_motion = checked_media_str("camera_motion", args.get("camera_motion"))
     except MediaArgumentError as exc:
@@ -258,12 +308,15 @@ def _handle_video_generate(args: dict[str, Any], **_kw: Any) -> str:
     model = (_read_configured_video_model() or provider.default_model()) if provider is not None else None
     # Every input is judged before any file is read, inlined or uploaded. A clip edit / avatar (``source_media``) refuses
     # references, end frames and camera moves itself (check_media_request); the rest are judged against the model.
-    source_media, media_error = (_media_input_request(args, caps, getattr(provider, "name", "?"), model)
+    source_media, media_error = (_media_input_request(args, caps, getattr(provider, "name", "?"), model, provider)
                                  if provider is not None else ({}, None))
     if media_error is not None:
         return tool_error(media_error)
-    unsupported = _unsupported_input(caps, media, camera_motion) if provider is not None else None
-    if unsupported:
+    model_options, options_error = _model_options(args, caps) if provider is not None else (None, None)
+    if options_error is not None:
+        return tool_error(options_error)
+    unsupported = _unsupported_input(caps, media, camera_motion, model_options) if provider is not None and not source_media else None
+    if unsupported := unsupported or _lossy_control(args, caps):
         return tool_error(unsupported)
 
     # Confinement chokepoint (mirrors image_generate): non-local backends hand providers data: URLs.
@@ -287,11 +340,17 @@ def _handle_video_generate(args: dict[str, Any], **_kw: Any) -> str:
         "audio": _coerce_bool(args.get("audio")),
         "seed": _coerce_int(args.get("seed")),
         "upscale": _coerce_bool(args.get("upscale"))}
+    if model_options and not source_media:
+        for key in ("resolution", "aspect_ratio"):
+            if not args.get(key):
+                optional.pop(key, None)  # let the provider distinguish omissions from conflicting explicit options
+    if caps.get("aspect_ratio_follows_input") and not args.get("aspect_ratio"):
+        optional.pop("aspect_ratio", None)  # the start image or the model decides, which a filled-in 16:9 would override
     if source_media:  # the validated values only: text/image-path defaults would change price or be refused
         optional = {}
 
     # Soft validation — providers do their own; our surface never accepts image-only.
-    if not prompt:
+    if not prompt and not (model_options or {}).get("multi_prompt"):  # a storyboard carries its prompts per shot
         return tool_error("prompt is required for video generation")
     configured = _read_configured_video_provider()
     if provider is None:
@@ -299,6 +358,7 @@ def _handle_video_generate(args: dict[str, Any], **_kw: Any) -> str:
 
     kwargs: dict[str, Any] = {
         "model": model, "image_url": image_url, **media, "camera_motion": camera_motion, **optional, **source_media,
+        "model_options": model_options,
         **({"task_id": task_id} if source_media and task_id else {})}
     # Drop None entries so providers see clean defaults.
     kwargs = {k: v for k, v in kwargs.items() if v is not None}
@@ -368,12 +428,12 @@ _GENERIC_DESCRIPTION = (
 _MEDIA_PARAMS = {
     "video_url": ("video_input", {
         "type": "string",
-        "description": ("Source clip to edit: an HTTPS URL, a local file path, or the `video` of an "
+        "description": ("Source clip to edit, extend or transfer motion from: an HTTPS URL, a local file path, or the `video` of an "
                         "earlier video_generate result (then also pass its `request_id` as source_request_id).")}),
     "source_request_id": ("video_input", {
         "type": "string",
         "description": ("`request_id` of the earlier video_generate result whose `video` you pass as video_url "
-                        "(proves the clip is yours on the managed route). Omit for other clips.")}),
+                        "(where required by the provider). Omit for other clips.")}),
     "audio_url": ("audio_input", {
         "type": "string",
         "description": "Speech that drives the avatar's lips: an HTTPS URL or a local audio file path."}),
@@ -400,6 +460,12 @@ def _widen_resolution_for_media(param: dict[str, Any], caps: dict[str, Any]) -> 
     specs = [caps[cap] for _a, cap, _k in MEDIA_INPUTS if isinstance(caps.get(cap), dict)]
     if "enum" in param:
         param["enum"] = list(dict.fromkeys([*param["enum"], *(r for spec in specs for r in spec.get("resolutions") or ())]))
+    defaults = {name: op["default_resolution"] for spec in specs for name, op in spec.get("operations", {}).items()
+                if op.get("default_resolution")}
+    if defaults:
+        param.pop("default", None)
+        param["description"] = "Output resolution. With video_url, defaults: " + ", ".join(f"{k}: {v}" for k, v in defaults.items())
+        return
     default = caps.get("default_resolution")
     if default:
         param["default"] = default
@@ -431,20 +497,44 @@ def _reference_properties(caps: dict[str, Any]) -> dict[str, Any]:
     """reference_{image,video,audio}_urls for the kinds the model takes, bounded by its counts. Any reference switches
     the job to reference-to-video, which cannot be combined with image_url / end_image_url / camera_motion."""
     props: dict[str, Any] = {}
+    element_media = caps.get("model_options_media") or {}
     for key, cap, kind in _REFERENCE_ARGS:
-        limit = int(caps.get(cap) or 0)
+        limit = max(int(caps.get(cap) or 0), int(element_media.get(key) or 0))
         if limit <= 0:
+            continue
+        if not int(caps.get(cap) or 0):  # taken only as element media
+            props[key] = {"type": "array", "items": {"type": "string"}, "maxItems": limit, "description": (
+                "Files for model_options.elements, referenced there by 0-based index: HTTPS URLs or local file paths.")}
             continue
         param: dict[str, Any] = {"type": "array", "items": {"type": "string"}, "maxItems": limit, "description": (
             f"{_REFERENCE_DESCRIPTIONS[kind]}: HTTPS URLs or local file paths. Reference-to-video; "
             "not combinable with image_url.")}
-        if kind == "audio" and caps.get("reference_audio_requires_pcm_wav"):
-            param["description"] = ("Local 16-bit PCM WAV paths or data: URLs only (no remote URLs). 2-45s per clip, "
-                                    "45s total, 15 MB each. Pass duration explicitly. Do not combine with image_url.")
         if kind == "image" and int(caps.get("min_reference_images") or 0) > 0:
             param["minItems"] = int(caps["min_reference_images"])
         props[key] = param
     return props
+
+
+def _operation_properties(properties: dict[str, Any], caps: dict[str, Any]) -> None:
+    """Widen the model surface for clip operations, without changing generation defaults."""
+    operations = (caps.get("video_input") or {}).get("operations", {})
+    for name, op in operations.items():
+        for key, cap, kind in _REFERENCE_ARGS:
+            if limit := op.get(cap):
+                prop = properties.setdefault(key, {"type": "array", "items": {"type": "string"}, "description": f"Reference {kind} files with video_url."})
+                prop["maxItems"] = max(limit, prop.get("maxItems", 0))
+        for key in ("duration", "seed", "audio", "negative_prompt"):
+            if key in op["params"] and key not in properties:
+                properties[key] = {"type": {"audio": "boolean", "negative_prompt": "string"}.get(key, "integer"),
+                                   "description": f"With video_url ({name})."}
+        for key in ("resolution", "aspect_ratio"):
+            if key in properties and "enum" in properties[key]:
+                properties[key]["enum"] = list(dict.fromkeys([*properties[key]["enum"], *op.get(key + "s", [])]))
+        for bound, field, reduce in (("minimum", "min_duration", min), ("maximum", "max_duration", max)):
+            if field in op and bound in properties["duration"]:
+                properties["duration"][bound] = reduce(properties["duration"][bound], op[field])
+    if "multi_prompt" in (caps.get("model_options") or {}):
+        properties["prompt"] = {**properties["prompt"], "description": "Use an empty string for model_options.multi_prompt, otherwise describe the scene."}
 
 
 def _build_dynamic_video_schema() -> dict[str, Any]:
@@ -506,8 +596,6 @@ def _build_dynamic_video_schema() -> dict[str, Any]:
         duration_param["minimum"] = int(min_duration)
         duration_param["maximum"] = int(max_duration)
         duration_param["description"] = "Video duration in seconds. Omit for the provider default."
-    if caps.get("reference_audio_requires_pcm_wav"):
-        duration_param["description"] = "Video duration in seconds. Required with reference_audio_urls; otherwise optional."
     properties["duration"] = duration_param
 
     # Tighten enums to the active backend's actual sets when declared.
@@ -516,11 +604,19 @@ def _build_dynamic_video_schema() -> dict[str, Any]:
         if caps.get(caps_key):
             param["enum"] = list(caps[caps_key])
         properties[key] = param
+    if caps.get("aspect_ratio_follows_input"):
+        properties["aspect_ratio"].pop("default", None)
+        properties["aspect_ratio"]["description"] = (
+            "Output aspect ratio. When omitted: the start image sets it with image_url, the model decides with reference_video_urls, otherwise 16:9.")
     _widen_resolution_for_media(properties["resolution"], caps)
     for flag, key, param in _CAPABILITY_PARAMS:
         if caps.get(flag):
             properties[key] = param
     properties.update(_media_input_schema(caps, parts))
+    _operation_properties(properties, caps)
+    if caps.get("model_options"):
+        properties["model_options"] = {"type": "object", "additionalProperties": False, "properties": dict(caps["model_options"]),
+                                       "description": "Options specific to the configured model."}
     if caps.get("audio_input") and not t2v and not caps.get("aspect_ratios"):
         properties.pop("aspect_ratio", None)  # avatar-only model: framing follows the face image
     if caps.get("audio_always_on") and not caps.get("supports_audio"):
@@ -543,6 +639,6 @@ registry.register(
     dynamic_schema_overrides=_build_dynamic_video_schema,
     # ``operation`` is always refused; the rest are advertised only for backends that support
     # them (``video_url``/``audio_url``/``source_request_id`` via a media-input spec).
-    compat_args=("operation", "video_url", "audio_url", "source_request_id", "image_url", "reference_image_urls",
+    compat_args=("model_options", "operation", "video_url", "audio_url", "source_request_id", "image_url", "reference_image_urls",
                  "reference_video_urls", "reference_audio_urls", "end_image_url", "camera_motion", "negative_prompt",
                  "audio", "seed", "upscale"))

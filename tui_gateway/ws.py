@@ -9,6 +9,7 @@ import asyncio
 import collections
 import contextlib
 import concurrent.futures
+import itertools
 import json
 import logging
 import socket
@@ -18,7 +19,7 @@ from typing import Any, Callable
 
 from tui_gateway import server
 from agent.message_sanitization import _sanitize_surrogates
-from gateway.session_presence import ClientPresence
+from gateway.session_presence import INPUT_METHODS, ClientPresence, receipt_time as presence_receipt_time
 from tui_gateway.event_replay import STREAMING_EVENT_TYPES, replay_epoch
 from tui_gateway.transport import FanoutBatch, accepts_encoded, serialize_frame
 from tui_gateway.ws_legacy_fallback import dispatch_legacy, legacy_fallback_allowed
@@ -141,7 +142,12 @@ _WS_WAITING_READ_LIMIT = 16
 # (``gateway/session_busy_controls.py::correct`` → ``check_approval_generation``), so a control
 # frame that arrives out of order is refused as stale rather than silently mis-applied.
 _WS_CONTROL_METHODS = frozenset({"session.interrupt", "session.redirect", "session.steer",
-                                 "prompt.cancel", "prompt.replace_queued", "prompt.steer_queued"})
+                                 "prompt.cancel", "prompt.replace_queued", "prompt.steer_queued",
+                                 "client.capabilities", "client.activity"})
+# Methods whose server receipt order matters across the serial and control lanes:
+# client.activity and INPUT_METHODS share presence ordering; client.hello and client.capabilities
+# share transport capability ordering.
+_WS_RECEIPT_METHODS = INPUT_METHODS | frozenset({"client.activity", "client.capabilities", "client.hello"})
 # Control frames buffered ahead of the control lane; past it the reader parks on
 # ``control_pending.put`` (bounded by ``_WS_READER_PARK_DEADLINE_S``), keeping strict arrival order
 # among control verbs without spilling onto the serial lane.
@@ -400,7 +406,9 @@ class WSTransport:
 
     async def _close_socket(self, code: int, reason: str) -> None:
         """Close the peer socket so ``handle_ws``'s ``receive_text`` unblocks and its disconnect teardown
-        runs. The server library bounds this (websockets ``close_timeout`` → abort). One-shot: the
+        runs. A peer that stopped reading never lets the close frame out (uvicorn's send waits for
+        the write buffer to drain); the listener's drain guard aborts that transport instead
+        (``hermes_cli.web_server_keepalive.WS_WRITE_STALL_ABORT_S``). One-shot: the
         send-deadline path and ``abort()`` can both schedule this; the first to run on the loop closes,
         the rest return, so the peer never gets a second 1011."""
         if self._close_scheduled:
@@ -455,6 +463,8 @@ def _authority_connection(ws: Any, transport: WSTransport, auth_identity: dict |
         getattr(getattr(ws, 'app', None), 'state', None), 'session_authority', None)
     if authority is None:
         return None
+    from tui_gateway.methods_provider_auth import register_session_authority
+    register_session_authority(authority)
     from gateway.session_controls import AuthorityConnection
     return AuthorityConnection(authority, transport, auth_identity or {}, operator=operator)
 
@@ -472,16 +482,25 @@ async def _dispatch_request(authority_connection: Any, req: Any, req_method: Any
     with serving_local_desktop(getattr(transport, "desktop_local", False)):
         if authority_connection is None:
             return await asyncio.to_thread(server.dispatch, req, transport)
-        resp = await authority_connection.dispatch(req)
-        actor = authority_connection.actor
-        if (_is_unknown_method(resp) and req_method in server._methods
-                and legacy_fallback_allowed(actor, req_method)):
-            # Session verbs live on the authority; everything else the sidecar still
-            # registers (pet, wake word, connectors) keeps its legacy handler. A legacy
-            # session writer keeps the authority's -32601 (ws_legacy_fallback), as does a
-            # method neither side knows, which the client's capability fallbacks key on.
-            resp = await asyncio.to_thread(dispatch_legacy, server, req, transport, actor)
-        return resp
+        from tui_gateway.connection_capabilities import owner_draining
+        runner = getattr(getattr(authority_connection, "authority", None), "runner", None)
+        with owner_draining(bool(getattr(runner, "_draining", False))):
+            return await _dispatch_authority(authority_connection, req, req_method, transport)
+
+
+async def _dispatch_authority(authority_connection: Any, req: Any, req_method: Any, transport: WSTransport) -> Any:
+    """The authority's answer, or the sidecar's for a method only the sidecar registers (inside the
+    caller's ``owner_draining``, so a capability declaration there sees the restart wait too)."""
+    resp = await authority_connection.dispatch(req)
+    actor = authority_connection.actor
+    if (_is_unknown_method(resp) and req_method in server._methods
+            and legacy_fallback_allowed(actor, req_method)):
+        # Session verbs live on the authority; everything else the sidecar still
+        # registers (pet, wake word, connectors) keeps its legacy handler. A legacy
+        # session writer keeps the authority's -32601 (ws_legacy_fallback), as does a
+        # method neither side knows, which the client's capability fallbacks key on.
+        resp = await asyncio.to_thread(dispatch_legacy, server, req, transport, actor)
+    return resp
 
 
 def _start_backend_liveness() -> None:
@@ -578,6 +597,10 @@ class _WSDispatchLanes:
         # client leaves, so a start that ends a moment later (before the lane resumes) cannot run them.
         self.held_waiting: dict[str, asyncio.Event] = {}
         self.held_dropped: set[str] = set()
+        # Server monotonic receipt stamps ``(received_at, seq)`` for queued cross-lane-ordered frames,
+        # keyed by id(req) so the wire dict is never mutated and bare object() transports stay untouched.
+        self._received_at: dict[int, tuple[float, int] | float] = {}
+        self._receipt_seq = itertools.count(1)
 
     # -- replies -----------------------------------------------------------------------------------
 
@@ -608,8 +631,12 @@ class _WSDispatchLanes:
         # dispatch() may schedule long handlers on the pool; it returns None then and the worker
         # writes the response itself via transport.write (a separate thread, so that is the safe
         # path). Inline handlers return the response dict, written here from the loop.
+        received = getattr(self, "_received_at", None)
+        stamp = received.pop(id(req), None) if received is not None and isinstance(req, dict) else None
+        received_at, receipt_seq = stamp if isinstance(stamp, tuple) else (stamp, 0)
         try:
-            resp = await _dispatch_request(self.authority_connection, req, req_method, transport)
+            with presence_receipt_time(received_at, receipt_seq):
+                resp = await _dispatch_request(self.authority_connection, req, req_method, transport)
         # health: allow BLE001 -- dispatch boundary: logs the traceback (_log.exception) and answers -32603
         except Exception:
             self.dispatch_crashes += 1
@@ -787,25 +814,35 @@ class _WSDispatchLanes:
             finally:
                 self.active_control_req = None
 
-    async def queue_request(self, req: Any) -> None:
+    async def queue_request(self, req: Any, *, received_at: float | None = None) -> None:
         """Route one frame read off the socket onto its lane (the reader parks while a lane is full)."""
         if _answers_open_request(req):
             await self.dispatch_one(req)
             return
         method = req.get("method") if isinstance(req, dict) else None
-        if method in _WS_CONTROL_METHODS:
-            # Sorted onto the control lane by the READER, before the serial queue: a frame parked
-            # in ``pending`` behind the handler the serial lane is inside is exactly what the
-            # caller's request deadline kills. Past the control bound the reader parks on
-            # ``control_pending.put`` (bounded by the stalled-lane watchdog), keeping arrival
-            # order among control verbs instead of spilling ahead onto the serial lane.
-            await self.bounded_park(self.control_pending.put(req), "control_pending.put")
-            return
-        if self._concurrent_read(req, method):
-            # A read past the waiting cap parks the reader, as the serial lane did; released
-            # when its task ends (a read cancelled before it ran releases it too).
-            await self.bounded_park(self.read_admission.acquire(), "read_admission.acquire")
-        await self.bounded_park(self.pending.put(req), "pending.put")
+        received = getattr(self, "_received_at", None)
+        recorded_at = received is not None and received_at is not None and method in _WS_RECEIPT_METHODS
+        if recorded_at:
+            seq = getattr(self, "_receipt_seq", None)
+            received[id(req)] = (received_at, next(seq) if seq is not None else 0)
+        try:
+            if method in _WS_CONTROL_METHODS:
+                # Sorted onto the control lane by the READER, before the serial queue: a frame parked
+                # in ``pending`` behind the handler the serial lane is inside is exactly what the
+                # caller's request deadline kills. Past the control bound the reader parks on
+                # ``control_pending.put`` (bounded by the stalled-lane watchdog), keeping arrival
+                # order among control verbs instead of spilling ahead onto the serial lane.
+                await self.bounded_park(self.control_pending.put(req), "control_pending.put")
+                return
+            if self._concurrent_read(req, method):
+                # A read past the waiting cap parks the reader, as the serial lane did; released
+                # when its task ends (a read cancelled before it ran releases it too).
+                await self.bounded_park(self.read_admission.acquire(), "read_admission.acquire")
+            await self.bounded_park(self.pending.put(req), "pending.put")
+        except BaseException:
+            if recorded_at:
+                received.pop(id(req), None)
+            raise
 
     # -- waits -------------------------------------------------------------------------------------
 
@@ -878,6 +915,7 @@ class _WSDispatchLanes:
         shutting_down = stalled or _cancelling()
         await self._end_dispatcher(stalled)
         await self._end_control(stalled)
+        getattr(self, "_received_at", {}).clear()
         for read in self.concurrent_reads:
             if shutting_down or read not in self.started_reads:
                 read.cancel()  # reads that never started are dropped: their client is gone
@@ -958,6 +996,7 @@ async def handle_ws(ws: Any, *, auth_identity: dict | None = None, subprotocol: 
             "skin": skin_payload, "skin_etag": transport.skin_etag, "change_events": True, "heartbeat": True,
             "replay_epoch": replay_epoch(), "resumed_handshake": transport.has_session_authority,
             **({"session_authority": True, "reply_surface": True} if authority_connection is not None else {}),
+            **({"observe_computer": True} if getattr(authority_connection, "native_owner", False) is True else {}),
         }
         if transport.host_scoped:
             # ``skin`` is the socket's own scope home: the launch home, or a Webapp ticket's profile.
@@ -996,6 +1035,7 @@ async def handle_ws(ws: Any, *, auth_identity: dict | None = None, subprotocol: 
         while True:
             try:
                 raw = await lanes.unless_failed(ws.receive_text())
+                received_at = time.monotonic()
                 _note_dashboard_client_activity()
             except _SendFailed:
                 raise
@@ -1023,7 +1063,7 @@ async def handle_ws(ws: Any, *, auth_identity: dict | None = None, subprotocol: 
                 await lanes.reply({"jsonrpc": "2.0", "result": {"ok": True}, "id": req_id}, "send_failed_after_heartbeat",
                                   "ws heartbeat reply send failed peer=%s id=%s", peer, req_id)
                 continue
-            await lanes.queue_request(req)
+            await lanes.queue_request(req, received_at=received_at)
     except (_SendFailed, _LaneStalled):
         pass
     finally:

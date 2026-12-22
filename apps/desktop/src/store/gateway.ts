@@ -17,7 +17,7 @@ import type { HermesConnection } from '@/global'
 import { HermesGateway } from '@/hermes'
 import { translateNow } from '@/i18n'
 import { isMissingRpcMethod } from '@/lib/gateway-rpc'
-import { traceIdentityChange } from '@/lib/identity-trace'
+import { errorKind, traceIdentityChange } from '@/lib/identity-trace'
 import { isPermanentLocalGatewayEnsureError } from '@/lib/local-gateway-ensure-failure'
 import { RECONNECT_ATTEMPT_TIMEOUT_MS, SOURCE_SWITCH_DIAL_TIMEOUT_MS, withTimeout } from '@/lib/with-timeout'
 import { cloudDialFailure } from '@/store/cloud-dial-failure'
@@ -30,11 +30,10 @@ import {
   backgroundDialCoolingDown,
   connectionDialCoolingDown,
   forgetStallParks,
-  isMissingConnectionError,
-  isMissingProfileError,
   isStalledDialError,
   noteSecondaryCloudOutcome,
   parkStalledSecondary,
+  permanentDialLoss,
   recordDialFailure,
   recordSecondaryDisconnect,
   resetDialBudget,
@@ -585,6 +584,7 @@ async function openSecondary(entry: Secondary, wake = false): Promise<void> {
     const wsUrl = await mintSecondaryWsUrl(entry, wake, wsDeps, conn)
 
     try {
+      entry.unansweredRequest = false
       await entry.gateway.connect(wsUrl)
     } catch (error) {
       // Log the dial target for support, but RETHROW THE ORIGINAL ERROR —
@@ -610,7 +610,7 @@ async function openSecondary(entry: Secondary, wake = false): Promise<void> {
     }
 
     if (!entry.wantOpen) {
-      entry.gateway.close()
+      entry.gateway.close('dial finished after the route was disposed')
 
       return
     }
@@ -698,7 +698,7 @@ async function openSecondaryForRequest(entry: Secondary, spawnPriority: SpawnPri
 }
 
 function scheduleReconnect(entry: Secondary): void {
-  if (entry.reconnecting || entry.reconnectTimer !== null || !entry.wantOpen) {
+  if (entry.gateway.signedOut || entry.reconnecting || entry.reconnectTimer !== null || !entry.wantOpen) {
     return
   }
 
@@ -715,7 +715,7 @@ function scheduleReconnect(entry: Secondary): void {
 /** *wake*: the user's Reconnect, which joins (and redoes with wake) a ladder dial in flight; the ladder never wakes. */
 async function reconnectSecondary(entry: Secondary, wake = false): Promise<void> {
   if (
-    (entry.reconnecting && !wake) ||
+    ((entry.gateway.signedOut || entry.reconnecting) && !wake) ||
     !entry.wantOpen ||
     isOpen(entry.gateway) ||
     (g.activeKey !== entry.scope && cloudMachineAsleep(entry.connectionId))
@@ -745,15 +745,12 @@ async function reconnectSecondary(entry: Secondary, wake = false): Promise<void>
       return
     }
 
-    // The registry no longer knows this connection (removed while we were
-    // backing off), or Electron's deletion guard reports the profile itself
-    // gone/mid-delete. Both are permanent for this scoped socket — retrying
-    // forever can never succeed and hammers the spawn guard every backoff
-    // tick (#88769). Fail-stop: dispose the entry and evict it instead of an
-    // infinite 15s-cap retry loop.
-    if ((entry.connectionId && isMissingConnectionError(error)) || isMissingProfileError(error)) {
+    // Fail-stop: a permanent loss (permanentDialLoss) evicts the entry instead of an infinite retry loop.
+    const lost = permanentDialLoss(entry, error)
+
+    if (lost) {
       entry.reconnecting = false
-      disposeSecondary(entry)
+      disposeSecondary(entry, lost)
 
       if (g.secondaries.get(entry.scope) === entry) {
         g.secondaries.delete(entry.scope)
@@ -792,7 +789,9 @@ async function reconnectSecondary(entry: Secondary, wake = false): Promise<void>
 function createSecondary(profile: string, connectionId: null | string = null): Secondary {
   // Stall probe reads the forced-wake probe's work signal (#95327); `entry` is set before it runs.
   const gateway = new HermesGateway({
+    closeLogTarget: () => entry.connection,
     dialTarget: () => secondaryDialTarget(entry),
+    role: 'secondary',
     workingSessionCount: () => secondaryWorkCount(entry)
   })
   const scope = registryBackendScopeKey(connectionId, profile)
@@ -871,7 +870,12 @@ function createSecondary(profile: string, connectionId: null | string = null): S
 // Resolve and open `profile`'s socket WITHOUT changing the active gateway.
 // Shared global-remote profiles intentionally return the primary socket plus a
 // request-scope flag; dedicated local/remote profiles use their pooled socket.
-type ProfileRoute = { gateway: HermesGateway | null; key: string; release: () => void; scopeProfile: boolean }
+type ProfileRoute = {
+  gateway: HermesGateway | null
+  key: string
+  release: (reason?: string, answered?: boolean) => void
+  scopeProfile: boolean
+}
 
 // The primary profile's route needs no lookup: answered without an await (see retainGatewayForSessionTurnNow).
 const primaryProfileRoute = (key: string): null | ProfileRoute =>
@@ -933,19 +937,14 @@ async function gatewayForProfile(
 
   let released = false
 
-  const release = () => {
+  const release = (reason = 'request lease released', answered?: boolean) => {
     if (!released && leaseRequest) {
       released = true
       entry.activeRequests = Math.max(0, entry.activeRequests - 1)
+      const routine = noteOneOff(entry, answered)
 
-      if (
-        entry.activeRequests === 0 &&
-        !entry.retained &&
-        !pinnedOpen(entry) &&
-        !foregroundPinned(entry) &&
-        g.activeKey !== entry.scope
-      ) {
-        disposeSecondary(entry)
+      if (idleDisposable(entry)) {
+        disposeSecondary(entry, reason, routine)
 
         if (g.secondaries.get(entry.scope) === entry) {
           g.secondaries.delete(entry.scope)
@@ -957,7 +956,7 @@ async function gatewayForProfile(
   try {
     await openSecondaryForRequest(entry, spawnPriority)
   } catch (error) {
-    release()
+    release('request lease dial failed')
     throw error
   }
 
@@ -976,6 +975,7 @@ export async function requestGatewayForProfile<T>(
 ): Promise<T> {
   params = pinStopBeforeLookup(method, params, normKey(profile))
   const route = primaryProfileRoute(normKey(profile)) ?? (await gatewayForProfile(profile, true, spawnPriority))
+  let answered = false
 
   try {
     if (!route.gateway) {
@@ -993,10 +993,11 @@ export async function requestGatewayForProfile<T>(
     // Lease requests dispose their entry right after, before a close could prove the socket stable.
     g.dialFailures.delete(route.key)
     onServed?.(route.gateway)
+    answered = true
 
     return result
   } finally {
-    route.release()
+    route.release(`one-off request ${method} ${answered ? 'answered' : 'failed'}`, answered)
   }
 }
 
@@ -1084,6 +1085,7 @@ export async function requestGatewayForAgent<T>(
 
   rearmSecondary(entry, spawnPriority)
   entry.activeRequests += 1
+  let answered = false
 
   try {
     await openSecondaryForRequest(entry, spawnPriority)
@@ -1094,20 +1096,15 @@ export async function requestGatewayForAgent<T>(
 
     g.dialFailures.delete(entry.scope)
     onServed?.(entry.gateway)
+    answered = true
 
     return result
   } finally {
     entry.activeRequests = Math.max(0, entry.activeRequests - 1)
+    const routine = noteOneOff(entry, answered)
 
-    if (
-      !drainPendingConnectionRedial(entry) &&
-      entry.activeRequests === 0 &&
-      !entry.retained &&
-      !pinnedOpen(entry) &&
-      !foregroundPinned(entry) &&
-      g.activeKey !== entry.scope
-    ) {
-      disposeSecondary(entry)
+    if (!drainPendingConnectionRedial(entry) && idleDisposable(entry)) {
+      disposeSecondary(entry, `one-off request ${method} ${answered ? 'answered' : 'failed'}`, routine)
 
       if (g.secondaries.get(entry.scope) === entry) {
         g.secondaries.delete(entry.scope)
@@ -1148,6 +1145,19 @@ function pinnedOpen(entry: Secondary): boolean {
   return relayLeased(entry) || isKeptRoute(entry.connectionId, entry.profile)
 }
 
+/** Record a one-off request's outcome (*answered* undefined = not a one-off) on its socket; returns whether its
+ *  close is routine: answered, and no earlier request on this dial went unanswered (a later success on a
+ *  shared socket must not hide an earlier failure from the close line). */
+function noteOneOff(entry: Secondary, answered: boolean | undefined): boolean {
+  entry.unansweredRequest ||= answered === false
+
+  return answered === true && !entry.unansweredRequest
+}
+
+/** No request, retain, pin, foreground surface or active route holds this socket: idle dispose may close it. */
+const idleDisposable = (entry: Secondary): boolean =>
+  entry.activeRequests === 0 && !entry.retained && !pinnedOpen(entry) && !foregroundPinned(entry) && g.activeKey !== entry.scope
+
 /**
  * Finish a material-edit redial once no request, relay lease or foreground surface owns the old socket (a keep
  * pin never defers it). Removal bypasses this drain: a deleted source must fail-stop immediately.
@@ -1165,7 +1175,7 @@ function drainPendingConnectionRedial(entry: Secondary): boolean {
 
   entry.pendingConnectionRedial = false
   const wasActive = g.activeKey === entry.scope
-  disposeSecondary(entry)
+  disposeSecondary(entry, 'connection edited: redial')
   g.secondaries.delete(entry.scope)
   reopenAfterRedial(entry, wasActive)
 
@@ -1236,16 +1246,8 @@ export function retainGatewayForRelay(connectionId: null | string, profile: stri
     released = true
     entry.relayRetainCount = Math.max(0, (entry.relayRetainCount || 0) - 1)
 
-    if (
-      !drainPendingConnectionRedial(entry) &&
-      !pinnedOpen(entry) &&
-      entry.activeRequests === 0 &&
-      !entry.retained &&
-      !foregroundPinned(entry) &&
-      g.activeKey !== entry.scope &&
-      g.secondaries.get(entry.scope) === entry
-    ) {
-      disposeSecondary(entry)
+    if (!drainPendingConnectionRedial(entry) && idleDisposable(entry) && g.secondaries.get(entry.scope) === entry) {
+      disposeSecondary(entry, 'bot relay lease released')
       g.secondaries.delete(entry.scope)
     }
   }
@@ -1325,14 +1327,8 @@ export async function retainGatewayForAgent(
       return
     }
 
-    if (
-      entry.activeRequests === 0 &&
-      !entry.retained &&
-      !pinnedOpen(entry) &&
-      !foregroundPinned(entry) &&
-      g.activeKey !== entry.scope
-    ) {
-      disposeSecondary(entry)
+    if (idleDisposable(entry)) {
+      disposeSecondary(entry, 'retained request sequence released')
 
       if (g.secondaries.get(entry.scope) === entry) {
         g.secondaries.delete(entry.scope)
@@ -1855,7 +1851,7 @@ function probeSecondaryLiveness(entry: Secondary): void {
 
       entry.livenessProbeFailures = 0
       clearSecondaryLivenessReprobe(entry)
-      entry.gateway.close()
+      entry.gateway.close(`liveness probe failed: ${errorKind(error)}`)
     }
   )
 }
@@ -1895,7 +1891,7 @@ export function reconnectSecondaryGateways({ forceOpenSockets = false }: { force
         continue
       }
 
-      entry.gateway.close()
+      entry.gateway.close('forced wake: idle socket redialed')
     }
 
     entry.reconnectAttempt = 0
@@ -1906,7 +1902,10 @@ export function reconnectSecondaryGateways({ forceOpenSockets = false }: { force
 
 // Tear a secondary down: stop its reconnect loop, detach listeners, close the
 // socket. Caller handles removal from the map.
-function disposeSecondary(entry: Secondary): void {
+/** *routine*: a one-off request socket closing after its request was answered; its close line is skipped unless
+ *  it served a session (Bot Mode's relay ticks would otherwise write one per isolated profile every minute).
+ *  A request that threw (timeout, abort, drop, error reply) is never routine. */
+function disposeSecondary(entry: Secondary, reason: string, routine = false): void {
   retireConnectionSocket(entry.gateway) // even a parked entry leaves the map after this call
 
   if (!entry.wantOpen) {
@@ -1920,7 +1919,7 @@ function disposeSecondary(entry: Secondary): void {
   entry.offEvent()
   entry.offRequest()
   entry.offState()
-  entry.gateway.close()
+  entry.gateway.close(`disposeSecondary: ${reason}`, { routine })
   // Its listener is detached above, so report the close here for route-state readers.
   noteGatewaySocketState()
   // Release can re-enter disposal at refcount zero. wantOpen is already false,
@@ -2018,20 +2017,20 @@ export function pruneSecondaryGateways(keep: Set<string>): void {
       continue
     }
 
-    disposeSecondary(entry)
+    disposeSecondary(entry, 'pruned idle route')
     g.secondaries.delete(key)
   }
 
   restoreActiveToPrimaryIfEvicted()
 }
 
-function closeSecondariesWhere(shouldClose: (entry: Secondary) => boolean): void {
+function closeSecondariesWhere(shouldClose: (entry: Secondary) => boolean, reason: string): void {
   for (const [scope, entry] of [...g.secondaries]) {
     if (!shouldClose(entry)) {
       continue
     }
 
-    disposeSecondary(entry)
+    disposeSecondary(entry, reason)
     g.secondaries.delete(scope)
   }
 
@@ -2060,7 +2059,7 @@ export function closeLegacySecondaryGateways(): void {
     }
   }
 
-  closeSecondariesWhere(isLegacySecondary)
+  closeSecondariesWhere(isLegacySecondary, 'legacy connection config changed')
 }
 
 /**
@@ -2095,7 +2094,7 @@ export async function redialProfileGateway(profile: string, { shown = false } = 
 
     const wasActive = scope === g.activeKey
     reactivatingScopes().add(scope)
-    disposeSecondary(entry)
+    disposeSecondary(entry, 'profile backend moved')
     g.secondaries.delete(scope)
 
     try {
@@ -2120,7 +2119,7 @@ export async function redialProfileGateway(profile: string, { shown = false } = 
   }
 }
 
-export function closeSecondaryGateways(): void {
+export function closeSecondaryGateways(reason = 'all profile sockets closed'): void {
   // Full teardown releases every routed-turn lease (class-2 #94284) and the
   // renderer-generation ledger; the predicate close leaves live sources'
   // leases alone (their sockets stay open).
@@ -2137,7 +2136,7 @@ export function closeSecondaryGateways(): void {
   g.turnLeases.clear()
   g.dialFailures.clear()
 
-  closeSecondariesWhere(() => true)
+  closeSecondariesWhere(() => true, reason)
   openedSecondaryScopes().clear()
   g.reauthFailures.clear()
 }
@@ -2174,7 +2173,7 @@ export function retireLocalProfileGateways(profile: string): void {
     }
 
     activeInvalidated ||= scope === g.activeKey
-    disposeSecondary(entry)
+    disposeSecondary(entry, 'local profile retired')
     g.secondaries.delete(scope)
   }
 
@@ -2226,7 +2225,7 @@ export function disposeSecondariesForConnection(connectionId: string, opts: { re
       continue
     }
 
-    disposeSecondary(entry)
+    disposeSecondary(entry, opts.redial ? 'connection edited: redial' : 'connection removed')
     g.secondaries.delete(key)
 
     if (opts.redial) {

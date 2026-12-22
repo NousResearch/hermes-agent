@@ -286,7 +286,9 @@ async def test_replace_queued_keeps_the_committed_quote_when_the_edit_omits_it(t
     interactive(authority.persistence)
     monkeypatch.setattr(authority, '_schedule', lambda ref: None)
     with db:
-        quoted = await authority.submit(ACTOR, _quoted_submission('quoted'))
+        original = _quoted_submission('quoted')
+        original.payload['clarify_batch'] = True
+        quoted = await authority.submit(ACTOR, original)
         reply = await _call(_connection(authority), 'prompt.replace_queued',
                             admission_id=quoted.admission_id, submission_id='quoted-edited',
                             text='why, edited?')
@@ -294,6 +296,7 @@ async def test_replace_queued_keeps_the_committed_quote_when_the_edit_omits_it(t
         replaced = next(row for row in authority.persistence.admissions.list(session_id='s')
                         if row.request_id == 'quoted-edited')
         assert replaced.payload['display_v1']['reply_to'] == REPLY
+        assert replaced.payload['cli_turn_v1'] == {'clarify_batch': True}
 
 
 @pytest.mark.asyncio
@@ -311,5 +314,33 @@ async def test_replace_queued_carries_a_new_reply_target_the_edit_supplies(tmp_p
         replaced = next(row for row in authority.persistence.admissions.list(session_id='s')
                         if row.request_id == 'quoted-moved')
         assert replaced.payload['display_v1']['reply_to'] == newer
+
+
+@pytest.mark.asyncio
+async def test_slash_command_queued_row_is_not_offered_steer_and_refuses_steer(tmp_path, monkeypatch):
+    db, authority = _authority(tmp_path, monkeypatch)
+    interactive(authority.persistence)
+    monkeypatch.setattr(authority, '_schedule', lambda ref: None)
+    with db:
+        await _submit(authority, 'head')
+        slash = await authority.submit(
+            ACTOR, Submission(request_id='slash', ref=REF, payload={'text': '  /status'}, intent='queue')
+        )
+        await authority.submit(
+            ACTOR, Submission(request_id='plain', ref=REF, payload={'text': 'follow up'}, intent='queue')
+        )
+        await authority.submit(
+            ACTOR, Submission(request_id='path', ref=REF, payload={'text': '/home/me/app.py is the wrong file'}, intent='queue')
+        )
+        pending = {row['input_id']: row for row in
+                   (asdict(authority._pending_receipt(r)) for r in authority._pending_rows(REF))}
+        assert pending['slash'].get('controls') == ['replace']
+        assert pending['plain'].get('controls') == ['steer', 'replace']
+        assert pending['path'].get('controls') == ['steer', 'replace']
+
+        steer = await _call(_connection(authority), 'prompt.steer_queued',
+                            admission_id=slash.admission_id)
+        assert steer['error']['data']['reason'] == 'unsupported_control', steer
+        assert authority.persistence.admissions.get(admission_id=slash.admission_id).status == 'queued'
 
 

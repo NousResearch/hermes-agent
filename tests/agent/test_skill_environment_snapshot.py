@@ -55,6 +55,48 @@ def test_edit_while_scanning_does_not_stamp_old_conditions_as_current(tmp_path, 
         pb.clear_skills_system_prompt_cache(clear_snapshot=True)
 
 
+@pytest.mark.parametrize("tier", ["local", "external", "project"])
+@pytest.mark.parametrize("present_at_manifest", [True, False])
+def test_skill_moved_during_scan_and_restored_is_not_cached(tmp_path, monkeypatch, tier, present_at_manifest):
+    """A skill directory moved out (or in) after the file versions were read and put back after the
+    build leaves the same versions as before. Neither cache may keep the index the scan saw."""
+    pb, skills, _ = _setup(tmp_path, monkeypatch, "kanban")
+    root = skills if tier == "local" else tmp_path / f"{tier}-skills"
+    _write_skill(root, "moved-guide")
+    roots = {"local": [], "external": [(skill_utils.TIER_EXTERNAL, root)],
+             "project": [(skill_utils.TIER_PROJECT, root)]}[tier]
+    slot, parked = root / "devops" / "moved-guide", tmp_path / "parked"
+
+    def move():
+        src, dst = (slot, parked) if slot.exists() else (parked, slot)
+        src.rename(dst)
+
+    if not present_at_manifest:
+        move()
+    manifest, fired = pb._build_skills_manifest, []
+
+    def move_after_manifest(path):
+        result = manifest(path)
+        if path == root and not fired:
+            fired.append(move())
+        return result
+
+    def build():
+        return "moved-guide: " in pb._build_skills_system_prompt_inner(skills, roots, None, None, None)
+
+    try:
+        monkeypatch.setattr(pb, "_build_skills_manifest", move_after_manifest)
+        build()
+        assert fired
+        move()  # restore the tree the versions describe
+        expected = present_at_manifest
+        assert build() is expected  # same process: LRU
+        pb.clear_skills_system_prompt_cache()
+        assert build() is expected  # restart: disk snapshot
+    finally:
+        pb.clear_skills_system_prompt_cache(clear_snapshot=True)
+
+
 def _setup(tmp_path, monkeypatch, tag):
     from agent import prompt_builder as pb
 

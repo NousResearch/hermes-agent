@@ -65,7 +65,7 @@ def drop_inherited_oom_preference() -> None:
         return
     score = Path("/proc/self/oom_score_adj")
     try:
-        if int(score.read_text(encoding="utf-8")) == _CHILD_OOM_SCORE_ADJ:
+        if int(score.read_text(encoding="utf-8-sig")) == _CHILD_OOM_SCORE_ADJ:
             score.write_text(str(_SERVER_OOM_SCORE_ADJ), encoding="utf-8")
     except (OSError, ValueError) as exc:
         logger.debug("Could not reset the inherited OOM score: %s", exc)

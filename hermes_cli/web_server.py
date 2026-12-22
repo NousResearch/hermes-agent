@@ -1512,9 +1512,7 @@ def _run_serve(serve, config, host: str, port: int, *, headless: Optional[bool] 
 
 def start_server(*args, **kwargs):
     """Run the dashboard/serve backend; no lazy install may prompt on an inherited TTY (#125607)."""
-    from gateway.systemd_scope import drop_inherited_oom_preference
     from pm.extras import suppress_interactive_install_prompts
-    drop_inherited_oom_preference()
     with suppress_interactive_install_prompts():
         return _start_server_runtime(*args, **kwargs)
 

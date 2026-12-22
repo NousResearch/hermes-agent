@@ -2313,13 +2313,13 @@ def cmd_dashboard(args):
     _attach_to_host_backend(args, _headless_backend)
     _route_named_profile_dashboard(args, _headless_backend, _ssh_owner_nonce, _token_file)
 
-    # Apply the final process/profile policy after dashboard routing, but before
-    # importing the web server or opening dashboard state. Applying it before a
-    # named-profile re-exec could leak that profile's higher limit into the
-    # machine/default dashboard, whose lower policy intentionally cannot undo it.
-    # This also covers Desktop SSH's isolated `serve` child, which does not route.
+    # Final process/profile policy: after dashboard routing (a named-profile re-exec could leak its higher
+    # limit into the machine dashboard, whose lower policy cannot undo it), before the web server import,
+    # dashboard state or any child. Covers Desktop SSH's isolated `serve` child, which does not route.
+    from gateway.systemd_scope import drop_inherited_oom_preference
     from hermes_cli.resource_limits import apply_nofile_soft_limit
 
+    drop_inherited_oom_preference()
     apply_nofile_soft_limit()
 
     _ssh_session_token = _read_ssh_session_token_file(_token_file) if _token_file else None

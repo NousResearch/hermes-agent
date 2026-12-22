@@ -468,25 +468,6 @@ def _clone_at_reviewed_commit(tmp_clone: Path, git_url: str, requested_revision:
     return head
 
 
-def _install_catalog_block(catalog: Optional[dict], record: dict, plugin_name: str, clone: Path,
-                           reviewed_pin: Optional[str], at_reviewed_pin: bool) -> Optional[dict]:
-    """The ``catalog`` block an install records. Installed through a catalog entry: ``sha`` = the commit
-    checked out, ``pin`` = the reviewed sha it satisfies (the annotated-tag object for a tag pin), empty
-    off-pin. Otherwise a pinned clone of an entry's own repo + subdirectory gets its same-source link, with
-    an annotated-tag pin peeled in this clone so an install at the reviewed version reads as at the pin."""
-    from hermes_cli.plugins_cmd_catalog import same_source_catalog, same_source_link
-    if catalog:
-        return {**catalog, "sha": record["revision"], "pin": reviewed_pin if at_reviewed_pin else ""}
-    link = same_source_link(plugin_name, record)
-    if link is None or link["pin"]:
-        return link
-    entry_pin = str((same_source_catalog(record["source"]) or {}).get("pin") or "")
-    git_exe = _pc()._resolve_git_executable() if entry_pin else None
-    if git_exe and _pc()._git_resolve_commit(clone, git_exe, entry_pin) == record["revision"]:
-        link["pin"] = entry_pin
-    return link
-
-
 def _install_plugin_core(
     identifier: str,
     *,
@@ -646,11 +627,16 @@ def _install_plugin_core(
                 record["update_url"] = https_update_url(manifest["update_url"])
             except ValueError as exc:
                 raise _pc().PluginOperationError(f"Plugin '{plugin_name}' {exc}", failure_class="manifest_invalid") from exc
-        block = _install_catalog_block(catalog, record, plugin_name, tmp_clone, reviewed_pin, at_reviewed_pin)
-        if block:
-            record["catalog"] = block
+        if catalog:
+            # ``sha`` = the commit checked out; ``pin`` = the reviewed catalog sha it satisfies (the
+            # annotated-tag object for a tag pin), empty when installed off-pin via ``--ref``.
+            record["catalog"] = {
+                **catalog,
+                "sha": installed_revision,
+                "pin": reviewed_pin if at_reviewed_pin else "",
+            }
             from hermes_cli.plugins_cmd_catalog import write_catalog_sidecar_record
-            write_catalog_sidecar_record(tmp_target, block, installed_revision)
+            write_catalog_sidecar_record(tmp_target, catalog, installed_revision)
         if allow_removed:
             record["allow_removed"] = True
         new_metadata = {**old_metadata, plugin_name: record}

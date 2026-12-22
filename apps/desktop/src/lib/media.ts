@@ -175,6 +175,12 @@ export function isLocalFilesystemImageTarget(target: string): boolean {
   return LOCAL_FILESYSTEM_IMAGE_TARGET_RE.test(trimmed)
 }
 
+/** Whether a markdown image destination is a picture in the chat's own folder (`shots/a.png`,
+ *  `./a.png`). The extension is required: a bare `example.com/a` is a URL missing its scheme. */
+export function isSessionRelativeImageTarget(target: string): boolean {
+  return isSessionRelativePath(target) && mediaKind(target) === 'image'
+}
+
 /** Whether a candidate image/media src names a remote UNC/SMB or remote-host
  *  `file://` path (including mixed `\/`, `/\`, and percent-encoded separator
  *  prefixes) that must not be auto-fetched on render. */
@@ -542,11 +548,11 @@ export function mediaImagePathFromMarkdownHref(href?: string): string | null {
   try {
     const decoded = decodeURIComponent(href.slice(MEDIA_IMAGE_HREF_PREFIX.length))
 
-    // Only accept local filesystem destinations that `rewriteFilesystemImages`
+    // Only accept the local and chat-relative destinations `rewriteFilesystemImages`
     // emits; reject hand-authored remote/protocol-relative/data URLs and UNC or
     // remote-host file:// targets so they cannot bypass Streamdown's hardening
     // or trigger zero-click Windows SMB authentication.
-    return isLocalFilesystemImageTarget(decoded) ? decoded.trim() : null
+    return isLocalFilesystemImageTarget(decoded) || isSessionRelativeImageTarget(decoded) ? decoded.trim() : null
   } catch {
     return null
   }

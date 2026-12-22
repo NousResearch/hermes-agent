@@ -2197,7 +2197,10 @@ async function openExternalFile(rawUrl: string) {
 
   try {
     localPath = resolveRequestedPathForIpc(rawUrl, { purpose: 'Open external file' })
-  } catch {
+  } catch (error) {
+    // A path no file can have (`file://shots/a.png` names a host): the click must still say so.
+    broadcastOpenFailed(rawUrl, String(error), 'missing-file')
+
     return
   }
 

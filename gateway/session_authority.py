@@ -1358,10 +1358,7 @@ class SessionAuthority:
             # Latches are written under event_stream.lock BEFORE calling the agent so adoption consumes them.
             with live.event_stream.lock:
                 adopted_generation, agent = self.adopted.get(ref.session_id, (None, None))
-                # Its execution returned and only the settlement is left (adopted or not): nothing to stop, and
-                # the route's agent may already be the NEXT turn's (own-agent runs install it before their claim).
-                returned = (live.event_stream.execution.get('execution_generation') == generation
-                            and self.executing.get(ref.session_id) != generation)
+                returned = self._execution_returned(ref, generation)
                 if returned or adopted_generation != generation:
                     agent = None if returned else self.agent(ref)
                     if not returned and not self._runs_own_agent(ref):
@@ -1411,12 +1408,23 @@ class SessionAuthority:
         agent = running.get(running_key(self.runner, live.route, ref.session_id))
         return agent is not None and agent is not _AGENT_PENDING_SENTINEL
 
+    def _execution_returned(self, ref, generation):
+        """This generation's execution returned and only its settlement is left (adopted or not): a Stop
+        or steer has no live turn to reach, and the route's agent may already be the NEXT turn's (own-agent
+        runs install it before their claim). Callers hold event_stream.lock."""
+        live = self.sessions[ref.session_id]
+        return (live.event_stream.execution.get('execution_generation') == generation
+                and self.executing.get(ref.session_id) != generation)
+
     def steer_agent(self, ref, generation, text, voice=None, *, client=None):
         """The agent a steer for this running generation reaches; the caller holds the session's
         event_stream.lock after check_approval_generation. Before the turn adopts its agent the
         resident one is the previous turn's cached agent, which this turn may replace, so *text* is
         latched for the agent this generation adopts (adopt_agent, under the same lock):
-        ``(None, True)``. A claim with no steer seam (cron, managed worker) latches nothing."""
+        ``(None, True)``. A claim with no steer seam (cron, managed worker) latches nothing, nor does
+        a returned one: its agent is done and the route's may be the next turn's (``(None, False)``)."""
+        if self._execution_returned(ref, generation):
+            return None, False
         from gateway.run_plugin_injection import wake_background_wait
         wake_background_wait(self, ref, person_input=True)  # a steer/redirect ends a plugin turn's grace
         adopted_generation, agent = self.adopted.get(ref.session_id, (None, None))

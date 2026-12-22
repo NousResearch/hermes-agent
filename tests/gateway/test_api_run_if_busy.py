@@ -75,7 +75,7 @@ async def _busy_session(tmp_path, monkeypatch):
         store.close_all_db_handles()
 
     return SimpleNamespace(client=client, adapter=adapter, agent=agent, release=release, seen=seen, db=db,
-                           head_id=(await head.json())["run_id"], close=close)
+                           head_id=(await head.json())["run_id"], close=close, runner=runner)
 
 
 async def _post(env, if_busy, text, extra=None, **headers):
@@ -417,6 +417,42 @@ async def test_interrupt_while_the_finished_head_is_still_settling_never_stops_i
         proceed.set()
         assert (await _status(env, env.head_id, {"completed", "cancelled"}))["status"] == "completed"
         assert (await _status(env, run["run_id"], {"completed"}))["output"] == "ACK_replacement while settling"
+    finally:
+        proceed.set()
+        await env.close()
+
+
+@pytest.mark.asyncio
+async def test_a_steer_while_the_finished_head_is_still_settling_reaches_no_agent(tmp_path, monkeypatch):
+    """The finished head keeps its adoption until settlement, and an own-agent /v1/runs route may
+    already hold the next run's agent: a steer in that gap reaches neither and is refused, so
+    the caller sends it as its own run."""
+    from gateway import session_settlement_recovery
+
+    env = await _busy_session(tmp_path, monkeypatch)
+    authority, next_agent = env.runner.session_authority, Agent()
+    real_settle = session_settlement_recovery.settle_with_retry
+    returned, proceed = asyncio.Event(), asyncio.Event()
+
+    async def parked_settle(*args, **kwargs):
+        if not returned.is_set():
+            returned.set()  # head's execution returned; its answer is not written yet
+            await asyncio.wait_for(proceed.wait(), 10)
+        return await real_settle(*args, **kwargs)
+
+    monkeypatch.setattr(session_settlement_recovery, "settle_with_retry", parked_settle)
+    # The next run's agent already installed on the route, as own-agent runs do before their claim.
+    monkeypatch.setattr(authority, "agent", lambda ref: next_agent)
+    monkeypatch.setattr(authority, "_runs_own_agent", lambda ref: True)
+    try:
+        env.release.set()
+        await asyncio.wait_for(returned.wait(), 10)
+        steer = await env.client.post(f"/v1/runs/{env.head_id}/steer", json={"input": "late note"},
+                                      headers=_AUTH_HEADERS)
+        assert steer.status == 409, await steer.text()
+        assert (env.agent._pending_steer, next_agent._pending_steer) == (None, None)
+        proceed.set()
+        assert (await _status(env, env.head_id, {"completed"}))["output"] == "ACK_long task"
     finally:
         proceed.set()
         await env.close()

@@ -300,7 +300,7 @@ import {
   performFindAfterIndexingStarted,
   stopFind
 } from './find-in-page'
-import { createFirstRunSetupGate, type LocalSetupKind } from './first-run-setup-gate'
+import { createFirstRunSetupGate, type LocalSetupKind, reachesEveryWindow } from './first-run-setup-gate'
 import { registerFsIpc } from './fs-ipc'
 import { directoryExists, fileExists, isGitCheckout } from './fs-probes'
 import { type ConnectionsChange, createDesktopGatewayConnectionsStore, type RegistrySnapshots } from './gateway-connections-store'
@@ -2483,9 +2483,7 @@ function broadcastBootstrapEvent(ev) {
     resetBootstrapSnapshot()
   }
 
-  // Setup starts in the main window, but a second Light window can be showing it too.
-  const everywhere = ev.type === 'dismissed' || (ev.type === 'setup-choice' && isLightVariant())
-  const windows = everywhere ? BrowserWindow.getAllWindows() : mainWindow ? [mainWindow] : []
+  const windows = reachesEveryWindow(ev.type) ? BrowserWindow.getAllWindows() : mainWindow ? [mainWindow] : []
   sendToEveryWindow(windows, 'hermes:bootstrap:event', ev)
 }
 

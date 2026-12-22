@@ -57,6 +57,15 @@ test('Light waits for remote Apply without probing an installed agent or accepti
   expect(options.ensureLocalRuntime).not.toHaveBeenCalled()
 })
 
+test.each([
+  ['light', { dismissed: true, log: false, 'setup-choice': true }],
+  ['bundled', { dismissed: true, log: false, 'setup-choice': false }]
+] as const)('setup shown in a second %s window follows the first one', async (payload, reaches) => {
+  await artifact(payload, 'electron-updater')
+  const { reachesEveryWindow } = await import('./first-run-setup-gate')
+  expect(Object.fromEntries(Object.keys(reaches).map(type => [type, reachesEveryWindow(type)]))).toEqual(reaches)
+})
+
 test('Light refuses secondary gateway ensure even after a failed primary dial', async () => {
   const { host, options, start } = await artifact('light', 'electron-updater')
   options.resolveRemote.mockResolvedValue('https://gateway.example')

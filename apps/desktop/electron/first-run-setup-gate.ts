@@ -21,6 +21,10 @@ interface FirstRunSetupGateOptions {
 
 export type FirstRunSetupDecision = 'continue-local' | 'remote-applied' | 'reset'
 
+/** Setup starts in the main window, but a second Light window can be showing it too. */
+export const reachesEveryWindow = (eventType: string): boolean =>
+  eventType === 'dismissed' || (eventType === 'setup-choice' && isLightVariant())
+
 export function createFirstRunSetupGate({
   hideChoice,
   log,

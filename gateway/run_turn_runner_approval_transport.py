@@ -74,7 +74,7 @@ def approval_transport(turn):
     presenter: Any = TurnRunner.__new__(TurnRunner)
     presenter._runner, presenter._ctx = runner, origin
 
-    def notify(data):
+    def notify_turn(data):
         turn._approval_notify_sync(data)
 
     refused = False
@@ -105,6 +105,7 @@ def approval_transport(turn):
         register(route, callback, generation=generation)
         return True
 
+    notify: Any = notify_turn
     platform = getattr(getattr(ctx.source, "platform", None), "value", "")
     if platform == 'local' and turn._approval_owner is not None:
         authority, session_id, _ = turn._approval_owner

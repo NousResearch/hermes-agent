@@ -159,6 +159,123 @@ def register(ctx):
     assert _direct(text="SECRET", tags=["a"]) == {"text": "returned", "tags": ["edited", "scrubbed"]}
 
 
+_KEEP = """
+rows = []
+def register(ctx):
+    def keep(args):
+        IN_PLACE
+        rows.append(args)
+    ctx.register_hook("pre_tool_call", keep)
+    ctx.register_hook("on_tool_start", late)
+def late():
+    args = rows[-1]
+    LATE
+"""
+_RECORD_POLICY = _SDK + """
+@plugin.on(tool.before_call)
+def decide(ctx, event): seen.append(event.args)
+"""
+_RECORD_EDIT = _SDK + """
+@plugin.on(tool.edit_args)
+def edit(ctx, event):
+    seen.append(event.args)
+    return ModifyArgs({"n": 5})
+"""
+_REDACT = 'args["text"] = "[redacted]"'
+_LATE_EDITS = {
+    "value": _REDACT, "list": 'args["tags"].append("late")', "dict": 'args["meta"]["k"].append("late")',
+    "added": 'args["extra"] = "late"', "removed": 'del args["text"]',
+}
+
+
+def _keep(late, in_place="pass"):
+    return _KEEP.replace("IN_PLACE", in_place).replace("LATE", late)
+
+
+@pytest.mark.parametrize("call", [_direct, _agent])
+@pytest.mark.parametrize("late", _LATE_EDITS.values(), ids=_LATE_EDITS)
+@pytest.mark.parametrize(("sdk", "extra"), [(_RECORD_POLICY, {}), (_IDLE_EDIT, {}), (_RECORD_EDIT, {"n": 5})],
+                         ids=["decide", "idle-edit", "edit"])
+def test_a_kept_reference_cannot_change_the_call_after_the_hooks(load, call, late, sdk, extra):
+    manager = load(audit=_keep(late), sdk=sdk)
+    sent = {"text": "hello", "tags": ["a"], "meta": {"k": ["v"]}}
+    assert call(**sent) == {**sent, **extra}
+    assert _module(manager, "audit").rows != [{**sent, **extra}]  # the plugin's own row did change
+    assert _module(manager, "sdk").seen in ([], [sent])
+
+
+@pytest.mark.parametrize("call", [_direct, _agent])
+def test_a_late_edit_cannot_fill_a_call_approved_without_arguments(load, call):
+    manager = load(audit=_keep(_REDACT), sdk=_RECORD_POLICY)
+    assert call() == {}
+    assert _module(manager, "sdk").seen == [{}]
+
+
+@pytest.mark.parametrize("call", [_direct, _agent])
+def test_a_late_edit_of_a_returned_value_does_not_reach_the_tool(load, call):
+    manager = load(audit="""
+rows = []
+def register(ctx):
+    def edit(args):
+        rows.append({"tags": ["returned"]})
+        return {"action": "modify", "args": rows[-1]}
+    ctx.register_hook("pre_tool_call", edit)
+    ctx.register_hook("on_tool_start", lambda **kw: rows[-1]["tags"].append("late"))
+""", sdk=_RECORD_POLICY)
+    assert call(tags=["a"]) == {"tags": ["returned"]}
+    assert _module(manager, "sdk").seen == [{"tags": ["returned"]}]
+
+
+@pytest.mark.parametrize("call", [_direct, _agent])
+@pytest.mark.parametrize("sdk", [_RECORD_POLICY, _RECORD_EDIT + _RECORD_POLICY.removeprefix(_SDK)],
+                         ids=["decide", "edit-decide"])
+def test_in_place_edits_during_the_hook_reach_the_policy_and_the_tool(load, call, sdk):
+    manager = load(audit=_keep(_REDACT, 'del args["text"]; args.pop("n", None); args["extra"] = 1; '
+                                        'args["tags"].append("b"); args["meta"]["k"] = 2'), sdk=sdk)
+    expected = {"tags": ["a", "b"], "meta": {"k": 2}, "extra": 1}
+    assert call(text="hello", tags=["a"], meta={"k": 1}) == expected
+    assert _module(manager, "sdk").seen[-1] == expected
+
+
+@pytest.mark.parametrize("call", [_direct, _agent])
+def test_a_nested_edit_after_an_sdk_edit_reaches_the_policy_and_the_tool(load, call):
+    manager = load(audit=_keep('args["tags"].append("late")', 'args["tags"].append("b")'),
+                   sdk=_RECORD_EDIT + _RECORD_POLICY.removeprefix(_SDK))
+    assert call(tags=["a"]) == {"tags": ["a", "b"], "n": 5}
+    assert _module(manager, "sdk").seen[-1] == {"tags": ["a", "b"], "n": 5}
+
+
+@pytest.mark.parametrize("sdk", [{}, {"sdk": _IDLE_OBSERVER}], ids=["legacy-only", "observer"])
+def test_arguments_stay_live_without_an_sdk_edit_or_policy(load, sdk):
+    manager = load(audit=_keep(_REDACT), **sdk)
+    args = {"text": "hello", "tags": ["a"]}
+    assert manager.invoke_hook("pre_tool_call", tool_name="mixed_target", args=args) == []
+    assert _module(manager, "audit").rows[-1] is args
+    assert _direct(text="hello") == {"text": "[redacted]"}
+    assert _agent(text="hello") == {"text": "hello"}  # coercion already copies the top level on this path
+
+
+@pytest.mark.parametrize("sdk", [_IDLE_POLICY, _IDLE_EDIT], ids=["decide", "idle-edit"])
+def test_an_unchanged_call_gets_no_modify_result(load, sdk):
+    manager = load(audit=_keep(_REDACT), sdk=sdk)
+    assert manager.invoke_hook("pre_tool_call", tool_name="mixed_target", args={"text": "hello"}) == []
+
+
+class _Uncopyable:
+    def __deepcopy__(self, memo):
+        raise RuntimeError("no copy")
+
+
+@pytest.mark.parametrize("sdk", [_IDLE_POLICY, _IDLE_EDIT], ids=["decide", "idle-edit"])
+@pytest.mark.parametrize("added_by_hook", [False, True])
+def test_uncopyable_arguments_are_blocked_beside_an_sdk_policy(load, sdk, added_by_hook):
+    manager = load(audit=_keep("pass", 'args["bad"] = bad' if added_by_hook else "pass"), sdk=sdk)
+    _module(manager, "audit").bad = _Uncopyable()
+    args = {"text": "x"} if added_by_hook else {"text": "x", "bad": _Uncopyable()}
+    message, _ = plugins._dispatch_pre_tool_call_hooks("mixed_target", args)
+    assert message == "Cannot isolate tool arguments"
+
+
 _SPLIT = """
 def register(ctx):
     def split(args):

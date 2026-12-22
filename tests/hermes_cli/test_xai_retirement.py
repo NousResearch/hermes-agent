@@ -72,6 +72,8 @@ class TestFindRetiredPerSlot:
         ({"provider": "xai", "default": "grok-3"}, "model.default"),
         ({"provider": "xai", "model": "grok-3"}, "model.model"),  # alias read when default unset
         ({"provider": "xai", "default": "grok-3", "model": "grok-4.3"}, "model.default"),
+        ({"provider": "x.ai", "default": "grok-3"}, "model.default"),  # provider alias
+        ({"provider": "grok-oauth", "default": "grok-3"}, "model.default"),  # xAI OAuth route
         ({"provider": "custom", "base_url": "http://localhost:8000/v1", "default": "grok-3"}, None),  # served elsewhere
         ({"default": "grok-3"}, None),  # no xAI provider named: may be served by another route
         ({"default": "grok-4.3", "model": "grok-3"}, None),  # inactive alias: runtime never reads it

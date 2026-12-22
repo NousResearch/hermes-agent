@@ -128,11 +128,12 @@ def _read_hosted(connector: str, tool: str, arguments: dict[str, Any], expired: 
 def _read_mcp(name: str, tool: str, arguments: dict[str, Any], expired: threading.Event) -> dict[str, Any]:
     """Connects to the configured server for this one call. Sampling (a model call) and elicitation (a
     prompt) are off, and so is browser sign-in; a call Hermes would have to ask about is refused."""
-    from hermes_cli.profiles_run_elsewhere import require_home_runs_here  # health: allow PLC0415 -- MCP reads only
+    from hermes_cli.profiles_run_elsewhere import run_elsewhere_refusal  # health: allow PLC0415 -- MCP reads only
     from tools.mcp import errors, handlers, manager, models, policy, runtime, transport  # health: allow PLC0415 -- MCP reads only
     from tools.mcp.auth import suppress_interactive_oauth  # health: allow PLC0415 -- MCP reads only
 
-    require_home_runs_here()
+    if refusal := run_elsewhere_refusal():
+        raise ConnectorReadError("PROFILE_RUNS_ELSEWHERE", refusal)
     with manager._owner_secret_scope():
         config = transport._load_mcp_config().get(name)
     if config is None or not models.mcp_server_enabled(config):
@@ -144,6 +145,8 @@ def _read_mcp(name: str, tool: str, arguments: dict[str, Any], expired: threadin
     if costs is not None and tool in costs.costs:
         raise ConnectorReadError("PAID_TOOL", f"{tool} was not run: it has a cost that needs approval.")
     config = {**config, "sampling": {"enabled": False}, "elicitation": {"enabled": False}}
+
+    statuses: dict = {}
 
     async def call() -> Any:
         server = None
@@ -161,7 +164,12 @@ def _read_mcp(name: str, tool: str, arguments: dict[str, Any], expired: threadin
                 session = server.session
                 if session is None:
                     raise ConnectorReadError("MCP_ERROR", f"MCP server {name} disconnected before the read.")
-                return await session.call_tool(tool, arguments=arguments)
+                # The SDK can fold a tools/call HTTP 401 into an opaque protocol error.
+                token = errors._TOOL_CALL_STATUSES.set(statuses)
+                try:
+                    return await session.call_tool(tool, arguments=arguments)
+                finally:
+                    errors._TOOL_CALL_STATUSES.reset(token)
         finally:
             if server is not None:
                 await server.shutdown()
@@ -177,8 +185,10 @@ def _read_mcp(name: str, tool: str, arguments: dict[str, Any], expired: threadin
     except TimeoutError as exc:
         raise ConnectorReadError("TIMEOUT", f"MCP server {name} did not answer in time.") from exc
     except Exception as exc:  # health: allow BLE001 -- any transport or protocol failure ends the read
-        if any(errors._is_auth_error(node) or isinstance(node, errors.McpCredentialsRejectedError)
-               for node in errors._iter_exception_nodes(exc)):
+        if handlers._claim_tool_call_401(statuses) or any(
+            errors._is_auth_error(node) or isinstance(node, errors.McpCredentialsRejectedError)
+            for node in errors._iter_exception_nodes(exc)
+        ):
             raise ConnectorReadError("SIGN_IN_REQUIRED", f"MCP server {name} refused the sign-in. Run `hermes mcp "
                                                          f"login {name}` or update its credentials.", sign_in=True) from exc
         raise ConnectorReadError("MCP_ERROR", errors._sanitize_error(f"{type(exc).__name__}: {exc}")) from exc

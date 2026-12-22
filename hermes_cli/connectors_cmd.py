@@ -250,6 +250,8 @@ def _call(args) -> int:
             payload = read_connector(args.connector, args.tool, args.call_args)
         except ConnectorReadError as exc:
             payload, rc = exc.payload(), EXIT_SIGN_IN if exc.sign_in else 1
+        except Exception:  # health: allow BLE001 -- CLI boundary: keep library diagnostics out of script output
+            payload, rc = ConnectorReadError("READ_FAILED", "The connector read failed.").payload(), 1
     print(json.dumps(payload, ensure_ascii=False))
     return rc
 

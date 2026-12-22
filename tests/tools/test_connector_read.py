@@ -89,6 +89,17 @@ def test_bad_arguments_are_a_usage_error(capsys, bad):
     assert stopped.value.code == 2
 
 
+def test_a_profile_running_elsewhere_returns_json(capsys):
+    from hermes_cli.profiles_run_elsewhere import run_elsewhere_dir
+    from hermes_constants import get_hermes_home
+
+    folder = run_elsewhere_dir(get_hermes_home())
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "default.json").write_text("{}", encoding="utf-8")
+    rc, out = _run(capsys, "mcp:docs", "read_note")
+    assert rc == 1 and out["error"]["code"] == "PROFILE_RUNS_ELSEWHERE"
+
+
 def test_an_mcp_read_prints_its_whole_result(server, capsys):
     server()
 

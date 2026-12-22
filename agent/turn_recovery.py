@@ -447,12 +447,10 @@ def _recover_format_errors(
             removed = remember_rejected_thinking(agent, api_messages)
             detail = "suppressed rejected Anthropic replay blocks"
         else:
-            removed = 0
-            for message in api_messages:
-                if isinstance(message, dict) and "reasoning_details" in message:
-                    message.pop("reasoning_details", None)
-                    removed += 1
-            detail = "stripped reasoning_details"
+            from agent.reasoning_carriers import strip_replay_carriers
+
+            removed = strip_replay_carriers(api_messages)
+            detail = "stripped reasoning replay carriers"
         _vlines(agent, f"⚠️  Thinking block signature invalid, {detail} and retrying...")
         logger.warning(
             "%sThinking block signature recovery: %s from %d carrier/message(s) "

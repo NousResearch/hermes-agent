@@ -1,7 +1,7 @@
 import { resolveSessionRpcOwner } from '@/app/contrib/wiring-routing'
 import { textWithoutReferenceLines } from '@/components/assistant-ui/reference-kinds'
 import { getSession } from '@/hermes'
-import { concatPartsByToolCall, keepWaitingToolCallsRunning, spliceOlderPreservedRows } from '@/lib/chat-messages'
+import { concatPartsByToolCall, keepWaitingToolCallsRunning } from '@/lib/chat-messages'
 import {
   assistantTextPart,
   type ChatMessage,
@@ -93,6 +93,7 @@ import {
 import {
   acknowledgedTranscriptBoundary,
   conflictingTranscriptIdentity,
+  placePreservedTurnRows,
   transcriptRowIds
 } from './pending-turn-identity'
 import { withoutStoredPluginCards } from './plugin-card-overlay'
@@ -860,11 +861,11 @@ export function preserveLocalPendingTurnMessages(
   const withReplacements =
     replacements.size > 0 ? nextMessages.map(message => replacements.get(message.id) ?? message) : nextMessages
 
-  // #120978: a kept run whose rowIds predate the whole hydrated page belongs
-  // earlier — splice it in front of the first newer row instead of appending it
-  // below the newest turn (non-qualifying runs keep the trailing behavior).
   return withoutStoredOptimisticPrompts(
-    keepWaitingToolCallsRunning(spliceOlderPreservedRows(withReplacements, preserved), previousMessages)
+    keepWaitingToolCallsRunning(
+      placePreservedTurnRows(withReplacements, previousMessages, preserved),
+      previousMessages
+    )
   )
 }
 

@@ -166,7 +166,7 @@ def test_printed_undo_reverses_restored_and_changed_files(ledger_env):
     entry = ledger.append_entry("patch", "demo", before=before)
     ok, message = ledger.rollback_entry(entry)
     assert ok and guide.read_bytes() == deleted.read_bytes() == b"old"
-    undo = message.split("hermes curator rollback ")[-1].split()[0]
+    undo = message.split("curator rollback ")[-1].split()[0]
     assert ledger.rollback_entry(undo)[0]
     assert guide.read_bytes() == b"new" and not deleted.exists()
 

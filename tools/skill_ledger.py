@@ -24,7 +24,7 @@ from datetime import datetime, timezone, UTC
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from hermes_constants import get_hermes_home
+from hermes_constants import get_hermes_home, profile_cli_selector
 
 logger = logging.getLogger(__name__)
 
@@ -634,8 +634,13 @@ def rollback_entry(entry_id: str) -> tuple[bool, str]:
         evidence={"rollback_target": entry_id, "restored": restored, "removed": removed})
     # Only the committed rollback delta includes files that were absent at
     # safety capture and must be removed again. Retention can trim either ID.
-    undo = (f"Undo this rollback: hermes curator rollback {undo_id}" if undo_id and get_entry(undo_id)
-            else "No undo entry was retained for this rollback.")
+    if undo_id and get_entry(undo_id):
+        undo = f"Undo this rollback: hermes {profile_cli_selector()}curator rollback {undo_id}"
+    elif get_entry(safety_id):
+        undo = (f"No complete undo entry was retained. Safety entry {safety_id} can restore previously "
+                "existing files but cannot remove files brought back by this rollback.")
+    else:
+        undo = "No undo entry was retained for this rollback."
     return True, (
         f"rolled back entry {entry_id} ({entry.get('action')} on "
         f"'{entry.get('skill')}'): {restored} file(s) restored, {removed} removed. "

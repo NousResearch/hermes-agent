@@ -1,4 +1,5 @@
 import { ComposerPrimitive } from '@assistant-ui/react'
+import { isRedoShortcut, isUndoShortcut } from '@hermes/shared/undo-shortcuts'
 import { useStore } from '@nanostores/react'
 import {
   type ClipboardEvent,
@@ -134,7 +135,6 @@ import { extractClipboardImageBlobs, openDirectiveScope } from './text-utils'
 import { composerTextEntryProps, touchTapFocusHandlers } from './touch-text-entry'
 import { ComposerTriggerPopover } from './trigger-popover'
 import type { ChatBarProps } from './types'
-import { isRedoShortcut, isUndoShortcut } from './undo-history'
 import { UrlDialog } from './url-dialog'
 import {
   chipTypedUrlOnSpace,

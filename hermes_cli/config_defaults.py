@@ -970,8 +970,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
     },
     "webapp": {"enabled": False, "host": "127.0.0.1", "port": 9120, "public_url": "", "isolate_listener": False},
     "dashboard": {
-        # Visual theme: "default" | "midnight" | "ember" | "mono" | "cyberpunk" | "rose"
-        "theme": "default",
+        "theme": "default",  # default | midnight | ember | mono | cyberpunk | rose
+        "workflows": False,  # Enables host-local script authoring in the standalone Dashboard.
         # Process-isolation rollout controls. Read via the raw config loader, so tui_gateway.server
         # also owns explicit defaults.
         "turn_isolation": False,

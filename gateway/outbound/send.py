@@ -148,7 +148,39 @@ def _authorize_relay_target(platform_name: str, chat_id, thread_id=None, *,
         )
 
 
-def _handle_send(args):
+def _message_parts(adapter, message, text_only):
+    """Only callers that support attachments may interpret MEDIA directives."""
+    if text_only:
+        return False, [], message, []
+    force_document = "[[as_document]]" in message
+    media_files, cleaned = adapter.extract_media(message)
+    dropped: list = []
+    media_files = adapter.filter_media_delivery_paths(media_files, dropped=dropped)
+    return force_document, media_files, cleaned, dropped
+
+
+def _sender_options(entry, args, subject):
+    # Only custom plugin handlers receive the complete typed request. ``mentions`` is only for platforms
+    # whose StandaloneSendPolicy declares it (WhatsApp; the CLI rejects it elsewhere); other platforms'
+    # standalone senders don't accept the kwarg.
+    handler_args = {"args": args} if entry is not None and entry.send_message_handler is not None else {}
+    if subject is not None:
+        handler_args["subject"] = subject
+    mentions = args.get("mentions")
+    if mentions and entry is not None and entry.standalone_send is not None and entry.standalone_send.mentions:
+        handler_args["mentions"] = [mentions] if isinstance(mentions, str) else list(mentions)
+    return handler_args
+
+
+def send_text(platform: str, recipient: str, message: str, *, subject: str | None = None) -> bool:
+    """Send literal text to one explicit destination. Never interpret upstream text as local file directives."""
+    result = _handle_send({"target": f"{platform}:{recipient}", "message": message},
+                          text_only=True, subject=subject)
+    receipt = json.loads(result)
+    return receipt.get("success") is True and not receipt.get("skipped")
+
+
+def _handle_send(args, *, text_only=False, subject=None):
     target, message = args.get("target", ""), args.get("message", "")
     if not target or not message:
         return tool_error("Both 'target' and 'message' are required")
@@ -164,6 +196,8 @@ def _handle_send(args):
     platform_name, chat_id, thread_id, resolution_error = _resolve_tool_target(target)
     if resolution_error:
         return tool_error(resolution_error)
+    if text_only and not chat_id:
+        return tool_error("An explicit recipient is required")
     from tools.context import is_interrupted
     if is_interrupted():
         return tool_error("Interrupted")
@@ -176,11 +210,8 @@ def _handle_send(args):
     if err:
         return tool_error(err)
     from gateway.platforms.base import BasePlatformAdapter
-    # Capture [[as_document]] before extract_media strips it (images keep original bytes via send_document).
-    force_document_attachments = "[[as_document]]" in message
-    media_files, cleaned_message = BasePlatformAdapter.extract_media(message)
-    media_dropped: list = []
-    media_files = BasePlatformAdapter.filter_media_delivery_paths(media_files, dropped=media_dropped)
+    force_document_attachments, media_files, cleaned_message, media_dropped = _message_parts(
+        BasePlatformAdapter, message, text_only)
     unpinned: set[str] = set()
     used_home_channel = not chat_id
     if used_home_channel:
@@ -213,13 +244,7 @@ def _handle_send(args):
         return tool_error(_relay_denial)
 
     try:
-        # Only custom plugin handlers receive the complete typed request. ``mentions`` is only for platforms
-        # whose StandaloneSendPolicy declares it (WhatsApp; the CLI rejects it elsewhere); other platforms'
-        # standalone senders don't accept the kwarg.
-        handler_args = {"args": args} if entry is not None and entry.send_message_handler is not None else {}
-        mentions = args.get("mentions")
-        if mentions and entry is not None and entry.standalone_send is not None and entry.standalone_send.mentions:
-            handler_args["mentions"] = [mentions] if isinstance(mentions, str) else list(mentions)
+        handler_args = _sender_options(entry, args, subject)
         result = run_async(_send_pinned_to_platform(platform, pconfig, chat_id, cleaned_message, thread_id=thread_id,
                                                     media_files=media_files, force_document=force_document_attachments,
                                                     dropped_paths=unpinned, **handler_args))
@@ -704,7 +729,7 @@ async def _send_pinned_to_platform(platform, pconfig, chat_id, message, *, media
 
 
 async def _send_to_platform(platform, pconfig, chat_id, message, thread_id=None, media_files=None,
-                            force_document=False, mentions=None, args=None, notify=None):
+                            force_document=False, mentions=None, args=None, notify=None, subject=None):
     """Route to the platform sender, chunking long text with the adapters' splitter. Order matters:
     Telegram (chunks itself), plugin standalone sends, native chunked, generic text."""
     from gateway.config import Platform
@@ -740,7 +765,7 @@ async def _send_to_platform(platform, pconfig, chat_id, message, thread_id=None,
                    f"native send_message media delivery is currently only supported for {_MEDIA_PLATFORMS_NOTE}")
     if policy is not None and policy.text_direct:
         # Text-only straight to the plugin's standalone sender (media dropped with the warning above).
-        send_one = lambda chunk, is_last: _registry_standalone_send(platform_name, pconfig, chat_id, chunk, thread_id)
+        send_one = lambda chunk, is_last: _registry_standalone_send(platform_name, pconfig, chat_id, chunk, thread_id, subject=subject)
     else:
         from gateway.platform_registry import platform_registry
         entry = platform_registry.get(platform_name)

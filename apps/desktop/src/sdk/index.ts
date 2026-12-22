@@ -18,6 +18,7 @@
  *  - `ui.*` — the design language, so plugin UI looks native by default.
  */
 import { computed, type ReadableAtom } from 'nanostores'
+import { lazy } from 'react'
 
 import { capabilityScoped, getApiRequestConnection } from '@/api/client'
 import { mutateSessionFenced } from '@/api/sessions'
@@ -1437,6 +1438,12 @@ export type { DesktopSettingKey, DesktopSettingValues } from './settings'
 // -- ui: the design language --------------------------------------------------
 
 export type { ViewportRect } from './viewport'
+/** Load the owner-scoped workflow editor only when its route is opened. */
+export const WorkflowPage = lazy(async () => {
+  const { WorkflowPage } = await import('@/app/workflows/page')
+  return { default: WorkflowPage }
+})
+
 /** THE whole Capabilities surface (Skills / Tools / MCP tabs, installed
  *  lists, full-skill detail pane, embedded hub picker with one-click
  *  installs). For plugin dialogs pass `embedded` (tab state stays local —

@@ -318,7 +318,7 @@ export interface ScheduleDescribeStrings {
   ordinal: (day: number) => string;
 }
 
-/** Schedule shape stored on a ``CronJob`` row (see api.ts). */
+/** Schedule shape stored on a ``CronJob`` row (see api-cron.ts). */
 export interface ScheduleLike {
   kind?: string;
   expr?: string;

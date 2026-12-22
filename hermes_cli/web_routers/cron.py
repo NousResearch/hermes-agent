@@ -154,10 +154,26 @@ def _found(job):
     return job
 
 
+def _label_workflow_jobs(jobs: list[dict], profile: str) -> list[dict]:
+    """Resolve generated launcher destinations in the owning profile only."""
+    if not any(job.get("no_agent") and str(job.get("script") or "").startswith("hermes-workflow-")
+               for job in jobs if isinstance(job, dict)):
+        return jobs
+    from hermes_cli.web_server_profiles import _resolve_profile_dir
+    from hermes_cli.workflows.schedule import launcher_targets
+
+    targets = launcher_targets(_resolve_profile_dir(profile))
+    return [
+        {**job, "workflow_target": targets[job["script"]]}
+        if isinstance(job, dict) and job.get("no_agent") and job.get("script") in targets else job
+        for job in jobs
+    ]
+
+
 def _list_cron_jobs_sync(profile: str = "all"):
     requested = (profile or "all").strip()
     if requested.lower() != "all":
-        return _call_cron_for_profile(requested, "list_jobs", True)
+        return _label_workflow_jobs(_call_cron_for_profile(requested, "list_jobs", True), requested)
 
     # Aggregating across profiles can surface the SAME job id more than once —
     # e.g. a job copied into a second profile's cron/jobs.json during profile
@@ -171,7 +187,7 @@ def _list_cron_jobs_sync(profile: str = "all"):
         if not name:
             continue
         try:
-            all_jobs.extend(_call_cron_for_profile(name, "list_jobs", True))
+            all_jobs.extend(_label_workflow_jobs(_call_cron_for_profile(name, "list_jobs", True), name))
         except Exception:
             _log.exception("Failed to list cron jobs for profile %s", name)
 

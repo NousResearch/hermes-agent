@@ -37,7 +37,7 @@ import threading
 import time
 from dataclasses import dataclass, fields, replace
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from gateway.run_shutdown import _log_suppressed
 from hermes_cli.profile_env import invalidate_env_file_cache, load_env_file
@@ -726,8 +726,13 @@ class GatewayPlatformReconcileMixin:
             self._primary_credential_print = credentials  # the fixed config re-runs this recovery too
             raise
 
-    def _read_primary_platforms(self, home: Path, installed: list) -> tuple:
+    def _read_primary_platforms(self, home: Path, installed: list,
+                                owns_env: Optional[Callable[[str], bool]] = None) -> tuple:
+        """*owns_env*: a read for some platforms only. Just the names it accepts reach ``os.environ``, from the
+        ``.env`` and from the YAML bridge; every other platform's settings in the result may be out of date."""
+        from gateway.platforms._shared import bridge_env_only
         from gateway.run import _profile_runtime_scope
+        bridge = contextlib.nullcontext() if owns_env is None else bridge_env_only(owns_env)
         if self._multiplex_on():
             invalidate_env_file_cache(home / ".env")
             with _profile_runtime_scope(home):
@@ -735,9 +740,10 @@ class GatewayPlatformReconcileMixin:
                 wanted = [(p, c) for p, c in fresh.platforms.items() if self._primary_platform_wanted(p, c)]
                 prints = {p: (c, platform_build_print(p, c, home)) for p, c in wanted}
         else:
-            undo = self._apply_dotenv_changes(home)
+            undo = self._apply_dotenv_changes(home, owns_env)
             try:
-                fresh = load_platform_config_strict()
+                with bridge:
+                    fresh = load_platform_config_strict()
             except PlatformConfigUnreadable:
                 undo()  # the running adapters keep reading the environment they were built from
                 raise
@@ -745,18 +751,25 @@ class GatewayPlatformReconcileMixin:
             prints = {p: (c, self._primary_build_print(p, c)) for p, c in wanted}
         return fresh, prints, _dependency_blocked(fresh), installed
 
-    def _apply_dotenv_changes(self, home: Path):
+    def _apply_dotenv_changes(self, home: Path, owns: Optional[Callable[[str], bool]] = None):
         """Standalone: what changed in ``home``'s ``.env`` since the last read, into ``os.environ`` (its
         adapters read it there). A key leaves ``os.environ`` only when the ``.env`` held it and no longer
         does: a value the process was launched with (Docker ``-e``, a unit's ``Environment=``) and the
         ``.env`` never named is not the ``.env``'s to remove. Returns the undo for a reconcile that
-        cannot go on (its config is unreadable): the environment and the last read, as they were."""
+        cannot go on (its config is unreadable): the environment and the last read, as they were.
+        *owns*: apply only the names it accepts; the last read keeps the others as they were, so the next
+        full read still finds their changes."""
         import os
         from hermes_constants import is_launch_only_env_key
         current = _read_dotenv(home)
         previous = self._primary_dotenv
+        if owns is not None:
+            current = {**{k: v for k, v in (previous or {}).items() if not owns(k)},
+                       **{k: v for k, v in current.items() if owns(k)}}
         before = {}
         for key, value in current.items():
+            if owns is not None and not owns(key):
+                continue
             if not is_launch_only_env_key(key) and os.environ.get(key) != value:
                 before.setdefault(key, os.environ.get(key))
                 os.environ[key] = value
@@ -811,8 +824,12 @@ class GatewayPlatformReconcileMixin:
             built.pop(platform, None)
         # Runner-read settings (the home channel) are live at once, whatever the adapter plan says.
         publish_runner_owned_settings(self.config.platforms, fresh.platforms)
+        await self._execute_primary_plan(plan, fresh, wanted, built, reason)
+        return plan, installed, own_write
+
+    async def _execute_primary_plan(self, plan: PlatformPlan, fresh, wanted: dict, built: dict, reason: str) -> None:
         if not plan:
-            return plan, installed, own_write
+            return
         self._primary_platform_plan = plan  # what a ``pending`` verb answer reports while this runs
         logger.info("Platform reconcile (%s): start=%s restart=%s stop=%s", reason,
                     [p.value for p in plan.start], [p.value for p in plan.restart], [p.value for p in plan.stop])
@@ -821,11 +838,10 @@ class GatewayPlatformReconcileMixin:
         for platform in plan.stop:
             built.pop(platform, None)
             if platform in fresh.platforms:
-                self.config.platforms[platform] = fresh.platforms[platform]
+                self.config.platforms[platform] = fresh.platforms[platform]  # ty: ignore[missing-attribute]
             else:
-                self.config.platforms.pop(platform, None)
+                self.config.platforms.pop(platform, None)  # ty: ignore[missing-attribute]
         await self._hot_start_primary_platforms([(p, *wanted[p]) for p in (*plan.restart, *plan.start)])
-        return plan, installed, own_write
 
     async def _hot_start_primary_platforms(self, items: list, deps_verdicts: Optional[dict] = None) -> None:
         """Boot's prepare -> connect -> publish-or-queue path for platforms started mid-run. Under multiplex
@@ -1012,16 +1028,17 @@ class GatewayPlatformReconcileMixin:
                         "restarting" if platform in plan.restart else "stopped", profile_name)
         self._disown_removed_secondary_bots(profile_name, wanted)
 
-    def _disown_removed_secondary_bots(self, profile_name: str, wanted: dict) -> None:
+    def _disown_removed_secondary_bots(self, profile_name: str, wanted: dict, among: Optional[set] = None) -> None:
         """The profile's bot ownership outlives a disconnect (cron and delivery keep its routed homes off
         the primary's bot meanwhile), not the bot's removal from its config: drop the record for a bot the
         config no longer wants once nothing runs, is queued or still holds its claim. A held one (a fatal
-        teardown, a cancelled reconnect still settling) gets a rescan when its hold is released."""
+        teardown, a cancelled reconnect still settling) gets a rescan when its hold is released.
+        *among*: judge only these platforms (``wanted`` says nothing about the others)."""
         held = {*(getattr(self, "_secondary_held_claims", None) or {}),
                 *(key for _owner, key, _claims in (getattr(self, "_teardown_held_claims", None) or {}).values())}
         running = self._secondary_running_platforms(profile_name)
         owned = (getattr(self, "_profile_bot_platforms", None) or {}).get(profile_name) or set()
-        for platform in owned - wanted.keys() - running:
+        for platform in (owned if among is None else owned & among) - wanted.keys() - running:
             if (profile_name, platform) in held:
                 self._rescan_on_release.add((profile_name, platform))  # ty: ignore[missing-attribute]
             else:
@@ -1124,6 +1141,20 @@ class GatewayPlatformReconcileMixin:
         return states
 
 
+def requested_profile(runner: Any, params: dict) -> tuple[Optional[str], Optional[dict]]:
+    """``(profile name, refusal)`` for a verb's ``home``: name None = the launch profile."""
+    from hermes_constants import get_process_hermes_home, hermes_home_key
+    requested = Path(str(params.get("home") or get_process_hermes_home())).expanduser()
+    key = hermes_home_key(requested)
+    if key in (hermes_home_key(runner._primary_platform_home()), hermes_home_key(get_process_hermes_home())):
+        return None, None
+    served = (getattr(runner, "_served_profile_homes", None) or {}).items()
+    name = next((str(n) for n, h in served if hermes_home_key(h) == key), None)
+    if name is None:
+        return None, {"applied": False, "error": "home is not served by this gateway", "home": str(requested)}
+    return name, None
+
+
 def reconcile_platforms_verb(runner: Any, loop: asyncio.AbstractEventLoop):
     """Control-socket ``reconcile-platforms`` ``{"home": <profile home>}`` (default: the gateway's own):
     apply that served profile's platform diff now and answer its per-platform live state. Runs on the
@@ -1143,17 +1174,9 @@ def reconcile_platforms_verb(runner: Any, loop: asyncio.AbstractEventLoop):
         return answer
 
     def _handler(params: Optional[dict] = None) -> dict:
-        from hermes_constants import get_process_hermes_home, hermes_home_key
-        requested = Path(str((params or {}).get("home") or get_process_hermes_home())).expanduser()
-        key = hermes_home_key(requested)
-        primary_home = runner._primary_platform_home()
-        if key in (hermes_home_key(primary_home), hermes_home_key(get_process_hermes_home())):
-            name = None
-        else:
-            served = (getattr(runner, "_served_profile_homes", None) or {}).items()
-            name = next((str(n) for n, h in served if hermes_home_key(h) == key), None)
-            if name is None:
-                return {"applied": False, "error": "home is not served by this gateway", "home": str(requested)}
+        name, refused = requested_profile(runner, params or {})
+        if refused is not None:
+            return refused
         future = asyncio.run_coroutine_threadsafe(runner.answer_platform_reconcile(name), loop)
         try:
             return _deliver(future.result(timeout=_VERB_WAIT_SECS))

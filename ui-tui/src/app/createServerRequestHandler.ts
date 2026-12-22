@@ -64,6 +64,20 @@ export function createServerRequestHandler(ctx: ServerRequestHandlerContext): (r
     return PROMPT_METHODS.has(request.method) && typeof owner === 'string' && Boolean(focused) && owner !== focused
   }
 
+  const parseSecretOverlay = (requestId: string, p: Record<string, unknown>) => {
+    const delivery: 'portal_intake' | 'local_env' | undefined =
+      p.delivery === 'portal_intake' ? 'portal_intake' : p.delivery === 'local_env' ? 'local_env' : undefined
+    const targetLabel = str(p.target_label).trim()
+
+    return {
+      envVar: str(p.env_var),
+      prompt: str(p.prompt),
+      requestId,
+      ...(delivery ? { delivery } : {}),
+      ...(targetLabel ? { targetLabel } : {})
+    }
+  }
+
   return request => {
     const p = request.params
 
@@ -129,7 +143,7 @@ export function createServerRequestHandler(ctx: ServerRequestHandlerContext): (r
         return true
 
       case 'secret':
-        patchOverlayState({ secret: { envVar: str(p.env_var), prompt: str(p.prompt), requestId: request.id } })
+        patchOverlayState({ secret: parseSecretOverlay(request.id, p) })
         open(request, t('session.status.secretInputNeeded'))
 
         return true

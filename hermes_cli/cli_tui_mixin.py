@@ -696,6 +696,9 @@ class CLITuiMixin:
         content_lines = [prompt, t("cli.tui.secret_body")]
         if help_text:
             content_lines.insert(1, str(help_text))
+        if target := state.get("portal_target"):
+            content_lines[-1:-1] = t("cli.tui.secret_portal_body", target=target).split("\n")
+            return self._render_sudo_style_panel(t("cli.tui.secret_portal_title"), content_lines)
         return self._render_sudo_style_panel(t("cli.tui.secret_title"), content_lines)
 
     def _get_connection_display_fragments(self):

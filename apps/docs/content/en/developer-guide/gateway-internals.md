@@ -1086,6 +1086,47 @@ Plugins that load after the adapters connected (install/enable from the CLI, Des
 - **Scope limit** — handlers only. Tools and system-prompt sections of a late plugin wait for the next
   session (prompt-cache invariant); portable MCP servers wait for `mcp.reload`. Nothing un-wires on disable.
 
+## Portal secret intake on the turn's surface
+
+Portal's `secret_intake` MCP tool (`action='create_intent'`) returns a one-time link,
+`https://PORTAL/secrets/intake/<intentId>[?surface=telegram|teams|slack]#intake=<token>`, whose fragment token
+can write one value into the team's Secrets Plane. On a turn whose surface can reach its author privately,
+`gateway/session_portal_secret_intake.py` keeps that link out of the model context, the transcript, the
+hooks and the logs: `model_tools.handle_function_call` fills `surface` (and Telegram's `surface_subject`)
+before the tool runs and replaces its result with metadata only (intent id, env name, status, stored
+version). `portal_secret_intake_scope` binds the surface per turn; the wait is 180 s, beats the inactivity
+watchdog every second and ends on `/stop`, when the tool call's own deadline expires, or when the turn ends:
+the prompt is withdrawn and an answer sent after that is never posted to Portal. The outcome tells an explicit
+skip (`skipped`), a timeout (`timed_out`), `/stop` (`cancelled`) and nobody viewing the session (`no_viewer`,
+with `delivered: false`) apart.
+
+Only a link on a trusted origin is delivered or posted to: the configured Nous Portal
+(`HERMES_PORTAL_BASE_URL` / `NOUS_PORTAL_BASE_URL`, the signed-in account's Portal, else
+`https://portal.nousresearch.com`) and, for `mcp__<server>__secret_intake`, the configured `url` origin of
+that MCP server. Any other host (`https://evil.example/secrets/intake/...`) gets `untrusted_origin` and the
+link is withheld. Without a private prompt, Hermes returns `no_private_surface` instead of the link.
+A `create_intent` result Hermes cannot parse is redacted (or withheld),
+never passed through with its `#intake=` token. `surface_subject` is always the turn's author.
+
+| Surface | Link `surface` | How the author enters the value |
+|---|---|---|
+| Desktop / TUI / classic CLI | `browser` | the masked `secret` server request with `delivery: "portal_intake"`; Hermes posts the answer to Portal, never to `.env` |
+| Slack | `slack` | author-locked button (opaque correlation id) -> native `views.open` modal; the adapter posts the value to Portal |
+| Telegram | `telegram` | `web_app` button opening Portal's Mini App in the private chat; group turns DM the author, or hand off through an author-only `/start si_<id>` |
+| Microsoft Teams | `teams` | author-locked card -> `task/fetch` URL dialog on Portal's page; `task/submit` carries only `status`, `intentId`, `storedVersion` |
+
+An adapter opts in by implementing `send_portal_secret_intake(chat_id, request, *, user_id, finish,
+timeout_s, metadata=None)`; `request.submit(value)` and `request.read_status()` reach Portal without
+importing gateway internals. An adapter that also implements `settle_portal_secret_intake(request, outcome)`
+hears the outcome the moment the wait ends (stored, failed, expired, `/stop`, timeout): Telegram edits the
+Mini App card to drop its `web_app` button and show "Stored securely (vN)" and ends a pending `/start`
+handoff; Slack retires its card so a late submit cannot store a value nobody is waiting for; Teams drops the
+dialog so `task/fetch` cannot serve the link again. A Teams `task/submit` claiming `stored` is reported only
+once Portal's status read confirms it. Teams needs Portal's origin in the app manifest's `validDomains`;
+`platforms.teams.extra.secret_intake_open_url_fallback: true` adds an `Action.OpenUrl` button in personal
+chats only. Messaging adapters without a private intake method do not receive a link.
+The classic CLI names the Portal destination before entry; only the Portal receipt confirms storage.
+
 ## Related Docs
 
 - [Session Storage](./session-storage.md)

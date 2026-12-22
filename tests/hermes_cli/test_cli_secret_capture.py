@@ -67,6 +67,37 @@ def test_secret_capture_callback_can_be_completed_from_cli_state_machine():
     assert results[0]["skipped"] is False
 
 
+def test_portal_intake_panel_names_portal_destination_not_local_skill_setup():
+    """A Portal intake request: the panel names Portal before entry; a local one keeps main's copy."""
+    cli = _make_cli_stub(with_app=True)
+    printed = []
+    panels = {}
+
+    def run(portal_target):
+        thread = threading.Thread(target=lambda: cli._secret_capture_callback(
+            "HAB_KEY", "Enter HAB_KEY", None, **({"portal_target": portal_target} if portal_target else {})))
+        thread.start()
+        deadline = time.time() + 2
+        while cli._secret_state is None and time.time() < deadline:
+            time.sleep(0.01)
+        panels[portal_target] = "".join(text for _style, text in cli._get_secret_display_fragments())
+        cli._submit_secret_response("synthetic-value")
+        thread.join(timeout=2)
+
+    with patch("hermes_cli.callbacks.save_env_value_secure", return_value={"success": True, "stored_as": "HAB_KEY",
+                                                                         "validated": False}), \
+            patch("hermes_cli.callbacks.cprint", side_effect=lambda text, *a, **k: printed.append(str(text))):
+        run("Portal Secrets Plane (portal.test)")
+        portal_lines = list(printed)
+        printed.clear()
+        run(None)
+    assert "Portal Secrets Plane (portal.test)" in panels["Portal Secrets Plane (portal.test)"]
+    assert "Skill Setup Required" not in panels["Portal Secrets Plane (portal.test)"]
+    assert not any("Stored secret" in line or ".env as" in line for line in portal_lines)
+    assert "Skill Setup Required" in panels[None] and "Portal" not in panels[None]
+    assert any(".env as HAB_KEY" in line for line in printed)
+
+
 def test_cancel_secret_capture_marks_setup_skipped():
     cli = _make_cli_stub()
     cli._secret_state = {

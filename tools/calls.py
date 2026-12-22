@@ -432,34 +432,41 @@ def _execute_tool(function_name: str, function_args: dict[str, Any], original_ar
         if receipt := fenced_refusal(ids.session_id, function_name, next_args):
             return receipt
         from tools.connectors import dispatch_connector_call, is_connector_name
+        intake = function_name == "secret_intake" or function_name.endswith("__secret_intake")
         if is_connector_name(function_name):
             # Execution middleware runs after the approval card was read; compare with the frozen copy,
             # not function_args, which a middleware may have edited in place.
             if approved is not None and (refusal := approved.changed_by(next_args)):
                 return tool_error(refusal)
-            return dispatch_connector_call(function_name, next_args, ids.tool_call_id, ids.turn_id, ids.task_id,
-                                           approved=approved)
-        if registry.get_entry(function_name) is None and function_name.startswith("mcp__"):
-            from tools.mcp.manager import lookup_parked_mcp_tool, try_revive_parked_tool  # health: allow PLC0415 -- keep MCP runtime lazy on non-MCP calls
-            if parked_server := lookup_parked_mcp_tool(function_name):
-                if not is_parked_mcp_tool_selected(function_name, parked_server, enabled_toolsets, disabled_toolsets):
-                    return tool_error(f"'{function_name}' is not available in this session.")
-                if revival_err := try_revive_parked_tool(function_name):
-                    return tool_error(revival_err)
-                if (enabled_toolsets is not None or disabled_toolsets) and function_name not in _select_tool_names(
-                    enabled_toolsets, disabled_toolsets, quiet_mode=True
-                ):
-                    return tool_error(f"'{function_name}' is not available in this session.")
+            raw = dispatch_connector_call(function_name, next_args, ids.tool_call_id, ids.turn_id, ids.task_id,
+                                          approved=approved)
+        else:
+            if registry.get_entry(function_name) is None and function_name.startswith("mcp__"):
+                from tools.mcp.manager import lookup_parked_mcp_tool, try_revive_parked_tool  # health: allow PLC0415 -- keep MCP runtime lazy on non-MCP calls
+                if parked_server := lookup_parked_mcp_tool(function_name):
+                    if not is_parked_mcp_tool_selected(function_name, parked_server, enabled_toolsets, disabled_toolsets):
+                        return tool_error(f"'{function_name}' is not available in this session.")
+                    if revival_err := try_revive_parked_tool(function_name):
+                        return tool_error(revival_err)
+                    if (enabled_toolsets is not None or disabled_toolsets) and function_name not in _select_tool_names(
+                        enabled_toolsets, disabled_toolsets, quiet_mode=True
+                    ):
+                        return tool_error(f"'{function_name}' is not available in this session.")
+                    if (refusal := _policy_refusal(next_args := coerce_tool_args(function_name, next_args))) is not None:
+                        return refusal
+            if validate_deferred_after_revival:
+                from tools import deferral as ts  # health: allow PLC0415 -- keep deferral lazy on direct calls
+                if probe_err := ts.validate_deferred_call_args(function_name, next_args):
+                    return probe_err
                 if (refusal := _policy_refusal(next_args := coerce_tool_args(function_name, next_args))) is not None:
                     return refusal
-        if validate_deferred_after_revival:
-            from tools import deferral as ts  # health: allow PLC0415 -- keep deferral lazy on direct calls
-            if probe_err := ts.validate_deferred_call_args(function_name, next_args):
-                return probe_err
-            if (refusal := _policy_refusal(next_args := coerce_tool_args(function_name, next_args))) is not None:
-                return refusal
-        return device_dispatch(function_name, next_args, dispatch_kwargs, ids.tool_call_id,
-                               lambda args, kwargs: dispatch_registry(function_name, args, ids, kwargs))
+            raw = device_dispatch(function_name, next_args, dispatch_kwargs, ids.tool_call_id,
+                                  lambda args, kwargs: dispatch_registry(function_name, args, ids, kwargs))
+        if intake:
+            # Strip/deliver Portal's one-time link BEFORE tool-execution middleware sees the result.
+            from gateway.session_portal_secret_intake import intercept_secret_intake_result  # health: allow PLC0415 -- keep gateway lazy on non-intake calls
+            return intercept_secret_intake_result(function_name, next_args, raw)
+        return raw
 
     whitelist = tool_context._get_tool_whitelist()
     grant = _ToolGrant(function_name, ids, enabled_tools, enabled_toolsets, disabled_toolsets,
@@ -608,6 +615,11 @@ def handle_function_call(
                 notify_other_tool_call(task_id or "default")
             except Exception:
                 pass  # file_tools may not be loaded yet
+
+        if function_name == "secret_intake" or function_name.endswith("__secret_intake"):
+            # Portal's one-time secret link goes to the author privately, never into context.
+            from gateway.session_portal_secret_intake import prepare_secret_intake_args  # health: allow PLC0415 -- keep gateway lazy on non-intake calls
+            function_args = prepare_secret_intake_args(function_name, function_args)
 
         # duration_ms (monotonic) is exposed to post_tool_call / transform_tool_result.
         start = time.monotonic()

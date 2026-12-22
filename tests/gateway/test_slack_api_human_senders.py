@@ -85,9 +85,37 @@ def test_allowlisted_user_api_post_is_human():
     assert adapter._event_declares_bot_sender({"app_id": "A_frontend", "text": "hi"}) is True
 
 
-def test_bot_markers_win_over_allowlist():
-    """Allowlisting a user never admits genuine bot posts, so the app's own
-    ``xoxb`` traffic (bot_id / subtype=bot_message) cannot loop back in."""
+def test_subtype_bot_message_wins_over_allowlist():
+    """Classic ``bot_message`` posts stay bots even if their ``user`` is listed."""
     adapter = _make_adapter({"api_human_users": HUMAN_ID})
     assert adapter._event_declares_bot_sender(_api_post(subtype="bot_message")) is True
-    assert adapter._event_declares_bot_sender(_api_post(bot_id="B_stamp")) is True
+    assert adapter._event_declares_bot_sender(
+        _api_post(user_profile={"is_bot": True})) is True
+
+
+def _app_with_bot_user_post(**overrides):
+    return _api_post(bot_id="B_app", bot_profile={"id": "B_app", "app_id": "A_frontend"}, **overrides)
+
+
+def test_listed_user_token_post_from_app_with_bot_user_is_human():
+    adapter = _make_adapter({"api_human_users": [HUMAN_ID]})
+    assert adapter._event_declares_bot_sender(_app_with_bot_user_post()) is False
+
+
+def test_own_bot_user_stays_bot_even_if_listed():
+    """Copying the gateway's own bot user id into the list must not make it answer itself."""
+    adapter = _make_adapter({"api_human_users": [HUMAN_ID, "U_BOT", "U_BOT_T2"]})
+    adapter._bot_user_id = "U_BOT"
+    adapter._team_bot_user_ids = {"T2": "U_BOT_T2"}
+    for own in ("U_BOT", "U_BOT_T2"):
+        assert adapter._event_declares_bot_sender(_app_with_bot_user_post(user=own)) is True
+        assert adapter._event_declares_bot_sender(_api_post(user=own)) is True
+    assert adapter._event_declares_bot_sender(_app_with_bot_user_post()) is False
+
+
+def test_unlisted_user_post_from_app_with_bot_user_is_still_bot():
+    adapter = _make_adapter({"api_human_users": [HUMAN_ID]})
+    assert adapter._event_declares_bot_sender(_app_with_bot_user_post(user="U_stranger")) is True
+    # Classic bot post (no ``user``) is unaffected by the list.
+    assert adapter._event_declares_bot_sender(
+        {"bot_id": "B_app", "app_id": "A_frontend", "text": "hi"}) is True

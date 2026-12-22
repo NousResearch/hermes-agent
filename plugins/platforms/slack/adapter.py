@@ -2842,10 +2842,21 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
 
     def _event_declares_bot_sender(self, event: dict) -> bool:
         """Return True when the Slack event itself identifies a bot sender."""
-        if event.get("bot_id") or event.get("bot_profile") or event.get("subtype") == "bot_message":
+        if event.get("subtype") == "bot_message":
             return True
         profile = event.get("user_profile")
         if isinstance(profile, dict) and bool(profile.get("is_bot")):
+            return True
+        # A user-token post from an app that also has a bot user is stamped with the app's
+        # bot_id/bot_profile/app_id, but ``user`` is still the real author. Classic bot posts
+        # carry no ``user``, so listing a human never admits them. Our own bot user ids never
+        # count as human even if copied into the list by mistake — that would make the gateway
+        # answer its own replies in a loop. getattr: tests build adapters via object.__new__.
+        user = event.get("user")
+        own_ids = own_bot_ids(getattr(self, "_bot_user_id", None), getattr(self, "_team_bot_user_ids", {}))
+        if user and user not in own_ids and user in self._slack_api_human_users():
+            return False
+        if event.get("bot_id") or event.get("bot_profile"):
             return True
         # App-originated events may lack bot_id/subtype but carry app_id and no client_msg_id
         # (humans have one) → bot-authored unless the user is in _slack_api_human_users
@@ -2853,7 +2864,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         # Real human-authored messages normally carry client_msg_id, so treat the combination as
         # app/bot-authored (#35777).
         if event.get("app_id") and not event.get("client_msg_id"):
-            return event.get("user") not in self._slack_api_human_users()
+            return True
         return False
 
     def _resolve_thread_ts(

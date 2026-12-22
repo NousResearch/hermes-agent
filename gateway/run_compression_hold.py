@@ -274,4 +274,4 @@ async def hold_for_inflight_compression(runner: Any, session_key: str, run_gener
         logger.info("Compression wait credit lost its holder before release; holding (session=%s)",
                     hash_for_log(session_key))
         probe = asyncio.create_task(wait_until_clear())
-        timeout = max(0.0, min(_POLL_SECONDS, spent - (finished - started)))  # same deadline as before
+        timeout = max(0.0, min(_POLL_SECONDS, spent - (time.monotonic() - started)))  # same deadline as before

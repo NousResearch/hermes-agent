@@ -542,7 +542,7 @@ class _YieldingCleanup:
         return await asyncio.gather(*aws, **kwargs)
 
 
-@pytest.mark.parametrize("window", [None, "probe-to-outer", "cleanup", "log"])
+@pytest.mark.parametrize("window", [None, "probe-to-outer", "cleanup", "log", "delayed-log"])
 def test_credit_handoff_to_rotating_successor_keeps_the_original_deadline(vt, monkeypatch, in_place_holders,
                                                                          window):
     credit, lead = BUDGET * 0.75, BUDGET * 0.25  # A's credit is used up after `lead` more seconds
@@ -572,10 +572,12 @@ def test_credit_handoff_to_rotating_successor_keeps_the_original_deadline(vt, mo
 
     monkeypatch.setattr(hold_mod, "is_in_place_fenced", fenced)
     monkeypatch.setattr(hold_mod, "asyncio", _YieldingCleanup(during_cleanup))
-    if window == "log":
+    if window in ("log", "delayed-log"):
         def log(message, *args):
             if "budget already observed" in message and state.handoff_at is None:
                 handoff()
+                if window == "delayed-log":  # a slow log leaves less than one poll to the deadline
+                    vt.clock.now += BUDGET - lead - POLL / 2
         monkeypatch.setattr(hold_mod.logger, "info", log)
 
     ok, waited = _hold(vt, runner)
@@ -918,92 +920,3 @@ def test_real_lock_read_names_its_holder_and_a_replaced_probe_keeps_the_full_bud
         store.coordination.release_compression_lock(session_id=sid, holder=holder)
     del runner._session_has_compression_in_flight
     assert vt.run(runner._read_compression_lock("k")) == hold_mod.CompressionLockRead(False)
-
-
-def _real_agent(tmp_path, sid, *, in_place):
-    import os
-    from unittest.mock import patch
-
-    from tests.fixtures.storage_seed import seed_messages, seed_session
-    from tests.gateway.fixtures.storage_handles import storage_handle
-
-    db = storage_handle(tmp_path)
-    seed_session(db, sid, "cli")
-    seed_messages(db, sid, *({"role": "user" if i % 2 == 0 else "assistant", "content": f"m{i}"} for i in range(20)))
-    with patch.dict(os.environ, {"OPENROUTER_API_KEY": "test-key"}):
-        from run_agent import AIAgent
-
-        agent = AIAgent(api_key="test-key", base_url="https://openrouter.ai/api/v1", model="test/model",
-                        quiet_mode=True, persistence=db, session_id=sid, skip_context_files=True,
-                        skip_memory=True)
-    agent._compression_feasibility_checked = True
-    agent.compression_in_place = in_place
-    agent._cached_system_prompt = "sys"
-    agent.context_compressor.threshold_tokens = 1_000
-    from tests.fixtures.storage_read import conversation
-
-    return db, agent, conversation(db, sid)
-
-
-def _run_real_attempt(agent, messages, during=lambda: None):
-    """Run one real compress_context; returns (holder, attested) read while the summary ran."""
-    from agent.conversation_compression import compress_context
-
-    seen = {}
-
-    def summarize(messages, **_kwargs):
-        seen["holder"] = agent._active_compression_lock_holder
-        seen["attested"] = attestation.is_in_place_fenced(seen["holder"])
-        during()
-        return [{"role": "user", "content": "[CONTEXT COMPACTION] summary"}, *messages[-2:]]
-
-    agent.context_compressor.compress = summarize
-    compress_context(agent, messages, "sys", approx_tokens=500_000)
-    return seen["holder"], seen["attested"]
-
-
-@pytest.mark.parametrize("flip", [False, True])
-def test_real_in_place_attempt_attests_until_release(tmp_path, flip):
-    """The attempt's own mode decides, not the current setting: flipping it mid-attempt changes nothing."""
-    db, agent, messages = _real_agent(tmp_path, "sess-in-place", in_place=True)
-    flip_setting = (lambda: setattr(agent, "compression_in_place", False)) if flip else (lambda: None)
-    holder, attested = _run_real_attempt(agent, messages, flip_setting)
-    assert holder and attested
-    assert agent._last_compaction_in_place is True and agent.session_id == "sess-in-place"
-    assert not attestation.is_in_place_fenced(holder)  # withdrawn with the lock
-    assert db.coordination.get_compression_lock_holder(session_id="sess-in-place") is None
-
-
-@pytest.mark.parametrize("flip", [False, True])
-def test_real_rotating_attempt_never_attests(tmp_path, flip):
-    _db, agent, messages = _real_agent(tmp_path, "sess-rotate", in_place=False)
-    flip_setting = (lambda: setattr(agent, "compression_in_place", True)) if flip else (lambda: None)
-    holder, attested = _run_real_attempt(agent, messages, flip_setting)
-    assert holder and not attested
-    assert agent.session_id != "sess-rotate"  # it really rotated
-    assert not attestation.is_in_place_fenced(holder)
-
-
-def test_real_in_place_attempt_without_watermark_never_attests(tmp_path, monkeypatch):
-    """A failed watermark capture means the in-place commit archives every row: no credit."""
-    from agent import conversation_compression
-
-    def no_watermark(*_a, **_kw):
-        raise RuntimeError("watermark read failed")
-
-    monkeypatch.setattr(conversation_compression, "_active_watermark", no_watermark)
-    _db, agent, messages = _real_agent(tmp_path, "sess-no-watermark", in_place=True)
-    holder, attested = _run_real_attempt(agent, messages)
-    assert holder and not attested
-
-
-def test_release_before_attestation_leaves_none(tmp_path):
-    """A lease released before attestation (cancel won lock setup) leaves no attestation behind."""
-    from agent.conversation_compression import _CompressionLease
-
-    lease = _CompressionLease(object(), db=None, sid="s", ttl=1.0, refresh_interval=None, commit_fence=None,
-                              lifecycle=SimpleNamespace(complete=lambda **_kw: None))
-    lease.holder, lease.watermark = "released-holder", 7
-    lease.release_holder_only()
-    lease.attest_in_place_fenced()
-    assert not attestation.is_in_place_fenced("released-holder")

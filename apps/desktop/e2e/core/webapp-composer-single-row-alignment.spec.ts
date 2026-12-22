@@ -61,10 +61,7 @@ test.beforeAll(async () => {
   })
   await server.listen()
   url = `${server.resolvedUrls!.local[0]}portal-composer-alignment-test`
-  // Chromium's synthetic microphone: dictation starts without a device or a permission prompt.
-  browser = await launchCoreChromium({
-    args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream']
-  })
+  browser = await launchCoreChromium()
 })
 
 test.afterAll(async () => {
@@ -195,6 +192,21 @@ test('failed image prompt: a long text never pushes its buttons out of the chat 
   }
 })
 
+/** A generated tone as the microphone. Chromium's `--use-fake-device-for-media-stream` never resolves
+ *  `getUserMedia` headless on macOS; this needs no device or permission prompt on any host. */
+function installToneMicrophone() {
+  navigator.mediaDevices.getUserMedia = async () => {
+    const audio = new AudioContext()
+    const tone = audio.createOscillator()
+    const microphone = audio.createMediaStreamDestination()
+
+    tone.connect(microphone)
+    tone.start()
+
+    return microphone.stream
+  }
+}
+
 /** The dictating voice control, read from the live layout: every box, and which elements paint a fill. */
 function readVoicePill() {
   const group = document.querySelector<HTMLElement>('[data-portal-composer] .portal-composer-voice')!
@@ -235,6 +247,7 @@ for (const { controlHeight, hasTouch, name } of [
     try {
       const page = await context.newPage()
 
+      await page.addInitScript(installToneMicrophone)
       await page.goto(url)
 
       const mic = page.locator('[data-portal-composer] .portal-composer-mic')

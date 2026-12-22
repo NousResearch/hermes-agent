@@ -4,11 +4,17 @@ Fed with bytes and rows: nothing is fetched.
 """
 from __future__ import annotations
 
+import json
+import sys
+
 import pytest
 
+from evals.plugin_identity import census_catalog
 from evals.plugin_identity.census_catalog import (
-    package_name, read_desktop_part, read_entry_points, read_manifest, summary,
+    PinnedRepo, package_name, read_desktop_part, read_entry_points, read_manifest, summary,
 )
+
+DEEP = 200_000   # more nested lists than any supported Python decodes
 
 
 @pytest.mark.parametrize(("file", "content", "name", "name_type"), [
@@ -28,6 +34,8 @@ def test_a_manifest_name_keeps_the_type_it_parses_as(file, content, name, name_t
 @pytest.mark.parametrize(("file", "content"), [
     ("plugin.yaml", b"version: 1"), ("plugin.yaml", b"- name"), ("plugin.yaml", b"name: ["),
     ("plugin.yaml", b"name: \xe9"), ("plugin.json", b"name: hello"),
+    ("plugin.json", b'{"name": "\\ud800"}'),
+    ("plugin.yaml", b'name: "\\ud800"'),
 ])
 def test_a_manifest_without_a_readable_name_is_an_error(file, content):
     assert set(read_manifest(file, content)) == {"error"}
@@ -115,3 +123,51 @@ def test_the_summary_lists_each_entry_under_what_is_different_about_it():
     assert found["Entry-point names different from the manifest name"] == ["pip"]
     assert "| pip | pip | pip-old | hermes_agent.plugins | plugin |" in text
     assert found["Entries that could not be read"] == ["gone"]
+
+
+# The whole run
+
+def _entry(name, repo=None, sha="0" * 40, subdir=""):
+    return f"name: {name}\nrepo: {repo or f'https://example.invalid/{name}'}\nsha: '{sha}'\nsubdir: '{subdir}'\n"
+
+
+@pytest.fixture
+def run_census(tmp_path, monkeypatch):
+    """Runs the script over a catalog of *plugins* (name to files) and returns the path of its report."""
+    def run(plugins):
+        catalog = tmp_path / "catalog"
+        catalog.mkdir()
+        for name in plugins:
+            (catalog / f"{name}.yaml").write_text(_entry(name), encoding="utf-8")
+        monkeypatch.setattr(census_catalog, "get_catalog_dir", lambda: catalog)
+        monkeypatch.setattr(PinnedRepo, "read", lambda self, sha, folder, names: plugins[self._url.rsplit("/", 1)[1]])
+        monkeypatch.setattr(sys, "argv", ["census_catalog.py", "--out", str(tmp_path)])
+        census_catalog.main()
+    return run
+
+
+@pytest.mark.parametrize("files", [
+    {"plugin.json": b"[" * DEEP + b"]" * DEEP},
+    {"plugin.json": b'{"name": "\\ud800"}'},
+    {"plugin.yaml": b"name: bad", "pyproject.toml": b"a = " + b"[" * DEEP + b"]" * DEEP},
+], ids=["nested too deeply", "name that is not text", "project file nested too deeply"])
+def test_a_malformed_file_is_an_error_of_its_own_entry(files, run_census, tmp_path):
+    run_census({"bad": files, "good": {"plugin.yaml": b"name: good"}})
+    rows = {row["name"]: row for row in json.loads((tmp_path / "results.json").read_text(encoding="utf-8"))}
+    assert rows["bad"]["errors"]
+    assert (package_name(rows["good"]), rows["good"]["errors"]) == ("good", [])
+
+
+@pytest.mark.platforms("posix")
+def test_a_report_that_cannot_be_written_leaves_the_previous_one(run_census, tmp_path):
+    import resource
+    report = tmp_path / "results.json"
+    report.write_text("[{}]", encoding="utf-8")
+    limits = resource.getrlimit(resource.RLIMIT_FSIZE)
+    resource.setrlimit(resource.RLIMIT_FSIZE, (1000, limits[1]))   # like a disk that fills up
+    try:
+        with pytest.raises(OSError):
+            run_census({f"plugin-{n}": {"plugin.yaml": b"name: x"} for n in range(5)})
+    finally:
+        resource.setrlimit(resource.RLIMIT_FSIZE, limits)
+    assert report.read_text(encoding="utf-8") == "[{}]"

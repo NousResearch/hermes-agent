@@ -38,6 +38,7 @@ import hermes_yaml as yaml
 from hermes_cli.plugin_catalog import PluginCatalogEntry, entry_from_mapping, get_catalog_dir
 from hermes_cli.plugin_naming import read_desktop_id
 from hermes_cli.plugins_manifest import MANIFEST_FILES
+from utils import atomic_json_write
 
 DASHBOARD_MANIFEST = "dashboard/manifest.json"
 # The order Desktop picks its entry in (``DESKTOP_SOURCE_DIRS``, apps/desktop/electron/desktop-plugins-root.ts).
@@ -200,6 +201,7 @@ def _named(data: Any) -> dict[str, Any]:
     if "name" not in data:
         return {"error": "no name field"}
     name = data["name"]
+    str(name).encode()                                       # raises for text that no report could hold
     plain = name if isinstance(name, (str, int, float, bool, type(None))) else str(name)
     return {"name": plain, "name_type": type(name).__name__}
 
@@ -209,7 +211,7 @@ def read_manifest(file: str, content: bytes) -> dict[str, Any]:
     try:
         text = content.decode("utf-8-sig")
         return _named(json.loads(text) if file.endswith(".json") else yaml.safe_load(text))
-    except (UnicodeDecodeError, ValueError, yaml.YAMLError) as exc:
+    except (ValueError, RecursionError, yaml.YAMLError) as exc:
         return {"error": f"{type(exc).__name__}: {str(exc)[:200]}"}
 
 
@@ -257,7 +259,7 @@ def census_row(item: CatalogFile, repos: dict[str, PinnedRepo]) -> dict[str, Any
         if "pyproject.toml" in projects:
             try:
                 points += [{**point, "declared_in": where} for point in read_entry_points(projects["pyproject.toml"])]
-            except (UnicodeDecodeError, tomllib.TOMLDecodeError, AttributeError) as exc:
+            except (ValueError, RecursionError, AttributeError) as exc:
                 errors.append(f"pyproject.toml ({where}): {exc}")
     return {**row, "manifest_file": next(iter(manifests), None), "manifests": manifests,
             "desktop": read_desktop_part(files), "entry_points": points, "errors": errors}
@@ -375,7 +377,7 @@ def main() -> int:
             rows.append(row)
             if len(rows) % 100 == 0:
                 print(f"{len(rows)}/{len(items)}", file=sys.stderr, flush=True)
-    (args.out / "results.json").write_text(json.dumps(rows, indent=1, ensure_ascii=False), encoding="utf-8")
+    atomic_json_write(args.out / "results.json", rows, indent=1)
     print(summary(rows))
     return 0
 

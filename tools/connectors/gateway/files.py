@@ -16,7 +16,7 @@ from tools.connectors.gateway.client import agent_off, agent_off_result, return_
 from agent.outbound_files import OutboundFileError, UploadScan
 from tools.connectors.gateway import wire
 from tools.connectors.gateway.downloads import Destination, save_outputs
-from tools.connectors.gateway.errors import ToolGatewayError, after_gateway_answer, carries_gateway_answer
+from tools.connectors.gateway.errors import GatewayAuthError, ToolGatewayError, after_gateway_answer, carries_gateway_answer
 from tools.connectors.gateway.file_paths import Location, location, require_target
 from tools.connectors.gateway.file_schema import FileInput, model_schema, walk_file_inputs
 from tools.connectors.gateway.file_storage import entries, scan, stage, upload_files
@@ -241,7 +241,9 @@ def _prepare_failure(exc: Exception, trace: CallTrace) -> dict:
         trace.account_unreported = UNANSWERED_SEND
     if not isinstance(exc, ToolGatewayError):
         return result
-    transient = exc.status in _TRANSIENT_STATUSES or exc.code == "TRANSPORT_ERROR"
+    # A retryable auth error is a token refresh that may pass later, not a refused sign-in.
+    transient = (exc.status in _TRANSIENT_STATUSES or exc.code == "TRANSPORT_ERROR"
+                 or (isinstance(exc, GatewayAuthError) and exc.retryable))
     if not transient and exc.status is None:
         return result
     error = result["error"]

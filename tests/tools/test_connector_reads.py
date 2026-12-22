@@ -310,6 +310,50 @@ def test_failed_token_refresh_is_a_failed_read_unless_the_sign_in_was_rejected(m
     assert managed_tool_gateway.read_nous_access_token() is None
 
 
+@pytest.mark.parametrize(("refresh", "exit_status", "code"), [
+    ("dropped", 1, "PROVIDER_ERROR"),  # the refresh never reached Portal: says nothing about the sign-in
+    ("invalid_grant", 3, "SIGN_IN_EXPIRED"),  # Portal refused the credential: sign in again
+])
+def test_a_401_at_execute_keeps_how_the_token_refresh_failed(hosted, monkeypatch, capsys, refresh, exit_status, code):
+    """The listing succeeded, then execute got a 401: the real client, header provider and token read
+    refresh the bearer, and how that refresh failed decides exit 1 vs 3."""
+    from hermes_cli import auth
+    from tools import managed_tool_gateway
+    from tools.connectors.gateway.client import ConnectorClient
+
+    origin, state, error = "https://connector-gateway.test", {"access_token": _jwt(3600)}, _refresh_error(refresh)
+    sent: list[str] = []
+    codes: list[str] = []
+
+    class Gateway:
+        def request(self, _method, url, *, headers, **_kw):
+            sent.append(headers["Authorization"])
+            body = {"error": {"code": "UNAUTHORIZED", "message": "expired"}}
+            return SimpleNamespace(status_code=401, headers={}, json=lambda: body)
+
+    def refresh_fails(**_kw):
+        raise error
+
+    def execute(name, args, **_ids):
+        planned = partition_calls([{"name": name, "arguments": args}]).remote
+        entry = run_remote(planned, "call-1", availability=lambda: True,
+                           client_factory=lambda: ConnectorClient(transport=Gateway(), endpoint_resolver=lambda: origin))[0]
+        codes.append(entry["error"]["code"])
+        return json.dumps(entry)
+
+    monkeypatch.setenv("CONNECTOR_GATEWAY_URL", origin)
+    monkeypatch.setattr(managed_tool_gateway, "_REFUSED_BEARERS", set())
+    monkeypatch.setattr(managed_tool_gateway, "_read_user_token_override", lambda: None)
+    monkeypatch.setattr(managed_tool_gateway, "_read_nous_provider_state", lambda: state)
+    monkeypatch.setattr(auth, "resolve_nous_access_token", refresh_fails)
+    monkeypatch.setattr(tool_calls, "handle_function_call", execute)
+
+    assert cmd_connectors(_parse("connectors", "call", "gmail", "GMAIL_FETCH_EMAILS")) == exit_status
+    assert ("auth upgrade" in capsys.readouterr().err) == (exit_status == 3)
+    assert codes == [code]
+    assert sent == [f"Bearer {state['access_token']}"]  # one send; the refused bearer is never resent
+
+
 @pytest.mark.parametrize(("listing", "failure"), [
     (InvalidConnectorSlug("bad"), Failure.refused),
     (GatewayAuthError("rejected", status=401), Failure.not_signed_in),

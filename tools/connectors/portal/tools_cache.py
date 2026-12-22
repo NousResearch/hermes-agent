@@ -81,9 +81,19 @@ def _cached(path) -> ToolsRead | None:
         return None
 
 
+def _drop(path, slug: str) -> None:
+    """Delete a cached listing, best effort: a delete that fails (a read-only directory) is logged and
+    never replaces the caller's own result or error. The copy left behind can then still answer a
+    ``refresh=False`` read until its TTL ends."""
+    try:
+        path.unlink(missing_ok=True)
+    except OSError as exc:
+        logger.warning("Could not drop the cached %s tool list at %s: %s", slug, path, exc)
+
+
 def _store(path, entry: ToolsRead) -> ToolsRead:
     """Cache ``entry`` and return it. The cache is best effort: a failed write (full disk, read-only
-    directory) still returns the fresh listing, and drops the old copy so it is never served later."""
+    directory) still returns the fresh listing, and drops the old copy (:func:`_drop`)."""
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         atomic_json_write(
@@ -98,10 +108,7 @@ def _store(path, entry: ToolsRead) -> ToolsRead:
         )
     except OSError as exc:
         logger.warning("Could not cache the %s tool list at %s: %s", entry.connector, path, exc)
-        try:
-            path.unlink(missing_ok=True)
-        except OSError:
-            pass
+        _drop(path, entry.connector)
     return entry
 
 
@@ -136,7 +143,7 @@ def read_tools(
     try:
         listing = client.tools(slug, if_none_match=cached.etag if cached is not None else None)
     except GatewayUnavailable:
-        path.unlink(missing_ok=True)
+        _drop(path, slug)
         raise
     except GatewayAuthError:
         raise

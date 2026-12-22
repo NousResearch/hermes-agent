@@ -42,6 +42,7 @@ from tools.connectors.gateway.errors import (
 from tools.connectors.gateway.merge import CallTrace, PlannedCall
 from tools.managed_gateway_auth import note_gateway_status
 from tools.managed_gateway_identity import CallRef, connector_headers, log_connector_outcome, response_request_id
+from tools.managed_tool_gateway import read_nous_access_token_outcome
 
 logger = logging.getLogger(__name__)
 
@@ -322,9 +323,23 @@ def _default_endpoint_resolver() -> Optional[str]:
 
 
 def _default_header_provider(url: str) -> dict:
+    """The managed bearer for *url*, ``{}`` when there is none to send. A bearer missing only because its
+    refresh failed for a reason that may pass (an outage) raises a retryable :class:`GatewayAuthError`,
+    as the Portal client does, so no caller reports the sign-in itself as broken."""
     from tools.managed_gateway_auth import managed_gateway_auth_headers
 
-    return managed_gateway_auth_headers(url)
+    refresh_retryable = False
+
+    def read_token() -> Optional[str]:
+        nonlocal refresh_retryable
+        token, refresh_retryable = read_nous_access_token_outcome()
+        return token
+
+    headers = managed_gateway_auth_headers(url, token_reader=read_token)
+    if refresh_retryable:
+        raise GatewayAuthError("could not refresh the Nous Portal sign-in; try again later",
+                               code="NO_TOKEN", status=401, retryable=True)
+    return headers
 
 
 class ConnectorClient:
@@ -702,7 +717,8 @@ class ConnectorClient:
 
         A 401 refuses the bearer it carried for the process, and the request goes once more only when
         the header provider now yields a different bearer: a 401 means the gateway ran nothing, so the
-        resend replays no work, and a provider with no new bearer gets the 401 back.
+        resend replays no work, and a provider with no new bearer gets the 401 back. A provider that
+        raises (a refresh that may pass later) replaces the 401, whose outcome is logged here.
 
         Each transmission's preparation (its bearer and headers) starts with
         :meth:`_Attempts.preparing`, so a failure there keeps what the transmissions before it proved."""
@@ -713,7 +729,14 @@ class ConnectorClient:
         if response is None or not note_gateway_status(headers, int(getattr(response, "status_code", 0))):
             return response
         attempts.preparing()
-        fresh = dict(self._header_provider(url))
+        try:
+            fresh = dict(self._header_provider(url))
+        except GatewayAuthError as exc:
+            refused = parse_gateway_error(401, _safe_json(response))
+            exc.request_id = refused.request_id or response_request_id(response)
+            log_connector_outcome(_route_key(url.split("/", 3)[-1]), 401, code=refused.code,
+                                  request_id=exc.request_id, call=self._call)
+            raise
         if not fresh or fresh.get("Authorization") == headers.get("Authorization"):
             return response
         logger.info("Connector gateway refused the bearer; resending once with the refreshed sign-in")

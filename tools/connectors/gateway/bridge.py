@@ -148,7 +148,7 @@ _AUTH_ENTRY_CODES = {SIGN_IN_EXPIRED: "SIGN_IN_EXPIRED", NOT_SET_UP: "NOT_SET_UP
 
 
 def _leg_failure(exc: Exception) -> Optional[str]:
-    if not isinstance(exc, GatewayAuthError):
+    if not isinstance(exc, GatewayAuthError) or exc.retryable:  # retryable: only the token refresh failed
         return UNREACHABLE
     if exc.code == NOT_SET_UP:
         return NOT_SET_UP
@@ -319,8 +319,9 @@ def gateway_auth_code(exc: GatewayAuthError) -> str:
 
 
 def _execute_failure_code(exc: ToolGatewayError) -> str:
-    """Never PROVIDER_ERROR for an auth rejection: callers read that as a passing outage."""
-    return gateway_auth_code(exc) if isinstance(exc, GatewayAuthError) else "PROVIDER_ERROR"
+    """PROVIDER_ERROR reads as a passing outage: a failed token refresh that may pass is one, an auth
+    rejection never is."""
+    return gateway_auth_code(exc) if isinstance(exc, GatewayAuthError) and not exc.retryable else "PROVIDER_ERROR"
 
 
 def _retry_refusal(miss: dict[str, Any], before_send: Optional[Callable[[], Optional[str]]],

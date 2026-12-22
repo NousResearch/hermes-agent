@@ -5,7 +5,11 @@ from __future__ import annotations
 import base64
 import errno
 import json
+from pathlib import Path
 
+import pytest
+
+from tools.connectors.gateway.errors import GatewayUnavailable
 from tools.connectors.portal import tools_cache
 from tools.connectors.portal.wire import ConnectorToolsListing
 
@@ -51,3 +55,24 @@ def test_a_failed_cache_write_returns_the_fresh_listing_and_never_serves_the_old
     # Within the TTL, a plain read must not fall back to the copy the failed write left behind.
     later = tools_cache.read_tools("gmail", client=portal, now=lambda: next(clock))
     assert (later.source, later.tools[0].facet, portal.calls) == ("network", "write", 3)
+
+
+def test_a_listing_error_survives_a_cached_copy_that_cannot_be_deleted(tmp_path, monkeypatch):
+    monkeypatch.setattr(tools_cache, "get_hermes_home", lambda: tmp_path)
+    portal = _Portal("read")
+    tools_cache.read_tools("gmail", client=portal)
+
+    def gone(_slug, *, if_none_match=None):
+        raise GatewayUnavailable("no such connector", code="connector_not_found", status=404)
+
+    refused: list[Path] = []
+
+    def read_only_directory(path, missing_ok=False):
+        refused.append(path)
+        raise PermissionError(errno.EACCES, "Permission denied", str(path))
+
+    monkeypatch.setattr(portal, "tools", gone)
+    monkeypatch.setattr(Path, "unlink", read_only_directory)
+    with pytest.raises(GatewayUnavailable):
+        tools_cache.read_tools("gmail", client=portal, refresh=True)
+    assert len(refused) == 1

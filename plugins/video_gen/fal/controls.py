@@ -6,7 +6,7 @@ from typing import Any
 from . import creative
 
 
-_SEEDANCE = {"seedance-2.0", "seedance-2.0-fast", "seedance-2.0-mini", "seedance-2.5"}
+_SEEDANCE = {"seedance-2.0", "seedance-2.0-fast", "seedance-2.0-mini", "seedance-2.5", "seedance-2.6"}
 
 
 def _choice(*values: str) -> dict[str, Any]:
@@ -19,15 +19,16 @@ def properties(family_id: str) -> dict[str, Any]:
         props.update(codec=_choice("auto", "H264", "H265"), return_last_frame={"type": "boolean"})
         if family_id != "seedance-2.0-mini":
             props["bitrate_mode"] = _choice("standard", "high")
-    if family_id == "seedance-2.5":
+    if family_id in ("seedance-2.5", "seedance-2.6"):
         props.update(
             task={**_choice("auto", "reference", "editing", "extension"), "description": (
                 "References only. For swaps use editing with @Video1 and @Image1. Editing follows source length; "
                 "extension continues a clip. Input and output video are billed.")},
             output_format=_choice("mp4", "mov"),
-            draft={"type": "boolean", "description": "480p preview; omit resolution."},
             seed={"type": "integer", "description": "Reference jobs only."},
         )
+    if family_id == "seedance-2.5":  # 2.6 has no 480p tier, so no drafts
+        props["draft"] = {"type": "boolean", "description": "480p preview; omit resolution."}
     if family_id == "flux-3":
         props["frame_indices"] = {"type": "array", "items": {"type": "integer", "minimum": 0}, "minItems": 1,
                                   "maxItems": 10, "description": "One distinct position per reference image, 24 fps. Pass duration."}

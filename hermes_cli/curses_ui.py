@@ -317,7 +317,10 @@ def _handle_active_search_key(
 
 def flush_stdin() -> None:
     """Drain stray stdin bytes after ``curses.wrapper()`` and before the next ``input()``:
-    ``curses.endwin()`` restores the terminal but does NOT drain the OS input buffer."""
+    ``curses.endwin()`` restores the terminal but does NOT drain the OS input buffer. A menu shown before the
+    chat prompt is a startup question, so what a startup probe already read only becomes a draft."""
+    from hermes_cli.cli_typeahead import keep_as_draft
+    keep_as_draft()
     try:
         if sys.stdin.isatty():
             import termios

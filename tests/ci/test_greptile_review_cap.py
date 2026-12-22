@@ -17,7 +17,7 @@ SKIP_LABELS = json.loads((REPO / ".greptile/config.json").read_text(encoding="ut
 
 
 def _footer(count):
-    return f"Summary quoting Reviews (99)\n\n<sub>Reviews ({count}) · Last reviewed commit</sub>"
+    return f"Summary quoting <sub>Reviews (99)\n\n<sub>Reviews ({count}) · Last reviewed commit</sub>"
 
 
 @pytest.mark.platforms("linux")

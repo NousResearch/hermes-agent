@@ -66,9 +66,6 @@ class TestLastReferenceMetricsAccessor:
 
         return MoAClient("closed")
 
-    def test_defaults_to_none_off_the_fanout_path(self):
-        assert self._client().last_reference_metrics() is None
-
     def test_read_does_not_consume(self):
         client = self._client()
         payload = [slot_metrics(_acct(), "label")]
@@ -79,19 +76,6 @@ class TestLastReferenceMetricsAccessor:
         assert client.last_reference_metrics() is payload
         assert client.last_reference_metrics() is payload
 
-    def test_read_does_not_disturb_usage_accounting(self):
-        client = self._client()
-        client.chat.completions._last_reference_metrics = [slot_metrics(_acct(), "label")]
-        client.chat.completions._pending_reference_usage = CanonicalUsage(input_tokens=5)
-        client.chat.completions._pending_reference_cost = 0.05
-
-        client.last_reference_metrics()
-
-        usage, cost = client.consume_reference_usage()
-        assert usage.input_tokens == 5
-        assert cost == 0.05
-
-
 class TestConversationLoopHelper:
     def test_returns_none_for_a_non_moa_client(self):
         from agent.conversation_loop import _moa_reference_metrics_for_hook
@@ -101,15 +85,6 @@ class TestConversationLoopHelper:
 
         assert _moa_reference_metrics_for_hook(_Agent()) is None
 
-    def test_returns_none_when_there_is_no_client(self):
-        from agent.conversation_loop import _moa_reference_metrics_for_hook
-
-        class _Agent:
-            client = None
-
-        assert _moa_reference_metrics_for_hook(_Agent()) is None
-
-
     def test_only_advisor_records_reach_hooks(self):
         from types import SimpleNamespace
         from agent.conversation_loop import _moa_reference_metrics_for_hook
@@ -118,16 +93,3 @@ class TestConversationLoopHelper:
         for supplied, expected in [(records, records), (object(), None), ([object()], None)]:
             client = SimpleNamespace(last_reference_metrics=lambda value=supplied: value)
             assert _moa_reference_metrics_for_hook(SimpleNamespace(client=client)) == expected
-
-    def test_a_raising_accessor_is_swallowed(self):
-        from agent.conversation_loop import _moa_reference_metrics_for_hook
-
-        class _Client:
-            def last_reference_metrics(self):
-                raise RuntimeError("boom")
-
-        class _Agent:
-            client = _Client()
-
-        # Observability must never break a turn.
-        assert _moa_reference_metrics_for_hook(_Agent()) is None

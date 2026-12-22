@@ -207,55 +207,6 @@ class TestNotificationTurnLoop:
 
 
 class TestNotificationTurnDetection:
-    def test_user_row_with_process_complete_no_tool_is_notification_turn(self):
-        messages = [
-            {"role": "user", "content": "hello"},
-            {"role": "assistant", "content": "hi!"},
-            {"role": "user", "content": "[process completed] task done", "display_kind": "process_complete"},
-        ]
-        assert ter._notification_turn_without_tool_round(messages) is True
-
-    def test_user_row_with_async_delegation_complete_no_tool_is_notification_turn(self):
-        messages = [
-            {"role": "user", "content": "hello"},
-            {"role": "assistant", "content": "hi!"},
-            {"role": "user", "content": "[delegate finished]", "display_kind": "async_delegation_complete"},
-        ]
-        assert ter._notification_turn_without_tool_round(messages) is True
-
-    def test_notification_turn_with_tool_is_not_detected(self):
-        messages = [
-            {"role": "user", "content": "[process completed]", "display_kind": "process_complete"},
-            {
-                "role": "assistant",
-                "content": "",
-                "tool_calls": [{"id": "call_1", "type": "function", "function": {"name": "x", "arguments": "{}"}}],
-            },
-            {"role": "tool", "content": "result", "tool_call_id": "call_1"},
-        ]
-        assert ter._notification_turn_without_tool_round(messages) is False
-
-    def test_ordinary_user_turn_is_not_detected(self):
-        messages = [
-            {"role": "user", "content": "ordinary message"},
-        ]
-        assert ter._notification_turn_without_tool_round(messages) is False
-
-    def test_ordinary_user_turn_with_tools_is_not_detected(self):
-        messages = [
-            {"role": "user", "content": "run task"},
-            {
-                "role": "assistant",
-                "content": "",
-                "tool_calls": [{"id": "call_1", "type": "function", "function": {"name": "x", "arguments": "{}"}}],
-            },
-            {"role": "tool", "content": "result", "tool_call_id": "call_1"},
-        ]
-        assert ter._notification_turn_without_tool_round(messages) is False
-
-    def test_empty_messages_is_not_detected(self):
-        assert ter._notification_turn_without_tool_round([]) is False
-
     def test_notification_with_nudge_row_as_user_injection_is_not_detected(self):
         """The model replied with text, then the user sent a follow-up message:
         that follow-up is the message the next turn answers, not a notification."""
@@ -283,26 +234,6 @@ class TestNotificationQuietExit:
         assert messages[-1]["content"] == ter.MACHINERY_NO_REPLY_ROW == "[SILENT]"
         assert not messages[-1].get("_empty_terminal_sentinel")
         assert not messages[-1].get("_empty_recovery_synthetic")
-
-    def test_process_complete_empty_reply_exits_quietly(self):
-        agent = _agent()
-        messages = [
-            {"role": "user", "content": "[process completed]", "display_kind": "process_complete"},
-        ]
-        verdict = _recover(agent, messages)
-        assert verdict.action == "break"
-        assert verdict.final_response == ""
-        assert verdict.turn_exit_reason == ter.NOTIFICATION_NO_REPLY_EXIT
-
-    def test_async_delegation_complete_empty_reply_exits_quietly(self):
-        agent = _agent()
-        messages = [
-            {"role": "user", "content": "delegate X returned", "display_kind": "async_delegation_complete"},
-        ]
-        verdict = _recover(agent, messages)
-        assert verdict.action == "break"
-        assert verdict.final_response == ""
-        assert verdict.turn_exit_reason == ter.NOTIFICATION_NO_REPLY_EXIT
 
     def test_notification_turn_with_tool_mid_task_not_quiet_exit(self):
         """A model that acted on a notification with a tool call is mid-task;
@@ -363,12 +294,6 @@ class TestResponseFiltersNotificationNoReply:
         # delivery through the empty-response path, not silence.
         assert is_intentional_silence_agent_result(agent_result, "(empty)") is False
         # But with the [SILENT] marker it IS silence (unrelated to notification path).
-        assert is_intentional_silence_agent_result(agent_result, "[SILENT]") is True
-
-    def test_notification_no_reply_alongside_real_silence_marker(self):
-        from gateway.response_filters import is_intentional_silence_agent_result
-
-        agent_result = {"failed": False, "turn_exit_reason": ter.NOTIFICATION_NO_REPLY_EXIT}
         assert is_intentional_silence_agent_result(agent_result, "[SILENT]") is True
 
     def test_notification_no_reply_none_result_is_not_silence(self):

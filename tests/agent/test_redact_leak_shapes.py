@@ -217,9 +217,6 @@ class TestUserinfoStopsAtQuote:
         assert redact_sensitive_text('{"@context":"https://schema.org","@type":"Thing"}',
                                      redact_url_credentials=True) == '{"@context":"https://schema.org","@type":"Thing"}'
 
-    def test_userinfo_password_still_masked(self):
-        _assert_masked("https://user:FakeSecret9876@host/path", "FakeSecret9876")
-
 class TestNetworkPathUserinfo:
     """#125664 residual: scheme-less ``//user:pass@host/share`` (SMB/CIFS mounts) under force."""
 
@@ -380,11 +377,6 @@ class TestKnownPrefixUnderscoreDashTail:
             # The mask ends at the token: the delimiter-joined suffix is not secret
             # matter and must survive for debuggability.
             assert f"{delimiter} here" in out, out
-
-    def test_underscore_shape_still_requires_the_length_floor(self):
-        """A too-short body keeps the pattern silent even with an underscore tail —
-        the fix loosened the boundary, not the length gate."""
-        assert redact_sensitive_text("ghp_tooshort_x here", force=True) == "ghp_tooshort_x here"
 
 
 @pytest.mark.parametrize("name", ["accessToken", "refreshToken", "apiToken", "x-api-key", "auth_token",

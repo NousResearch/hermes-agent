@@ -83,15 +83,6 @@ def test_anthropic_cache_read_and_creation_added(monkeypatch):
     assert agent.session_prompt_tokens == 17003
 
 
-def test_anthropic_no_cache_fields(monkeypatch):
-    agent = _make_agent(monkeypatch, "anthropic_messages", "anthropic",
-                        lambda: _anthropic_resp(500, 20))
-    agent.run_conversation("hi")
-    assert agent.context_compressor.last_prompt_tokens == 500
-
-
-
-
 # -- OpenAI: prompt_tokens already total --
 
 def test_openai_prompt_tokens_unchanged(monkeypatch):

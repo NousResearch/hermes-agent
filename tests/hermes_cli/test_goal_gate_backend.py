@@ -158,8 +158,10 @@ def test_frozen_path_must_be_the_same_file_in_the_sandbox(docker_session):
     for script in (project / "check.sh", project.parent / "outside.sh"):
         script.write_text("true\n", encoding="utf-8")
     (project / "link.sh").symlink_to(project / "check.sh")
+    (project / "child").mkdir()
+    (project / "sub").symlink_to("../project/child")  # leaves the project and comes back
     mgr = _goal("gate-shared")
-    for path in ("../outside.sh", str(project.parent / "outside.sh"), "link.sh"):
+    for path in ("../outside.sh", str(project.parent / "outside.sh"), "link.sh", "sub/../check.sh"):
         refused = dispatch_goal_command(mgr, f"gate add --freeze {path} sh check.sh", authorize_gate=lambda: None)
         assert refused.error and "without --freeze" in refused.output, path
     assert mgr.state.gates == []

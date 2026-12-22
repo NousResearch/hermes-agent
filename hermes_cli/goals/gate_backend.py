@@ -98,7 +98,7 @@ def _start_directory(raw: str, plan: Any, env: Any) -> str:
 
 def _shared(target: GateTarget, mount: str, frozen: Iterable[str], backend: str) -> GateTarget:
     """*target*, or a refusal when a frozen path is not the same file on both sides: outside the host
-    directory *mount* the sandbox sees, or reached through a link, which each side resolves for itself."""
+    directory *mount* the sandbox sees, or reached through a link or ``..``, which each side resolves for itself."""
     root = os.path.realpath(mount)
     for path in frozen:
         typed = os.path.join(target.host_cwd or mount, os.path.expanduser(path))
@@ -106,8 +106,8 @@ def _shared(target: GateTarget, mount: str, frozen: Iterable[str], backend: str)
         for project in (target.host_cwd or mount, mount):  # the project folder itself may be reached through a link
             if named.is_relative_to(project):
                 named = Path(os.path.realpath(project), named.relative_to(project))
-        if Path(os.path.realpath(typed)) != named or not named.is_relative_to(root):
-            return GateTarget(None, _UNSEEN.format(where=f"{path} (outside the mounted project, or a link)", backend=backend))
+        if ".." in Path(path).parts or Path(os.path.realpath(typed)) != named or not named.is_relative_to(root):
+            return GateTarget(None, _UNSEEN.format(where=f"{path} (outside the mounted project, or through a link or ..)", backend=backend))
     return target
 
 

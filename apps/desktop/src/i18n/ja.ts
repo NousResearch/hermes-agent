@@ -3747,6 +3747,7 @@ export const jaOverrides = {
     largeBody: (label, size) => `${label} は ${size} です。大きなファイルの読み込みには少し時間がかかる場合があります。`,
     previewAnyway: 'とにかくプレビュー',
     truncated: 'サイズ上限でプレビューを省略しています。',
+    notUtf8: 'このファイルは UTF-8 ではないため、一部の文字を表示できません。ここでは読み取り専用です。',
     noInlineTitle: 'インラインプレビューなし',
     noInlineBody: mimeType => `${mimeType || 'このファイルタイプ'} はコンテキストとして添付できます。`,
     edit: '編集',

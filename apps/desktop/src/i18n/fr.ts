@@ -5298,6 +5298,7 @@ export const frOverrides = {
     largeBody: (label, size) => `${label} fait ${size}. Les fichiers volumineux peuvent mettre un instant à charger.`,
     previewAnyway: 'Aperçu quand même',
     truncated: 'Aperçu tronqué à la limite de taille.',
+    notUtf8: "Ce fichier n'est pas en UTF-8 : certains caractères ne s'affichent pas, il est donc en lecture seule ici.",
     noInlineTitle: 'Aucun aperçu en ligne',
     noInlineBody: mimeType => `${mimeType || 'Ce type de fichier'} peut tout de même être joint en tant que contexte.`,
     edit: 'Modifier',

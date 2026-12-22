@@ -22,6 +22,7 @@ from gateway.platforms.event import MessageEvent, MessageType
 
 if TYPE_CHECKING:
     from aiohttp import web
+    from aiohttp.typedefs import Handler, Middleware
 
 
 class PluginAdapter(BasePlatformAdapter):
@@ -350,8 +351,11 @@ _route_generation = itertools.count()
 
 
 class PluginRouteDispatcher:
-    """Owns ``/plugins/`` on one API server. aiohttp freezes an application's router when the server starts,
-    so the application gets this one route up front and plugins change the private table behind it."""
+    """Serves plugin routes under ``/plugins/`` on one API server. aiohttp freezes an application's router when
+    the server starts, so plugins change this private table instead. It runs as a middleware, after the
+    application's own router: a native route a plugin factory added there keeps its path, whichever loaded first."""
+
+    middleware: "Middleware"
 
     def __init__(self, adapter: _KeyCheck) -> None:
         from aiohttp import web
@@ -372,34 +376,75 @@ class PluginRouteDispatcher:
         if extra is not None:
             table[extra.method, extra.path] = extra
         router = web.UrlDispatcher()
-        served = {router.add_route(item.method, item.path, self.dispatch): item for item in table.values()}
+        served = {router.add_route(item.method, item.path, _table_entry): item for item in table.values()}
         self._router, self._served = router, served
 
-    async def dispatch(self, request: "web.Request") -> "web.StreamResponse":
+    async def _lookup(self, request: "web.Request") -> "tuple[ApiRoute | None, dict[str, str], set[str]]":
+        """The live route for ``request`` with its path parameters, else the methods its path does serve."""
         from aiohttp import web
 
-        refusal = self.adapter._check_auth(request)
-        if refusal is not None:
-            return refusal
         if any(not item.active for item in self._served.values()):
             self._rebuild()  # Method negotiation must not advertise a retired route.
         served = self._served
         match = await self._router.resolve(request)
         if isinstance(match.http_exception, web.HTTPMethodNotAllowed):
-            raise match.http_exception
+            return None, {}, set(match.http_exception.allowed_methods)
         route = served.get(match.route)
-        if route is None or not route.active:
-            return web.json_response({"error": "This plugin route is no longer available"}, status=404)
-        return await route.serve(request, dict(match))
+        return (route if route is not None and route.active else None), dict(match), set()
+
+    async def dispatch(self, request: "web.Request", native: "Handler") -> "web.StreamResponse":
+        """Answer from the table unless the application's router gave the path to a native route."""
+        from aiohttp import web
+
+        if not request.rel_url.path_safe.startswith("/plugins/"):
+            return await native(request)
+        found = request.match_info
+        error = found.http_exception
+        resource = found.route.resource
+        # A sub-application answers for its whole prefix. A catch-all outside /plugins is less specific
+        # than a plugin route, so it gets only what no plugin route serves.
+        if len(found.apps) > 1 or (
+            error is None and resource is not None and resource.canonical.startswith("/plugins")
+        ):
+            return await native(request)
+        route, params, methods = await self._lookup(request)
+        native_methods = error.allowed_methods if isinstance(error, web.HTTPMethodNotAllowed) else set()
+        if route is None and (error is None or (native_methods and not methods)):
+            return await native(request)
+        refusal = self.adapter._check_auth(request)
+        if refusal is not None:
+            return await native(request) if route is None and native_methods else refusal
+        if route is not None:
+            return await route.serve(request, params)
+        if methods:
+            raise web.HTTPMethodNotAllowed(request.method, methods | native_methods)
+        return web.json_response({"error": "This plugin route is no longer available"}, status=404)
+
+
+async def _table_entry(_request: "web.Request") -> "web.StreamResponse":
+    """Fills the handler slot of the private table, which is only ever resolved."""
+    raise NotImplementedError
 
 
 def install_plugin_route_dispatcher(app: "web.Application", adapter: _KeyCheck) -> PluginRouteDispatcher:
-    """The application's dispatcher, mounted on first use; that first use must precede server startup."""
+    """The application's dispatcher, installed on first use; that first use must precede server startup.
+    Each call before startup makes it innermost again, so middleware a plugin added since then wraps its routes."""
+    from aiohttp import web
+
     dispatcher = app.get(_ROUTE_DISPATCHER)
     if dispatcher is None:
         dispatcher = PluginRouteDispatcher(adapter)
-        app.router.add_route("*", "/plugins/{tail:.*}", dispatcher.dispatch)
+
+        @web.middleware
+        async def plugin_routes(request: web.Request, handler: "Handler") -> web.StreamResponse:
+            return await dispatcher.dispatch(request, handler)
+
+        dispatcher.middleware = plugin_routes
+        app.middlewares.append(plugin_routes)  # innermost, where a routed handler would run
         app[_ROUTE_DISPATCHER] = dispatcher
+    elif not app.frozen and app.middlewares[-1] is not dispatcher.middleware:
+        app.middlewares.remove(dispatcher.middleware)
+        app.middlewares.append(dispatcher.middleware)
     return dispatcher
 
 

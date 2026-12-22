@@ -297,9 +297,14 @@ def wire_platform_handlers(adapter: Any, native: Any, factories: list[tuple]) ->
 
 
 def factory_owner(factory: Any, manager: Any, plugin_name: str) -> Optional[LoadedPlugin | types.ModuleType]:
-    """Return the activation that registered *factory*: its plugin's ``LoadedPlugin`` record, new on every
-    load even when the module is reused or lives in the plugin host, so a reload re-wires the live native
-    client while repeated re-wires stay idempotent (#166360). Without a record, the defining module."""
+    """Return the object whose replacement means *factory* must be wired again (#166360).
+
+    An SDK button or route is retired with the activation that registered it, so its owner is the plugin's
+    ``LoadedPlugin`` record: new on every load, even when the module is reused or lives in the plugin host.
+    Any other factory stays valid as long as its module does, and an installed package's module survives a
+    forced discovery. Wiring it again would stack what the factory did to the native client or adapter, which
+    cannot all be undone. Its owner is the plugin's module, or the defining module without one."""
+    from gateway.platforms.plugin import ApiRoute, TelegramButtons
     plugins = getattr(manager, "_plugins", None)
     if isinstance(plugins, dict):
         loaded = plugins.get(plugin_name)
@@ -309,8 +314,11 @@ def factory_owner(factory: Any, manager: Any, plugin_name: str) -> Optional[Load
                  if getattr(getattr(p, "manifest", None), "name", None) == plugin_name),
                 None,
             )
-        if loaded is not None:
+        if loaded is not None and isinstance(factory, (ApiRoute, TelegramButtons)):
             return loaded
+        mod = getattr(loaded, "module", None)
+        if isinstance(mod, types.ModuleType):
+            return mod
     target = factory
     seen: set[int] = set()
     while isinstance(target, functools.partial) or (

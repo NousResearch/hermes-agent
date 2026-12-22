@@ -381,17 +381,18 @@ def _execution_contains(
     return finish is None or started_at <= finish + grace_seconds
 
 
-# A cancelled or missed attempt's ``error`` is its reason ("job removed while running",
-# "missed ×3 (...)"), the row's whole point — show it like a failure's.
-_LABELS_WITH_REASON = frozenset({"FAILED", "CANCELLED", "MISSED"})
-# Terminal attempts that carry a real outcome (``unknown`` is an owner that vanished).
-_OUTCOME_STATES = ("completed", "failed", "cancelled", "missed")
+# A cancelled, missed or interrupted attempt's ``error`` is its reason ("job removed while running",
+# "missed ×3 (...)", "...whether side effects ran is unknown"), the row's whole point — show it like
+# a failure's.
+_LABELS_WITH_REASON = frozenset({"FAILED", "CANCELLED", "MISSED", "UNKNOWN"})
+# Terminal attempts run history shows. ``unknown`` is an attempt whose owner died before writing a
+# verdict: it may have acted, so it stays visible (with its transcript when one exists) instead of
+# vanishing, and the ledger never retries it.
+_OUTCOME_STATES = ("completed", "failed", "cancelled", "missed", "unknown")
 
 
 def _execution_status_title(status: str, error: str, fallback: str) -> str:
     label = (status or "").replace("_", " ").upper()
-    if label == "UNKNOWN":
-        return fallback
     if not label:
         return fallback
     return f"{label} · {error}" if (label in _LABELS_WITH_REASON and error) else f"{label} · {fallback}"
@@ -524,7 +525,9 @@ def cron_run_scheduler_owned(session: dict[str, Any], profile: Optional[str] = N
         return _run_owned_by(session, _live_inflight_execution(job_id))
 
 
-def _list_cron_job_runs_sync(job_id: str, profile: Optional[str] = None, limit: int = 20):
+def _list_cron_job_runs_sync(
+    job_id: str, profile: Optional[str] = None, limit: int = 20, outcome: Optional[str] = None,
+):
     """Run history for a cron job, newest first: agent sessions PLUS script-only fires.
 
     Agent runs are ordinary ``source='cron'`` sessions: a legacy
@@ -558,12 +561,16 @@ def _list_cron_job_runs_sync(job_id: str, profile: Optional[str] = None, limit: 
         limit_n = max(1, min(int(limit), 100))
     except (TypeError, ValueError):
         limit_n = 20
+    wanted = _outcome_filter(outcome)
+    # A filtered read scans the whole retained window, so an old match behind newer runs is found.
+    read_n = _RUNS_CAP if wanted else limit_n
 
     with _owner_home_scope(selected):
         store = _open_session_db_for_profile(selected, read_only=True)
         try:
             session_runs = [run.as_cron_row() for run in
-                            store.sessions.list_cron_job_runs(canonical, SessionWindow(limit=limit_n))]
+                            store.sessions.list_cron_job_runs(canonical, SessionWindow(limit=read_n))]
+            excerpts = {s["id"]: _session_result_excerpt(store, s["id"]) for s in session_runs}
         finally:
             store.close()
 
@@ -576,9 +583,90 @@ def _list_cron_job_runs_sync(job_id: str, profile: Optional[str] = None, limit: 
             if selected:
                 s["profile"] = selected
 
-        docs, attempts = _list_cron_output_runs(job, canonical, selected, limit_n)
+        docs, attempts = _list_cron_output_runs(job, canonical, selected, read_n)
 
-    return {"runs": _reconcile_cron_runs(session_runs, docs, attempts, canonical, limit_n), "limit": limit_n}
+    runs = [_with_result(row, excerpts) for row in _reconcile_cron_runs(session_runs, docs, attempts, canonical, read_n)]
+    if wanted:
+        runs = [row for row in runs if wanted(row)]
+    return {"runs": runs[:limit_n], "limit": limit_n}
+
+
+_RUNS_CAP = 100
+_RESULT_EXCERPT_CHARS = 280
+_SILENT_DELIVERY = frozenset({"suppressed", "suppressed_acked"})
+_NO_DOC_ROW = re.compile(r":(?:exec:\d+|latest)$")
+# Outcome filters, each on ONE facet: what the run did (execution) or what happened to its
+# message (delivery). A completed run whose send failed is both ``succeeded`` and
+# ``delivery_failed``; a later cancel never changes an earlier run's facets.
+_EXECUTION_FILTERS = {
+    "succeeded": "completed", "failed": "failed", "cancelled": "cancelled",
+    "missed": "missed", "interrupted": "unknown",
+}
+_DELIVERY_FILTERS = {"delivery_failed": frozenset({"failed"}), "silent": _SILENT_DELIVERY}
+
+
+def _outcome_filter(outcome: Optional[str]):
+    if not outcome:
+        return None
+    if outcome in _EXECUTION_FILTERS:
+        status = _EXECUTION_FILTERS[outcome]
+        return lambda row: _row_outcome(row).get("status") == status
+    if outcome in _DELIVERY_FILTERS:
+        deliveries = _DELIVERY_FILTERS[outcome]
+        return lambda row: (_row_outcome(row).get("delivery_outcome") in deliveries
+                            or (outcome == "silent" and row["result"]["state"] == "silent"))
+    raise HTTPException(
+        status_code=400,
+        detail=f"outcome must be one of {', '.join([*_EXECUTION_FILTERS, *_DELIVERY_FILTERS])}",
+    )
+
+
+def _row_outcome(row: dict[str, Any]) -> dict[str, Any]:
+    return row.get("execution_outcome") or {}
+
+
+def _session_result_excerpt(store: Any, session_id: str) -> Optional[str]:
+    """The run's final answer, or None when its newest conversational row is not the agent's.
+
+    Only the closing assistant text is read: never tool calls or tool output, and never the
+    prompt (a run that died before answering ends on the user row).
+    """
+    try:
+        if store.messages.latest_conversation_role(session_id) != "assistant":
+            return None
+        text = store.messages.latest_dialogue_message(session_id)
+    except Exception:  # health: allow BLE001 -- one run's excerpt must never fail the whole history; logged with traceback
+        _log.debug("cron run %s: result excerpt unavailable", session_id, exc_info=True)
+        return None
+    return text if isinstance(text, str) else None
+
+
+def _with_result(row: dict[str, Any], excerpts: dict[str, Optional[str]]) -> dict[str, Any]:
+    """Stamp ``result``: the run's final output in brief, or why there is none.
+
+    ``state`` is ``output`` (excerpt holds the text), ``silent`` (the run chose not to
+    report: a silence answer or a suppressed delivery) or ``missing`` (no answer was filed).
+    A script-only row's output doc is its result; a ledger-only row has none.
+    """
+    if row.get("source") == "cron_output":
+        # Ledger-only and metadata rows carry a reason, not output: only a doc row has a result.
+        text = None if _NO_DOC_ROW.search(str(row.get("id") or "")) else row.get("preview")
+    else:
+        text = excerpts.get(row.get("id"))
+    text = re.sub(r"\s+", " ", text or "").strip()
+    silent = _row_outcome(row).get("delivery_outcome") in _SILENT_DELIVERY
+    if text and _is_silence(text):
+        silent, text = True, ""
+    if len(text) > _RESULT_EXCERPT_CHARS:
+        text = text[: _RESULT_EXCERPT_CHARS - 1].rstrip() + "…"
+    state = "silent" if silent else ("output" if text else "missing")
+    return {**row, "result": {"state": state, "excerpt": text if state == "output" else None}}
+
+
+def _is_silence(text: str) -> bool:
+    from gateway.response_filters import is_autonomous_silence_response
+
+    return bool(is_autonomous_silence_response(text))
 
 
 # A doc within this of a session's span can be that session's run's doc (see _doc_matches_session).
@@ -627,7 +715,8 @@ def _reconcile_cron_runs(
         represented.add(index)
         if attempt["id"] in by_execution or matches(doc_ts, legacy):
             continue
-        merged.append({**doc, "title": _execution_status_title(attempt["status"], attempt["error"], doc["title"])})
+        merged.append({**doc, "title": _execution_status_title(attempt["status"], attempt["error"], doc["title"]),
+                       "execution_outcome": _attempt_outcome(attempt)})
 
     # Attempts with neither a session nor a surviving doc (pruned, or the run never wrote one,
     # e.g. a failed fire) are still real executions: each keeps its own ledger row instead of
@@ -635,7 +724,10 @@ def _reconcile_cron_runs(
     for index, attempt in terminal:
         if index in represented:
             continue
+        # For an interrupted run, finished_at records recovery, possibly days later.
         when = attempt["finished_at"] or attempt["claimed_at"]
+        if attempt["status"] == "unknown" and attempt["claimed_at"]:
+            when = attempt["claimed_at"]
         if matches(when, legacy):
             continue
         error = attempt["error"]
@@ -643,6 +735,7 @@ def _reconcile_cron_runs(
             "id": f"cron_output:{canonical_job_id}:exec:{index}",
             **_cron_output_run_row(
                 when, _execution_status_title(attempt["status"], error, "Script-only run"), error or None),
+            "execution_outcome": _attempt_outcome(attempt),
         })
     merged.sort(key=lambda r: float(r.get("started_at") or 0), reverse=True)
     return merged[:limit]
@@ -664,14 +757,18 @@ def _with_execution_outcomes(
             enriched.append(session)
             continue
         status = attempt["status"]
-        outcome = {"status": status}
-        if delivery := attempt.get("delivery_outcome"):
-            outcome["delivery_outcome"] = delivery
-        row = {**session, "execution_outcome": outcome}
+        row = {**session, "execution_outcome": _attempt_outcome(attempt)}
         if status == "cancelled":  # keep the existing cancellation reason in the title
             row["title"] = _execution_status_title(status, attempt["error"], session.get("title") or "")
         enriched.append(row)
     return enriched
+
+
+def _attempt_outcome(attempt: dict[str, Any]) -> dict[str, Any]:
+    outcome = {"status": attempt["status"]}
+    if delivery := attempt.get("delivery_outcome"):
+        outcome["delivery_outcome"] = delivery
+    return outcome
 
 
 def _doc_writer(doc_ts: float, attempt: dict[str, Any], session: Optional[dict[str, Any]]) -> tuple:
@@ -807,8 +904,10 @@ async def get_cron_job(job_id: str, profile: Optional[str] = None):
 
 
 @router.get("/api/cron/jobs/{job_id}/runs")
-async def list_cron_job_runs(job_id: str, profile: Optional[str] = None, limit: int = 20):
-    return await _run_cron_dashboard_io(_list_cron_job_runs_sync, job_id, profile, limit)
+async def list_cron_job_runs(
+    job_id: str, profile: Optional[str] = None, limit: int = 20, outcome: Optional[str] = None,
+):
+    return await _run_cron_dashboard_io(_list_cron_job_runs_sync, job_id, profile, limit, outcome)
 
 
 @router.post("/api/cron/jobs")

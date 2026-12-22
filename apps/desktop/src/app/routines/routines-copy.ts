@@ -68,7 +68,7 @@ export interface RoutinesCopy {
   runs: string
   noRuns: string
   startingRun: string
-  runChips: { running: string; failed: string; delivery: string; stopped: string; succeeded: string; missed: string }
+  runChips: { running: string; failed: string; delivery: string; stopped: string; succeeded: string; missed: string; interrupted: string }
   deleteRoutine: string
   agent: string
   name: string
@@ -120,6 +120,8 @@ export interface RoutinesCopy {
   /** The accessible name of a field's info button, whose tooltip holds its description. */
   aboutField: (label: string) => string
   runColumns: { when: string; duration: string; outcome: string }
+  runResult: { show: string; noChange: string; noOutput: string; ran: string }
+  runFilter: { label: string; all: string; deliveryFailed: string; silent: string; noMatch: string }
   loadingMoreRuns: string
   newestRuns: (count: number) => string
   deleteConfirm: string
@@ -222,7 +224,7 @@ const en: RoutinesCopy = {
   runs: 'Run history',
   noRuns: 'No runs yet',
   startingRun: 'Starting a run…',
-  runChips: { running: 'Running', failed: 'Failed', delivery: 'Not delivered', stopped: 'Stopped', succeeded: 'Succeeded', missed: 'Missed' },
+  runChips: { running: 'Running', failed: 'Failed', delivery: 'Not delivered', stopped: 'Stopped', succeeded: 'Succeeded', missed: 'Missed', interrupted: 'Interrupted' },
   deleteRoutine: 'Delete routine',
   agent: 'Agent',
   name: 'Name',
@@ -273,6 +275,19 @@ const en: RoutinesCopy = {
   missedRunsHint: 'What to do with runs missed while Hermes was not running.',
   aboutField: label => `About ${label}`,
   runColumns: { when: 'When', duration: 'Duration', outcome: 'Outcome' },
+  runResult: {
+    show: 'Result',
+    noChange: 'No change: nothing to report this run.',
+    noOutput: 'No output was recorded for this run.',
+    ran: 'Ran'
+  },
+  runFilter: {
+    label: 'Show',
+    all: 'All runs',
+    deliveryFailed: 'Not delivered',
+    silent: 'No change',
+    noMatch: 'No runs match this filter.'
+  },
   loadingMoreRuns: 'Loading more runs…',
   newestRuns: count => `Showing the newest ${count} runs.`,
   deleteConfirm: 'Delete this routine?',
@@ -370,7 +385,7 @@ const fr: RoutinesCopy = {
   runs: 'Historique des exécutions',
   noRuns: 'Aucune exécution pour le moment',
   startingRun: 'Lancement d’une exécution…',
-  runChips: { running: 'En cours', failed: 'Échec', delivery: 'Non envoyée', stopped: 'Arrêtée', succeeded: 'Réussie', missed: 'Manquée' },
+  runChips: { running: 'En cours', failed: 'Échec', delivery: 'Non envoyée', stopped: 'Arrêtée', succeeded: 'Réussie', missed: 'Manquée', interrupted: 'Interrompue' },
   deleteRoutine: 'Supprimer la routine',
   agent: 'Agent',
   name: 'Nom',
@@ -421,6 +436,19 @@ const fr: RoutinesCopy = {
   missedRunsHint: 'Que faire des exécutions manquées pendant que Hermes ne tournait pas.',
   aboutField: label => `À propos : ${label}`,
   runColumns: { when: 'Quand', duration: 'Durée', outcome: 'Résultat' },
+  runResult: {
+    show: 'Résultat',
+    noChange: 'Aucun changement : rien à signaler pour cette exécution.',
+    noOutput: 'Aucune sortie enregistrée pour cette exécution.',
+    ran: 'Exécutée'
+  },
+  runFilter: {
+    label: 'Afficher',
+    all: 'Toutes les exécutions',
+    deliveryFailed: 'Non envoyée',
+    silent: 'Aucun changement',
+    noMatch: 'Aucune exécution ne correspond à ce filtre.'
+  },
   loadingMoreRuns: 'Chargement d’autres exécutions…',
   newestRuns: count => `Les ${count} exécutions les plus récentes.`,
   deleteConfirm: 'Supprimer cette routine ?',
@@ -518,7 +546,7 @@ const de: RoutinesCopy = {
   runs: 'Laufverlauf',
   noRuns: 'Noch keine Läufe',
   startingRun: 'Lauf wird gestartet…',
-  runChips: { running: 'Läuft', failed: 'Fehlgeschlagen', delivery: 'Nicht zugestellt', stopped: 'Gestoppt', succeeded: 'Erfolgreich', missed: 'Verpasst' },
+  runChips: { running: 'Läuft', failed: 'Fehlgeschlagen', delivery: 'Nicht zugestellt', stopped: 'Gestoppt', succeeded: 'Erfolgreich', missed: 'Verpasst', interrupted: 'Unterbrochen' },
   deleteRoutine: 'Routine löschen',
   agent: 'Agent',
   name: 'Name',
@@ -569,6 +597,19 @@ const de: RoutinesCopy = {
   missedRunsHint: 'Was mit Läufen geschieht, die verpasst wurden, während Hermes nicht lief.',
   aboutField: label => `Über „${label}“`,
   runColumns: { when: 'Wann', duration: 'Dauer', outcome: 'Ergebnis' },
+  runResult: {
+    show: 'Ergebnis',
+    noChange: 'Keine Änderung: bei diesem Lauf nichts zu melden.',
+    noOutput: 'Für diesen Lauf wurde keine Ausgabe aufgezeichnet.',
+    ran: 'Ausgeführt'
+  },
+  runFilter: {
+    label: 'Anzeigen',
+    all: 'Alle Läufe',
+    deliveryFailed: 'Nicht zugestellt',
+    silent: 'Keine Änderung',
+    noMatch: 'Keine Läufe entsprechen diesem Filter.'
+  },
   loadingMoreRuns: 'Weitere Läufe werden geladen…',
   newestRuns: count => `Die neuesten ${count} Läufe.`,
   deleteConfirm: 'Diese Routine löschen?',
@@ -666,7 +707,7 @@ const es: RoutinesCopy = {
   runs: 'Historial de ejecuciones',
   noRuns: 'Aún no hay ejecuciones',
   startingRun: 'Iniciando una ejecución…',
-  runChips: { running: 'En curso', failed: 'Falló', delivery: 'No entregada', stopped: 'Detenida', succeeded: 'Correcta', missed: 'Perdida' },
+  runChips: { running: 'En curso', failed: 'Falló', delivery: 'No entregada', stopped: 'Detenida', succeeded: 'Correcta', missed: 'Perdida', interrupted: 'Interrumpida' },
   deleteRoutine: 'Eliminar rutina',
   agent: 'Agente',
   name: 'Nombre',
@@ -717,6 +758,19 @@ const es: RoutinesCopy = {
   missedRunsHint: 'Qué hacer con las ejecuciones perdidas mientras Hermes no estaba en marcha.',
   aboutField: label => `Acerca de «${label}»`,
   runColumns: { when: 'Cuándo', duration: 'Duración', outcome: 'Resultado' },
+  runResult: {
+    show: 'Resultado',
+    noChange: 'Sin cambios: nada que informar en esta ejecución.',
+    noOutput: 'No se registró ninguna salida para esta ejecución.',
+    ran: 'Ejecutada'
+  },
+  runFilter: {
+    label: 'Mostrar',
+    all: 'Todas las ejecuciones',
+    deliveryFailed: 'No entregada',
+    silent: 'Sin cambios',
+    noMatch: 'Ninguna ejecución coincide con este filtro.'
+  },
   loadingMoreRuns: 'Cargando más ejecuciones…',
   newestRuns: count => `Las ${count} ejecuciones más recientes.`,
   deleteConfirm: '¿Eliminar esta rutina?',
@@ -814,7 +868,7 @@ const ja: RoutinesCopy = {
   runs: '実行履歴',
   noRuns: 'まだ実行されていません',
   startingRun: '実行を開始しています…',
-  runChips: { running: '実行中', failed: '失敗', delivery: '未配信', stopped: '停止', succeeded: '成功', missed: '未実行' },
+  runChips: { running: '実行中', failed: '失敗', delivery: '未配信', stopped: '停止', succeeded: '成功', missed: '未実行', interrupted: '中断' },
   deleteRoutine: 'ルーティンを削除',
   agent: 'エージェント',
   name: '名前',
@@ -865,6 +919,19 @@ const ja: RoutinesCopy = {
   missedRunsHint: 'Hermes が起動していなかった間に実行できなかった分の扱いです。',
   aboutField: label => `${label} について`,
   runColumns: { when: '日時', duration: '所要時間', outcome: '結果' },
+  runResult: {
+    show: '結果',
+    noChange: '変化なし：この実行で報告することはありません。',
+    noOutput: 'この実行の出力は記録されていません。',
+    ran: '実行済み'
+  },
+  runFilter: {
+    label: '表示',
+    all: 'すべての実行',
+    deliveryFailed: '未配信',
+    silent: '変化なし',
+    noMatch: 'このフィルターに一致する実行はありません。'
+  },
   loadingMoreRuns: 'さらに読み込んでいます…',
   newestRuns: count => `最新の ${count} 件を表示しています。`,
   deleteConfirm: 'このルーティンを削除しますか？',
@@ -962,7 +1029,7 @@ const zh: RoutinesCopy = {
   runs: '运行记录',
   noRuns: '还没有运行记录',
   startingRun: '正在开始运行…',
-  runChips: { running: '运行中', failed: '失败', delivery: '未送达', stopped: '已停止', succeeded: '成功', missed: '已错过' },
+  runChips: { running: '运行中', failed: '失败', delivery: '未送达', stopped: '已停止', succeeded: '成功', missed: '已错过', interrupted: '已中断' },
   deleteRoutine: '删除例行任务',
   agent: '智能体',
   name: '名称',
@@ -1013,6 +1080,19 @@ const zh: RoutinesCopy = {
   missedRunsHint: 'Hermes 未运行期间错过的运行如何处理。',
   aboutField: label => `关于“${label}”`,
   runColumns: { when: '时间', duration: '耗时', outcome: '结果' },
+  runResult: {
+    show: '结果',
+    noChange: '无变化：本次运行没有需要报告的内容。',
+    noOutput: '本次运行没有记录输出。',
+    ran: '已运行'
+  },
+  runFilter: {
+    label: '显示',
+    all: '全部运行',
+    deliveryFailed: '未送达',
+    silent: '无变化',
+    noMatch: '没有符合此筛选条件的运行。'
+  },
   loadingMoreRuns: '正在加载更多运行记录…',
   newestRuns: count => `显示最近 ${count} 次运行。`,
   deleteConfirm: '删除此例行任务？',
@@ -1110,7 +1190,7 @@ const zhHant: RoutinesCopy = {
   runs: '執行紀錄',
   noRuns: '還沒有執行紀錄',
   startingRun: '正在開始執行…',
-  runChips: { running: '執行中', failed: '失敗', delivery: '未送達', stopped: '已停止', succeeded: '成功', missed: '已錯過' },
+  runChips: { running: '執行中', failed: '失敗', delivery: '未送達', stopped: '已停止', succeeded: '成功', missed: '已錯過', interrupted: '已中斷' },
   deleteRoutine: '刪除例行任務',
   agent: '智慧體',
   name: '名稱',
@@ -1161,6 +1241,19 @@ const zhHant: RoutinesCopy = {
   missedRunsHint: 'Hermes 未執行期間錯過的執行如何處理。',
   aboutField: label => `關於「${label}」`,
   runColumns: { when: '時間', duration: '耗時', outcome: '結果' },
+  runResult: {
+    show: '結果',
+    noChange: '無變化：本次執行沒有需要回報的內容。',
+    noOutput: '本次執行沒有記錄輸出。',
+    ran: '已執行'
+  },
+  runFilter: {
+    label: '顯示',
+    all: '全部執行',
+    deliveryFailed: '未送達',
+    silent: '無變化',
+    noMatch: '沒有符合此篩選條件的執行。'
+  },
   loadingMoreRuns: '正在載入更多執行紀錄…',
   newestRuns: count => `顯示最近 ${count} 次執行。`,
   deleteConfirm: '刪除這個例行任務？',
@@ -1274,7 +1367,7 @@ const ru: RoutinesCopy = {
   runs: 'История запусков',
   noRuns: 'Запусков пока не было',
   startingRun: 'Запуск начинается…',
-  runChips: { running: 'Выполняется', failed: 'Ошибка', delivery: 'Не доставлено', stopped: 'Остановлен', succeeded: 'Успешно', missed: 'Пропущен' },
+  runChips: { running: 'Выполняется', failed: 'Ошибка', delivery: 'Не доставлено', stopped: 'Остановлен', succeeded: 'Успешно', missed: 'Пропущен', interrupted: 'Прерван' },
   deleteRoutine: 'Удалить регулярную задачу',
   agent: 'Агент',
   name: 'Название',
@@ -1326,6 +1419,19 @@ const ru: RoutinesCopy = {
   missedRunsHint: 'Что делать с запусками, пропущенными, пока Hermes не работал.',
   aboutField: label => `Подробнее: ${label}`,
   runColumns: { when: 'Когда', duration: 'Длительность', outcome: 'Результат' },
+  runResult: {
+    show: 'Результат',
+    noChange: 'Без изменений: в этом запуске нечего сообщить.',
+    noOutput: 'Для этого запуска вывод не записан.',
+    ran: 'Выполнено'
+  },
+  runFilter: {
+    label: 'Показать',
+    all: 'Все запуски',
+    deliveryFailed: 'Не доставлено',
+    silent: 'Без изменений',
+    noMatch: 'Нет запусков, подходящих под этот фильтр.'
+  },
   loadingMoreRuns: 'Загрузка других запусков…',
   newestRuns: count => `Показаны последние запуски: ${count}.`,
   deleteConfirm: 'Удалить эту регулярную задачу?',
@@ -1423,7 +1529,7 @@ const ar: RoutinesCopy = {
   runs: 'سجل التشغيل',
   noRuns: 'لا توجد مرات تشغيل بعد',
   startingRun: 'جارٍ بدء التشغيل…',
-  runChips: { running: 'قيد التشغيل', failed: 'فشل', delivery: 'لم يُرسل', stopped: 'أُوقف', succeeded: 'نجح', missed: 'فات' },
+  runChips: { running: 'قيد التشغيل', failed: 'فشل', delivery: 'لم يُرسل', stopped: 'أُوقف', succeeded: 'نجح', missed: 'فات', interrupted: 'انقطع' },
   deleteRoutine: 'حذف المهمة الروتينية',
   agent: 'الوكيل',
   name: 'الاسم',
@@ -1474,6 +1580,19 @@ const ar: RoutinesCopy = {
   missedRunsHint: 'ما يحدث لمرات التشغيل الفائتة أثناء توقف Hermes.',
   aboutField: label => `حول ${label}`,
   runColumns: { when: 'الوقت', duration: 'المدة', outcome: 'النتيجة' },
+  runResult: {
+    show: 'النتيجة',
+    noChange: 'لا تغيير: لا شيء للإبلاغ عنه في هذا التشغيل.',
+    noOutput: 'لم يُسجَّل أي ناتج لهذا التشغيل.',
+    ran: 'تم التشغيل'
+  },
+  runFilter: {
+    label: 'عرض',
+    all: 'كل عمليات التشغيل',
+    deliveryFailed: 'لم يُسلَّم',
+    silent: 'لا تغيير',
+    noMatch: 'لا توجد عمليات تشغيل تطابق هذا الفلتر.'
+  },
   loadingMoreRuns: 'جارٍ تحميل المزيد…',
   newestRuns: count => `يُعرض أحدث ${count} مرات تشغيل.`,
   deleteConfirm: 'حذف هذه المهمة الروتينية؟',

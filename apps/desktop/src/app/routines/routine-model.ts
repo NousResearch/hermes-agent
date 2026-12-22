@@ -284,14 +284,16 @@ export function latestRoutineResult(jobs: readonly CronJob[]): null | RoutineRes
 
 // ── Runs ──────────────────────────────────────────────────────────────────────────────────────────
 
-export type RunChip = 'delivery' | 'failed' | 'missed' | 'running' | 'stopped' | 'succeeded'
+export type RunChip = 'delivery' | 'failed' | 'interrupted' | 'missed' | 'running' | 'stopped' | 'succeeded'
 
 const EXECUTION_CHIP: Record<string, RunChip> = {
   cancelled: 'stopped',
   claimed: 'running',
   failed: 'failed',
   missed: 'missed',
-  running: 'running'
+  running: 'running',
+  // The owner died before a verdict: it may have acted, so it is never shown as a success or retried.
+  unknown: 'interrupted'
 }
 
 /**
@@ -345,6 +347,7 @@ function executionChip(execution: { delivery_outcome?: null | string; status: st
 export const RUN_TONE: Record<RunChip, 'bad' | 'good' | 'muted' | 'running' | 'warn'> = {
   delivery: 'warn',
   failed: 'bad',
+  interrupted: 'warn',
   missed: 'warn',
   running: 'running',
   stopped: 'muted',
@@ -363,7 +366,8 @@ const OUTPUT_CHIP: Record<string, RunChip> = {
   FAILED: 'failed',
   MISSED: 'missed',
   OK: 'succeeded',
-  SUCCEEDED: 'succeeded'
+  SUCCEEDED: 'succeeded',
+  UNKNOWN: 'interrupted'
 }
 
 /** The status a title names, if it names one; anything else (a chat's own title) is not a verdict. */

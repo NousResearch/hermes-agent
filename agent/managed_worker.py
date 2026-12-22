@@ -212,6 +212,15 @@ def activity_frame_interval(frame):
     return None
 
 
+def schedule_outcome_callback(frame, channel):
+    """The agent's ``status_callback``: forwards only what a turn-end job card saved or left out, and only
+    to an owner that asked (an older one rejects unknown frames). Every other status stays in the worker."""
+    if json.loads(frame['policy'].get('request_json') or '{}').get('schedule_outcome_v1') is not True:
+        return None
+    from tools.cronjob_turn_proposals import OUTCOME_STATUS_KIND  # health: allow PLC0415 -- after the policy is frozen
+    return lambda kind, text=None: channel.send('schedule_outcome', text=str(text)) if kind == OUTCOME_STATUS_KIND and text else None
+
+
 _INTERRUPTED = object()
 # The owner's control pipe closing under a live worker means the owner died (a closing owner
 # signals the worker itself). The agent is interrupted at once; cooperative tools get this long.
@@ -560,7 +569,7 @@ def execute(frame, channel, controls_in=None):
                 **checkpoint_agent_kwargs(policy.config()), **construct,
                 **routing_agent_kwargs(policy.config(), policy.model, policy.provider, policy.base_url),
                 stream_delta_callback=lambda text: channel.send('delta', text=text) if text else None,
-                clarify_callback=controls.clarify,
+                clarify_callback=controls.clarify, status_callback=schedule_outcome_callback(frame, channel),
                 tool_start_callback=lambda call_id, name, args: channel.send('tool.start', **tool_frame(call_id, name, args)),
                 tool_complete_callback=lambda call_id, name, args, result: channel.send('tool.complete',
                                                                                          **tool_frame(call_id, name, args, result)))

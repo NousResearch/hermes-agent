@@ -116,6 +116,8 @@ def _bootstrap(authority, ref, row, policy, scope, text=None):
     request['activity_frames_v1'] = {'interval': activity_interval(_float_env("HERMES_AGENT_TIMEOUT", 1800))}
     # This owner stores the worker's tool.dispatch receipts; the worker records one before each handler.
     request['tool_dispatch_v1'] = {'before_handler': True}
+    # This owner shows the chat what a turn-end job card saved (``_schedule_outcome_frame``).
+    request['schedule_outcome_v1'] = True
     config = _worker_config(authority, policy)
     hydrated = replace(policy, toolsets=policy.current_toolsets(config), config_json=json.dumps(config),
                        request_json=json.dumps(request), terminal_json=json.dumps(terminal),
@@ -536,6 +538,23 @@ def _prompt_frame(authority, ref, row, worker, frame):
         entry = SimpleNamespace(clarify_id=prompt_id, question=frame['question'], choices=frame['choices'],
                                 multi_select=frame['multi_select'], event=threading.Event())
         authority.register_clarify(ref.session_id, row['generation'], entry)
+    return True
+
+
+def _schedule_outcome_frame(authority, ref, row, frame):
+    """What a worker's turn-end job card saved or left out, published to this chat's own viewers as an
+    in-process turn publishes it: ``status.update`` (Desktop's transcript line) and ``agent.print`` (the
+    classic CLI). A messaging chat's answer already gets a reply. False for any other frame."""
+    if frame.get('type') != 'schedule_outcome' or set(frame) != {'type', 'text'} or not isinstance(frame['text'], str):
+        return False
+    from gateway.config import Platform  # health: allow PLC0415 -- config loads with the gateway, after this module
+    from gateway.session_detached import detached_route_of  # health: allow PLC0415 -- loads with the gateway
+    from tools.cronjob_turn_proposals import OUTCOME_STATUS_KIND  # health: allow PLC0415 -- tools load late
+    source = authority.sessions[ref.session_id].source
+    if getattr(source, 'platform', None) == Platform.LOCAL or detached_route_of(source) is not None:
+        for event, payload in (('agent.print', {'text': frame['text']}),
+                               ('status.update', {'kind': OUTCOME_STATUS_KIND, 'text': frame['text']})):
+            authority.publish_execution(ref.session_id, row['generation'], event, payload)
     return True
 
 
@@ -1062,6 +1081,8 @@ async def _pump(authority, ref, row, worker, process, scope):
             authority.publish_execution(ref.session_id, row['generation'], 'message.delta', {'text': frame['text']})
             continue
         if publish_worker_tool_event(authority, ref.session_id, row['generation'], frame):
+            continue
+        if _schedule_outcome_frame(authority, ref, row, frame):
             continue
         if kind == 'result' and set(frame) == {'type', 'result'} and accepted is None:
             try:

@@ -59,10 +59,13 @@ def _provider_model_key(agent: Any) -> tuple[str, str]:
 
 
 def _reset_computer_use_dedup(agent: Any, tool_name: str = "computer_use") -> None:
-    if tool_name == "computer_use" and (session_id := getattr(agent, "session_id", None)):
-        with contextlib.suppress(Exception):
-            from tools.computer_use.tool import reset_screenshot_dedup
-            reset_screenshot_dedup(session_id)
+    """The model did not get a screenshot: the next identical capture must deliver it again."""
+    if tool_name != "computer_use":
+        return
+    with contextlib.suppress(Exception):
+        from tools.computer_use.tool import reset_screenshot_dedup
+        if agent.session_id:
+            reset_screenshot_dedup(agent.session_id)
 
 
 class VisionMessagePrepMixin:

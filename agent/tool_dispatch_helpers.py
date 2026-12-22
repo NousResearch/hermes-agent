@@ -531,10 +531,14 @@ def _extract_error_preview(result: Any, max_len: int = 180) -> str:
 
 def _trajectory_normalize_msg(msg: dict[str, Any]) -> dict[str, Any]:
     """Shallow copy for trajectory saving: multimodal results become their text summary,
-    image parts become ``[screenshot]``."""
+    image parts become ``[screenshot]``, and text Hermes appended to a reply (the verifier
+    footer) is dropped: a trajectory holds only what the model wrote."""
     if not isinstance(msg, dict):
         return msg
-    content = msg.get("content")
+    content, sent = msg.get("content"), msg.get("api_content")
+    if (msg.get("role") == "assistant" and isinstance(content, str) and isinstance(sent, str)
+            and sent.strip() and content.startswith(sent.rstrip())):
+        return {**msg, "content": sent}
     if _is_multimodal_tool_result(content):
         return {**msg, "content": _multimodal_text_summary(content)}
     if isinstance(content, list):

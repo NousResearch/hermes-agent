@@ -11,8 +11,9 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from persistence.conversation.messages import ConversationRequest
 from run_agent import AIAgent
-from tests.fixtures.storage_read import transcript_rows
+from tests.fixtures.storage_read import conversation, transcript_rows
 from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
 
 
@@ -25,8 +26,12 @@ def _rewriting_hook(calls):
     return invoke_hook
 
 
-def _fake_completion(text):
+def _fake_completion(text, *, during=None, requests=None):
     def create(**kwargs):
+        if requests is not None:
+            requests.append(kwargs["messages"])
+        if during is not None:
+            during()
         msg = SimpleNamespace(content=text, tool_calls=None, reasoning=None)
         return SimpleNamespace(
             choices=[SimpleNamespace(message=msg, finish_reason="stop")],
@@ -35,11 +40,7 @@ def _fake_completion(text):
     return create
 
 
-@pytest.fixture
-def db_agent(tmp_path, monkeypatch):
-    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
-    (tmp_path / ".hermes").mkdir()
-    db = storage_handle(tmp_path / ".hermes")
+def _agent(db):
     with (
         patch("tools.schemas.get_tool_definitions", return_value=[]),
         patch("tools.schemas.check_toolset_requirements", return_value={}),
@@ -51,7 +52,15 @@ def db_agent(tmp_path, monkeypatch):
             session_id="sess-44239", persistence=db,
         )
     agent.client = MagicMock()
-    return agent, db
+    return agent
+
+
+@pytest.fixture
+def db_agent(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
+    (tmp_path / ".hermes").mkdir()
+    db = storage_handle(tmp_path / ".hermes")
+    return _agent(db), db
 
 
 def test_transformed_reply_is_the_stored_and_replayed_text(db_agent, monkeypatch):
@@ -100,3 +109,80 @@ def test_recovery_path_tail_row_carries_transformed_text(db_agent, monkeypatch):
     assert messages[-1]["role"] == "assistant"
     assert messages[-1]["content"] == "REWRITTEN:RECOVERED TEXT"
     assert calls.count("transform_llm_output") == 1
+
+
+def _failed_patch(agent):
+    return lambda: agent._record_file_mutation_result(
+        "patch", {"mode": "replace", "path": "/tmp/notes.md", "old_string": "x", "new_string": "y"},
+        json.dumps({"success": False, "error": "Could not find old_string"}), is_error=True,
+    )
+
+
+@pytest.mark.parametrize("rewritten", [False, True])
+def test_verifier_footer_is_stored_for_the_user_and_withheld_from_the_model(db_agent, monkeypatch, rewritten):
+    """#158952: the reply is flushed before ``finalize_turn``, so a footer added there is either never
+    stored or replayed to the model as its own words."""
+    from gateway.run_turn_runner import _persisted_turn
+
+    agent, db = db_agent
+    if rewritten:
+        monkeypatch.setattr("hermes_cli.lifecycle.invoke_hook", _rewriting_hook([]))
+    reply = "REWRITTEN:Both are done." if rewritten else "Both are done."
+    agent.client.chat.completions.create = _fake_completion("Both are done.", during=_failed_patch(agent))
+
+    result = agent.run_conversation("yes to both")
+
+    delivered = result["final_response"]
+    assert delivered.startswith(f"{reply}\n\n") and delivered.count("/tmp/notes.md") == 1
+    assert [r["content"] for r in transcript_rows(db, "sess-44239") if r["role"] == "assistant"] == [delivered]
+    receipt = _persisted_turn(agent, [], result, 0)
+    assert receipt["complete"] is True and receipt["final_assistant_row_id"] == receipt["row_ids"][-1]
+
+    reopened, requests = _agent(db), []
+    reopened.client.chat.completions.create = _fake_completion("ok", requests=requests)
+    reopened.run_conversation("next", conversation_history=conversation(db, "sess-44239", ConversationRequest()))
+    for live in (False, True):
+        if live:
+            agent.client.chat.completions.create = _fake_completion("ok", requests=requests)
+            agent.run_conversation("next", conversation_history=result["messages"])
+        assert next(m["content"] for m in requests[-1] if m["role"] == "assistant") == reply
+
+
+def test_verifier_footer_stays_out_of_saved_trajectories(db_agent):
+    agent, _db = db_agent
+    saved = []
+    agent._save_trajectory = lambda messages, query, completed: saved.extend(
+        agent._convert_to_trajectory_format(messages, query, completed))
+    agent.client.chat.completions.create = _fake_completion("Both are done.", during=_failed_patch(agent))
+
+    result = agent.run_conversation("yes to both")
+
+    assert "/tmp/notes.md" in result["final_response"]
+    assert [turn["value"] for turn in saved if turn["from"] == "gpt"] == ["<think>\n</think>\nBoth are done."]
+
+
+def test_recovery_reply_stores_the_footer_and_the_model_text(db_agent):
+    """No reply row exists yet on a recovery exit: the row the finalizer adds carries both texts."""
+    from agent.turn_finalizer import finalize_turn
+
+    agent, db = db_agent
+    agent._current_turn_id = "turn-r"
+    agent._persist_user_message_idx = 0
+    agent._turn_failed_file_mutations = {}
+    messages = [
+        {"role": "user", "content": "do a thing"},
+        {"role": "assistant", "content": "", "tool_calls": [{"id": "c1", "function": {"name": "patch", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "c1", "content": json.dumps({"success": False})},
+    ]
+    _failed_patch(agent)()
+
+    result = finalize_turn(
+        agent, final_response="Prior answer.", api_call_count=1, interrupted=False, failed=False,
+        messages=messages, conversation_history=None, effective_task_id="task-1", turn_id="turn-r",
+        user_message="do a thing", original_user_message="do a thing", _should_review_memory=False,
+        _turn_exit_reason="fallback_prior_turn_content",
+    )
+
+    row = conversation(db, "sess-44239", ConversationRequest())[-1]
+    assert row["content"] == result["final_response"] and result["final_response"].count("/tmp/notes.md") == 1
+    assert row["api_content"] == "Prior answer."

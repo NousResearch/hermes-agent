@@ -315,25 +315,20 @@ def _store_rewrite_on_tail(agent, messages, raw, final) -> None:
     tail["content"] = final
 
 
-def _store_footer_on_tail(agent, messages, before_footer, after_footer) -> None:
-    """Fold the file-mutation verifier footer into the tail assistant row before the durable
-    snapshot, so the stored reply is the reply the user read (#158952).
-
-    ``_store_rewrite_on_tail`` deliberately leaves a row that was already flushed mid-turn
-    (``_db_persisted``) alone, and no later seam rewrites that row's text — the footer would be
-    delivered and silently dropped on reload. Rewriting the content therefore also invalidates
-    the marker and the bounded flush-scan cursor, the same pair the blank-row fill in
-    ``_close_transcript_tail`` resets.
-    """
-    if not after_footer or after_footer == before_footer:
-        return
+def _append_footer_to_tail(agent, messages, final_response, logger):
+    """Recovery exits only: a normal reply took its footer in ``finish_text_response``. The tail is
+    closed by now, so its row carries this reply. ``_store_rewrite_on_tail`` leaves a row that was
+    already flushed mid-turn (``_db_persisted``) alone, and no later seam rewrites that row's text, so
+    the footer also invalidates the marker and the bounded flush-scan cursor, the same pair the
+    blank-row fill in ``_close_transcript_tail`` resets (#158952)."""
     tail = messages[-1] if messages else None
-    if not (isinstance(tail, dict) and tail.get("role") == "assistant"
-            and tail.get("content") == before_footer):
-        return
-    tail["content"] = after_footer
-    tail.pop(_DB_PERSISTED_MARKER, None)
-    agent._db_flush_scan_prefix = None
+    if not (isinstance(tail, dict) and tail.get("role") == "assistant" and tail.get("content") == final_response):
+        return final_response  # no row holds this reply: the caller's post-persist append still shows it
+    footed = append_file_mutation_footer(agent, final_response, logger, row=tail)
+    if footed != final_response:
+        tail.pop(_DB_PERSISTED_MARKER, None)
+        agent._db_flush_scan_prefix = None
+    return footed
 
 
 def _micro_compact_after_turn(agent, messages, final_response, logger, task_id) -> None:
@@ -438,9 +433,14 @@ def _log_turn_exit(agent, messages, final_response, api_call_count, _turn_exit_r
         logger.info(_diag_msg, *_diag_args)
 
 
-def _append_file_mutation_footer(agent, final_response, logger):
+def append_file_mutation_footer(agent, final_response, logger, row: dict[str, Any] | None = None):
     """Append the verifier advisory when ``write_file`` / ``patch`` calls failed and were
-    never superseded by a successful write to the same path (surfaces over-claiming)."""
+    never superseded by a successful write to the same path (surfaces over-claiming).
+
+    ``row`` is the reply's not-yet-flushed assistant row: it stores the text the user reads, and
+    ``api_content`` keeps the model's own text on the wire. Both must be there at the first flush,
+    since a later rewrite of a stored row never writes ``api_content``. The turn's record is cleared
+    once shown, so the finalizer cannot append a second copy."""
     try:
         # File-mutation verifier footer. This catches the specific case — reported by Ben Eng
         # (#15524-adjacent) — where a model issues a batch of parallel patches, half of them fail with
@@ -454,9 +454,13 @@ def _append_file_mutation_footer(agent, final_response, logger):
             _failed = agent._file_mutations_still_failed(_failed)
             footer = agent._format_file_mutation_failure_footer(_failed)
             if footer:
+                if row and isinstance(stored := row.get("content"), str) and stored.strip():
+                    row.setdefault("api_content", stored)
+                    row["content"] = stored.rstrip() + "\n\n" + footer
                 final_response = final_response.rstrip() + "\n\n" + footer
-    except Exception as _ver_err:
-        logger.debug("file-mutation verifier footer failed: %s", _ver_err)
+                agent._turn_failed_file_mutations = {}
+    except Exception:
+        logger.debug("file-mutation verifier footer failed", exc_info=True)
     return final_response
 
 
@@ -797,9 +801,6 @@ def finalize_turn(
     finish_turn(agent, _turn_exit_reason, final_response, interrupted=interrupted, failed=failed)
 
     _cleanup_errors: list[str] = []
-    # Set by ``_persist_step`` once the verifier footer has been folded into the row it stores;
-    # the post-persist fallback below only fires when that step raised before reaching it.
-    _footer_stored = False
     # The model has answered (or the loop gave up): a title upgrade held back because it shares a
     # self-hosted endpoint with the main request (#117296) may go out now.
     from agent.turn_context import start_deferred_title_upgrade
@@ -822,7 +823,7 @@ def finalize_turn(
     saved = False  # stays False when the step raises: those rows are not proven written either
 
     def _persist_step():
-        nonlocal final_response, saved, _footer_stored
+        nonlocal final_response, saved
         _drop_transcript_scaffolding(agent, messages)
         final_response, _recovered_from_stream = _recover_final_from_stream(
             agent, final_response, interrupted, failed
@@ -835,17 +836,10 @@ def finalize_turn(
             _raw = final_response
             final_response, _, _ = apply_llm_output_transform(agent, final_response, turn_id=turn_id, logger=logger)
             _store_rewrite_on_tail(agent, messages, _raw, final_response)
-            # The verifier footer is text the user reads, so it must reach the row this turn
-            # persists. Appended after ``_persist_session`` it was delivered to the UI and to cron
-            # output files but never stored, so a transcript reload dropped the very warning that
-            # turn produced (#158952). Its own rewrite is recorded here for the same reason the
-            # output transform's is: the durable row has to match the delivered reply. It stays
-            # after the transform so the advisory text is byte-identical to before.
-            _before_footer = final_response
-            final_response = _append_file_mutation_footer(agent, final_response, logger)
-            _store_footer_on_tail(agent, messages, _before_footer, final_response)
-            _footer_stored = True
         _close_transcript_tail(agent, messages, final_response, interrupted, _recovered_from_stream)
+        # A storage failure's text may still be re-rendered below, so its footer waits for the end.
+        if final_response and not interrupted and _turn_exit_reason != "session_persistence_failed":
+            final_response = _append_footer_to_tail(agent, messages, final_response, logger)
         if not interrupted and not failed and not vetoed:
             _micro_compact_after_turn(agent, messages, final_response, logger, effective_task_id)
         # A closing save that fails for another reason (a full disk after a lock) must show that cause's steps.
@@ -869,10 +863,9 @@ def finalize_turn(
     _log_turn_exit(agent, messages, final_response, api_call_count, _turn_exit_reason, interrupted, logger)
 
     # Response transforms apply only to real, uninterrupted responses.
-    if final_response and not interrupted and not _footer_stored:
-        # A ``_persist_step`` that raised before the footer seam still owes the user the
-        # advisory; it just has no durable row to travel with, since that write failed.
-        final_response = _append_file_mutation_footer(agent, final_response, logger)
+    if final_response and not interrupted:
+        # Still owed when ``_persist_step`` raised first or no stored row holds this reply.
+        final_response = append_file_mutation_footer(agent, final_response, logger)
     if not interrupted:
         final_response = _explain_abnormal_exit(
             agent, final_response, _turn_exit_reason, preserved_verification_fallback, logger,

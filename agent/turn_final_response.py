@@ -176,6 +176,26 @@ def _absorb_continuation_fragments(final_response: Any, parts: Any, messages: An
     return _join_truncated_parts([*parts, (final_response, False)]), True
 
 
+def _settle_reply_text(agent: Any, final_msg: dict[str, Any], final_response: Any, *, promoted: bool, joined: bool) -> Any:
+    """Make every change to the reply's text BEFORE its row is appended and flushed: SQLite treats a
+    non-blank assistant row as settled, so a plugin rewrite (#44239) or verifier footer (#158952) added
+    after that write would reach the user but never the stored transcript. finalize_turn reads the
+    recorded outcome; like there, an interrupted turn keeps the raw text."""
+    from agent.turn_finalizer import append_file_mutation_footer, apply_llm_output_transform
+
+    interrupted = getattr(agent, "_interrupt_requested", False)
+    if not interrupted:
+        final_response, transformed, _ = apply_llm_output_transform(
+            agent, final_response, turn_id=getattr(agent, "_current_turn_id", "") or "", logger=logger,
+        )
+        if transformed:
+            final_msg["api_content" if promoted else "content"] = final_response
+    publish_held_final_row(agent, final_msg, final_response, joined)
+    if interrupted:
+        return final_response
+    return append_file_mutation_footer(agent, final_response, logger, row=final_msg)
+
+
 def finish_text_response(
     agent: Any, *, assistant_message: Any, response: Any, finish_reason: Any, messages: Any,
     api_messages: Any, conversation_history: Any, api_call_count: Any, user_message: Any,
@@ -424,22 +444,7 @@ def finish_text_response(
         final_response = None
         return _verdict("continue")
 
-    # Plugins rewrite the reply BEFORE it is appended and flushed: SQLite treats a non-blank
-    # assistant row as settled, so a transform after this write would reach the user but never
-    # the stored/replayed transcript (#44239). finalize_turn reads the recorded outcome; like
-    # there, an interrupted turn keeps the raw text.
-    from agent.turn_finalizer import apply_llm_output_transform
-    _transformed = False
-    if not getattr(agent, "_interrupt_requested", False):
-        final_response, _transformed, _ = apply_llm_output_transform(
-            agent, final_response, turn_id=getattr(agent, "_current_turn_id", "") or "", logger=logger,
-        )
-    if _transformed:
-        if _promoted:
-            final_msg["api_content"] = final_response
-        else:
-            final_msg["content"] = final_response
-    publish_held_final_row(agent, final_msg, final_response, _joined)
+    final_response = _settle_reply_text(agent, final_msg, final_response, promoted=bool(_promoted), joined=_joined)
 
     append_message(messages, final_msg)
     # Make the answer durable before leaving the loop (_DB_PERSISTED_MARKER keeps

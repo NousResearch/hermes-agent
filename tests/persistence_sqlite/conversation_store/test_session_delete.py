@@ -180,3 +180,24 @@ class TestDeleteEmptySessions:
         assert deleted == 1
         assert not dump.exists()
         assert not transcript.exists()
+
+
+@pytest.mark.parametrize("payload_json", ["{}", "{bad"])
+def test_delete_with_terminal_admission(db, media_root, payload_json):
+    create_session(db, session_id="s1", source="cli")
+
+    db._execute_write(lambda conn: conn.execute(
+        "INSERT INTO session_admissions "
+        "(admission_id, request_id, principal_id, target_session_id, "
+        "lineage_json, payload_json, payload_digest, intent, status, outcome) "
+        "VALUES ('adm-1', 'req-1', 'principal', 's1', '[]', ?, "
+        "'digest', 'queue', 'terminal', 'completed')",
+        (payload_json,),
+    ))
+
+    assert "s1" in delete_session(db, "s1", media_root=media_root)
+    assert get_session(db, "s1") is None
+    assert db._read_one(
+        "SELECT COUNT(*) FROM session_admissions WHERE target_session_id=?",
+        ("s1",),
+    )[0] == 0

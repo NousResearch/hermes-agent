@@ -59,7 +59,12 @@ def retire_terminal_receipts(conn, session_ids, *, media_root):
         for raw in admissions:
             row = dict(raw)
             from persistence.sqlite.conversation._store.media import retire_media
-            retire_media(conn, json.loads(row['payload_json']), row['request_id'], media_root=media_root)
+            try:
+                payload = json.loads(row['payload_json'])
+            except json.JSONDecodeError:
+                # A corrupt payload names no media, but must not block deletion.
+                payload = {}
+            retire_media(conn, payload, row['request_id'], media_root=media_root)
             # Keep the digest for exact retries, not another copy of user input/history.
             row['payload_json'] = '{}'
             row['lineage_json'] = '[]'

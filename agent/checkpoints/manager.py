@@ -58,6 +58,7 @@ import shutil
 import subprocess
 import tempfile
 import time
+from functools import lru_cache
 from pathlib import Path, PurePosixPath
 from hermes_constants import get_hermes_home
 from hermes_cli._subprocess_compat import selected_git_env, windows_hide_flags
@@ -906,47 +907,45 @@ def _pre_v2_shadow_repos(base: Path) -> list[dict]:
     return out
 
 
+@lru_cache(maxsize=1)
+def _exclude_matchers(patterns: tuple[str, ...]) -> tuple[re.Pattern[str], re.Pattern[str]]:
+    """Compile the case-sensitive basename globs once per exclude list, never cache a tree count."""
+    def compile_group(directory_only: bool) -> re.Pattern[str]:
+        parts = (fnmatch.translate(p.removesuffix("/")) for p in patterns if p.endswith("/") == directory_only)
+        return re.compile("|".join(parts) or r"(?!)")  # an empty group matches nothing
+
+    return compile_group(False), compile_group(True)
+
+
 def _dir_file_count(path: str) -> int:
-    """Count checkpoint candidates, pruning the default excludes."""
-    count = 0
+    """Count snapshot candidates, stopping even mid-directory at the first excess file."""
     try:
-        root = _normalize_path(path)
-        if not root.is_dir():
-            return 0
-
-        directory_patterns = tuple(
-            pattern[:-1] for pattern in DEFAULT_EXCLUDES if pattern.endswith("/")
-        )
-        file_patterns = tuple(
-            pattern for pattern in DEFAULT_EXCLUDES if not pattern.endswith("/")
-        )
-
-        for current_dir, directory_names, file_names in os.walk(
-            root, followlinks=False
-        ):
-            retained_directories = []
-            for name in directory_names:
-                candidate = Path(current_dir) / name
-                if candidate.is_symlink():
-                    if not any(fnmatch.fnmatchcase(name, p) for p in file_patterns):
-                        count += 1
-                elif not any(
-                    # git applies slash-less patterns (``*.log``) to directories too
-                    fnmatch.fnmatchcase(name, p) for p in directory_patterns + file_patterns
-                ):
-                    retained_directories.append(name)
-                if count > _MAX_FILES:
-                    return count
-            directory_names[:] = retained_directories
-
-            for name in file_names:
-                if any(fnmatch.fnmatchcase(name, p) for p in file_patterns):
-                    continue
-                count += 1
-                if count > _MAX_FILES:
-                    return count
+        pending = [str(_normalize_path(path))]
     except OSError:
-        pass
+        return 0
+    exclude, exclude_dir = _exclude_matchers(tuple(DEFAULT_EXCLUDES))
+    count = 0
+    while pending:
+        try:
+            with os.scandir(pending.pop()) as entries:
+                for entry in entries:
+                    # Slash-less git patterns also apply to directories. A directory
+                    # symlink is staged as a file, even if its name matches 'build/'.
+                    if exclude.match(entry.name):
+                        continue
+                    try:
+                        is_dir = entry.is_dir(follow_symlinks=False)
+                    except OSError:
+                        is_dir = False  # os.walk treats an unclassifiable entry as a file
+                    if is_dir:
+                        if not exclude_dir.match(entry.name):
+                            pending.append(entry.path)
+                    else:
+                        count += 1
+                        if count > _MAX_FILES:
+                            return count
+        except OSError:
+            continue  # an unreadable directory does not hide its siblings
     return count
 
 

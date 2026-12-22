@@ -65,6 +65,8 @@ The repo ships these bundled plugins under `plugins/`. All are opt-in — enable
 | `hermes-achievements` | dashboard tab | Steam-style collectible badges generated from your real Hermes session history |
 | `kanban/dashboard` | dashboard tab | Kanban board UI for the multi-agent dispatcher — tasks, comments, fan-out, board switching. See [Kanban Multi-Agent](./kanban.md). |
 
+The image and video backends for FAL, xAI, OpenRouter and DeepInfra are separate plugins. `hermes plugins list` and the logs show them as `<provider>-image` and `<provider>-video` (`fal-image`, `fal-video`), and the bundled cron provider as `chronos-cron`. Nothing changes in `config.yaml`: you still select them with `image_gen.provider: fal`, `video_gen.provider: fal` and `cron.provider: chronos`, and the shared name they had before still works in `plugins.disabled`, where `fal` turns off both FAL backends. To turn off only one, use its key, such as `hermes plugins disable video_gen/fal`.
+
 Memory providers (`plugins/memory/*`) and context engines (`plugins/context_engine/*`) are listed separately on [Memory Providers](./memory-providers.md) — they're managed through `hermes memory` and `hermes plugins` respectively. The full per-plugin detail for the two long-running hooks-based plugins follows.
 
 ### disk-cleanup

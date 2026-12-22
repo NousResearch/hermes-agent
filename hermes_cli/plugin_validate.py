@@ -28,7 +28,7 @@ from hermes_cli.plugin_validate_core_override import check_core_override
 from hermes_cli.plugin_validate_desktop import check_desktop_surface
 from hermes_cli.plugin_validate_private_imports import check_private_imports
 from hermes_cli.plugin_validate_locales import check_language_packs
-from hermes_cli.plugins_manifest import _CONFIG_SCHEMA_TYPES
+from hermes_cli.plugins_manifest import _CONFIG_SCHEMA_TYPES, companion_providers
 from hermes_cli._startup_fast import project_root_str
 
 if TYPE_CHECKING:
@@ -206,14 +206,8 @@ def _check_oauth(report: ValidationReport, manifest: dict, plugin_dir: Path) -> 
 
 # ─── Capability probe (subprocess-isolated) ──────────────────────────────────
 
-# Self-contained harness run in a scratch child process. Imports the plugin
-# module using the same file-location mechanics PluginManager uses, calls
-# register() against a recording stub ctx, and prints a sentinel-prefixed
-# JSON line of what was actually registered. Deliberately imports NOTHING
-# from hermes so a hostile plugin only sees a bare interpreter — the exceptions are the
-# stdlib-only compat finder (old module names keep resolving), `providers` for
-# `kind: model-provider`, whose contract IS calling providers.register_provider at import,
-# and the real PluginRegistration, so registrars hand back the handle plugins check.
+# The probe executes package code in a disposable profile. It records registrations
+# without SDK setup. Process isolation alone does not sandbox an untrusted import.
 _PROBE_SCRIPT = r"""
 import importlib.util
 import json
@@ -256,12 +250,20 @@ class RecordingContext:
     plugin_config = {}
     profile_name = "default"
     plugin_id = "hermes_validate_probe_plugin"
+    manifest = type("Manifest", (), {"path": plugin_dir})()
+
+    @property
+    def policy(self):
+        # The real class over this stub: SDK services read settings, state and paths through it.
+        from hermes_cli.plugin_sdk.policy import HostPolicy
+        from hermes_constants import get_hermes_home
+        return HostPolicy(get_hermes_home, self)
 
     def register_tool(self, name, *args, **kwargs):
         recorded["tools"].append(str(name))
         return _registration("register_tool", name)
 
-    def register_hook(self, hook_name, callback, *, hold_stream=False):
+    def register_hook(self, hook_name, callback, *, hold_stream=False, sdk_phase=None):
         recorded["hooks"].append(str(hook_name))
         return _registration("register_hook", hook_name)
 
@@ -272,6 +274,9 @@ class RecordingContext:
     def register_command(self, name, *args, **kwargs):
         recorded["commands"].append(str(name))
         return _registration("register_command", name)
+
+    def register_cli_action(self, name, *args, **kwargs):
+        return self.register_cli_command(name)
 
     def register_cli_command(self, name, *args, **kwargs):
         recorded["commands"].append(str(name))
@@ -326,6 +331,7 @@ class _ProbeState:
         from pathlib import Path
         self.data_dir = Path(os.environ["HERMES_HOME"]) / "plugin-data" / "probe"
         self.data_dir.mkdir(parents=True, exist_ok=True)
+        self.sdk_data_dir = self.data_dir
         self.path = self.data_dir / "state.json"
         self.quota_bytes = 1024 * 1024
         self._data = {}
@@ -335,6 +341,9 @@ class _ProbeState:
 
     def set(self, key, value):
         self._data[key] = value
+
+    def delete(self, key):
+        self._data.pop(key, None)
 
 
 class _InertService:
@@ -353,11 +362,7 @@ def emit(payload):
 
 
 if provider_kind:
-    # `kind: model-provider` plugins register at import via
-    # providers.register_provider(ProviderProfile) — the PluginManager never
-    # calls a register(ctx) on them (plugins_discovery skips the kind), so the
-    # probe records that call instead of demanding an entry point that would
-    # be dead code.
+    # Model packages use their own registrar, not the general plugin manager.
     try:
         import providers as _providers
     except Exception as exc:
@@ -381,6 +386,11 @@ try:
     module.__path__ = [plugin_dir]
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
+    from hermes_cli.plugin_sdk import declared_capabilities
+    recorded["sdk"] = declared_capabilities(module)
+    if provider_kind:
+        from hermes_cli.plugin_sdk import publish_profiles
+        publish_profiles(module, _recording_register_provider, read_secret=lambda _name: None)
 except Exception as exc:
     emit({"error": "import failed: %s" % exc})
     sys.exit(0)
@@ -392,7 +402,8 @@ if provider_kind:
         emit(recorded)
     sys.exit(0)
 
-register = getattr(module, "register", None)
+from hermes_cli.plugin_sdk import inspection
+register = inspection(module)
 if register is None:
     emit({"error": "no register() function"})
     sys.exit(0)
@@ -465,7 +476,7 @@ def _run_capability_probe(
             result = subprocess.run(
                 [
                     # -P: ``-c`` would put the user's cwd ahead of Hermes and the plugin's imports.
-                    python, "-P", *options,
+                    python, "-B", "-P", *options,
                     "-c",
                     _PROBE_SCRIPT,
                     str(plugin_dir),
@@ -509,7 +520,7 @@ def _declared_list(manifest: dict, key: str) -> list[str]:
 
 def _check_capabilities(
     report: ValidationReport, manifest: dict, plugin_dir: Path,
-    probe: Optional[tuple[Path, dict[str, str]]] = None,
+    probe: Optional[tuple[list[str], dict[str, str]]] = None,
 ) -> Optional[dict]:
     """Probe actual registrations and diff against declared capabilities.
 
@@ -631,6 +642,7 @@ def _check_builtin_collisions(
 def validate_plugin_dir(
     plugin_dir: Path, probe: Optional[tuple[list[str], dict[str, str]]] = None,
     catalog_entry: Optional[PluginCatalogEntry] = None,
+    *, require_sdk: bool = False,
 ) -> ValidationReport:
     """Run every admission check against *plugin_dir* and return the report. *probe* is
     ``(python argv prefix, env)`` for the capability probe (see ``_run_capability_probe``).
@@ -677,6 +689,11 @@ def validate_plugin_dir(
     report.add("manifest", True, "plugin.yaml parses")
 
     _check_manifest_fields(report, manifest)
+    companions: list[str] = []
+    try:
+        companions = companion_providers(manifest.get("provides_model_providers"), plugin_dir)
+    except ValueError as exc:
+        report.add("model providers", False, str(exc))
     _check_requires_hermes(report, manifest)
     _check_config_spec(report, manifest)
     _check_requires_env(report, manifest)
@@ -684,6 +701,17 @@ def validate_plugin_dir(
     _check_loadable(report, plugin_dir, manifest)
     _check_python_dependencies(report, plugin_dir)
     recorded = _check_capabilities(report, manifest, plugin_dir, probe)
+    if require_sdk and (plugin_dir / "__init__.py").is_file():
+        _check_sdk(report, plugin_dir, manifest, recorded)
+    for name in companions if require_sdk else ():
+        comp_dir = plugin_dir / name
+        comp_file = comp_dir / ("plugin.yaml" if (comp_dir / "plugin.yaml").is_file() else "plugin.yml")
+        comp_manifest = yaml.safe_load(comp_file.read_text(encoding="utf-8-sig"))
+        comp_recorded, comp_err = _run_capability_probe(comp_dir, comp_manifest, probe)
+        if comp_recorded is None:
+            report.add(f"model provider {name}", False, comp_err)
+        else:
+            _check_sdk(report, comp_dir, comp_manifest, comp_recorded)
     _check_builtin_collisions(report, manifest, recorded)
     _check_trusted_inbound(report, recorded)
     _check_security_scan(report, plugin_dir, catalog_entry)
@@ -694,6 +722,26 @@ def validate_plugin_dir(
     from hermes_cli.plugin_isolation_audit import audit_plugin_dir
     report.isolation = audit_plugin_dir(plugin_dir, manifest).to_dict()
     return report
+
+
+def _check_sdk(report: ValidationReport, plugin_dir: Path, manifest: dict, recorded: Optional[dict]) -> None:
+    from hermes_cli.plugin_sdk.manifest import capability_lists, drift
+    from hermes_cli.plugin_sdk.admission import sdk_issues
+
+    issues = sdk_issues(plugin_dir)
+    if recorded is not None:
+        try:
+            expected = capability_lists(recorded)
+        except ValueError as exc:
+            issues.append(str(exc))
+        else:
+            if stale := drift(manifest, expected):
+                issues.append(f"Stale {', '.join(stale)}. Run `hermes plugins manifest {plugin_dir}`.")
+    if issues:
+        for issue in issues:
+            report.add("Python SDK", False, issue)
+    elif recorded is not None:
+        report.add("Python SDK", True, "Public declarations match the manifest")
 
 
 def _check_trusted_inbound(report: ValidationReport, recorded: Optional[dict]) -> None:

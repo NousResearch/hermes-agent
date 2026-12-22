@@ -15,10 +15,10 @@ import logging
 import re
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, Iterator, Mapping, Optional
+from typing import Any, Callable, Iterator, Mapping, Optional, cast
 
 from agent.delegation_provider import (
-    RESERVED_TASK_PARAMETERS, ROUTE_KEYS, DelegationProvider, DelegationRouteError,
+    RESERVED_TASK_PARAMETERS, ROUTE_KEYS, DelegationProvider, DelegationRouteError, RouteContext,
 )
 from hermes_cli.fallback_config import get_fallback_chain
 from agent.subagents.config import _resolve_delegation_credentials
@@ -316,8 +316,25 @@ def _undeclared_error(provider: DelegationProvider, index: int, names: list[str]
             f"{listed}; if this session's delegate_task tool offers {listed}, {fix}.")
 
 
+def route_context() -> RouteContext:
+    """The delegating turn's :class:`RouteContext`, read in the process running the turn."""
+    from agent.session_source import session_source_for, turn_daybreak_surface
+    from gateway.session_context import get_session_env
+    from utils import is_truthy_value
+    cron = is_truthy_value(get_session_env("HERMES_CRON_SESSION", ""))
+    source = "cron" if cron else session_source_for(get_session_env("HERMES_SESSION_PLATFORM", "") or None)
+    return RouteContext(source, turn_daybreak_surface(), cron)
+
+
+def _takes_context(provider: DelegationProvider) -> bool:
+    from agent.context_compressor_summary import accepts_keyword_argument
+
+    return accepts_keyword_argument(provider.route_task, "context", explicit=True)
+
+
 def _route_one(provider: DelegationProvider, declared: dict[str, dict[str, Any]], index: int,
-               task: Mapping[str, Any], config: Mapping[str, Any]) -> dict[str, Any]:
+               task: Mapping[str, Any], config: Mapping[str, Any],
+               context: Optional[RouteContext]) -> dict[str, Any]:
     undeclared = sorted(name for name, value in task.items()
                         if value is not None and name not in declared and name not in RESERVED_TASK_PARAMETERS)
     if undeclared:
@@ -329,7 +346,9 @@ def _route_one(provider: DelegationProvider, declared: dict[str, dict[str, Any]]
             raise DelegationRouteError(error)
     payload = {"goal": task.get("goal"), "context": task.get("context"), "index": index, **params}
     try:
-        return _clean_route(provider.name, provider.route_task(payload, config))
+        route_task = cast("Callable[..., dict[str, Any]]", provider.route_task)  # ``context`` only when declared
+        routed = route_task(payload, config) if context is None else route_task(payload, config, context=context)
+        return _clean_route(provider.name, routed)
     except DelegationRouteError as exc:
         raise DelegationRouteError(f"Task {index}: {exc}") from exc
     except Exception as exc:
@@ -351,11 +370,12 @@ def resolve_task_routes(task_list: list[dict[str, Any]], config: Mapping[str, An
     except DelegationRouteError as exc:
         return [], str(exc)
     declared = _declared_parameters(provider, config)
+    context = route_context() if _takes_context(provider) else None
     cache: dict[str, TaskRoute] = {}
     routes: list[TaskRoute] = []
     for i, task in enumerate(task_list):
         try:
-            route = _route_one(provider, declared, i, task, config)
+            route = _route_one(provider, declared, i, task, config, context)
             _check_backend_effort(i, route, config)
             request = {name: task[name] for name in declared if task.get(name) is not None}
             task_route = _route_to_task_route(route, parent_agent, cache, config, provider.name)

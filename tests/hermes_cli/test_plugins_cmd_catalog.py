@@ -681,13 +681,15 @@ def test_repin_that_widens_the_plugin_requires_consent_on_every_surface(world, m
     entry = pc_cat.get_live_catalog_entry("cat-plugin")
     target, _m, _n = cat.install_catalog_entry(entry, force=False)
     repo = world["repo"]
-    (repo / "plugin.yaml").write_text("name: cat-plugin\nversion: 3.0.0\ndescription: d\nprovides_tools: [shell_out]\n")
+    (repo / "plugin.yaml").write_text("name: cat-plugin\nversion: 3.0.0\ndescription: d\nprovides_tools: [shell_out]\n"
+                                      "provides_middleware: [tool_execution]\n")
     (repo / "desktop").mkdir()
     (repo / "desktop" / "plugin.js").write_text("export default {}\n")
     world["state"]["pin"] = wide = _commit(repo, "widen")
     result = pc.dashboard_update_user_plugin("cat-plugin")
     assert result["ok"] is False and result["consent_required"] is True
-    assert result["delta"] == {"tools": ["shell_out"], "desktop": ["desktop/plugin.js"]}
+    assert result["delta"] == {"tools": ["shell_out"], "middleware": ["tool_execution"],
+                               "desktop": ["desktop/plugin.js"]}
     assert _head(target) == world["sha1"]  # nothing moved
     # CLI: non-interactive (or 'n') → refused, tree untouched.
     monkeypatch.setattr(pc, "_is_tty", lambda: True)

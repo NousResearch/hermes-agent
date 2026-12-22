@@ -318,7 +318,7 @@ Bedrock 底层使用 **Converse API**——请求被转换为 Bedrock 的模型�
 ### Qwen Portal（OAuth）
 
 :::warning[已停用]
-Qwen 已于 2026-04-15 停止 Qwen OAuth 免费层，当前 Qwen CLI 不再提供该登录，也不再写入 `~/.qwen/oauth_creds.json`，新的登录无法完成。如需继续使用 Qwen 模型，请在 `hermes model` 中选择 API key 提供商：**Alibaba Cloud (Token Plan)**（`alibaba-token-plan`）、**Alibaba Cloud (Coding Plan)**（`alibaba-coding-plan`）或 **Qwen Cloud**（`alibaba`，`DASHSCOPE_API_KEY`）。Qwen Plus/Pro 订阅登录（`~/.qwen/subscription_credentials.json`）使用下方的独立提供商 **Qwen Plus/Pro（Qwen CLI 登录）**。由于该 portal 已不存在，在 `hermes model` 中选择 **Qwen OAuth**（或运行 `hermes auth add qwen-oauth`）现在会转到该 Qwen CLI 登录而不是失败——它会复用已有的 CLI 登录，若没有则启动 Hermes 自己的浏览器登录。
+Qwen 已于 2026-04-15 停止 Qwen OAuth 免费层，当前 Qwen CLI 不再提供该登录，也不再写入 `~/.qwen/oauth_creds.json`，新的登录无法完成。如需继续使用 Qwen 模型，请在 `hermes model` 中选择 API key 提供商：**Alibaba Cloud (Token Plan)**（`alibaba-token-plan`）、**Alibaba Cloud (Coding Plan)**（`alibaba-coding-plan`）或 **Qwen Cloud**（`alibaba`，`DASHSCOPE_API_KEY`）。Qwen Plus/Pro 订阅登录（`~/.qwen/subscription_credentials.json`）使用下方的独立提供商 **Qwen Plus/Pro（Qwen CLI 登录）**。由于该 portal 已不存在，在 `hermes model` 中选择 **Qwen OAuth** 现在会转到该 Qwen CLI 登录而不是失败——它会复用已有的 CLI 登录，若没有则启动 Hermes 自己的浏览器登录。`hermes auth add qwen-oauth` 会路由到同一个提供商，并注册一个独立的 Qwen Plus/Pro 账号（见下文）。
 :::
 
 `qwen-oauth` 读取旧版 Qwen CLI 免费层登录写入的 token 文件（`~/.qwen/oauth_creds.json`），仅在该登录的已有 token 仍被接受时可用。Hermes 会原地刷新该 token，但无法创建新的登录。
@@ -346,19 +346,22 @@ model:
 免费层 `qwen-oauth` 登录；两者使用不同的文件、端点和计费。与阿里云 Token Plan / Coding Plan 分开计费的
 Qwen Plus/Pro 账号，在这里使用自己的订阅额度工作。
 
-在任一应用中登录一次：
+用 Qwen Code CLI 登录（运行 `qwen`，然后 /auth），或在 Hermes 中登录，然后在 `hermes model` 中选择
+**Qwen Plus/Pro（Qwen CLI 登录）**：模型流程会复用已有的 CLI 登录，若没有则针对 `auth.qwen.ai`
+运行 Hermes 自己的设备码登录（写入与 CLI 兼容的 `~/.qwen/subscription_credentials.json`，因此
+CLI 也会复用它）。该共享登录即该提供商的单例凭证。
+
+若要让第二个账号保持就绪作为中继，请另外注册一个独立账号——在 `hermes model` 中选择 Qwen Plus/Pro 时
+选择 **添加另一个账号（保留现有账号）**，或运行：
 
 ```bash
-# 方案 A —— 用你的 Qwen Plus 或 Pro 账号登录 Qwen Code CLI（运行 `qwen`，然后 /auth），
-# 然后让 Hermes 复用该登录：
+# 注册一个新的独立 Qwen Plus/Pro 账号，作为自己的凭证池条目，拥有自己的刷新 token。
+# 它从不复用或覆盖共享的 CLI 单例，因此添加第二个账号会保留第一个；凭证池会在
+# 某个账号耗尽时中继到下一个健康的账号。
 hermes auth add qwen-subscription
-
-# 方案 B —— 直接从 Hermes 登录（对 auth.qwen.ai 的设备码流程；
-# 写入与 CLI 兼容的 ~/.qwen/subscription_credentials.json，因此 CLI 也会复用它）：
-hermes auth add qwen-subscription   # 若当前没有 Qwen CLI 登录，这会启动登录流程
 ```
 
-或在 `hermes model` 中选择 **Qwen Plus/Pro（Qwen CLI 登录）**。配置 `config.yaml`：
+配置 `config.yaml`：
 
 ```yaml
 model:
@@ -373,9 +376,11 @@ model:
 该提供商；把它们映射到端点的 `enable_thinking` 字段是后续工作。
 
 :::note[共享登录，独立于免费层]
-Hermes 与 Qwen Code CLI 共享同一个订阅登录文件。在 Hermes 中刷新会更新 CLI 读取的同一个文件；而被拒绝的
-刷新 token（`invalid_grant`）会像 CLI 一样清除过期的登录文件，并要求你重新登录，而不是循环重试。上方已
-停用的免费层 `qwen-oauth` 提供商不受影响。
+单例凭证——即 `hermes model` 复用的 Qwen CLI 登录——与 Qwen Code CLI 共享同一个订阅登录文件。在
+Hermes 中刷新该单例会更新 CLI 读取的同一个文件；而被拒绝的刷新 token（`invalid_grant`）会像 CLI 一样
+清除过期的登录文件，并要求你重新登录，而不是循环重试。通过 `hermes auth add qwen-subscription` 注册的
+独立账号把自己的 token 保存在凭证池中，从不读取或写入该共享文件。上方已停用的免费层 `qwen-oauth`
+提供商不受影响。
 :::
 
 ### 阿里云（Coding Plan）

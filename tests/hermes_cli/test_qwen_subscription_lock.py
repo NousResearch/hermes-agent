@@ -149,3 +149,25 @@ def test_lockfile_and_dir_are_private(sub_env, monkeypatch):
     # A fresh/signed-out refresh must not leave ~/.qwen or the lock umask-readable.
     assert stat.S_IMODE(lock_path.parent.stat().st_mode) == 0o700
     assert stat.S_IMODE(lock_path.stat().st_mode) == 0o600
+
+
+@pytest.mark.platforms("posix")  # symlink creation semantics
+def test_refresh_refuses_symlinked_lockfile(sub_env, monkeypatch, tmp_path):
+    import stat
+
+    import hermes_cli.auth_qwen_subscription as aqs
+    prof = _profile()
+    minted = "minted-at"
+    monkeypatch.setattr(
+        aqs, "resolve_qwen_subscription_runtime_credentials",
+        lambda **kw: {"api_key": minted, "base_url": QWEN_SUBSCRIPTION_BASE_URL})
+    lock_path = sub_env.with_suffix(".lock")
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    victim = tmp_path / "victim.txt"
+    victim.write_text("victim", encoding="utf-8")
+    before = stat.S_IMODE(victim.stat().st_mode)
+    lock_path.symlink_to(victim)
+    # A planted symlink must not redirect the lock creation or chmod its target.
+    assert prof.refresh_runtime_credentials(reason="unauthorized", rejected_token="other-at") is None
+    assert lock_path.is_symlink()
+    assert stat.S_IMODE(victim.stat().st_mode) == before

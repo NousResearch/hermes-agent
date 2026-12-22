@@ -432,20 +432,16 @@ def test_device_login_expired_token(device_env):
     assert exc.value.code == "qwen_subscription_login_expired"
 
 
-def test_device_login_deadline_expires(device_env):
+def test_device_login_deadline_expires(device_env, monkeypatch):
     import hermes_cli.auth_qwen_subscription as mod
     monotonic_values = iter([0.0, 0.0, 10_000.0])
-    original = mod.time.monotonic
-    mod.time.monotonic = lambda: next(monotonic_values)
-    try:
-        responses = [_Response(payload={**_DEVICE_PAYLOAD, "expires_in": 5}),
-                     _Response(400, {"error": "authorization_pending"})]
-        with patch("hermes_cli.auth_qwen_subscription.httpx.post", side_effect=responses):
-            with pytest.raises(AuthError) as exc:
-                _qwen_subscription_device_code_login(open_browser=False)
-        assert exc.value.code == "qwen_subscription_login_expired"
-    finally:
-        mod.time.monotonic = original
+    monkeypatch.setattr(mod.time, "monotonic", lambda: next(monotonic_values))
+    responses = [_Response(payload={**_DEVICE_PAYLOAD, "expires_in": 5}),
+                 _Response(400, {"error": "authorization_pending"})]
+    with patch("hermes_cli.auth_qwen_subscription.httpx.post", side_effect=responses):
+        with pytest.raises(AuthError) as exc:
+            _qwen_subscription_device_code_login(open_browser=False)
+    assert exc.value.code == "qwen_subscription_login_expired"
 
 
 def test_device_authorization_http_error(device_env):
@@ -1167,8 +1163,8 @@ def test_token_response_stored_verbatim_not_stripped():
     fields = _subscription_token_fields(
         {**_token_payload(), "access_token": raw_access, "refresh_token": raw_refresh},
         invalid_code="x")
-    assert len(fields["access_token"]) - len(raw_access) == 0
-    assert len(fields["refresh_token"]) - len(raw_refresh) == 0
+    assert len(fields["access_token"]) == len(raw_access)
+    assert len(fields["refresh_token"]) == len(raw_refresh)
 
 
 def test_refresh_sends_stored_refresh_token_verbatim(sub_env):
@@ -1181,7 +1177,7 @@ def test_refresh_sends_stored_refresh_token_verbatim(sub_env):
                return_value=_Response(payload=_token_payload())) as post:
         _refresh_qwen_subscription_tokens(_read_qwen_subscription_credentials())
     sent = post.call_args.kwargs["data"]["refresh_token"]
-    assert len(sent) - len(padded_rt) == 0
+    assert len(sent) == len(padded_rt)
 
 
 def test_resolve_returns_stored_access_token_verbatim(sub_env):
@@ -1194,7 +1190,7 @@ def test_resolve_returns_stored_access_token_verbatim(sub_env):
     _write_subscription_creds(sub_env, creds)
     resolved = resolve_qwen_subscription_runtime_credentials()
     assert resolved["api_key"] == padded_at
-    assert len(resolved["api_key"]) - len(padded_at) == 0
+    assert len(resolved["api_key"]) == len(padded_at)
 
 
 @pytest.mark.parametrize("expires_at", [None, "abc", [1], float("inf")], ids=["null", "string", "list", "infinity"])
@@ -1250,7 +1246,7 @@ def test_start_device_attempt_remerges_concurrent_rotation(sub_env):
     assert attempt["revision"] == "r2"  # re-merged from the newer concurrent state
     # integer expiry difference identifies the newer rotation reliably: a concurrent refresh
     # keeps the revision but advances expiresAt, so compare the integer expiry delta
-    assert attempt["tokens"]["expiresAt"] - (base_expiry + 5000) == 0
+    assert attempt["tokens"]["expiresAt"] == base_expiry + 5000
     assert attempt["signInAttempt"] == "attempt-x"
 
 

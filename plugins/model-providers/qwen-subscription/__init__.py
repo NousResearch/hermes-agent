@@ -23,11 +23,18 @@ def _subscription_file_lock():
     Windows uses ``msvcrt.locking`` so the footguns lane stays clean.
     """
     from hermes_cli.auth import _qwen_subscription_auth_path
+    from hermes_cli.auth_constants import AuthError
     from hermes_dir_acl import make_user_dir
     lock_path = _qwen_subscription_auth_path().with_suffix(".lock")
     # 0700 dir / 0600 lock inode, like the credential writers: a signed-out refresh must not
     # leave ~/.qwen or the lock umask-readable. make_user_dir creates the dir 0700; the chmod
     # tightens one an older run left loose; the lock inode is created 0600 (no umask window).
+    # A planted symlink at the lock path must not redirect the creation or its chmod.
+    if lock_path.is_symlink():
+        raise AuthError(
+            f"Refusing symlinked Qwen Plus/Pro subscription lock file at {lock_path}. "
+            "Remove the link and sign in again.",
+            provider="qwen-subscription", code="qwen_subscription_lock_symlink")
     make_user_dir(lock_path.parent, mode=0o700, parents=True, exist_ok=True)
     if os.name != "nt":  # windows-footgun: ok — POSIX branch
         os.chmod(lock_path.parent, 0o700)  # windows-footgun: ok — POSIX branch
@@ -131,8 +138,8 @@ class QwenSubscriptionProfile(ProviderProfile):
         from hermes_cli.auth_constants import AuthError
         from hermes_cli.auth_qwen_subscription import resolve_qwen_subscription_runtime_credentials
         rejected = str(rejected_token or "")
-        with _REFRESH_LOCK, _subscription_file_lock():
-            try:
+        try:
+            with _REFRESH_LOCK, _subscription_file_lock():
                 # Re-read the shared file; the resolver refreshes only when the token is near
                 # expiry (the CLI's 30s skew), so a fresh file token is returned untouched.
                 creds = resolve_qwen_subscription_runtime_credentials(force_refresh=False)
@@ -143,8 +150,8 @@ class QwenSubscriptionProfile(ProviderProfile):
                     return token, str(creds.get("base_url") or "") or None
                 # The file still holds the rejected token: re-mint once.
                 creds = resolve_qwen_subscription_runtime_credentials(force_refresh=True)
-            except AuthError:
-                return None
+        except AuthError:
+            return None
         token = str(creds.get("api_key") or "")
         if not token:
             return None

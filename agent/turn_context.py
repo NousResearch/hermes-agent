@@ -189,7 +189,17 @@ def consume_cron_session_notes(agent: Any, *earlier_ids: str) -> str:
     turn start (turn-start compression can rotate it)."""
     from cron.session_notes import pop_session_notes
     ids = dict.fromkeys(i for i in (*earlier_ids, _str_attr(agent, "session_id")) if i)
-    return "\n".join(note for note in map(pop_session_notes, ids) if note)
+    notes = []
+    for session_id in ids:
+        try:
+            note = pop_session_notes(session_id)
+        except OSError as exc:
+            # Report only notes we could consume. A failed rewrite leaves them queued.
+            logger.warning("Cannot consume cron session notes; continuing chat (%s)", type(exc).__name__)
+            continue
+        if note:
+            notes.append(note)
+    return "\n".join(notes)
 
 
 def consume_surface_switch_note(agent: Any) -> str:

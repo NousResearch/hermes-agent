@@ -175,6 +175,25 @@ def test_the_chat_is_told_at_once_what_each_save_returned(chat, monkeypatch, kep
     assert ".." not in pop_session_notes("sess-proposals")
 
 
+def test_note_rewrite_failure_leaves_the_note_for_retry_without_blocking_chat(chat, caplog):
+    from agent.turn_context import consume_cron_session_notes
+    from cron.session_notes import _path, add_session_note
+
+    agent, _, _ = chat
+    add_session_note(agent.session_id, "saved the reminder")
+    add_session_note("another-chat", "different reminder")
+    blocked = _path().with_suffix(".tmp")
+    blocked.mkdir()  # real write failure, including on privileged test runners
+    try:
+        assert consume_cron_session_notes(agent) == ""
+        assert "cron session note" in caplog.text.lower()
+    finally:
+        blocked.rmdir()
+    assert consume_cron_session_notes(agent) == "saved the reminder"
+    assert consume_cron_session_notes(agent) == ""
+    assert consume_cron_session_notes(agent, "another-chat") == "different reminder"
+
+
 def test_notes_queued_before_a_session_rotation_still_reach_the_next_turn(chat):
     """Greptile: turn-start compression can rotate the session id before the notes are read."""
     from agent.turn_context import consume_cron_session_notes

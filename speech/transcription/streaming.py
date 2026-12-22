@@ -199,6 +199,7 @@ class _WebSocketSession(StreamingSession):
     def _loop(self, ws: Any) -> dict[str, Any]:
         self._open(ws)
         ending_since: Optional[float] = None
+        ended = False
         while True:
             if self._cancelled.is_set():
                 return self._error("cancelled")
@@ -206,6 +207,13 @@ class _WebSocketSession(StreamingSession):
                 ending_since = self._drain_audio(ws)
             elif time.monotonic() - ending_since > _FINALIZE_TIMEOUT_S:
                 return self._error("provider never finalized the transcript")
+            if ending_since is not None and not ended and self._ready():
+                # End-of-audio arrived: buffered audio goes out ahead of the
+                # provider's end signal. A provider that is not ready yet
+                # (xAI before transcript.created) keeps its buffer until it is.
+                self._flush_backlog(ws)
+                self._end(ws)
+                ended = True
             try:
                 raw = ws.recv(timeout=0.02)
             except TimeoutError:
@@ -220,11 +228,14 @@ class _WebSocketSession(StreamingSession):
                 self._flush_backlog(ws)
 
     def _drain_audio(self, ws: Any) -> Optional[float]:
-        """Send queued audio; on end-of-audio send the provider's flush and return its time."""
+        """Send queued audio; on end-of-audio return its time.
+
+        The provider's end signal is sent by ``_loop`` once the session is
+        ready, so buffered audio is never flushed away ahead of it.
+        """
         while True:
             chunk = self._take_audio(block=False)
             if chunk is None:
-                self._end(ws)
                 return time.monotonic()
             if not chunk:
                 if self._audio.empty():

@@ -485,10 +485,15 @@ def _update_existing_skill(st: _SyncState, skill_name: str, skill_src: Path, des
     st.say(f"  ↑ {skill_name} (updated)")
 
 
-def _seed_category_descriptions(bundled_dir: Path, only_dirs: Optional[set[Path]]) -> None:
+def _seed_category_descriptions(
+    bundled_dir: Path,
+    only_dirs: Optional[set[Path]],
+    descriptions: Optional[tuple[Path, ...]] = None,
+) -> None:
     """Copy category DESCRIPTION.md files not already present; ``only_dirs`` restricts
     seeding to the essential skills' categories on opted-out profiles."""
-    for desc_md in bundled_dir.rglob("DESCRIPTION.md"):
+    found = descriptions if descriptions is not None else bundled_dir.rglob("DESCRIPTION.md")
+    for desc_md in found:
         dest_desc = _skills_dir() / desc_md.relative_to(bundled_dir)
         if (only_dirs is not None and dest_desc.parent not in only_dirs) or dest_desc.exists():
             continue
@@ -499,7 +504,32 @@ def _seed_category_descriptions(bundled_dir: Path, only_dirs: Optional[set[Path]
             logger.debug("Could not copy %s: %s", desc_md, e)
 
 
-def sync_skills(quiet: bool = False) -> dict:
+@dataclass(frozen=True)
+class BundledSkillsSnapshot:
+    """Immutable bundled-skills discovery, hashes, and reference paths shared across profile syncs."""
+    bundled_dir: Path
+    bundled_skills: tuple[tuple[str, Path], ...]
+    hashes: dict[str, str]
+    reference_paths: dict[str, list[str]]
+    category_descriptions: tuple[Path, ...]
+
+
+def prepare_bundled_snapshot() -> Optional[BundledSkillsSnapshot]:
+    """Scan and hash the repo's bundled skills once for multi-profile sync passes."""
+    bundled_dir = _get_bundled_dir()
+    if not bundled_dir.exists():
+        return None
+    bundled_skills = tuple(_discover_bundled_skills(bundled_dir))
+    return BundledSkillsSnapshot(
+        bundled_dir=bundled_dir,
+        bundled_skills=bundled_skills,
+        hashes={name: dir_hash(src) for name, src in bundled_skills},
+        reference_paths={name: sorted(p.as_posix() for p in reference_paths(src)) for name, src in bundled_skills},
+        category_descriptions=tuple(bundled_dir.rglob("DESCRIPTION.md")),
+    )
+
+
+def sync_skills(quiet: bool = False, *, bundled_snapshot: Optional[BundledSkillsSnapshot] = None) -> dict:
     """Sync bundled skills into ~/.hermes/skills/ using the manifest; returns the per-category
     result dict. Opted-out profiles seed ONLY ESSENTIAL_SKILLS (the system prompt always
     points at ``hermes-agent``)."""
@@ -511,7 +541,8 @@ def sync_skills(quiet: bool = False) -> dict:
         return {"copied": [], "updated": [], "skipped": 0, "user_modified": [], "cleaned": [],
                 "suppressed": [], "total_bundled": 0, "optional_provenance_backfilled": []}
     _skills_dir().mkdir(parents=True, exist_ok=True)
-    bundled_skills = _discover_bundled_skills(bundled_dir)
+    snap = bundled_snapshot if (bundled_snapshot is not None and bundled_snapshot.bundled_dir == bundled_dir) else None
+    bundled_skills = list(snap.bundled_skills) if snap is not None else _discover_bundled_skills(bundled_dir)
     if essential_only:
         bundled_skills = [(name, src) for name, src in bundled_skills if name in ESSENTIAL_SKILLS]
     suppressed = _read_suppressed_names()
@@ -528,7 +559,7 @@ def sync_skills(quiet: bool = False) -> dict:
             st.suppressed.append(skill_name)
             continue
         dest = _compute_relative_dest(skill_src, bundled_dir)
-        bundled_hash = dir_hash(skill_src)
+        bundled_hash = snap.hashes[skill_name] if snap is not None else dir_hash(skill_src)
         # Recoveries run BEFORE classification so a missing dest isn't misread as user-deleted.
         _recover_orphan_backup(dest)
         if (
@@ -547,9 +578,14 @@ def sync_skills(quiet: bool = False) -> dict:
             st.skipped += 1  # in manifest but not on disk — user deleted it
         if st.manifest.get(skill_name) == bundled_hash:
             # Source paths are known only for this exact baseline, never from a modified copy.
+            ref_list = (
+                list(snap.reference_paths[skill_name])
+                if snap is not None
+                else sorted(p.as_posix() for p in reference_paths(skill_src))
+            )
             st.reference_inventory[skill_name] = {
                 "hash": bundled_hash,
-                "paths": sorted(p.as_posix() for p in reference_paths(skill_src)),
+                "paths": ref_list,
             }
     # Clean manifest entries for skills removed upstream once no copy is left. A dropped built-in still
     # on disk (active or archived) keeps its entry: it is the only provenance record, and without it the
@@ -566,7 +602,8 @@ def sync_skills(quiet: bool = False) -> dict:
         del st.manifest[name]
     _seed_category_descriptions(
         bundled_dir,
-        {_compute_relative_dest(src, bundled_dir).parent for _, src in bundled_skills} if essential_only else None)
+        {_compute_relative_dest(src, bundled_dir).parent for _, src in bundled_skills} if essential_only else None,
+        snap.category_descriptions if snap is not None else None)
     write_reference_inventory(
         _manifest_file(),
         {name: entry for name, entry in st.reference_inventory.items() if name in st.manifest},

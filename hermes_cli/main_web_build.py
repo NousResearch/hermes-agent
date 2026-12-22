@@ -22,8 +22,7 @@ _BYTECODE_FINGERPRINT_FILE = ".bytecode-fingerprint"
 
 def _bytecode_fingerprint(root: Path) -> str:
     from hermes_cli.main import _read_git_revision_fingerprint
-    revision = _read_git_revision_fingerprint(root)
-    return f"{sys.implementation.cache_tag}:{revision}" if revision else ""
+    return _read_git_revision_fingerprint(root) or ""
 
 
 def _record_bytecode_fingerprint() -> None:

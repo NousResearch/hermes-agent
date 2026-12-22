@@ -157,6 +157,57 @@ def test_in_process_profile_skill_sync_isolates_markers_external_dirs_and_secret
     assert 'DEFAULT_ONLY_SECRET' not in (minimal / '.env').read_text(encoding='utf-8')
 
 
+def test_profile_skill_sync_contains_config_backend_outage_and_hashes_bundled_once(tmp_path, monkeypatch):
+    """A ``ConfigBackendUnavailable`` (subclass of ``SystemExit``) in one profile must not
+    abort later profiles or ``.env`` backfill, and bundled skills are hashed once for the pass."""
+    from pathlib import Path
+    from hermes_cli import update_cmd_maint
+    from hermes_cli.config_backend import ConfigBackendUnavailable
+    from tools import skills_sync
+
+    bundled = tmp_path / 'bundled-skills'
+    (bundled / 'hermes-agent').mkdir(parents=True)
+    (bundled / 'hermes-agent' / 'SKILL.md').write_text('---\nname: hermes-agent\n---\nessential\n', encoding='utf-8')
+
+    home = tmp_path / '.hermes'
+    broken = home / 'profiles' / 'a-broken'
+    healthy = home / 'profiles' / 'b-healthy'
+    for profile in (home, broken, healthy):
+        profile.mkdir(parents=True, exist_ok=True)
+        (profile / 'config.yaml').write_text('{}\n', encoding='utf-8')
+
+    real_bind = __import__('agent.runtime_scope', fromlist=['bind_profile_scope']).bind_profile_scope
+
+    def flaky_bind(profile_path, **kwargs):
+        if Path(profile_path).resolve() == broken.resolve():
+            raise ConfigBackendUnavailable('simulated backend outage')
+        return real_bind(profile_path, **kwargs)
+
+    hash_calls = 0
+    real_dir_hash = skills_sync.dir_hash
+
+    def counting_dir_hash(path):
+        nonlocal hash_calls
+        hash_calls += 1
+        return real_dir_hash(path)
+
+    monkeypatch.setattr(Path, 'home', lambda: tmp_path)
+    monkeypatch.setenv('HERMES_HOME', str(home))
+    monkeypatch.setenv('HERMES_BUNDLED_SKILLS', str(bundled))
+    monkeypatch.setattr('agent.runtime_scope.bind_profile_scope', flaky_bind)
+    monkeypatch.setattr(skills_sync, 'dir_hash', counting_dir_hash)
+
+    update_cmd_maint._sync_profiles_after_update()
+
+    assert (home / 'skills' / 'hermes-agent' / 'SKILL.md').is_file()
+    assert (healthy / 'skills' / 'hermes-agent' / 'SKILL.md').is_file()
+    assert not (broken / 'skills' / 'hermes-agent').exists()
+    # .env backfill still ran after the ConfigBackendUnavailable outage.
+    assert (healthy / '.env').is_file()
+    # Bundled skill was hashed once in prepare_bundled_snapshot(), not once per profile.
+    assert hash_calls == 1
+
+
 def test_active_config_write_failure_still_migrates_siblings_and_restores_snapshots(tmp_path, monkeypatch):
     """A failed ACTIVE config write is owed debt, but the independent sibling migration and the
     pre-update snapshot safety nets (the only holders of this run's snapshot ids) still run."""

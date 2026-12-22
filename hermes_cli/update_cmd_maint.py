@@ -15,6 +15,14 @@ import time as _time
 from pathlib import Path
 from typing import Optional
 
+from hermes_cli._bytecode_sweep import (
+    BYTECODE_COMPILE_SKIP_DIRS as _BYTECODE_COMPILE_SKIP_DIRS,
+    changed_python_files as _changed_python_files,
+    compile_checkout_bytecode as _compile_checkout_bytecode,
+    has_dirty_python_files as _has_dirty_python_files,
+    invalidate_changed_bytecode as _invalidate_changed_bytecode,
+    refresh_checkout_bytecode as _refresh_checkout_bytecode_impl,
+)
 from hermes_cli.update_cmd_common import _best_effort
 from datetime import UTC
 
@@ -700,10 +708,10 @@ def _report_catalog_plugin_updates() -> None:
     report_catalog_updates_after_hermes_update(home, _sibling_profile_homes(home))
 
 
-def _print_bundled_skills_sync_report() -> None:
+def _print_bundled_skills_sync_report(*, bundled_snapshot=None) -> None:
     """Run ``sync_skills`` (copies new, updates changed, respects user deletions) and print its summary."""
     from tools.skills_sync import sync_skills
-    result = sync_skills(quiet=True)
+    result = sync_skills(quiet=True, bundled_snapshot=bundled_snapshot)
     if result["copied"]:
         print(f"  + {len(result['copied'])} new: {', '.join(result['copied'])}")
     if result.get("updated"):
@@ -989,124 +997,19 @@ def _run_pre_update_backup(args) -> Optional[str]:
     return snapshot_id
 
 
-_BYTECODE_COMPILE_SKIP_DIRS = frozenset({"tests", "evals", "venv", "node_modules"})
-
-
-def _has_dirty_python_files(root: Path) -> bool:
-    """True when local edits or an autostash pop left modified or untracked Python files."""
-    from hermes_cli._subprocess_compat import windows_hide_flags
-
-    try:
-        result = subprocess.run(
-            ["git", "status", "--porcelain", "-z", "--", "*.py"],
-            cwd=root, stdin=subprocess.DEVNULL, capture_output=True, timeout=60, check=True,
-            creationflags=windows_hide_flags())
-    except (OSError, subprocess.SubprocessError):
-        return True
-    return bool(result.stdout)
-
-
-def _changed_python_files(root: Path, recorded: str) -> list[Path] | None:
-    """Use both sides of moves. Unknown history or interpreter means a full sweep."""
-    from hermes_cli._early_recovery import is_object_id
-    from hermes_cli._subprocess_compat import windows_hide_flags
-
-    since = recorded.rpartition(":")[2]
-    if not recorded.startswith(f"{sys.implementation.cache_tag}:git:") or not is_object_id(since):
-        return None
-    try:
-        result = subprocess.run(
-            ["git", "diff", "--name-only", "--no-renames", "-z", f"{since}^{{commit}}", "HEAD", "--", "*.py"],
-            cwd=root, stdin=subprocess.DEVNULL, capture_output=True, timeout=60, check=True,
-            creationflags=windows_hide_flags())
-    except (OSError, subprocess.SubprocessError):
-        return None
-    return [root / path for path in os.fsdecode(result.stdout).split("\0") if path]
-
-
-def _invalidate_changed_bytecode(root: Path, changes: list[Path]) -> list[str]:
-    targets = []
-    real_root = root.resolve()
-    for path in changes:
-        relative = path.relative_to(root)
-        cache = path.parent / "__pycache__"
-        if cache.resolve() != real_root / relative.parent / "__pycache__":
-            continue  # Never remove files through a symlink introduced by the swap.
-        if cache.is_dir():
-            for entry in cache.iterdir():
-                if entry.name.startswith(path.stem + ".") and entry.suffix == ".pyc":
-                    entry.unlink()
-            with suppress(OSError):
-                cache.rmdir()
-        top = relative.parts[0]
-        if (not top.startswith(".") and top not in _BYTECODE_COMPILE_SKIP_DIRS
-                and (len(relative.parts) == 1 or (root / top / "__init__.py").is_file())
-                and not path.is_symlink() and path.is_file()):
-            targets.append(str(path))
-    return targets
-
-
-def _compile_checkout_bytecode(root: Path, changed: list[str] | None = None) -> bool:
-    """Precompile runtime Python modules in *root* with the active interpreter.
-
-    ``_clear_bytecode_cache`` wipes ``__pycache__`` after a source swap, and
-    ``update_completion.py`` runs with an ephemeral ``-X pycache_prefix`` that
-    is deleted on exit. Compiling here warms source-adjacent ``__pycache__``
-    for the selected runtime ABI before gateways and CLI children start.
-    Skipped on Windows (matching ``pm.environment._should_compile_bytecode``)
-    to avoid Defender AV overhead/locks on bulk ``.pyc`` writes. Best-effort.
-    """
-    if sys.platform == "win32":
-        return False
-    try:
-        targets = changed if changed is not None else [
-            str(entry)
-            for entry in sorted(root.iterdir())
-            if not entry.name.startswith(".") and not entry.is_symlink() and (
-                (entry.is_file() and entry.suffix == ".py")
-                or (entry.is_dir() and entry.name not in _BYTECODE_COMPILE_SKIP_DIRS
-                    and (entry / "__init__.py").is_file())
-            )
-        ]
-        if not targets:
-            return False
-        result = subprocess.run(
-            [sys.executable, "-I", "-m", "compileall", "-f", "-qq", "-j", "1" if len(targets) < 8 else "0", *targets],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            timeout=120,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return False
-    return result.returncode == 0
-
-
 def _refresh_checkout_bytecode(root: Path) -> None:
-    from hermes_cli.main_web_build import (
-        _bytecode_fingerprint, _prune_dropped_directories, _recorded_bytecode_fingerprint,
-    )
+    from hermes_cli.main_web_build import _bytecode_fingerprint, _prune_dropped_directories
     from hermes_cli.update_cmd import _m
 
-    recorded = _recorded_bytecode_fingerprint(root)
-    current = _bytecode_fingerprint(root)
-    dirty = _has_dirty_python_files(root) if current else True
-    if current and recorded == current and not dirty:
-        return
-    changes = _changed_python_files(root, recorded) if current and not dirty else None
-    targets = None
-    if changes is None:
-        removed = _m()._clear_bytecode_cache(root)
-        if removed:
-            print(f"  ✓ Cleared {removed} stale __pycache__ director{'y' if removed == 1 else 'ies'}")
-    else:
-        targets = _invalidate_changed_bytecode(root, changes)
-    if pruned := _prune_dropped_directories(root, recorded):
-        print(f"  ✓ Removed {pruned} director{'y' if pruned == 1 else 'ies'} the new version no longer has")
-    _m()._record_bytecode_fingerprint()
-    if _compile_checkout_bytecode(root, targets):
-        print("  ✓ Precompiled checkout bytecode")
+    _refresh_checkout_bytecode_impl(
+        root,
+        clear_fn=_m()._clear_bytecode_cache,
+        prune_fn=_prune_dropped_directories,
+        record_swept_fn=_m()._record_bytecode_fingerprint,
+        changed_fn=_changed_python_files,
+        compile_fn=_compile_checkout_bytecode,
+        fingerprint_fn=_bytecode_fingerprint,
+    )
 
 
 def _sweep_bytecode_after_update(branch: str) -> None:
@@ -1145,29 +1048,32 @@ def _profile_skill_sync_status(r) -> str:
 def _sync_profiles_after_update() -> None:
     """Best-effort per-profile syncs: bundled skills, ``.env`` backfill."""
     from agent.runtime_scope import bind_profile_scope
+    from hermes_cli.backup import _sibling_profile_homes
+    from hermes_cli.config_backend import ConfigBackendUnavailable
     from hermes_constants import get_hermes_home
+    from tools.skills_sync import prepare_bundled_snapshot, sync_skills
 
     active = get_hermes_home().resolve()
-    active_synced = False
-    with _best_effort('Skills sync during update failed: %s'):
+    bundled_snapshot = None
+    with _best_effort("Bundled skill snapshot failed: %s"):
+        bundled_snapshot = prepare_bundled_snapshot()
+
+    try:
         print()
         print("→ Syncing bundled skills...")
-        _print_bundled_skills_sync_report()
-        active_synced = True
+        _print_bundled_skills_sync_report(bundled_snapshot=bundled_snapshot)
+    except (Exception, ConfigBackendUnavailable) as exc:
+        logger.debug("Skills sync during update failed: %s", exc, exc_info=True)
+        print(f"  ⚠ Skills sync during update failed: {exc}")
 
-    with _best_effort("Profile enumeration failed: %s"):
-        from hermes_cli.profiles import list_profiles
-        from tools.skills_sync import sync_skills
-
-        for profile in list_profiles(lazy_skill_count=True):
-            if active_synced and profile.path.resolve() == active:
-                continue
-            try:
-                with bind_profile_scope(profile.path, hydrate_secrets=False):
-                    print(f"  {profile.name}: {_profile_skill_sync_status(sync_skills(quiet=True))}")
-            except Exception as exc:
-                logger.debug("Skill sync failed for %s", profile.name, exc_info=True)
-                print(f"  {profile.name}: error ({exc})")
+    for name, profile_path in _sibling_profile_homes(active):
+        try:
+            with bind_profile_scope(profile_path, hydrate_secrets=False):
+                result = sync_skills(quiet=True, bundled_snapshot=bundled_snapshot)
+                print(f"  {name}: {_profile_skill_sync_status(result)}")
+        except (Exception, ConfigBackendUnavailable) as exc:
+            logger.debug("Skill sync failed for %s", name, exc_info=True)
+            print(f"  {name}: error ({exc})")
 
     # Seed the placeholder .env into any named profile lacking one (never a copy of the default's).
     with suppress(Exception):

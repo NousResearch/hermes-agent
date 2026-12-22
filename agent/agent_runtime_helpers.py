@@ -1043,7 +1043,7 @@ def extract_reasoning(agent, assistant_message) -> Optional[str]:
         # makes the next turn fail with HTTP 400 "thinking must be passed back".
         # Refs #21944.
         for block in content:
-            if isinstance(block, dict) and block.get("type") == "thinking":
+            if isinstance(block, dict) and block.get("type") in ("thinking", "reasoning"):
                 # Non-strict OpenAI-compatible backends (Mistral via custom provider)
                 # deliver the thinking value as a JSON array, not a string (#106006);
                 # flatten first so .strip() never sees a list.

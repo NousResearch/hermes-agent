@@ -105,13 +105,16 @@ def replay_message_parts(message: Any) -> tuple[str, str]:
     intake stores the answer (``coerce_content_text``), so the replay never shows text history lacks. A Google
     thought-flagged reply is moved IN PLACE onto the message's reasoning field (after its own reasoning) with
     ``content`` cleared, as the live stream files it, so the thought never becomes the answer or history.
-    Content the transport replaces with a structured refusal is never replayed as text."""
+    Typed thinking blocks replay as reasoning when the message has none, as intake stores them. Content
+    the transport replaces with a structured refusal is never replayed as text."""
     from agent.stream_diag import has_kept_tool_call
     from agent.transports.chat_completions import _attr_or_model_extra, refusal_replaces_content
-    from agent.turn_response_intake import coerce_content_text
+    from agent.turn_response_intake import coerce_content_text, typed_block_reasoning
 
     name, reasoning = _replay_reasoning(message)
     content = getattr(message, "content", None)
+    # Typed thinking blocks are reasoning, as intake stores them (never the replayed text).
+    reasoning = reasoning or typed_block_reasoning(content)
     # Do not stream arbitrary objects via the intake decoder's JSON/str fallback.
     text = coerce_content_text(content) if isinstance(content, (str, list)) else ""
     if text and is_google_thought_delta(message):

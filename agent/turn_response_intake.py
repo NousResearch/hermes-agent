@@ -77,10 +77,21 @@ class ResponseIntakeVerdict:
     active_system_prompt: Any = None
 
 
+# Typed content blocks that are never the visible answer, whatever text key they carry.
+_NON_VISIBLE_PART_TYPES = frozenset({"thinking", "reasoning", "redacted_thinking", "summary_text", "reasoning_summary"})
+
+
+def is_non_visible_part(part: Any) -> bool:
+    """True for a typed thinking/reasoning/summary/redacted block (incl. OpenRouter ``reasoning.*``)."""
+    kind = str(part.get("type") or "").strip().lower() if isinstance(part, dict) else ""
+    return kind in _NON_VISIBLE_PART_TYPES or kind.startswith("reasoning.")
+
+
 def coerce_content_text(raw: Any) -> str:
     """Some OpenAI-compatible servers (llama-server) return content as dict/list, which
-    crashes downstream ``.strip()``; normalize to str (multimodal lists → text parts). The stored
-    answer's decoder: a 5xx probe replay shows exactly this text (``replay_message_parts``)."""
+    crashes downstream ``.strip()``; normalize to str (multimodal lists → text parts; typed
+    thinking/reasoning blocks are never text). The stored answer's decoder: a 5xx probe replay
+    shows exactly this text (``replay_message_parts``)."""
     if isinstance(raw, dict):
         return raw.get("text", "") or raw.get("content", "") or json.dumps(raw)
     if isinstance(raw, list):
@@ -88,6 +99,8 @@ def coerce_content_text(raw: Any) -> str:
         for part in raw:
             if isinstance(part, str):
                 parts.append(part)
+            elif is_non_visible_part(part):
+                continue
             elif isinstance(part, dict) and part.get("type") == "text":
                 # A null text block must not discard a valid structured refusal during replay.
                 if isinstance(text := part.get("text", ""), str):
@@ -96,6 +109,16 @@ def coerce_content_text(raw: Any) -> str:
                 parts.append(str(part["text"]))
         return "\n".join(parts)
     return str(raw)
+
+
+def typed_block_reasoning(content: Any) -> str:
+    """Readable reasoning of typed thinking blocks in list ``content`` (``extract_reasoning``'s block
+    reader, never its structured fields or inline tags), or ``""``."""
+    if not isinstance(content, list):
+        return ""
+    from types import SimpleNamespace
+    from agent.agent_runtime_helpers import extract_reasoning
+    return extract_reasoning(None, SimpleNamespace(content=content)) or ""
 
 
 def _fire_post_api_request_hook(
@@ -224,6 +247,11 @@ def normalize_model_response(
         )
 
     if assistant_message.content is not None and not isinstance(assistant_message.content, str):
+        # Coercion drops typed thinking blocks: keep their readable text as the reasoning first, so
+        # history (and the thinking-mode ``reasoning_content`` echo) still carries it.
+        if typed := typed_block_reasoning(assistant_message.content):
+            if not assistant_message.reasoning and not assistant_message.reasoning_content:
+                assistant_message.reasoning = typed
         assistant_message.content = coerce_content_text(assistant_message.content)
 
     # Agent-as-provider projection: splice the provider-agent's own tool work in as

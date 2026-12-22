@@ -232,3 +232,31 @@ def test_probe_google_thought_beside_a_refusal_stays_reasoning_before_the_refusa
     assert _REFUSAL in (result["final_response"] or "") and "secret" not in result["final_response"]
     assert not _assistant_rows(result), _assistant_rows(result)
     assert " first_output=reasoning " in line, line
+
+
+@pytest.mark.parametrize("block, reasoning", [
+    ({"type": "thinking", "text": "private plan"}, "private plan"),
+    ({"type": "thinking", "thinking": "private plan"}, "private plan"),
+    ({"type": "reasoning", "text": "private plan"}, "private plan"),
+    ({"type": "redacted_thinking", "data": "opaque", "text": "private plan"}, None),
+    ({"type": "summary_text", "text": "private plan"}, None),
+    ({"type": "reasoning.summary", "summary": "private plan", "text": "private plan"}, None),
+], ids=["thinking-text", "thinking", "reasoning", "redacted", "summary_text", "reasoning-summary"])
+def test_probe_typed_thinking_block_is_never_visible_text(fake_llm, caplog, block, reasoning):
+    """Typed reasoning blocks beside a text block: the replay and the stored row show only the text; readable
+    thinking stays reasoning (row + ``reasoning_content`` for provider continuity), redacted/summary text is
+    neither the answer nor reasoning."""
+    message = {"content": [block, {"type": "text", "text": "answer"}]}
+    result, visible, thoughts, line = _probe_turn(fake_llm, caplog, message, "stop")
+    row = _assistant_rows(result)[0]
+    assert visible == "answer" == result["final_response"] == row["content"], (visible, row)
+    assert row.get("reasoning") == reasoning and row.get("reasoning_content") == reasoning, row
+    assert (reasoning or "") == thoughts, thoughts
+    assert f" first_output={'reasoning' if reasoning else 'text'} " in line, line
+
+
+def test_probe_untyped_and_output_text_blocks_stay_visible(fake_llm, caplog):
+    message = {"content": [{"text": "A"}, {"type": "output_text", "text": "B"}]}
+    result, visible, _, line = _probe_turn(fake_llm, caplog, message, "stop")
+    assert visible == "A\nB" == result["final_response"] == _assistant_rows(result)[0]["content"], (visible, result)
+    assert " first_output=text " in line, line

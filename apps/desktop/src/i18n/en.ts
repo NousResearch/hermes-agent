@@ -4786,6 +4786,7 @@ export const en: Translations = {
     largeBody: (label, size) => `${label} is ${size}. Large files may take a moment to load.`,
     previewAnyway: 'Preview anyway',
     truncated: 'Preview truncated at the size limit.',
+    notUtf8: "This file isn't UTF-8, so some characters can't be shown and it is read-only here.",
     noInlineTitle: 'No inline preview',
     noInlineBody: mimeType => `${mimeType || 'This file type'} can still be attached as context.`,
     edit: 'Edit',

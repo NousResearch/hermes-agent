@@ -1,0 +1,19 @@
+name: superdivide
+title: SuperDivide
+repo: https://github.com/supercollective-studio/superdivide-mcp
+sha: 8b0637abef3c4ea3bcaaca86524e7ca8947f434b
+subdir: hermes/superdivide
+version: "1.0.0"
+description: "Split a bill equally or by shares, assign receipt items to different people, and calculate who owes whom across a trip. Includes one skill and a direct Streamable HTTP connection to https://mcp.superdivide.com/mcp. Each call sends participant labels, amounts and split details to SuperDivide. Use aliases. No sign-in, credentials or local bridge are required. The calculator cannot access accounts, save expenses or move money. The commit pins the package. The hosted server supplies its tools at runtime and can change independently. The package marks the server untrusted, so tools without a read-only hint require approval."
+maintainer: SuperCollective
+tier: community
+category: tools
+docs_url: https://github.com/supercollective-studio/superdivide-mcp/tree/8b0637abef3c4ea3bcaaca86524e7ca8947f434b/hermes/superdivide
+requires_hermes: ">=0.21.6"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

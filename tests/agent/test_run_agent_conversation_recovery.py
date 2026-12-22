@@ -1154,13 +1154,30 @@ class TestRetryExhaustion:
         assert agent.session_output_tokens == (7 * attempts if metered else 0)
         assert agent._usage_anchor is None
 
-    @pytest.mark.parametrize("blank", ["", " \n\t "])
-    def test_blank_stop_retry_is_billed_but_never_anchors(self, agent, blank):
-        """A blank ``stop`` goes to the empty-response retry: its usage is booked, but its prompt
-        never becomes the context anchor the retry (or compression) reads."""
+    @pytest.mark.parametrize(
+        "blank,extra",
+        [
+            ("", {}),
+            (" \n\t ", {}),
+            ("", {"reasoning_content": ""}),
+            ("", {"reasoning": " \n"}),
+            ("", {"extra_content": {}}),
+        ],
+    )
+    def test_blank_stop_retry_is_billed_but_never_anchors(self, agent, blank, extra):
+        """A blank ``stop`` (including empty provider metadata) goes to the empty-response retry:
+        its usage is booked, but its prompt never becomes the context anchor the retry reads."""
         self._setup_agent(agent)
+        blank_reply = _mock_response(
+            content=blank,
+            usage={"prompt_tokens": 9999, "completion_tokens": 3, "total_tokens": 10002},
+        )
+        if extra:
+            blank_reply.choices[0].message.model_extra = dict(extra)
+            for key, val in extra.items():
+                setattr(blank_reply.choices[0].message, key, val)
         replies = iter([
-            _mock_response(content=blank, usage={"prompt_tokens": 9999, "completion_tokens": 3, "total_tokens": 10002}),
+            blank_reply,
             _mock_response(content="Done.", usage={"prompt_tokens": 120, "completion_tokens": 5, "total_tokens": 125}),
         ])
         anchors_at_request = []
@@ -1180,6 +1197,8 @@ class TestRetryExhaustion:
         assert anchors_at_request == [None, None]
         assert agent.session_api_calls == 2
         assert agent.session_output_tokens == 8
+        assert agent._usage_anchor is not None
+        assert agent._usage_anchor["prompt_tokens"] == 120
 
     def test_invalid_response_retry_completes_one_logical_call(self, agent):
         self._setup_agent(agent)

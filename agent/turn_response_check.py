@@ -69,6 +69,24 @@ def _codex_finish_reason(response: Any) -> str:
     return "stop"
 
 
+def _has_meaningful_value(value: Any) -> bool:
+    if value is None:
+        return False
+    if isinstance(value, str):
+        return bool(value.strip())
+    if isinstance(value, (dict, list, tuple, set)):
+        return bool(value)
+    return True
+
+
+def _has_meaningful_provider_data(provider_data: Any) -> bool:
+    if not provider_data:
+        return False
+    if not isinstance(provider_data, dict):
+        return True
+    return any(_has_meaningful_value(value) for value in provider_data.values())
+
+
 def _derive_finish_reason(agent: Any, response: Any, messages: Any) -> tuple[str, bool]:
     """``(finish_reason, blank_stop)``. ``blank_stop``: a Chat ``stop`` with no tool call, no
     reasoning and only empty or whitespace text. Leave reasoning markup and rich content
@@ -96,7 +114,11 @@ def _derive_finish_reason(agent: Any, response: Any, messages: Any) -> tuple[str
         return "length", False
     blank_stop = (
         finish_reason == "stop" and agent.api_mode == "chat_completions"
-        and not (normalized.tool_calls or normalized.reasoning or normalized.provider_data)
+        and not (
+            normalized.tool_calls
+            or _has_meaningful_value(normalized.reasoning)
+            or _has_meaningful_provider_data(normalized.provider_data)
+        )
         and (normalized.content is None or (isinstance(normalized.content, str) and not normalized.content.strip()))
     )
     return finish_reason, blank_stop

@@ -6,7 +6,10 @@ Calls go through the adapter's ``_record_delivery_obligation`` / ``_finalize_del
 methods so a subclass (the local session adapter) can opt out of ledgering.
 """
 import asyncio
+import contextlib
+import functools
 import logging
+import threading
 from typing import Any, Awaitable, Callable, Optional
 
 from hermes_cli.observability.shared_metrics_gateway import stop_reply_clock
@@ -26,7 +29,20 @@ async def ledger_bracket(adapter: Any, event: Any, session_key: str, text_conten
     obligation_id = await adapter._record_delivery_obligation(
         event, session_key, text_content, delivery_adapter, is_ephemeral_response,
         routing_metadata=send_metadata)
-    result = await send(delivery_adapter, obligation_id, send_metadata)
+    try:
+        result = await send(delivery_adapter, obligation_id, send_metadata)
+    except BaseException as exc:
+        if obligation_id is not None:
+            from gateway.platforms.base import SendResult
+            error = (
+                "Timed out: final send may not have landed"
+                if isinstance(exc, asyncio.CancelledError)
+                else (str(exc) or type(exc).__name__)
+            )
+            await adapter._finalize_delivery_obligation(
+                obligation_id, SendResult(success=False, error=error), event, delivery_adapter)
+            event._delivery_ledger_settled_error = True
+        raise
     if obligation_id is not None:
         await adapter._finalize_delivery_obligation(obligation_id, result, event, delivery_adapter)
     return result, delivery_adapter
@@ -98,7 +114,7 @@ async def record_final_obligation(adapter: Any, event: Any, session_key: str, te
         return None
     try:
         from gateway.delivery_ledger import (
-            compute_obligation_id, ledger_enabled, mark_attempting, record_obligation)
+            compute_obligation_id, ledger_enabled, mark_attempting, mark_failed, record_obligation)
         if not await asyncio.to_thread(ledger_enabled):
             return None
         source = event.source
@@ -109,14 +125,74 @@ async def record_final_obligation(adapter: Any, event: Any, session_key: str, te
             _ledger_id = getattr(event, "message_id", "")
         obligation_id = compute_obligation_id(
             session_key, str(_ledger_id or ""), text_content)
-        await asyncio.to_thread(
-            record_obligation, obligation_id=obligation_id, session_key=session_key,
-            platform=str(getattr(source.platform, "value", source.platform)),
-            chat_id=source.chat_id, thread_id=getattr(source, "thread_id", None),
-            content=text_content,
-            adapter_profile=getattr(delivery_adapter, "_owner_profile", None),
-            routing_metadata=routing_metadata)
-        await asyncio.to_thread(mark_attempting, obligation_id)
+        cancel_error = "Cancelled before send: delivery tail timed out"
+        loop = asyncio.get_running_loop()
+        settle_lock = threading.Lock()
+        cancelled = False
+        written = False
+        in_flight = False
+
+        def _settle_from_worker() -> None:
+            with contextlib.suppress(Exception):
+                mark_failed(obligation_id, cancel_error)
+            schedule = getattr(adapter.gateway_runner, "_schedule_flood_redelivery", None)
+            if callable(schedule):
+                with contextlib.suppress(RuntimeError):
+                    loop.call_soon_threadsafe(
+                        functools.partial(
+                            schedule, source.platform,
+                            profile=getattr(delivery_adapter, "_owner_profile", None)))
+
+        def _record() -> None:
+            nonlocal written, in_flight
+            with settle_lock:
+                if cancelled:
+                    return
+                in_flight = True
+            try:
+                record_obligation(
+                    obligation_id=obligation_id, session_key=session_key,
+                    platform=str(getattr(source.platform, "value", source.platform)),
+                    chat_id=source.chat_id, thread_id=getattr(source, "thread_id", None),
+                    content=text_content,
+                    adapter_profile=getattr(delivery_adapter, "_owner_profile", None),
+                    routing_metadata=routing_metadata)
+            finally:
+                with settle_lock:
+                    written = True
+                    in_flight = False
+                    should_settle = cancelled
+            if should_settle:
+                _settle_from_worker()
+
+        def _attempt() -> None:
+            nonlocal in_flight
+            with settle_lock:
+                if cancelled:
+                    return
+                in_flight = True
+            try:
+                mark_attempting(obligation_id)
+            finally:
+                with settle_lock:
+                    in_flight = False
+                    should_settle = cancelled
+            if should_settle:
+                _settle_from_worker()
+
+        try:
+            await asyncio.to_thread(_record)
+            await asyncio.to_thread(_attempt)
+        except asyncio.CancelledError:
+            with settle_lock:
+                cancelled = True
+                need_immediate_settle = written and not in_flight
+            if need_immediate_settle:
+                from gateway.platforms.base import SendResult
+                await adapter._finalize_delivery_obligation(
+                    obligation_id, SendResult(success=False, error=cancel_error),
+                    event, delivery_adapter)
+            raise
         return obligation_id
     except Exception:
         logger.debug("delivery ledger record failed", exc_info=True)

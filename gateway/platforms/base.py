@@ -85,6 +85,9 @@ def transcode_to_ogg_opus(path: str, *, bitrate: str = "32k", timeout: int = 60,
         os.unlink(work_path)
     return None
 _POST_DELIVERY_CALLBACK_TIMEOUT_SECONDS = 30.0
+_DELIVERY_TAIL_TIMEOUT_SECONDS = 300.0
+_AUTO_TTS_TIMEOUT_SECONDS = 60.0
+_ERROR_NOTIFY_TIMEOUT_SECONDS = 30.0
 # History dedup is best-effort: stay well below the Discord heartbeat watchdog and fail open.
 _HISTORY_MEDIA_LOOKUP_TIMEOUT_SECONDS = 5.0
 # Timed-out reads can't be cancelled mid-SQLite: cap the isolated threads so wedged lookups
@@ -432,7 +435,8 @@ from gateway.platforms.helpers import (
     append_text as _append_text, consume_detached_handler_exception as _consume_detached_handler_exception,
     fence_state_after, reply_file_off, try_reply_file, typing_metadata_for_turn, sender_may_see_activity, typing_pause_key,
     typing_refresh_wanted, hash_for_log)
-from gateway.platforms.base_post_delivery import run_post_delivery_callback
+from gateway.platforms.base_post_delivery import (
+    DeliveryTailTimeoutError, deliver_response_tail, run_post_delivery_callback)
 from gateway.platforms.base_delivery_ledger import (
     finalize_final_obligation, ledger_attempted, record_final_obligation, send_ledgered_final)
 from gateway.platforms.base_exec_approval import (
@@ -4120,7 +4124,13 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
                     logical_platform=event.source.platform, chat_id=event.source.chat_id, metadata=_thread_metadata)
             if content is None or not sender_may_see_activity(self, event):  # a failure before admission
                 return _thread_metadata  # never answers a sender the gate would drop
-            await self.send(chat_id=event.source.chat_id, content=content, metadata=_thread_metadata)
+            notify_timeout = _ERROR_NOTIFY_TIMEOUT_SECONDS
+            if _DELIVERY_TAIL_TIMEOUT_SECONDS is not None and _DELIVERY_TAIL_TIMEOUT_SECONDS > 0:
+                notify_timeout = min(notify_timeout, _DELIVERY_TAIL_TIMEOUT_SECONDS)
+            await asyncio.wait_for(
+                self.send(chat_id=event.source.chat_id, content=content, metadata=_thread_metadata),
+                timeout=notify_timeout,
+            )
         except Exception as notify_err:
             logger.error(
                 "[%s] Failed to send error notification to user: %s", self.name, notify_err, exc_info=True)
@@ -4285,48 +4295,18 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             if not response:
                 logger.debug("[%s] Handler returned empty/None response for %s", self.name, event.source.chat_id)
             else:
-                extracted = await self._extract_response_content(
-                    response, event, session_key, is_ephemeral_response=is_ephemeral_response, cleanup=cleanup)
-                text_content, media_files = extracted.text_content, extracted.media_files
-                # Final content gets notify=True; typing metadata stays unmarked (thread-strict).
-                _final_thread_metadata = _mark_notify_metadata(_thread_metadata)
-                _tts_paths, _tts_requested_path = [], None
-                if self._wants_auto_tts(
-                        event, session_key, interrupt_event, text_content, media_files):
-                    _tts_paths, _tts_requested_path = await self._synthesize_auto_tts(text_content, event.source)
-                # TTS plays before text; generated files are removed afterwards.
-                _tts_caption_delivered = False
-                for _tts_index, _tts_path in enumerate(_tts_paths):
-                    try:
-                        _tts_caption_delivered |= await self._play_tts_file(
-                            event, text_content, _tts_path, _tts_index == 0, _final_thread_metadata,
-                            _record_delivery)
-                    finally:
-                        with contextlib.suppress(OSError):
-                            os.remove(_tts_path)
-                if not _tts_paths and _tts_requested_path is not None:
-                    with contextlib.suppress(OSError):
-                        os.remove(_tts_requested_path)
-                # Suspend the typing refresh before the first delivery attempt, not just in
-                # the turn's finally (#117300): if the final send stalls (platform accepted it
-                # but the HTTP ack never returns), control never reaches the finally, and
-                # _keep_typing keeps refreshing sendChatAction forever while the agent is
-                # already idle and the user can read the answer. Reuse the existing
-                # _typing_paused mechanism: _keep_typing skips paused chats each tick and
-                # _stop_typing_refresh's finally discards it, so it cannot leak into the next
-                # turn. No new await on the delivery path (a fire-and-forget stop task was
-                # measured to have no effect).
-                if text_content or extracted.images or extracted.media_files or extracted.local_files \
-                        or _tts_paths or _tts_caption_delivered:
-                    self.pause_typing_for_chat(event.source.chat_id)
-                if text_content and not _tts_caption_delivered and not voice_only:
-                    await self._send_final_text(
-                        event, session_key, text_content, _final_thread_metadata,
-                        is_ephemeral_response, _ephemeral_ttl, _record_delivery)
-                await self._deliver_attachments(
-                    event, extracted, _final_thread_metadata,
-                    anything_sent=delivery_attempted or _tts_caption_delivered or voice_only,
-                    record_delivery=_record_delivery)
+                await deliver_response_tail(
+                    self, event, session_key, response,
+                    interrupt_event=interrupt_event,
+                    final_thread_metadata=_mark_notify_metadata(_thread_metadata),
+                    is_ephemeral_response=is_ephemeral_response,
+                    ephemeral_ttl=_ephemeral_ttl,
+                    voice_only=voice_only,
+                    cleanup=cleanup,
+                    record_delivery=_record_delivery,
+                    timeout=_DELIVERY_TAIL_TIMEOUT_SECONDS,
+                    tts_timeout=_AUTO_TTS_TIMEOUT_SECONDS,
+                )
             await self._release_turn_marker(event)
             processing_ok = delivery_succeeded if delivery_attempted else (not response or voice_only)
             # Clean up the per-turn streaming-TTS flag.
@@ -4358,8 +4338,13 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             raise
         except BaseException as e:
             await self._run_processing_hook("on_processing_complete", event, ProcessingOutcome.FAILURE)
-            logger.error("[%s] Error handling message: %s", self.name, e, exc_info=True)
-            await self._notify_turn_error(event, e)
+            if isinstance(e, DeliveryTailTimeoutError):
+                logger.error("[%s] delivery_tail_timeout: %s; releasing session guard and turn marker", self.name, e)
+                if not e.ledger_owned:
+                    await self._notify_turn_error(event, e)
+            else:
+                logger.error("[%s] Error handling message: %s", self.name, e, exc_info=True)
+                await self._notify_turn_error(event, e)
             from hermes_cli.config_backend import ConfigBackendUnavailable as _outage  # this turn only
             if isinstance(e, (SystemExit, KeyboardInterrupt)) and not isinstance(e, _outage):  # rest contained
                 raise

@@ -35,8 +35,7 @@ from agent.file_safety import (
 )
 from hermes_cli import web_server_file_tickets as file_tickets
 from hermes_cli._subprocess_compat import windows_hide_flags
-from hermes_cli.credential_store_files import TOKEN_STORE_FILES, USER_WRITTEN_TOKEN_FILES
-from hermes_cli.profiles_export_scrub import GATEWAY_CONNECTION_STORE_RE
+from hermes_cli.credential_store_files import GATEWAY_STORE_COPY_RE, TOKEN_STORE_FILES, USER_WRITTEN_TOKEN_FILES
 from hermes_platform.resolver.git import resolve_usable_git
 from hermes_cli.home_data_layout import CREDENTIAL_STORE_DIRS, HOME_ENV_FILES, PROXY_TOKEN_FILE, SECRET_CACHE_STORES
 from hermes_cli.sqlite_safe_read import LiveConnectionError, offline_file_access
@@ -138,7 +137,7 @@ def _is_sensitive_filename(name: str) -> bool:
     lowered = name.lower()
     if lowered == ".env" or lowered.startswith(".env.") or lowered == ".envrc":
         return True
-    return lowered in _SENSITIVE_MANAGED_FILE_BASENAMES or bool(GATEWAY_CONNECTION_STORE_RE.fullmatch(lowered))
+    return lowered in _SENSITIVE_MANAGED_FILE_BASENAMES or bool(GATEWAY_STORE_COPY_RE.fullmatch(lowered))
 
 
 def _is_sensitive_path(path: PurePath) -> bool:

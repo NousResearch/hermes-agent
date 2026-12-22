@@ -614,13 +614,13 @@ def _ssh_rename_payload(source: str, destination: str, remote_home: str) -> str:
         HOME_CREDENTIAL_FILES,
         SHELL_RC_FILES,
     )
+    from hermes_cli.credential_store_files import GATEWAY_STORE_COPY_RE
     from hermes_cli.home_data_layout import (
         HERMES_PROTECTED_SUBPATHS,
         HOME_ENV_FILES,
         PROXY_TOKEN_FILE,
         SECRET_CACHE_STORES,
     )
-    from hermes_cli.profiles_export_scrub import GATEWAY_CONNECTION_STORE_RE
     from hermes_cli.web_routers.files import (
         _SENSITIVE_MANAGED_DIR_PARTS,
         _SENSITIVE_MANAGED_DIR_SEQUENCES,
@@ -655,7 +655,7 @@ def _ssh_rename_payload(source: str, destination: str, remote_home: str) -> str:
             "remote_home": remote_home,
             "sensitive_files": sensitive_files,
             # The ``.corrupt-<ms>`` copies kept beside a gateway store: no fixed name to list.
-            "sensitive_file_re": GATEWAY_CONNECTION_STORE_RE.pattern,
+            "sensitive_file_re": GATEWAY_STORE_COPY_RE.pattern,
             "sensitive_dir_seqs": dir_seqs,
             "home_denied_files": home_denied_files,
             "home_denied_dirs": list(HOME_CREDENTIAL_DIRS),

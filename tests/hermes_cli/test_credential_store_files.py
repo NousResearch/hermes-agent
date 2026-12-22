@@ -130,6 +130,11 @@ def test_the_copy_kept_of_an_unreadable_gateway_store_is_hidden(home, client):
 
 
 def test_ordinary_files_stay_usable(home, client, tmp_path):
+    from agent.file_safety import get_read_block_error, is_write_denied
+
+    template = _seed(home / "gateway-connections.json.example")
+    assert get_read_block_error(str(template)) is None
+    assert not is_write_denied(str(template))
     for rel in ("project/proxy/ca.key", "project/proxy/management.token", "project/gateway-connections.md", "project/deck.key"):
         path = _seed(tmp_path / rel)
         assert client.get("/api/fs/read-text", params={"path": str(path)}).status_code == 200, rel

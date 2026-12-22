@@ -418,14 +418,20 @@ def test_a_gateway_store_copy_stays_refused_by_every_workspace_route(fs_workspac
     copy = home / "gateway-connections.json.corrupt-1700000000000"
     nested = work / "saved" / "Gateway-Connection-Tokens.json.corrupt-1"
     nested.parent.mkdir()
-    alias, plain, similar = work / "alias.txt", work / "plain.txt", work / "gateway-connections.md"
-    for path in (copy, nested, plain, similar):
+    backup = work / "gateway-connections.json.bak"
+    alias, plain = work / "alias.txt", work / "plain.txt"
+    similar = [work / "docs" / name for name in (
+        "gateway-connections.md", "gateway-connection.json", "gateway-connection.json.example",
+        "gateway-connections.json.example", "gateway-connection-tokens.json.sample")]
+    similar[0].parent.mkdir()
+    for path in (copy, nested, backup, plain, *similar):
         path.write_text("FAKE", encoding="utf-8")
     alias.symlink_to(copy)
 
     refused = {
         "the copy": (copy, "notes.txt"),
         "a folder holding one": (nested.parent, "saved2"),
+        "a backup made by hand": (backup, "notes.txt"),
         "a link to one": (alias, "alias2.txt"),
         "onto such a name": (plain, copy.name),
     }
@@ -437,8 +443,15 @@ def test_a_gateway_store_copy_stays_refused_by_every_workspace_route(fs_workspac
     assert client.post("/api/fs/write-text", json={"path": str(copy), "content": "new"}).status_code == 403
     assert client.get("/api/fs/list", params={"path": str(nested.parent)}).json()["entries"] == []
 
-    assert _rename(client, similar, "gateways.md").status_code == 200
-    assert (work / "gateways.md").read_text(encoding="utf-8") == "FAKE"
+    # Other files with a similar name, templates among them, and the folder holding them stay usable.
+    listed = client.get("/api/fs/list", params={"path": str(work / "docs")}).json()["entries"]
+    assert {entry["name"] for entry in listed} == {path.name for path in similar}
+    assert {path.name: _rename(client, path, f"{i}.txt").status_code for i, path in enumerate(similar)} == {
+        path.name: 200 for path in similar}
+    for i, path in enumerate(similar):
+        assert _rename(client, path.with_name(f"{i}.txt"), path.name).status_code == 200, path.name
+    assert _rename(client, work / "docs", "docs2").status_code == 200
+    assert (work / "docs2" / similar[-1].name).read_text(encoding="utf-8") == "FAKE"
 
 
 def test_status_advertises_fs_rename_capability_for_verified_callers(fs_workspace, monkeypatch):

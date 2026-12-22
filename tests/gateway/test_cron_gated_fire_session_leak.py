@@ -248,6 +248,37 @@ def test_gated_ticks_end_rows_retain_receipts_and_never_replay(owner):
     asyncio.run(probe())
 
 
+@pytest.mark.allow_real_home_io
+def test_a_finalized_cron_run_leaves_the_gateway_session_list(owner, monkeypatch):
+    """The ended row's LiveSession leaves the owner's memory with the fire: only a viewer's detach
+    retires a conversation and a cron run has none, so an unretired one keeps listing the finished
+    run under the Sessions tab's 'In progress' filter until the gateway restarts."""
+    from cron import jobs as cron_jobs
+    import pm.environments as pm_env
+    # cli_launcher_names reads the install manifest off the event loop's path; in the test the
+    # repo root is not the real home, so freeze it instead of touching disk.
+    monkeypatch.setattr(pm_env, 'cli_launcher_names', lambda: frozenset({'hermes'}))
+    jobs = _jobs(owner.home)
+
+    async def probe():
+        _, authority, db = await _serve(owner.home)
+        try:
+            row = await _fire(owner, authority, db, jobs['real'], agent=True)
+            sid = row['target_session_id']
+            for _ in range(20):
+                if sid in authority.retired_local:
+                    break
+                await asyncio.sleep(0.25)
+            # Retired, not deleted: the ended row stays resumable from its receipt.
+            assert sid in authority.retired_local and sid in authority.retired_routes
+            assert db.sessions.get(sid).ended_at is not None
+        finally:
+            _stop(authority, db)
+
+    asyncio.run(probe())
+    assert cron_jobs.get_job(jobs['real']['id'])['last_status'] == 'ok'
+
+
 def _ungated_submit(job, **kwargs):
     """What a firer without the pre-admission gate does: submit, and let the owner gate."""
     from cron import scheduler_authority

@@ -399,6 +399,95 @@ describe('item index', () => {
 
     expect(values()).toEqual([])
   })
+
+  it('falls back to aligned offset-0 pages when an incremental overlap page exceeds maxPageJsonChars (#173596)', async () => {
+    const big = 'x'.repeat(16_000_000)
+    const transcript = Array.from({ length: 101 }, (_, idx) => ({
+      id: idx + 1,
+      role: 'assistant',
+      timestamp: 100 + idx,
+      content: idx === 99 || idx === 100 ? big : `msg-${idx}`
+    }))
+    transcript[0]!.content = 'MEDIA:/work/start.md'
+    transcript.push({ id: 102, role: 'assistant', timestamp: 250, content: 'MEDIA:/work/after-big.md' })
+
+    getSessionMessages.mockImplementation(
+      async (id: string, _scope: string | { connectionId: string; profile: string }, opts?: { limit?: number; offset?: number }) => {
+        const offset = opts?.offset ?? 0
+        const limit = opts?.limit ?? 100
+        const slice = transcript.slice(offset, offset + limit)
+        return {
+          messages: slice,
+          pagination: { total: transcript.length, limit, offset, has_more: offset + slice.length < transcript.length },
+          session_id: id
+        }
+      }
+    )
+
+    const full = [...transcript]
+    transcript.splice(100)
+    await ensureChatIndexed(row('big-overlap', 100, { message_count: 100 }), 'local')
+    expect(values()).toEqual(['/work/start.md'])
+
+    // Append rows 100 (16 MiB) and 101 (after-big.md). Overlap page offset=99 contains rows 99+100 (~32 MiB > 20 MiB),
+    // so incremental read must fall back cleanly to aligned offset=0 pages (16 MiB each) and index after-big.md.
+    transcript.push(...full.slice(100))
+    getSessionMessages.mockClear()
+    await ensureChatIndexed(row('big-overlap', 250, { message_count: 102 }), 'local')
+    expect(getSessionMessages.mock.calls.map(call => call[2]?.offset)).toEqual([99, 0, 100])
+    expect(values()).toEqual(['/work/after-big.md', '/work/start.md'])
+  })
+
+  it('does not retry discarded waiters against a newly active connection when an unpinned read switches owner (#173596)', async () => {
+    let release!: () => void
+    const gate = new Promise<void>(resolve => {
+      release = resolve
+    })
+    getSessionMessages.mockImplementation(async (id: string) => {
+      await gate
+      return {
+        messages: [{ id: 1, role: 'assistant', timestamp: 100, content: 'MEDIA:/work/local-only.md' }],
+        pagination: { total: 1, limit: 100, offset: 0, has_more: false },
+        session_id: id
+      }
+    })
+
+    const unpinned = row('switch-chat', 100)
+    const waiters = Array.from({ length: 5 }, () => ensureChatIndexed(unpinned, 'local'))
+
+    $connection.set(machine('remote-b'))
+    release()
+    await Promise.all(waiters)
+
+    expect(getSessionMessages).toHaveBeenCalledTimes(1)
+    expect(values()).toEqual([])
+  })
+
+  it('reconciles provisional live items with stored timestamps on next read (#173596)', async () => {
+    getSessionMessages.mockResolvedValueOnce({
+      messages: [{ id: 1, role: 'assistant', timestamp: 100, content: 'MEDIA:/work/first.md' }],
+      pagination: { total: 1, limit: 100, offset: 0, has_more: false },
+      session_id: 'live-reconcile'
+    })
+    await ensureChatIndexed(row('live-reconcile', 100, { message_count: 1 }), 'local')
+
+    recordChatMessages(
+      { connectionId: 'local', profile: 'default', sessionId: 'live-reconcile' },
+      [{ role: 'assistant', timestamp: 999_999, content: 'MEDIA:/work/second.md' }]
+    )
+    getSessionMessages.mockClear()
+    getSessionMessages.mockResolvedValueOnce({
+      messages: [
+        { id: 1, role: 'assistant', timestamp: 100, content: 'MEDIA:/work/first.md' },
+        { id: 2, role: 'assistant', timestamp: 200, content: 'MEDIA:/work/second.md' }
+      ],
+      pagination: { total: 2, limit: 100, offset: 0, has_more: false },
+      session_id: 'live-reconcile'
+    })
+    await ensureChatIndexed(row('live-reconcile', 200, { message_count: 2 }), 'local')
+    expect(getSessionMessages.mock.calls.map(call => call[2]?.offset)).toEqual([0])
+    expect(values()).toEqual(['/work/second.md', '/work/first.md'])
+  })
 })
 
 describe('item index writes while a chat streams', () => {

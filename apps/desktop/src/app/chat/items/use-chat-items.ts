@@ -1,8 +1,8 @@
 import { useStore } from '@nanostores/react'
-import { useEffect, useMemo, useRef } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 
 import type { ArtifactRecord as IndexedItem } from '@/app/artifacts/artifact-utils'
-import type { IndexedChat } from '@/app/artifacts/item-index-snapshot'
+import { chatKey, type IndexedChat } from '@/app/artifacts/item-index-snapshot'
 import { useAgentRoutines } from '@/app/routines/routines-by-agent'
 import type { CronJob } from '@/hermes'
 import { $artifactRegistry, type ArtifactRecord } from '@/store/artifacts'
@@ -43,32 +43,49 @@ export function useChatItems(sessionId: null | string, owner: ChatOwner): ChatIt
   const { row } = owner
   const rowRef = useRef(row)
   rowRef.current = row
+  const [failedRow, setFailedRow] = useState<typeof row>(undefined)
   const isWorking = Boolean(sessionId && workingSessionIds.includes(sessionId))
   const rowId = row?.id ?? null
   const rowProfile = row?.profile ?? ''
   const rowConnectionId = row?.connection_id ?? ''
   const rowMessageCount = row?.message_count ?? 0
   const rowLastActive = row?.last_active ?? 0
+  const targetChatKey = rowId
+    ? chatKey(ownerKeyOf(rowConnectionId || indexOwner), rowProfile || 'default', rowId)
+    : null
+  const retryRow = failedRow && failedRow !== row ? row : null
 
   useEffect(() => {
     const currentRow = rowRef.current
 
-    if (!currentRow || !rowId) {
+    if (!currentRow || !rowId || !targetChatKey) {
       return
     }
 
     // Live items enter via recordChatMessages while a turn streams: defer REST
-    // re-indexing until the turn becomes idle when the chat is already cached.
-    const hasCached = Object.values(peekOwnerIndex(indexOwner).snapshot.chats).some(
-      entry => entry.sessionId === rowId && entry.profile === (rowProfile || 'default')
-    )
+    // re-indexing until the turn becomes idle only when a transcript-backed entry
+    // (marker !== null) already exists for this exact connection + profile + session.
+    const cached = peekOwnerIndex(indexOwner).snapshot.chats[targetChatKey]
+    const hasCached = Boolean(cached && cached.marker !== null)
 
     if (isWorking && hasCached) {
       return
     }
 
-    void ensureChatIndexed(currentRow, indexOwner)
-  }, [indexOwner, isWorking, rowConnectionId, rowId, rowLastActive, rowMessageCount, rowProfile])
+    let cancelled = false
+
+    void ensureChatIndexed(currentRow, indexOwner).then(ok => {
+      if (cancelled) {
+        return
+      }
+
+      setFailedRow(ok ? undefined : currentRow)
+    })
+
+    return () => {
+      cancelled = true
+    }
+  }, [indexOwner, isWorking, retryRow, rowConnectionId, rowId, rowLastActive, rowMessageCount, rowProfile, targetChatKey])
   const own = useMemo(() => {
     if (!sessionId) {
       return NONE

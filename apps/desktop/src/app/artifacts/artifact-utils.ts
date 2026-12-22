@@ -709,20 +709,26 @@ export async function readSessionArtifactsIncremental(
       const pageJsonChars = (JSON.stringify(page.messages) ?? '').length
 
       if (pageJsonChars > maxPageJsonChars) {
+        if (expectedAnchorId !== undefined) {
+          // An unaligned offset-1 overlap window can straddle two large rows that would otherwise
+          // fit on aligned offset-0 pages: fall back to a clean full scan instead of failing.
+          return null
+        }
+
         throw new Error(
           'Session transcript page exceeds the Desktop safe-load limit; use the Web Dashboard export for this session.'
         )
       }
 
-      let messages = page.messages
+      const messages = page.messages
 
       if (firstPage && expectedAnchorId !== undefined) {
         // Continuity proof requires pagination metadata + exact anchor row id match at offset - 1.
+        // Keep the overlap row in `messages` so an updated tail row (e.g. recovered blank assistant
+        // reply) is also re-indexed; mergeChatItems deduplicates unchanged items by id.
         if (!page.pagination || messages.length === 0 || numericRowId(messages[0]) !== expectedAnchorId) {
           return null
         }
-
-        messages = messages.slice(1)
       }
 
       firstPage = false
@@ -734,13 +740,8 @@ export async function readSessionArtifactsIncremental(
       }
 
       if (page.messages.length > 0) {
-        const tailId = numericRowId(page.messages[page.messages.length - 1])
-
-        if (tailId !== undefined) {
-          lastRowId = tailId
-        }
+        lastRowId = numericRowId(page.messages[page.messages.length - 1])
       }
-
       if (page.pagination) {
         sawPagination = true
       }

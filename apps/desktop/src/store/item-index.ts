@@ -39,6 +39,7 @@ import {
   encodeSnapshot,
   type IndexedChat,
   type ItemIndexSnapshot,
+  MAX_ITEMS_PER_CHAT,
   mergeChatItems,
   mergeSnapshots,
   sessionMarker
@@ -48,8 +49,11 @@ import { readJson, readKey, writeJson, writeKey } from '@/lib/storage'
 import type { SessionInfo, SessionMessage } from '@/types/hermes'
 
 import { $activeConnectionId } from './connections'
-import { $removedSessionIds } from './session-removal'
-
+import {
+  $removedSessionIds,
+  captureSessionTombstoneGenerations,
+  tombstoneLifecycleChanged
+} from './session-removal'
 /** The recent chats the index follows (Figma 1163:17707: "Data: 30 latest chats"). */
 export const INDEXED_CHAT_WINDOW = 30
 
@@ -231,6 +235,20 @@ export function forgetItemIndexOwner(connectionId: string): void {
   lastStored.delete(owner)
   hydrated.delete(owner)
 
+  const prefix = `${owner}\n`
+
+  for (const key of provisionalLiveKeys) {
+    if (key.startsWith(prefix)) {
+      provisionalLiveKeys.delete(key)
+    }
+  }
+
+  for (const key of chatWriteEpochs.keys()) {
+    if (key.startsWith(prefix)) {
+      chatWriteEpochs.set(key, (chatWriteEpochs.get(key) ?? 0) + 1)
+    }
+  }
+
   const { [owner]: _forgotten, ...rest } = $itemIndex.get()
 
   $itemIndex.set(rest)
@@ -250,6 +268,11 @@ export function removeIndexedChats(sessionIds: Iterable<string>): void {
 
     if (!doomed.length) {
       continue
+    }
+
+    for (const chat of doomed) {
+      provisionalLiveKeys.delete(chat.key)
+      chatWriteEpochs.set(chat.key, (chatWriteEpochs.get(chat.key) ?? 0) + 1)
     }
 
     setSnapshot(owner, current => {
@@ -302,10 +325,15 @@ function installListeners(): void {
 
 // ── Refresh ────────────────────────────────────────────────────────────────
 
-const inFlight = new Map<string, Promise<void>>()
-const chatReadsInFlight = new Map<string, Promise<ArtifactLoadFailure[]>>()
-const chatWriteEpochs = new Map<string, number>()
+interface SingleFlightOutcome {
+  failures: ArtifactLoadFailure[]
+  status: 'discarded' | 'failed' | 'written'
+}
 
+const inFlight = new Map<string, Promise<void>>()
+const chatReadsInFlight = new Map<string, Promise<SingleFlightOutcome>>()
+const chatWriteEpochs = new Map<string, number>()
+const provisionalLiveKeys = new Set<string>()
 function chatFromRow(owner: string, row: SessionInfo): Pick<IndexedChat, 'connectionId' | 'key' | 'profile'> {
   const connectionId = ownerKeyOf(row.connection_id ?? owner)
   const profile = row.profile || 'default'
@@ -359,7 +387,7 @@ function parseMarkerPair(marker: null | string | undefined): [number, number] | 
   return Number.isFinite(lastActive) && Number.isFinite(count) ? [lastActive, count] : null
 }
 
-function isMarkerStrictlyNewer(candidate: string, held: null | string | undefined): boolean {
+function shouldReconcileMarker(candidate: string, held: null | string | undefined): boolean {
   if (!held) {
     return true
   }
@@ -371,72 +399,108 @@ function isMarkerStrictlyNewer(candidate: string, held: null | string | undefine
     return candidate !== held
   }
 
-  return next[0] > prev[0] || next[1] > prev[1]
+  return next[0] > prev[0] || (next[0] === prev[0] && next[1] !== prev[1])
 }
 
 /** Shared per-conversation single-flight indexing coordinator used by both `ensureChatIndexed`
  *  and `refreshItemIndex`. Prevents overlapping walks for the same chat, applies incremental
  *  tail reads when append-only continuity holds, and prevents stale or deleted writes. */
-async function indexChatSingleFlight(owner: string, row: SessionInfo): Promise<ArtifactLoadFailure[]> {
+async function indexChatSingleFlight(owner: string, row: SessionInfo): Promise<SingleFlightOutcome> {
+  if (!row.connection_id && activeItemIndexOwner() !== owner) {
+    return { failures: [], status: 'discarded' }
+  }
+
   const key = chatFromRow(owner, row).key
   const marker = sessionMarker(row)
 
   if ($removedSessionIds.get().has(row.id)) {
-    return []
+    return { failures: [], status: 'discarded' }
   }
 
   if (ownerIndex(owner).snapshot.chats[key]?.marker === marker) {
-    return []
+    return { failures: [], status: 'written' }
   }
 
   const existingRun = chatReadsInFlight.get(key)
 
   if (existingRun) {
-    const failures = await existingRun
+    const outcome = await existingRun
     const settledMarker = ownerIndex(owner).snapshot.chats[key]?.marker
 
-    // Re-check once the shared run settles: only reconcile if our row is strictly newer
-    // than what just landed (an older queued caller must never clobber a newer marker).
-    if (!failures.length && isMarkerStrictlyNewer(marker, settledMarker) && !$removedSessionIds.get().has(row.id)) {
+    // Re-check once the shared run settles: only reconcile if a write actually landed
+    // and our row advances (or rewinds at the same timestamp) past what landed. Never
+    // retry after a connection-switch or deletion discard.
+    if (
+      outcome.status === 'written' &&
+      settledMarker !== marker &&
+      shouldReconcileMarker(marker, settledMarker) &&
+      !$removedSessionIds.get().has(row.id)
+    ) {
       return indexChatSingleFlight(owner, row)
     }
 
-    return failures
+    return outcome
   }
 
   const readStartedAt = Date.now()
   const readEpoch = (chatWriteEpochs.get(key) ?? 0) + 1
   chatWriteEpochs.set(key, readEpoch)
+  const removalSnapshot = captureSessionTombstoneGenerations()
 
   const heldBefore = ownerIndex(owner).snapshot.chats[key]
-  const cursorBefore =
-    heldBefore && heldBefore.marker !== null && heldBefore.indexedCount !== undefined && heldBefore.lastRowId !== undefined
-      ? { indexedCount: heldBefore.indexedCount, lastRowId: heldBefore.lastRowId }
-      : undefined
+  const canUseCursor =
+    Boolean(heldBefore) &&
+    heldBefore.marker !== null &&
+    heldBefore.indexedCount !== undefined &&
+    heldBefore.lastRowId !== undefined &&
+    !provisionalLiveKeys.has(key) &&
+    heldBefore.items.length < MAX_ITEMS_PER_CHAT
+  const cursorBefore = canUseCursor
+    ? { indexedCount: heldBefore.indexedCount, lastRowId: heldBefore.lastRowId }
+    : undefined
 
-  const run = (async (): Promise<ArtifactLoadFailure[]> => {
+  const run = (async (): Promise<SingleFlightOutcome> => {
     const result = await readChat(row, cursorBefore)
 
     if (result.failures.length) {
-      return result.failures
+      return { failures: result.failures, status: 'failed' }
     }
 
-    // Discard if connection switched (for unpinned reads), session was deleted, or a newer write superseded this read.
+    // Discard if connection switched (for unpinned reads), session was deleted/tombstoned,
+    // or a newer write/removal superseded this read.
     if (
       (!row.connection_id && activeItemIndexOwner() !== owner) ||
       $removedSessionIds.get().has(row.id) ||
+      tombstoneLifecycleChanged(removalSnapshot, [row.id]) ||
       chatWriteEpochs.get(key) !== readEpoch
     ) {
-      return []
+      return { failures: [], status: 'discarded' }
     }
+
+    let discarded = false
 
     setSnapshot(owner, current => {
       if ((current.removed[key] ?? -1) >= readStartedAt) {
+        discarded = true
         return current
       }
 
       const held = current.chats[key]
-      const items = result.incremental && held ? mergeChatItems(held.items, result.artifacts) : result.artifacts
+
+      // Never commit an incremental tail delta as a complete chat if the base entry vanished mid-read.
+      if (result.incremental && !held) {
+        discarded = true
+        return current
+      }
+
+      const title = artifactSessionTitle(row)
+      const baseItems =
+        result.incremental && held
+          ? held.title !== title
+            ? held.items.map(item => ({ ...item, sessionTitle: title }))
+            : held.items
+          : null
+      const items = baseItems ? mergeChatItems(baseItems, result.artifacts) : result.artifacts
       const chat = indexedFromRow(owner, row, items, marker, {
         indexedCount: result.indexedCount,
         lastRowId: result.lastRowId
@@ -445,7 +509,13 @@ async function indexChatSingleFlight(owner: string, row: SessionInfo): Promise<A
       return { ...current, chats: { ...current.chats, [chat.key]: chat } }
     })
 
-    return []
+    if (discarded) {
+      return { failures: [], status: 'discarded' }
+    }
+
+    provisionalLiveKeys.delete(key)
+
+    return { failures: [], status: 'written' }
   })().finally(() => {
     if (chatReadsInFlight.get(key) === run) {
       chatReadsInFlight.delete(key)
@@ -456,7 +526,6 @@ async function indexChatSingleFlight(owner: string, row: SessionInfo): Promise<A
 
   return run
 }
-
 /** Profiles the list could not read this time keep their chats rather than losing them. */
 function failedProfiles(errors: undefined | Array<{ profile: string }>): Set<string> {
   return new Set((errors ?? []).map(error => error.profile || 'default'))
@@ -523,9 +592,9 @@ async function runRefresh(owner: string): Promise<void> {
         return
       }
 
-      const rowFailures = await indexChatSingleFlight(owner, row)
+      const outcome = await indexChatSingleFlight(owner, row)
 
-      failures.push(...rowFailures)
+      failures.push(...outcome.failures)
     }
     setOwner(owner, { error: null, failures })
   } catch (error) {
@@ -557,8 +626,10 @@ export function refreshItemIndex(): Promise<void> {
 
 /** Index one chat now (the items panel opened on a chat outside the Library's window, or one the
  *  index has not read yet) into `owner`'s index. A no-op when its marker is current. */
-export async function ensureChatIndexed(row: SessionInfo, owner = activeItemIndexOwner()): Promise<void> {
-  await indexChatSingleFlight(owner, row)
+export async function ensureChatIndexed(row: SessionInfo, owner = activeItemIndexOwner()): Promise<boolean> {
+  const outcome = await indexChatSingleFlight(owner, row)
+
+  return outcome.status !== 'failed'
 }
 
 // ── Live recording ─────────────────────────────────────────────────────────
@@ -597,10 +668,12 @@ export function recordChatMessages(chat: LiveChatRef, messages: SessionMessage[]
     return
   }
 
-  setSnapshot(owner, current => {
-    const key = held?.key ?? chatKey(owner, profile, chat.sessionId)
-    const base = current.chats[key]
+  const liveKey = held?.key ?? chatKey(owner, profile, chat.sessionId)
+  provisionalLiveKeys.add(liveKey)
 
+  setSnapshot(owner, current => {
+    const key = liveKey
+    const base = current.chats[key]
     const next: IndexedChat = base
       ? { ...base, items: mergeChatItems(base.items, items), lastActive: Date.now(), updatedAt: Date.now() }
       : {
@@ -655,6 +728,7 @@ export function _resetItemIndexForTests(): void {
   inFlight.clear()
   chatReadsInFlight.clear()
   chatWriteEpochs.clear()
+  provisionalLiveKeys.clear()
   hydrated.clear()
   $itemIndex.set({})
 }

@@ -6,12 +6,16 @@ message content), so a term that lived solely in a manually-set
 ``sessions.title`` returned zero results. The DB layer already had title
 matching — ``list_sessions_rich(search_query=...)`` LIKE-matches titles across
 the whole compression chain — and the endpoint never called it. The fix
-backfills remaining result slots through that existing helper via the same
-add_lineage_result dedup path (content hits keep BM25 priority).
+originally backfilled remaining slots through that helper. Regression for
+#151685: all title matches outrank content hits while id hits stay first.
 
 These tests drive a real state.db through the real route handler (no fake
 DB) so the title lane is exercised end to end, including the SQLite
 read-only connection the endpoint opens.
+
+Lane precedence (see :func:`hermes_cli.web_routers.sessions.search_sessions`):
+id hits, then exact/prefix/substring title hits, then bm25 content hits.
+Rows matched only by id via the title helper retain tail precedence.
 """
 
 import asyncio
@@ -61,13 +65,12 @@ def test_search_finds_session_by_partial_title(db_path_for_profile):
     assert row["title"] == "Building the Modpack Server"
 
 
-def test_search_title_lane_keeps_content_hits_priority(db_path_for_profile):
-    """Content hits keep their BM25 priority; the title lane only fills
-    remaining slots and dedupes by lineage root against earlier lanes."""
+def test_search_partial_title_match_outranks_content_hit(db_path_for_profile):
+    """A mid-title match outranks content, with deduplication by lineage root."""
     response = asyncio.run(_rt_sessions.search_sessions(q="modpack", limit=20))
     ids = [row["session_id"] for row in response["results"]]
     assert set(ids) == {"content_session", "titled_session"}
-    assert ids[0] == "content_session"  # FTS content hit outranks the title backfill
+    assert ids[0] == "titled_session"  # title match precedes a message-only hit
     assert "other_session" not in ids
 
 
@@ -99,3 +102,38 @@ def test_search_title_lane_runs_off_event_loop(db_path_for_profile, monkeypatch)
     asyncio.run(_rt_sessions.search_sessions(q="Modpack", limit=20))
     assert db_threads
     assert all(tid != loop_thread for tid in db_threads)
+
+
+@pytest.fixture
+def ranked_db(real_db, db_path_for_profile):
+    """Title hits that rank exact and mid-title, each with a *different* session holding a real
+    bm25 message-content hit for the same needle, so both lanes fire and only lane ORDER decides."""
+    for sid, title, content in (
+        ("doc_a", "Quetzalcoatl", "sidebar only"),
+        ("doc_b", None, "the Quetzalcoatl expedition log"),
+        ("doc_e", "Notes on the Wandering Albatross", "sidebar only"),
+        ("doc_f", None, "wandering route over the ridge"),
+    ):
+        seed_session(real_db, sid, "cli", model="m", **({"title": title} if title else {}))
+        seed_messages(real_db, sid, {"role": "user", "content": content})
+    return real_db
+
+
+@pytest.mark.parametrize(("needle", "title_hit"), [("Quetzalcoatl", "doc_a"), ("Wandering", "doc_e")])
+def test_search_title_match_wins_the_only_slot(ranked_db, needle, title_hit):
+    """With one slot an exact or mid-title match wins it; the content lane used to fill `limit`
+    first and starve the title lane entirely."""
+    response = asyncio.run(_rt_sessions.search_sessions(q=needle, limit=1))
+    assert [row["session_id"] for row in response["results"]] == [title_hit]
+
+
+def test_search_exact_title_beats_newer_partial_titles_at_limit(real_db, db_path_for_profile):
+    """The exact title is older than `limit` newer chats that merely contain the word; it still wins slot one."""
+    seed_session(real_db, "exact_old", "cli", model="m", title="Zorblax")
+    seed_messages(real_db, "exact_old", {"role": "user", "content": "hi"})
+    for i in range(10):
+        sid = f"partial_{i}"
+        seed_session(real_db, sid, "cli", model="m", title=f"Notes on Zorblax {i}")
+        seed_messages(real_db, sid, {"role": "user", "content": "hi"})
+    response = asyncio.run(_rt_sessions.search_sessions(q="Zorblax", limit=1))
+    assert [r["session_id"] for r in response["results"]] == ["exact_old"]

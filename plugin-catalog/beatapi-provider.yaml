@@ -1,0 +1,20 @@
+name: beatapi-provider
+repo: https://github.com/BeatAPI/beatapi-hermes
+sha: 7dbc3490495e14ade438ae7225598429cb51d6bc
+subdir: beatapi-provider
+title: "BeatAPI Models"
+description: "Run Hermes on 58 flagship chat LLMs (Claude, GPT, Gemini, DeepSeek, Kimi, GLM, Qwen, Grok) with one BeatAPI key and pay-as-you-go balance through BeatAPI's OpenAI-compatible API. Disclosure: submitted by the BeatAPI team (paid third-party service, not affiliated with Nous Research); prompts, tool schemas, and BEATAPI_API_KEY go to https://api.beatapi.io/v1 (or BEATAPI_BASE_URL when set) via Hermes's own client and upstream model providers; model discovery reads GET https://api.beatapi.io/v1/text/models (public, no key sent) with authenticated fallback to GET https://api.beatapi.io/v1/models. Credentials are read and stored by Hermes only. No tools, hooks, middleware, file access, telemetry, or background processes."
+maintainer: BeatAPI
+tier: community
+category: models
+requires_hermes: ">=0.22.0"
+docs_url: https://docs.beatapi.io
+version: "1.0.0"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - BEATAPI_API_KEY

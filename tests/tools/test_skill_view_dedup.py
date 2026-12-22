@@ -50,6 +50,17 @@ class TestSkillViewDedup:
         assert r["success"] is True
         assert "Step one" in r.get("content", "")
 
+    def test_repeat_view_keeps_unavailable_source_warning(self, skills_home):
+        skill = skills_home / "skills/demo-dedup-skill/SKILL.md"
+        source = (skills_home / "removed.md").as_posix()
+        skill.write_text(skill.read_text(encoding="utf-8").replace(
+            "description:", f"metadata:\n  hermes:\n    sources:\n      - path: {source}\ndescription:"), encoding="utf-8")
+        first = _view("demo-dedup-skill")
+        assert "could not be read" in first["source_note"]
+        again = _view("demo-dedup-skill")
+        assert again["source_note"] == first["source_note"]
+        assert "still current" not in again.get("message", "")
+
     def test_repeat_view_returns_stub(self, skills_home):
         _view("demo-dedup-skill")
         r2 = _view("demo-dedup-skill")

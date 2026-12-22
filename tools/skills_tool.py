@@ -29,7 +29,7 @@ from tools.skills_tool_setup import (
     SkillReadinessStatus, _build_setup_note, _capture_required_environment_variables,
     _get_required_environment_variables, _is_env_var_persisted, _is_remote_env_backend)
 from agent import skill_utils
-from tools import skills_tool_plugin
+from tools import skill_sources, skills_tool_plugin
 from tools.skills_tool_plugin import (
     MAX_DESCRIPTION_LENGTH, MAX_NAME_LENGTH, _INJECTION_PATTERNS, _fail, _json,
     _mark_background_review_read, _preprocess_skill, _read_skill_text, _safe_frontmatter,
@@ -872,6 +872,23 @@ def _log_security_warnings(name: str, skill_md: Path, content: str, all_dirs, ac
         logger.warning("Skill security warning for '%s': %s", name, "; ".join(warnings))
 
 
+def _file_with_source_note(served: str, skill_name: str, skill_dir: Path) -> str:
+    """A linked file and SKILL.md share the same sources. Preserve unmodified responses verbatim."""
+    result = json.loads(served)
+    if result.get("success"):
+        _add_source_note(result, skill_name, skill_dir)
+    return _json(result) if "source_note" in result else served
+
+
+def _add_source_note(result: dict, skill_name: str, skill_dir: Path | None) -> None:
+    """``tools.skill_sources.source_note``, fail-open: provenance must never stop a skill loading."""
+    try:
+        if skill_dir and (note := skill_sources.source_note(skill_name, skill_dir)):
+            result["source_note"] = note
+    except Exception:
+        logger.debug("Source note failed for %s", skill_name, exc_info=True)
+
+
 @_host_skills
 def skill_view(
     name: str, file_path: str | None = None, task_id: str | None = None, preprocess: bool = True) -> str:
@@ -914,9 +931,10 @@ def skill_view(
                 e["path"] == skill_md and e["load_name"] == rel for e in _skill_catalog(skip_disabled=True, include_hidden=True))):
             return _fail(f"Skill '{resolved_name}' is disabled. Enable it with `hermes skills` or inspect the files directly on disk.")
         if file_path and skill_dir:
-            return _serve_skill_file(
+            served = _serve_skill_file(
                 skill_dir, file_path, name, list_available=True, mark_read=True,
                 hint="Use a relative path within the skill directory")
+            return _file_with_source_note(served, resolved_name, skill_dir)
         # tags/related_skills: metadata.hermes.* (agentskills.io) first, then top-level.
         metadata = frontmatter.get("metadata")
         hermes_meta = (metadata.get("hermes", {}) or {}) if isinstance(metadata, dict) else {}
@@ -968,6 +986,7 @@ def skill_view(
             **readiness_extras}
         if deps_note:
             result["deps_note"] = deps_note
+        _add_source_note(result, skill_name, skill_dir)
         _mark_background_review_read(skill_md)
         if frontmatter.get("compatibility"):  # agentskills.io optional fields
             result["compatibility"] = frontmatter["compatibility"]

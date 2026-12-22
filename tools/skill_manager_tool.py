@@ -44,6 +44,7 @@ from tools.skill_manager_batch import (
 from tools.skill_manager_scan import (
     _background_origin, _introduced_findings, _replaying_background_write, _scan_baseline)
 from tools.skills_guard import scan_skill, should_allow_install, format_scan_report
+from tools.skill_sources import check_sources
 from tools.skills_tool import _skills_dir
 from tools.skill_usage import _held_locks, skill_file_lock
 
@@ -733,6 +734,16 @@ def _remove_file(name: str, file_path: str) -> dict[str, Any]:
 # Set while replaying an approved staged skill write so skill_manage() does not re-gate it.
 _skill_gate_bypass: _ctxvars.ContextVar[bool] = _ctxvars.ContextVar(
     "skill_gate_bypass", default=False)
+# Inside an atomic batch: the skills whose source baseline waits for the batch to commit.
+# A rolled-back op must not leave a baseline taken from content the rollback discarded.
+_deferred_source_baselines: _ctxvars.ContextVar[dict | None] = _ctxvars.ContextVar(
+    "deferred_source_baselines", default=None)
+
+
+def _baseline_sources(name: str) -> None:
+    """Record the local-file source baselines of skill *name* (best effort)."""
+    with suppress(Exception):
+        check_sources(name=Path(name).name, local_only=True)
 
 
 def _run_write_gate(build_staging):
@@ -831,6 +842,13 @@ def _record_success(action, name, result, *, file_path, absorbed_into, task_id,
     with suppress(Exception):
         from agent.prompt_builder import clear_skills_system_prompt_cache
         clear_skills_system_prompt_cache(clear_snapshot=True)
+    # Baseline the local files a skill records as its sources now, while they are what it was
+    # written from; otherwise the first `hermes skills check` takes it and misses an earlier edit.
+    if action in {"create", "edit"} or (action in {"patch", "write_file"} and Path(file_path or "SKILL.md") == Path("SKILL.md")):
+        if (deferred := _deferred_source_baselines.get()) is not None:
+            deferred[name] = None
+        else:
+            _baseline_sources(name)
     # Curator telemetry: only the background review fork marks a skill agent-created
     # (foreground creates belong to the user). A recoverable curator archive keeps its
     # record as STATE_ARCHIVED (`hermes curator status`/`restore`); only a hard delete forgets.

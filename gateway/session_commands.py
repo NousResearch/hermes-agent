@@ -4,7 +4,7 @@ Desktop and Ink both submit ``skill``/``send`` results with their own input ID.
 Executing those here would double-submit and bypass their retry identity.
 """
 import asyncio
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import logging
 import os
 from pathlib import Path
@@ -467,19 +467,22 @@ def _turn_terminal(policy, authority):
 
 
 @contextmanager
-def goal_workspace(runner, source, session_id, route=None):
+def goal_workspace(runner, source, session_id, route=None, *, gates=False):
     """:func:`_session_workspace` for a goal command or check, plus the terminal identity the session's turns
     have: quality gates run in the session's own terminal backend, and its environment is keyed by the route
-    key, profile and workspace bound under ``session_id`` (new after a mid-turn compression)."""
+    key, profile and workspace bound under ``session_id`` (new after a mid-turn compression). *gates*: the
+    call may run gates, so a sandbox it starts gets the private values too."""
     from gateway.session_context import scoped_session_key
     from gateway.session_detached import session_env_source
     from gateway.session_policy import bind_turn_workspace, policy_for_source
     if route is None:
         route = '' if source is None else runner._session_key_for_source(source)
     profile = '' if source is None else getattr(session_env_source(runner, source), 'profile', '') or ''
-    with _session_workspace(runner, source, private=True), scoped_session_key(route, profile=profile):
+    with _session_workspace(runner, source), scoped_session_key(route, profile=profile):
+        # Before the private values: registering the folder reads the policy, and they may be unavailable.
         bind_turn_workspace(policy_for_source(runner, source), session_id)
-        yield
+        with _session_workspace(runner, source, private=True) if gates else nullcontext():
+            yield
 
 
 def _refuse_unsupported(connection, ref, verdict, canonical, arg, definition):

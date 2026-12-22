@@ -313,6 +313,92 @@ async def test_goal_command_can_freeze_before_the_first_docker_turn(owner, monke
     assert 'Frozen: check.sh' in reply
 
 
+def _restart_without_private_settings(monkeypatch, owner):
+    """A restarted gateway that cannot restore ``docker_env``: no session folder is registered yet."""
+    from tools import terminal_tool
+    built = _docker(monkeypatch)
+    live = _freeze_docker_policy(owner, config_secret_ref='held')
+    owner.authority._local_config_secrets = {}
+    terminal_tool._task_env_overrides.clear()
+    return built, live
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('command, state', [
+    ('/goal status', 'active'), ('/goal pause', 'paused'), ('/goal clear', 'cleared'), ('/goal gate list', 'active'),
+    ('/goal gate remove 1', 'active'), ('/goal gate add --freeze check.sh sh check.sh', 'active')])
+async def test_goal_commands_work_when_private_settings_are_lost_in_a_restart(owner, monkeypatch, tmp_path,
+                                                                              command, state):
+    from gateway.platforms.event import MessageEvent
+    from gateway.run import GatewayRunner
+    from hermes_cli.goals import GoalManager
+    (tmp_path / 'check.sh').write_text('true\n', encoding='utf-8')
+    mgr = GoalManager(session_id=owner.target)
+    mgr.set('ship it')
+    mgr.add_gate('true')
+    built, live = _restart_without_private_settings(monkeypatch, owner)
+    runner = object.__new__(GatewayRunner)
+    runner.__dict__.update(vars(owner.authority.runner))
+
+    async def manager(event):
+        return mgr, None
+    runner._get_goal_manager_for_event = manager
+    reply = await runner._handle_goal_command(MessageEvent(text=command, source=live.source))
+    assert reply and ('Frozen: check.sh' in reply) is ('--freeze' in command)
+    assert json.loads(owner.db.state_meta.get('goal:' + owner.target))['status'] == state
+    assert built == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('gated', [False, True])
+async def test_only_a_gate_needs_private_settings_lost_in_a_restart(owner, monkeypatch, tmp_path, gated):
+    from hermes_cli.goals import GoalManager
+    mgr = GoalManager(session_id=owner.target)
+    mgr.set('ship it')
+    if gated:
+        mgr.add_gate(f'touch {tmp_path}/ran-on-the-host')
+    built, _live = _restart_without_private_settings(monkeypatch, owner)
+    value = (await owner.call('goal', 'evaluate_after_turn', 'finished'))['value']
+    if gated:
+        assert value['status'] == 'paused' and 'launch_credentials_unavailable' in value['message']
+    else:
+        assert value['verdict'] == 'done'
+    assert built == [] and not (tmp_path / 'ran-on-the-host').exists()
+
+
+@pytest.mark.asyncio
+async def test_viewer_can_freeze_when_private_settings_are_lost_in_a_restart(owner, monkeypatch, tmp_path):
+    (tmp_path / 'check.sh').write_text('true\n', encoding='utf-8')
+    await owner.call('goal', 'set', 'ship it')
+    _restart_without_private_settings(monkeypatch, owner)
+    reply = await owner.call('goal', 'command', 'gate add --freeze check.sh sh check.sh')
+    assert 'error' not in reply and list(json.loads(reply['state'])['gates'][0]['frozen']) == ['check.sh']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('lost', [False, True])
+async def test_the_post_turn_check_starts_a_sandbox_only_with_its_private_settings(owner, monkeypatch, lost):
+    from gateway.run import GatewayRunner
+    from hermes_cli.goals import GoalManager
+    built, live = _restart_without_private_settings(monkeypatch, owner)
+    if not lost:
+        owner.authority._local_config_secrets = {'held': {(None, 'TERMINAL_DOCKER_ENV'): '{"APP_MODE": "ci"}'}}
+    runner = object.__new__(GatewayRunner)
+    runner.__dict__.update(vars(owner.authority.runner))
+
+    async def quiet(*_a, **_k):
+        return None
+    runner._defer_goal_status_notice_after_delivery = quiet
+    mgr = GoalManager(session_id=owner.target)
+    mgr.set('ship it')
+    mgr.add_gate('true')
+    await runner._post_turn_goal_continuation(
+        session_entry=SimpleNamespace(session_id=owner.target, session_key=live.route), source=live.source,
+        final_response='finished')
+    assert json.loads(owner.db.state_meta.get('goal:' + owner.target))['status'] == ('paused' if lost else 'done')
+    assert [env for _, _, env in built] == ([] if lost else [{'APP_MODE': 'ci'}])
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize('profile', [None, 'work'])
 async def test_gate_uses_the_persistent_container_of_the_sessions_profile(owner, monkeypatch, profile):
@@ -345,3 +431,10 @@ async def test_gate_uses_the_persistent_container_of_the_sessions_profile(owner,
                                               source=source, final_response='finished')
     assert [key for key, _, _ in built] == [turn_key]
     assert (turn_key == 'profile:work') is (profile == 'work')
+
+    from gateway.session_commands import goal_workspace
+    from gateway.session_context import get_session_env, scoped_session_key
+    with scoped_session_key('caller', profile='caller'):
+        with goal_workspace(runner, source, 's1'):
+            assert get_session_env('HERMES_SESSION_PROFILE') == (profile or '')
+        assert get_session_env('HERMES_SESSION_PROFILE') == 'caller'

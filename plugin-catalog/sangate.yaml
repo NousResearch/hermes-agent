@@ -1,0 +1,16 @@
+name: sangate
+repo: https://github.com/Privacer01/sangate
+sha: 3537e631671696a4917bef8f6f7538b7823045f1
+subdir: hermes
+description: Companion plugin for the Sangate agentic LLM PII-sanitization proxy.
+maintainer: Privacer01
+tier: community  # only Nous maintainers set official/verified
+category: tools
+requires_hermes: ">=0.19"
+version: "1.0.0"
+capabilities:
+  provides_tools:
+    - sangate_check
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

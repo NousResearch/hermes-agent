@@ -244,8 +244,11 @@ class TestCliApprovalUi:
                                  *(f"{j['index']}. {j['summary']}" for j in jobs), "You asked for reminders."])
         event = SimpleNamespace(app=SimpleNamespace(invalidate=MagicMock()))
 
+        summaries = []
+
         def _answer(toggles, choice="once"):
             cli = _make_cli_stub()
+            cli._persist_prompt_summary = lambda *a: summaries.append(a[-1])
             out = {}
             thread = threading.Thread(
                 target=lambda: out.update(value=cli._approval_callback(
@@ -262,6 +265,8 @@ class TestCliApprovalUi:
 
         value, rendered = _answer([1])  # key "2" drops the walk
         assert value == "once" and value.include == [1, 3]
+        # The summary says what was answered (how many were selected), never that a job was saved.
+        assert summaries[-1].startswith(t("cli.approval.outcome_once")) and "2/3" in summaries[-1], summaries
         assert "[x] 1. water" in rendered and "[ ] 2. walk" in rendered and "[x] 3. read" in rendered
         assert rendered.count('"walk" (daily 18:00)') == 1  # the description's own list is not repeated
         # A card listing several jobs is titled for several, not "Schedule this job?" over "Schedule these 3 jobs".
@@ -277,6 +282,7 @@ class TestCliApprovalUi:
 
         value, _ = _answer([1], choice="deny")
         assert value == "deny" and getattr(value, "include", None) is None
+        assert summaries[-1] == t("cli.approval.schedule_outcome_deny_batch")
 
     def test_a_card_with_more_jobs_than_digits_pages_so_every_job_can_be_dropped(self):
         """Digits 1-9 toggle the jobs of the page shown and 0 turns the page: job 11 of 12 can be dropped

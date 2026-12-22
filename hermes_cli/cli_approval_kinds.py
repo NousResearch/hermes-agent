@@ -63,10 +63,17 @@ class ApprovalCard:
         key = self.choice_keys.get(choice)
         return t(key) if key else choice
 
-    def outcome_label(self, result, batch: bool = False) -> str:
+    def outcome_label(self, result, batch: int = 0) -> str:
+        """The answer in words. *batch*: how many jobs the card listed; an approve then also says how many
+        were selected ("allowed once · Selected: 2/3"), which is what the person answered. Whether each job
+        was saved is only known after the answer, so it is never claimed here."""
         key = self.outcome_keys.get(result)
         key = self.batch_keys.get(key, key) if batch and key else key
-        return t(key) if key else str(result)
+        label = t(key) if key else str(result)
+        include = getattr(result, "include", None)
+        if not batch or include is None:
+            return label
+        return f"{label} · {t('platform.telegram.prompt.selected_count', count=f'{len(include)}/{batch}')}"
 
     def timeout_label(self, batch: bool = False) -> str:
         return t(self.batch_keys.get(self.timeout_key, self.timeout_key) if batch else self.timeout_key)

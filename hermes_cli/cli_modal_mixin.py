@@ -1291,7 +1291,7 @@ class CLIModalMixin:
                 self._persist_prompt_summary(
                     card.icon, t(card.label_key), subject, t("cli.approval.timed_out_no_response"))
                 return "timeout"
-            self._persist_prompt_summary(card.icon, t(card.label_key), subject, card.outcome_label(result, bool(batch)))
+            self._persist_prompt_summary(card.icon, t(card.label_key), subject, card.outcome_label(result, len(batch)))
             return result
 
     def _approval_choices(self, command: str, *, allow_permanent: bool = True,

@@ -24,9 +24,11 @@ drift apart:
 3. **Drain guard** (``listener_ws_protocol``, what both builders hand uvicorn): on every bind,
    loopback included, a connection whose gateway-side TCP writes are stalled (bytes owed, and the
    peer acknowledged none of them for ``WS_WRITE_STALL_ABORT_S``) is reset. That periodic verdict
-   is the only reset rule; a connection another path closes first stays on the same clock until
-   its kernel queue drains (the kernel would otherwise keep a frozen peer's unread backlog as a
-   FIN-WAIT orphan). A frozen client
+   is the only reset rule, and it applies only while the app owns the transport: a connection
+   another path closes first is the kernel's: a frozen peer's unread backlog stays as a FIN-WAIT-1
+   orphan until the kernel's orphan probes give up (measured on Linux 6.17 loopback:
+   ~340 s for a 400 KiB backlog, aborted once the zero-window probe backoff reaches TCP_RTO_MAX).
+   A frozen client
    (SIGSTOP, a suspended terminal) sends no FIN, and no close can be written to it, so without
    this its socket and session are held indefinitely. Linux only: elsewhere the kernel send queue
    is not a proven progress measure, so a slow reader cannot be told from a frozen one and the
@@ -48,7 +50,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-import os
 import socket
 import struct
 import sys
@@ -305,38 +306,6 @@ class _StallClock:
         return now - self.since >= WS_WRITE_STALL_ABORT_S
 
 
-#: Watchers of closed connections: the loop holds tasks only weakly, so a pending one is kept here
-#: until it ends (``discard`` on completion), and nothing else references it.
-_AFTER_CLOSE_WATCHERS: set = set()
-
-
-async def _sample_after_close(held: socket.socket, clock: _StallClock, client: Any) -> None:
-    """Keep sampling a closed connection's kernel socket on the same clock until its queue drains
-    (then release it: its FIN is already queued, exactly as an unguarded close leaves it) or the
-    stall is confirmed (then reset it). ``held`` is closed on every exit, cancellation and loop
-    shutdown included, so the duplicated descriptor never outlives the watcher."""
-    loop = asyncio.get_running_loop()
-    try:
-        while True:
-            await asyncio.sleep(WS_WRITE_STALL_ABORT_S / 2)
-            counters = _sock_counters(held)
-            if counters is None or counters[0] == 0:
-                return
-            if clock.confirmed(counters[0], counters[1], loop.time()):
-                _log.warning("ws peer %s acknowledged nothing for %.0fs after its close (%d bytes outstanding): "
-                             "resetting the connection", client, WS_WRITE_STALL_ABORT_S, counters[0])
-                _zero_linger(held)
-                return
-    finally:
-        held.close()
-
-
-def _watch_after_close(held: socket.socket, clock: _StallClock, client: Any) -> None:
-    task = asyncio.get_running_loop().create_task(_sample_after_close(held, clock, client))
-    _AFTER_CLOSE_WATCHERS.add(task)
-    task.add_done_callback(_AFTER_CLOSE_WATCHERS.discard)
-
-
 def _make_drain_guard_protocol(base: type) -> type:
     class DrainGuardProtocol(base):  # type: ignore[valid-type]
         """A WebSocket transport that resets a connection whose peer stopped reading.
@@ -349,11 +318,11 @@ def _make_drain_guard_protocol(base: type) -> type:
         ordinary disconnect. An idle peer has nothing outstanding; a reading one keeps
         acknowledging.
 
-        A close another path starts first (a LAN bind's missed-pong close, an app or shutdown
-        close) does not end the sampling while the kernel still holds unacknowledged bytes: the
-        guard keeps its own reference to the kernel socket, queues the FIN the close would have
-        sent, and goes on sampling on the same clock. A peer that drains gets every byte and the
-        FIN; only a confirmed stall is reset.
+        The guard acts only while the app owns the transport. A close another path completes
+        first (a LAN bind's missed-pong close, an app or shutdown close) is left as it is: the app
+        has torn the session down and holds no socket, and any backlog the frozen peer never read
+        is a kernel orphan that the kernel's own orphan probes reclaim (about 340 s measured on
+        loopback; see the module docstring).
 
         Scope: a directly connected peer with queued output. A proxied client's frozen state is
         invisible here (the proxy is the TCP peer and keeps reading), as is a frozen client owed
@@ -373,22 +342,7 @@ def _make_drain_guard_protocol(base: type) -> type:
             if self._drain_timer is not None:
                 self._drain_timer.cancel()
                 self._drain_timer = None
-                self._keep_sampling_after_close()
             super().connection_lost(exc)
-
-        def _keep_sampling_after_close(self) -> None:
-            # Runs before the transport closes its socket. Nothing owed: the close proceeds as is.
-            state = _drain_state(self.transport)
-            if state is None or state[0] == 0 or self._drain_clock is None:
-                return
-            held = None
-            try:
-                held = socket.socket(fileno=os.dup(self.transport.get_extra_info("socket").fileno()))
-                held.shutdown(socket.SHUT_WR)  # the FIN the close sends, still behind the backlog
-                _watch_after_close(held, self._drain_clock, getattr(self, "client", None))
-            except (OSError, AttributeError, TypeError, ValueError, RuntimeError):
-                if held is not None:
-                    held.close()
 
         def _schedule_drain_check(self) -> None:
             self._drain_timer = asyncio.get_running_loop().call_later(

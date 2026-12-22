@@ -31,6 +31,10 @@ export const MAX_SNAPSHOT_CHARS = 1_000_000
 /** A deletion is remembered this long, so a window that still holds the chat cannot write it back. */
 export const REMOVAL_MEMORY_MS = 24 * 60 * 60 * 1000
 
+/** Reconcile long chats from offset 0 after this many consecutive incremental tail reads so
+ *  in-place edits before the overlap anchor cannot remain stale indefinitely. */
+export const MAX_CONSECUTIVE_INCREMENTAL_READS = 5
+
 export interface IndexedChat {
   /** `chatKey(connection, profile, sessionId)`. */
   key: string
@@ -48,6 +52,8 @@ export interface IndexedChat {
   indexedCount?: number
   /** Numeric row id of the last consumed message (at `indexedCount - 1`), verifying append-only continuity. */
   lastRowId?: number
+  /** Consecutive incremental tail reads since the last full offset-0 reconciliation. */
+  incrementalReads?: number
   /** When this entry last changed (ms): the newer copy wins when two windows merge. */
   updatedAt: number
   items: ArtifactRecord[]
@@ -83,6 +89,7 @@ interface StoredChat {
   a: number
   c: string
   i: StoredItem[]
+  ir?: number
   m: null | string
   n?: number
   p: string
@@ -156,6 +163,7 @@ function decodeChat(raw: unknown): IndexedChat | null {
     marker: chat.m,
     ...(isNumber(chat.n) && chat.n >= 0 ? { indexedCount: chat.n } : {}),
     ...(isNumber(chat.r) ? { lastRowId: chat.r } : {}),
+    ...(isNumber(chat.ir) && chat.ir > 0 ? { incrementalReads: chat.ir } : {}),
     updatedAt: chat.u,
     items: chat.i.map(item => decodeItem(item, base)).filter((item): item is ArtifactRecord => item !== null)
   }
@@ -210,6 +218,7 @@ function encodeChat(chat: IndexedChat): StoredChat {
     a: chat.lastActive,
     c: chat.connectionId,
     i: items.map(item => ({ h: item.href, k: item.kind, l: item.label, t: item.timestamp, v: item.value })),
+    ...(lossless && chat.incrementalReads ? { ir: chat.incrementalReads } : {}),
     // A chat that lost records on the way to storage must be read again after a restart.
     m: lossless ? chat.marker : null,
     ...(lossless && chat.indexedCount !== undefined ? { n: chat.indexedCount } : {}),

@@ -39,6 +39,7 @@ import {
   encodeSnapshot,
   type IndexedChat,
   type ItemIndexSnapshot,
+  MAX_CONSECUTIVE_INCREMENTAL_READS,
   MAX_ITEMS_PER_CHAT,
   mergeChatItems,
   mergeSnapshots,
@@ -237,18 +238,11 @@ export function forgetItemIndexOwner(connectionId: string): void {
 
   const prefix = `${owner}\n`
 
-  for (const key of provisionalLiveKeys) {
-    if (key.startsWith(prefix)) {
-      provisionalLiveKeys.delete(key)
-    }
-  }
-
   for (const key of chatWriteEpochs.keys()) {
     if (key.startsWith(prefix)) {
       chatWriteEpochs.set(key, (chatWriteEpochs.get(key) ?? 0) + 1)
     }
   }
-
   const { [owner]: _forgotten, ...rest } = $itemIndex.get()
 
   $itemIndex.set(rest)
@@ -271,7 +265,6 @@ export function removeIndexedChats(sessionIds: Iterable<string>): void {
     }
 
     for (const chat of doomed) {
-      provisionalLiveKeys.delete(chat.key)
       chatWriteEpochs.set(chat.key, (chatWriteEpochs.get(chat.key) ?? 0) + 1)
     }
 
@@ -333,7 +326,6 @@ interface SingleFlightOutcome {
 const inFlight = new Map<string, Promise<void>>()
 const chatReadsInFlight = new Map<string, Promise<SingleFlightOutcome>>()
 const chatWriteEpochs = new Map<string, number>()
-const provisionalLiveKeys = new Set<string>()
 function chatFromRow(owner: string, row: SessionInfo): Pick<IndexedChat, 'connectionId' | 'key' | 'profile'> {
   const connectionId = ownerKeyOf(row.connection_id ?? owner)
   const profile = row.profile || 'default'
@@ -360,7 +352,7 @@ function indexedFromRow(
   row: SessionInfo,
   items: ArtifactRecord[],
   marker: null | string,
-  cursor?: { indexedCount?: number; lastRowId?: number }
+  cursor?: { incrementalReads?: number; indexedCount?: number; lastRowId?: number }
 ): IndexedChat {
   return {
     ...chatFromRow(owner, row),
@@ -370,6 +362,7 @@ function indexedFromRow(
     marker,
     ...(cursor?.indexedCount !== undefined ? { indexedCount: cursor.indexedCount } : {}),
     ...(cursor?.lastRowId !== undefined ? { lastRowId: cursor.lastRowId } : {}),
+    ...(cursor?.incrementalReads ? { incrementalReads: cursor.incrementalReads } : {}),
     updatedAt: Date.now(),
     items: capChatItems(items)
   }
@@ -453,12 +446,11 @@ async function indexChatSingleFlight(owner: string, row: SessionInfo): Promise<S
     heldBefore.marker !== null &&
     heldBefore.indexedCount !== undefined &&
     heldBefore.lastRowId !== undefined &&
-    !provisionalLiveKeys.has(key) &&
+    (heldBefore.incrementalReads ?? 0) < MAX_CONSECUTIVE_INCREMENTAL_READS &&
     heldBefore.items.length < MAX_ITEMS_PER_CHAT
   const cursorBefore = canUseCursor
     ? { indexedCount: heldBefore.indexedCount, lastRowId: heldBefore.lastRowId }
     : undefined
-
   const run = (async (): Promise<SingleFlightOutcome> => {
     const result = await readChat(row, cursorBefore)
 
@@ -501,10 +493,23 @@ async function indexChatSingleFlight(owner: string, row: SessionInfo): Promise<S
             : held.items
           : null
       const items = baseItems ? mergeChatItems(baseItems, result.artifacts) : result.artifacts
-      const chat = indexedFromRow(owner, row, items, marker, {
-        indexedCount: result.indexedCount,
-        lastRowId: result.lastRowId
-      })
+      // If provisional live items invalidated the base cursor mid-flight, keep the cursor cleared
+      // so the next refresh performs a full offset-0 reconciliation.
+      const baseCursorInvalidated =
+        result.incremental && held && (held.indexedCount === undefined || held.lastRowId === undefined)
+      const chat = indexedFromRow(
+        owner,
+        row,
+        items,
+        marker,
+        baseCursorInvalidated
+          ? undefined
+          : {
+              incrementalReads: result.incremental && held ? (held.incrementalReads ?? 0) + 1 : 0,
+              indexedCount: result.indexedCount,
+              lastRowId: result.lastRowId
+            }
+      )
 
       return { ...current, chats: { ...current.chats, [chat.key]: chat } }
     })
@@ -512,8 +517,6 @@ async function indexChatSingleFlight(owner: string, row: SessionInfo): Promise<S
     if (discarded) {
       return { failures: [], status: 'discarded' }
     }
-
-    provisionalLiveKeys.delete(key)
 
     return { failures: [], status: 'written' }
   })().finally(() => {
@@ -667,15 +670,23 @@ export function recordChatMessages(chat: LiveChatRef, messages: SessionMessage[]
   if (!items.length) {
     return
   }
-
   const liveKey = held?.key ?? chatKey(owner, profile, chat.sessionId)
-  provisionalLiveKeys.add(liveKey)
 
   setSnapshot(owner, current => {
     const key = liveKey
     const base = current.chats[key]
+    // Invalidate any saved incremental cursor right on the persisted snapshot so even a cold
+    // reopen before the next append reconciles provisional live items from offset 0.
     const next: IndexedChat = base
-      ? { ...base, items: mergeChatItems(base.items, items), lastActive: Date.now(), updatedAt: Date.now() }
+      ? {
+          ...base,
+          incrementalReads: undefined,
+          indexedCount: undefined,
+          lastRowId: undefined,
+          items: mergeChatItems(base.items, items),
+          lastActive: Date.now(),
+          updatedAt: Date.now()
+        }
       : {
           key,
           sessionId: chat.sessionId,
@@ -728,7 +739,6 @@ export function _resetItemIndexForTests(): void {
   inFlight.clear()
   chatReadsInFlight.clear()
   chatWriteEpochs.clear()
-  provisionalLiveKeys.clear()
   hydrated.clear()
   $itemIndex.set({})
 }

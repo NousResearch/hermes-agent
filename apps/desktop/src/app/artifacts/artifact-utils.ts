@@ -762,7 +762,14 @@ export async function readSessionArtifactsIncremental(
   }
 
   try {
-    if (previous?.indexedCount && previous.indexedCount > 0 && previous.lastRowId !== undefined) {
+    // Only use incremental tail reads when the previous transcript spanned at least one full
+    // page (>= ARTIFACT_MESSAGE_PAGE_SIZE rows). Shorter chats already fit in a single offset=0
+    // request, so scanning from 0 costs zero extra requests while catching any earlier-row edit.
+    if (
+      previous?.indexedCount &&
+      previous.indexedCount >= ARTIFACT_MESSAGE_PAGE_SIZE &&
+      previous.lastRowId !== undefined
+    ) {
       const incremental = await scanFrom(previous.indexedCount - 1, previous.lastRowId)
 
       if (incremental !== null) {

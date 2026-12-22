@@ -488,6 +488,86 @@ describe('item index', () => {
     expect(getSessionMessages.mock.calls.map(call => call[2]?.offset)).toEqual([0])
     expect(values()).toEqual(['/work/second.md', '/work/first.md'])
   })
+
+  it('removes files edited out of earlier rows before the anchor on short chats and periodic long-chat reconciliations (#173596)', async () => {
+    // 1) Short chat (< 1 page): editing row 1 while keeping row 2 id and appending row 3 drops old.md immediately.
+    let shortTranscript = [
+      { id: 1, role: 'assistant', timestamp: 100, content: 'MEDIA:/work/old.md' },
+      { id: 2, role: 'assistant', timestamp: 101, content: 'ok' }
+    ]
+    getSessionMessages.mockImplementation(
+      async (id: string, _scope: string | { connectionId: string; profile: string }, opts?: { limit?: number; offset?: number }) => {
+        const offset = opts?.offset ?? 0
+        const limit = opts?.limit ?? 100
+        const slice = shortTranscript.slice(offset, offset + limit)
+        return {
+          messages: slice,
+          pagination: { total: shortTranscript.length, limit, offset, has_more: offset + slice.length < shortTranscript.length },
+          session_id: id
+        }
+      }
+    )
+
+    await ensureChatIndexed(row('edited-short', 100, { message_count: 2 }), 'local')
+    expect(values()).toEqual(['/work/old.md'])
+
+    shortTranscript = [
+      { id: 1, role: 'assistant', timestamp: 100, content: 'cleaned up' },
+      { id: 2, role: 'assistant', timestamp: 101, content: 'ok' },
+      { id: 3, role: 'assistant', timestamp: 200, content: 'MEDIA:/work/new.md' }
+    ]
+    getSessionMessages.mockClear()
+    await ensureChatIndexed(row('edited-short', 200, { message_count: 3 }), 'local')
+    expect(getSessionMessages.mock.calls.map(call => call[2]?.offset)).toEqual([0])
+    expect(values()).toEqual(['/work/new.md'])
+  })
+
+  it('reconciles provisional live items from offset 0 even across a cold reopen while clean snapshots stay incremental (#173596)', async () => {
+    const transcript = Array.from({ length: 120 }, (_, idx) => ({
+      id: idx + 1,
+      role: 'assistant',
+      timestamp: 100 + idx,
+      content: idx === 0 ? 'MEDIA:/work/history.md' : `msg-${idx}`
+    }))
+    getSessionMessages.mockImplementation(
+      async (id: string, _scope: string | { connectionId: string; profile: string }, opts?: { limit?: number; offset?: number }) => {
+        const offset = opts?.offset ?? 0
+        const limit = opts?.limit ?? 100
+        const slice = transcript.slice(offset, offset + limit)
+        return {
+          messages: slice,
+          pagination: { total: transcript.length, limit, offset, has_more: offset + slice.length < transcript.length },
+          session_id: id
+        }
+      }
+    )
+
+    // 1) Clean index + persist + simulate cold reopen: clean snapshot must still resume incrementally at offset 119.
+    await ensureChatIndexed(row('reopen-chat', 100, { message_count: 120 }), 'local')
+    persistOwner('local')
+    _resetItemIndexForTests()
+
+    transcript.push({ id: 121, role: 'assistant', timestamp: 300, content: 'MEDIA:/work/appended.md' })
+    getSessionMessages.mockClear()
+    await ensureChatIndexed(row('reopen-chat', 300, { message_count: 121 }), 'local')
+    expect(getSessionMessages.mock.calls.map(call => call[2]?.offset)).toEqual([119])
+    expect(values()).toEqual(['/work/appended.md', '/work/history.md'])
+
+    // 2) Record a provisional live item that never lands in the transcript, persist, cold-reopen, then append:
+    // cursor was invalidated on storage so reopen reconciles from offset 0 and drops rewound.md.
+    recordChatMessages(
+      { connectionId: 'local', profile: 'default', sessionId: 'reopen-chat' },
+      [{ role: 'assistant', timestamp: 400, content: 'MEDIA:/work/rewound.md' }]
+    )
+    persistOwner('local')
+    _resetItemIndexForTests()
+
+    transcript.push({ id: 122, role: 'assistant', timestamp: 500, content: 'MEDIA:/work/confirmed.md' })
+    getSessionMessages.mockClear()
+    await ensureChatIndexed(row('reopen-chat', 500, { message_count: 122 }), 'local')
+    expect(getSessionMessages.mock.calls.map(call => call[2]?.offset)).toEqual([0, 100])
+    expect(values()).toEqual(['/work/confirmed.md', '/work/appended.md', '/work/history.md'])
+  })
 })
 
 describe('item index writes while a chat streams', () => {

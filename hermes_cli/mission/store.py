@@ -531,6 +531,11 @@ class MissionStore:
             # targets a nonexistent subdirectory and dies.
             slug = re.sub(r"[^a-z0-9]+", "-", raw).strip("-")[:40] or slug
         promoted = self.directives / f"{number:04d}-{slug}.md"
+        # Hand-assembled mission dirs (goal.md + run/ without a full init)
+        # may lack directives/: create the destination parent instead of
+        # dying on replace() — a missing layout dir must never take down
+        # the supervisor after a successful evaluator run.
+        promoted.parent.mkdir(parents=True, exist_ok=True)
         staged.replace(promoted)
         with contextlib.suppress(OSError):
             staging.rmdir()

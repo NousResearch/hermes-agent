@@ -1,13 +1,14 @@
-"""OpenAI-compatible TTS: fall back to WAV when a backend rejects the format.
+"""OpenAI-compatible TTS: walk mp3 then wav when a backend rejects the format.
 
 `_generate_openai_tts` derives ``response_format`` from the output extension,
-so a ``.ogg`` target requests ``opus``. Self-hosted OpenAI-compatible speech
-servers (Speaches/Kokoro, …) that implement only wav/pcm reject that
-request with an HTTP 400/422 *before any bytes exist*, so the post-synthesis
-``_repair_ogg_container`` hook (which only rescues backends that silently
-*ignore* the parameter) never runs and every voice reply fails. The fallback
-walks mp3 then wav and lets the existing repair step rebuild the Ogg/Opus
-container. See issue #73470 (follow-up to #57184).
+so a ``.ogg`` target requests ``opus``. Servers that do not implement opus
+reject the request with an HTTP 400/422 *before any bytes exist* — wav/pcm-only
+self-hosted servers like Speaches/Kokoro (#161948) and mp3/pcm-only routes like
+OpenRouter (#73470) — so the post-synthesis ``_repair_ogg_container`` hook
+(which only rescues backends that silently *ignore* the parameter) never runs
+and every voice reply fails. The fallback walks mp3 then wav and lets the
+existing repair step rebuild the Ogg/Opus container. See issue #73470
+(follow-up to #57184).
 """
 
 from pathlib import Path
@@ -124,8 +125,12 @@ class TestSpeechCreateFallback:
 
         assert isinstance(resp, _FakeResponse)
         assert [c["response_format"] for c in calls] == ["opus", "mp3", "wav"]
-        # Retry is a distinct request → a fresh idempotency key.
+        # Retry is a distinct request → a fresh idempotency key, per step.
         assert calls[1]["extra_headers"]["x-idempotency-key"] != "original"
+        assert (
+            calls[2]["extra_headers"]["x-idempotency-key"]
+            != calls[1]["extra_headers"]["x-idempotency-key"]
+        )
         # Non-format kwargs are carried through unchanged.
         assert calls[1]["voice"] == "af_heart"
         assert calls[1]["input"] == "hi"
@@ -145,6 +150,26 @@ class TestSpeechCreateFallback:
         resp = tts_tool_openai._openai_speech_create_with_format_fallback(
             client, {"response_format": "opus"}
         )
+        assert isinstance(resp, _FakeResponse)
+        assert [c["response_format"] for c in calls] == ["opus", "mp3"]
+
+    def test_non_format_error_on_mp3_retry_stops_the_chain(self):
+        calls: list = []
+
+        class _Mp3BrokenSpeech:
+            def create(self, **kwargs):
+                calls.append(kwargs)
+                if kwargs.get("response_format") == "opus":
+                    raise _RejectResponseFormat()
+                raise RuntimeError("mp3 route down")
+
+        client = _FakeClient(calls)
+        client.audio.speech = _Mp3BrokenSpeech()
+        with pytest.raises(RuntimeError, match="mp3 route down"):
+            tts_tool_openai._openai_speech_create_with_format_fallback(
+                client, {"response_format": "opus"}
+            )
+        # A non-format error at the mp3 step propagates; the chain must not walk on.
         assert [c["response_format"] for c in calls] == ["opus", "mp3"]
 
     def test_all_chain_formats_rejected_propagates(self):

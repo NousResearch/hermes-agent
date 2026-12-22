@@ -744,6 +744,7 @@ Receipt(
     uncertain: bool = False,
     never_sent: bool = False,
     link_fallback: bool = False,
+    delivered_text: str | None = None,
 )
 ```
 

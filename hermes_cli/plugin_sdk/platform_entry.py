@@ -48,6 +48,7 @@ def _send_fields(label: str, send: Callable[..., Any], policy: SendPolicy | None
 
     fields: dict[str, Any] = {"standalone_sender_fn": _standalone(send)}
     if policy is not None:
+        fields["standalone_max_message_length"] = policy.max_length
         fields["standalone_send"] = StandaloneSendPolicy(
             label=label, media=policy.media, all_sends=policy.all_sends, captionable=policy.captionable,
             sends_while_disabled=policy.while_disabled, forward_force_document=True,
@@ -55,10 +56,10 @@ def _send_fields(label: str, send: Callable[..., Any], policy: SendPolicy | None
     return fields
 
 
-def _trait_fields(traits: PlatformTraits, policy: SendPolicy | None) -> tuple[dict[str, Any], dict[str, object]]:
+def _trait_fields(traits: PlatformTraits) -> tuple[dict[str, Any], dict[str, object]]:
     """The declared traits as ``PlatformEntry`` fields and as the attributes core reads from an adapter."""
     entry: dict[str, Any] = {
-        "max_message_length": (policy.max_length if policy is not None else 0) or traits.max_message_length,
+        "max_message_length": traits.max_message_length,
         "display_tier": traits.display_tier,
         "platform_hint": traits.platform_hint,
         "pii_safe": traits.pii_safe,
@@ -87,8 +88,7 @@ def platform_entry(
     in ``plugins.isolation: host`` each one runs beside the plugin and the two records arrive as mappings."""
     from gateway.platforms.plugin import allow_all_env, credential_digest
 
-    policy = restore(send_policy, SendPolicy)
-    fields, attributes = _trait_fields(restore(traits, PlatformTraits), policy)
+    fields, attributes = _trait_fields(restore(traits, PlatformTraits))
     fields.update(
         allowed_users_env=env["allowed_users_env"], allow_all_env=env["allow_all_env"],
         allow_bots_env=env["allow_bots_env"], group_allowed_chats_env=env["group_allowed_chats_env"],
@@ -107,7 +107,7 @@ def platform_entry(
     if seed is not None or env["home_channel_env"]:
         fields["env_enablement_fn"] = lambda: _seed(env["home_channel_env"], seed)
     if (send := callbacks.get("standalone_send")) is not None:
-        fields.update(_send_fields(label, send, policy))
+        fields.update(_send_fields(label, send, restore(send_policy, SendPolicy)))
     if (parse := callbacks.get("parse_target")) is not None:
         fields["parse_target_ref_fn"] = lambda ref: _target(parse, ref)
     if (setup := callbacks.get("setup")) is not None:

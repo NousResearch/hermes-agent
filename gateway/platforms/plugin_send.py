@@ -33,7 +33,7 @@ class StandaloneSender:
     async def __call__(
         self, pconfig: PlatformConfig, chat_id: str, message: str, *, thread_id: str | None = None,
         media_files: Sequence[tuple[str, bool]] | None = None, force_document: bool = False,
-        caption: str | None = None, notify: bool | None = None,
+        caption: str | None = None, notify: bool | None = None, job_id: str | None = None,
     ) -> dict[str, object]:
         payloads = [_media(path, voice, force_document) for path, voice in media_files or ()]
         texts: list[tuple[str, Media | None]] = [(message, None)] if message.strip() else []
@@ -42,12 +42,13 @@ class StandaloneSender:
             return {"error": "Nothing to send"}
         settings = platform_settings(pconfig)
         origin = get_session_env("HERMES_SESSION_PLATFORM") or None
+        facts = {key: value for key, value in (("notify", notify), ("job_id", job_id)) if value is not None}
         outcome, message_id = DeliveryOutcome(), None
         for text, media in texts:
             try:
                 receipt = await self._send(Outbound(
                     str(chat_id), text, None, None if thread_id is None else str(thread_id), media,
-                    None if notify is None else {"notify": notify}, origin,
+                    facts or None, origin,
                 ), settings)
             except Exception as exc:  # health: allow BLE001 -- plugin code; the caller needs what landed before it
                 return outcome.failure({"error": f"{type(exc).__name__}: {exc}"}, never_sent=request_never_left(exc))
@@ -61,4 +62,5 @@ class StandaloneSender:
                 return outcome.failure({"error": receipt.error or "The message was not sent"},
                                        never_sent=receipt.never_sent)
             message_id = receipt.message_id or (ids[-1] if ids else message_id)  # the newest part, as ``send_result``
-        return {"success": True, "message_id": message_id, **outcome.split_fields()}
+        media_delivered = {"media_delivered": True} if payloads else {}
+        return {"success": True, "message_id": message_id, **media_delivered, **outcome.split_fields()}

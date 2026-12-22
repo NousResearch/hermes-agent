@@ -94,7 +94,7 @@ class PlatformEntry:
     plugin_name: str = ""  # owning manifest so ``hermes gateway setup`` can auto-enable it
     allowed_users_env: str = ""  # comma-separated allowed user IDs (_is_user_authorized)
     allow_all_env: str = ""  # truthy "allow everyone" switch
-    max_message_length: int = 0  # smart-chunking cap; 0 = no limit
+    max_message_length: int = 0  # the adapter's smart-chunking cap; 0 = no limit
     pii_safe: bool = False  # session descriptions redact PII (phone numbers, etc.)
     emoji: str = "🔌"  # CLI/gateway display
     allow_update_command: bool = True  # /update may be issued from this platform
@@ -213,6 +213,8 @@ class PlatformEntry:
     thread_reply_anchor: bool = False
     # Native voice bubbles need Ogg/Opus: auto-TTS writes ``.ogg`` and send_voice gets Opus.
     opus_voice: bool = False
+    # ``max_message_length`` of ``standalone_sender_fn`` when it differs from the adapter's; 0 = the same.
+    standalone_max_message_length: int = 0
 
     def __post_init__(self) -> None:
         if isinstance(self.adapter_factory, AdapterFactory) and self.adapter_factory.name != self.name:

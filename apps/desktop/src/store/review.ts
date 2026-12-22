@@ -173,6 +173,24 @@ export const reviewRepoCwd = (): null | string => $reviewScopeCwd.get()?.trim() 
 
 const repoCwd = reviewRepoCwd
 
+// The same checkout can reach the pane in different string forms — mixed
+// separators (`C:/x\.worktrees\y` vs `C:/x/.worktrees/y`) or a trailing slash —
+// depending on which surface reported the cwd. Ownership checks compare
+// normalized forms so an in-flight result isn't dropped when only the spelling
+// flips mid-request (#167275). Case is left alone: POSIX paths are
+// case-sensitive, and folding it could merge two distinct repos there.
+function normalizeCwd(cwd: null | string): null | string {
+  if (!cwd) {
+    return null
+  }
+
+  return cwd.trim().replace(/\\/g, '/').replace(/\/+$/, '')
+}
+
+function sameCwd(a: null | string, b: null | string): boolean {
+  return normalizeCwd(a) === normalizeCwd(b)
+}
+
 type ReviewBridge = NonNullable<NonNullable<NonNullable<Window['hermesDesktop']>['git']>['review']>
 let reviewRefreshSeq = 0
 let reviewRefreshTimer: ReturnType<typeof setTimeout> | null = null
@@ -219,7 +237,7 @@ export async function refreshReview(): Promise<boolean> {
   const ctx = reviewCtx()
   const seq = (reviewRefreshSeq += 1)
   const selectionSeq = reviewSelectionSeq
-  const ownsList = () => seq === reviewRefreshSeq && repoCwd() === intentCwd
+  const ownsList = () => seq === reviewRefreshSeq && sameCwd(repoCwd(), intentCwd)
 
   if (!$reviewOpen.get() || !ctx) {
     if (ownsList()) {
@@ -311,7 +329,7 @@ export async function selectReviewFile(file: HermesReviewFile): Promise<void> {
   const ctx = reviewCtx()
 
   const ownsSelection = () =>
-    seq === reviewSelectionSeq && $reviewSelectedPath.get() === file.path && repoCwd() === intentCwd
+    seq === reviewSelectionSeq && $reviewSelectedPath.get() === file.path && sameCwd(repoCwd(), intentCwd)
 
   if (!ctx) {
     if (ownsSelection()) {
@@ -363,7 +381,7 @@ export async function refreshShipInfo(): Promise<void> {
   try {
     const info = await ctx.review.shipInfo(ctx.cwd)
 
-    if (seq === shipInfoSeq && repoCwd() === ctx.cwd) {
+    if (seq === shipInfoSeq && sameCwd(repoCwd(), ctx.cwd)) {
       $reviewShipInfo.set(info)
       shipInfoLastCheckedAt = Date.now()
     }
@@ -554,7 +572,7 @@ export async function openReviewForPath(
   const cwd = repoCwd()
   const refreshed = await refreshReview()
 
-  if (!refreshed || repoCwd() !== cwd) {
+  if (!refreshed || !sameCwd(repoCwd(), cwd)) {
     return
   }
 

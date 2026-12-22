@@ -349,6 +349,35 @@ describe('selectReviewFile', () => {
     expect($reviewDiffLoading.get()).toBe(false)
   })
 
+  // The same checkout can be reported with mixed separators / a trailing slash;
+  // a spelling flip mid-flight must not drop the diff that already arrived.
+  it('applies the diff when the cwd spelling flips separators mid-flight', async () => {
+    const pending = deferred<string>()
+    stubReview({ diff: vi.fn(() => pending.promise) })
+    $currentCwd.set('C:/x/.worktrees/y')
+
+    const selection = selectReviewFile(file('a.ts'))
+    $currentCwd.set('C:/x\\.worktrees\\y\\')
+    pending.resolve('the diff')
+    await selection
+
+    expect($reviewDiff.get()).toBe('the diff')
+    expect($reviewDiffLoading.get()).toBe(false)
+  })
+
+  it('still drops the diff when the cwd moves to a different repo mid-flight', async () => {
+    const pending = deferred<string>()
+    stubReview({ diff: vi.fn(() => pending.promise) })
+    $currentCwd.set('C:/x/.worktrees/y')
+
+    const selection = selectReviewFile(file('a.ts'))
+    $currentCwd.set('C:/x/.worktrees/z')
+    pending.resolve('the diff')
+    await selection
+
+    expect($reviewDiff.get()).toBeNull()
+  })
+
   it('clears path, diff and loading', () => {
     $reviewSelectedPath.set('a.ts')
     $reviewDiff.set('x')

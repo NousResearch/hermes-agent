@@ -12,6 +12,7 @@ import pytest
 
 from tests._fixtures.pooled_state_reset import (
     install_importorskip_stub_guard,
+    loaded_module,
     capture_initial_singletons_before_test,
     reset_test_state_after_teardown,
 )
@@ -406,3 +407,31 @@ def test_cross_file_teardown_outlasts_a_killed_process_reader_still_draining():
                                     types.SimpleNamespace(path=Path("tests/hermes_cli/test_b.py")))
     killed._reader_thread.join(5)
     assert process_rows(now) == []
+
+
+def test_a_leftover_thread_importing_modules_never_breaks_another_tests_phase():
+    """pytest loops over the logger table around every phase; a background import adds to it."""
+    import logging
+
+    loggers = logging.Logger.manager.loggerDict
+    walk = iter(loggers.values())
+    next(walk)
+    try:
+        logging.getLogger("hermes_late_import_probe")  # what the leftover thread's import does
+        assert len(list(walk)) > 0
+    finally:
+        loggers.pop("hermes_late_import_probe", None)
+
+
+def test_resets_skip_a_module_another_thread_is_still_importing(monkeypatch):
+    """The module is in ``sys.modules`` before its body ran, so it lacks what a reset reads. The
+    per-test room-progress reset in ``tests/conftest.py`` meets this one at teardown."""
+    import importlib.machinery
+
+    name = "tui_gateway.hosted_room_member_activity"
+    half = types.ModuleType(name)
+    half.__spec__ = importlib.machinery.ModuleSpec(name, None)
+    half.__spec__._initializing = True
+    monkeypatch.setitem(sys.modules, name, half)
+    assert loaded_module(name) is None
+    assert loaded_module("sys") is sys

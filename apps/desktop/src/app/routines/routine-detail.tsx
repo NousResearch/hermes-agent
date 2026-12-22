@@ -11,7 +11,14 @@ import { PageBreadcrumb } from '../redesign/page-breadcrumb'
 import { PageHeader } from '../redesign/page-header'
 import { PageCard } from '../redesign/page-section'
 
-import { deliveryTargets, routinePaused, routineSpent, routineStatus, routineTitle } from './routine-model'
+import {
+  deliveryTargets,
+  routineGroup,
+  routinePaused,
+  routineSpent,
+  routineStatus,
+  routineTitle
+} from './routine-model'
 import { RoutineBanner, StatusChip, useAgentLabel } from './routine-parts'
 import { RoutineRuns } from './routine-runs'
 import { capitalized, describeSchedule, formatMoment } from './routine-schedule'
@@ -183,7 +190,12 @@ function RoutineSummary({ job }: { job: CronJob }) {
         {facts.map(([label, value]) => (
           <div key={label}>
             <dt>{label}</dt>
-            <dd>{value}</dd>
+            <dd>
+              {value}
+              {label === copy.nextRunLabel && routineGroup(job) === 'external' && (
+                <p className="routines-field-note">{copy.externalSchedulerHint}</p>
+              )}
+            </dd>
           </div>
         ))}
       </dl>

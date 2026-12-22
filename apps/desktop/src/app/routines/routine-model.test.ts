@@ -58,6 +58,21 @@ describe('needs attention', () => {
   })
 })
 
+describe('a routine an external scheduler starts', () => {
+  const external = (patch: Partial<CronJob> = {}) => job({ external_scheduler: true, ...patch })
+
+  it('has its own neutral group, stays On, and gives way to a failure or a pause', () => {
+    expect([routineGroup(external(), NOW), routineStatus(external(), false, NOW)]).toEqual(['external', 'on'])
+    expect(routineIssue(external(), NOW)).toBeNull()
+    expect(routineGroup(external({ latest_execution: failedRun }), NOW)).toBe('attention')
+    expect(routineGroup(external({ state: 'paused' }), NOW)).toBe('paused')
+  })
+
+  it('leaves the built-in scheduler and older backends on Scheduled', () => {
+    expect([job({}), job({ external_scheduler: false })].map(record => routineGroup(record, NOW))).toEqual(['scheduled', 'scheduled'])
+  })
+})
+
 describe('grouping by status', () => {
   const jobs = [
     job({ name: 'Weekly review' }),

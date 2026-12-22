@@ -418,6 +418,27 @@ it.each(['warm', 'cold'] as const)(
   }
 )
 
+it('keeps a replay gap idle when message.complete lands during the post-attach read', async () => {
+  resumedIdle.running = true
+  try {
+    vi.mocked(getLatestSessionMessages).mockImplementationOnce(async () => {
+      completeOnNewSocket({ current: null })
+
+      return { session_id: storedId, messages: committed }
+    })
+    const hook = mount()
+
+    await act(async () => {
+      await hook.result.current.resumeSession(storedId, true, undefined, { authoritativeSnapshot: true })
+    })
+
+    expect(answers($messages.get())).toContain('A2inarratingA2answeracrossthedrop')
+    expect($sessionStates.get()[runtimeId]).toMatchObject({ busy: false, turnLive: false, awaitingResponse: false })
+  } finally {
+    resumedIdle.running = false
+  }
+})
+
 it('recovers a canonical replay gap with omit_messages: true and a post-barrier REST tail page', async () => {
   const order: string[] = []
   const requestGateway = vi.fn(async (method: string, params?: Record<string, unknown>) => {
@@ -555,4 +576,35 @@ it('preserves concurrent view updates and keeps the in-flight journal unread whe
 
   expect(failed.page).toBeNull()
   expect(failed.owner?.replyUnread).toBe(true)
+})
+
+it('retains painted history across replay gaps larger than five REST pages', async () => {
+  const { extendRefreshPageToOverlap } = await import('@/app/chat/transcript-backfill')
+  const row = (id: number): ChatMessage => ({
+    id: `${id}-assistant`,
+    parts: [{ type: 'text', text: `row ${id}` }],
+    role: 'assistant',
+    rowId: id
+  })
+  const painted = Array.from({ length: 10 }, (_, idx) => row(idx + 1))
+  const newest = Array.from({ length: 120 }, (_, idx) => row(491 + idx))
+  const olderPages = [
+    Array.from({ length: 120 }, (_, idx) => row(371 + idx)),
+    Array.from({ length: 120 }, (_, idx) => row(251 + idx)),
+    Array.from({ length: 120 }, (_, idx) => row(131 + idx)),
+    Array.from({ length: 120 }, (_, idx) => row(11 + idx)),
+    Array.from({ length: 10 }, (_, idx) => row(1 + idx))
+  ]
+
+  let cappedIdx = 0
+  const capped = await extendRefreshPageToOverlap(newest, painted, async () => olderPages[cappedIdx++] ?? [])
+  expect(capped).toHaveLength(120)
+
+  let gapIdx = 0
+  const extended = await extendRefreshPageToOverlap(newest, painted, async () => olderPages[gapIdx++] ?? [], {
+    maxPages: Number.POSITIVE_INFINITY
+  })
+  expect(extended).toHaveLength(610)
+  expect(extended[0].rowId).toBe(1)
+  expect(extended.at(-1)?.rowId).toBe(610)
 })

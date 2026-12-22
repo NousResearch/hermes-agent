@@ -198,6 +198,7 @@ import {
 import { backgroundRuntimeOptions, runtimeOwner, runtimeOwnerProfile } from './runtime-owner'
 import { createGatewaySession, desktopSessionCreateParams } from './session-create-request'
 import { applyStoredUsage, publishWarmSessionRuntime } from './session-usage'
+import { captureCompletionFence, settledRunning } from './settled-turns'
 import { tileWorkspaceScope } from './tile-workspace-scope'
 import {
   createPersistedDisplayTranscriptProvenance,
@@ -1934,11 +1935,12 @@ export function useSessionActions({
             snapshotBaseline = localSnapshot
           }
         }
-
         const resumed = await resumePromise
+        const completed = captureCompletionFence(resumed.session_id)
         const reread = await rereadPageAfterResumeBarrier(resumed, prefetchedPage, storedSessionId, sessionRestScope, {
           authoritativeSnapshot: options?.authoritativeSnapshot,
           previousMessages: viewMessagesWithPending,
+          shouldContinue: isCurrentResume,
           watchWindow
         })
         if (reread.page) {
@@ -2021,17 +2023,12 @@ export function useSessionActions({
           currentRuntimeMessages
         )
 
-        // #70449 / #159809: preserve a turn that started while `session.resume`
-        // was in flight, without letting a stale pre-disconnect `busy: true` on
-        // the same parked runtime override an authoritative `running: false`.
-        resumedRunning = resolveResumedBusy(
-          (resumed as { running?: boolean }).running,
-          busyChangedDuringResume(
-            sessionStateByRuntimeIdRef.current.get(resumed.session_id),
-            statesAtResumeStart.get(resumed.session_id)
-          )
+        const runtimeState = sessionStateByRuntimeIdRef.current.get(resumed.session_id)
+        resumedRunning = settledRunning(
+          completed,
+          runtimeState?.busy,
+          resolveResumedBusy((resumed as { running?: boolean }).running, busyChangedDuringResume(runtimeState, statesAtResumeStart.get(resumed.session_id)))
         )
-
         restoreSessionTodosFromSnapshot(resumed.session_id, resumed.todo_state, resumedRunning)
 
         if (!resumedRunning && prefetchApplied && prefetchMatchesResumedSession && prefetchedTranscriptMessages) {

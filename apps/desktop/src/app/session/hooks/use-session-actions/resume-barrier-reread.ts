@@ -1,7 +1,8 @@
 import {
   extendRefreshPageToOverlap,
   graftRefreshedTailOntoBackfill,
-  olderPageReader
+  olderPageReader,
+  type OverlapExtendOptions
 } from '@/app/chat/transcript-backfill'
 import { getLatestSessionMessages, type ProfileScope } from '@/hermes'
 import { type ChatMessage, toChatMessages } from '@/lib/chat-messages'
@@ -43,16 +44,17 @@ export async function graftTranscriptPage(
   page: SessionMessagesResponse,
   previousMessages: ChatMessage[],
   storedSessionId: string,
-  scope: ProfileScope
+  scope: ProfileScope,
+  overlap?: OverlapExtendOptions
 ): Promise<GraftedTranscriptPage> {
   // A long turn can push every rendered row off the newest page; read older
   // pages until they overlap so the graft keeps earlier history.
   const tail = await extendRefreshPageToOverlap(
     toChatMessages(page.messages),
     previousMessages,
-    olderPageReader(storedSessionId, scope, page)
+    olderPageReader(storedSessionId, scope, page),
+    overlap
   )
-
   const transcript = graftRefreshedTailOntoBackfill(tail, previousMessages)
 
   return {
@@ -81,7 +83,63 @@ export async function graftTranscriptPage(
 export interface ReplayGapRereadOptions {
   authoritativeSnapshot?: boolean
   previousMessages: () => ChatMessage[]
+  /** Bounded extra REST attempts after an initial failure (used by tile gap recovery). */
+  retries?: number
+  retryDelayMs?: number
+  shouldContinue?: () => boolean
   watchWindow?: boolean
+}
+
+async function fetchLatestWithRetry(
+  storedSessionId: string,
+  scope: ProfileScope,
+  retries: number,
+  retryDelayMs: number,
+  shouldContinue?: () => boolean
+): Promise<SessionMessagesResponse | null> {
+  for (let attempt = 0; attempt <= retries; attempt += 1) {
+    if (attempt > 0) {
+      await new Promise<void>(resolve => setTimeout(resolve, retryDelayMs * attempt))
+      if (shouldContinue && !shouldContinue()) {
+        return null
+      }
+    }
+
+    const page = await getLatestSessionMessages(storedSessionId, scope).catch(() => null)
+
+    if (page) {
+      return page
+    }
+  }
+
+  return null
+}
+
+async function readReplayGapPage(
+  storedSessionId: string,
+  scope: ProfileScope,
+  gap: ReplayGapRereadOptions,
+  owner: OwnerPendingTurns | undefined
+): Promise<ResumeBarrierReread> {
+  const page = await fetchLatestWithRetry(
+    storedSessionId,
+    scope,
+    gap.retries ?? 0,
+    gap.retryDelayMs ?? 100,
+    gap.shouldContinue
+  )
+
+  if (!page) {
+    return { page: null, owner: owner && { ...owner, replyUnread: true } }
+  }
+
+  return {
+    page: await graftTranscriptPage(page, gap.previousMessages(), storedSessionId, scope, {
+      maxPages: Number.POSITIVE_INFINITY,
+      shouldContinue: gap.shouldContinue
+    }),
+    owner
+  }
 }
 
 export async function rereadPageAfterResumeBarrier(
@@ -97,15 +155,8 @@ export async function rereadPageAfterResumeBarrier(
   // compression lineage over WebSocket; read the bounded newest REST page AFTER the attach
   // barrier so every pre-attach durable row is included while live events stream in.
   if (!early && gap?.authoritativeSnapshot && !gap.watchWindow && !resumed.messages?.length) {
-    const page = await getLatestSessionMessages(storedSessionId, scope).catch(() => null)
-
-    if (!page) {
-      return { page: null, owner: owner && { ...owner, replyUnread: true } }
-    }
-
-    return { page: await graftTranscriptPage(page, gap.previousMessages(), storedSessionId, scope), owner }
+    return readReplayGapPage(storedSessionId, scope, gap, owner)
   }
-
   const tail = early?.snapshot.at(-1)
 
   if (!early || !tail || resumed.messages?.length) {

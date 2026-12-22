@@ -808,10 +808,18 @@ function holdsStoredSend(page: ChatMessage[], send: string | undefined): boolean
  * cuts an older reply it replaces, so keep reading until that reply is whole:
  * the retained history would leave no way to scroll to the missing calls.
  */
+export interface OverlapExtendOptions {
+  /** Maximum older pages to walk past the newest page (default: `REFRESH_OVERLAP_PAGE_LIMIT`). */
+  maxPages?: number
+  /** Abort paging early if the caller's resume/refresh became stale. */
+  shouldContinue?: () => boolean
+}
+
 export async function extendRefreshPageToOverlap(
   refreshedTail: ChatMessage[],
   previous: ChatMessage[],
-  readOlderPage: () => Promise<ChatMessage[]>
+  readOlderPage: () => Promise<ChatMessage[]>,
+  options?: OverlapExtendOptions
 ): Promise<ChatMessage[]> {
   if (!refreshedTail.length || !previous.length) {
     return refreshedTail
@@ -843,9 +851,14 @@ export async function extendRefreshPageToOverlap(
   }
 
   const oldestPrevious = Math.min(...previousRowIds)
+  const maxPages = options?.maxPages ?? REFRESH_OVERLAP_PAGE_LIMIT
   let extended = refreshedTail
 
-  for (let page = 0; page < REFRESH_OVERLAP_PAGE_LIMIT; page += 1) {
+  for (let page = 0; page < maxPages; page += 1) {
+    if (options?.shouldContinue && !options.shouldContinue()) {
+      return refreshedTail
+    }
+
     let older: ChatMessage[]
 
     try {

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { buildTileView } from '@/app/chat/session-tile'
 import { reasoningEffortPending } from '@/app/chat/session-view'
+import { noteTurnSettled } from '@/app/session/hooks/use-session-actions/settled-turns'
 import type { ClientSessionState } from '@/app/types'
 import type * as HermesModule from '@/hermes'
 import { chatMessageText, textPart, toChatMessages } from '@/lib/chat-messages'
@@ -584,7 +585,7 @@ describe('useSessionTileDelegate resumeTile', () => {
     $sessionTiles.set([])
   })
 
-  it('recovers a canonical tile replay gap with omit_messages: true and a post-barrier REST tail page', async () => {
+  it.each([false, true])('recovers a canonical tile replay gap with completion during REST: %s', async completed => {
     const ownerRoute = { connectionId: 'remote-tile', profile: 'tile-profile', targetProfile: 'backend-tile' }
     const pending = {
       id: 'user-pending',
@@ -622,6 +623,9 @@ describe('useSessionTileDelegate resumeTile', () => {
     })
     vi.mocked(getLatestSessionMessages).mockImplementationOnce(async () => {
       order.push('rest')
+      if (completed) {
+        noteTurnSettled('runtime-tile', false)
+      }
 
       return {
         messages: [
@@ -644,6 +648,7 @@ describe('useSessionTileDelegate resumeTile', () => {
     await sessionTileDelegate()!.resumeTile('stored-tile', { authoritativeSnapshot: true })
 
     expect(order).toEqual(['resume', 'rest'])
+    expect(states.current.get('runtime-tile')?.busy).toBe(!completed)
     expect(requestGatewayForAgent).toHaveBeenCalledWith('remote-tile', 'tile-profile', 'session.resume', {
       cols: 96,
       omit_messages: true,
@@ -654,6 +659,62 @@ describe('useSessionTileDelegate resumeTile', () => {
     expect(states.current.get('runtime-tile')?.messages).toContainEqual(pending)
     expect(takeSessionDraft('stored-tile').text).toBe('unsent tile draft')
     clearSessionDraft('stored-tile')
+    $sessionTiles.set([])
+  })
+
+  it('retries failed tile replay-gap REST reads and surfaces tile error when all retries fail', async () => {
+    const ownerRoute = { connectionId: 'remote-tile', profile: 'tile-profile', targetProfile: 'backend-tile' }
+    const warm = {
+      busy: false,
+      messages: [{ id: '1-user', parts: [{ type: 'text', text: 'old prompt' }], role: 'user', rowId: 1 }],
+      storedSessionId: 'stored-tile'
+    }
+    const runtimeIdByStoredSessionIdRef = { current: new Map([['stored-tile', 'runtime-tile']]) }
+    const states = { current: new Map([['runtime-tile', warm]]) }
+    const update = vi.fn((id, updater) => {
+      const next = updater(states.current.get(id))
+      states.current.set(id, next)
+
+      return next
+    })
+
+    vi.mocked(requestGatewayForAgent).mockReset()
+    vi.mocked(requestGatewayForAgent).mockResolvedValue({
+      info: { model: 'snapshot-model' },
+      messages: [],
+      messages_omitted: true,
+      resumed: 'stored-tile',
+      running: false,
+      session_id: 'runtime-tile'
+    } as never)
+    vi.mocked(getLatestSessionMessages)
+      .mockRejectedValueOnce(new Error('transient rest failure'))
+      .mockResolvedValueOnce({
+        messages: [
+          { id: 1, content: 'old prompt', role: 'user', timestamp: 1 },
+          { id: 2, content: 'recovered on retry', role: 'assistant', timestamp: 2 }
+        ],
+        session_id: 'stored-tile',
+        total: 2
+      } as never)
+
+    $sessionTiles.set([{ ownerRoute, runtimeId: 'runtime-tile', storedSessionId: 'stored-tile' }] as never)
+    renderTile(vi.fn(), {
+      runtimeIdByStoredSessionIdRef,
+      sessionStateByRuntimeIdRef: states,
+      updateSessionState: update
+    })
+
+    await sessionTileDelegate()!.resumeTile('stored-tile', { authoritativeSnapshot: true })
+    expect(JSON.stringify(states.current.get('runtime-tile')?.messages)).toContain('recovered on retry')
+    expect($sessionTiles.get()[0]?.error).toBeUndefined()
+
+    vi.mocked(getLatestSessionMessages)
+      .mockRejectedValueOnce(new Error('down 1'))
+      .mockRejectedValueOnce(new Error('down 2'))
+      .mockRejectedValueOnce(new Error('down 3'))
+    await sessionTileDelegate()!.resumeTile('stored-tile', { authoritativeSnapshot: true })
+    expect($sessionTiles.get()[0]?.error).toBeTruthy()
     $sessionTiles.set([])
   })
 

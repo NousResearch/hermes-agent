@@ -11,17 +11,12 @@
  * freeze the reply at its first chunk.
  */
 
-const settledAt = new Map<string, number>()
+const settledAt = new Map<string, { paintedAt?: number }>()
 const MAX_TRACKED_SESSIONS = 64
 
 export function noteTurnSettled(runtimeSessionId: string, onView: boolean, at = Date.now()): void {
   settledAt.delete(runtimeSessionId)
-
-  if (!onView) {
-    return
-  }
-
-  settledAt.set(runtimeSessionId, at)
+  settledAt.set(runtimeSessionId, onView ? { paintedAt: at } : {})
 
   if (settledAt.size > MAX_TRACKED_SESSIONS) {
     settledAt.delete(settledAt.keys().next().value as string)
@@ -30,5 +25,28 @@ export function noteTurnSettled(runtimeSessionId: string, onView: boolean, at = 
 
 /** Whether a turn of this runtime session settled on screen at or after `sinceMs`. */
 export function turnSettledSince(runtimeSessionId: string, sinceMs: number): boolean {
-  return (settledAt.get(runtimeSessionId) ?? -Infinity) >= sinceMs
+  return (settledAt.get(runtimeSessionId)?.paintedAt ?? -Infinity) >= sinceMs
+}
+
+/** Capture a per-runtime completion fence before an async post-attach read. Even an off-screen
+ *  `message.complete` supersedes the attach's stale `running: true` bit, without claiming the
+ *  reply painted on screen. */
+export function captureCompletionFence(id: string): () => boolean {
+  const before = settledAt.get(id)
+
+  return () => {
+    const latest = settledAt.get(id)
+
+    return latest !== undefined && latest !== before
+  }
+}
+
+/** Resolve running state after an async post-attach read: if a turn completed since attach,
+ *  trust the runtime's current live `busy` flag (false when idle, true if a successor started). */
+export function settledRunning(
+  completedSinceAttach: () => boolean,
+  liveBusy: boolean | undefined,
+  resumedRunning: boolean
+): boolean {
+  return completedSinceAttach() ? Boolean(liveBusy) : resumedRunning
 }

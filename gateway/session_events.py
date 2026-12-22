@@ -25,7 +25,6 @@ RETRY = object()
 # stream to live viewers, but never invalidate an in-flight ``read_then_lock`` storage read.
 _EPHEMERAL_EVENT_TYPES = event_replay.STREAMING_EVENT_TYPES | frozenset({
     'tool.generating',
-    'tool.start',
     'tool.progress',
     'agent.step',
     'agent.print',
@@ -35,22 +34,22 @@ _EPHEMERAL_EVENT_TYPES = event_replay.STREAMING_EVENT_TYPES | frozenset({
     'moa.progress',
     'moa.phase',
     'moa.aggregating',
-    'status.update',
     'prompt.suggestion',
     'notification.show',
     'notification.clear',
     'preview.restart.progress',
 })
 
-# Mid-turn transcript progress frames that may reflect newly persisted message rows (invalidating
+# Mid-turn transcript/compaction frames that can follow a stored transcript write (invalidating
 # ``attach(history=True)``) without changing session handle, pending admissions, lineage tip, or
 # open approval/clarify prompts (so ``attach(history=False)`` and ``_publish_pending`` stay valid).
 _TRANSCRIPT_ONLY_EVENT_TYPES = frozenset({
+    'tool.start',
     'tool.complete',
     'todo.updated',
     'message.interim',
+    'status.update',
 })
-
 
 def _is_ephemeral_event(event_type: object) -> bool:
     return isinstance(event_type, str) and (

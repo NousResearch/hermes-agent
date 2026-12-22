@@ -42,6 +42,7 @@ import {
 } from '@/store/session-request-router'
 import {
   $sessionTiles,
+  patchSessionTile,
   publishSessionState,
   runtimeSessionOwner,
   type SessionTileDelegate,
@@ -68,6 +69,7 @@ import {
   graftTranscriptPage,
   rereadPageAfterResumeBarrier
 } from '../../session/hooks/use-session-actions/resume-barrier-reread'
+import { captureCompletionFence, settledRunning } from '../../session/hooks/use-session-actions/settled-turns'
 import {
   busyChangedDuringResume,
   chatMessageArraysEquivalent,
@@ -319,15 +321,27 @@ async function refreshedTileTranscript(
   fallbackBaselineMessages: ChatMessage[],
   storedSessionId: string,
   scope: ProfileScope,
-  authoritativeSnapshot: boolean
+  authoritativeSnapshot: boolean,
+  shouldContinue: () => boolean
 ): Promise<ChatMessage[] | null> {
   const baselineMessages = baselineState?.messages ?? fallbackBaselineMessages
 
   if (!prefetch) {
     const gap = await rereadPageAfterResumeBarrier(resumed, null, storedSessionId, scope, {
       authoritativeSnapshot,
-      previousMessages: () => baselineMessages
+      previousMessages: () => baselineMessages,
+      retries: authoritativeSnapshot ? 2 : 0,
+      retryDelayMs: 100,
+      shouldContinue
     })
+
+    if (authoritativeSnapshot && !resumed.messages?.length) {
+      if (gap.page) {
+        patchSessionTile(storedSessionId, { error: undefined })
+      } else if (shouldContinue()) {
+        patchSessionTile(storedSessionId, { error: translateNow('desktop.sessionReconnectFailed') })
+      }
+    }
 
     return gap.page ? gap.page.transcript : null
   }
@@ -776,6 +790,12 @@ export function useSessionTileDelegate({
           throw new Error('resume returned no session id')
         }
 
+        const completed = captureCompletionFence(runtimeId)
+        const stillOwnsTile = () => {
+          const current = boundTileRuntimeId(runtimeIdByStoredSessionIdRef, sessionStateByRuntimeIdRef, storedSessionId)
+
+          return !current || current === existing || current === runtimeId
+        }
         const refreshedTranscript = await refreshedTileTranscript(
           resumed,
           prefetch,
@@ -783,7 +803,8 @@ export function useSessionTileDelegate({
           resumeRequestBaselineMessages,
           storedSessionId,
           restScope,
-          authoritativeSnapshot
+          authoritativeSnapshot,
+          stillOwnsTile
         )
         const currentBinding = boundTileRuntimeId(runtimeIdByStoredSessionIdRef, sessionStateByRuntimeIdRef, storedSessionId)
 
@@ -815,7 +836,11 @@ export function useSessionTileDelegate({
             const baselineMessages = baselineState?.messages ?? resumeRequestBaselineMessages
             const previousMessages = state.messages.length > 0 ? state.messages : baselineMessages
             const busyChangedWhileResuming = busyChangedDuringResume(state, baselineState)
-            const running = resolveResumedBusy(resumed.running ?? info?.running, busyChangedWhileResuming)
+            const running = settledRunning(
+              completed,
+              state.busy,
+              resolveResumedBusy(resumed.running ?? info?.running, busyChangedWhileResuming)
+            )
             const messages = resolveResumedTileMessages({
               authoritativeSnapshot,
               baselineMessages,

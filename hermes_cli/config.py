@@ -1853,9 +1853,8 @@ def apply_terminal_config_to_env(
 
 def _load_config_cache_sig(config_path: Path, *, ignore_user: bool = False) -> tuple[Optional[tuple[Any, ...]], Optional[tuple[Any, ...]]]:
     """Return ``(user_sig, cache_sig)`` for ``_LOAD_CONFIG_CACHE`` (racy-clean guarded, see ``config_cache_version``).
-    The managed config file's signature is folded in (zeros = none) so editing it invalidates the merged
-    result; neither file existing signs as ``_NO_CONFIG_SIG`` (cached defaults, #133709). *ignore_user*
-    (the ``--ignore-user-config`` defaults view) is signed by the managed file alone."""
+    The managed file contributes to the cache signature even when *ignore_user* skips the user file.
+    When neither file exists, the all-zero signature caches defaults until either file appears."""
     try:
         user_sig: Optional[tuple[Any, ...]] = None if ignore_user else config_cache_version(config_path)
     except FileNotFoundError:

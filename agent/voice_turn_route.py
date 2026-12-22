@@ -306,6 +306,7 @@ def _capture(agent: Any) -> dict[str, Any]:
     from agent.primary_runtime_snapshot import _build_primary_runtime_snapshot
     return {
         "snapshot": _build_primary_runtime_snapshot(agent, agent.api_mode),
+        "cached_system_prompt": getattr(agent, "_cached_system_prompt", None),
         **{name: getattr(agent, name, None) for name in _EXTRA_FIELDS},
     }
 
@@ -385,6 +386,8 @@ class _SessionRuntimeView:
                ("model", "provider", "requested_provider", "base_url", "api_mode") if name in snapshot}
         if "anthropic_base_url" in snapshot:
             own["_anthropic_base_url"] = snapshot["anthropic_base_url"]
+        if state.get("cached_system_prompt") is not None:
+            own["_cached_system_prompt"] = state["cached_system_prompt"]
         own["reasoning_config"] = state.get("reasoning_config")
         self.__dict__.update(_agent=agent, _own=own)
 

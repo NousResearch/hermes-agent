@@ -1345,6 +1345,7 @@ export const deOverrides = {
         autoTts: 'Antworten vorlesen',
         voiceChatMode: 'Anrufart',
         gptLive: {
+          model: 'GPT-Live-Modell',
           voice: 'GPT-Live-Stimme',
           instructions: 'GPT-Live-Persona'
         },
@@ -1547,8 +1548,10 @@ export const deOverrides = {
         conciseResponses: 'Bittet um wenige kurze, sprechbare Sätze (keine Tabellen oder Codeblöcke), wenn die Antwort vorgelesen wird. Ausschalten, um Diktat wie getippte Eingabe zu behandeln.',
         autoTts: 'Assistentenantworten automatisch vorlesen.',
         voiceChatMode:
-          'chained: Sprache zu Text → Hermes → Text zu Sprache mit den Anbietern unten. gpt-live: Ein Vollduplex-Sprachmodell von OpenAI (gpt-live-1.1) hört zu und spricht und übergibt jede echte Anfrage an Hermes – das von Ihnen gewählte Modell antwortet mit allen Tools. Läuft über deine ChatGPT-Anmeldung oder einen OpenAI-API-Schlüssel (die Sprachschicht kostet dann 0,05 $ pro Minute); die Konten unten legen fest, was genutzt wird. Unter Auto läuft gpt-live zuerst über die Anmeldung, dann über den Schlüssel und zuletzt über dein Nous-Guthaben (Nous-Konto mit bezahltem Zugang, sekundengenau abgerechnet), auch wenn die anderen den Anruf nicht übernehmen können.',
+          'chained: Sprache zu Text → Hermes → Text zu Sprache mit den Anbietern unten. gpt-live: Ein Vollduplex-Sprachmodell von OpenAI hört zu und spricht und übergibt jede echte Anfrage an Hermes – das von Ihnen gewählte Modell antwortet mit allen Tools. Läuft über deine ChatGPT-Anmeldung oder einen OpenAI-API-Schlüssel (die Sprachschicht kostet dann 0,05 $ pro Minute); die Konten unten legen fest, was genutzt wird. Unter Auto läuft gpt-live zuerst über die Anmeldung, dann über den Schlüssel und zuletzt über dein Nous-Guthaben (Nous-Konto mit bezahltem Zugang, sekundengenau abgerechnet), auch wenn die anderen den Anruf nicht übernehmen können.',
         gptLive: {
+          model:
+            'OpenAI-Live-Sprachmodell. Leer lassen, um mit Nous-Guthaben gpt-live-1.2 und mit einem OpenAI-API-Schlüssel gpt-live-1.1 zu nutzen; eine ChatGPT-Anmeldung nutzt immer ihr eigenes Modell. gpt-live-1 ist veraltet.',
           voice: 'Stimme für den GPT-Live-Modus. Eigene Stimm-IDs werden akzeptiert.',
           instructions:
             'Zusätzliche Sätze für die Live-Sprachpersona (Ton, Tempo, Sprache). Hermes behält seinen eigenen System-Prompt.'
@@ -1997,6 +2000,7 @@ export const deOverrides = {
       connectedTo: (baseUrl, version) => `Verbunden mit ${baseUrl}${version ? ` · Hermes ${version}` : ''}`,
       reachableTitle: 'Remote-Gateway erreichbar',
       signedOutTitle: 'Abgemeldet',
+      signOutUnconfirmed: 'Lokal abgemeldet. Die Abmeldung auf dem entfernten Rechner wurde nicht bestätigt.',
       signedOutMessage: 'Die Remote-Gateway-Session wurde geleert.',
       failedLoad: 'Gateway-Einstellungen konnten nicht geladen werden',
       signInFailed: 'Anmeldung fehlgeschlagen',
@@ -4065,8 +4069,6 @@ export const deOverrides = {
       statusNeedsInput: 'Eingabe nötig',
       statusDelegatingSimple: count => `${count} aktiv`,
       statusDelegatingAdvanced: count => `${count} ${count === 1 ? 'Subagent' : 'Subagenten'}`,
-      statusBackgroundSimple: 'Läuft',
-      statusBackgroundAdvanced: 'Hintergrundjob',
       popoverWorkingSimple: count => `Antwort wird geschrieben · ${count} ${count === 1 ? 'Aufgabe' : 'Aufgaben'} aktiv`,
       popoverWorkingAdvanced: count => `Antwort wird geschrieben · ${count} ${count === 1 ? 'Subagent' : 'Subagenten'} aktiv`,
       popoverDelegatingSimple: count => `Wird abgeschlossen · noch ${count} ${count === 1 ? 'Aufgabe' : 'Aufgaben'}`,
@@ -4443,6 +4445,7 @@ export const deOverrides = {
       noCriteria: 'Keine Kriterien',
       goalDetailsTitle: 'Ziel-Details',
       objectiveLabel: 'Zielvorgabe',
+      goalChangedReopen: 'Dieses Ziel hat sich geändert, seit du das geöffnet hast. Brich ab und öffne es erneut, um das aktuelle Ziel zu bearbeiten.',
       contractOutcome: 'Ergebnis',
       contractVerification: 'Verifikation',
       contractConstraints: 'Einschränkungen',
@@ -6007,6 +6010,7 @@ export const deOverrides = {
       'Dieser Chat ist als schreibgeschütztes Transkript geöffnet — Senden ist deaktiviert.',
     machineUnreachable: machine => (machine ? `${machine} ist nicht erreichbar` : 'Rechner nicht erreichbar'),
     chatUpdatesPaused: 'Aktualisierungen und Versand pausiert',
+    chatReconnecting: 'Chat wird neu verbunden…',
     sessionReconnectFailed: 'Diese Session konnte nicht neu verbunden werden',
     resumeStrandedTitle: 'Diese Session konnte nicht geladen werden',
     resumeStrandedBody:

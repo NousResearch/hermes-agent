@@ -199,10 +199,10 @@ def program_schema() -> dict[str, Any]:
             "Queue up to 16 inputs in order: press(index) first only, click(x,y), double(x,y), key(chord), "
             "type(text), drag(x,y,x2,y2), scroll(direction,n), wait(ms) <=1500, step({action,...}). "
             "Held drag([[x,y],...]) and virtual move(x,y) require foreground permission. "
-            "For dependent actions: live(function*(){click(80,210); wait(150); yield refresh(); "
-            "const rows=find(/Search/i); if(rows.length===1 && rows[0].center) click(...rows[0].center);}). "
-            "Each yield runs queued inputs after approval then updates ax/tree/find on the same window. "
-            "Use fresh rows only. Up to 4 yields, 16 inputs total. Earlier inputs stand if a later segment fails."
+            "live(function*(){click(80,210); yield refresh('Search'); const r=find(/^Search$/); "
+            "if(r.length===1) press(r[0].index)}). Each yield runs approved inputs then refreshes ax/tree/find "
+            "in-place. refresh() reads now; refresh(label) requires one exact label in a complete scan. Use fresh rows only. "
+            "Max 4 yields, 16 inputs total. Never replay earlier inputs."
         )},
         "delivery_mode": {**props["delivery_mode"], "description": "Foreground for programs, background otherwise."},
         "capture_after": {"type": "boolean", "description": "Defaults true for program; opt in for single actions."},

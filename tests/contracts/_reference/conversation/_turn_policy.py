@@ -92,7 +92,7 @@ def is_ephemeral_scaffolding(message: Any) -> bool:
 
 
 def repair_message_sequence(messages: list[dict[str, Any]]) -> None:
-    turns.repair_message_sequence(None, messages)
+    turns.repair_message_sequence(None, messages, store_read=True)
 
 
 def project_compaction_message_for_display(message: Mapping[str, Any]) -> Optional[dict[str, Any]]:

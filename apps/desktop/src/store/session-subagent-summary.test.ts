@@ -13,7 +13,7 @@ import {
 import { $sessions } from './session'
 import { $sessionTiles, clearAllSessionStates, publishSessionState, recordSessionEventScope } from './session-states'
 import { $sessionSubagentSummaryById } from './session-subagent-summary'
-import { $subagentsBySession, type SubagentProgress } from './subagents'
+import { $subagentsBySession, pruneFinishedSessionSubagents, type SubagentProgress } from './subagents'
 
 const makeSubagent = (overrides: Partial<SubagentProgress> & { id: string }): SubagentProgress => ({
   filesRead: [],
@@ -109,6 +109,18 @@ describe('$sessionSubagentSummaryById', () => {
     const summary = $sessionSubagentSummaryById.get()['s-remote']
 
     expect(summary).toEqual({ activeCount: 3, tasks: [] })
+  })
+
+  it('keeps a pruned finished child from being resurrected by an older roster read', () => {
+    publishSessionState('rt-p', { ...createClientSessionState('s-p'), busy: true })
+    $liveWorkRoster.set({
+      local: { at: 300, covers: new Set(['s-p']), sessions: { 's-p': { background: 0, subagents: 1 } } }
+    })
+    $subagentsBySession.set({ 'rt-p': [makeSubagent({ id: 'done', status: 'completed', updatedAt: 400 })] })
+    pruneFinishedSessionSubagents('rt-p')
+
+    expect($subagentsBySession.get()['rt-p']).toEqual([])
+    expect($sessionSubagentSummaryById.get()['s-p']).toBeUndefined()
   })
 
   it('clears stale local subagent state when a newer roster snapshot reports zero', () => {

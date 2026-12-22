@@ -1069,6 +1069,7 @@ export const zhOverrides = {
         autoTts: '朗读回复',
         voiceChatMode: '语音聊天模式',
         gptLive: {
+          model: 'GPT-Live 模型',
           voice: 'GPT-Live 音色',
           instructions: 'GPT-Live 人设'
         },
@@ -1269,8 +1270,10 @@ export const zhOverrides = {
         conciseResponses: '回复会被朗读时，要求用几句简短、适合口语的话作答（不用表格或代码块）。关闭后口述按键入处理。',
         autoTts: '自动朗读助手回复。',
         voiceChatMode:
-          'chained：语音转文字 → Hermes → 文字转语音，使用下方的提供商。gpt-live：一个全双工的 OpenAI 语音模型（gpt-live-1.1）负责听和说，并把每个实际请求交给 Hermes——由你选择的任意模型带着完整工具集作答。可使用 ChatGPT 登录或 OpenAI API 密钥（使用密钥时语音层按每分钟 $0.05 计费）；由下方的账户设置决定使用哪一个。 Auto 下 gpt-live 先使用登录，再使用密钥，最后使用 Nous 额度（有付费权限的 Nous 账户，按秒计费），其他方式无法接通时也会改用它。',
+          'chained：语音转文字 → Hermes → 文字转语音，使用下方的提供商。gpt-live：一个全双工的 OpenAI 语音模型负责听和说，并把每个实际请求交给 Hermes——由你选择的任意模型带着完整工具集作答。可使用 ChatGPT 登录或 OpenAI API 密钥（使用密钥时语音层按每分钟 $0.05 计费）；由下方的账户设置决定使用哪一个。 Auto 下 gpt-live 先使用登录，再使用密钥，最后使用 Nous 额度（有付费权限的 Nous 账户，按秒计费），其他方式无法接通时也会改用它。',
         gptLive: {
+          model:
+            'OpenAI 实时语音模型。留空时，使用 Nous 额度运行 gpt-live-1.2，使用 OpenAI API 密钥运行 gpt-live-1.1；ChatGPT 登录始终使用其自带的模型。gpt-live-1 已弃用。',
           voice: 'GPT-Live 模式使用的音色，可填写自定义音色 ID。',
           instructions: '附加到实时语音人设的句子（语气、语速、语言）。Hermes 保留自己的系统提示词。'
         },
@@ -1684,6 +1687,7 @@ export const zhOverrides = {
       connectedTo: (baseUrl, version) => `已连接到 ${baseUrl}${version ? ` · Hermes ${version}` : ''}`,
       reachableTitle: '远程网关可访问',
       signedOutTitle: '已退出登录',
+      signOutUnconfirmed: '已在本地退出登录。未能确认远程退出登录。',
       signedOutMessage: '已清除远程网关会话。',
       failedLoad: '网关设置加载失败',
       signInFailed: '登录失败',
@@ -3511,8 +3515,6 @@ export const zhOverrides = {
       statusNeedsInput: '需要输入',
       statusDelegatingSimple: count => `${count} 个运行中`,
       statusDelegatingAdvanced: count => `${count} 个子代理`,
-      statusBackgroundSimple: '运行中',
-      statusBackgroundAdvanced: '后台任务',
       popoverWorkingSimple: count => `正在撰写回复 · ${count} 个任务运行中`,
       popoverWorkingAdvanced: count => `正在撰写回复 · ${count} 个子代理运行中`,
       popoverDelegatingSimple: count => `正在收尾 · 剩余 ${count} 个任务`,
@@ -3885,6 +3887,7 @@ export const zhOverrides = {
       noCriteria: '无条件',
       goalDetailsTitle: '目标详情',
       objectiveLabel: '目标内容',
+      goalChangedReopen: '打开后此目标已更改。请取消并重新打开，以编辑当前目标。',
       contractOutcome: '预期结果',
       contractVerification: '验证方式',
       contractConstraints: '约束条件',
@@ -5185,6 +5188,7 @@ export const zhOverrides = {
     readOnlyTranscriptSendBlocked: '该会话目前以只读记录方式打开——发送已禁用。',
     machineUnreachable: machine => (machine ? `无法连接到 ${machine}` : '无法连接到机器'),
     chatUpdatesPaused: '更新和发送已暂停',
+    chatReconnecting: '正在重新连接此对话…',
     sessionReconnectFailed: '无法重新连接此会话',
     resumeStrandedTitle: '无法加载此会话',
     resumeStrandedBody: '与此会话的连接失败，自动重试已停止。请确认网关正在运行，然后重试。',

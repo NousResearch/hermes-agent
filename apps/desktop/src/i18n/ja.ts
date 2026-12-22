@@ -801,6 +801,7 @@ export const jaOverrides = {
     },
     fieldLabels: defineFieldCopy({
       'voice.voiceChatMode': '通話の種類',
+      'voice.gptLive.model': 'GPT-Live モデル',
       'voice.gptLive.voice': 'GPT-Live の音声',
       'voice.gptLive.instructions': 'GPT-Live ペルソナ',
       'voice.clientDirect': '音声プロバイダーに直接接続',
@@ -1014,6 +1015,8 @@ export const jaOverrides = {
       'tts.xai.voiceId': 'xAI の音声 ID（例: eve）またはカスタム音声 ID。',
       'voice.gptLive.instructions':
         'ライブ音声ペルソナに追加する文（口調、速さ、言語）。Hermes は独自のシステムプロンプトを維持します。',
+      'voice.gptLive.model':
+        'OpenAI のライブ音声モデル。空欄のままにすると、Nous クレジットでは gpt-live-1.2、OpenAI API キーでは gpt-live-1.1 を使います。ChatGPT でのサインインは常に独自のモデルを使います。gpt-live-1 は非推奨です。',
       'voice.gptLive.voice': 'GPT-Live モードの音声。カスタム音声 ID も使えます。',
       'voice.voiceChatMode':
         '「自動」は、下のライブ音声のうち開始できる最初のもの（GPT-Live、次に Grok Voice、次に Gemini Live）を選び、どれも使えなければチェーン方式にします。チェーン方式は話した内容を文字にして Hermes に渡し、返答を下のプロバイダーで読み上げます。GPT-Live、Grok Voice、Gemini Live は 1 つのライブ音声モデルと会話し、実際の作業は Hermes に任せます。GPT-Live は ChatGPT のサインインか OpenAI API キー（音声レイヤーは 1 分あたり $0.05）、Grok Voice は SuperGrok / X Premium+ のサインインか xAI API キー、Gemini Live は Gemini API キーで動作し、どれを使うかは下のアカウント欄で選べます。ElevenLabs Realtime は自分で選んだときだけ使われ、ElevenLabs API キーとプランのクレジット（1 分あたり $0.08 とモデルのトークン）を使います。',
@@ -1306,6 +1309,7 @@ export const jaOverrides = {
       connectedTo: (baseUrl, version) => `${baseUrl}${version ? ` · Hermes ${version}` : ''} に接続しました`,
       reachableTitle: 'リモートゲートウェイに到達可能',
       signedOutTitle: 'サインアウトしました',
+      signOutUnconfirmed: 'ローカルでサインアウトしました。リモートでのサインアウトは確認できませんでした。',
       signedOutMessage: 'リモートゲートウェイセッションをクリアしました。',
       failedLoad: 'ゲートウェイ設定の読み込みに失敗しました',
       signInFailed: 'サインインに失敗しました',
@@ -2657,8 +2661,6 @@ export const jaOverrides = {
       statusNeedsInput: '入力待ち',
       statusDelegatingSimple: count => `${count}件実行中`,
       statusDelegatingAdvanced: count => `${count} サブエージェント`,
-      statusBackgroundSimple: '実行中',
-      statusBackgroundAdvanced: 'バックグラウンドジョブ',
       popoverWorkingSimple: count => `返信を作成中 · ${count}件のタスクを実行中`,
       popoverWorkingAdvanced: count => `返信を作成中 · ${count}件のサブエージェントを実行中`,
       popoverDelegatingSimple: count => `仕上げ中 · 残り${count}件のタスク`,
@@ -3033,6 +3035,7 @@ export const jaOverrides = {
       noCriteria: '基準なし',
       goalDetailsTitle: 'ゴールの詳細',
       objectiveLabel: '目標',
+      goalChangedReopen: '開いた後にこの目標が変更されました。キャンセルして開き直し、現在の目標を編集してください。',
       contractOutcome: '成果',
       contractVerification: '検証',
       contractConstraints: '制約',
@@ -4269,6 +4272,7 @@ export const jaOverrides = {
     readOnlyTranscriptSendBlocked: 'このチャットは読み取り専用トランスクリプトとして開いています。送信は無効です。',
     machineUnreachable: machine => (machine ? `${machine} に接続できません` : 'マシンに接続できません'),
     chatUpdatesPaused: '更新と送信を一時停止中',
+    chatReconnecting: 'このチャットを再接続中…',
     sessionReconnectFailed: 'このセッションに再接続できませんでした',
     resumeStrandedTitle: 'このセッションを読み込めませんでした',
     resumeStrandedBody:

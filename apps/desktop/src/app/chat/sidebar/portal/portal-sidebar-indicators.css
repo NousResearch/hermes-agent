@@ -243,6 +243,19 @@
   transform: none;
 }
 
+.portal-subagent-popover-title {
+  display: -webkit-box;
+  flex-shrink: 0;
+  padding: 0.625rem 0.875rem 0;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+  color: var(--portal-text-primary);
+  font-size: var(--portal-type-ui-size);
+  font-weight: var(--portal-weight-medium);
+}
+
 .portal-subagent-popover-status {
   display: flex;
   min-height: 2.75rem;

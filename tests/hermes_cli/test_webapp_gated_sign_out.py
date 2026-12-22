@@ -450,7 +450,7 @@ def test_only_the_spelling_given_to_a_native_app_works(gated):
     _refused_alone(gated, f'"{access}"', f'"{refresh}"')
 
 
-def _native_app_password_sign_in(gated):
+def _native_app_password_sign_in(gated, *, details=False):
     """A whole RFC 8252 sign-in with the password provider on the Webapp's listener: the system
     browser lands on the sign-in form and the user signs in there. Returns the app's token pair."""
     import base64
@@ -470,6 +470,8 @@ def _native_app_password_sign_in(gated):
     code = parse_qs(urlsplit(signed_in.json()["next"]).query)["code"][0]
     tokens = gated.browser().post("/auth/native/token", json={"code": code, "code_verifier": verifier})
     assert tokens.status_code == 200, tokens.text
+    if details:
+        return tokens.json()
     return tokens.json()["access_token"], tokens.json()["refresh_token"]
 
 
@@ -579,3 +581,136 @@ def test_the_record_of_native_sign_ins_is_user_only(gated, tmp_path):
     record = tmp_path / ".hermes" / RECORD_PATH
     assert record.stat().st_mode & 0o777 == 0o600
     assert record.parent.stat().st_mode & 0o777 == 0o700
+
+
+def test_native_login_keeps_expiry_and_identity_together(gated, tmp_path):
+    import hashlib
+
+    from hermes_cli.webapp_sign_in import RECORD_PATH
+
+    tokens = _native_app_password_sign_in(gated)
+    records = json.loads((tmp_path / ".hermes" / RECORD_PATH).read_text())
+    assert set(records) == {hashlib.sha256(token.encode()).hexdigest() for token in tokens}
+    access, refresh = records.values()
+    assert access[1] and access[1] == refresh[1]
+
+
+def test_native_logout_requires_the_selected_login(gated):
+    first = _native_app_password_sign_in(gated, details=True)
+    second = _native_app_password_sign_in(gated, details=True)
+    client = gated.browser()
+    logout = {"token": second["refresh_token"], "login_id": first["login_id"]}
+    assert client.post("/auth/native/logout", json=logout).json() == {"revoked": False}
+    assert first["login_id"] != second["login_id"]
+    logout["access_token"] = first["access_token"]
+    assert client.post("/auth/native/logout", json=logout).json() == {"revoked": True}
+    assert client.post("/auth/native/logout", json=logout).json() == {"revoked": False}
+    _refused_alone(gated, first["access_token"], first["refresh_token"])
+    assert _renew(gated, second["refresh_token"]).json()["login_id"] == second["login_id"]
+
+
+def test_native_logout_ends_one_login_across_renewal_and_restart(gated, monkeypatch):
+    first = _native_app_password_sign_in(gated)
+    other = _native_app_password_sign_in(gated)
+    _restart(gated, monkeypatch)
+    client = gated.browser()
+    renewed = _renew(gated, first[1]).json()
+    headers = _bearer(renewed["access_token"])
+    ticket = client.post("/api/auth/ws-ticket", headers=headers).json()["ticket"]
+    pending = client.post("/api/webapp/socket-ticket?socket=gateway", headers=headers).json()["ticket"]
+    root = "ws://hermes.lan:9120/api"
+    with client.websocket_connect(f"{root}/ws?ticket={ticket}") as chat, \
+            client.websocket_connect(f"{root}/events?channel=desk&token={first[0]}") as events, \
+            client.websocket_connect(f"{root}/events?channel=other&token={other[0]}") as kept:
+        assert _close_code(chat, 0.2) is None and _close_code(events, 0.2) is None
+        response = client.post("/auth/native/logout", json={"token": renewed["refresh_token"], "login_id": renewed["login_id"]})
+        assert response.status_code == 200 and response.json() == {"revoked": True}
+        assert _close_code(chat) == 4401
+        assert _close_code(events) == 4401
+        assert _close_code(kept, 0.2) is None
+    with pytest.raises(WebSocketDisconnect):
+        with client.websocket_connect(f"{root}/ws?ticket={pending}") as ws:
+            ws.receive_text()
+    _restart(gated, monkeypatch)
+    _refused_alone(gated, *first)
+    _refused_alone(gated, renewed["access_token"], renewed["refresh_token"])
+    assert client.get("/api/auth/me", headers=_bearer(other[0])).status_code == 200
+    assert _renew(gated, other[1]).status_code == 200
+
+
+def test_legacy_native_renewal_stays_unconfirmed(gated, tmp_path, monkeypatch):
+    import hashlib
+    import time
+
+    from hermes_cli.webapp_sign_in import RECORD_PATH
+
+    tokens = _native_app_password_sign_in(gated)
+    legacy = {hashlib.sha256(t.encode()).hexdigest(): int(time.time()) + 3600 for t in tokens}
+    (tmp_path / ".hermes" / RECORD_PATH).write_text(json.dumps(legacy))
+    _restart(gated, monkeypatch)
+    renewed = _renew(gated, tokens[1]).json()
+    response = gated.browser().post("/auth/native/logout", json={"token": renewed["access_token"]})
+    assert response.json() == {"revoked": False}
+    assert _renew(gated, renewed["refresh_token"]).status_code == 200
+
+
+def test_native_logout_during_renewal(gated, monkeypatch):
+    from hermes_cli.dashboard_auth import routes
+
+    tokens = _native_app_password_sign_in(gated, details=True)
+    access, refresh = tokens["access_token"], tokens["refresh_token"]
+    renew = routes.refresh_session_coalesced
+
+    def finish_after_logout(*args, **kwargs):
+        result = renew(*args, **kwargs)
+        response = gated.browser().post("/auth/native/logout", json={"login_id": tokens["login_id"], "token": access})
+        assert response.json() == {"revoked": True}
+        return result
+
+    monkeypatch.setattr(routes, "refresh_session_coalesced", finish_after_logout)
+    assert _renew(gated, refresh).status_code == 401
+    _refused_alone(gated, access, refresh)
+
+
+def test_native_viewer_follows_its_chat_login(gated, monkeypatch):
+    from hermes_cli import web_session_sockets
+    from hermes_cli.dashboard_auth import ws_tickets
+    from hermes_cli.web_routers import display
+    from tests.hermes_cli.test_display_ws_ticket import _viewer_ticket
+
+    async def watch(ws, _info):
+        while (await ws.receive())["type"] != "websocket.disconnect":
+            pass
+
+    monkeypatch.setattr(display, "_bridge", watch)
+    tokens = _native_app_password_sign_in(gated, details=True)
+    access, refresh = tokens["access_token"], tokens["refresh_token"]
+    client = gated.browser()
+    ticket = client.post("/api/auth/ws-ticket", headers=_bearer(access)).json()["ticket"]
+    binding = web_session_sockets.admitted_with(ws_tickets.consume_ticket(ticket))
+    viewer = _viewer_ticket(admitted_with=binding)
+    with client.websocket_connect(f"ws://hermes.lan:9120/api/display/ws?display_ticket={viewer}") as screen:
+        assert _close_code(screen, 0.2) is None
+        assert client.post("/auth/native/logout", json={"login_id": tokens["login_id"], "token": refresh}).json()["revoked"]
+        assert _close_code(screen) == 4401
+
+
+def test_native_logout_when_access_outlasts_refresh(gated, monkeypatch, clock):
+    import time
+
+    from hermes_cli import webapp_sign_in
+    from hermes_cli.dashboard_auth import get_provider
+
+    day = 86400
+    monkeypatch.setattr(get_provider("basic"), "_ttl", 60 * day)
+    tokens = _native_app_password_sign_in(gated, details=True)
+    access, refresh = tokens["access_token"], tokens["refresh_token"]
+    clock(31 * day)
+    monkeypatch.setattr(webapp_sign_in, "time", SimpleNamespace(time=lambda: time.time() + 31 * day))
+    other, _ = _native_app_password_sign_in(gated)
+    client = gated.browser()
+    assert client.get("/api/auth/me", headers=_bearer(access)).status_code == 200
+    result = client.post("/auth/native/logout", json={"login_id": tokens["login_id"], "token": refresh, "access_token": access})
+    assert result.json() == {"revoked": True}
+    _refused_alone(gated, access, refresh)
+    assert client.get("/api/auth/me", headers=_bearer(other)).status_code == 200

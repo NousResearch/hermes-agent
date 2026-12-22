@@ -698,7 +698,7 @@ async function openSecondaryForRequest(entry: Secondary, spawnPriority: SpawnPri
 }
 
 function scheduleReconnect(entry: Secondary): void {
-  if (entry.reconnecting || entry.reconnectTimer !== null || !entry.wantOpen) {
+  if (entry.gateway.signedOut || entry.reconnecting || entry.reconnectTimer !== null || !entry.wantOpen) {
     return
   }
 
@@ -715,7 +715,7 @@ function scheduleReconnect(entry: Secondary): void {
 /** *wake*: the user's Reconnect, which joins (and redoes with wake) a ladder dial in flight; the ladder never wakes. */
 async function reconnectSecondary(entry: Secondary, wake = false): Promise<void> {
   if (
-    (entry.reconnecting && !wake) ||
+    ((entry.gateway.signedOut || entry.reconnecting) && !wake) ||
     !entry.wantOpen ||
     isOpen(entry.gateway) ||
     (g.activeKey !== entry.scope && cloudMachineAsleep(entry.connectionId))

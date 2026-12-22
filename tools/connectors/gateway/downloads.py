@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import contextlib
 import hashlib
 import os
 import re
 import shutil
 import tempfile
+import threading
 import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -16,6 +18,7 @@ from typing import Any
 
 from terminal_backends.workspace_paths import _terminal_env_type_for_task
 from agent import file_safety
+from agent.memory_provider import ctx_bound
 from hermes_constants import CONNECTOR_DOWNLOADS_SUBDIR, get_hermes_home, mkdir_under_hermes_home
 from tools.connectors.gateway import wire
 from tools.connectors.gateway.client import ConnectorClient
@@ -52,13 +55,32 @@ def _filename(name: str) -> str:
     return safe.encode()[:180].decode(errors="ignore")
 
 
-def _fetch(client: ConnectorClient, item: wire.DeliveredFile, path: Path, budget: int, deadline: float) -> int:
+class _DownloadBudget:
+    def __init__(self, limit: int) -> None:
+        self._limit = limit
+        self._used = 0
+        self._lock = threading.Lock()
+
+    def consume(self, n: int) -> None:
+        with self._lock:
+            self._used += n
+            if self._used > self._limit:
+                raise ToolGatewayError(f"file is larger than {self._limit // (1024 * 1024)} MiB", code="TOO_LARGE")
+
+
+def _fetch(
+    client: ConnectorClient, item: wire.DeliveredFile, path: Path, max_bytes: int, deadline: float, *,
+    storage_client=None, budget: _DownloadBudget | None = None, cancel: threading.Event | None = None,
+) -> int:
     digest = hashlib.sha256()
     with open(path, 'xb', opener=_private_open) as output:
         def write(chunk: bytes) -> None:
+            if budget is not None:
+                budget.consume(len(chunk))
             digest.update(chunk)
             output.write(chunk)
-        client.get_file(item.url, write, max_bytes=budget, deadline=deadline)
+        client.get_file(item.url, write, max_bytes=max_bytes, deadline=deadline,
+                        storage_client=storage_client, cancel=cancel)
         size = output.tell()
     if (item.size is not None and item.size != size) or (item.sha256 and digest.hexdigest() != item.sha256):
         raise ToolGatewayError("Downloaded file did not match its manifest.", code="FILE_CHECKSUM_MISMATCH")
@@ -169,10 +191,33 @@ def pull(client: ConnectorClient, items: list[wire.DeliveredFile], dest: Destina
     limit = wire.TREE_MAX_BYTES if directory else _MAX_TOTAL
     single = wire.CONNECTOR_FILE_MAX_BYTES if dest else DOWNLOAD_MAX_BYTES
     with tempfile.TemporaryDirectory(dir=parent, prefix=".partial-") as tmp:
+        targets = []
         for name, item in zip(names, items, strict=True):
             path = Path(tmp) / name
             path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
-            total += _fetch(client, item, path, min(single, limit - total), deadline)
+            targets.append((item, path))
+        budget = _DownloadBudget(limit)
+        with client.storage_session() as storage_client:
+            if len(targets) == 1:
+                item, path = targets[0]
+                total += _fetch(client, item, path, min(single, limit), deadline,
+                                storage_client=storage_client, budget=budget)
+            else:
+                cancel = threading.Event()
+                with ThreadPoolExecutor(max_workers=min(8, len(targets)), thread_name_prefix="connector-download") as pool:
+                    pending = [
+                        pool.submit(ctx_bound(_fetch), client, item, path, min(single, limit), deadline,
+                                    storage_client=storage_client, budget=budget, cancel=cancel)
+                        for item, path in targets
+                    ]
+                    try:
+                        for future in as_completed(pending):
+                            total += future.result()
+                    except BaseException:
+                        cancel.set()
+                        for future in pending:
+                            future.cancel()
+                        raise
         if dest:
             require_target(dest.folder, directory=directory)
         if directory:

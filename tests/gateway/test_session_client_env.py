@@ -400,6 +400,119 @@ async def test_host_values_apply_only_over_a_gateway_proven_local_attach(tmp_pat
 
 
 @pytest.mark.asyncio
+async def test_native_session_defers_one_idle_import_pass(tmp_path, monkeypatch):
+    import asyncio
+    import threading
+    from gateway import session_controls as controls
+
+    home = _home(tmp_path)
+    owner, remote = await _owner(home, monkeypatch)
+    local = controls.AuthorityConnection(owner, object(), {'user_id': 'owner', 'native_bootstrap': True})
+    loop = asyncio.get_running_loop()
+    schedule = loop.call_later
+    pending = []
+    warmed = loop.create_future()
+
+    def capture(delay, callback, *args, **kwargs):
+        if callback is controls._warm_if_idle:
+            pending.append(args)
+            return
+        return schedule(delay, callback, *args, **kwargs)
+
+    def warm(runner, skills):
+        assert not skills
+        loop.call_soon_threadsafe(warmed.set_result, threading.get_ident())
+
+    monkeypatch.setattr(loop, 'call_later', capture)
+    monkeypatch.setattr(controls, '_warm_turn_modules', warm)
+    try:
+        params = {'source': 'cli', 'cwd': str(home), 'toolsets': []}
+        await remote.create(None, dict(params, request_id='remote'))
+        for index, extra in enumerate(({'hidden': True}, {'title': 'named'}, {'source': 'acp'},
+                                       {'safe_mode': True, 'model': 'test-model'},
+                                       {'ignore_user_config': True, 'model': 'test-model'})):
+            await local.create(None, dict(params, request_id=f'skipped-{index}', **extra))
+        assert not pending
+        first = await local.create(None, dict(params, request_id='first', source='tui'))
+        await local.create(None, dict(params, request_id='second'))
+        assert pending == [(owner, first['session_id'])]
+        assert not warmed.done()
+        controls._warm_if_idle(*pending[0])
+        assert await asyncio.wait_for(warmed, 5) != threading.get_ident()
+    finally:
+        await local.close()
+        await remote.close()
+        close_stores_under(owner.persistence.scope.profile_dir)
+
+
+@pytest.mark.asyncio
+async def test_idle_headers_require_local_skill_policy(monkeypatch):
+    import asyncio
+    from gateway import session_controls, session_policy
+
+    runner = SimpleNamespace(config=SimpleNamespace(multiplex_profiles=False))
+    live = SimpleNamespace(subscribers={'viewer': object()}, task=None, source=object())
+    owner = SimpleNamespace(sessions={'s': live}, runner=runner)
+    policy = SimpleNamespace(safe_mode=False, ignore_user_config=False, toolsets=('skills',))
+    monkeypatch.setattr(session_policy, 'policy_for_source', lambda *_: policy)
+    calls = []
+    with monkeypatch.context() as patch:
+        patch.setattr(asyncio.get_running_loop(), 'run_in_executor', lambda *args: calls.append(args[-1]))
+        session_controls._warm_if_idle(owner, 's')
+        for target, key, value in ((runner.config, 'multiplex_profiles', True), (policy, 'safe_mode', True),
+                                   (policy, 'ignore_user_config', True), (policy, 'toolsets', ())):
+            with monkeypatch.context() as scope:
+                scope.setattr(target, key, value)
+                session_controls._warm_if_idle(owner, 's')
+    assert calls == [True, False, False, False, False]
+
+
+def test_idle_imports_continue_after_error_but_stop_on_shutdown(monkeypatch):
+    import importlib
+    from gateway.session_controls import _warm_turn_modules
+
+    runner = SimpleNamespace(_running=True)
+    seen = []
+
+    def load(name):
+        seen.append(name)
+        if len(seen) == 1:
+            raise ImportError(name)
+        runner._running = False
+
+    with monkeypatch.context() as patch:
+        patch.setattr(importlib, 'import_module', load)
+        _warm_turn_modules(runner, False)
+    assert len(seen) == 2
+
+
+@pytest.mark.asyncio
+async def test_idle_imports_yield_to_submission_disconnect_and_drain(monkeypatch):
+    import asyncio
+    from gateway.session_controls import _warm_if_idle
+
+    runner = SimpleNamespace(_draining=False, _running_agents={})
+    live = SimpleNamespace(subscribers={'viewer': object()}, task=asyncio.current_task())
+    owner = SimpleNamespace(sessions={'s': live}, runner=runner)
+    with monkeypatch.context() as patch:
+        patch.setattr(asyncio.get_running_loop(), 'run_in_executor', lambda *_: pytest.fail('unexpected import'))
+        _warm_if_idle(owner, 's')
+        live.task = None
+        runner._running_agents['other'] = object()
+        _warm_if_idle(owner, 's')
+        runner._running_agents.clear()
+        runner._draining = True
+        _warm_if_idle(owner, 's')
+        runner._draining = False
+        runner._running = False
+        _warm_if_idle(owner, 's')
+        runner._running = True
+        live.subscribers.clear()
+        _warm_if_idle(owner, 's')
+        _warm_if_idle(owner, 'gone')
+
+
+@pytest.mark.asyncio
 async def test_runtime_describe_lists_client_env(tmp_path, monkeypatch):
     home = _home(tmp_path)
     owner, connection = await _owner(home, monkeypatch)

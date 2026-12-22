@@ -874,7 +874,8 @@ def _is_dir_redirect(path: str) -> bool:
     return is_junction is not None and is_junction(path)
 
 
-def iter_skill_index_files(skills_dir: Path, filename: str):
+def iter_skill_index_files(skills_dir: Path, filename: str, *, limit: int | None = None,
+                           stopping: Callable[[], bool] | None = None):
     """Walk skills_dir yielding sorted paths matching *filename*; prunes
     EXCLUDED_SKILL_DIRS, support dirs of skill roots, and symlink/junction loops."""
     matches: list[str] = []
@@ -882,6 +883,8 @@ def iter_skill_index_files(skills_dir: Path, filename: str):
     # DFS branch. Prunes self-loops, upward links, and mutual cycles without hiding sibling links.
     ancestors: dict[str, tuple[str, ...]] = {}
     for root, dirs, files in os.walk(str(skills_dir), followlinks=True):
+        if stopping is not None and stopping():
+            return
         chain = ancestors.pop(root, ())
         has_skill_md = "SKILL.md" in files
         kept: list[str] = []
@@ -904,6 +907,8 @@ def iter_skill_index_files(skills_dir: Path, filename: str):
         dirs[:] = kept
         if filename in files:
             matches.append(os.path.join(root, filename))
+            if limit is not None and len(matches) >= limit:
+                break  # Only speculative callers may accept a partial index.
     yield from map(Path, sorted(matches))
 
 

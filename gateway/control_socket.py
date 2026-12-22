@@ -472,7 +472,13 @@ class GatewayControlServer:
         if not isinstance(subject, str) or not subject or len(subject) > 256:
             raise PermissionError("invalid bootstrap subject")
         if subject is not peer_subject and not _structured_login_subject(subject):
-            raise PermissionError("invalid bootstrap subject")
+            # tickets_subject_compat: only a structured login subject may relabel this verified
+            # same-UID peer. A bare label (the shipping Desktop sends its signed-in user's name)
+            # fails closed since v1.0.8 - stranding every chat open of clients still in the
+            # field with "invalid bootstrap subject" -> ticket_unavailable. Mint for the
+            # VERIFIED peer identity instead: no claimed label is trusted, the socket peer gate
+            # stays the boundary, and structured logins keep forwarding exactly as before.
+            subject = peer_subject
         ticket = self.ticket_store.mint(profile_id=params["profile_id"], subject=subject,
                                        purpose=params["purpose"], scope=params.get("scope", "profile"),
                                        refuse_restart_wait="restart_wait" in params, via=params.get("via"))

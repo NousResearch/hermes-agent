@@ -908,10 +908,15 @@ export function useVoiceLiveConversation({
     /** After the hold the transcript is still a strict word prefix of the hand-off's own text: its
      *  tail never arrived. The partial words are consumed (never prepended to the retry) and the
      *  voice asks for the full request, once: a second miss in a row goes to Hermes as heard, so a
-     *  voice whose hand-off adds words of its own can never stall every request of the call. */
+     *  voice whose hand-off adds words of its own can never stall every request of the call. An
+     *  aside is no hand-off (the retry's own settle can come before its hand-off): it changes nothing. */
     let askedRepeat = false
-    const askedForRepeat = (delegationId: string, heard: DelegationHeard, handoffText?: string) => {
-      askedRepeat = !askedRepeat && missingTranscriptTail(heard.said, handoffText)
+    const askedForRepeat = (delegationId: string, heard: DelegationHeard, options?: VoiceLiveDelegationOptions) => {
+      if (options?.action === 'aside') {
+        return false
+      }
+
+      askedRepeat = !askedRepeat && missingTranscriptTail(heard.said, options?.handoffText)
 
       if (askedRepeat) {
         delegatedThroughRef.current = heard.through
@@ -1032,7 +1037,7 @@ export function useVoiceLiveConversation({
         // Snapshot before any await: a spoken cancel or a hang-up meanwhile takes this one too.
         const epoch = cancelEpochRef.current
 
-        if (askedForRepeat(delegationId, heard, options?.handoffText)) {
+        if (askedForRepeat(delegationId, heard, options)) {
           return
         }
 

@@ -197,7 +197,7 @@
     "electron-builder": "27.0.0-alpha.6",
     "esbuild": "0.28.2",
     "jsdom": "29.1.1",
-    "plist": "3.1.1",
+    "plist": "5.0.1",
     "rcedit": "5.0.2",
     "remark-gfm": "4.0.1",
     "remark-parse": "11.0.0",

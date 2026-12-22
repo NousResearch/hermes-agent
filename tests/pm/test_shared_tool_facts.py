@@ -245,3 +245,43 @@ def test_sync_reuses_one_worker_for_pinned_tools(monkeypatch):
     worker = calls[0][2]
     assert worker is not None
     assert calls == [(name, {"explicit": True, "verify": False}, worker) for name in ("node", "pnpm")]
+
+
+def test_explicit_unverified_ensure_skips_worker_only_when_installed_claimed_and_env_current(tmp_path, monkeypatch):
+    """``ensure(explicit=True, verify=False)`` answers directly without spawning a worker when the
+    closure is installed, claimed by this checkout, and has a matching recorded env — otherwise
+    it still delegates to the PM worker."""
+    from pm import client
+
+    root = tmp_path / "tools"
+    root.mkdir()
+    target = current_target()
+    lock = _pin(tmp_path / "lock.json", "python", "3.14", "1" * 64, target)
+    lock.set_pin("uv", "1.0", {target: {"url": "https://invalid.test/tool", "sha256": "2" * 64}})
+    lock.save()
+    monkeypatch.setattr(paths, "store_root", lambda: root)
+    monkeypatch.setattr(paths, "writable_store_root", lambda: root)
+    monkeypatch.setattr(install, "_lockfile", lambda: lock)
+    monkeypatch.setattr(client, "is_runtime", lambda: False)
+
+    worker_calls: list[tuple[str, dict]] = []
+    monkeypatch.setattr(client, "_request", lambda op, args, **_kw: worker_calls.append((op, args)))
+
+    # Installed by another owner: must still invoke worker to claim it.
+    monkeypatch.setattr(pm_lock, "install_owner", lambda: "other")
+    _publish(root, "python", "3.14", "1" * 64, target, digest=True)
+    _publish(root, "uv", "1.0", "2" * 64, target, digest=True)
+    monkeypatch.setattr(pm_lock, "install_owner", lambda: "mine")
+    client.ensure("uv", explicit=True, verify=False)
+    assert len(worker_calls) == 1
+
+    # Claimed by this checkout for the full closure (python + uv) with matching env: skips worker.
+    _publish(root, "python", "3.14", "1" * 64, target, digest=True)
+    _publish(root, "uv", "1.0", "2" * 64, target, digest=True)
+    worker_calls.clear()
+    client.ensure("uv", explicit=True, verify=False)
+    assert worker_calls == []
+
+    # verify=True still goes through the worker.
+    client.ensure("uv", explicit=True, verify=True)
+    assert len(worker_calls) == 1

@@ -5,6 +5,7 @@ the raw post/upload calls. The adapter re-exports every name, so ``adapter.<name
 """
 
 import os
+from copy import copy
 from typing import Any, Optional
 
 from gateway.platforms._shared import send_error
@@ -53,12 +54,22 @@ def _standalone_post_kwargs(
     return kwargs
 
 
+def _post_client(client: Any) -> Any:
+    """One SDK transport attempt per message. A retry can mask a lost response with a
+    connection refusal. Never change the shared client's handlers for concurrent calls."""
+    if not getattr(client, "retry_handlers", None):
+        return client
+    sender = copy(client)
+    sender.retry_handlers = []
+    return sender
+
+
 async def _standalone_post_text(
     client, chat_id: str, text: Any, unfurl_kwargs: dict[str, Any], thread_id: Optional[str]
 ) -> dict[str, Any]:
     """``chat.postMessage`` via the SDK client; returns the response as a plain dict."""
     kwargs = _standalone_post_kwargs(chat_id, text, unfurl_kwargs, thread_id)
-    return _slack_response_payload(await client.chat_postMessage(**kwargs))
+    return _slack_response_payload(await _post_client(client).chat_postMessage(**kwargs))
 
 
 async def _standalone_upload_file(

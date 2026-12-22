@@ -75,7 +75,8 @@ try:  # sibling modules; support both package and flat plugin-dir import
     from .adapter_vault_code import SlackVaultCodeMixin
     from .adapter_image_batch import collect_image_uploads
     from .adapter_standalone_wire import (
-        _WRONG_WORKSPACE_TOKEN_ERRORS, _post_refused, _slack_json_post, _slack_response_payload, _standalone_post_kwargs,
+        _WRONG_WORKSPACE_TOKEN_ERRORS, _post_client, _post_refused, _slack_json_post, _slack_response_payload,
+        _standalone_post_kwargs,
         _standalone_post_text, _standalone_upload_file)
     from .file_urls import is_slack_file_url, is_slack_signin_redirect
     from .adapter_authorship import (
@@ -100,7 +101,8 @@ except ImportError:  # pragma: no cover - plugin loaded outside package context
     from adapter_vault_code import SlackVaultCodeMixin  # type: ignore
     from adapter_image_batch import collect_image_uploads  # type: ignore
     from adapter_standalone_wire import (  # type: ignore
-        _WRONG_WORKSPACE_TOKEN_ERRORS, _post_refused, _slack_json_post, _slack_response_payload, _standalone_post_kwargs,
+        _WRONG_WORKSPACE_TOKEN_ERRORS, _post_client, _post_refused, _slack_json_post, _slack_response_payload,
+        _standalone_post_kwargs,
         _standalone_post_text, _standalone_upload_file)
     from file_urls import is_slack_file_url, is_slack_signin_redirect  # type: ignore
 
@@ -2283,7 +2285,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
                 kwargs["thread_ts"] = thread_ts
                 if broadcast and i == 0:
                     kwargs["reply_broadcast"] = True
-            client_fn = lambda: self._get_client(chat_id, team_id=team_id)
+            client_fn = lambda: _post_client(self._get_client(chat_id, team_id=team_id))
             last_result = await self._call_with_block_fallback(
                 client_fn, "chat_postMessage", kwargs, "send")
             progress["delivered_chunks"] += 1

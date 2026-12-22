@@ -186,6 +186,7 @@ export const ruOverrides = {
       methodNotAllowed:
         'Бэкенд приложения отклонил запрос (405 Method Not Allowed). Попробуйте перезапустить Hermes Desktop.',
       microphonePermission: 'Доступ к микрофону запрещён.',
+      tooLarge: 'Сообщение об ошибке слишком большое, чтобы его показать.',
       errorPage: (status: null | number) =>
         status === null
           ? 'Сервер вернул ошибку. Попробуйте ещё раз.'

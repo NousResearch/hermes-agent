@@ -453,6 +453,7 @@ export const en: Translations = {
       methodNotAllowed:
         "Hermes' background service is out of step with the app, probably after an update. Restart it to fix this.",
       microphonePermission: 'Microphone permission was denied.',
+      tooLarge: 'The error message was too large to show.',
       errorPage: (status: null | number) =>
         status === null
           ? 'The server returned an error. Try again.'

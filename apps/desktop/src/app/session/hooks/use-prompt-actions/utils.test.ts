@@ -3,7 +3,9 @@ import type { AppendMessage } from '@assistant-ui/react'
 import { JsonRpcGatewayError } from '@hermes/shared'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { translateNow } from '@/i18n'
 import type { ChatMessage } from '@/lib/chat-messages'
+import { MAX_ERROR_TEXT_BYTES } from '@/lib/error-size'
 import { errorCardActions } from '@/lib/error-surface'
 
 import {
@@ -133,6 +135,15 @@ describe('inlineErrorMessage', () => {
 
   it('falls back for non-error, non-string input', () => {
     expect(inlineErrorMessage(undefined, 'fallback')).toBe('fallback')
+  })
+
+  it('answers one generic sentence for an error over the size limit', () => {
+    const wrapper = "Error invoking remote method 'x': Error: "
+    const atLimit = wrapper + 'x'.repeat(MAX_ERROR_TEXT_BYTES - wrapper.length)
+
+    expect(inlineErrorMessage(new Error(atLimit.slice(0, -1)), 'fallback')).toBe(atLimit.slice(wrapper.length, -1))
+    expect(inlineErrorMessage(new Error(atLimit), 'fallback')).toBe(atLimit.slice(wrapper.length))
+    expect(inlineErrorMessage(new Error(`${atLimit}x`), 'fallback')).toBe(translateNow('notifications.errors.tooLarge'))
   })
 })
 

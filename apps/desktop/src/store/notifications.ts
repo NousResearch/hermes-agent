@@ -6,6 +6,7 @@ import { sshAttachMessage } from '@/lib/boot-copy'
 import { offerCloudSignInRefusal } from '@/lib/browser-transport'
 import { cloudSignInNoticeId } from '@/lib/cloud-signin-refusal'
 import { errorPageText } from '@/lib/error-page-text'
+import { isErrorTextTooLarge } from '@/lib/error-size'
 import { gatewayRefusalDetail, isOutOfSyncRpcParams } from '@/lib/gateway-rpc'
 import { servedByHermesCloud } from '@/lib/hermes-cloud-host'
 import { isTimeoutError } from '@/lib/with-timeout'
@@ -205,6 +206,9 @@ function activeDiskFullNotificationKey(): string {
   return diskFullNotificationKey(connection?.connectionId, connection?.profile)
 }
 
+const errorText = (error: unknown, fallback: string): string =>
+  error instanceof Error ? error.message : typeof error === 'string' ? error : fallback
+
 /** Whether *error* is the storage-full failure: the disk-full summary sentence, an ENOSPC /
  *  SQLITE_FULL / quota phrasing, or a structured storage code in the RPC error data that the
  *  plain-text rules cannot read. They all describe the one database behind the backend, so
@@ -214,7 +218,11 @@ function isDiskFullFailure(error: unknown, readable: { category: ErrorToastCateg
     return true
   }
 
-  const text = error instanceof Error ? error.message : typeof error === 'string' ? error : ''
+  const text = errorText(error, '')
+
+  if (isErrorTextTooLarge(text)) {
+    return false
+  }
 
   return STORAGE_CODE_RE.test(text) || STORAGE_CODE_RE.test(readable.detail ?? '')
 }
@@ -439,6 +447,12 @@ export function readableError(
     }
   }
 
+  const raw = errorText(error, fallback)
+
+  if (isErrorTextTooLarge(raw)) {
+    return { message: translateNow('notifications.errors.tooLarge'), category: 'unclassified' }
+  }
+
   // The page's markup is no detail a person can read; the sentence names its status.
   const errorPage = errorPageText(error)
 
@@ -446,7 +460,6 @@ export function readableError(
     return { message: errorPage, category: 'unclassified' }
   }
 
-  const raw = error instanceof Error ? error.message : typeof error === 'string' ? error : fallback
   // An SSH gateway attach failure is the host gateway's own reason plus the way out: shown whole,
   // never summarized, shortened or replaced by a generic SSH sentence.
   if (sshGatewayAttachErrorKind(error)) {

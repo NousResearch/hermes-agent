@@ -205,6 +205,7 @@ export const jaOverrides = {
       methodNotAllowed:
         'デスクトップバックエンドがそのリクエストを拒否しました (405 Method Not Allowed)。Hermes Desktop を再起動してください。',
       microphonePermission: 'マイクのアクセス許可が拒否されました。',
+      tooLarge: 'エラーメッセージが大きすぎるため表示できません。',
       errorPage: (status: null | number) =>
         status === null
           ? 'サーバーがエラーを返しました。もう一度お試しください。'

@@ -5107,6 +5107,10 @@ export const en: Translations = {
       statusDone: 'Done',
       resultUnavailable: 'Result unavailable',
       resultInterrupted: 'Interrupted',
+      connectorOutcome: {
+        unknown: 'Outcome unknown',
+        unknownDetail: 'No answer came back, so this may already have happened in the app. If it changes something there, check before trying again.'
+      },
       memoryWriteNoted: 'Memory write noted',
       previewSummary: size => `Showing preview (${size} total)`,
       previewSummaryUnknown: 'Showing preview',

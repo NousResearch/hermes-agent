@@ -4241,6 +4241,10 @@ export const ruOverrides = {
       statusDone: 'Готово',
       resultUnavailable: 'Результат недоступен',
       resultInterrupted: 'Прервано',
+      connectorOutcome: {
+        unknown: 'Результат неизвестен',
+        unknownDetail: 'Ответ не пришёл, поэтому действие, возможно, уже выполнено в приложении. Если оно что-то там меняет, проверьте это, прежде чем повторять.'
+      },
       memoryWriteNoted: 'Запись в память отмечена',
       previewSummary: size => `Предпросмотр (всего ${size})`,
       previewSummaryUnknown: 'Показан предпросмотр',

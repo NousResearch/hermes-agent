@@ -221,7 +221,8 @@ class TestCaptureResponseRoutedToAuxVision:
         assert "vision_analysis" not in body and error not in resp
         assert [e["label"] for e in body["elements"]] == ["Sign in", "username"]
 
-    def test_empty_vision_reply_is_unavailable_and_retried_on_the_same_screen(self, tmp_cache_dir):
+    @pytest.mark.parametrize("details", [[], [{"text": " "}, {"text": "  "}]])
+    def test_empty_vision_reply_is_unavailable_and_retried_on_the_same_screen(self, tmp_cache_dir, details):
         """A model that answers with nothing described nothing: no filler text as ``vision_analysis``, and the
         identical next capture is analysed again. Real vision_analyze_tool; only the provider is stubbed."""
         from tools.computer_use import tool as cu_tool
@@ -229,7 +230,9 @@ class TestCaptureResponseRoutedToAuxVision:
         def reply(text):
             return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=text))])
 
-        provider = AsyncMock(side_effect=[reply(""), reply("  "), reply("A sign-in form.")])  # empty, its retry, recovery
+        blank = reply("")
+        blank.choices[0].message.reasoning_details = details
+        provider = AsyncMock(side_effect=[blank, blank, reply("A sign-in form.")])
         cu_tool._reset_screenshot_dedup()
         try:
             with patch.object(cu_tool, "_should_route_through_aux_vision", return_value=True), \

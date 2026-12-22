@@ -86,6 +86,7 @@ def world(client, tmp_path, monkeypatch):
                                           description="d", maintainer="t", tier=state["tier"], aliases=state["aliases"])]
 
     monkeypatch.setattr(pc_cat, "load_catalog", lambda catalog_dir=None: _entries())
+    monkeypatch.setattr(pc_cat, "offline_catalogs", lambda _names: ([], _entries()))
     monkeypatch.setattr(pc_cat, "fetch_live_catalog", lambda **_: None)  # in-tree only, no network
     # ...and that shipped catalog is the newer one: its pin moves after the install, as `hermes update` moves it.
     monkeypatch.setattr(pc_cat, "in_tree_catalog_time", lambda: time.time() + 60)

@@ -165,6 +165,23 @@ def test_a_command_reads_the_saved_rows_before_the_shipped_catalog_replaces_them
     assert plugins_cmd._find_plugin_entry("accent-old")[4] == tree
 
 
+def test_a_lookup_parses_only_the_shipped_entries_that_can_answer_it(catalogs, monkeypatch):
+    ship, _publish = catalogs
+    ship(_row("bystander"), _row("asked"), _row("new", "old"))
+    odd = {"quoted": '"quoted"', "noted": "noted  # why", "7": "007", "tagged": "!!str tagged"}
+    for name, written in odd.items():
+        text = yaml.safe_dump({key: value for key, value in _row(name).items() if key != "name"})
+        (pc.get_catalog_dir() / f"odd-{name}.yaml").write_text(f"name: {written}\n{text}", encoding="utf-8")
+    parsed, read = [], pc._read_yaml
+    monkeypatch.setattr(pc, "_read_yaml", lambda path: parsed.append(path.stem) or read(path))
+    names = {"asked", "old", *odd}
+    tree = pc.offline_catalogs(names)[1]
+    assert "bystander" not in parsed
+    everything = pc.load_catalog()
+    for name in names:
+        assert pc.entry_by_name(tree, name) == pc.entry_by_name(everything, name) is not None
+
+
 def test_without_a_saved_catalog_the_shipped_one_answers_or_the_message_names_the_list(catalogs):
     ship, _publish = catalogs
     tree = _install("wiki", "memory-wiki")
@@ -187,7 +204,7 @@ def test_the_recorded_name_wins_and_two_installs_of_one_entry_are_no_answer(cata
 
 def test_a_catalog_name_that_is_recorded_needs_no_catalog(catalogs, monkeypatch):
     tree = _install("tree", "left-the-catalog")
-    monkeypatch.setattr(pc, "offline_catalogs", lambda: pytest.fail("no catalog is needed"))
+    monkeypatch.setattr(pc, "offline_catalogs", lambda _names: pytest.fail("no catalog is needed"))
     assert plugins_cmd._catalog_installed_dir("left-the-catalog") == tree
 
 

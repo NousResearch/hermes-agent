@@ -23,7 +23,7 @@ import re
 import threading
 import time
 import zlib
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Collection, Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -351,18 +351,32 @@ def _removed_from_list(raw_list: Any) -> list[RemovedEntry]:
 def load_catalog(catalog_dir: Optional[Path] = None) -> list[PluginCatalogEntry]:
     """Every valid ``*.yaml`` entry in the catalog dir (``removed.yaml`` excluded), sorted by file name.
     Malformed entries are skipped with a warning — never raises."""
-    root = catalog_dir or get_catalog_dir()
-    if not root.is_dir():
-        return []
-    entries = []
-    for path in sorted(root.glob("*.yaml")):
-        if path.name == "removed.yaml":
-            continue
-        data = _read_yaml(path)
-        entry = entry_from_mapping(data, str(path)) if data is not None else None
-        if entry is not None:
-            entries.append(entry)
-    return _without_contested_names(entries)
+    return _without_contested_names(_read_entries(_entry_files(catalog_dir or get_catalog_dir())))
+
+
+def _entry_files(root: Path) -> list[Path]:
+    return [path for path in sorted(root.glob("*.yaml")) if path.name != "removed.yaml"] if root.is_dir() else []
+
+
+def _read_entries(paths: Iterable[Path]) -> list[PluginCatalogEntry]:
+    parsed = ((path, _read_yaml(path)) for path in paths)
+    return [entry for path, data in parsed if data is not None
+            and (entry := entry_from_mapping(data, str(path))) is not None]
+
+
+# ``name: some-name`` alone on an unindented line: the whole value, and text to YAML (digits first may be a number).
+_PLAIN_NAME_RE = re.compile(r"^name: +([a-z][a-z0-9_-]*) *$", re.MULTILINE)
+
+
+def _may_answer(path: Path, names: Collection[str]) -> bool:
+    """Whether the entry file *path* can be found by one of *names*: it lists former names, or it is called by one,
+    or its name is written in a form only the YAML parser reads. Parsing is most of the cost of a catalog read."""
+    try:
+        text = path.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeDecodeError):
+        return False  # no entry either way
+    plain = _PLAIN_NAME_RE.search(text)
+    return "aliases" in text or plain is None or plain.group(1) in names
 
 
 def load_removed_list(catalog_dir: Optional[Path] = None) -> list[RemovedEntry]:
@@ -725,12 +739,14 @@ def _prefer_in_tree_entry(tree: PluginCatalogEntry, live: PluginCatalogEntry, tr
     return False
 
 
-def _published_entries(data: Any) -> list[PluginCatalogEntry]:
-    """The entries of a live-catalog document as published. A row with ``alias_of`` repeats an entry under a former
-    name, for releases that only look a name up exactly; here ``aliases`` answers for it."""
+def _published_entries(data: Any, names: Optional[Collection[str]] = None) -> list[PluginCatalogEntry]:
+    """The entries of a live-catalog document as published, or only those one of *names* can find. A row with
+    ``alias_of`` repeats an entry under a former name, for releases that only look a name up exactly; here
+    ``aliases`` answers for it."""
     rows = data.get("entries") if isinstance(data, dict) else None
     return [e for i, raw in enumerate(rows if isinstance(rows, list) else ())
             if not (isinstance(raw, dict) and raw.get("alias_of"))
+            and (names is None or (isinstance(raw, dict) and (raw.get("aliases") or str(raw.get("name")) in names)))
             and (e := entry_from_mapping(raw, f"{LIVE_CATALOG_URLS[0]}#{i}")) is not None]
 
 
@@ -798,15 +814,17 @@ def load_catalog_cached(max_age: float = LIVE_CATALOG_TTL_SECONDS) -> Optional[l
     return entries_from_live_payload(data)
 
 
-def offline_catalogs() -> tuple[list[PluginCatalogEntry], list[PluginCatalogEntry]]:
-    """``(last fetched catalog, this checkout's catalog)``, each as it stands, with no network. The fetched copy
-    counts at any age, so read names and former names here, never a pin. Not merged: either side may be the only one
-    that knows a rename."""
+def offline_catalogs(names: Collection[str]) -> tuple[list[PluginCatalogEntry], list[PluginCatalogEntry]]:
+    """``(last fetched catalog, this checkout's catalog)``, each as it stands, with no network, and each only as far as
+    :func:`entry_by_name` needs it to look up *names*. The fetched copy counts at any age, so read names and former
+    names here, never a pin. Not merged: either side may be the only one that knows a rename, and a former name one
+    side has corrected would count as claimed twice."""
     try:
         saved = json.loads(_live_cache_path().read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         saved = None
-    return _published_entries(saved), load_catalog()
+    tree = _read_entries(path for path in _entry_files(get_catalog_dir()) if _may_answer(path, names))
+    return _published_entries(saved, names), tree
 
 
 # One snapshot for the kill list, pin checks and re-pins in a manual operation.

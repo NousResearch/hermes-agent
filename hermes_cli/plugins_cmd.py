@@ -847,7 +847,8 @@ def _catalog_installed_dirs(names: Iterable[str]) -> dict[str, Path]:
                 and (record := catalog_install_record(target))]
     hits = {name: {target for held, target in recorded if held == name} for name in names}
     other_names = [name for name, found in hits.items() if not found and IDENTIFIER_RE.fullmatch(name)]
-    for catalog in offline_catalogs() if recorded and other_names else ():
+    looked_up = {*other_names, *(held for held, _target in recorded)}
+    for catalog in offline_catalogs(looked_up) if recorded and other_names else ():
         entries = [(entry_by_name(catalog, held), target) for held, target in recorded]
         for name in other_names:
             entry = entry_by_name(catalog, name)

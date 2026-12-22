@@ -972,30 +972,9 @@ def finalize_turn(
     }
     if agent._tool_guardrail_halt_decision is not None:
         result["guardrail"] = agent._tool_guardrail_halt_decision.to_metadata()
-    # Persistence failures already set failed=True; also stamp `error` so the gateway
-    # surfaces status="error" (desktop can toast) instead of a quiet complete frame, plus
-    # the machine-readable cause 'session_persistence_failed:<locked|compression|...>'.
-    if failed and str(_turn_exit_reason) == "session_persistence_failed":
-        from agent.turn_tool_tally import unsaved_after_run
-        from hermes_constants import profile_cli_selector
-
-        # Never rebind final_response here: the memory sync and the background-review gate
-        # below must still see an empty response on a persistence-failed turn. With explanations
-        # off the reply is empty, and once a tool may have run the generic resend advice could repeat it;
-        # ``tools_may_have_run`` lets the gateway say so without echoing ``error``.
-        result["tools_may_have_run"] = unsaved_after_run(agent)
-        result["error"] = final_response or (
-            render_exit_explanation(agent, _turn_exit_reason) if result["tools_may_have_run"] else
-            "session storage could not be written — check the state database "
-            f"health (`hermes {profile_cli_selector()}doctor`), then send your message again"
-        )
-        _cause = getattr(agent, "_last_persistence_error_cause", None)
-        result["failure_reason"] = "session_persistence_failed:" + (_cause or "unknown")
-    elif _exit_failure is not None:
-        if failed:
-            result["error"] = final_response or str(_turn_exit_reason)
-        stamp_failure(result, _exit_failure.reason, _exit_failure.retryable)
-    _stamp_unsaved(agent, result, saved)
+    _apply_terminal_result_status(
+        agent, result, final_response, _turn_exit_reason, failed, _exit_failure, saved,
+    )
     # Cleanup failures are surfaced, but the response is returned either way (#8049).
     if _cleanup_errors:
         result["cleanup_errors"] = _cleanup_errors

@@ -311,11 +311,18 @@ def close_interrupted_tool_sequence(messages: list, final_response: Any = None, 
     if not isinstance(last, dict) or last.get("role") != "tool":
         return False
     text = final_response if isinstance(final_response, str) else ""
-    from agent.interrupt_control import is_bare_interrupt_text
+    from agent.interrupt_control import (
+        is_bare_interrupt_text, is_reasoned_interrupt_text, is_synthetic_interrupt_text,
+    )
     from agent.message_metadata import append_message
 
     stripped = text.strip()
-    if is_bare_interrupt_text(stripped) or stripped == _INTERRUPTED_PLACEHOLDER:
+    hidden_interrupt = (
+        is_bare_interrupt_text(stripped)
+        or stripped == _INTERRUPTED_PLACEHOLDER
+        or (is_synthetic_interrupt_text(stripped) and not is_reasoned_interrupt_text(stripped))
+    )
+    if hidden_interrupt:
         row = hidden_interrupt_placeholder_row()
     else:
         row = {"role": "assistant", "content": stripped}

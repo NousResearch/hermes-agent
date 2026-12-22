@@ -18,7 +18,6 @@ import sys
 import threading
 import time
 from agent.i18n import t
-from agent.interrupt_control import queued_followup_stop_notice
 from gateway.run_turn_replies import deliver_queued_followup_first_response, _unexpected_silence_reply
 from agent.session_activity import format_iteration_progress
 from agent.turn_failure_copy import FAILED_TURN_DISPLAY_KIND, FAILED_TURN_NOTICE, PARTIAL_FAILED_TURN_NOTICE

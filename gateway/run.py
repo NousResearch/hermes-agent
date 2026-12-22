@@ -41,7 +41,7 @@ from gateway.run_status_filter import EMPTY_LADDER_STATUS_PATTERN, _status_templ
 import gateway.profile_scope_prefetch as _prefetch
 from agent.conversation_compression_archive import MERGED_DURABLE_ROWS, RETIRED_DURABLE_ROWS, UNNAMED_DURABLE_ROWS
 from agent.interrupt_control import (
-    ensure_interrupt_result_text, interrupted_response_needs_normalization,
+    ensure_interrupt_result_text, interrupted_response_needs_normalization, interrupted_zero_call_text,
     is_bare_interrupt_text, is_synthetic_interrupt_text, is_user_interrupt_result,
 )
 from agent.interrupt_compat import request_hard_interrupt
@@ -2852,11 +2852,9 @@ def _normalize_empty_agent_response(
 
     api_calls = int(agent_result.get("api_calls", 0) or 0)
     if agent_result.get("interrupted"):
-        # Interrupted with api_calls > 0: a user stop/steer stays silent (its queued follow-up is
-        # delivered by the recursive drain, #84207); a system stop surfaces its reasoned line.
-        # ZERO api_calls = never processed (stale /stop flag): surface the retry hint (#44212).
+        # api_calls > 0: user stops/steers stay silent (#84207), system stops surface their reason.
         if api_calls == 0:
-            return t("gateway.errors.interrupted_before_start")
+            return interrupted_zero_call_text(agent_result, response) or t("gateway.errors.interrupted_before_start")
         if is_user_interrupt_result(agent_result):
             return "" if is_synthetic_interrupt_text(response) else response
         return ensure_interrupt_result_text(agent_result, final_response=response)

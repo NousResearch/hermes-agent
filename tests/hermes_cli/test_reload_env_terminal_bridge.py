@@ -140,14 +140,17 @@ for step in sys.argv[2:]:
         set_hermes_home_override(arg)
     elif verb == "gateway_import":  # `hermes gateway run`, `cli.py --gateway`, or a CLI's first chat turn
         from gateway import run  # noqa: F401
+    elif verb == "tui_cwd":  # the TUI/Desktop backend's /cwd (one process, several sessions)
+        import tui_gateway.server
+        tui_gateway.server._methods["config.set"](1, {"key": "cwd", "value": arg})
     elif verb == "reload_env":  # /reload
         from hermes_cli.config import reload_env
         reload_env()
     elif verb == "foreign":  # another profile's child env (web_server_chat._resolve_chat_argv)
         from hermes_cli.config import apply_terminal_config_to_env
         child = apply_terminal_config_to_env(env={}, config={"terminal": {"backend": arg, "cwd": "/" + arg}}, override=True)
-        print("FOREIGN=" + child.get("TERMINAL_CWD", ""))
-print("TERMINAL_CWD=" + os.environ.get("TERMINAL_CWD", ""))
+        os.write(1, ("FOREIGN=" + child.get("TERMINAL_CWD", "") + os.linesep).encode())
+os.write(1, ("TERMINAL_CWD=" + os.environ.get("TERMINAL_CWD", "") + os.linesep).encode())  # fd 1: the TUI server rebinds sys.stdout
 """
 
 
@@ -159,11 +162,13 @@ print("TERMINAL_CWD=" + os.environ.get("TERMINAL_CWD", ""))
     "routed-first-import-bridges-the-launch-home",  # multiplexed lazy import inside a routed turn
     "foreign-profile-envs-keep-their-folder-and-the-claim-survives",  # serve spawning other profiles' chats
     "reload-env-keeps-the-claim-over-a-dotenv-line",  # /reload under a claim
+    "ssh-resume-is-not-claimed",  # a host folder resumed under SSH: the next bridge restores terminal.cwd
+    "tui-cwd-never-claims",  # a multi-session backend's /cwd follows a later terminal.cwd change
 ])
 def test_whose_folder_wins_across_launch_reload_and_gateway_import(tmp_path, case):
-    """Real processes, real import order. A claimed session folder wins over every later bridge and .env load
-    while its backend holds; every unclaimed path (gateway startup, routed overrides, backend switches) ends
-    where main does."""
+    """Real processes, real import order. A claim exists only in a single-session CLI process, for a folder on
+    this host (local backend); it wins over every later bridge and .env load. Every unclaimed path (gateway
+    startup, routed overrides, backend switches, SSH/docker, the multi-session TUI backend) ends where main does."""
     home, routed, launch_dir, wt = (tmp_path / n for n in ("home", "routed", "launch", "wt"))
     for d in (home, routed, launch_dir, wt):
         d.mkdir()
@@ -172,6 +177,7 @@ def test_whose_folder_wins_across_launch_reload_and_gateway_import(tmp_path, cas
     (home / ".env").write_text(f"TERMINAL_CWD={home / 'old'}\n" if "dotenv" in case else "", encoding="utf-8")
     (routed / "config.yaml").write_text(f"terminal:\n  cwd: {routed / 'work'}\n", encoding="utf-8")
     docker_cfg = "terminal:\n  backend: docker\n  cwd: /workspace/project\n"
+    ssh_cfg = "terminal:\n  backend: ssh\n  ssh_host: example.invalid\n  cwd: /remote/project\n"
     steps, expected = {
         "claimed-worktree-beats-a-dotenv-line": (["launch", f"claim={wt}", "reload", "gateway_import"], wt),
         "gateway-run-with-a-dotenv-line": (["launch", "gateway_import"], home / "cfg"),
@@ -182,6 +188,8 @@ def test_whose_folder_wins_across_launch_reload_and_gateway_import(tmp_path, cas
         "foreign-profile-envs-keep-their-folder-and-the-claim-survives": (
             ["launch", f"claim={wt}", "foreign=local", "foreign=docker", "reload"], wt),
         "reload-env-keeps-the-claim-over-a-dotenv-line": (["launch", f"claim={wt}", "reload_env"], wt),
+        "ssh-resume-is-not-claimed": ([f"config={ssh_cfg}", "launch", f"claim={wt}", "reload"], "/remote/project"),
+        "tui-cwd-never-claims": (["launch", f"tui_cwd={wt}", f"config={local_cfg}", "reload"], home / "cfg"),
     }[case]
     env = {k: v for k, v in os.environ.items() if not k.startswith(("TERMINAL_", "HERMES_"))}
     env.update(HERMES_HOME=str(home), HOME=str(tmp_path))

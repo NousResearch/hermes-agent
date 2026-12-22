@@ -259,10 +259,18 @@ def _spend_refusal(charge: Charge, spent: float) -> str:
     return _unapproved(charge.refusal(spent))
 
 
-def _ended_cell_refusal(server_name: str, tool_name: str) -> Optional[str]:
+def reading_cell_active() -> Optional[Callable[[], bool]]:
+    """The predicate ``read_only_call`` bound, read in the caller's thread: the MCP loop runs the call elsewhere."""
+    return _READING_CELL_ACTIVE.get()
+
+
+def _ended_cell_refusal(server_name: str, tool_name: str, *,
+                        active: Optional[Callable[[], bool]] = None) -> Optional[str]:
     """The refusal of a script read whose execute_code cell has ended, else None. An approval, or the wait for
-    another prompt, can outlast the cell: checked after each such wait, before the call is charged."""
-    active = _READING_CELL_ACTIVE.get()
+    another prompt, can outlast the cell: checked after each such wait, before the call is charged. ``active``
+    is the predicate the caller captured, for a check made on the MCP loop."""
+    if active is None:
+        active = _READING_CELL_ACTIVE.get()
     if active is None or active():
         return None
     logger.info("MCP: '%s' on server '%s' not run: the execute_code cell that asked for it has ended", tool_name, server_name)

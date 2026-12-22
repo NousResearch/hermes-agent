@@ -345,6 +345,47 @@ def test_an_over_limit_read_approved_after_its_cell_timed_out_is_neither_sent_no
     assert replies[1]["connector_error"] == "refused" and "has ended" in replies[1]["error"]
 
 
+@pytest.mark.parametrize("caller", ["ordinary", "live_cell", "ended_cell"])
+def test_a_script_read_whose_cell_ends_while_it_waits_for_the_rpc_lock_is_neither_sent_nor_charged(
+        inbox, hermes_home, chat, caller):
+    """Admitted and booked, then held behind another call on the connection: only a read whose cell ended
+    meanwhile is dropped (and refunded); an ordinary call and a read of a live cell run once the lock frees."""
+    hermes_home.write_config({"mcp_servers": {"inbox": {**COSTED, "spend_limit": 100}}})
+    discover_mcp_tools()
+    _key, server = get_server_entry("inbox")
+    lock, cell = server._rpc_lock, {"active": True}
+
+    async def _hold():
+        await lock.acquire()
+
+    async def _release():
+        lock.release()
+
+    _run_on_mcp_loop(_hold, timeout=10)
+    reply: list = []
+    if caller == "ordinary":
+        call = lambda: registry.dispatch("mcp__inbox__read_item", {})
+    else:
+        call = lambda: rpc_read(READ, cell_active=lambda: cell["active"])
+    worker = threading.Thread(target=lambda: reply.append(json.loads(call())), daemon=True)
+    try:
+        worker.start()
+        wait_until(lambda: bool(getattr(lock, "_waiters", None)))  # past every gate, booked, waiting its turn
+        assert sum(policy._spent.values()) == 30 and inbox.tool_calls == 0
+        cell["active"] = caller != "ended_cell"
+    finally:
+        _run_on_mcp_loop(_release, timeout=10)
+    worker.join(10)
+
+    assert chat.asked == []
+    if caller == "ended_cell":
+        assert reply[0]["connector_error"] == "refused" and "has ended" in reply[0]["error"]
+        assert inbox.tool_calls == 0 and sum(policy._spent.values()) == 0
+    else:
+        assert reply == [{"result": "item"} if caller == "ordinary" else {"response": "item"}]
+        assert inbox.tool_calls == 1 and sum(policy._spent.values()) == 30
+
+
 def test_execute_code_read_shows_the_servers_own_question_but_never_samples(inbox, chat):
     discover_mcp_tools()
     inbox.ask_during = {"tools/call"}

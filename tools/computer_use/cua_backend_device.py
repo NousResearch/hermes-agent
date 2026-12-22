@@ -6,7 +6,9 @@ per shell script, ``tools.user_device``), so the driver is spoken to over its CL
 * ``start``: a private ``cua-driver serve`` daemon on the user's computer, using a private socket or named
   pipe (reused while it answers ``status``), then ``tools/list`` read once by piping the MCP
   handshake through ``cua-driver mcp --socket`` in one exec; the capability and schema caches are
-  filled by the same ``_record_tool_list`` the MCP session uses.
+  filled by the same ``_record_tool_list`` the MCP session uses. On macOS LaunchServices starts that
+  daemon from ``CuaDriver.app``: the Accessibility and Screen Recording grants belong to the bundle
+  (``com.trycua.driver``), so a bare ``cua-driver serve`` holds neither and every capture is empty.
 * ``call_tool``: ``cua-driver call <tool> <json> --socket <sock>``; its output is parsed by the same
   ``cli_json`` / ``_cli_result`` the local CLI transport uses. A screenshot is written to a file on
   the user's computer and copied back with ``DeviceEnvironment.fetch_file`` (base64 over the exec
@@ -31,7 +33,9 @@ from typing import Any, Callable
 
 from terminal_backends.environment import FileFetchError
 from tools.computer_use.cua_backend import CuaDriverBackend
+from tools.computer_use.cua_backend_daemon import _CUA_DRIVER_TEAM_IDS
 from tools.computer_use.cua_backend_session import _NO_JSON, _AsyncBridge, _CuaDriverSession, _cli_result, cli_json
+from tools.computer_use.permissions import CUA_DRIVER_BUNDLE_ID
 from tools.builtin.files.tool import _get_file_ops
 from tools.user_device.binding import env_route_for_task
 
@@ -51,15 +55,29 @@ _MCP_LIST_TOOLS = "\n".join(json.dumps(m) for m in (
     {"jsonrpc": "2.0", "method": "notifications/initialized"},
     {"jsonrpc": "2.0", "id": 2, "method": "tools/list"})) + "\n"
 
+# macOS: sets and exports $app, the genuinely signed CuaDriver.app that carries the `cua-driver` on PATH (around
+# the binary, or beside it as in PM's package), or ends the script with the reason. The same identity check as
+# `_validate_cua_driver_app_signature`, made on the user's Mac: `open` launches whatever bundle sits at the path.
+_MAC_APP = f"""d=$(realpath "$(command -v {_DRIVER})")
+case $d in *.app/Contents/MacOS/*) app=${{d%%.app/Contents/MacOS/*}}.app ;; *) app=${{d%/*}}/CuaDriver.app ;; esac
+[ -d "$app" ] || {{ echo "CuaDriver.app is required for computer use on this Mac: run 'hermes computer-use install' there"; exit 1; }}
+sig=$(codesign -dv "$app" 2>&1)
+printf '%s\\n' "$sig" | grep -qx 'Identifier={CUA_DRIVER_BUNDLE_ID}' \\
+  && printf '%s\\n' "$sig" | grep -qxE 'TeamIdentifier=({"|".join(_CUA_DRIVER_TEAM_IDS)})' \\
+  || {{ echo "$app is not an officially signed CuaDriver.app; refusing to launch it"; exit 1; }}
+export app
+"""
+
 
 class _DeviceCuaSession(_CuaDriverSession):
     """``_CuaDriverSession``'s surface over the user's computer's shell (see the module docstring)."""
 
     def __init__(self, env_for_call: Callable[[], Any], temp_dir: str, permission_mode: str,
-                 *, windows: bool = False) -> None:
+                 *, windows: bool = False, macos: bool = False) -> None:
         super().__init__(bridge=_AsyncBridge())  # never started: this transport is the device's shell
         self._env_for_call = env_for_call
         self._windows = windows
+        self._macos = macos
         self._permission_mode = permission_mode
         self._temp_dir = temp_dir.rstrip("/") or "/tmp"  # no-tmp: ok — the user's computer's temp dir
         # A Unix socket path is capped near 104 bytes (SUN_LEN): a deep temp dir falls back to /tmp.
@@ -82,8 +100,17 @@ class _DeviceCuaSession(_CuaDriverSession):
         """The daemon, under a watchdog that stops it once no call touched its heartbeat for
         ``_IDLE_EXIT_MIN`` minutes: nothing on this side can reach it after the app quits, the chat's
         grant ended or the gateway went away, so it must not outlive its use on the user's computer."""
-        serve = self._driver("serve", "--no-permissions-gate", "--permission-mode", self._permission_mode)
-        return (f"{serve} & d=$!; while kill -0 $d 2>/dev/null; do sleep 30; "
+        serve_args = ("serve", "--no-permissions-gate", "--permission-mode", self._permission_mode)
+        if self._macos:
+            # `open` returns at once and the daemon is launchd's child, not ours: its pid comes from `status`,
+            # and the name check keeps a pid reused after it exits from being taken for the daemon.
+            launch = (f"/usr/bin/open -n -g -a \"$app\" --args {self._driver(*serve_args).partition(' ')[2]} || exit 1; d=; "
+                      f"for _ in $(seq 1 60); do d=$({self._driver('status')} 2>/dev/null | sed -n 's/^ *pid: *//p'); "
+                      f"[ -n \"$d\" ] && break; sleep 0.5; done; [ -n \"$d\" ] || exit 1")
+            alive = f"ps -o comm= -p $d 2>/dev/null | grep -q {_DRIVER}"
+        else:
+            launch, alive = f"{self._driver(*serve_args)} & d=$!", "kill -0 $d 2>/dev/null"
+        return (f"{launch}; while {alive}; do sleep 30; "
                 f"if [ ! -e {self._heartbeat} ] || [ -n \"$(find {self._heartbeat} -mmin +{_IDLE_EXIT_MIN} 2>/dev/null)\" ]; "
                 f"then {self._driver('stop')} >/dev/null 2>&1; kill $d 2>/dev/null; fi; done; rm -f {self._heartbeat}")
 
@@ -94,7 +121,7 @@ class _DeviceCuaSession(_CuaDriverSession):
         with self._lock:
             if self._started:
                 return
-            serve = (f"touch {self._heartbeat}; {self._driver('status')} >/dev/null 2>&1 || "
+            serve = (f"{_MAC_APP if self._macos else ''}touch {self._heartbeat}; {self._driver('status')} >/dev/null 2>&1 || "
                      f"{{ nohup sh -c {shlex.quote(self._watched_serve())}"
                      f" >{shlex.quote(self._file_prefix + '.log')} 2>&1 </dev/null & }}\n"
                      f"for _ in $(seq 1 60); do {self._driver('status')} >/dev/null 2>&1 && exit 0; sleep 0.5; done\n"
@@ -188,7 +215,7 @@ class DeviceCuaBackend(CuaDriverBackend):
     """``CuaDriverBackend`` whose driver runs on the user's computer (``_DeviceCuaSession``)."""
 
     def __init__(self, env_for_call: Callable[[], Any], temp_dir: str, permission_mode: str = "standard",
-                 *, windows: bool = False) -> None:
+                 *, windows: bool = False, macos: bool = False) -> None:
         if permission_mode == "bounded":
             raise ValueError("computer_use on the user's computer cannot use the bounded permission mode: its "
                              "capability manifest lives on the agent's machine")
@@ -196,7 +223,7 @@ class DeviceCuaBackend(CuaDriverBackend):
         # agent's side (/yolo) must not lift the driver's own ceilings on someone's personal machine.
         self.permission_mode = permission_mode
         self._embedded_daemon = None
-        self._session = _DeviceCuaSession(env_for_call, temp_dir, "standard", windows=windows)
+        self._session = _DeviceCuaSession(env_for_call, temp_dir, "standard", windows=windows, macos=macos)
         self._clear_active_target()
         self._session_id = f"hermes-{uuid.uuid4().hex[:12]}"
         self._session.set_transport_reset_callback(self._handle_transport_reset)
@@ -226,4 +253,5 @@ def device_backend(device_task: str, permission_mode: str) -> DeviceCuaBackend:
         raise RuntimeError("the user's computer is not connected to this chat")
     temp_dir = str(route.descriptor.get("temp_dir") or "/tmp")  # no-tmp: ok — the user's computer's temp dir
     return DeviceCuaBackend(lambda: _get_file_ops(device_task).env, temp_dir, permission_mode,
-                            windows=route.descriptor.get("os") == "windows")
+                            windows=route.descriptor.get("os") == "windows",
+                            macos=route.descriptor.get("os") == "macos")

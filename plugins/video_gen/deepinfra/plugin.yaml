@@ -1,4 +1,6 @@
-name: deepinfra
+name: deepinfra-video
+aliases:
+  names: [deepinfra]  # the name before each bundled plugin had one of its own
 version: 1.0.0
 description: "DeepInfra video generation (text-to-video & image-to-video) via the OpenAI-compatible /v1/openai/videos endpoint. Catalog discovered live from api.deepinfra.com."
 author: Georgi Atsev

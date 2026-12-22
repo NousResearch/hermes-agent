@@ -1,4 +1,6 @@
-name: deepinfra
+name: deepinfra-image
+aliases:
+  names: [deepinfra]  # the name before each bundled plugin had one of its own
 version: 1.0.0
 description: "DeepInfra image generation backend (FLUX, Qwen-Image, …) via OpenAI-compatible /v1/images/generations. Catalog discovered live from api.deepinfra.com."
 author: Georgi Atsev

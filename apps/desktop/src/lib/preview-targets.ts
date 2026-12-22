@@ -1,4 +1,4 @@
-import { fileUrlToNativePath } from '@hermes/shared'
+import { fileUrlToNativePath, withoutLineReference } from '@hermes/shared'
 
 import { isWindowsAbsolutePath } from '@/lib/path-compare'
 
@@ -41,8 +41,8 @@ export function previewTargetFromMarkdownHref(href?: string): string | null {
 }
 
 export function previewName(target: string): string {
-  // `new URL('C:\\...')` would read the drive letter as a URL scheme.
-  if (isWindowsAbsolutePath(target)) {
+  // `new URL('C:\\...')` would read the drive letter as a URL scheme, and `main.py:42` its file name.
+  if (isWindowsAbsolutePath(target) || (withoutLineReference(target) && !target.includes('://'))) {
     return target.split(/[\\/]/).filter(Boolean).pop() || target
   }
 

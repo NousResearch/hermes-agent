@@ -277,7 +277,10 @@ async function yamlShipsAgentPayload(pluginRoot: string, yamlPath: string): Prom
   }
 }
 
-export async function detectPluginComponents(pluginRoot: string): Promise<PluginComponentDetection> {
+export async function detectPluginComponents(
+  pluginRoot: string,
+  fallbackName = path.basename(pluginRoot)
+): Promise<PluginComponentDetection> {
   const yamlPath = ['plugin.yaml', 'plugin.yml']
     .map(name => path.join(pluginRoot, name))
     .find(candidate => pathExistsSync(candidate))
@@ -295,19 +298,13 @@ export async function detectPluginComponents(pluginRoot: string): Promise<Plugin
   let agentName: string | null = null
 
   if (agent) {
-    agentName = path.basename(pluginRoot)
+    agentName = fallbackName
 
     if (hasYaml) {
-      try {
-        const text = await fsp.readFile(yamlPath, 'utf8')
-        const match = text.match(/^name:\s*['"]?([^'"\n]+)['"]?\s*$/m)
-
-        if (match?.[1]) {
-          agentName = match[1].trim()
-        }
-      } catch {
-        // Fall back to directory name.
-      }
+      // A native manifest owns the name even when it omits it. Read the mapping, not individual lines.
+      const manifest: unknown = parseYaml(await fsp.readFile(yamlPath, 'utf8'))
+      const name = (manifest as { name?: unknown } | null)?.name
+      agentName = typeof name === 'string' ? stripLikePython(name) || fallbackName : fallbackName
     } else if (hasPortable) {
       try {
         const raw = await fsp.readFile(path.join(pluginRoot, 'plugin.json'), 'utf8')
@@ -317,7 +314,7 @@ export async function detectPluginComponents(pluginRoot: string): Promise<Plugin
           agentName = parsed.name
         }
       } catch {
-        // Fall back to directory name.
+        // Keep the repository or subdirectory name.
       }
     }
   }
@@ -585,8 +582,8 @@ export async function probePluginRepo(
 
     try {
       const pluginRoot = await resolvePluginRoot(cloneRoot, subdir)
-      const detected = await detectPluginComponents(pluginRoot)
-      const repoFallback = repoNameFromUrl(gitUrl)
+      const fallbackName = subdir ? path.basename(pluginRoot) : repoNameFromUrl(gitUrl)
+      const detected = await detectPluginComponents(pluginRoot, fallbackName)
 
       if (!detected.agent && !detected.desktop) {
         return {
@@ -605,7 +602,7 @@ export async function probePluginRepo(
         ok: true,
         agent: detected.agent,
         desktop: detected.desktop,
-        agentName: detected.agentName ?? (detected.agent ? repoFallback : null),
+        agentName: detected.agentName,
         desktopName: detected.desktop ? desktopPluginFolderName(gitUrl, subdir) : null,
         warnings,
         insecure,
@@ -716,7 +713,8 @@ export async function installDesktopPluginFromGit(
 
     try {
       const pluginRoot = await resolvePluginRoot(cloneRoot, subdir)
-      const detected = await detectPluginComponents(pluginRoot)
+      const fallbackName = subdir ? path.basename(pluginRoot) : repoNameFromUrl(gitUrl)
+      const detected = await detectPluginComponents(pluginRoot, fallbackName)
 
       if (!detected.desktop || !detected.desktopSourceSubdir) {
         return { ok: false, error: 'No desktop plugin.js found in this repository.' }
@@ -730,7 +728,7 @@ export async function installDesktopPluginFromGit(
       // `reconcileUnifiedDesktopHalves` would make are the same folder (#100412)
       // and the Plugins page pairs them into one row. A desktop-only repo keeps
       // the git-derived folder name and stays a standalone plugin.
-      const packageName = detected.agent ? (detected.agentName ?? desktopPluginFolderName(gitUrl, subdir)) : null
+      const packageName = detected.agentName
       const pluginName = checkedDesktopFolderName(packageName ?? desktopPluginFolderName(gitUrl, subdir))
       const targetDir = path.join(desktopPluginsRoot, pluginName)
       const targetPlugin = path.join(targetDir, 'plugin.js')

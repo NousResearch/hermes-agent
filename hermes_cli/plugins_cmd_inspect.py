@@ -82,8 +82,9 @@ def detect_components(root: Path, fallback_name: str) -> dict[str, Any]:
     desktop = (root / "plugin.js").is_file() or (root / "desktop" / "plugin.js").is_file()
     agent_name = None
     if agent:
-        agent_name = (_manifest_name(yaml_manifest) or _manifest_name(_read_manifest(portable, json.loads))
-                      or fallback_name)
+        # The installer selects one manifest, not the first nonempty name across both.
+        manifest = yaml_manifest if yaml_path is not None else _read_manifest(portable, json.loads)
+        agent_name = _manifest_name(manifest) or fallback_name
     from hermes_cli.plugin_capabilities import capability_disclosure
     disclosure = capability_disclosure(yaml_manifest)
     return {"agent": agent, "desktop": desktop, "agent_name": agent_name,

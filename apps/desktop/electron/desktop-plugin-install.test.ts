@@ -330,6 +330,20 @@ describe('installDesktopPluginFromGit', () => {
     return repo
   }
 
+  it.each(['notes # package', '>-\n  notes', ''])('uses the reviewed package folder for name: %s', async value => {
+    const repo = pluginRepo(value || ' ')
+    const home = mkdtemp('hermes-plugin-home-')
+    roots.push(home)
+    const appRoot = path.join(home, 'desktop-plugins')
+    const source = pathToFileURL(repo).href
+    const expected = value ? 'notes' : path.basename(repo)
+    const probe = await probePluginRepo('git', source)
+    const installed = await installDesktopPluginFromGit('git', source, appRoot, { sha: probe.sha })
+
+    expect([probe.agentName, installed.pluginName]).toEqual([expected, expected])
+    expect(fs.existsSync(path.join(appRoot, expected, PACKAGE_MARKER))).toBe(true)
+  })
+
   it('installs the commit the dialog reviewed after the branch moved, and refuses one the source lacks', async () => {
     const repo = pluginRepo(null, { 'panel.js': 'reviewed\n' })
     const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, stdio: 'pipe' }).toString().trim()

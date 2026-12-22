@@ -13,8 +13,13 @@ from types import SimpleNamespace
 import pytest
 
 from hermes_cli import plugins_cmd, plugins_cmd_catalog, plugins_cmd_inspect
+from hermes_cli.agent_plugins import PLUGIN_SCHEMA_V1
 from hermes_cli.plugins_cmd import PluginOperationError
 from hermes_cli.plugins_cmd_inspect import detect_components, inspect_plugin_source
+from tests.hermes_cli.plugin_worker_support import (
+    isolated_python as isolated_python,  # noqa: PLC0414 -- pytest fixture import
+    plugin_world as plugin_world,  # noqa: PLC0414 -- pytest fixture import
+)
 
 # Shared with native Desktop's detector (apps/desktop/electron/desktop-plugin-install.test.ts).
 _DETECTION_CASES = json.loads((Path(__file__).resolve().parents[1] / "fixtures/plugin_component_detection.json")
@@ -90,6 +95,22 @@ def test_agent_only_package_is_read_without_running_its_code(tmp_path, sentinel)
                       "sha": _git(repo, "rev-parse", "HEAD"), "warnings": [result["warnings"][0]], "insecure": True}
     assert "insecure or local scheme" in result["warnings"][0]
     assert not sentinel.exists()
+
+
+def test_native_manifest_owns_the_name_even_when_omitted(tmp_path, plugin_world):
+    repo = _repo(tmp_path, {"plugin.yaml": "version: 1.0.0\n", "__init__.py": "",
+                            "plugin.json": json.dumps({"$schema": PLUGIN_SCHEMA_V1, "name": "portable"})})
+    result = inspect_plugin_source(repo.as_uri())
+    target, _, name = plugins_cmd._install_plugin_core(repo.as_uri(), force=False, inspected_sha=result["sha"])
+    assert result["agent_name"] == name == target.name == repo.name
+
+
+@pytest.mark.parametrize("value", ['" notes "', "123", "false"])
+def test_native_name_must_be_unpadded_text(tmp_path, plugin_world, value):
+    repo = _repo(tmp_path, {"plugin.yaml": f"name: {value}\n", "__init__.py": ""})
+    with pytest.raises(PluginOperationError) as error:
+        plugins_cmd._install_plugin_core(repo.as_uri(), force=False)
+    assert error.value.failure_class == "manifest_invalid", str(error.value)
 
 
 def test_mixed_package_in_a_subdirectory_reports_both_halves(tmp_path, sentinel):

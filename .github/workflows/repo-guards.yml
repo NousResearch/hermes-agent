@@ -310,6 +310,7 @@ jobs:
         if: ${{ !cancelled() && inputs.event_name == 'pull_request' && inputs.scan }}
         env:
           GH_TOKEN: ${{ github.token }}
+          BASE_REF: ${{ github.base_ref }}
           _HERMES_PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           _HERMES_PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: python3 scripts/ci/scan_supply_chain.py patterns
@@ -331,6 +332,7 @@ jobs:
         id: bounds
         if: ${{ !cancelled() && inputs.event_name == 'pull_request' && inputs.deps }}
         env:
+          BASE_REF: ${{ github.base_ref }}
           _HERMES_PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           _HERMES_PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: python3 scripts/ci/scan_supply_chain.py dependency-bounds

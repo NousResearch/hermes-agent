@@ -11,12 +11,15 @@ from __future__ import annotations
 
 import json
 import logging
+import uuid
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
 from agent import turn_retry_receipt
 from agent.message_metadata import append_message
 from agent.message_sanitization import (
+    _set_provider_tool_id,
+    _tc_field,
     close_interrupted_tool_sequence,
     deterministic_call_id,
     normalize_provider_tool_call_ids,
@@ -133,6 +136,23 @@ def _fill_missing_call_ids(tool_calls: Any) -> None:
             tc.id = deterministic_call_id(tc.function.name, _normalize_tool_args(tc.function.arguments), index)
 
 
+def _nonce_delegate_ids(tool_calls: Any) -> None:
+    """Assign a fresh random suffix to delegate_task calls when lineage cannot be verified,
+    updating both composite id and Responses/Codex call_id via _set_provider_tool_id."""
+    for tc in tool_calls:
+        if tc.function.name != "delegate_task":
+            continue
+        cid = coalesce_tool_call_id(tc)
+        new_id = f"{cid}_{uuid.uuid4().hex[:8]}"
+        old = _tc_field(tc, "id")
+        _set_provider_tool_id(
+            tc, "id",
+            f"{new_id}|{old.split('|', 1)[1]}" if isinstance(old, str) and "|" in old else new_id,
+        )
+        if _tc_field(tc, "call_id"):
+            _set_provider_tool_id(tc, "call_id", new_id)
+
+
 def repair_turn_tool_ids(agent, assistant_message, messages, *, initial=False) -> dict | None:
     """Keep native replay in step with call/result IDs, including post-filter repairs."""
     tool_calls = assistant_message.tool_calls
@@ -149,12 +169,31 @@ def repair_turn_tool_ids(agent, assistant_message, messages, *, initial=False) -
         for msg in messages if msg.get("role") == "assistant"
         for tc in msg.get("tool_calls") or ()
     }
+    # A delegate_task request id holding a receipt is taken too, even once compression dropped its call.
+    from agent.subagents.dispatch_receipts import held_request_ids
+    held = held_request_ids(agent, tool_calls)
+    lineage_unavailable = held is None
+    if held:
+        taken |= held
     if initial:
         agent._uniquify_tool_call_ids(tool_calls, taken=taken)
     normalize_provider_tool_call_ids(tool_calls)
-    # Normalization can turn a provider id into a digest already used by an
-    # earlier turn. Repair against persisted history again in that namespace.
+    # Normalization or uniquification can produce a candidate id that is also held by a
+    # compressed-away receipt; loop until every emitted delegate_task id is unused.
     agent._uniquify_tool_call_ids(tool_calls, taken=taken)
+    if lineage_unavailable:
+        _nonce_delegate_ids(tool_calls)
+    else:
+        while True:
+            extra_held = held_request_ids(agent, tool_calls)
+            if extra_held is None:
+                _nonce_delegate_ids(tool_calls)
+                break
+            extra = extra_held - taken
+            if not extra:
+                break
+            taken |= extra
+            agent._uniquify_tool_call_ids(tool_calls, taken=taken)
     if original and isinstance(data, dict):
         from agent.tool_call_batches import sync_native_tool_ids
         sync_native_tool_ids(data, original, tool_calls)

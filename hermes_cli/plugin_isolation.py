@@ -29,7 +29,10 @@ import os
 import sys
 from pathlib import Path
 from types import ModuleType
-from typing import Any, Dict, FrozenSet, Iterator, List, Mapping, Optional
+from typing import TYPE_CHECKING, Any, Dict, FrozenSet, Generator, List, Mapping, Optional
+
+if TYPE_CHECKING:
+    from hermes_cli.plugins import PluginManager
 
 logger = logging.getLogger("hermes_cli.plugins")
 
@@ -64,12 +67,13 @@ HOST_SKIPPED_CTX_METHODS: dict[str, str] = {
 
 # Live ctx facades the host reaches by method call; each call returns plain data.
 HOST_REMOTE_FACADES: frozenset[str] = frozenset({
-    "state", "llm", "platform_actions", "subagent_lifecycle", "delegation_backends",
+    "state", "llm", "media", "platform_actions", "subagent_lifecycle", "delegation_backends",
 })
 
 # Object-taking ctx methods and the ABC the parent checks. The host sends the object's method table
 # and the parent builds a subclass of that ABC whose methods run in the host.
 HOST_OBJECT_BASES: dict[str, str] = {
+    "register_skill_catalog": "hermes_cli.skill_catalog:SkillCatalogProvider",
     "register_image_gen_provider": "agent.image_gen_provider:ImageGenProvider",
     "register_video_gen_provider": "agent.video_gen_provider:VideoGenProvider",
     "register_web_search_provider": "agent.web_search_provider:WebSearchProvider",
@@ -79,7 +83,7 @@ HOST_OBJECT_BASES: dict[str, str] = {
     "register_tts_provider": "agent.tts_provider:TTSProvider",
     "register_transcription_provider": "agent.transcription_provider:TranscriptionProvider",
     "register_delegation_provider": "agent.delegation_provider:DelegationProvider",
-    "register_context_engine": "agent.context_engine:ContextEngine",
+    "register_context_engine": "agent.context_engine.contract:ContextEngine",
     "register_context_reference": "agent.context_references:ContextReferenceProvider",
     "register_memory_provider": "agent.memory_provider:MemoryProvider",
 }
@@ -88,6 +92,10 @@ HOST_OBJECT_BASES: dict[str, str] = {
 # callback receives placeholders for those fields, so a plugin that uses them needs in-process.
 HOST_DEGRADED_HOOKS: dict[str, str] = {
     "pre_gateway_dispatch": "receives the live gateway runner and session store",
+}
+
+HOST_UNSUPPORTED_HOOKS: dict[str, str] = {
+    "llm_http_response": "header access and active model context stay in the Hermes process",
 }
 
 
@@ -237,7 +245,7 @@ def extraction_launcher(home: Path) -> list:
 
 
 @contextlib.contextmanager
-def lending_launcher(launcher: list) -> Iterator[None]:
+def lending_launcher(launcher: list) -> Generator[None, None, None]:
     """Lend *launcher*, the one a host start chose, to a provider extraction that start runs meanwhile."""
     token = _START_LAUNCHER.set(launcher)
     try:
@@ -334,7 +342,7 @@ def refuse_moved_plugin_dir(dashboard_dir: str | Path) -> None:
 
 
 @contextlib.contextmanager
-def transient_plugin_host() -> Iterator[Any]:
+def transient_plugin_host() -> Generator[PluginManager | None, None, None]:
     """A throwaway plugin manager for a one-shot load in the active profile (a profile lifecycle
     hook), or ``None`` when ``plugins.isolation`` is not ``host``. Its own scope key and host
     process keep it apart from the profile's shared manager, so the teardown on exit (dispose its

@@ -87,12 +87,17 @@ declare global {
       }) => Promise<string>
       // Union agent roster across every registered connection.
       getAgentRoster?: () => Promise<DesktopAgentRoster>
+      // A source the last roster enumeration deferred became enumerable (a cold-start Hermes
+      // Cloud listing confirmed its machine awake after the wait timed out). Consumers re-pull
+      // `getAgentRoster` now; absent on hosts that never defer.
+      onAgentRosterChanged?: (callback: () => void) => () => void
       // Credential-free routes across the union connection registry. The
       // optional profile list is used only by the single-local v1 fallback;
       // endpoint and auth material never crosses the IPC boundary.
       getProfileRoutes: (profiles: string[], connectionId?: string) => Promise<DesktopPluginProfileRoute[]>
       // Loopback origin serving the YouTube player wrapper (packaged file:// renderer).
       getEmbedHostOrigin?: () => Promise<string>
+      relayOwnerId?: () => Promise<string>
       // Reconnect-after-wake recovery: liveness-probe the cached PRIMARY backend
       // and drop it if a remote one has gone unreachable, so the next
       // getConnection() rebuilds a reachable descriptor instead of the renderer
@@ -306,10 +311,8 @@ declare global {
       sshConfigHosts: () => Promise<DesktopSshHostsResult>
       sshResolveHost: (host: string) => Promise<DesktopSshResolveResult>
       probeConnectionConfig: (remoteUrl: string) => Promise<DesktopConnectionProbeResult>
-      oauthLoginConnectionConfig: (
-        remoteUrl: string,
-        options?: DesktopOauthLoginOptions
-      ) => Promise<DesktopOauthLoginResult>
+      oauthLoginConnectionConfig: (remoteUrl: string, options?: DesktopOauthLoginOptions) => Promise<DesktopOauthLoginResult>
+      onRemoteLogout?: (callback: (id: string) => void) => () => void
       oauthLogoutConnectionConfig: (remoteUrl: string) => Promise<DesktopOauthLogoutResult>
       // Hermes Cloud: one system-browser sign-in powers discovery + silent
       // per-agent sign-in (portal token exchange). `agentId` is an optional
@@ -376,7 +379,7 @@ declare global {
           title: string
         } | null
       } | null>
-      readFileDataUrl: (filePath: string) => Promise<string | HermesReadFileErrorResult>
+      readFileDataUrl: (filePath: string, mode?: 'automatic') => Promise<string | HermesReadFileErrorResult>
       /** Remote non-image attach: higher dedicated cap than preview/Settings default. */
       readFileDataUrlForAttach?: (filePath: string) => Promise<string | HermesReadFileErrorResult>
       /** Settings → Chat: max size for local files loaded as data URLs (attach/preview). */
@@ -386,7 +389,7 @@ declare global {
       }
       readFileText: (
         filePath: string,
-        options?: { full?: boolean }
+        options?: { automatic?: boolean; full?: boolean; workspaceRoot?: string }
       ) => Promise<HermesReadFileTextResult | HermesReadFileErrorResult>
       /** Full-source read for runtime desktop plugins (readFileText truncates
        *  at the default preview cap unless `{ full: true }`). Absent on older
@@ -469,7 +472,7 @@ declare global {
       getStagedFileDisplayName?: (path: string) => string | undefined
       /** Webapp: MIME of an audio/video clip already staged on the server (/api/chat/media-upload). */
       getStagedMediaMime?: (path: string) => string | undefined
-      normalizePreviewTarget: (target: string, baseDir?: string) => Promise<HermesPreviewTarget | null>
+      normalizePreviewTarget: (target: string, baseDir?: string, mode?: 'automatic') => Promise<HermesPreviewTarget | null>
       /** Resolves to `HermesReadFileErrorResult` when the watched file was
        *  already gone at call time (a restored tab probing a deleted path) —
        *  structured data instead of a rejection, matching the read handlers. */
@@ -514,6 +517,10 @@ declare global {
       gatewayService?: GatewayServiceBridge
       setDisableF12?: (blocked: boolean) => void
       setF12ShortcutActive?: (active: boolean) => void
+      /** Tell main whether this window's archive undo should claim ⌘Z. */
+      setArchiveUndoShortcutActive?: (active: boolean) => void
+      /** macOS Edit → Undo (tagged `menu`) and the claimed ⌘Z: run the archive restore. */
+      onUndoShortcut?: (callback: (source?: 'menu') => void) => () => void
       onF12Shortcut?: (
         callback: (input: {
           alt?: boolean
@@ -587,6 +594,13 @@ declare global {
         onChanged: (callback: (payload: { level: number; percent: number }) => void) => () => void
       }
       revealLogs: () => Promise<{ ok: boolean; path: string; error?: string }>
+      /** One-shot: what Hermes recovered from since the renderer last asked (renderer reload, unclean last quit). */
+      takeCrashRecoveryNotices?: () => Promise<
+        Array<
+          | { kind: 'renderer-recovered'; reason: string; at: number }
+          | { kind: 'previous-run-unclean'; startedAt: number | null; version: string | null }
+        >
+      >
       getRecentLogs: () => Promise<{ path: string; lines: string[] }>
       /** Persist a renderer error-boundary catch to desktop.log (fire-and-forget). */
       reportRendererError?: (report: {
@@ -1452,6 +1466,7 @@ export interface DesktopRegistryConnection {
   keyPath?: string
   remoteHermesPath?: string
   remoteProfile?: string
+  agentExec?: boolean
   tokenSet: boolean
   tokenPreview: null | string
   // Names of the stored extra gateway headers (Cloudflare Access etc.);
@@ -1509,6 +1524,7 @@ export interface DesktopRegistryConnectionInput {
   keyPath?: string
   remoteHermesPath?: string
   remoteProfile?: string
+  agentExec?: boolean
 }
 
 // One agent in the union roster: a profile on a registered source, with the
@@ -1673,6 +1689,8 @@ export interface DesktopOauthLoginResult {
 }
 
 export interface DesktopOauthLogoutResult {
+  remoteConfirmed?: boolean
+  replaced?: boolean
   ok: boolean
   connected: boolean
 }

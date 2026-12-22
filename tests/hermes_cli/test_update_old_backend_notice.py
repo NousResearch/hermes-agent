@@ -22,7 +22,7 @@ from tests.gateway.fixtures.local_recovery_probe import child_env
 from tests.loopback_ports import listen_port as _free_port
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-PLAN = "gateway migrate --backends --apply --dry-run"  # after the profile-qualified `hermes`
+PLAN = "gateway migrate --backends"  # after the profile-qualified `hermes`
 # The child prints the notice for a plan that saw a manual serve. On stderr it lists every process it
 # started and every file it opened for writing, renamed, removed or created (audit events).
 _NOTICE = """
@@ -750,6 +750,7 @@ def _notice_of_home_with_config(tmp_path, monkeypatch, config_text) -> str:
     monkeypatch.setattr(backends, "collect_backends", lambda: [
         BackendItem("manual", True, pid=7, argv=["hermes", "dashboard", "--port", "9119"], this_home=True)])
     notice = old_backend_notice(home)
+    assert notice is not None
     assert notice.startswith("Found an old Hermes backend for this profile: `hermes dashboard` (") and PLAN in notice
     return notice
 

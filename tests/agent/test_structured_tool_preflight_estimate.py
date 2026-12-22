@@ -8,6 +8,7 @@ import pytest
 from agent.model_metadata import (
     _wire_message_shadow,
     estimate_messages_tokens_rough,
+    estimate_request_tokens_rough,
     estimate_tokens_rough,
 )
 from agent.turn_context import _preflight_request_tokens
@@ -119,9 +120,9 @@ def test_preflight_threshold_boundary(offset, should_compact):
     assert (pressure >= threshold) is should_compact
 
 
-def test_read_file_envelope_crosses_preflight_threshold():
-    """Regression for #170566: JSON records arrive inside an escaped string."""
-    threshold = 54_400
+@pytest.fixture
+def read_file_payload():
+    """read_file returns numbered records inside an escaped JSON string."""
     records = [
         json.dumps({"id": i, "name": f"record-{i}", "tags": ["a", "b", "c"],
                     "ok": True, "v": [1, 2, 3]})
@@ -131,13 +132,16 @@ def test_read_file_envelope_crosses_preflight_threshold():
     numbered_content = "\n".join(
         f"{i}|{record}" for i, record in enumerate(records, 1)
     )
-    # read_file serializes a result dictionary, not a bare array of records.
-    payload = json.dumps({
+    return json.dumps({
         "content": numbered_content,
         "total_lines": len(records),
         "file_size": len(file_content.encode("utf-8")),
         "truncated": False,
     }, ensure_ascii=False)
+
+
+def test_read_file_envelope_crosses_preflight_threshold(read_file_payload):
+    threshold = 54_400
     base = [{"role": "user", "content": "Read records.json and report the count."}]
     messages = base + [
         {
@@ -149,7 +153,7 @@ def test_read_file_envelope_crosses_preflight_threshold():
                 "function": {"name": "read_file", "arguments": '{"path":"records.json"}'},
             }],
         },
-        _tool_result(payload),
+        _tool_result(read_file_payload),
     ]
     agent = SimpleNamespace(
         _usage_anchor=capture_usage_anchor(32_000, 20, base),
@@ -165,3 +169,19 @@ def test_read_file_envelope_crosses_preflight_threshold():
 
     assert agent._request_pressure_anchored
     assert legacy_pressure < threshold <= pressure
+
+
+def test_responses_read_file_output_crosses_preflight_threshold(read_file_payload):
+    item = {"type": "function_call_output", "call_id": "call-1", "output": read_file_payload}
+    prompt = "base" * 32_000
+
+    pressure = estimate_request_tokens_rough([item], system_prompt=prompt)
+
+    assert estimate_tokens_rough(prompt) + _plain_estimate(item) < 54_400 <= pressure
+
+
+def test_parsing_decimals_cannot_reduce_the_wire_estimate():
+    payload = "[" + ",".join(["1.00000000000000000000"] * 4_000) + "]"
+    message = _tool_result(payload)
+
+    assert estimate_messages_tokens_rough([message]) >= _plain_estimate(message)

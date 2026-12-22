@@ -501,6 +501,8 @@ class ImportRequest(BaseModel):
     force: bool = False
     # --keep-host: replace the agent but keep what its host provisioned (Hermes Cloud transfer/undo).
     keep_host: bool = False
+    # The same key again answers with the import it started (web_routers/import_ops.py).
+    request_key: Optional[str] = None
 
 class HookCreate(BaseModel):
     event: str

@@ -386,7 +386,7 @@ describe('sendTestNativeNotification', () => {
   it('fires regardless of focus or active session', () => {
     setWindowState({ focused: true, hidden: false })
     setActiveSessionId('on-screen')
-    sendTestNativeNotification('Hermes', 'works')
+    void sendTestNativeNotification('Hermes', 'works')
     expect(notify).toHaveBeenCalledTimes(1)
   })
 })
@@ -470,6 +470,31 @@ describe('respondToApprovalAction', () => {
     await respondToApprovalAction('bg', 'approve')
 
     expect(request).not.toHaveBeenCalled()
+  })
+})
+
+describe('coalesced notifications', () => {
+  it('collapses a full disk behind 24 failing chats into one OS notification', () => {
+    setActiveSessionId('on-screen')
+    setWindowState({ focused: false, hidden: false })
+    const coalesceKey = 'disk-full:local:default'
+
+    for (let session = 0; session < 24; session += 1) {
+      const sessionId = freshSession()
+      noteDesktopChatSession(sessionId)
+      dispatchNativeNotification({
+        coalesceKey,
+        coalesceTtlMs: 30_000,
+        kind: 'turnError',
+        sessionId,
+        title: 'Turn failed'
+      })
+    }
+
+    expect(notify).toHaveBeenCalledTimes(1)
+    expect(notify).toHaveBeenCalledWith(
+      expect.objectContaining({ coalesceKey, coalesceTtlMs: 30_000, kind: 'turnError' })
+    )
   })
 })
 

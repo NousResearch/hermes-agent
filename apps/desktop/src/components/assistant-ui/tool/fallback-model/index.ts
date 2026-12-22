@@ -1,6 +1,7 @@
 import { stripAnsi } from '@hermes/shared/ansi'
 
 import { type ToolTitleKey, translateNow } from '@/i18n'
+import { connectorOutcomeUnknown } from '@/lib/connector-tools'
 import { normalizeExternalUrl } from '@/lib/external-link'
 import { isLocalFilesystemImageTarget, mediaKind } from '@/lib/media'
 import { shellCopy } from '@/lib/shell-copy'
@@ -703,6 +704,17 @@ function toolErrorText(part: ToolPart, result: Record<string, unknown>): string 
   return ''
 }
 
+/** The row's word for an app call that may have run although it failed, so it never reads like a plain
+ *  failure, and the sentence the expanded row leads with. Every other failure keeps the plain error row. */
+function outcomeCopy(part: ToolPart, status: ToolStatus): { detail: string; label?: string } {
+  return status !== 'success' && connectorOutcomeUnknown(part.result)
+    ? {
+        detail: translateNow('assistant.tool.connectorOutcome.unknownDetail'),
+        label: translateNow('assistant.tool.connectorOutcome.unknown')
+      }
+    : { detail: '' }
+}
+
 function toolStatus(part: ToolPart, resultRecord: Record<string, unknown>): ToolStatus {
   if (part.result === undefined && part.completedAt === undefined) {
     return 'running'
@@ -724,6 +736,11 @@ function toolStatus(part: ToolPart, resultRecord: Record<string, unknown>): Tool
 
   if (!error) {
     return 'success'
+  }
+
+  // An app call that may have run is not a plain failure: retrying it blindly could repeat it.
+  if (connectorOutcomeUnknown(part.result)) {
+    return 'warning'
   }
 
   // A guessed read path missing is routine exploration, not a broken tool.
@@ -1545,8 +1562,10 @@ export function buildToolView(part: ToolPart, inlineDiff: string): ToolView {
   const subtitle = titleEnriched && !error && !keepSubtitleWithTitle ? '' : baseSubtitle
   const detailBody = stripDividerLines(toolDetailText(part, argsRecord, resultRecord))
 
+  const outcome = outcomeCopy(part, status)
+
   const detail = error
-    ? [error, detailBody]
+    ? [outcome.detail, error, detailBody]
         .filter(Boolean)
         .filter((value, index, list) => list.findIndex(entry => entry.trim() === value.trim()) === index)
         .join('\n\n')
@@ -1584,6 +1603,7 @@ export function buildToolView(part: ToolPart, inlineDiff: string): ToolView {
     icon: meta.icon,
     imageUrl: toolImageUrl(argsRecord, resultRecord),
     inlineDiff,
+    outcomeLabel: outcome.label,
     previewTarget: toolPreviewTarget(part.innerToolName || part.toolName, argsRecord, resultRecord),
     rendersAnsi: rendersAnsi || undefined,
     searchQuery: searchQuery || undefined,

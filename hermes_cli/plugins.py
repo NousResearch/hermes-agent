@@ -122,7 +122,7 @@ VALID_HOOKS: set[str] = {
     # pre_verify: once per turn when the agent edited code and is about to verify/finish. Return
     # {"action": "continue", "message"} (or Claude-Code Stop {"decision": "block", "reason"}) to keep
     # going; anything else finishes. Bounded by agent.max_verify_nudges.
-    "pre_verify", "pre_api_request", "post_api_request", "api_request_error",
+    "pre_verify", "pre_api_request", "post_api_request", "api_request_error", "llm_http_response",
     # pre/post_auxiliary_call: once per physical provider attempt of an auxiliary LLM call
     # (agent/auxiliary_hooks.py — titling, compression, MoA, vision, approval, ...). Same payload
     # shape as pre/post_api_request plus ``aux_task``; distinct events so turn-scoped
@@ -217,11 +217,17 @@ VALID_HOOKS: set[str] = {
     # post_curator_run: after a curator pass wrote logs/curator/<run>/ (run.json + REPORT.md). Kwargs:
     # run_dir, run_json_path, report_md_path, dry_run. Observer; returns ignored.
     "post_curator_run",
+    # pre_background_review: once per AUTOMATIC memory/skill review (never /refine), after the fork is
+    # built and before its first request. Kwargs: model, provider (the fork's resolved runtime; no
+    # fallback chain), routed, parent_model, parent_provider, review_memory, session_id, platform.
+    # Return {"action": "skip_skills"} to skip a skill-only review or run a memory/combined one
+    # memory-only (skill_manage undispatchable). Fail-open.
+    "pre_background_review",
 }
 
 # Hooks whose directive the shell-hook response parser has no channel for. VALID_HOOKS doubles as
 # the shell-hook allow-list, so these are refused loudly instead of having output silently ignored.
-SHELL_UNSUPPORTED_HOOKS: set[str] = {"transform_api_error_classification"}
+SHELL_UNSUPPORTED_HOOKS: set[str] = {"transform_api_error_classification", "pre_background_review", "llm_http_response"}
 
 _env_enabled = env_var_enabled  # imported by plugins/memory
 
@@ -294,6 +300,10 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
         self._saw_home = os.path.isdir(self.home_path)
         self._discovery_lock = threading.RLock()
         self._discovered: bool = False
+        # Set once a sweep has finished: ``_discovered`` flips when one starts (re-entrancy guard).
+        self._sweep_finished: bool = False
+        # A delivery waited the full budget for this manager's sweep once: its later deliveries stop waiting.
+        self._sweep_wait_abandoned: bool = False
         # The plugin tree the last sweep ran against (``plugin_tree_signature`` under ``owner_home``); None
         # before the first.
         self.tree_signature: Optional[tuple] = None
@@ -502,7 +512,7 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
                 self.unload()  # the ledger owns teardown of process-global registries
             if env_var_enabled("HERMES_SAFE_MODE"):
                 logger.info("HERMES_SAFE_MODE=1 — plugin discovery skipped")
-                self._discovered = True
+                self._discovered = self._sweep_finished = True
                 return
             # Flag set up front as a re-entrancy guard (register() can trigger discovery again) but
             # reset on failure so a failed scan is NOT cached as "discovered with an empty registry"
@@ -532,6 +542,7 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
             except BaseException:
                 self._discovered = False
                 raise
+            self._sweep_finished = True
             loaded_after = {k: p.module for k, p in self._plugins.items() if not p.error and not p.deferred}
             reloaded_keys = [
                 k for k, old_mod in loaded_before.items()
@@ -1135,6 +1146,9 @@ def get_plugin_toolset_default_platforms_nowait() -> dict[str, frozenset[str]]:
 
 
 _delivery_join_abandoned = False
+# Below the default per-plugin load deadline (10 s): a register() that joins a helper thread which fires a hook
+# gets its answer late, not a timed-out plugin. A first sweep normally takes well under a second.
+_DELIVERY_SWEEP_WAIT_SECONDS = 5.0
 
 
 def _delivery_manager() -> PluginManager:
@@ -1150,6 +1164,16 @@ def _delivery_manager() -> PluginManager:
         _delivery_join_abandoned = _join_background_discovery()
     if not getattr(manager, "_discovered", True):
         manager.discover_and_load()
+    elif not (getattr(manager, "_sweep_finished", True) or manager._sweep_wait_abandoned or in_plugin_load_worker()):
+        # A sweep another thread's hook started is still in flight: wait for its lock instead of reading the
+        # half-loaded registry and dropping this delivery. Bounded, and given up for good on THIS manager after
+        # one miss (each profile has its own): a register() that never returns costs one wait, not every hook.
+        if not manager._discovery_lock.acquire(timeout=_DELIVERY_SWEEP_WAIT_SECONDS):
+            manager._sweep_wait_abandoned = True
+        else:
+            manager._discovery_lock.release()
+            if not manager._discovered:  # that sweep failed and un-cached itself: run our own
+                manager.discover_and_load()
     return manager
 
 
@@ -1170,7 +1194,10 @@ def invoke_hook(hook_name: str, **kwargs: Any) -> list[Any]:
 async def ainvoke_hook(hook_name: str, **kwargs: Any) -> list[Any]:
     """:func:`invoke_hook` for callers on an event loop: ``async def`` callbacks are awaited
     there instead of bridged through a helper thread (see ``PluginManager.ainvoke_hook``)."""
-    return await _delivery_manager().ainvoke_hook(hook_name, **kwargs)
+    # A first sweep still in flight is waited for off the loop: the wait is a blocking lock acquire.
+    settled = getattr(get_plugin_manager(), "_sweep_finished", True)
+    manager = _delivery_manager() if settled else await asyncio.to_thread(_delivery_manager)
+    return await manager.ainvoke_hook(hook_name, **kwargs)
 
 
 def render_system_prompt_sections(session_info: Mapping[str, Any]) -> list[RenderedPluginSystemPromptSection]:
@@ -1382,9 +1409,19 @@ def resolve_pre_tool_block(
     return _dispatch_pre_tool_call_hooks(tool_name, args, **hook_kwargs)[0]
 
 
+def _connector_effect(tool_name: str, details: _PreToolCallDirective, args: Optional[dict[str, Any]]):
+    """The effect summary of a connector call, read from the arguments that will run (a hook's
+    ``modify`` included), or None for any other tool."""
+    from tools.connectors.gateway.names import is_connector_name
+    if not is_connector_name(tool_name):
+        return None
+    from tools.connectors.effects import effect_summary
+    return effect_summary(tool_name, details.modified_args if details.modified_args is not None else args)
+
+
 def _resolve_block_from_details(
     details: _PreToolCallDirective, tool_name: str, *, turn_id: str = "", tool_call_id: str = "",
-    session_id: str = "",
+    session_id: str = "", args: Optional[dict[str, Any]] = None,
 ) -> Optional[str]:
     """The ONE place for the fail-closed approval logic: ``block`` blocks with its message; an
     ``approve`` whose gate errors, denies, or times out is blocked; anything else proceeds."""
@@ -1399,8 +1436,10 @@ def _resolve_block_from_details(
         with suppress(Exception):
             approval_tokens = set_current_observability_context(
                 turn_id=turn_id, tool_call_id=tool_call_id, session_id=session_id)
+        effect = _connector_effect(tool_name, details, args)
         try:
-            result = request_tool_approval(tool_name, details.message or "", rule_key=details.rule_key or tool_name)
+            result = request_tool_approval(tool_name, details.message or "", rule_key=details.rule_key or tool_name,
+                                           effect=effect)
         finally:
             if approval_tokens is not None:
                 with suppress(Exception):
@@ -1411,6 +1450,10 @@ def _resolve_block_from_details(
         return f"BLOCKED: plugin approval gate failed for {tool_name}"
     if not result.get("approved"):
         return str(result.get("message") or f"BLOCKED: plugin approval required for {tool_name}")
+    if effect is not None:
+        # The caller freezes this before execution middleware runs (tools/calls.py).
+        from tools.connectors.effects import note_approved
+        note_approved(effect)
     return None
 
 
@@ -1421,7 +1464,8 @@ def _dispatch_pre_tool_call_hooks(
     block/approve message (``None`` to proceed) and merged ``modify`` args (``None`` if none)."""
     details = _get_pre_tool_call_directive_details(tool_name, args, **hook_kwargs)
     block_msg = _resolve_block_from_details(
-        details, tool_name, **{k: hook_kwargs.get(k, "") for k in ("turn_id", "tool_call_id", "session_id")})
+        details, tool_name, args=args,
+        **{k: hook_kwargs.get(k, "") for k in ("turn_id", "tool_call_id", "session_id")})
     return (block_msg, details.modified_args)
 
 

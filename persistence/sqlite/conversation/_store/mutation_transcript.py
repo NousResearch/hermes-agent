@@ -1,9 +1,11 @@
 """The rewind body run inside a write transaction."""
 
 
+from session_rules.turns import STEER_DISPLAY_KIND
 from persistence.sqlite.conversation._store.sql_common import _placeholders
 from persistence.sqlite.conversation._store.messages import _active_transcript_counts, _check_transcript_write_guards, _insert_message_rows, _split_rewind_target
 from persistence.sqlite.conversation._store.messages_sql import _ACTIVE_IDS_SQL, _SET_COUNTERS_SQL
+from persistence.sqlite.conversation._store.uid_carry import link_legacy_display_copies, snapshot_display_links
 
 
 def rewind_in_transaction(holder, conn, session_id, target_message_id, *,
@@ -29,7 +31,20 @@ def rewind_in_transaction(holder, conn, session_id, target_message_id, *,
     ids = [r[0] for r in conn.execute("SELECT id FROM messages WHERE session_id = ? AND id >= ? AND active = 1",
                                      (session_id, target_message_id)).fetchall()]
     if ids:
+        links = snapshot_display_links(conn, session_id)
+        # A legacy replay has a fresh UID. Retire only archived steers explicitly
+        # linked to a rewound steer before the visibility trigger clears the link.
+        # Equal text and clocks on independent turns are not evidence of a copy.
+        conn.execute(
+            "UPDATE messages SET compacted = 0 WHERE session_id = ? AND active = 0 AND compacted = 1 "
+            "AND display_kind = ? AND display_order > id AND display_order IN ("
+            "SELECT id FROM messages WHERE session_id = ? AND active = 1 AND display_kind = ? AND id >= ?)",
+            (session_id, STEER_DISPLAY_KIND, session_id, STEER_DISPLAY_KIND, target_message_id))
         conn.execute(f"UPDATE messages SET active = 0 WHERE id IN ({_placeholders(ids)})", ids)
+        # The same trigger can also reset an unrelated surviving link on this clock tick.
+        for row_id in ids:
+            links.pop(row_id, None)
+        link_legacy_display_copies(conn, session_id, (links, []))
     if replacement is not None:
         _insert_message_rows(holder, conn, session_id, [replacement])
         replacement_message_id = int(conn.execute("SELECT last_insert_rowid()").fetchone()[0])

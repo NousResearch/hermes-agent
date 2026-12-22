@@ -1,10 +1,11 @@
 import { atom, computed } from 'nanostores'
 
 import { findGroup, findGroupOfPane } from '@/components/pane-shell/tree/model'
-import { $activeTreeGroup, $layoutTree } from '@/components/pane-shell/tree/store'
+import { $activeTreeGroup, $layoutTree, noteActiveTreeGroup, revealTreePane } from '@/components/pane-shell/tree/store'
 import { $workspaceMode } from '@/components/pane-shell/workspace-scope'
 
-import { $selectedStoredSessionId } from './session'
+import { $selectedStoredSessionId, $sessions, lineageAliases } from './session'
+import { $portalShell } from './shell-variant'
 import { isRegisteredToolPanelPane } from './tool-panel-panes'
 // A chat surface: the primary's workspace or a session tile. Everything else a
 // zone can show — the sessions list, Files, Terminal, a preview tab — is chrome.
@@ -107,3 +108,56 @@ export const $focusedSessionIsTile = computed($focusedTreePaneId, active =>
 export const $focusedStoredSessionId = computed([$focusedTreePaneId, $selectedStoredSessionId], (active, selected) =>
   active?.startsWith(TILE_PANE_PREFIX) ? active.slice(TILE_PANE_PREFIX.length) : selected
 )
+
+/** Front the workspace pane when `storedSessionId` names the chat MAIN already
+ *  holds (through any compression-lineage alias). False when main holds
+ *  another chat or nothing — the caller then owns the open.
+ *
+ *  The door for a Bot Mode roster click whose owner lost its tile: closing the
+ *  main tab promotes a neighbouring tile INTO the workspace pane (dropping its
+ *  tile, close-tab.ts), so the canonical Bot Chat lives in main with no tile
+ *  left. The route already points at that session, so navigating is a no-op.
+ *  Without this front, a zone parked on another bot's tile left the row click
+ *  looking dead (#125899).
+ *
+ *  Lives HERE with `portalMainCopyIsOpen` because both answer "is this chat
+ *  already on the one visible canvas?" — the question `session-states` asks
+ *  when opening a tile, without pulling its own module into the answer. */
+export function frontMainIfSelected(storedSessionId: string): boolean {
+  const aliases = lineageAliases(storedSessionId, $sessions.get())
+
+  if (!aliases.includes($selectedStoredSessionId.get() ?? '')) {
+    return false
+  }
+
+  revealTreePane('workspace')
+  noteActiveTreeGroup(null)
+
+  return true
+}
+
+/** Portal shares ONE visible canvas between the workspace chat and its tiles: opening a Bot Chat
+ *  that MAIN already shows would render the same transcript twice (two runtimes, two competing
+ *  streams). An unscoped anchored drop transfers the exact selected chat (`session-drag` vacates
+ *  main only after the destination tile exists), so that handoff stays exempt. Classic keeps a Bot
+ *  tab independent, so it never dedupes. */
+export function portalMainCopyIsOpen(
+  aliases: readonly string[],
+  existing: boolean,
+  transfer?: { anchor?: string; rememberedBot: boolean; storedSessionId: string }
+): boolean {
+  const selected = $selectedStoredSessionId.get() ?? ''
+
+  if (transfer?.rememberedBot && transfer.anchor && transfer.storedSessionId === selected) {
+    return false
+  }
+
+  const tree = $layoutTree.get()
+
+  return (
+    !existing &&
+    Boolean($portalShell.get()) &&
+    aliases.includes(selected) &&
+    Boolean(tree && findGroupOfPane(tree, 'workspace'))
+  )
+}

@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 
-def build_connectors_parser(subparsers) -> None:
-    """Attach the ``connectors`` subcommand to ``subparsers``."""
+def _cmd_connectors(args):
     from hermes_cli.connectors_cmd import cmd_connectors
 
+    return cmd_connectors(args)
+
+
+def build_connectors_parser(subparsers) -> None:
+    """Attach the ``connectors`` subcommand to ``subparsers``."""
     parser = subparsers.add_parser(
         "connectors", help="Manage hosted app connectors and their accounts",
         description="List, connect, rename and remove the app accounts Hermes uses through Nous Portal, "
@@ -42,7 +46,7 @@ def build_connectors_parser(subparsers) -> None:
         toggle = actions.add_parser(verb, help=what)
         toggle.add_argument("app", help="App to turn on or off, for example gmail")
 
-    parser.set_defaults(func=cmd_connectors)
+    parser.set_defaults(func=_cmd_connectors)
     transfer = subparsers.add_parser("connector-transfer", help="Process a Desktop file transfer from standard input")
     transfer.set_defaults(func=_transfer)
 

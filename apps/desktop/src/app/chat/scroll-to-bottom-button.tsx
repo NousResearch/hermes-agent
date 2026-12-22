@@ -81,6 +81,15 @@ export function ScrollToBottomButton({ sessionId }: { sessionId: string | null }
   // that there's more to read.
   const visibleApproval = Boolean(request)
   const hasShownRef = useRef(false)
+  // The exit animation belongs to the session that showed the pill. A switch
+  // into a session parked at the bottom must mount `idle`, not replay `out`
+  // from the previous session's visibility.
+  const shownSessionRef = useRef(scrollSessionId)
+
+  if (shownSessionRef.current !== scrollSessionId) {
+    shownSessionRef.current = scrollSessionId
+    hasShownRef.current = false
+  }
 
   if (visible) {
     hasShownRef.current = true

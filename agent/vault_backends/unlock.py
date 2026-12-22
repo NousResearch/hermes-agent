@@ -2,8 +2,8 @@
 
 An unlock is a session token minted by the manager's CLI from the master
 password (``op signin --raw`` / ``bw unlock --raw``). The token lives in
-process memory only, keyed by (profile home, backend), and is dropped at an
-idle TTL (by a timer, not at the next call) or an explicit lock. It is held
+process memory only, keyed by (profile home, backend). Settings unlocks last
+until Lock or process exit; chat unlocks also end with their owner. It is held
 inside a closure, so no module attribute exposes it to a plain import or a
 dump of module state, and it reaches only the manager CLI call that uses it
 (as that child's ``BW_SESSION`` / ``OP_SESSION*``), never ``os.environ``.
@@ -15,18 +15,14 @@ CLI call and dropped; nothing is written to disk or env.
 The surface owns the prompt: ``set_unlock_prompt_callback`` is installed by
 the CLI panel / TUI gateway bridge for the current thread, exactly like the
 sudo-password callback. Headless contexts (cron, webhook, api_server,
-single-query) install none and the vault stays locked — the same posture
-approvals take where nobody can answer.
+single-query) can use an existing unlock but cannot prompt for one.
 """
 
 from __future__ import annotations
 
 import threading
-import time
 from dataclasses import dataclass, field
-from typing import Callable, Dict, NamedTuple, Optional
-
-_IDLE_TTL_S = 30 * 60
+from typing import Callable, NamedTuple, Optional
 
 _callback_tls = threading.local()
 
@@ -100,11 +96,11 @@ _Key = tuple[str, str]  # (profile home, backend)
 @dataclass(slots=True)
 class _Token:
     value: str = field(repr=False)
-    last_used: float
+    owner: Optional[str]
 
 
 class _TokenOps(NamedTuple):
-    live: Callable[[_Key, bool], Optional[str]]
+    live: Callable[[_Key], Optional[str]]
     begin: Callable[[_Key], int]
     commit: Callable[[_Key, str, Optional[int], Optional[str]], bool]
     lock_profile: Callable[[str, Optional[str]], None]
@@ -118,61 +114,19 @@ def _token_store() -> _TokenOps:
     The lock generation per key is bumped by every lock, and an unlock that started before the bump
     must not commit its token afterwards (a slow `bw unlock` child would otherwise silently undo an
     acknowledged Lock). Sibling sessions in a profile never release each other's tokens.
-
-    ``owners`` (which gateway session unlocked a key) is revocation bookkeeping and outlives the token:
-    the TTL drops only the secret, so a session ending after its token expired still bumps the
-    generation and fences a replacement unlock that is in flight.
     """
     guard = threading.Lock()
     tokens: dict[_Key, _Token] = {}
-    owners: dict[_Key, Optional[str]] = {}
     generations: dict[_Key, int] = {}
-    timer: Optional[threading.Timer] = None
 
     def forget(key: _Key) -> None:
         tokens.pop(key, None)
-        owners.pop(key, None)
         generations[key] = generations.get(key, 0) + 1
 
-    def arm(now: float) -> None:
-        # One daemon timer for the earliest expiry; a touch only moves expiry later, so the timer may
-        # fire early, find nothing expired and re-arm.
-        nonlocal timer
-        if timer is None and tokens:
-            delay = min(t.last_used for t in tokens.values()) + _IDLE_TTL_S - now
-            timer = threading.Timer(max(delay, 0.0) + 0.01, expire)
-            timer.daemon = True
-            timer.start()
-
-    def settle() -> None:
-        nonlocal timer
-        if not tokens and timer is not None:
-            timer.cancel()
-            timer = None
-
-    def expire() -> None:
-        nonlocal timer
-        with guard:
-            if timer is threading.current_thread():  # not a newer timer armed while this one waited
-                timer = None
-            now = time.monotonic()
-            for key in [k for k, t in tokens.items() if now - t.last_used > _IDLE_TTL_S]:
-                del tokens[key]
-            arm(now)
-
-    def live(key: _Key, touch: bool) -> Optional[str]:
+    def live(key: _Key) -> Optional[str]:
         with guard:
             token = tokens.get(key)
-            if token is None:
-                return None
-            now = time.monotonic()
-            if now - token.last_used > _IDLE_TTL_S:
-                del tokens[key]
-                settle()
-                return None
-            if touch:
-                token.last_used = now
-            return token.value
+            return token.value if token else None
 
     def begin(key: _Key) -> int:
         with guard:
@@ -182,34 +136,28 @@ def _token_store() -> _TokenOps:
         with guard:
             if generation is not None and generation != generations.get(key, 0):
                 return False
-            now = time.monotonic()
-            tokens[key] = _Token(value, now)
-            owners[key] = owner
-            arm(now)
+            tokens[key] = _Token(value, owner)
             return True
 
     def lock_profile(home: str, backend: Optional[str]) -> None:
         with guard:
             # Bump the generation for every key the lock names (not only the ones holding a token):
             # an unlock that is still running for this backend must see the lock when it returns.
-            keys = {k for k in [*tokens, *owners, *generations] if k[0] == home and (backend is None or k[1] == backend)}
+            keys = {k for k in [*tokens, *generations] if k[0] == home and (backend is None or k[1] == backend)}
             if backend is not None:
                 keys.add((home, backend))
             for key in keys:
                 forget(key)
-            settle()
 
     def release(session_id: str) -> None:
         with guard:
-            for key in [k for k, owner in owners.items() if owner == session_id]:
+            for key in [k for k, token in tokens.items() if token.owner == session_id]:
                 forget(key)
-            settle()
 
     def lock_everything() -> None:
         with guard:
-            for key in {*tokens, *owners}:
+            for key in list(tokens):
                 forget(key)
-            settle()
 
     return _TokenOps(live, begin, commit, lock_profile, release, lock_everything)
 
@@ -218,8 +166,7 @@ _tokens = _token_store()
 
 
 def get_session_token(backend: str) -> Optional[str]:
-    """Token for a real manager call; refreshes the idle timer."""
-    return _tokens.live(_key(backend), True)
+    return _tokens.live(_key(backend))
 
 
 def begin_unlock(backend: str) -> int:
@@ -248,8 +195,7 @@ def lock_all_profiles() -> None:
 
 
 def is_unlocked(backend: str) -> bool:
-    """Status probe: does NOT extend the idle TTL (only real manager calls do)."""
-    return _tokens.live(_key(backend), False) is not None
+    return get_session_token(backend) is not None
 
 
 def can_prompt_here(prompt: Optional[Callable] = None) -> bool:

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Classify a PR's changed files into CI work lanes.
 
-Reads changed paths on stdin, one file per line (a renamed file as
-``path<TAB>old path``), and writes ``key=value``
-booleans (one per lane) to ``$GITHUB_OUTPUT`` and stdout. The
+Reads changed paths on stdin, one file per line (``path``,
+``path<TAB>old path``, or ``path<TAB>old path<TAB>status``), and writes
+``key=value`` outputs to ``$GITHUB_OUTPUT`` and stdout. The
 ``detect-changes`` composite action consumes them so steps gate on
 ``if: steps.changes.outputs.<lane> == 'true'``.
 
@@ -22,6 +22,12 @@ Lanes:
   touches (``_E2E_LANES``, the ``run-e2e`` label), but ci.yaml's ``detect``
   gate forces these lanes off on pull requests and pushes to main: the E2E
   suites run only on a release run or a manual dispatch.
+* ``desktop_core_deflake``, ``desktop_core_deflake_specs`` — PR-only
+  shift-left stress gate for newly added or modified
+  ``apps/desktop/e2e/core/*.spec.ts`` files (policy and reporting live in
+  ``scripts/ci/desktop_core_deflake.py``). Runs ``--repeat-each=5 --retries=0``
+  on only the touched specs before merge; always off on ``push: main``, manual
+  dispatches, and release runs.
 * ``frontend``    — TS typecheck matrix + desktop build, and the WhatsApp
   bridge's ``node --test`` suites.
 * ``site``        — docs app (Next.js server build) + generated skill docs.
@@ -100,6 +106,13 @@ import sys
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from hermes_agent.compat.paths import current_path, original_path
+from scripts.ci.desktop_core_deflake import (
+    COMPARE_FILE_CAP,
+    deflake_outputs,
+    parse_changed_files,
+    report_deflake_selection,
+    select_core_e2e_deflake_specs,
+)
 
 _FRONTEND = ("ui-tui/", "web/", "apps/")  # TS typecheck-matrix packages
 # The docs app lives under apps/ but is NOT a frontend-matrix package: it has
@@ -368,6 +381,7 @@ _UPDATE_PIPELINE = (
     "gateway/code_skew.py",
     "gateway/host_rendezvous.py",
     "gateway/shutdown_forensics.py",
+    "gateway/shutdown_watchdog.py",  # Windows pause waits for gateway teardown after Force
     "gateway/restart.py",
     "gateway/host_topology.py",  # update --force: the served homes of a host multiplexer
     "gateway/systemd_scope.py",  # update --force: stops the scopes of a killed gateway's children
@@ -439,6 +453,7 @@ _UPDATE_DEPENDENCIES = (
     "gateway/runtime_ownership.py",  # the guard holds the maintenance reservation across copy + restore
     original_path("sqlite_support.py"),  # the guard opens the restored state.db read-only to check its tables
     "hermes_cli/config_backend.py",  # update_channel writes the channel key through the seam
+    "hermes_cli/config_backend_selection.py",  # venv_sync's launch check names the config backend
     "hermes_cli/env_loader.py",  # update_proxy_env keeps proxy keys a .env load wrote
     "agent/proxy_bypass.py",  # update_proxy_env reads NO_PROXY entries with it
     "hermes_cli/relay_plugin_migrate.py",
@@ -539,8 +554,13 @@ _E2E_LANES: dict[str, tuple[str, ...]] = {
         "persistence/sqlite/_state/holders.py",
         "persistence/sqlite/admin/_maintenance.py",
         "persistence/sqlite/_schema_ddl.py",
+        # Saved-state compatibility preflight (hermes_cli/update_state_compat.py) shares D7b's rules
+        # and SQLite facts reader; _with_package_inits adds both packages' __init__.py automatically.
+        "persistence/sqlite/authority/state_compat.py",
+        "session_rules/state_compat.py",
         "hermes_cli/_old_updater",
         "hermes_cli/post_update",
+        "hermes_cli/plugin_deps_rebuild.py",  # post_update's Store plugin-package rebuild step
         "hermes_cli/config_migrations",
         "hermes_cli/subcommands/update",
         "hermes_cli/install_",
@@ -578,6 +598,10 @@ _E2E_LANES: dict[str, tuple[str, ...]] = {
         "apps/desktop/src/app/chat/sidebar/fleet-",
         # reconnect-turn-state.spec.ts: the lost-turn card and Discard live in the queue panel.
         "apps/desktop/src/app/chat/composer/queue-",
+        # A painted chat holds Send while its runtime binds, without flashing Retry.
+        "apps/desktop/src/app/chat/composer/index.tsx",
+        "apps/desktop/src/app/chat/connection-status.ts",
+        "apps/desktop/src/components/assistant-ui/thread/use-delayed-loading.ts",
     ),
     "e2e_desktop_update": (
         *_DESKTOP_E2E_SHARED,
@@ -823,11 +847,12 @@ def _gh_lines(*args: str) -> list[str] | None:
         return None
     if completed.returncode != 0:
         return None
-    return [line.strip() for line in completed.stdout.splitlines() if line.strip()]
+    # TSV paths can contain spaces and Unicode line separators. Only LF ends a row.
+    return [line for line in completed.stdout.split("\n") if line.strip()]
 
 
-def pull_request_changed_files() -> list[str]:
-    """Recover the PR file list when the compare API returned nothing.
+def pull_request_changed_files() -> list[str] | None:
+    """Recover the PR file list, distinguishing a failed lookup (None) from an empty PR.
 
     ``detect-changes`` calls ``repos/.../compare/base...head`` with raw SHAs.
     A fork force-push can 404 for ~30s until GitHub attaches the new head SHA
@@ -843,9 +868,9 @@ def pull_request_changed_files() -> list[str]:
     repo = os.environ.get("REPO") or os.environ.get("GITHUB_REPOSITORY") or ""
     pr = _pull_request_number()
     if not repo or not pr:
-        return []
+        return None
     return _gh_lines("api", "--paginate", f"repos/{repo}/pulls/{pr}/files", "--jq",
-                     ".[] | [.filename, .previous_filename // empty] | @tsv") or []
+                     '.[] | [.filename, (.previous_filename // ""), (.status // "")] | @tsv')
 
 
 def pull_request_labels() -> list[str]:
@@ -862,32 +887,35 @@ def pull_request_labels() -> list[str]:
     if repo and pr:
         live = _gh_lines("api", f"repos/{repo}/pulls/{pr}", "--jq", ".labels[].name")
         if live is not None:
-            return live
+            return [label.strip() for label in live]
     labels = (_event_payload().get("pull_request") or {}).get("labels") or []
     return [label["name"] for label in labels if isinstance(label, dict) and label.get("name")]
 
 
-# The compare API lists at most this many files and drops the rest without saying so.
-COMPARE_FILE_CAP = 300
-
-
 def changed_paths(lines: list[str]) -> list[str]:
-    """Paths from lines of ``path`` or ``path<TAB>old path``; ``[]`` (every lane runs) at the cap.
+    """Paths from diff lines (see :class:`ChangedFile`); ``[]`` (every lane runs) at the cap.
 
     A rename counts under both names: a lane keyed on the old location still has to see a file move
     away from it."""
-    lines = [line for line in lines if line.strip()]
-    if len(lines) >= COMPARE_FILE_CAP:
-        print(f"{len(lines)} changed files reached the compare API's {COMPARE_FILE_CAP}-file cap; "
+    entries = parse_changed_files(lines)
+    if len(entries) >= COMPARE_FILE_CAP:
+        print(f"{len(entries)} changed files reached the compare API's {COMPARE_FILE_CAP}-file cap; "
               "the list may be cut short, so every lane runs", file=sys.stderr)
         return []
-    return [path for line in lines for path in line.split("\t") if path.strip()]
+    paths: list[str] = []
+    for entry in entries:
+        paths.append(entry.path)
+        if entry.previous_path:
+            paths.append(entry.previous_path)
+    return paths
 
 
 def main() -> int:
-    lines = sys.stdin.read().splitlines()
+    lines = sys.stdin.read().split("\n")
+    pr_files_unavailable = False
     if not any(f.strip() for f in lines):
         recovered = pull_request_changed_files()
+        pr_files_unavailable = recovered is None and os.environ.get("COMPARE_FAILED") == "true"
         if recovered:
             print(
                 f"compare API returned no files; recovered {len(recovered)} "
@@ -895,13 +923,25 @@ def main() -> int:
                 file=sys.stderr,
             )
             lines = recovered
+    entries = parse_changed_files(lines)
     files = changed_paths(lines)
     lanes = classify(files, run_e2e=RUN_E2E_LABEL in pull_request_labels())
-    out = "\n".join(f"{key}={str(value).lower()}" for key, value in lanes.items())
+    deflake = select_core_e2e_deflake_specs(
+        entries,
+        event_name=os.environ.get("EVENT_NAME", ""),
+        release=os.environ.get("RELEASE", "").lower() == "true",
+    )
+    output_pairs: dict[str, str] = {
+        **{key: str(value).lower() for key, value in lanes.items()},
+        "pr_files_unavailable": str(pr_files_unavailable).lower(),
+        **deflake_outputs(deflake),
+    }
+    out = "\n".join(f"{key}={value}" for key, value in output_pairs.items())
     if dest := os.environ.get("GITHUB_OUTPUT"):
         with open(dest, "a", encoding="utf-8") as fh:
             fh.write(out + "\n")
     print(out)  # echo for local runs + CI step logs
+    report_deflake_selection(deflake)
     return 0
 
 

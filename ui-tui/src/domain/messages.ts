@@ -67,7 +67,11 @@ const pushToolRow = (out: Msg[], pending: string[], { content, context, name }: 
   }
 
   out.push({ kind: 'trail', role: 'system', text: '', tools: [...pending, clarify.trail] })
-  out.push({ role: clarify.abandoned ? 'system' : 'user', text: clarify.text })
+  out.push(
+    clarify.abandoned
+      ? { role: 'system', text: clarify.text }
+      : { role: 'user', text: clarify.text, userSource: 'clarify' }
+  )
 
   return []
 }

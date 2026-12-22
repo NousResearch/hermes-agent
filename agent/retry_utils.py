@@ -4,13 +4,15 @@ Jittered delays (vs. fixed exponential) prevent thundering-herd retry spikes
 when many sessions hit the same rate-limited provider concurrently.
 """
 
+import json
+import math
 import random
 import re
 import threading
 import time
 from datetime import datetime, timedelta, timezone, UTC
 from email.utils import parsedate_to_datetime
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 # Monotonic counter for jitter-seed uniqueness within a process; locked
 # because concurrent gateway sessions retry simultaneously.
@@ -43,25 +45,27 @@ def parse_retry_after_seconds(value_or_headers: Any) -> Optional[float]:
             return None
     if raw is None or isinstance(raw, bool):
         return None
-    if isinstance(raw, (int, float)):
-        return max(0.0, float(raw))
-    text = str(raw).strip()
-    if not text:
+    try:
+        seconds = float(raw)
+    except OverflowError:
         return None
-    try:
-        return max(0.0, float(text))
     except (TypeError, ValueError):
-        pass
-    # HTTP-date form (RFC 7231): seconds until that instant, clamped at 0.
+        instant = http_date_timestamp(raw) if isinstance(raw, str) else None
+        return max(0.0, instant - time.time()) if instant is not None else None
+    return max(0.0, seconds) if math.isfinite(seconds) else None
+
+
+def http_date_timestamp(text: str) -> Optional[float]:
+    """Parse an HTTP date as an instant, never a duration."""
     try:
-        when = parsedate_to_datetime(text)
-    except (TypeError, ValueError):
+        when = parsedate_to_datetime(text.strip())
+    except (TypeError, ValueError, OverflowError):
         return None
     if when is None:  # older stdlib returns None instead of raising
         return None
     if when.tzinfo is None:
         when = when.replace(tzinfo=UTC)
-    return max(0.0, (when - datetime.now(UTC)).total_seconds())
+    return (when - datetime(1970, 1, 1, tzinfo=UTC)).total_seconds()
 
 
 # Free-text "reset" grammars providers put in error bodies, tried in order. One table so the
@@ -89,7 +93,11 @@ _RESETS_AT_RE = re.compile(
 )
 _RETRY_AFTER_SECONDS_RE = re.compile(r"retry\s+(?:after\s+)?(\d+(?:\.\d+)?)\s*(?:sec|secs|seconds|s\b)", re.IGNORECASE)
 # The plan usage-limit body field as it appears once stringified: ``'resets_in_seconds': 30995``.
-_RESETS_IN_SECONDS_FIELD_RE = re.compile(r"resets_in_seconds\W{1,4}(\d+(?:\.\d+)?)", re.IGNORECASE)
+# Match a whole field, never the magnitude of a negative or the prefix of a malformed value.
+_RESETS_IN_SECONDS_FIELD_RE = re.compile(
+    r"\bresets_in_seconds['\"]?\s*[:=]\s*(?P<quote>['\"]?)(\d+(?:\.\d+)?)(?P=quote)(?=\s*[,}\]]|\s*$)",
+    re.IGNORECASE,
+)
 
 
 def _quota_reset_seconds(m: re.Match[str]) -> float:
@@ -139,7 +147,7 @@ def _resets_at_seconds(m: re.Match[str]) -> Optional[float]:
 RETRY_DELAY_PATTERNS = (
     (_QUOTA_RESET_DELAY_RE, _quota_reset_seconds),
     (_RETRY_AFTER_SECONDS_RE, lambda m: float(m.group(1))),
-    (_RESETS_IN_SECONDS_FIELD_RE, lambda m: float(m.group(1))),
+    (_RESETS_IN_SECONDS_FIELD_RE, lambda m: float(m.group(2))),
     (_RESETS_IN_RE, _resets_in_seconds),
     (_RESETS_AT_RE, _resets_at_seconds),
 )
@@ -158,7 +166,7 @@ def reset_delay_from_message(message: str) -> Optional[float]:
     for pattern, to_seconds in RETRY_DELAY_PATTERNS:
         # finditer: "try again in a moment ... resets in 8 hours" names its window in the second match.
         for m in pattern.finditer(message):
-            if (seconds := to_seconds(m)) is not None:
+            if (seconds := to_seconds(m)) is not None and math.isfinite(seconds):
                 return seconds
     return None
 
@@ -227,17 +235,103 @@ LIVE_RETRY_WAIT_CAP_S = 60.0
 RETRY_AFTER_CAP_S = 600.0
 
 
+def _from_cause_chain(error: Exception, pick: Callable[[Any], Any], default: Any) -> Any:
+    """First non-None ``pick(exc)`` over the error and its __cause__/__context__ chain (max 5 deep)."""
+    current = error
+    for _ in range(5):
+        found = pick(current)
+        if found is not None:
+            return found
+        cause = getattr(current, "__cause__", None) or getattr(current, "__context__", None)
+        if cause is None or cause is current:
+            break
+        current = cause
+    return default
+
+
+def _status_of(exc: Any) -> Optional[int]:
+    code = getattr(exc, "status_code", None)
+    if isinstance(code, int):
+        return code
+    code = getattr(exc, "status", None)  # some SDKs use .status
+    if isinstance(code, int) and 100 <= code < 600:
+        return code
+    # botocore ClientError / httpx HTTPStatusError keep the status on their response.
+    response = getattr(exc, "response", None)
+    meta = response.get("ResponseMetadata") if isinstance(response, dict) else None
+    code = meta.get("HTTPStatusCode") if isinstance(meta, dict) else getattr(response, "status_code", None)
+    return code if isinstance(code, int) and not isinstance(code, bool) and 100 <= code < 600 else None
+
+
+def provider_error_source(error: Any, *, explicit_only: bool = False) -> Any:
+    """Stop at the first provider failure; never mix its body with a previous response's headers."""
+    def pick(exc: Any) -> Any:
+        if (_status_of(exc) is not None or getattr(exc, "response", None) is not None
+                or getattr(exc, "body", None) is not None):
+            return exc
+        if (explicit_only or getattr(exc, "__suppress_context__", False)) and getattr(exc, "__cause__", None) is None:
+            return error
+        return None
+
+    return _from_cause_chain(error, pick, error)
+
+
+def retry_error_source(error: Any) -> Any:
+    """Only inherit retry hints from a wrapped HTTP 429."""
+    source = provider_error_source(error, explicit_only=True)
+    return source if _status_of(source) == 429 else error
+
+
+def reset_envelope(error: Any, body: Any) -> Any:
+    """Recover sibling reset fields when the SDK exposed just the inner error of a 429."""
+    if not isinstance(body, (dict, str)) or getattr(error, "status_code", None) != 429:
+        return body
+    response = getattr(error, "response", None)
+    if getattr(response, "status_code", None) != 429:
+        return body
+    try:
+        content = getattr(response, "content", None)
+        if not isinstance(content, (bytes, str)) or len(content) > 65536:
+            return body
+        envelope = json.loads(content)
+        keys = ("retry_after", "reset_at", "resets_at", "resets_in_seconds")
+        if isinstance(envelope, dict) and envelope.get("error") == body:
+            siblings = {k: envelope[k] for k in keys if k in envelope}
+            if siblings:
+                return {"error": body, **siblings}
+    except (ValueError, RuntimeError, RecursionError):
+        return body
+    return body
+
+
+def edge_error_page(error: Any) -> bool:
+    """True for Cloudflare's own generated 5xx page: its JSON body says ``cloudflare_error: true`` and
+    always ``retry_after: 60``, echoed in a ``Retry-After`` header. That is boilerplate, not a cooldown
+    the provider chose; a header that differs from the body's value is the origin's and is honoured.
+    A rate limit or overload (429/503/529) is never one, whatever its body says."""
+    source = provider_error_source(error)
+    status = _status_of(source)
+    body = getattr(source, "body", None)
+    if status is None or not 500 <= status < 600 or status in (503, 529):
+        return False
+    if not (isinstance(body, dict) and body.get("cloudflare_error") is True):
+        return False
+    header = parse_retry_after_seconds(getattr(getattr(source, "response", None), "headers", None))
+    return header is None or header == parse_retry_after_seconds(body.get("retry_after"))
+
+
 def provider_retry_after_seconds(error: Any) -> Optional[float]:
     """Provider-declared cooldown: the ``Retry-After`` header, else a ``retry_after`` body field
     (top level or nested under ``error``). None when absent, unparseable or zero: a zero or expired
     cooldown carries no usable wait, and treating it as one would hot-loop the provider."""
+    error = retry_error_source(error)
     value = parse_retry_after_seconds(getattr(getattr(error, "response", None), "headers", None))
-    if value is None:
-        body = getattr(error, "body", None)
+    if not value:
+        body = reset_envelope(error, getattr(error, "body", None))
         if isinstance(body, dict):
             nested = body.get("error")
             value = parse_retry_after_seconds((nested if isinstance(nested, dict) else body).get("retry_after"))
-            if value is None and isinstance(nested, dict):
+            if not value and isinstance(nested, dict):
                 # A top-level retry_after can coexist with a nested error object.
                 value = parse_retry_after_seconds(body.get("retry_after"))
     return value if value is not None and value > 0 else None

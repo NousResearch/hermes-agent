@@ -9,7 +9,7 @@ import { attachmentPathNeedsUpload } from '@/lib/attachment-upload-policy'
 import { attachmentId, contextPath, pathLabel } from '@/lib/chat-runtime'
 import { readDesktopFileDataUrlLocalFirst, selectDesktopPaths } from '@/lib/desktop-fs'
 import { downscaleDataUrlForPreview } from '@/lib/image-resize'
-import { droppedMediaKind, type MediaAttachmentKind, mediaAttachmentKind } from '@/lib/media-attachments'
+import { bufferedClip, droppedMediaKind, isGatewayStagedKind, type MediaAttachmentKind, mediaAttachmentKind } from '@/lib/media-attachments'
 import { isMessagingSource } from '@/lib/session-source'
 import { normalize } from '@/lib/text'
 import {
@@ -152,8 +152,26 @@ export async function stageDroppedFilePath(candidate: DroppedFile): Promise<stri
 
 /** Stage a drop for the main composer's chips. A rejected stage keeps its
  * reason in the failure the drop warning shows, not a bare "Could not attach". */
-async function stageDropForChip(candidate: DroppedFile, name: string): Promise<{ failure: DropFailure; path: string }> {
+async function stageDropForChip(candidate: DroppedFile & { file: File }, clip: MediaAttachmentKind | null): Promise<{
+  failure: DropFailure
+  label?: string
+  path: string
+}> {
+  const { file } = candidate
+  const name = file.name || 'file'
+
   try {
+    // Electron's composer buffer writer saves raw bytes. Use it only for clips with no
+    // native path; Webapp must stage on its profile's authenticated media endpoint.
+    const desktop = window.hermesDesktop
+
+    if (clip && !candidate.path && desktop && !desktop.stageFileForAttach) {
+      const { extension, filename } = bufferedClip(file)
+      const path = await desktop.saveImageBuffer(new Uint8Array(await file.arrayBuffer()), extension, file.name)
+
+      return { failure: { name }, label: filename, path }
+    }
+
     return { failure: { name }, path: await stageDroppedFilePath(candidate) }
   } catch (error) {
     const reason = readableError(error, '').message
@@ -178,8 +196,6 @@ export const HERMES_PATHS_MIME = 'application/x-hermes-paths'
 export function extractDroppedFiles(transfer: DataTransfer): DroppedFile[] {
   const result: DroppedFile[] = []
   const seenPaths = new Set<string>()
-  const seenFiles = new Set<File>()
-  const getPath = window.hermesDesktop?.getPathForFile
   const urls = droppedLinkUrls(transfer)
 
   // In-app drags first — they carry richer metadata (isDirectory) than the
@@ -219,6 +235,19 @@ export function extractDroppedFiles(transfer: DataTransfer): DroppedFile[] {
     // Malformed payload — fall through to native files.
   }
 
+  appendNativeFiles(transfer, result, seenPaths, urls)
+
+  for (const url of urls) {
+    result.push({ path: '', url })
+  }
+
+  return result
+}
+
+function appendNativeFiles(transfer: DataTransfer, result: DroppedFile[], seenPaths: Set<string>, urls: string[]) {
+  const seenFiles = new Set<File>()
+  const getPath = window.hermesDesktop?.getPathForFile
+
   // Add a native OS-drop entry. A dropped directory has no byte content to
   // upload, so it's emitted as a path-only entry with `isDirectory: true` —
   // that routes it to a `@folder:` ref / folder attachment (like the folder
@@ -244,10 +273,9 @@ export function extractDroppedFiles(transfer: DataTransfer): DroppedFile[] {
     // (`<title>.url` on Windows, `.webloc` on macOS) with no on-disk path. It
     // is the same link `text/uri-list` already carries, so drop the stub and
     // let the URL become a chip instead of toasting "Could not attach X.url".
-    // A path-less *image* (dragged off a web page) keeps its bytes and wins
-    // over the link to its own src.
+    // An image or clip with bytes wins over the link to its own src.
     if (!path && urls.length) {
-      if (isImagePath(file.name) || file.type.startsWith('image/')) {
+      if (isDroppedImage(file, path, isDirectory) || droppedMediaKind(file, path, isDirectory)) {
         urls.length = 0
       } else {
         return
@@ -311,7 +339,7 @@ export function extractDroppedFiles(transfer: DataTransfer): DroppedFile[] {
   // relies on the items pass above; anything reaching here is treated as a file.
   const fileList = transfer.files
 
-  if (fileList) {
+  if (fileList && fileList.length > seenFiles.size) {
     for (let i = 0; i < fileList.length; i += 1) {
       const file = fileList.item(i)
 
@@ -322,20 +350,31 @@ export function extractDroppedFiles(transfer: DataTransfer): DroppedFile[] {
       pushNativeEntry(file, false)
     }
   }
-
-  for (const url of urls) {
-    result.push({ path: '', url })
-  }
-
-  return result
 }
 
-/** Audio/video files on a paste (a clip copied in the file manager): they attach as clip chips
- *  through the drop pipeline. Must run synchronously inside the paste handler. */
-export function clipboardMediaDrops(clipboard: DataTransfer): DroppedFile[] {
-  return extractDroppedFiles(clipboard).filter(
-    candidate => candidate.file && droppedMediaKind(candidate.file, candidate.path, candidate.isDirectory)
-  )
+/** Only actual clipboard files, never the path or URL flavours trusted for in-app drags.
+ * Null leaves text and image-only pastes to the screenshot/caption path. An empty list
+ * means the clipboard advertised a file but didn't give us anything we could attach. */
+export function clipboardFileDrops(clipboard: DataTransfer): DroppedFile[] | null {
+  const advertised = clipboard.files?.length || clipboard.types?.some(type => type === 'Files' || /^(audio|video)\//i.test(type)) ||
+    Array.from(clipboard.items ?? []).some(item => item.kind === 'file')
+
+  if (!advertised) {
+    return null
+  }
+
+  const files: DroppedFile[] = []
+  appendNativeFiles(clipboard, files, new Set(), droppedLinkUrls(clipboard))
+
+  if (!files.length) {
+    return clipboard.getData('text') || clipboard.getData('text/html') ? null : []
+  }
+
+  if (files.every(({ file, path }) => !path && file?.size === 0 && droppedMediaKind(file, path))) {
+    return []
+  }
+
+  return files.some(({ file, path, isDirectory }) => file && !isDroppedImage(file, path, isDirectory)) ? files : null
 }
 
 /** `http(s)` links from a `text/uri-list` payload (one per line, `#` comments
@@ -490,7 +529,7 @@ export function useComposerActions({
           : undefined
 
       const displayName =
-        (attachment.kind === 'file' || attachment.kind === 'image') &&
+        isGatewayStagedKind(attachment.kind) &&
         attachment.path &&
         attachment.label === pathLabel(attachment.path)
           ? window.hermesDesktop?.getStagedFileDisplayName?.(attachment.path)
@@ -575,7 +614,7 @@ export function useComposerActions({
         kind: 'file',
         label: pathLabel(filePath),
         detail: rel,
-        refText: `@file:${formatRefValue(rel)}`,
+        refText: `@file:${formatRefValue(rel, 'file')}`,
         path: filePath
       })
 
@@ -639,7 +678,7 @@ export function useComposerActions({
 
   /** An audio file or video as its own clip chip; submit queues it via media.attach. */
   const attachMediaPath = useCallback(
-    (filePath: string, kind: MediaAttachmentKind) => {
+    (filePath: string, kind: MediaAttachmentKind, label = pathLabel(filePath)) => {
       if (!filePath) {
         return false
       }
@@ -648,7 +687,7 @@ export function useComposerActions({
         id: attachmentId(kind, filePath),
         occurrenceId: createComposerAttachmentOccurrenceId(),
         kind,
-        label: pathLabel(filePath),
+        label,
         detail: filePath,
         path: filePath
       })
@@ -816,7 +855,7 @@ export function useComposerActions({
           kind: 'file',
           label: `${copy.pastedContent} (${pasteSizeLabel(text)})`,
           detail: contextPath(savedPath, currentCwd),
-          refText: `@file:${formatRefValue(savedPath)}`,
+          refText: `@file:${formatRefValue(savedPath, 'file')}`,
           path: savedPath,
           titlePreview: text.slice(0, LARGE_PASTE_TITLE_PREVIEW_CHARS)
         })
@@ -846,7 +885,7 @@ export function useComposerActions({
         kind: 'folder',
         label: pathLabel(folderPath),
         detail: rel,
-        refText: `@folder:${formatRefValue(rel)}`,
+        refText: `@folder:${formatRefValue(rel, 'folder')}`,
         path: folderPath
       })
 
@@ -933,7 +972,7 @@ export function useComposerActions({
 
   /** One OS drop carrying its File; null when it attached. */
   const attachNativeDrop = useCallback(
-    async (candidate: DroppedFile & { file: File }): Promise<DropFailure | null> => {
+    async (candidate: DroppedFile & { file: File }, isCurrent: () => boolean): Promise<DropFailure | null> => {
       const { file, isDirectory, path: knownPath } = candidate
 
       const fallbackPath =
@@ -950,26 +989,29 @@ export function useComposerActions({
         // submit. attachImageBlob also hands the in-hand blob through for a
         // non-blocking object-URL chip preview (#63682); the native path stays
         // the fallback for shells that cannot save the buffer.
-        const saved = (await attachImageBlob(file)) || (filePath && (await attachImagePath(filePath, file)))
+        const saved =
+          (await attachImageBlob(file, isCurrent)) || (filePath && isCurrent() && (await attachImagePath(filePath, file)))
 
         return saved ? null : { name: file.name || 'image' }
       }
 
       // The resolved native path wins; with none, the File bytes are staged.
-      const staged = await stageDropForChip({ ...candidate, path: filePath }, file.name || 'file')
       const clip = droppedMediaKind(file, filePath, isDirectory)
+      const staged = await stageDropForChip({ ...candidate, path: filePath }, clip)
 
-      if (staged.path && (clip ? attachMediaPath(staged.path, clip) : attachContextFilePath(staged.path))) {
-        return null
+      if (!staged.path || !isCurrent()) {
+        return staged.failure
       }
 
-      return staged.failure
+      const attached = clip ? attachMediaPath(staged.path, clip, staged.label) : attachContextFilePath(staged.path)
+
+      return attached ? null : staged.failure
     },
     [attachContextFilePath, attachImageBlob, attachImagePath, attachMediaPath]
   )
 
   const attachDroppedItems = useCallback(
-    async (candidates: DroppedFile[]) => {
+    async (candidates: DroppedFile[], isCurrent: () => boolean = () => true) => {
       if (candidates.length === 0) {
         return false
       }
@@ -980,8 +1022,12 @@ export function useComposerActions({
 
       for (const candidate of candidates) {
         const failure = candidate.file
-          ? await attachNativeDrop({ ...candidate, file: candidate.file })
+          ? await attachNativeDrop({ ...candidate, file: candidate.file }, isCurrent)
           : await attachPathOnlyDrop(candidate)
+
+        if (!isCurrent()) {
+          return false
+        }
 
         if (failure) {
           failures.push(failure)

@@ -45,6 +45,9 @@ class SessionEvents:
         # seals share its ``turn_id`` (tui_gateway/stream_segments.py). Read and advanced only under
         # ``lock``, by ``SessionAuthority._stamp_claim`` and ``SessionAuthority.publish_execution``.
         self.turn_segments = None
+        # The last SETTLED turn's ``turn_segments`` (set by its settlement, voided by the next claim):
+        # what an idle session's next-prompt suggestion is anchored on (gateway/session_prompt_suggestion.py).
+        self.settled_turn = None
         # Synchronous same-thread recipients (API run projections): unlike fanout peers they
         # cannot lose a frame to a detach that races the writer thread.
         self.observers = set()

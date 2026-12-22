@@ -49,6 +49,8 @@ Pick a model, hit **Switch**, and Hermes writes it to `~/.hermes/config.yaml` un
 
 ### Subscription speed and extended context
 
+**Persistent** is an opt-in mode for GPT-6.3 Astra, including its extended-context option. Select it in the effort menu or use `/reasoning persistent` on a supported Codex subscription or direct OpenAI Responses route. Unlike **Max**, it lets Astra keep working on one task against a deadline. [OpenAI’s Responses API](https://developers.openai.com/api/docs/guides/persistent-reasoning) allows up to 24 hours. The model can finish earlier, and Hermes iteration limits still apply. Long tasks can use more tokens. Choose a fixed effort such as `/reasoning high` to leave the mode.
+
 Speed is separate from reasoning effort. On supported subscription models, **Fast** requests Priority; **Ultrafast** requests the Ultrafast tier. Selecting one clears the other. The chosen tier is remembered per model and carried into a new chat. The agent default lives under **Settings → Model → Main model → Speed** (`agent.service_tier`: `normal`, `fast` or `ultrafast`); Ultrafast is listed only for models that offer it, and on a subscription only when your account's Codex catalog lists it for that model. A legacy setting can be cleared with **Use standard speed**. An accepted request does not guarantee that OpenAI served the requested tier.
 
 For a time limit rather than an always-on speed preference, use `/fast auto` for the first `agent.fast_auto_seconds` seconds of each turn, or `/fast cold` for that window only when there is no prior conversation. After the window closes, new requests use standard speed.

@@ -77,7 +77,7 @@ def test_current_installer_publishes_real_dependencies_and_warm_path(tmp_path, s
     # a dependency on the agent runtime.
     (source / "agent").mkdir()
     for name in ("__init__.py", "jiter_preload.py", "i18n.py", "i18n_layers.py", "i18n_languages.py",
-                 "safe_worker_policy.py", "deadline.py"):
+                 "safe_worker_policy.py", "deadline.py", "header_merge.py"):
         shutil.copy2(ROOT / "agent" / name, source / "agent" / name)
     (source / "locales").mkdir()
     shutil.copy2(ROOT / "locales/en.yaml", source / "locales/en.yaml")

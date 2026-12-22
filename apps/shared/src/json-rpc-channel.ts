@@ -3,6 +3,7 @@ import type {
   ClientCapabilitiesResult
 } from './gateway-contract.generated.js'
 import type { GatewayEvent } from './gateway-events.js'
+import { GatewayTransportError, requestTimedOutText } from './gateway-failure.js'
 import {
   decideLivenessForceClose,
   LIVENESS_REPROBE_DELAY_MS,
@@ -150,6 +151,8 @@ export interface JsonRpcRequestChannelOptions {
    * against a crashed client (clarify blocks 3600s).
    */
   onRequestHandlerError?: (error: Error, request: { id: string; method: string; params: ServerRequestParams }) => void
+  /** Called when `clientActivity` or `clientActivityConnection` flips to `true` after a handshake answer. */
+  onCapabilitiesChange?: () => void
   /** An error frame with no request id (the backend's `-32700` parse-error reply): the owner logs it. */
   onUncorrelatedError?: (error: JsonRpcGatewayError) => void
   requestIdPrefix?: string
@@ -330,6 +333,7 @@ export class JsonRpcRequestChannel {
     Omit<
       JsonRpcRequestChannelOptions,
       | 'helloHandshake'
+      | 'onCapabilitiesChange'
       | 'onEvent'
       | 'onHeartbeatFailure'
       | 'onRequestHandlerError'
@@ -342,6 +346,7 @@ export class JsonRpcRequestChannel {
     Pick<
       JsonRpcRequestChannelOptions,
       | 'helloHandshake'
+      | 'onCapabilitiesChange'
       | 'onEvent'
       | 'onHeartbeatFailure'
       | 'onRequestHandlerError'
@@ -361,6 +366,7 @@ export class JsonRpcRequestChannel {
       heartbeatIntervalMs: options.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS,
       heartbeatLiveness: options.heartbeatLiveness ?? 'response',
       helloHandshake: options.helloHandshake,
+      onCapabilitiesChange: options.onCapabilitiesChange,
       onEvent: options.onEvent,
       onHeartbeatFailure: options.onHeartbeatFailure,
       onRequestHandlerError: options.onRequestHandlerError,
@@ -452,6 +458,7 @@ export class JsonRpcRequestChannel {
     this.backendDeviceBridge = false
     this.backendDeviceProfiles = false
     this.backendDeviceConnections = false
+    this.announcedTo = null
     this.capabilitiesReady = null
     this.rejectAllPending(error)
   }
@@ -478,7 +485,7 @@ export class JsonRpcRequestChannel {
     params: Record<string, unknown> = {},
     timeoutMs = this.options.requestTimeoutMs,
     signal?: AbortSignal,
-    notConnectedError: () => Error = () => new Error('gateway not connected')
+    notConnectedError: () => Error = () => new GatewayTransportError('not_connected', 'gateway not connected')
   ): Promise<T> {
     const transport = this.transport
 
@@ -520,7 +527,7 @@ export class JsonRpcRequestChannel {
             // at an error toast) can tell whether the default window fired
             // or a per-call override — e.g. /compress opts into 120s.
             const seconds = Math.round(timeoutMs / 1000)
-            reject(new Error(`request timed out after ${seconds}s: ${method}`))
+            reject(new GatewayTransportError('no_reply', requestTimedOutText(seconds, method)))
           }
         }, timeoutMs)
 
@@ -838,6 +845,8 @@ export class JsonRpcRequestChannel {
 
   /** Record what the bound generation's backend may send / keeps (either handshake path's answer). */
   private adoptCapabilities(result?: Partial<ClientCapabilitiesResult> | null): void {
+    const hadClientActivity = this.backendClientActivity
+    const hadClientActivityConnection = this.backendClientActivityConnection
     this.backendCountsDeclines = result?.declines_not_shown === true
     this.backendClarifyBatch = result?.canonical_clarify_batch === true
     this.backendClientActivity = result?.client_activity === true
@@ -849,6 +858,13 @@ export class JsonRpcRequestChannel {
 
     if (this.backendDeviceBridge) {
       this.redeclareDevice()
+    }
+
+    if (
+      (!hadClientActivity && this.backendClientActivity) ||
+      (!hadClientActivityConnection && this.backendClientActivityConnection)
+    ) {
+      this.options.onCapabilitiesChange?.()
     }
   }
 
@@ -899,14 +915,18 @@ export class JsonRpcRequestChannel {
    * its version, so it can follow other requests.
    */
   private announceClient(transport: JsonRpcTransport | null): void {
-    if (this.announcedTo === transport) {
+    if (!transport || this.announcedTo === transport) {
       return
     }
 
     this.announcedTo = transport
     void Promise.resolve(this.options.clientIdentity())
       .then(client => (client && this.transport === transport ? this.request('client.capabilities', { client }) : undefined))
-      .catch(() => undefined)
+      .catch(() => {
+        if (this.announcedTo === transport) {
+          this.announcedTo = null
+        }
+      })
   }
 
   /**
@@ -962,7 +982,7 @@ export class JsonRpcRequestChannel {
 
       if (unanswered && now - this.lastLivenessAt >= this.options.heartbeatDeadlineMs) {
         if (!stalled || graceProbeSent) {
-          this.failHeartbeat(new Error('WebSocket heartbeat acknowledgement timed out'))
+          this.failHeartbeat(new GatewayTransportError('disconnected', 'WebSocket heartbeat acknowledgement timed out'))
 
           return
         }
@@ -1110,9 +1130,12 @@ export class JsonRpcRequestChannel {
         }
 
         this.failHeartbeat(
-          error instanceof Error
-            ? new Error(`WebSocket stalled: liveness probe failed (${error.message})`)
-            : new Error('WebSocket stalled: liveness probe failed')
+          new GatewayTransportError(
+            'disconnected',
+            error instanceof Error
+              ? `WebSocket stalled: liveness probe failed (${error.message})`
+              : 'WebSocket stalled: liveness probe failed'
+          )
         )
       }
     )

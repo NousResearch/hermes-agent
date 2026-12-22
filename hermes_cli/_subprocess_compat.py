@@ -855,7 +855,9 @@ def _workspace_git(env: Mapping[str, str]) -> tuple[str, tuple[int, int, int]] |
         return None
     developer_dir = env.get("DEVELOPER_DIR", "")
     # macOS's /usr/bin/git shim follows xcode-select, which can change without touching the shim.
-    if resolver and not developer_dir and os.path.realpath(git) == os.path.realpath(resolver.APPLE_GIT_STUB):
+    # Elsewhere /usr/bin/git is the real binary, keyed by its own stat like any other path.
+    if (resolver and not developer_dir and sys.platform == "darwin"
+            and os.path.realpath(git) == os.path.realpath(resolver.APPLE_GIT_STUB)):
         version = _read_git_version(git, env)
         return (git, version) if version else None
     key = (git, stat.st_mtime_ns, stat.st_ino, developer_dir)
@@ -1041,9 +1043,9 @@ def workspace_git(
 def posix_is_zombie(pid: int) -> bool:
     """Zombie via ``/proc/<pid>/stat`` field 3, or ``ps -o state=`` without /proc (macOS/BSD)."""
     try:
-        with open(f"/proc/{pid}/stat", encoding="utf-8") as fh:
-            stat_fields = fh.read().split()
-        return len(stat_fields) > 2 and stat_fields[2] == "Z"
+        # Linux comm can contain spaces, closing parentheses or truncated UTF-8.
+        fields = Path(f"/proc/{pid}/stat").read_bytes().rsplit(b")", 1)[1].split()
+        return fields[0] == b"Z"
     except FileNotFoundError:
         try:
             r = subprocess.run(
@@ -1095,15 +1097,13 @@ def pid_exists_stdlib(pid: int) -> bool:
     pid = int(pid)
     if IS_WINDOWS:
         return win32_pid_exists(pid)
-    if posix_is_zombie(pid):  # a zombie still answers os.kill(pid, 0)
-        return False
     try:
         os.kill(pid, 0)  # windows-footgun: ok — POSIX-only branch (Windows returned above)
     except PermissionError:
-        return True  # Exists but we can't signal it.
-    except OSError:  # ProcessLookupError included
+        return not posix_is_zombie(pid)  # Exists but we can't signal it.
+    except (OSError, OverflowError):  # Gone or outside the native PID range.
         return False
-    return True
+    return not posix_is_zombie(pid)  # a zombie still answers os.kill(pid, 0)
 
 
 def process_start_time_stdlib(pid: int) -> int | None:

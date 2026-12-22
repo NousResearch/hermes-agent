@@ -76,12 +76,30 @@ async def test_a_messaging_chat_opens_with_its_model_and_effort(tmp_path, monkey
 
 
 @pytest.mark.asyncio
+async def test_channel_codex_does_not_inherit_global_openai_endpoint(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    runner, _, _, viewer, root, fences = await _compressed_chat(tmp_path)
+    try:
+        monkeypatch.setattr('gateway.run._load_gateway_config', lambda: {'model': {
+            'default': 'gpt-6.3-astra', 'provider': 'openai-api', 'base_url': 'https://api.openai.com/v1'}})
+        monkeypatch.setattr(runner, '_channel_override_for', lambda source: SimpleNamespace(
+            model=None, provider='openai-codex'))
+        picked = await viewer.dispatch(_mutate(root, fences, 'reasoning', {'effort': 'persistent'}, 'channel'))
+        assert picked.get('result', {}).get('effort') == 'persistent', picked
+    finally:
+        await viewer.close()
+        runner.session_store.close_all_db_handles()
+
+
+@pytest.mark.asyncio
 async def test_a_reasoning_pick_on_a_compressed_messaging_chat_is_the_chats_next_turn_level(tmp_path):
     runner, source, route, viewer, root, fences = await _compressed_chat(tmp_path)
     try:
         before = await viewer.dispatch({'id': 2, 'method': 'session.info', 'params': {'session_id': root}})
         assert isinstance(before.get('result', {}).get('reasoning_effort'), str), before  # the pill resolves
 
+        refused = await viewer.dispatch(_mutate('seg-1', fences, 'reasoning', {'effort': 'persistent'}, 'bad-effort'))
+        assert refused.get('error', {}).get('data', {}).get('reason') == 'invalid_params', refused
         picked = await viewer.dispatch(_mutate('seg-1', fences, 'reasoning', {'effort': 'high'}, 'pick-high'))
 
         assert picked.get('result', {}).get('effort') == 'high', picked
@@ -102,6 +120,10 @@ async def test_a_model_pick_on_a_messaging_chat_is_the_chats_next_turn_model(tmp
     monkeypatch.setattr(model_selection_guards, 'selection_warnings', lambda *a, **k: [])
     runner, source, route, viewer, root, fences = await _compressed_chat(tmp_path)
     try:
+        refused = await viewer.dispatch(_mutate(root, fences, 'model',
+                                                {'model': 'picked', 'reasoning': 'persistent'}, 'bad-combined'))
+        assert refused.get('error', {}).get('data', {}).get('reason') == 'invalid_params', refused
+        assert not runner.session_store.get_model_override(route)
         picked = await viewer.dispatch(_mutate(root, fences, 'model', {'model': 'picked', 'reasoning': 'low'}, 'pick'))
 
         assert picked.get('result', {}).get('model') == 'picked', picked
@@ -111,6 +133,26 @@ async def test_a_model_pick_on_a_messaging_chat_is_the_chats_next_turn_model(tmp
         assert level and level.get('effort') == 'low', level
         info = await viewer.dispatch({'id': 3, 'method': 'session.info', 'params': {'session_id': root}})
         assert (info['result']['model'], info['result']['reasoning_effort']) == ('picked', 'low'), info
+    finally:
+        await viewer.close()
+        runner.session_store.close_all_db_handles()
+
+
+@pytest.mark.asyncio
+async def test_messaging_pick_keeps_the_resolved_provider_on_failure(tmp_path, monkeypatch):
+    import json
+    from hermes_cli import model_switch
+    runner, _, route, viewer, root, fences = await _compressed_chat(tmp_path)
+    try:
+        slug = 'google-ai-ultra'
+        (tmp_path / 'auth.json').write_text(json.dumps({'credential_pool': {slug: [
+            {'id': 'a', 'auth_type': 'oauth', 'last_status': 'dead', 'label': 'not an email'}]}}))
+        monkeypatch.setattr(model_switch, 'switch_model', lambda **k: model_switch.ModelSwitchResult(
+            success=False, target_provider=slug, provider_label='Google AI Ultra', error_message='No login'))
+        reply = await viewer.dispatch(_mutate(root, fences, 'model', {'model': 'alias'}, 'pick'))
+        assert reply['error']['data'] == {'reason': 'provider_reauth_required', 'field': slug,
+                                         'detail': 'Your session expired. Reconnect to resume.'}
+        assert not runner.session_store.get_model_override(route)
     finally:
         await viewer.close()
         runner.session_store.close_all_db_handles()

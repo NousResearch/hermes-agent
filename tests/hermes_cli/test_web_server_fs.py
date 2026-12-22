@@ -116,6 +116,9 @@ def test_fs_routes_workspace_reads_to_ssh_backend(client, monkeypatch):
         def normalize(self, path):
             return path
 
+        def resolve_write_target(self, path):
+            return path
+
         def write_text(self, path, content, *, max_bytes):
             calls.append(("write", path, content, max_bytes))
             return path, len(content.encode("utf-8"))
@@ -1060,6 +1063,9 @@ class _NotOnTheSshMachine:
         self.written = []
 
     def normalize(self, path):
+        return path
+
+    def resolve_write_target(self, path):
         return path
 
     def write_text(self, path, content, *, max_bytes):

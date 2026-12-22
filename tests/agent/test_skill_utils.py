@@ -282,6 +282,39 @@ class TestDisabledSkillsJsonArrayString:
         assert get_disabled_skill_names() == {"skill-a", "skill-b"}
 
 
+@pytest.mark.parametrize("platform_value, expected", [
+    ("{telegram: [skill-b]}", {"skill-a", "skill-b"}),
+    ("[skill-b]", {"skill-a"}),
+    ("skill-b", {"skill-a"}),
+])
+def test_managed_scope_disabled_skills_apply_when_the_profile_sets_none(tmp_path, monkeypatch, platform_value, expected):
+    """A skill the managed config disables stays disabled in the skill index, as load_config()
+    and the skill_view gate report it, while the profile's own config.yaml sets no skills."""
+    from hermes_cli import managed_scope
+    from hermes_cli.config import load_config
+    from tools.skills_tool import _is_skill_disabled
+
+    managed = tmp_path / "managed"
+    managed.mkdir()
+    (managed / "config.yaml").write_text(
+        f"skills:\n  disabled: [skill-a]\n  platform_disabled: {platform_value}\n", encoding="utf-8")
+    hermes_home = tmp_path / ".hermes"
+    hermes_home.mkdir()
+    (hermes_home / "config.yaml").write_text("skills: {}\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
+    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+    managed_scope.invalidate_managed_cache()
+    try:
+        assert load_config()["skills"]["disabled"] == ["skill-a"]
+        assert _is_skill_disabled("skill-a")
+        assert get_disabled_skill_names() == {"skill-a"}
+        monkeypatch.setenv("HERMES_PLATFORM", "telegram")
+        assert get_disabled_skill_names() == expected
+        assert get_disabled_skill_names("telegram") == expected
+    finally:
+        managed_scope.invalidate_managed_cache()
+
+
 
 def test_skill_config_home_vars_use_subprocess_home(tmp_path, monkeypatch):
     """``~`` / ``$HOME`` / ``${HOME}`` defaults resolve against the HOME tools receive, not the
@@ -312,6 +345,47 @@ def test_skill_config_home_vars_use_subprocess_home(tmp_path, monkeypatch):
     assert resolved["wiki.tilde"] == str(subprocess_home / "scratch")
     assert resolved["wiki.other_var"] == "/proj/cache"
     assert resolved["wiki.tilde_var"] == str(subprocess_home / "leaf")
+
+
+def test_speculative_skill_walk_is_bounded_and_stoppable(tmp_path):
+    for subdir in ("a", "b"):
+        (tmp_path / subdir).mkdir()
+        (tmp_path / subdir / "SKILL.md").touch()
+    assert len(list(iter_skill_index_files(tmp_path, "SKILL.md", limit=1))) == 1
+    assert not list(iter_skill_index_files(tmp_path, "SKILL.md", stopping=lambda: True))
+    assert len(list(iter_skill_index_files(tmp_path, "SKILL.md"))) == 2
+
+
+def test_speculative_skill_walk_limits_wide_directories(tmp_path, monkeypatch):
+    import os
+    from contextlib import contextmanager
+
+    for i in range(100):
+        (tmp_path / str(i)).touch()
+    scanned = []
+    scandir = os.scandir
+
+    @contextmanager
+    def counted(path):
+        with scandir(path) as entries:
+            yield (entry for entry in entries if not scanned.append(entry.name))
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, 'scandir', counted)
+        assert not list(iter_skill_index_files(tmp_path, "SKILL.md", limit=1))
+        assert len(scanned) == 32
+        scanned.clear()
+        assert not list(iter_skill_index_files(tmp_path, "SKILL.md", limit=1, stopping=lambda: len(scanned) >= 3))
+        assert len(scanned) == 3
+
+
+def test_speculative_skill_walk_limits_sparse_descent(tmp_path):
+    deep = tmp_path.joinpath(*(['empty'] * 10))
+    deep.mkdir(parents=True)
+    skill = deep / "SKILL.md"
+    skill.touch()
+    assert not list(iter_skill_index_files(tmp_path, "SKILL.md", limit=1))
+    assert list(iter_skill_index_files(tmp_path, "SKILL.md")) == [skill]
 
 
 def test_iter_skill_index_files_prunes_skill_support_dirs(tmp_path):

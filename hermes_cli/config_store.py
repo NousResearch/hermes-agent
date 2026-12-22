@@ -118,12 +118,12 @@ def _evict_caches(path_key: Optional[str], *, keep_lkg: bool = False) -> None:
             for cache in caches:
                 cache.clear()
         else:
-            ignored_key = f"{path_key}\0ignored"
+            # Scoped reads store under "<path_key>\0scope:<home>" and the ignored view under
+            # "<path_key>\0ignored": evict every key derived from this path, not just the bare one.
+            evict_prefix = f"{path_key}\0"
             for cache in caches:
-                cache.pop(path_key, None)
-            _config._LOAD_CONFIG_CACHE.pop(ignored_key, None)
-            if not keep_lkg:
-                _config._LAST_EXPANDED_CONFIG_BY_PATH.pop(ignored_key, None)
+                for key in [k for k in cache if k == path_key or (isinstance(k, str) and k.startswith(evict_prefix))]:
+                    cache.pop(key, None)
     if path_key is None:
         managed_scope.invalidate_managed_cache()
 

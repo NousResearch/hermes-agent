@@ -31,6 +31,7 @@ from agent.error_classifier import (
     FailoverReason, PROVIDER_STREAM_EMPTY_FRAME_ERROR_CODE, PROVIDER_STREAM_NON_JSON_ERROR_CODE,
     _extract_status_code)
 from agent.sdk_transform_bypass import bypass_chat_sdk_request_transform
+from agent.acp_openai_bridge import ACPCompletionStream
 from agent.errors import EmptyStreamError
 from agent.chat_completion_local import _streams_llamacpp, stale_giveup
 from agent.chat_completion_headers import _chat_completion_capturing_headers
@@ -2610,7 +2611,7 @@ class _StreamingCall(StreamingWaitMonitor):
         self.first_delta_fired = {"done": False}
         self.deltas_were_sent = {"yes": False}  # for the partial-delivery fallback
         self.provider_tool_in_flight = {"yes": False}
-        # Last REAL chunk; the monitor detects SSE-ping-only connections with it.
+        # Last model chunk or accepted ACP activity; SSE keepalive pings don't count.
         self.last_chunk_time = {"t": time.time()}
         self.prompt_progress: dict[str, Any] = {"progress": None, "t": 0.0}  # latest llama-server prompt progress
         # Shared by the socket read timeout (``_stream_timeouts``) and the stale
@@ -2757,6 +2758,8 @@ class _StreamingCall(StreamingWaitMonitor):
 
     def _take_chunk(self, diag, chunk, llamacpp: bool) -> bool:
         """Count a real chunk; a llama-server prompt-progress chunk (True) is liveness, no first token."""
+        if self._is_acp_activity(chunk):
+            return True
         progress = prompt_progress(chunk) if llamacpp else None
         if progress is None:
             self._count_chunk(diag, chunk)
@@ -2843,7 +2846,18 @@ class _StreamingCall(StreamingWaitMonitor):
         stream_kwargs = bypass_chat_sdk_request_transform(stream_kwargs, request_client)
         return api_timed_open(self.agent, request_client.chat.completions.create, **stream_kwargs)
 
-    def _chat_stream_created(self, raw_stream: Any) -> None:
+    def _chat_stream_created(self, raw_stream: Any, attempt_id: int) -> None:
+        if isinstance(raw_stream, ACPCompletionStream):
+            # Stop can win during create(). Publish only this attempt's signal-only handle,
+            # never Relay or the cached ACP client. Registration is atomic with cancellation.
+            with self.stream_attempt_lock:
+                state = self.stream_attempt_state
+                active = (attempt_id == state["current"] and attempt_id not in state["cancelled"]
+                          and not self._request_cancelled["value"] and not self.agent._interrupt_requested)
+                if active:
+                    self.clients.set_stream_handle(raw_stream)
+            if not active:
+                raw_stream.abort()
         response = self._attempt_stream_response = getattr(raw_stream, "response", None)
         self.agent._capture_rate_limits(response)
         self.agent._capture_credits(response)
@@ -2940,7 +2954,7 @@ class _StreamingCall(StreamingWaitMonitor):
         from agent import relay_llm
         stream = self._set_managed_stream(relay_llm.stream(self.api_kwargs, _open_stream,
             **_relay_stream_identity(self.agent, "provider"), finalizer=relay_response.finalize,
-            on_stream_created=self._chat_stream_created, on_chunk=relay_response.observe,
+            on_stream_created=lambda raw: self._chat_stream_created(raw, stream_attempt_id), on_chunk=relay_response.observe,
             accept_chunk=lambda chunk: self._accept_chat_chunk(stream_attempt_id, chunk),
             completed_response_predicate=lambda value: hasattr(value, "choices"),
             metadata=_relay_stream_metadata(self.agent, "chat_completions"), defer_logical_completion=True))
@@ -2956,7 +2970,7 @@ class _StreamingCall(StreamingWaitMonitor):
             if not self._stream_attempt_is_active(stream_attempt_id):
                 self._discard_stale_stream_chunk(stream_attempt_id, chunk)
                 continue
-            if is_progress:
+            if self._consume_progress(chunk, is_progress):
                 continue
             model_name, response_id, upstream_provider = self._chunk_identity(
                 _diag, chunk, model_name, response_id, upstream_provider)

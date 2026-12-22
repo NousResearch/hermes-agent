@@ -47,6 +47,17 @@ class StreamingWaitMonitor:
     if TYPE_CHECKING:
         def _shutdown_stale_attempt_socket(self, response: Any) -> None: ...
 
+    def _is_acp_activity(self, chunk: Any) -> bool:
+        return getattr(chunk, "hermes_acp_activity", None) is True
+
+    def _consume_progress(self, chunk: Any, is_progress: bool) -> bool:
+        if self._is_acp_activity(chunk):
+            # Received through the managed stream, after the current-attempt fence. This is
+            # liveness, not a provider delta; don't update diagnostics' first token or usage.
+            self.last_chunk_time["t"] = time.time()
+            return True  # Not content, reasoning, usage, or first-token delivery.
+        return is_progress
+
     def _reabort_if_cancelled(self, response: Any) -> None:
         """Interrupt/stale abort that raced ``create()``: the one-shot pool sweep ran while
         the connect/TLS window held no socket yet (``tcp_force_closed=0``), so nothing stopped

@@ -5,7 +5,9 @@ Every surface (CLI, TUI, Desktop/Webapp, messaging gateway) hands attached file 
 
 Wire shape, verified live against each route that serves GPT-6.3 Astra:
 
-* **Audio** becomes one Chat Completions ``input_audio`` part (``{"data": <base64>, "format": "wav"|"mp3"}``).
+* **Audio** becomes one Chat Completions ``input_audio`` part (``{"data": <base64>, "format": "wav"|"mp3"}``
+  everywhere; native Gemini routes — ``google-ai-ultra`` and ``gemini`` on a native Gemini base URL —
+  also pass ``audio/ogg`` through directly as ``format: "ogg"`` without ffmpeg transcoding).
   OpenRouter and the Nous Portal take it verbatim; the Responses converter
   (``codex_responses_adapter._input_audio_part``) rewrites it to ``input_audio.audio_url`` for the
   OpenAI API and the ChatGPT Codex backend. The OpenAI API's own Chat Completions route rejects audio,
@@ -52,6 +54,10 @@ MAX_AUDIO_SECONDS = 20 * 60
 # Base64 inflates by 4/3; 36 MiB raw stays under the 50 MiB inline data-URL cap with the prefix.
 _MAX_INLINE_AUDIO_BYTES = 36 * 1024 * 1024
 _PASSTHROUGH_FORMATS = {".wav": "wav", ".mp3": "mp3"}
+_GEMINI_EXTRA_PASSTHROUGH_FORMATS = {".ogg": "ogg", ".oga": "ogg"}
+_GOOGLE_ACCOUNT_PROVIDERS = frozenset({"google-ai-ultra", "google-account", "solstice", "solstice-oauth"})
+_GEMINI_API_PROVIDERS = frozenset({"gemini", "google"})
+_OGG_TAIL_WINDOW = 131_072  # 2x RFC 3533 max Ogg page size (65,307 B) so a granule=-1 EOS page still sees its predecessor
 _MAX_FRAMES = 32
 _MAX_FPS = 2.0
 _SCALE_FILTER = "scale='min(768,iw)':'min(768,ih)':force_original_aspect_ratio=decrease"
@@ -320,24 +326,114 @@ def _wav_seconds(p: Path) -> Optional[float]:
     return None
 
 
-def prepare_audio(path: str | Path) -> PreparedMedia:
-    """One ``input_audio`` part for an audio file. WAV/MP3 under the size cap pass through untouched;
-    anything else is converted to MP3. Raises :class:`MediaUnavailable` past 20 minutes, when the length
-    cannot be checked (no ffprobe and not a WAV), or on failure."""
+def audio_passthrough_formats(provider: str = "", *, base_url: str = "") -> dict[str, str]:
+    """Audio file extensions that can pass through to *provider* without ffmpeg transcoding.
+
+    Every audio-capable wire accepts ``wav`` and ``mp3``. Native Gemini endpoints
+    (``google-ai-ultra`` per-user-quota Interactions, and ``gemini`` / ``google`` on a native
+    Gemini base URL — not the ``/openai`` compat subpath or an unknown proxy) also accept
+    ``audio/ogg`` inline, avoiding lossy re-encoding and an ffmpeg requirement for Ogg/Opus clips.
+    """
+    from agent.gemini_urls import is_native_gemini_base_url
+    from agent.image_routing import _canonical_provider
+
+    canonical = _canonical_provider(provider)
+    if canonical in _GOOGLE_ACCOUNT_PROVIDERS:
+        return {**_PASSTHROUGH_FORMATS, **_GEMINI_EXTRA_PASSTHROUGH_FORMATS}
+    if canonical in _GEMINI_API_PROVIDERS and (not base_url or is_native_gemini_base_url(base_url)):
+        return {**_PASSTHROUGH_FORMATS, **_GEMINI_EXTRA_PASSTHROUGH_FORMATS}
+    return dict(_PASSTHROUGH_FORMATS)
+
+
+def _ogg_bos_info(head: bytes) -> Optional[tuple[int, int, int]]:
+    """``(serial, sample_rate, pre_skip)`` from the single-stream Ogg Opus/Vorbis BOS page, or None."""
+    if len(head) < 28 or head[:4] != b"OggS" or head[4] != 0 or not (head[5] & 0x02):
+        return None
+    serial = int.from_bytes(head[14:18], "little")
+    body_start = 27 + head[26]
+    if body_start > len(head):
+        return None
+    page_end = body_start + sum(head[27:body_start])
+    if page_end > len(head):
+        return None
+    # Multiplexed Ogg containers (e.g. Theora+Vorbis video) emit a second BOS page immediately after.
+    if page_end + 6 <= len(head) and head[page_end:page_end + 4] == b"OggS" and (head[page_end + 5] & 0x02):
+        return None
+    payload = head[body_start:page_end]
+    if payload[:8] == b"OpusHead" and len(payload) >= 19 and (payload[8] & 0xF0) == 0 and payload[9] > 0:
+        return serial, 48_000, int.from_bytes(payload[10:12], "little")
+    if payload[:7] == b"\x01vorbis" and len(payload) >= 30 and int.from_bytes(payload[7:11], "little") == 0 and payload[11] > 0:
+        rate = int.from_bytes(payload[12:16], "little")
+        return (serial, rate, 0) if rate > 0 else None
+    return None
+
+
+def _ogg_last_granule(tail: bytes, serial: int, tail_offset: int = 0) -> Optional[int]:
+    """Final positive granule position for a single-stream Ogg *serial* in *tail*."""
+    pos = len(tail)
+    found: Optional[int] = None
+    while (idx := tail.rfind(b"OggS", 0, pos)) >= 0:
+        pos = idx
+        if idx + 27 > len(tail) or tail[idx + 4] != 0 or (tail[idx + 5] & ~0x07):
+            continue
+        header_end = idx + 27 + tail[idx + 26]
+        if header_end > len(tail):
+            continue
+        page_end = header_end + sum(tail[idx + 27:header_end])
+        if page_end > len(tail) or (page_end < len(tail) and tail[page_end:page_end + 4] != b"OggS"):
+            continue
+        # Reject chained or multiplexed Ogg bitstreams (foreign serial or a BOS page past byte 0).
+        if int.from_bytes(tail[idx + 14:idx + 18], "little") != serial or (
+            (tail[idx + 5] & 0x02) and tail_offset + idx > 0
+        ):
+            return None
+        if found is None:
+            granule = int.from_bytes(tail[idx + 6:idx + 14], "little", signed=True)
+            if granule > 0:
+                found = granule
+    return found
+
+
+def _ogg_seconds(p: Path) -> Optional[float]:
+    """An Ogg Opus/Vorbis audio file's length from its headers and final granule position."""
+    with p.open("rb") as fh:
+        bos = _ogg_bos_info(fh.read(4096))
+        if bos is None:
+            return None
+        serial, sample_rate, pre_skip = bos
+        tail_offset = max(p.stat().st_size - _OGG_TAIL_WINDOW, 0)
+        fh.seek(tail_offset)
+        granule = _ogg_last_granule(fh.read(_OGG_TAIL_WINDOW), serial, tail_offset)
+    return (granule - pre_skip) / sample_rate if granule is not None and granule > pre_skip else None
+
+
+def prepare_audio(path: str | Path, *, provider: str = "", base_url: str = "") -> PreparedMedia:
+    """One ``input_audio`` part for an audio file. WAV/MP3 (and single-stream Ogg Opus/Vorbis on
+    native Gemini routes) under the size cap pass through untouched; anything else is converted to
+    MP3. Raises :class:`MediaUnavailable` past 20 minutes, when the length cannot be checked (no
+    ffprobe and not a parseable WAV/Ogg), or on failure."""
     p = Path(path)
     _check_readable(p)
+    suffix = p.suffix.lower()
     with _file_errors():
-        duration = _probe(p).duration
-        if duration is None and p.suffix.lower() == ".wav":
-            duration = _wav_seconds(p)
+        probe = _probe(p)
+        duration = probe.duration
+        if duration is None:
+            if suffix == ".wav":
+                duration = _wav_seconds(p)
+            elif suffix in _GEMINI_EXTRA_PASSTHROUGH_FORMATS:
+                duration = _ogg_seconds(p)
         if duration is None:  # unchecked, a long clip would be refused upstream or silently cut by ``-t``
             raise MediaUnavailable(_UNKNOWN_LENGTH)
         if duration > MAX_AUDIO_SECONDS:
             raise MediaUnavailable(f"the clip is {_fmt_duration(duration)}, over the model's 20-minute limit")
-        fmt = _PASSTHROUGH_FORMATS.get(p.suffix.lower())
+        fmt = audio_passthrough_formats(provider, base_url=base_url).get(suffix)
+        part: Optional[dict[str, Any]] = None
         if fmt and p.stat().st_size <= _MAX_INLINE_AUDIO_BYTES:
-            part = _audio_part(p.read_bytes(), fmt, duration)
-        else:
+            raw = p.read_bytes()
+            if fmt != "ogg" or (not probe.has_video and _ogg_bos_info(raw[:4096]) is not None):
+                part = _audio_part(raw, fmt, duration)
+        if part is None:
             with tempfile.TemporaryDirectory(prefix="hermes_audio_") as td:
                 part = _audio_part(*_encode_audio(_require_ffmpeg(), p, Path(td)), duration)
     return PreparedMedia("audio", str(path), [part], f"[Audio attached at: {path} | {_fmt_duration(duration)}]")
@@ -438,6 +534,8 @@ def build_native_media_parts(
     video_paths: Iterable[str] = (),
     video_audio: bool = True,
     image_urls: Optional[list[str]] = None,
+    provider: str = "",
+    base_url: str = "",
 ) -> tuple[list[dict[str, Any]], list[tuple[str, str]]]:
     """``content`` for a user turn with images, audio and video. Images go through
     :func:`agent.image_routing.build_native_content_parts`; each clip adds a hint line to the one text
@@ -447,7 +545,7 @@ def build_native_media_parts(
 
     prepared: list[PreparedMedia] = []
     skipped: list[tuple[str, str]] = []
-    jobs = [(a, lambda x: prepare_audio(x)) for a in audio_paths]
+    jobs = [(a, lambda x: prepare_audio(x, provider=provider, base_url=base_url)) for a in audio_paths]
     jobs += [(v, lambda x: prepare_video(x, include_audio=video_audio)) for v in video_paths]
     for raw, prep in jobs:
         try:
@@ -556,7 +654,9 @@ def _audio_payload(part: Any) -> tuple[str, str]:
         return str(payload.get("data") or ""), str(payload.get("format") or "")
     url = part.get("audio_url")
     if isinstance(url, str):
-        return url.split(",", 1)[-1], "wav" if url.startswith("data:audio/wav") else "mp3"
+        low = url.lower()
+        fmt = "wav" if low.startswith("data:audio/wav") else "ogg" if low.startswith("data:audio/ogg") else "mp3"
+        return url.split(",", 1)[-1], fmt
     return "", ""
 
 
@@ -601,7 +701,9 @@ _MP3_BITRATES = {
 
 def _estimated_bytes_per_second(data: str, fmt: str) -> int:
     """Raw bytes per second from the payload's own header (WAV byte rate, first MP3 frame's
-    bitrate), else 16 kHz mono WAV / 64 kbps."""
+    bitrate), else 16 kHz mono WAV / 32 kbps Ogg Opus / 64 kbps MP3."""
+    if fmt == "ogg":
+        return 4_000
     fallback = 32_000 if fmt == "wav" else 8_000
     try:
         head = base64.b64decode(data[:16384][: len(data[:16384]) // 4 * 4])
@@ -659,6 +761,7 @@ __all__ = [
     "audio_part_paths",
     "audio_part_seconds_estimate",
     "audio_parts_seconds",
+    "audio_passthrough_formats",
     "audio_payload_digest",
     "build_native_media_parts",
     "decide_media_input_mode",

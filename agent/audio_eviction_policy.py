@@ -234,7 +234,7 @@ def prepare_audio_for_route(agent: Any, api_messages: list) -> list:
 
 
 def _prepare_audio_for_route(agent: Any, api_messages: list) -> list:
-    from agent.media_input import decide_media_input_mode
+    from agent.media_input import _audio_payload, audio_passthrough_formats, decide_media_input_mode
     from hermes_cli.config import load_config
 
     cfg = load_config()
@@ -248,6 +248,15 @@ def _prepare_audio_for_route(agent: Any, api_messages: list) -> list:
     ) == "native"
     if not takes_audio:
         return strip_audio_parts(api_messages)[0]
+    accepted = set(audio_passthrough_formats(route["provider"], base_url=getattr(agent, "base_url", "") or "").values())
+    api_messages, _ = _rewrite(
+        api_messages,
+        lambda _i, _j, part, path: (
+            audio_marker(f"this provider does not accept {fmt} audio input", path)
+            if (fmt := _audio_payload(part)[1].strip().lower()) and fmt not in accepted
+            else None
+        ),
+    )
     return retire_outbound_audio(
         api_messages, outbound_retired_audio_keys(agent), budget_seconds=outbound_audio_budget_seconds(agent)
     )[0]

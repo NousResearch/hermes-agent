@@ -121,7 +121,7 @@ PROVIDER_TO_MODELS_DEV: dict[str, str] = {
     "ai-gateway": "vercel", "opencode-zen": "opencode",
     "opencode-go": "opencode-go",
     "kilocode": "kilo", "fireworks": "fireworks-ai",
-    "huggingface": "huggingface", "gemini": "google", "google": "google",
+    "huggingface": "huggingface", "google-ai-ultra": "google", "gemini": "google", "google": "google",
     "xai": "xai",
     "xai-oauth": "xai",  # OAuth is a transport path for the same xAI catalog
     "xiaomi": "xiaomi", "nvidia": "nvidia",

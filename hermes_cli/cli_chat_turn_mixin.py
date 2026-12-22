@@ -358,6 +358,7 @@ class CLIChatTurnMixin:
         images = [Path(p) for p in image_strs]
         text = message if isinstance(message, str) else ""
         modes = {"image": "text", "audio": "text", "video": "text"}
+        _img_provider = ""
         try:
             from agent.image_routing import decide_image_input_mode
             from agent.media_input import decide_media_input_mode
@@ -390,7 +391,9 @@ class CLIChatTurnMixin:
                 from agent.media_input import build_native_media_parts
                 _parts, _skipped = build_native_media_parts(
                     text, native_images, audio_paths=native_audio, video_paths=native_video,
-                    video_audio=modes["audio"] == "native")
+                    video_audio=modes["audio"] == "native",
+                    provider=_img_provider.strip(),
+                    base_url=str(getattr(getattr(self, "agent", None), "base_url", "") or ""))
                 _bad_images = [p for p, _ in _skipped if p in native_images]
                 if _bad_images:
                     _cprint(f"  {_DIM}{t('cli.chat.skipped_unreadable_images', count=len(_bad_images))}{_RST}")

@@ -99,6 +99,15 @@ class TestProviderMapping:
         assert PROVIDER_TO_MODELS_DEV["xai"] == "xai"
         assert PROVIDER_TO_MODELS_DEV["xai-oauth"] == "xai"
 
+    def test_google_ai_ultra_uses_google_catalog(self):
+        from agent.models_dev import models_dev_id_for, models_dev_provider_map
+
+        assert PROVIDER_TO_MODELS_DEV["google-ai-ultra"] == "google"
+        assert models_dev_id_for("google-ai-ultra") == "google"
+        # Adding google-ai-ultra must not shadow the canonical reverse mapping for "google".
+        mdev_to_hermes = {v: k for k, v in models_dev_provider_map().items()}
+        assert mdev_to_hermes["google"] == "google"
+
 
 
 

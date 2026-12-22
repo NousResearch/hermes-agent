@@ -465,24 +465,32 @@ class HostRuntime:
         (:meth:`_update_asgi_app`)."""
         key = str(Path(str(params["dashboard_dir"])) / str(params["api_file"]))
         revision = str(params.get("revision") or "")
-        cache = self.asgi_apps.get(key) or self.asgi_apps.setdefault(key, _ApiCache())
-        app = cache.app
-        if app is not None and (not revision or revision == cache.revision):
-            return app
-        with cache.lock:
-            if cache.app is None:
-                try:
-                    cache.app = self._import_asgi_app(params)
-                except BaseException:
-                    _forget_api_modules(params)  # whatever the failed import left behind
-                    raise
-                cache.params, cache.revision = params, revision
-                return cache.app
-            if not revision or revision == cache.revision:
-                return cache.app
-            if cache.previous is not None and cache.previous[0] == revision:
-                return cache.previous[1]
-            return self._update_asgi_app(cache, params, revision)
+        while True:
+            # Published with its identity: ``asgi_reset`` finds (and waits for) an import still running.
+            cache = self.asgi_apps.get(key) or self.asgi_apps.setdefault(key, _ApiCache(params=params))
+            app = cache.app
+            if app is not None and (not revision or revision == cache.revision):
+                return app
+            with cache.lock:
+                if self.asgi_apps.get(key) is cache:
+                    return self._asgi_app_locked(cache, params, revision)
+            # ``asgi_reset`` forgot this API while the request waited: import it as a fresh host would.
+
+    def _asgi_app_locked(self, cache: _ApiCache, params: dict[str, Any], revision: str) -> Any:
+        """:meth:`_asgi_app` once it holds ``cache.lock`` on the published cache."""
+        if cache.app is None:
+            try:
+                cache.app = self._import_asgi_app(params)
+            except BaseException:
+                _forget_api_modules(params)  # whatever the failed import left behind
+                raise
+            cache.params, cache.revision = params, revision
+            return cache.app
+        if not revision or revision == cache.revision:
+            return cache.app
+        if cache.previous is not None and cache.previous[0] == revision:
+            return cache.previous[1]
+        return self._update_asgi_app(cache, params, revision)
 
     def _update_asgi_app(self, cache: _ApiCache, params: dict[str, Any], revision: str) -> Any:
         """The API's code changed on disk (a secondary profile's forwarder sends it as it is now):
@@ -516,23 +524,31 @@ class HostRuntime:
         router = dashboard_router(module, str(params["plugin"]))
         app = FastAPI()
         app.include_router(router)
+        from hermes_cli.web_server_plugin_remount import runs_startup_code
+        app.state.runs_startup_code = runs_startup_code(router)  # only a reload's outcome reads it
         return app
 
     def op_asgi_load(self, params: dict[str, Any]) -> Any:
         """Import the plugin's dashboard API now, as its first request would, raising when it does not
-        import: a reload reports the outcome from this."""
-        self._asgi_app(params)
-        return encode(True)
+        import: a reload reports the outcome from this. True when its router runs startup code, which
+        only a host starting afterwards runs."""
+        app = self._asgi_app(params)
+        return encode(bool(getattr(app.state, "runs_startup_code", False)))
 
     def op_asgi_reset(self, params: dict[str, Any]) -> Any:
         """Forget the dashboard APIs of ``params["plugins"]`` imported here and their modules: their
         next request imports afresh. Other plugins' APIs are kept; requests already running keep the
-        app they hold."""
+        app they hold. An import still running finishes first; what it imported is forgotten too."""
         names = {str(n) for n in params.get("plugins") or ()}
         for key, cache in list(self.asgi_apps.items()):
-            if cache.params.get("plugin") in names:
-                self.asgi_apps.pop(key, None)
+            if cache.params.get("plugin") not in names:
+                continue
+            with cache.lock:
+                # No request takes this app from now on; one waiting on the lock imports afresh.
+                cache.app, cache.previous = None, None
                 _forget_api_modules(cache.params)
+                if self.asgi_apps.get(key) is cache:
+                    self.asgi_apps.pop(key, None)
         return encode(True)
 
     def op_asgi(self, params: dict[str, Any]) -> Any:

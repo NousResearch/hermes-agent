@@ -813,7 +813,9 @@ class PluginActivation(Result):
     model-provider plugin's updated tree failed to import (the previous version keeps serving).
     ``dashboard_api_failed``: the plugin's dashboard API did not load when plugins were reloaded; it does not serve, as
     after a restart (``dashboard_api_error`` says why). ``dashboard_api_removed``: it served a dashboard API and no
-    longer does. ``dashboard_api_pending``: the gateway was still loading dashboard APIs when it answered."""
+    longer does. ``dashboard_api_pending``: the gateway was still loading dashboard APIs when it answered.
+    ``dashboard_api_restart``: its dashboard API reloaded, but its router runs startup code (a FastAPI lifespan or
+    startup handlers), which only a restart runs."""
 
     name: str
     key: str
@@ -827,6 +829,7 @@ class PluginActivation(Result):
     dashboard_api_error: str | None = None
     dashboard_api_removed: list[str] = Field(default_factory=list)
     dashboard_api_pending: bool = False
+    dashboard_api_restart: list[str] = Field(default_factory=list)
 
 
 class OnboardingCatalogPlugin(Result):

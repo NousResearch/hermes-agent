@@ -1273,6 +1273,11 @@ def _native_ws_scope(scope):
 _plugin_api_mount_lock = threading.Lock()
 # plugin name -> why its API last failed to import here (what a reload reports).
 _plugin_api_load_errors: dict[str, str] = {}
+# plugin name -> the dashboard directory its API was last mounted (or tried) from: a reload evicts the
+# modules loaded from there even when that directory is gone (renamed, removed).
+_plugin_api_sources: dict[str, str] = {}
+# Plugins whose mounted router runs startup code, which only an app starting afterwards runs.
+_plugin_api_startup: set[str] = set()
 
 
 async def _plugin_route_secret_scope(conn: HTTPConnection, profile: Optional[str] = None):
@@ -1512,6 +1517,7 @@ def _mount_one_plugin_api(app, plugin: dict[str, Any], enabled_set: set, disable
     if plugin.get("source") not in ("bundled", "project"):
         from hermes_cli.plugin_isolation import ISOLATION_HOST, isolation_mode
         if isolation_mode() == ISOLATION_HOST:
+            _plugin_api_sources[plugin["name"]] = str(plugin["_dir"])
             _mount_hosted_plugin_api(app, plugin, api_file_name)
             return True
     if plugin.get("source") == "project":
@@ -1540,6 +1546,7 @@ def _mount_one_plugin_api(app, plugin: dict[str, Any], enabled_set: set, disable
         return False
     try:
         from hermes_cli.plugin_isolation import import_user_code
+        _plugin_api_sources[plugin["name"]] = str(dashboard_dir)
         # Registered in sys.modules while the body runs so pydantic/FastAPI can resolve
         # string annotations (``from __future__ import annotations``) by module name.
         mod = import_user_code(api_path, f"hermes_dashboard_plugin_{plugin['name']}")
@@ -1553,6 +1560,9 @@ def _mount_one_plugin_api(app, plugin: dict[str, Any], enabled_set: set, disable
             prefix=f"/api/plugins/{plugin['name']}",
             dependencies=[Depends(_plugin_route_secret_scope)],
         )
+        from hermes_cli.web_server_plugin_remount import runs_startup_code
+        if runs_startup_code(router):
+            _plugin_api_startup.add(plugin["name"])
         _log.info("Mounted plugin API routes: /api/plugins/%s/", plugin["name"])
         return True
     except (Exception, SystemExit) as exc:  # health: allow BLE001 -- executes third-party plugin code; any failure must skip that plugin, not crash the server

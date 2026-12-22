@@ -436,15 +436,15 @@ class PluginHost:
                           timeout=timeout, before_send=lambda: refuse_moved_plugin_dir(dashboard_dir))
 
     def asgi_load(self, plugin_name: str, dashboard_dir: str, api_file: str, *, revision: str = "",
-                  timeout: Optional[float] = None) -> None:
+                  timeout: Optional[float] = None) -> bool:
         """Have the host import the plugin's dashboard API now, as its first request would (requests
         carrying ``revision`` then use it); raises when it does not import. A reload reports the outcome
-        from this."""
+        from this. True when the API's router runs startup code, which a reload does not run."""
         from hermes_cli.plugin_isolation import refuse_moved_plugin_dir
         self.ensure_started()
-        self._call("asgi_load", {"plugin": plugin_name, "dashboard_dir": dashboard_dir, "api_file": api_file,
-                                 "revision": revision},
-                   timeout=timeout, before_send=lambda: refuse_moved_plugin_dir(dashboard_dir))
+        return bool(self._call("asgi_load", {"plugin": plugin_name, "dashboard_dir": dashboard_dir,
+                                             "api_file": api_file, "revision": revision},
+                               timeout=timeout, before_send=lambda: refuse_moved_plugin_dir(dashboard_dir)))
 
     def asgi_reset(self, plugins: list[str]) -> None:
         """Have the host forget the dashboard APIs of ``plugins`` (their modules too), so their next

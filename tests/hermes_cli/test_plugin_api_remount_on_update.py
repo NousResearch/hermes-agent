@@ -15,6 +15,7 @@ import asyncio
 import contextvars
 import importlib
 import json
+import re
 import shutil
 import sys
 import threading
@@ -139,9 +140,24 @@ def _write_package(home: Path, version: str) -> Path:
                          api="__init__.py")
 
 
-def _write_syspath(home: Path, version: str) -> Path:
-    return _write_plugin(home, "connector", {"plugin_api.py": _SYSPATH_API,
-                                             "inside_helper_probe.py": f"V = '{version}'\n"})
+def _write_syspath(home: Path, version: str, directory: str = "connector") -> Path:
+    return _write_plugin(home, directory, {"plugin_api.py": _SYSPATH_API,
+                                           "inside_helper_probe.py": f"V = '{version}'\n"})
+
+
+def _write_moving(home: Path, version: str, directory: str = "connector") -> None:
+    """``plugin.yaml`` name ``stable``, dashboard name ``moving``, a sibling imported through ``sys.path``."""
+    plugin = _write_syspath(home, version, directory)
+    (plugin / "plugin.yaml").write_text("name: stable\nversion: '1.0'\ndescription: t\n", encoding="utf-8")
+    (plugin / "dashboard" / "manifest.json").write_text(json.dumps({"name": "moving", "api": "plugin_api.py"}))
+
+
+def _renamed_directory(home: Path, _aside: Path) -> None:
+    """The plugin's directory renamed and its code changed: the sibling the old directory loaded is
+    not the new code. The CLI then names it by its new directory."""
+    (home / "plugins" / "connector").rename(home / "plugins" / "renamed")
+    _write_moving(home, "v222", "renamed")
+    consent_gate._plugins(home, enabled=["connector", "renamed"], isolation=_ISOLATION[0])
 
 
 def _enable(*names: str, disabled: tuple = ()) -> None:
@@ -193,6 +209,8 @@ def _move_aside(home: Path, aside: Path) -> None:
 
 
 _LOWER: list = [None]  # the lower-priority plugins dir of the running case
+# Cases the CLI names another plugin in, and the route their API serves.
+_NAMED = {"plugin directory renamed": ("renamed", "/api/plugins/moving/push/version")}
 _ISOLATION: list = ["in_process"]
 _CASES = {
     "good update": (_write_connector, lambda home, _: _write_connector(home, "v2", _NEW_ROUTE)),
@@ -208,6 +226,7 @@ _CASES = {
     "dashboard/ removed": (_write_connector, lambda home, _: shutil.rmtree(home / "plugins/connector/dashboard")),
     "package-style api": (_write_package, lambda home, _: _write_package(home, "v2")),
     "sibling module inside dashboard/": (_write_syspath, lambda home, _: _write_syspath(home, "v2")),
+    "plugin directory renamed": (_write_moving, _renamed_directory),
     "dir briefly missing, lower copy shows": (_write_connector, _move_aside),
     "identical sources over the lower copy": (None, lambda home, _: shutil.copytree(
         _LOWER[0] / "connector", home / "plugins" / "connector")),
@@ -264,9 +283,11 @@ def test_a_reload_serves_what_a_cold_start_serves(daemon, monkeypatch, tmp_path,
     headers = daemon.beta_ticket if secondary else lambda: daemon.owner
     path, roots = list(sys.path), (daemon.launch.resolve(), tmp_path.resolve())
 
+    name, version_route = _NAMED.get(case, ("connector", _VERSION))
+
     def get() -> tuple:
         try:
-            response = daemon.client.get(_VERSION, headers=headers())
+            response = daemon.client.get(version_route, headers=headers())
         except Exception as exc:  # a hosted failure propagates out of the app
             return "raised", type(exc).__name__, str(exc)
         return response.status_code, response.content
@@ -278,7 +299,7 @@ def test_a_reload_serves_what_a_cold_start_serves(daemon, monkeypatch, tmp_path,
     try:
         assert get()[0] == 200
         change(home, aside)
-        plugins_activation.activate_plugin_now("connector", in_process=False)  # what the CLI runs
+        plugins_activation.activate_plugin_now(name, in_process=False)  # what the CLI runs
         reloaded = get()
         _cold_start(pristine, roots)
         assert reloaded == get()
@@ -293,8 +314,10 @@ def test_a_reload_serves_what_a_cold_start_serves(daemon, monkeypatch, tmp_path,
 
 @pytest.mark.platforms("posix")  # the plugin host is a real child process
 @pytest.mark.parametrize("mode", ["in_process", "host launch", "host secondary"])
-def test_a_reload_leaves_every_other_plugin_running(daemon, monkeypatch, mode):
-    """Updating one plugin reloads only its API: another plugin's in-memory state (a counter) lives on."""
+@pytest.mark.parametrize("alias", [False, True], ids=["own name", "other declares its name"])
+def test_a_reload_leaves_every_other_plugin_running(daemon, monkeypatch, mode, alias):
+    """Updating one plugin reloads only its API: another plugin's in-memory state (a counter) lives on,
+    also when that other plugin's ``plugin.yaml`` declares the updated plugin's directory name."""
     monkeypatch.setattr(PluginHost, "asgi_request", _REAL_ASGI_REQUEST)
     secondary = mode == "host secondary"
     home = daemon.beta if secondary else daemon.launch
@@ -302,7 +325,9 @@ def test_a_reload_leaves_every_other_plugin_running(daemon, monkeypatch, mode):
     if secondary:
         consent_gate._plugins(daemon.launch)
     _write_connector(home, "v1")
-    _write_plugin(home, "steady", {"plugin_api.py": _STEADY_API})
+    steady = _write_plugin(home, "steady", {"plugin_api.py": _STEADY_API})
+    if alias:
+        (steady / "plugin.yaml").write_text("name: connector\nversion: '1.0'\ndescription: t\n", encoding="utf-8")
     consent_gate._plugins(home, enabled=["connector", "steady"], isolation=isolation)
     headers = daemon.beta_ticket if secondary else lambda: daemon.owner
     runner = SimpleNamespace(adapters={}, _served_profile_homes={"beta": daemon.beta}, _primary_profile_name="default")
@@ -345,22 +370,75 @@ def test_a_secondary_profiles_edited_copy_is_served_by_its_next_request(daemon, 
         _shutdown_hosts()
 
 
-@pytest.mark.parametrize("case, hint", [
-    ("good update", "dashboard API reloaded: connector"),
-    ("broken update", "The dashboard API of connector failed to load: RuntimeError: broken update"),
-    ("api entry removed", "dashboard API no longer served: connector"),
-])
-def test_the_cli_says_what_the_reload_did_to_the_dashboard_api(daemon, monkeypatch, case, hint):
-    _write_connector(daemon.launch, "v1")
-    consent_gate._plugins(daemon.launch, enabled=["connector"])
-    stop = _gateway_verb(monkeypatch)
+# Directory and ``plugin.yaml`` name ``ccc``, dashboard name ``widget``: the CLI names it ``ccc``.
+def _write_widget(home: Path, extra: str = "") -> None:
+    plugin = _write_plugin(home, "ccc", {"plugin_api.py": _PLUGIN_API,
+                                         "push_api.py": _PUSH_API.format(version="v1", extra=extra)})
+    (plugin / "dashboard" / "manifest.json").write_text(json.dumps({"name": "widget", "api": "plugin_api.py"}))
+
+
+# A router with a lifespan: its startup runs only in an app that starts after it was mounted.
+_LIFESPAN_API = '''
+from contextlib import asynccontextmanager
+from fastapi import APIRouter
+
+
+@asynccontextmanager
+async def lifespan(app):
+    yield
+
+
+router = APIRouter(lifespan=lifespan)
+
+
+@router.get("/push/version")
+async def version():
+    return {"version": "v2"}
+'''
+
+_HINTS = {  # case: (plugin the CLI names, its first version, the change, what the CLI says: a pattern)
+    "good update": ("connector", _write_connector, _CASES["good update"][1], "dashboard API reloaded: connector"),
+    "broken update": ("connector", _write_connector, _CASES["broken update"][1],
+                      r"The dashboard API of connector failed to load: (RuntimeError: )?broken update"),
+    "api entry removed": ("connector", _write_connector, _CASES["api entry removed"][1],
+                          "dashboard API no longer served: connector"),
+    "broken update, dashboard named otherwise": (
+        "ccc", lambda home, _v: _write_widget(home), lambda home, _: _write_widget(home, _BROKEN),
+        r"The dashboard API of ccc failed to load: (RuntimeError: )?broken update"),
+    "update adds a lifespan": ("connector", _write_connector, lambda home, _: _write_plugin(
+        home, "connector", {"plugin_api.py": _LIFESPAN_API}),
+        "dashboard API reloaded, but it runs startup code: restart Hermes to finish"),
+}
+
+
+@pytest.mark.platforms("posix")  # the plugin host is a real child process
+@pytest.mark.parametrize("mode", ["in_process", "host launch", "host secondary"])
+@pytest.mark.parametrize("case", list(_HINTS))
+def test_the_cli_says_what_the_reload_did_to_the_dashboard_api(daemon, monkeypatch, mode, case):
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+    name, before, change, hint = _HINTS[case]
+    monkeypatch.setattr(PluginHost, "asgi_request", _REAL_ASGI_REQUEST)
+    secondary = mode == "host secondary"
+    home = daemon.beta if secondary else daemon.launch
+    if secondary:
+        consent_gate._plugins(daemon.launch)
+    before(home, "v1")
+    consent_gate._plugins(home, enabled=[name], isolation="host" if mode == "host launch" else "in_process")
+    headers = daemon.beta_ticket if secondary else lambda: daemon.owner
+    runner = SimpleNamespace(adapters={}, _served_profile_homes={"beta": daemon.beta}, _primary_profile_name="default")
+    stop = _gateway_verb(monkeypatch, runner)
+    token = set_hermes_home_override(home if secondary else None)
     try:
-        assert daemon.client.get(_VERSION, headers=daemon.owner).status_code == 200
-        _CASES[case][1](daemon.launch, daemon.launch)  # these changes move nothing aside
-        result = plugins_activation.activate_plugin_now("connector", in_process=False)
+        dashboard = "widget" if name == "ccc" else name
+        assert daemon.client.get(f"/api/plugins/{dashboard}/push/version", headers=headers()).status_code == 200
+        change(home, home)  # these changes move nothing aside
+        result = plugins_activation.activate_plugin_now(name, in_process=False)
     finally:
+        reset_hermes_home_override(token)
         stop()
-    assert hint in plugins_activation.activation_hint(result), result
+        _shutdown_hosts()
+    assert re.search(hint, plugins_activation.activation_hint(result)), result
+    assert result["restart_required"] is (case == "update adds a lifespan"), result
 
 
 # --- Every update surface reaches the reload --------------------------------------------------------
@@ -586,6 +664,85 @@ def test_concurrent_loads_share_one_import_per_api_without_delaying_other_apis(t
     finally:
         for name in ("counting", "independent"):
             sys.modules.pop(f"hermes_dashboard_plugin_{name}", None)
+
+
+_VERSION_API = '''
+from fastapi import APIRouter
+
+router = APIRouter()
+
+
+@router.get("/version")
+async def version():
+    return {{"version": "{version}"}}
+'''
+
+
+def test_a_reset_during_a_first_import_forgets_what_that_import_read(tmp_path):
+    """A reload (reset, then load) landing while a first request still imports the old file: the
+    reset waits for that import and forgets it, so the load and the next request serve the new file."""
+    from starlette.testclient import TestClient
+
+    runtime, params = _host_api(tmp_path, "racing")
+    api = Path(params["dashboard_dir"]) / "plugin_api.py"
+    api.write_text(_VERSION_API.format(version="v1"), encoding="utf-8")
+    read, release = threading.Event(), threading.Event()
+    load = runtime._import_asgi_app
+
+    def import_then_wait(request):
+        app = load(request)  # v1 is read and executed
+        if not read.is_set():
+            read.set()
+            assert release.wait(15)
+        return app
+
+    runtime._import_asgi_app = import_then_wait
+    try:
+        first = threading.Thread(target=runtime._asgi_app, args=(params,), daemon=True)
+        first.start()
+        assert read.wait(10)
+        api.write_text(_VERSION_API.format(version="second"), encoding="utf-8")  # another size: no stale bytecode
+        reset = threading.Thread(target=runtime.op_asgi_reset, args=({"plugins": ["racing"]},), daemon=True)
+        reset.start()
+        reset.join(timeout=2)  # it waits for the import (a reset that does not finishes here)
+        release.set()
+        first.join(timeout=10)
+        reset.join(timeout=10)
+        assert not reset.is_alive()
+        runtime.op_asgi_load(params)
+        assert TestClient(runtime._asgi_app(params)).get("/version").json() == {"version": "second"}
+    finally:
+        release.set()
+        sys.modules.pop("hermes_dashboard_plugin_racing", None)
+
+
+def test_a_request_for_another_plugin_finds_its_routes_while_one_reloads(backend):
+    """A request for ``steady`` still matching routes when ``connector`` reloads: it finishes on the
+    route table it started on, so it is answered, never a 404."""
+    client, _home = backend
+    routes = web_server.app.router.routes
+    paused, resume = threading.Event(), threading.Event()
+    route = next(r for r in routes if getattr(r, "path", "").startswith("/api/plugins/connector/"))
+    matches = route.matches
+
+    def pausing_matches(scope):
+        if scope.get("path", "").startswith("/api/plugins/steady/") and not paused.is_set():
+            paused.set()
+            assert resume.wait(15)
+        return matches(scope)
+
+    route.matches = pausing_matches
+    answer: list = []
+    request = threading.Thread(target=lambda: answer.append(client.get("/api/plugins/steady/count")), daemon=True)
+    try:
+        request.start()
+        assert paused.wait(10)
+        outcome = web_server_plugin_remount.reload_plugin_apis(["connector"])
+        assert outcome["connector"]["status"] == "reloaded", outcome
+    finally:
+        resume.set()
+        request.join(timeout=10)
+    assert answer and answer[0].status_code == 200, answer
 
 
 def test_revision_tracks_file_and_directory_links_but_not_their_contents(tmp_path):

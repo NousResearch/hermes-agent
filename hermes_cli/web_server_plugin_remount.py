@@ -11,7 +11,10 @@ every module loaded from their own code, discovery runs again, and the startup s
 (``web_server_dashboard._mount_discovered_plugin_apis``) mounts them through the same trust gates. A
 plugin whose new code does not import then fails as it would at startup (its routes answer 404, or its
 plugin host's error) and the outcome says so. Requests already running finish on the old routes. Every
-other plugin keeps its routes, its modules and their state.
+other plugin keeps its routes, its modules and their state. A plugin is named by its directory (the key
+install, update and enable use), never by a name another plugin declares. A router that runs startup
+code (a FastAPI lifespan, startup handlers) is mounted without running it: only a restart does, and the
+outcome says so (``restart: "startup"``).
 
 ``plugins.isolation: host`` and a secondary profile's plugins run in that profile's plugin host: it is
 told to forget those plugins' APIs (:meth:`hermes_cli.plugin_host.PluginHost.asgi_reset`), so their next
@@ -53,12 +56,16 @@ def plugin_code_modules(names: Iterable[str], plugin_dirs: Iterable[Any]) -> lis
     ``sys.path``, a package-style API's submodules). Installed packages (a ``venv``/``site-packages``
     there) and hidden directories are not plugin code."""
     owns = tuple(f"{_MODULE_PREFIX}{name}" for name in names)
+    dirs = [Path(str(plugin_dir)) for plugin_dir in plugin_dirs]
     bases = []
-    for plugin_dir in plugin_dirs:
+    for plugin_dir in dirs:
         try:
-            bases.append(Path(str(plugin_dir)).resolve())
+            bases.append(plugin_dir.resolve())
         except (OSError, RuntimeError):
             continue
+    # Only a file under one of the directories as given or resolved is resolved: resolving every
+    # module's file costs syscalls per module, on every failed import of a plugin.
+    prefixes = tuple({str(d) for d in (*dirs, *bases)})
     found = []
     for module_name, module in list(sys.modules.items()):  # snapshot: imports run concurrently
         if module_name in owns or module_name.startswith(tuple(own + "." for own in owns)):
@@ -66,7 +73,7 @@ def plugin_code_modules(names: Iterable[str], plugin_dirs: Iterable[Any]) -> lis
             continue
         file = _module_file(module) if bases and not module_name.startswith(_AGENT_LOADED) else None
         try:
-            path = Path(str(file)).resolve() if file else None
+            path = Path(str(file)).resolve() if file and str(file).startswith(prefixes) else None
         except (OSError, RuntimeError):
             path = None
         parts = next((path.relative_to(base).parts for base in bases if path and path.is_relative_to(base)), None)
@@ -89,22 +96,31 @@ def _plugin_route_name(route: Any) -> str:
     return parts[3] if path.startswith("/api/plugins/") and len(parts) > 3 and "{" not in parts[3] else ""
 
 
+def runs_startup_code(router: Any) -> bool:
+    """``router`` declares startup or shutdown code (``APIRouter(lifespan=...)``, ``on_startup`` /
+    ``on_shutdown`` handlers), read as FastAPI's ``include_router`` merges it: only an app that starts
+    afterwards runs it, so a reload mounts the routes without it."""
+    lifespan = getattr(router, "lifespan_context", None)
+    return bool(getattr(router, "on_startup", None) or getattr(router, "on_shutdown", None)
+                or (lifespan is not None and type(lifespan).__name__ != "_DefaultLifespan"))
+
+
 # The plugin host gets this long to import an API before the reload reports it failed.
 _HOSTED_LOAD_TIMEOUT_SECS = 30.0
 
 
-def _host_load(plugin: dict, revision: str = "") -> Optional[str]:
+def _host_load(plugin: dict, revision: str = "") -> tuple[Optional[str], bool]:
     """Have the active profile's plugin host import ``plugin``'s dashboard API now (labelled with the
-    ``revision`` its requests will carry): None when it did, else the error. Call after the trust gates
-    passed: it runs the code."""
+    ``revision`` its requests will carry): ``(None, runs startup code)`` when it did, else ``(error,
+    False)``. Call after the trust gates passed: it runs the code."""
     from hermes_cli.plugin_isolation import requested_plugin_host
     try:
-        requested_plugin_host().asgi_load(plugin["name"], str(plugin["_dir"]), str(plugin["_api_file"]),
-                                          revision=revision, timeout=_HOSTED_LOAD_TIMEOUT_SECS)
+        startup = requested_plugin_host().asgi_load(plugin["name"], str(plugin["_dir"]), str(plugin["_api_file"]),
+                                                    revision=revision, timeout=_HOSTED_LOAD_TIMEOUT_SECS)
     except Exception as exc:  # health: allow BLE001 -- the host runs third-party code; reported, not raised
         _log.warning("Plugin %s: its plugin host could not load the dashboard API", plugin["name"], exc_info=True)
-        return str(exc) or type(exc).__name__
-    return None
+        return str(exc) or type(exc).__name__, False
+    return None, bool(startup)
 
 
 def _reset_host(names: set) -> None:
@@ -115,21 +131,33 @@ def _reset_host(names: set) -> None:
         host.asgi_reset(sorted(names))
 
 
-def _touched(requested: set, *listings: list) -> set:
-    """Dashboard names of the plugins ``requested`` names (any name the plugin loader accepts for one,
-    so its directory, its ``plugin.yaml`` name or its dashboard name), in either listing, plus
-    ``requested`` itself: a plugin whose dashboard name changed has routes under both."""
-    found = set(requested)
+def _plugin_dir_name(dashboard_dir: Any) -> str:
+    """The plugin's directory name (its key: what install, update and enable name it by)."""
+    return Path(str(dashboard_dir)).parent.name
+
+
+def _touched(requested: set, *listings: list) -> dict[str, str]:
+    """``{dashboard name: plugin directory name}`` of the plugins ``requested`` names: those whose
+    directory is a requested key (never another plugin that merely declares that name), in either
+    listing, plus each requested name as a dashboard name (only that plugin may be named so): a
+    plugin whose dashboard name changed has routes under both."""
+    found = {name: name for name in requested}
     for plugin in (p for listing in listings for p in listing):
-        if requested & {plugin.get("name", ""), *(plugin.get("_spellings") or ())}:
-            found.add(plugin.get("name", ""))
-    return found - {""}
+        if plugin.get("name") and (directory := _plugin_dir_name(plugin.get("_dir", ""))) in requested:
+            found[plugin["name"]] = directory
+    return found
 
 
-def _outcomes(before: set, served: set, errors: dict) -> dict[str, dict[str, str]]:
+def _outcomes(names: dict, before: set, served: set, errors: dict, startup: set) -> dict[str, dict[str, str]]:
+    """Each touched plugin's outcome, keyed by dashboard name; ``plugin`` is its directory name, the
+    one the caller asked for. ``restart: "startup"``: reloaded, but its router runs startup code."""
     out: dict[str, dict[str, str]] = {name: {"status": "reloaded"} for name in served - set(errors)}
     out.update({name: {"status": "failed", "error": error} for name, error in errors.items()})
     out.update({name: {"status": "removed"} for name in before - served - set(errors)})
+    for name, outcome in out.items():
+        outcome["plugin"] = names.get(name, name)
+        if name in startup and outcome["status"] == "reloaded":
+            outcome["restart"] = "startup"
     return out
 
 
@@ -141,37 +169,47 @@ def _reload_launch_profile(requested: set) -> dict[str, dict[str, str]]:
     with dashboard._launch_profile_scope():
         old = _get_dashboard_plugins()
         new = _get_dashboard_plugins(force_rescan=True)
+        # What is mounted now, even from a directory the listings no longer have (renamed, removed).
+        mounted = dict(dashboard._plugin_api_sources)
         names = _touched(requested, old, new)
+        names.update({n: _plugin_dir_name(d) for n, d in mounted.items() if _plugin_dir_name(d) in requested})
         discovered = {p.get("name", ""): p for p in new if p.get("name") in names}
         hosted = isolation_mode() == ISOLATION_HOST
         if hosted:
-            _reset_host(names)
+            _reset_host(set(names))
         with dashboard._plugin_api_mount_lock:
             before = {n for n in map(_plugin_route_name, app.router.routes) if n in names}
             # Mounted or not: a failed import leaves the siblings it loaded behind. The live routes
             # keep the modules they were built from until they are swapped out below.
-            forget_plugin_code(names, {Path(p["_dir"]).parent for p in (*old, *new) if p.get("name") in names})
+            sources = {Path(p["_dir"]).parent for p in (*old, *new) if p.get("name") in names}
+            forget_plugin_code(names, sources | {Path(d).parent for n, d in mounted.items() if n in names})
             for name in names:
                 dashboard._plugin_api_load_errors.pop(name, None)
+                dashboard._plugin_api_sources.pop(name, None)
+                dashboard._plugin_api_startup.discard(name)
             # Built on a scratch app, so the old routes keep serving while the new code imports.
             scratch = FastAPI()
-            dashboard._mount_discovered_plugin_apis(scratch, only=names)
+            dashboard._mount_discovered_plugin_apis(scratch, only=set(names))
             fresh = [r for r in scratch.router.routes if _plugin_route_name(r) in names]
-            routes = app.router.routes
-            kept = [r for r in routes if _plugin_route_name(r) not in names]
+            kept = [r for r in app.router.routes if _plugin_route_name(r) not in names]
             at = next((i for i, r in enumerate(kept)
                        if getattr(r, "endpoint", None) is dashboard._plugin_api_hot_mount), len(kept))
-            # One slice assignment: a request iterating the list on the loop thread sees the old
-            # generation of these routes or the new one, never neither.
-            routes[:] = kept[:at] + fresh + kept[at:]
+            # A new list, published at once: a request iterating the old one finishes on it, so it
+            # sees the old generation of these routes or the new one, never neither.
+            app.router.routes = kept[:at] + fresh + kept[at:]
             app.openapi_schema = None
             served = {n for n in map(_plugin_route_name, fresh) if n}
             errors = {n: e for n, e in dashboard._plugin_api_load_errors.items() if n in names}
+            startup = dashboard._plugin_api_startup & served
         for name in served if hosted else ():
             plugin = discovered.get(name)
-            if plugin is not None and plugin.get("source") == "user" and (error := _host_load(plugin)):
-                errors[name] = error
-    return _outcomes(before, served, errors)
+            if plugin is not None and plugin.get("source") == "user":
+                error, runs_startup = _host_load(plugin)
+                if error:
+                    errors[name] = error
+                elif runs_startup:
+                    startup.add(name)
+    return _outcomes(names, before, served, errors, startup)
 
 
 def _reload_profile(home: Path, requested: set) -> dict[str, dict[str, str]]:
@@ -190,13 +228,19 @@ def _reload_profile(home: Path, requested: set) -> dict[str, dict[str, str]]:
     new = profile_dashboard_plugins(home, force_rescan=True)
     names = _touched(requested, old, new)
     before = set(hosted(old))
-    _reset_host(names)
+    _reset_host(set(names))
     served = hosted(new)
-    # Labelled with the revision its forwarder sends (``forward_secondary_plugin_request``): the first
-    # request then uses this import instead of importing the same code again.
-    errors = {name: error for name, plugin in served.items()
-              if (error := _host_load(plugin, source_digest(plugin["_dir"])))}
-    return _outcomes(before, set(served), errors)
+    errors: dict[str, str] = {}
+    startup: set = set()
+    for name, plugin in served.items():
+        # Labelled with the revision its forwarder sends (``forward_secondary_plugin_request``): the first
+        # request then uses this import instead of importing the same code again.
+        error, runs_startup = _host_load(plugin, source_digest(plugin["_dir"]))
+        if error:
+            errors[name] = error
+        elif runs_startup:
+            startup.add(name)
+    return _outcomes(names, before, set(served), errors, startup)
 
 
 def reload_plugin_apis(names: Iterable[str]) -> dict[str, dict[str, str]]:

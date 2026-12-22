@@ -190,6 +190,8 @@ def activate_plugin_now(name: str, *, in_process: bool = True) -> dict[str, Any]
     if reloaded and "dashboard_apis" in (answer or {}):
         result["activation"] = _with_dashboard_api(activation, name, (answer or {})["dashboard_apis"],
                                                    pending=bool((answer or {}).get("dashboard_apis_pending")))
+    if (result["activation"] or {}).get("dashboard_api_restart"):
+        result["restart_required"] = True
     if backend and backend.get("error"):
         result["backend_error"] = backend["error"]
     return result
@@ -307,18 +309,23 @@ def reload_dashboard_apis(names: list[str]) -> dict[str, dict[str, str]]:
 def _with_dashboard_api(activation: Optional[dict[str, Any]], name: str, outcomes: Optional[dict[str, Any]], *,
                         pending: bool = False) -> Optional[dict[str, Any]]:
     """``activation`` plus what a :func:`reload_dashboard_apis` (``outcomes``) did to plugin ``name``'s
-    own dashboard API; other plugins' outcomes are not this activation's."""
+    own dashboard API, found by the plugin an outcome names (``plugin``: its directory, whatever its
+    dashboard is called); other plugins' outcomes are not this activation's."""
     keys = {name, *(str((activation or {}).get(k) or "") for k in ("key", "name"))} - {""}
-    outcome: dict[str, Any] = next((o for k, o in (outcomes or {}).items() if k in keys and isinstance(o, dict)), {})
+    outcome: dict[str, Any] = next((o for k, o in (outcomes or {}).items() if isinstance(o, dict)
+                                    and (o.get("plugin") or k) in keys), {})
     if not outcome and not pending:
         return activation
     merged = {**(activation or {"name": name, "key": name})}
     live = {k: v for k, v in (merged.get("live_now") or {}).items() if k != "dashboard_apis"}
-    for key in ("dashboard_api_failed", "dashboard_api_error", "dashboard_api_removed", "dashboard_api_pending"):
+    for key in ("dashboard_api_failed", "dashboard_api_error", "dashboard_api_removed", "dashboard_api_pending",
+                "dashboard_api_restart"):
         merged.pop(key, None)
     status = outcome.get("status")
     if status == "reloaded":
         live["dashboard_apis"] = [name]
+        if outcome.get("restart") == "startup":  # its routes serve; its startup code waits for a restart
+            merged["dashboard_api_restart"] = [name]
     elif status == "failed":
         merged.update(dashboard_api_failed=[name], dashboard_api_error=str(outcome.get("error") or "unknown error"))
     elif status == "removed":
@@ -407,6 +414,11 @@ def report_activation(console, name: str) -> None:
         console.print(f"[dim]{hint}[/dim]")
 
 
+# A reloaded dashboard API whose router declares startup code (FastAPI lifespan / on_startup): the
+# routes serve, but only a starting app runs that code.
+_STARTUP_SENTENCE = "dashboard API reloaded, but it runs startup code: restart Hermes to finish"
+
+
 def activation_hint(result: dict[str, Any]) -> str:
     """One honest sentence for CLI surfaces from an :func:`activate_plugin_now` result; empty when
     there is nothing to say."""
@@ -435,6 +447,8 @@ def activation_hint(result: dict[str, Any]) -> str:
         return "\n".join([*lines, f"The updated provider plugin failed to load ({error}); "
                                   "the previous version keeps serving."])
     if not result.get("gateway_reloaded"):
+        if act.get("dashboard_api_restart"):
+            lines.append(_STARTUP_SENTENCE[0].upper() + _STARTUP_SENTENCE[1:] + ".")
         # Live in open chats, or no gateway runs or is installed for this profile (first-time setup):
         # a messaging gateway that starts later loads it at boot, so a restart applies to nothing.
         if has_activation_details or not _gateway_present():
@@ -451,7 +465,9 @@ def activation_hint(result: dict[str, Any]) -> str:
         parts.append("deferred: " + ", ".join(labels.get(k, k) for k in sorted(deferred)))
     if restarted := result.get("platforms_restarted"):
         parts.append("platform adapters restarted on the new version: " + ", ".join(restarted))
-    if apis := live.get("dashboard_apis"):
+    if act.get("dashboard_api_restart"):
+        parts.append(_STARTUP_SENTENCE)
+    elif apis := live.get("dashboard_apis"):
         parts.append("dashboard API reloaded: " + ", ".join(apis))
     if removed := act.get("dashboard_api_removed"):
         parts.append("dashboard API no longer served: " + ", ".join(removed))

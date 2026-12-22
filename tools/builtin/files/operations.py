@@ -1191,6 +1191,15 @@ class ShellFileOperations(FileOperations):
                     digest.update(chunk)
                     last_byte = chunk[-1:]
                     pos, n = 0, len(chunk)
+                    if lineno < offset:
+                        # A chunk ending before the page is only counted: no line in
+                        # it is printed, so walking it line by line is wasted work.
+                        cnt = chunk.count(b"\n")
+                        if lineno + cnt < offset:
+                            total_lines += cnt
+                            lineno += cnt
+                            have_partial = not chunk.endswith(b"\n")
+                            continue
                     while pos < n:
                         if lineno > end_line:
                             # Count the unread suffix in bulk, including the chunk

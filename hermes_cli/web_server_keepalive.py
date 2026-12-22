@@ -39,6 +39,7 @@ import logging
 import os
 import socket
 import struct
+import sys
 from typing import Any, Mapping, Optional
 
 _log = logging.getLogger(__name__)
@@ -233,6 +234,27 @@ _WRITE_STALL_RECHECK_S = 1.0
 
 _DRAIN_GUARDED: dict[Any, type[Any]] = {}
 
+#: ``SO_NWRITE`` (macOS): bytes still in a socket's send buffer. Not exported by ``socket``.
+_SO_NWRITE = 0x1024
+
+
+def _queued_bytes(transport: Any) -> int:
+    """Bytes sent to the peer and not yet taken by it: the transport's buffer plus the kernel send
+    queue. The kernel half matters for a slow reader: the transport only hands the kernel more once
+    its queue drops under the writable threshold, so a peer reading a few KB/s drains the kernel
+    queue for minutes while the transport's buffer never moves. Kernel half is 0 where unreadable
+    (Windows), which leaves the transport's buffer as the only measure."""
+    queued = transport.get_write_buffer_size()
+    with contextlib.suppress(OSError, AttributeError, TypeError, ValueError, ImportError):
+        sock = transport.get_extra_info("socket")
+        if sys.platform == "linux":
+            import fcntl
+            import termios
+            queued += struct.unpack("i", fcntl.ioctl(sock.fileno(), termios.TIOCOUTQ, b"\0" * 4))[0]
+        elif sys.platform == "darwin":
+            queued += sock.getsockopt(socket.SOL_SOCKET, _SO_NWRITE)
+    return queued
+
 
 def _make_drain_guard_protocol(base: type) -> type:
     class DrainGuardProtocol(base):  # type: ignore[valid-type]
@@ -252,7 +274,7 @@ def _make_drain_guard_protocol(base: type) -> type:
         def pause_writing(self) -> None:
             super().pause_writing()
             if self._write_stall_timer is None:
-                self._arm_write_stall(WS_WRITE_STALL_ABORT_S, self.transport.get_write_buffer_size())
+                self._arm_write_stall(WS_WRITE_STALL_ABORT_S, _queued_bytes(self.transport))
 
         def resume_writing(self) -> None:
             self._disarm_write_stall()
@@ -276,7 +298,7 @@ def _make_drain_guard_protocol(base: type) -> type:
         def _write_stall_expired(self, due: float) -> None:
             self._write_stall_timer = None
             transport = self.transport
-            queued = transport.get_write_buffer_size()
+            queued = _queued_bytes(transport)
             if queued < self._write_stall_mark:  # the peer is reading, slowly: a new window
                 self._arm_write_stall(WS_WRITE_STALL_ABORT_S, queued)
                 return

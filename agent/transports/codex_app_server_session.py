@@ -343,9 +343,18 @@ class CodexAppServerSession:
                 "turn/steer",
                 {"threadId": thread_id, "input": [{"type": "text", "text": cleaned}], "expectedTurnId": turn_id}, timeout=10,
             )
-        except (CodexAppServerError, TimeoutError):
+        except CodexAppServerTransportError as exc:
+            if exc.post_dispatch:
+                logger.debug("turn/steer transport lost after dispatch for active Codex turn", exc_info=True)
+                raise
+            logger.debug("turn/steer transport unavailable for active Codex turn", exc_info=True)
+            return False
+        except CodexAppServerError:
             logger.debug("turn/steer rejected for active Codex turn", exc_info=True)
             return False
+        except TimeoutError:
+            logger.debug("turn/steer acknowledgement timed out for active Codex turn", exc_info=True)
+            raise
         accepted_turn_id = response.get("turnId") if isinstance(response, dict) else None
         return accepted_turn_id in {None, turn_id}
 

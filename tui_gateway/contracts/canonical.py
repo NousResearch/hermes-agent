@@ -53,10 +53,14 @@ class PromptReceiptParams(Params):
 
 class PromptReceiptResult(AdmissionStatus):
     """``result`` / ``usage``: the structured turn result committed at settlement, only with
-    ``include_result`` on a terminal admission that saved one."""
+    ``include_result`` on a terminal admission that saved one. ``steer_evidence``: on an
+    ``interrupted`` queued correction steered into a turn that then ended, what its delivery reached
+    (``consumed``: a model response came back after it was sent; ``needs_confirmation``: sent, none
+    came back; ``unknown``: no evidence). It never re-runs; absent on every other admission."""
 
     result: JsonValue | None = None
     usage: dict[str, JsonValue] | None = None
+    steer_evidence: Literal["consumed", "needs_confirmation", "unknown"] | None = None
 
 
 canonical_method("prompt.receipt", params=PromptReceiptParams, result=PromptReceiptResult,

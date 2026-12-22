@@ -22,7 +22,7 @@ import { $desktopBoot, type DesktopBootState, triggerInPlaceBootRetry } from '@/
 import { $gatewaySwitching } from '@/store/gateway-switch'
 import { $notifications } from '@/store/notifications'
 import { $decideExit, $introStartExit, $introView } from '@/store/onboarding-intro'
-import { $onboardingDecided } from '@/store/onboarding-presence'
+import { $onboardingDecided, onboardingWasNotDue } from '@/store/onboarding-presence'
 import { $gatewayState } from '@/store/session'
 import { $decideExit as $guideDecideExit } from '@/store/setup-guide'
 import { $setupGuideOnboarding } from '@/store/shell-policy'
@@ -210,9 +210,10 @@ function ConnectingOverlayView({ headline, onExit, onWingReady, phase, subtitle,
  * has no deadline: past its budget (`decideOnboarding`) this overlay offers Continue, which releases the
  * app for this launch. Once onboarding runs, the first-run intro's `starting` screen is this overlay and
  * stays up until its chat is open, offering a way out when the start is slow. A rerun from Settings
- * brings that screen back after boot.
+ * brings that screen back after boot. A `returning` client, last told that onboarding is not due, holds
+ * nothing.
  */
-function useOnboardingHold(preview: Preview | null) {
+function useOnboardingHold(preview: Preview | null, returning: boolean) {
   const setupGuide = useStore($setupGuideOnboarding)
   const onboardingDecided = useStore($onboardingDecided)
   const introView = useStore($introView)
@@ -222,7 +223,7 @@ function useOnboardingHold(preview: Preview | null) {
 
   const watching = !preview && isMainWindow()
   const introStarting = watching && !setupGuide && introView === 'starting'
-  const deciding = watching && !onboardingDecided
+  const deciding = watching && !onboardingDecided && !returning
 
   return {
     holds: introStarting || deciding,
@@ -231,12 +232,29 @@ function useOnboardingHold(preview: Preview | null) {
   }
 }
 
+/**
+ * A returning user's launch opens the app itself, gateway up or still starting, as a Cloud primary's does:
+ * the last sidebar page is there and the composer takes a draft (#114122) while its placeholder says
+ * Hermes is starting. A start that failed once goes on behind the loading screen.
+ */
+function useShellFirst(returning: boolean, boot: DesktopBootState): boolean {
+  const failedRef = useRef(false)
+
+  if (boot.error) {
+    failedRef.current = true
+  }
+
+  return returning && !failedRef.current
+}
+
 export function GatewayConnectingOverlay() {
   const gatewayState = useStore($gatewayState)
   const boot = useStore($desktopBoot)
   const gatewaySwitching = useStore($gatewaySwitching)
   const [preview] = useState(forcedPreview)
-  const { holds: onboardingHolds, introStarting, onExit } = useOnboardingHold(preview)
+  // Read once: this launch's own answer is for the next one.
+  const [returning] = useState(onboardingWasNotDue)
+  const { holds: onboardingHolds, introStarting, onExit } = useOnboardingHold(preview, returning)
   const reduce = prefersReducedMotion()
   const { t } = useI18n()
   const wingApi = useRef<MountedWingBreeze | null>(null)
@@ -255,12 +273,16 @@ export function GatewayConnectingOverlay() {
 
   // A Cloud primary is available asleep or waking: the app start renders the shell at once.
   const cloudPrimary = useIsCloudPrimary()
-  const connecting = !cloudPrimary && isInitialConnect(boot, gatewaySwitching, gatewayState, coldBootDoneRef.current)
+  const initialConnect =
+    !cloudPrimary && isInitialConnect(boot, gatewaySwitching, gatewayState, coldBootDoneRef.current)
 
   // Latches once we've actually shown the overlay, so the brief frame where
   // gatewayState flips to "open" (connecting -> false) before the exit phase
   // kicks in doesn't unmount us and cause a flash.
   const shownRef = useRef(false)
+
+  const shellFirst = useShellFirst(returning, boot)
+  const connecting = initialConnect && !shellFirst
 
   // Run onboarding again (Settings) brings the starting screen back over an app that already booted.
   if (preview || connecting || introStarting) {

@@ -1,5 +1,6 @@
 import { atom, computed } from 'nanostores'
 
+import { readKey, writeKey } from '@/lib/storage'
 import { setModeContext } from '@/store/interface-mode'
 
 type OnboardingSurface = 'intro' | 'onboarding' | 'setup-guide'
@@ -24,6 +25,21 @@ export function markOnboardingDecided(): void {
 
 export function resetOnboardingDecided(): void {
   $onboardingDecided.set(false)
+}
+
+const NOT_DUE_KEY = 'hermes-desktop-onboarding-not-due-v1'
+
+/** Keep the backend's answer for the next launch (`onboardingWasNotDue`). */
+export function rememberOnboardingDue(due: boolean): void {
+  writeKey(NOT_DUE_KEY, due ? null : '1')
+}
+
+/**
+ * The last answer this client got was that onboarding is not due, so a launch opens the app without
+ * waiting for the next one. The check still runs, and opens onboarding if the answer has changed.
+ */
+export function onboardingWasNotDue(): boolean {
+  return readKey(NOT_DUE_KEY) === '1' && !window.hermesDesktop?.assumeFreshInstall
 }
 
 export function setOnboardingSurfaceActive(surface: OnboardingSurface, active: boolean): void {

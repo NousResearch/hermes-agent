@@ -33,7 +33,6 @@ import {
   $connection,
   $contextSuggestions,
   $freshDraftKey,
-  $freshDraftReady,
   $gatewayState,
   $introPersonality,
   $introSeed,
@@ -79,7 +78,7 @@ import { type DroppedFile } from './hooks/use-composer-actions'
 import { useComposerScopeMigration } from './hooks/use-composer-scope-migration'
 import { useConversationFileDrop } from './hooks/use-conversation-file-drop'
 import { shouldShowIntro } from './intro-visibility'
-import { useChatLanding, useClassicIntro, useComposerLanding } from './landing'
+import { useChatLanding, useClassicIntro, useComposerLanding, useDraftReady } from './landing'
 import { ResumeExhaustedOverlay } from './resume-exhausted-overlay'
 import { isRouteSessionMismatch } from './route-session-state'
 import { useRuntimeMessageRepository } from './runtime-repository'
@@ -597,7 +596,6 @@ const ChatViewContent = memo(function ChatViewContent({
   const currentCwd = useStore(view.$cwd)
   const currentModel = useStore(view.$model)
   const currentProvider = useStore(view.$provider)
-  const freshDraftReady = useStore($freshDraftReady)
   const freshDraftKey = useStore($freshDraftKey)
   const gatewayState = useStore($gatewayState)
   const gatewaySwapTarget = useStore($gatewaySwapTarget)
@@ -616,6 +614,7 @@ const ChatViewContent = memo(function ChatViewContent({
   // derivations.
   const messagesEmpty = useStore(view.$messagesEmpty)
   const lastVisibleIsUser = useStore(view.$lastVisibleIsUser)
+  const freshDraftReady = useDraftReady(Boolean(activeSessionId || selectedSessionId) || !messagesEmpty)
   const sessions = useStore($sessions)
 
   // Durable composer/queue scope (lineage root) so auto-compression tip rotation

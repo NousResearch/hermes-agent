@@ -9,6 +9,7 @@ import { LayoutTreeRoot } from '@/components/pane-shell/tree/renderer'
 import { $layoutTree, $narrowViewport } from '@/components/pane-shell/tree/store'
 import { registry } from '@/contrib/registry'
 import { agentSidebarKey } from '@/store/agent-sidebar-preferences'
+import { $desktopBoot, completeDesktopBoot } from '@/store/boot'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $defaultProfileRoute } from '@/store/default-profile'
 import { $fleetRoster } from '@/store/fleet-roster'
@@ -33,6 +34,7 @@ import { rankNewSessionAgents } from './simplified-new-session-model'
 vi.mock('../new-session-drag', () => ({ startNewSessionDrag: vi.fn() }))
 
 beforeEach(() => {
+  completeDesktopBoot()
   $selectedStoredSessionId.set(null)
   $sessionTiles.set([])
   $shellChoice.set(true)
@@ -455,6 +457,16 @@ describe('New chat while main holds a chat (#166424)', () => {
   })
 
   it('takes the main chat when main is empty', () => {
+    const onSplit = vi.fn()
+    render(<SimplifiedNewSession onFallback={vi.fn()} onSplit={onSplit} sessions={[]} />)
+    fireEvent.click(screen.getByRole('button', { name: 'New session' }))
+    expect(onSplit).not.toHaveBeenCalled()
+    expect(profile.newSessionInAgent).toHaveBeenCalledWith({ connectionId: 'alpha', profile: 'research' })
+  })
+
+  it('takes main while Hermes is still starting: nothing can create a tab yet', () => {
+    $desktopBoot.set({ ...$desktopBoot.get(), running: true })
+    $selectedStoredSessionId.set('open-chat')
     const onSplit = vi.fn()
     render(<SimplifiedNewSession onFallback={vi.fn()} onSplit={onSplit} sessions={[]} />)
     fireEvent.click(screen.getByRole('button', { name: 'New session' }))

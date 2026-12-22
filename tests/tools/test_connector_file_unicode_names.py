@@ -22,6 +22,7 @@ ACCENT = "r\u00e9sum\u00e9.pdf"            # résumé.pdf, already NFC
 DIRECTORY = "\ub9ac\ud3ec\ud2b8"             # 리포트
 CAFE = "caf\u00e9.pdf"                     # café.pdf, already NFC
 RESUME = "r\u00e9sum\u00e9"                 # résumé, already NFC
+FINNISH = "P\u00e4\u00e4t\u00f6s 22.12.2026.pdf"   # Päätös 22.12.2026.pdf, already NFC
 
 
 def _nfd(text: str) -> str:
@@ -45,6 +46,14 @@ class TestDownloadedNames:
         item = _delivered(unicodedata.normalize(form, KOREAN))
 
         assert downloads._names([item], False, False) == [KOREAN]
+
+    def test_finnish_name_from_an_apple_device_is_saved_as_nfc(self):
+        item = _delivered(_nfd(FINNISH))
+
+        names = downloads._names([item], False, False)
+
+        assert names == [FINNISH]
+        assert unicodedata.is_normalized("NFC", names[0])
 
     def test_an_automatic_name_keeps_its_stamp_and_ends_nfc(self):
         names = downloads._names([_delivered(_nfd(ACCENT))], False, True)

@@ -18,8 +18,8 @@ def schedule_reaction_redaction(adapter: Any, room_id: str, reaction_event_id: s
                 logger.debug("Matrix: failed to redact reaction %s", reaction_event_id)
         except asyncio.CancelledError:
             raise
-        except Exception as exc:
-            logger.debug("Matrix: delayed reaction redaction failed for %s: %s", reaction_event_id, exc)
+        except Exception:
+            logger.debug("Matrix: delayed reaction redaction failed for %s", reaction_event_id, exc_info=True)
     task = asyncio.create_task(_redact_later())
     adapter._reaction_redaction_tasks.add(task)
     task.add_done_callback(adapter._reaction_redaction_tasks.discard)

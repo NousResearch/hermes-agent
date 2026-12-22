@@ -254,6 +254,7 @@ export class LightTools {
 
   private async install(names: LightToolName[], signal: AbortSignal) {
     const stage = path.join(this.host.root, '.partial')
+    let ended: LightToolsState['status'] | null
     this.status = 'installing'
     this.active = names
     try {
@@ -261,16 +262,17 @@ export class LightTools {
         await removeTree(stage)
         await this.installOne(name, this.host.pins[name]!, stage, signal)
       }
-      this.status = null
+      ended = null
     } catch (error) {
-      this.status = signal.aborted ? 'cancelled' : 'failed'
-      this.host.log(`[light-tools] install ${this.status}: ${error instanceof Error ? error.message : String(error)}`)
-    } finally {
-      this.percent = undefined
-      this.active = undefined
-      await removeTree(stage).catch(() => undefined)
-      this.host.changed()
+      ended = signal.aborted ? 'cancelled' : 'failed'
+      this.host.log(`[light-tools] install ${ended}: ${error instanceof Error ? error.message : String(error)}`)
     }
+    this.percent = undefined
+    // Another action does nothing until this job is over, so say so only then.
+    await removeTree(stage).catch(() => undefined)
+    this.status = ended
+    this.active = undefined
+    this.host.changed()
   }
 
   private async remove() {

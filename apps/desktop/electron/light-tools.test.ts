@@ -21,6 +21,7 @@ vi.mock('electron', () => ({ app: { getName: () => 'Hermes Light', getPath: () =
 vi.mock('./install-stamp', async importOriginal => ({ ...(await importOriginal<object>()), isLightVariant: () => true }))
 const disk = vi.hoisted(() => ({
   rename: null as (() => Promise<void>) | null,
+  hold: null as ((dir: string) => Promise<void> | undefined) | null,
   stuck: (_dir: string): boolean => false
 }))
 vi.mock('node:fs/promises', async importOriginal => {
@@ -35,6 +36,7 @@ vi.mock('node:fs/promises', async importOriginal => {
       if (disk.stuck(dir)) {
         throw new Error('EBUSY: a file is open')
       }
+      await disk.hold?.(dir)
       return real.rm(dir, options)
     }
   }
@@ -88,6 +90,7 @@ afterEach(() => {
   request.mockReset()
   changed.mockReset()
   disk.rename = null
+  disk.hold = null
   disk.stuck = () => false
   rmSync(path.dirname(root), { force: true, recursive: true })
 })
@@ -270,6 +273,26 @@ it('cancels a download in flight without leaving files, and can try again', asyn
   request.mockResolvedValueOnce(new Response(driver))
   expect((await light.act('install')).status).toBe('installed')
   expect(request).toHaveBeenCalledTimes(2)
+})
+
+it('offers another try only once the last one has cleaned up, so the click counts', async () => {
+  const light = tools()
+  const cleaning = Promise.withResolvers<void>()
+  const cleaned = Promise.withResolvers<void>()
+  request.mockImplementationOnce(async () => {
+    disk.hold = () => (cleaning.resolve(), cleaned.promise)
+    return new Response('gone', { status: 404 })
+  })
+  const failing = light.act('install')
+  await cleaning.promise
+  expect((await light.act('state')).status).toBe('installing')
+  cleaned.resolve()
+  expect((await failing).status).toBe('failed')
+  expect((await light.act('state')).status).toBe('failed')
+
+  disk.hold = null
+  request.mockResolvedValueOnce(new Response(driver))
+  expect((await light.act('install')).status).toBe('installed')
 })
 
 it.runIf(process.platform === 'win32')('keeps the tools of an isolated run apart from the installed app', () => {

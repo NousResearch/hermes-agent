@@ -1855,12 +1855,10 @@ def run_conversation(
     agent._voice_review_reasoning = None
     # Images attached natively to this user turn stay visible to vision_analyze for the turn, so
     # it does not embed the same pixels a second time into the same request (#76411).
-    with native_turn_images(user_message), observe_turn_completion(agent) as observation, turn_token_scope(), \
-            turn_job_proposals(agent) as job_turn:  # one card for its proposed jobs
+    with native_turn_images(user_message), observe_turn_completion(agent) as observation, turn_token_scope(), turn_job_proposals(agent) as job_turn:
         try:
             result = job_turn.result = _run_conversation_turn(
-                agent,
-                user_message,
+                agent, user_message,
                 system_message=system_message,
                 conversation_history=conversation_history,
                 task_id=task_id,

@@ -59,6 +59,9 @@ export function approvalRows(req: ApprovalReq): readonly ApprovalChoice[] {
   return opts.includes('deny') ? [...opts, 'tell'] : opts
 }
 
+/** The row the prompt opens on: Deny, so a bare Enter (or typed "no" + Enter) never approves (#164738). */
+export const approvalDefaultSel = (rows: readonly ApprovalChoice[]) => Math.max(0, rows.indexOf('deny'))
+
 type ApprovalKey = {
   downArrow?: boolean
   escape?: boolean
@@ -118,11 +121,11 @@ export function approvalAction(
 
 export function ApprovalPrompt({ cols = 80, onChoice, onTell, req, t }: ApprovalPromptProps) {
   const T = useT()
-  const [sel, setSel] = useState(0)
+  const opts = approvalRows(req)
+  const [sel, setSel] = useState(() => approvalDefaultSel(opts))
   const [page, setPage] = useState(0)
   const [telling, setTelling] = useState(false)
   const [instruction, setInstruction] = useState('')
-  const opts = approvalRows(req)
 
   useEffect(() => setPage(0), [req])
 

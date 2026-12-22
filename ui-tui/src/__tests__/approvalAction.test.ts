@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { approvalAction, approvalOptions } from '../components/prompts.js'
+import { approvalAction, approvalDefaultSel, approvalOptions, approvalRows } from '../components/prompts.js'
 
 describe('approvalAction — pure key dispatch for ApprovalPrompt', () => {
   it('maps Esc to deny — parity with global Ctrl+C cancellation', () => {
@@ -91,5 +91,25 @@ describe('approvalAction — pure key dispatch for ApprovalPrompt', () => {
         requestId: 'req-3'
       })
     ).toEqual(['once', 'session', 'always', 'deny'])
+  })
+})
+
+describe('approvalDefaultSel: a bare Enter must never approve (#164738)', () => {
+  const reqs = [
+    { command: 'rm -rf build', description: 'recursive delete', requestId: 'r1' },
+    { allowPermanent: false, command: 'rm -rf build', description: 'recursive delete', requestId: 'r1' },
+    { command: 'rm -rf build', description: 'recursive delete', requestId: 'r1', smartDenied: true }
+  ]
+
+  it.each(reqs)('opens on Deny so typed "no" + Enter denies', req => {
+    const rows = approvalRows(req)
+    const sel = approvalDefaultSel(rows)
+
+    expect(rows[sel]).toBe('deny')
+    expect(approvalAction('', { return: true }, sel, rows)).toEqual({ kind: 'choose', choice: 'deny' })
+  })
+
+  it('falls back to the first row when the gateway offers no deny', () => {
+    expect(approvalDefaultSel(['once', 'session'])).toBe(0)
   })
 })

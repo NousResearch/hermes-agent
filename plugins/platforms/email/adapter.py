@@ -33,7 +33,7 @@ from gateway.platforms.helpers import cancel_task, hash_for_log
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.config import Platform, PlatformConfig
 from utils import is_truthy_value
-from gateway.platforms._shared import get_scoped_secret as _get_secret, coerce_port, decode_json_list_literal, send_error
+from gateway.platforms._shared import get_scoped_secret as _get_secret, coerce_port, decode_json_list_literal, send_error, NONE as _SENT_NONE
 from gateway.platforms.send_targets import StandaloneSendPolicy, regex_stripped_parser
 
 logger = logging.getLogger(__name__)
@@ -167,6 +167,17 @@ class _IPv4SMTP(smtplib.SMTP):
 class _IPv4SMTP_SSL(smtplib.SMTP_SSL):
     def _get_socket(self, host, port, timeout):  # type: ignore[override]
         return self.context.wrap_socket(_create_ipv4_connection(host, port, timeout, source_address=self.source_address), server_hostname=getattr(self, "_host", host))
+
+
+_UNSENT_ATTR = "_hermes_email_unsent"
+
+
+def _mark_unsent(exc: BaseException) -> BaseException:
+    """Tag ``exc`` as raised before the message was handed to the SMTP server (connect, TLS, login,
+    building the message): the recipient provably got nothing. Returns ``exc``."""
+    if hasattr(exc, "__dict__"):  # an exception type without one just stays possibly delivered
+        setattr(exc, _UNSENT_ATTR, True)
+    return exc
 
 
 def _open_smtp(host: str, port: int, security: str, ctx: ssl.SSLContext, smtp_cls: type, smtp_ssl_cls: type, **kwargs: Any) -> smtplib.SMTP:
@@ -885,12 +896,15 @@ class EmailAdapter(BasePlatformAdapter):
         await self.handle_message(event)
 
     async def _run_send(self, fn, args: tuple, log_fmt: str, *log_args) -> SendResult:
-        """Run a blocking SMTP sender in the executor; wrap its Message-ID in a SendResult."""
+        """Run a blocking SMTP sender in the executor; wrap its Message-ID in a SendResult. A failure
+        before the message was handed to the server (``_mark_unsent``) carries the ``delivery: none``
+        receipt, so cron may hand it over again; any later failure stays possibly delivered."""
         try:
             return SendResult(success=True, message_id=await asyncio.get_running_loop().run_in_executor(None, fn, *args))
         except Exception as e:
             logger.error(log_fmt, *log_args, e)
-            return SendResult(success=False, error=str(e))
+            return SendResult(success=False, error=str(e),
+                              raw_response={"delivery": _SENT_NONE} if getattr(e, _UNSENT_ATTR, False) else None)
 
     async def send(self, chat_id: str, content: str, reply_to: Optional[str] = None, metadata: Optional[dict[str, Any]] = None) -> SendResult:
         """Send an email reply to the given address."""
@@ -918,10 +932,19 @@ class EmailAdapter(BasePlatformAdapter):
         return msg, msg_id, subject
 
     def _smtp_send(self, msg: MIMEMultipart) -> None:
-        """Login, send, and always release the SMTP connection (quit, else close)."""
-        smtp = self._connect_smtp()
+        """Login, send, and always release the SMTP connection (quit, else close). A connect or login
+        failure is marked unsent: nothing was handed to the server yet."""
         try:
-            smtp.login(self._address, self._password)
+            smtp = self._connect_smtp()
+        except Exception as e:
+            _mark_unsent(e)
+            raise
+        try:
+            try:
+                smtp.login(self._address, self._password)
+            except Exception as e:
+                _mark_unsent(e)
+                raise
             smtp.send_message(msg)
         finally:
             try:
@@ -947,6 +970,7 @@ class EmailAdapter(BasePlatformAdapter):
                 _attach_file(msg, path, name)
             except Exception as e:
                 if not lenient:
+                    _mark_unsent(e)
                     raise
                 logger.warning("[Email] Failed to attach %s: %s", path, e)
         self._smtp_send(msg)
@@ -1014,22 +1038,25 @@ async def _standalone_send(pconfig, chat_id, message, *, thread_id=None, media_f
     smtp_security = _normalize_security(_get_secret("EMAIL_SMTP_SECURITY", "") or extra.get("smtp_security"), default="tls" if smtp_port == 465 else "starttls")
     smtp_tls_verify = _esecret_bool("EMAIL_SMTP_TLS_VERIFY", is_truthy_value(extra.get("smtp_tls_verify"), default=True))
     if not all([address, password, smtp_host]):
-        return send_error("Email not configured (EMAIL_ADDRESS, EMAIL_PASSWORD, EMAIL_SMTP_HOST required)")
+        return send_error("Email not configured (EMAIL_ADDRESS, EMAIL_PASSWORD, EMAIL_SMTP_HOST required)", nothing_sent=True)
+    handed_off = False  # set as the message goes to the server: only a failure before it is provably unsent
     try:
         msg = MIMEText(message, "plain", "utf-8")
         for key, value in (("From", address), ("To", chat_id), ("Subject", t("platform.email.standalone_subject")), ("Date", formatdate(localtime=True))):
             msg[key] = value
         server = _open_smtp(smtp_host, smtp_port, smtp_security, _tls_context(smtp_tls_verify, smtp_host), smtplib.SMTP, smtplib.SMTP_SSL)
         server.login(address, password)
+        handed_off = True
         server.send_message(msg)
         server.quit()
         return {"success": True, "platform": "email", "chat_id": chat_id}
     except Exception as e:
         try:
             from gateway.outbound.send import _error as _e
-            return _e(f"Email send failed: {e}")
+            failure = _e(f"Email send failed: {e}")
         except Exception:
-            return send_error(f"Email send failed: {e}")
+            failure = send_error(f"Email send failed: {e}")
+        return failure if handed_off else {**failure, "retryable": True}
 
 
 def _is_connected(config) -> bool:

@@ -1851,7 +1851,7 @@ def _credential_fingerprint(provider: str) -> str:
     except Exception:
         pass
 
-    from hermes_cli.models_process_fingerprint import process_catalog_identity
+    from hermes_cli.models_process_fingerprint import auth_store_identity, process_catalog_identity
     process_profile, process_parts = process_catalog_identity(provider)
     parts += process_parts
 
@@ -1914,8 +1914,8 @@ def _credential_fingerprint(provider: str) -> str:
     else:
         try:
             from hermes_constants import get_hermes_home
-            for rel in ("auth.json", "credentials.json"):
-                _mtime_part(rel, get_hermes_home() / rel)
+            parts.append(f"auth-store@{auth_store_identity()}")
+            _mtime_part("credentials.json", get_hermes_home() / "credentials.json")
         except Exception:
             pass
         from providers import list_providers

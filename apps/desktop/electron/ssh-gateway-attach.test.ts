@@ -35,10 +35,12 @@ import {
   releaseSshGatewayState,
   REQUIRED_TICKET_PURPOSES,
   SERVICE_SESSION_NOT_RUNNING,
+  SSH_GATEWAY_ATTACH_OPT_OUT,
   SSH_GATEWAY_CONNECT_DEADLINE_MS,
   SSH_GATEWAY_CONNECT_HEADROOM_MS,
   sshGatewayConnectionDescriptor,
-  ticketsServeCommand
+  ticketsServeCommand,
+  withSshGatewayAttachKind
 } from './ssh-gateway-attach'
 import { createChildLineStream } from './ssh-line-channel'
 
@@ -118,10 +120,10 @@ afterEach(() => {
 })
 
 describe('the switch', () => {
-  test('is off unless the launch argv asks for it', () => {
-    expect(sshGatewayAttachEnabled([])).toBe(false)
-    expect(sshGatewayAttachEnabled(['Hermes', '--local'])).toBe(false)
-    expect(sshGatewayAttachEnabled(['Hermes', '--ssh-gateway-attach'])).toBe(true)
+  test('is on unless the launch argv opts out', () => {
+    expect(sshGatewayAttachEnabled([])).toBe(true)
+    expect(sshGatewayAttachEnabled(['Hermes', '--local'])).toBe(true)
+    expect(sshGatewayAttachEnabled(['Hermes', '--no-ssh-gateway-attach'])).toBe(false)
   })
 })
 
@@ -274,7 +276,25 @@ describe('attach', () => {
     expect((await attachSshGateway(wait, 'hermes')).endpoint.instance_id).toBe('gw-1')
 
     const refused = fakeSsh(() => attachReply({ state: 'incompatible', reason_code: 'runtime_protocol', message: 'gateway incompatible: runtime_protocol' }, 4))
-    await expect(attachSshGateway(refused, 'hermes')).rejects.toMatchObject({ kind: 'gateway-attach-refused', message: 'gateway incompatible: runtime_protocol' })
+    await expect(attachSshGateway(refused, 'hermes')).rejects.toMatchObject({ kind: 'gateway-attach-refused', message: `gateway incompatible: runtime_protocol\n${SSH_GATEWAY_ATTACH_OPT_OUT}` })
+  })
+
+  test('an attach failure ends with the opt-out; a service session or a bad profile name does not', async () => {
+    const optedOut = (error: any) => String(error?.message).endsWith(`\n${SSH_GATEWAY_ATTACH_OPT_OUT}`)
+    const failure = (run: () => Promise<unknown>) => run().then(() => null, error => error)
+
+    for (const error of [
+      await failure(() => probeSshGateway(fakeSsh(() => '__HERMES_DESKTOP_EXIT=137\n'), 'hermes')),
+      await failure(() => attachSshGateway(fakeSsh(() => attachReply({ state: 'inaccessible', reason_code: 'authorization', message: 'gateway inaccessible: authorization' }, 4)), 'hermes')),
+      await failure(() => attachSshGateway(fakeSsh(() => attachReply({ state: 'starting', reason_code: 'deadline', message: 'gateway starting: deadline' }, 5)), 'hermes')),
+      await failure(() => attachSshGateway(fakeSsh(() => attachReply({ state: 'ready', endpoint: { ...ENDPOINT, api_origin: 'http://10.0.0.1:1' } })), 'hermes'))
+    ]) {
+      expect(optedOut(error), error?.message).toBe(true)
+    }
+
+    const service = fakeSsh(() => attachReply({ state: 'absent', reason_code: 'not_running' }, 5))
+    expect(optedOut(await failure(() => attachSshGateway(service, 'hermes', { start: false })))).toBe(false)
+    expect(optedOut(await failure(async () => attachCommand('hermes', 'bad name;rm', true)))).toBe(false)
   })
 
   test('still starting, a dropped command, or no answer are retried as a lost connection', async () => {
@@ -320,6 +340,87 @@ describe('connectSshGateway', () => {
       }
     }
   }
+
+  test('a missed hello cools both the warm channel and a fresh attach, not a sibling profile', async () => {
+    vi.useFakeTimers()
+    try {
+      const ssh = Object.assign(fakeSsh(() => PROBE), { host: 'slow-hello' })
+      const stdout = new PassThrough()
+      ssh.openLines.mockImplementationOnce(() => createChildLineStream(Object.assign(new EventEmitter(), { stdout, kill: vi.fn() })))
+      const tickets = createSshGatewayTickets(ssh, 'hermes', { ...ENDPOINT, transport: 'ssh' } as GatewayEndpoint)
+      const failed = expect(tickets.mint('interactive')).rejects.toMatchObject({ kind: 'line-channel-timeout' })
+      await vi.advanceTimersByTimeAsync(20_000)
+      await failed
+      // The abandoned child can still flush a valid hello during shutdown.
+      stdout.write(`${JSON.stringify({ type: 'hello', protocol: 1, endpoint: ENDPOINT })}\n`)
+      const retry = { ...ssh }
+      await expect(connectSshGateway(deps(retry, { profile: 'Default' }).deps)).rejects.toMatchObject({ kind: 'gateway-attach-retry', message: expect.stringMatching(/^Retry paused for [45] s\.\nGateway ticket channel: .*no hello/) })
+      expect(ssh.execs).toHaveLength(0)
+      await expect(tickets.mint('native-http')).rejects.toThrow(/no hello/)
+      expect(ssh.openLines).toHaveBeenCalledTimes(1)
+      const sibling = createSshGatewayTickets(ssh, 'hermes', ENDPOINT as GatewayEndpoint, { profile: 'other' })
+      const grant = sibling.mint('interactive')
+      await vi.advanceTimersByTimeAsync(5)
+      expect(await grant).toBe('tk-interactive-own')
+      await vi.advanceTimersByTimeAsync(10_000)
+      // A new hello resets the delay, even if a later request on that stream stalls.
+      ssh.openLines.mockImplementationOnce(() => ({ ...ticketsServe(), write: vi.fn() }))
+      const stalled = expect(tickets.mint('native-http')).rejects.toMatchObject({ kind: 'line-channel-timeout' })
+      await vi.advanceTimersByTimeAsync(15_010)
+      await stalled
+      await expect(tickets.mint('interactive')).rejects.toMatchObject({ kind: 'line-channel-timeout' })
+      await vi.advanceTimersByTimeAsync(5_000)
+      const recovered = tickets.mint('native-http')
+      await vi.advanceTimersByTimeAsync(5)
+      expect(await recovered).toBe('tk-native-http-own')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  test('a retryable attach failure backs off across replacement SSH transports', async () => {
+    vi.useFakeTimers()
+    try {
+      let time = 0
+      const now = () => time
+      const ssh = Object.assign(fakeSsh(command => command.includes('--probe') ? PROBE : attachReply({ state: 'starting', reason_code: 'deadline' }, 5)), { host: 'slow-attach' })
+      const connect = () => expect(connectSshGateway(deps({ ...ssh }, { now }).deps)).rejects.toMatchObject({ kind: 'gateway-attach-retry' })
+      await Promise.all([connect(), connect()])
+      await expect(connectSshGateway(deps({ ...ssh }, { now }).deps)).rejects.toMatchObject({
+        kind: 'gateway-attach-retry',
+        message: expect.stringMatching(/^Retry paused for [45] s\.\n.*deadline/)
+      })
+      time = 3_999
+      await expect(connectSshGateway(deps({ ...ssh }, { now }).deps)).rejects.toThrow(/^Retry paused for 1 s\./)
+      time = 0
+      expect(ssh.execs).toHaveLength(4)
+      // Concurrent failures count once. Each window expires by its cap, not before 80% of it.
+      for (const delay of [5000, 10000, 20000, 40000, 60000, 60000]) {
+        const before = ssh.execs.length
+        time += delay * 0.75
+        await connect()
+        expect(ssh.execs).toHaveLength(before)
+        time += delay * 0.25
+        await connect()
+        expect(ssh.execs).toHaveLength(before + 2)
+      }
+
+      const slow = Object.assign(fakeSsh(() => { time += 70_000; return PROBE }), { host: 'slow-probe' })
+      for (const keyPath of ['a', 'a', 'b']) {
+        await expect(connectSshGateway(deps({ ...slow, keyPath }, { now }).deps)).rejects.toMatchObject({ kind: 'gateway-attach-retry' })
+      }
+      expect(slow.execs).toHaveLength(2)
+
+      for (const kind of ['superseded', 'auth-failed', 'interactive-auth', 'host-key-changed']) {
+        const denied = Object.assign(fakeSsh(command => command.includes('--probe') ? PROBE : Object.assign(new Error(kind), { kind })), { host: 'denied' })
+        await expect(connectSshGateway(deps(denied).deps)).rejects.toThrow(kind)
+        await expect(connectSshGateway(deps(denied).deps)).rejects.toThrow(kind)
+        expect(denied.execs).toHaveLength(4)
+      }
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 
   test('an old host returns null without attaching or forwarding', async () => {
     const ssh = fakeSsh(command => (command.includes('--probe') ? '__HERMES_DESKTOP_EXIT=2\n' : 'unexpected'))
@@ -686,5 +787,29 @@ describe('discarding a dead transport', () => {
     await discardDeadSshState(states, 'box', scope => order.push(`keepalive ${scope}`))
     expect(order).toEqual(['close', 'keepalive box'])
     expect(states.size).toBe(0)
+  })
+})
+
+describe('the connection IPC handlers', () => {
+  // ipcRenderer.invoke rejects with a fresh Error built from the message alone.
+  const throughInvoke = (error: unknown) => new Error(`Error invoking remote method 'hermes:connection': ${String(error)}`)
+
+  test('an attach failure reaches the renderer with its kind and its whole message', async () => {
+    const message = `gateway inaccessible: authorization\n${SSH_GATEWAY_ATTACH_OPT_OUT}`
+    const handler = withSshGatewayAttachKind(async () => {
+      throw Object.assign(new Error(message), { kind: 'gateway-attach-refused' })
+    })
+    const rejection = await handler().catch(throughInvoke)
+
+    expect(rejection.message).toBe(
+      `Error invoking remote method 'hermes:connection': Error: [ssh-gateway-attach:gateway-attach-refused] ${message}`
+    )
+  })
+
+  test('other failures and results pass through unchanged', async () => {
+    const transport = Object.assign(new Error('ssh timed out after 15000ms'), { kind: 'timeout' })
+
+    await expect(withSshGatewayAttachKind(async () => Promise.reject(transport))()).rejects.toBe(transport)
+    await expect(withSshGatewayAttachKind(async (value: number) => value + 1)(1)).resolves.toBe(2)
   })
 })

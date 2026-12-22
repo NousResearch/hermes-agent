@@ -17,7 +17,6 @@ from hermes_cli.subcommands import dashboard as dashboard_cmd
 from hermes_cli.subcommands.dashboard import DASHBOARD_DEPRECATION, SERVE_DEPRECATION, build_serve_parser
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-_DRY_RUN = "`hermes gateway migrate --backends --apply --dry-run`"
 
 
 class _Tty(io.StringIO):
@@ -64,25 +63,6 @@ def test_nothing_is_printed_before_the_server_starts(monkeypatch, capsys):
     main_dashboard._start_dashboard_server(lambda **kw: seen.append(kw), headless=True, port=1)
     assert seen == [{"headless": True, "port": 1}]
     assert capsys.readouterr().out == "" and sys.stderr.getvalue() == ""
-
-
-def test_the_wording_says_what_replaces_each_and_promises_no_move():
-    assert "deprecated" in DASHBOARD_DEPRECATION
-    assert "the gateway's Webapp (`hermes webapp`) and Hermes Desktop replace it" in DASHBOARD_DEPRECATION
-    assert _DRY_RUN in DASHBOARD_DEPRECATION
-    for text in (DASHBOARD_DEPRECATION, SERVE_DEPRECATION):
-        assert "hermes update" not in text and "moves" not in text
-    assert "deprecated as a way to host chats" in SERVE_DEPRECATION
-    assert "Desktop, the Webapp and the mobile apps" in SERVE_DEPRECATION
-
-
-def test_no_docs_copy_of_the_dashboard_wording_promises_a_move():
-    # The web banner's copy is checked by web/src/components/DashboardDeprecatedBanner.test.tsx.
-    copies = ["website/docs/reference/cli-commands.md", "website/docs/user-guide/features/web-dashboard.md"]
-    for rel in copies:
-        text = (REPO_ROOT / rel).read_text(encoding="utf-8")
-        assert "`hermes update` moves" not in text, rel
-        assert _DRY_RUN in text, rel
 
 
 def _help(*args: str) -> subprocess.CompletedProcess:

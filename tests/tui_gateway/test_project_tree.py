@@ -474,6 +474,22 @@ def test_seeded_folder_repo_does_not_duplicate_a_session_derived_repo():
     assert [r["path"] for r in node["repos"]] == ["/www/app"]
 
 
+def test_explicit_project_sends_its_declared_folders_apart_from_filed_session_lanes():
+    # A chat filed into a project keeps its cwd, which still becomes a repo lane of the project
+    # (#164194). `folders` tells clients what the project owns; auto projects and Home have none.
+    project = _project("p_app", "App", ["/www/app", "/www/app-docs"])
+    filed = _session("/home/me", project_id="p_app")
+    loose = _session("/srv/loose", branch="main", repo_root="/srv/loose")
+    resolve = _resolver({"/srv/loose": ("/srv/loose", "/srv/loose")})
+
+    tree = pt.build_tree([project], [filed, loose], [], resolve, hydrate=True, exists=lambda _p: True)
+
+    node = next(p for p in tree["projects"] if p["id"] == "p_app")
+    assert node["folders"] == ["/www/app", "/www/app-docs"]
+    assert "/home/me" in [r["path"] for r in node["repos"]]
+    assert all("folders" not in p for p in tree["projects"] if p["id"] != "p_app")
+
+
 def test_nested_project_folders_pick_the_deepest_match():
     # The folder index must resolve a session to its most-specific (deepest)
     # project folder, not just any ancestor.
@@ -875,3 +891,13 @@ def test_rows_sharing_a_placement_key_are_placed_once_per_pass(monkeypatch):
     # Three rows per unresolvable cwd; the auto-bucket pass and that bucket's lane pass each
     # walk it once, instead of once per row.
     assert sorted(probes) == ["/home/me/notes-v2"] * 2 + ["/www/app-old-sub/deep"] * 2
+
+
+def test_tree_reuses_cwd_lookups_only_within_one_build():
+    sessions = [_session("/work/folder") for _ in range(10)]
+    probes = []
+
+    for _ in range(2):
+        tree = pt.build_tree([], sessions, [], probes.append)
+        assert tree["projects"][0]["sessionCount"] == len(sessions)
+    assert probes == ["/work/folder", "/work/folder"]

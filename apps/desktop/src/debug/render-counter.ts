@@ -20,8 +20,10 @@ import { didFiberRender, type Fiber, getDisplayName, instrument, isCompositeFibe
 
 /** Why a component re-rendered, attributed per commit. */
 export interface RenderRecord {
-  /** Commits in which this component actually re-rendered (mount excluded). */
+  /** Commits in which this component actually rendered (updates + mounts). */
   renders: number
+  /** ...of those, how many were fresh mounts / remounts (`fiber.alternate === null`). */
+  mounts: number
   /** ...of those, how many had at least one changed prop reference. */
   propsChanged: number
   /** ...of those, how many had changed hook state (useState/useMemo/store). */
@@ -54,6 +56,7 @@ const explainCauses = new Map<string, number>()
 
 const blank = (): RenderRecord => ({
   contextChanged: 0,
+  mounts: 0,
   propsChanged: 0,
   renders: 0,
   stateChanged: 0,
@@ -148,6 +151,42 @@ function contextChanged(fiber: Fiber): boolean {
   return false
 }
 
+/** Walk up from a wasted render to the highest rendered ancestor so explain()
+ *  names the origin of the cascade rather than an intermediate children-only node. */
+function recordExplainCause(fiber: Fiber) {
+  let origin: Fiber = fiber
+  let cursor = fiber.return
+  let hops = 0
+
+  while (cursor && hops < 80) {
+    if (isCompositeFiber(cursor) && didFiberRender(cursor)) {
+      origin = cursor
+    }
+
+    cursor = cursor.return
+    hops += 1
+  }
+
+  const originName = getDisplayName(origin) ?? '?'
+  const changed = changedPropKeys(origin).filter(k => k !== 'children')
+
+  const why =
+    origin === fiber
+      ? 'self'
+      : stateChanged(origin)
+        ? `state (hooks #${changedHookIndices(origin).slice(0, 5).join(',#')})`
+        : changed.length
+          ? `props: ${changed.slice(0, 4).join(',')}`
+          : contextChanged(origin)
+            ? 'context'
+            : changedPropKeys(origin).length
+              ? 'children only'
+              : 'no visible change (external store?)'
+
+  const key = `${originName} (${why})`
+  explainCauses.set(key, (explainCauses.get(key) ?? 0) + 1)
+}
+
 function record(fiber: Fiber) {
   const name = getDisplayName(fiber)
 
@@ -156,12 +195,21 @@ function record(fiber: Fiber) {
   }
 
   const entry = counts.get(name) ?? blank()
-  const props = propsChanged(fiber)
-  const state = stateChanged(fiber)
-  const context = contextChanged(fiber)
+  const isMount = fiber.alternate === null
 
   entry.renders += 1
   entry.totalMs += fiber.actualDuration ?? 0
+
+  if (isMount) {
+    entry.mounts += 1
+    counts.set(name, entry)
+
+    return
+  }
+
+  const props = propsChanged(fiber)
+  const state = stateChanged(fiber)
+  const context = contextChanged(fiber)
 
   if (props) {
     entry.propsChanged += 1
@@ -178,44 +226,8 @@ function record(fiber: Fiber) {
   if (!props && !state && !context) {
     entry.wasted += 1
 
-    // explain() support: walk UP from a wasted render to the TOP of the
-    // cascade — the highest ancestor that also rendered this commit. That
-    // fiber is the origin; its own changed props/state is the reason.
-    // Stopping at the first ancestor with changed props is wrong: JSX rebuilt
-    // by a parent makes every intermediate node report "children changed",
-    // which is the symptom cascading down, not the cause.
     if (explainTarget && name === explainTarget) {
-      let origin: Fiber = fiber
-      let cursor = fiber.return
-      let hops = 0
-
-      while (cursor && hops < 80) {
-        if (isCompositeFiber(cursor) && didFiberRender(cursor)) {
-          origin = cursor
-        }
-
-        cursor = cursor.return
-        hops += 1
-      }
-
-      const originName = getDisplayName(origin) ?? '?'
-      const changed = changedPropKeys(origin).filter(k => k !== 'children')
-
-      const why =
-        origin === fiber
-          ? 'self'
-          : stateChanged(origin)
-            ? `state (hooks #${changedHookIndices(origin).slice(0, 5).join(',#')})`
-            : changed.length
-              ? `props: ${changed.slice(0, 4).join(',')}`
-              : contextChanged(origin)
-                ? 'context'
-                : changedPropKeys(origin).length
-                  ? 'children only'
-                  : 'no visible change (external store?)'
-
-      const key = `${originName} (${why})`
-      explainCauses.set(key, (explainCauses.get(key) ?? 0) + 1)
+      recordExplainCause(fiber)
     }
   }
 

@@ -15,6 +15,7 @@ from persistence.conversation.messages import NewMessage
 from persistence.conversation.sessions import END_REASON_COMPRESSION, NewSession, SessionLifecycleStatus, SessionLineageKind, TitleSource
 from persistence.core.errors import CompressionClosed, TurnLeaseLost
 from persistence.workers.sessions import RowAnnotation, WorkerActivity, WorkerAppendResult, WorkerBillingRoute, WorkerTitleResult
+from persistence.workers.vocabulary import PREPARED_SUMMARY_MODEL_CONFIG_KEY, SIDECAR_KEYS
 from tests.contracts._reference._authority import InjectedFailure, authority_state
 from tests.contracts._reference.workers.receipt import WRITE_FAILPOINT
 from tests.contracts.conftest import require_failpoints
@@ -184,6 +185,17 @@ def test_billing_route_replaces_the_route_and_keeps_the_stored_prompt(backend, s
     route = worker.store.sessions.get(SESSION)
     assert (route.billing_provider, route.billing_base_url, route.billing_mode) == ("q", None, "metered")
     assert route.system_prompt == "cached"
+
+
+@pytest.mark.parametrize("key, value", [("codex_thread_id", "x"),
+                                        ("reasoning_rejected_carriers", [["custom", "host", "m", ["reasoning_content"]]])])
+def test_worker_written_binding_lands_through_session_sidecars_and_clears(backend, scope_a, key, value):
+    worker = _Worker(backend, scope_a)
+    store = worker.store
+    worker.patch_session_sidecars(patch={key: value})
+    assert store.sessions.get_model_config_value(SESSION, key) == value
+    worker.patch_session_sidecars(patch={key: None})
+    assert store.sessions.get_model_config_value(SESSION, key) is None
 
 
 def test_prompt_tools_and_sidecars_land_on_the_session(backend, scope_a):
@@ -371,8 +383,9 @@ def test_transcript_rows_carry_the_worker_wire_fields(backend, scope_a):
         worker.append_transcript(messages=[dict(row, unknown=1)])
     with refused("invalid_params"):
         worker.append_transcript(messages=[dict(row, _compressed_summary_has_user_turn=True)])
-    with refused("invalid_params"):
-        worker.append_transcript(messages=[user("x")] * 1001)
+    # No row-count cap (#150588): a long batch is bounded only by the receipt's byte cap.
+    # Sequence 2: the refused calls above never advanced the receipt stream.
+    assert worker.append_transcript(messages=[user(f"x{n}") for n in range(1001)], sequence=2).count == 1001
 
 
 def test_a_row_the_flush_marked_restored_is_accepted_and_not_stored_again(backend, scope_a):
@@ -426,3 +439,20 @@ def test_a_crash_between_the_session_write_and_its_receipt_publishes_nothing(bac
         worker.set_session_title(sequence=1, title="Half", source=TitleSource.USER)
     assert worker.store.sessions.get(SESSION).title is None
     assert worker.set_session_title(sequence=1, title="Half", source=TitleSource.USER) == WorkerTitleResult(value=True)
+
+
+def test_prepared_summary_sidecar_key_is_registered_and_lands(backend, scope_a) -> None:
+    """agent/prepared_compaction.py saves a completed summary under this key when a
+    worker's agent is released, and clears it with a ``None`` patch when the next
+    agent restores it. An unregistered key made the owner refuse the patch with
+    invalid_params, the refusal stuck in the worker journal, and the turn ended as
+    managed_worker_failed. The key must survive the write/read/clear round trip.
+    """
+    assert PREPARED_SUMMARY_MODEL_CONFIG_KEY in SIDECAR_KEYS
+    worker = _Worker(backend, scope_a)
+    row = {"version": 1, "summary": "prepared", "input_hash": "h", "count": 3, "low_confidence": False}
+    worker.patch_session_sidecars(patch={PREPARED_SUMMARY_MODEL_CONFIG_KEY: row})
+    assert worker.store.sessions.get_model_config_value(
+        SESSION, PREPARED_SUMMARY_MODEL_CONFIG_KEY) == row
+    worker.patch_session_sidecars(patch={PREPARED_SUMMARY_MODEL_CONFIG_KEY: None})
+    assert worker.store.sessions.get_model_config_value(SESSION, PREPARED_SUMMARY_MODEL_CONFIG_KEY) is None

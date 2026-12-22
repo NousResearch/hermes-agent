@@ -14,10 +14,12 @@ from persistence.authority.vocabulary import OwnerRule
 from persistence.conversation.sessions import (
     AUTO_LOAD_SCAFFOLD_PREFIX,
     BOUNDARY_END_REASONS,
+    BotChatHead,
     CANONICAL_BOT_CHAT_TITLE,
     END_REASON_COMPRESSION,
     INTERNAL_LISTING_SOURCES,
     LOCAL_CHAT_PREFIX,
+    PREVIEW_MAX_CHARS,
     SKILL_SCAFFOLD_PREFIX,
     CronRunEntry,
     CronRunIdentity,
@@ -53,7 +55,7 @@ from session_rules.legacy_local import same_owner
 from .._authority import authority_state
 from .sessions_titles_config import ascii_lower
 
-_PREVIEW_MAX_CHARS = 60
+_PREVIEW_MAX_CHARS = PREVIEW_MAX_CHARS
 # The store's reset boundaries: a child riding its parent's routing key after one is a legacy reset child.
 _RESET_END_REASONS = ("session_reset", "session_switch", "idle", "daily", "suspended", "resume_pending_expired")
 _CRON_PRINCIPAL_ID = "cron-owner"
@@ -136,6 +138,12 @@ def _source_matches(row: Mapping[str, Any], sources: Sequence[str], local_create
     if row["source"] == "local":
         return row.get("created_source") in local_created_sources
     return row["source"] in sources
+
+
+def _scoped(query: RecentBrowseQuery, row: Mapping[str, Any]) -> bool:
+    """The browse's ``sender_scope`` judged on a stored row (always True without one)."""
+    scope = query.sender_scope
+    return scope is None or scope.admits(row["source"], row.get("user_id"), row.get("chat_id"), row.get("chat_type"))
 
 
 def _window(rows: list[Any], window: SessionWindow) -> list[Any]:
@@ -274,6 +282,7 @@ class SessionListingMixin:
     def _entry(
         self, scope: ProfileScope, table: Mapping[str, Mapping[str, Any]], row: Mapping[str, Any], *,
         project: bool = False, compact: bool = False, heads: Optional[Mapping[str, list[str]]] = None,
+        include_preview: bool = True,
     ) -> SessionListEntry:
         """One listing row; ``project`` projects a compression root to its tip, ``heads`` names a local lineage's segments on its head row."""
         record = self._listed_record(scope, row)
@@ -295,7 +304,7 @@ class SessionListingMixin:
         last_active = self._last_active(scope, surfaced)
         return SessionListEntry(
             session=record,
-            preview=self._preview(scope, surfaced["session_id"]),
+            preview=self._preview(scope, surfaced["session_id"]) if include_preview else "",
             # Unread: activity (else ``started_at``) postdates the lineage-stamped ``last_read_at`` watermark (unset reads as read).
             unread=record.last_read_at is not None and (last_active or record.started_at) > record.last_read_at,
             last_active=last_active,
@@ -328,6 +337,7 @@ class SessionListingMixin:
         window: SessionWindow = SessionWindow(limit=20),
         *,
         compact_rows: bool = False,
+        include_preview: bool = True,
     ) -> tuple[SessionListEntry, ...]:
         scope = self._backend.scope
         table = self._table(scope)
@@ -356,7 +366,19 @@ class SessionListingMixin:
             pins = [row for row in admitted(dataclasses.replace(query, include_archived=True, archived_only=False)) if row["pinned"] and row["session_id"] not in seen]
             rows += sorted(pins, key=lambda row: (row["started_at"], row["session_id"]), reverse=True)
         project = query.project_compression_tips and exclude_children
-        return tuple(self._entry(scope, table, row, project=project, compact=compact_rows, heads=heads) for row in rows)
+        return tuple(
+            self._entry(scope, table, row, project=project, compact=compact_rows, heads=heads, include_preview=include_preview)
+            for row in rows
+        )
+
+    def previews_for(self, session_ids: Sequence[SessionId]) -> dict[SessionId, str]:
+        scope = self._backend.scope
+        table = self._table(scope)
+        return {
+            SessionId(sid): self._preview(scope, sid)
+            for sid in dict.fromkeys(str(s) for s in session_ids if s)
+            if sid in table
+        }
 
     def search_by_id(
         self,
@@ -399,7 +421,8 @@ class SessionListingMixin:
         record = self._listed_record(scope, row)
         return SessionListRow(
             session_id=record.session_id, source=record.source, title=record.title, started_at=record.started_at,
-            ended_at=record.ended_at, message_count=record.message_count, model=record.model, hidden=record.hidden,
+            ended_at=record.ended_at, end_reason=record.end_reason, parent_session_id=record.parent_session_id,
+            message_count=record.message_count, model=record.model, hidden=record.hidden,
             archived=record.archived,
         )
 
@@ -408,7 +431,12 @@ class SessionListingMixin:
     def _counted(self, scope: ProfileScope, query: SessionCountQuery) -> list[dict[str, Any]]:
         table = self._table(scope)
         superseded = self._local_lineage_index(scope, table)[0] if query.exclude_children else set()
-        return [row for sid, row in table.items() if sid not in superseded and self._matches_filters(scope, table, row, query, query.exclude_children)]
+        hidden_ok = query.include_hidden or query.archived_only
+        return [
+            row for sid, row in table.items()
+            if sid not in superseded and (hidden_ok or not row["hidden"])
+            and self._matches_filters(scope, table, row, query, query.exclude_children)
+        ]
 
     def count_sessions(self, query: SessionCountQuery = SessionCountQuery()) -> int:
         scope = self._backend.scope
@@ -554,6 +582,7 @@ class SessionListingMixin:
         candidates = [
             row for row in table.values()
             if not row["archived"] and not row["hidden"] and row["model_config"].get("_delegate_from") is None and row["source"] not in query.exclude_sources
+            and _scoped(query, row)
         ]
         candidates.sort(key=lambda row: (activity_or_start(row), row["started_at"], row["session_id"]), reverse=True)
         children: dict[str, list[str]] = {}
@@ -574,19 +603,23 @@ class SessionListingMixin:
         for root_id, tips in tips_by_root.items():
             if self._is_listable_root(table, table[root_id]):
                 last_active, tip = max(((self._last_active(scope, table[sid]), sid) for sid in tips), key=lambda pair: (*recency_key(pair[0]), pair[1]))
-                ranked.append((last_active, table[root_id], table[tip]))
+                if _scoped(query, table[tip]):  # the shown row is the tip: the scope holds there too
+                    ranked.append((last_active, table[root_id], table[tip]))
         ranked.sort(key=lambda item: (*recency_key(item[0]), item[1]["started_at"], item[2]["session_id"]), reverse=True)
         check_deadline()
-        return tuple(self._recent_entry(scope, *item) for item in ranked[: query.limit])
+        return tuple(self._recent_entry(scope, query, *item) for item in ranked[: query.limit])
 
-    def _recent_entry(self, scope: ProfileScope, last_active: Optional[float], root: Mapping[str, Any], tip: Mapping[str, Any]) -> RecentSessionEntry:
+    def _recent_entry(self, scope: ProfileScope, query: RecentBrowseQuery, last_active: Optional[float], root: Mapping[str, Any],
+                      tip: Mapping[str, Any]) -> RecentSessionEntry:
         record = self._listed_record(scope, tip)
+        root_in_scope = _scoped(query, root)
         return RecentSessionEntry(
             session_id=record.session_id,
             source=record.source,
             model=record.model,
-            title=record.title if record.title is not None else root["title"],
-            started_at=root["started_at"].timestamp(),
+            # The root lends its title and start only when the browse's sender scope admits it too.
+            title=record.title if record.title is not None or not root_in_scope else root["title"],
+            started_at=(root if root_in_scope else tip)["started_at"].timestamp(),
             ended_at=record.ended_at,
             end_reason=record.end_reason,
             message_count=record.message_count,
@@ -790,10 +823,17 @@ class SessionListingMixin:
     # ── the Bots roster ───────────────────────────────────────────────────
 
     def _roster_session(self, scope: ProfileScope, table: Mapping[str, Mapping[str, Any]], root: Mapping[str, Any]) -> RosterSession:
-        """A roster conversation: the root, its compression tip's columns and the tip's latest dialogue line."""
+        """A roster conversation: the root, its current transcript's columns and the tip's latest dialogue line."""
         from .lineage import compression_tip
 
-        tip = compression_tip(self._backend, scope, root["session_id"])
+        canonical = root["title"] == CANONICAL_BOT_CHAT_TITLE
+        if canonical:
+            head = BotChatHead.resolve(SessionId(root["session_id"]), self._backend.bindings.lineage_owner,
+                                       self._backend.lineage.current_segments)
+            root = table.get(head.owner) or root
+            tip = head.tip
+        else:
+            tip = compression_tip(self._backend, scope, root["session_id"])
         target = table.get(tip) or root
         transcript = self._transcripts(scope).get(tip)
         lines = [
@@ -805,7 +845,7 @@ class SessionListingMixin:
         return RosterSession(
             id=SessionId(root["session_id"]),
             resolved_id=SessionId(tip),
-            title=target["title"] or "",
+            title=BotChatHead.display_title(root["title"], root["end_reason"], target["title"]) if canonical else target["title"] or "",
             root_title=root["title"] or "",
             preview=text[:80] + "..." if len(text) > 80 else text,
             started_at=target["started_at"].timestamp(),

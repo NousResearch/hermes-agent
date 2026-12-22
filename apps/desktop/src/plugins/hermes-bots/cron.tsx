@@ -967,7 +967,7 @@ export function CreateRoutineDialog({ bot, open, onClose }: CreateRoutineDialogP
   const [target, setTarget] = useState('history')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<null | string>(null)
-  const activeProfile = useValue(host.state.profile)
+  const activeProfile = useValue(host.state.gatewayProfile)
   // Normalize the bare-name arm to a row once, the way loadRoutines /
   // useRoutines / invalidateRoutineOwner already do. Everything below reads
   // `owner.name` — on a raw string those reads are undefined, which silently

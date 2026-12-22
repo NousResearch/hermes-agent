@@ -42,6 +42,7 @@ import os
 import sys
 import threading
 import time
+from collections.abc import Callable, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -49,6 +50,7 @@ from typing import Any
 
 from hermes_cli.plugins import get_bundled_plugins_dir
 from providers.base import ProviderProfile
+from providers.model import ApiEndpoint, ExternalProcess, ModelProvider
 
 logger = logging.getLogger(__name__)
 
@@ -119,9 +121,6 @@ _HOME_LAYERS_LOCK = threading.Lock()
 _REGISTRATION_TARGET: ContextVar[_HomeLayer | None] = ContextVar("_provider_registration_target", default=None)
 # Set by :func:`bundled_profiles`: registrations made in this context are collected, nothing else.
 _COLLECT: ContextVar[list | None] = ContextVar("_provider_collect", default=None)
-# Profile names an in-process import may register (None = all). Set while a hosted plugin's
-# profiles that cannot cross the host boundary are imported here: its hosted siblings stay hosted.
-_REGISTRATION_ONLY: ContextVar[frozenset[str] | None] = ContextVar("_provider_registration_only", default=None)
 _BUNDLED_IMPORT: ContextVar[bool] = ContextVar("_provider_bundled_import", default=False)
 
 # Repo-root ``plugins/model-providers/`` — populated at discovery time.
@@ -170,9 +169,6 @@ def register_provider(profile: ProviderProfile) -> None:
     collect = _COLLECT.get()
     if collect is not None:
         collect.append(profile)
-        return
-    only = _REGISTRATION_ONLY.get()
-    if only is not None and profile.name not in only:
         return
     if _safe_worker() and not _BUNDLED_IMPORT.get():
         return
@@ -572,16 +568,16 @@ def _installed_plugins_dir() -> Path | None:
         return None
 
 
-def _manifest_field(plugin_dir: Path, key: str) -> str | None:
-    """Top-level ``key`` of ``plugin_dir``'s manifest, or None. Parsed with ruamel.yaml when available,
-    falling back to a line scan so provider discovery never hard-depends on it."""
+def _manifest_field(plugin_dir: Path, key: str, *, recover: bool = True) -> str | None:
+    """Top-level ``key`` of ``plugin_dir``'s manifest, or None. With *recover*, a manifest that is not a
+    YAML mapping is line-scanned for it, so a plugin turned off or recalled by name stays recognised."""
     for filename in ("plugin.yaml", "plugin.yml"):
         manifest = plugin_dir / filename
         if not manifest.is_file():
             continue
         try:
-            text = manifest.read_text(encoding="utf-8", errors="replace")
-        except OSError:
+            text = manifest.read_text(encoding="utf-8", errors="replace" if recover else "strict")
+        except (OSError, UnicodeError):
             return None
         from hermes_yaml import YAMLError
         from utils import fast_safe_load
@@ -592,6 +588,8 @@ def _manifest_field(plugin_dir: Path, key: str) -> str | None:
         if isinstance(data, dict):
             value = data.get(key)
             return None if value is None else str(value).strip()
+        if not recover:
+            return None
         for line in text.splitlines():
             stripped = line.strip()
             if stripped.startswith("#") or ":" not in stripped:
@@ -605,8 +603,9 @@ def _manifest_field(plugin_dir: Path, key: str) -> str | None:
 
 def _declares_model_provider_kind(plugin_dir: Path) -> bool:
     """Whether the manifest declares ``kind: model-provider``: only that kind is imported from the flat
-    install directory; every other plugin there belongs to ``PluginManager``."""
-    return _manifest_field(plugin_dir, "kind") == "model-provider"
+    install directory; every other plugin there belongs to ``PluginManager``. A manifest that does not
+    parse declares nothing, as in ``pm.plugins_state`` and the plugin list."""
+    return _manifest_field(plugin_dir, "kind", recover=False) == "model-provider"
 
 
 def _scan_home_layer(layer: _HomeLayer, key: str) -> None:
@@ -681,7 +680,7 @@ def _plugin_recalled(plugin_dir: Path) -> bool:
 
 
 def _user_module_name(plugin_dir: Path, home_key: str) -> str:
-    digest = hashlib.sha1(home_key.encode("utf-8")).hexdigest()[:10]
+    digest = hashlib.sha1(home_key.encode("utf-8"), usedforsecurity=False).hexdigest()[:10]
     return f"_hermes_user_provider_{digest}_{plugin_dir.name.replace('-', '_')}"
 
 
@@ -715,23 +714,29 @@ def _import_user_plugin_dir(plugin_dir: Path, source: str, module_name: str) -> 
         _import_user_module(plugin_dir, source, module_name)
 
 
-def _import_user_module(plugin_dir: Path, source: str, module_name: str, code_dir: Path | None = None) -> None:
-    """*code_dir*: where in-process code is imported from (a frozen copy of *plugin_dir*), default the dir."""
+def _import_user_module(plugin_dir: Path, source: str, module_name: str,
+                        code_dir: Callable[[], Path] | None = None) -> None:
+    """*code_dir*: makes the dir in-process code is imported from (a frozen copy of *plugin_dir*), default the
+    dir. Called only on the in-process path: the plugin host reads *plugin_dir*."""
+    from hermes_cli.config import load_config_readonly
     from hermes_cli.plugin_isolation import ISOLATION_HOST, isolation_mode
-    if isolation_mode() == ISOLATION_HOST:  # the plugin's code runs in the plugin host
-        _import_hosted_plugin_dir(plugin_dir, source, module_name, code_dir=code_dir)
+    config = load_config_readonly() or {}  # one read decides this load, refusal included
+    if isolation_mode(config) == ISOLATION_HOST:  # the plugin's code runs in the plugin host
+        _import_hosted_plugin_dir(plugin_dir, source, module_name, config=config)
     else:
-        _exec_plugin_module(code_dir or plugin_dir, source, module_name)
+        _exec_plugin_module(code_dir() if code_dir else plugin_dir, source, module_name)
 
 
 def _import_hosted_plugin_dir(plugin_dir: Path, source: str, module_name: str, *,
-                              code_dir: Path | None = None) -> None:
-    """Register a plugin's profiles as plugin-host proxies; a profile that cannot cross the host
-    boundary (e.g. it overrides ``create_client``) is imported in-process ALONE, with a warning,
-    so it never takes its hosted siblings down with it. The host is keyed by *plugin_dir*; that in-process
-    import reads *code_dir* (a frozen copy) when given."""
+                              config: Mapping[str, Any]) -> None:
+    """Register a plugin's profiles as plugin-host proxies. A profile that cannot cross the host
+    boundary (e.g. it overrides ``create_client``) is refused with a stated reason, recorded as the
+    dir's load error, while its hosted siblings keep loading: the same refusal the pip entry-point
+    loader gives. The refusal is decided on *config*, the read that chose this path, never on a
+    later one. The host is keyed by *plugin_dir*."""
     global _current_source
     from hermes_cli.plugin_host_profiles import load_hosted_profiles
+    from hermes_cli.plugin_isolation import in_process_provider_refusal
     layer = _REGISTRATION_TARGET.get()
     if layer is not None and module_name in layer.hosted:
         return  # already imported into this home's layer
@@ -746,23 +751,20 @@ def _import_hosted_plugin_dir(plugin_dir: Path, source: str, module_name: str, *
         return
     finally:
         _current_source = None
-    if in_process:
-        for name, reason in in_process.items():
-            logger.warning("Provider plugin %s: profile %r cannot run in the plugin host (%s); loading it "
-                           "in-process, NOT isolated by plugins.isolation: host", plugin_dir.name, name, reason)
-        token = _REGISTRATION_ONLY.set(frozenset(in_process))
-        try:
-            _exec_plugin_module(code_dir or plugin_dir, source, module_name)
-        finally:
-            _REGISTRATION_ONLY.reset(token)
-        if module_name not in sys.modules:
-            return  # the in-process import failed: the next scan retries the plugin
+    # The plugin's own extraction names these profiles, so that answer may only refuse them.
+    refusal = in_process_provider_refusal(plugin_dir.name, in_process, config=config) if in_process else None
+    if refusal is not None:
+        logger.warning("%s", refusal)
+        if layer is not None:
+            layer.errors[plugin_dir.name] = refusal
     if layer is not None:
         layer.hosted.add(module_name)
 
 
 def _exec_plugin_module(plugin_dir: Path, source: str, module_name: str) -> None:
     global _current_source
+    from hermes_cli.plugins_loader import adopt_published_for
+    adopt_published_for(plugin_dir)
     if module_name in sys.modules:
         return  # already imported
 

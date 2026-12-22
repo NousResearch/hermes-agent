@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import contextvars
+import json
 import logging
 import threading
 import time
@@ -10,6 +13,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Dict, Generator, List, Mapping, Optional, Set, Tuple
 
+from agent import secret_scope
+from agent.i18n import t
 from agent.runtime_scope import bind_profile_scope
 from hermes_constants import get_hermes_home, hermes_home_key
 from tools.mcp import connection as _conn
@@ -22,6 +27,7 @@ from tools.mcp import runtime as _runtime
 from tools.mcp import transport as _config
 from tools.mcp.models import (
     MCPRuntimeStore,
+    _caller_policy_key,
     _key_name,
     _key_scope,
     _key_visible_in_scope,
@@ -32,7 +38,9 @@ from tools.mcp.models import (
     get_runtime_store,
     mcp_server_enabled,
 )
+from tools.mcp.policy import _check_circuit_breaker
 from tools.mcp.schema import MCP_TOOL_NAME_PREFIX
+from hermes_cli.profile_env import is_process_home
 
 logger = logging.getLogger("tools.mcp.client")
 _store = get_runtime_store()
@@ -88,7 +96,7 @@ def _owner_scope_home() -> Optional[Path]:
     caller already bound is rebuilt rather than trusted: a bound mapping is a snapshot, and the
     gateway's boot-time one is taken before the profile's external secret source may have answered
     (#119092) — the rebuild retries that hydration (cached once it succeeds)."""
-    scope_key = _models._mcp_registry_scope()
+    scope_key = _models._effective_caller_scope()
     if scope_key is None:
         return None
     from agent.secret_scope import current_secret_scope_home
@@ -122,7 +130,6 @@ def _owner_secret_mapping(home: Path) -> dict[str, str]:
     header literal ``${VAR}`` and parked a server that worked. A served profile gets its own ``.env``
     + external sources only. A source that did not fully hydrate is retried at most once per
     interval per home: every retry is a helper subprocess, and connect/reconnect loops are tight."""
-    from agent.secret_scope import _is_process_home, build_profile_secret_scope
     from hermes_cli import env_loader
     from hermes_constants import hermes_home_key
     key = hermes_home_key(home)
@@ -130,10 +137,10 @@ def _owner_secret_mapping(home: Path) -> dict[str, str]:
         env_loader.hydrate_profile_secret_sources(home)
         if key not in env_loader._APPLIED_HOMES:
             _hydrate_retry_after[key] = time.monotonic() + _HYDRATE_RETRY_INTERVAL_SEC
-    if _is_process_home(home):
+    if is_process_home(home):
         from tui_gateway.launch_profile_policy import launch_secret_scope
         return launch_secret_scope(home)
-    return build_profile_secret_scope(home)
+    return secret_scope.build_profile_secret_scope(home)
 
 
 @contextmanager
@@ -275,6 +282,19 @@ def _ensure_lazy_server_connected(server_name: str) -> bool:
 
     See #50394.
     """
+    active_scope = _models._mcp_registry_scope()
+    with _store.lock:
+        key = _resolve_server_key(server_name, active_scope, current=False)
+        rebind_to_profile = (
+            _models._is_session_tool_scope(active_scope)
+            and _key_scope(key) != active_scope
+            and key in _store.lazy_configs
+        )
+    if rebind_to_profile:
+        from tools.registry import session_tool_scope  # health: allow PLC0415 -- avoid registry<->mcp cycle
+
+        with session_tool_scope(None):
+            return _ensure_lazy_server_connected(server_name)
     with _store.lock:
         key = _resolve_server_key(server_name)
         server = _store.servers.get(key)
@@ -550,10 +570,13 @@ def register_mcp_servers(servers: dict[str, dict]) -> list[str]:
         logger.debug("MCP SDK not available -- skipping explicit MCP registration")
         return []
     servers = _config._filter_suspicious_mcp_servers(servers)
-    try:
-        return _register_mcp_servers(servers)
-    finally:
-        _lifecycle._reregister_orphaned_adopters()
+    # Inside an editor turn only the session's own servers register under its scope; config,
+    # plugin and connector servers are the profile's (``profile_registration_scope``).
+    with _models.profile_registration_scope():
+        try:
+            return _register_mcp_servers(servers)
+        finally:
+            _lifecycle._reregister_orphaned_adopters()
 
 
 def _register_mcp_servers(servers: dict[str, dict]) -> list[str]:
@@ -609,6 +632,11 @@ def discover_mcp_tools(allowed_mcp_names: Optional[list[str]] = None) -> list[st
     from agent.safe_worker_policy import safe_worker_enabled
     if safe_worker_enabled():
         return []
+    with _models.profile_registration_scope():  # config.yaml lists the profile's servers
+        return _discover_mcp_tools(allowed_mcp_names)
+
+
+def _discover_mcp_tools(allowed_mcp_names: Optional[list[str]]) -> list[str]:
     with _owner_secret_scope():
         servers = _config._load_mcp_config()
     if not servers:
@@ -696,18 +724,40 @@ def mcp_servers_not_connected() -> list[str]:
     """Enabled ``mcp_servers`` entries the current registry scope has no live, connecting or lazy
     registration for, in connect cooldown or not, or whose registration (lazy included) is parked or
     failed its connect: after a reload, the servers that did not connect."""
-    return sorted(_not_connected(_enabled_config_names(), _models._mcp_registry_scope()))
+    with _models.profile_registration_scope():
+        return sorted(_not_connected(_enabled_config_names(), _models._mcp_registry_scope()))
 
 
 def mcp_servers_ready() -> list[str]:
     """Enabled ``mcp_servers`` entries the current registry scope serves now: live, or lazily registered
     and not failed on its first use."""
-    wanted, scope = _enabled_config_names(), _models._mcp_registry_scope()
+    return mcp_reload_outcome()[0]
+
+
+def mcp_reload_outcome() -> tuple[list[str], list[str]]:
+    """``(ready, not connected)`` from one read of the config: :func:`mcp_servers_ready` and
+    :func:`mcp_servers_not_connected`, as a finished reload reports them."""
+    with _models.profile_registration_scope():  # config entries are the profile's
+        wanted, scope = _enabled_config_names(), _models._mcp_registry_scope()
+        failed = _not_connected(wanted, scope)
     with _store.lock:
         registered = {name for name in wanted
                       if (key := _resolve_server_key(name, scope, current=False)) in _store.servers
                       or key in _store.lazy_configs}
-    return sorted(registered - _not_connected(wanted, scope))
+    return sorted(registered - failed), sorted(failed)
+
+
+def mcp_reload_unconnected_note(any_ready: bool, failed: list[str]) -> str:
+    """The line a finished reload adds for configured servers that did not connect: they are named
+    beside what did reload, and only when none connected does it say so."""
+    line = t("gateway.reload_mcp.not_connected", names=", ".join(failed))
+    return line if any_ready else f"{t('gateway.reload_mcp.none_connected')}\n{line}"
+
+
+def mcp_reload_notes(any_ready: bool, failed: list[str], *extra: str) -> list[str]:
+    """A finished reload's reply notes: :func:`mcp_reload_unconnected_note` when a server did not connect,
+    then each non-empty *extra* line (an opt-out that did not save)."""
+    return [*([mcp_reload_unconnected_note(any_ready, failed)] if failed else []), *filter(None, extra)]
 
 
 def mcp_servers_awaiting_connect() -> list[str]:
@@ -715,7 +765,8 @@ def mcp_servers_awaiting_connect() -> list[str]:
     registration for, whose connect cooldown has lapsed: added to config since the last discovery
     run, or one whose earlier connect failed. Read-only — what the next :func:`discover_mcp_tools`
     would connect."""
-    return _awaiting_connect(_enabled_config_names(), _models._mcp_registry_scope())
+    with _models.profile_registration_scope():
+        return _awaiting_connect(_enabled_config_names(), _models._mcp_registry_scope())
 
 
 _RESTART_LOCK = threading.Lock()
@@ -778,7 +829,7 @@ def is_mcp_tool_parallel_safe(tool_name: str) -> bool:
         return False
     with _store.lock:
         server_name = _store.tool_server_names.get(tool_name)
-        return bool(server_name and _server_key(server_name) in _store.parallel_safe)
+        return bool(server_name and _caller_policy_key(server_name) in _store.parallel_safe)
 
 
 def get_mcp_status(configured: Optional[dict[str, dict]] = None, *, include_runtime: bool = True) -> list[dict]:
@@ -830,8 +881,176 @@ def get_mcp_status(configured: Optional[dict[str, dict]] = None, *, include_runt
         elif status == "lazy":
             entry["tools"] = lazy_tools[name]
         entry["needs_auth"] = bool(server is not None and not live and server._auth_park is not None)
+        if server is not None and not live and server._header_auth_park is not None:
+            entry["credentials_rejected"] = True
         result.append(entry)
     return result
+
+
+def _parked_tool_refusal(server_name: str, server: _conn.MCPServerTask) -> Optional[str]:
+    if isinstance(getattr(server, "_auth_park", None), tuple):
+        return (
+            f"MCP server '{server_name}' is disconnected and requires re-authentication. "
+            f"Run `hermes mcp login {server_name}` to re-authenticate. "
+            f"Do NOT retry this tool — ask the user to re-authenticate."
+        )
+    if isinstance(getattr(server, "_header_auth_park", None), str):
+        return (
+            f"MCP server '{server_name}' is disconnected because its configured credentials were rejected. "
+            f"Do NOT retry this tool — ask the user to check the credentials for `mcp_servers.{server_name}`."
+        )
+    park_reason = getattr(server, "_park_reason", None)
+    if isinstance(park_reason, str) and "permanent" in park_reason:
+        return (
+            f"MCP server '{server_name}' is disconnected after a permanent error and cannot be revived automatically. "
+            f"Do NOT retry this tool — ask the user to check the server configuration and logs."
+        )
+    if getattr(server, "_park_quiet", False) is True:
+        return (
+            f"MCP server '{server_name}' is parked due to a single-instance resource conflict. "
+            f"Run an explicit MCP refresh or reconnect once the other instance releases it."
+        )
+    shutdown_ev = getattr(server, "_shutdown_event", None)
+    task = getattr(server, "_task", None)
+    if (isinstance(shutdown_ev, asyncio.Event) and shutdown_ev.is_set()) or (task is not None and task.done()):
+        return f"MCP server '{server_name}' is not connected."
+    return None
+
+
+def _unwrap_tool_error_message(raw: str) -> str:
+    try:
+        parsed = json.loads(raw)
+        if isinstance(parsed, dict) and parsed.get("error"):
+            return str(parsed["error"])
+    except (json.JSONDecodeError, TypeError, ValueError):
+        pass
+    return raw
+
+
+def _find_parked_mcp_server(tool_name: str) -> Optional[tuple[Any, str, _conn.MCPServerTask]]:
+    if not isinstance(tool_name, str) or not tool_name.startswith(MCP_TOOL_NAME_PREFIX):
+        return None
+    current_scope = _models._mcp_registry_scope()
+    profile_only = _parked_profile_fallback.get()
+    from tools.registry import registry  # health: allow PLC0415 -- avoid registry<->mcp cycle
+    missing_in_registry = registry.get_entry(tool_name) is None
+    with _store.lock:
+        for key, srv in _store.servers.items():
+            if not _models._server_visible_in_scope(key, current_scope):
+                continue
+            parked_names = getattr(srv, "_parked_tool_names", None)
+            in_parked = isinstance(parked_names, (set, frozenset)) and tool_name in parked_names
+            if profile_only and _store.scope_keys.get(key, _key_scope(key)) != current_scope \
+                    and current_scope not in _store.tool_scopes.get(key, ()):
+                continue  # another session's private server: not this profile's, whatever None sees
+            if current_scope is None or _store.scope_keys.get(key) == current_scope:
+                if in_parked:
+                    return key, _key_name(key), srv
+                continue
+            if missing_in_registry and current_scope in _store.tool_scopes.get(key, ()):
+                adopter_tools = getattr(srv, "_adopter_tool_names", None)
+                in_adopter = isinstance(adopter_tools, dict) and tool_name in adopter_tools.get(current_scope, ())
+                if in_adopter or in_parked:
+                    return key, _key_name(key), srv
+    return None
+
+
+def lookup_parked_mcp_tool(tool_name: str) -> Optional[str]:
+    """Read-only lookup returning the owning MCP server name for a parked tool in scope, or None."""
+    with _parked_tool_scope(tool_name):
+        match = _find_parked_mcp_server(tool_name)
+    return match[1] if match is not None else None
+
+
+def _parked_tool_scope(tool_name: str):
+    """Where a parked tool is matched, granted and revived: inside an editor turn, a tool the bound
+    session does not own itself is the serving profile's (its own or one it adopted), so the
+    profile scope decides; the session's own editor tools stay under the session (#143502)."""
+    if _models._is_session_tool_scope(_models._mcp_registry_scope()) and _find_parked_mcp_server(tool_name) is None:
+        return _profile_parked_scope()
+    return contextlib.nullcontext()
+
+
+# Set while a parked tool is matched under the profile on an editor turn's behalf: the profile's
+# own and adopted keys only. A single-profile scope is None, which otherwise sees every key, a
+# sibling editor session's private servers included.
+_parked_profile_fallback: contextvars.ContextVar = contextvars.ContextVar("mcp_parked_profile_fallback", default=False)
+
+
+@contextmanager
+def _profile_parked_scope():
+    from tools.registry import session_tool_scope  # health: allow PLC0415 -- avoid registry<->mcp cycle
+
+    token = _parked_profile_fallback.set(True)
+    try:
+        with session_tool_scope(None):
+            yield
+    finally:
+        _parked_profile_fallback.reset(token)
+
+
+def try_revive_parked_tool(tool_name: str, *, timeout: float = 5.0) -> Optional[str]:
+    """Revive a transiently parked MCP server on demand when *tool_name* belonged to it.
+
+    Returns ``None`` if *tool_name* does not match a parked server visible in the active scope
+    OR if revival succeeded and re-registered *tool_name*; otherwise returns a truthful error
+    message describing why the tool is unavailable.
+    """
+    with _parked_tool_scope(tool_name):
+        return _try_revive_parked_tool(tool_name, timeout=timeout)
+
+
+def _try_revive_parked_tool(tool_name: str, *, timeout: float) -> Optional[str]:
+    current_scope = _models._mcp_registry_scope()
+    match = _find_parked_mcp_server(tool_name)
+    if match is None:
+        return None
+    key, server_name, server = match
+    with _store.lock:
+        owner_scope = _store.scope_keys.get(key)
+    is_adopter = current_scope is not None and owner_scope != current_scope
+    already_live = getattr(server, "session", None) is not None and _loop._server_is_ready(server)
+    if not already_live:
+        if is_adopter and current_scope is not None:
+            grant_status = _registration.check_adopter_pre_wake_grant(key, server_name, server, current_scope)
+            if grant_status == "unavailable":
+                return (
+                    f"MCP server '{server_name}' connection identity could not be resolved right now. "
+                    f"Retry once the endpoint or secret source is reachable."
+                )
+            if grant_status != "allow":
+                return f"MCP server '{server_name}' is not enabled or configured for this session."
+        refusal = _parked_tool_refusal(server_name, server)
+        if refusal is not None:
+            return refusal
+        breaker = _check_circuit_breaker(server_name)
+        if breaker is not None:
+            return _unwrap_tool_error_message(breaker)
+        reconnected = _loop._wake_if_disconnected_and_wait(
+            server_name,
+            server,
+            op_description=f"on-demand revival for {tool_name}",
+            timeout=timeout,
+            stop_on_failure=True,
+        )
+        if not reconnected:
+            refusal = _parked_tool_refusal(server_name, server)
+            if refusal is not None:
+                return refusal
+            _models._bump_server_error(server_name)
+            return (
+                f"MCP server '{server_name}' is temporarily disconnected (parked) and did not reconnect. "
+                f"Do NOT retry this tool immediately — wait a few seconds or ask the user to check the server."
+            )
+        _models._reset_server_error(server_name)
+    from tools.registry import registry  # health: allow PLC0415 -- avoid registry<->mcp cycle
+    if registry.get_entry(tool_name) is None and is_adopter and current_scope is not None:
+        _registration.restore_adopter_overlay_for_server(key, server_name, server, current_scope)
+    if registry.get_entry(tool_name) is None:
+        return (
+            f"MCP server '{server_name}' reconnected, but tool '{tool_name}' is not registered in this session."
+        )
+    return None
 
 
 def mcp_server_reconnecting(name: str) -> bool:

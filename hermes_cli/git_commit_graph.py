@@ -1,7 +1,7 @@
 """Keep a checkout's commit-graph fresh: the ``hermes -w`` pass and every ``hermes update``.
 
-Generation numbers in the commit-graph keep ``git tag --merged HEAD`` (the version lookup) and
-ancestry checks off a full history walk: on hermes-agent a graph two months behind cost 0.33 s
+Generation numbers in the commit-graph keep ``git tag --merged HEAD`` (the version lookup's
+fallback) and ancestry checks off a full history walk: on hermes-agent a graph two months behind cost 0.33 s
 per lookup, a fresh one 0.04 s. Partial clones have git's own graph writers switched off
 (gitlock._TREE0_MAINTENANCE_OFF, #127711), so nothing else refreshes it there. Without Bloom data
 the write reads commits only, never trees, so it cannot start that lazy-fetch loop, and it costs
@@ -14,6 +14,7 @@ so the update path imports this module and not all of ``worktree_ops``.
 from __future__ import annotations
 
 import atexit
+import importlib
 import logging
 import os
 import subprocess
@@ -31,9 +32,20 @@ from hermes_cli._subprocess_compat import (
     kill_process_tree,
     noninteractive_git_env,
     popen_detached,
-    reap_in_background,
 )
 from hermes_cli._startup_fast import project_root_str
+
+
+def _noop_reap_in_background(_proc: subprocess.Popen) -> None:
+    """Pre-update fallback: detached child stays unreaped until this process exits/restarts."""
+
+
+# v0.23.6 processes cache hermes_cli._subprocess_compat at boot before reap_in_background existed.
+reap_in_background = getattr(
+    importlib.import_module("hermes_cli._subprocess_compat"),
+    "reap_in_background",
+    _noop_reap_in_background,
+)
 
 logger = logging.getLogger(__name__)
 

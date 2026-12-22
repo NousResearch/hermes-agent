@@ -13,6 +13,7 @@ import {
   completeOpenTimelineParts,
   type GatewayEventPayload,
   hasUnresolvedToolCall,
+  hiddenTurnMark,
   isRedeliveredToolEvent,
   mergeFinalAssistantText,
   normalizeWs,
@@ -22,7 +23,8 @@ import {
   renderMediaTags,
   sealOpenToolParts,
   toolEventOwnerMessageId,
-  upsertToolPart
+  upsertToolPart,
+  withStringText
 } from '@/lib/chat-messages'
 import type { ErrorSurface } from '@/lib/error-surface'
 import {
@@ -37,7 +39,15 @@ import { anyTtsLeaseActive } from '@/lib/tts-lease'
 import { turnDoneNotificationBody } from '@/lib/turn-done-notification-body'
 import type { ScopedServerRequest } from '@/store/gateway'
 import { dispatchNativeNotification } from '@/store/native-notifications'
-import { isDiskFullErrorMessage, notifyError } from '@/store/notifications'
+import {
+  DISK_FULL_NOTIFICATION_TTL_MS,
+  diskFullNotificationKey,
+  isDiskFullErrorMessage,
+  notifyError
+} from '@/store/notifications'
+import { $activeGatewayProfile } from '@/store/profile'
+import { $connection } from '@/store/session'
+import { runtimeSessionOwner } from '@/store/session-states'
 import { broadcastSessionsChanged } from '@/store/session-sync'
 import { registerStreamDeltaFlush } from '@/store/stream-delta-flush'
 import { upsertSubagent } from '@/store/subagents'
@@ -48,6 +58,7 @@ import { $autoSpeakReplies } from '@/store/voice-prefs'
 import { $voiceStreamPaintOwners } from '@/store/voice-stream-paint'
 
 import type { ClientSessionState } from '../../../types'
+import { retireStop } from '../use-prompt-actions/stop-turn'
 
 import {
   collapseDuplicateFinalAfterToolInterim,
@@ -61,7 +72,7 @@ import { handleServerRequest as dispatchServerRequest } from './gateway-event/se
 import { bindReceiptUserRows } from './receipt-user-rows'
 import { currentResponseParts, mergeCurrentResponseText } from './response-parts'
 import { admitSegmentDelta, admitSegmentSeal, type SegmentCursor, type SegmentStamp } from './segment-identity'
-import { completionErrorText, delegateTaskPayloads, streamFlushFloor } from './utils'
+import { completionErrorText, delegateTaskPayloads, isContentPolicyRefusal, streamFlushFloor } from './utils'
 
 interface MessageStreamOptions {
   activeGatewayProfile?: string
@@ -95,6 +106,37 @@ interface QueuedStreamDelta {
 // first delta land in the same millisecond — the new segment would then find
 // the sealed bubble by id and append into it instead of starting fresh.
 let streamMessageSeq = 0
+
+function continuesInterim(finalText: string, existingText: string) {
+  return Boolean(
+    finalText && existingText &&
+    (finalText.startsWith(existingText) || existingText.startsWith(finalText) || hasHighTextOverlap(finalText, existingText))
+  )
+}
+
+function lastTurnPrompt(state: ClientSessionState, sessionId: string) {
+  const responding = state.streamId || state.heartbeatSettledStreamId || state.sawAssistantPayload || state.interimBoundaryPending
+  return state.messages.findLastIndex(
+    message => message.role === 'user' && !(responding && message.id === `user-queued-${sessionId}`)
+  )
+}
+
+function fullerDetail(previous: string | undefined, incoming: string) {
+  return previous && previous.length > incoming.length ? previous : incoming
+}
+
+// A start owns one failure slot, even when a redirect or next-turn prompt
+// is painted below it. A fresh foreground submit can precede the next start.
+function failureTarget(state: ClientSessionState) {
+  const active = state.streamId ?? state.heartbeatSettledStreamId ?? state.failedTurnMessageId
+  if (active && state.messages.some(m => m.id === active)) {
+    return active
+  }
+  if (state.interimBoundaryPending) {
+    return state.messages.findLast(m => m.role === 'assistant' && m.interim && !m.hidden)?.id
+  }
+  return null
+}
 
 const nextStreamMessageId = (prefix: string) => `${prefix}-${Date.now()}-${++streamMessageSeq}`
 
@@ -160,6 +202,82 @@ function hasHighTextOverlap(left: string, right: string): boolean {
   }
 
   return previous[shorter.length] <= maxEdits
+}
+
+/** The (connection, profile) a settled turn belongs to — its own owner when the
+ *  roster knows one, else the window's backend — so its alerts are scoped to
+ *  the disk that actually holds it. */
+function settledTurnBackend(sessionId: string): { connectionId: null | string; profile: null | string } {
+  const owner = runtimeSessionOwner(sessionId)
+  const ownerConnectionId = owner && typeof owner === 'object' ? owner.connectionId : null
+  const ownerProfile = owner && typeof owner === 'object' ? owner.profile : owner
+
+  return {
+    connectionId: ownerConnectionId ?? $connection.get()?.connectionId ?? null,
+    profile: ownerProfile ?? $activeGatewayProfile.get()
+  }
+}
+
+interface SettledTurnAnnouncement {
+  connectionId: null | string
+  failure?: { error: string; partial: boolean; surface?: ErrorSurface | null }
+  failureReason?: string
+  profile: null | string
+  sessionId: string
+  status?: string
+  text: string
+}
+
+/** What a settled turn tells the user outside the window. A failed turn gets
+ *  its error alert — coalesced per backend for a full disk, since 24 failing
+ *  subagents all describe one disk — and never a "Hermes finished". A healthy
+ *  turn keeps the completion alert. A persistence / mid-turn disk-full failure
+ *  lands here as a terminal frame, not a rejected prompt.submit, so its toast
+ *  lives here too: a full disk never looks like a silent no-reply. */
+function announceSettledTurn({
+  connectionId,
+  failure,
+  failureReason,
+  profile,
+  sessionId,
+  status,
+  text
+}: SettledTurnAnnouncement): void {
+  const completionFailure = completionErrorText(renderMediaTags(text).trim(), status)
+  const failureSignal = (failure?.error || (failure ? text : '') || completionFailure || '').trim()
+  // The gateway's structured descriptor names the disk even when the sentence it
+  // carries is localized or opaque (a raw errno from the host's own locale), where
+  // the English text heuristic sees nothing.
+  const diskFull =
+    failure?.surface?.code === 'disk_full' || (Boolean(failureSignal) && isDiskFullErrorMessage(failureSignal))
+  const diskFullKey = diskFullNotificationKey(connectionId, profile)
+
+  if (diskFull) {
+    notifyError(new Error(failureSignal || 'disk_full'), translateNow('notifications.errors.diskFull'), {
+      id: diskFullKey
+    })
+  }
+
+  if (failure || completionFailure || isContentPolicyRefusal(failure, failureReason)) {
+    if (failureSignal) {
+      dispatchNativeNotification({
+        body: diskFull ? translateNow('notifications.errors.diskFull') : failureSignal,
+        ...(diskFull ? { coalesceKey: diskFullKey, coalesceTtlMs: DISK_FULL_NOTIFICATION_TTL_MS } : {}),
+        kind: 'turnError',
+        sessionId,
+        title: translateNow('notifications.native.turnErrorTitle')
+      })
+    }
+
+    return
+  }
+
+  dispatchNativeNotification({
+    body: turnDoneNotificationBody(text, translateNow('notifications.native.turnDoneBody')),
+    kind: 'turnDone',
+    sessionId,
+    title: translateNow('notifications.native.turnDoneTitle')
+  })
 }
 
 export function useMessageStream({
@@ -232,7 +350,8 @@ export function useMessageStream({
                   parts: seed(),
                   timestamp: occurredAt,
                   pending: true,
-                  branchGroupId: groupId
+                  branchGroupId: groupId,
+                  ...hiddenTurnMark(state, prev)
                 }
               ]
             } else {
@@ -727,7 +846,9 @@ export function useMessageStream({
 
         const streamId = state.streamId
 
-        const replaceTextPart = (parts: ChatMessagePart[]) => {
+        const replaceTextPart = (shown: ChatMessagePart[]) => {
+          // The row being sealed may have been put in the store by something other than this stream.
+          const parts = withStringText(shown)
           const visibleText = stripGeneratedImageEchoes(authoritativeText, generatedImageEchoSources(parts)).trim()
 
           // A later response can share this bubble after a suppressed interim.
@@ -766,7 +887,12 @@ export function useMessageStream({
           // reply twice (#120104). When this occurrence's newest visible
           // assistant row already carries the same text — including a skewed
           // duplicate landing after the turn settled — refresh it in place.
-          const lastUserIndex = nextMessages.findLastIndex(message => message.role === 'user')
+          // A turn with no row of its own whose first output is this seal (commentary before its
+          // tools, not streamed): the row starts that turn, and nothing before it is a copy of it.
+          const opensTurn = hiddenTurnMark(state, nextMessages)
+          const lastUserIndex = opensTurn.afterHiddenPrompt
+            ? nextMessages.length
+            : nextMessages.findLastIndex(message => message.role === 'user')
           const normalizedText = authoritativeText.replace(/\s+/g, ' ').trim()
 
           const prevSameText = nextMessages.findLast(
@@ -801,7 +927,8 @@ export function useMessageStream({
                 completedAt: occurredAt,
                 pending: false,
                 interim: true,
-                branchGroupId: state.pendingBranchGroup ?? undefined
+                branchGroupId: state.pendingBranchGroup ?? undefined,
+                ...opensTurn
               }
             ]
           }
@@ -834,6 +961,9 @@ export function useMessageStream({
     ) => {
       let shouldHydrate = false
 
+      // The turn settled: a Stop still waiting on the gateway may no longer read it running again.
+      retireStop(sessionId)
+
       const completedState = updateSessionState(sessionId, state => {
         // A cancelled turn or a provider safety-filter refusal collapses the
         // turn into a fully-formed terminal state instead of the dedupe/merge
@@ -851,11 +981,11 @@ export function useMessageStream({
           return terminalState
         }
 
-        const streamId = state.streamId ?? state.heartbeatSettledStreamId ?? null
         const finalText = renderMediaTags(text).trim()
         // Structured failure from the terminal frame wins over the legacy text
         // heuristic ("Error: <provider detail>" texts don't match the regexes).
         const completionError = failure?.error ?? completionErrorText(finalText, status)
+        const streamId = completionError ? failureTarget(state) : state.streamId ?? state.heartbeatSettledStreamId
         // A partial failure's `text` is streamed output the user should keep,
         // not the error string — settle it like a normal reply AND mark the
         // bubble failed, instead of stripping the text.
@@ -870,7 +1000,9 @@ export function useMessageStream({
           ? Math.max(1, Math.round((Date.now() - state.turnStartedAt) / 1000))
           : undefined
 
-        const replaceTextPart = (parts: ChatMessagePart[], interim: boolean) => {
+        const replaceTextPart = (shown: ChatMessagePart[], interim: boolean) => {
+          const parts = withStringText(shown)
+
           // The backend says every word of this final is already on screen; a
           // merge bounded at the last tool row would paint it twice. A bubble
           // that missed those deltas (reconnect) still merges.
@@ -923,24 +1055,24 @@ export function useMessageStream({
             ...(completionError && failure?.surface ? { errorSurface: failure.surface } : {})
           }
 
-          if (completionError && !keepFailedPartialText) {
+          // Failed snapshots may extend a visible buffer, never rewrite it.
+          if (completionError && (!keepFailedPartialText || !finalText.startsWith(partsText(settled.parts).trim()))) {
             return withPersistedIdentity({
               ...settled,
-              error: completionError,
-              parts: settled.parts.filter(part => part.type !== 'text')
+              error: fullerDetail(message.error, completionError)
             })
           }
 
           return withPersistedIdentity({
             ...settled,
             parts: completeOpenTimelineParts(replaceTextPart(settled.parts, Boolean(message.interim)), occurredAt),
-            ...(completionError ? { error: completionError } : {})
+            ...(completionError ? { error: fullerDetail(message.error, completionError) } : {})
           })
         }
 
         const newAssistantFromCompletion = (): ChatMessage =>
           withPersistedIdentity({
-            id: `assistant-${Date.now()}`,
+            id: nextStreamMessageId('assistant'),
             role: 'assistant',
             parts:
               completionError && !keepFailedPartialText
@@ -962,17 +1094,13 @@ export function useMessageStream({
         // A projected queued prompt is for the NEXT turn while this response
         // exists. message.start clears payload/interim ownership so a queued
         // turn completing without deltas still starts its own occurrence.
-        const hasCurrentResponse = Boolean(streamId || state.sawAssistantPayload || interimBoundaryPending)
-
-        const lastUserIndex = prev.findLastIndex(
-          message => message.role === 'user' && !(hasCurrentResponse && message.id === `user-queued-${sessionId}`)
-        )
+        const lastUserIndex = lastTurnPrompt(state, sessionId)
 
         // A redirect reserves its correction row below the live stream without
         // sealing it, so a still-pending stream row above the last user message
         // is this completion's own reply, not a stale earlier occurrence.
         const streamIndex = streamId
-          ? prev.findIndex((message, index) => message.id === streamId && (index > lastUserIndex || message.pending))
+          ? prev.findIndex((message, index) => message.id === streamId && (completionError || index > lastUserIndex || message.pending))
           : -1
 
         const settleAt = (index: number) =>
@@ -1024,20 +1152,7 @@ export function useMessageStream({
             // the final may add a trailing delta, so accept high overlap.
             // (mergeFinalAssistantText, via completeMessage, does the real
             // text merge — replaces the interim's text with the full final.)
-            const finalContinuesInterim = Boolean(
-              existing.interim &&
-              finalText &&
-              existingText &&
-              (finalText === existingText ||
-                finalText.startsWith(existingText) ||
-                existingText.startsWith(finalText) ||
-                hasHighTextOverlap(finalText, existingText))
-            )
-
-            // A bare `error` event (e.g. the agent build failing) already
-            // painted this turn's error card; the turn's terminal error frame
-            // is the same failure, so it settles onto that card.
-            const failureRepeatsErrorCard = Boolean(completionError && existing.error && !existingText)
+            const finalContinuesInterim = existing.interim && continuesInterim(finalText, existingText)
 
             // The terminal frame names the stored row it settled; this
             // trailing bubble is a still-unsettled display-only interim that
@@ -1061,7 +1176,6 @@ export function useMessageStream({
 
             if (
               existing.pending ||
-              failureRepeatsErrorCard ||
               settlesPersistedRow ||
               (!interimBoundaryPending && finalText && existingText === finalText)
             ) {
@@ -1103,7 +1217,7 @@ export function useMessageStream({
               // The reply is already on screen as the sealed interim: settle it
               // instead of appending the same text a second time (#123801).
               nextMessages = settleAt(identicalInterimIndex)
-            } else if (finalText) {
+            } else if (finalText || completionError) {
               nextMessages = [...prev, newAssistantFromCompletion()]
             }
           } else {
@@ -1123,7 +1237,7 @@ export function useMessageStream({
 
             if (sealed?.interim === true && chatMessageText(sealed).trim() === finalText) {
               nextMessages = settleAt(sealedIndex)
-            } else if (finalText) {
+            } else if (finalText || completionError) {
               nextMessages = [...prev, newAssistantFromCompletion()]
             }
           }
@@ -1180,6 +1294,7 @@ export function useMessageStream({
         return {
           ...state,
           messages: nextMessages,
+          failedTurnMessageId: completionError ? (streamId ?? nextMessages.at(-1)?.id) : null,
           adoptedRunningTurn: false,
           heartbeatSettledStreamId: null,
           streamId: null,
@@ -1193,22 +1308,15 @@ export function useMessageStream({
         }
       })
 
-      // Persistence / mid-turn disk-full failures land as a terminal frame with
-      // an error string, not a rejected prompt.submit. Toast them here so a
-      // full disk never looks like a silent no-reply. Only fire on actual
-      // failure signals — never on a healthy reply that happens to say
-      // "disk full".
-      const diskFullSignal = failure?.error || (failure ? text : '')
-
-      if (diskFullSignal && isDiskFullErrorMessage(diskFullSignal)) {
-        notifyError(new Error(diskFullSignal), translateNow('notifications.errors.diskFull'))
-      }
+      const { connectionId: ownerBackendConnectionId, profile: ownerBackendProfile } = settledTurnBackend(sessionId)
 
       scheduleSessionsRefresh()
 
       if (completedState.storedSessionId) {
         broadcastTranscriptChanged({
+          connectionId: ownerBackendConnectionId,
           messageCount: completedState.messages.length,
+          profile: ownerBackendProfile,
           sessionId: completedState.storedSessionId
         })
       }
@@ -1221,11 +1329,14 @@ export function useMessageStream({
         void hydrateFromStoredSession(3, completedState.storedSessionId, sessionId)
       }
 
-      dispatchNativeNotification({
-        body: turnDoneNotificationBody(text, translateNow('notifications.native.turnDoneBody')),
-        kind: 'turnDone',
+      announceSettledTurn({
+        connectionId: ownerBackendConnectionId,
+        failure,
+        failureReason,
+        profile: ownerBackendProfile,
         sessionId,
-        title: translateNow('notifications.native.turnDoneTitle')
+        status,
+        text
       })
     },
     [hydrateFromStoredSession, scheduleSessionsRefresh, updateSessionState]
@@ -1234,7 +1345,6 @@ export function useMessageStream({
   const failAssistantMessage = useCallback(
     (sessionId: string, errorMessage: string, occurredAt = Date.now() / 1000, surface?: ErrorSurface | null) => {
       updateSessionState(sessionId, state => {
-        const streamId = state.streamId ?? `assistant-error-${Date.now()}`
         const groupId = state.pendingBranchGroup ?? undefined
         const prev = state.messages
         const error = errorMessage.trim() || 'Hermes reported an error'
@@ -1247,27 +1357,16 @@ export function useMessageStream({
           ? Math.max(1, Math.round((Date.now() - state.turnStartedAt) / 1000))
           : undefined
 
-        const lastUserIndex = prev.findLastIndex(message => message.role === 'user')
-
-        // The turn's terminal error frame may already have painted this
-        // failure's card; a trailing bare `error` event updates that card.
-        const repeatedCard = state.streamId
-          ? undefined
-          : prev.findLast(
-              (message, index) =>
-                index > lastUserIndex &&
-                message.role === 'assistant' &&
-                !message.hidden &&
-                message.error &&
-                !chatMessageText(message).trim()
-            )
-
-        const targetId = repeatedCard?.id ?? streamId
+        // compute_host_bridge also reports a failed manual compression through
+        // the generic error channel. It isn't a turn and owns no turn slot.
+        const standalone = !state.turnLive && error.startsWith('compression failed:')
+        const streamId = (!standalone && failureTarget(state)) || nextStreamMessageId('assistant-error')
 
         const failedCard = (message?: ChatMessage): ChatMessage => ({
           ...(message ?? { id: streamId, role: 'assistant' as const, timestamp: occurredAt, branchGroupId: groupId }),
           completedAt: occurredAt,
-          error,
+          error: fullerDetail(message?.error, error),
+          interim: false,
           ...errorSurface,
           parts: message ? completeOpenTimelineParts(message.parts, occurredAt) : [],
           pending: false,
@@ -1275,17 +1374,19 @@ export function useMessageStream({
         })
 
         const updated = prev.map(message =>
-          message.id === targetId ? failedCard(message) : message.pending ? { ...message, pending: false } : message
+          message.id === streamId ? failedCard(message) : message.pending ? { ...message, pending: false } : message
         )
 
-        const nextMessages = sealOpenToolParts(prev.some(m => m.id === targetId) ? updated : [...updated, failedCard()])
+        const nextMessages = sealOpenToolParts(prev.some(m => m.id === streamId) ? updated : [...updated, failedCard()])
 
         return {
           ...state,
           messages: nextMessages,
+          failedTurnMessageId: standalone ? state.failedTurnMessageId : streamId,
           streamId: null,
           pendingBranchGroup: null,
           sawAssistantPayload: true,
+          heartbeatSettledStreamId: standalone ? state.heartbeatSettledStreamId : null,
           awaitingResponse: false,
           busy: false,
           needsInput: false,

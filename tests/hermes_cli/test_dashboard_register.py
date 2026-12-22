@@ -58,6 +58,27 @@ class TestFastFails:
         out = capsys.readouterr().out
         assert "not available in a managed" in out
 
+    @pytest.mark.parametrize("stamp", ["nous_cloud", " Nous_Cloud "])
+    def test_hermes_cloud_refuses(self, tmp_path, monkeypatch, capsys, stamp):
+        home = tmp_path / "cloud-home"
+        home.mkdir()
+        monkeypatch.setenv("HERMES_HOME", str(home))
+        monkeypatch.setenv("HERMES_HOSTING", stamp)
+        with patch("hermes_cli.config.is_managed", return_value=False), patch(
+            "hermes_cli.auth.resolve_nous_access_token", side_effect=AssertionError("should not resolve token")
+        ), patch.object(
+            dr, "open_credentialed_url", side_effect=AssertionError("should not contact portal")
+        ), patch(
+            "hermes_cli.config.save_env_value", side_effect=AssertionError("should not write .env")
+        ):
+            with pytest.raises(SystemExit) as exc:
+                dr.cmd_dashboard_register(_ns(name="my_box"))
+        assert exc.value.code == 1
+        out = capsys.readouterr().out
+        assert out.startswith("✗")
+        assert "provisioned by Hermes Cloud" in out
+        assert not (home / ".env").exists()
+
 
 def _fake_http_ok(payload: dict):
     """Return a context-manager urlopen stub yielding `payload` as JSON."""
@@ -108,7 +129,7 @@ class TestHappyPath:
         ), patch(
             "hermes_cli.config.save_env_value", side_effect=fake_save
         ), patch.object(
-            dr.urllib.request, "urlopen", side_effect=fake_urlopen
+            dr, "open_credentialed_url", side_effect=fake_urlopen
         ):
             dr.cmd_dashboard_register(args)
         return saved
@@ -235,7 +256,7 @@ class TestCustomPortalPersistence:
         ), patch(
             "hermes_cli.config.save_env_value", side_effect=fake_save
         ), patch.object(
-            dr.urllib.request, "urlopen", return_value=_fake_http_ok(response)
+            dr, "open_credentialed_url", return_value=_fake_http_ok(response)
         ):
             # The ambient process env may carry HERMES_DASHBOARD_PORTAL_URL
             # (e.g. staging dev shells); drop it so `custom_portal_supplied`
@@ -307,7 +328,7 @@ class TestPublicUrlPersistence:
         ), patch(
             "hermes_cli.config.save_env_value", side_effect=fake_save
         ), patch.object(
-            dr.urllib.request, "urlopen", return_value=_fake_http_ok(response)
+            dr, "open_credentialed_url", return_value=_fake_http_ok(response)
         ):
             dr.os.environ.pop("HERMES_DASHBOARD_PORTAL_URL", None)
             dr.cmd_dashboard_register(args)
@@ -359,7 +380,7 @@ class TestPublicUrlPersistence:
         ), patch(
             "hermes_cli.config.save_env_value", side_effect=fake_save
         ), patch.object(
-            dr.urllib.request, "urlopen", return_value=_fake_http_ok(response)
+            dr, "open_credentialed_url", return_value=_fake_http_ok(response)
         ):
             dr.os.environ.pop("HERMES_DASHBOARD_PORTAL_URL", None)
             dr.cmd_dashboard_register(
@@ -404,7 +425,7 @@ class TestPortalErrors:
             "hermes_cli.auth.resolve_nous_access_token", return_value="tok"
         ), patch("hermes_cli.config.is_managed", return_value=False), patch.object(
             dr, "_resolve_portal_base_url", return_value="https://portal.nousresearch.com"
-        ), patch.object(dr.urllib.request, "urlopen", side_effect=err):
+        ), patch.object(dr, "open_credentialed_url", side_effect=err):
             with pytest.raises(SystemExit) as exc:
                 dr.cmd_dashboard_register(_ns())
         return exc.value.code

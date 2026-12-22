@@ -9,6 +9,58 @@ def _summary(name, args, body):
     return _summarize_tool_result(name, json.dumps(args), body)
 
 
+def test_search_page_preserves_lower_bound():
+    args = {"pattern": "needle", "path": "src"}
+    result = {"total_count": 2, "matches": [{"content": "needle"}]}
+    assert _summary("search_files", args, json.dumps(result)).endswith(" -> 2 matches")
+    result.update(truncated=True, total_count_is_lower_bound=True)
+    assert _summary("search_files", args, json.dumps(result)).endswith(" -> at least 2 matches (truncated)")
+
+
+def test_search_count_survives_hints_and_spillover():
+    from tools.builtin.files.models import SearchMatch, SearchResult
+    from tools.results import _build_persisted_message, _pageable_text, generate_preview
+
+    hint = '\n\n[Subdirectory context discovered: src/AGENTS.md]\n{"total_count": 99}'
+    assert _summary("search_files", {}, '{"total_count": 1}' + hint).endswith(" -> 1 matches")
+    result = SearchResult(matches=[SearchMatch("src/file", i, "needle" * 10) for i in range(1, 2001)],
+                          total_count=2001, truncated=True)
+    body = _pageable_text(json.dumps(result.to_dict(densify=True))).content
+    preview, more = generate_preview(body)
+    assert more
+    stored = _build_persisted_message(preview, more, len(body), "results.txt")
+    for content in (stored + hint, preview):
+        assert _summary("search_files", {}, content).endswith(" -> at least 2001 matches (truncated)")
+    assert _summary("search_files", {}, "unknown" + hint).endswith(" -> ? matches")
+
+
+def test_search_collection_spills_keep_exact_and_bounded_counts():
+    from agent.context_compressor_prune import unread_excerpt_stub
+    from tools.builtin.files.models import SearchResult
+    from tools.results import maybe_persist_tool_result
+
+    paths = [f"src/{'x' * 180}{i}" for i in range(600)]
+    for result, expected in (
+        (SearchResult(files=paths, total_count=600), " -> 600 matches"),
+        (SearchResult(counts=dict.fromkeys(paths, 1), total_count=601, truncated=True),
+         " -> at least 601 matches (truncated)"),
+    ):
+        body = maybe_persist_tool_result(json.dumps(result.to_dict()), "search_files", "search-page")
+        assert body.startswith("<persisted-output>")
+        summary = _summary("search_files", {}, body)
+        assert summary.endswith(expected)
+        assert unread_excerpt_stub("search_files", "{}", body).startswith(summary)
+
+
+def test_non_search_large_text_with_total_count_still_unwraps():
+    from tools.results import _pageable_text
+
+    output = "\n".join(f"line {i}" for i in range(2000))
+    page = _pageable_text(json.dumps({"total_count": 3, "matches": ["a"], "output": output}))
+    assert page.content.count("\n") >= 2000 and not page.preview_lead
+    assert "line 1999" in page.content and '"text_field": "output"' in page.content
+
+
 def test_failing_terminal_uses_decoded_lines_and_last_nonempty_line():
     last = "FAILED tests/test_example.py::test_x - AssertionError"
     output = "\n".join([f"progress {i}" for i in range(37)] + [last]) + "\n"
@@ -23,6 +75,62 @@ def test_terminal_stub_stays_under_the_prune_floor():
     stub = _summary("terminal", {"command": "c" * 200}, body)
     assert len(stub) < _PRUNE_MIN_CHARS
     assert "-> exit 127, 1 line output | last: ERROR yyy" in stub
+
+
+def test_refused_terminal_call_is_not_summarised_as_ran(tmp_path):
+    """A call the terminal tool refused before execution stays "did not run" in both stubs, so the
+    model never reads a compacted refusal as a command that ran and failed."""
+    from agent.context_compressor_prune import unread_excerpt_stub
+    from tools.terminal_tool import terminal_tool
+
+    marker = tmp_path / "receipt"
+    args = {"command": f"printf OK > {marker}", "workdir": str(tmp_path / "missing")}
+    body = terminal_tool(**args, task_id="refused-workdir-stub")
+    assert not marker.exists()
+    stub = _summary("terminal", args, body)
+    assert stub.startswith("[terminal] did not run `printf OK > ")
+    assert "| workdir " in stub and "exit" not in stub and len(stub) < _PRUNE_MIN_CHARS
+    assert unread_excerpt_stub("terminal", json.dumps(args), body) == stub
+
+
+def test_static_fallback_keeps_refusals_did_not_run(tmp_path):
+    """The deterministic fallback must not turn a refusal into "ran": not when the refusal envelope is
+    long enough to be elided, nor when an earlier prune already replaced it with its archived or unread
+    stub. A real exit 126 (also as an unread excerpt) still reads ran, keeping only the stub's summary
+    line, and an envelope that only quotes the markers in its output is parsed as output."""
+    from agent.context_compressor import ContextCompressor
+    from agent.context_compressor_prune import unread_excerpt_stub
+    from agent.message_metadata import mark_unread_excerpt
+    from tools.results import ARCHIVE_POINTER_SEP
+    from tools.terminal_tool import terminal_tool
+
+    args = {"command": "printf OK > receipt", "workdir": str(tmp_path / ("x" * 220) / ("y" * 220) / "missing")}
+    refused = terminal_tool(args["command"], workdir=args["workdir"], task_id="refused-long-workdir-fallback")
+    assert len(refused) > 700  # past _FALLBACK_TURN_MAX_CHARS, so the old path parsed an elided envelope
+    archived = _summary("terminal", args, refused) + ARCHIVE_POINTER_SEP + "~/.hermes/cache/pruned/t-1.txt"
+    quoted = json.dumps({"output": f'{{"executed": false}}{ARCHIVE_POINTER_SEP}~/.hermes/cache/pruned/q.txt',
+                         "exit_code": 0})
+    ran_126 = json.dumps({"output": "\n".join(f"row {i}" for i in range(400)) + "\nEXCERPT-TAIL", "exit_code": 126})
+    rows = [{"content": body} for body in (refused, archived, json.dumps({"output": "", "exit_code": 126}), quoted)]
+    for body in (refused, ran_126):  # what the pressure pass leaves for an unread round (#137105)
+        mark_unread_excerpt(row := {"content": unread_excerpt_stub("terminal", json.dumps(args), body)})
+        rows.append(row)
+    assert "EXCERPT-TAIL" in rows[-1]["content"]
+    blocked = _summary("terminal", {"command": "printf first\nprintf second"}, json.dumps({"status": "blocked", "error": "locked skill"}))
+    archived_block = blocked + ARCHIVE_POINTER_SEP + "~/.hermes/cache/pruned/t-2.txt"
+    turns = []
+    for i, row in enumerate(rows):
+        call = {"id": f"t{i}", "type": "function", "function": {"name": "terminal", "arguments": json.dumps(args)}}
+        turns += [{"role": "assistant", "content": "", "tool_calls": [call]}, {**row, "role": "tool", "tool_call_id": f"t{i}"}]
+    compressor = ContextCompressor(model="gpt-4o", config_context_length=131072, quiet_mode=True)
+    actions = [a for a in compressor._fallback_anchors(turns)["completed"] if "[terminal]" in a]
+    blocked_actions = compressor._fallback_anchors([turns[0], {**turns[1], "content": archived_block}])["completed"]
+    assert "printf first printf second` BLOCKED, not run" in blocked_actions[-1]
+    assert [a.split("] ", 1)[1].split(" `")[0] for a in actions] == [
+        "did not run", "did not run", "ran", "ran", "did not run", "ran"]
+    assert "-> exit 126" in actions[2] and "-> exit 0" in actions[3]
+    assert "-> exit 126, 401 lines output | last: EXCERPT-TAIL" in actions[5]
+    assert "demoted unread" not in actions[5] and "row 1" not in actions[5] and len(actions[5]) < _PRUNE_MIN_CHARS
 
 
 def test_delegate_batch_names_count_and_first_goal():

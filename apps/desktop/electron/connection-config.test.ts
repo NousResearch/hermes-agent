@@ -574,6 +574,19 @@ for (const route of ROUTES) {
   })
 }
 
+test('provider review and confirm keep secondary profiles on the scoped host backend', () => {
+  for (const [method, path] of [
+    ['POST', '/api/skills/hub/review'],
+    ['POST', '/api/skills/hub/confirm']
+  ]) {
+    const opts = { primaryProfile: 'default', globalRemote: false, requestMethod: method, requestPath: path }
+    assert.deepEqual(resolveProfileBackendRoute('research', opts), { backend: 'primary', descriptorProfile: 'research', scopePath: true })
+    assert.equal(pathWithGlobalRemoteProfile(path, 'research', opts), `${path}${path.includes('?') ? '&' : '?'}profile=research`)
+    // A window's primary may itself be a secondary of the multiplexing owner.
+    assert.deepEqual(resolveProfileBackendRoute('research', { ...opts, primaryProfile: 'research' }), { backend: 'primary', descriptorProfile: 'research', scopePath: true })
+  }
+})
+
 test('resolveProfileBackendRoute only tags a descriptor when the backend is shared', () => {
   // A pooled backend is already scoped to its profile, so tagging it would
   // imply a second scope the caller must reconcile. Only the shared
@@ -583,6 +596,53 @@ test('resolveProfileBackendRoute only tags a descriptor when the backend is shar
 
     assert.equal(Boolean(resolved.descriptorProfile), resolved.scopePath)
     assert.ok(!resolved.descriptorProfile || resolved.backend === 'primary')
+  }
+})
+
+test('GitHub PR previews keep ?profile= on the local primary, including an isolated secondary profile', () => {
+  const path = '/api/git/github-pr?owner=NousResearch&repo=hermes-agent&number=165012'
+
+  const primary = resolveProfileApiRequest('work', path, {
+    globalRemote: false,
+    primaryProfile: 'work',
+    requestMethod: 'GET'
+  })
+
+  const isolatedSecondary = resolveProfileApiRequest('work', path, {
+    globalRemote: false,
+    isolatedBackend: true,
+    primaryProfile: 'default',
+    requestMethod: 'GET'
+  })
+
+  for (const resolved of [primary, isolatedSecondary]) {
+    assert.ok(resolved.requestPath.includes('profile=work'), resolved.requestPath)
+    // Served by the primary backend (no pooled per-profile backend is spawned for it).
+    assert.equal(resolved.backendProfile, null)
+  }
+})
+
+test('Linear issue previews keep ?profile= on the local primary, including an isolated secondary profile', () => {
+  const path = '/api/linear/issue?identifier=HADESK-455&workspace=hermes'
+
+  const primary = resolveProfileApiRequest('work', path, {
+    globalRemote: false,
+    primaryProfile: 'work',
+    requestMethod: 'GET'
+  })
+
+  const isolatedSecondary = resolveProfileApiRequest('work', path, {
+    globalRemote: false,
+    isolatedBackend: true,
+    primaryProfile: 'default',
+    requestMethod: 'GET'
+  })
+
+  for (const resolved of [primary, isolatedSecondary]) {
+    assert.ok(resolved.requestPath.includes('profile=work'), resolved.requestPath)
+    assert.ok(resolved.requestPath.includes('identifier=HADESK-455'), resolved.requestPath)
+    // Served by the primary backend (no pooled per-profile backend is spawned for it).
+    assert.equal(resolved.backendProfile, null)
   }
 })
 
@@ -1510,17 +1570,16 @@ test('withTransientRetries retries transport blips but not auth rejections', asy
 
 test('gateway WS URL IPC result serializes success and the auth-vs-transport matrix', async () => {
   assert.deepEqual(await gatewayWsUrlIpcResult(async () => 'wss://gateway.example.com/api/ws?ticket=fresh'), {
-    ok: true,
-    wsUrl: 'wss://gateway.example.com/api/ws?ticket=fresh'
+    hermesIpc: 'ok',
+    value: { ok: true, wsUrl: 'wss://gateway.example.com/api/ws?ticket=fresh' }
   })
 
   for (const statusCode of [401, 403]) {
     const error = Object.assign(new Error(`${statusCode}: rejected`), { statusCode })
 
     assert.deepEqual(await gatewayWsUrlIpcResult(async () => Promise.reject(error)), {
-      error: `${statusCode}: rejected`,
-      needsOauthLogin: true,
-      ok: false
+      hermesIpc: 'ok',
+      value: { error: `${statusCode}: rejected`, needsOauthLogin: true, ok: false }
     })
   }
 
@@ -1530,8 +1589,8 @@ test('gateway WS URL IPC result serializes success and the auth-vs-transport mat
     Object.assign(new Error('socket reset'), { code: 'ECONNRESET' })
   ]) {
     assert.deepEqual(await gatewayWsUrlIpcResult(async () => Promise.reject(error)), {
-      error: error.message,
-      ok: false
+      hermesIpc: 'ok',
+      value: { error: error.message, ok: false }
     })
   }
 })

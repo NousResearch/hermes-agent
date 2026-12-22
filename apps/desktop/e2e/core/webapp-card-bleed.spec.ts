@@ -120,7 +120,7 @@ async function measureSurface(
         const borderWidths = [cs.borderTopWidth, cs.borderRightWidth, cs.borderBottomWidth, cs.borderLeftWidth]
 
         const row = el.querySelector(
-          '[data-slot="settings-row"] > div, .agent-directory-card, .agent-directory-shared-row, .agent-overview-row, .agent-instructions-preview, .routines-row, .conn-app-row, .library-table, .portal-safety-mode, .global-settings-link-row, .global-settings-add-row, .global-settings-empty-row, summary, [data-catalog-card] .catalog-card-topline, [data-catalog-card] .catalog-card-copy'
+          '[data-slot="settings-row"] > div, .agent-directory-card, .agent-directory-shared-row, .agent-overview-row, .agent-collection-row, .routines-row, .conn-app-row, .library-table, .portal-safety-mode, .global-settings-link-row, .global-settings-add-row, .global-settings-empty-row, summary, [data-catalog-card] .catalog-card-topline, [data-catalog-card] .catalog-card-copy'
         )
         const rowContent = visible(row) ? contentEdges(row) : null
         const colParent = el.closest('.agent-overview-column')
@@ -144,10 +144,18 @@ async function measureSurface(
       const hitTests = cardElements.flatMap(el => {
         const r = el.getBoundingClientRect()
         const xs = [r.left + 2, r.right - 2]
-        let top = Math.max(r.top, 0)
-        let bottom = Math.min(r.bottom, window.innerHeight)
-
         // Test only the band its scrollers show: a scroller's own clip is not a bleed defect.
+        // Also inset past the card's top/bottom corner radii so a card peeking only by its rounded
+        // cap at the fold is not hit-tested in the empty corner outside its border-radius curve.
+        const cs = getComputedStyle(el)
+        const topRadius = Math.max(parseFloat(cs.borderTopLeftRadius) || 0, parseFloat(cs.borderTopRightRadius) || 0)
+        const bottomRadius = Math.max(
+          parseFloat(cs.borderBottomLeftRadius) || 0,
+          parseFloat(cs.borderBottomRightRadius) || 0
+        )
+        let top = Math.max(r.top + topRadius, 0)
+        let bottom = Math.min(r.bottom - bottomRadius, window.innerHeight)
+
         for (let a = el.parentElement; a; a = a.parentElement) {
           if (getComputedStyle(a).overflowY !== 'visible') {
             const box = a.getBoundingClientRect()
@@ -193,7 +201,7 @@ async function measureSurface(
       // Verify form fields keep visible borders / rings.
       const controls = [
         ...document.querySelectorAll(
-          'input:not([type="radio"]):not([type="checkbox"]), [data-slot="select-trigger"], button[data-variant="outline"]'
+          'input:not([type="radio"]):not([type="checkbox"]), [data-slot="search-field"], [data-slot="input-group"], [data-slot="select-trigger"], button[data-variant="outline"]'
         )
       ].filter(visible)
       const borderedControlsCount = controls.filter(el => {
@@ -238,7 +246,18 @@ async function measureSurface(
  *  (Agents, the agent page) or reaches the column through --page-content-max-width (Market,
  *  Connections). */
 function expectSharedTextEdge(results: SurfaceMeasurement[]) {
-  const sharedColumn = ['agents', 'agent-overview', 'connections-apps', 'connections-messaging', 'library', 'market']
+  const sharedColumn = [
+    'agents',
+    'agent-overview',
+    'agent-settings-general',
+    'agent-settings-model',
+    'agent-settings-safety',
+    'agent-settings-memory',
+    'connections-apps',
+    'connections-messaging',
+    'library',
+    'market'
+  ]
   const anchors = results.filter(m => m.page === 'routines')
   let compared = 0
 
@@ -267,9 +286,8 @@ async function expectRowHoversBleed(page: Page) {
   const hoverRows = [
     ['#/cron', '.routines-row'],
     ['#/settings?agentProfile=default', 'button.agent-overview-row'],
-    ['#/settings?agentProfile=default', '.agent-instructions-preview'],
-    ['#/settings?agentProfile=default&panel=settings&tab=agent:schedules', '.global-settings-link-row'],
-    ['#/settings?agentProfile=default&panel=settings&tab=config:model', '.global-settings-add-row']
+    ['#/settings', '.global-settings-link-row'],
+    ['#/settings?agentProfile=default&panel=settings&tab=config:model&full=1', '.global-settings-add-row']
   ] as const
 
   for (const [hash, selector] of hoverRows) {
@@ -293,11 +311,18 @@ async function expectRowHoversBleed(page: Page) {
         return Boolean(hit && (hit === el || el.contains(hit)))
       })
 
-      return { background: before.backgroundColor, bandHits, left: before.left, right: before.right }
+      return {
+        background: before.backgroundColor,
+        bandHits,
+        interactive: el.matches('button:not(:disabled), a[href]'),
+        left: before.left,
+        right: before.right
+      }
     })
 
     expect(bleed.background, `${selector} hover paints its bleed`).not.toBe('rgba(0, 0, 0, 0)')
     expect([bleed.left, bleed.right], `${selector} hover bleeds to both card edges`).toEqual(['-24px', '-24px'])
+    expect(bleed.interactive, `${selector} is a full-row interactive control`).toBe(true)
     expect(bleed.bandHits, `${selector} side bands are part of its click target`).toEqual([true, true])
   }
 }
@@ -451,7 +476,7 @@ test('HADESK-379: shared bleeding borderless cards and one text edge across widt
         checkBleed: true,
         hash: '#/settings?agentProfile=default',
         label: 'agent-overview',
-        waitFor: '.agent-overview-grid'
+        waitFor: '.agent-overview-stack'
       },
       {
         checkBleed: true,
@@ -461,21 +486,21 @@ test('HADESK-379: shared bleeding borderless cards and one text edge across widt
       },
       {
         checkBleed: true,
-        hash: '#/settings?agentProfile=default&panel=settings&tab=config:model',
+        hash: '#/settings?agentProfile=default&panel=settings&tab=config:model&full=1',
         label: 'agent-settings-model',
         waitFor: '.agent-settings-main-model'
       },
       {
         checkBleed: true,
-        hash: '#/settings?agentProfile=default&panel=settings&tab=config:safety',
+        hash: '#/settings?agentProfile=default&panel=settings&tab=config:safety&full=1',
         label: 'agent-settings-safety',
         waitFor: '.portal-safety-options'
       },
       {
         checkBleed: true,
-        hash: '#/settings?agentProfile=default&panel=settings&tab=agent:schedules',
-        label: 'agent-settings-routines',
-        waitFor: '.agent-settings-body [data-slot="portal-card"]'
+        hash: '#/settings?agentProfile=default&panel=settings&tab=config:memory',
+        label: 'agent-settings-memory',
+        waitFor: '.agent-collection [data-slot="portal-card"]'
       },
       { checkBleed: true, hash: '#/cron', label: 'routines', waitFor: '.routines-row' },
       {
@@ -485,10 +510,10 @@ test('HADESK-379: shared bleeding borderless cards and one text edge across widt
         waitFor: '.conn-page [data-slot="portal-card"]'
       },
       {
-        checkBleed: false,
+        checkBleed: true,
         hash: '#/connections?tab=messaging',
         label: 'connections-messaging',
-        waitFor: '.master-detail input'
+        waitFor: '.msg-search'
       },
       { checkBleed: true, hash: '#/artifacts', label: 'library', waitFor: '.library-table-card' },
       {
@@ -496,6 +521,12 @@ test('HADESK-379: shared bleeding borderless cards and one text edge across widt
         hash: '#/capabilities?tab=plugins',
         label: 'market',
         waitFor: '.catalog-featured-track, .catalog-bento'
+      },
+      {
+        checkBleed: true,
+        hash: '#/settings',
+        label: 'global-settings-home',
+        waitFor: '.settings-home-row'
       },
       {
         checkBleed: true,
@@ -514,8 +545,8 @@ test('HADESK-379: shared bleeding borderless cards and one text edge across widt
       await page.evaluate(() => {
         window.location.hash = '#/settings?tab=config:appearance'
       })
-      await expect(page.locator('.discovery-theme-controls')).toBeVisible({ timeout: 15_000 })
-      await page.locator(`label.discovery-theme-mode:has(input[value="${mode}"])`).click()
+      await expect(page.getByRole('group', { name: 'Color mode', exact: true })).toBeVisible({ timeout: 15_000 })
+      await page.locator(`label.appearance-thumb:has(input[value="${mode}"])`).click()
 
       if (mode === 'dark') {
         await expect(page.locator('html')).toHaveClass(/\bdark\b/)
@@ -532,11 +563,10 @@ test('HADESK-379: shared bleeding borderless cards and one text edge across widt
           await page.evaluate(hash => {
             window.location.hash = hash
           }, route.hash)
-          await page
-            .locator(route.waitFor)
-            .first()
-            .waitFor({ state: 'visible', timeout: 15_000 })
-            .catch(() => undefined)
+          await expect(
+            page.locator(route.waitFor).first(),
+            `${route.label} ${mode}@${width} renders ${route.waitFor}`
+          ).toBeVisible({ timeout: 15_000 })
           await page.waitForTimeout(200)
 
           const m = await measureSurface(page, route.label, width, mode)

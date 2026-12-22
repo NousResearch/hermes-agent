@@ -2,6 +2,7 @@
 gateway contexts."""
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -18,8 +19,10 @@ from gateway.outbound.senders import (
     SharedBotTargetRefused, _adapter_media_method, _error, _live_adapter, _media_caption_split,
     _optional_sender_kwargs, _plugin_standalone_sender, _registry_standalone_send, _resolve_slack_user_target,
     _sanitize_error_text, _send_matrix_via_adapter)
+from gateway.platforms.docker_media_paths import stage_docker_media
 from tools.context import run_async
 from tools.registry import tool_error
+from hermes_cli.profile_env import load_env_file
 
 # A bare Slack user id (session metadata / home-channel config) is opened as a DM; same shape the
 # slack plugin's target parser turns into ``user:U...``.
@@ -178,7 +181,7 @@ def _handle_send(args):
     media_files, cleaned_message = BasePlatformAdapter.extract_media(message)
     media_dropped: list = []
     media_files = BasePlatformAdapter.filter_media_delivery_paths(media_files, dropped=media_dropped)
-    mirror_text = cleaned_message.strip() or _describe_media_for_mirror(media_files)
+    unpinned: set[str] = set()
     used_home_channel = not chat_id
     if used_home_channel:
         chat_id, home_thread_id, err = _home_chat_id(config, platform, platform_name)
@@ -217,9 +220,11 @@ def _handle_send(args):
         mentions = args.get("mentions")
         if mentions and entry is not None and entry.standalone_send is not None and entry.standalone_send.mentions:
             handler_args["mentions"] = [mentions] if isinstance(mentions, str) else list(mentions)
-        result = run_async(_send_to_platform(platform, pconfig, chat_id, cleaned_message, thread_id=thread_id,
-                                             media_files=media_files, force_document=force_document_attachments,
-                                             **handler_args))
+        result = run_async(_send_pinned_to_platform(platform, pconfig, chat_id, cleaned_message, thread_id=thread_id,
+                                                    media_files=media_files, force_document=force_document_attachments,
+                                                    dropped_paths=unpinned, **handler_args))
+        media_files = _record_staging_losses(media_files, unpinned, media_dropped)
+        mirror_text = cleaned_message.strip() or _describe_media_for_mirror(media_files)
         if isinstance(result, dict) and result.get("success"):
             if used_home_channel:
                 result["note"] = f"Sent to {platform_name} home channel (chat_id: {chat_id})"
@@ -292,7 +297,6 @@ def _send_only_pconfig(entry, pconfig):
 def _not_configured_error(platform_name, platform, entry):
     """Name the resolved home and what each credential source held, so the user edits the file this
     process actually read (a hardcoded ``~/.hermes`` does not exist on a Windows or profile home)."""
-    from agent.secret_scope import load_env_file
     from gateway.config import _getenv
     from gateway.config_env import _ENV_ENABLE_CREDENTIALS
     from hermes_constants import get_hermes_home
@@ -617,7 +621,7 @@ async def _send_plugin_standalone(platform_name, pconfig, chat_id, message, chun
                                 caption=caption, **extra, **first_only)
 
     if policy.reply_file_over and not media_files and len(chunks) > policy.reply_file_over:
-        as_file = await _send_reply_file_standalone(sender, pconfig, chat_id, message, thread_id, extra)
+        as_file, thread_id = await _send_reply_file_standalone(sender, pconfig, chat_id, message, thread_id, extra)
         if as_file is not None:
             return as_file
 
@@ -631,7 +635,7 @@ async def _send_plugin_standalone(platform_name, pconfig, chat_id, message, chun
 
 async def _send_reply_file_standalone(sender, pconfig, chat_id, message, thread_id, extra):
     """The whole ``message`` as one ``reply-<id>.md`` upload with the localized caption, before any
-    split (#152012): the sender's result, or ``None`` when the upload failed (sent as messages)."""
+    split (#152012). Return the result (None on failure) and the thread for any text fallback."""
     import secrets
     import shutil
     import tempfile
@@ -649,8 +653,11 @@ async def _send_reply_file_standalone(sender, pconfig, chat_id, message, thread_
         await asyncio.to_thread(shutil.rmtree, folder, True)
     if not isinstance(result, dict) or result.get("error") or result.get("warnings"):
         logger.warning("Long message could not be sent as a file; sending it as messages")
-        return None
-    return {**result, "warnings": ["Message was longer than the split cap; sent it as a file"]}
+        # A forum starter may have posted just the caption. Keep the fallback in that thread.
+        if isinstance(result, dict) and result.get("success"):
+            thread_id = thread_id or result.get("thread_id")
+        return None, thread_id
+    return {**result, "warnings": ["Message was longer than the split cap; sent it as a file"]}, thread_id
 
 
 def _via_adapter_route(p, pc, cid, chunk, media, tid, fd):
@@ -671,6 +678,29 @@ _CHUNKED_ROUTES = {
 _MEDIA_VIA_ADAPTER_ROUTE = (True, None, _via_adapter_route)
 
 _MEDIA_PLATFORMS_NOTE = "telegram, discord, matrix, weixin, signal, feishu, whatsapp and slack"
+
+
+def _record_staging_losses(media_files, unpinned, media_dropped):
+    """Keep the mirror on original paths, excluding files that never reached the sender."""
+    if not unpinned:
+        return media_files
+    # Report the filename, not the gateway's resolved host directory.
+    media_dropped.extend({"path": os.path.basename(path), "reason": "changed after validation"}
+                         for path, _ in media_files if path in unpinned)
+    return [media for media in media_files if media[0] not in unpinned]
+
+
+async def _send_pinned_to_platform(platform, pconfig, chat_id, message, *, media_files, dropped_paths=None, **kwargs):
+    """``_send_to_platform`` with each Docker attachment swapped for a copy pinned where validation
+    resolved it (the container can relink its mounts until the upload opens the file); the copies
+    last until the send returns."""
+    async with contextlib.AsyncExitStack() as cleanup:
+        pinned, _ = await stage_docker_media(media_files, [], cleanup, dropped_paths=dropped_paths)
+        result = await _send_to_platform(platform, pconfig, chat_id, message, media_files=pinned, **kwargs)
+    if len(pinned) < len(media_files) and isinstance(result, dict) and result.get("success"):
+        result["warnings"] = [*result.get("warnings", []), f"{len(media_files) - len(pinned)} attachment(s) "
+                              "changed after validation and were not sent"]
+    return result
 
 
 async def _send_to_platform(platform, pconfig, chat_id, message, thread_id=None, media_files=None,

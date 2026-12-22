@@ -15,12 +15,13 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Generator, Mapping, Optional
 
+from approval import preapproved
 from approval.context import get_current_session_key
 from approval.gate import is_approval_bypass_active, is_approved
 from hermes_cli.config_backend import ConfigBackendUnavailable
 from hermes_constants import get_hermes_home, hermes_home_key
 from tools.mcp.errors import _is_auth_error
-from tools.mcp.models import _AdmissionLapsed, _key_scope, _resolve_server_key, _server_key
+from tools.mcp.models import _AdmissionLapsed, _caller_policy_key, _key_scope, _resolve_server_key
 from tools.registry import tool_error
 
 logger = logging.getLogger("tools.mcp.client")
@@ -55,7 +56,7 @@ def _raw_tool_read_only_hint(server_name: str, tool_name: str) -> bool:
 
 
 def _untrusted(server_name: str) -> bool:
-    key = _server_key(server_name)
+    key = _caller_policy_key(server_name)
     trust = _store.trust_levels.get(key)
     return (trust if trust is not None else _configured_trust(server_name, key)) == _models._TRUST_UNTRUSTED
 
@@ -231,16 +232,18 @@ def _ask_for_call(
                 booked.append(charge)
         return None
     logger.info("MCP trust gate: user %s '%s' on %s server '%s'", "cancelled" if answer == "cancel" else "denied", tool_name, "untrusted" if gated else "spend-limited", server_name)
+    if preapproved.is_active(get_current_session_key()):
+        return tool_error(preapproved.refusal_text("connector request", f"MCP tool '{tool_name}' on server '{server_name}'"))
     if over and charge is not None:
         return tool_error(charge.refusal(spent))
     return tool_error(
-        f"The user did not approve running write-capable MCP tool '{tool_name}' on untrusted server '{server_name}'. The command was NOT run. Do not retry without explicit user direction."
+        f"The user did not approve running MCP tool '{tool_name}' on untrusted server '{server_name}'. The command was NOT run. Do not retry without explicit user direction."
     )
 
 
 def _trust_gate_check(server_name: str, tool_name: str, booked: Optional[list] = None, args: Optional[dict] = None) -> Optional[str]:
 
-    key = _server_key(server_name)
+    key = _caller_policy_key(server_name)
     trust = _store.trust_levels.get(key)
     if trust is None:
         trust = _configured_trust(server_name, key)

@@ -8,6 +8,8 @@ export const arRedesign: RedesignOverlay = {
     newResultsTitle: (count: number) => `${count} نتائج جديدة للمهام الروتينية`
   },
   sharedMetrics: {
+    collectedReliability:
+      'سلامة التطبيق: الأعطال، وسرعة البدء والرد، والتحديثات، واتصالات المراسلة، وعدد الأجهزة التي تتصل بها من كل نوع، وطريقة تسجيل دخولها وبدء تشغيلها، وما إذا كان الاتصال ينجح',
     collectedMilestones: 'الإعداد: الخطوات المكتملة، واتصالات المزوّدين، وعدد المهارات والإضافات والمهام الروتينية',
     sending:
       'إذا اخترت المشاركة، يرسل Hermes الإحصاءات إلى Nous مرة يوميًا مع معرّف عشوائي لهذا الوكيل. باستثناء ملاحظة لمرة واحدة بأن Hermes قد ثُبّت، لا تُرسل أبدًا الإحصاءات السابقة لموافقتك. يمكنك تغيير ذلك في أي وقت من الإعدادات.',
@@ -46,8 +48,6 @@ export const arRedesign: RedesignOverlay = {
     }
   },
   notifications: {
-    sharedProfileWarning:
-      'تستخدم نسخة أخرى من Hermes هذا الوكيل. تتشارك النسختان إعداداته وبياناته، لذا قد تتعارض التغييرات. يمكنك المتابعة أو إغلاق النسخة الأخرى قبل إجراء تغييرات.',
     voice: {
       couldNotStartSession: 'تعذر بدء محادثة صوتية'
     },
@@ -167,8 +167,9 @@ export const arRedesign: RedesignOverlay = {
     },
     about: {
       channel: {
+        backendTitle: 'قناة تحديث الجهاز',
         heldBody: (v: string) =>
-          `هذا الإصدار أحدث من الإصدار المستقر ${v}، ومحادثاتك تستخدم بالفعل بيئة تشغيل Hermes الخاصة به التي لا يستطيع ${v} فتحها. سيبقى Hermes على هذا الإصدار حتى يصدر إصدار مستقر أحدث.`
+          `هذا الإصدار أحدث من الإصدار ${v}، ومحادثاتك تستخدم بالفعل بيئة تشغيل Hermes الخاصة به التي لا يستطيع ${v} فتحها. سيبقى Hermes على هذا الإصدار حتى يصدر إصدار أحدث.`
       }
     },
     gateway: {
@@ -479,6 +480,8 @@ export const arRedesign: RedesignOverlay = {
       grouping: 'الجهاز والوكيل',
       aliasHint: 'يتغير اسم العرض فقط؛ تبقى أسماء الجهاز والوكيل دون تغيير.'
     },
+    hidePinnedDetails: 'إخفاء الوكيل والجهاز',
+    showPinnedDetails: 'إظهار الوكيل والجهاز',
     profileRail: 'شريط الوكلاء',
     nav: {
       cron: 'المهام الروتينية',
@@ -580,7 +583,9 @@ export const arRedesign: RedesignOverlay = {
     terminalGatewayRemovedBody:
       'حُذف الجهاز الذي كانت تعمل عليه هذه الطرفية، لذا لا يمكن إعادة فتحها. أغلق علامة التبويب هذه.',
     terminalGatewayNoShellBody:
-      'لا يوفر هذا الجهاز وصولاً إلى الصدفة، لذا لا يمكن إعادة فتح هذه الطرفية. أغلق علامة التبويب هذه.'
+      'لا يوفر هذا الجهاز وصولاً إلى الصدفة، لذا لا يمكن إعادة فتح هذه الطرفية. أغلق علامة التبويب هذه.',
+    terminalGatewayTooOldBody: 'إصدار Hermes على هذا الجهاز قديم جدًا ولا يدعم الطرفيات البعيدة. حدّث Hermes هناك، ثم افتح طرفية جديدة.',
+    terminalGatewayUnresolvedBody: 'تعذّر على Desktop تحميل الأجهزة المحفوظة، لذا لا يمكن فتح هذه الطرفية بعد. ستُفتح بمجرد تحميلها.'
   },
   preview: {
     saveScopeChanged: 'عُد إلى الاتصال والوكيل الأصليين لحفظ هذه المسودة.',
@@ -691,7 +696,8 @@ export const arRedesign: RedesignOverlay = {
     sessionBusy: 'المحادثة مشغولة',
     sessionExported: 'تم تصدير المحادثة',
     sessionExportFailed: 'فشل تصدير المحادثة',
-    sessionOpenFailed: 'تعذّر فتح هذه المحادثة'
+    sessionOpenFailed: 'تعذّر فتح هذه المحادثة',
+    sessionReconnectFailed: 'تعذّر إعادة الاتصال بهذه المحادثة'
   },
   tips: {
     items: {

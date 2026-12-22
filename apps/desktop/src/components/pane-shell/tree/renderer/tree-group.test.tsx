@@ -5,12 +5,22 @@ import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { registry } from '@/contrib/registry'
+import type { HermesConnection } from '@/global'
+import { $connection } from '@/store/session'
 import { $shellChoice } from '@/store/shell-variant'
 import { $tabStripDefault, setTabStripDefault } from '@/store/tabstrip-prefs'
 import { stubMenuDomApis, stubResizeObserver } from '@/test/jsdom'
 
-import type { GroupNode } from '../model'
-import { $layoutTree, $treeDragging, NEW_SESSION_DRAG, SESSION_TILE_DRAG } from '../store'
+import { group, type GroupNode } from '../model'
+import {
+  $hiddenStripTabs,
+  $hiddenTreePanes,
+  $layoutTree,
+  $treeDragging,
+  NEW_SESSION_DRAG,
+  SESSION_TILE_DRAG,
+  setStripTabHidden
+} from '../store'
 
 import { TreeGroup } from './tree-group'
 
@@ -152,6 +162,25 @@ describe('TreeGroup', () => {
       }
     })
 
+    it('updates a mounted zone strip live when tabStripDefault changes', () => {
+      mountCrowdedStrip(800, 'left')
+      const originalDefault = $tabStripDefault.get()
+
+      try {
+        act(() => setTabStripDefault('auto'))
+        render(<TreeGroup leftEdge node={{ ...terminalGroup(false), panes: paneIds, tabStrip: undefined }} rightEdge topEdge />)
+        expect(container!.querySelector('[data-zone-tabstrip]')).not.toBeNull()
+
+        act(() => setTabStripDefault('never'))
+        expect(container!.querySelector('[data-zone-tabstrip]')).toBeNull()
+
+        act(() => setTabStripDefault('always'))
+        expect(container!.querySelector('[data-zone-tabstrip]')).not.toBeNull()
+      } finally {
+        act(() => setTabStripDefault(originalDefault))
+      }
+    })
+
     it('renders page controls inside their own panel in the normal tab space', () => {
       mountCrowdedStrip(800)
       act(() => {
@@ -172,6 +201,42 @@ describe('TreeGroup', () => {
       expect(header.closest('[data-tree-group]')?.getAttribute('data-tree-group')).toBe('terminal-zone')
       expect(header.querySelector('[data-slot="pane-tab"]')).not.toBeNull()
       expect(container!.querySelector('[data-zone-tabstrip]')).toBeNull()
+    })
+
+    // A page header (the Kanban board switcher + pinned board tabs) rides one
+    // PaneTab. A normal tab's 12rem cap would squeeze every control into it and
+    // turn the pinned tabs into a scroller on a wide window — it fills the row.
+    it('lets the page-header tab fill the row while normal tabs stay capped', () => {
+      mountCrowdedStrip(800)
+      const normal = container!.querySelector<HTMLElement>('[data-tree-tab="terminal"]')!
+      expect(normal.className.split(/\s+/)).toContain('max-w-48')
+      act(() => {
+        registry.register({
+          area: 'panes',
+          id: 'terminal',
+          title: 'Kanban',
+          data: {
+            placement: 'main',
+            headerVeto: true,
+            headerContent: () => <button type="button">Board picker</button>
+          },
+          render: () => <div>Board content</div>
+        })
+      })
+      const tab = container!.querySelector<HTMLElement>('[data-panel-page-header] [data-slot="pane-tab"]')!
+      const classes = tab.className.split(/\s+/)
+      expect(classes).not.toContain('max-w-48')
+      expect(classes).toContain('max-w-none')
+      expect(classes).toContain('flex-1')
+      // A full-row tab keeps no tab-level no-drag: the redesign header is the
+      // window's drag band, so its empty space must still move the window.
+      // Normal tabs keep their carve-out.
+      expect(normal.className.split(/\s+/)).toContain('[-webkit-app-region:no-drag]')
+      expect(classes).not.toContain('[-webkit-app-region:no-drag]')
+      expect(classes).toContain('[-webkit-app-region:unset]')
+      // Still the active tab: same surface and theme-primary underline.
+      expect(tab.getAttribute('data-active')).toBe('true')
+      expect(tab.className).toContain('shadow-[inset_0_-2px_0_var(--pane-tab-active-accent,var(--theme-primary))]')
     })
 
     it('keeps a fixed drag handle outside the tablist when tabs share the titlebar', () => {
@@ -428,7 +493,8 @@ describe('TreeGroup', () => {
     expect(screen.getAllByRole('menuitem', { name: /close/i }).length).toBeGreaterThan(0)
     expect(screen.getByRole('menuitem', { name: /new (chat|session)/i })).toBeTruthy()
     expect(screen.getByRole('menuitem', { name: /settings/i })).toBeTruthy()
-    expect(screen.getByRole('menuitem', { name: /update/i })).toBeTruthy()
+    expect(screen.getByRole('menuitem', { name: /reload/i })).toBeTruthy()
+    expect(screen.queryByRole('menuitem', { name: /update/i })).toBeNull()
   })
 
   // A redesign page draws no tab strip, so the body menu's disabled tab verbs
@@ -555,6 +621,108 @@ describe('TreeGroup', () => {
     $layoutTree.set(null)
   })
 
+  // The strip's empty space is the ZONE's, not a tab's: it used to open the
+  // active tab's whole menu (its own rows, Reload, Close, Close others...).
+  it('opens the zone menu, not the active tab menu, from the strip gap', () => {
+    vi.stubGlobal('CSS', { escape: (value: string) => value })
+    stubMenuDomApis()
+    $shellChoice.set(false)
+
+    const disposers = ['tool-a', 'tool-b'].map(id =>
+      registry.register({
+        area: 'panes',
+        data: { placement: 'main', tabLead: () => <svg data-icon={id} />, tabMenuPrefix: () => <div role="menuitem">Pin {id}</div> },
+        id,
+        render: () => <div>{id}</div>,
+        title: id
+      })
+    )
+
+    disposePane = () => disposers.forEach(dispose => dispose())
+
+    const node: GroupNode = { active: 'tool-b', id: 'gap-zone', panes: ['tool-a', 'tool-b'], tabStrip: 'always', type: 'group' }
+
+    $layoutTree.set(node)
+    render(<TreeGroup node={node} parentAxis="column" />)
+
+    const rows = () => screen.getAllByRole('menuitem').map(item => item.textContent?.trim())
+
+    fireEvent.contextMenu(globalThis.document.querySelector('[data-zone-tabstrip="gap-zone"]')!, { button: 2 })
+    expect(rows()).not.toEqual(expect.arrayContaining(['Pin tool-b']))
+    expect(rows()).not.toEqual(expect.arrayContaining(['Reload']))
+    expect(rows().filter(row => /^close/i.test(row ?? ''))).toEqual(['Close all'])
+    fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
+
+    // A tab still answers with its own menu, from its icon (an SVG) too.
+    fireEvent.contextMenu(globalThis.document.querySelector('[data-tree-tab="tool-b"] svg[data-icon="tool-b"]')!, { button: 2 })
+    expect(rows()).toEqual(expect.arrayContaining(['Pin tool-b', 'Reload', 'Close', 'Close others']))
+    fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
+
+    // A touch hold opens the menu with no contextmenu event, so its own press
+    // decides: a body hold after a gap right-click is the tab's menu again.
+    vi.useFakeTimers()
+    vi.stubGlobal(
+      'matchMedia',
+      vi.fn().mockReturnValue({ addEventListener: vi.fn(), matches: true, removeEventListener: vi.fn() })
+    )
+    globalThis.document.documentElement.dataset.hermesDesktopHost = 'browser'
+
+    const hold = (target: Element) =>
+      act(() => {
+        fireEvent.pointerDown(target, { button: 0, pointerType: 'touch' })
+        vi.advanceTimersByTime(800)
+        fireEvent.pointerUp(target, { button: 0, pointerType: 'touch' })
+      })
+
+    fireEvent.contextMenu(globalThis.document.querySelector('[data-zone-tabstrip="gap-zone"]')!, { button: 2 })
+    fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
+    hold(screen.getByText('tool-b', { selector: '[data-zone-body] div' }))
+    expect(rows()).toEqual(expect.arrayContaining(['Pin tool-b', 'Reload']))
+    fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
+
+    // A tap INSIDE the (portaled) menu is not a new target: Close on the
+    // inactive tab's menu closes that tab, not the active one.
+    fireEvent.contextMenu(globalThis.document.querySelector('[data-tree-tab="tool-a"]')!, { button: 2 })
+
+    const close = screen.getByRole('menuitem', { name: /^close$/i })
+
+    fireEvent.pointerDown(close, { button: 0, pointerType: 'touch' })
+    fireEvent.click(close)
+    expect(($layoutTree.get() as GroupNode).panes).toEqual(['tool-b'])
+    $layoutTree.set(null)
+  })
+
+  // The setter refuses to hide a zone's last visible tab, so the menu must not
+  // offer that row (it used to, then toasted "Last tab stays").
+  it('offers no Hide row for the zone last visible hide-only tab', () => {
+    vi.stubGlobal('CSS', { escape: (value: string) => value })
+    stubMenuDomApis()
+    $shellChoice.set(false)
+
+    const disposers = ['chats', 'bots'].map(id =>
+      registry.register({ area: 'panes', data: { hideOnly: true, placement: 'left' }, id, render: () => <div>{id}</div>, title: id })
+    )
+
+    disposePane = () => {
+      disposers.forEach(dispose => dispose())
+      $hiddenStripTabs.set(new Set())
+      $hiddenTreePanes.set(new Set())
+    }
+
+    const node: GroupNode = { active: 'chats', id: 'side-zone', panes: ['chats', 'bots'], tabStrip: 'always', type: 'group' }
+
+    $layoutTree.set(node)
+    expect(setStripTabHidden('bots', true)).toBe(true)
+    render(<TreeGroup node={node} parentAxis="row" />)
+    fireEvent.contextMenu(globalThis.document.querySelector('[data-tree-tab="chats"]')!, { button: 2 })
+
+    const rows = screen.getAllByRole('menuitem').map(item => item.textContent?.trim())
+
+    expect(rows).toContain('Show bots')
+    expect(rows).not.toContain('Hide chats')
+    $layoutTree.set(null)
+  })
+
   // iOS Safari sends no contextmenu for a touch hold on text; Radix opens the
   // body menu from its own pointer timer, over the native selection callout.
   it('leaves a browser touch hold on message text to the browser, but not on pane chrome', () => {
@@ -595,5 +763,78 @@ describe('TreeGroup', () => {
 
     hold(screen.getByText('Pane chrome'))
     expect(screen.getAllByRole('menuitem', { name: /close/i }).length).toBeGreaterThan(0)
+  })
+})
+
+// Windows/Linux draw their own - □ × cluster; the cluster's fixed stage is a real DOM hit
+// target. A `-webkit-app-region: drag` spacer painted over its rect makes the OS swallow every
+// hover and press before the page sees them (the Chats dead-caption bug). macOS traffic lights
+// are native, so the drag spacer stays for them.
+describe('window-controls overlap drag spacer', () => {
+  const VIEWPORT = { bottom: 768, height: 768, left: 0, right: 1024, top: 0, width: 1024, x: 0, y: 0 } as DOMRect
+
+  function mountZone() {
+    disposePane = registry.register({
+      area: 'panes',
+      data: { uncloseable: true },
+      id: 'workspace',
+      render: () => <div>Chats</div>,
+      title: 'Chats'
+    })
+    $shellChoice.set(true)
+    vi.stubGlobal('CSS', { escape: (value: string) => value })
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        disconnect() {}
+        observe() {}
+        unobserve() {}
+      }
+    )
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(() => VIEWPORT)
+    render(<TreeGroup node={group(['workspace'], { id: 'chats-zone' })} />)
+
+    return container!.querySelector<HTMLElement>('[data-tree-group="chats-zone"]')!
+  }
+
+  afterEach(() => {
+    $connection.set(null)
+    delete (window as unknown as { hermesDesktop?: unknown }).hermesDesktop
+  })
+
+  it('paints no drag spacer over the renderer-drawn cluster, keeping only the layout padding', () => {
+    ;(window as unknown as { hermesDesktop?: unknown }).hermesDesktop = {
+      windowControls: { custom: true }
+    }
+    $connection.set({
+      customWindowControls: true,
+      isFullscreen: false,
+      nativeChrome: { end: 144, start: 0, top: 34 },
+      nativeOverlayWidth: 144,
+      windowButtonPosition: null
+    } as unknown as HermesConnection)
+
+    const zone = mountZone()
+    expect(zone.querySelector('[data-window-controls-drag]')).toBeNull()
+    // The reservation still shifts layout out of the cluster's band (unchanged behavior).
+    expect(zone.style.paddingTop).toBe('34px')
+  })
+
+  it('keeps the drag spacer under native macOS traffic lights', () => {
+    ;(window as unknown as { hermesDesktop?: unknown }).hermesDesktop = {}
+    $connection.set({
+      customWindowControls: false,
+      isFullscreen: false,
+      nativeChrome: null,
+      nativeOverlayWidth: 0,
+      windowButtonPosition: { x: 11, y: 23 }
+    } as unknown as HermesConnection)
+
+    const zone = mountZone()
+    const spacer = zone.querySelector<HTMLElement>('[data-window-controls-drag]')
+
+    expect(spacer).not.toBeNull()
+    expect(spacer!.className).toContain('[-webkit-app-region:drag]')
+    expect(spacer!.style.width).toBe('69px')
   })
 })

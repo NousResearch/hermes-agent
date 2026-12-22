@@ -9,7 +9,8 @@ import {
   resetWakeWordState,
   resumeWakeAfterVoice,
   toggleWakeWord,
-  type WakeRequester
+  type WakeRequester,
+  wakeWordUnheard
 } from './wake-word'
 
 const requester = (impl: (method: string, params?: Record<string, unknown>) => unknown) =>
@@ -19,6 +20,36 @@ const requester = (impl: (method: string, params?: Record<string, unknown>) => u
 
 beforeEach(() => {
   resetWakeWordState()
+})
+
+describe('phrases the armed ear cannot hear', () => {
+  const jose = [{ phrase: 'hey josé', profile: 'default', reason: 'cannot_spell' }]
+
+  it('carries the dropped phrases from wake.start and wake.status while listening', () => {
+    applyWakeStartResult({ phrase: 'hey worker', started: true, unheard: jose })
+    expect(wakeWordUnheard($wakeWord.get())).toEqual(jose)
+
+    applyWakeStatus({ available: true, listening: true, phrase: 'hey worker', unheard: [] })
+    expect(wakeWordUnheard($wakeWord.get())).toEqual([])
+
+    applyWakeStatus({ available: true, listening: true, phrase: 'hey worker', unheard: jose })
+    expect(wakeWordUnheard($wakeWord.get())).toEqual(jose)
+  })
+
+  it('keeps the list from a start refused because no phrase can be heard', () => {
+    applyWakeStartResult({ reason: 'unheard', started: false, unheard: jose })
+    applyWakeStatus({ available: true, enabled: true, listening: false, phrase: 'hey hermes' })
+
+    expect($wakeWord.get()).toMatchObject({ listening: false, notice: 'no wake phrase can be heard' })
+    expect(wakeWordUnheard($wakeWord.get())).toEqual(jose)
+  })
+
+  it('reports nothing once the ear is off', () => {
+    applyWakeStartResult({ phrase: 'hey worker', started: true, unheard: jose })
+    applyWakeStopResult({ stopped: true })
+
+    expect(wakeWordUnheard($wakeWord.get())).toEqual([])
+  })
 })
 
 describe('applyWakeStatus', () => {
@@ -255,6 +286,58 @@ describe('applyWakeStartResult', () => {
 })
 
 describe('resumeWakeAfterVoice (post-voice reconcile)', () => {
+  it('keeps an on-for-this-session ear whose enable could not be saved, and retries the save', async () => {
+    // The click armed it but config.yaml stayed off (read-only). After the voice turn the
+    // listener is down and status reads config "off": that is not the user's choice.
+    applyWakeStartResult({ phrase: 'hey hermes', started: true, persist_error: 'read-only file system', persist_if: 'null' })
+    const starts: Record<string, unknown>[] = []
+
+    const request = requester((method, params) => {
+      if (method === 'wake.resume') {
+        return { reason: 'not_owner', resumed: false }
+      }
+
+      if (method === 'wake.status') {
+        return { available: true, enabled: false, listening: false, phrase: 'hey hermes' }
+      }
+
+      starts.push(params ?? {})
+
+      return { enabled_persisted: true, phrase: 'hey hermes', started: true }
+    })
+
+    await resumeWakeAfterVoice(request)
+
+    expect(starts).toEqual([{ client_capture: true, persist: true, persist_if: 'null', surface: 'gui' }])
+    expect($wakeWord.get()).toMatchObject({ listening: true, unsaved: '' })
+  })
+
+  it('drops the session-only "on" when the retry finds wake turned off elsewhere', async () => {
+    applyWakeStartResult({ phrase: 'hey hermes', started: true, persist_error: 'read-only file system', persist_if: 'null' })
+    const methods: string[] = []
+
+    const request = requester(method => {
+      methods.push(method)
+
+      if (method === 'wake.resume') {
+        return { reason: 'not_owner', resumed: false }
+      }
+
+      if (method === 'wake.status') {
+        return { available: true, enabled: false, listening: false, phrase: 'hey hermes' }
+      }
+
+      return { reason: 'disabled_elsewhere', started: false }
+    })
+
+    await resumeWakeAfterVoice(request)
+    await resumeWakeAfterVoice(request)
+
+    // The second voice turn no longer retries: the off chosen elsewhere is the user's now.
+    expect(methods.filter(method => method === 'wake.start')).toHaveLength(1)
+    expect($wakeWord.get()).toMatchObject({ listening: false, unsaved: '', unsavedIf: '' })
+  })
+
   it('re-arms when config says enabled but the listener is down', async () => {
     const calls: string[] = []
 

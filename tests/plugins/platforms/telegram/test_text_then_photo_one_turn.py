@@ -167,6 +167,32 @@ def _topic_mode_rig(tmp_path):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("album", [False, True])
+async def test_stop_discards_recovered_root_media(tmp_path, album):
+    """The first topic binding arrives after a root photo but before /stop and the flush."""
+    from gateway.platforms.event import MessageType
+
+    adapter, db, bind, _ = _topic_mode_rig(tmp_path)
+    try:
+        release = asyncio.Event()
+        release.set()
+        msg = _slow_photo(release)
+        msg.media_group_id = "album-1" if album else None
+        with patch("plugins.platforms.telegram.adapter.cache_image_from_bytes_async", new=AsyncMock(return_value="/tmp/post.jpg")):
+            await adapter._handle_media_message(_update(msg), MagicMock())
+        pending = adapter._media_group_events if album else adapter._pending_photo_batches
+        assert pending
+        bind("10")
+        stop = adapter._build_message_event(_text("/stop"), MessageType.COMMAND, update_id=2)
+        adapter._apply_topic_recovery(stop)
+        assert stop.source.thread_id == "10"
+        adapter._discard_text_debounce(adapter._event_session_key(stop))
+        assert not pending
+    finally:
+        db.close()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("album", [False, True], ids=["single", "album"])
 async def test_recovered_question_keeps_its_topic_when_a_newer_topic_binds_during_debounce(tmp_path, album):
     """Topic-mode DM: the threadless question is recovered into topic 10. The photo absorbs it, and

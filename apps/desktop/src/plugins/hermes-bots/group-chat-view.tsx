@@ -567,6 +567,10 @@ interface GroupChatWorkspaceProps {
   origin?: CanonicalGroupOrigin
   members: GroupMember[]
   onBack?: () => void
+  /** Mounted inside a closeable main-window tab: omit the redundant Back button. */
+  inMainTab?: boolean
+  /** Workspace pane id when mounted as a main tab, so Overview matches this exact tab. */
+  paneId?: string
   visible?: boolean
   owner?: Omit<GatewayGroupEngine, 'kind'>
 }
@@ -575,7 +579,7 @@ export function GroupChatWorkspace(props: GroupChatWorkspaceProps) {
   const b = useBots()
   const bindings = useValue($canonicalGroupBindings)
   const connectionId = useValue(host.state.connectionId)
-  const profile = useValue(host.state.profile)
+  const profile = useValue(host.state.gatewayProfile)
   const record: GroupChatRoom | undefined = useValue($groupChats)[props.group]
   const owner = canonicalGroupKeyRoute(props.group, props.origin ?? 'name') ?? gatewayGroupEngine(record).engine
   const binding = canonicalGroupBindingFor(bindings, owner ?? { connectionId: connectionId ?? '', profile }, props.group, props.origin ?? 'name')
@@ -589,7 +593,7 @@ export function GroupChatWorkspace(props: GroupChatWorkspaceProps) {
           <GateEarlierMessages labels={b.canonical} room={record} />
         </details>}
       <div className="min-h-0 flex-1">
-        <CanonicalGroupWorkspace binding={binding} onBack={props.onBack ?? (() => $groupChatWorkspace.set(null))} onReplaced={key => openGroupChat(key, 'key')} visible={props.visible} />
+        <CanonicalGroupWorkspace binding={binding} onBack={props.inMainTab ? undefined : (props.onBack ?? (() => $groupChatWorkspace.set(null)))} onReplaced={key => openGroupChat(key, 'key')} paneId={props.paneId} visible={props.visible} />
       </div>
     </div>
   }
@@ -703,7 +707,7 @@ function GroupExecutionGate(props: GroupChatWorkspaceProps) {
   const b = useBots()
   const { t } = useI18n()
   const foreground = useValue(host.state.connectionId)
-  const foregroundProfile = useValue(host.state.profile)
+  const foregroundProfile = useValue(host.state.gatewayProfile)
   const foregroundGateway = useValue(host.state.gateway)
   const connectionId = props.owner?.connectionId ?? foreground
   const profile = props.owner?.profile ?? foregroundProfile
@@ -1778,20 +1782,19 @@ function GroupChatMainView({ group, origin }: GroupChatMainViewProps) {
   const roster = useValue($lastRoster)
   const members = groupChatMemberBots(group, roster, allMeta)
 
+  const paneId = `plugin-workspace:${ID}:group:${slugifyProfileName(group)}`
+
   // Older SDKs have no paneVisibility: fall back to an always-visible atom so
   // the hook order stays stable and behavior matches the previous build.
   const $visible = useMemo(
-    () =>
-      typeof host.paneVisibility === 'function'
-        ? host.paneVisibility(`plugin-workspace:${ID}:group:${slugifyProfileName(group)}`)
-        : atom(true),
-    [group]
+    () => (typeof host.paneVisibility === 'function' ? host.paneVisibility(paneId) : atom(true)),
+    [paneId]
   )
 
   const visible = useValue($visible)
 
   return (
-    <GroupChatWorkspace group={group} members={members} onBack={() => closeGroupChatMainTab(group)} origin={origin} visible={visible} />
+    <GroupChatWorkspace group={group} inMainTab members={members} onBack={() => closeGroupChatMainTab(group)} origin={origin} paneId={paneId} visible={visible} />
   )
 }
 
@@ -1824,7 +1827,7 @@ export function openGroupChat(group: string, origin: CanonicalGroupOrigin): void
 
   if (typeof host.openWorkspace === 'function') {
     try {
-      const route = { connectionId: host.state.connectionId.get() ?? '', profile: host.state.profile.get() }
+      const route = { connectionId: host.state.connectionId.get() ?? '', profile: host.state.gatewayProfile.get() }
       const title = canonicalGroupBindingFor($canonicalGroupBindings.get(), route, group, origin)?.roomName || group
 
       const close = host.openWorkspace(`${ID}:group:${slugifyProfileName(group)}`, {

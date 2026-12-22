@@ -126,7 +126,7 @@ it('shows and copies the real profile path, and starts deleting from the menu it
   expect(copy.textContent).toBe('Copy agent folder path')
   expect(copy.getAttribute('title')).toBe(profile.path)
   await act(async () => fireEvent.click(screen.getByRole('menuitem', { name: /^Delete agent/ })))
-  expect(screen.getByRole('dialog', { name: en.profiles.deleteTitle })).toBeTruthy()
+  expect(screen.getByRole('dialog', { name: 'Delete Research agent?' })).toBeTruthy()
   fireEvent.click(screen.getByRole('button', { name: en.common.cancel }))
   openMenu()
   await act(async () => fireEvent.click(screen.getByRole('menuitem', { name: /Copy agent folder path/ })))
@@ -190,4 +190,39 @@ it('recognizes a legacy null-connection local default route on the local agent o
   })
   openMenu()
   expect(screen.getByRole('menuitem', { name: en.profiles.defaultProfile }).getAttribute('aria-disabled')).toBe('true')
+})
+
+it('lists the agent window action only where the desktop shell can open a window', () => {
+  render(<AgentOverviewActions owner={owner} profile={profile} />, { wrapper: page })
+  openMenu()
+  expect(screen.queryByRole('menuitem', { name: 'Open agent in new window' })).toBeNull()
+  expect(screen.queryByRole('menuitem', { name: en.sidebar.row.newWindow })).toBeNull()
+})
+
+it('opens this agent in a new app window under its own gateway and profile', async () => {
+  const openWindow = vi.fn(async () => ({ ok: true }))
+  Object.defineProperty(window, 'hermesDesktop', {
+    configurable: true,
+    value: { openWindow, profile: { setDefault } }
+  })
+  render(<AgentOverviewActions owner={owner} profile={profile} />, { wrapper: page })
+  openMenu()
+  const item = screen.getByRole('menuitem', { name: 'Open agent in new window' })
+  expect(item.textContent).toBe('Open agent in new window')
+  await act(async () => fireEvent.click(item))
+  expect(openWindow).toHaveBeenCalledWith({ connectionId: 'alpha', profile: 'research' })
+})
+
+it('opens a local agent window with a null connection id', async () => {
+  const openWindow = vi.fn(async () => ({ ok: true }))
+  Object.defineProperty(window, 'hermesDesktop', {
+    configurable: true,
+    value: { openWindow, profile: { setDefault } }
+  })
+  render(<AgentOverviewActions owner={{ connectionId: 'local', profile: 'research' }} profile={profile} />, {
+    wrapper: page
+  })
+  openMenu()
+  await act(async () => fireEvent.click(screen.getByRole('menuitem', { name: 'Open agent in new window' })))
+  expect(openWindow).toHaveBeenCalledWith({ connectionId: null, profile: 'research' })
 })

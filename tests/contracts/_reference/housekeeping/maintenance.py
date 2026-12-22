@@ -15,7 +15,7 @@ import os
 import time
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Callable, Mapping, Optional, Sequence
+from typing import Any, Callable, Collection, Mapping, Optional, Sequence
 
 from hermes_cli.projects_db import is_active_project_id
 from persistence import Conflict, ExportTooLarge, ProfileScope, RowVisibility, SessionId
@@ -37,17 +37,19 @@ from persistence.housekeeping.maintenance import (
     PruneCriteria,
     PruneReclaimEstimate,
     PruneResult,
+    SessionChangeWindow,
     SessionExport,
     SessionExportRow,
     SessionLineageExport,
     TreeServeFacts,
+    session_fingerprints,
 )
 from session_rules.imports import IMPORT_MESSAGE_JSON_FIELDS, validate_import_payload
 from session_rules.session_ids import new_session_id
 
 from .._authority import authority_state
 from .._lease_fence import _lease_rows, lease_guarded
-from .._lineage_intent import direct_lineage_kind
+from .._lineage_intent import continues_compression, direct_lineage_kind, pinned_tail
 from ..backend import InMemoryBackend, register_repository
 from ..conversation import _turn_policy as policy
 from ..conversation.transcript_store import _messages_namespace, _Transcript, insert_rows, newest_transcript_timestamp
@@ -216,28 +218,11 @@ class InMemoryMaintenance:
         stamps = [stamp for stamp in (row.get("last_activity_at"), _epoch(newest_transcript_timestamp(self._backend, self._scope, row["session_id"]))) if stamp is not None]
         return max(stamps) if stamps else row["started_at"].timestamp()
 
-    @staticmethod
-    def _continues(child: Mapping[str, Any], parent: Optional[Mapping[str, Any]]) -> bool:
-        """The continuation edge: the parent ended by compression and the child is not a tool session nor a branch, delegate or reset fork of it."""
-        if parent is None or parent.get("end_reason") != END_REASON_COMPRESSION or child.get("source") == "tool":
-            return False
-        if direct_lineage_kind(child) not in (None, SessionLineageKind.NONE):
-            return False
-        config = child.get("model_config") or {}
-        return all(config.get(marker) != parent["session_id"] for marker in ("_branched_from", "_delegate_from", "_reset_from"))
+    _continues = staticmethod(continues_compression)
 
     def _pinned_tail(self) -> set[str]:
         """Unpinned continuations a pinned segment covers."""
-        table = self._rows()
-        tail: set[str] = set()
-        frontier = [sid for sid, row in table.items() if row.get("pinned")]
-        while frontier:
-            parent = table[frontier.pop()]
-            for sid, row in table.items():
-                if sid not in tail and row.get("parent_session_id") == parent["session_id"] and self._continues(row, parent):
-                    tail.add(sid)
-                    frontier.append(sid)
-        return tail
+        return pinned_tail(self._rows())
 
     # ── prune selection ───────────────────────────────────────────────────
 
@@ -479,6 +464,10 @@ class InMemoryMaintenance:
         rows.sort(key=lambda row: row["started_at"])
         return tuple(SessionId(row["session_id"]) for row in rows)
 
+    def compact_settled_results(self) -> int:
+        """Reference limit: stored results are kept whole (session retirement does not compact them here either)."""
+        return 0
+
     def auto_archive_lineage(self, session_id: SessionId) -> bool:
         table = self._rows()
         if session_id not in table:
@@ -687,6 +676,27 @@ class InMemoryMaintenance:
 
     def session_projection_revision(self, *, busy_timeout_s: float = 0.05) -> Optional[tuple[int, int]]:
         return None  # no list revision kept: callers use session_projection_digest
+
+    def session_change_window(self, *, max_rows: int, named_ids: Collection[str] = (), since_revision: Optional[int] = None, max_outside: int, busy_timeout_s: float = 0.05) -> Optional[SessionChangeWindow]:
+        if max_rows < 0 or max_outside < 0:
+            raise ValueError("max_rows and max_outside must be non-negative")
+        # No list revision or change journal is kept, so ``revision`` and ``touched`` stay None.
+        exported = {sid: _export_row(self._record(row)).as_dict() for sid, row in self._rows().items()}
+        values = {sid: tuple(row[field] for field in SESSION_PROJECTION_FIELDS) for sid, row in exported.items()}
+        if len(values) <= max_rows:
+            return SessionChangeWindow(session_fingerprints(values.values(), SESSION_PROJECTION_FIELDS), {}, False)
+
+        def activity(sid: str) -> tuple[float, float]:
+            row = exported[sid]
+            return (row["started_at"] if row["last_activity_at"] is None else row["last_activity_at"]), row["started_at"]
+
+        newest = sorted(values, key=activity, reverse=True)[:max_rows]
+        rows = session_fingerprints((values[sid] for sid in newest), SESSION_PROJECTION_FIELDS)
+        missing = sorted({sid for sid in named_ids if sid not in rows})
+        if len(missing) > max_outside:
+            return SessionChangeWindow(rows, None, True)
+        outside = session_fingerprints((values[sid] for sid in missing if sid in values), SESSION_PROJECTION_FIELDS)
+        return SessionChangeWindow(rows, outside, True)
 
     def _inside(self, worktree_path: str) -> list[Mapping[str, Any]]:
         inside = _inside_tree(worktree_path)

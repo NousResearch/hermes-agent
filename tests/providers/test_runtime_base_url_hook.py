@@ -354,7 +354,7 @@ def test_existing_profile_hook_signature_remains_usable(monkeypatch):
 @pytest.mark.parametrize("path", ["seed", "refresh"])
 def test_seed_and_refresh_ignore_active_hook(monkeypatch, tmp_path, path):
     import providers
-    from agent.credential_pool import _seed_from_env
+    from agent.credential_pool.seeding import _seed_from_env
     from agent.client_lifecycle import ClientLifecycleMixin
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))

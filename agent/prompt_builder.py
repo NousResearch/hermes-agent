@@ -5,10 +5,12 @@ with memory and ephemeral prompts.
 """
 
 import contextvars
+import hashlib
 import json
 import logging
 import os
 import queue
+import re
 import sys
 import threading
 from collections import OrderedDict
@@ -19,9 +21,11 @@ from hermes_constants import (
     get_hermes_home, get_scratch_dir, get_skills_dir, is_wsl, reset_hermes_home_override, set_hermes_home_override,
 )
 
+from agent.cache_bounds import publish_lru
 from agent.model_metadata import CHARS_PER_TOKEN
 from agent.runtime_cwd import resolve_agent_cwd
 from agent.skill_utils import (
+    can_read_skills,
     EXCLUDED_SKILL_DIRS, SKILL_PROMPT_DESC_LIMIT, SKILL_SUPPORT_DIRS,
     TIER_LOCAL, clip_skill_description, extract_skill_conditions, extract_skill_description,
     get_disabled_skill_names, get_skill_desc_limit, get_skill_search_roots,
@@ -31,6 +35,7 @@ from agent.skill_utils import (
 from approval.threat_patterns import scan_for_threats as _scan_for_threats
 from session_rules.turns import STEER_MARKER_CLOSE, STEER_MARKER_OPEN
 from utils import atomic_json_write, file_cache_version
+from utils.files import file_signature, mtime_is_racy
 
 logger = logging.getLogger(__name__)
 
@@ -84,6 +89,13 @@ def _read_text_with_timeout(
     return None
 
 
+# Context rules are fixed at import; cache only clean digests.
+_CLEAN_CONTEXT_DIGESTS_MAX = 128
+_MAX_CACHEABLE_CONTEXT_CHARS = 256 * 1024
+_CLEAN_CONTEXT_DIGESTS: OrderedDict[bytes, None] = OrderedDict()
+_CLEAN_CONTEXT_LOCK = threading.Lock()
+
+
 def _scan_context_content(content: str, filename: str, *, user_authored: bool = False) -> str:
     """Scan a context file (AGENTS.md, .cursorrules, SOUL.md) for injection; matches are BLOCKED.
 
@@ -92,7 +104,7 @@ def _scan_context_content(content: str, filename: str, *, user_authored: bool = 
 
     *user_authored* (SOUL.md in the user's own HERMES_HOME): a hit is WARNED and the file still loads.
     SOUL.md sits in the same trust class as config.yaml — file-tool writes to it go through the
-    protected-instruction approval gate (``tools/file_tools_write_guards.py``) and project checkouts never
+    protected-instruction approval gate (``tools/builtin/files/guards.py``) and project checkouts never
     supply it — so a user who *documents* "ignore previous instructions" in their security guidance
     must not lose their whole identity file to a one-line log entry (#112570). Project-dir files
     (repo AGENTS.md / .cursorrules / .hermes.md) arrive with the checkout and keep blocking, and so does
@@ -101,8 +113,18 @@ def _scan_context_content(content: str, filename: str, *, user_authored: bool = 
     """
     # A leading UTF-8 BOM is a Windows-editor artifact, not an injection.
     content = content.removeprefix("\ufeff")
+    digest = None
+    if len(content) <= _MAX_CACHEABLE_CONTEXT_CHARS:
+        digest = hashlib.sha256(content.encode("utf-8", "surrogatepass")).digest()
+        with _CLEAN_CONTEXT_LOCK:
+            if digest in _CLEAN_CONTEXT_DIGESTS:
+                _CLEAN_CONTEXT_DIGESTS.move_to_end(digest)
+                return content
     findings = _scan_for_threats(content, scope="context")
     if not findings:
+        if digest is not None:
+            with _CLEAN_CONTEXT_LOCK:
+                publish_lru(_CLEAN_CONTEXT_DIGESTS, digest, None, _CLEAN_CONTEXT_DIGESTS_MAX)
         return content
     if user_authored:
         logger.warning("Context file %s matched injection pattern(s) %s; loaded anyway because it is the "
@@ -657,6 +679,14 @@ def hud_surface_note(valid_tool_names: set[str] | None = None,
 # swapped at the API boundary in _build_api_kwargs().
 DEVELOPER_ROLE_MODELS = ("gpt-5", "codex")
 
+# The renderer works even when a terminal session has no Desktop tools pinned.
+DESKTOP_REPLY_HINT = (
+    "Hermes app chat (desktop, web or mobile). For setup, give one plain next step; skip internals unless "
+    "needed or requested. GitHub Markdown renders (tables, highlighted code, $...$ math, tasks, callouts). "
+    "Local files ONLY via MEDIA:/absolute/path/to/file (local Markdown images blocked): images/audio/video "
+    "inline, others as cards with Download and preview. Remote images: ![alt](url)."
+)
+
 # Hints for core surfaces only. A messaging platform's hint ships with its plugin
 # (``PlatformEntry.platform_hint``, read by agent/system_prompt._default_platform_hint).
 PLATFORM_HINTS = {
@@ -685,11 +715,7 @@ PLATFORM_HINTS = {
         # Every claim verified against the shipping renderer (inline-preview-directive.tsx). Widget text is
         # recipe-first: HOW (an inline widget IS a ::preview'd HTML file) and WHY (the frame injects the theme
         # prelude first; the frame spans the column up to its cap). setup_mcp is taught by its own tool schema.
-        "You are chatting inside the Hermes desktop app, a graphical chat surface. Markdown renders with full GitHub "
-        "flavor (tables, syntax-highlighted code, math via $...$, task lists, callouts). Deliver files by writing "
-        "MEDIA:/absolute/path/to/file — any file type: images/audio/video render inline, everything else becomes a "
-        "card with Download and preview buttons. Remote image URLs render via ![alt](url); local files ONLY via MEDIA: "
-        "(local markdown images are blocked). A page, app, mockup or game: write a self-contained HTML file with "
+        DESKTOP_REPLY_HINT + " A page, app, mockup or game: write a self-contained HTML file with "
         "its own styling and open it in the preview pane beside the chat with desktop_preview(action=\"open\", "
         "url=\"/abs/path.html\"), never redrawn in the chat; a file you already made that the user asks to see opens "
         "there as-is. Small inline widget "
@@ -1085,8 +1111,14 @@ def drain_truncation_warnings() -> list:
 # per profile × platform), so the old cap of 8 could thrash on a gateway multiplexing default + several bots
 # (each miss = full os.walk manifest rebuild). ~32 costs low single-digit MB worst case.
 _SKILLS_PROMPT_CACHE_MAX = 32
-_SKILLS_PROMPT_CACHE: OrderedDict[tuple, str] = OrderedDict()
+_SKILLS_PROMPT_CACHE: OrderedDict[tuple, tuple[str, bool]] = OrderedDict()  # key -> (index, app_gated)
 _SKILLS_PROMPT_CACHE_LOCK = threading.Lock()
+# One launch profile, one cold scan. Consume each header at most once; never retain skill bodies.
+_SkillHeaders = dict[Path, tuple[bytes, dict]]
+_BOOT_HEADERS: dict[Path, _SkillHeaders] = {}
+_FIRST_INDEX_BUILD = threading.Event()
+_BOOT_HEADER_LIMIT = 512
+_BOOT_FILE_LIMIT = 64 * 1024
 # v2 added org provenance fields (org_id/org_author); v4 adds ``rel`` (SKILL.md path relative to its root) for
 # duplicate-name resolution; v5 stores descriptions clipped at a word boundary. Older snapshots are rebuilt.
 # ``desc_limit`` records the skills.index_desc_limit the rows were clipped at (absent = the 60 default).
@@ -1101,6 +1133,9 @@ def clear_skills_system_prompt_cache(*, clear_snapshot: bool = False) -> None:
     """Drop the in-process skills prompt cache (and optionally the disk snapshot)."""
     with _SKILLS_PROMPT_CACHE_LOCK:
         _SKILLS_PROMPT_CACHE.clear()
+        _BOOT_HEADERS.clear()
+    with _MANIFEST_DIGESTS_LOCK:
+        _MANIFEST_DIGESTS.clear()
     try:
         if clear_snapshot:
             _skills_prompt_snapshot_path().unlink(missing_ok=True)
@@ -1108,11 +1143,45 @@ def clear_skills_system_prompt_cache(*, clear_snapshot: bool = False) -> None:
         logger.debug("Could not remove skills prompt snapshot: %s", e)
 
 
+# Content digests of settled skill files, per scanned root: ``{path: (file_signature, digest)}``. The index is
+# re-checked every turn, and re-reading every SKILL.md for an unchanged signature cost ~5 ms per turn.
+# LRU over roots (profile homes, project and external dirs), same cap as the prompt cache. A published map is
+# replaced, never modified in place, so a reader may use it outside the lock; the file I/O happens outside it.
+_MANIFEST_DIGESTS: OrderedDict[str, dict[str, tuple[tuple, str]]] = OrderedDict()
+_MANIFEST_DIGESTS_MAX = _SKILLS_PROMPT_CACHE_MAX
+_MANIFEST_DIGESTS_LOCK = threading.Lock()
+# Reuse needs a signature that changes on EVERY write. POSIX ctime does (userland cannot set it); on
+# Windows st_ctime is the creation time and st_ino may be 0, so an equal-length in-place rewrite that
+# restores the mtime keeps the whole signature: there every file is hashed on every scan, as before.
+_CTIME_IS_CHANGE_TIME = os.name != "nt"
+
+
+def _manifest_file_version(path: str, st: os.stat_result, known: dict, seen: dict) -> list:
+    """``file_cache_version(always_digest=True)`` for one manifest file, reusing the digest stored for the
+    same signature. Only a digest taken while the signature was already settled (not racy) is stored: a
+    same-tick rewrite can keep a racy signature, so that file is hashed again next time."""
+    sig = file_signature(st)
+    hit = known.get(path)
+    if hit is not None and hit[0] == sig:
+        seen[path] = hit
+        return [*sig, hit[1]]
+    settled = _CTIME_IS_CHANGE_TIME and not mtime_is_racy(max(sig[0], sig[3]))
+    version = list(file_cache_version(path, st, always_digest=True))
+    # A read that failed hashes to "<ErrorName>" (``_file_digest``): never stored, so the next scan
+    # reads the file again instead of serving the placeholder until the signature changes.
+    if settled and not str(version[-1]).startswith("<"):
+        seen[path] = (sig, version[-1])
+    return version
+
+
 def _build_skills_manifest(skills_dir: Path) -> dict[str, list[int]]:
     """File-signature manifest of every SKILL.md and DESCRIPTION.md."""
     manifest: dict[str, list[int]] = {}
     skills_dir_str = str(skills_dir)
     prefix_len = len(os.path.join(skills_dir_str, ""))
+    with _MANIFEST_DIGESTS_LOCK:
+        known: dict = _MANIFEST_DIGESTS.get(skills_dir_str, {})
+    seen: dict = {}
     for root, dirs, files in os.walk(skills_dir_str, followlinks=True):
         has_skill_md = "SKILL.md" in files
         dirs[:] = [d for d in dirs if d not in EXCLUDED_SKILL_DIRS and not (has_skill_md and d in SKILL_SUPPORT_DIRS)]
@@ -1120,10 +1189,17 @@ def _build_skills_manifest(skills_dir: Path) -> dict[str, list[int]]:
             path = os.path.join(root, filename)
             try:
                 if filename in files:
-                    st = os.stat(path)
-                    manifest[path[prefix_len:]] = list(file_cache_version(path, st, always_digest=True))
+                    manifest[path[prefix_len:]] = _manifest_file_version(path, os.stat(path), known, seen)
             except OSError:
                 pass
+    with _MANIFEST_DIGESTS_LOCK:  # only files that still exist: no growth across deletes; no entry for an empty root
+        if seen:
+            _MANIFEST_DIGESTS[skills_dir_str] = seen
+            _MANIFEST_DIGESTS.move_to_end(skills_dir_str)
+            while len(_MANIFEST_DIGESTS) > _MANIFEST_DIGESTS_MAX:
+                _MANIFEST_DIGESTS.popitem(last=False)
+        else:
+            _MANIFEST_DIGESTS.pop(skills_dir_str, None)
     return manifest
 
 
@@ -1163,11 +1239,51 @@ def _build_snapshot_entry(skill_file: Path, skills_dir: Path, frontmatter: dict,
     return entry
 
 
-def _parse_skill_file(skill_file: Path) -> tuple[bool, dict, str]:
+def warm_skill_headers(stopping) -> None:
+    """Prepare only local YAML on a cold gateway. Offer-time gates and rendering stay live."""
+    if stopping() or not can_read_skills() or _skills_prompt_snapshot_path().exists():
+        return
+    root = get_skills_dir()
+    headers: _SkillHeaders = {}
+    with _SKILLS_PROMPT_CACHE_LOCK:
+        if _FIRST_INDEX_BUILD.is_set():
+            return
+        _BOOT_HEADERS.clear()
+        _BOOT_HEADERS[root] = headers
+    def cancelled():
+        return stopping() or _FIRST_INDEX_BUILD.is_set()
+
+    for path in iter_skill_index_files(root, "SKILL.md", limit=_BOOT_HEADER_LIMIT, stopping=cancelled):
+        if cancelled():
+            return
+        with _SKILLS_PROMPT_CACHE_LOCK:
+            if _BOOT_HEADERS.get(root) is not headers:
+                return
+        try:
+            if path.is_symlink() or not path.is_file():
+                continue
+            with path.open(encoding="utf-8-sig") as stream:
+                raw = stream.read(_BOOT_FILE_LIMIT + 1)
+            if len(raw) > _BOOT_FILE_LIMIT:
+                continue
+            header, _ = parse_frontmatter(raw)
+            digest = hashlib.sha256(raw.encode()).digest()
+        except (OSError, UnicodeError):
+            continue  # Let the real scan report unreadable files.
+        with _SKILLS_PROMPT_CACHE_LOCK:
+            if _BOOT_HEADERS.get(root) is not headers:
+                return  # The first scan took the batch, or the cache was cleared during I/O.
+            headers[path] = (digest, header)
+
+
+def _parse_skill_file(skill_file: Path, prepared: Optional[tuple[bytes, dict]] = None) -> tuple[bool, dict, str]:
     """Read a SKILL.md once -> (is_compatible, frontmatter, description); errors yield (True, {}, "")."""
     try:
         raw = skill_file.read_text(encoding="utf-8-sig")
-        frontmatter, _ = parse_frontmatter(raw)
+        if prepared is not None and prepared[0] == hashlib.sha256(raw.encode()).digest():
+            frontmatter = prepared[1]
+        else:
+            frontmatter, _ = parse_frontmatter(raw)
         # Host-platform / runtime-environment gates are offer-time only; explicit loads bypass them.
         if not skill_matches_platform(frontmatter) or not skill_matches_environment(frontmatter) or not skill_matches_apps(frontmatter):
             return False, frontmatter, extract_skill_description(frontmatter)
@@ -1245,6 +1361,7 @@ def _current_session_platform_hint() -> str:
 def build_skills_system_prompt(
     available_tools: set[str] | None = None, available_toolsets: set[str] | None = None,
     compact_categories: frozenset[str] | None = None, skills_dir_override: Path | None = None,
+    include_gateway_guides: bool = False,
 ) -> str:
     """Compact skill index for the system prompt.
 
@@ -1253,11 +1370,10 @@ def build_skills_system_prompt(
     ``compact_categories`` (coding posture) demotes categories to a names-only line — nothing is ever hidden.
     ``skills_dir_override`` makes home resolution EXPLICIT: a build thread that never bound the HERMES_HOME
     ContextVar would otherwise leak the default profile's skills into a bot's prompt.
+    ``include_gateway_guides`` lists managed gateway guides; only a session that can reach the connector
+    bridge sets it, because a guide names tools only the bridge reaches.
     """
-    from agent.safe_worker_policy import safe_worker_enabled
-    from tools.context import host_feature_enabled
-
-    if safe_worker_enabled() or not host_feature_enabled("skills"):
+    if not can_read_skills():
         return ""
     _home_token = None
     if skills_dir_override is not None:
@@ -1272,7 +1388,7 @@ def build_skills_system_prompt(
         if not skills_dir.exists() and not extra_roots:
             return ""
         return _build_skills_system_prompt_inner(
-            skills_dir, extra_roots, available_tools, available_toolsets, compact_categories)
+            skills_dir, extra_roots, available_tools, available_toolsets, compact_categories, include_gateway_guides)
     finally:
         if _home_token is not None:
             reset_hermes_home_override(_home_token)
@@ -1305,6 +1421,11 @@ def _label_visible_entries(visible_entries: list[dict], skills_by_category: dict
         skills_by_category.setdefault(category, []).append((entry["load_name"], desc))
 
 
+# Everything str.splitlines() ends a line on. An index row is one physical line (the turn-delta
+# parser reads rows by line), so a description's line breaks render as spaces; tabs/NBSP stay.
+_ROW_BREAK_RE = re.compile("[\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029]+")
+
+
 def _render_skills_index(
     skills_by_category: dict[str, list[tuple[str, str]]],
     compact_categories: frozenset[str] | None, available_tools: set[str] | None, unloadable: list[str] = (),
@@ -1335,7 +1456,7 @@ def _render_skills_index(
             continue
         rows: dict[str, str] = {}
         for name, desc in sorted(entries, key=lambda x: x[0]):  # stable: first entry per name wins
-            rows.setdefault(name, desc)
+            rows.setdefault(name, _ROW_BREAK_RE.sub(" ", desc))
         # A one-skill category is a single top-level row: its header would only repeat what the row
         # says (a skill at the top of the tree is its own category, so the name printed twice).
         indent = "  " if len(rows) == 1 else "    "
@@ -1379,7 +1500,7 @@ def _oneshot_prompt_variant() -> bool:
 
 def _build_skills_system_prompt_inner(
     skills_dir: Path, extra_roots: list[tuple[int, Path]], available_tools: set[str] | None,
-    available_toolsets: set[str] | None, compact_categories: frozenset[str] | None,
+    available_toolsets: set[str] | None, compact_categories: frozenset[str] | None, include_gateway_guides: bool = False,
 ) -> str:
     # The resolved platform is part of the key: per-platform disabled-skill lists need distinct cache entries.
     _platform_hint = _current_session_platform_hint()
@@ -1387,6 +1508,9 @@ def _build_skills_system_prompt_inner(
     # Plugin-registered skills (ctx.register_skill) are registry state, not files under any scanned
     # root — the snapshot manifest can't see them change, so they participate in the cache key.
     plugin_rows = _plugin_skill_prompt_rows(disabled, available_tools, available_toolsets, _platform_hint or None)
+    # Managed gateway guides follow the cached token's flags claim, which a refresh changes, so they key the LRU too.
+    from tools.gateway_skills import cached_gateway_skill_rows
+    gateway_rows = cached_gateway_skill_rows(disabled) if include_gateway_guides else []
     # Skill files are part of the key: another process (a hub install in a second terminal, the curator
     # inside the gateway, a git pull of an external dir) never clears this process's LRU, so a key of
     # config alone served the pre-change index to every running session until restart (#92313).
@@ -1398,17 +1522,20 @@ def _build_skills_system_prompt_inner(
         tuple(sorted(str(t) for t in (available_tools or set()))),
         tuple(sorted(str(ts) for ts in (available_toolsets or set()))),
         _platform_hint, tuple(sorted(disabled)), tuple(sorted(compact_categories or ())),
-        _oneshot_prompt_variant(), tuple(plugin_rows), get_skill_desc_limit(),
+        _oneshot_prompt_variant(), tuple(plugin_rows), tuple(gateway_rows), get_skill_desc_limit(),
     )
-    snapshot = _load_skills_snapshot(skills_dir, manifest)
-    app_gated = snapshot is not None and any(
-        entry.get("requires_apps") for entry in snapshot.get("skills", []) if isinstance(entry, dict)
-    )
+    # An app-gated skill (``requires_apps``) is re-evaluated on every build: app presence is a host fact
+    # that changes without any skill file changing, so its entry is never served from the cache.
     with _SKILLS_PROMPT_CACHE_LOCK:
+        # Transfer ownership once. The worker cannot publish into this batch after the pop.
+        _FIRST_INDEX_BUILD.set()
+        headers = _BOOT_HEADERS.pop(skills_dir, {})
+        _BOOT_HEADERS.clear()
         cached = _SKILLS_PROMPT_CACHE.get(cache_key)
-        if cached is not None and not app_gated:
+        if cached is not None and not cached[1]:
             _SKILLS_PROMPT_CACHE.move_to_end(cache_key)
-            return cached
+            return cached[0]
+    snapshot = _load_skills_snapshot(skills_dir, manifest)
 
     def hides(skill_name: str, conditions: dict) -> bool:
         """Per-build visibility rule shared by every skill source (snapshot, scan, project, external)."""
@@ -1425,7 +1552,7 @@ def _build_skills_system_prompt_inner(
     else:
         candidates = []
         for skill_file in iter_skill_index_files(skills_dir, "SKILL.md"):
-            is_compatible, frontmatter, desc = _parse_skill_file(skill_file)
+            is_compatible, frontmatter, desc = _parse_skill_file(skill_file, headers.get(skill_file))
             candidates.append((_build_snapshot_entry(skill_file, skills_dir, frontmatter, desc), is_compatible))
     # Every tier is resolved together, exactly as skill_view resolves names (agent.skill_utils precedence:
     # project > local > create_dir > external_dirs; same-tier duplicates listed by exact path). Hidden and
@@ -1445,14 +1572,13 @@ def _build_skills_system_prompt_inner(
     visible_entries = [e for e in resolved
                        if e["visible"] and e["status"] != "shadowed" and not is_disabled_entry(e, disabled)]
     _label_visible_entries(visible_entries, skills_by_category)
-    if plugin_rows:
-        # Same category label skills_list gives registry skills; qualified names are already
-        # namespaced (plugin:skill) so they cannot collide with on-disk load_names.
-        listed = {name for entries in skills_by_category.values() for name, _ in entries}
-        for name, desc in plugin_rows:
-            if name not in listed:
-                listed.add(name)
-                skills_by_category.setdefault("plugin", []).append((name, desc))
+    # Qualified names (gateway:guide, plugin:skill) cannot collide with on-disk load_names. Gateway rows go
+    # first because skill_view resolves a managed gateway name before a plugin skill of the same name.
+    listed = {name for entries in skills_by_category.values() for name, _ in entries}
+    for category, name, desc in [("gateway", *row) for row in gateway_rows] + [("plugin", *row) for row in plugin_rows]:
+        if name not in listed:
+            listed.add(name)
+            skills_by_category.setdefault(category, []).append((name, desc))
     if snapshot is None:  # persist for fast cold-start reuse (best-effort)
         try:
             atomic_json_write(_skills_prompt_snapshot_path(), {
@@ -1465,8 +1591,9 @@ def _build_skills_system_prompt_inner(
 
     unloadable = sorted({e["name"] for e in visible_entries if not e["load_name"]})
     result = _render_skills_index(skills_by_category, compact_categories, available_tools, unloadable)
+    app_gated = any(entry.get("requires_apps") for entry, _ in candidates if isinstance(entry, dict))
     with _SKILLS_PROMPT_CACHE_LOCK:
-        _SKILLS_PROMPT_CACHE[cache_key] = result
+        _SKILLS_PROMPT_CACHE[cache_key] = (result, app_gated)
         _SKILLS_PROMPT_CACHE.move_to_end(cache_key)
         while len(_SKILLS_PROMPT_CACHE) > _SKILLS_PROMPT_CACHE_MAX:
             _SKILLS_PROMPT_CACHE.popitem(last=False)

@@ -39,6 +39,12 @@ export function TerminalInstance({
   restoreCwd,
   reviveBuffer
 }: TerminalInstanceProps) {
+  const boot = (window as Window & { __TERMINAL_BOOT__?: Record<string, number> }).__TERMINAL_BOOT__
+
+  if (boot && boot.instance === undefined) {
+    boot.instance = performance.now()
+  }
+
   const { t } = useI18n()
 
   const { addSelectionToChat, hostRef, selection, selectionStyle, status } = useTerminalSession({

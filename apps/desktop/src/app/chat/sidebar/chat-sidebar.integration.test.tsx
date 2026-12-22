@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -7,16 +7,19 @@ import { group, split } from '@/components/pane-shell/tree/model'
 import { $layoutTree, noteActiveTreeGroup } from '@/components/pane-shell/tree/store'
 import { SidebarProvider } from '@/components/ui/sidebar'
 import { registry } from '@/contrib/registry'
+import * as hermesApi from '@/hermes'
 import { en } from '@/i18n/en'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import {
   $pinnedSessionIds,
+  $sidebarHideMessaging,
   $sidebarMessagingOpenIds,
   $sidebarProjectFilter,
   $sidebarShowArchived,
   $sidebarStatusFilter,
   setSidebarAgentsGrouped,
-  setSidebarGrouping
+  setSidebarGrouping,
+  setSidebarHideMessaging
 } from '@/store/layout'
 import { $activeGatewayProfile, $profiles, setShowAllProfiles } from '@/store/profile'
 import { $projectScope, ALL_PROJECTS } from '@/store/project-scope'
@@ -32,6 +35,8 @@ import {
   $workspaceCwdOwner
 } from '@/store/session'
 import { $removedSessionIds } from '@/store/session-removal'
+import { $archivedSessions } from '@/store/sidebar-archive'
+import { resetSidebarMessagingStateForTests } from '@/store/sidebar-messaging'
 import { SIDEBAR_NAV_PREFS_AREA } from '@/store/sidebar-nav'
 import { makeSessionInfo } from '@/test/session-info'
 
@@ -589,5 +594,105 @@ describe('ChatSidebar messaging owners', () => {
     expect(telegramGroups()).toHaveLength(0)
     expect(screen.queryByText('work-1')).toBeNull()
     expect(within(row('default-1')).queryByRole('img', { name: en.sidebar.row.ownedByProfile('default') })).toBeNull()
+  })
+})
+
+describe('ChatSidebar Hide messaging chats across pinned, archived, messaging sections, and search', () => {
+  beforeEach(() => {
+    resetSidebarMessagingStateForTests()
+    $sessionsLoading.set(false)
+    $sidebarShowArchived.set(false)
+    $sidebarMessagingOpenIds.set(['telegram'])
+    $pinnedSessionIds.set(['tg-pinned', 'local-pinned'])
+    $sessions.set([
+      makeSessionInfo({ id: 'local-pinned', last_active: 10, pinned: true, profile: 'default', source: 'desktop', title: 'Local pinned chat' }),
+      makeSessionInfo({ id: 'local-recent', last_active: 9, profile: 'default', source: 'cli', title: 'Local recent chat' })
+    ])
+    $messagingSessions.set([
+      makeSessionInfo({ id: 'tg-pinned', last_active: 11, pinned: true, profile: 'default', source: 'telegram', title: 'Telegram pinned chat' }),
+      makeSessionInfo({ id: 'tg-unpinned', last_active: 8, profile: 'default', source: 'telegram', title: 'Telegram regular chat' })
+    ])
+    $archivedSessions.set([
+      makeSessionInfo({ archived: true, id: 'tg-arch', last_active: 5, profile: 'default', source: 'telegram', title: 'Archived Telegram chat' }),
+      makeSessionInfo({ archived: true, id: 'local-arch', last_active: 4, profile: 'default', source: 'desktop', title: 'Archived local chat' })
+    ])
+  })
+
+  afterEach(() => {
+    cleanup()
+    vi.restoreAllMocks()
+    resetSidebarMessagingStateForTests()
+    $sidebarShowArchived.set(false)
+    $sidebarMessagingOpenIds.set([])
+    $pinnedSessionIds.set([])
+    $sessions.set([])
+    $messagingSessions.set([])
+    $archivedSessions.set([])
+    $sessionsLoading.set(true)
+  })
+
+  it('hides messaging chats across pinned, messaging sections, archived, and server search and restores them when unchecked', async () => {
+    vi.spyOn(hermesApi, 'searchSessions').mockResolvedValue({
+      results: [
+        {
+          last_active: 12,
+          model: 'claude',
+          profile: 'default',
+          role: 'user',
+          session_id: 'tg-server-hit',
+          session_started: 12,
+          snippet: 'match',
+          source: 'telegram',
+          title: 'Server search Telegram hit'
+        },
+        {
+          last_active: 11,
+          model: 'claude',
+          profile: 'default',
+          role: 'user',
+          session_id: 'local-server-hit',
+          session_started: 11,
+          snippet: 'match',
+          source: 'desktop',
+          title: 'Server search local hit'
+        }
+      ]
+    })
+
+    renderSidebar('/', 'chat')
+
+    // Unchecked: both pinned and unpinned Telegram rows are shown alongside local rows.
+    expect(screen.getByText('Telegram pinned chat')).toBeTruthy()
+    expect(screen.getByText('Telegram regular chat')).toBeTruthy()
+    expect(screen.getByText('Local pinned chat')).toBeTruthy()
+    expect(screen.getByText('Local recent chat')).toBeTruthy()
+
+    // Check Hide messaging chats: pinned and unpinned messaging rows vanish; local rows remain.
+    act(() => setSidebarHideMessaging(true))
+    expect($sidebarHideMessaging.get()).toBe(true)
+    expect(screen.queryByText('Telegram pinned chat')).toBeNull()
+    expect(screen.queryByText('Telegram regular chat')).toBeNull()
+    expect(screen.getByText('Local pinned chat')).toBeTruthy()
+    expect(screen.getByText('Local recent chat')).toBeTruthy()
+
+    // Archived view: archived Telegram chat stays hidden while archived local chat shows.
+    act(() => $sidebarShowArchived.set(true))
+    expect(screen.queryByText('Archived Telegram chat')).toBeNull()
+    expect(screen.getByText('Archived local chat')).toBeTruthy()
+    act(() => $sidebarShowArchived.set(false))
+
+    // Server search while Hide messaging chats is active: Telegram hit is hidden, local hit appears.
+    const searchInput = screen.getByPlaceholderText(en.sidebar.searchPlaceholder)
+    fireEvent.change(searchInput, { target: { value: 'match' } })
+    await waitFor(() => {
+      expect(screen.getByText('Server search local hit')).toBeTruthy()
+    })
+    expect(screen.queryByText('Server search Telegram hit')).toBeNull()
+
+    // Unchecking restores messaging rows cleanly.
+    fireEvent.change(searchInput, { target: { value: '' } })
+    act(() => setSidebarHideMessaging(false))
+    expect(screen.getByText('Telegram pinned chat')).toBeTruthy()
+    expect(screen.getByText('Telegram regular chat')).toBeTruthy()
   })
 })

@@ -782,8 +782,11 @@ export function useSessionTileDelegate({
 
         const info = resumed?.info
 
-        // Clear before publishing: an eviction this publish triggers re-marks the chat.
-        clearTranscriptReleased(runtimeId)
+        // Clear before publishing (an eviction this publish triggers re-marks the chat),
+        // and only when history came back: an empty resume leaves the chat to reload.
+        if (!missingTileHistory(true, refreshedTranscript?.length, resumed.messages?.length)) {
+          clearTranscriptReleased(runtimeId)
+        }
 
         updateSessionState(
           runtimeId,

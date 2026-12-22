@@ -57,6 +57,12 @@ def _stage(directory, params):
         raise AuthorityRefusal('invalid_params')
     hint = params.get('ext', '').strip().lower().lstrip('.')
     ext = _sniff_image_ext(data, params.get('filename') or (f'x.{hint}' if hint else ''))
+    if ext == '.bmp' and data.startswith(b'BM'):
+        # Clients offer BMP, but admission takes only the types every provider accepts.
+        from agent.image_routing import _transcode_to_png
+        data, ext = _transcode_to_png(data), '.png'
+        if data is None:
+            raise AuthorityRefusal('invalid_params')
     mime = {'.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
             '.gif': 'image/gif', '.webp': 'image/webp'}.get(ext)
     if mime is None:

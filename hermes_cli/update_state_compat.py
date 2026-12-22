@@ -394,9 +394,15 @@ def warn_dangling_profiles() -> None:
     except OSError:
         return
     for entry in entries:
-        if _PROFILE_ID_RE.match(entry.name) and entry.is_symlink() and not entry.exists():
+        if entry.name == "default" or not _PROFILE_ID_RE.match(entry.name):
+            continue
+        try:
+            target = None if entry.exists() else os.readlink(entry)
+        except OSError:  # removed meanwhile, or not a link: a warning must never stop the update
+            continue
+        if target is not None:
             print(f"  ⚠ Skipped profile {entry.name}: {entry} links to a folder that does not exist "
-                  f"({os.readlink(entry)}). Reconnect its drive, or remove the link.")
+                  f"({target}). Reconnect its drive, or remove the link.")
 
 
 def _profile_report(

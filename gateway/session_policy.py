@@ -4,6 +4,7 @@ from contextvars import ContextVar
 from dataclasses import MISSING, dataclass, fields
 from functools import cached_property
 import contextlib
+import datetime
 import json
 import logging
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -461,6 +462,14 @@ def _held_pick(frozen, live):
             **{k: frozen[k] for k in SELECTION_KEYS if k in frozen}}
 
 
+def _yaml_timestamp_text(value):
+    """JSON form of the one non-JSON scalar YAML yields: an unquoted ``2026-01-01`` parses as a
+    ``date`` (or ``datetime``), frozen here as its ISO 8601 text."""
+    if isinstance(value, (datetime.date, datetime.datetime)):
+        return value.isoformat()
+    raise TypeError(f"Object of type {type(value).__name__} is not JSON serializable")
+
+
 def present_sections(config):
     """A bare ``gateway:`` key parses as YAML null; like load_config's merge (#58277), treat it as absent so
     ``cfg.get('gateway', {}).get(...)`` reads the default instead of crashing a fresh install's first turn."""
@@ -520,7 +529,7 @@ def build_policy(params, config, *, private_secrets=None, profile_terminal=True,
         if problem := client_problem(params['client']):
             _refuse('client', problem)
     launch_skills(params)
-    config = present_sections(json.loads(json.dumps(config)))
+    config = present_sections(json.loads(json.dumps(config, default=_yaml_timestamp_text)))
     picked_route = {'model', 'provider', 'base_url'} & set(_without_auto_pick(params))
     if params.get('follow_profile_config') is True and picked_route:
         # Any explicit route pick (a model, a provider, an endpoint) records its provenance before the

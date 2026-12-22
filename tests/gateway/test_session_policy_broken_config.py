@@ -52,6 +52,19 @@ def test_build_policy_accepts_an_empty_root(config, root):
     build_policy({"source": "cli", "cwd": str(config.parent)}, _load_gateway_config(config))
 
 
+def test_build_policy_freezes_unquoted_yaml_dates_as_iso_text(config):
+    """YAML reads ``2026-01-01`` as a date, which JSON cannot hold; the session must still open."""
+    import json
+
+    from gateway.run import _load_gateway_config
+    from gateway.session_policy import build_policy
+    config.write_text("pricing_overrides:\n  - model: m\n    multiplier: 0.8\n    effective_from: 2026-01-01\n"
+                      "    effective_until: 2027-01-01T08:00:00Z\n", encoding="utf-8")
+    policy = build_policy({"source": "cli", "cwd": str(config.parent)}, _load_gateway_config(config))
+    frozen = json.loads(policy.config_json)["pricing_overrides"][0]
+    assert (frozen["effective_from"], frozen["effective_until"]) == ("2026-01-01", "2027-01-01T08:00:00+00:00")
+
+
 @pytest.mark.platforms("posix")
 @pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root reads a mode-000 file")
 def test_build_policy_refuses_a_config_it_cannot_read(config):

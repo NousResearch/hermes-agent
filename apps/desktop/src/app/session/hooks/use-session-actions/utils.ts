@@ -77,6 +77,7 @@ import {
 } from './committed-reply'
 import { chatMessageArraysEquivalent, chatMessagesEquivalent } from './message-equivalence'
 import {
+  isCommittedPrompt,
   isGatewaySystemMarker,
   isInflightUserAlreadyPersisted,
   isLiveTailRow,
@@ -84,7 +85,8 @@ import {
   latestPromptRunOf,
   liveOptimisticUserRun,
   optimisticUserPersistedOnPage,
-  refusedPromptCounterparts
+  refusedPromptCounterparts,
+  withoutStoredOptimisticPrompts
 } from './optimistic-user-dedup'
 import {
   acknowledgedTranscriptBoundary,
@@ -499,9 +501,6 @@ const textPartsOf = (message: ChatMessage) =>
     return text ? [text] : []
   })
 
-const isCommittedPrompt = (message: ChatMessage) =>
-  isPrompt(message) && !message.id.startsWith('user-inflight-') && !message.id.startsWith('user-queued-')
-
 /**
  * Committed rows folding the local turn around `index`, for ANY turn, not just
  * the latest: rows sharing a tool call id with that turn, plus the assistant
@@ -880,7 +879,9 @@ export function preserveLocalPendingTurnMessages(
   // #120978: a kept run whose rowIds predate the whole hydrated page belongs
   // earlier — splice it in front of the first newer row instead of appending it
   // below the newest turn (non-qualifying runs keep the trailing behavior).
-  return keepWaitingToolCallsRunning(spliceOlderPreservedRows(withReplacements, preserved), previousMessages)
+  return withoutStoredOptimisticPrompts(
+    keepWaitingToolCallsRunning(spliceOlderPreservedRows(withReplacements, preserved), previousMessages)
+  )
 }
 
 /**
@@ -1512,11 +1513,10 @@ export function overlayConcurrentMessageChanges(
   const retired = (message: ChatMessage) =>
     dropped.has(message.id) || (isLiveTailRow(message) && baselineById.has(message.id) && !currentIds.has(message.id))
 
-  if (currentMessages.length && overlaid.some(retired)) {
-    return overlaid.filter(message => !retired(message))
-  }
+  const shown = changed ? overlaid : nextMessages
+  const dropRetired = currentMessages.length > 0 && overlaid.some(retired)
 
-  return changed ? overlaid : nextMessages
+  return withoutStoredOptimisticPrompts(dropRetired ? overlaid.filter(message => !retired(message)) : shown)
 }
 
 export interface BranchMessage {

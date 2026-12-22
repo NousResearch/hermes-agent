@@ -136,3 +136,31 @@ class SummaryDispatchMixin:
                 self._previous_summary = scan.previous_summary_before
                 self._summary_has_user_turn = scan.has_user_turn_before
             raise
+
+def render_tool_call_for_summary(tc: Any, render_args: Any, index: Optional[int] = None) -> str:
+    """``  #N name(args)`` line for the summarizer; object-shaped calls render as ``name(...)``."""
+    prefix = f"  #{index} " if index is not None else "  "
+    if not isinstance(tc, dict):
+        fn = getattr(tc, "function", None)
+        return f"{prefix}{getattr(fn, 'name', '?') if fn else '?'}(...)"
+    fn = tc.get("function", {})
+    return f"{prefix}{fn.get('name', '?')}({render_args(fn.get('arguments', ''))})"
+
+
+def format_tool_result_for_summary(msg: dict[str, Any], call_index: dict[str, int], content: str) -> str:
+    call_id = str(msg.get("tool_call_id") or "")
+    name = str(msg.get("name") or msg.get("tool_name") or "")
+    label = f"#{call_index[call_id]} {name}".rstrip() if call_id in call_index else f"{call_id} {name}".strip()
+    return f"[TOOL RESULT {label}]: {content}"
+
+
+def render_tool_calls_for_summary(
+    tool_calls: list[Any], render_call: Any, tc_get: Any, call_index: dict[str, int], call_count: int,
+) -> tuple[str, int]:
+    rendered = []
+    for tc in tool_calls:
+        call_count += 1
+        if call_id := str(tc_get(tc, "id") or ""):
+            call_index[call_id] = call_count
+        rendered.append(render_call(tc, call_count))
+    return "\n[Tool calls:\n" + "\n".join(rendered) + "\n]", call_count

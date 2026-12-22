@@ -2,18 +2,7 @@ name: swarm-board
 title: Swarm
 repo: https://github.com/bwotec/hermes-swarm
 sha: fb8536e608e9179c2aa650839f038dad1bd709bf
-description: >-
-  Follow a team of Hermes subagents on a shared board. Workers post results,
-  verifiers reply by post number, and the Lead can resume a Member for a revision.
-  See stalled tasks in the CLI or replay handoffs in a read-only Desktop pane.
-  Disclosure — Swarm adds coordination instructions to prompts and can adjust
-  routing on native delegate_task requests. Board content can enter agent context;
-  delegated work uses your Hermes configuration and may incur charges. Plans and
-  posts are stored in clear text in the active profile's plugin-data/swarm-board/swarm.db.
-  Swarm reads configuration, skill availability and Lead session end status.
-  Desktop polls the active gateway, reads transcripts on demand and keeps read marks
-  and stall acknowledgements locally. No direct external requests, credentials,
-  telemetry or background jobs. Closing the board does not stop running subagents.
+description: "Follow a team of Hermes subagents on a shared board. Workers post results, verifiers reply by post number, and the Lead can resume a Member for a revision. See stalled tasks in the CLI or replay handoffs in a read-only Desktop pane. Disclosure — Swarm adds a short instruction to the system prompt of every main chat, adds board instructions and board content to the context of chats and subagents that use a Swarm, and adds a link to the board to the assistant's reply when a Swarm starts. On delegate_task requests for Swarm members it can set, replace or remove the model route, following your member_models setting. Delegated work uses your Hermes configuration and may incur charges. Plans and posts are stored in clear text in the active profile's plugin-data/swarm-board/swarm.db. Swarm reads configuration, skill availability and whether the lead session has ended. The Desktop pane polls the active gateway, reads subagent transcripts when you open them, and keeps read marks and stall acknowledgements locally. No external network requests, credentials, telemetry or background jobs. Closing the board does not stop running subagents."
 maintainer: bwoliveira
 tier: community
 category: automation

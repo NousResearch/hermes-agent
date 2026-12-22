@@ -1235,6 +1235,9 @@ def _reapply_terminal_config_bridge(home_path: Path, env: dict[str, str] | None 
         pass
     if env is not None and cwd is not None:
         env["TERMINAL_CWD"] = cwd
+    if env is not None:  # reload_env's staged copy of os.environ: a session's claimed folder still wins
+        from hermes_cli.terminal_env import reapply_session_cwd_claim
+        reapply_session_cwd_claim(env, staged_process_env=True)
 
 
 def _apply_managed_env(*, load_pass: int | None = None) -> None:

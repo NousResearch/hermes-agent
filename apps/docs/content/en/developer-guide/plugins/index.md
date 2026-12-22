@@ -726,6 +726,26 @@ a catalog re-pin that adds it asks the user before updating. Like capabilities,
 this is consent and visibility. It is **not a sandbox**: in-process plugin code
 can still read any file the user can, and reviewers reject plugins that do.
 
+**Live voice sockets.** Declare `requires_auth: [openai-codex]` or `requires_auth: [xai-oauth]`
+(both if needed). The same module exposes a synchronous text-frame interface. Run it on a
+worker thread, not the gateway event loop:
+
+```python
+from hermes_cli.plugin_provider_requests import credentialed_voice_websocket
+
+with credentialed_voice_websocket("xai-oauth") as voice:
+    event = voice.recv(timeout=10)  # send JSON strings with voice.send(...)
+```
+
+For ChatGPT, first use `credentialed_provider_request` to exchange the WebRTC offer
+at the Codex live endpoint. Pass the returned call ID (not a URL) as
+`credentialed_voice_websocket("openai-codex", call_id=call_id)`. Hermes opens only
+`wss://api.openai.com/v1/live/<id>` or `wss://api.x.ai/v1/realtime?model=grok-voice-latest`.
+No caller headers, custom inference bases, redirects, proxies, plugin OAuth clients or
+metered-key fallback. A missing subscription raises `ProviderNotSignedIn`; a failed
+handshake raises `ConnectionError`. Close the socket when done. Only literal credential
+echoes within one text frame are scrubbed; this is not isolation from in-process code.
+
 **Usage panels:** don't call the usage endpoints yourself. Use
 `agent.account_usage.fetch_account_usage("openai-codex", read_only=True)`. It
 returns an `AccountUsageSnapshot` (plan, session/weekly windows with
@@ -861,7 +881,7 @@ this Hermes understands still loads with a warning.
 | `homepage` | str | Project URL. |
 | `tags` | list of str | Free-form discovery tags (e.g. `[gateway, telegram]`). |
 | `provides_locales` | list | Language pack declaration: ids (`- pl`) or `{id, endonym, rtl}` mappings whose `locales/<id>[.tui\|.desktop].yaml` the loader registers automatically — see [Ship a language pack](#ship-a-language-pack). |
-| `requires_auth` | list of str | Providers whose sign-in the plugin uses through Hermes (`openai-codex`, `nous`). Required by `credentialed_provider_request`; shown at install and in `hermes plugins show`. See [Use the user's Codex sign-in](#use-the-users-codex-sign-in-core-made-requests). |
+| `requires_auth` | list of str | Providers whose sign-in the plugin uses through Hermes (`openai-codex`, `nous`, `xai-oauth` for voice). Required by `credentialed_provider_request` or `credentialed_voice_websocket`; shown at install and in `hermes plugins show`. See [Use the user's Codex sign-in](#use-the-users-codex-sign-in-core-made-requests). |
 | `oauth` | list of mappings | OAuth clients the plugin uses through Hermes: `id`, `authorize_url`, `token_url`, `scopes`, `client_id_env`, optional `client_secret_env`, `hosts`, optional `authorize_params`, `scope_separator`, `redirect_port`, `redirect_path`, `redirect_host`. Signed in with `hermes auth add <plugin>:<id>`, used through `credentialed_provider_request`. See [Use your own OAuth client](#use-your-own-oauth-client-google-and-other-apis). |
 
 ```yaml

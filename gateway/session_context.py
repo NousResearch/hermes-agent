@@ -258,6 +258,21 @@ def bound_turn_client() -> dict[str, Any] | None:
     return reader() if callable(reader) else None
 
 
+def clear_bound_turn_origin() -> bool:
+    """Clear the origin of the turn event bound to this thread, because a person's input
+    joined the turn (a clarify answer, the way an accepted steer does): ``turn_origin()``
+    reads ``None`` for the turn's remainder, so a guard keyed on the origin sees attendance.
+    Returns whether an origin was actually cleared; no event bound (a CLI turn, a plugin
+    slash command) leaves nothing to clear."""
+    event = _SESSION_TURN_EVENT.get()
+    clear = getattr(event, "clear_turn_origin", None) if event is not None else None
+    if not callable(clear):
+        return False
+    had_origin = event.turn_origin() is not None
+    clear()
+    return had_origin
+
+
 def bound_webhook_delivery_platforms() -> tuple[str, ...] | None:
     """``MessageEvent.webhook_delivery_platforms`` of the turn this context runs, ``None`` with no
     turn bound or for a turn no webhook route produced."""

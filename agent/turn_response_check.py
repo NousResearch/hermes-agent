@@ -236,6 +236,10 @@ def check_api_response(
     # ends, so a tool round longer than the TTL does not turn the next request into a full-price cache write.
     start_prompt_cache_warming(agent, api_kwargs, response)
 
+    # The primary answered: clear the consecutive rate-limit run. Restoring the
+    # primary runtime alone does not, since its next request can still fail.
+    from agent.fallback_cooldown import reset_backoff_on_primary_success
+    reset_backoff_on_primary_success(agent)
     _retry.has_retried_429 = False
     # Clearing Nous rate-limit state proves the limit reset so other sessions may resume.
     if agent.provider == "nous":

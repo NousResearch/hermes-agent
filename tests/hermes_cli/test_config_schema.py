@@ -23,7 +23,7 @@ import sqlite_support
 def test_registered_sections_match_default_config_exactly():
     """Every Wave-1 SectionSchema is the single owner of its DEFAULT_CONFIG block."""
     expected = {
-        ("fallback", FallbackSection): {"min_switch_reset_seconds": 0},
+        ("fallback", FallbackSection): {"min_switch_reset_seconds": 0, "rate_limit_backoff_max_seconds": 14400},
         ("database", DatabaseSection): {
             "journal_mode": "wal",
             "wal_autocheckpoint": None,
@@ -36,6 +36,20 @@ def test_registered_sections_match_default_config_exactly():
     for (key, schema_cls), expected_defaults in expected.items():
         assert schema_cls.defaults() == expected_defaults
         assert DEFAULT_CONFIG[key] == expected_defaults
+
+
+@pytest.mark.parametrize("value", [0, 1, 2**31 - 1])
+def test_fallback_backoff_cap_bounds(value):
+    section = FallbackSection.parse({"rate_limit_backoff_max_seconds": value})
+    assert section.rate_limit_backoff_max_seconds == value
+    assert not section.problems
+
+
+@pytest.mark.parametrize("value", [-1, True, 0.5, float("inf"), float("nan"), 2**31, "invalid"])
+def test_invalid_fallback_backoff_cap_uses_default(value):
+    section = FallbackSection.parse({"rate_limit_backoff_max_seconds": value})
+    assert section.rate_limit_backoff_max_seconds == 14400
+    assert section.problems[0].path == "fallback.rate_limit_backoff_max_seconds"
 
 
 def test_parse_valid_coercions_and_nullable_false_as_none():

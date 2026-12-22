@@ -358,8 +358,17 @@ class FallbackSection(SectionSchema):
             min_value=0,
             hint="Set fallback.min_switch_reset_seconds to a non-negative number (0 disables).",
         ),
+        FieldSpec(
+            "rate_limit_backoff_max_seconds",
+            14400,
+            FieldKind.INT,
+            min_value=0,
+            max_value=2**31 - 1,
+            hint="Set fallback.rate_limit_backoff_max_seconds to whole seconds from 0 to 2147483647.",
+        ),
     )
     min_switch_reset_seconds: float
+    rate_limit_backoff_max_seconds: int
 
 
 class DatabaseSection(SectionSchema):

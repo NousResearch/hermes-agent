@@ -236,4 +236,3 @@ def reinstall_primary_runtime(
     agent._explicit_route_api_key = agent._explicit_route_entry = None
     agent._fallback_activated = False
     agent._fallback_index = 0
-    agent._rate_limit_backoff_count = 0

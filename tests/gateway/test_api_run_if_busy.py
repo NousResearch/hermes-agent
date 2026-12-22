@@ -46,6 +46,8 @@ async def _busy_session(tmp_path, monkeypatch):
             adopted.set()
             await asyncio.to_thread(release.wait, 10)
             seen["steers"].append(agent._drain_pending_steer())
+            if seen.get("head_raises"):
+                raise RuntimeError("the head turn failed")
         result = {"final_response": "ACK_" + event.text, "messages": []}
         if agent._interrupt_requested and len(seen["texts"]) == 1:
             result = {"final_response": "", "interrupted": True, "completed": False, "messages": []}
@@ -451,26 +453,66 @@ async def test_a_stop_for_a_head_that_already_returned_spares_it_but_not_its_chi
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("seam", ["settlement", "marker_handover"])
+@pytest.mark.parametrize("seam", ["settlement", "marker_handover", "raised"])
 async def test_a_steer_for_a_head_that_already_returned_reaches_no_agent(tmp_path, monkeypatch, seam):
     """The finished head keeps its adoption until settlement, and an own-agent /v1/runs route may
     already hold the next run's agent: a steer in that gap reaches neither and is refused, so
-    the caller sends it as its own run."""
+    the caller sends it as its own run. ``raised``: the head failed (``executing`` cleared, no result
+    stored) and its settlement already copied the steer transfers; a queued run steered then must be
+    refused (``steer_unavailable``) and run as its own turn, never strand at ``steering``."""
+    import threading
+    from gateway import session_settlement_recovery
+    from gateway.platforms import api_server_run_busy
+
     env = await _busy_session(tmp_path, monkeypatch)
     authority, next_agent = env.runner.session_authority, Agent()
-    returned, proceed = _park_after_the_head_returns(monkeypatch, seam)
     # The next run's agent already installed on the route, as own-agent runs do before their claim.
     monkeypatch.setattr(authority, "agent", lambda ref: next_agent)
     monkeypatch.setattr(authority, "_runs_own_agent", lambda ref: True)
+    if seam != "raised":
+        returned, proceed = _park_after_the_head_returns(monkeypatch, seam)
+        try:
+            env.release.set()
+            await asyncio.wait_for(returned.wait(), 10)
+            steer = await env.client.post(f"/v1/runs/{env.head_id}/steer", json={"input": "late note"},
+                                          headers=_AUTH_HEADERS)
+            assert steer.status == 409, await steer.text()
+            assert (env.agent._pending_steer, next_agent._pending_steer) == (None, None)
+            proceed.set()
+            assert (await _status(env, env.head_id, {"completed"}))["output"] == "ACK_long task"
+        finally:
+            proceed.set()
+            await env.close()
+        return
+    loop, copied, proceed = asyncio.get_running_loop(), asyncio.Event(), threading.Event()
+    real_transfers, real_transfer = session_settlement_recovery._transfers, api_server_run_busy.transfer_to_running
+    refusals = []
+
+    def parked_after_the_copy(*args):  # the settlement worker thread, once it read the transfers
+        transfers = real_transfers(*args)
+        loop.call_soon_threadsafe(copied.set)
+        assert proceed.wait(10)
+        return transfers
+
+    async def spied_transfer(*args, **kwargs):  # the queued-steer path prompt.steer_queued also takes
+        try:
+            return await real_transfer(*args, **kwargs)
+        except Exception as exc:
+            refusals.append(getattr(exc, "reason", exc))
+            raise
+
+    monkeypatch.setattr(session_settlement_recovery, "_transfers", parked_after_the_copy)
+    monkeypatch.setattr(api_server_run_busy, "transfer_to_running", spied_transfer)
+    env.seen["head_raises"] = True
     try:
         env.release.set()
-        await asyncio.wait_for(returned.wait(), 10)
-        steer = await env.client.post(f"/v1/runs/{env.head_id}/steer", json={"input": "late note"},
-                                      headers=_AUTH_HEADERS)
-        assert steer.status == 409, await steer.text()
+        await asyncio.wait_for(copied.wait(), 10)
+        status, run = await _post(env, "steer", "steered into a failed turn")
+        assert (status, run["delivery"], refusals) == (202, "queued", ["steer_unavailable"])
         assert (env.agent._pending_steer, next_agent._pending_steer) == (None, None)
         proceed.set()
-        assert (await _status(env, env.head_id, {"completed"}))["output"] == "ACK_long task"
+        assert (await _status(env, env.head_id, {"failed", "cancelled", "completed"}))["status"] == "failed"
+        assert (await _status(env, run["run_id"], {"completed"}))["output"] == "ACK_steered into a failed turn"
     finally:
         proceed.set()
         await env.close()

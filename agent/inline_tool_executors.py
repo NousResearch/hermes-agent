@@ -357,12 +357,20 @@ def _serve_video_read(agent, args: dict, ctx: InlineToolContext) -> Any:
     """Serve only this agent's own client video_read route, resolving the id against this
     conversation's messages (a foreign or forged id is unknown)."""
     from agent.transports.codex import _is_openai_api_origin
-    from agent.transports.video_read import model_reads_video, serve
-    if not (getattr(agent, "api_mode", None) == "codex_responses"
-            and _is_openai_api_origin(getattr(agent, "base_url", None))
-            and model_reads_video(getattr(agent, "model", None))):
+    from agent.transports.video_read import MAX_SEGMENT_READS, codex_segment_route, model_reads_video, serve, serve_segment
+
+    if getattr(agent, "api_mode", None) != "codex_responses":
         return "Unknown video_id."
-    return serve(args, ctx.messages)
+    base_url, model = getattr(agent, "base_url", None), getattr(agent, "model", None)
+    if _is_openai_api_origin(base_url) and model_reads_video(model):
+        return serve(args, ctx.messages)
+    if not (getattr(agent, "tools", None) and codex_segment_route(getattr(agent, "provider", None), base_url, model)):
+        return "Unknown video_id."
+    # Inline video reads are sequential barriers. Charge before decoding, even on failure.
+    if agent._video_segment_reads >= MAX_SEGMENT_READS:
+        return "Video read limit reached for this turn."
+    agent._video_segment_reads += 1
+    return serve_segment(args, ctx.messages or [], session_id=getattr(agent, "session_id", None))
 
 
 # Order is the historical if/elif order of ``execute_tool_calls_sequential``.
@@ -418,7 +426,7 @@ _RAW_INLINE_TOOL_EXECUTORS: dict[str, InlineToolExecutor] = {
     "manage_catalog": _manage_catalog,
     "setup_mcp": _setup_mcp_shim,
     "delegate_task": lambda agent, args, ctx: agent._dispatch_delegate_task(args),
-    # Reserved: only GPT-6.3 Astra's client video_read items produce this call (agent/transports/video_read.py).
+    # Reserved for native client reads and the attachment-only Codex function.
     "video_read": _serve_video_read,
 }
 

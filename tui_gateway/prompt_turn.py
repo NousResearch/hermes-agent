@@ -282,7 +282,7 @@ def _route_turn_images(agent, prompt: Any, attachments: list[str]) -> Any:
             parts, skipped = build_native_media_parts(
                 _media_ref_text(prompt, text_audio, text_video) if (text_audio or text_video) else prompt,
                 native_images, audio_paths=native_audio, video_paths=native_video,
-                video_audio=modes["audio"] == "native")
+                video_audio=modes["audio"] == "native", session_id=getattr(agent, "session_id", None))
             for path, reason in skipped:
                 print(f"[tui_gateway] native attachment skipped ({reason}): {path}", file=sys.stderr)
             if (notes := _media_ref_notes([p for p, _ in skipped if p in native_audio],

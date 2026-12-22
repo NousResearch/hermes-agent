@@ -156,7 +156,7 @@ def validate_tool_calls(
     from agent.conversation_loop import _invalid_tool_name_error_content
 
     tool_calls = assistant_message.tool_calls
-    # The reserved client video_read tool is never offered as a function; only its Responses items produce it.
+    # Both native client reads and Codex segment reads use this reserved, transport-scoped name.
     from agent.transports.video_read import VIDEO_READ_TOOL
     valid_names = {*agent.valid_tool_names, VIDEO_READ_TOOL}
 

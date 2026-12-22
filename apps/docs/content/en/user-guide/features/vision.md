@@ -221,6 +221,14 @@ Which auxiliary model handles the text-description path is configurable under `a
 
 Models that take audio natively (for example GPT-6.3 Astra on the OpenAI API, a Codex subscription, Nous Portal or OpenRouter) receive attached audio files as real audio. They can hear tone, music and background sound, not only the words. A video reaches any vision-capable model as up to 32 evenly spaced, timestamped frames. Its soundtrack rides along as audio when the model also takes audio. Voice notes keep going through speech-to-text.
 
+On a Codex subscription with GPT-6.3 Astra and tools enabled, you can ask for a closer look or another listen: “Read the error that flashes between 4 and 5 seconds at 24 fps” or “Replay just the audio from 12 to 16 seconds. What did the speaker say?” Hermes keeps the overview and offers `video_read` as a regular function. It reads the local attachment without uploading the original video or switching to a paid API key.
+
+`media` selects timestamped `frames` (the default), `audio` alone, or `both` for the same interval. Only reads with frames need `fps` (1–60). Timestamps follow the sampling grid, not necessarily the original frame timestamps. Hermes returns the first audio track as a 16 kHz mono WAV. If audio was disabled for the attachment or the interval has no audio track, `both` still returns available frames and reports that audio is unavailable.
+
+Each read can return up to 32 frames and 32 seconds of audio, sharing an 8 MiB limit on encoded media. There are four attempts per turn, including failed reads.
+
+Segment reads work only in the session where you attached the clip. Copying its label into another chat does not grant access. If the file changes, the session changes or Hermes restarts, attach the clip again. On systems where FFmpeg cannot read the open file directly, Hermes uses a private temporary copy for clips up to 64 MiB. Larger clips still get the overview.
+
 Two `config.yaml` keys choose the path, with the same values as `agent.image_input_mode`:
 
 | Key | `auto` (default) | `native` | `text` |

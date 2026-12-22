@@ -386,7 +386,7 @@ def _extract_frames(ffmpeg: str, src: Path, out_dir: Path, duration: Optional[fl
     raise MediaUnavailable("ffmpeg could not decode any video frames")
 
 
-def prepare_video(path: str | Path, *, include_audio: bool) -> PreparedMedia:
+def prepare_video(path: str | Path, *, include_audio: bool, session_id: Optional[str] = None) -> PreparedMedia:
     """Uniformly sampled JPEG frames (≤ 32, ≤ 2 fps, ≤ 768 px) plus, when *include_audio* and the
     file has a soundtrack, the soundtrack as one ``input_audio`` part. The hint states the sampling
     so the model can place what it sees and hears in time."""
@@ -394,10 +394,13 @@ def prepare_video(path: str | Path, *, include_audio: bool) -> PreparedMedia:
     _check_readable(p)
     ffmpeg = _require_ffmpeg()
     with _file_errors():
-        return _prepare_video(p, path, ffmpeg, include_audio)
+        return _prepare_video(p, path, ffmpeg, include_audio, session_id)
 
 
-def _prepare_video(p: Path, path: str | Path, ffmpeg: str, include_audio: bool) -> PreparedMedia:
+def _prepare_video(p: Path, path: str | Path, ffmpeg: str, include_audio: bool, session_id: Optional[str]) -> PreparedMedia:
+    from agent.transports.video_read import segment_id
+
+    vid = segment_id(p, session_id, include_audio=include_audio)
     probe = _probe(p)
     with tempfile.TemporaryDirectory(prefix="hermes_video_") as td:
         frames, fps = _extract_frames(ffmpeg, p, Path(td), probe.duration)
@@ -420,7 +423,8 @@ def _prepare_video(p: Path, path: str | Path, ffmpeg: str, include_audio: bool) 
     sampling = f"{len(frames)} frame{'s' if len(frames) != 1 else ''} in order, one every {step:.2g}s from t=0s to t={last:.1f}s"
     # The label opens the video's part group (frames, then its soundtrack) and the group ends at the next
     # text part or the end of the message: a converter can find exactly this video's parts by that rule.
-    label = {"type": "text", "text": f"{VIDEO_GROUP_LABEL_PREFIX}{path} | {sampling}; {sound}]"}
+    reader = f"; video_id={vid}" if vid else ""
+    label = {"type": "text", "text": f"{VIDEO_GROUP_LABEL_PREFIX}{path} | {sampling}; {sound}{reader}]"}
     hint = f"[Video attached at: {path} | {_fmt_duration(probe.duration)}]"
     return PreparedMedia("video", str(path), [label, *frames, *audio], hint)
 
@@ -438,6 +442,7 @@ def build_native_media_parts(
     video_paths: Iterable[str] = (),
     video_audio: bool = True,
     image_urls: Optional[list[str]] = None,
+    session_id: Optional[str] = None,
 ) -> tuple[list[dict[str, Any]], list[tuple[str, str]]]:
     """``content`` for a user turn with images, audio and video. Images go through
     :func:`agent.image_routing.build_native_content_parts`; each clip adds a hint line to the one text
@@ -448,7 +453,7 @@ def build_native_media_parts(
     prepared: list[PreparedMedia] = []
     skipped: list[tuple[str, str]] = []
     jobs = [(a, lambda x: prepare_audio(x)) for a in audio_paths]
-    jobs += [(v, lambda x: prepare_video(x, include_audio=video_audio)) for v in video_paths]
+    jobs += [(v, lambda x: prepare_video(x, include_audio=video_audio, session_id=session_id)) for v in video_paths]
     for raw, prep in jobs:
         try:
             prepared.append(prep(raw))

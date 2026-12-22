@@ -36,9 +36,10 @@ def register_skill(
     """Register a read-only skill resolvable as ``'<plugin_name>:<name>'`` via ``skill_view()``,
     listed by ``skills_list`` and in the system prompt's ``<available_skills>`` while the plugin
     is enabled. ``frontmatter`` defaults to the file's own, so its ``platforms``/``environments``/
-    ``requires_apps`` gates apply. Not copied into ``~/.hermes/skills/``. Raises ``ValueError`` (``':'``/invalid
+    ``requires_apps`` gates and ``metadata.hermes`` conditions apply; an empty ``description`` defaults to
+    the frontmatter's. Not copied into ``~/.hermes/skills/``. Raises ``ValueError`` (``':'``/invalid
     chars) or ``FileNotFoundError``."""
-    from agent.skill_utils import _NAMESPACE_RE, parse_frontmatter
+    from agent.skill_utils import _NAMESPACE_RE, _SKILL_PROMPT_DESC_LIMIT_MAX, extract_skill_description, parse_frontmatter
     from hermes_cli.plugins_manifest import _portable_slug
     if ":" in name:
         raise ValueError(f"Skill name '{name}' must not contain ':' (the namespace is derived from the "
@@ -56,6 +57,8 @@ def register_skill(
             frontmatter, _ = parse_frontmatter(path.read_text(encoding="utf-8-sig", errors="replace"))
         except OSError:  # any existing path registers, a directory included
             frontmatter = {}
+    if not str(description or "").strip():  # full length; the prompt clips it to the configured width
+        description = extract_skill_description(dict(frontmatter or {}), limit=_SKILL_PROMPT_DESC_LIMIT_MAX)
     namespace = _portable_slug(self.manifest.name) if self.manifest.portable else self.manifest.name
     qualified = f"{namespace}:{name}"
     existing = self._manager._plugin_skills.get(qualified)

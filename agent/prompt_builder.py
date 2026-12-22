@@ -15,7 +15,7 @@ import sys
 import threading
 from collections import OrderedDict
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Iterable, Optional
 
 from hermes_constants import (
     get_hermes_home, get_scratch_dir, get_skills_dir, is_wsl, reset_hermes_home_override, set_hermes_home_override,
@@ -1317,13 +1317,19 @@ def _parse_skill_file(skill_file: Path, prepared: Optional[tuple[bytes, dict]] =
         return True, {}, ""
 
 
+def _condition_names(raw: Any) -> list[str]:
+    """One condition's names: a bare string is one name; a value that holds no names (``5``, null) is ignored."""
+    values = [raw] if isinstance(raw, str) else raw if isinstance(raw, Iterable) else ()
+    return [name for name in (str(value).strip() for value in values) if name]
+
+
 def _skill_should_show(
     conditions: dict, available_tools: set[str] | None, available_toolsets: set[str] | None,
     session_platform: str | None = None,
 ) -> bool:
     """False if the skill's conditional activation rules exclude it."""
     # Gateway-channel gate runs regardless of tool info; fails open when the platform is unknown.
-    wanted_platforms = [str(p).strip().lower() for p in (conditions.get("session_platforms") or []) if str(p).strip()]
+    wanted_platforms = [p.lower() for p in _condition_names(conditions.get("session_platforms"))]
     if wanted_platforms and session_platform and session_platform.strip().lower() not in wanted_platforms:
         return False
     if available_tools is None and available_toolsets is None:
@@ -1331,10 +1337,10 @@ def _skill_should_show(
     at, ats = available_tools or set(), available_toolsets or set()
     # fallback_for: hide when the primary IS available; requires: hide when a requirement is NOT.
     return not (
-        any(ts in ats for ts in conditions.get("fallback_for_toolsets", []))
-        or any(t in at for t in conditions.get("fallback_for_tools", []))
-        or any(ts not in ats for ts in conditions.get("requires_toolsets", []))
-        or any(t not in at for t in conditions.get("requires_tools", []))
+        any(ts in ats for ts in _condition_names(conditions.get("fallback_for_toolsets")))
+        or any(t in at for t in _condition_names(conditions.get("fallback_for_tools")))
+        or any(ts not in ats for ts in _condition_names(conditions.get("requires_toolsets")))
+        or any(t not in at for t in _condition_names(conditions.get("requires_tools")))
     )
 
 

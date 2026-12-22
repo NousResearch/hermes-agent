@@ -15,6 +15,7 @@ answered. A third reads so slowly that only the kernel's send queue moves; it st
 """
 
 import base64
+import contextlib
 import json
 import logging
 import os
@@ -111,10 +112,10 @@ class _Reader(threading.Thread):
                 self.buf = self.buf[offset + length:]
 
 
-@pytest.fixture
-def listener(monkeypatch):
+@contextlib.contextmanager
+def _serving(monkeypatch, *, stall_abort_s: float, ws_ping=None):
     # raising=False: the unfixed tree has no guard constant, and must still reach the assertions.
-    monkeypatch.setattr(web_server_keepalive, "WS_WRITE_STALL_ABORT_S", STALL_ABORT_S, raising=False)
+    monkeypatch.setattr(web_server_keepalive, "WS_WRITE_STALL_ABORT_S", stall_abort_s, raising=False)
     monkeypatch.setattr(ws_mod, "_WS_SEND_DEADLINE_S", 1.0)
     monkeypatch.setattr(ws_mod, "_WS_WRITE_TIMEOUT_S", 0.5)
     lines = _Lines()
@@ -133,7 +134,7 @@ def listener(monkeypatch):
     sock = socket.socket()
     sock.bind(("127.0.0.1", 0))
     _config, server = build_listener_server(app, "127.0.0.1", sock.getsockname()[1], auth_required=False,
-                                           lifespan="off")
+                                           ws_ping=ws_ping, lifespan="off")
     thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
     thread.start()
     clients: list[socket.socket] = []
@@ -152,10 +153,29 @@ def listener(monkeypatch):
         gateway_server._live_transports.clear()
 
 
+@pytest.fixture
+def listener(monkeypatch):
+    with _serving(monkeypatch, stall_abort_s=STALL_ABORT_S) as served:
+        yield served
+
+
 def _transport_for(port: int):
     peer = f"127.0.0.1:{port}"
     with gateway_server._live_transports_lock:
         return next((t for t in gateway_server._live_transports if getattr(t, "_peer", None) == peer), None)
+
+
+def _server_side_backlog(server_port: int, client_port: int):
+    """The listener's kernel socket for this client as ``(tcp state, send-queue bytes)``, or
+    ``None`` once the kernel dropped it (what a reset does at once; a graceful close behind an
+    unread backlog leaves it in FIN-WAIT-1 for as long as the peer stays frozen)."""
+    with open("/proc/net/tcp", encoding="ascii") as table:
+        for row in table.readlines()[1:]:
+            fields = row.split()
+            local, remote = fields[1].split(":"), fields[2].split(":")
+            if int(local[1], 16) == server_port and int(remote[1], 16) == client_port:
+                return fields[3], int(fields[4].split(":")[0], 16)
+    return None
 
 
 def _stream(transport, limit: int) -> None:
@@ -216,3 +236,28 @@ def test_a_frozen_client_is_disconnected_and_an_idle_healthy_one_is_kept(listene
     # queue, many guard windows long by now) is still reading, so it is still connected.
     assert crawler.received > 0 and not crawler.eof
     assert not any(line.startswith(f"ws closed peer=127.0.0.1:{crawling.getsockname()[1]} ") for line in lines)
+
+
+@pytest.mark.platforms("linux")  # the guard reads the kernel send queue (SIOCOUTQ): Linux only
+def test_a_frozen_lan_client_failed_by_the_keepalive_is_reset_not_left_in_fin_wait(monkeypatch):
+    """A LAN bind pings, and the missed pongs close the connection gracefully long before the drain
+    guard's own window: the transport's buffer is flushed, so asyncio closes the socket and the
+    kernel keeps the unread backlog as a FIN-WAIT-1 orphan for as long as the client stays frozen
+    (a reviewer probe measured 333,170 bytes still queued at 96 s). That close must reset."""
+    with _serving(monkeypatch, stall_abort_s=60.0, ws_ping=(0.5, 0.5)) as (port, lines, clients):
+        frozen = _upgrade(port)
+        clients.append(frozen)
+        client_port = frozen.getsockname()[1]
+        frozen_t = wait_until(lambda: _transport_for(client_port), what="the frozen LAN peer's transport")
+        _stream(frozen_t, QUIET_BYTES)  # fits the kernel: the transport's own buffer empties
+
+        wait_until(lambda: any(line.startswith(f"ws closed peer=127.0.0.1:{client_port} ") for line in lines),
+                   what="the keepalive to fail the frozen LAN peer", timeout=30)
+        # The client never read: a graceful close would leave the backlog in the listener's
+        # kernel socket. A reset drops that socket outright.
+        wait_until(lambda: _server_side_backlog(port, client_port) is None,
+                   what="the listener's kernel socket to be reset, not left holding the backlog", timeout=10)
+        frozen.settimeout(10)
+        with pytest.raises(ConnectionResetError):
+            while frozen.recv(1 << 20):
+                pass

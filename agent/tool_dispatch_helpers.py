@@ -211,6 +211,15 @@ def _release_post_claim() -> bool:
     return True
 
 
+def _refused_request_result(agent, ref: Any, refusal: Exception, begin_execution) -> str:
+    """The result of a call an SDK ``tool_request`` plugin could not inspect; it never reaches dispatch."""
+    if begin_execution is not None:
+        begin_execution(None)  # later calls in the batch wait for this one's turn
+    return _blocked_tool_result(
+        agent, ref, block_body={"error": str(refusal), "error_type": "invalid_arguments"},
+        block_error_type="invalid_arguments", guardrail_decision=None)
+
+
 def _blocked_tool_result(agent, ref: Any, *, block_body: dict[str, Any] | None, block_error_type: str, guardrail_decision) -> str:
     """Synthesize the result for a call blocked by scope/plugin/pruned-args/dispatch gate (unrecorded or interrupted)
     (``block_body``, the JSON the model sees) or by guardrail policy (``guardrail_decision``) and emit its terminal

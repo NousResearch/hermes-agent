@@ -44,6 +44,7 @@ from hermes_cli.plugin_host_wire import (
     declared_member, declared_return, decode, describe_signature, encode, is_async_callable, restore, restore_arguments,
     serving_request,
 )
+from hermes_cli.plugin_sdk.delivery import on_event_delivered
 from hermes_cli.plugins_manifest import PluginManifest
 from hermes_cli.skill_catalog.provider import SkillCatalogProvider
 from hermes_cli.skill_catalog.validation import CatalogError
@@ -631,6 +632,8 @@ class HostRuntime:
         if fn is None:
             raise LookupError(f"plugin host callable {ref} was released")
         args, kwargs = self._decode_args(params)
+        if params.get("report_delivery"):
+            on_event_delivered.set(functools.partial(self.channel.notify, "event_delivered"))
         return self._encode_result(self.owners.get(ref, ""), self._run(fn(*args, **kwargs)))
 
     def op_obj_invoke(self, params: dict[str, Any]) -> Any:

@@ -45,6 +45,7 @@ from hermes_cli.plugin_host_wire import (
     Channel, HostCallableReleased, Opaque, PluginHostUnavailable, PluginHostUnsupported, declared_return,
     decode, encode, is_async_callable, restore, restore_callback_arguments, signature_from,
 )
+from hermes_cli.plugin_sdk.delivery import event_delivered, on_event_delivered
 from hermes_cli._startup_fast import project_root_str
 from hermes_cli.plugins_loader import PluginHomeMoved, _plugin_home_scope
 
@@ -589,7 +590,8 @@ class PluginHost:
                returns: Optional[type] = None) -> Any:
         continuations = {name: kwargs[name] for name in _CONTINUATIONS if callable(kwargs.get(name))}
         if not continuations:
-            return self._call("invoke", {"ref": ref, "args": encode(list(args)), "kwargs": encode(kwargs)},
+            return self._call("invoke", {"ref": ref, "args": encode(list(args)), "kwargs": encode(kwargs),
+                                         "report_delivery": on_event_delivered.get() is not None},
                               generation=generation, returns=returns)
         # A continuation must not be guessable from a provider callback's sequential ref.
         ids = {name: -1 - secrets.randbits(128) for name in continuations}
@@ -682,6 +684,8 @@ class PluginHost:
             return None
         if method == "host_invoke":
             return self._serve_host_invoke(params, _origin)
+        if method == "event_delivered":  # served in the context of the hook call it reports on
+            return event_delivered()
         raise ValueError(f"unknown plugin host request {method!r}")
 
     def _serve_host_invoke(self, params: dict[str, Any], origin: Optional[int] = None) -> Any:

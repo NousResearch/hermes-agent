@@ -794,7 +794,8 @@ def test_pre_call_snapshot_never_looks_up_a_network_share(monkeypatch):
             return False
 
     monkeypatch.setattr(pi, "Path", WindowsPath)
-    for path in ("//files.example/team/test_x.py", "\\\\files.example\\team\\test_x.py", "C:/work/test_x.py"):
+    for path in ("//files.example/team/test_x.py", "\\\\files.example\\team\\test_x.py",
+                 "//?/UNC/files.example/team/test_x.py", "\\\\?\\UNC\\files.example\\team\\test_x.py", "C:/work/test_x.py"):
         pi._on_pre_tool_call(tool_name="write_file", args={"path": path}, tool_call_id=path)
     pi._on_pre_tool_call(tool_name="terminal", args={"command": "touch //files.example/team/test_x.py"}, tool_call_id="t")
     assert checked == ["C:\\work\\test_x.py"]

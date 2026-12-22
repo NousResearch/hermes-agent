@@ -1327,7 +1327,7 @@ def is_rate_limited(result: Any) -> bool:
     if isinstance(result, str):
         try:
             data = json.loads(result.strip())
-        except ValueError:
+        except (ValueError, RecursionError):
             return bool(_RATE_LIMIT_RE.search(result[:500]))
     if not isinstance(data, dict):
         return False

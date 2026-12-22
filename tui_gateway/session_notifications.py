@@ -77,9 +77,11 @@ def _notification_event_belongs_elsewhere(sid: str, session: dict, evt: dict) ->
             return True
     if evt_key in current_keys:
         return False
-    if resolved_key == evt_key and _notif_other_profile_session_owns(sid, session, evt):
+    # The live registry can prove this event is foreign without opening other profiles'
+    # stores. Resolve our own continuation first so a stale parent cannot outrank its tip.
+    if _notif_live_session_matches({evt_key, resolved_key}, exclude=session):
         return True
-    return _notif_live_session_matches({evt_key, resolved_key}, exclude=session)
+    return resolved_key == evt_key and _notif_other_profile_session_owns(sid, session, evt)
 
 
 def _notif_other_profile_session_owns(sid: str, session: dict, evt: dict) -> bool:

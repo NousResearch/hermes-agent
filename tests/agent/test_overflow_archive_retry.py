@@ -181,6 +181,35 @@ def test_tool_output_quoting_an_archive_path_still_gets_its_own_archive(tmp_path
     assert Path(written[0]).name in rows[0]["content"]
 
 
+def test_overflow_keeps_an_unflushed_spill_reachable_after_cleanup(tmp_path, monkeypatch):
+    import os
+    from persistence.conversation.messages import NewMessage
+    from tools.results import cleanup_spillover_cache, extract_persisted_path, maybe_persist_tool_result
+
+    monkeypatch.setenv("TERMINAL_ENV", "local")
+    st, db, _ = _seed_recovery(tmp_path, monkeypatch, [{"role": "user", "content": "Count the entries."}])
+    source = "line\n" * 22000 + "RECORDS=381"
+    preview = maybe_persist_tool_result(source, "terminal", "c0", threshold=1000)
+    original = Path(extract_persisted_path(preview))
+    for i, body in enumerate([preview] + ["x" * 80000 + str(n) for n in range(4)]):
+        call = {"id": f"c{i}", "type": "function", "function": {"name": "terminal", "arguments": "{}"}}
+        st.messages.append({"role": "assistant", "content": "", "tool_calls": [call]})
+        st.messages.append({"role": "tool", "tool_call_id": call["id"], "content": body})
+
+    verdict = _recover_context_length(st, TurnRetryState(), "prompt is too long: 82000 tokens")
+    st.agent._compress_context.assert_not_called()
+    # Only the rewritten suffix reaches the first flush. No archived database row holds the preview.
+    db.messages.append_batch("s", [NewMessage.from_live(row) for row in verdict.messages[1:]])
+    orphan = original.with_name("orphan.txt")
+    orphan.write_text("unreferenced", encoding="utf-8")
+    for path in (original, orphan):
+        os.utime(path, (1, 1))
+    cleanup_spillover_cache(max_age_hours=1)
+    assert not orphan.exists()
+    assert original.read_bytes() == source.encode()
+    assert extract_persisted_path(conversation(db, "s")[2]["content"]) == str(original)
+
+
 def test_output_reservation_is_counted_once(overflow):
     st, _, _ = overflow
     engine = st.agent.context_compressor

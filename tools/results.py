@@ -48,7 +48,8 @@ from agent.model_metadata import CHARS_PER_TOKEN
 from session_rules.recovery import NO_EFFECT_TOOL_NAMES, tool_may_have_side_effect
 from agent.redaction.exact_stream import redact_exact_values
 from hermes_constants import get_hermes_home, hermes_home_key
-from session_rules.media import PRUNED_SUBDIR, SPILLOVER_SUBDIR, archive_refs_in_text
+from session_rules.media import PRUNED_SUBDIR, SPILLOVER_SUBDIR, archive_refs_in_text, spillover_names_in_text
+from session_rules.turns import _DB_PERSISTED_MARKER
 from tools.registry import _MAX_TOOL_ERROR_CHARS as _TOOL_ERROR_MAX_LEN, registry
 
 logger = logging.getLogger(__name__)
@@ -702,6 +703,12 @@ def archive_pruned_originals(
             if has_archive_pointer(body):
                 continue
         text = body if isinstance(body, str) else json.dumps(body, ensure_ascii=False)
+        # The sweep scans stored messages, never files inside cache/pruned. Until the first
+        # flush, archiving just the preview could hide the only reference to the full spill.
+        if (not original.get(_DB_PERSISTED_MARKER) and PERSISTED_OUTPUT_TAG in text
+                and spillover_names_in_text(text) - spillover_names_in_text(_row_text(replacement))):
+            rows[i], reverted = dict(original), reverted + 1
+            continue
         call_id = str(original.get("tool_call_id") or "")
         tool_name, tool_args = call_at[i]
         if (read_back := _readback_archive_path(tool_name, tool_args)) is not None:

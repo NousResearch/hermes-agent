@@ -290,15 +290,17 @@ def _write(path: Path, record: dict[str, Any]) -> None:
 def deliver_to_live_owner(
     profile_home: Path | str, owner: dict[str, Any], message: str,
     *, delivery_id: str | None = None, author: dict[str, Any] | None = None,
-    notification_category: str = "result",
+    notification_category: str = "result", reply_deadline: float | None = None,
 ) -> dict[str, Any]:
     """Return durable admission immediately, without waiting for the owner.
 
     Retry with the same id AND pinned owner/message to inspect the existing
     state. Reusing an id with a different payload is an error, never an overwrite.
+    ``reply_deadline`` is when the sender's waiter gives up (epoch seconds), so the owner gateway
+    can deliver the answer late when the reply settles after it (#125337).
     """
     return _door(authority_delivery, profile_home, owner, message, delivery_id=delivery_id, author=author,
-                 notification_category=notification_category)
+                 notification_category=notification_category, reply_deadline=reply_deadline)
 
 
 def settle_held_delivery(profile_home: Path | str, owner: dict[str, Any], message: str, *, delivery_id: str,
@@ -309,12 +311,17 @@ def settle_held_delivery(profile_home: Path | str, owner: dict[str, Any], messag
 
 
 def _door(call: Callable[[Path, dict], dict], profile_home, owner, message, *, delivery_id=None, author=None,
-          notification_category="result"):
+          notification_category="result", reply_deadline=None):
     pinned = _owner(profile_home, owner)
     if not isinstance(message, str):
         raise ValueError("message must be a string")
     if notification_category not in ('result', 'diagnostic'):
         raise ValueError("invalid notification category")
+    deadline = None
+    if reply_deadline is not None:
+        deadline = float(reply_deadline)
+        if deadline <= 0:
+            raise ValueError("reply_deadline must be positive epoch seconds")
     home = Path(profile_home).resolve()
     category = {"notification_category": "diagnostic"} if notification_category == "diagnostic" else {}
     # The authority refuses a category-changing replay (admission_conflict), so the admitted
@@ -322,7 +329,8 @@ def _door(call: Callable[[Path, dict], dict], profile_home, owner, message, *, d
     return {**call(home, dict(id=_delivery_id(delivery_id if delivery_id is not None else uuid.uuid4().hex),
         profile=home.name if home.parent.name == "profiles" else "default",
         message=message, **({"session_id": pinned["session_id"]} if pinned["session_id"] else {}),
-        **({"author": dict(author)} if author else {}), **category)), **category}
+        **({"author": dict(author)} if author else {}),
+        **({"reply_deadline": deadline} if deadline is not None else {}), **category)), **category}
 
 
 def owner_holds_delivery(profile_home: Path | str, record: dict) -> bool:
@@ -374,6 +382,21 @@ def read_delivery_result(profile_home: Path | str, delivery_id: str) -> dict[str
 
 _PENDING = ("queued", "claimed")
 _POLL_SECONDS = 0.5
+
+
+def note_waiter_gone(profile_home: Path | str, delivery_id: str) -> bool:
+    """Stamp a pending receipt with the sender runner's exit, under the mailbox lock: a reply
+    that settles from here on is delivered late into the sender's Bot Chat, never stranded (#125337).
+    Idempotent; False when there is nothing to stamp (no receipt, terminal already, or stamped)."""
+    key = _delivery_id(delivery_id)
+    with _locked(profile_home) as root:
+        path = root / f"{key}.json"
+        record = _read(path)
+        if record is None or record.get("status") not in _PENDING or record.get("waiter_gone_at"):
+            return False
+        record["waiter_gone_at"] = time.time()
+        _write(path, record)
+        return True
 
 
 def _poll_receipt(profile_home: Path | str, delivery_id: str) -> dict[str, Any] | None:

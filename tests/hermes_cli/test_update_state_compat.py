@@ -580,6 +580,9 @@ def test_strict_profile_scan_skips_dangling_entries_and_rejects_unreadable_ones(
     assert "missing-default-target" not in warned
     (root / "default").unlink()
     assert str(root / "work") in warned and "missing-work-target" in warned and "notes" not in warned
+    compat.run_check_state_compat()
+    checked = capsys.readouterr()
+    assert json.loads(checked.out)["compatible"] is True and str(root / "work") in checked.err
     assert backup._sibling_profile_homes(profile_env.hermes_home) == []
 
     # An entry that cannot be resolved for any other reason still fails closed.

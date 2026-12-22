@@ -89,7 +89,7 @@ def probe(tmp_path, monkeypatch, request):
     manager = plugins.get_plugin_manager()
     manager.discover_and_load(force=True)
     assert not manager.failed_loads()
-    pid = os.getpid() if request.param == "in_process" else manager._plugin_host().pid
+    pid = os.getpid() if request.param == "in_process" else manager._plugin_host().info["pid"]
     try:
         yield home, sent, pid
     finally:

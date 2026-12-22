@@ -116,7 +116,7 @@ def test_provider_round_trip(tmp_path, monkeypatch, family):
                 assert provider is None
                 return
             assert isinstance(provider, getattr(spi, family)) and is_hosted_object(provider)
-            assert provider.process() == manager._plugin_host().pid != os.getpid()
+            assert provider.process() == manager._plugin_host().info["pid"] != os.getpid()
         finally:
             manager.unload()
             if host := manager._running_plugin_host():

@@ -86,7 +86,7 @@ def test_plugins_copy_presses_and_requests_in_both_loaders(tmp_path, monkeypatch
     try:
         assert not manager.failed_loads()
         assert (host is not None) == (isolation == "host")
-        pid = host.pid if host else os.getpid()
+        pid = host.info["pid"] if host else os.getpid()
         ((button, _),) = manager._platform_handler_factories["telegram"]
         ((route, _),) = manager._platform_handler_factories["api_server"]
         assert json.loads(asyncio.run(button.press(_PRESS))) == [pid, {

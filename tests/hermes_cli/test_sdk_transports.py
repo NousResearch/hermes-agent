@@ -116,7 +116,7 @@ def load(tmp_path, monkeypatch, request):
         assert not manager.failed_loads()
         host = manager._running_plugin_host()
         assert (host is not None) == (request.param == "host")
-        return home, host.pid if host else os.getpid()
+        return home, host.info["pid"] if host else os.getpid()
 
     yield start
     manager = plugins.get_plugin_manager()

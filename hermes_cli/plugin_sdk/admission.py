@@ -65,20 +65,33 @@ def _exports_plugin(tree: ast.Module, name: str, path: Path, root: Path, seen: s
     return name in declarations
 
 
+def _module_statements(body: list[ast.stmt]) -> Iterator[ast.stmt]:
+    """Statements that bind module names, including those nested in if, try, with and loops."""
+    for node in body:
+        yield node
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            for field in ("body", "orelse", "finalbody"):
+                yield from _module_statements(getattr(node, field, []))
+            for branch in (*getattr(node, "handlers", ()), *getattr(node, "cases", ())):
+                yield from _module_statements(branch.body)
+
+
 def _legacy_register(tree: ast.Module) -> int | None:
     # The host allows an SDK callback named register. Leave ownership of decorated or
     # explicitly passed callbacks to the capability probe.
     if any(isinstance(n, ast.Name) and n.id == "register" and isinstance(n.ctx, ast.Load) for n in ast.walk(tree)):
         return None
-    for node in tree.body:
+    for node in _module_statements(tree.body):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             if node.name == "register" and not node.decorator_list:
                 return node.lineno
         elif isinstance(node, ast.ImportFrom):
             if any((alias.asname or alias.name) == "register" for alias in node.names):
                 return node.lineno
-        elif isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "register" for t in node.targets):
-            return node.lineno
+        elif isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value:
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            if any(isinstance(n, ast.Name) and n.id == "register" for t in targets for n in ast.walk(t)):
+                return node.lineno
     return None
 
 

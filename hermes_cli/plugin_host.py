@@ -740,8 +740,8 @@ class PluginHost:
         ctx = self._plugin_ctx(params)
         # A ctx kept from an earlier load must not read or write the current load's state. Refused, not
         # answered with None: the plugin would take a dropped write for a saved one.
-        current = self._loads.get(str(params.get("plugin")))
-        if params.get("load", current) != current:
+        load = params.get("load")
+        if load is None or load != self._loads.get(str(params.get("plugin"))):
             raise HostCallableReleased(f"plugin {params.get('plugin')!r} was reloaded; this ctx is no longer valid")
         facade, method = str(params.get("facade") or ""), str(params.get("method") or "")
         if facade not in HOST_REMOTE_FACADES or method.startswith("_"):

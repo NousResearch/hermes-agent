@@ -119,7 +119,7 @@ def test_sdk_driver_answers_the_computer_use_tool_with_typed_results(desk):
     assert check_computer_use_requirements() is True
     shot = json.loads(handle_computer_use({"action": "capture", "mode": "ax", "app": "Notes", "pid": 7},
                                           session_id="s1"))
-    driver_pid = os.getpid() if isolation == "in_process" else manager._plugin_host().pid
+    driver_pid = os.getpid() if isolation == "in_process" else manager._plugin_host().info["pid"]
     assert (driver_pid == os.getpid()) is (isolation == "in_process")
     assert shot["app"] == f"Notes:7@{driver_pid}" and shot["window_title"] == "default:standard"
     assert "#1 AXButton 'Save' @ (10, 20, 30, 40) [Notes]" in shot["summary"]

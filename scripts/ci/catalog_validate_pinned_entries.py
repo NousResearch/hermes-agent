@@ -9,7 +9,8 @@ The supply-chain half of the plugin-catalog admission gate. For every entry path
 * a repo that does not clone, or a pin that is not a reachable commit object;
 * a subdir or any symlink in the clone that resolves outside the pinned clone;
 * a subdir with no ``plugin.yaml``/``plugin.yml``/``plugin.json``;
-* with ``--require-sdk-for-added``, a new native Python package without public SDK declarations;
+* with ``--require-sdk-for-added``, a new native Python package, or a model-provider package it
+  declares, without public SDK declarations;
 * a failing ``hermes plugins validate --install-deps --catalog-entry <entry>``: the entry's
   maintainer-reviewed ``reviewed_scan_findings`` leave the scan verdict at this pin exactly as they
   do for a catalog install, each one printed with its reason; one that no longer occurs warns.
@@ -335,11 +336,23 @@ def _base_packages() -> _Packages:
 def _requires_sdk(plugin_dir: Path, repo: str, subdir: str, base: Callable[[], _Packages]) -> bool:
     _import_from_workspace()
     from hermes_cli.plugin_sdk.admission import sdk_applicable, sdk_issues
+    from hermes_cli.plugins_manifest import companion_providers
+    from pm.plugin_declarations import native_manifest_file, read_native_manifest
 
-    if not sdk_applicable(plugin_dir):
+    # A plugin without Python of its own (Desktop only) can still ship model-provider packages.
+    try:
+        manifest = native_manifest_file(plugin_dir)
+        declared = read_native_manifest(manifest).get("provides_model_providers") if manifest else None
+        companions = companion_providers(declared, plugin_dir)
+    except ValueError as exc:
+        print(_report_line(exc))
+        raise EntryRejected("invalid plugin manifest or model provider companion") from None
+    if not sdk_applicable(plugin_dir) and not companions:
         return False
+    issues = sdk_issues(plugin_dir)
+    issues += [f"{name}: {issue}" for name in companions for issue in sdk_issues(plugin_dir / name)]
     if _package(repo, subdir) in base():
-        if issues := sdk_issues(plugin_dir):
+        if issues:
             print(
                 "::warning::Existing Python plugin is not on hermes_sdk yet "
                 f"({len(issues)} issue(s)); see apps/docs/content/en/developer-guide/plugins/sdk-guide.md"
@@ -348,7 +361,7 @@ def _requires_sdk(plugin_dir: Path, repo: str, subdir: str, base: Callable[[], _
                 print(_report_line(issue))
         return False
     # A version cap may excuse a failed import, never an unsupported source declaration.
-    if issues := sdk_issues(plugin_dir):
+    if issues:
         for issue in issues:
             print(_report_line(issue))
         raise EntryRejected("new Python plugins must use the public hermes_sdk API")

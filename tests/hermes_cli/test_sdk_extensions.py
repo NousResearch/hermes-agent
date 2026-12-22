@@ -61,7 +61,7 @@ def package(tmp_path, monkeypatch, request):
         manager = plugins.get_plugin_manager()
         if request.param == "in_process":
             return os.getpid()
-        pid = manager._plugin_host().pid
+        pid = manager._plugin_host().info["pid"]
         assert pid and pid != os.getpid()
         return pid
 

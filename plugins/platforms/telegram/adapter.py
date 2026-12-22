@@ -6451,11 +6451,9 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             user_name=user_name, thread_id=thread_id_str, chat_topic=chat_topic, message_id=str(message.message_id),
             is_bot=bool(getattr(user, "is_bot", False)) if user else False)
         reply_to_id, reply_to_text = self._reply_context(message)
-        reply_metadata = {}
-        if reply_to_id and not reply_to_text and thread_id_str and reply_to_id == thread_id_str:
-            # Telegram may attach a topic-root message as ``reply_to_message`` to ordinary
-            # messages in that topic. It is routing context, not an explicit user reply.
-            reply_metadata["reply_to_context_explicit"] = False
+        reply_to_context_explicit = not (
+            reply_to_id and not reply_to_text and thread_id_str and reply_to_id == thread_id_str
+        )
         from gateway.platforms.base import resolve_channel_prompt  # per-channel/topic ephemeral prompt
         from plugins.platforms.telegram.telegram_context import group_identity_prompt, group_reply_expected
         _chat_id_str = str(chat.id)
@@ -6464,8 +6462,8 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             text=expand_link_entities(message), message_type=msg_type, source=source, raw_message=message,
             message_id=str(message.message_id), platform_update_id=update_id,
             user_id=source.user_id, user_name=source.user_name,
-            reply_to_message_id=reply_to_id, reply_to_text=reply_to_text, metadata=reply_metadata,
-            auto_skill=topic_skill,
+            reply_to_message_id=reply_to_id, reply_to_text=reply_to_text,
+            reply_to_context_explicit=reply_to_context_explicit, auto_skill=topic_skill,
             channel_prompt=group_identity_prompt(self, message, channel_prompt), reply_expected=group_reply_expected(self, message, chat_type),
             edit_revision=self._edit_revision(message, update_id), timestamp=message.date)
 

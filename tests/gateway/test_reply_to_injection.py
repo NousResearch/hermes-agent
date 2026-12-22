@@ -304,7 +304,7 @@ async def test_slack_thread_root_is_not_treated_as_explicit_reply():
     source = _source(platform=Platform.SLACK)
     event = MessageEvent(
         text="one more detail", source=source, reply_to_message_id="1000.0",
-        metadata={"reply_to_context_explicit": False},
+        reply_to_context_explicit=False,
     )
 
     result = await _make_runner()._prepare_inbound_message_text(event=event, source=source, history=[])
@@ -317,7 +317,7 @@ async def test_telegram_topic_root_is_not_treated_as_explicit_reply():
     source = _source(platform=Platform.TELEGRAM)
     event = MessageEvent(
         text="hello", source=source, reply_to_message_id="73",
-        metadata={"reply_to_context_explicit": False},
+        reply_to_context_explicit=False,
     )
 
     result = await _make_runner()._prepare_inbound_message_text(event=event, source=source, history=[])

@@ -1477,7 +1477,8 @@ class GatewayBusySessionMixin:
             reply_to_message_id=event.reply_to_message_id, reply_to_text=event.reply_to_text,
             reply_to_author_id=event.reply_to_author_id,
             reply_to_author_name=event.reply_to_author_name,
-            reply_to_is_own_message=event.reply_to_is_own_message, auto_skill=event.auto_skill,
+            reply_to_is_own_message=event.reply_to_is_own_message,
+            reply_to_context_explicit=event.reply_to_context_explicit, auto_skill=event.auto_skill,
             channel_prompt=event.channel_prompt, channel_context=event.channel_context,
             internal=event.internal, timestamp=event.timestamp,
             edit_revision=event.edit_revision,  # an edited /queue is its own input (admission id)

@@ -98,13 +98,21 @@ def reply_pointer(reply_text: str, *, own_message: bool = False, replied_to: Opt
     return f'[Replying to{who}: "{reply_text}"]'
 
 
+def discord_triggering_note(message_id: Any) -> str:
+    """Model-facing routing note for a Discord turn."""
+    return (
+        f"[Triggering message id: `{message_id}` — use as `message_id` for reply/react/pin "
+        f"via the discord tools.]"
+    )
+
+
 def prepend_inbound_reply_context(event: Any, source: Any, message_text: str) -> str:
     """Prepend the reply-to pointer, then the Discord triggering-message note (outermost)."""
     from gateway.config import Platform
 
     # Adapters can mark routing anchors that are not explicit user replies, such as a Slack
     # thread root or a Telegram topic root. Those IDs already arrive through channel context.
-    reply_is_explicit = getattr(event, "metadata", {}).get("reply_to_context_explicit", True)
+    reply_is_explicit = getattr(event, "reply_to_context_explicit", True)
     discord_note = False
     if (
         source is not None
@@ -135,6 +143,5 @@ def prepend_inbound_reply_context(event: Any, source: Any, message_text: str) ->
     # the OUTERMOST prefix so strip_discord_triggering_note can peel exactly it off the
     # persisted transcript row without touching the reply pointer.
     if discord_note:
-        from gateway.run_inbound import discord_triggering_note
         message_text = f"{discord_triggering_note(event.message_id)}\n\n{message_text}"
     return message_text

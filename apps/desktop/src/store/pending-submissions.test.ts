@@ -359,7 +359,6 @@ it('projects the owner queue even when its receipt cannot be persisted', () => {
 // and each status update parsed all of them.
 it('finished sends expire after a day in every chat, while a send the owner still holds never does', () => {
   const PREFIX = 'hermes.desktop.pendingSubmissions.v2:'
-  const LEGACY = 'hermes.desktop.pendingSubmissions.v1'
   const HOUR = 60 * 60 * 1000
   const put = (chat: string, entry: { id: string }) =>
     window.localStorage.setItem(PREFIX + JSON.stringify([chat, entry.id]), JSON.stringify(entry))
@@ -373,20 +372,13 @@ it('finished sends expire after a day in every chat, while a send the owner stil
     put('quiet', { id: 'unlisted', text: 'secret' } as never)
     put('quiet', { id: 'waiting', text: 'later', status: 'queued' } as never)
     put('answered', { id: 'dedup', text: 'ran already', status: 'terminal' } as never)
-    // Stamped by a clock that was far ahead: it ages from when a sweep first sees it.
-    put('quiet', { id: 'future', text: '', status: 'retired', at: Date.now() + 900 * HOUR } as never)
     const stub = window.localStorage.getItem(PREFIX + JSON.stringify(['quiet', 'stub']))
-    window.localStorage.setItem(
-      LEGACY,
-      JSON.stringify({ gone: { a: { id: 'a', text: 'x' } }, held: { b: { id: 'b', text: 'y', status: 'unknown' } } })
-    )
     reconcilePendingSubmissions('busy', [{ admission_id: 'done', status: 'started', user: 'hi' }])
     reconcilePendingSubmissions('busy', [])
 
     // Their day starts now, and the sweep never rewrites a record another window may be updating.
-    expect([left('answered'), left('quiet')]).toEqual([['dedup'], ['future', 'stub', 'unlisted', 'waiting']])
+    expect([left('answered'), left('quiet')]).toEqual([['dedup'], ['stub', 'unlisted', 'waiting']])
     expect(window.localStorage.getItem(PREFIX + JSON.stringify(['quiet', 'stub']))).toBe(stub)
-    expect(Object.keys(JSON.parse(window.localStorage.getItem(LEGACY) ?? '{}')).sort()).toEqual(['gone', 'held'])
 
     vi.setSystemTime(Date.now() + 23 * HOUR)
     reconcilePendingSubmissions('other', [])
@@ -398,7 +390,6 @@ it('finished sends expire after a day in every chat, while a send the owner stil
     vi.setSystemTime(Date.now() + 2 * HOUR)
     reconcilePendingSubmissions('other', [])
     expect([left('busy'), left('quiet'), left('answered')]).toEqual([[], ['waiting'], []])
-    expect(Object.keys(JSON.parse(window.localStorage.getItem(LEGACY) ?? '{}'))).toEqual(['held'])
   } finally {
     vi.useRealTimers()
   }

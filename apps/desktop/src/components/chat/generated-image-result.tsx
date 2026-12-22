@@ -1,7 +1,7 @@
 'use client'
 
 import { useStore } from '@nanostores/react'
-import { type FC, useState } from 'react'
+import { type FC, useEffect, useState } from 'react'
 
 import { useSessionView } from '@/app/chat/session-view'
 import { resolveSessionOwner } from '@/app/session/hooks/use-session-actions/utils'
@@ -23,6 +23,10 @@ import {
 import { cn } from '@/lib/utils'
 import { notifyError } from '@/store/notifications'
 import { profileScopeForSessionOwner } from '@/store/session-request-router'
+
+// Backstop only: the canvas normally retires on its fade's `transitionend`, which
+// never fires when the image lands in a hidden window. Longer than the 500ms fade.
+const CANVAS_RETIRE_FALLBACK_MS = 1000
 
 // A hint is only a placeholder shape, not a promise about the delivered image.
 const ASPECT_HINTS: Record<string, number> = {
@@ -74,6 +78,17 @@ export const GeneratedImage: FC<{ aspectRatio?: string; result?: unknown }> = ({
   const { src, loaded, failed } = media
   const [canvasGone, setCanvasGone] = useState<string | null>(null)
   const [lightboxOpen, setLightboxOpen] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (!loaded) {
+      return
+    }
+
+    const timer = setTimeout(() => setCanvasGone(media.key), CANVAS_RETIRE_FALLBACK_MS)
+
+    return () => clearTimeout(timer)
+  }, [loaded, media.key])
+
   const { download, saving } = useImageDownload(src)
   const view = useSessionView()
   const storedSessionId = useStore(view.$storedId)

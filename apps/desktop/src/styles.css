@@ -106,6 +106,18 @@
   animation-play-state: paused !important;
 }
 
+/* A hidden window produces no frames, so Chromium never retires a running
+   transition or animation, and each one keeps its element (with the whole
+   detached subtree around it) alive. Switching chats while minimized then
+   retains every transcript it leaves. Cancelling them on removal does not
+   help; not starting them does. */
+:root[data-renderer-animations-paused] *,
+:root[data-renderer-animations-paused] *::before,
+:root[data-renderer-animations-paused] *::after {
+  transition: none !important;
+  animation: none !important;
+}
+
 /* Sidebar sections: tall viewports give each its own scroller; compact ones
    (this variant) flatten everything into one shared scroll. See ChatSidebar. */
 @custom-variant compact (@media (max-height: 768px));

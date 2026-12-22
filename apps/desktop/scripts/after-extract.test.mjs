@@ -70,3 +70,29 @@ test('only macOS Light carries both stock notices inside the app after builder r
     fs.rmSync(appOutDir, { recursive: true, force: true })
   }
 })
+
+// `--dir` on the host reuses an unpacked Electron, and builder copies only the app out of it.
+test('macOS Light finds the notices beside an already unpacked Electron', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'light-unpacked-'))
+  const [appOutDir, electronDist] = ['out', 'electron'].map(name => path.join(root, name))
+  const resources = path.join(appOutDir, 'Electron.app', 'Contents', 'Resources')
+  const notices = ['LICENSE', 'LICENSES.chromium.html']
+  try {
+    fs.mkdirSync(resources, { recursive: true })
+    fs.mkdirSync(electronDist)
+    for (const name of notices) fs.writeFileSync(path.join(electronDist, name), name)
+    vi.stubEnv('HERMES_DESKTOP_VARIANT', 'light')
+    await afterExtract({
+      appOutDir,
+      electronPlatformName: 'darwin',
+      packager: { config: { electronDist }, framework: { distMacOsAppName: 'Electron.app' } }
+    })
+    for (const name of notices) {
+      assert.equal(fs.readFileSync(path.join(resources, name), 'utf8'), name)
+      assert.ok(fs.existsSync(path.join(electronDist, name)), 'the reused Electron keeps its own copy')
+    }
+  } finally {
+    vi.unstubAllEnvs()
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})

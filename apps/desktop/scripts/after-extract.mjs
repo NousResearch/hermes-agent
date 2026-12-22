@@ -24,9 +24,10 @@
  *   - appOutDir:            the unpacked Electron directory
  *   - packager.framework.distMacOsAppName: macOS bundle name before branding
  *   - packager.config.electronBranding.projectName: source binary basename
+ *   - packager.config.electronDist: the prepared Electron, a zip or an unpacked folder
  */
 
-import { copyFileSync } from 'node:fs'
+import { copyFileSync, existsSync } from 'node:fs'
 import path from 'node:path'
 
 import { stampExeIdentity } from './set-exe-identity.mjs'
@@ -34,10 +35,14 @@ import { stampExeIdentity } from './set-exe-identity.mjs'
 export default async function afterExtract(context) {
   if (context.electronPlatformName === 'darwin' && process.env.HERMES_DESKTOP_VARIANT === 'light') {
     // Builder deletes the root notices when branding the app. Keep both in
-    // the bundle users actually copy from the DMG, before signing it.
+    // the bundle users actually copy from the DMG, before signing it. From an
+    // unpacked Electron it copies only the app, so they are still in that folder.
+    const { electronDist } = context.packager.config ?? {}
     const resources = path.join(context.appOutDir, context.packager.framework.distMacOsAppName, 'Contents', 'Resources')
     for (const name of ['LICENSE', 'LICENSES.chromium.html']) {
-      copyFileSync(path.join(context.appOutDir, name), path.join(resources, name))
+      const extracted = path.join(context.appOutDir, name)
+      const source = electronDist && !existsSync(extracted) ? path.join(electronDist, name) : extracted
+      copyFileSync(source, path.join(resources, name))
     }
   }
 

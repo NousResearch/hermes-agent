@@ -12,6 +12,8 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import pytest
+
 from hermes_cli import update_cmd_fleet
 import hermes_cli.update_cmd_fleet_verify as fleet_verify
 
@@ -117,3 +119,58 @@ def test_snapshot_waits_for_the_relaunched_pid_to_publish_its_identity(monkeypat
     result = fleet_verify._collect_fleet_snapshot(restart, rows_expected=True)
     assert clock.now >= fleet_verify._FLEET_PROBE_SETTLE_TIMEOUT_SECONDS
     assert result[0]["identity_pending"] is True
+
+
+def test_survivor_sweep_skips_sleep_when_nothing_killed_and_exits_early_when_gone(monkeypatch) -> None:
+    """``_force_kill_stuck_gateways`` never sleeps when ``killed_pids`` is empty, returns early once
+    killed PIDs exit, and still SIGKILLs PIDs that survive the 3 s grace window."""
+    clock = _FakeClock()
+    monkeypatch.setattr(update_cmd_fleet._time, "monotonic", clock.monotonic)
+    monkeypatch.setattr(update_cmd_fleet._time, "sleep", clock.sleep)
+    monkeypatch.setattr("hermes_cli.gateway._get_service_pids", lambda **_kw: set())
+
+    # Empty killed_pids: zero sleep, zero probe.
+    update_cmd_fleet._force_kill_stuck_gateways(set())
+    assert clock.now == 0.0
+
+    # Killed PID exits after 0.5 s: returns early without waiting the full 3.0 s.
+    monkeypatch.setattr("hermes_cli.gateway.find_gateway_pids", lambda **_kw: [404] if clock.now < 0.5 else [])
+    update_cmd_fleet._force_kill_stuck_gateways({404})
+    assert 0.5 <= clock.now < 3.0
+
+    # Stuck PID survives past 3.0 s: force-killed + 1.5 s reap sleep.
+    clock.now = 0.0
+    forced: list[tuple[int, bool]] = []
+    monkeypatch.setattr("hermes_cli.gateway.find_gateway_pids", lambda **_kw: [505])
+    monkeypatch.setattr("gateway.status.get_process_start_time", lambda _pid: "t0")
+    monkeypatch.setattr("gateway.status.terminate_pid",
+                        lambda pid, force=False, **_kw: forced.append((pid, force)))
+    update_cmd_fleet._force_kill_stuck_gateways({505})
+    assert forced == [(505, True)]
+    assert clock.now == pytest.approx(4.5)
+
+
+def test_snapshot_waits_bounded_grace_for_absent_planned_profile(monkeypatch) -> None:
+    """A partial fleet at t=0 waits up to the bounded grace for an absent planned profile,
+    returns immediately once all planned profiles appear, and caps the wait if one never does."""
+    clock = _FakeClock()
+    first = {"profile": "default", "pid": 201, "code_sha": "new", "state": "current"}
+    second = {"profile": "work", "pid": 202, "code_sha": "new", "state": "current"}
+    monkeypatch.setattr(update_cmd_fleet._time, "monotonic", clock.monotonic)
+    monkeypatch.setattr(update_cmd_fleet._time, "sleep", clock.sleep)
+    monkeypatch.setattr(
+        "hermes_cli.update_receipt.collect_fleet_versions",
+        lambda **_kwargs: [first, second] if clock.now >= 1.0 else [first],
+    )
+    restart = SimpleNamespace(pre_restart_gateway_pids=[101, 102], restarted_scoped_units=set())
+
+    rows = fleet_verify._collect_fleet_snapshot(restart, rows_expected=True, expected_profiles={"default", "work"})
+    assert rows == [first, second]
+    assert clock.now == 1.0
+
+    # Still absent after bounded 2 s grace: returns partial snapshot rather than hanging 40 s.
+    clock.now = 0.0
+    monkeypatch.setattr("hermes_cli.update_receipt.collect_fleet_versions", lambda **_kwargs: [first])
+    rows = fleet_verify._collect_fleet_snapshot(restart, rows_expected=True, expected_profiles={"default", "work"})
+    assert rows == [first]
+    assert clock.now == fleet_verify._FLEET_MISSING_PROFILE_GRACE_SECONDS

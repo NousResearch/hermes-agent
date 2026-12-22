@@ -332,6 +332,56 @@ def test_rotated_here_n_cuts_only_a_tail_equal_to_its_stored_projection(session_
         assert "edited 6464" in returned
 
 
+@pytest.mark.parametrize("shape", ["trailing whitespace", "image", "persist override"])
+def test_rotated_here_n_cuts_a_live_tail_that_differs_only_in_its_stored_form(session_db, shape):
+    """A live kept row the session flushed itself differs from its stored row without being edited: images are
+    stored as markers, whitespace is stripped on read, a persist override stores the clean prompt. Rotation must
+    still re-cut the parent there, so each kept exchange is stored once in the child, not summarized and
+    appended again; the parent's memory commit also sees every row it held, late ones included."""
+    agent, live = _stored_agent(session_db, _exchanges(10))
+    question = {"trailing whitespace": "question 77 tail 5151  \n",
+                "image": [{"type": "text", "text": "question 77 tail 5151"},
+                          {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}],
+                "persist override": "injected context 9090\n\nquestion 77 tail 5151"}[shape]
+    live = [*live, {"role": "user", "content": question},
+            {"role": "assistant", "content": "answer 77 kept 5252 " + "lorem " * 300 + "\n"}]
+    if shape == "persist override":
+        agent._persist_user_message_idx, agent._persist_user_message_override = len(live) - 2, "question 77 tail 5151"
+    agent._flush_messages_to_session_db(live, None)
+    agent._persist_user_message_override = None
+    seed_messages(session_db, "sid", {"role": "user", "content": "late row 5353"})
+    agent.compression_in_place = False
+    seen = []
+    agent.commit_memory_session = lambda rows: seen.append(copy.deepcopy(rows))
+
+    assert _compress_here(agent, live, 1).status == "compressed" and agent.session_id != "sid"
+
+    child = "\x00".join(str(m["content"]) for m in conversation(session_db, agent.session_id))
+    for token in ("tail 5151", "kept 5252", "late row 5353"):
+        assert child.count(token) == 1, (shape, token)
+    committed = "\x00".join(str(m.get("content")) for m in seen[-1])
+    for token in ("question 0 ", "kept 5252", "late row 5353"):
+        assert token in committed, (shape, token)
+
+
+def test_rotated_here_n_cuts_before_a_late_user_row_that_replays_merged_into_an_open_kept_turn(session_db):
+    """A kept tail ending on an unanswered user row is followed by a user row another surface stored later: replay
+    merges them, but the kept rows are unchanged. The cut compares only through the last kept row, so each kept
+    and late row is stored once in the child, the late text included."""
+    agent, _ = _stored_agent(session_db, _exchanges(10))
+    seed_messages(session_db, "sid", {"role": "user", "content": "open ask 8181"})
+    held = _resume(session_db, "sid")[0]
+    seed_messages(session_db, "sid", {"role": "user", "content": "late ask 8282"},
+                  {"role": "assistant", "content": "late answer 8383"})
+    agent.compression_in_place = False
+
+    assert _compress_here(agent, held, 2).status == "compressed" and agent.session_id != "sid"
+
+    child = "\x00".join(str(m["content"]) for m in conversation(session_db, agent.session_id))
+    for token in ("question 9 ", "answer 9 ", "open ask 8181", "late ask 8282", "late answer 8383"):
+        assert child.count(token) == 1, token
+
+
 def test_here_n_on_a_client_without_a_session_id_rejoins_the_tail():
     """A thin client exposes only ``_compress_context``: the kept tail must still follow what it returns."""
     from types import SimpleNamespace

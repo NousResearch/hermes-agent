@@ -82,8 +82,11 @@ def test_report_follows_the_store(chat, summarizer):
         _sql(chat, "DROP TRIGGER fault")
         saved = _compress(chat)
 
-    assert not failed.committed
-    assert failed.summary["headline"] == "Compression failed: 60 messages preserved"
+    assert not failed.committed and failed.removed == 0
+    # A rotation adopted the 61-row stored history: the report counts what the session now holds.
+    held = len(failed.after_messages)
+    assert held == (60 if chat.agent.compression_in_place else 61)
+    assert failed.summary["headline"] == f"Compression failed: {held} messages preserved"
     # ``aborted`` + ``noop``: every surface already shows these as a failure that removed nothing.
     assert failed.summary["aborted"] and failed.summary["noop"] and not failed.summary["fallback_used"]
     assert "could not be saved" in failed.summary["note"] and "Summary generation failed" not in failed.summary["note"]
@@ -97,9 +100,28 @@ def test_report_follows_the_store(chat, summarizer):
         assert "stub summary outage" in saved.summary["note"] and "removed 0 " not in saved.summary["note"]
 
 
+def test_a_discarded_fallback_is_not_reported_as_used(chat):
+    """The summary call fails, a static fallback is built, and a newer attempt supersedes it: nothing is saved."""
+    from agent import conversation_compression as cc
+
+    def newer_attempt_began(agent, *a, attempt, **kw):
+        agent.context_compressor._compression_working_attempt_generation = attempt.generation + 1
+        return real(agent, *a, attempt=attempt, **kw)
+
+    real, stored = cc._candidate_rejected, conversation(chat.store, SID)
+    with patch("agent.context_compressor.call_llm", _no_summary), \
+            patch.object(cc, "_candidate_rejected", newer_attempt_began):
+        result = _compress(chat)
+    assert chat.agent.context_compressor._last_summary_fallback_used is True  # the stale flag the report must ignore
+    assert conversation(chat.store, SID) == stored and not result.committed and result.removed == 0
+    summary = result.summary
+    assert not summary["fallback_used"] and not summary["headline"].startswith("Compressed")
+    assert "removed" not in (summary["note"] or "").replace("no messages were removed", "")
+
+
 def test_an_engine_that_changed_nothing_is_not_a_success_or_a_failure(chat):
     chat.agent.context_compressor.compress = lambda messages, **_kw: copy.deepcopy(messages)
     result = _compress(chat)
     assert not result.committed
-    assert result.summary["headline"] == "No changes from compression: 60 messages"
+    assert result.summary["headline"] == f"No changes from compression: {len(result.after_messages)} messages"
     assert result.summary["noop"] and not result.summary["aborted"]

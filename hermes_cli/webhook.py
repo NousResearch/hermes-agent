@@ -13,7 +13,7 @@ import time
 import urllib.request
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Callable, Dict
+from typing import Any, Callable, Dict, Optional
 
 from hermes_constants import display_hermes_home
 from utils import atomic_json_write
@@ -266,6 +266,29 @@ def _subscribe_input_error(name: str, deliver: str, args=None) -> str | None:
     return None
 
 
+def _route_subscribe_config_error(name: str, route: dict) -> Optional[str]:
+    from gateway.platforms.webhook import _custom_hmac_config_error, _event_type_config_error  # health: allow PLC0415 -- avoid importing gateway at CLI module load
+    if route.get("signature") == "hmac-sha256":
+        if custom_err := _custom_hmac_config_error(name, route):
+            return custom_err
+    return _event_type_config_error(name, route)
+
+
+def _resolve_subscribe_profile(args, existing: dict) -> tuple[Optional[str], Optional[str]]:
+    profile_arg = getattr(args, "route_profile", None)
+    if profile_arg is None:
+        return existing.get("profile", "default"), None
+    from hermes_cli.profiles import normalize_profile_name, profile_exists, validate_profile_name  # health: allow PLC0415 -- lazy profile check
+    try:
+        profile = normalize_profile_name(profile_arg)
+        validate_profile_name(profile)
+    except ValueError as exc:
+        return None, f"Error: {exc}"
+    if not profile_exists(profile):
+        return None, f"Error: Profile '{profile}' does not exist."
+    return profile, None
+
+
 def _cmd_subscribe(args):
     name = args.name.strip().lower().replace(" ", "-")
     if error := _subscribe_input_error(name, args.deliver or "log", args):
@@ -276,20 +299,10 @@ def _cmd_subscribe(args):
     expected = subs.get(name, _MISSING_SUBSCRIPTION)
     is_update = expected is not _MISSING_SUBSCRIPTION
     existing = expected if isinstance(expected, dict) else {}
-    profile_arg = getattr(args, "route_profile", None)
-    if profile_arg is None:
-        profile = existing.get("profile", "default")
-    else:
-        from hermes_cli.profiles import normalize_profile_name, profile_exists, validate_profile_name
-        try:
-            profile = normalize_profile_name(profile_arg)
-            validate_profile_name(profile)
-        except ValueError as exc:
-            print(f"Error: {exc}")
-            return 1
-        if not profile_exists(profile):
-            print(f"Error: Profile '{profile}' does not exist.")
-            return 1
+    profile, profile_err = _resolve_subscribe_profile(args, existing)
+    if profile_err or profile is None:
+        print(profile_err)
+        return 1
     existing_profile = existing.get("profile", "default")
     profile_changed = is_update and profile != existing_profile
     if profile_changed and args.secret and args.secret == existing.get("secret"):
@@ -312,13 +325,8 @@ def _cmd_subscribe(args):
         **_route_event_type_extractors(args, existing),
         "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
 
-    from gateway.platforms.webhook import _custom_hmac_config_error, _event_type_config_error
-    if route.get("signature") == "hmac-sha256":
-        if custom_err := _custom_hmac_config_error(name, route):
-            print(f"Error: {custom_err}")
-            return 1
-    if ev_err := _event_type_config_error(name, route):
-        print(f"Error: {ev_err}")
+    if cfg_err := _route_subscribe_config_error(name, route):
+        print(f"Error: {cfg_err}")
         return 1
 
     if getattr(args, "deliver_only", False):

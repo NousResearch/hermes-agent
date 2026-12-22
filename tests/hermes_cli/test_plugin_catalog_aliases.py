@@ -220,6 +220,14 @@ def test_the_recorded_name_wins_and_two_installs_of_one_entry_are_no_answer(cata
     assert plugins_cmd._catalog_installed_dirs(["old", "new", "older", "gone"]) == {"old": old, "new": new}
 
 
+def test_a_former_name_that_is_also_a_recorded_entry_joins_only_that_entry(catalogs):
+    """The recorded names are looked up too: unread, the entry ``q`` would leave its install to ``p``, which lists it."""
+    ship, _publish = catalogs
+    ship(_row("p", "p0", "q"), _row("q"))
+    former, own = _install("rp", "p0"), _install("rq", "q")
+    assert plugins_cmd._catalog_installed_dirs(["p", "q", "p0"]) == {"p": former, "q": own, "p0": former}
+
+
 def test_a_catalog_name_that_is_recorded_needs_no_catalog(catalogs, monkeypatch):
     tree = _install("tree", "left-the-catalog")
     monkeypatch.setattr(pc, "offline_catalogs", lambda _names: pytest.fail("no catalog is needed"))

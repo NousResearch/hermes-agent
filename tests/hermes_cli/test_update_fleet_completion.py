@@ -43,9 +43,10 @@ def test_fleet_completion_preserves_runtime_verdict_and_restart_obligation(
 
     monkeypatch.setattr("hermes_cli.gateway_migrate.maybe_auto_migrate_after_update", migrate)
 
-    def collect(outcome, rows_expected):
+    def collect(outcome, rows_expected, *, expected_profiles):
         assert outcome is restart
         assert rows_expected is True
+        assert expected_profiles is None
         return snapshot
 
     monkeypatch.setattr(fleet_verify, "_collect_fleet_snapshot", collect)

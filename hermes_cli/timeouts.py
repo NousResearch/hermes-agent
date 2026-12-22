@@ -1,12 +1,19 @@
 from __future__ import annotations
 
+import math
+import threading
+
 
 def _coerce_timeout(raw: object) -> float | None:
+    if isinstance(raw, bool):
+        return None
     try:
         timeout = float(raw)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
-    return timeout if timeout > 0 else None
+    if not (math.isfinite(timeout) and 0 < timeout <= threading.TIMEOUT_MAX):
+        return None
+    return timeout
 
 
 def _configured_timeout(provider_id: str, model: str | None, model_key: str, provider_key: str) -> float | None:

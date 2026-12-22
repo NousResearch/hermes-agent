@@ -361,7 +361,38 @@ async def test_send_keeps_the_text_when_a_profile_policy_cannot_be_read(tmp_path
 
     assert (await adapter.send("group:7", text)).success
     assert _sent(adapter) == ([], [text])
-    assert "cannot read a profile's delivery policy" in caplog.text
+    assert "cannot apply a profile's delivery policy" in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("chat_id, route", [("4", {"chat_id": "4"}), ("group:7", {"user_id": "member"})],
+                         ids=["chat", "group-member"])
+@pytest.mark.parametrize("state", ["deleted", "parked"])
+async def test_send_holds_files_back_when_a_routed_profile_is_not_served(
+        tmp_path, monkeypatch, caplog, chat_id, route, state):
+    """A route to a profile this gateway does not serve must not fall back to the caller's policy."""
+    from gateway.config import GatewayConfig
+    from gateway.profile_routing import parse_profile_routes
+    from gateway.run import GatewayRunner
+
+    root = tmp_path / "hermes"
+    root.mkdir()
+    (root / "config.yaml").write_text("{}")
+    if state == "parked":
+        work = root / "profiles" / "work"
+        work.mkdir(parents=True)
+        (work / "config.yaml").write_text("gateway:\n  strict: true\n")
+        (work / "gateway.parked").touch()
+    monkeypatch.setenv("HERMES_HOME", str(root))
+    report = tmp_path / "report.pdf"
+    report.write_text("x")
+    routes = parse_profile_routes([{"name": "r", "platform": "simplex", "profile": "work", **route}])
+    adapter = _recording_adapter(GatewayRunner(GatewayConfig(multiplex_profiles=True, profile_routes=routes)))
+
+    text = f"see MEDIA:{report}"
+    assert (await adapter.send(chat_id, text)).success
+    assert _sent(adapter) == ([], [text])
+    assert "routed profile 'work' is not served" in caplog.text
 
 
 def test_group_member_policies_are_read_in_route_order(tmp_path, monkeypatch):
@@ -370,8 +401,9 @@ def test_group_member_policies_are_read_in_route_order(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(root))
     adapter = _recording_adapter(_group_runner(root, members))
     judged = []
-    scope = adapter._media_delivery_scope
-    monkeypatch.setattr(adapter, "_media_delivery_scope", lambda source: judged.append(source.user_id) or scope(source))
+    scope = adapter.gateway_runner._media_delivery_scope_for_source
+    monkeypatch.setattr(adapter.gateway_runner, "_media_delivery_scope_for_source",
+                        lambda source: judged.append(source.user_id) or scope(source))
 
     adapter._deliverable_media("group:7", "see MEDIA:/nowhere/x.pdf")
     assert judged == [None, *members]

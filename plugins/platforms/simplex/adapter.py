@@ -692,11 +692,21 @@ class SimplexAdapter(BasePlatformAdapter):
         result = await self._send_command(_send_cmd(chat_id, items))
         return SendResult(success=True) if result is not None else SendResult(success=False, error=error)
 
+    def _policy_scope(self, source):
+        """The delivery scope of *source*'s profile (None: the calling scope). ``_media_delivery_scope``
+        falls back to the calling scope when the profile cannot be resolved; here that must raise."""
+        resolve = getattr(self.gateway_runner, "_media_delivery_scope_for_source", None)
+        if source is None or not callable(resolve):
+            return contextlib.nullcontext()
+        if source.profile_route_rejected:
+            raise RuntimeError(f"routed profile {getattr(source, '_rejected_route_profile', None)!r} is not served")
+        return resolve(source)
+
     def _deliverable_media(self, chat_id: str, content: str) -> tuple[list[str], str]:
         """``(paths, text without their tags)`` by the shared extractor + delivery filter, never a local
         regex: callers hand send() text whose refused tags (credential paths, code-fenced examples) were
         deliberately left in. If nothing may be uploaded the text is returned unchanged. Raises when a
-        profile's policy cannot be read.
+        profile cannot be resolved or its policy cannot be read.
 
         send() is not told whose text it is, so a file must pass for every profile that can be behind it:
         the chat's routed one, in a group also each member's (``user_id`` routes), and the calling scope
@@ -708,7 +718,7 @@ class SimplexAdapter(BasePlatformAdapter):
         text = content
         media_files: list[tuple[str, bool]] = []
         for i, user_id in enumerate(users):
-            with self._media_delivery_scope(self.build_source(chat_id=chat_id, user_id=user_id)):
+            with self._policy_scope(self.build_source(chat_id=chat_id, user_id=user_id)):
                 if i == 0:
                     media_files, text = self.extract_media(content)
                 media_files = self.filter_media_delivery_paths(media_files)
@@ -726,7 +736,7 @@ class SimplexAdapter(BasePlatformAdapter):
             try:
                 media_paths, content = self._deliverable_media(chat_id, content)
             except (Exception, SystemExit) as exc:  # health: allow BLE001 -- the text still goes out (a config backend outage is a SystemExit)
-                logger.warning("SimpleX: cannot read a profile's delivery policy, sending the text without its files: %s", exc)
+                logger.warning("SimpleX: cannot apply a profile's delivery policy, sending the text without its files: %s", exc)
         if content:
             cmd_str = _send_cmd(chat_id, [{"msgContent": {"type": "text", "text": content}}])
             await self._send_ws({"corrId": self._make_corr_id(), "cmd": cmd_str})

@@ -53,6 +53,7 @@ import {
   jsonConditionalCache,
   prepareConditionalHeaders,
   resolveNotModified,
+  wantsCompressedJson,
   wireJsonHttpResponse,
   withConditionalConflictRetry,
   withRequestDeadline,
@@ -5078,7 +5079,7 @@ function fetchJson(url, token, options: any = {}) {
           url,
           requestHeaders,
           ['json', options.gatewayDescriptor?.baseUrl, options.gatewayDescriptor?.gatewayEndpoint?.profile_id],
-          { bypass: bypassConditional }
+          { addAcceptEncoding: wantsCompressedJson(url, options.remoteBackend), bypass: bypassConditional }
         )
         const req = client.request(parsed, {
           agent,
@@ -5153,6 +5154,7 @@ function fetchPublicJson(url, options: any = {}) {
         }
 
         const conditional = prepareConditionalHeaders(method, url, requestHeaders, ['public'], {
+          addAcceptEncoding: wantsCompressedJson(url),
           bypass: bypassConditional
         })
         const req = client.request(parsed, {

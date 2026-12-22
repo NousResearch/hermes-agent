@@ -423,6 +423,9 @@ class _NegotiatedGZipResponder(_GZipResponder):
             headers = _StarletteHeaders(raw=message.setdefault("headers", []))
             if "content-disposition" in headers or "accept-ranges" in headers:
                 self.initial_message = message
+                # Set both flags so older Starlette (<1.10, which only checks content_encoding_set)
+                # and Starlette 1.10+ both pass download/range responses through uncompressed.
+                self.content_encoding_set = True
                 self.content_type_is_excluded = True
                 await self.send(self.initial_message)
                 return
@@ -440,20 +443,22 @@ class _NegotiatedGZipMiddleware(GZipMiddleware):
             return
         if _offers_gzip(headers.get("accept-encoding", "")):
             scope["hermes.gzip_minimum"] = self.minimum_size
+            gzip_kwargs = {
+                key: getattr(self, key)
+                for key in ("thread_minimum_size", "exclude_content_types")
+                if hasattr(self, key)
+            }
             responder = _NegotiatedGZipResponder(
-                self.app,
-                self.minimum_size,
-                compresslevel=self.compresslevel,
-                thread_minimum_size=self.thread_minimum_size,
-                exclude_content_types=self.exclude_content_types,
+                self.app, self.minimum_size, compresslevel=self.compresslevel, **gzip_kwargs
             )
         else:
-            responder = _IdentityResponder(
-                self.app, self.minimum_size, exclude_content_types=self.exclude_content_types
+            id_kwargs = (
+                {"exclude_content_types": self.exclude_content_types}
+                if hasattr(self, "exclude_content_types")
+                else {}
             )
+            responder = _IdentityResponder(self.app, self.minimum_size, **id_kwargs)
         await responder(scope, receive, send)
-
-
 app.add_middleware(_NegotiatedGZipMiddleware, minimum_size=1024, compresslevel=5)
 
 @app.middleware("http")

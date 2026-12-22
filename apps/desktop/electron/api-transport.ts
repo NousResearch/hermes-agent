@@ -367,6 +367,14 @@ const ACCEPT_ENCODING_JSON = 'gzip, deflate, br'
 // uncompressed continue to load compressed while multi-GB bombs still fail safely.
 const MAX_DECOMPRESSED_JSON_BYTES = bufferConstants.MAX_STRING_LENGTH
 
+/** Loopback bytes are free, so a local backend is not asked to compress. An SSH backend is dialled
+ *  through a 127.0.0.1 port forward; its descriptor marks it remote. */
+function wantsCompressedJson(url: string, remoteBackend = false): boolean {
+  const host = new URL(url).hostname
+
+  return remoteBackend || !(host === 'localhost' || host === '[::1]' || host.startsWith('127.'))
+}
+
 type JsonCacheValue = null | boolean | number | string | JsonCacheValue[] | { [key: string]: JsonCacheValue }
 
 interface ConditionalCacheEntry {
@@ -780,6 +788,7 @@ export {
   readStatusCode,
   resolveNotModified,
   shouldRetryRequest,
+  wantsCompressedJson,
   wireJsonHttpResponse,
   withConditionalConflictRetry,
   withRequestDeadline,

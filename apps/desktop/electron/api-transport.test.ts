@@ -33,6 +33,7 @@ import {
   readStatusCode,
   resolveNotModified,
   shouldRetryRequest,
+  wantsCompressedJson,
   wireJsonHttpResponse,
   withConditionalConflictRetry,
   withRequestDeadline,
@@ -565,6 +566,16 @@ describe('withRequestDeadline', () => {
       server.close()
     }
   }, 10_000)
+})
+
+describe('wantsCompressedJson', () => {
+  it('skips a local loopback backend but compresses remote backends including SSH port forwards', () => {
+    expect(wantsCompressedJson('http://127.0.0.1:9119/api/sessions')).toBe(false)
+    expect(wantsCompressedJson('http://localhost:9119/api/sessions')).toBe(false)
+    expect(wantsCompressedJson('http://[::1]:9119/api/sessions')).toBe(false)
+    expect(wantsCompressedJson('http://127.0.0.1:9119/api/sessions', true)).toBe(true)
+    expect(wantsCompressedJson('http://192.168.1.20:9119/api/sessions')).toBe(true)
+  })
 })
 
 describe('decodeResponseBody', () => {

@@ -2990,16 +2990,21 @@ def _rebuild_system_prompt_at_boundary(agent: Any, system_message: str) -> str:
 
 
 def _salvage_or_refuse_grown_transcript(
-    agent: Any, original_messages: list, compressed: list, *, system_message: str, attempt: _Attempt,
-) -> tuple[Optional[list], Optional[str]]:
-    """Anti-growth guard at the COMMIT SITE (in-place commits before the gateway can inspect).
-    Compares like-for-like rough estimates; on growth tries one mechanical salvage pass, else treats the
-    attempt as a refused no-op. Returns ``(compressed, None)`` to proceed or ``(None, prompt)`` when refused
-    (caller releases the lease)."""
-    # Anti-growth guard at the COMMIT SITE (in-place commits run before the gateway guard).
+    agent: Any, messages: list, compressed: list, messages_before_compression: Optional[list], *,
+    system_message: str, attempt: _Attempt,
+) -> tuple[Optional[list], Optional[str], set[int]]:
+    """Anti-growth guard for a transcript about to be stored (in-place commits before the gateway can inspect).
+    Compares like-for-like rough estimates; on growth tries one mechanical salvage pass, else treats the attempt as a
+    refused no-op. Returns ``(compressed, None, tail ids)`` to proceed or ``(None, prompt, tail ids)`` when refused."""
+    if not agent._session_db:
+        return compressed, None, set()
+    # Pop _compaction_tail tags before the size estimate / rotation: they must not
+    # inflate anti-growth or reach the provider. Track ids: salvage may subset list.
+    tail_tagged_ids = {id(m) for m in compressed if isinstance(m, dict) and m.pop("_compaction_tail", None)}
+    original_messages = messages_before_compression if messages_before_compression is not None else messages
     # Exempt newly attached native checkpoints: plaintext stays locally, while eligible replay shrinks the wire.
     if has_new_native_compaction_checkpoint(original_messages, compressed):
-        return compressed, None
+        return compressed, None, tail_tagged_ids
     _rough_in = estimate_messages_tokens_rough(original_messages)
     _rough_out = estimate_messages_tokens_rough(compressed)
     if _rough_out > _rough_in:
@@ -3039,8 +3044,8 @@ def _salvage_or_refuse_grown_transcript(
             # keeps bypassing the latch (force=True skips the guards).
             agent.context_compressor.record_rejected_compaction()
         _restore_prune_rearm_tokens(agent.context_compressor, attempt.snapshot)
-        return None, _existing_sp
-    return compressed, None
+        return None, _existing_sp, tail_tagged_ids
+    return compressed, None, tail_tagged_ids
 
 
 def _carry_session_state_to_child(agent: Any, old_session_id: str, old_title: Any) -> None:
@@ -3398,7 +3403,6 @@ class _CommitOutcome:
 
     compressed: list
     commit_started_at: float
-    refused_prompt: Optional[str] = None
     old_session_id: Optional[str] = None
     split_status: str = "not_applicable"
     session_commit_succeeded: bool = False
@@ -3432,16 +3436,14 @@ def _hold_attempt_telemetry(compressor: Any):
 
 def _commit_compaction(
     agent: Any, messages: list, compressed: list, *, in_place: bool, lease: _CompressionLease,
-    new_system_prompt: str, system_message: str, compressed_user_turn_outcome: str,
+    new_system_prompt: str, tail_tagged_ids: set[int], compressed_user_turn_outcome: str,
     messages_before_compression: Optional[list], made_progress: bool, attempt: _Attempt,
     verbatim_tail: Optional[list] = None, carried_messages: Optional[list] = None,
 ) -> _CommitOutcome:
-    """Persist the compacted transcript: anti-growth guard, memory extraction, then the
-    in-place archive or the parent->child rotation.
+    """Persist the admitted transcript: memory extraction, then the in-place archive or the parent->child rotation.
 
-    Failures roll the live list back and arm the split-failure cooldown; a refused (would-grow) candidate returns
-    ``refused_prompt`` so the caller hands back the input unchanged. ``verbatim_tail`` (``/compress here N``) is
-    re-inserted after the compacted head by either commit and stamped once durable.
+    Failures roll the live list back and arm the split-failure cooldown. ``verbatim_tail`` (``/compress here N``)
+    is re-inserted after the compacted head by either commit and stamped once durable.
     """
     session_commit_succeeded = False
     compacted_in_place = False
@@ -3451,16 +3453,7 @@ def _commit_compaction(
     if agent._session_db:
         split_status = "pending"
         try:
-            # Pop _compaction_tail tags before the size estimate / rotation: they must not
-            # inflate anti-growth or reach the provider. Track ids: salvage may subset list.
-            _tail_tagged_ids = {id(m) for m in compressed if isinstance(m, dict) and m.pop("_compaction_tail", None)}
             original_messages = messages_before_compression if messages_before_compression is not None else messages
-            salvaged, _refused_sp = _salvage_or_refuse_grown_transcript(
-                agent, original_messages, compressed, system_message=system_message, attempt=attempt,
-            )
-            if salvaged is None:
-                return _CommitOutcome(compressed=messages, refused_prompt=_refused_sp, commit_started_at=commit_started_at)
-            compressed = salvaged
             # Publish memory only after every refusal gate, from the immutable pre-compression snapshot.
             # The engine's session-end reset nulls the in-flight attempt telemetry the success emit
             # still needs (#118580), so hold it across the call.
@@ -3473,7 +3466,7 @@ def _commit_compaction(
                 # searchable) + insert `compressed` atomically; no pre-flush (tail already in).
                 # Tail rows tagged by compress() are archived as superseded duplicates, not
                 # compacted=1. Count against the FINAL list — salvage may have dropped rows.
-                tail_count = sum(1 for m in compressed if id(m) in _tail_tagged_ids)
+                tail_count = sum(1 for m in compressed if id(m) in tail_tagged_ids)
                 _tail_held = messages[max(0, len(messages) - tail_count):]
                 # The rewind takes the newest `tail_count` durable rows as the tail's originals, so a tail row
                 # with none (this turn's user row, which the CLI and gateway persist after preflight; unflushed
@@ -4061,10 +4054,18 @@ def compress_context(
             )
         _fold_todo_snapshot(agent, compressed)
         compressed_user_turn_outcome = _ensure_compressed_has_user_turn(messages, compressed)
+        # Admit BEFORE the rebuild: it reloads memory, tools and plugin sections, and a refusal persists none
+        # of it, so the running prompt would change once and then revert when the session is reopened.
+        compressed, refused_prompt, tail_tagged_ids = _salvage_or_refuse_grown_transcript(
+            agent, messages, compressed, messages_before_compression, system_message=system_message, attempt=attempt,
+        )
+        if compressed is None:
+            _restore_messages_snapshot(messages, messages_before_compression)
+            return messages, refused_prompt
         new_system_prompt = _rebuild_system_prompt_at_boundary(agent, system_message)
         commit = _commit_compaction(
             agent, messages, compressed, in_place=in_place, lease=lease, new_system_prompt=new_system_prompt,
-            system_message=system_message, compressed_user_turn_outcome=compressed_user_turn_outcome,
+            tail_tagged_ids=tail_tagged_ids, compressed_user_turn_outcome=compressed_user_turn_outcome,
             messages_before_compression=messages_before_compression, made_progress=_compression_made_progress,
             attempt=attempt, verbatim_tail=verbatim_tail,
             # The reinserted copy keeps the original's _row_id/timestamp (production flush stamps
@@ -4073,9 +4074,6 @@ def compress_context(
             # todo fold / user-anchor rows above keep their own class and are not carried.
             carried_messages=reinserted_reply,
         )
-        if commit.refused_prompt is not None:
-            _restore_messages_snapshot(messages, messages_before_compression)
-            return messages, commit.refused_prompt
         compressed = publish_selected_candidate(messages, commit.compressed, attempt.selected_in_place)  # the one write
         split_status = commit.split_status
         _compressed_est = _finish_compaction_boundary(

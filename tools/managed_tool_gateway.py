@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Optional
 
 from hermes_cli.auth_constants import jwt_expiring
+from hermes_cli.nous_billing import BillingLookupFailure, classify_billing_lookup_failure
 from hermes_constants import get_hermes_home
 from tools.tool_backend_helpers import managed_nous_tools_enabled
 
@@ -121,27 +122,26 @@ def read_nous_access_token_outcome() -> tuple[Optional[str], bool]:
     nous_provider = _read_nous_provider_state() or {}
     if not nous_provider:
         return None, False
-    from hermes_cli.anon_auth import held_connectors_token
+    from hermes_cli.anon_auth import held_connectors_token  # health: allow PLC0415 -- moved from read_nous_access_token: auth state stays off this module's import path
 
     held = _clean(held_connectors_token(nous_provider, skew_seconds=_NOUS_ACCESS_TOKEN_REFRESH_SKEW_SECONDS))
     if fresh_token := _live(held, _NOUS_ACCESS_TOKEN_REFRESH_SKEW_SECONDS):
         return fresh_token, False
     retryable = False
     try:
-        from hermes_cli.auth import resolve_nous_access_token
+        from hermes_cli.auth import resolve_nous_access_token  # health: allow PLC0415 -- moved from read_nous_access_token: auth state stays off this module's import path
 
         if refreshed_token := _live(_clean(resolve_nous_access_token(
                 refresh_skew_seconds=_NOUS_ACCESS_TOKEN_REFRESH_SKEW_SECONDS, stale_access_token=held))):
             return refreshed_token, False
-    except Exception as exc:
+    except Exception as exc:  # any refresh failure: classified below, never raised to the token reader
         # Same dead-credential rule as inference (one place decides it: anon_auth): a retired free-tier
         # identity is replaced once, here, instead of handing back its stale token forever.
-        from hermes_cli.anon_auth import AnonCredentialDead
-        from hermes_cli.nous_billing import BillingLookupFailure, classify_billing_lookup_failure
+        from hermes_cli.anon_auth import AnonCredentialDead  # health: allow PLC0415 -- moved from read_nous_access_token: auth state stays off this module's import path
 
         if isinstance(exc, AnonCredentialDead):
             return _live(_replace_dead_guest_token(nous_provider, str(exc.code or "anon_credential_dead"))), False
-        logger.debug("Nous access token refresh failed: %s", exc)
+        logger.debug("Nous access token refresh failed: %s", exc, exc_info=True)
         retryable = classify_billing_lookup_failure(exc) is BillingLookupFailure.RETRYABLE
     token = _live(_clean(held_connectors_token(nous_provider, skew_seconds=0, dead=lambda token: _live(token) is None)))
     return token, retryable and token is None

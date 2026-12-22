@@ -63,7 +63,7 @@ import threading
 import time
 from collections.abc import Callable, Generator
 from dataclasses import dataclass
-from typing import Optional, TypedDict
+from typing import NotRequired, Optional, TypedDict
 
 from utils import env_var_enabled
 
@@ -524,6 +524,7 @@ class CallHookKwargs(TypedDict):
     turn_id: str
     api_request_id: str
     conversation_id: str
+    detached: NotRequired[bool]  # present (True) only for a detached fork's call
 
 
 @dataclass(frozen=True)
@@ -535,10 +536,11 @@ class CallIds:
     turn_id: Optional[str] = None
     api_request_id: Optional[str] = None
     conversation_id: Optional[str] = None  # compression-stable root (agent.prompt_cache_scope.conversation_id)
+    detached: bool = False  # call made by a detached fork (agent.inline_tool_executors.detached_hook_kwargs)
 
     def hook_kwargs(self) -> CallHookKwargs:
-        """Same fields with None -> "" (hook/middleware wire contract)."""
-        return {
+        """Id fields with None -> "" (hook/middleware wire contract); ``detached`` only when True."""
+        kwargs: CallHookKwargs = {
             "task_id": self.task_id or "",
             "session_id": self.session_id or "",
             "tool_call_id": self.tool_call_id or "",
@@ -546,6 +548,9 @@ class CallIds:
             "api_request_id": self.api_request_id or "",
             "conversation_id": self.conversation_id or "",
         }
+        if self.detached:
+            kwargs["detached"] = True
+        return kwargs
 
 
 before_tool_handler: contextvars.ContextVar[Callable[[CallIds], None] | None] = contextvars.ContextVar(

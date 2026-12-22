@@ -114,7 +114,7 @@ def _emit_post_tool_call_hook(
     turn_id: Optional[str] = None, api_request_id: Optional[str] = None, duration_ms: int = 0,
     status: Optional[str] = None, error_type: Optional[str] = None, error_message: Optional[str] = None,
     middleware_trace: Optional[list[dict[str, Any]]] = None, conversation_id: Optional[str] = None,
-    cancellation: Optional[dict[str, str]] = None,
+    cancellation: Optional[dict[str, str]] = None, detached: bool = False,
 ) -> None:
     """Emit the ``post_tool_call`` observer hook; gated on has_hook, and ok/error
     fields are derived from the result only past that gate when status is None.
@@ -129,7 +129,8 @@ def _emit_post_tool_call_hook(
             status, error_type, error_message = _tool_result_observer_fields(function_name, result)
         invoke_hook(
             "post_tool_call", tool_name=function_name, args=function_args, result=result,
-            **CallIds(task_id, session_id, tool_call_id, turn_id, api_request_id, conversation_id).hook_kwargs(),
+            **CallIds(task_id, session_id, tool_call_id, turn_id, api_request_id, conversation_id,
+                      detached).hook_kwargs(),
             duration_ms=duration_ms, status=status, error_type=error_type, error_message=error_message,
             middleware_trace=list(middleware_trace or []),
             **({"cancellation": dict(cancellation)} if cancellation else {}),
@@ -435,7 +436,7 @@ def handle_function_call(
     skip_pre_tool_call_hook: bool = False, skip_tool_request_middleware: bool = False,
     skip_tool_execution_middleware: bool = False, tool_request_middleware_trace: Optional[list[dict[str, Any]]] = None,
     enabled_toolsets: Optional[list[str]] = None, disabled_toolsets: Optional[list[str]] = None,
-    conversation_id: Optional[str] = None, tool_policy_checked: bool = False,
+    conversation_id: Optional[str] = None, tool_policy_checked: bool = False, detached: bool = False,
 ) -> str:
     """Route a tool call through hooks/middleware to the registry; returns a JSON string.
 
@@ -445,6 +446,7 @@ def handle_function_call(
     it (single-fire contract). enabled/disabled_toolsets scope the Tool Search
     bridge catalog to this session's grant (None = unrestricted). tool_policy_checked: the agent
     loop already enforced ``approvals.tools`` on the final args (never forwarded to a bridged tool).
+    detached: the caller is a detached fork; tool hooks get ``detached=True``.
     """
     received_args = copy.deepcopy(function_args)
     function_args = coerce_tool_args(function_name, function_args)
@@ -454,7 +456,7 @@ def handle_function_call(
         function_args = {}
     trace = list(tool_request_middleware_trace or [])
     function_name = _LEGACY_TOOL_ALIASES.get(function_name, function_name)
-    ids = CallIds(task_id, session_id, tool_call_id, turn_id, api_request_id, conversation_id)
+    ids = CallIds(task_id, session_id, tool_call_id, turn_id, api_request_id, conversation_id, detached)
     start = time.monotonic()
     if refusal := tool_context.hosted_tool_refusal(function_name):
         # Callers outside the agent loop (execute_code RPC, the session kernel, the MCP bridge,

@@ -1,14 +1,21 @@
 name: hermes-office
+title: Hermes Office
 repo: https://github.com/Adolanium/hermes-office
-sha: 327e4dc114cda58a67fbf4664fcf8e54e4452ca7
-description: View and manage Bot Mode agents in a shared office in Hermes Desktop.
+sha: 5419f35dc8008b0dac77e8b515de3a03cdade3b5
+description: Give Hermes agents a shared 3D office, assign tasks and open results at their desks.
 maintainer: Adolanium
 tier: community
 category: desktop
 requires_hermes: ">=0.21.6"
+known_issues:
+  - "If your Desktop build has a 512 KiB plugin limit, update Hermes Desktop before installing Office"
 docs_url: https://github.com/Adolanium/hermes-office#readme
-version: "0.1.1"
-image: https://raw.githubusercontent.com/Adolanium/hermes-office/327e4dc114cda58a67fbf4664fcf8e54e4452ca7/assets/catalog-banner.png
+version: "0.2.0"
+image: https://raw.githubusercontent.com/Adolanium/hermes-office/5419f35dc8008b0dac77e8b515de3a03cdade3b5/assets/catalog-banner.png
+screenshots:
+  - https://raw.githubusercontent.com/Adolanium/hermes-office/5419f35dc8008b0dac77e8b515de3a03cdade3b5/assets/office.png
+  - https://raw.githubusercontent.com/Adolanium/hermes-office/5419f35dc8008b0dac77e8b515de3a03cdade3b5/assets/agent-portrait.png
+  - https://raw.githubusercontent.com/Adolanium/hermes-office/5419f35dc8008b0dac77e8b515de3a03cdade3b5/assets/office-night.png
 capabilities:
   provides_tools: []
   provides_hooks: []

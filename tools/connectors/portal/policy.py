@@ -56,6 +56,47 @@ def member_allows(member_body: PolicyBody | None, connector: str) -> bool:
     return (connector in values) == allow
 
 
+def _tag_verdict(tags: Any, hints: list[str] | None) -> tuple[str, str] | None:
+    disable, enable = (tags.disable or [], tags.enable or []) if tags else ([], [])
+    if not disable and not enable:
+        return None
+    if hints is None:
+        return "unknown", "it has rules by action tag, and this action's tags could not be read"
+    if blocked := [tag for tag in disable if tag in hints]:
+        return "blocks", f"it turns off actions tagged {', '.join(blocked)}"
+    if enable and not set(enable) & set(hints):
+        return "blocks", f"it allows only actions tagged {', '.join(enable)}"
+    return None
+
+
+def _scoped_verdict(body: Any, connector: str, tool: str, hints: list[str] | None) -> tuple[str, str]:
+    app_off = (connector not in body.connectors) if body.mode == "allow" else (connector in body.disabled_connectors)
+    if app_off:
+        return "blocks", ("this app is not on its allowed list" if body.mode == "allow" else "it turns this app off")
+    rule = body.tools.get(connector)
+    if rule and tool in rule.disable:
+        return "blocks", "it turns this action off"
+    return _tag_verdict(body.tags, hints) or ("allows", "")
+
+
+_EXPLAIN: dict[str, Callable[[Any, str, str, list[str] | None], tuple[str, str]]] = {
+    "unrestricted": lambda _b, _c, _t, _h: ("allows", ""),
+    "deny-all": lambda _b, _c, _t, _h: ("blocks", "it turns every app off"),
+    "allow": _scoped_verdict,
+    "deny": _scoped_verdict,
+}
+
+
+def explain_layers(layers: list[Any], connector: str, tool: str,
+                   hints: list[str] | None) -> list[tuple[str, str | None, str, str]]:
+    """Each policy layer's verdict on one action: ``(kind, id, "allows"|"blocks"|"unknown", reason)``.
+
+    Read-only, mirroring the Desktop Connectors page. ``hints`` is None when the action's tags could not
+    be read; a layer whose answer depends on them says ``unknown`` instead of guessing."""
+    return [(layer.kind, layer.id, *_EXPLAIN[layer.body.mode](layer.body, connector, tool, hints))
+            for layer in layers]
+
+
 def compose_tools_write(member_body: PolicyBody | None, change: ToolsChange) -> dict[str, Any]:
     connector = _slug(change.connector)
     key, values, allow = _layer(member_body)

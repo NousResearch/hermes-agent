@@ -1,10 +1,10 @@
 name: hermes-wsl
 repo: https://github.com/Faton6/hermes-wsl
-sha: 9230e454ef7f9999828d680f66dd82006bb0c5ce
+sha: 688df2c776409c9d1b76e7ab9a5f699432a868d2
 description: >-
   Run Hermes terminal tools natively in an existing WSL distro on Windows (backend: wsl):
   one bash -c per command through wsl.exe, per-directory distro routing via HERMES_WSL_DISTRO_MAP (longest matching prefix
-  wins, host/UNC/POSIX prefixes, every mapped distro validated), HERMES_WSL_DISTRO and
+  wins, host/UNC/POSIX prefixes, mapped distros that are not installed are ignored), HERMES_WSL_DISTRO and
   HERMES_WSL_USER overrides. Host paths are translated
   (C:\work -> /mnt/c/work, \\wsl.localhost\<distro>\home\me -> /home/me) and the
   automount root is asked per distro with wslpath. No Docker, no container, no network
@@ -19,7 +19,7 @@ tier: community
 category: tools
 requires_hermes: ">=0.21.6"
 docs_url: https://github.com/Faton6/hermes-wsl
-version: "0.2.0"
+version: "0.2.1"
 platforms:
 - windows
 capabilities:

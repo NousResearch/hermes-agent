@@ -165,3 +165,39 @@ def test_confirm_destructive_slash_no_skip_token_still_prompts():
 
     # Prompt was reached and returned cancel → None.
     assert result is None
+
+
+def test_title_override_replaces_the_destroys_header():
+    """A caller-supplied title is shown instead of the shared "destroys" header."""
+    from cli import HermesCLI
+
+    self_ = _make_self(prompt_response="1")
+    seen = {}
+
+    def _fake_gated_confirm(_self, _command, _setting, **kwargs):
+        seen.update(kwargs)
+        return "once"
+
+    with patch("hermes_cli.cli_modal_mixin._gated_confirm", _fake_gated_confirm):
+        _bound(HermesCLI._confirm_destructive_slash, self_)("new", "detail", title="custom")
+        assert seen["title"] == "custom"
+        _bound(HermesCLI._confirm_destructive_slash, self_)("undo", "detail")
+        assert "destroys conversation state" in seen["title"]
+
+
+def test_new_and_clear_do_not_claim_history_is_discarded():
+    """/new and /clear keep the old session in state.db (#161950); the prompt must say so."""
+    from cli import HermesCLI
+
+    for method, command in ((HermesCLI._cmd_new, "/new"), (HermesCLI._cmd_clear, "/clear")):
+        calls = []
+        self_ = SimpleNamespace(
+            _split_destructive_skip=HermesCLI._split_destructive_skip,
+            _confirm_destructive_slash=lambda *a, **kw: calls.append((a, kw)) and None,
+        )
+        assert _bound(method, self_)(command) is True
+        (name, detail), kwargs = calls[0]
+        assert "discarded" not in detail
+        assert "/resume" in detail
+        assert kwargs["title"] == f"⚠️  /{name} — starts a new session"
+        assert "destroys" not in kwargs["title"]

@@ -7,6 +7,7 @@ notes/hints, spill redaction, verification evidence) + exit-code tables. Lazy
 import json
 import logging
 import os
+import posixpath
 import re
 import signal
 from contextlib import contextmanager
@@ -278,7 +279,7 @@ def finalize_foreground_result(
     with _quiet("cwd comparison"):
         # Another backend's folders are compared as text: they are not on this host, and looking up one that
         # starts with ``//`` makes Windows contact the server it names.
-        canonical = os.path.realpath if env_type == "local" else os.path.normpath
+        canonical = os.path.realpath if env_type == "local" else posixpath.normpath
         if observed_cwd and command_cwd and canonical(str(observed_cwd)) != canonical(str(command_cwd)):
             changed_cwd = str(observed_cwd)
     # rc=130 is an interrupt only with the executor's marker — a command can

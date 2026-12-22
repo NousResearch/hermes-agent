@@ -1313,7 +1313,7 @@ class AuthorityConnection:
         hold_queue = params.get('hold_queue') is True
         store_task = None
 
-        def arm_hold():
+        def arm_hold(_stopped=None):  # also on_stopped: the hold is armed whether or not it landed
             nonlocal store_task
             queued = hold(self.authority, ref, generation)
             if queued:

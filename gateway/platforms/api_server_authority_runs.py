@@ -161,13 +161,13 @@ async def respond_run(adapter, run_id, body, *, kind):
 
 async def interrupt_claim(authority, actor, ref, generation):
     """Stop this exact claim -> whether the Stop reached its turn: delivered to its agent or latched
-    for the agent it adopts. A turn that already returned is not stopped (``SessionAuthority.interrupt``)."""
+    for the agent it adopts, as ``SessionAuthority.interrupt`` decided under its lock (a turn that
+    already returned is not stopped)."""
     stopped = False
 
-    def note_stopped():
+    def note_stopped(landed):
         nonlocal stopped
-        stopped = generation in (authority.delivered_stops.get(ref.session_id),
-                                 authority.pending_stops.get(ref.session_id))
+        stopped = landed
 
     await authority.interrupt(actor, ref, generation, on_stopped=note_stopped)
     return stopped

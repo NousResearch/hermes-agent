@@ -14,8 +14,10 @@ import {
   setLastFocusedChat
 } from '@/store/last-focused-chat'
 import { $launchRestore, settleLaunchRestore } from '@/store/launch-restore'
+import { normalizeProfileKey } from '@/store/profile'
 import {
   $sessionResumeRequest,
+  $sessions,
   $sessionsLoading,
   forgetSessionOwnerHintsForSession,
   getRememberedRoute,
@@ -30,18 +32,22 @@ import {
   setRememberedSessionId,
   setSessionOwnerHint
 } from '@/store/session'
+import { isSidebarSnapshotRow } from '@/store/sidebar-snapshot'
 import {
   isBrowserWindow,
   isHudWindow,
   isPeerInstanceWindow,
+  launchesOnThisMachine,
   windowConnectionOverride,
   windowProfileOverride
 } from '@/store/windows'
 import type { SessionInfo } from '@/types/hermes'
 
 import { appViewForPath, isOverlayView, NEW_CHAT_ROUTE, routeSessionId, sessionRoute } from '../../routes'
+import { showReopenedChat } from '../../session/hooks/use-saved-chat-preview'
 
 import { resolveRememberedSessionId } from './remembered-session'
+import { savedResumeLastSession } from './use-resume-last-session'
 
 /**
  * Cold-start restore and persistence of where the window was: the startup agent's
@@ -420,6 +426,59 @@ function runColdStartRestore(ctx: ColdStartRestoreContext): boolean {
   }
 
   return true
+}
+
+/** Whether the list kept from the last launch names the chat to reopen, whoever's it is. */
+function savedListNamesLastChat(profile: string, sessions: readonly SessionInfo[]): boolean {
+  if (!sessions.some(isSidebarSnapshotRow)) {
+    return false
+  }
+
+  const focused = focusedChatForWindow()
+
+  if (focused) {
+    return Boolean(focusedChatRow(sessions, focused))
+  }
+
+  const route = getRememberedRoute(profile)
+  const last = route && route !== NEW_CHAT_ROUTE ? routeSessionId(route) : getRememberedSessionId(profile)
+
+  return Boolean(last && sessionBelongsToProfile(sessions, last, profile) && findStoredSessionRow(sessions, last))
+}
+
+/**
+ * Run once, before the first render: when the list kept from the last launch settles which chat to
+ * reopen, the window opens on that chat, with its gateway up or still starting (`useSavedChatPreview`).
+ * Whatever the list cannot settle waits for the live one, below.
+ */
+export function reopenLastChatBeforeRender(): void {
+  const activeProfile = normalizeProfileKey(window.hermesDesktop?.localProfile)
+  const sessions = $sessions.get()
+
+  if (!launchesOnThisMachine() || !savedListNamesLastChat(activeProfile, sessions)) {
+    return
+  }
+
+  runColdStartRestore({
+    activeProfile,
+    diskPluginsScanPending: false,
+    focusedOwnerWaitOver: false,
+    leftNewChatRef: { current: false },
+    locationPathname: liveRoutePath(),
+    navigate: route => window.history.replaceState(null, '', `#${route}`),
+    resumeLastSession: savedResumeLastSession(activeProfile),
+    sessions,
+    userInput: { acted: false }
+  })
+  // No draft was typed yet for the chat to take over.
+  announceNewSessionDraftKey(null)
+
+  const chat = routeSessionId(liveRoutePath())
+
+  if (chat) {
+    settleLaunchRestore()
+    showReopenedChat(chat)
+  }
 }
 
 const MODIFIER_KEYS = new Set(['Alt', 'AltGraph', 'CapsLock', 'Control', 'Fn', 'Meta', 'Shift'])

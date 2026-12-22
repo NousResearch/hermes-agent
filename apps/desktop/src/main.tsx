@@ -32,6 +32,7 @@ import { createRoot } from 'react-dom/client'
 import { HashRouter } from 'react-router'
 
 import App from './app'
+import { reopenLastChatBeforeRender } from './app/contrib/hooks/use-remembered-navigation'
 import { scheduleTerminalWorkspacePreload } from './app/right-sidebar/terminal/persistent'
 import { startTerminalFontPrewarm } from './app/right-sidebar/terminal/terminal-font'
 import { installTitlebarBandProperty } from './app/shell/use-touch-titlebar'
@@ -138,6 +139,7 @@ if (winParam === 'overlay') {
   installRendererAnimationPauseState()
   startTerminalFontPrewarm()
   scheduleTerminalWorkspacePreload()
+  reopenLastChatBeforeRender()
 
   createRoot(document.getElementById('root')!).render(
     <StrictMode>

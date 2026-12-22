@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from agent.video_gen_provider import whole_number
+
 from . import creative
 
 
@@ -42,33 +44,71 @@ def capabilities(family_id: str) -> dict[str, Any]:
         caps.update(description_notes=["For keyframes pair reference_image_urls with model_options.frame_indices."])
     if family_id == "seedance-2.6":
         caps.update(description_notes=["With image_url the clip takes the image's framing; aspect_ratio applies to text and reference jobs."])
+    if family_id == "muse-video-2":
+        caps.update(description_notes=[
+            "To edit or restyle a clip, or swap an object or person in it, put the clip first in reference_video_urls and describe "
+            "the change, e.g. 'Replace the mug in @Video1 with @Image1'. @Image1, @Video1 and @Audio1 number each reference list in order.",
+            "Reference clips: at least 4 s each, 30 s in all, billed on top of the output. Set duration to the length you want: omitted means 5 s, not the clip's length.",
+            "An omitted aspect_ratio uses the supported ratio closest to the start image or first clip.",
+            "reference_audio_urls guide voice or music, alone or with other references (first 30 s of each)."])
     return caps
 
 
-def strict_error(family_id: str, family: dict[str, Any], modality: str, *, duration: Any, aspect_ratio: Any, resolution: Any,
+def checked_duration(family_id: str, family: dict[str, Any], duration: Any) -> Any:
+    """The duration to run. A ``strict_duration`` family takes only whole seconds its endpoint offers, else ``ValueError``;
+    any other family's value comes back untouched."""
+    if not family.get("strict_duration"):
+        return duration
+    seconds = whole_number("duration", duration)
+    choices, (lo, hi) = family.get("duration_enum"), family["durations"]
+    if seconds is not None and not (seconds in choices if choices else lo <= seconds <= hi):
+        offered = f"one of {', '.join(map(str, choices))}" if choices else f"{lo} to {hi}"
+        raise ValueError(f"{family_id} takes a duration of {offered} seconds, not {seconds}.")
+    return seconds
+
+
+def _seed_error(family_id: str, family: dict[str, Any], seed: Any, model_options: dict[str, Any]) -> str | None:
+    if not family["seed"]:
+        takes = "takes seed only with reference inputs" if "seed" in properties(family_id) else "does not take seed"
+        return f"{family_id} {takes}. Leave it out."
+    try:
+        number = whole_number("seed", seed)
+    except ValueError as exc:
+        return f"{family_id}: {exc}"
+    if model_options.get("seed", number) != number:
+        return f"{family_id}: seed {seed!r} and model_options.seed {model_options['seed']!r} differ. Pass one."
+    return None
+
+
+def strict_error(family_id: str, family: dict[str, Any], modality: str, *, prompt: str, aspect_ratio: Any, resolution: Any,
                  negative_prompt: Any, audio: Any, seed: Any, upscale: Any, model_options: dict[str, Any]) -> str | None:
-    """Why a ``strict`` family cannot run these settings exactly as given (None when it can, or the family is not strict)."""
-    if not family.get("strict"):
+    """Why a family that opted in cannot run these settings exactly as given, else None. ``family`` is the entry as seen
+    on the endpoint this job runs on (``references.reference_family`` for reference jobs)."""
+    aspects = family["aspect_ratios"] or ()
+    if family.get("aspect_follows_input") and aspect_ratio is not None:
+        image_sets_it = modality == "image" and "aspect_ratio" in family.get("image_drop_keys", ())
+        if image_sets_it and not (aspect_ratio == "auto" and "auto" in aspects):
+            return f"{family_id} follows the start image's framing. Leave aspect_ratio out when passing image_url."
+        if not str(aspect_ratio).strip():
+            return f"{family_id}: aspect_ratio is blank. Leave it out for the default."
+    if not family.get("strict_controls"):
         return None
-    lo, hi = family["durations"]
-    if duration is not None and (type(duration) is not int or not lo <= duration <= hi):
-        return f"{family_id} takes a whole-second duration from {lo} to {hi}, not {duration!r}."
     tier = (family.get("resolution_aliases") or {}).get((resolution or "").lower(), resolution)
-    aspects = ("auto",) if modality == "image" and "aspect_ratio" in family.get("image_drop_keys", ()) else family["aspect_ratios"]
     for name, value, choices in (("resolution", tier, family["resolutions"]), ("aspect_ratio", aspect_ratio, aspects)):
         if value is not None and value not in choices:
-            where = " with image_url (the clip takes the image's framing)" if choices == ("auto",) else ""
-            return f"{family_id} takes {name} {', '.join(choices)}{where}, not {value!r}."
+            return f"{family_id} takes {name} {', '.join(choices)}, not {value!r}."
+    if negative_prompt and not family["negative"]:
+        return f"{family_id} does not take negative_prompt. Leave it out."
+    if seed is not None and (issue := _seed_error(family_id, family, seed, model_options)):
+        return issue
+    if audio is not None and audio is not True and family.get("audio_native") and not family["audio"]:
+        return f"{family_id} always generates audio and cannot turn it off. Leave audio out."
     for name, value in (("audio", audio), ("upscale", upscale)):
         if value is not None and type(value) is not bool:
             return f"{family_id}: {name} must be true or false, not {value!r}."
-    if negative_prompt and not family["negative"]:
-        return f"{family_id} does not take negative_prompt. Leave it out."
-    if seed is not None and modality != "reference" and not family["seed"]:
-        return f"{family_id} takes seed only with reference inputs. Leave it out."
-    if seed is not None and (type(seed) is not int or model_options.get("seed", seed) != seed):
-        return f"{family_id}: seed must be one whole number, not {seed!r}" + (
-            f" with model_options.seed {model_options['seed']!r}." if "seed" in model_options else ".")
+    limit = family.get("prompt_limits", {}).get(modality)
+    if limit and len(prompt) > limit:
+        return f"{family_id} takes a prompt of at most {limit} characters here; this one has {len(prompt)}."
     return None
 
 

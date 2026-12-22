@@ -69,9 +69,13 @@ class VideoGenProvider(CatalogProviderBase):
         count) widens a reference list's bound when ``model_options.elements`` is given (element
         media are named by index into the flat reference lists, so they stay on the guarded path).
         Optional ``aspect_ratio_follows_input`` (bool): an omitted ``aspect_ratio`` reaches ``generate``
-        as omitted instead of 16:9, because a start image sets the framing and the model decides beside a reference clip. Optional
-        ``strict_duration`` (bool): ``video_generate`` refuses a duration that is not a whole number of
-        seconds within the bounds, and any other setting it cannot read, instead of adjusting or dropping it."""
+        as omitted instead of 16:9, because the start image or the model itself decides the framing.
+        Optional ``strict_duration`` (bool): ``video_generate`` refuses a duration :func:`whole_number`
+        cannot read exactly, or one outside ``min_duration``-``max_duration`` (both required with it),
+        instead of rounding, clamping or dropping it. Optional ``strict_controls`` (bool):
+        likewise for any other setting (``audio``, ``upscale``, ``seed``, ``aspect_ratio``, ``resolution``,
+        ``negative_prompt``). Under any of the three, a blank value is refused: only an absent one is
+        omitted. A blank ``negative_prompt`` asks for nothing and passes."""
         return {
             "modalities": ["text"], "aspect_ratios": list(COMMON_ASPECT_RATIOS),
             "resolutions": list(COMMON_RESOLUTIONS), "max_duration": 10, "min_duration": 1,
@@ -107,11 +111,15 @@ MEDIA_EXCLUSIVE = ("reference_image_urls", "reference_video_urls", "reference_au
 SEED_RANGE = (0, 2**32 - 1)
 
 
-def whole_number(value: Any) -> Any:
-    """``value`` as an int when it states one exactly (``8``, ``"8"``, ``8.0``); anything else comes back unchanged."""
-    if isinstance(value, float) and value.is_integer():
+def whole_number(name: str, value: Any) -> Optional[int]:
+    """A raw setting read without loss: ``None`` means omitted; an int, an integral float or an integer string is
+    its value. Anything else (30.9, "4.5", a blank string, a bool, text) raises ``ValueError`` (model-safe)."""
+    if value is None:
+        return None
+    if (type(value) is int or (isinstance(value, float) and value.is_integer())
+            or (isinstance(value, str) and re.fullmatch(r"\s*[+-]?[0-9]{1,18}\s*", value))):
         return int(value)
-    return int(value) if isinstance(value, str) and re.fullmatch(r"\s*-?\d{1,18}\s*", value) else value
+    raise ValueError(f"{name} must be a whole number, not {value!r}. Omit it for the model's default.")
 
 
 def _given(value: Any) -> bool:

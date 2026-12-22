@@ -336,13 +336,13 @@ Opt-in toolset (not loaded in the default `hermes-cli` set). Add via `--toolsets
 Backends ship as plugins under `plugins/video_gen/<name>/`:
 
 - **xAI Grok-Imagine** — text-to-video and image-to-video (SuperGrok OAuth or `XAI_API_KEY`).
-- **FAL.ai** — Veo 3.1, Pixverse v6, Kling 3.0 / O3 / 4.5 Preview (Nous gateway or `FAL_KEY`). Kling 4.5 Preview runs 3-45 s at $0.049/s (480p) or $0.197/s (1080p). When the call gives no `duration`, Hermes sends 10 s, fal's own default; with no supported `resolution` it renders 1080p, so an unspecified clip costs about $1.97.
+- **FAL.ai** — Veo 3.1, Pixverse v6, Kling 3.0 / O3 / 4.5 Preview (Nous gateway or `FAL_KEY`). Kling 4.5 Preview runs 3-45 s at $0.049/s (480p) or $0.197/s (1080p). When the call gives no `duration`, Hermes sends 10 s, fal's own default; with no supported `resolution` it renders 1080p, so an unspecified clip costs about $1.97. Muse Video 2 (`muse-video-2`) runs 4-30 s at 720p with sound for $0.08/s; source clips for an edit are billed at the same rate.
 - **OpenRouter** — every generative model on OpenRouter's video API (Veo 3.1, Sora 2 Pro, Kling 3, Seedance 2, Wan 3, Hailuo 3, Grok Imagine, FLUX 3 Video, …); text-to-video, image-to-video and reference-to-video; catalog and per-model limits fetched live (requires `OPENROUTER_API_KEY` or a credential added with `hermes auth add openrouter`, billed to your OpenRouter credit).
 - **DeepInfra** — live `video-gen` catalog over the OpenAI-compatible videos endpoint (requires `DEEPINFRA_API_KEY`).
 
 On **Nous Subscription** and direct FAL, the model you choose determines what `video_generate` can do. For example:
 
-- **Replace an object:** select Seedance 2.5 or 2.6 and give Hermes the original clip and a replacement image. Ask it to use `model_options.task: editing` with `reference_video_urls` and `reference_image_urls`. Reference video and output video are both billable.
+- **Replace an object:** select Seedance 2.5 or 2.6 and give Hermes the original clip and a replacement image. Ask it to use `model_options.task: editing` with `reference_video_urls` and `reference_image_urls`. Reference video and output video are both billable. Muse Video 2 takes the same two lists without a task setting, and also swaps people or restyles the clip.
 - **Continue a clip:** use `model_options.task: extension` for Seedance 2.5 or 2.6. For a model with a dedicated clip endpoint, supply `video_url` and `model_options.operation: extend`.
 - **Direct a sequence:** Kling O3 accepts recurring characters and timed shots. FLUX 3 accepts timed keyframes. Kling 4.5 Preview takes start and end frames, not a character list.
 

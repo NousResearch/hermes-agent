@@ -151,27 +151,6 @@ def _coerce_bool(value: Any) -> Optional[bool]:
     return parse_bool_token(value) if isinstance(value, str) else None
 
 
-def _strict_setting_error(args: dict[str, Any], caps: dict[str, Any]) -> Optional[str]:
-    """For a ``strict_duration`` model, why a raw setting would be coerced into a different (billed) job, else None."""
-    if not caps.get("strict_duration"):
-        return None
-    given = {key: value for key, value in args.items() if value is not None}  # only None is omitted; "" is a value
-    lo, hi = caps["min_duration"], caps["max_duration"]
-    seconds = whole_number(given.get("duration", lo))
-    if type(seconds) is not int or not lo <= seconds <= hi:
-        return f"duration must be a whole number of seconds from {lo} to {hi}, not {given['duration']!r}."
-    if type(whole_number(given.get("seed", 0))) is not int:
-        return f"seed must be a whole number, not {given['seed']!r}."
-    for key in ("audio", "upscale"):
-        if key in given and _coerce_bool(given[key]) is None:
-            return f"{key} must be true or false, not {given[key]!r}."
-    for key in ("aspect_ratio", "resolution", "negative_prompt"):
-        value = given.get(key, "omitted")
-        if not isinstance(value, str) or (key != "negative_prompt" and not value.strip()):  # a blank negative prompt asks for nothing
-            return f"{key} must be non-empty text, not {value!r}. Omit it for the default."
-    return None
-
-
 # Reference lists the tool accepts, keyed by the capabilities() count that advertises each one.
 _REFERENCE_ARGS = (("reference_image_urls", "max_reference_images", "image"),
                    ("reference_video_urls", "max_reference_videos", "video"),
@@ -215,6 +194,31 @@ def _unsupported_input(caps: dict[str, Any], media: dict[str, Any], camera_motio
     if camera_motion and camera_motion not in motions:
         return (f"camera_motion '{camera_motion}' is not one of the configured model's: {', '.join(motions)}." if motions
                 else "The configured video model has no camera controls (camera_motion).")
+    return None
+
+
+def _lossy_control(args: dict[str, Any], caps: dict[str, Any]) -> Optional[str]:
+    """Why a raw control cannot be read exactly, or a duration is out of bounds, for a model that opted in
+    (``strict_duration`` / ``strict_controls`` / ``aspect_ratio_follows_input``). Judged before the coercion below, which would round it or read it as omitted and
+    bill a different job; only an absent (None) control is omitted, never a blank one."""
+    strict = caps.get("strict_controls")
+    given = {name: value for name, value in args.items() if value is not None}
+    try:
+        seconds = whole_number("duration", given.get("duration")) if caps.get("strict_duration") else None
+        if strict:
+            whole_number("seed", given.get("seed"))
+    except ValueError as exc:
+        return str(exc)
+    if seconds is not None and not caps["min_duration"] <= seconds <= caps["max_duration"]:
+        return f"duration must be from {caps['min_duration']} to {caps['max_duration']} seconds, not {seconds}."
+    for name in ("audio", "upscale"):
+        if strict and name in given and _coerce_bool(given[name]) is None:
+            return f"{name} must be true or false, not {given[name]!r}."
+    for name, on in (("resolution", strict), ("aspect_ratio", strict or caps.get("aspect_ratio_follows_input"))):
+        if on and name in given and not (isinstance(given[name], str) and given[name].strip()):
+            return f"{name} must be one of the listed values, not {given[name]!r}. Omit it for the default."
+    if strict and not isinstance(given.get("negative_prompt", ""), str):  # a blank one asks for nothing
+        return f"negative_prompt must be text, not {given['negative_prompt']!r}."
     return None
 
 
@@ -308,13 +312,11 @@ def _handle_video_generate(args: dict[str, Any], **_kw: Any) -> str:
                                  if provider is not None else ({}, None))
     if media_error is not None:
         return tool_error(media_error)
-    if strict_error := _strict_setting_error(args, caps):
-        return tool_error(strict_error)
     model_options, options_error = _model_options(args, caps) if provider is not None else (None, None)
     if options_error is not None:
         return tool_error(options_error)
     unsupported = _unsupported_input(caps, media, camera_motion, model_options) if provider is not None and not source_media else None
-    if unsupported:
+    if unsupported := unsupported or _lossy_control(args, caps):
         return tool_error(unsupported)
 
     # Confinement chokepoint (mirrors image_generate): non-local backends hand providers data: URLs.
@@ -604,7 +606,8 @@ def _build_dynamic_video_schema() -> dict[str, Any]:
         properties[key] = param
     if caps.get("aspect_ratio_follows_input"):
         properties["aspect_ratio"].pop("default", None)
-        properties["aspect_ratio"]["description"] = "Output aspect ratio. Omit with image_url (the start image sets it) or to let the model decide with reference_video_urls; otherwise 16:9."
+        properties["aspect_ratio"]["description"] = (
+            "Output aspect ratio. When omitted: the start image sets it with image_url, the model decides with reference_video_urls, otherwise 16:9.")
     _widen_resolution_for_media(properties["resolution"], caps)
     for flag, key, param in _CAPABILITY_PARAMS:
         if caps.get(flag):

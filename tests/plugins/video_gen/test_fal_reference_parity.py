@@ -19,6 +19,7 @@ from plugins.video_gen import fal as fal_plugin
 from plugins.video_gen.fal import references
 
 FIXTURE = json.loads((Path(__file__).with_name("fal_reference_schemas.json")).read_text(encoding="utf-8"))
+FIXTURE["schemas"].update(json.loads(Path(__file__).with_name("fal_muse_video_schemas.json").read_text(encoding="utf-8"))["schemas"])
 
 
 def _upstream(endpoint: str, payload: dict) -> dict:
@@ -85,6 +86,7 @@ def test_every_reference_body_the_route_builds_is_one_fal_accepts(family_id, man
             return
     else:
         assert references.limits(family_id, managed=True) == references.limits(family_id, managed=False), family_id
+    endpoint = references.endpoint_for(family_id, refs)
     family = references.reference_family(family_id, fal_plugin.FAL_FAMILIES[family_id])
     durations = (min(family["durations"]), max(family["durations"])) if family["durations"] else (None,)
     for aspect, resolution, duration in itertools.product(family["aspect_ratios"] or ("16:9",), family["resolutions"] or ("720p",),
@@ -95,8 +97,8 @@ def test_every_reference_body_the_route_builds_is_one_fal_accepts(family_id, man
             payload.update(fal_plugin.controls.keyframes(refs, {"frame_indices": list(range(len(refs["image"]))) }))
         else:
             payload.update(references.payload_fields(family_id, refs, managed=managed))
-        body = _upstream(spec.endpoint, payload) if managed else payload
-        assert _schema_errors(spec.endpoint, body) == [], (family_id, aspect, resolution, duration, body)
+        body = _upstream(endpoint, payload) if managed else payload
+        assert _schema_errors(endpoint, body) == [], (family_id, aspect, resolution, duration, body)
         assert {spec.keys[k]: len(v) for k, v in refs.items()} == {spec.keys[k]: len(body[spec.keys[k]]) for k in refs}, family_id
 
 
@@ -276,6 +278,6 @@ def test_a_non_text_resolution_is_an_error_result_before_any_upload(seedance_26,
         for job in jobs:
             for value in (720, 0, 720.0, False, ["720p"]):
                 result = provider.generate("go", model=model, resolution=value, **job)
-                strict_or_plain = family.get("strict") or not any(key.startswith("reference") for key in job)
+                strict_or_plain = family.get("strict_controls") or not any(key.startswith("reference") for key in job)
                 assert result["error_type"] == ("unsupported_setting" if strict_or_plain else "invalid_reference_control"), (model, job, value)
                 assert "resolution" in result["error"] and sent == [] and uploads == [], (model, job, value)

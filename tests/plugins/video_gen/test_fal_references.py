@@ -92,7 +92,7 @@ def test_reference_jobs_use_the_reference_endpoint_and_the_routes_field_names(mo
                                    **{references.TOOL_KEYS[k]: v for k, v in refs.items()})
         assert result["success"] is True and result["modality"] == "reference", (family_id, result)
         endpoint, payload = jobs.pop()
-        assert endpoint == spec.endpoint, family_id
+        assert endpoint == references.endpoint_for(family_id, refs), family_id
         if family_id == "flux-3":
             assert payload["keyframes"] == [{"frame_index": i, "image_url": url} for i, url in enumerate(refs["image"])]
             continue

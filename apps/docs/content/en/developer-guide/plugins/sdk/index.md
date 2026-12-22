@@ -49,13 +49,15 @@ Public imports from `hermes_sdk` and its submodules.
 [`SettingsService`](./services.md#settings-service), [`SetupContext`](./services.md#setup-context),
 [`SkillInfo`](./services.md#skill-info), [`StateService`](./services.md#state-service),
 [`ToolsService`](./services.md#tools-service), [`BlueprintSlot`](./services.md#blueprint-slot),
-[`CronExecution`](./services.md#cron-execution), [`IdleTaskRun`](./services.md#idle-task-run),
+[`CronExecution`](./services.md#cron-execution), [`CuratedMemory`](./services.md#curated-memory),
+[`EventService`](./services.md#event-service), [`IdleTaskRun`](./services.md#idle-task-run),
 [`MediaKind`](./services.md#media-kind), [`NativeImage`](./services.md#native-image),
 [`OAuthFailure`](./services.md#oauth-failure), [`OAuthState`](./services.md#oauth-state),
 [`PluginInventory`](./services.md#plugin-inventory),
 [`RegisteredPlugin`](./services.md#registered-plugin),
 [`RegisteredTool`](./services.md#registered-tool), [`SpeechAudio`](./services.md#speech-audio),
-[`SpeechSettings`](./services.md#speech-settings), [`Transcript`](./services.md#transcript)
+[`SpeechSettings`](./services.md#speech-settings), [`Transcript`](./services.md#transcript),
+[`is_default_soul`](./services.md#is_default_soul)
 
 ## [Model providers and CLI logins](./models.md)
 
@@ -263,7 +265,7 @@ Public imports from `hermes_sdk` and its submodules.
 [`UIElement`](./providers.md#uielement), [`VideoGenProvider`](./providers.md#video-gen-provider),
 [`WebSearchProvider`](./providers.md#web-search-provider),
 [`error_response`](./providers.md#error_response), [`image_result`](./providers.md#image_result),
-[`is_page_value`](./providers.md#is_page_value),
+[`interrupted`](./providers.md#interrupted), [`is_page_value`](./providers.md#is_page_value),
 [`normalize_reference_images`](./providers.md#normalize_reference_images),
 [`resolve_aspect_ratio`](./providers.md#resolve_aspect_ratio),
 [`resolve_output_format`](./providers.md#resolve_output_format),
@@ -289,8 +291,9 @@ Public imports from `hermes_sdk` and its submodules.
 
 ## [Testing a plugin offline](./testing.md)
 
-[`FakeLlm`](./testing.md#fake-llm), [`FakeOAuth`](./testing.md#fake-oauth),
-[`FakePolicy`](./testing.md#fake-policy), [`FakeRedaction`](./testing.md#fake-redaction),
-[`FakeSecrets`](./testing.md#fake-secrets), [`FakeServices`](./testing.md#fake-services),
-[`FakeSession`](./testing.md#fake-session), [`FakeSettings`](./testing.md#fake-settings),
-[`FakeState`](./testing.md#fake-state), [`TestHost`](./testing.md#test-host)
+[`FakeEvents`](./testing.md#fake-events), [`FakeLlm`](./testing.md#fake-llm),
+[`FakeOAuth`](./testing.md#fake-oauth), [`FakePolicy`](./testing.md#fake-policy),
+[`FakeRedaction`](./testing.md#fake-redaction), [`FakeSecrets`](./testing.md#fake-secrets),
+[`FakeServices`](./testing.md#fake-services), [`FakeSession`](./testing.md#fake-session),
+[`FakeSettings`](./testing.md#fake-settings), [`FakeState`](./testing.md#fake-state),
+[`TestHost`](./testing.md#test-host)

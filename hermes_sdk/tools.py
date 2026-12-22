@@ -373,6 +373,7 @@ class Tool:
     emoji: str
     requires_env: tuple[str, ...]
     summary: str = ""
+    default_platforms: tuple[str, ...] = ()
 
     @property
     def schema(self) -> dict[str, object]:
@@ -443,6 +444,7 @@ def declare_tool(
     emoji: str,
     requires_env: tuple[str, ...],
     *, summary: str = "",
+    default_platforms: tuple[str, ...] = (),
 ) -> Tool:
     name, fields = parameters(fn)
     function = fn.__func__ if isinstance(fn, MethodType) else fn
@@ -505,6 +507,7 @@ def declare_tool(
         emoji=emoji,
         requires_env=requires_env,
         summary=summary,
+        default_platforms=default_platforms,
     )
 
 

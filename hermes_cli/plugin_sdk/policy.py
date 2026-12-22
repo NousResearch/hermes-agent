@@ -11,6 +11,7 @@ from .backends import reserved_names
 if TYPE_CHECKING:
     from hermes_cli.plugins_context import PluginContext
     from hermes_sdk import NavigationDecision
+    from hermes_sdk.projection import Json
     from hermes_sdk.services import HostSetting, SkillInfo
     from .activation import Registrar
 
@@ -79,6 +80,28 @@ class HostPolicy:
     def data_dir(self) -> str:
         return self._in_owner_home(lambda: str(self._require_ctx().state.sdk_data_dir))
 
+    def legacy_data_dir(self) -> str:
+        return self._in_owner_home(lambda: str(self._require_ctx().state.data_dir))
+
+    def curated_memory(self, target: str) -> str:
+        from hermes_sdk.services import CuratedMemory
+        from tools.context import host_feature_enabled
+        from tools.memory_tool import MemoryStore
+
+        if target not in get_args(CuratedMemory):
+            raise ValueError(f"Unknown curated memory: {target}")
+        if not host_feature_enabled("builtin_memory"):
+            return ""
+        return self._in_owner_home(lambda: MemoryStore._read_raw_checked(MemoryStore._path_for(target))[0])
+
+    def emit_event(self, event: str, payload: "Mapping[str, Json]") -> bool:
+        """The plugin ID comes from the loaded context, never from the caller."""
+        from hermes_cli import plugin_events
+
+        plugin_id = self._require_ctx().plugin_id
+        self._in_owner_home(lambda: plugin_events.broadcast_plugin_event(plugin_id, event, dict(payload)))
+        return True
+
     def profile_home(self) -> str:
         from hermes_constants import get_hermes_home
 
@@ -129,6 +152,34 @@ class HostPolicy:
         with _plugin_home_scope(self._home()):
             return redact_registered_vault_values(text)
 
+    def redact_value(self, value: "Json") -> "Json":
+        """Structure and key names first, then the URL and assignment rules `redact_text` adds."""
+        from agent.redact_structured import redact_structured
+
+        redact = self._require_ctx().redact_text
+
+        def sweep(node: "Json") -> "Json":
+            if isinstance(node, str):
+                return redact(node, force=True)
+            if isinstance(node, dict):
+                return {redact(key, force=True): sweep(item) for key, item in node.items()}
+            return [sweep(item) for item in node] if isinstance(node, list) else node
+
+        return self._in_owner_home(lambda: sweep(redact_structured(value)))
+
+    def proxy_error(self, kind: str, text: str, urls: list[str]) -> str:
+        """*kind* and *text* stand for the exception, which cannot cross from the plugin host."""
+        from gateway.platforms.base_log_safety import (
+            describe_proxy_error, env_proxy_for_redaction, safe_proxy_url_for_log)
+
+        # A URL with user info is a proxy the plugin configured; NO_PROXY never applies to it.
+        proxies = [url for url in urls if "@" in url]
+        proxies.append(env_proxy_for_redaction(*urls) or "")
+        for proxy in proxies:
+            if describe_proxy_error(Exception(), proxy) is not None:
+                return f"{kind} via {safe_proxy_url_for_log(proxy, max_len=len(proxy) + 64)}"
+        return self.redact_text(text or kind)
+
     def cache_path(self, path: str) -> str:
         from hermes_cli.plugins_loader import _plugin_home_scope
         from terminal_backends.credential_files import to_agent_visible_cache_path
@@ -152,6 +203,36 @@ class HostPolicy:
 
         with _plugin_home_scope(self._home()):
             return get_write_denied_error(str(path))
+
+    def protected_paths(self, home: str | None = None) -> list[str]:
+        from agent.file_safety import _guard_homes, build_write_denied_paths, build_write_denied_prefixes
+
+        def collect() -> list[str]:
+            homes = _guard_homes() if home is None else {str(Path(home).expanduser())}
+            return sorted({
+                path for base in homes
+                for path in (*build_write_denied_paths(base), *build_write_denied_prefixes(base))
+            })
+
+        return self._in_owner_home(collect)
+
+    def connected_platforms(self) -> list[str]:
+        from gateway import status
+        from gateway.status_served import local_liveness_pid, served_profile_runtime
+
+        def collect() -> list[str]:
+            home = self._home()
+            live = status.resolve_gateway_liveness(profile_dir=home, use_cache=False)
+            if not live.running:
+                return []
+            own = status.read_runtime_status(home / "gateway_state.json")
+            record = served_profile_runtime(home, own, gateway_pid=local_liveness_pid(live)) or own or {}
+            rows = record.get("platforms")
+            # A "<profile>:<platform>" row belongs to another profile this gateway serves.
+            return sorted(name for name, row in (rows if isinstance(rows, Mapping) else {}).items()
+                          if ":" not in name and isinstance(row, Mapping) and row.get("state") == "connected")
+
+        return self._in_owner_home(collect)
 
     def check_fetch(self, url: str) -> str | None:
         from agent.redact import contains_secret_prefix
@@ -377,6 +458,29 @@ class _Redaction:
         self._check()
         return self._ctx.policy.redact_registered(text)
 
+    def redact_value(self, value: object) -> "Json":
+        from hermes_sdk.projection import thaw
+
+        self._check()
+        return self._ctx.policy.redact_value(thaw(value))
+
+    def proxy_error(self, exc: BaseException | str, *urls: str) -> str:
+        self._check()
+        kind = "ProxyError" if isinstance(exc, str) else type(exc).__name__
+        return self._ctx.policy.proxy_error(kind, str(exc), [str(url) for url in urls])
+
+
+class _Events:
+    def __init__(self, ctx: "Registrar", check: Callable[[], None]) -> None:
+        self._ctx = ctx
+        self._check = check
+
+    def emit(self, event: str, payload: Mapping[str, object] | None = None) -> bool:
+        from hermes_sdk.services import _json_object
+
+        self._check()
+        return self._ctx.policy.emit_event(event, _json_object(payload)) is True
+
 
 class _Policy:
     def __init__(self, ctx: "Registrar", check: Callable[[], None]) -> None:
@@ -410,6 +514,14 @@ class _Policy:
     def cache_path(self, path: str) -> str:
         self._check()
         return self._ctx.policy.cache_path(path)
+
+    def protected_paths(self, home: str | Path | None = None) -> tuple[str, ...]:
+        self._check()
+        return tuple(self._ctx.policy.protected_paths(None if home is None else str(home)))
+
+    def connected_platforms(self) -> tuple[str, ...]:
+        self._check()
+        return tuple(self._ctx.policy.connected_platforms())
 
 
 class _HostSettings:

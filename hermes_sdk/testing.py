@@ -27,9 +27,9 @@ from .hooks import Hook, lower
 from .invocation import CommandContext, HookContext, ToolCall
 from .models import ModelFacts
 from .plugin import Plugin
-from .projection import thaw
+from .projection import Json, thaw
 from .services import (
-    Backends, Completion, CronService, HostSettings, HttpService, Image,
+    Backends, Completion, CronService, CuratedMemory, HostSettings, HttpService, Image,
     McpService, MediaKind, MediaService, PostedMessage, ProcessRole, Profiles,
     SessionOrigin, SessionReader, SkillInfo, ToolsService,
     NavigationDecision,
@@ -39,6 +39,7 @@ from .services import (
     Services,
     SessionService,
     SetupContext,
+    _json_object,
 )
 from .tools import Tool, ToolError
 
@@ -46,6 +47,7 @@ if TYPE_CHECKING:
     from .services import PluginInventory
 
 __all__ = [
+    "FakeEvents",
     "FakeLlm",
     "FakeOAuth",
     "FakePolicy",
@@ -300,6 +302,23 @@ class FakeSession(_Guarded):
                               self._identity, self._post, self._ask, self._inject)
 
 
+class FakeEvents(_Guarded):
+    """In-memory ``EventService`` recording every broadcast."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.emitted: list[tuple[str, dict[str, Json]]] = []
+        """Event names, without the plugin prefix, and payloads, oldest first."""
+
+    def emit(self, event: str, payload: Mapping[str, object] | None = None) -> bool:
+        """Record a copy of the event. Raises `ValueError` for an event name Hermes refuses."""
+        self._check()
+        if not isinstance(event, str) or len(event) > 128 or not re.fullmatch(r"[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*", event):
+            raise ValueError(f"invalid plugin event {event!r}")
+        self.emitted.append((event, _json_object(payload)))
+        return True
+
+
 class FakeRedaction(_Guarded):
     """In-memory ``RedactionService`` masking configured literal values."""
 
@@ -329,6 +348,23 @@ class FakeRedaction(_Guarded):
             output = output.replace(token, "[REDACTED]")
         return output
 
+    def redact_value(self, value: object) -> Json:
+        """`redact` applied to every string and key. Key names are not judged."""
+        def sweep(node: Json) -> Json:
+            if isinstance(node, str):
+                return self.redact(node)
+            if isinstance(node, dict):
+                return {self.redact(key): sweep(item) for key, item in node.items()}
+            return [sweep(item) for item in node] if isinstance(node, list) else node
+
+        self._check()
+        return sweep(thaw(value))
+
+    def proxy_error(self, exc: BaseException | str, *urls: str) -> str:
+        """`redact` applied to the error text. No proxy environment is read."""
+        del urls
+        return self.redact(str(exc) or type(exc).__name__)
+
 
 class FakePolicy(_Guarded):
     """In-memory ``PolicyService`` with configurable denials and blocked hosts."""
@@ -341,6 +377,7 @@ class FakePolicy(_Guarded):
         denied_reads: set[str] | frozenset[str] = frozenset(),
         denied_writes: set[str] | frozenset[str] = frozenset(),
         blocked_hosts: set[str] | frozenset[str] = frozenset(),
+        connected_platforms: Sequence[str] = (),
     ) -> None:
         super().__init__()
         self._version = version
@@ -348,6 +385,7 @@ class FakePolicy(_Guarded):
         self._denied_reads = frozenset(denied_reads)
         self._denied_writes = frozenset(denied_writes)
         self._blocked_hosts = frozenset(blocked_hosts)
+        self._connected = tuple(sorted(connected_platforms))
 
     def version(self) -> str:
         """Return the configured version."""
@@ -399,6 +437,17 @@ class FakePolicy(_Guarded):
         """Return the path unchanged."""
         self._check()
         return path
+
+    def protected_paths(self, home: str | Path | None = None) -> tuple[str, ...]:
+        """The configured `denied_writes`, sorted, whatever the home."""
+        del home
+        self._check()
+        return tuple(sorted(self._denied_writes))
+
+    def connected_platforms(self) -> tuple[str, ...]:
+        """The configured platforms, sorted."""
+        self._check()
+        return self._connected
 
 
 class FakeLlm(_Guarded):
@@ -561,11 +610,13 @@ class FakeOAuth(_Guarded):
         *,
         open_browser: bool = True,
         timeout: float | None = None,
+        redirect_uri: str | None = None,
+        scopes: Sequence[str] | None = None,
     ) -> OAuthStatus:
-        """Mark the client signed in without opening a browser."""
+        """Mark the client signed in, with any requested scopes, without opening a browser."""
         self._check()
-        del open_browser, timeout
-        granted = OAuthStatus(client=client, state="signed_in")
+        del open_browser, timeout, redirect_uri
+        granted = OAuthStatus(client=client, state="signed_in", scopes=tuple(scopes or ()))
         self._statuses[client] = granted
         return granted
 
@@ -630,6 +681,7 @@ class FakeServices:
         media: MediaService | None = None,
         inventory: Callable[[], PluginInventory] = _offline,
         skills: tuple[SkillInfo, ...] = (),
+        curated_memory: Mapping[CuratedMemory, str] | None = None,
     ) -> None:
         self._disposed = False
         self._tempdir = TemporaryDirectory(prefix="hermes-sdk-test-")
@@ -651,6 +703,8 @@ class FakeServices:
         self.redaction = redaction if redaction is not None else FakeRedaction()
         self.policy = policy if policy is not None else FakePolicy()
         self.oauth = oauth if oauth is not None else FakeOAuth()
+        self.events = FakeEvents()
+        self._memory = dict(curated_memory or {})
         for member in (
             self.settings,
             self.secrets,
@@ -660,6 +714,7 @@ class FakeServices:
             self.redaction,
             self.policy,
             self.oauth,
+            self.events,
         ):
             member._bind_guard(self._check)
 
@@ -688,6 +743,10 @@ class FakeServices:
             self._check()
             return process_role
 
+        def get_memory(target: CuratedMemory) -> str:
+            self._check()
+            return self._memory.get(target, "")
+
         def get_skills() -> tuple[SkillInfo, ...]:
             self._check()
             return skills
@@ -702,7 +761,8 @@ class FakeServices:
             tools=guard(tools), cron=guard(cron),
             _profiles=get_profiles, _process_role=get_process_role,
             mcp=guard(mcp), host_settings=guard(host_settings), _skills=get_skills,
-            state=self.state,
+            state=self.state, events=self.events,
+            _legacy_directory=lambda: self.legacy_data_dir, _curated_memory=get_memory,
         )
 
     def _check(self) -> None:
@@ -722,6 +782,12 @@ class FakeServices:
         """
         self._check()
         return self._data_dir
+
+    @property
+    def legacy_data_dir(self) -> Path:
+        """Temporary stand-in for the plugin's `ctx.state` directory, removed on ``dispose()``. Not created."""
+        self._check()
+        return self._root / "legacy-data"
 
     @property
     def profile_home(self) -> Path:
@@ -941,6 +1007,8 @@ class TestHost:
         arguments: Mapping[str, object] | None = None,
         *,
         task_id: str | None = None,
+        conversation_id: str | None = None,
+        user_task: str | None = None,
     ) -> object:
         """Pass already decoded inputs to `Tool.parse` and return the handler's value.
 
@@ -952,6 +1020,8 @@ class TestHost:
         call = ToolCall(
             self._session.session_id,
             task_id=task_id,
+            conversation_id=conversation_id,
+            user_task=user_task,
             _services=self._bound,
             _session=self._session,
         )

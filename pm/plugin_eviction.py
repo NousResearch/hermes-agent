@@ -27,10 +27,11 @@ import subprocess
 import sys
 from pathlib import Path
 
+from hermes_cli.plugin_identity import ListNames, installed_trees, list_names, tree_alias_use
 from pm.environment import BuildFailure, ResolutionConflict  # noqa: TID251
 from pm.filesystem import native, read_bytes_or_none
 from pm.package import InstallError
-from pm.plugins_state import RECORD
+from pm.plugins_state import RECORD, plugin_spellings
 from pm.publication import ConfigEdit, publish_configs
 
 Entry = tuple[Path, str, Path]  # (home plugins dir, selection key, plugin dir)
@@ -78,7 +79,7 @@ def static_verdicts(entries: list[Entry], python_version: str,
     return reasons, waiting
 
 
-def _discard(names: list, spellings: set[str]) -> None:
+def _discard(names: list, spellings: frozenset[str]) -> None:
     """Remove *spellings* from a round-tripped list in place, so order and comments survive."""
     for index in reversed(range(len(names))):
         if names[index] in spellings:
@@ -91,26 +92,24 @@ def _list(plugins, key: str) -> list:
     return plugins[key]
 
 
-def _tree_names(plugins_dir: Path, plugin_dir: Path, name: str) -> tuple[set[str], set[str]]:
-    """``(identity, own)``: every entry that names *plugin_dir* (``hermes_cli.plugin_identity``, the loader's
-    rule) and those that name no other tree discovery loads from *plugins_dir*, so dropping *own* from
-    plugins.enabled turns off this tree alone. A tree outside the home (bundled) keeps its spellings."""
-    from hermes_cli.plugin_identity import installed_trees
-    from pm.plugins_state import plugin_spellings
-
+def _tree_names(plugins_dir: Path, plugin_dir: Path, name: str) -> tuple[ListNames, set[str]]:
+    """``(names, others)``: the entries that name *plugin_dir* in each list (``hermes_cli.plugin_identity``, the
+    loader's rule) and every entry that names another tree discovery loads from *plugins_dir*. Dropping only
+    what is not in *others* from a list changes this tree alone. A tree outside the home (bundled) keeps its
+    spellings, which are dropped whatever else has them."""
     trees = installed_trees(plugins_dir)
-    identity = trees.get(plugin_dir)
-    if identity is None:
-        spellings = plugin_spellings(plugin_dir, name)
-        return spellings, spellings
-    others = {entry for tree, names in trees.items() if tree != plugin_dir for entry in names}
-    return set(identity), set(identity) - others
+    names = trees.get(plugin_dir)
+    others = {entry for tree, other in trees.items() if tree != plugin_dir for entry in other.deny}
+    if names is None:
+        names = list_names(frozenset(plugin_spellings(plugin_dir, name)), tree_alias_use(plugins_dir, plugin_dir))
+        others -= names.own
+    return names, others
 
 
 def _disable(plugins, plugins_dir: Path, name: str, plugin_dir: Path, reason: str, tried: str | None = None) -> None:
     """Park *name* (the tree's registry key) in plugins.disabled, drop the entries that enable this tree alone
     from plugins.enabled and record what to undo."""
-    identity, own = _tree_names(plugins_dir, plugin_dir, name)
+    names, others = _tree_names(plugins_dir, plugin_dir, name)
     disabled, enabled = _list(plugins, "disabled"), plugins.get("enabled")
     if not isinstance(plugins.get(RECORD), dict):
         plugins[RECORD] = {}
@@ -118,11 +117,11 @@ def _disable(plugins, plugins_dir: Path, name: str, plugin_dir: Path, reason: st
     if name in disabled and isinstance(earlier, dict):
         was_enabled = bool(earlier.get("enabled"))  # a retry that still fails keeps the first record
     else:
-        was_enabled = isinstance(enabled, list) and bool(identity & set(enabled))
+        was_enabled = isinstance(enabled, list) and bool(names.allow & set(enabled))
     if name not in disabled:
         disabled.append(name)
     if isinstance(enabled, list):
-        _discard(enabled, own)
+        _discard(enabled, names.allow - others)
     plugins[RECORD][name] = {"enabled": was_enabled, "reason": " ".join(reason.split())[:300]}
     if tried:
         plugins[RECORD][name]["tried"] = tried
@@ -134,9 +133,9 @@ def _rejoin(plugins, plugins_dir: Path, name: str, plugin_dir: Path) -> None:
     earlier = record.get(name)
     if not isinstance(earlier, dict):
         return  # the user settled it since this update read the config: their choice stands
-    identity, own = _tree_names(plugins_dir, plugin_dir, name)
-    _discard(_list(plugins, "disabled"), own | {name})
-    if earlier.get("enabled") and not identity & set(_list(plugins, "enabled")):
+    names, others = _tree_names(plugins_dir, plugin_dir, name)
+    _discard(_list(plugins, "disabled"), (names.deny - others) | {name})
+    if earlier.get("enabled") and not names.allow & set(_list(plugins, "enabled")):
         plugins["enabled"].append(name)
 
 
@@ -166,7 +165,7 @@ def recorded_evictions() -> dict[Entry, dict]:
     """Plugins an earlier update disabled that their home still has disabled, with their record.
     A provider-only record (never in plugins.enabled) is retried only while memory.provider still
     names it, so a rejoin never installs a provider the user has since switched away from."""
-    from pm.plugins_state import _model_provider_manifest_name, dependency_homes, plugin_spellings, read_home_selection
+    from pm.plugins_state import _model_provider_manifest_name, dependency_homes, read_home_selection
     from pm.workspace import selected_plugin_dir
 
     entries: dict[Entry, dict] = {}

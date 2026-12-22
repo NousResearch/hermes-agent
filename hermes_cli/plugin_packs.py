@@ -459,12 +459,14 @@ def export_pack(*, enabled_only: bool = False, pack_name: str = "my-hermes-pack"
     """Build pack YAML from the current install; returns ``(yaml_text, warnings)``. Plugins with
     unknown Git provenance (no install metadata) become warnings + YAML comments, never entries."""
     import hermes_yaml as yaml
+    from hermes_cli.plugin_identity import tree_alias_use
     from hermes_cli.plugins_cmd import _get_enabled_set, _plugins_dir, _read_install_metadata
     metadata = _read_install_metadata()
     enabled = _get_enabled_set()
     installed = sorted(d.name for d in _plugins_dir().iterdir() if d.is_dir() and not d.name.startswith("."))
     if enabled_only:
-        installed = [n for n in installed if n in enabled]
+        installed = [n for n in installed if enabled and (
+            n in enabled or tree_alias_use(_plugins_dir(), _plugins_dir() / n).allow & enabled)]
 
     entries: list[dict[str, Any]] = []
     config: dict[str, dict[str, Any]] = {}

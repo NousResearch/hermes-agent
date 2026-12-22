@@ -17,6 +17,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Set, Tuple, Uni
 from utils import fast_safe_load
 from hermes_cli.plugin_capabilities import parse_declared_capabilities as _parse_declared_capabilities
 from hermes_cli.plugin_identity import tree_key
+from hermes_cli.plugin_naming import ParsedAliases, PluginAliases, parse_native_aliases, parse_portable_aliases
 
 try:
     import hermes_yaml as yaml
@@ -37,7 +38,7 @@ _KNOWN_MANIFEST_FIELDS: set[str] = {
     "manifest_version", "api_version", "requires_plugins", "python_dependencies", "config_schema",
     "license", "homepage", "tags", "capabilities", "emits", "listens", "hermes", "depends",
     "requires_hermes", "python_runtime", "telemetry_namespace", "provides_locales", "requires_auth", "oauth", "config_keys",
-    "provides_model_providers",
+    "provides_model_providers", "aliases",
 }
 
 # Highest manifest schema version this Hermes understands.
@@ -79,6 +80,29 @@ def portable_mcp_server_name(key: str, server: str) -> str:
     then first-loaded plugin) with a warning naming both owners; that beats hiding it behind a digest."""
     del key  # one signature for loader and card; the plugin identity is deliberately not part of the name
     return _portable_slug(server)
+
+
+_warned_aliases: set[tuple[str, str]] = set()  # (plugin dir, message) already logged by this process
+
+
+def _valid_aliases(parsed: ParsedAliases, key: str, plugin_dir: Path) -> PluginAliases:
+    """The usable aliases of a manifest. What is wrong with the others is logged once per process, not at each of
+    its many scans; the plugin loads either way."""
+    for finding in parsed.findings:
+        if (str(plugin_dir), finding.message) not in _warned_aliases:
+            _warned_aliases.add((str(plugin_dir), finding.message))
+            logger.warning("Plugin %s: %s (ignored)", key, finding.message)
+    return parsed.aliases
+
+
+def _native_aliases(data: Mapping, text: str, key: str, manifest_file: Path) -> PluginAliases:
+    """``aliases`` of a parsed native manifest. Only a non-text item needs the file's own spelling, so only then
+    is *text* read again."""
+    parsed = parse_native_aliases(data, where=manifest_file.name)
+    if any(finding.code == "not-a-string" for finding in parsed.findings):
+        parsed = parse_native_aliases(data, where=manifest_file.name,
+                                      as_written=yaml.text_load(text) if yaml is not None else None)
+    return _valid_aliases(parsed, key, manifest_file.parent)
 
 
 def _display_author(value: object) -> str:
@@ -247,16 +271,19 @@ def resolve_plugin_load_order(manifests: Mapping[str, PluginManifest]) -> list[s
     import graphlib
     keys = sorted(manifests.keys())
     by_name: dict[str, str] = {}
+    by_alias: dict[str, str] = {}
     for k in keys:
         if manifests[k].name:
             by_name.setdefault(manifests[k].name, k)
+        for alias in manifests[k].aliases.names:
+            by_alias.setdefault(alias, k)
     edges: dict[str, set[str]] = {k: set() for k in keys}
     for k in keys:
         for dep in manifests[k].requires_plugins:
             dep_id = dep.get("id") if isinstance(dep, Mapping) else None
             if not dep_id:
                 continue
-            resolved = dep_id if dep_id in manifests else by_name.get(dep_id)
+            resolved = dep_id if dep_id in manifests else by_name.get(dep_id) or by_alias.get(dep_id)
             if resolved is None:
                 logger.warning(
                     "Plugin %s requires plugin '%s' which is not enabled/"
@@ -432,6 +459,8 @@ class PluginManifest:
     # loads from there only while this plugin passes its own load gate.
     provides_model_providers: list[str] = field(default_factory=list)
     telemetry_namespace: str = ""
+    # Old names of the plugin (hermes_cli/plugin_naming/aliases.py): accepted where the old name was, never written.
+    aliases: PluginAliases = field(default_factory=PluginAliases)
 
 
 def companion_providers(raw: object, parent: Path) -> list[str]:
@@ -561,6 +590,7 @@ def portable_plugin_manifest(child: Path, source: str, prefix: str) -> PluginMan
         portable=True, data_namespace=_portable_data_namespace(key),
         config_schema=_config_schema_entries(key, manifest_config_schema(data)),
         config_keys=manifest_config_keys(manifest_hermes_extension(data), key),
+        aliases=_valid_aliases(parse_portable_aliases(data), key, child),
     )
 
 
@@ -659,6 +689,7 @@ def parse_manifest_file(
             **_parse_manifest_v2_fields(data, key), emits=data.get("emits") or [],
             listens=data.get("listens") or [],
             provides_locales=provides_locales, locale_metadata=locale_metadata,
+            aliases=_native_aliases(data, text, key, manifest_file),
         )
     except Exception as exc:
         logger.warning("Failed to parse %s: %s", manifest_file, exc, exc_info=_plugins_debug())

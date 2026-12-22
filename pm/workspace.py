@@ -471,7 +471,7 @@ def selected_plugin_dir(plugins_dir: Path, name: str, *, installing: Path | None
     if relative.is_absolute() or ".." in relative.parts:
         raise InstallError("venv", f"invalid plugin key: {name}")
     trees = installed_trees(plugins_dir)
-    named = next((tree for tree, identity in trees.items() if name in identity), None)
+    named = next((tree for tree, names in trees.items() if name in names.allow), None)
     if named is not None:
         return named
     by_path = path_tree(plugins_dir, name, trees, installing=installing)

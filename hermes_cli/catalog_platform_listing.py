@@ -95,6 +95,7 @@ def installed_catalog_names() -> frozenset[str]:
     """Catalog entries installed into the bound home and enabled, read from the install records
     ``hermes plugins list`` reads, not from what this process loaded: an enabled plugin this process
     cannot import yet (its dependencies arrived in a newer environment) is installed all the same."""
+    from hermes_cli.plugin_identity import tree_alias_use
     from hermes_cli.plugins_cmd import (
         PluginOperationError, _get_enabled_set, _plugins_dir, _read_install_metadata, _read_manifest)
     from hermes_cli.plugins_cmd_catalog import catalog_install_record
@@ -107,7 +108,8 @@ def installed_catalog_names() -> frozenset[str]:
     for key in keys:
         target = _plugins_dir() / key
         record = catalog_install_record(target) if target.is_dir() else None
-        if record and {key, target.name, _read_manifest(target).get("name")} & enabled:
+        if record and enabled & {key, target.name, _read_manifest(target).get("name"),
+                                 *tree_alias_use(_plugins_dir(), target).allow}:
             names.add(record["catalog_name"])
     return frozenset(names)
 

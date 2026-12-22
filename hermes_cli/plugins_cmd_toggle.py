@@ -143,7 +143,8 @@ def _persist_plugin_selection(plugin_keys, chosen, disabled, initial, *, expecte
         _pc()._refuse_recalled_entry(next((entry for entry in entries if entry[5] == key), None))
     for keys, enable in ((turned_on, True), (turned_off, False)):
         for key in keys:
-            _pc()._apply_activation(new_enabled, new_disabled, key, _pc()._plugin_aliases(key, entries), enable=enable)
+            _pc()._apply_activation(new_enabled, new_disabled, key,
+                                     _pc()._plugin_aliases(key, entries, enable=enable), enable=enable)
     # C13: the composite UI's candidate goes through the ONE admission authority — refusal raises
     # AdmissionRefused BEFORE any config write; the caller surfaces it and the selection stays unsaved.
     _pc()._admit_and_save_plugin_sets(new_enabled, new_disabled, action="Save plugin selection", expected_config=expected_config)

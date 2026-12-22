@@ -10,9 +10,9 @@ import contextlib
 import contextvars
 import importlib.metadata
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Set
 
 from hermes_constants import get_hermes_home
 from hermes_cli.config import cfg_get
@@ -22,7 +22,11 @@ from hermes_cli.plugins_manifest import (
     PluginManifest, _detect_kind_from_source, manifest_key, _resolve_module_source,
     parse_manifest_file, portable_plugin_manifest,
 )
-from hermes_cli.plugin_identity import BUNDLED_OWN_DISCOVERY, is_skipped_plugin_dir, keyed_identity, plugin_listed
+from hermes_cli.plugin_identity import (
+    BUNDLED_OWN_DISCOVERY, bundled_own_discovery_trees, is_skipped_plugin_dir, keyed_identity, list_names, named_package,
+    plugin_listed,
+)
+from hermes_cli.plugin_naming import NO_ALIASES, AliasUse, NamedPackage, alias_use
 from hermes_cli.relay_plugin_cutover import LEGACY_RELAY_PLUGIN_KEYS, RELAY_PLUGINS_CONFIG_ENV
 
 logger = logging.getLogger("hermes_cli.plugins")
@@ -265,6 +269,34 @@ class ManifestGate:
     log: Optional[tuple] = None  # (level, message, *args)
 
 
+@dataclass(frozen=True)
+class AliasScope:
+    """What the aliases of the discovered plugins may do in the two plugin lists (:func:`alias_scope`)."""
+
+    packages: tuple[NamedPackage, ...] = ()
+    uses: Mapping[str, AliasUse] = field(default_factory=dict)
+
+    def of(self, key: str) -> AliasUse:
+        return self.uses.get(key, NO_ALIASES)
+
+
+def alias_scope(manifests: Iterable[PluginManifest], *lists: Any) -> AliasScope:
+    """Judge the aliases *manifests* declare against every name of every plugin: the winners among them plus the
+    bundled plugins the general sweep leaves out. Empty, with nothing read, when no manifest declares an alias or
+    *lists* (``plugins.enabled`` and ``plugins.disabled``) hold no entry."""
+    manifests = list(manifests)
+    if not any(lists) or not any(manifest.aliases.names for manifest in manifests):
+        return AliasScope()
+    winners = resolve_manifest_winners(manifests)
+    others = [tree for tree in bundled_own_discovery_trees() if tree.key not in winners]
+    keys = {*winners, *(tree.key for tree in others)}
+    packages = [
+        named_package(key, m.name, keys, Path(m.path) if m.path and m.source != "entrypoint" else None, m.aliases)
+        for key, m in winners.items()
+    ] + [named_package(tree.key, tree.name, keys, tree.path, tree.aliases) for tree in others]
+    return AliasScope(tuple(packages), alias_use(packages))
+
+
 IN_BOTH_LISTS = "listed in both plugins.enabled and plugins.disabled — disabled wins"
 
 
@@ -273,33 +305,36 @@ def plugins_in_both_lists() -> list[str]:
     config read and name matching (path key, bare leaf, manifest name)."""
     winners = resolve_manifest_winners(collect_directory_manifests())
     disabled, enabled = _get_disabled_plugins(), _get_enabled_plugins()
+    scope = alias_scope(winners.values(), disabled, enabled)
     return [key for key, manifest in winners.items()
-            if gate_manifest(manifest, disabled, enabled, frozenset(winners)).error == IN_BOTH_LISTS]
+            if gate_manifest(manifest, disabled, enabled, frozenset(winners), scope.of(key)).error == IN_BOTH_LISTS]
 
 
 def gate_manifest(
     manifest: PluginManifest, disabled: set[str], enabled: Optional[set[str]], keys=frozenset(),
+    aliases: AliasUse = NO_ALIASES,
 ) -> ManifestGate:
     """Decide how one winning manifest is handled. Gate order matters: legacy relay refusal, explicit disable,
     category-owned kinds (exclusive / model-provider), bundled auto-loads (backend now, platform deferred),
     then ``plugins.enabled`` opt-in (path-derived key or legacy bare name). *keys* are every winner's registry
-    key: a list entry that is another winner's exact key never names this one by its manifest name."""
+    key: a list entry that is another winner's exact key never names this one by its manifest name. *aliases* is
+    what :func:`alias_scope` lets this manifest's old names do in each list."""
     lookup_key = manifest_key(manifest)
     # Key, manifest name and a left-core plugin's bundled keys: the one rule every list reader shares.
-    names = keyed_identity(lookup_key, manifest.name, keys)
+    names = list_names(keyed_identity(lookup_key, manifest.name, keys), aliases)
 
     def _placeholder(error: Optional[str], level: int, message: str, *args, enabled: bool = False) -> ManifestGate:
         return ManifestGate("placeholder", enabled=enabled, error=error, log=(level, message, lookup_key, *args))
 
     # Relay lifecycle is core-owned; an old plugin copy would compete for its registries.
-    if names & LEGACY_RELAY_PLUGIN_KEYS:
+    if names.own & LEGACY_RELAY_PLUGIN_KEYS:
         error = (
             "removed — Relay lifecycle is owned by Hermes core; configure a standard user or system Relay "
             f"plugins.toml, or use {RELAY_PLUGINS_CONFIG_ENV} for an explicit user-file override"
         )
         return _placeholder(error, logging.WARNING, "Refusing to load removed Hermes Relay plugin '%s'; %s", error)
-    if plugin_listed(names, disabled):
-        if plugin_listed(names, enabled):
+    if plugin_listed(names.deny, disabled):
+        if plugin_listed(names.deny, enabled):
             # Contradictory config (#131980): the disable wins, but a silent DEBUG skip hides the
             # conflict — the plugin "loads nowhere" while plugins.enabled still lists it. Fail loud.
             return _placeholder(
@@ -328,7 +363,7 @@ def gate_manifest(
         # invocation. A deferred loader keeps every platform available on first use.
         if manifest.kind == "platform":
             return ManifestGate("defer")
-    if not plugin_listed(names, enabled):
+    if not plugin_listed(names.allow, enabled):
         return _placeholder(
             f"not enabled in config (run `hermes plugins enable {lookup_key}` to activate)", logging.DEBUG,
             "Skipping '%s' (not in plugins.enabled)",
@@ -343,3 +378,60 @@ def gate_manifest(
             return _placeholder(error, logging.WARNING, "Refusing to load plugin '%s' — %s; run `hermes plugins remove`",
                                 error)
     return ManifestGate("load")
+
+
+_warned_alias_entries: set[str] = set()  # alias_entry_notices already logged by this process
+
+
+def _joined(items: list[str], last: str) -> str:
+    return items[0] if len(items) == 1 else f"{', '.join(items[:-1])} {last} {items[-1]}"
+
+
+def _waits_for_the_list(manifest: PluginManifest, names: AliasUse, own: frozenset[str], disabled: Any, enabled: Any) -> bool:
+    """*manifest*'s plugin is off, and an entry in ``plugins.enabled`` would turn it on."""
+    default_on = manifest.kind == "model-provider" or (
+        manifest.source == "bundled" and manifest.kind in {"backend", "platform"})
+    return not (default_on or plugin_listed(own | names.deny, disabled) or plugin_listed(own | names.allow, enabled))
+
+
+def alias_entry_notices(winners: Mapping[str, PluginManifest], scope: AliasScope, disabled: Any, enabled: Any) -> list[str]:
+    """One sentence per list entry that names a plugin only by an old name, with the name to use instead (the
+    registry key, which the commands write and which never means a second plugin).
+
+    Silent about an entry some plugin has as a name of its own: replacing it would change that plugin. Silent too
+    about an ambiguous ``plugins.enabled`` entry when every plugin it could mean is on, or off for another reason."""
+    own = {key: keyed_identity(key, manifest.name, frozenset(winners)) for key, manifest in winners.items()}
+    declared: dict[str, list[str]] = {}
+    for key, use in scope.uses.items():
+        for alias in use.deny:
+            declared.setdefault(alias, []).append(key)
+    notices = []
+    for alias, keys in sorted(declared.items()):
+        keys.sort()
+        found = [key for key in keys if key in winners]
+        if not found or any(alias in own[key] for key in found) or any(
+                alias in package.accepted for package in scope.packages if package.key not in keys):
+            continue
+        old_name = f"lists '{alias}', an old name of"
+        both, choice = _joined(keys, "and"), _joined([f"'{key}'" for key in keys], "or")
+        if len(keys) == 1:
+            notices += [f"plugins.{name} {old_name} plugin {both}; use {choice}"
+                        for name, entries in (("enabled", enabled), ("disabled", disabled))
+                        if plugin_listed(frozenset({alias}), entries)]
+            continue
+        if plugin_listed(frozenset({alias}), enabled) and any(
+                _waits_for_the_list(winners[key], scope.of(key), own[key], disabled, enabled) for key in found):
+            nobody = "neither" if len(keys) == 2 else "none of them"
+            notices.append(f"plugins.enabled {old_name} {both}, so it turns on {nobody}. "
+                           f"Use the name of the one you mean: {choice}")
+        if plugin_listed(frozenset({alias}), disabled):
+            notices.append(f"plugins.disabled {old_name} {both}; it keeps them off. To turn off only one, use {choice}")
+    return notices
+
+
+def warn_alias_entries(winners: Mapping[str, PluginManifest], scope: AliasScope, disabled: Any, enabled: Any) -> None:
+    """Log :func:`alias_entry_notices`, each once per process."""
+    for notice in alias_entry_notices(winners, scope, disabled, enabled):
+        if notice not in _warned_alias_entries:
+            _warned_alias_entries.add(notice)
+            logger.warning("%s", notice)

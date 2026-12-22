@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from hermes_cli.cli_output import line_input
+from hermes_cli.plugin_identity import tree_alias_use
 from hermes_cli.plugin_install_phase import InstallPhase
 
 logger = logging.getLogger(__name__)
@@ -912,7 +913,7 @@ def _select_memory_provider(name: str, console, *, select: bool) -> None:
     # The loader refuses a provider parked in plugins.disabled; lift that through the same admission transaction.
     from hermes_cli.plugins_admission import AdmissionRefused
     expected_config = _pc()._plugin_selection_version()
-    disabled, aliases = _pc()._get_disabled_set(), _pc()._plugin_aliases(name)
+    disabled, aliases = _pc()._get_disabled_set(), _pc()._plugin_aliases(name, enable=True)
     if disabled & aliases:
         try:
             _pc()._admit_and_save_plugin_sets(_pc()._get_enabled_set(), disabled - aliases,
@@ -952,7 +953,8 @@ def _catalog_install_on_disk(catalog_name: str, ref: Optional[str],
         return None
     manifest = _pc()._read_manifest(target)
     installed_name = manifest.get("name") or target.name
-    return None if {installed_name, target.name} & _pc()._get_enabled_set() else (target, manifest, installed_name)
+    names = {installed_name, target.name, *tree_alias_use(_pc()._plugins_dir(), target).allow}
+    return None if names & _pc()._get_enabled_set() else (target, manifest, installed_name)
 
 
 def _resolve_source(identifier: str, catalog_name: Optional[str]) -> tuple:

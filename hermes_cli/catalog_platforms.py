@@ -39,14 +39,17 @@ def _served_env(home: Path) -> set[str]:
     """Env names a platform plugin *home* already has (bundled or installed, not disabled) requires: read
     from the manifests, never by loading a plugin, so it holds before *home*'s first discovery."""
     from hermes_cli.left_core_migration.homes import _plugins_listed
-    from hermes_cli.plugins_discovery import collect_directory_manifests
+    from hermes_cli.plugins_discovery import alias_scope, collect_directory_manifests
+    from hermes_cli.plugins_manifest import manifest_key
     from agent.runtime_scope import bind_profile_scope
     from hermes_cli.plugin_identity import manifest_identity
     with bind_profile_scope(home, hydrate_secrets=False):
         manifests = collect_directory_manifests()
+    aliases = alias_scope(manifests, True)  # which lists have entries is read per plugin below
     served: set[str] = set()
     for manifest in manifests:
-        if manifest.kind != "platform" or _plugins_listed(home, manifest_identity(manifest))[1]:
+        if manifest.kind != "platform" or _plugins_listed(
+                home, manifest_identity(manifest) | aliases.of(manifest_key(manifest)).deny)[1]:
             continue
         for item in manifest.requires_env:
             name = item.get("name") if isinstance(item, dict) else item

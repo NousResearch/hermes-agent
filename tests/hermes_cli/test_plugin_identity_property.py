@@ -10,16 +10,22 @@ over discovery's own scan and winner rule), PM's dependency selection, the defau
 ``_settled``, the left-core migrator's ``_installed_for_good`` and ``hermes plugins`` status agree per tree,
 and that an update evicting one selected tree leaves every other tree's verdict as it was.
 A counterexample a reviewer finds joins ``_SHAPES`` / ``_spellings`` / ``known``.
+
+A second corpus draws whole homes whose plugins declare old names (``aliases.names``) from one small pool of names,
+so that an alias meets every other kind of name: PM and the loader give each tree the same two sets of entries.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import random
 import stat
+import tempfile
 from pathlib import Path
 
 import pytest
+from hypothesis import example, given, settings, strategies as st
 
 import pm.plugins_state as pstate
 
@@ -142,7 +148,7 @@ def _check(home: Path, row, entry, plugin: str, enabled: list, disabled: list, t
         after = _loader_verdicts(home, *_evicted(entries, tree))
         # Its registry key is the one entry an update can disable it by; a tree that key names too goes with it.
         key = registry_key(home / "plugins", tree)
-        others = {t: v for t, v in loader.items() if t != tree and key not in identities.get(t, ())}
+        others = {t: v for t, v in loader.items() if t != tree and not (t in identities and key in identities[t].deny)}
         if after.get(tree) == "load" or {t: after.get(t) for t in others} != others:
             failures.append(("eviction", str(tree), loader, after))
     catalog_tree = home / "plugins" / plugin
@@ -230,3 +236,103 @@ def test_every_plugin_list_reader_gives_the_loaders_verdict(
                 for tree in trees:
                     tree.chmod(stat.S_IRWXU)
     assert not failures, (sorted({(f[0], f[3]) for f in failures}), failures[:3])
+
+
+# The bundled plugins of a generated home: (dir, manifest name, old names). A small set, so that hundreds of homes
+# are cheap; the corpus above runs over the real one.
+_SMALL_BUNDLED = (
+    (_BUNDLED, _BUNDLED, []), ("cron_providers/chronos", "chronos-cron", ["chronos"]),
+    ("image_gen/fal", "fal-image", ["fal"]), ("video_gen/fal", "fal", []))
+# Names every part of a generated plugin is drawn from: those bundled ones, a plugin that left core and its
+# core-era name, and three free ones.
+_POOL = (_BUNDLED, "chronos", "fal", "google-meet", "google_meet", "x", "y", "z")
+_names = st.sampled_from(_POOL)
+_trees = st.lists(
+    st.tuples(st.sampled_from(["", "", "team/"]), _names, _names, st.lists(_names, max_size=3, unique=True),
+              st.none() | _names),  # (category, folder, manifest name, old names, dashboard name)
+    min_size=1, max_size=4, unique_by=lambda tree: tree[0] + tree[1],
+    # A flat tree with a bundled plugin's name in a folder of another name is no override: PM and the loader treat it
+    # differently, with or without old names.
+).map(lambda trees: [tree for tree in trees if tree[0] or tree[1] == _BUNDLED or tree[2] != _BUNDLED]).filter(bool)
+_entries = st.lists(st.sampled_from([*_POOL, *(f"team/{name}" for name in _POOL)]), max_size=4, unique=True)
+
+
+def _write_manifest(tree: Path, name: str, aliases: list) -> None:
+    tree.mkdir(parents=True)
+    manifest = {"name": name, **({"aliases": {"names": aliases}} if aliases else {})}
+    (tree / "plugin.yaml").write_text(json.dumps(manifest), encoding="utf-8")
+
+
+def _loader_names(home: Path) -> dict[Path, tuple[frozenset, frozenset]]:
+    """(allow, deny) of every user tree, from the loader's manifests."""
+    from hermes_cli.plugin_identity import keyed_identity, list_names
+    from hermes_cli.plugins_discovery import alias_scope, collect_directory_manifests, resolve_manifest_winners
+    winners = resolve_manifest_winners(collect_directory_manifests(home))
+    scope = alias_scope(winners.values(), ["any"])
+    names = {Path(str(m.path)): list_names(keyed_identity(key, m.name, frozenset(winners)), scope.of(key))
+             for key, m in winners.items() if m.source == "user"}
+    return {tree: (n.allow, n.deny) for tree, n in names.items()}
+
+
+@settings(max_examples=120)
+@given(trees=_trees, enabled=_entries, disabled=_entries)
+@example(trees=[("", "x", "y", [], None), ("", "z", "z", ["x"], None)], enabled=["x"], disabled=[])  # a folder name
+@example(trees=[("", "y", "y", ["x"], None), ("", "z", "z", [], "x")], enabled=["x"], disabled=[])  # a dashboard name
+@example(trees=[("team/", "y", "x", [], None), ("", "z", "z", ["x"], None)], enabled=["x"], disabled=["x"])
+@example(trees=[("", "y", "y", ["chronos"], None)], enabled=["chronos"], disabled=[])  # a bundled cron provider's folder
+def test_old_names_mean_the_same_to_pm_and_to_the_loader(trees, enabled, disabled):
+    from hermes_cli import plugins_cmd
+    from hermes_cli.plugin_identity import home_alias_uses, installed_trees, registry_key, tree_alias_use
+    from pm.workspace import enabled_plugin_entries
+    with tempfile.TemporaryDirectory() as tmp, pytest.MonkeyPatch.context() as patch:
+        home = Path(tmp) / "home"
+        for rel, name, aliases in _SMALL_BUNDLED:
+            _write_manifest(Path(tmp) / "bundled" / rel, name, aliases)
+        patch.setenv("HERMES_BUNDLED_PLUGINS", str(Path(tmp) / "bundled"))
+        for category, folder, name, aliases, dashboard in trees:
+            tree = home / "plugins" / category / folder
+            _write_manifest(tree, name, aliases)
+            if dashboard is not None:
+                (tree / "dashboard").mkdir()
+                (tree / "dashboard" / "manifest.json").write_text(json.dumps({"name": dashboard}), encoding="utf-8")
+        (home / "config.yaml").write_text(json.dumps({"plugins": {"enabled": enabled, "disabled": disabled}}))
+        patch.setattr("hermes_constants.get_default_hermes_root", lambda: home)
+        patch.setattr(pstate, "_profiles_root", lambda: Path(tmp) / "no-profiles")
+        patch.setenv("HERMES_HOME", str(home))
+        plugins_dir = home / "plugins"
+        pm = installed_trees(plugins_dir)
+        loader = _loader_names(home)
+        assert {tree: (names.allow, names.deny) for tree, names in pm.items()} == loader
+        uses = home_alias_uses(plugins_dir)
+        for tree, names in pm.items():
+            assert names.own <= names.allow <= names.deny
+            assert tree_alias_use(plugins_dir, tree) == uses.get(tree, tree_alias_use(plugins_dir, plugins_dir / "none"))
+        # An entry turns on at most the plugins that have it as a name of their own, or the one it is an old name of.
+        for entry in enabled:
+            by_old_name = [tree for tree, names in pm.items() if entry in names.allow - names.own]
+            assert len(by_old_name) + any(entry in names.own for names in pm.values()) <= 1
+        on = {tree for tree, (allow, deny) in loader.items() if allow & set(enabled) and not deny & set(disabled)}
+        entries = [entry for entry in enabled_plugin_entries() if entry[2].is_relative_to(plugins_dir)]
+        assert {tree for _home, _name, tree in entries} == on
+        for tree in pm:
+            key = registry_key(plugins_dir, tree)
+            row = next(row for row in plugins_cmd._discover_all_plugins() if row[4] == tree)
+            status = plugins_cmd._plugin_status(row[0], set(enabled), set(disabled), key=key, source="user", dir_path=tree)
+            assert (status == "enabled") == (tree in on)
+        for tree in on:  # an update that evicts one tree changes no other one, except by that tree's own key
+            after_enabled, after_disabled = (set(names) for names in _evicted(entries, tree))
+            left = {t for t, (allow, deny) in loader.items() if allow & after_enabled and not deny & after_disabled}
+            key = registry_key(plugins_dir, tree)
+            assert left == {t for t in on if t != tree and key not in pm[t].deny}
+
+
+@settings(max_examples=60)
+@given(trees=_trees)
+def test_a_home_without_old_names_has_one_set_of_entries_per_plugin(trees):
+    """Nothing but a declared alias can make the two lists differ, whatever folders and dashboards are called."""
+    from hermes_cli.plugin_identity import home_alias_uses, installed_trees
+    with tempfile.TemporaryDirectory() as tmp:
+        for category, folder, name, _aliases, _dashboard in trees:
+            _write_manifest(Path(tmp) / category / folder, name, [])
+        assert all(names.own == names.allow == names.deny for names in installed_trees(Path(tmp)).values())
+        assert home_alias_uses(Path(tmp)) == {}

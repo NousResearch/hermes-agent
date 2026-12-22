@@ -116,16 +116,19 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
 
     def has_plugin(self, plugin_id: str) -> bool:
         """Return True when another plugin is loaded and enabled (runtime probe for advisory
-        ``requires_plugins``, #64165). Matches on registry key or manifest name.
+        ``requires_plugins``, #64165). Matches on registry key or manifest name; a name no discovered
+        plugin has that way is tried as an old name (``aliases.names``). Several plugins may share an old name,
+        as they may share a manifest name: one that is enabled is enough.
 
         Iterates a snapshot: ``register()`` bodies run on worker threads
         (``run_with_load_deadline``) that insert into ``_plugins`` concurrently,
         and a bare ``.items()`` walk raises ``RuntimeError: dictionary changed
         size during iteration`` under that contention."""
-        return any(
-            loaded.enabled and (key == plugin_id or loaded.manifest.name == plugin_id)
-            for key, loaded in list(self._manager._plugins.items())
-        )
+        plugins = list(self._manager._plugins.items())
+        if any(loaded.enabled and plugin_id in (key, loaded.manifest.name) for key, loaded in plugins):
+            return True
+        return not any(plugin_id in (key, loaded.manifest.name) for key, loaded in plugins) and any(
+            loaded.enabled and plugin_id in loaded.manifest.aliases.names for _key, loaded in plugins)
 
     def _segments(self, key: str) -> tuple[str, ...]:
         """Validated plugin-relative settings path (warn + re-raise on rejection)."""

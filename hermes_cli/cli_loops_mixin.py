@@ -381,7 +381,7 @@ class CLILoopsMixin:
             # installed-but-not-enabled plugins show up; the plugin manager only knows
             # *loaded* plugins and made fresh installs look like "nothing installed".
             from hermes_cli.plugins_cmd import (
-                _discover_all_plugins, _get_disabled_set, _get_enabled_set, _plugin_status)
+                _alias_use, _discover_all_plugins, _get_disabled_set, _get_enabled_set, _plugin_status)
             entries = _discover_all_plugins()
             enabled = _get_enabled_set()
             disabled = _get_disabled_set()
@@ -407,7 +407,7 @@ class CLILoopsMixin:
                     loaded = {}
             print(t("cli.plugins.user_plugins_header", count=len(user_entries)))
             for name, version, _desc, source, _dir, key in sorted(user_entries):
-                state = _plugin_status(name, enabled, disabled, key=key)
+                state = _plugin_status(name, enabled, disabled, key=key, aliases=_alias_use(_dir))
                 info = loaded.get(name) or {}
                 bits = [f"{info[k]} {t(f'cli.plugins.count_noun_{k}')}" for k in ("tools", "hooks", "commands") if info.get(k)]
                 glyph = {"enabled": "✓", "disabled": "✗"}.get(state, "○")

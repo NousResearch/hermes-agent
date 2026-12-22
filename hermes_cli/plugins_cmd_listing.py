@@ -13,6 +13,9 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from hermes_cli.plugin_identity import declared_aliases
+from hermes_cli.plugin_naming import PluginAliases
+
 
 def _pc():
     """The facade, read at call time: tests patch ``plugins_cmd.<name>`` and sibling calls must see it."""
@@ -179,7 +182,7 @@ def cmd_show(name: str) -> None:
     emits = manifest.get("emits") or []
     listens = manifest.get("listens") or []
     status = _pc()._plugin_status(pname, _pc()._get_enabled_set(), _pc()._get_disabled_set(), key=key,
-                                  keys={row[5] for row in entries})
+                                  keys={row[5] for row in entries}, aliases=_pc()._alias_use(dir_path))
     manifest_error = entries.errors.get(dir_path, "") if source != "entrypoint" else ""
     if status == "enabled" and manifest_error:
         status = "invalid manifest"
@@ -193,6 +196,10 @@ def cmd_show(name: str) -> None:
     console.print(f"[dim]Status:[/dim] {status}")
     console.print("[dim]Source:[/dim]", _literal(source))
     console.print("[dim]Key:[/dim]", _literal(key))
+    declared = declared_aliases(Path(dir_path)) if dir_path else PluginAliases()
+    for label, old_names in (("Old names", declared.names), ("Old Desktop ids", declared.desktop_ids)):
+        if old_names:
+            console.print(f"[dim]{label}:[/dim]", _literal(", ".join(old_names)))
     if manifest_error:
         console.print("[dim]Manifest error:[/dim]", _literal(manifest_error))
     if dir_path and source != "bundled":

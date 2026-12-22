@@ -165,14 +165,16 @@ async def get_plugins_catalog(request: Request):
     _require_token(request)
 
     def _run():
-        from hermes_cli.plugins_cmd import _discover_all_plugins, _get_disabled_set, _get_enabled_set
+        from hermes_cli.plugins_cmd import (
+            _alias_use, _discover_all_plugins, _get_disabled_set, _get_enabled_set)
         from hermes_cli.plugins_cmd_catalog import installed_catalog_state
         from hermes_cli.web_server_dashboard import _plugin_runtime_status
         enabled, disabled = _get_enabled_set(), _get_disabled_set()
         installed = {}
         for name, _v, _d, _s, dir_str, key in _discover_all_plugins():
             aliases = {name, key} - {""}
-            info = {"dir": dir_str, "runtime_status": _plugin_runtime_status(aliases, enabled, disabled)}
+            status = _plugin_runtime_status(aliases, enabled, disabled, _alias_use(dir_str))
+            info = {"dir": dir_str, "runtime_status": status}
             installed.update({alias: info for alias in aliases})
         return installed_catalog_state(installed)
 

@@ -44,10 +44,11 @@ from hermes_cli.plugins_manifest import (
     manifest_key, parse_manifest_file, resolve_module_origin, resolve_plugin_load_order, validate_config_schema,
 )
 from hermes_cli.plugins_discovery import (
-    ENTRY_POINTS_GROUP, _get_disabled_plugins, _get_enabled_plugins, collect_directory_manifests,
+    ENTRY_POINTS_GROUP, _get_disabled_plugins, _get_enabled_plugins, alias_scope, collect_directory_manifests,
     discover_entrypoint_manifests, gate_manifest, plugin_discovery_suppressed, plugin_tree_signature,
-    resolve_manifest_winners, scan_directory,
+    resolve_manifest_winners, scan_directory, warn_alias_entries,
 )
+from hermes_cli.plugin_naming import NO_ALIASES, AliasUse
 from hermes_cli.plugins_loader import (
     PluginHomeMoved, PluginLoaderMixin, _BARE_MODULE_SCOPE, _MODULE_NAMESPACE_LOCK, _NS_PARENT, _evict_modules,
     _plugin_home_scope, _serialized_replacement, in_plugin_load_worker,
@@ -650,7 +651,10 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
         # bundled key from another directory (resolve_manifest_winners); gate the winners, then
         # load survivors in requires_plugins order (see resolve_plugin_load_order).
         winners = resolve_manifest_winners(manifests)
-        to_load = {k: m for k, m in winners.items() if self._gate_manifest(m, disabled, enabled, frozenset(winners))}
+        aliases = alias_scope(winners.values(), disabled, enabled)
+        warn_alias_entries(winners, aliases, disabled, enabled)
+        to_load = {k: m for k, m in winners.items()
+                   if self._gate_manifest(m, disabled, enabled, frozenset(winners), aliases.of(k))}
         for lookup_key in resolve_plugin_load_order(to_load):
             manifest = to_load[lookup_key]
             self._warn_python_dependencies(manifest)
@@ -662,11 +666,12 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
 
     def _gate_manifest(
         self, manifest: PluginManifest, disabled: set[str], enabled: Optional[set[str]], keys=frozenset(),
+        aliases: AliasUse = NO_ALIASES,
     ) -> bool:
         """Route one winning manifest per :func:`gate_manifest`: load now, defer, or record as
         skipped (introspection-only placeholder). Returns True only for plugins that go through the
         dependency-ordered load pass."""
-        verdict = gate_manifest(manifest, disabled, enabled, keys)
+        verdict = gate_manifest(manifest, disabled, enabled, keys, aliases)
         if manifest.kind == "platform" and verdict.action in {"load", "load_now", "defer"}:
             note_loaded_plugin_env(manifest)  # reload_env's known set, also after an in-process install
         if verdict.action == "load":
@@ -729,9 +734,12 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
         disabled = _names(plugins_config.get("disabled", []))
         if not enabled:
             return False
-        for lookup_key, manifest in {manifest_key(m): m for m in self._collect_directory_manifests()}.items():
-            names = {lookup_key, manifest.name}
-            if not manifest.portable or names & disabled or not names & enabled:
+        manifests = self._collect_directory_manifests()
+        aliases = alias_scope(manifests, disabled, enabled)
+        for lookup_key, manifest in {manifest_key(m): m for m in manifests}.items():
+            names, old_names = {lookup_key, manifest.name}, aliases.of(lookup_key)
+            if (not manifest.portable or (names | old_names.deny) & disabled
+                    or not (names | old_names.allow) & enabled):
                 continue
             try:  # lazy: this is a startup probe, keep agent_plugins unimported unless needed
                 from hermes_cli.agent_plugins import _discover_mcp

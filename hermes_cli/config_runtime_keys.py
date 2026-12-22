@@ -74,8 +74,8 @@ def _selected_memory_provider_manifest():
 def _active_manifests() -> Iterator:
     """Manifests of the plugins the loader would activate, by its own discovery, precedence and gate."""
     from hermes_cli.plugins_discovery import (
-        _get_disabled_plugins, _get_enabled_plugins, collect_directory_manifests, discover_entrypoint_manifests,
-        gate_manifest, resolve_manifest_winners,
+        _get_disabled_plugins, _get_enabled_plugins, alias_scope, collect_directory_manifests,
+        discover_entrypoint_manifests, gate_manifest, resolve_manifest_winners,
     )
     from hermes_cli.plugins_manifest import manifest_key, requires_hermes_error
 
@@ -85,8 +85,9 @@ def _active_manifests() -> Iterator:
     manifests += [m for m in discover_entrypoint_manifests() if manifest_key(m) not in directory_keys]
     disabled, enabled = _get_disabled_plugins(), _get_enabled_plugins()
     winners = resolve_manifest_winners(manifests)
-    for manifest in winners.values():
-        verdict = gate_manifest(manifest, disabled, enabled, frozenset(winners))
+    aliases = alias_scope(winners.values(), disabled, enabled)
+    for key, manifest in winners.items():
+        verdict = gate_manifest(manifest, disabled, enabled, frozenset(winners), aliases.of(key))
         if (verdict.action != "placeholder" or verdict.enabled) and requires_hermes_error(manifest) is None:
             yield manifest
     memory = _selected_memory_provider_manifest()

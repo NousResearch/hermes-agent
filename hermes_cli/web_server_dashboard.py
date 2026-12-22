@@ -19,6 +19,8 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from hermes_cli.config import cfg_get, get_process_hermes_home
+from hermes_cli.plugin_identity import tree_alias_use
+from hermes_cli.plugin_naming import NO_ALIASES, AliasUse
 from utils import env_var_enabled
 
 # Serve assets with explicit MIME types: the host's map (on Windows the
@@ -774,15 +776,17 @@ def _discover_dashboard_plugins(search_dirs: Optional[list] = None) -> list:
 
     Each entry also records the names the plugin answers to (``_spellings``, every name the plugin
     loader accepts for it, and ``_owned``, the ones that turn it on: those no other installed plugin
-    answers to, and its dashboard name unless it shares that name as a ``plugin.yaml`` name) so the
-    enable check matches the loader's. A dashboard name that is another installed plugin's name is skipped (see
-    :func:`_dashboard_name_taken`).
+    answers to, and its dashboard name unless it shares that name as a ``plugin.yaml`` name; both with the
+    old names its manifest declares, ``_old_names`` in ``plugins.disabled``) so the enable check matches the
+    loader's. Old names never take part in the name checks here: they would hide another plugin's tab.
+    A dashboard name that is another installed plugin's name is skipped (see :func:`_dashboard_name_taken`).
     """
     from pm.plugins_state import plugin_spellings
     plugins = []
     seen_names: set = set()
     roots = _dashboard_plugin_search_dirs() if search_dirs is None else search_dirs
     # A project plugin (opt-in, ships with the CWD) may be refused a name but never takes one from a user or bundled one.
+    home_plugins = next((root for root, source in roots if source == "user"), get_process_hermes_home() / "plugins")
     owners = _PluginNameOwners([(root, source) for root, source in roots if source != "project"])
     for plugins_root, source in roots:
         try:
@@ -809,7 +813,9 @@ def _discover_dashboard_plugins(search_dirs: Optional[list] = None) -> list:
                 seen_names.add(name)
                 entry = _dashboard_plugin_entry(data, name, child / "dashboard", source)
                 enabled_by = owned if name in spellings else owned | {name}
-                plugins.append({**entry, "_spellings": spellings, "_owned": enabled_by, "_stamp": _dashboard_stamp(child)})
+                old_names = tree_alias_use(plugins_root if source != "bundled" else home_plugins, child)
+                plugins.append({**entry, "_spellings": spellings | old_names.deny, "_owned": enabled_by | old_names.allow,
+                                "_old_names": old_names.deny, "_stamp": _dashboard_stamp(child)})
             except OSError as exc:
                 _log.warning("Skipping unreadable dashboard plugin %s: %s", manifest_file, exc)
                 continue
@@ -905,9 +911,11 @@ def _plugin_auth_hint(name: str, provides_tools: list) -> tuple:
     return False, ""
 
 
-def _plugin_runtime_status(aliases: set, enabled_set: set, disabled_set: set) -> str:
-    """enabled / disabled / inactive for a plugin's name+key alias set (disabled wins)."""
-    return "disabled" if aliases & disabled_set else "enabled" if aliases & enabled_set else "inactive"
+def _plugin_runtime_status(aliases: set, enabled_set: set, disabled_set: set, old_names: AliasUse = NO_ALIASES) -> str:
+    """enabled / disabled / inactive for a plugin's name+key alias set and *old_names* (disabled wins)."""
+    if (aliases | old_names.deny) & disabled_set:
+        return "disabled"
+    return "enabled" if (aliases | old_names.allow) & enabled_set else "inactive"
 
 
 def _merged_plugins_hub(force_refresh: bool = False) -> dict[str, Any]:
@@ -1039,11 +1047,12 @@ def _plugin_api_mount_skip_reason(plugin: dict[str, Any], enabled_set: set, disa
     ``plugins.disabled`` matches every name the plugin declares (``_spellings`` from discovery:
     directory, key, ``plugin.yaml`` name); ``plugins.enabled`` only the ones no other installed plugin
     answers to, plus its dashboard name unless that is a ``plugin.yaml`` name it shares (``_owned``).
-    ``plugins.disabled`` also matches its dashboard name. A project plugin needs no enable entry, but a disabled one
-    stays off like any other.
+    ``plugins.disabled`` also matches its dashboard name; for a bundled plugin, only that and its old names.
+    A project plugin needs no enable entry, but a disabled one stays off like any other.
     """
     source, plugin_name = plugin.get("source"), plugin.get("name", "")
-    names = {plugin_name, *plugin.get("_spellings", ())} if source in ("user", "project") else {plugin_name}
+    declared = plugin.get("_spellings" if source in ("user", "project") else "_old_names", ())
+    names = {plugin_name, *declared}
     if source in ("user", "bundled", "project") and names & disabled_set:
         return "explicitly disabled"
     if source == "user" and not set(plugin.get("_owned", (plugin_name,))) & enabled_set:

@@ -9,7 +9,9 @@ A plugin's identity is its registry key (:func:`tree_key`: path-derived ``<categ
 name for a flat tree), its manifest ``name:`` and, for a plugin that left core, the bundled key and manifest
 name core shipped it under (``left_core_migration.legacy_plugin_keys``). An entry names the plugin exactly when
 it is one of those strings: no case folding, no bare leaf of a nested key (``team/qqbot`` is not ``qqbot``),
-and a blank entry names nothing. A reader that starts from a config entry resolves the installed tree first
+and a blank entry names nothing. The old names a manifest declares (``aliases.names``) come on top, as two sets
+because the two lists treat a name that could mean two plugins differently (``plugin_naming.alias_use``; per
+tree: :class:`ListNames`). A reader that starts from a config entry resolves the installed tree first
 (:func:`installed_trees`, discovery's walk) and asks about THAT tree's identity, so a fork or a nested copy is
 judged by its own names, as the loader judges it.
 
@@ -22,9 +24,15 @@ import contextvars
 import json
 import os
 import stat
+from collections.abc import Iterable
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterator, Optional
+from typing import Any, Iterator, NamedTuple, Optional
+
+from hermes_cli.plugin_naming import (
+    NO_ALIASES, AliasUse, NamedPackage, PluginAliases, alias_use, parse_native_aliases, parse_portable_aliases,
+)
 
 # Per-harness manifest directories plugin repos ship for OTHER agent harnesses (e.g. obra/superpowers keeps one
 # plugin.json per harness). Their plugin.json is not an Agent Plugins v1 manifest and can never validate, so
@@ -75,17 +83,58 @@ def plugin_listed(identity: frozenset[str], entries: Any) -> bool:
         isinstance(entry, str) and entry in identity for entry in entries)
 
 
-# Manifest file -> (utils.file_cache_version, name) of each native manifest this process parsed. Every selection
-# read walks every home's plugins dir, and each flat tree there makes _winners walk the whole bundled set:
-# re-parsing the same unchanged YAML once per home made each PM request O(homes x bundled manifests), and a
+@dataclass(frozen=True)
+class ListNames:
+    """The entries that name one installed plugin: ``allow`` in ``plugins.enabled``, ``deny`` in
+    ``plugins.disabled``. Both hold ``own``, its :func:`keyed_identity`, and differ only by its aliases."""
+
+    own: frozenset[str]
+    allow: frozenset[str]
+    deny: frozenset[str]
+
+
+def list_names(own: frozenset[str], aliases: AliasUse = NO_ALIASES) -> ListNames:
+    """:class:`ListNames` of a plugin with the exact names *own* and *aliases*."""
+    return ListNames(own, own | aliases.allow, own | aliases.deny)
+
+
+def _dashboard_name(tree: Path) -> str:
+    """The name *tree*'s ``dashboard/manifest.json`` gives it (default: its dir), ``""`` without a readable one."""
+    try:
+        data = json.loads((tree / "dashboard" / "manifest.json").read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return ""
+    name = data.get("name", tree.name) if isinstance(data, dict) else ""
+    return name if isinstance(name, str) else ""
+
+
+def named_package(key: str, name: str, keys, tree: Optional[Path], aliases: PluginAliases) -> NamedPackage:
+    """The plugin at *tree* (``None`` for a pip plugin) as :func:`plugin_naming.alias_use` compares it: with every
+    name some list reader takes for it. ``model-providers/<dir>`` is left out: an alias cannot hold a ``/``."""
+    other = {tree.name, _dashboard_name(tree)} - {""} if tree is not None else set()
+    leaf = {key.rsplit("/", 1)[-1]} if isinstance(key, str) else set()
+    return NamedPackage(key, name, keyed_identity(key, name, keys) | other | leaf, aliases)
+
+
+class _Declared(NamedTuple):
+    """What a manifest says about its plugin's names; ``name`` as :func:`_manifest_name` returns it."""
+
+    name: Optional[str]
+    aliases: PluginAliases = PluginAliases()
+
+
+# Manifest file -> (utils.file_cache_version, name and aliases) of each native manifest this process parsed.
+# Every selection read walks every home's plugins dir, and each flat tree there makes _winners walk the whole
+# bundled set: re-parsing the same unchanged YAML once per home made each PM request O(homes x bundled manifests), and a
 # default-plugins pass (two requests per install, one install per home) quadratic in the profile count. A changed
 # file has a new version, so it is read again.
-_MANIFEST_NAMES: dict[Path, tuple[tuple, Optional[str]]] = {}
+_MANIFEST_NAMES: dict[Path, tuple[tuple, _Declared]] = {}
 _MANIFEST_NAMES_MAX = 4096
 
 
-def _native_manifest_name(manifest_file: Path, child: Path) -> Optional[str]:
-    """``name:`` of the native manifest *manifest_file* (default: *child*'s dir name), ``None`` when malformed."""
+def _native_manifest_names(manifest_file: Path, child: Path) -> _Declared:
+    """``name:`` of the native manifest *manifest_file* (default: *child*'s dir name) and its aliases; the name is
+    ``None`` when malformed."""
     from pm.plugin_declarations import read_native_manifest
     from utils import file_cache_version
     try:
@@ -96,41 +145,66 @@ def _native_manifest_name(manifest_file: Path, child: Path) -> Optional[str]:
     if cached is not None and cached[0] == signature:
         return cached[1]
     try:
-        name: Optional[str] = str(read_native_manifest(manifest_file).get("name", child.name))
+        manifest = read_native_manifest(manifest_file)
+        declared = _Declared(str(manifest.get("name", child.name)), parse_native_aliases(manifest).aliases)
     except ValueError as exc:
         if isinstance(exc.__cause__, OSError):
             raise
-        name = None  # malformed: discovery warns and skips it
+        declared = _Declared(None)  # malformed: discovery warns and skips it
     if len(_MANIFEST_NAMES) >= _MANIFEST_NAMES_MAX:
         _MANIFEST_NAMES.clear()
-    _MANIFEST_NAMES[manifest_file] = (signature, name)
-    return name
+    _MANIFEST_NAMES[manifest_file] = (signature, declared)
+    return declared
 
 
 def _manifest_name(child: Path) -> Optional[str]:
     """The ``name:`` discovery gives the tree at *child* (``plugin.yaml``, else portable ``plugin.json``), ``""``
     when it has neither manifest, ``None`` when its manifest is not a plugin discovery loads. Raises
     ``ValueError`` on an unreadable tree."""
+    return _manifest_names(child).name
+
+
+def declared_aliases(tree: Path) -> PluginAliases:
+    """The aliases the manifest at *tree* declares; none when it has no manifest that can be read."""
+    try:
+        return _manifest_names(tree).aliases
+    except (OSError, ValueError):
+        return PluginAliases()
+
+
+def _manifest_names(child: Path) -> _Declared:
+    """:func:`_manifest_name` of the tree at *child*, with the aliases the same manifest declares."""
     from pm.plugin_declarations import native_manifest_file
     manifest_file = native_manifest_file(child)
     if manifest_file is not None:
-        return _native_manifest_name(manifest_file, child)
+        return _native_manifest_names(manifest_file, child)
     portable = child / "plugin.json"
     try:
         if not (portable.exists() or portable.is_symlink()):
-            return ""
+            return _Declared("")
         data = json.loads(portable.read_text(encoding="utf-8-sig"))
     except OSError as exc:
         raise ValueError(f"could not read plugin manifest: {portable}") from exc
     except ValueError:
-        return None
+        return _Declared(None)
     name = data.get("name") if isinstance(data, dict) else None
-    return name if isinstance(name, str) and name else None
+    if not isinstance(name, str) or not name:
+        return _Declared(None)
+    return _Declared(name, parse_portable_aliases(data).aliases)
+
+
+class _Tree(NamedTuple):
+    """One plugin tree of :func:`_walk`."""
+
+    path: Path
+    key: str
+    name: str
+    aliases: PluginAliases
 
 
 def _walk(path: Path, prefix: str = "", depth: int = 0, *, skip_names: frozenset = frozenset(),
-          unreadable: Optional[list] = None) -> Iterator[tuple[Path, str, str]]:
-    """``(tree, key, manifest name)`` in discovery's order and nesting (``plugins_discovery.scan_directory``:
+          unreadable: Optional[list] = None) -> Iterator[_Tree]:
+    """Every plugin tree in discovery's order and nesting (``plugins_discovery.scan_directory``:
     a manifest-less dir at the top recurses once as a category). A folder discovery cannot read is skipped as
     discovery skips it, and noted in *unreadable*: only a reader that selects it may refuse
     (``pm.workspace.selected_plugin_dir``). Raises ``ValueError`` when *path* itself cannot be listed."""
@@ -150,7 +224,7 @@ def _walk(path: Path, prefix: str = "", depth: int = 0, *, skip_names: frozenset
         try:
             if not stat.S_ISDIR(child.stat().st_mode):
                 continue
-            name = _manifest_name(child)
+            name, aliases = _manifest_names(child)
         except FileNotFoundError:
             continue
         except (OSError, ValueError):
@@ -158,7 +232,7 @@ def _walk(path: Path, prefix: str = "", depth: int = 0, *, skip_names: frozenset
                 unreadable.append(child)
             continue
         if name:
-            yield child, tree_key(prefix, child.name, name), name
+            yield _Tree(child, tree_key(prefix, child.name, name), name, aliases)
         elif name == "" and depth == 0:
             yield from _walk(child, tree_key(prefix, child.name, child.name), depth + 1, unreadable=unreadable)
 
@@ -202,7 +276,7 @@ def _bundled_dirs() -> dict[str, str]:
         return shared["dirs"]
     try:
         found = _walk(bundled_plugins_dir(), skip_names=BUNDLED_OWN_DISCOVERY)
-        dirs = {key: tree.name for tree, key, _name in found}
+        dirs = {tree.key: tree.path.name for tree in found}
     except ValueError:
         dirs = {}  # discovery reads no bundled plugin from an unlistable dir either
     if shared is not None:
@@ -210,36 +284,100 @@ def _bundled_dirs() -> dict[str, str]:
     return dirs
 
 
-def _winners(plugins_dir: Path, unreadable: Optional[list] = None) -> dict[str, tuple[Path, str]]:
-    """Registry key -> ``(tree, manifest name)`` of every user tree discovery loads from *plugins_dir*, by
+def _all_bundled_trees() -> list[_Tree]:
+    """Every bundled plugin, the folders with their own discovery included. An alias is compared with all of them:
+    their loaders read the same two lists."""
+    shared = _BUNDLED_WALK.get()
+    if shared is not None and "trees" in shared:
+        return shared["trees"]
+    try:
+        trees = list(_walk(bundled_plugins_dir()))
+    except ValueError:
+        trees = []
+    if shared is not None:
+        shared["trees"] = trees
+    return trees
+
+
+def bundled_own_discovery_trees() -> list[_Tree]:
+    """The bundled plugins the general sweep leaves out (:data:`BUNDLED_OWN_DISCOVERY`)."""
+    root = bundled_plugins_dir()
+    return [tree for tree in _all_bundled_trees() if tree.path.relative_to(root).parts[0] in BUNDLED_OWN_DISCOVERY]
+
+
+def _winners(plugins_dir: Path, unreadable: Optional[list] = None) -> dict[str, _Tree]:
+    """Registry key -> tree of every user tree discovery loads from *plugins_dir*, by
     ``resolve_manifest_winners``' rule: on a key collision the later tree wins, and a flat tree claiming a bundled
     plugin's key from a differently named directory is an impostor, skipped."""
-    winners: dict[str, tuple[Path, str]] = {}
+    winners: dict[str, _Tree] = {}
     bundled: Optional[dict[str, str]] = None
-    for tree, key, name in _walk(Path(plugins_dir), unreadable=unreadable):
-        if "/" not in key:  # a flat tree's key is its manifest name: it may claim a bundled one
+    for tree in _walk(Path(plugins_dir), unreadable=unreadable):
+        if "/" not in tree.key:  # a flat tree's key is its manifest name: it may claim a bundled one
             bundled = _bundled_dirs() if bundled is None else bundled
-            if key in bundled and bundled[key] != tree.name:
+            if tree.key in bundled and bundled[tree.key] != tree.path.name:
                 continue
-        winners[key] = (tree, name)
+        winners[tree.key] = tree
     return winners
 
 
-def installed_trees(plugins_dir: Path, unreadable: Optional[list] = None) -> dict[Path, frozenset[str]]:
-    """Every plugin tree discovery loads from the user plugins dir *plugins_dir* (:func:`_winners`), with its
-    identity. A folder it cannot read is left out, as discovery leaves it out, and noted in *unreadable*. A nested
-    tree's manifest name that is another plugin's exact key, user or bundled, is not its name (:func:`keyed_identity`)."""
+def _alias_uses(winners: dict[str, _Tree]) -> dict[Path, AliasUse]:
+    """Tree -> :class:`AliasUse` of the home's *winners* and of every bundled plugin none of them overrides."""
+    trees = {tree.key: tree for tree in _all_bundled_trees()} | winners
+    uses = alias_use(named_package(tree.key, tree.name, trees.keys(), tree.path, tree.aliases) for tree in trees.values())
+    return {trees[key].path: use for key, use in uses.items()}
+
+
+def _any_alias(trees: Iterable[_Tree]) -> bool:
+    return any(tree.aliases.names for tree in trees)
+
+
+def home_alias_uses(plugins_dir: Path) -> dict[Path, AliasUse]:
+    """Tree -> :class:`AliasUse` for the plugins installed in *plugins_dir*; empty, without reading the bundled
+    ones, when none of them declares an alias or the folder cannot be listed."""
+    try:
+        winners = _winners(plugins_dir)
+    except ValueError:
+        return {}
+    return _alias_uses(winners) if _any_alias(winners.values()) else {}
+
+
+def tree_alias_use(plugins_dir: Path, tree: Path, *, staged: Optional[Path] = None) -> AliasUse:
+    """:class:`AliasUse` of one plugin of the home with *plugins_dir*: a tree in it, or a bundled one. *staged* is
+    the tree about to be published at *tree*, read in its place. Reads other plugins only when it has an alias."""
+    tree = Path(tree)
+    try:
+        declared = _manifest_names(staged or tree)
+        if not declared.name or not declared.aliases.names:
+            return NO_ALIASES
+        winners = _winners(plugins_dir)
+    except (OSError, ValueError):
+        return NO_ALIASES
+    if staged is not None:
+        winners = {key: found for key, found in winners.items() if found.path != tree}
+        prefix = "" if tree.parent == Path(plugins_dir) else tree.parent.name
+        new = _Tree(tree, tree_key(prefix, tree.name, declared.name), declared.name, declared.aliases)
+        winners[new.key] = new
+    return _alias_uses(winners).get(tree, NO_ALIASES)
+
+
+def installed_trees(plugins_dir: Path, unreadable: Optional[list] = None) -> dict[Path, ListNames]:
+    """Every plugin tree discovery loads from the user plugins dir *plugins_dir* (:func:`_winners`), with the
+    entries that name it. A folder it cannot read is left out, as discovery leaves it out, and noted in
+    *unreadable*. A nested tree's manifest name that is another plugin's exact key, user or bundled, is not its
+    name (:func:`keyed_identity`)."""
     winners = _winners(plugins_dir, unreadable)
     keys: set[str] = set(winners)
-    if any(name != key and name not in keys for key, (_tree, name) in winners.items()):
+    if any(tree.name != key and tree.name not in keys for key, tree in winners.items()):
         keys |= set(_bundled_dirs())  # only a nested tree's name can collide with a bundled key
-    return {tree: keyed_identity(key, name, keys) for key, (tree, name) in winners.items()}
+    uses = _alias_uses(winners) if _any_alias(winners.values()) else {}
+    return {tree.path: list_names(keyed_identity(key, tree.name, keys), uses.get(tree.path, NO_ALIASES))
+            for key, tree in winners.items()}
 
 
 def registry_key(plugins_dir: Path, tree: Path) -> str:
     """The registry key discovery gives *tree* under *plugins_dir* (unique per loaded tree), ``""`` for a tree
     it does not load."""
-    return next((key for key, (found, _name) in _winners(plugins_dir).items() if found == Path(tree)), "")
+    return next((key for key, found in _winners(plugins_dir).items() if found.path == Path(tree)), "")
 
 
 def _same_dir(path: Path, tree: Path) -> bool:
@@ -250,9 +388,9 @@ def _same_dir(path: Path, tree: Path) -> bool:
         return False
 
 
-def path_tree(plugins_dir: Path, entry: str, trees: dict[Path, frozenset[str]], *,
-              installing: Optional[Path] = None) -> Optional[tuple[Path, frozenset[str]]]:
-    """``(tree, identity)`` of the dir in *plugins_dir* that *entry* selects by its path, for a dir discovery loads
+def path_tree(plugins_dir: Path, entry: str, trees: dict[Path, ListNames], *,
+              installing: Optional[Path] = None) -> Optional[tuple[Path, ListNames]]:
+    """``(tree, names)`` of the dir in *plugins_dir* that *entry* selects by its path, for a dir discovery loads
     no plugin from (a manifest-less tree, or the install in flight at that path; *trees* are the ones it does
     load): the home's own ``<entry>`` first, then the dir of the catalog plugin a core-era key names
     (``google_meet`` -> ``google-meet``). Each answers to the name of its path (:func:`plugin_identity`), so the
@@ -265,7 +403,7 @@ def path_tree(plugins_dir: Path, entry: str, trees: dict[Path, frozenset[str]], 
     for relative in (entry, *([alias] if alias else [])):
         candidate = Path(plugins_dir) / relative
         if installing is not None and candidate.resolve() == Path(installing).resolve():
-            return candidate, plugin_identity(relative, entry if relative == entry else "")
+            return candidate, list_names(plugin_identity(relative, entry if relative == entry else ""))
         if any(_same_dir(candidate, tree) for tree in trees):
             continue  # a plugin discovery loads: it answers to its own names, not its path
         try:
@@ -275,13 +413,13 @@ def path_tree(plugins_dir: Path, entry: str, trees: dict[Path, frozenset[str]], 
         except OSError as exc:
             raise ValueError(f"could not inspect plugin directory: {candidate}") from exc
         if present:
-            return candidate, plugin_identity(relative, entry if relative == entry else "")
+            return candidate, list_names(plugin_identity(relative, entry if relative == entry else ""))
     return None
 
 
-def tree_identity(plugins_dir: Path, tree: Path, *, default: str = "") -> frozenset[str]:
-    """Identity of the installed *tree* under *plugins_dir*. A tree discovery does not load (no manifest yet,
-    an unreadable dir) has no loader verdict to agree with: it answers to its dir name (the name its manifest
+def tree_names(plugins_dir: Path, tree: Path, *, default: str = "") -> ListNames:
+    """:class:`ListNames` of the installed *tree* under *plugins_dir*. A tree discovery does not load (no manifest
+    yet, an unreadable dir) has no loader verdict to agree with: it answers to its dir name (the name its manifest
     would default to) and *default*, the catalog name it was installed under."""
     try:
         found = installed_trees(plugins_dir).get(Path(tree))
@@ -289,4 +427,9 @@ def tree_identity(plugins_dir: Path, tree: Path, *, default: str = "") -> frozen
         found = None
     if found is not None:
         return found
-    return plugin_identity(Path(tree).name) | (plugin_identity(default) if default else frozenset())
+    return list_names(plugin_identity(Path(tree).name) | (plugin_identity(default) if default else frozenset()))
+
+
+def tree_identity(plugins_dir: Path, tree: Path, *, default: str = "") -> frozenset[str]:
+    """The exact names in :func:`tree_names`, for a reader that wants no aliases."""
+    return tree_names(plugins_dir, tree, default=default).own

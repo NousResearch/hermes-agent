@@ -251,7 +251,7 @@ def _enabled_from_config(config: dict[str, Any], plugins_dir: Optional[Path] = N
     loader's own rule (``hermes_cli.plugin_identity``), so a fork, a nested copy or a core-era key gets the
     verdict the loader gives it. ``tree`` is ``None`` for an entry nothing in *plugins_dir* answers to (a bundled
     plugin): the caller resolves it (``pm.workspace.selected_plugin_dir``), judged by the identity its name gives."""
-    from hermes_cli.plugin_identity import installed_trees, path_tree, plugin_identity, plugin_listed
+    from hermes_cli.plugin_identity import installed_trees, list_names, path_tree, plugin_identity, plugin_listed
     plugins_cfg = config.get("plugins")
     if not isinstance(plugins_cfg, dict):
         return []
@@ -262,10 +262,11 @@ def _enabled_from_config(config: dict[str, Any], plugins_dir: Optional[Path] = N
     trees = installed_trees(plugins_dir) if plugins_dir is not None else {}
     if installing is not None and plugins_dir is not None and installing.parent.resolve() == plugins_dir.resolve() \
             and not any(tree.resolve() == installing.resolve() for tree in trees):
-        trees[plugins_dir / installing.name] = plugin_identity(installing.name)  # unpublished: keyed by its dir
+        # Unpublished: keyed by its dir.
+        trees[plugins_dir / installing.name] = list_names(plugin_identity(installing.name))
     out: list[tuple[str, Optional[Path]]] = []
     for name in dict.fromkeys(n for n in enabled if isinstance(n, str) and n.strip()):
-        hits = [(tree, identity) for tree, identity in trees.items() if name in identity]
+        hits = [(tree, names) for tree, names in trees.items() if name in names.allow]
         by_path = path_tree(plugins_dir, name, trees) if plugins_dir is not None else None
         hits += [by_path] if by_path is not None else []
         if not hits:
@@ -273,8 +274,8 @@ def _enabled_from_config(config: dict[str, Any], plugins_dir: Optional[Path] = N
             if not plugin_listed(plugin_identity(legacy_plugin_alias(name) or name, name), disabled):
                 out.append((name, None))
             continue
-        out.extend((name, tree) for tree, identity in hits
-                   if not plugin_listed(identity, disabled) and tree not in {t for _n, t in out})
+        out.extend((name, tree) for tree, names in hits
+                   if not plugin_listed(names.deny, disabled) and tree not in {t for _n, t in out})
     return out
 
 
@@ -396,16 +397,18 @@ def _model_provider_manifest_name(plugin_dir: Path, *, nested: bool = False) -> 
     return str(manifest.get("name") or plugin_dir.name)
 
 
-def _model_provider_disabled(plugin_dir: Path, key: str, manifest_name: str, config: dict[str, Any]) -> bool:
+def _model_provider_disabled(plugins_dir: Path, plugin_dir: Path, key: str, manifest_name: str,
+                             config: dict[str, Any], *, staged: Path | None = None) -> bool:
     """Whether ``plugins.disabled`` names this model-provider plugin (union of ``plugin_identity`` and
-    ``providers._plugin_disabled`` spellings)."""
-    from hermes_cli.plugin_identity import plugin_identity, plugin_listed
+    ``providers._plugin_disabled`` spellings, and the old names its manifest declares). *staged* is the tree about
+    to replace *plugin_dir*."""
+    from hermes_cli.plugin_identity import plugin_identity, plugin_listed, tree_alias_use
 
     disabled = (config.get("plugins") or {}).get("disabled") or []
     if not disabled:
         return False
     names = plugin_identity(key, manifest_name) | {plugin_dir.name, f"model-providers/{plugin_dir.name}"}
-    return plugin_listed(names, disabled)
+    return plugin_listed(names | tree_alias_use(plugins_dir, plugin_dir, staged=staged).deny, disabled)
 
 
 def _model_providers_from_home(home: Path, config: dict[str, Any], *, installing: Path | None = None,
@@ -439,7 +442,8 @@ def _model_providers_from_home(home: Path, config: dict[str, Any], *, installing
             if manifest_name is None:
                 continue
             key = f"model-providers/{child.name}" if nested else manifest_name
-            if not _model_provider_disabled(child, key, manifest_name, config):
+            if not _model_provider_disabled(plugins_dir, child, key, manifest_name, config,
+                                            staged=source if source is not child else None):
                 found.append((key, child))
     return found
 
@@ -462,7 +466,7 @@ def is_active_model_provider_dir(source_dir: Path, target_dir: Path) -> bool:
         return False
     config = read_home_selection(home) or {}
     key = f"model-providers/{target_dir.name}" if nested else manifest_name
-    return not _model_provider_disabled(target_dir, key, manifest_name, config)
+    return not _model_provider_disabled(home / "plugins", target_dir, key, manifest_name, config, staged=source_dir)
 
 
 def _provider_from_config(home: Path, config: dict[str, Any], *, installing: Path | None = None) -> Optional[str]:
@@ -475,22 +479,26 @@ def _provider_from_config(home: Path, config: dict[str, Any], *, installing: Pat
     plugin_dir = home / "plugins" / name
     if installing is not None and plugin_dir.resolve() == installing.resolve():
         return name
-    if not _is_directory(plugin_dir) or _parked(plugin_dir, config):
+    if not _is_directory(plugin_dir) or _parked(home / "plugins", plugin_dir, config):
         return None
     return name
 
 
-def _parked(plugin_dir: Path, config: dict[str, Any]) -> bool:
+def _parked(plugins_dir: Path, plugin_dir: Path, config: dict[str, Any]) -> bool:
     """Whether plugins.disabled names this provider plugin. The provider loader honours the same
     spellings (plugins.memory._explicitly_disabled), so a parked provider is never loaded and
     installing its dependencies could only fail the generation for nothing."""
+    from hermes_cli.plugin_identity import tree_alias_use
+
     disabled = (config.get("plugins") or {}).get("disabled") or []
-    return bool(plugin_spellings(plugin_dir) & set(disabled))
+    return bool(disabled) and bool(
+        (plugin_spellings(plugin_dir) | tree_alias_use(plugins_dir, plugin_dir).deny) & set(disabled))
 
 
 def plugin_spellings(plugin_dir: Path, key: str | None = None) -> set[str]:
     """Every name a plugins list may use for this plugin: the selection key and its bare leaf, the
-    directory name and the manifest ``name:``. Read from the plugin itself, so it holds in any home."""
+    directory name and the manifest ``name:``. Read from the plugin itself, so it holds in any home. Without the
+    old names it declares: those differ by list (``plugin_identity.tree_alias_use``)."""
     from pm.plugin_declarations import native_manifest_file, read_native_manifest
 
     names = {plugin_dir.name} | ({key, key.rsplit("/", 1)[-1]} if key else set())

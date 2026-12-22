@@ -74,10 +74,10 @@ def test_an_edited_manifest_is_read_again(parses, tmp_path):
     plugins = tmp_path / "default-home" / "plugins"
     from hermes_cli.plugin_identity import installed_trees
 
-    assert "probe-plug" in next(iter(installed_trees(plugins).values()))
+    assert "probe-plug" in next(iter(installed_trees(plugins).values())).allow
     manifest.write_text("name: renamed-plug\n# longer, so the size moves too\n", encoding="utf-8")
 
-    identity = next(iter(installed_trees(plugins).values()))
+    identity = next(iter(installed_trees(plugins).values())).allow
     assert "renamed-plug" in identity and "probe-plug" not in identity
 
 
@@ -92,7 +92,7 @@ def test_a_same_size_edit_inside_one_timestamp_tick_is_read_again(parses, tmp_pa
     frozen = manifest.stat()
     real_stat = Path.stat
     monkeypatch.setattr(Path, "stat", lambda self, **kw: frozen if self == manifest else real_stat(self, **kw))
-    assert "probe-plug" in next(iter(installed_trees(plugins).values()))
+    assert "probe-plug" in next(iter(installed_trees(plugins).values())).allow
     manifest.write_text("name: probe-plu2\n", encoding="utf-8")
 
-    assert "probe-plu2" in next(iter(installed_trees(plugins).values()))
+    assert "probe-plu2" in next(iter(installed_trees(plugins).values())).allow

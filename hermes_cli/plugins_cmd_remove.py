@@ -139,6 +139,7 @@ def _remove_user_plugin(plugins_dir: Path, name: str, target: Path) -> dict[str,
     entry = next((e for e in entries if Path(str(e[4])) == target), None)
     key = entry[5] if entry else target.name
     aliases = _pc()._plugin_aliases(key, entries) | {target.name}
+    old_names = _pc()._old_names(key, enable=False, entries=entries)
     from hermes_cli.agent_plugins import load_agent_plugin
     from hermes_cli.plugin_oauth import forget_plugin_grants, plugin_key
     from hermes_cli.plugins import discover_plugins, get_plugin_manager
@@ -161,7 +162,8 @@ def _remove_user_plugin(plugins_dir: Path, name: str, target: Path) -> dict[str,
     _pc()._toggle_plugin_toolset(key, enable=False)
     _remove_plugin_core(target)
     forget_plugin_grants(grant_key)  # a later plugin installed under the same key must not inherit the sign-in
-    return {"ok": True, "name": name, **_pc()._forget_plugin_config(aliases, mcp_servers=owned_mcp_servers)}
+    return {"ok": True, "name": name, **_pc()._forget_plugin_config(
+        aliases, mcp_servers=owned_mcp_servers, old_names=old_names)}
 
 
 def dashboard_remove_user_plugin(name: str) -> dict[str, Any]:

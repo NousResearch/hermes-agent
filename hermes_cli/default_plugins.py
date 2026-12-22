@@ -204,13 +204,12 @@ def _settled(home: Path, entry) -> bool:
     from hermes_cli.left_core_migration import left_core_unfinished
     from hermes_cli.left_core_migration.homes import _plugins_listed
     from hermes_cli.memory_provider_migration import _failure_stamp
-    from hermes_cli.plugin_identity import plugin_identity, tree_identity
+    from hermes_cli.plugin_identity import list_names, plugin_identity, tree_names
     target = _installed_dir(home, entry)
-    # Judged by the names the loader gives the tree (its core-era keys too), else the catalog name's.
-    identity = plugin_identity(entry.name) if target is None else tree_identity(home / "plugins", target,
-                                                                                 default=entry.name)
-    enabled, disabled = _plugins_listed(home, identity)
-    if disabled:
+    # Judged by the names the loader gives the tree (its core-era keys and old names too), else the catalog name's.
+    names = list_names(plugin_identity(entry.name)) if target is None else tree_names(home / "plugins", target,
+                                                                                      default=entry.name)
+    if _plugins_listed(home, names.deny)[1]:
         return True
     if _installing(home, entry).exists():
         return False
@@ -219,7 +218,7 @@ def _settled(home: Path, entry) -> bool:
         return _placed(home, entry).exists() or _left_core_placed(home, entry.name).exists()
     if not _failure_stamp(home, _attempt(entry.name)).exists() and not left_core_unfinished(home, entry.name):
         return True  # neither installer left it unfinished: the user's tree
-    return enabled
+    return _plugins_listed(home, names.allow)[0]
 
 
 def _attempt(name: str) -> str:

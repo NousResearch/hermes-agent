@@ -14,10 +14,14 @@ import re
 import sys
 import threading
 import time
+from collections.abc import Mapping
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, List, Optional, Tuple
+
+from hermes_cli.plugin_identity import home_alias_uses
+from hermes_cli.plugin_naming import NO_ALIASES, AliasUse
 
 _log = logging.getLogger(__name__)
 
@@ -158,28 +162,32 @@ def read_plugin_description(plugin_dir: Path) -> str:
 @dataclass(frozen=True)
 class PluginChoice:
     """What config.yaml says about one category's user plugins, read once per listing: the provider
-    the category key selects and the ``plugins.enabled`` / ``plugins.disabled`` lists."""
+    the category key selects, the ``plugins.enabled`` / ``plugins.disabled`` lists, and what the old names each
+    installed plugin declares may do in them (by plugin dir; ``plugin_identity.home_alias_uses``)."""
 
     selected: str = ""
     enabled: frozenset = frozenset()
     disabled: frozenset = frozenset()
+    aliases: Mapping[Path, AliasUse] = field(default_factory=dict)
 
     def is_disabled(self, plugin_dir: Path, name: str) -> bool:
         """Whether ``plugins.disabled`` lists the plugin under any spelling the plugin commands write:
-        the provider name, its directory name or its manifest ``name:`` (read without importing)."""
+        the provider name, its directory name or its manifest ``name:`` (read without importing), or an old
+        name the manifest declares."""
         from pm.plugins_state import plugin_spellings
 
-        return bool(self.disabled and plugin_spellings(plugin_dir, name) & self.disabled)
+        return bool(self.disabled and (
+            plugin_spellings(plugin_dir, name) | self.aliases.get(plugin_dir, NO_ALIASES).deny) & self.disabled)
 
     def allows_import(self, plugin_dir: Path, name: str) -> bool:
         """A user plugin's code may run for a listing only when it is turned on: selected for this
         category or in ``plugins.enabled``, and not in ``plugins.disabled``."""
         from pm.plugins_state import plugin_spellings
 
-        spellings = plugin_spellings(plugin_dir, name)
-        if spellings & self.disabled:
+        spellings, aliases = plugin_spellings(plugin_dir, name), self.aliases.get(plugin_dir, NO_ALIASES)
+        if (spellings | aliases.deny) & self.disabled:
             return False
-        return name == self.selected or bool(spellings & self.enabled)
+        return name == self.selected or bool((spellings | aliases.allow) & self.enabled)
 
 
 def read_plugin_choice(*selection_key: str, builtin: frozenset = frozenset()) -> PluginChoice:
@@ -200,7 +208,9 @@ def read_plugin_choice(*selection_key: str, builtin: frozenset = frozenset()) ->
     enabled, disabled = (frozenset(v for v in value if isinstance(v, str)) if isinstance(value, list)
                          else frozenset() for value in lists)
     selected = selected.strip() if isinstance(selected, str) else ""
-    return PluginChoice("" if selected in builtin else selected, enabled, disabled)
+    installed = user_plugins_dir() if enabled or disabled else None
+    aliases = home_alias_uses(installed) if installed is not None else {}
+    return PluginChoice("" if selected in builtin else selected, enabled, disabled, aliases)
 
 
 def list_category(dirs, choice: PluginChoice, is_bundled: Callable, load: Callable) -> list[tuple[str, str, bool]]:

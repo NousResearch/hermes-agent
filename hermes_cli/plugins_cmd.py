@@ -22,6 +22,8 @@ from hermes_constants import get_hermes_home, hermes_home_key, mkdir_under_herme
 from plugins.context_engine import normalize_engine_name
 from hermes_cli.config import cfg_get
 from hermes_cli.plugin_capabilities import _child_dict
+from hermes_cli.plugin_identity import declared_aliases, tree_alias_use
+from hermes_cli.plugin_naming import NO_ALIASES, AliasUse, NamedPackage, find_by_alias
 from hermes_cli.plugins_manifest import package_manifest_version
 # Tests patch these two on the facade; the install/remove siblings read them through it.
 from hermes_cli.secret_prompt import masked_secret_prompt
@@ -525,7 +527,7 @@ def _unknown_plugin_message(name: str, *, downloaded_only: bool = False, entries
     target = legacy_plugin_alias(name) or name
     ambiguous = [entry for entry in entries if target == entry[0]]
     if len(ambiguous) <= 1:
-        ambiguous = _leaf_matches(entries, name, for_maintenance=downloaded_only)
+        ambiguous = _leaf_matches(entries, name, for_maintenance=downloaded_only) or _old_name_matches(entries, name)
     if len(ambiguous) > 1:
         listing = ", ".join(f"{e[5]} ({e[4]})" for e in ambiguous)
         message = _literal(f"Ambiguous plugin name '{name}'.", "red")
@@ -620,15 +622,32 @@ def _discard_key_and_leaf(names: set, key: str) -> None:
     names.discard(key.split("/")[-1])
 
 
-def _plugin_aliases(key: str, entries: Optional[list] = None) -> set:
+def _alias_use(dir_path) -> AliasUse:
+    """What the old names the plugin at *dir_path* declares may do in the plugin lists (none for a pip plugin,
+    whose row holds ``module:attr``)."""
+    return tree_alias_use(_plugins_dir(), Path(dir_path)) if dir_path else NO_ALIASES
+
+
+def _old_names(key: str, *, enable: bool, entries: Optional[list] = None) -> frozenset[str]:
+    """The old names of plugin *key* to drop from the opposing list. Enabling drops from ``plugins.disabled``
+    every one that keeps the plugin off, a shared one too. Disabling drops from ``plugins.enabled`` only those
+    that mean this plugin alone, so no other plugin is turned off with it."""
+    rows = _discover_all_plugins() if entries is None else entries
+    aliases = _alias_use(next((row[4] for row in rows if row[5] == key), None))
+    return aliases.deny if enable else aliases.allow
+
+
+def _plugin_aliases(key: str, entries: Optional[list] = None, *, enable: Optional[bool] = None) -> set:
     """Every spelling a config list may hold for *key*: the key, its bare leaf and the manifest name.
     The loader matches BOTH the canonical key (``web/firecrawl``) and the manifest name
     (``web-firecrawl``), so a stale entry under any form vetoes an enable ("explicit disable wins").
-    Pass *entries* to reuse one :func:`_discover_all_plugins` scan across several keys."""
+    Pass *entries* to reuse one :func:`_discover_all_plugins` scan across several keys, and *enable* to add the
+    :func:`_old_names` that action drops."""
     from hermes_cli.plugin_identity import plugin_identity
     names = {key.split("/")[-1], *plugin_identity(key)}
-    names.update(e[0] for e in (_discover_all_plugins() if entries is None else entries) if e[5] == key)
-    return names
+    rows = _discover_all_plugins() if entries is None else entries
+    names.update(e[0] for e in rows if e[5] == key)
+    return names if enable is None else names | _old_names(key, enable=enable, entries=rows)
 
 
 def _activate_key(key: str, *, enable: bool, console=None) -> bool:
@@ -638,7 +657,7 @@ def _activate_key(key: str, *, enable: bool, console=None) -> bool:
     publication together, so every CLI/dashboard activation surface goes through the same admission
     transaction instead of writing ``config.yaml`` directly."""
     enabled, disabled = _get_enabled_set(), _get_disabled_set()
-    aliases = _plugin_aliases(key)
+    aliases = _plugin_aliases(key, enable=enable)
     target, other = (enabled, disabled) if enable else (disabled, enabled)
     # A plugin an update disabled is retried by later updates; disabling it yourself stops that.
     if key in target and not (aliases & other) and not (not enable and _disabled_by_update(key, aliases)):
@@ -656,13 +675,15 @@ def _disabled_by_update(key: str, aliases) -> bool:
     return isinstance(record, dict) and bool({key, *aliases} & set(record))
 
 
-def _forget_plugin_config(aliases: set, mcp_servers: set[str] | tuple[str, ...] = ()) -> dict[str, Any]:
+def _forget_plugin_config(aliases: set, mcp_servers: set[str] | tuple[str, ...] = (),
+                          old_names: frozenset[str] = frozenset()) -> dict[str, Any]:
     """Drop every trace of a removed plugin (its :func:`_plugin_aliases`, taken BEFORE the tree went)
     from config.yaml: allow/deny-list entries, ``plugins.entries.<id>`` grants, ``plugins.mcp_tools``
     entries owned by the plugin, and a ``memory.provider`` selection naming it. A later reinstall under
     the same name must start from the "Enable now?" decision, not inherit a stale enable or grant
     (#54336); a dangling ``memory.provider`` would make the next agent init re-clone the plugin from
-    the catalog, silently undoing the uninstall.
+    the catalog, silently undoing the uninstall. *old_names* leave the two lists only: grants, settings and a
+    provider selection are never matched by an old name.
     Returns ``{"cleared_memory_provider": True}`` when the selection was reset."""
     from hermes_cli.config import load_config, save_config
     config = load_config()
@@ -672,8 +693,8 @@ def _forget_plugin_config(aliases: set, mcp_servers: set[str] | tuple[str, ...] 
     if isinstance(plugins_cfg, dict):
         for list_key in ("enabled", "disabled"):
             names = plugins_cfg.get(list_key)
-            if isinstance(names, list) and aliases & set(names):
-                plugins_cfg[list_key] = sorted(set(names) - aliases)
+            if isinstance(names, list) and (aliases | old_names) & set(names):
+                plugins_cfg[list_key] = sorted(set(names) - aliases - old_names)
                 changed = True
         entries = plugins_cfg.get("entries")
         if isinstance(entries, dict) and aliases & set(entries):
@@ -725,6 +746,7 @@ def _set_plugin_enabled(name: str, *, enable: bool, aliases=(), console=None, un
 
     if enable:
         _refuse_recalled_entry(_find_plugin_entry(name))
+    aliases = {*aliases, *_old_names(name, enable=enable)}
     wait_out_other_pass(_INSTALLER_PASS_WAIT, on_wait=lambda: console is None or console.print(
         "[dim]Waiting for the default plugin install to finish…[/dim]"))
     with _selection_lock():
@@ -798,11 +820,19 @@ def _leaf_matches(entries: _PluginInventory, name: str, *, for_maintenance: bool
     return [row for row in matches if row[3] == "entrypoint" or row[4] not in entries.errors] or matches
 
 
+def _old_name_matches(entries, name: str) -> list:
+    """The rows whose manifest declares *name* as an old name (``aliases.names``)."""
+    keys = find_by_alias(name, (NamedPackage(row[5], row[0], frozenset(), declared_aliases(Path(str(row[4]))))
+                                for row in entries if row[4] and row[3] != "entrypoint"))
+    return [row for row in entries if row[5] in keys]
+
+
 def _find_plugin_entry(name: str, *, for_maintenance: bool = False, entries=None) -> Optional[tuple]:
     """THE plugin name resolver for every verb (enable/disable/show/capabilities/remove/update, the
     dashboard and the Desktop hub): the discovered ``(name, version, description, source, dir_path, key)``
     entry for an exact canonical key first; else a unique manifest name; else a bare leaf (``exa`` ->
-    ``web/exa``) only when unique; else the catalog name the plugin was installed under.
+    ``web/exa``) only when unique; else the catalog name the plugin was installed under; else an old name
+    exactly one manifest declares. Old names come last so that no name that resolves without them changes meaning.
     Never guesses between two candidates."""
     if entries is None:
         entries = _discover_all_plugins(for_maintenance=True) if for_maintenance else _discover_all_plugins()
@@ -828,14 +858,18 @@ def _find_plugin_entry(name: str, *, for_maintenance: bool = False, entries=None
     leaf_matches = _leaf_matches(entries, name, for_maintenance=for_maintenance)
     if leaf_matches:
         return leaf_matches[0] if len(leaf_matches) == 1 else None
-    target = _catalog_installed_dir(name)
+    rows, target = entries, _catalog_installed_dir(name)
     if for_maintenance and target is not None and not any(row[4] == target for row in entries):
         # An activation winner can hide a repairable install. Match only scanned user trees.
         hidden = {}
         _scan_level(_plugins_dir(), "user", set(), "", 0, {}, hidden, {})
         entries = list(hidden.values())
-    return next((entry for entry in entries if target is not None and entry[4] and Path(str(entry[4])) == target),
-                None)
+    installed = next((entry for entry in entries if target is not None and entry[4] and Path(str(entry[4])) == target),
+                     None)
+    if installed is not None:
+        return installed
+    old_name_matches = _old_name_matches(rows, name)
+    return old_name_matches[0] if len(old_name_matches) == 1 else None
 
 
 def _resolve_plugin_key_and_source(name: str) -> Optional[tuple]:
@@ -1097,20 +1131,24 @@ def _category_active_names() -> set:
 
 
 def _plugin_status(name: str, enabled: set, disabled: set, key: str = "", *, source: str = "",
-                   dir_path=None, active: frozenset | set = frozenset(), keys=None) -> str:
+                   dir_path=None, active: frozenset | set = frozenset(), keys=None,
+                   aliases: Optional[AliasUse] = None) -> str:
     """User-facing activation state for a plugin name or key. Mirrors ``gate_manifest``: an explicit
     disable wins, then the allow-list, then the activations that need no list entry — bundled
     backends/platforms and model providers from any source (*source* + *dir_path*) and category-selected providers
-    (*active*, see :func:`_category_active_names`)."""
-    from hermes_cli.plugin_identity import keyed_identity, plugin_listed
+    (*active*, see :func:`_category_active_names`). *aliases* is :func:`_alias_use` of the plugin, read from
+    *dir_path* when not given."""
+    from hermes_cli.plugin_identity import keyed_identity, list_names, plugin_listed
     # The loader's rule (``gate_manifest``): a nested copy's name that is another plugin's exact key (*keys*,
     # every discovered key; a listing passes its own) is not its name.
     if keys is None:
         keys = {entry[5] for entry in _discover_all_plugins()} if key and key != name else frozenset()
-    names = keyed_identity(key or name, name, keys)
-    if plugin_listed(names, disabled):
+    if aliases is None:
+        aliases = _alias_use(dir_path) if enabled or disabled else NO_ALIASES
+    names = list_names(keyed_identity(key or name, name, keys), aliases)
+    if plugin_listed(names.deny, disabled):
         return "disabled"
-    if plugin_listed(names, enabled) or names & active:
+    if plugin_listed(names.allow, enabled) or names.own & active:
         return "enabled"
     if dir_path is not None and _default_on(dir_path, source):
         return "enabled"

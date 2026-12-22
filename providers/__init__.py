@@ -49,6 +49,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from hermes_cli.plugin_identity import tree_alias_use
 from hermes_cli.plugin_sdk import publish_profiles
 from hermes_cli.plugins import get_bundled_plugins_dir
 from providers.base import ProviderProfile
@@ -724,8 +725,10 @@ def _discovery_active() -> bool:
 
 def _plugin_disabled(plugin_dir: Path) -> bool:
     """Whether ``plugins.disabled`` names this plugin, so its import-time code never runs (#137671).
-    Names mirror ``gate_manifest``: the manifest name, the dir, and ``model-providers/<dir>``."""
+    Names mirror ``gate_manifest``: the manifest name, the dir, ``model-providers/<dir>`` and the old names the
+    manifest declares."""
     from hermes_cli.plugins import _get_disabled_plugins
+    from hermes_constants import get_hermes_home
 
     disabled = _get_disabled_plugins()
     layer = _REGISTRATION_TARGET.get()
@@ -734,7 +737,7 @@ def _plugin_disabled(plugin_dir: Path) -> bool:
     if not disabled:
         return False
     names = {plugin_dir.name, f"model-providers/{plugin_dir.name}", _manifest_field(plugin_dir, "name")}
-    return bool(names & disabled)
+    return bool((names | tree_alias_use(get_hermes_home() / "plugins", plugin_dir).deny) & disabled)
 
 
 def _plugin_recalled(plugin_dir: Path) -> bool:

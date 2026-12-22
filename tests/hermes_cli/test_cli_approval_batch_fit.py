@@ -10,7 +10,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from hermes_cli.cli_approval_kinds import BatchJob, jobs_page
+from hermes_cli.cli_approval_kinds import BatchJob, batch_full_text, jobs_page
 from hermes_cli.cli_approval_panel import approval_panel_layout
 from hermes_cli.cli_render import _cells
 from hermes_cli.cli_tui_mixin import _approval_panel_rows
@@ -94,3 +94,14 @@ def test_the_digit_keys_toggle_exactly_the_rows_drawn():
         assert state["kept"] == before
     cli._tui_make_approval_number_handler(9)(event)  # 0 turns the page
     assert state["page"] == 1
+
+
+def test_a_job_with_a_multi_line_task_is_shown_once():
+    """Review of 88efed60: a summary holding a newline never matched a single description line, so its
+    text was listed and also left in place. The lines around the jobs stay."""
+    rows = [{"index": 1, "name": "Pack", "summary": "\"Pack\" (once): pack\n- passport\n- charger"},
+            {"index": 2, "name": "Taxi", "summary": "\"Taxi\" (once): book it"}]
+    description = "\n".join(["Schedule these 2 jobs:", *(f"{r['index']}. {r['summary']}" for r in rows), "Why: a trip"])
+    header, rest = batch_full_text(description, BatchJob.parse(rows))
+    assert header == "Schedule these 2 jobs:"
+    assert rest == description.partition("\n")[2]

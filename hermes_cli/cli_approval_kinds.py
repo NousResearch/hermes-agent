@@ -200,7 +200,9 @@ def batch_checklist(jobs: tuple[BatchJob, ...], kept: set[int], page: int, size:
 def batch_full_text(description: str, jobs: tuple[BatchJob, ...]) -> tuple[str, str]:
     """``(header, rest)``: the description's first line, and everything after it with each job's full
     ``N. summary`` text, which the panel shows below the checklist when it fits (else scrollback)."""
-    lines = description.split("\n")
+    header, _, body = description.partition("\n")
     listed = [f"{job.index}. {job.summary}" for job in jobs]
-    rest = [line for line in lines[1:] if line not in set(listed)]
-    return (lines[0] if lines else ""), "\n".join([*listed, *rest])
+    rest = f"\n{body}\n"
+    for text in listed:  # as whole blocks: a job's task can span lines
+        rest = rest.replace(f"\n{text}\n", "\n", 1)
+    return header, "\n".join([*listed, *filter(None, [rest.strip("\n")])])

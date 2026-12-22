@@ -4,7 +4,7 @@ import { PassThrough } from 'node:stream'
 import { renderSync } from '@hermes/ink'
 import React from 'react'
 import stripAnsi from 'strip-ansi'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 
 import { ApprovalPrompt, batchApprovalLayout } from '../components/prompts.js'
 import { DEFAULT_THEME } from '../theme.js'
@@ -243,6 +243,16 @@ describe('ApprovalPrompt batched card on a short terminal', () => {
 
   it('scrolls the jobs, shows the selected job in full, and never drops Allow or Deny', async () => {
     const onChoice = vi.fn()
+    // The component reads the height from process.stdout (`useStdout`), not from the render stream.
+    const height = Object.getOwnPropertyDescriptor(process.stdout, 'rows')
+    Object.defineProperty(process.stdout, 'rows', { configurable: true, value: 16 })
+    onTestFinished(() => {
+      if (height) {
+        Object.defineProperty(process.stdout, 'rows', height)
+      } else {
+        Reflect.deleteProperty(process.stdout, 'rows')
+      }
+    })
     const stdin = new FakeInput()
     const stdout = Object.assign(new PassThrough(), { columns: 80, isTTY: false, rows: 16 })
     const frames: string[] = []
@@ -262,6 +272,8 @@ describe('ApprovalPrompt batched card on a short terminal', () => {
 
     await settle()
     let card = stripAnsi(frames.join(''))
+    const fit = batchApprovalLayout(16, jobs.length, 4, jobs.length)
+    expect(new Set(card.match(/\[x\] \d+\. job/g)).size).toBe(fit.jobEnd - fit.jobStart)
 
     for (const label of ['Allow', 'Allow for this chat', 'Always allow new jobs', 'Deny']) {
       expect(card).toContain(label)

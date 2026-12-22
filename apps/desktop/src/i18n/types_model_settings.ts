@@ -50,6 +50,23 @@ export interface ModelSettingsTranslations {
   providerDefault: string
   fallbackAdd: string
   fallbackEmpty: string
+  fsssTitle: string
+  fsssDescription: string
+  fsssEnabled: string
+  fsssTriggerLabel: string
+  fsssTriggerUnit: string
+  fsssDurationLabel: string
+  fsssDurationUnit: string
+  fsssStateOff: string
+  fsssStateOn: string
+  fsssStreak: (count: number, trigger: number) => string
+  fsssArmedBadge: (remaining: string) => string
+  fsssArmedTitle: string
+  fsssArmedRoute: (provider: string, model: string) => string
+  fsssDeactivate: string
+  fsssDeactivated: string
+  fsssSaveFailed: string
+  fsssDeactivateFailed: string
   notInCatalog: string
   moaTitle: string
   moaPreset: string

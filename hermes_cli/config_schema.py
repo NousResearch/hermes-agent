@@ -362,6 +362,43 @@ class FallbackSection(SectionSchema):
     min_switch_reset_seconds: float
 
 
+class StickySessionSection(SectionSchema):
+    """``fallback.sticky_session`` — Fallback Server Sticky Session (FSSS), opt-in (default OFF).
+
+    When the primary provider is unreachable across ``trigger_failures`` consecutive prompt
+    attempts (availability-class failures only), the serving fallback entry becomes the primary
+    route machine-globally for ``duration_hours``; expiry reverts to primary-first. State is
+    persisted in ``<hermes_home>/fsss_state.json`` (see ``agent/fsss.py``).
+    """
+
+    SECTION_PATH = ("fallback", "sticky_session")
+    FIELDS = (
+        FieldSpec(
+            "enabled",
+            False,
+            FieldKind.BOOL,
+            hint="Set fallback.sticky_session.enabled to true to opt in to FSSS.",
+        ),
+        FieldSpec(
+            "trigger_failures",
+            3,
+            FieldKind.INT,
+            min_value=1,
+            hint="Set fallback.sticky_session.trigger_failures to an integer >= 1 (consecutive primary availability failures that arm the sticky window).",
+        ),
+        FieldSpec(
+            "duration_hours",
+            12.0,
+            FieldKind.FLOAT,
+            min_value=0.1,
+            hint="Set fallback.sticky_session.duration_hours to a number >= 0.1 (hours the fallback stays primary once armed; e.g. 6, 12, 18).",
+        ),
+    )
+    enabled: bool
+    trigger_failures: int
+    duration_hours: float
+
+
 class DatabaseSection(SectionSchema):
     SECTION_PATH = ("database",)
     FIELDS = (

@@ -1,3 +1,4 @@
+# health: allow FILE_LINES -- FSSS turn-start/prebind hooks (+71 lines) on a module already over target; package offset deferred as its own refactor
 """Assorted AIAgent runtime helpers (message repair/sanitization, credential recovery, primary
 runtime restore, prompt-cache policy, client construction, model switching, tool invocation).
 Each function takes the parent ``AIAgent`` as ``agent`` except the stateless message helpers.
@@ -944,15 +945,78 @@ def _primary_quota_reopened_early(agent, primary_provider, primary_model, matche
         return False
 
 
+def _fsss_turn_start(agent) -> None:
+    """Turn-start FSSS reconciliation for an agent whose previous turn ended on the primary
+    route (no fallback activation): break the failure streak — or, while a window is open,
+    pre-bind the sticky route so this turn never spends an attempt on the dead primary.
+    Advisory only: never raises, never blocks a turn."""
+    try:
+        from agent import fsss
+
+        if fsss.is_active():
+            _fsss_prebind_sticky_route(agent)
+        elif getattr(agent, "_user_turn_count", 0) > 0:
+            # The agent has turn history and the previous one ran on the primary without
+            # activating fallback: the streak is broken. A fresh agent (count 0) must NOT
+            # reset the machine-global counter — its first turn has not run yet, and a
+            # stream of fresh sessions (cron, forks, subagents) would otherwise dilute
+            # every streak back to zero during an outage.
+            fsss.record_primary_success()
+    except Exception:
+        logger.debug("fsss turn-start hook failed", exc_info=True)
+
+
+def _fsss_prebind_sticky_route(agent) -> None:
+    """Move a primary-routed agent onto the persisted sticky fallback entry (once per agent
+    per window; later turns take the hold gate in ``restore_primary_runtime``)."""
+    from agent import fsss
+    from agent.fallback_cooldown import _on_primary_route
+
+    if not _on_primary_route(agent):
+        return  # not on the configured primary (manual pick, already bound): leave it alone
+    entry = fsss.find_chain_entry(getattr(agent, "_fallback_chain", None), fsss.sticky_route())
+    if entry is None:
+        return  # window predates a config edit, or no route persisted: the deadline still governs
+    provider = str(entry.get("provider") or "").strip().lower()
+    from agent.route_binding import bind_route_entry
+
+    bound = bind_route_entry(agent, entry, provider, str(entry.get("model") or ""))
+    if bound is None:
+        return  # entry unusable right now: this turn rides the primary attempt like today
+    old_model, old_provider = bound
+    from agent.fallback_notice import announce_fallback_switch
+
+    announce_fallback_switch(
+        agent,
+        f"🔒 FSSS window open: skipping {old_model} via {old_provider}; {agent.model} via "
+        f"{agent.provider} serves this turn until the sticky window expires.")
+
+
+def _fsss_holds_route(agent) -> bool:
+    """True while an enabled FSSS window holds the agent on its fallback route."""
+    try:
+        from agent import fsss
+
+        return fsss.is_active()
+    except Exception:
+        logger.debug("fsss hold check failed", exc_info=True)
+        return False
+
+
 def restore_primary_runtime(agent) -> bool:
     """Restore the primary runtime at the start of a new turn so fallback stays turn-scoped
-    (long-lived CLI agents and the gateway's cached agents)."""
+    (long-lived CLI agents and the gateway's cached agents).
+
+    FSSS (``fallback.sticky_session``, opt-in) is the exception to turn-scoped: while its
+    window is open the fallback route is held, and a primary-routed agent is pre-bound to
+    the sticky route at turn start (see ``agent/fsss.py``)."""
     if not agent._fallback_activated:
         # Reset the index even without activation: a failed _try_activate_fallback() can strand
         # _fallback_index past the chain end and silently block future fallbacks (#20465).
         agent._fallback_index = 0
         from agent.agent_runtime_credentials import _revert_credential_rotation
         _revert_credential_rotation(agent)
+        _fsss_turn_start(agent)
         return False
     rt = agent._primary_runtime
     primary_provider = str((rt or {}).get("provider") or "").strip().lower()
@@ -965,6 +1029,12 @@ def restore_primary_runtime(agent) -> bool:
     ):
         # Unentitled (#106475) or already known non-chat: restoring would announce a recovery
         # that was never verified and re-fail every turn. Stay on the fallback.
+        return False
+    # FSSS: an open sticky window suppresses the primary-first restore — the agent stays on
+    # the fallback route for the whole turn (design decision: skip the primary entirely while
+    # armed). Expiry is lazy inside ``fsss.is_active()``: once the deadline passes, the next
+    # turn falls through to the normal restore and the existing recovery notice fires.
+    if _fsss_holds_route(agent):
         return False
     primary_runtime_base_url = str((rt or {}).get("base_url") or "")
 

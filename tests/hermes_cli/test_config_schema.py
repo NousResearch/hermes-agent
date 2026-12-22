@@ -15,6 +15,7 @@ from hermes_cli.config_schema import (
     FallbackSection,
     RuntimeSection,
     SessionSection,
+    StickySessionSection,
     validate_registered_sections,
 )
 import sqlite_support
@@ -35,7 +36,18 @@ def test_registered_sections_match_default_config_exactly():
     }
     for (key, schema_cls), expected_defaults in expected.items():
         assert schema_cls.defaults() == expected_defaults
-        assert DEFAULT_CONFIG[key] == expected_defaults
+        if key == "fallback":
+            # ``fallback`` additionally owns a NESTED block: StickySessionSection (FSSS) is the
+            # single owner of ``fallback.sticky_session``; the flat schema keeps its own keys.
+            assert StickySessionSection.defaults() == {
+                "enabled": False, "trigger_failures": 3, "duration_hours": 12.0,
+            }
+            assert DEFAULT_CONFIG[key] == {
+                **expected_defaults,
+                "sticky_session": StickySessionSection.defaults(),
+            }
+        else:
+            assert DEFAULT_CONFIG[key] == expected_defaults
 
 
 def test_parse_valid_coercions_and_nullable_false_as_none():

@@ -2,15 +2,7 @@
 import json
 from collections import Counter
 
-TOOL_SEARCH_NAME = "tool_search"
-TOOL_DESCRIBE_NAME = "tool_describe"
-TOOL_CALL_NAME = "tool_call"
-BRIDGE_TOOL_NAMES = frozenset({TOOL_SEARCH_NAME, TOOL_DESCRIBE_NAME, TOOL_CALL_NAME})
-# Legacy tool-name aliases accepted at every dispatch seam (single owner shared with tools/calls.py).
-LEGACY_TOOL_ALIASES: dict[str, str] = {
-    "todo": "todo_list", "cronjob": "cronjob_manage", "process": "process_manage",
-    "tour": "gui_tour", "tip": "show_tip",
-}
+from session_rules.tool_call_entries import LEGACY_TOOL_ALIASES, TOOL_CALL_NAME, normalize_tool_call_entries
 
 
 # Tools whose interrupted/dangling execution is safe to discard because they
@@ -32,60 +24,6 @@ DANGLING_NOTICES = (
     "[Orphan recovery: this tool may have executed before Hermes stopped; its effect is UNKNOWN. Inspect current state before retrying.]",
     "[Orphan recovery: this read-only tool did not complete and had no effect.]",
 )
-
-
-def normalize_tool_call_entries(args: dict) -> tuple[list[dict], str | None]:
-    """Validate and normalize ``tool_call`` arguments into a non-empty list of
-    ``{"name": str, "arguments": dict}`` entries.
-
-    Accepts both the current ``{"calls": [...]}`` shape and the legacy
-    ``{"name": ..., "arguments": ...}`` shape (a single call is a batch of one).
-    Each entry's ``arguments`` is coerced to a dict (JSON strings parsed,
-    ``None`` → ``{}``). Returns ``(entries, None)`` or ``([], error_message)``.
-    """
-    raw_calls = args.get("calls")
-    if raw_calls is None:
-        if not str(args.get("name") or "").strip():
-            return [], "tool_call requires 'calls' (an array of {name, arguments})"
-        raw_calls = [{"name": args.get("name"), "arguments": args.get("arguments")}]
-    if isinstance(raw_calls, str):
-        # Tolerate the model emitting the batch envelope as a JSON string —
-        # mirror the per-entry `arguments` handling below (#114484). strict=False at
-        # both sites: models leave literal newlines/tabs inside long string values.
-        try:
-            raw_calls = json.loads(raw_calls, strict=False)
-        except json.JSONDecodeError as e:
-            return [], f"tool_call 'calls' is not valid JSON: {e}"
-    if isinstance(raw_calls, dict):
-        raw_calls = [raw_calls]
-    if not isinstance(raw_calls, list) or not raw_calls:
-        return [], "tool_call 'calls' must be a non-empty array of {name, arguments}"
-
-    entries: list[dict] = []
-    for position, raw in enumerate(raw_calls):
-        if not isinstance(raw, dict):
-            return [], f"tool_call calls[{position}] must be an object with 'name' and 'arguments'"
-        name = str(raw.get("name") or "").strip()
-        if not name:
-            return [], f"tool_call calls[{position}] requires a 'name'"
-        if name in BRIDGE_TOOL_NAMES:
-            return [], f"tool_call cannot invoke '{name}' (it is itself a bridge tool)"
-        raw_args = raw.get("arguments")
-        if raw_args is None or (isinstance(raw_args, str) and not raw_args.strip()):
-            # "" / whitespace is how some OpenAI-compatible gateways spell "no arguments" for a
-            # parameterless tool (#83937); the loop already treats an empty outer arguments string
-            # as {} (turn_tool_validation), and a missing required param still surfaces below via
-            # validate_deferred_call_args instead of an opaque JSON parse error.
-            raw_args = {}
-        if isinstance(raw_args, str):
-            try:
-                raw_args = json.loads(raw_args, strict=False)
-            except json.JSONDecodeError as e:
-                return [], f"tool_call calls[{position}].arguments is not valid JSON: {e}"
-        if not isinstance(raw_args, dict):
-            return [], f"tool_call calls[{position}].arguments must be an object"
-        entries.append({"name": name, "arguments": raw_args})
-    return entries, None
 
 
 def _call_name(tc) -> str | None:

@@ -24,6 +24,14 @@
   scrollbar-gutter: stable both-edges;
 }
 
+/* Narrow windows drop the leading scrollbar reservation so Market and Connections titles stay
+   aligned with the compact navigation row's 16px glyph edge. */
+@media (max-width: 639.98px) {
+  :root[data-shell='portal'] .page-redesigned .page-scroll {
+    scrollbar-gutter: auto;
+  }
+}
+
 /* The title block ends in the page's gap to the bar, so the bar does not float in a doubled rhythm. */
 .page-redesigned .page-scroll > .page-header {
   margin-bottom: var(--portal-page-header-gap);

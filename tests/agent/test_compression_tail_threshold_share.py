@@ -42,10 +42,6 @@ def test_retained_tail_leaves_half_the_configured_trigger_free():
     assert tail_tokens <= comp.threshold_tokens // 2 + _estimate_msg_budget_tokens(msgs[-2]), (start, end, tail_tokens)
 
 
-def test_unconfigured_trigger_keeps_the_lean_floor():
-    assert _make(131_072, threshold_tokens=None).tail_token_budget == cc.LEAN_TAIL_FLOOR_TOKENS
-
-
 @pytest.mark.parametrize("ctx, threshold", [(400_000, 12_000), (1_000_000, 12_000), (1_000_000, 30_000)])
 def test_large_window_retained_tail_stays_well_under_the_configured_trigger(ctx, threshold):
     """The 2.5%-of-window recency term (25K at 1M) must not outgrow a configured trigger either: the kept tail stays

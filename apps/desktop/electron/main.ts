@@ -190,7 +190,8 @@ import {
   tokenPreview
 } from './connection-config'
 import { applyConnectionConfigAtomically } from './connection-config-apply'
-import { sanitizeConnectionProfiles } from './connection-profiles'
+import { readConnectionConfigFile, writeConnectionConfigFile } from './connection-config-file'
+import type { sanitizeConnectionProfiles } from './connection-profiles'
 import {
   adoptSshOwnerToken,
   backendScopeKey,
@@ -321,6 +322,7 @@ import {
   isMissingFileError,
   isNetworkShare,
   missingFileResult,
+  openTextPreviewForIpc,
   readFileDataUrlForIpc,
   resolvePersistedRemoteToken,
   resolvePreviewFilePath,
@@ -330,7 +332,6 @@ import {
   resolveTimeoutMs,
   SAFE_STORAGE_ENCODING,
   TEXT_PREVIEW_SOURCE_MAX_BYTES,
-  tightenSecretFileMode,
   writeSecretFileAtomic
 } from './hardening'
 import { isHermesProcess } from './hermes-process'
@@ -569,6 +570,7 @@ import {
   revalidateRemoteConnection,
   revalidateSuspectPooledRemoteBackends
 } from './remote-liveness'
+import { type RemoteLogins, windowLogins } from './remote-logins'
 import {
   resolveRemoteOauthTicket,
   rosterSourceEnumerationTimeoutMs,
@@ -1724,7 +1726,7 @@ const PREVIEW_LANGUAGE_BY_EXT = {
   '.zsh': 'shell'
 }
 
-function previewFileMetadata(filePath, mimeType) {
+function previewFileMetadata(filePath, mimeType, metadataOnly: boolean) {
   let byteSize = 0
   let binary = false
 
@@ -1732,7 +1734,7 @@ function previewFileMetadata(filePath, mimeType) {
     const stat = fs.statSync(filePath)
     byteSize = stat.size
 
-    if (!mimeType.startsWith('image/')) {
+    if (!metadataOnly && !mimeType.startsWith('image/')) {
       const fd = fs.openSync(filePath, 'r')
 
       try {
@@ -5470,7 +5472,7 @@ async function previewFileTarget(rawTarget: string, baseDir: string, automatic: 
   ;({ resolvedPath: resolved } = await resolveReadableFileForIpc(resolved, { purpose: 'Preview target' }))
 
   const mimeType = mimeTypeForPath(resolved)
-  const metadata = previewFileMetadata(resolved, mimeType)
+  const metadata = previewFileMetadata(resolved, mimeType, automatic)
   const isHtml = PREVIEW_HTML_EXTENSIONS.has(ext)
   const isImage = mimeType.startsWith('image/')
   const isPdf = PREVIEW_PDF_EXTENSIONS.has(ext) || mimeType === 'application/pdf'
@@ -7001,6 +7003,13 @@ function _nativeTokenStoreIo(): NativeTokenStoreIo {
 // Cache by normalized URL. A refresh checks the shared sign-in before
 // publishing a rotation, even when it can keep it only in memory.
 const _nativeTokenCache = createNativeTokenCache(_nativeTokenStoreIo(), normalizeRemoteBaseUrl)
+const isCloudLogin = (url: string) => isHermesCloudAgentRequestUrl(url) || hermesCloud.tokenRoute.isCloudAgentUrl(url)
+const loginsFor = windowLogins({ load: url => isCloudLogin(url) ? null : _nativeTokenCache.load(url) })
+
+async function windowOauthConnected(url: string, logins?: RemoteLogins) {
+  const cookies = await hasLiveOauthSession(url)
+  return logins && !isCloudLogin(url) ? logins.connected(url, cookies) : oauthSessionIsLive(hasNativeSession(url), cookies)
+}
 
 function _loadNativeTokens(baseUrl: string): NativeTokenSet | null {
   return _nativeTokenCache.load(baseUrl)
@@ -7253,8 +7262,8 @@ async function readGatewayFileDataUrl(connection: GatewayFileConnection, request
 // (oauth-rest-request.mintGatewayWsTicketWithRetries). Hermes Cloud agents
 // never take a cookie-session recovery: their only credential is the bearer
 // exchanged from the desktop's portal session.
-async function mintGatewayWsTicket(baseUrl: string, headers: Record<string, string> = {}, wake = false): Promise<string> {
-  return mintGatewayWsTicketWithRetries(baseUrl, { ensureNativeAccessToken, fetchJson, fetchJsonViaOauthSession, isCloudAgentUrl: url => isHermesCloudAgentRequestUrl(url) || hermesCloud.tokenRoute.isCloudAgentUrl(url) }, headers, {}, wake)
+async function mintGatewayWsTicket(baseUrl: string, headers: Record<string, string> = {}, wake = false, onCookieTicket?: () => void): Promise<string> {
+  return mintGatewayWsTicketWithRetries(baseUrl, { ensureNativeAccessToken, fetchJson, fetchJsonViaOauthSession, onCookieTicket, isCloudAgentUrl: url => isHermesCloudAgentRequestUrl(url) || hermesCloud.tokenRoute.isCloudAgentUrl(url) }, headers, {}, wake)
 }
 
 // Build a fresh WS URL for the *current* connection. Critical for reconnects:
@@ -7263,7 +7272,7 @@ async function mintGatewayWsTicket(baseUrl: string, headers: Record<string, stri
 // calls this immediately before every gateway.connect() so each WS upgrade
 // carries a freshly-minted ticket. For local/token connections this just
 // reuses the static token (no minting needed).
-async function freshGatewayWsUrl(profile, webContentsId) {
+async function freshGatewayWsUrl(profile: string, sender: Electron.WebContents) {
   // Mint for the requested profile's backend, NOT always the primary. The
   // renderer re-mints right before every gateway.connect(); when swapping to a
   // pooled profile we must return THAT backend's ws URL, otherwise the connect
@@ -7274,12 +7283,13 @@ async function freshGatewayWsUrl(profile, webContentsId) {
 
   if (connection.gatewayEndpoint) {
     return localGatewayDial({ ensure: () => ensureBackend(profile), forget: () => forgetLocalGatewayDescriptor(profile), launchHome: HERMES_HOME,
-      prepare: (baseUrl, ticket) => localGatewayDials.prepare(baseUrl, ticket, webContentsId), profile: String(profile ?? '') })
+      prepare: (baseUrl, ticket) => localGatewayDials.prepare(baseUrl, ticket, sender.id), profile: String(profile ?? '') })
   }
 
   if (connection.authMode === 'oauth') {
-    const ticket = await mintGatewayWsTicket(connection.baseUrl, connection.headers)
-    const wsUrl = buildGatewayWsUrlWithTicket(connection.baseUrl, ticket)
+    const logins = loginsFor(sender)
+    const ticket = await logins.mint(connection.baseUrl, onCookie => mintGatewayWsTicket(connection.baseUrl, connection.headers, false, onCookie))
+    const wsUrl = logins.dial(connection.baseUrl, ticket)
 
     rememberRemoteWsHeaders(wsUrl, connection.headers)
 
@@ -7837,54 +7847,7 @@ function readDesktopConnectionConfig() {
     return connectionConfigCache
   }
 
-  let config = { mode: 'local', remote: {}, profiles: {} }
-
-  try {
-    const raw = fs.readFileSync(DESKTOP_CONNECTION_CONFIG_PATH, 'utf8')
-    // Tighten an install written before this file was owner-only. Every write
-    // now goes out at 0600, but a file already on disk keeps its old 0644 bits
-    // until something chmods it, and waiting for the user's next Settings save
-    // would leave it group/other-readable indefinitely. Runs on a cache miss
-    // only (once per launch, plus after an external edit); chmod moves ctime,
-    // not mtime, so it cannot invalidate the cache it sits inside.
-    //
-    // Deliberately BEFORE JSON.parse, not after: a truncated or hand-mangled
-    // connection.json still contains the token bytes, and parse throws into the
-    // catch below, which swallows the error and falls back to local mode. With
-    // the tighten after the parse, exactly the file that is both corrupt AND
-    // world-readable would be the one file never tightened — and nothing would
-    // ever retry it, because the fallback config is not written back. The chmod
-    // needs only the path, so it has no reason to wait for valid JSON.
-    tightenSecretFileMode(DESKTOP_CONNECTION_CONFIG_PATH)
-
-    const parsed = JSON.parse(raw)
-
-    // NOT done here: migrating a legacy non-safeStorage token payload to
-    // ciphertext at rest. Deferred deliberately — it has to honor the opt-in
-    // plaintext choice PR #62319 adds (re-encrypting it converts a portable
-    // credential into a keychain-bound one and can lose the token), write
-    // through sanitizeConnectionProfiles below rather than persisting raw
-    // `parsed`, and tell the user to ROTATE, since every existing backup copy
-    // still holds the old secret. Do not add it without those three.
-
-    if (parsed && typeof parsed === 'object') {
-      const remote = parsed.remote && typeof parsed.remote === 'object' ? parsed.remote : {}
-      // authMode lives on the remote sub-object: 'oauth' (cookie + ws-ticket)
-      // or 'token' (legacy static session token). Default to 'token' for
-      // backward compatibility with configs written before OAuth support.
-      remote.authMode = remote.authMode === 'oauth' ? 'oauth' : 'token'
-      config = {
-        mode: parsed.mode === 'ssh' ? 'ssh' : modeIsRemoteLike(parsed.mode) ? parsed.mode : 'local',
-        remote,
-        // Per-profile remote overrides: each profile may point at its own
-        // backend (local spawn or its own remote URL). Preserved verbatim so
-        // profileRemoteOverride() can resolve them; normalized lazily on save.
-        profiles: sanitizeConnectionProfiles(parsed.profiles)
-      }
-    }
-  } catch {
-    // Missing or malformed connection settings should fall back to local.
-  }
+  const config = readConnectionConfigFile(DESKTOP_CONNECTION_CONFIG_PATH)
 
   connectionConfigCache = config
   connectionConfigCacheMtime = mtime
@@ -7893,15 +7856,7 @@ function readDesktopConnectionConfig() {
 }
 
 function writeDesktopConnectionConfig(config) {
-  fs.mkdirSync(path.dirname(DESKTOP_CONNECTION_CONFIG_PATH), { recursive: true })
-  // Owner-only, not writeFileAtomic: this is the single choke point for every
-  // connection.json write (the IPC save/apply handlers and
-  // persistSshConnectionToken all land here), and the file carries the
-  // safeStorage-encrypted gateway token plus its URL and SSH host/user/keyPath.
-  // safeStorage keeps the token opaque; 0600 keeps the whole record — and the
-  // fields that are NOT encrypted — off other local accounts, matching
-  // native-oauth-tokens.json and desktop-installation.json.
-  writeSecretFileAtomic(DESKTOP_CONNECTION_CONFIG_PATH, JSON.stringify(config, null, 2))
+  writeConnectionConfigFile(DESKTOP_CONNECTION_CONFIG_PATH, config)
   connectionConfigCache = config
   connectionConfigCacheMtime = fs.statSync(DESKTOP_CONNECTION_CONFIG_PATH).mtimeMs
 }
@@ -8137,7 +8092,7 @@ function migrateActiveProfileIfMissing() {
 // `profile` this describes the global/default connection (the existing
 // behavior); with a `profile` it describes that profile's per-profile remote
 // override (or an empty "local/inherit" view when the profile has none).
-async function sanitizeDesktopConnectionConfig(config = readDesktopConnectionConfig(), profile = null) {
+async function sanitizeDesktopConnectionConfig(config = readDesktopConnectionConfig(), profile = null, logins?: RemoteLogins) {
   const key = connectionScopeKey(profile)
   const scoped = key ? config.profiles?.[key] || null : null
   const block = key ? scoped || {} : config.remote || {}
@@ -8178,7 +8133,7 @@ async function sanitizeDesktopConnectionConfig(config = readDesktopConnectionCon
       // RFC 8252 flow) counts as connected too — otherwise a completed native
       // sign-in shows "not connected" in Settings. The authoritative liveness
       // check is the ws-ticket mint in resolveRemoteBackend at actual connect time.
-      remoteOauthConnected = oauthSessionIsLive(hasNativeSession(remoteUrl), await hasLiveOauthSession(remoteUrl))
+      remoteOauthConnected = await windowOauthConnected(remoteUrl, logins)
     } catch {
       remoteOauthConnected = false
     }
@@ -13288,7 +13243,7 @@ function revalidateSuspectPoolAfterResume() {
 }
 
 ipcMain.handle('hermes:gateway:ws-url', async (_event, profile, opts) => {
-  return asUserWake(opts?.wake === true, () => gatewayWsUrlIpcResult(() => freshGatewayWsUrl(profile, _event.sender.id)))
+  return asUserWake(opts?.wake === true, () => gatewayWsUrlIpcResult(() => freshGatewayWsUrl(profile, _event.sender)))
 })
 ipcMain.handle('hermes:window:openSession', async (_event, sessionId, opts) => {
   if (typeof sessionId !== 'string' || !sessionId.trim()) {
@@ -13572,7 +13527,7 @@ ipcMain.handle('hermes:local-backend:probe', async () => {
 })
 ipcMain.handle('hermes:transfer-source', async (_event, profile) => backupSource(profile, profileRouteOptions, remoteRouteFor))
 ipcMain.handle('hermes:connection-config:get', async (_event, profile) =>
-  sanitizeDesktopConnectionConfig(readDesktopConnectionConfig(), profile)
+  sanitizeDesktopConnectionConfig(readDesktopConnectionConfig(), profile, loginsFor(_event.sender))
 )
 // Bot-relay identity of THIS installation (scoped hash, never the raw id); see host.relayOwnerId.
 ipcMain.handle('hermes:relay-owner-id', () => sshOwnershipId(desktopInstallationId, '\0bot_relay'))
@@ -14101,13 +14056,6 @@ ipcMain.handle('hermes:agents:roster', async () => {
 })
 
 // Registry-scoped fresh WS URL: hermes:gateway:ws-url per (connectionId, profile); one-use OAuth tickets.
-const registryGatewayWsUrlHandler = createRegistryGatewayWsUrlHandler({
-  ensureBackend: ensureRegistryBackend,
-  mintTicket: mintGatewayWsTicket,
-  buildTicketUrl: buildGatewayWsUrlWithTicket,
-  rememberHeaders: rememberRemoteWsHeaders
-})
-
 ipcMain.handle('hermes:gateway:ws-url-for', async (_event, payload) => {
   return asUserWake(payload?.wake === true, () => gatewayWsUrlIpcResult(async () => {
     await refuseAutomaticDialWhileAsleep(payload, readDesktopConnectionsRegistry().connections, row => hermesCloud.machines.shouldDeferRoster(row))
@@ -14119,6 +14067,13 @@ ipcMain.handle('hermes:gateway:ws-url-for', async (_event, payload) => {
         prepare: (baseUrl, ticket) => localGatewayDials.prepare(baseUrl, ticket, _event.sender.id) })
     }
 
+    const logins = loginsFor(_event.sender)
+    const registryGatewayWsUrlHandler = createRegistryGatewayWsUrlHandler({
+      ensureBackend: ensureRegistryBackend,
+      mintTicket: (url, headers, wake) => logins.mint(url, onCookie => mintGatewayWsTicket(url, headers, wake, onCookie)),
+      buildTicketUrl: logins.dial,
+      rememberHeaders: rememberRemoteWsHeaders
+    })
     return registryGatewayWsUrlHandler(payload)
   }))
 })
@@ -14347,6 +14302,7 @@ ipcMain.handle('hermes:connection-config:oauth-login', async (_event, rawUrl, ra
       }
 
       nativeAccessTokenCoordinator.storeTokens(baseUrl, tokens)
+      loginsFor(_event.sender).signIn(baseUrl, tokens)
       // Confirmed sign-in — release the reauth latch so the next
       // startHermes() re-dials instead of replaying the stale rejection.
       remoteReauthFailure = null
@@ -14388,28 +14344,18 @@ ipcMain.handle('hermes:connection-config:oauth-login', async (_event, rawUrl, ra
   if (connected) {
     // A confirmed cookie login supersedes any older native identity.
     nativeAccessTokenCoordinator.clearTokens(baseUrl)
+    loginsFor(_event.sender).signIn(baseUrl, null)
     remoteReauthFailure = null
   }
 
   return { ok: true, baseUrl, connected, connectionId: loginConnectionId || undefined }
 })
-ipcMain.handle('hermes:connection-config:oauth-logout', async (_event, rawUrl) => {
-  const baseUrl = normalizeRemoteBaseUrl(rawUrl)
-
-  // Also drop any native (RFC 8252) bearer tokens for this gateway so a
-  // logout clears BOTH auth shapes.
-  // Clear before awaiting cookie I/O: a pending login/refresh cannot restore
-  // logout, and a later login must not be erased when cookie clearing settles.
-  nativeAccessTokenCoordinator.clearTokens(baseUrl)
-  await clearOauthSession(baseUrl)
-
-  // Report against the SAME liveness notion the Settings indicator uses
-  // (AT-or-RT cookie, or a native token) so a logout that left any session
-  // behind is reflected as still-connected rather than silently signed-out.
-  const connected = (await hasLiveOauthSession(baseUrl)) || hasNativeSession(baseUrl)
-
-  return { ok: true, connected }
-})
+ipcMain.handle('hermes:connection-config:oauth-logout', (_event, rawUrl) =>
+  loginsFor(_event.sender).logout(normalizeRemoteBaseUrl(rawUrl), {
+    cloud: isCloudLogin,
+    clear: nativeAccessTokenCoordinator.clearTokens, post: postJsonNoAuth,
+    clearCookies: clearOauthSession, liveCookies: hasLiveOauthSession
+  }))
 
 // --- Hermes Cloud ---
 // One system-browser sign-in (client `hermes-desktop`) powers discovery and the
@@ -14437,7 +14383,7 @@ ipcMain.handle('hermes:connection-config:save', async (_event, payload) => {
     apply: async () => undefined
   })
 
-  return sanitizeDesktopConnectionConfig(config, payload?.profile)
+  return sanitizeDesktopConnectionConfig(config, payload?.profile, loginsFor(_event.sender))
 })
 // Plugin SDK host.setProfileBackend / clearProfileBackend — see profile-backend-ipc.ts.
 registerProfileBackendIpc(ipcMain, {
@@ -14529,7 +14475,7 @@ ipcMain.handle('hermes:connection-config:apply', async (_event, payload) => {
       })
   })
 
-  return sanitizeDesktopConnectionConfig(config, payload?.profile)
+  return sanitizeDesktopConnectionConfig(config, payload?.profile, loginsFor(_event.sender))
 })
 
 registerDesktopProfilePreferenceIpc(ipcMain, desktopProfilePreferences, connectionId =>
@@ -15333,17 +15279,15 @@ ipcMain.handle('hermes:readFileDataUrlForAttach', async (_event, filePath) => {
 
 ipcMain.handle('hermes:readFileText', async (_event, filePath, options) => {
   try {
-    const { resolvedPath, stat } = await resolveReadableFileForIpc(resolveIpcFileReadPath(filePath), {
-      automatic: options?.automatic === true,
-      maxBytes: TEXT_PREVIEW_SOURCE_MAX_BYTES,
-      purpose: 'Text preview'
-    })
-
-    const ext = path.extname(resolvedPath).toLowerCase()
-    const readLimit = options?.full === true ? TEXT_PREVIEW_SOURCE_MAX_BYTES : TEXT_PREVIEW_MAX_BYTES
-    const handle = await fs.promises.open(resolvedPath, 'r')
-    const bytesToRead = Math.min(stat.size, readLimit)
+    const { resolvedPath, stat, handle } = await openTextPreviewForIpc(
+      resolveIpcFileReadPath(filePath),
+      options?.workspaceRoot === undefined ? undefined : resolveIpcFileReadPath(options.workspaceRoot),
+      options?.automatic === true
+    )
     try {
+      const ext = path.extname(resolvedPath).toLowerCase()
+      const readLimit = options?.full === true ? TEXT_PREVIEW_SOURCE_MAX_BYTES : TEXT_PREVIEW_MAX_BYTES
+      const bytesToRead = Math.min(stat.size, readLimit)
       const buffer = Buffer.alloc(bytesToRead)
       const { bytesRead } = await handle.read(buffer, 0, bytesToRead, 0)
 

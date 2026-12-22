@@ -38,7 +38,9 @@ from agent.context_compressor_window import CompactionWindowMixin, summary_tail_
 from agent.context_compressor_prune import (
     ProactivePruneMixin, delegate_stub, fallback_tool_action, search_stub, stub_arguments, terminal_stub, tool_output_text,
 )
-from agent.context_compressor_summary import SummaryDispatchMixin
+from agent.context_compressor_summary import (
+    SummaryDispatchMixin, format_tool_result_for_summary, render_tool_call_for_summary, render_tool_calls_for_summary,
+)
 from agent.context_compressor_sampling import SummaryInputSamplingMixin
 from agent.context_compressor_prompt_rules import EPISTEMIC_STANCE_RULE, UNVERIFIED_HYPOTHESES_SECTION, _today_for_prompt
 from agent.context_compressor_typed_input import TYPED_TURNS_POINTER, typed_summary_messages
@@ -3098,19 +3100,14 @@ class ContextCompressor(
         args = _redact_compaction_text(arguments or "")
         return args[:self._TOOL_ARGS_HEAD] + "..." if len(args) > self._TOOL_ARGS_MAX else args
 
-    def _render_tool_call_for_summary(self, tc: Any) -> str:
-        """``  name(args)`` line for the summarizer; object-shaped calls render as ``name(...)``."""
-        if not isinstance(tc, dict):
-            fn = getattr(tc, "function", None)
-            return f"  {getattr(fn, 'name', '?') if fn else '?'}(...)"
-        fn = tc.get("function", {})
-        return f"  {fn.get('name', '?')}({self._render_tool_args_for_summary(fn.get('arguments', ''))})"
+    def _render_tool_call_for_summary(self, tc: Any, index: Optional[int] = None) -> str:
+        return render_tool_call_for_summary(tc, self._render_tool_args_for_summary, index)
 
     def _serialize_records_for_summary(self, turns: list[dict[str, Any]]) -> list[str]:
-        """Serialize turns into a list of labeled, redacted records for the summarizer."""
+        """Serialize turns into labeled, redacted records with ``#N`` tool-call/result pairing."""
         # Lazy import: agent_runtime_helpers pulls heavy transitive imports.
         from agent.agent_runtime_helpers import strip_think_blocks
-        parts = []
+        parts, call_index, call_count = [], {}, 0
         for msg in turns:
             role = msg.get("role", "unknown")
             content = _voice_transcripts.user_row_content(msg)
@@ -3124,10 +3121,13 @@ class ContextCompressor(
             if len(content) > self._CONTENT_MAX:
                 content = elide_middle(content, self._CONTENT_HEAD, self._CONTENT_TAIL)
             if role == "tool":
-                parts.append(f"[TOOL RESULT {msg.get('tool_call_id', '')}]: {content}")
+                parts.append(format_tool_result_for_summary(msg, call_index, content))
                 continue
             if role == "assistant" and msg.get("tool_calls", []):
-                content += "\n[Tool calls:\n" + "\n".join(map(self._render_tool_call_for_summary, msg["tool_calls"])) + "\n]"
+                block, call_count = render_tool_calls_for_summary(
+                    msg["tool_calls"], self._render_tool_call_for_summary, call_index, call_count,
+                )
+                content += block
             parts.append(f"[{role.upper()}]: {content}")
         return parts
 

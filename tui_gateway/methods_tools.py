@@ -1646,6 +1646,12 @@ def _(rid, params: dict) -> dict:
 
 # ─── Plugins ─────────────────────────────────────────────────────────────────
 def _plugin_rows() -> list[dict]:
+    # One catalog read for the listing's same-source lookups (pinned repo-link installs).
+    with _tools_mod("hermes_cli.plugins_cmd_catalog").same_source_snapshot():
+        return _plugin_rows_in_snapshot()
+
+
+def _plugin_rows_in_snapshot() -> list[dict]:
     pc = _tools_mod("hermes_cli.plugins_cmd")
     cat = _tools_mod("hermes_cli.plugins_cmd_catalog")
     enabled, disabled = pc._get_enabled_set(), pc._get_disabled_set()

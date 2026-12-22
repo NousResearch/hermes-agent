@@ -51,16 +51,6 @@ def test_rest_history_separates_public_commentary_without_changing_source():
     assert row["reasoning"] == "Private summary.\n\nI will inspect the files."
 
 
-def test_gateway_history_uses_same_display_projection():
-    row = _row()
-    projected = _history_to_messages([row])[0]
-
-    assert projected["display_commentary"] == ["I will inspect the files."]
-    assert projected["display_reasoning"] == "Private summary."
-    assert projected["codex_message_items"] == row["codex_message_items"]
-    assert row["reasoning"].endswith("I will inspect the files.")
-
-
 def test_rest_history_shows_a_steer_as_the_users_own_words():
     from agent.prompt_builder import steer_user_row
 

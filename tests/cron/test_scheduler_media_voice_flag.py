@@ -1,5 +1,6 @@
 """Cron media delivery forwards the voice flag to ``send_voice`` (#132120): the adapter decides
 voice bubble vs plain audio from ``is_voice``, matching the gateway dispatch."""
+import asyncio
 from concurrent.futures import Future
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -18,7 +19,7 @@ class TestSendMediaVoiceFlag:
     @staticmethod
     def _run_with_loop(adapter, chat_id, media_files, metadata, job):
         def fake_run_coro(coro, _loop):
-            coro.close()
+            asyncio.run(coro)  # the adapter call happens when the send runs
             completed = Future()
             completed.set_result(MagicMock(success=True))
             return completed

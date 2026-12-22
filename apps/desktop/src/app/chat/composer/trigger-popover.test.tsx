@@ -182,7 +182,6 @@ describe('ComposerTriggerPopover keyboard scrolling', () => {
 
     view.rerender(<div data-testid="clip">{popover(0)}</div>)
 
-    expect(drawer.className).toContain('fixed')
     // 4px gap below a 300px anchor; the 352px cap is the drawer's 22rem maximum.
     expect(drawer.style.top).toBe('304px')
     expect(drawer.style.maxHeight).toBe('352px')

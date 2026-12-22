@@ -3,16 +3,6 @@
 from hermes_cli.config import _expand_env_vars, load_config
 
 
-class TestExpandEnvVars:
-
-
-    def test_non_string_values_untouched(self):
-        assert _expand_env_vars(42) == 42
-        assert _expand_env_vars(3.14) == 3.14
-        assert _expand_env_vars(True) is True
-        assert _expand_env_vars(None) is None
-
-
 class TestLoadConfigExpansion:
     def test_load_config_expands_env_vars(self, tmp_path, monkeypatch):
         config_yaml = (

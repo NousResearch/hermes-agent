@@ -36,6 +36,7 @@ from hermes_cli.config import load_config_readonly
 from hermes_cli.config_env_routing import note_loaded_plugin_env
 from hermes_cli.middleware import VALID_MIDDLEWARE
 from hermes_cli.plugin_capabilities import plugin_capability_granted
+from hermes_cli.plugin_sdk import LegacyNotices
 from hermes_cli.relay_plugin_cutover import RELAY_PLUGINS_CONFIG_ENV, legacy_relay_plugin_keys
 # Sibling modules' names are re-exported here (origin) so plugins and tests keep one import path.
 from hermes_cli.plugins_manifest import (
@@ -119,6 +120,9 @@ VALID_HOOKS: set[str] = {
     # Streaming observers (agent.plugin_stream_hooks), off the token path; payloads are immutable
     # normalized text/lifecycle and cannot transform the stream.
     "on_stream_start", "on_stream_delta", "on_stream_end", "on_interim_message",
+    # on_steer_drained: the running turn appended pending /steer text as a user row (stage
+    # "before_request" or "after_tools"). Kwargs: session_id, turn_id, platform, text, stage. Observer.
+    "on_steer_drained",
     # pre_verify: once per turn when the agent edited code and is about to verify/finish. Return
     # {"action": "continue", "message"} (or Claude-Code Stop {"decision": "block", "reason"}) to keep
     # going; anything else finishes. Bounded by agent.max_verify_nudges.
@@ -298,8 +302,13 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
         # Whether the directory has existed while this manager served it (``_leads_here``): one removed before the
         # first lookup (background discovery) is removed, not never created.
         self._saw_home = os.path.isdir(self.home_path)
+        self.legacy_notices = _plugin_process.legacy_notices
         self._discovery_lock = threading.RLock()
         self._discovered: bool = False
+        # Set once a sweep has finished: ``_discovered`` flips when one starts (re-entrancy guard).
+        self._sweep_finished: bool = False
+        # A delivery waited the full budget for this manager's sweep once: its later deliveries stop waiting.
+        self._sweep_wait_abandoned: bool = False
         # The plugin tree the last sweep ran against (``plugin_tree_signature`` under ``owner_home``); None
         # before the first.
         self.tree_signature: Optional[tuple] = None
@@ -499,16 +508,17 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
                 return
             # ``on_plugin_loaded`` reports the plugins this sweep loads that the process did not have before
             # (boot: everything; a mid-run install/enable: just the newcomer), keyed on the pre-sweep set.
-            # ``on_plugins_reloaded`` reports previously-loaded plugins whose module was replaced or unloaded
-            # so live adapters re-wire even when no newcomer appeared (#166360).
-            loaded_before = {k: p.module for k, p in self._plugins.items() if not p.error and not p.deferred}
+            # ``on_plugins_reloaded`` reports previously-loaded plugins that were activated again or unloaded
+            # so live adapters re-wire even when no newcomer appeared (#166360). Each activation has its own
+            # record; the module may be reused (unchanged SDK package) or absent (plugin host).
+            loaded_before = {k: p for k, p in self._plugins.items() if not p.error and not p.deferred}
             # Read before the scan: a tree that moves while the sweep runs differs at the next compare.
             self.tree_signature = plugin_tree_signature()
             if force:
                 self.unload()  # the ledger owns teardown of process-global registries
             if env_var_enabled("HERMES_SAFE_MODE"):
                 logger.info("HERMES_SAFE_MODE=1 — plugin discovery skipped")
-                self._discovered = True
+                self._discovered = self._sweep_finished = True
                 return
             # Flag set up front as a re-entrancy guard (register() can trigger discovery again) but
             # reset on failure so a failed scan is NOT cached as "discovered with an empty registry"
@@ -538,11 +548,9 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
             except BaseException:
                 self._discovered = False
                 raise
-            loaded_after = {k: p.module for k, p in self._plugins.items() if not p.error and not p.deferred}
-            reloaded_keys = [
-                k for k, old_mod in loaded_before.items()
-                if k not in loaded_after or loaded_after[k] is not old_mod
-            ]
+            self._sweep_finished = True
+            loaded_after = {k: p for k, p in self._plugins.items() if not p.error and not p.deferred}
+            reloaded_keys = [k for k, old in loaded_before.items() if loaded_after.get(k) is not old]
             loaded_before_keys = frozenset(loaded_before)
             del loaded_before, loaded_after
         # Outside the lock: a listener (the gateway's re-wire) may read the registry from another thread.
@@ -832,7 +840,17 @@ _plugin_manager: Optional[PluginManager] = None
 # ``set_hermes_home_override()``; a single slot would leak one profile's plugin/context-engine state
 # into another, and keying by the home's key lets a re-entered profile reuse its imported modules.
 _plugin_managers_by_home: dict[str, PluginManager] = {}
-_plugin_managers_lock = threading.RLock()
+
+
+class _PluginProcess:
+    """Shared across managers, profile changes and plugin worker restarts."""
+
+    def __init__(self) -> None:
+        self.manager_lock = threading.RLock()
+        self.legacy_notices = LegacyNotices()
+
+
+_plugin_process = _PluginProcess()
 
 # Process-wide messaging-gateway host. A multiplexed gateway owns one scheduler while plugins are
 # isolated in per-profile managers, so every manager in this process must see the same live host.
@@ -874,7 +892,7 @@ def _clear_plugin_submodules(manager: Optional[PluginManager]) -> None:
 
 
 def _known_plugin_managers() -> list[PluginManager]:
-    with _plugin_managers_lock:
+    with _plugin_process.manager_lock:
         managers = list(dict.fromkeys(_plugin_managers_by_home.values()))
         if _plugin_manager is not None and _plugin_manager not in managers:
             managers.append(_plugin_manager)
@@ -947,7 +965,7 @@ def get_plugin_manager() -> PluginManager:
     profile switch gets its own manager and plugin submodules)."""
     global _plugin_manager
     current_home = _plugin_home_key()
-    with _plugin_managers_lock:
+    with _plugin_process.manager_lock:
         # Tests/embedders monkeypatch ``_plugin_manager`` directly: adopt a single-slot manager the
         # keyed cache doesn't know about at all.
         if _plugin_manager is not None and _plugin_manager not in _plugin_managers_by_home.values():
@@ -967,7 +985,7 @@ def get_plugin_manager() -> PluginManager:
 def _reset_plugin_managers_for_tests() -> None:
     """Test-only: drop every cached manager and its submodules for a fully clean slate."""
     global _plugin_manager, _published_gateway_message_injector, _published_tui_message_injector
-    with _plugin_managers_lock:
+    with _plugin_process.manager_lock:
         managers = list(dict.fromkeys(_plugin_managers_by_home.values()))
         if _plugin_manager is not None and _plugin_manager not in managers:
             managers.append(_plugin_manager)
@@ -1141,6 +1159,9 @@ def get_plugin_toolset_default_platforms_nowait() -> dict[str, frozenset[str]]:
 
 
 _delivery_join_abandoned = False
+# Below the default per-plugin load deadline (10 s): a register() that joins a helper thread which fires a hook
+# gets its answer late, not a timed-out plugin. A first sweep normally takes well under a second.
+_DELIVERY_SWEEP_WAIT_SECONDS = 5.0
 
 
 def _delivery_manager() -> PluginManager:
@@ -1156,6 +1177,16 @@ def _delivery_manager() -> PluginManager:
         _delivery_join_abandoned = _join_background_discovery()
     if not getattr(manager, "_discovered", True):
         manager.discover_and_load()
+    elif not (getattr(manager, "_sweep_finished", True) or manager._sweep_wait_abandoned or in_plugin_load_worker()):
+        # A sweep another thread's hook started is still in flight: wait for its lock instead of reading the
+        # half-loaded registry and dropping this delivery. Bounded, and given up for good on THIS manager after
+        # one miss (each profile has its own): a register() that never returns costs one wait, not every hook.
+        if not manager._discovery_lock.acquire(timeout=_DELIVERY_SWEEP_WAIT_SECONDS):
+            manager._sweep_wait_abandoned = True
+        else:
+            manager._discovery_lock.release()
+            if not manager._discovered:  # that sweep failed and un-cached itself: run our own
+                manager.discover_and_load()
     return manager
 
 
@@ -1176,7 +1207,10 @@ def invoke_hook(hook_name: str, **kwargs: Any) -> list[Any]:
 async def ainvoke_hook(hook_name: str, **kwargs: Any) -> list[Any]:
     """:func:`invoke_hook` for callers on an event loop: ``async def`` callbacks are awaited
     there instead of bridged through a helper thread (see ``PluginManager.ainvoke_hook``)."""
-    return await _delivery_manager().ainvoke_hook(hook_name, **kwargs)
+    # A first sweep still in flight is waited for off the loop: the wait is a blocking lock acquire.
+    settled = getattr(get_plugin_manager(), "_sweep_finished", True)
+    manager = _delivery_manager() if settled else await asyncio.to_thread(_delivery_manager)
+    return await manager.ainvoke_hook(hook_name, **kwargs)
 
 
 def render_system_prompt_sections(session_info: Mapping[str, Any]) -> list[RenderedPluginSystemPromptSection]:
@@ -1414,7 +1448,7 @@ def _resolve_block_from_details(
         approval_tokens = None
         with suppress(Exception):
             approval_tokens = set_current_observability_context(
-                turn_id=turn_id, tool_call_id=tool_call_id, session_id=session_id)
+                turn_id=turn_id, tool_call_id=tool_call_id, session_id=session_id, tool_name=tool_name)
         effect = _connector_effect(tool_name, details, args)
         try:
             result = request_tool_approval(tool_name, details.message or "", rule_key=details.rule_key or tool_name,

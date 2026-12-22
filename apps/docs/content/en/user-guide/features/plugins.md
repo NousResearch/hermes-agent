@@ -680,11 +680,13 @@ working but are **deprecated** in favor of the consent flow:
 | `llm.task_override` | `llm.allow_task_override` |
 | `gateway.platform_actions` | `allow_platform_actions` |
 | `llm.side_question` | — |
+| `llm.session_fork` | — |
+| `skills.catalog` | — |
 | `conversation.cards` | — |
 
 A gate is open when *either* the capability is granted *or* the legacy key is
 set — existing configs keep working unchanged.
-`llm.side_question`, `llm.session_fork` and `conversation.cards` have no legacy key: each is
+`llm.side_question`, `llm.session_fork`, `skills.catalog` and `conversation.cards` have no legacy key: each is
 open only when declared and granted through the consent flow.
 
 :::warning[Not a sandbox]
@@ -979,6 +981,15 @@ What changes in `host` mode:
   overwrite the dashboard's cookies. This also applies to another agent's plugins, which always run in
   a host.
 
+**What the launcher confines.** `plugins.host.launcher` confines the plugin's own process: the files it opens, the programs it starts and
+the connections it makes, as far as your sandbox runner restricts them. That includes the locale files it
+passes to `ctx.register_locale` and `ctx.register_locale_dir`, which the host reads itself.
+
+It does not confine what a plugin asks Hermes to do through `ctx`. A tool the plugin calls with
+`ctx.dispatch_tool` runs where Hermes runs that tool, and variables it registers with
+`ctx.register_session_env` are set for the commands your agent's tools start. So a launcher does not
+replace reviewing a plugin before you install it, and the terminal needs an isolated backend of its own.
+
 **Locking it for a shared deployment.** `plugins.isolation` is ordinary agent config, so whoever can
 edit an agent's `config.yaml` can turn it off. When the agents belong to people you are isolating from
 each other, pin it in the [managed scope](../managed-scope.md) instead; the managed value wins over every
@@ -992,8 +1003,8 @@ plugins:
     launcher: [...]      # pin the sandbox runner too, if you use one
 ```
 
-Run the agents' terminal on an isolated backend (Docker, SSH, ...) as well, so the agent itself cannot
-reach the operator's files.
+Run the agents' terminal on an isolated backend (Docker, SSH, ...) as well: the launcher does not cover
+it, and without one the agent's terminal commands can reach the operator's files.
 
 `hermes plugins validate <dir>` and `hermes plugins show <name>` report whether a plugin runs in the host
 and, if not, why. Across the plugin catalog at the time of writing, 299 of 348 entries run in the host

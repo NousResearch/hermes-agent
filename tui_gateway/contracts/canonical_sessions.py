@@ -444,7 +444,9 @@ canonical_method('prompt.steer_queued', params=CanonicalSteerQueuedParams, resul
                      "turn completes with its text, else 'interrupted' (its completion frame says "
                      "'cancelled', as an interrupted turn's does); a text the turn never consumed "
                      "goes back to its queue place. "
-                     "Refusals: admission_started, session_idle, steer_unavailable (no agent to take "
+                     "Refusals: admission_started (after a delivered transfer ended 'interrupted': "
+                     "field admission_id, detail 'steer_evidence=<state>: ...', as prompt.receipt "
+                     "answers it), session_idle, steer_unavailable (no agent to take "
                      "it: the admission stays queued), unsupported_control, not_found.")
 canonical_method('prompt.resume_queue', params=CanonicalSessionParams, result=CanonicalSessionHandle,
                  doc="Release the queued input a Stop held (session.interrupt hold_queue) and let the "

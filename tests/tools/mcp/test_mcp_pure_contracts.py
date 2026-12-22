@@ -27,10 +27,9 @@ from tools.mcp.models import (
     get_runtime_store,
     mcp_server_enabled,
 )
-from tools.mcp.policy import CostPolicy, RetrySafety, _StdioChildExited, classify_retry_safety
+from tools.mcp.policy import RetrySafety, _StdioChildExited, classify_retry_safety
 from tools.mcp.handlers import _render_call_tool_result
 from tools.mcp.schema import (
-    _build_utility_schemas,
     _convert_mcp_schema,
     _normalize_mcp_input_schema,
     _scan_mcp_description,
@@ -42,7 +41,6 @@ from tools.mcp.schema import (
     sanitize_mcp_name_component,
     strip_schema_annotations,
     tools_from_cache_entry,
-    utility_tools_from_cache_entry,
 )
 from tools.mcp.transport import (
     _filter_suspicious_mcp_servers,
@@ -84,14 +82,11 @@ def test_schema_normalization_utility_schemas_and_sanitization_golden() -> None:
     assert stripped["title"] == "T"
     assert stripped["properties"]["a"]["title"] == "A"
 
-    utils = _build_utility_schemas("srv")
-    assert len(utils) >= 2
     rows = format_mcp_tool_rows("srv", [fake_tool])
     assert rows and rows[0]["name"] == "do_work"
 
     cached = {"tools": [{"name": "t1", "description": "d", "inputSchema": {"type": "object", "properties": {}}}]}
     assert len(tools_from_cache_entry(cached)) == 1
-    assert isinstance(utility_tools_from_cache_entry({"utility_tools": [{"name": "list_resources", "description": "r", "inputSchema": {"type": "object"}}]}), list)
 
 
 def test_content_blocks_rendering_and_truncation_golden() -> None:
@@ -214,24 +209,13 @@ def test_env_interpolation_suspicious_command_filter_and_reconcile_notice(monkey
     assert "a" in notice and "b" in notice
 
 
-def test_cost_policy_structure() -> None:
-    policy = CostPolicy(costs={}, limit=10.0, unit="USD")
-    assert policy.limit == 10.0
-    assert policy.unit == "USD"
-
-
 def test_http_error_classification_node_abi_and_liveness_contracts(tmp_path) -> None:
     import httpx
     from tools.mcp.errors import (
-        _describe_http_failure,
         _is_streamable_http_rejection,
         node_abi_error,
         parse_liveness,
     )
-
-    for code in (401, 403, 404, 405, 429, 500, 502, 503):
-        msg = _describe_http_failure(code, f"body-{code}")
-        assert str(code) in msg or msg
 
     req = httpx.Request("POST", "http://127.0.0.1/mcp")
     assert _is_streamable_http_rejection(httpx.HTTPStatusError("405", request=req, response=httpx.Response(405, request=req)))

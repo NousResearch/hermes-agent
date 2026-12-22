@@ -30,8 +30,8 @@ import {
   type ConnectionRequest,
   type ConnectionTarget,
   type ConnectionTargetState,
-  continueConnectionRequest,
   respondToConnectionRequest,
+  skipRemainingTargets,
   toolConnectionRequest
 } from '@/store/connection-request'
 import { notifyError } from '@/store/notifications'
@@ -65,15 +65,6 @@ const VERB = {
   remove: (copy: SetupCopy) => copy.removeAction,
   update: (copy: SetupCopy) => copy.updateAction
 } satisfies Record<DisplayAction, (copy: SetupCopy) => string>
-
-const DONE = {
-  authorize: (copy: SetupCopy, server: string) => copy.authorized(server),
-  disable: (copy: SetupCopy, server: string) => copy.disabled(server),
-  enable: (copy: SetupCopy, server: string) => copy.enabled(server),
-  install: (copy: SetupCopy, server: string) => copy.installed(server),
-  remove: (copy: SetupCopy, server: string) => copy.removed(server),
-  update: (copy: SetupCopy, server: string) => copy.updated(server)
-} satisfies Record<DisplayAction, (copy: SetupCopy, server: string) => string>
 
 const LAUNCH_LINE = {
   remote: (copy: SetupCopy, target: string) => copy.launchRemote(target),
@@ -125,31 +116,41 @@ interface SettledTarget {
   update?: boolean
 }
 
-/** A settled operation is a static per-target summary: one word per row, no controls. */
+/** A settled operation is a scaffold row per server: its state in words, then any detail it earned. */
 function McpSetupSummary({ action, rows }: { action: SetupAction; rows: SettledTarget[] }) {
   const { t } = useI18n()
   const copy = t.assistant.mcpSetup
+  const disconnects = action === 'disable' || action === 'remove'
 
   return (
     <div className="my-2 grid min-w-0 max-w-lg gap-1" data-connector-offer>
       {rows.map(row => {
         const title = prettyName(row.name)
-        const connected = row.state === 'connected'
-        const done = DONE[displayAction(action, row.update)](copy, title)
-
-        const line = connected
-          ? row.toolsUnavailable
-            ? `${done} · ${t.connectors.authorizedToolsUnavailable}`
-            : done
+        const succeeded = row.state === 'connected'
+        const connected = succeeded && !disconnects
+        const status = succeeded
+          ? action === 'disable'
+            ? copy.disabled(title)
+            : action === 'remove'
+              ? copy.removed(title)
+              : t.connectors.connected
           : row.state === 'skipped'
             ? t.connectors.skipped
             : t.connectors.notConnected
+        const detail = connected
+          ? row.toolsUnavailable
+            ? t.connectors.authorizedToolsUnavailable
+            : row.tools > 0
+              ? copy.toolCount(row.tools)
+              : undefined
+          : undefined
 
         return (
           <ConnectorSummary
             connector={{ name: row.name, title }}
+            detail={detail}
             key={row.name}
-            meta={connected && row.tools > 0 ? `${line} · ${copy.toolCount(row.tools)}` : line}
+            status={status}
             tone={connected ? 'ok' : undefined}
           />
         )
@@ -256,6 +257,8 @@ export function McpSetupOffer({ action, owner, request }: McpSetupOfferProps) {
   const copy = t.assistant.mcpSetup
   const [reissuing, setReissuing] = useState<ReadonlySet<string>>(new Set())
   const unresolved = request.targets.some(target => !CONNECTOR_CARD_PHASES[target.state].resolved)
+  // A resolved row is a confirmation worth keeping; dismissing now skips only the rest.
+  const anyResolved = request.targets.some(target => CONNECTOR_CARD_PHASES[target.state].resolved)
 
   const settledRows = request.targets.map(target => ({
     name: target.name,
@@ -320,8 +323,13 @@ export function McpSetupOffer({ action, owner, request }: McpSetupOfferProps) {
       </ConnectorCard>
       {unresolved ? (
         <div className="px-3.5">
-          <Button onClick={() => void continueConnectionRequest(request)} size="xs" variant="textStrong">
-            {t.common.continue}
+          <Button
+            className="connector-skip"
+            onClick={() => void skipRemainingTargets(request)}
+            size="xs"
+            variant="secondary"
+          >
+            {anyResolved ? t.connectors.skipRemaining : t.connectors.skip}
           </Button>
         </div>
       ) : null}
@@ -429,6 +437,7 @@ function McpSetupRow({ action, onReissue, reissueBlocked, reissuing, request, ta
   // scrubbed line: React escapes it. The backend never cuts the line, so it wraps in full; a very
   // long one scrolls inside a bounded box, and every argument stays reachable without hover.
   const launch = target.launch && !phase.resolved ? target.launch : null
+  const mark = target.state === 'initiated' ? 'waiting' : phase.mark
 
   return (
     <>
@@ -436,20 +445,21 @@ function McpSetupRow({ action, onReissue, reissueBlocked, reissuing, request, ta
         action={verb === 'none' ? undefined : ACTIONS[verb]}
         connector={{ name: server, title: displayServer }}
         cue={rowCue}
-        mark={phase.mark}
-        markLabel={MARK_LABEL[phase.mark](t.connectors)}
-      />
-      {launch ? (
-        <p
-          className="-mt-1 max-h-40 overflow-y-auto break-all whitespace-pre-wrap pl-[3.375rem] font-mono text-[0.6875rem] leading-4 text-(--ui-text-tertiary)"
-          data-slot="mcp-launch-target"
-        >
-          {LAUNCH_LINE[launch.kind](copy, launch.target)}
-          {launch.previous_target ? <span className="block">{copy.launchPrevious(launch.previous_target)}</span> : null}
-          {launch.cwd ? <span className="block">{copy.launchCwd(launch.cwd)}</span> : null}
-          {launch.env?.length ? <span className="block">{copy.launchEnv(launch.env.join(', '))}</span> : null}
-        </p>
-      ) : null}
+        mark={mark}
+        markLabel={MARK_LABEL[mark](t.connectors)}
+      >
+        {launch ? (
+          <p
+            className="max-h-40 overflow-y-auto break-all whitespace-pre-wrap pl-[2.125rem] font-mono text-[0.6875rem] leading-4 text-(--ui-text-tertiary)"
+            data-slot="mcp-launch-target"
+          >
+            {LAUNCH_LINE[launch.kind](copy, launch.target)}
+            {launch.previous_target ? <span className="block">{copy.launchPrevious(launch.previous_target)}</span> : null}
+            {launch.cwd ? <span className="block">{copy.launchCwd(launch.cwd)}</span> : null}
+            {launch.env?.length ? <span className="block">{copy.launchEnv(launch.env.join(', '))}</span> : null}
+          </p>
+        ) : null}
+      </ConnectorRow>
       <SetupFormDialog
         copy={{
           cancel: t.connectors.setupCancel,

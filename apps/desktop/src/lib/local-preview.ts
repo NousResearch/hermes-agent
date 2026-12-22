@@ -1,4 +1,4 @@
-import { fileUrlToNativePath, pathToFileUrl } from '@hermes/shared'
+import { fileUrlToNativePath, pathToFileUrl, withoutLineReference } from '@hermes/shared'
 import DOMPurify from 'dompurify'
 
 import { resolveAgentHostPath } from '@/lib/agent-path'
@@ -961,6 +961,13 @@ async function agentHostPreviewTarget(
     : null
 }
 
+/** A path the gateway will read, unseen from here: `main.py:42` names `main.py`. */
+function remotePreviewTarget(rawTarget: string, cwd?: string | null): PreviewTarget | null {
+  const file = /^https?:/i.test(rawTarget) ? null : withoutLineReference(rawTarget)
+
+  return localPreviewTarget(file ?? rawTarget, cwd)
+}
+
 export async function normalizeOrLocalPreviewTarget(
   rawTarget: string,
   cwd?: string | null,
@@ -993,7 +1000,7 @@ export async function normalizeOrLocalPreviewTarget(
 
       if (normalized.previewKind === 'directory' || normalized.previewKind === 'missing') {
         if (isDesktopFsRemoteMode()) {
-          return enrichPreviewTarget(localPreviewTarget(rawTarget, cwd), scope)
+          return enrichPreviewTarget(remotePreviewTarget(rawTarget, cwd), scope)
         }
 
         return normalized.previewKind === 'missing' ? agentHostPreviewTarget(rawTarget, scope) : null
@@ -1016,5 +1023,5 @@ export async function normalizeOrLocalPreviewTarget(
     // through to renderer-side local classification so text/images still open.
   }
 
-  return enrichPreviewTarget(localPreviewTarget(rawTarget, cwd), scope)
+  return enrichPreviewTarget(remotePreviewTarget(rawTarget, cwd), scope)
 }

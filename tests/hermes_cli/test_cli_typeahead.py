@@ -10,8 +10,11 @@ import re
 import sys
 import time
 from contextlib import suppress
+from types import SimpleNamespace
 
 import pytest
+
+from hermes_cli import cli_typeahead
 
 _CHILD = r"""
 import os, sys, threading, time
@@ -86,3 +89,19 @@ def _launch_and_type(typed: bytes, *, ask: bool) -> str:
 ])
 def test_keys_typed_during_launch_reach_the_prompt(typed, ask, result):
     assert _launch_and_type(typed, ask=ask) == result
+
+
+@pytest.mark.platforms("posix")
+def test_a_character_cut_by_a_probe_read_survives():
+    """A probe stops reading at the terminal's reply, which can be in the middle of a character."""
+    from prompt_toolkit.input import create_pipe_input
+
+    typed = "café déjà vu".encode()
+    cut = typed.index("é".encode()) + 1
+    keys = []
+    with create_pipe_input() as tty:
+        cli_typeahead.keep_typeahead(typed[:cut])
+        tty.send_bytes(typed[cut:] + b"\n")
+        processor = SimpleNamespace(feed_multiple=keys.extend, process_keys=lambda: None)
+        cli_typeahead._replay(SimpleNamespace(input=tty, is_running=True, key_processor=processor))
+    assert "".join(key.data for key in keys) == "café déjà vu\r"

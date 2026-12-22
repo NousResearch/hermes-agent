@@ -17,7 +17,6 @@ from persistence.conversation.messages import NewMessage, RowVisibility, Transcr
 from persistence.conversation.sessions import END_REASON_COMPRESSION, NewSession, SessionLineageKind
 from persistence.core.errors import CompressionBusy, CompressionInProgress, CompressionPublishRefused, TurnLeaseLost
 from persistence.workers.compaction import WorkerCompaction, WorkerCompressionPublication
-from session_rules.automation import GoalState
 from tests.contracts._reference._authority import InjectedFailure, authority_state
 from tests.contracts._reference.workers.receipt import WRITE_FAILPOINT
 from tests.contracts.conftest import require_capability, require_failpoints
@@ -200,12 +199,10 @@ def test_publication_moves_the_conversation_and_the_worker_in_one_receipt(backen
     # A continuation, not a fork: it contends for its parent's turn-lease conversation.
     assert store.coordination.try_acquire_turn_lease(session_id=SESSION, holder="turn-a", ttl_seconds=300.0) is True
     assert store.coordination.try_acquire_turn_lease(session_id=CHILD, holder="turn-b", ttl_seconds=300.0) is False
-    # Both copies are written through the goal state class: every field of its JSON, the defaults filled in.
-    moved = json.loads(GoalState.from_json(GOAL).to_json())
-    assert len(moved) == 23 and moved["goal"] == "ship it"
-    assert (moved["round"], moved["resumed_at"], moved["edited_round_key"]) == (0, 0.0, "")
-    assert json.loads(store.state_meta.get(f"goal:{CHILD}")) == moved
-    assert json.loads(store.state_meta.get(f"goal:{SESSION}")) == dict(moved, status="cleared")
+    # The stored payload is kept whole (command-side fields, fields a newer release adds): the child's is the
+    # parent's byte for byte, the parent's the same object with its status cleared.
+    assert store.state_meta.get(f"goal:{CHILD}") == GOAL
+    assert json.loads(store.state_meta.get(f"goal:{SESSION}")) == dict(json.loads(GOAL), status="cleared")
     # The worker now addresses the child; its old assignment is refused.
     assert wx.compression_lock_holder(**ident(epoch, generation=generation, sequence=2, session_id=CHILD)) is None
     with refused("permission_denied"):

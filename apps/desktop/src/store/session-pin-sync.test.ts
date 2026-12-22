@@ -37,8 +37,10 @@ import {
   tombstoneSessions
 } from '@/store/session-removal'
 
+import { readPinIntents, updatePinIntent, withoutPinIntent } from './pinned-sessions'
 import {
   $unconfirmedPinWrites,
+  capturePinEdits,
   forgetPinSyncState,
   localPinToggleCount,
   resetSessionPinMirror,
@@ -171,6 +173,95 @@ describe('watchSessionPins', () => {
     await flush()
 
     expect(patch).not.toHaveBeenCalled()
+  })
+
+  describe('forgetPinSyncState with a pre-request pin snapshot', () => {
+    const shared = { connectionId: 'local', pinned: true }
+
+    beforeEach(() => updatePinIntent('shared', null))
+    afterEach(() => updatePinIntent('shared', null))
+
+    it('keeps an edit journaled for another profile on the same id', () => {
+      updatePinIntent('shared', { ...shared, profile: 'work', rev: 1 })
+      const captured = capturePinEdits(row('shared', { connection_id: 'local', profile: 'default' }))
+
+      forgetPinSyncState('shared', captured)
+
+      expect(readPinIntents().shared).toEqual({ ...shared, profile: 'work', rev: 1 })
+    })
+
+    it('keeps a newer revision written after the snapshot, and clears an unchanged one', () => {
+      updatePinIntent('shared', { ...shared, profile: 'default', rev: 1 })
+      const captured = capturePinEdits(row('shared', { connection_id: 'local', profile: 'default' }))
+      updatePinIntent('shared', { ...shared, profile: 'default', rev: 2 })
+
+      forgetPinSyncState('shared', captured)
+
+      expect(readPinIntents().shared?.rev).toBe(2)
+
+      const unchanged = capturePinEdits(row('shared', { connection_id: 'local', profile: 'default' }))
+      forgetPinSyncState('shared', unchanged)
+
+      expect(readPinIntents().shared).toBeUndefined()
+    })
+
+    it('leaves the pin set and write guard alone for another profile’s edit', () => {
+      const owner = row('shared', { connection_id: 'local', profile: 'default' })
+      $pinnedSessionIds.set(['shared'])
+      updatePinIntent('shared', { ...shared, profile: 'work', rev: 1 })
+      settleRemotePinWrite(owner, true)
+      const captured = capturePinEdits(owner)
+
+      forgetPinSyncState('shared', captured)
+
+      expect(readPinIntents().shared).toEqual({ ...shared, profile: 'work', rev: 1 })
+      expect($pinnedSessionIds.get()).toEqual(['shared'])
+      expect($unconfirmedPinWrites.get().has('shared')).toBe(true)
+    })
+
+    it('settles only the captured gateway’s journal after a scope switch', () => {
+      const ownerA = row('shared', { connection_id: 'local', profile: 'default' })
+      const ownerB = row('shared', { connection_id: 'remote-b', profile: 'default' })
+      updatePinIntent('shared', { ...shared, profile: 'default', rev: 1 })
+      const captured = capturePinEdits(ownerA)
+
+      setConnection(remote('remote-b'))
+      resetSessionPinMirror()
+      withoutPinIntent(() => $pinnedSessionIds.set(['shared']))
+      settleRemotePinWrite(ownerB, true)
+      expect($unconfirmedPinWrites.get().has('shared')).toBe(true)
+
+      forgetPinSyncState('shared', captured)
+
+      expect($pinnedSessionIds.get()).toEqual(['shared'])
+      expect($unconfirmedPinWrites.get().has('shared')).toBe(true)
+      expect(readPinIntents('')['shared']).toBeUndefined()
+    })
+
+    it('never drops the active gateway’s pin for an unowned secondary row', () => {
+      const secondary = row('shared', { connection_id: 'remote-b', profile: 'default' })
+      withoutPinIntent(() => $pinnedSessionIds.set(['shared']))
+      const captured = capturePinEdits(secondary)
+
+      forgetPinSyncState('shared', captured)
+
+      expect($pinnedSessionIds.get()).toEqual(['shared'])
+    })
+
+    it('leaves the pin set and write guard alone when a newer revision superseded the snapshot', () => {
+      const owner = row('shared', { connection_id: 'local', profile: 'default' })
+      $pinnedSessionIds.set(['shared'])
+      updatePinIntent('shared', { ...shared, profile: 'default', rev: 1 })
+      const captured = capturePinEdits(owner)
+      settleRemotePinWrite(owner, true)
+      updatePinIntent('shared', { ...shared, profile: 'default', rev: 2 })
+
+      forgetPinSyncState('shared', captured)
+
+      expect(readPinIntents().shared?.rev).toBe(2)
+      expect($pinnedSessionIds.get()).toEqual(['shared'])
+      expect($unconfirmedPinWrites.get().has('shared')).toBe(true)
+    })
   })
 
   it('does not re-pin an older chat unpinned elsewhere once its row loads', async () => {

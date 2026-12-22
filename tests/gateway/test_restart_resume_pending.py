@@ -396,8 +396,8 @@ class TestResumePendingSystemNote:
     # answers = stored results (read first, then write); named = calls the note must list;
     # shown = tool results the model-facing history keeps.
     @pytest.mark.parametrize(('case', 'answers', 'text', 'named', 'shown'), [
-        pytest.param('plain', 0, '', {'call_read', 'call_write'}, [], id='no-result'),
-        pytest.param('started', 0, '', {'call_read', 'call_write'}, [], id='read-dispatch-recorded'),
+        pytest.param('plain', 0, '', {'call_read', 'call_write'}, [DANGLING_NOTICES[0]], id='no-result'),
+        pytest.param('started', 0, '', {'call_read', 'call_write'}, [DANGLING_NOTICES[0]], id='read-dispatch-recorded'),
         # The replay's projected warning for the write is not its result, so the recorded dispatch stays named.
         pytest.param('started_write', 1, '', {'call_write'}, ['read data', DANGLING_NOTICES[0]],
                      id='write-dispatch-recorded-read-result-only'),
@@ -417,7 +417,7 @@ class TestResumePendingSystemNote:
         pytest.param('read_failure', 1, '', set(), ['read data', DANGLING_NOTICES[0]], id='evidence-read-fails'),
         pytest.param('split_calls', 2, '', set(), ['read data', 'saved'], id='one-call-per-assistant-row'),
         pytest.param('chatter_between', 2, '', {'call_write'}, ['read data', DANGLING_NOTICES[0]], id='observed-chatter-between-results'),
-        pytest.param('reused_id', 0, '', {'call_write'}, ['read data'], id='reused-id-second-round-unanswered'),
+        pytest.param('reused_id', 0, '', {'call_write'}, ['read data', DANGLING_NOTICES[0]], id='reused-id-second-round-unanswered'),
         pytest.param('late_chatter', 1, '', {'call_write'}, ['read data', DANGLING_NOTICES[0]], id='observed-chatter-after-initial-load'),
         pytest.param('late_addressed', 1, '', {'call_write'}, ['read data', DANGLING_NOTICES[0]], id='newer-addressed-call-then-chatter-after-load'),
     ])
@@ -538,6 +538,26 @@ class TestResumePendingSystemNote:
         record = unanswered_tool_calls_record(found, [user])
         assert 'call id call_read)' in record and 'dispatch recorded' not in record
         assert any('dispatch evidence' in r.getMessage() for r in caplog.records)
+
+    def test_folded_list_tool_call_uids_preserve_dispatch_recorded_marker(self):
+        """Folded assistant rows map a repeated provider call id to a list of occurrence uids;
+        unanswered_tool_calls_record must resolve each occurrence via ordered_tool_call_uids."""
+        from gateway.run_resume_evidence import ResumeEvidence, unanswered_tool_calls_record
+
+        user = {'role': 'user', 'content': 'run both', 'message_uid': 'u1'}
+        request = {
+            'role': 'assistant', 'content': '', 'message_uid': 'a1',
+            '_tool_call_uids': {'call_0': ['cu1', 'cu2']},
+            'tool_calls': [
+                {'id': 'call_0', 'type': 'function', 'function': {'name': 'read_file', 'arguments': '{"path":"a"}'}},
+                {'id': 'call_0', 'type': 'function', 'function': {'name': 'write_file', 'arguments': '{"path":"b"}'}},
+            ],
+        }
+        record = unanswered_tool_calls_record(ResumeEvidence([user, request], dispatched=frozenset({'cu2'})), [user])
+        lines = [line for line in record.splitlines() if line.startswith('- ')]
+        assert len(lines) == 2
+        assert 'read_file' in lines[0] and 'dispatch recorded' not in lines[0]
+        assert 'write_file' in lines[1] and 'dispatch recorded; may have run, completion unconfirmed' in lines[1]
 
     def test_dispatch_evidence_with_no_store_to_read_is_a_read_failure(self, tmp_path):
         """No persistence behind the session must read as "could not read" (the note's WARNING path), never as

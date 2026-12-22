@@ -35,6 +35,22 @@ def unregister_gateway_notice(session_key: str) -> None:
         _gateway_notice_cbs.pop(session_key, None)
 
 
+def register_gateway_surface(session_key: str, transport) -> None:
+    """Register a gateway turn's approval callback and, when the surface has one, its notice callback."""
+    from approval.gate import register_gateway_notify
+    register_gateway_notify(session_key, transport)
+    if callable(getattr(transport, "notice", None)):
+        register_gateway_notice(session_key, transport.notice)
+
+
+def unregister_gateway_surface(session_key: str, transport) -> None:
+    """Withdraw both callbacks this surface registered for the session."""
+    from approval.gate import unregister_gateway_notify
+    unregister_gateway_notify(session_key)
+    if callable(getattr(transport, "notice", None)):
+        unregister_gateway_notice(session_key)
+
+
 def _gateway_notice_cb(session_key: str):
     """The session's registered text-notice callback, or None when its surface published none."""
     with _lock:

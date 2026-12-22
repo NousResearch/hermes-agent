@@ -1025,7 +1025,6 @@ class TestDeliveryParity:
         assert plugins_mod.has_middleware("tool_request") is True
         assert mgr._discovered is True
 
-
     def test_execution_chain_lazily_discovers(self, monkeypatch):
         """Execution middleware must fire on cold surfaces too (#105827).
 

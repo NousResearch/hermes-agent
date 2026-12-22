@@ -755,6 +755,63 @@ describe('list session-scroll restore', () => {
     expect(vp.dataset.following).toBe('true')
   })
 
+  it('a local follow-up resumes a small scroll-up, not a reader in history', async () => {
+    const messages = sessionMessages('follow-up')
+    const pane = (running: boolean) => (
+      <ScrollHarness isRunning={running} messages={messages} sessionId="live" sessionKey="follow-up" />
+    )
+    const { container, rerender } = render(pane(true))
+    await settleScroll(10)
+    const vp = viewportEl(container)
+    const scrollUp = (distance: number) => {
+      act(() => {
+        vp.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: -distance }))
+        vp.scrollTop -= distance
+        vp.dispatchEvent(new Event('scroll'))
+      })
+    }
+
+    scrollUp(18)
+    scrollHeightValue += 100
+    scrollUp(18)
+    const held = vp.scrollTop
+    scrollHeightValue += 420
+    rerender(pane(false))
+    await settleScroll()
+    expect(vp.scrollTop).toBe(held)
+    act(() => requestScrollToBottom('live', 'submit'))
+    await settleScroll()
+    expect(vp.scrollTop).toBe(held)
+
+    // Returning within a line of the current tail makes the next send follow.
+    scrollUp(-(scrollHeightValue - CLIENT_H - held - 36))
+    act(() => requestScrollToBottom('live', 'submit'))
+    await settleScroll()
+    expect(vp.scrollTop).toBe(scrollHeightValue - CLIENT_H)
+    void act(() => vp.dispatchEvent(new Event('scroll')))
+
+    act(() => {
+      vp.dispatchEvent(new Event('pointerdown'))
+      vp.scrollTop -= 36
+      vp.dispatchEvent(new Event('scroll'))
+      vp.ownerDocument.dispatchEvent(new Event('pointerup'))
+      requestScrollToBottom('live', 'submit')
+    })
+    await settleScroll()
+    expect(vp.scrollTop).toBe(scrollHeightValue - CLIENT_H)
+    void act(() => vp.dispatchEvent(new Event('scroll')))
+
+    scrollUp(64)
+    scrollUp(436)
+    scrollHeightValue += 2000
+    scrollUp(-480)
+    const reading = vp.scrollTop
+    expect(scrollHeightValue - CLIENT_H - reading).toBe(2020)
+    act(() => requestScrollToBottom('live', 'submit'))
+    await settleScroll()
+    expect(vp.scrollTop).toBe(reading)
+  })
+
   it('preserves a five-pixel scroll up across a session switch', async () => {
     const chat = (key: string) => <ScrollHarness messages={sessionMessages(key)} sessionKey={key} />
     const { container, rerender } = render(chat('a'))

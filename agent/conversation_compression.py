@@ -1560,7 +1560,7 @@ def _adopt_live_compression_child(
         return None
     agent.session_id = child_session_id
     _rebind_session_context(child_session_id)
-    _hand_off_metrics_segment(parent_session_id, child_session_id)
+    _hand_off_session_segment(parent_session_id, child_session_id)
     agent._session_db_created = True
     # The turn skips restore/rebuild while this slot is set, so it may hold only the child's own
     # prompt, and only when that prompt matches the current runtime (otherwise None -> rebuild).
@@ -2329,23 +2329,23 @@ def _stamp_scoped_twins(targets: list, source: dict, *, exact_counts_stamped: bo
             target[_DB_PERSISTED_MARKER] = True
 
 
-def _hand_off_metrics_segment(old_session_id: str, new_session_id: str) -> None:
-    """Shared metrics count one conversation across the rotation (a no-op when collection is off)."""
+def _hand_off_session_segment(old_session_id: str, new_session_id: str) -> None:
+    """Transfer outstanding write restrictions and metrics to the compression successor."""
+    from agent.subagents.effect_fence import carry_fence
+    carry_fence(old_session_id, new_session_id)
     with _swallow('shared-metrics segment hand-off failed', exc_info=True):
         from hermes_cli.observability.relay_shared_metrics import rotate_segment
         rotate_segment(old_session_id, new_session_id)
 
 
 def _notify_context_engine_compression_complete(agent: Any, *, new_session_id: str, old_session_id: str) -> bool:
-    """Notify the active context engine after a durable compression commit."""
-    # Opt-in relay session-span segmentation. Observer semantics — failure must
-    # never undo or delay the committed compression.
+    """Notify observers after durable compression; relay failure must not undo the commit."""
     with _swallow('relay segment rotation notification failed', exc_info=True):
         from agent import relay_runtime
         relay_runtime.SESSION_COORDINATOR.notify_session_compacted(
             profile_key=relay_runtime.current_profile_key(), session_id=new_session_id, old_session_id=old_session_id
         )
-    _hand_off_metrics_segment(old_session_id, new_session_id)
+    _hand_off_session_segment(old_session_id, new_session_id)
     callback = getattr(agent.context_compressor, "on_session_start", None)
     if not callable(callback):
         return False
@@ -3147,17 +3147,17 @@ def _publish_rotated_compaction(
         watermark=(lease.watermark if _foreign_tail_ceiling is not None else None),
         watermark_ceiling=_foreign_tail_ceiling,
     )
+    from session_rules.recovery import without_projected_orphans
+    durable = without_projected_orphans(compressed)
     if store is not None:
         from persistence.conversation.lineage import CompressionChild
         from persistence.conversation.messages import NewMessage, ReplaceResult, stamp_live
         stamps = store.lineage.publish_compression_child(
             old_session_id, CompressionChild(session_id=new_session_id, **child),
-            [NewMessage.from_live(message) for message in compressed], **lease_terms)
-        stamp_live(compressed, ReplaceResult(rows=stamps))
+            [NewMessage.from_live(m) for m in durable], **lease_terms)
+        stamp_live(durable, ReplaceResult(rows=stamps))
     else:
-        agent._session_db.publish_compression_child(
-            parent_session_id=old_session_id, child_session_id=new_session_id, messages=compressed, **child,
-            **lease_terms)
+        agent._session_db.publish_compression_child(parent_session_id=old_session_id, child_session_id=new_session_id, messages=durable, **child, **lease_terms)
     # `already_present` stamping is done by run_agent's _sync_persisted_markers;
     # this branch covers inserted/merged only; direct callers must use that wrapper.
     if compressed_user_turn_outcome in {"inserted", "merged"}:

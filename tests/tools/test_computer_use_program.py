@@ -113,6 +113,36 @@ def test_notebook_keeps_closures_but_reloads_host_snapshot(notebook):
     assert notebook.evaluate("emit(typeof count)", [], {}, windows=[], target=None) == ([], {}, ["undefined"])
 
 
+def test_wait_never_infers_uniqueness_from_a_notebook_prefix():
+    from tools.computer_use.backend import UIElement
+    from tools.computer_use.tool import _NOTEBOOK_ROWS, _unique_wait_label
+
+    rows = [UIElement(i, "button", "Ready" if i == 0 else "Other") for i in range(_NOTEBOOK_ROWS)]
+    assert _unique_wait_label(rows, "Ready")
+    assert not _unique_wait_label(rows, "Rea")
+    assert not _unique_wait_label(rows + [UIElement(len(rows), "button", "Other")], "Ready")
+    rows[-1].label = "Ready"
+    assert not _unique_wait_label(rows, "Ready")
+    label = "A" * 120
+    rows[0].label, rows[-1].label = label + " extra", label
+    assert not _unique_wait_label(rows, label)
+    assert _unique_wait_label(rows[-1:], label)
+
+
+def test_wait_label_belongs_only_to_its_yield(notebook):
+    program_text = 'live(function*(){yield refresh("Ready"); emit(tree); yield refresh()})'
+    notebook.evaluate(program_text, [], {}, windows=[], target=None)
+    assert notebook.wait_label == "Ready"
+    rows = [{"index": 3, "role": "button", "label": "Ready"}]
+    notebook.resume(rows, {}, windows=[], target=None)
+    assert notebook.pending and notebook.wait_label is None
+    assert notebook.resume([], {}, windows=[], target=None)[2] == ["- [3] button Ready"]
+    for call, message in [('yield refresh(" ")', 'label'), ('refresh("Ready")', 'use yield'),
+                          ('yield refresh("x".repeat(121))', '120 characters')]:
+        with pytest.raises(ValueError, match=message):
+            notebook.evaluate('live(function*(){click(1,2);' + call + '})', [], {}, windows=[], target=None)
+
+
 @pytest.mark.parametrize("label", ["North", "South", "Unknown"])
 def test_live_generator_resumes_once_with_new_rows_and_no_prefix_replay(notebook, label):
     code = """

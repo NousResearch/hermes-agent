@@ -390,10 +390,11 @@ def _resolve_codex_usage_credentials(
         # setup this returns a usable ``source="credential_pool"`` token. A refresh/network error must
         # propagate — the outer ``fetch_account_usage`` guard fails open (shows nothing this turn) rather
         # than reporting the wrong account.
-        resolve_kwargs = {"refresh_if_expiring": True}
-        if force_refresh:
-            resolve_kwargs["force_refresh"] = True
-        creds = resolve_codex_runtime_credentials(**resolve_kwargs)
+        creds = (
+            resolve_codex_runtime_credentials(refresh_if_expiring=True, force_refresh=True)
+            if force_refresh
+            else resolve_codex_runtime_credentials(refresh_if_expiring=True)
+        )
         account_id: Optional[str] = None
         try:
             tokens = _read_codex_tokens().get("tokens") or {}

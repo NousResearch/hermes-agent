@@ -451,6 +451,29 @@ def test_milestone_counters_keep_their_codes_and_collapse_anything_else(marks):
     assert "example.com" not in json.dumps(rows) and "secret" not in json.dumps(rows)
 
 
+def test_chat_plugin_card_codes_stay_closed(marks):
+    """The plugin install card's three counters are closed codes; a card, plugin name or session
+    id the client invented collapses to ``other`` and is never stored."""
+    params = {
+        "day": "2026-09-27",
+        "actions": [
+            {"action": "ia.chat_plugin_card.offered", "via": "state", "count": 1},
+            {"action": "ia.chat_plugin_card.install_clicked", "via": "click", "count": 1},
+            {"action": "ia.chat_plugin_card.declined", "via": "click", "count": 1},
+            {"action": "ia.chat_plugin_card.offered_nvidia-app", "via": "state", "count": 1},
+            {"action": "ia.chat_plugin_card.session-secret-42", "via": "click", "count": 1},
+        ],
+    }
+    assert _rpc("shared_metrics.desktop_daily", **params)["result"] == {"recorded": True}
+    rows = _stored(contract.DESKTOP_ACTION_USE_METRIC)
+    assert {d["action"] for _, d, _ in rows} == {
+        "ia.chat_plugin_card.offered", "ia.chat_plugin_card.install_clicked",
+        "ia.chat_plugin_card.declined", "other",
+    }
+    assert "nvidia-app" not in json.dumps(rows) and "secret" not in json.dumps(rows)
+    _assert_valid(marks.rows)
+
+
 def test_long_frames_are_counted_uncapped_per_bucket_with_the_days_visible_time(marks):
     params = {"day": "2026-09-26", "visible_ms": 3 * 3_600_000, "frames": [
         {"bucket": "50ms_to_100ms", "count": 1200}, {"bucket": "100ms_to_250ms", "count": 300},

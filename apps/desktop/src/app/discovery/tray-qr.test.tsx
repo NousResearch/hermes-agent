@@ -56,7 +56,14 @@ describe('notification tray QR code', () => {
 
     const img = await within(tray).findByRole('img', { name: copy.mobileApp.qrLabel })
     expect(img.getAttribute('src')).toContain(encodeURIComponent(MOBILE_APP_DOWNLOAD_URL))
-    expect(within(tray).getByText(copy.mobileApp.qrCaption)).toBeTruthy()
+
+    // The card's own line carries the scan hint, so the code stands alone on its tile...
+    expect(within(tray).getByText(copy.mobileApp.description)).toBeTruthy()
+    expect(tray.querySelector('.discovery-tray-card-qr-caption')).toBeNull()
+
+    // ...and the action is the tray's quiet secondary, not the update's loud primary.
+    const action = within(tray).getByRole('button', { name: new RegExp(copy.mobileApp.action) })
+    expect(action.getAttribute('data-emphasis')).toBe('secondary')
 
     // Dismissing the card removes both the card and its QR via the tray's unified ledger.
     await act(async () => {

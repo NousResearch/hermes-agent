@@ -921,9 +921,11 @@ class SessionControlAction(WireEnum):
 
 
 class SessionControlArgs(Params):
-    """Goal edits compare the original title before applying text; subgoal indices are 1-based."""
+    """Goal edits compare the original title before applying text; subgoal indices are 1-based.
+    ``expected_created_at`` names the goal round (a goal set again with the same text is another)."""
 
     expected_title: str | None = None
+    expected_created_at: float | None = None
 
     text: str | None = None
     index: int | None = None

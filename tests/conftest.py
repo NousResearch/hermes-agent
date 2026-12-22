@@ -634,6 +634,9 @@ def _close_leaked_session_dbs():
             pass
 
 
+from tests._fixtures.turn_pool_teardown import _shut_down_leaked_turn_executors  # autouse fixture
+
+
 @pytest.fixture(autouse=True)
 def _neutralize_webbrowser(monkeypatch):
     """Record browser-open attempts instead of opening real browser windows."""

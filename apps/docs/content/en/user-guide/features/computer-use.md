@@ -88,6 +88,14 @@ Each `yield refresh()` runs the preceding inputs, then refreshes `ax`, `tree`
 and `find` without a model round trip. Use at most four refreshes and 16 inputs
 in total. If a later group stops, earlier actions still count. Never replay them.
 
+For a control that appears asynchronously in the same window, use
+`yield refresh("Next")` instead of guessing a sleep duration. Hermes asks the
+installed driver to wait for the text (1.5-second sampling budget), then checks
+for one exact label in a fresh, complete control list. This spends one of the
+four reads. Missing or duplicate labels, incomplete scans, unsupported drivers
+and changed windows stop the program. Inspect the receipt instead of repeating
+earlier clicks. A label does not prove a control is enabled.
+
 Keep a window reference with `var editor = bindApp()`. In a later cell,
 `editor.press("Save")` by itself looks up a unique exact label in that same
 window. Use `parent_index` and `depth` when supplied to understand groups.

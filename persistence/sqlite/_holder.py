@@ -71,8 +71,9 @@ from storage_user_copy import set_last_init_error
 
 from ._schema import (
     _enter_fts_fail_open, _fts_table_probe, _init_schema, _is_fts_write_corruption_error,
-    _try_incremental_merge_fts, declared_schema_drift,
+    _meta_row, _try_incremental_merge_fts, declared_schema_drift,
 )
+from ._schema_ddl import FTS_STALE_KEY
 
 # Pre-split logger identity so log filtering/capture is unchanged.
 logger = logging.getLogger("hermes_state")
@@ -353,7 +354,7 @@ class StoreHolder:
 
     def __init__(self, db_path: Path, read_only: bool = False, *, creation_site: Optional[str] = None,
                  read_patience_s: Optional[float] = None, check_drift: bool = False,
-                 record_init_error: bool = True):
+                 record_init_error: bool = True, fts_repair_identity: Optional[tuple[int, int]] = None):
         self.db_path = db_path
         _ensure_test_isolation(self.db_path)  # before any connection/pragma/mkdir
         self.read_only = read_only
@@ -443,7 +444,10 @@ class StoreHolder:
                 # late cleanup must not import ctypes or look up it in a cleared module dictionary.
                 if not _close_time_checkpoint_configurable():
                     self._retire_connection = _prepare_connection_retirement()
-                self._open_writer()
+                if fts_repair_identity is None:
+                    self._open_writer()
+                else:
+                    self._open_fts_repair_writer(fts_repair_identity)
             self._record_db_file_identity()
             initialization_complete = True
         except Exception as exc:
@@ -509,7 +513,30 @@ class StoreHolder:
             if not repair_state_db_schema(self.db_path).get("repaired"):
                 raise
             self._connect_and_init_with_lock_patience()
-        # FTS optimization is OPT-IN (`hermes db optimize`); no background worker races session lifecycle.
+        self._protect_writer()
+
+    def _open_fts_repair_writer(self, identity: tuple[int, int]) -> None:
+        """Admit the checked file on the same connection the registry will publish. A normal cold open
+        can create a missing store, quarantine a replacement or start a synchronous stale-index recovery."""
+        refuse_deleted_wal_generation(self.db_path)
+        self._conn = conn = _connect_tracked_db(
+            self.db_path.as_uri() + "?mode=rw", tracking_path=self.db_path, uri=True,
+            check_same_thread=False, timeout=1.0, isolation_level=None,
+        )
+        conn.row_factory = sqlite3.Row
+        if _stat_db_file_identity(self.db_path) != identity:
+            raise StateDbReplacedError(f"{self.db_path} is not the file that was checked")
+        if _meta_row(conn, FTS_STALE_KEY) is not None:
+            raise StoreContention("the store's own search index recovery is pending")
+        if not _fts_table_probe(self, conn.cursor(), "messages_fts"):
+            raise StoreContention("full-text search is off")
+        self._wal_active = _on_disk_journal_mode(conn) == "wal"
+        apply_database_pragmas(conn, db_label="state.db")
+        conn.execute("PRAGMA foreign_keys=ON")
+        _init_schema(self, for_fts_repair=True)
+        self._protect_writer()
+
+    def _protect_writer(self) -> None:
         self._ensure_db_file_generation()
         if self._wal_active:
             # OFD copies of the two POSIX locks that keep a sibling's close from unlinking this WAL

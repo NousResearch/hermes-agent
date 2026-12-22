@@ -90,4 +90,4 @@ def test_scoped_command_is_preferred_oom_victim_and_always_runs(monkeypatch, tmp
     root = str(Path(systemd_scope.__file__).resolve().parents[1])
     served = subprocess.run(server, capture_output=True, text=True, encoding="utf-8", timeout=120,
                             stdin=subprocess.DEVNULL, check=True, env={**os.environ, "PYTHONPATH": root})
-    assert served.stdout.strip() == ("200" if choom == "works" else inherited)
+    assert served.stdout.strip() == ("200" if "1000" in (score, inherited) else inherited)

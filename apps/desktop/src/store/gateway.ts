@@ -584,6 +584,7 @@ async function openSecondary(entry: Secondary, wake = false): Promise<void> {
     const wsUrl = await mintSecondaryWsUrl(entry, wake, wsDeps, conn)
 
     try {
+      entry.unansweredRequest = false
       await entry.gateway.connect(wsUrl)
     } catch (error) {
       // Log the dial target for support, but RETHROW THE ORIGINAL ERROR —
@@ -872,7 +873,7 @@ function createSecondary(profile: string, connectionId: null | string = null): S
 type ProfileRoute = {
   gateway: HermesGateway | null
   key: string
-  release: (reason?: string, routine?: boolean) => void
+  release: (reason?: string, answered?: boolean) => void
   scopeProfile: boolean
 }
 
@@ -936,10 +937,11 @@ async function gatewayForProfile(
 
   let released = false
 
-  const release = (reason = 'request lease released', routine = false) => {
+  const release = (reason = 'request lease released', answered?: boolean) => {
     if (!released && leaseRequest) {
       released = true
       entry.activeRequests = Math.max(0, entry.activeRequests - 1)
+      const routine = noteOneOff(entry, answered)
 
       if (idleDisposable(entry)) {
         disposeSecondary(entry, reason, routine)
@@ -1099,9 +1101,10 @@ export async function requestGatewayForAgent<T>(
     return result
   } finally {
     entry.activeRequests = Math.max(0, entry.activeRequests - 1)
+    const routine = noteOneOff(entry, answered)
 
     if (!drainPendingConnectionRedial(entry) && idleDisposable(entry)) {
-      disposeSecondary(entry, `one-off request ${method} ${answered ? 'answered' : 'failed'}`, answered)
+      disposeSecondary(entry, `one-off request ${method} ${answered ? 'answered' : 'failed'}`, routine)
 
       if (g.secondaries.get(entry.scope) === entry) {
         g.secondaries.delete(entry.scope)
@@ -1140,6 +1143,15 @@ const relayLeased = (entry: Secondary): boolean => entry.relayRetainCount > 0
 /** Pinned open against idle dispose: a relay lease or a kept route (gateway-kept-routes). Edits use relayLeased. */
 function pinnedOpen(entry: Secondary): boolean {
   return relayLeased(entry) || isKeptRoute(entry.connectionId, entry.profile)
+}
+
+/** Record a one-off request's outcome (*answered* undefined = not a one-off) on its socket; returns whether its
+ *  close is routine: answered, and no earlier request on this dial went unanswered (a later success on a
+ *  shared socket must not hide an earlier failure from the close line). */
+function noteOneOff(entry: Secondary, answered: boolean | undefined): boolean {
+  entry.unansweredRequest ||= answered === false
+
+  return answered === true && !entry.unansweredRequest
 }
 
 /** No request, retain, pin, foreground surface or active route holds this socket: idle dispose may close it. */

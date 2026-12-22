@@ -209,6 +209,13 @@
       ]
     },
     {
+      "source": "skill-catalog-provider.md (experimental synchronous catalog and skill-local provenance)",
+      "entries": [
+        "hermes_cli.skill_catalog:SkillCatalogProvider",
+        "tools.skill_usage:skill_file_lock"
+      ]
+    },
+    {
       "source": "plugins/index.md § platform plugins: read session identity through the task-local context",
       "entries": [
         "gateway.session_context:get_session_env"
@@ -349,6 +356,12 @@
       "entries": [
         "hermes_cli.config_effective:load_root_config",
         "hermes_cli.config_effective:RootConfigUnavailable"
+      ]
+    },
+    {
+      "source": "plugins/index.md § Hold new work while Hermes is paused",
+      "entries": [
+        "agent.estop:check_paused"
       ]
     }
   ]

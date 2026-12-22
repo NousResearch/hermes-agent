@@ -7,6 +7,16 @@ import math
 from copy import deepcopy
 from typing import Any
 
+from utils.booleans import parse_bool
+
+
+def _coerce_bool(value: Any, default: bool = True) -> bool:
+    """Retained for catalog plugin compatibility (hermes-council imports hermes_cli.moa_config._coerce_bool)."""
+    if value is not None and not isinstance(value, str):
+        return bool(value)
+    return parse_bool(value, default)
+
+
 DEFAULT_MOA_PRESET_NAME = "default"
 
 DEFAULT_MOA_REFERENCE_MODELS: list[dict[str, str]] = [
@@ -107,17 +117,6 @@ def _clean_reasoning_effort(value: Any) -> str | None:
     if parsed is None:
         return None
     return "none" if parsed.get("enabled") is False else parsed.get("effort")
-
-
-def _coerce_bool(value: Any, default: bool = True) -> bool:
-    if value is None:
-        return default
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, str):
-        text = value.strip().lower()
-        return True if text in {"1", "true", "yes", "on"} else False if text in {"0", "false", "no", "off"} else default
-    return bool(value)
 
 
 def _slot_problem(slot: Any) -> str | None:

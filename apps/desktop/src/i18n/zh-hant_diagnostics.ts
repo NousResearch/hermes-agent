@@ -49,7 +49,13 @@ export const zhHantDiagnostics = {
         status === null ? '伺服器傳回了錯誤。請再試一次。' : `伺服器傳回了錯誤 (${status})。請再試一次。`,
       openaiRejectedApiKey: 'OpenAI 拒絕了該 API 金鑰。',
       openaiTtsNeedsKey: 'OpenAI TTS 需要 VOICE_TOOLS_OPENAI_KEY 或 OPENAI_API_KEY。',
-      codeSkewRestartRequired: '更新後此後端仍在執行舊程式碼。請重新啟動以載入新程式碼。'
+      codeSkewRestartRequired: '更新後此後端仍在執行舊程式碼。請重新啟動以載入新程式碼。',
+      gatewayNoReply: 'Hermes 回應時間過長，可能正忙。請稍後再試。',
+      gatewayDisconnected: '與 Hermes 的連線已中斷。它會自動重新連線；請稍後再試。',
+      gatewayConnectionChanged: '處理過程中 Hermes 重新連線了。請再試一次。',
+      gatewayNotConnected: 'Hermes 尚未連線。請稍後再試。',
+      gatewayUnreachable: '無法連線到 Hermes。請確認它正在執行，然後再試一次。',
+      gatewayRestarting: 'Hermes 正在重新啟動。請稍後再試。'
     },
     voice: {
       configureSpeechToText: '設定語音轉文字後即可使用語音模式。',

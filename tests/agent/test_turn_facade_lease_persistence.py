@@ -1,6 +1,8 @@
 """The admitted turn lease runs on the agent's storage interface handle; a client store keeps its own calls."""
 from types import SimpleNamespace
 
+import pytest
+
 from agent.session_persistence import _PERSIST_AFTER_ADMISSION_INTERRUPT
 from hermes_constants import get_hermes_home
 from persistence.conversation.lineage import CompressionChild
@@ -82,6 +84,60 @@ def test_reload_after_a_wait_matches_the_store_read(monkeypatch):
         admission.lease.release()
     finally:
         handle.close()
+
+
+@pytest.mark.parametrize("change", ["unchanged", "answered", "same_text", "parked", "new_call", "parallel"])
+def test_adopted_input_after_lease_wait(monkeypatch, change):
+    from agent.session_persistence import adopt_unanswered_turn
+    from session_rules.turns import mint_uid
+
+    monkeypatch.setattr("agent.turn_liveness.resolve_turn_liveness_settings", lambda cfg: (None, 1.0))
+    db = open_persistence(profile_scope())
+    try:
+        seed_session(db, "s1", "cli")
+        uid = mint_uid()
+        db.messages.append("s1", NewMessage(role="user", content="question", message_uid=uid))
+
+        def park_calls():
+            calls = tuple({"id": key, "type": "function", "function": {"name": "read_file", "arguments": "{}"}}
+                          for key in ("a", "b"))
+            db.messages.append("s1", NewMessage(role="assistant", content="", tool_calls=calls))
+
+        if change in ("parked", "parallel"):
+            park_calls()
+        if change == "parallel":
+            for key in ("b", "a"):
+                db.messages.append("s1", NewMessage(role="tool", content="ok", tool_call_id=key))
+        history = conversation(db, "s1")
+        agent = _agent(_Unused(), persistence=db)
+        assert adopt_unanswered_turn(history, "question", agent)
+        assert db.coordination.try_acquire_turn_lease(session_id="s1", holder="other", ttl_seconds=10)
+
+        def finish_previous_turn(status):
+            if "waiting for it" not in status:
+                return
+            if change == "new_call":
+                park_calls()
+            if change in ("answered", "same_text"):
+                db.messages.append("s1", NewMessage(role="assistant", content="answered"))
+            if change == "same_text":
+                db.messages.append("s1", NewMessage(role="user", content="question", message_uid=mint_uid()))
+            db.coordination.release_turn_lease(session_id="s1", holder="other")
+
+        agent._emit_status = finish_previous_turn
+        admission = _admit(agent, history)
+        if admission.lease:
+            admission.lease.release()
+        if change in ("unchanged", "parked", "parallel"):
+            assert admission.early_result is None and admission.conversation_history == []
+            assert agent._pending_cli_user_message["message_uid"] == uid
+        else:
+            assert admission.lease is None and not admission.early_result["failure_retryable"]
+            assert agent._pending_cli_user_message is None
+            assert db.coordination.try_acquire_turn_lease(session_id="s1", holder="next", ttl_seconds=10)
+            db.coordination.release_turn_lease(session_id="s1", holder="next")
+    finally:
+        db.close()
 
 
 def test_a_release_the_full_disk_refused_lands_once_space_returns(monkeypatch):

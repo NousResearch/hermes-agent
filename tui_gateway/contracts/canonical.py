@@ -41,6 +41,8 @@ class AdmissionStatus(Result):
     outcome: str | None
     authority_epoch: int
     execution_generation: int | None
+    cancelled_input_ids: list[str] | None = None
+    terminal_input_ids: list[str] | None = None
 
 
 class PromptReceiptParams(Params):
@@ -63,7 +65,10 @@ canonical_method("prompt.receipt", params=PromptReceiptParams, result=PromptRece
 
 class PromptCancelParams(Params):
     session_id: str
-    admission_id: str
+    admission_id: str | None = None
+    input_id: str | None = None
+    admission_ids: list[str] | None = None
+    input_ids: list[str] | None = None
 
 
 canonical_method("prompt.cancel", params=PromptCancelParams, result=AdmissionStatus,
@@ -79,6 +84,14 @@ class PromptResolveUnknownParams(Params):
 canonical_method("prompt.resolve_unknown", params=PromptResolveUnknownParams, result=AdmissionStatus,
                  doc="Acknowledge a turn lost across an owner restart; the FIFO behind it resumes. "
                      "Never requeues the lost input.")
+
+
+class PromptRecheckDetachedHoldResult(Result):
+    status: Literal['alive', 'dead', 'unverified']
+
+
+canonical_method("prompt.recheck_detached_hold", params=PromptResolveUnknownParams, result=PromptRecheckDetachedHoldResult,
+                 doc="Check a held execution after automatic checks end. Never discard or retry its input.")
 
 
 # ── session ───────────────────────────────────────────────────────────────────────────────────
@@ -154,14 +167,16 @@ class PromptHistoryAddParams(ProfileParams):
 
 class PromptHistoryAddResult(Result):
     ok: bool
+    remembered: bool  # False: left out (credential shape); the sender drops its cached copy
 
 
 canonical_method("prompt.history.list", params=ProfileParams, result=PromptHistoryListResult,
                  doc="The machine owner's prompt history (`<profile home>/.hermes_history`, the file the "
-                     "classic CLI and the TUI complete from), for Desktop's composer suggestions.")
+                     "classic CLI and the TUI complete from), for Desktop's composer suggestions. "
+                     "A prompt with a credential shape is left out.")
 canonical_method("prompt.history.add", params=PromptHistoryAddParams, result=PromptHistoryAddResult,
                  doc="Append one prompt the owner sent from Desktop to the profile's prompt history "
-                     "(skipped when it repeats the newest entry).")
+                     "(skipped when it repeats the newest entry or has a credential shape).")
 
 class CommandObserveParams(Params):
     session_id: str
@@ -414,6 +429,9 @@ class SessionDetachParams(Params):
     session_id: str
     subscription_id: str
     end_reason: str | None = None
+    # Explicit /new only: the replacement this same connection already holds. The owner fires
+    # on_session_reset toward it when this close ends the row; switches and closes omit it.
+    reset_to_session_id: str | None = None
 
 
 class SessionDetachResult(Result):
@@ -514,6 +532,7 @@ class CronStatusResult(OpenModel):
     result: list[JsonValue] | None
     job_flags: dict[str, JsonValue] | None = None
     job: dict[str, JsonValue] | None = None
+    consumes_prepared: str | None = None  # recover of a never-admitted firing: echoes the firer's probe nonce (it reads that journal)
 
 
 canonical_method("cron.recover", params=CronRunParams, result=CronStatusResult,
@@ -645,9 +664,16 @@ class WorkerExecution(OpenModel):
     last_sequence: int
 
 
+class WorkerAdoption(WorkerExecution):
+    """The adopted execution plus what this owner supports: ``dispatch_receipts`` means an occupied-ID
+    ``delegation.dispatch`` refusal is recorded as a replayable receipt (``refusal_receipt``)."""
+
+    dispatch_receipts: bool
+
+
 canonical_method("worker.register", params=WorkerRegisterParams, result=WorkerExecution,
                  doc="Register a compute worker execution on an idle session.")
-canonical_method("worker.adopt", params=WorkerScopeParams, result=WorkerExecution,
+canonical_method("worker.adopt", params=WorkerScopeParams, result=WorkerAdoption,
                  doc="Adopt a registered execution after verifying the live producer claim.")
 
 

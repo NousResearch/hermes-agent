@@ -1,15 +1,18 @@
 name: session-navigation
 title: Session navigation
 repo: https://github.com/pureliture/session-navigation
-sha: 3355b1fa681b1229090a48b5a2721b5edf597ee3
+sha: b57cfb1ba6739cdc246d5173c4aabb6c4281be29
 subdir: hermes-plugin
-description: "Reversible request-side context management using deterministic Hide, session-model Summarize and exact Unhide. Disclosure — stores selected session originals and replacements in local SQLite under the active profile's plugin-data (sharing with a local Paseo host only when share_with_paseo is turned on); Summarize, and a short cleanup-intent check on user turns, send text through the configured Hermes model provider; when enabled it can force the model to call manage_context to clean up old tool outputs; mid-session hide, summarize and unhide edits invalidate the provider prompt cache from the first changed position onward (batched to mitigate). No telemetry."
+description: "Reversible request-side context management for Hermes sessions: provides manage_context (auto/hide/summarize), hide_context, summarize_context, list_context_items, unhide_context, and the /nav command to compact and restore tool outputs without deleting history. Disclosure — stores selected session originals and replacements in local SQLite under the active profile's plugin-data (sharing with a local Paseo host only when share_with_paseo is turned on); Summarize, and a short cleanup-intent check on user turns, send text through the configured Hermes model provider; when enabled it can force the model to call manage_context to clean up old tool outputs; mid-session hide, summarize and unhide edits invalidate the provider prompt cache from the first changed position onward (batched to mitigate). No telemetry."
+image: https://raw.githubusercontent.com/pureliture/session-navigation/b57cfb1ba6739cdc246d5173c4aabb6c4281be29/docs/media/hermes-banner.png
+screenshots:
+  - https://raw.githubusercontent.com/pureliture/session-navigation/b57cfb1ba6739cdc246d5173c4aabb6c4281be29/docs/media/hermes-nav-manage.png
 maintainer: pureliture
 tier: community
 category: memory
 requires_hermes: ">=0.20.1"
 version: "0.1.0"
-docs_url: https://github.com/pureliture/session-navigation/blob/3355b1fa681b1229090a48b5a2721b5edf597ee3/docs/hermes-plugin.md
+docs_url: https://github.com/pureliture/session-navigation/blob/b57cfb1ba6739cdc246d5173c4aabb6c4281be29/docs/hermes-plugin.md
 readme: false
 platforms: []
 known_issues:

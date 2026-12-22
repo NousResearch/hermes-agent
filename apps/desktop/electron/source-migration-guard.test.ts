@@ -105,9 +105,9 @@ function makeInspection(overrides: Partial<SourceInspectionReport> = {}): Source
 function makeMigrationResult(overrides: Partial<SourceMigrationExecutionResult> = {}): SourceMigrationExecutionResult {
   return {
     ok: true,
-    status: 'migrated',
+    status: 'switched_only',
     source_root: '/home/u/.hermes/hermes-agent',
-    deleted_checkout: true,
+    deleted_checkout: false,
     stopped_pids: [12345],
     removed_services: ['hermes-gateway.service'],
     reregistered_services: ['hermes-gateway.service'],
@@ -152,7 +152,7 @@ function makeDeps(overrides: Partial<SourceMigrationGuardDeps> = {}) {
 
   return {
     deps,
-    dialog,
+    dialog: vi.mocked(deps.dialog),
     inspectSource: (overrides.inspectSource ?? inspectSource) as typeof inspectSource,
     migrateSource: (overrides.migrateSource ?? migrateSource) as typeof migrateSource,
     afterMigrate: (overrides.afterMigrate ?? afterMigrate) as typeof afterMigrate,
@@ -187,50 +187,36 @@ describe('guardSourceToBundleMigration', () => {
     expect(ephemeral.inspectSource).not.toHaveBeenCalled()
   })
 
-  it('migrates and removes a clean official checkout on confirmation, then re-provisions CLI links', async () => {
-    const { deps, dialog, migrateSource, afterMigrate, userDataDir } = makeDeps()
+  it('explains and changes nothing while the old source install is running hermes update (#125437 V)', async () => {
+    const { deps, dialog, migrateSource, userDataDir } = makeDeps({
+      // The update's autostash makes the checkout read as modified, which alone would defer silently.
+      inspectSource: vi.fn(async () => {
+        const clean = makeInspection()
+
+        return {
+          ...clean,
+          running_update_pids: [4242],
+          git: clean.git && { ...clean.git, is_clean: false, safe_to_delete: false, safe_to_switch: false }
+        }
+      })
+    })
 
     await expect(guardSourceToBundleMigration(deps)).resolves.toEqual({
       action: 'continue',
-      reason: 'migrated-deleted',
-      sourceRoot: '/home/u/.hermes/hermes-agent'
+      reason: 'source-update-running'
     })
 
+    expect(migrateSource).not.toHaveBeenCalled()
+    expect(dialog.showMessageBox).toHaveBeenCalledTimes(1)
     expect(dialog.showMessageBox).toHaveBeenCalledWith(
-      expect.objectContaining({
-        buttons: ['Migrate & remove old install', 'Switch over (keep files)', 'Not now'],
-        defaultId: 0
-      })
+      expect.objectContaining({ message: 'Your previous Hermes Agent install is still updating' })
     )
-    expect(migrateSource).toHaveBeenCalledWith(
-      expect.objectContaining({
-        sourceRoot: '/home/u/.hermes/hermes-agent',
-        keepCheckout: false,
-        forceStop: false
-      })
-    )
-    expect(afterMigrate).toHaveBeenCalledTimes(1)
-    expect(readSourceMigrationPreference(userDataDir)).toEqual({
-      dismissed: true,
-      outcome: 'migrated-deleted',
-      sourceRoot: '/home/u/.hermes/hermes-agent'
-    })
+    expect(String(dialog.showMessageBox.mock.calls[0]?.[0]?.detail)).toContain('process 4242')
+    expect(readSourceMigrationPreference(userDataDir)).toBeNull() // the next launch checks again
   })
 
-  it('switches over without deleting when checkout is dirty/forked/custom, and suppresses repeat prompts', async () => {
-    const dirtyReport = makeInspection({
-      can_delete_checkout: false,
-      git: {
-        ...makeInspection().git!,
-        is_clean: false,
-        safe_to_delete: false,
-        keep_reasons: ['dirty_worktree', 'non_official_origin']
-      }
-    })
-    const { deps, dialog, migrateSource, afterMigrate, userDataDir } = makeDeps({
-      inspectSource: vi.fn(async () => dirtyReport),
-      migrateSource: vi.fn(async () => makeMigrationResult({ status: 'switched_only', deleted_checkout: false }))
-    })
+  it('switches a clean checkout and re-provisions CLI links without a dialog', async () => {
+    const { deps, dialog, migrateSource, afterMigrate, userDataDir } = makeDeps()
 
     await expect(guardSourceToBundleMigration(deps)).resolves.toEqual({
       action: 'continue',
@@ -238,24 +224,79 @@ describe('guardSourceToBundleMigration', () => {
       sourceRoot: '/home/u/.hermes/hermes-agent'
     })
 
-    // Never offers a delete button for dirty/forked checkouts.
-    expect(dialog.showMessageBox).toHaveBeenCalledWith(
+    expect(dialog.showMessageBox).not.toHaveBeenCalled()
+    expect(migrateSource).toHaveBeenCalledWith(
       expect.objectContaining({
-        buttons: ['Switch over (keep checkout)', 'Not now'],
-        detail: expect.stringContaining('uncommitted local changes')
+        sourceRoot: '/home/u/.hermes/hermes-agent',
+        allowDowngrade: false,
+        forceStop: false
       })
     )
-    expect(migrateSource).toHaveBeenCalledWith(expect.objectContaining({ keepCheckout: true }))
     expect(afterMigrate).toHaveBeenCalledTimes(1)
-    expect(readSourceMigrationPreference(userDataDir)?.outcome).toBe('switched-over')
-
-    // Second launch for the same preserved checkout does not re-prompt.
-    dialog.showMessageBox.mockClear()
-    await expect(guardSourceToBundleMigration(deps)).resolves.toEqual({
-      action: 'continue',
-      reason: 'dismissed'
+    expect(readSourceMigrationPreference(userDataDir)).toEqual({
+      dismissed: true,
+      outcome: 'switched-over',
+      sourceRoot: '/home/u/.hermes/hermes-agent'
     })
+  })
+
+  it('leaves the source installation alone when the user chose to keep CLI links unchanged', async () => {
+    const { deps, dialog, migrateSource, afterMigrate, userDataDir } = makeDeps({ canRepairLaunchers: () => false })
+    await guardSourceToBundleMigration(deps)
+
     expect(dialog.showMessageBox).not.toHaveBeenCalled()
+    expect(migrateSource).not.toHaveBeenCalled()
+    expect(afterMigrate).not.toHaveBeenCalled()
+    expect(readSourceMigrationPreference(userDataDir)).toBeNull()
+  })
+
+  it('allows a switch when only generated launchers block deletion', async () => {
+    const { deps, inspectSource, dialog } = makeDeps()
+    inspectSource.mockResolvedValueOnce(makeInspection({
+      can_delete_checkout: false,
+      git: {
+        ...makeInspection().git!,
+        is_clean: false,
+        safe_to_delete: false,
+        safe_to_switch: true,
+        keep_reasons: ['ignored_local_files']
+      }
+    }))
+
+    await expect(guardSourceToBundleMigration(deps)).resolves.toMatchObject({ reason: 'migrated-switched-over' })
+    expect(dialog.showMessageBox).not.toHaveBeenCalled()
+  })
+
+  it.each(['uncommitted_changes', 'non_official_remote'])('leaves a custom checkout alone: %s', async reason => {
+    const report = makeInspection({
+      can_delete_checkout: false,
+      git: {
+        ...makeInspection().git!,
+        is_clean: reason !== 'uncommitted_changes',
+        is_official_origin: reason !== 'non_official_remote',
+        safe_to_delete: false,
+        keep_reasons: [reason]
+      }
+    })
+    const { deps, dialog, migrateSource, afterMigrate, userDataDir } = makeDeps({
+      inspectSource: vi.fn(async () => report)
+    })
+
+    await expect(guardSourceToBundleMigration(deps)).resolves.toEqual({ action: 'continue', reason: 'migration-deferred' })
+    expect(dialog.showMessageBox).not.toHaveBeenCalled()
+    expect(migrateSource).not.toHaveBeenCalled()
+    expect(afterMigrate).not.toHaveBeenCalled()
+    expect(readSourceMigrationPreference(userDataDir)).toBeNull()
+  })
+
+  it('defers without a dialog when a profile database cannot be checked', async () => {
+    const report = makeInspection()
+    report.downgrade_risk.reasons = ['state_db_schema_unavailable']
+    const { deps, dialog, migrateSource } = makeDeps({ inspectSource: vi.fn(async () => report) })
+
+    await expect(guardSourceToBundleMigration(deps)).resolves.toMatchObject({ reason: 'migration-deferred' })
+    expect(dialog.showMessageBox).not.toHaveBeenCalled()
+    expect(migrateSource).not.toHaveBeenCalled()
   })
 
   it('warns prominently and defaults to Not now when downgrade or newer DB schema risk is detected', async () => {
@@ -274,7 +315,10 @@ describe('guardSourceToBundleMigration', () => {
     const { deps, dialog, migrateSource } = makeDeps({
       inspectSource: vi.fn(async () => riskyReport)
     })
-    dialog.showMessageBox.mockResolvedValueOnce({ response: 2, checkboxChecked: false })
+    dialog.showMessageBox.mockImplementationOnce(async options => ({
+      response: options.defaultId ?? 0,
+      checkboxChecked: false
+    }))
 
     await expect(guardSourceToBundleMigration(deps)).resolves.toEqual({
       action: 'continue',
@@ -285,15 +329,45 @@ describe('guardSourceToBundleMigration', () => {
     expect(dialog.showMessageBox).toHaveBeenCalledWith(
       expect.objectContaining({
         type: 'warning',
-        defaultId: 2,
-        cancelId: 2,
-        detail: expect.stringContaining('schema v37')
+        buttons: ['Switch anyway', 'Not now'],
+        defaultId: 1,
+        cancelId: 1,
+        detail: expect.stringMatching(/schema v37/)
       })
     )
     expect(migrateSource).not.toHaveBeenCalled()
   })
 
-  it('handles live_work_blocked with an explicit second confirmation before retrying with forceStop', async () => {
+  it('allows an older version only after confirmation and does not repeat the warning', async () => {
+    const warning = 'Your source install is newer.'
+    const { deps, dialog, inspectSource, migrateSource } = makeDeps()
+    inspectSource.mockResolvedValueOnce(
+      makeInspection({ downgrade_risk: { ...makeInspection().downgrade_risk, newer_than_bundle: true, warning } })
+    )
+    dialog.showMessageBox.mockResolvedValueOnce({ response: 0, checkboxChecked: false })
+    migrateSource.mockResolvedValueOnce(makeMigrationResult({ warnings: [warning] }))
+
+    await expect(guardSourceToBundleMigration(deps)).resolves.toMatchObject({ reason: 'migrated-switched-over' })
+    expect(dialog.showMessageBox).toHaveBeenCalledTimes(1)
+    expect(dialog.showMessageBox).toHaveBeenCalledWith(expect.objectContaining({ type: 'warning', detail: warning }))
+    expect(migrateSource).toHaveBeenCalledWith(expect.objectContaining({ allowDowngrade: true, forceStop: false }))
+  })
+
+  it('does not stop active work or remember a switch on Cancel', async () => {
+    const { deps, dialog, migrateSource, userDataDir } = makeDeps()
+    migrateSource.mockResolvedValueOnce(makeMigrationResult({ ok: false, status: 'live_work_blocked' }))
+    dialog.showMessageBox.mockImplementationOnce(async options => ({
+      response: options.defaultId ?? 0,
+      checkboxChecked: false
+    }))
+
+    await expect(guardSourceToBundleMigration(deps)).resolves.toMatchObject({ reason: 'live-work-cancelled' })
+    expect(migrateSource).toHaveBeenCalledTimes(1)
+    expect(migrateSource).toHaveBeenCalledWith(expect.objectContaining({ forceStop: false }))
+    expect(readSourceMigrationPreference(userDataDir)).toBeNull()
+  })
+
+  it('asks only to stop active work before retrying with forceStop', async () => {
     const { deps, dialog, migrateSource } = makeDeps()
     migrateSource
       .mockResolvedValueOnce(
@@ -304,26 +378,38 @@ describe('guardSourceToBundleMigration', () => {
           live_work_units: ['session:abc']
         })
       )
-      .mockResolvedValueOnce(makeMigrationResult({ ok: true, status: 'migrated', deleted_checkout: true }))
+      .mockResolvedValueOnce(makeMigrationResult())
 
-    // First prompt: confirm migrate (0); second prompt: confirm "Stop anyway and migrate" (0)
-    dialog.showMessageBox
-      .mockResolvedValueOnce({ response: 0, checkboxChecked: false })
-      .mockResolvedValueOnce({ response: 0, checkboxChecked: false })
+    dialog.showMessageBox.mockResolvedValueOnce({ response: 0, checkboxChecked: false })
 
     await expect(guardSourceToBundleMigration(deps)).resolves.toEqual({
       action: 'continue',
-      reason: 'migrated-deleted',
+      reason: 'migrated-switched-over',
       sourceRoot: '/home/u/.hermes/hermes-agent'
     })
 
+    expect(dialog.showMessageBox).toHaveBeenCalledTimes(1)
+    expect(dialog.showMessageBox).toHaveBeenCalledWith(
+      expect.objectContaining({
+        buttons: ['Stop work and switch', 'Cancel'],
+        defaultId: 1,
+        cancelId: 1,
+        detail: expect.stringMatching(/interrupt.*chats.*background jobs[\s\S]*session:abc/)
+      })
+    )
     expect(migrateSource).toHaveBeenNthCalledWith(1, expect.objectContaining({ forceStop: false }))
-    expect(migrateSource).toHaveBeenNthCalledWith(2, expect.objectContaining({ forceStop: true }))
+    expect(migrateSource).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ forceStop: true, allowDowngrade: false })
+    )
   })
 
-  it('persists Do not ask again on decline and supports dangling-shims-only cleanup', async () => {
+  it('respects a remembered decline even after the source install becomes compatible', async () => {
     const declined = makeDeps()
-    declined.dialog.showMessageBox.mockResolvedValueOnce({ response: 2, checkboxChecked: true })
+    declined.inspectSource.mockResolvedValueOnce(
+      makeInspection({ downgrade_risk: { ...makeInspection().downgrade_risk, schema_newer: true } })
+    )
+    declined.dialog.showMessageBox.mockResolvedValueOnce({ response: 1, checkboxChecked: true })
 
     await expect(guardSourceToBundleMigration(declined.deps)).resolves.toEqual({
       action: 'continue',
@@ -331,7 +417,28 @@ describe('guardSourceToBundleMigration', () => {
       remembered: true
     })
     expect(readSourceMigrationPreference(declined.userDataDir)?.outcome).toBe('declined')
+    await expect(guardSourceToBundleMigration(declined.deps)).resolves.toMatchObject({ reason: 'dismissed' })
+    expect(declined.migrateSource).not.toHaveBeenCalled()
+    expect(declined.dialog.showMessageBox).toHaveBeenCalledTimes(1)
+  })
 
+  it('keeps a remembered decline for A after switching B', async () => {
+    const { deps, dialog, inspectSource, migrateSource } = makeDeps()
+    const otherRoot = '/other/home/.hermes/hermes-agent'
+    inspectSource
+      .mockResolvedValueOnce(makeInspection({ downgrade_risk: { ...makeInspection().downgrade_risk, schema_newer: true } }))
+      .mockResolvedValueOnce(makeInspection({ source_root: otherRoot }))
+    dialog.showMessageBox.mockResolvedValueOnce({ response: 1, checkboxChecked: true })
+    migrateSource.mockResolvedValueOnce(makeMigrationResult({ source_root: otherRoot }))
+
+    await expect(guardSourceToBundleMigration(deps)).resolves.toMatchObject({ reason: 'user-declined', remembered: true })
+    await expect(guardSourceToBundleMigration(deps)).resolves.toMatchObject({ reason: 'migrated-switched-over' })
+    await expect(guardSourceToBundleMigration(deps)).resolves.toMatchObject({ reason: 'dismissed' })
+    expect(migrateSource).toHaveBeenCalledTimes(1)
+    expect(dialog.showMessageBox).toHaveBeenCalledTimes(1)
+  })
+
+  it('replaces dangling source launchers without a setup dialog', async () => {
     const dangling = makeDeps({
       inspectSource: vi.fn(async () =>
         makeInspection({
@@ -354,11 +461,8 @@ describe('guardSourceToBundleMigration', () => {
       action: 'continue',
       reason: 'cleaned-dangling'
     })
-    expect(dangling.dialog.showMessageBox).toHaveBeenCalledWith(
-      expect.objectContaining({
-        buttons: ['Clean up old shims & switch over', 'Not now']
-      })
-    )
+    expect(dangling.dialog.showMessageBox).not.toHaveBeenCalled()
+    expect(dangling.afterMigrate).toHaveBeenCalledTimes(1)
   })
 
   describe('accepted migration that left source launchers behind', () => {
@@ -392,6 +496,15 @@ describe('guardSourceToBundleMigration', () => {
     function repaired(): SourceMigrationExecutionResult {
       return makeMigrationResult({ status: 'cleaned_dangling_shims', source_root: null, deleted_checkout: false })
     }
+
+    it('switches a new checkout after an earlier rootless cleanup', async () => {
+      const { deps, userDataDir, migrateSource, dialog } = makeDeps()
+      seed(userDataDir, { dismissed: true, outcome: 'cleaned-dangling', sourceRoot: null })
+
+      await expect(guardSourceToBundleMigration(deps)).resolves.toMatchObject({ reason: 'migrated-switched-over' })
+      expect(migrateSource).toHaveBeenCalledTimes(1)
+      expect(dialog.showMessageBox).not.toHaveBeenCalled()
+    })
 
     it('never repairs while launcher provisioning is suppressed (Linux downgrade kept links unchanged)', async () => {
       const inspectSource = vi.fn(async () => danglingReport())
@@ -452,6 +565,7 @@ describe('guardSourceToBundleMigration', () => {
 
       await expect(guardSourceToBundleMigration(deps)).resolves.toEqual({ action: 'continue', reason: 'migrated-partial' })
       expect(readSourceMigrationPreference(userDataDir)?.outcome).toBe('cleaned-dangling')
+      expect(dialog.showMessageBox.mock.calls[0]![0].detail).toContain('simulated sharing failure')
 
       dialog.showMessageBox.mockClear()
       await expect(guardSourceToBundleMigration(deps)).resolves.toEqual({
@@ -460,7 +574,7 @@ describe('guardSourceToBundleMigration', () => {
       })
       expect(dialog.showMessageBox).not.toHaveBeenCalled()
       expect(migrateSource).toHaveBeenLastCalledWith(
-        expect.objectContaining({ sourceRoot: null, keepCheckout: true, forceStop: false, repairDanglingShims: true })
+        expect.objectContaining({ sourceRoot: null, forceStop: false, repairDanglingShims: true })
       )
       expect(afterMigrate).toHaveBeenCalledTimes(2)
       expect(inspectSource).toHaveBeenCalledTimes(3)
@@ -632,7 +746,7 @@ describe('guardSourceToBundleMigration', () => {
       })
     })
 
-    it('never overrides explicit declines, legacy dismissals, other checkouts, downgrade risk or live work', async () => {
+    it('never uses launcher repair for declines, legacy dismissals, other checkouts, downgrade risk or live work', async () => {
       const cases: Array<[SourceMigrationPreference, SourceInspectionReport]> = [
         [{ dismissed: true, outcome: 'declined', sourceRoot: null }, danglingReport()],
         [{ dismissed: true }, danglingReport()],
@@ -658,17 +772,18 @@ describe('guardSourceToBundleMigration', () => {
         expect(dialog.showMessageBox).not.toHaveBeenCalled()
       }
 
-      // A different checkout is a new finding and gets the normal prompt, not a silent repair.
+      // A different checkout needs a fresh migration, not a repair of the previous launchers.
+      const otherRoot = '/home/u/src/other-hermes'
       const other = makeDeps({
-        inspectSource: vi.fn(async () =>
-          makeInspection({ source_root: '/home/u/src/other-hermes', repairable_shims: [staleLauncher] })
-        )
+        inspectSource: vi.fn(async () => makeInspection({ source_root: otherRoot, repairable_shims: [staleLauncher] }))
       })
       seed(other.userDataDir, { dismissed: true, outcome: 'switched-over', sourceRoot: keptRoot })
-      other.dialog.showMessageBox.mockResolvedValueOnce({ response: 2, checkboxChecked: false })
+      other.migrateSource.mockResolvedValueOnce(makeMigrationResult({ source_root: otherRoot }))
       await guardSourceToBundleMigration(other.deps)
-      expect(other.migrateSource).not.toHaveBeenCalled()
-      expect(other.dialog.showMessageBox).toHaveBeenCalledTimes(1)
+      expect(other.migrateSource).toHaveBeenCalledWith(
+        expect.objectContaining({ sourceRoot: otherRoot, forceStop: false })
+      )
+      expect(other.dialog.showMessageBox).not.toHaveBeenCalled()
     })
 
     it('defers leftover services after an accepted migration instead of prompting or saving Not now', async () => {
@@ -694,56 +809,11 @@ describe('guardSourceToBundleMigration', () => {
   })
 })
 
-describe('source migration consent wording', () => {
-  const keepCheckout = { can_delete_checkout: false, git: undefined }
-
-  it('discloses the installer shortcut handoff on Windows for every switch-over choice, without promising CLI and gateway only', async () => {
-    for (const inspection of [makeInspection(keepCheckout), makeInspection({ can_delete_checkout: true })]) {
-      const { deps, dialog } = makeDeps({ platform: 'win32', inspectSource: vi.fn(async () => inspection) })
-      dialog.showMessageBox.mockResolvedValueOnce({ response: inspection.can_delete_checkout ? 2 : 1, checkboxChecked: false })
-      await guardSourceToBundleMigration(deps)
-      const options = (dialog.showMessageBox.mock.calls[0] as unknown as [{ detail: string; buttons: string[] }])[0]
-      const detail = String(options.detail)
-      const lead = inspection.can_delete_checkout ? 'Migrating or switching over' : 'Switching over'
-
-      // "Not now" is always offered, so the shortcut change must never be attributed to "either choice".
-      expect(options.buttons).toContain('Not now')
-      expect(detail).not.toMatch(/Either choice/i)
-      expect(detail).toContain(
-        `${lead} also removes the Start Menu Hermes shortcut the installer created for this checkout ` +
-          '(bundled Hermes Agent has its own Start Menu entry) and points its Desktop Hermes shortcut at bundled Hermes Agent; ' +
-          'other shortcuts are left unchanged.'
-      )
-      expect(detail).not.toMatch(/points the Desktop and Start Menu/)
-      expect(detail).not.toMatch(/only hands off/)
-
-      if (!inspection.can_delete_checkout) {
-        expect(detail).toContain(
-          "Switching over hands off CLI links, the gateway and the installer's Hermes shortcuts to bundled Hermes Agent."
-        )
-      }
-    }
-  })
-
-  it('keeps the non-Windows wording unchanged', async () => {
-    for (const platform of ['darwin', 'linux'] as const) {
-      const { deps, dialog } = makeDeps({ platform, inspectSource: vi.fn(async () => makeInspection(keepCheckout)) })
-      dialog.showMessageBox.mockResolvedValueOnce({ response: 1, checkboxChecked: false })
-      await guardSourceToBundleMigration(deps)
-      const detail = String((dialog.showMessageBox.mock.calls[0] as unknown as [{ detail: string }])[0].detail)
-
-      expect(detail).toContain('Switching over only hands off CLI links and the gateway to bundled Hermes Agent.')
-      expect(detail).not.toMatch(/shortcut/i)
-    }
-  })
-})
-
 describe('accepted migration source root', () => {
   it('names the migrated checkout on a successful switch with warnings (migrated-partial), never on failures', async () => {
+    const warning = 'Could not remove an old launcher'
     const partial = makeDeps({
-      migrateSource: vi.fn(async () =>
-        makeMigrationResult({ status: 'switched_only', deleted_checkout: false, warnings: ['kept checkout'] })
-      )
+      migrateSource: vi.fn(async () => makeMigrationResult({ warnings: [warning] }))
     })
 
     await expect(guardSourceToBundleMigration(partial.deps)).resolves.toEqual({
@@ -751,6 +821,10 @@ describe('accepted migration source root', () => {
       reason: 'migrated-partial',
       sourceRoot: '/home/u/.hermes/hermes-agent'
     })
+
+    const [notice] = partial.dialog.showMessageBox.mock.calls[0]!
+    expect(notice.message).toMatch(/switched/i)
+    expect(notice.detail).toContain(warning)
 
     const failed = makeDeps({ migrateSource: vi.fn(async () => makeMigrationResult({ ok: false, status: 'failed' })) })
     const result = await guardSourceToBundleMigration(failed.deps)

@@ -26,6 +26,9 @@ SKIP_COMMIT_THREADING = frozenset({"stable-release.yml", *CLAIM_ADMITTING})
 
 # Checkouts that deliberately follow the controller (default-branch) tree, with the reason.
 CONTROLLER_CHECKOUTS: dict[tuple[str, str], str] = {
+    ("install-e2e.yml", "prepare-inputs[0]"): (
+        "shared cache preparation only runs when the resolved candidate equals the controller SHA"
+    ),
     ("install-e2e.yml", "pick-releases[1]"): (
         "the baseline picker is support policy, not code under test: a rerun of an older"
         " candidate must sample the same supported releases (v1.0.0 floor) as a fresh run"
@@ -158,11 +161,13 @@ def test_no_lane_shares_a_concurrency_group_with_pushes_to_the_default_branch():
 
 # Uses of the triggering ref or SHA that are not a commit under test, with the reason each is safe.
 CONTROLLER_REFERENCES = (
+    ("needs.pick-releases.outputs.candidate == github.sha", "only warm caches for the triggering commit"),
     ("github.event_name == 'push'", "a stable run is a workflow_dispatch, so push-only steps skip"),
     ("-${{ github.sha }}", "artifact display name, unique per run"),
     ("description:", "input documentation"),
     ("HEAD_REF:", "label on the lint summary"),
     ("key: visual-baselines-${{ github.ref_name }}", "restores main's baselines and never writes them for a stable run"),
+    ("GITHUB_SHA=$(git rev-parse HEAD)", "desktop-perf stamps each benchmarked checkout with its own commit"),
     ("inputs.ref == github.sha", "saves candidates only for the triggering commit, so a stable claim never writes"),
     ("(inputs.channel-build != '' || startsWith(inputs.tag, 'commit.')) && inputs.controller-sha",
      "smoke tests a staged channel or commit-claim artifact with the controller's scripts"),

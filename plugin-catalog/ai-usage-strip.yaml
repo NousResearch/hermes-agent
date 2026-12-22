@@ -1,0 +1,22 @@
+name: ai-usage-strip
+title: AI Usage Strip
+repo: https://github.com/Nicolas-Formenton/ai-usage-strip
+subdir: plugin
+sha: 09485f6e5e09a86e57cf3c00d91b3e8a97f143cf
+description: "AI usage and quota chip for Hermes Desktop: Claude, Codex, CommandCode and Nous (5H/24H, weekly and monthly limits). One bar per provider, used %, red at 80%+, popover with resets and per-provider hide toggles; no network or credentials in the desktop plugin. Disclosure — Queries Hermes for quota data across local profiles and the focused profile every 90 seconds, displays source profile names, and stores visibility preferences locally. Hiding a provider does not stop polling."
+maintainer: Nicolas-Formenton
+tier: community
+category: desktop
+requires_hermes: ">=0.21"
+platforms: [macos, linux, windows]
+docs_url: https://github.com/Nicolas-Formenton/ai-usage-strip
+image: https://raw.githubusercontent.com/Nicolas-Formenton/ai-usage-strip/09485f6e5e09a86e57cf3c00d91b3e8a97f143cf/screenshots/hero.png
+screenshots:
+  - https://raw.githubusercontent.com/Nicolas-Formenton/ai-usage-strip/09485f6e5e09a86e57cf3c00d91b3e8a97f143cf/screenshots/popover.png
+  - https://raw.githubusercontent.com/Nicolas-Formenton/ai-usage-strip/09485f6e5e09a86e57cf3c00d91b3e8a97f143cf/screenshots/chip.png
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []
+version: 0.4.3

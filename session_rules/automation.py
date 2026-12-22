@@ -6,11 +6,22 @@ Each state class carries its fields and its JSON codec up to ``from_json`` (``Go
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field, fields
 from typing import Any, Optional
 
 
 DEFAULT_MAX_TURNS = 250
+
+
+def goal_round_key(state: Any) -> str:
+    """The goal round a continuation serves (the goal's identity and its round), as a digest so no
+    goal text lands in an admission id."""
+    import hashlib
+    if key := getattr(state, "edited_round_key", ""):
+        return key
+    ident = [getattr(state, "created_at", None), getattr(state, "goal", None), getattr(state, "round", None)]
+    return hashlib.sha256(json.dumps(ident, default=str).encode()).hexdigest()[:16]
 
 
 # Quality gates: deterministic shell commands that must pass before the judge may declare DONE. A
@@ -119,6 +130,9 @@ class GoalState:
     contract: GoalContract = field(default_factory=GoalContract)
     # /goal gate add <cmd>: ALL must pass before the judge may declare done.
     gates: list[GoalGate] = field(default_factory=list)
+    round: int = 0
+    resumed_at: float = 0.0
+    edited_round_key: str = ""
 
     def to_json(self) -> str:
         return json.dumps(asdict(self), ensure_ascii=False)
@@ -131,6 +145,9 @@ class GoalState:
         floats = {k: float(data.get(k) or 0.0) for k in ("created_at", "last_turn_at", "waiting_until", "waiting_since")}
         return cls(
             goal=data.get("goal", ""),
+            round=int(data.get("round") or 0),
+            resumed_at=float(data.get("resumed_at") or 0),
+            edited_round_key=str(data.get("edited_round_key") or ""),
             status=data.get("status", "active"),
             max_turns=int(data.get("max_turns") or DEFAULT_MAX_TURNS),
             last_verdict=data.get("last_verdict"),
@@ -239,9 +256,35 @@ class LoopState:
 FOLDED_COMPLETION_TEXT = '[folded into a later completion batch]'
 
 
-def automation_descriptor(payload: dict) -> dict:
-    """The automation descriptor an admission payload carries (local or native-text), ``{}`` for none."""
-    return payload.get('local_automation_v1') or (payload.get('native_text_v1') or {}).get('automation') or {}
+def automation_descriptor(payload: Mapping[str, Any]) -> dict:
+    """The automation descriptor an admission payload carries (local or native-text), ``{}`` for none.
+
+    Rows are stored JSON, so a malformed envelope (one row of many on a route) must read as no descriptor."""
+    if not isinstance(payload, Mapping):
+        return {}
+    native = payload.get('native_text_v1')
+    return payload.get('local_automation_v1') or (native.get('automation') if isinstance(native, Mapping) else None) or {}
+
+
+def process_completion_identity(process_id: str, started_at: object) -> tuple[str, str, object] | None:
+    if process_id and started_at is not None:
+        return ('completion', process_id, started_at)
+    return None
+
+
+def encode_completion_identity(identity: tuple) -> str:
+    """The ``request_id`` and batch-member form of a completion identity; readers compare it byte for byte."""
+    return json.dumps(identity, separators=(',', ':'))
+
+
+def admits_identity(payload: Mapping[str, Any], identity: str) -> bool:
+    descriptor = automation_descriptor(payload)
+    if not isinstance(descriptor, Mapping):
+        return False
+    if 'identities' not in descriptor:
+        return descriptor.get('identity') == identity
+    identities = descriptor['identities']
+    return isinstance(identities, list) and identity in identities
 
 
 def folded_payload(payload: dict) -> dict:

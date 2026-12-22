@@ -85,8 +85,14 @@ export function ModelVisibilityDialog({
 
   const modelOptions = useQuery({
     queryKey: modelOptionsQueryKey(profile, sessionId, ownerConnectionId),
-    queryFn: (): Promise<ModelOptionsResult> =>
-      requestModelOptions({ gateway: gw, profile, request: ownerModelOptionsRequest(gw, sessionId), sessionId }),
+    queryFn: (catalog): Promise<ModelOptionsResult> =>
+      requestModelOptions({
+        catalog,
+        gateway: gw,
+        profile,
+        request: ownerModelOptionsRequest(gw, sessionId),
+        sessionId
+      }),
     enabled: open
   })
 

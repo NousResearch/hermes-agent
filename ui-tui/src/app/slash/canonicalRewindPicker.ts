@@ -150,6 +150,7 @@ export function openRewindPicker(ctx: SlashRunCtx) {
           },
           onFork: target => void (getUiState().sid === sid && forkFrom(ctx, sid, target)),
           onSubmit: send,
+          onComposerEnter: ctx.composer.submitAfterPaste,
           onType: text => ctx.composer.appendText(text),
           onPaste: text => void ctx.composer.appendPaste(text)
         }

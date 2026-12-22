@@ -17,6 +17,7 @@ import {
 import { $notifications } from '@/store/notifications'
 import { __resetNativeNotifyBaselineForTests } from '@/store/notify-baseline'
 import { $cronRunReadOnlyVerdicts, recordCronRunVerdict } from '@/store/read-only-transcript'
+import { clearTranscriptReleased, markTranscriptReleased } from '@/store/released-transcripts'
 import { $activeSessionId, setSessionOwnerHint, setSessions } from '@/store/session'
 import { $sessionTiles, sessionTileDelegate } from '@/store/session-states'
 import type { SessionInfo } from '@/types/hermes'
@@ -524,6 +525,28 @@ describe('useSessionTileDelegate resumeTile', () => {
 
     clearSessionDraft('stored-tile')
     $activeSessionId.set(null)
+    $sessionTiles.set([])
+  })
+
+  it('fails the reopen of a dropped chat whose history cannot be read, so the tab offers Retry', async () => {
+    // Only a turn that ran after the memory cap dropped the history is cached.
+    const partial = { busy: false, messages: [{ id: 'late', role: 'user' }], storedSessionId: 'stored-dropped' }
+    const updateSessionState = vi.fn()
+    $sessionTiles.set([{ runtimeId: 'runtime-dropped', storedSessionId: 'stored-dropped' }])
+    markTranscriptReleased('runtime-dropped')
+    vi.mocked(getLatestSessionMessages).mockRejectedValueOnce(new Error('timeout after 30000ms'))
+
+    renderTile(vi.fn(), {
+      runtimeIdByStoredSessionIdRef: { current: new Map([['stored-dropped', 'runtime-dropped']]) },
+      sessionStateByRuntimeIdRef: { current: new Map([['runtime-dropped', partial]]) },
+      updateSessionState
+    })
+
+    await expect(
+      sessionTileDelegate()!.resumeTile('stored-dropped', { refreshTranscript: true, requireTranscript: true })
+    ).rejects.toThrow()
+    expect(updateSessionState).not.toHaveBeenCalled()
+    clearTranscriptReleased('runtime-dropped')
     $sessionTiles.set([])
   })
 

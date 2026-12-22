@@ -31,6 +31,7 @@ import {
   readOnlyRuntimeIdFor,
   resumeWithStoredTranscriptFallback
 } from '@/store/read-only-transcript'
+import { $releasedTranscripts } from '@/store/released-transcripts'
 import { knownSessionOwner, ownerLookupSessionRows } from '@/store/session'
 import { assertSessionOwnerResolved } from '@/store/session-owner-resolution'
 import {
@@ -331,6 +332,52 @@ async function refreshedTileTranscript(
  * one shown on the main route: its completion may raise an OS notification while Desktop is
  * unfocused. Sessions no tile or send of this window touched (messaging, cron) stay untracked.
  */
+/** Explicit reopen of a warm tile: graft the stored history over what the tile holds.
+ *  A chat whose history the memory cap dropped holds only what arrived since, so an
+ *  unreadable history fails the reopen (the tab offers Retry) instead of succeeding. */
+async function refreshWarmTile(p: {
+  cached: ClientSessionState
+  existing: string
+  prefetchPromise: Promise<Awaited<ReturnType<typeof getLatestSessionMessages>> | null>
+  restScope: ReturnType<typeof tileRestScope>
+  sessionStateByRuntimeIdRef: SessionStateCache['sessionStateByRuntimeIdRef']
+  storedSessionId: string
+  updateSessionState: SessionStateCache['updateSessionState']
+}): Promise<string> {
+  const { cached, existing, storedSessionId } = p
+  const prefetch = await p.prefetchPromise
+
+  if (!prefetch && $releasedTranscripts.get().has(existing)) {
+    throw new Error('session history unavailable')
+  }
+
+  // A long turn can push every rendered row off the newest page; read
+  // older pages until they overlap so the graft keeps earlier history.
+  const prefetched = await extendRefreshPageToOverlap(
+    toChatMessages(prefetch?.messages ?? []),
+    cached.messages,
+    olderPageReader(storedSessionId, p.restScope, prefetch)
+  )
+
+  // The overlap reads await; drop the page if the tile was rebound.
+  if (p.sessionStateByRuntimeIdRef.current.get(existing)?.storedSessionId !== storedSessionId) {
+    return existing
+  }
+
+  // Deltas and completion may land while REST is in flight.
+  p.updateSessionState(
+    existing,
+    state => {
+      const merged = mergeTileTranscript(state.messages, prefetched, state.streamId ?? cached.streamId)
+
+      return chatMessageArraysEquivalent(state.messages, merged) ? state : { ...state, messages: merged }
+    },
+    storedSessionId
+  )
+
+  return existing
+}
+
 function trackDesktopChats(delegate: SessionTileDelegate): SessionTileDelegate {
   return {
     ...delegate,
@@ -614,33 +661,15 @@ export function useSessionTileDelegate({
           : getLatestSessionMessages(storedSessionId, restScope).catch(() => null)
 
         if (!authoritativeSnapshot && existing && isWarmTileState(cached, storedSessionId)) {
-          const prefetch = await prefetchPromise
-
-          // A long turn can push every rendered row off the newest page; read
-          // older pages until they overlap so the graft keeps earlier history.
-          const prefetched = await extendRefreshPageToOverlap(
-            toChatMessages(prefetch?.messages ?? []),
-            cached.messages,
-            olderPageReader(storedSessionId, restScope, prefetch)
-          )
-
-          // The overlap reads await; drop the page if the tile was rebound.
-          if (sessionStateByRuntimeIdRef.current.get(existing)?.storedSessionId !== storedSessionId) {
-            return existing
-          }
-
-          // Deltas and completion may land while REST is in flight.
-          updateSessionState(
+          return refreshWarmTile({
+            cached,
             existing,
-            state => {
-              const merged = mergeTileTranscript(state.messages, prefetched, state.streamId ?? cached.streamId)
-
-              return chatMessageArraysEquivalent(state.messages, merged) ? state : { ...state, messages: merged }
-            },
-            storedSessionId
-          )
-
-          return existing
+            prefetchPromise,
+            restScope,
+            sessionStateByRuntimeIdRef,
+            storedSessionId,
+            updateSessionState
+          })
         }
 
         const statesAtResumeStart = new Map(sessionStateByRuntimeIdRef.current)

@@ -1752,10 +1752,12 @@ def _route_capture_through_aux_vision(cap: CaptureResult, summary: str, *, visib
             with contextlib.suppress(Exception):
                 os.unlink(str(temp_image_path))
     # The ``analysis`` field of vision_analyze_tool's JSON result; raw text when it isn't JSON; empty -> no merge.
+    # On ``success: false`` that field explains the error, not the screen, so it is not merged either.
     analysis_text = result_json.strip() if isinstance(result_json, str) else ""
     with contextlib.suppress(TypeError, json.JSONDecodeError):
         parsed = json.loads(analysis_text)
-        analysis_text = str(parsed.get("analysis") or "").strip() if isinstance(parsed, dict) else ""
+        described = isinstance(parsed, dict) and parsed.get("success") is not False
+        analysis_text = str(parsed.get("analysis") or "").strip() if described else ""
     if not analysis_text:
         return None
     # Same element cap as every other capture branch; dumping cap.elements in full would bypass max_elements

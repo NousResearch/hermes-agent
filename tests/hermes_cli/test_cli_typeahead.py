@@ -233,6 +233,9 @@ def test_ctrl_c_while_a_probe_drains_restores_the_terminal(monkeypatch, probe, r
             os.write(terminal, reply)
             with pytest.raises(KeyboardInterrupt):
                 (_query_osc11_background if probe == "colour" else terminal_image.probe_vscode_images)()
-            assert termios.tcgetattr(raw) == before
+            after = termios.tcgetattr(raw)
+            # macOS marks input left over from the probe for re-echo (PENDIN) when line mode comes back.
+            after[3] &= ~getattr(termios, "PENDIN", 0)
+            assert after == before
     finally:
         os.close(terminal)

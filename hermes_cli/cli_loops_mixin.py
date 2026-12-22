@@ -638,6 +638,7 @@ class CLILoopsMixin:
         # agent runs, push into its pending_steer slot (drained by _execute_tool_calls_*
         # into the next tool result); otherwise fall back to /queue semantics.
         from cli import _cprint, _slash_args
+        from hermes_cli.gateway_agent import CONSUMED_CORRECTIONS
         payload = _slash_args(cmd_original)
         if not payload:
             _cprint(f"  {t('cli.steer.usage')}")
@@ -647,7 +648,7 @@ class CLILoopsMixin:
             except Exception as exc:
                 _cprint(f"  {t('cli.steer.failed', error=exc)}")
             else:
-                if accepted == "voice_stopped":  # TUI-26: the owner ended the voice chat; consumed
+                if accepted in CONSUMED_CORRECTIONS:  # consumed or outcome unknown (notice printed)
                     pass
                 elif accepted:
                     _cprint(f"  {t('cli.steer.queued', preview=_preview(payload))}")

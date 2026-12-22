@@ -220,6 +220,8 @@ def build_gateway_parser(
 
     gateway_restart = gateway_subparsers.add_parser("restart", help="Restart gateway service")
     _add_system_flag(gateway_restart)
+    _flag(gateway_restart, "--listener-only", help=(
+        "Replace only the isolated Linux Webapp acceptor. Keep sessions, jobs and loaded code running."))
     _flag(gateway_restart, "--all",
         help="Kill ALL gateway processes across all profiles before restarting")
     _flag(gateway_restart, "--force", help=_FORCE_SERVED_PROFILE_HELP)

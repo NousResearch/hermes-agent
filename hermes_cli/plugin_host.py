@@ -37,7 +37,7 @@ import threading
 import time
 import weakref
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Dict, Optional
+from typing import IO, TYPE_CHECKING, Any, Callable, Dict, Optional, cast
 
 from hermes_cli.middleware import SdkMiddleware
 from hermes_cli.plugin_host_wire import (
@@ -259,7 +259,7 @@ class PluginHost:
             assert proc.stdout is not None and proc.stdin is not None
             # A raw pipe's readline() costs one read(2) per byte, so large replies stalled every
             # hosted call behind the reader (#156448).
-            channel = Channel(_PipeLineReader(proc.stdout), proc.stdin, self._handle,  # type: ignore[arg-type]
+            channel = Channel(cast(IO[bytes], _PipeLineReader(proc.stdout)), proc.stdin, self._handle,
                               name=f"plugin-host[{proc.pid}]",
                               on_close=functools.partial(self._on_channel_close, self._generation),
                               context_for_origin=self._context_for_origin).start()

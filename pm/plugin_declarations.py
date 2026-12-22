@@ -512,15 +512,34 @@ def _site_versions(search_paths: list[str]) -> Iterable[tuple[str, str]]:
             yield dist.metadata.get("Name", ""), dist.version
 
 
+def _search_path_stamp(entry: str) -> tuple:
+    """Cheap change detector for one metadata search path: its mtime plus the names of its
+    distribution metadata directories (a directory), or its mtime and size (an ``.hpkg`` archive).
+
+    Installs, removals and upgrades add, drop or rename a ``*.dist-info`` directory, so they change
+    the stamp even when the directory mtime does not move (coarse filesystem timestamps).
+    """
+    path = Path(entry)
+    try:
+        stat = path.stat()
+        if path.is_dir():
+            names = sorted(child.name for child in path.iterdir() if child.name.endswith((".dist-info", ".egg-info")))
+            return (entry, stat.st_mtime_ns, tuple(names))
+        return (entry, stat.st_mtime_ns, stat.st_size)
+    except OSError:
+        return (entry, None)
+
+
 def _read_site_packages_distributions(site_dir: Path) -> dict[str, frozenset[str]] | None:
     """Read installed distribution versions from a ``site-packages`` directory and the paths its
     ``.pth`` files add (what the environment's interpreter imports from).
 
     Returns ``None`` if *site_dir* is missing or unreadable so callers fail conservatively.
+
+    Workspace-membership checks call this once per plugin, so the metadata scan is cached per
+    process on a stamp of every search path (see ``_search_path_stamp``); callers get a fresh dict.
     """
     import importlib
-    from packaging.utils import canonicalize_name
-    from packaging.version import InvalidVersion, Version
 
     # v0.23.6 processes cache pm.environments at boot before site_import_paths existed.
     site_import_paths = getattr(importlib.import_module("pm.environments"), "site_import_paths", None)
@@ -528,9 +547,23 @@ def _read_site_packages_distributions(site_dir: Path) -> dict[str, frozenset[str
     try:
         if not site_dir.is_dir():
             return None
-        found: dict[str, set[str]] = {}
         search_paths = site_import_paths(site_dir) if site_import_paths is not None else [str(site_dir)]
-        for raw_name, raw_version in _site_versions(search_paths):
+        stamp = tuple(_search_path_stamp(entry) for entry in search_paths)
+    except (OSError, UnicodeDecodeError):
+        return None
+    found = _scan_site_distributions(stamp)
+    return None if found is None else dict(found)
+
+
+@lru_cache(maxsize=32)
+def _scan_site_distributions(stamp: tuple[tuple, ...]) -> dict[str, frozenset[str]] | None:
+    """The uncached scan behind ``_read_site_packages_distributions``, keyed on its search-path stamp."""
+    from packaging.utils import canonicalize_name
+    from packaging.version import InvalidVersion, Version
+
+    found: dict[str, set[str]] = {}
+    try:
+        for raw_name, raw_version in _site_versions([entry[0] for entry in stamp]):
             if not raw_name or not raw_version:
                 continue
             try:

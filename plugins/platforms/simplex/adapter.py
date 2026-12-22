@@ -695,7 +695,8 @@ class SimplexAdapter(BasePlatformAdapter):
     def _deliverable_media(self, chat_id: str, content: str) -> tuple[list[str], str]:
         """``(paths, text without their tags)`` by the shared extractor + delivery filter, never a local
         regex: callers hand send() text whose refused tags (credential paths, code-fenced examples) were
-        deliberately left in. If nothing may be uploaded the text is returned unchanged.
+        deliberately left in. If nothing may be uploaded the text is returned unchanged. Raises when a
+        profile's policy cannot be read.
 
         send() is not told whose text it is, so a file must pass for every profile that can be behind it:
         the chat's routed one, in a group also each member's (``user_id`` routes), and the calling scope
@@ -703,7 +704,7 @@ class SimplexAdapter(BasePlatformAdapter):
         users: list[Optional[str]] = [chat_id]  # a direct chat's ID is its sender's
         if chat_id.startswith("group:"):
             routes = getattr(getattr(self.gateway_runner, "config", None), "profile_routes", None) or ()
-            users = [None, *{route.user_id for route in routes if route.user_id}]
+            users = [None, *dict.fromkeys(route.user_id for route in routes if route.user_id)]  # in config order
         text = content
         media_files: list[tuple[str, bool]] = []
         for i, user_id in enumerate(users):
@@ -720,7 +721,12 @@ class SimplexAdapter(BasePlatformAdapter):
         """Send text; ``MEDIA:<path>`` tags (TTS / audio tools) are stripped and sent as native voice
         notes or documents. The text send is fire-and-forget: the daemon doesn't always return a corrId
         reply for chat commands, and waiting would serialise all outbound traffic behind a 30s timeout."""
-        media_paths, content = self._deliverable_media(chat_id, content) if "MEDIA:" in content else ([], content)
+        media_paths: list[str] = []
+        if "MEDIA:" in content:
+            try:
+                media_paths, content = self._deliverable_media(chat_id, content)
+            except (Exception, SystemExit) as exc:  # health: allow BLE001 -- the text still goes out (a config backend outage is a SystemExit)
+                logger.warning("SimpleX: cannot read a profile's delivery policy, sending the text without its files: %s", exc)
         if content:
             cmd_str = _send_cmd(chat_id, [{"msgContent": {"type": "text", "text": content}}])
             await self._send_ws({"corrId": self._make_corr_id(), "cmd": cmd_str})

@@ -317,6 +317,66 @@ async def test_send_applies_the_policy_of_every_profile_behind_the_text(tmp_path
         assert _sent(adapter)[0] == files
 
 
+def _group_runner(root, members):
+    """A runner whose *members* each reach a profile of the same name through a ``user_id`` route."""
+    from gateway.config import GatewayConfig
+    from gateway.profile_routing import parse_profile_routes
+    from gateway.run import GatewayRunner
+
+    for home in (root, *(root / "profiles" / name for name in members)):
+        home.mkdir(parents=True, exist_ok=True)
+        (home / "config.yaml").write_text("{}")
+    return GatewayRunner(GatewayConfig(multiplex_profiles=True, profile_routes=parse_profile_routes(
+        [{"name": name, "platform": "simplex", "user_id": name, "profile": name} for name in members])))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["malformed", "backend-down"])
+async def test_send_keeps_the_text_when_a_profile_policy_cannot_be_read(tmp_path, monkeypatch, caplog, failure):
+    """One member's broken config holds back the file, never the message to everyone else."""
+    from hermes_cli import config_backend
+
+    root = tmp_path / "hermes"
+    monkeypatch.setenv("HERMES_HOME", str(root))
+    report = tmp_path / "report.pdf"
+    report.write_text("x")
+    adapter = _recording_adapter(_group_runner(root, ["healthy", "broken"]))
+    text = f"done, see MEDIA:{report}"
+    await adapter.send("group:7", text)
+    assert _sent(adapter)[0] == [("file", "report.pdf")]
+
+    config = root / "profiles" / "broken" / "config.yaml"
+    if failure == "malformed":
+        config.write_text("gateway: [unclosed\n")
+    else:
+        read = config_backend.read_config_doc_readonly
+
+        def down(path, *args, **kwargs):
+            if Path(path) == config:
+                raise config_backend.ConfigBackendUnavailable("backend down")
+            return read(path, *args, **kwargs)
+        monkeypatch.setattr(config_backend, "read_config_doc_readonly", down)
+    adapter._send_items.reset_mock()
+    adapter._ws.send.reset_mock()
+
+    assert (await adapter.send("group:7", text)).success
+    assert _sent(adapter) == ([], [text])
+    assert "cannot read a profile's delivery policy" in caplog.text
+
+
+def test_group_member_policies_are_read_in_route_order(tmp_path, monkeypatch):
+    members = ["m5", "m1", "m4", "m2", "m6", "m3"]
+    root = tmp_path / "hermes"
+    monkeypatch.setenv("HERMES_HOME", str(root))
+    adapter = _recording_adapter(_group_runner(root, members))
+    judged = []
+    scope = adapter._media_delivery_scope
+    monkeypatch.setattr(adapter, "_media_delivery_scope", lambda source: judged.append(source.user_id) or scope(source))
+
+    adapter._deliverable_media("group:7", "see MEDIA:/nowhere/x.pdf")
+    assert judged == [None, *members]
+
+
 # ---------------------------------------------------------------------------
 # 7b. Channel directory enumeration (list_channels)
 # ---------------------------------------------------------------------------

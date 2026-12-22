@@ -85,7 +85,7 @@ def test_status_snapshot_does_not_refresh_or_bench_an_expiring_pool_entry(tmp_pa
 def test_status_snapshot_leaves_round_robin_order_and_counts_untouched(tmp_path, monkeypatch):
     home, _ = _pool_only_codex_home(
         tmp_path, monkeypatch, access_tokens=[_jwt_with_exp(3600), _jwt_with_exp(3600)])
-    monkeypatch.setattr(credential_pool, "get_pool_strategy", lambda provider: credential_pool.STRATEGY_ROUND_ROBIN)
+    monkeypatch.setattr("agent.credential_pool.pool.get_pool_strategy", lambda provider: credential_pool.STRATEGY_ROUND_ROBIN)
     before = _persisted_pool(home)
 
     assert get_codex_auth_status()["logged_in"] is True

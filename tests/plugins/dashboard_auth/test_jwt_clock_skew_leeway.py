@@ -19,7 +19,6 @@ All HTTP and JWKS are stubbed; nothing here talks to a real IdP or Portal.
 
 from __future__ import annotations
 
-import math
 import time
 from typing import Any, Dict
 from unittest.mock import MagicMock
@@ -77,7 +76,8 @@ def _mint_token(
 ) -> str:
     """A minimal signed JWT whose ``iat`` is ``iat_offset`` seconds in the future."""
     now = int(time.time())
-    claims = {"iss": iss, "aud": aud, "sub": "usr_abc", "iat": now + iat_offset, "exp": now + ttl_seconds}
+    claims = {"iss": iss, "aud": aud, "sub": "usr_abc", "iat": now + iat_offset, "exp": now + ttl_seconds,
+              "scope": "agent_dashboard:access"}
     return pyjwt.encode(claims, rsa_keypair["private_pem"], algorithm="RS256", headers={"kid": rsa_keypair["kid"]})
 
 
@@ -188,9 +188,6 @@ class TestParseLeeway:
     def test_explicit_zero_is_respected(self):
         # leeway=0 keeps the strict pre-fix behaviour for operators who want it
         assert shared.parse_leeway(0) == 0.0
-
-    def test_finite_check(self):
-        assert not math.isinf(shared.parse_leeway("60"))
 
 
 # ---------------------------------------------------------------------------

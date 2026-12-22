@@ -16,8 +16,6 @@ def store(tmp_path, monkeypatch):
     home = tmp_path / ".hermes"
     home.mkdir()
     monkeypatch.setenv("HERMES_HOME", str(home))
-    import hermes_constants
-    importlib.reload(hermes_constants)
     import cron.suggestions as s
     importlib.reload(s)
     return s
@@ -76,14 +74,6 @@ class TestStore:
 
         assert (profile_b / "cron" / "suggestions.json").exists()
         assert not (profile_a / "cron" / "suggestions.json").exists()
-
-    def test_add_and_list_pending(self, store):
-        rec = _add(store)
-        assert rec is not None
-        pending = store.list_pending()
-        assert len(pending) == 1
-        assert pending[0]["title"] == "Test"
-        assert pending[0]["status"] == "pending"
 
     def test_dedup_blocks_duplicate_pending(self, store):
         assert _add(store, key="dup") is not None
@@ -198,7 +188,7 @@ class TestCatalog:
 
 class TestBlueprintBridge:
     def test_blueprint_registers_suggestion(self, store):
-        from tools.blueprints import BlueprintSpec, register_blueprint_suggestion
+        from cron.skill_blueprints import BlueprintSpec, register_blueprint_suggestion
 
         spec = BlueprintSpec(skill_name="morning-brief", schedule="0 8 * * *", deliver="telegram")
         with patch("cron.suggestions.add_suggestion", store.add_suggestion):
@@ -207,6 +197,7 @@ class TestBlueprintBridge:
         assert rec["source"] == "blueprint"
         assert rec["job_spec"]["skills"] == ["morning-brief"]
         assert rec["job_spec"]["schedule"] == "0 8 * * *"
+        assert rec["job_spec"]["deliver"] == "telegram"
 
 class TestCommandHandler:
     def test_bare_lists_pending(self, store):

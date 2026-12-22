@@ -7,13 +7,18 @@ copy the values into ``extra``" — declared by each platform plugin as ``Platfo
 msgraph_webhook, relay) keep their small functions here.
 """
 
+import copy
 import logging
 import os
+from contextvars import ContextVar
 from typing import Optional
 
 from gateway.config import (
+    _BUILTIN_PLATFORM_VALUES,
+    _discovered_registry_entry,
     GatewayConfig,
     HomeChannel,
+    PLATFORMS_WITHOUT_MESSAGING_INGRESS,
     Platform,
     PlatformConfig,
     _getenv_str,
@@ -53,10 +58,15 @@ def _enable_credential_names(platform: Platform) -> tuple:
     return names
 
 
+# Set by builtin_platform_status: a status read for another profile must neither repeat the gateway's
+# operational logs on every dashboard poll nor use up its one-time warnings.
+_STATUS_READ: ContextVar[bool] = ContextVar("gateway_env_status_read", default=False)
+
+
 def _warn_explicit_disable_beats_env(platform: Platform) -> None:
     """One-time WARNING: ``platforms.<x>.enabled: false`` wins over env creds (which
     used to force-enable), so users relying on "creds in .env = on" learn why it went dark."""
-    if platform in _EXPLICIT_DISABLE_WARNED:
+    if platform in _EXPLICIT_DISABLE_WARNED or _STATUS_READ.get():
         return
     _EXPLICIT_DISABLE_WARNED.add(platform)
     names = _enable_credential_names(platform)
@@ -202,7 +212,7 @@ def _enable_plugin_platform(config: GatewayConfig, entry) -> None:
         # registered ``ensure_deps_fn`` still gets enabled here — the registry's ``create_adapter()`` runs
         # the active installer at gateway start, when the user actually wants the platform up. Historically
         # the ACTIVE installer was wired as ``check_fn`` and this sweep pip-installed
-        # Discord/Telegram/Slack/Feishu/Dingtalk SDKs on every ``load_gateway_config()`` call — including
+        # Discord/Telegram/Slack/Feishu/DingTalk SDKs on every ``load_gateway_config()`` call — including
         # the desktop/dashboard readiness probe (``GET /api/status``) — blocking startup until every install
         # finished and boot-looping the desktop app at 94%. The check_fn/ensure_deps_fn split (#79812) makes
         # that impossible by construction.
@@ -241,15 +251,20 @@ def _configured_plugin_entries(config: GatewayConfig) -> list:
         return []
 
 
-def _bundled_env_fallbacks(config: GatewayConfig, entries: list) -> list:
+def _bundled_env_fallbacks(config: GatewayConfig, entries: list, *, only: Optional[Platform] = None) -> list:
     """Env rows of bundled platforms with activation evidence but no registry entry (discovery
     suppressed or the plugin disabled), read from their ``gateway_env`` files; see
     ``gateway.platform_env.bundled_env_rows``. They only run the env steps, never the enable pass."""
     from types import SimpleNamespace
     from gateway.platform_activation import activation_predicate
-    from gateway.platform_env import _BUNDLED_ENV_SIBLINGS, bundled_env_rows
+    from gateway.platform_env import bundled_env_rows
     have = {getattr(e, "name", "") for e in entries}
-    names = (set(Platform._scan_bundled_plugin_platforms()[0]) | set(_BUNDLED_ENV_SIBLINGS)) - have
+    if only is not None:  # bundled_env_rows() answers for one name without scanning every manifest
+        names = {only.value} - have
+    else:
+        # The once-per-process scan: a fresh one parses every bundled manifest, and the dashboard's
+        # /api/status reloads the gateway config on each poll (#160281).
+        names = set(Platform._bundled_plugin_platforms()[0]) - have
     if not names:
         return []
     wanted = activation_predicate(yaml_cfg={}, platform_names=config.platforms)
@@ -301,12 +316,10 @@ def _relay(config: GatewayConfig) -> None:
     """Relay (connector-fronted, EXPERIMENTAL): enabled by GATEWAY_RELAY_URL or gateway.relay_url;
     the URL is mirrored into extra["relay_url"] for the connected-checker.
 
-    Relay-exclusive: the GATEWAY_RELAY_URL env stamp means the connector owns every platform
-    connection; a directly-connected adapter would be a second unmanaged ingress (duplicate
-    deliveries, split sessions, a socket disarming scale-to-zero). So the env stamp disables all
-    other messaging platforms — even explicitly enabled ones — except non-messaging surfaces (local,
-    api_server, webhook; same set as the scale-to-zero arm gate). relay_url from YAML only keeps the
-    additive behavior. Opt out with GATEWAY_RELAY_ALLOW_DIRECT_PLATFORMS=true.
+    GATEWAY_RELAY_URL gives the connector exclusive ownership of messaging ingress. Disable
+    direct inbound adapters even if explicitly enabled: a second ingress can duplicate deliveries,
+    split sessions and disarm scale-to-zero. A YAML-only URL keeps the additive behavior.
+    Opt out with GATEWAY_RELAY_ALLOW_DIRECT_PLATFORMS=true.
     """
     relay_url_env = getenv("GATEWAY_RELAY_URL").strip()
     existing_relay = config.platforms.get(Platform.RELAY)
@@ -321,16 +334,18 @@ def _relay(config: GatewayConfig) -> None:
 
     if not relay_url_env or is_truthy_value(getenv("GATEWAY_RELAY_ALLOW_DIRECT_PLATFORMS")):
         return
-    skip = {Platform.RELAY, Platform.LOCAL, Platform.API_SERVER, Platform.WEBHOOK}
+    skip = PLATFORMS_WITHOUT_MESSAGING_INGRESS | {Platform.RELAY.value}
     for platform, platform_config in config.platforms.items():
-        if platform in skip or not platform_config.enabled:
+        if platform.value in skip or not platform_config.enabled:
             continue
-        if platform_config.extra.get("_enabled_explicit"):
+        if _STATUS_READ.get():
+            pass  # status reads repeat this on every poll
+        elif platform_config.extra.get("_enabled_explicit"):
             logger.warning(
                 "Relay connector is configured via GATEWAY_RELAY_URL; "
                 "disabling directly-connected platform '%s' even though "
                 "it is explicitly enabled in this profile's configuration. "
-                "All messaging goes through the connector on this "
+                "All inbound messaging goes through the connector on this "
                 "deployment. Set GATEWAY_RELAY_ALLOW_DIRECT_PLATFORMS=true "
                 "to keep direct platforms alongside the relay.",
                 platform.value,
@@ -342,6 +357,7 @@ def _relay(config: GatewayConfig) -> None:
                 platform.value,
             )
         platform_config.enabled = False
+        platform_config.disabled_by_relay = True
 
 
 def _scrub_explicit_markers(config: GatewayConfig) -> None:
@@ -349,18 +365,91 @@ def _scrub_explicit_markers(config: GatewayConfig) -> None:
         platform_config.extra.pop("_enabled_explicit", None)
 
 
-def _apply_env_overrides(config: GatewayConfig) -> None:
+def _apply_env_overrides(config: GatewayConfig, *, only: Optional[Platform] = None) -> None:
     """Apply environment variable overrides to *config*.
 
     Order: plugin platforms' declared env rows, then the core-only rows (api_server, webhook,
     msgraph_webhook; each touches only its own platform), then the registry enable pass, relay
     disabling (needs every platform's final ``enabled``), and the marker scrub, which must be last.
+    ``only`` limits the plugin passes to that built-in platform's own entry and bundled env rows
+    (no per-call manifest scan; see ``builtin_platform_status``).
     """
-    entries = _configured_plugin_entries(config)
-    _apply_plugin_env_overrides(config, entries + _bundled_env_fallbacks(config, entries))
+    if only is None:
+        entries = _configured_plugin_entries(config)
+    else:
+        entry = _discovered_registry_entry(only)
+        entries = [entry] if entry is not None else []
+    _apply_plugin_env_overrides(config, entries + _bundled_env_fallbacks(config, entries, only=only))
     _api_server(config)
     _webhook(config)
     _msgraph_webhook(config)
     _enable_plugin_platforms_from_env(config, entries)
     _relay(config)
     _scrub_explicit_markers(config)
+
+
+def builtin_platform_status(platform_id: str, yaml_cfg: dict) -> Optional[tuple[bool, bool]]:
+    """``(enabled, connected)`` as the gateway decides them for one built-in platform of the profile
+    whose config.yaml is *yaml_cfg*, with env read through the bound secret scope; None for a
+    plugin-only id.
+
+    For judging one platform of a profile that is not the process's own (the dashboard's Channels
+    page): ``load_gateway_config()`` there enumerates that profile's platform plugins and constructs
+    ``Platform(<plugin id>)`` for them, process-wide pseudo-members every other profile then sees.
+    So only this platform's and the relay's blocks (the relay can disable it) go through the
+    loader's own steps (section merge, administrator-pinned keys, top-level bridge; see
+    ``load_yaml_layer``), which also record an explicit ``enabled`` for the env pass. The env pass's
+    logs and one-time warnings are held back.
+    """
+    if platform_id not in _BUILTIN_PLATFORM_VALUES:
+        return None
+    from gateway.config_loader import (
+        _apply_managed_extra, bridge_platform_shared_keys, merge_platform_sections, snapshot_authored_extra,
+        with_yaml_fallback,
+    )
+    from hermes_cli.managed_scope import apply_managed_overlay
+    from hermes_constants import get_hermes_home
+
+    platform = Platform(platform_id)
+    names = {platform_id, Platform.RELAY.value}
+
+    def yaml_platforms() -> GatewayConfig:
+        top, nested = _platform_layers(yaml_cfg, names)
+        platforms = merge_platform_sections(top, nested, gw_data={})
+        authored = snapshot_authored_extra(platforms)  # no gateway.json layer here: the merge is config.yaml only
+        managed_top, managed_nested = _platform_layers(apply_managed_overlay({}), names)
+        _apply_managed_extra(authored, {**managed_top, "gateway": managed_nested}, platforms)
+        bridge_platform_shared_keys(top, nested["platforms"], {}, platforms, [platform, Platform.RELAY], authored=authored)
+        for block in platforms.values():
+            block.pop("home_channel", None)  # status needs none; HomeChannel.from_dict can raise or name another platform
+        return GatewayConfig.from_dict({"platforms": platforms})
+
+    # A block that makes the gateway's own load drop config.yaml (user or managed layer) leaves this
+    # verdict to env alone, as there; the fallback must not re-read the managed layer that may have raised.
+    config = with_yaml_fallback(get_hermes_home(), yaml_platforms, lambda: GatewayConfig.from_dict({}))
+    token = _STATUS_READ.set(True)
+    try:
+        _apply_env_overrides(config, only=platform)
+        platform_config = config.platforms.get(platform)
+        if platform_config is None:
+            return False, False
+        return bool(platform_config.enabled), config._is_platform_connected(platform, platform_config)
+    finally:
+        _STATUS_READ.reset(token)
+
+
+def _platform_layers(yaml_cfg: dict, names: set) -> tuple[dict, dict]:
+    """*yaml_cfg*'s platform blocks for *names* only, as the loader's two inputs: the root layer
+    (``platforms.<id>`` and top-level ``<id>:``) and the ``gateway:`` layer."""
+    gateway_section = yaml_cfg.get("gateway") if isinstance(yaml_cfg.get("gateway"), dict) else {}
+    top = {"platforms": _only_keys(yaml_cfg.get("platforms"), names), **_only_keys(yaml_cfg, names)}
+    nested = {"platforms": _only_keys(gateway_section.get("platforms"), names), **_only_keys(gateway_section, names)}
+    return top, nested
+
+
+def _only_keys(section, names: set) -> dict:
+    """Copies of *section*'s entries named in *names* (no others reach the loader's ``Platform(key)``
+    probes, and the merge and bridge, which write into blocks they reuse, never touch the caller's)."""
+    if not isinstance(section, dict):
+        return {}
+    return {key: copy.deepcopy(value) for key, value in section.items() if key in names}

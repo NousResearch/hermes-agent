@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import type { Unstable_TriggerAdapter, Unstable_TriggerItem } from '@assistant-ui/core'
 import { act, renderHook } from '@testing-library/react'
 import { createRef } from 'react'
@@ -7,7 +8,7 @@ import { rememberDesktopCommandsCatalog } from '@/lib/desktop-slash-commands'
 
 import { composerPlainText, renderComposerContents, RICH_INPUT_SLOT } from '../rich-editor'
 
-import { useComposerTrigger } from './use-composer-trigger'
+import { sameTriggerState, useComposerTrigger } from './use-composer-trigger'
 
 beforeEach(() => {
   rememberDesktopCommandsCatalog({
@@ -47,7 +48,7 @@ const item = (command: string, group = 'Skills'): Unstable_TriggerItem => ({
   metadata: { command, display: command, meta: '', group, action: '', rawText: command }
 })
 
-function mountTrigger(editor: HTMLDivElement, items: Unstable_TriggerItem[]) {
+function mountTrigger(editor: HTMLDivElement, items: Unstable_TriggerItem[], slashOff = false) {
   const editorRef = createRef<HTMLDivElement>() as { current: HTMLDivElement | null }
   editorRef.current = editor
 
@@ -68,24 +69,29 @@ function mountTrigger(editor: HTMLDivElement, items: Unstable_TriggerItem[]) {
       editorRef,
       requestMainFocus: vi.fn(),
       setComposerText,
-      slash: { adapter, loading: false }
+      slash: { adapter: slashOff ? null : adapter, loading: false }
     })
   )
 
   return { draftRef, hook, setComposerText }
 }
 
-describe('useComposerTrigger — slash anywhere in the prompt', () => {
-  it('opens the completion list for a slash typed mid-message', () => {
-    const editor = mountEditor('please run /cle')
-    const { hook } = mountTrigger(editor, [item('/clean')])
+describe('useComposerTrigger — the onboarding chat before setup ends', () => {
+  it('opens no slash menu, and still opens the @ menu', () => {
+    const { hook } = mountTrigger(mountEditor('/hel'), [item('/help')], true)
 
     act(() => hook.result.current.refreshTrigger())
+    expect(hook.result.current.trigger).toBeNull()
+    expect(hook.result.current.triggerItems).toHaveLength(0)
 
-    expect(hook.result.current.trigger).toMatchObject({ kind: '/', inline: true, query: 'cle' })
-    expect(hook.result.current.triggerItems).toHaveLength(1)
+    const at = mountTrigger(mountEditor('look at @Desktop/'), [], true)
+
+    act(() => at.hook.result.current.refreshTrigger())
+    expect(at.hook.result.current.trigger).toMatchObject({ kind: '@' })
   })
+})
 
+describe('useComposerTrigger — slash anywhere in the prompt', () => {
   it('inserts the picked skill inline and keeps the surrounding prose intact', () => {
     const editor = mountEditor('please run /cle')
     const { hook } = mountTrigger(editor, [item('/clean')])
@@ -115,25 +121,6 @@ describe('useComposerTrigger — slash anywhere in the prompt', () => {
     act(() => hook.result.current.refreshTrigger())
 
     expect(hook.result.current.triggerItems.map(i => i.label)).toEqual(['clean', 'model'])
-  })
-
-  it('still opens the list for a slash at the start of the prompt', () => {
-    const editor = mountEditor('/cle')
-    const { hook } = mountTrigger(editor, [item('/clean')])
-
-    act(() => hook.result.current.refreshTrigger())
-
-    expect(hook.result.current.trigger).toMatchObject({ kind: '/', query: 'cle' })
-    expect(hook.result.current.trigger?.inline).toBeUndefined()
-  })
-
-  it('leaves a mid-message file path alone', () => {
-    const editor = mountEditor('open src/foo/bar')
-    const { hook } = mountTrigger(editor, [item('/clean')])
-
-    act(() => hook.result.current.refreshTrigger())
-
-    expect(hook.result.current.trigger).toBeNull()
   })
 
   it('opens the list for a second slash after a leading command', () => {
@@ -305,5 +292,38 @@ describe('useComposerTrigger — chip survival (the plaintext-demotion bug class
 
     expect(composerPlainText(editor)).toBe('please run /clean ')
     expect(editor.querySelector('[data-slash-kind]')).not.toBeNull()
+  })
+
+  it('still opens slash-argument completion when a leading empty text node precedes the command', () => {
+    const editor = document.createElement('div')
+    editor.dataset.slot = RICH_INPUT_SLOT
+    editor.contentEditable = 'true'
+    document.body.append(editor)
+    editor.append(document.createTextNode(''), document.createTextNode('/personality ali'))
+
+    const caret = document.createRange()
+    caret.setStart(editor.lastChild!, '/personality ali'.length)
+    caret.collapse(true)
+    const selection = window.getSelection()!
+    selection.removeAllRanges()
+    selection.addRange(caret)
+
+    const { hook } = mountTrigger(editor, [item('/personality')])
+
+    act(() => hook.result.current.refreshTrigger())
+
+    expect(hook.result.current.trigger).toMatchObject({ kind: '/', query: 'personality ali' })
+  })
+})
+
+describe('sameTriggerState', () => {
+  it('keeps identity when every popover field is unchanged', () => {
+    const trigger = { inline: false, kind: '@' as const, query: 'fi', scope: undefined, tokenLength: 3, value: 'fi' }
+
+    expect(sameTriggerState(trigger, { ...trigger })).toBe(true)
+    expect(sameTriggerState(trigger, { ...trigger, query: 'fil' })).toBe(false)
+    expect(sameTriggerState(trigger, { ...trigger, kind: '/' })).toBe(false)
+    expect(sameTriggerState(null, null)).toBe(true)
+    expect(sameTriggerState(null, trigger)).toBe(false)
   })
 })

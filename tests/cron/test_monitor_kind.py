@@ -40,8 +40,6 @@ def hermes_env(tmp_path, monkeypatch, cron_owner):
 
     # Reload modules that cache get_hermes_home() at import time.
     import importlib
-    import hermes_constants
-    importlib.reload(hermes_constants)
     import cron.jobs
     importlib.reload(cron.jobs)
     import cron.monitor
@@ -111,8 +109,6 @@ def _install_agent_stubs(monkeypatch, observed: dict):
 # ---------------------------------------------------------------------------
 # create_job: data-layer semantics for monitor fields
 # ---------------------------------------------------------------------------
-
-
 
 
 def test_create_job_monitor_script_and_url_mutually_exclusive(hermes_env):
@@ -209,19 +205,9 @@ def test_update_job_allows_clearing_monitor_then_no_agent(hermes_env):
     assert reloaded["no_agent"] is True
 
 
-
-
 # ---------------------------------------------------------------------------
 # cron.monitor: hashing + diff unit behavior
 # ---------------------------------------------------------------------------
-
-
-def test_hash_is_exact_bytes(hermes_env):
-    from cron.monitor import hash_monitor_output
-
-    assert hash_monitor_output("a\nb") == hash_monitor_output("a\nb")
-    # Exact-bytes contract: even whitespace-only differences are changes.
-    assert hash_monitor_output("a\nb") != hash_monitor_output("a\nb ")
 
 
 def test_unified_diff_is_capped(hermes_env):

@@ -2,6 +2,7 @@ import { computed } from 'nanostores'
 
 import { allPaneIds } from '@/components/pane-shell/tree/model'
 import { $layoutTree, bindTreeSideVisibility, mirrorLayoutTree } from '@/components/pane-shell/tree/store'
+import { watchStrandedStripTabs } from '@/components/pane-shell/tree/stranded-strip-tabs'
 import { modeLayout } from '@/store/interface-mode'
 import { $fileBrowserOpen, $panesFlipped, $sidebarOpen, setFileBrowserOpen, setSidebarOpen } from '@/store/layout'
 
@@ -53,4 +54,7 @@ export function bindLayoutSides() {
   bindTreeSideVisibility('right', $rightEdgeOpen, open =>
     ($panesFlipped.get() ? setSidebarOpen : setFileBrowserOpen)(open)
   )
+
+  // A side's toggles can only bring back a column that has a tab to show.
+  watchStrandedStripTabs()
 }

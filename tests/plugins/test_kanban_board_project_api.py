@@ -118,3 +118,50 @@ def test_task_on_scoped_board_inherits_project(client, project):
         assert kb.get_task(conn, task_id).project_id == project["id"]
     finally:
         conn.close()
+
+
+@pytest.fixture
+def other_agent_project(kanban_home, tmp_path):
+    """A project that lives only in a second agent's (``research``) projects.db."""
+    agent_home = kanban_home / "profiles" / "research"
+    agent_home.mkdir(parents=True)
+    (agent_home / "config.yaml").write_text("{}\n")
+    repo = tmp_path / "grant-repo"
+    repo.mkdir()
+    with pdb.connect_closing(db_path=agent_home / "projects.db") as conn:
+        pid = pdb.create_project(conn, name="Grant proposal", primary_path=str(repo))
+    return {"id": pid, "primary_path": str(repo)}
+
+
+def test_board_scoped_to_another_agents_project_keeps_it_for_tasks(client, other_agent_project):
+    """The picker offers every agent's projects; a board bound to one resolves it in THAT agent,
+    so a task added while the default agent is active keeps the project link."""
+    listed = client.get("/api/plugins/kanban/projects?all_agents=1").json()["projects"]
+    assert {"id": other_agent_project["id"], "name": "Grant proposal", "profile": "research"} in listed
+
+    r = client.post("/api/plugins/kanban/boards", json={
+        "slug": "grant", "name": "Grant", "project_id": other_agent_project["id"], "project_profile": "research"})
+    assert r.status_code == 200, r.text
+    assert r.json()["board"]["project_name"] == "Grant proposal"
+    listed_board = next(b for b in client.get("/api/plugins/kanban/boards").json()["boards"] if b["slug"] == "grant")
+    assert listed_board["project_name"] == "Grant proposal"
+
+    task_id = client.post("/api/plugins/kanban/tasks?board=grant", json={"title": "draft budget"}).json()["task"]["id"]
+    conn = kbc.connect(board="grant")
+    try:
+        task = kb.get_task(conn, task_id)
+    finally:
+        conn.close()
+    assert task.project_id == other_agent_project["id"]
+    assert task.workspace_kind == "worktree"
+    assert task.workspace_path.startswith(other_agent_project["primary_path"])
+
+
+def test_repointing_a_board_without_an_owner_drops_the_old_owner(client, project, other_agent_project):
+    """A legacy client sets a project with no owner: it resolves in the requesting agent again."""
+    client.post("/api/plugins/kanban/boards", json={
+        "slug": "grant", "project_id": other_agent_project["id"], "project_profile": "research"})
+    r = client.patch("/api/plugins/kanban/boards/grant", json={"project_id": project["id"]})
+    assert r.status_code == 200, r.text
+    assert r.json()["board"]["project_profile"] is None
+    assert r.json()["board"]["project_name"] == "Widget"

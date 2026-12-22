@@ -1,0 +1,37 @@
+# Catalog entry — nvidia-compass
+#
+# Owner-submitted: NVIDIA owns and maintains the repository below; the plugin lives in its
+# integrations/hermes folder. Exact-SHA pin (40-hex). No self-updating code: nemo-compass comes from
+# PyPI as a declared Python dependency, installed by Hermes at plugin install time.
+name: nvidia-compass
+repo: https://github.com/NVIDIA-NeMo/nemo-compass
+sha: "953ed34d464a751bd3cc0712b2a77d111e1d7b10"
+subdir: integrations/hermes
+title: NeMo Compass Trace Insights (Research Preview)
+description: >-
+  Finds recurring problems in your Hermes sessions from NeMo Relay traces and writes a local report:
+  failing tools, outlier sessions, wasted tokens, user frustration and breaks from your ETHOS.md, each
+  linked to the sessions behind it. Disclosure — installs nemo-compass from PyPI; reads Relay ATIF files,
+  an optional ETHOS.md and the non-secret model settings in config.yaml; sends the analyzed sessions (and
+  ETHOS.md) to the model endpoint you configure, by default your Hermes main model's provider; every
+  agent-started run goes through Hermes's approval prompt (blocked unattended by default) and runs Compass
+  as a background child process that stops itself at a time limit (30 minutes by default) and keeps going
+  if Hermes exits; stores each run's session text and report in <HERMES_HOME>/plugin-data/nvidia-compass/;
+  reads COMPASS_API_KEY only through get_secret and passes it to the child; `hermes compass report` opens
+  the browser. No telemetry.
+docs_url: https://github.com/NVIDIA-NeMo/nemo-compass/blob/953ed34d464a751bd3cc0712b2a77d111e1d7b10/integrations/hermes/README.md
+maintainer: NVIDIA
+tier: verified
+category: tools
+version: "0.1.0"
+requires_hermes: ">=0.22.0"
+platforms: [linux, macos, windows]
+capabilities:
+  provides_tools:
+    - compass_analyze
+    - compass_latest_report
+  provides_hooks:
+    - pre_tool_call
+  provides_middleware: []
+  requires_env:
+    - COMPASS_API_KEY

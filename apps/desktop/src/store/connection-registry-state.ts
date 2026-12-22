@@ -10,6 +10,20 @@ export function registryConnectionKind(connectionId: string): DesktopConnectionK
   return $connectionsRegistry.get()?.connections.find(entry => entry.id === connectionId)?.kind
 }
 
+/**
+ * The backend profile the managed SSH connection *connectionId* serves every Desktop agent as: its
+ * `remoteProfile`, which managedSshConfig() dials (null when it pins none, or is not SSH). Undefined
+ * until the registry is loaded: the backend identity is not known yet.
+ */
+export function sshRemoteProfile(
+  connectionId: string,
+  registry: DesktopConnectionsRegistry | null = $connectionsRegistry.get()
+): null | string | undefined {
+  const row = registry?.connections.find(entry => entry.id === connectionId)
+
+  return registry ? (row?.kind === 'ssh' && row.remoteProfile) || null : undefined
+}
+
 export function hasRegistryTopology(): boolean {
   // The bridge exists before its asynchronous cache load. Treat that window
   // (and a failed list IPC) as registry topology so owner routing fails closed;

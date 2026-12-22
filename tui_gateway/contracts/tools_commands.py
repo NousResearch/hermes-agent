@@ -1,8 +1,8 @@
 """Contracts: system / process / slash-command / rollback / cron / browser / config RPCs
 (handlers in ``tui_gateway/methods_tools.py``, browser helpers in ``methods_browser.py``).
 
-Several results here are pass-throughs of dicts another module owns (``tools/process_registry.py``,
-``tools/checkpoint_manager.py``, ``tools/cronjob_tools.py``): those declare every key the producer is
+Several results here are pass-throughs of dicts another module owns (``terminal_backends/process_registry.py``,
+``agent/checkpoints/manager.py``, ``tools/cronjob_tools.py``): those declare every key the producer is
 known to emit plus ``extra="allow"`` so a new upstream key never trips the strict gate.
 """
 
@@ -11,6 +11,8 @@ from __future__ import annotations
 from pydantic import Field
 
 from .base import JsonValue, Params, Result, WireEnum
+from .prompt_voice import SideAttachment
+from .common import UndoRollbackHint
 from .registry import canonical_method, method
 
 
@@ -91,7 +93,7 @@ class ProcessListParams(Params):
 
 
 class ProcessEntry(_Open):
-    """``tools/process_registry.py::list_sessions`` row plus the gateway's ``output_tail``."""
+    """``terminal_backends/process_registry.py::list_sessions`` row plus the gateway's ``output_tail``."""
 
     session_id: str
     command: str = ""
@@ -136,7 +138,7 @@ class ProcessKillStatus(WireEnum):
 
 
 class ProcessKillResult(_Open):
-    """``tools/process_registry.py::kill_process`` snapshot; ``error`` rides on the failure statuses."""
+    """``terminal_backends/process_registry.py::kill_process`` snapshot; ``error`` rides on the failure statuses."""
 
     status: ProcessKillStatus
     session_id: str | None = None
@@ -216,6 +218,9 @@ class CommandCatalogMeta(Result):
     argument_mode: ArgumentMode | None = None
     desktop: str | None = None
     desktop_subcommands: list[str] | None = None
+    # Registry commands only: the shared gateway's slash.exec runs the bare command for a local session
+    # (gateway/session_commands.py ``command_verdict``). False = only a client-local handler can run it.
+    slash_exec: bool | None = None
 
 
 class CommandCategory(Result):
@@ -242,6 +247,10 @@ class CommandsCatalogResult(Result):
     # Every plugin command (name without ``/`` -> description), also one a display row such as Ink's
     # ``/logs`` hides from ``categories``: route on this, not on the display list.
     plugin_commands: dict[str, str] = Field(default_factory=dict)
+    # The plugin commands registered with ``busy_policy="dispatch"``: a client runs them while a turn runs.
+    plugin_busy_commands: list[str] = Field(default_factory=list)
+    # Retired ``/old`` -> its rendered rename notice; clients answer these before alias/fuzzy matching.
+    retired: dict[str, str] = Field(default_factory=dict)
 
 
 method("commands.catalog", params=CommandsCatalogParams, result=CommandsCatalogResult,
@@ -290,6 +299,7 @@ class CommandDispatchResult(Result):
     target: str | None = None
     message: str | None = None
     notice: str | None = None
+    goal_resume: str | None = None
     display: str | None = None
     name: str | None = None
     status: str | None = None
@@ -303,6 +313,13 @@ class SlashExecParams(Params):
     session_id: str
     command: str
     profile: str | None = None
+    # Opaque viewer token echoed as ``owner`` on the clarify requests the command's ``ctx.ask_choice`` sends.
+    ask_owner: str | None = None
+    # Shared owner only (``slash-exec-attachments-v1``): image/audio/video uploads for a command whose
+    # agent runs inside slash.exec (``/review``), in ``prompt.submit``'s shape, captured immutably at
+    # admission. Any other command, or what prompt.submit would refuse, is ``invalid_params``; never
+    # the staged queue. Non-media files ride ``command`` as ``@file:`` refs.
+    attachments: list[SideAttachment] | None = None
 
 
 class SlashExecResult(Result):
@@ -315,9 +332,12 @@ class SlashExecResult(Result):
     target: str | None = None
     message: str | None = None
     notice: str | None = None
+    goal_resume: str | None = None
     display: str | None = None
     name: str | None = None
     status: str | None = None
+    # Present only when the request named ``attachments``: true once the command's agent took them.
+    attachments_used: bool | None = None
 
 
 method("slash.exec", params=SlashExecParams, result=SlashExecResult,
@@ -367,6 +387,12 @@ method("config.show", params=ConfigShowParams, result=ConfigShowResult,
 class RollbackListParams(Params):
     session_id: str
     profile: str | None = None
+    # Epoch seconds an /undo's span began (``agent/checkpoints/undo_hint.py::undo_span_start``): the result
+    # then carries ``undo_hint`` naming the files that span changed.
+    undo_since: float | None = None
+    # The rewound user row's id (``session.mutate`` rewind's ``target_message.id``): the kept rows before it
+    # bound the span, so a turn another viewer starts after the rewind cannot move it.
+    undo_message_id: int | None = None
 
 
 class RollbackCheckpoint(Result):
@@ -378,6 +404,7 @@ class RollbackCheckpoint(Result):
 class RollbackListResult(Result):
     enabled: bool
     checkpoints: list[RollbackCheckpoint] = Field(default_factory=list)
+    undo_hint: UndoRollbackHint | None = None
 
 
 method("rollback.list", params=RollbackListParams, result=RollbackListResult,
@@ -395,7 +422,7 @@ class RollbackRestoreParams(Params):
 
 
 class RollbackRestoreResult(_Open):
-    """``tools/checkpoint_manager.py::restore`` outcome; ``history_removed`` is added for a full
+    """``agent/checkpoints/manager.py::restore`` outcome; ``history_removed`` is added for a full
     (non-file) restore that also rewound the live transcript."""
 
     success: bool
@@ -456,7 +483,7 @@ class CronManageParams(Params):
 
 
 class CronJobRow(_Open):
-    """``tools/cronjob_job_args.py::_format_job``."""
+    """``cron/job_args.py::_format_job``."""
 
     job_id: str
     name: str = ""
@@ -536,14 +563,11 @@ class BrowserAction(WireEnum):
     status = "status"
     connect = "connect"
     disconnect = "disconnect"
-    use = "use"
 
 
 class BrowserManageParams(Params):
     action: BrowserAction = BrowserAction.status
     url: str | None = None
-    # ``use`` only: True selects Browser Use mode (browser_exec), False the built-in browser tools.
-    enabled: bool | None = None
     session_id: str | None = None
     profile: str | None = None
 
@@ -552,10 +576,7 @@ class BrowserManageResult(Result):
     connected: bool
     url: str | None = None
     messages: list[str] | None = None
-    # ``status`` / ``use``: whether new agents for this profile get browser_exec.
-    browser_use: bool | None = None
 
 
 method("browser.manage", params=BrowserManageParams, result=BrowserManageResult,
-       doc="Inspect, attach to, or drop the CDP browser the tools use, or switch Browser Use mode "
-           "(``use``, applies to new sessions); ``messages`` narrate a connect.")
+       doc="Inspect, attach to, or drop the CDP browser the tools use; ``messages`` narrate a connect.")

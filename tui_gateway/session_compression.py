@@ -271,6 +271,7 @@ def _compress_session_history(
     from agent.conversation_compression_manual import (
         AGGRESSIVE_UNSUPPORTED, MIN_MESSAGES, compress_now, parse_compress_args)
     agent = session["agent"]
+    agent._last_compression_outcome = None  # callers report from it, also when no attempt runs below
     # Snapshot under the lock so the LLM-bound compression call does NOT hold history_lock for the
     # request — otherwise prompt.submit etc. block on the dispatcher loop while compaction runs.
     if before_messages is None or history_version is None:
@@ -303,6 +304,7 @@ def _compress_session_history(
     with session["history_lock"]:
         if int(session.get("history_version", 0)) != history_version:
             # External mutation during compaction — drop the result so we don't clobber concurrent edits.
+            agent._last_compression_outcome = None
             finalize_context_engine_compression_notification(agent, committed=False)
             return 0, _get_usage(agent)
         session["history"] = result.after_messages

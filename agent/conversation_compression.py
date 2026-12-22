@@ -49,7 +49,7 @@ from agent.conversation_compression_telemetry import (
     _emit_aborted_attempt_telemetry, _emit_blocked_attempt_telemetry, _emit_bypassed_attempt_telemetry,
     _emit_compression_attempt_telemetry, _record_committed_attempt_effect, _snapshot_compression_effect_input,
 )
-from agent.manual_compression_feedback import compression_aborted_warning
+from agent.manual_compression_feedback import CompressionOutcome, compression_aborted_warning
 from agent.memory_provider import PRE_COMPRESS_CHECKPOINT_API_VERSION
 from storage_user_copy import error_type_name
 from agent.model_metadata import estimate_messages_tokens_rough, estimate_request_tokens_rough
@@ -3764,6 +3764,7 @@ def _begin_compression_attempt(
         raise RuntimeError("a compression notification is already pending")
     agent._last_compression_attempt_recorded = True
     agent._last_compression_attempt_in_place = None
+    agent._last_compression_outcome = None
     agent._compression_skipped_due_to_lock = None
     # Clear the lock-skip signal at the VERY TOP, before the codex route and the breaker gates below can
     # early-return (per-attempt state rule, #58630/#69853). A stale ``True``/holder value from a prior
@@ -3986,6 +3987,8 @@ def compress_context(
     # finishes or closes in its daemon worker. Otherwise four timed-out streams retain all four shared
     # compression-pool slots until the auxiliary stream's longer absolute ceiling expires. See #23975.
     _hard_cancel_event = getattr(agent, "_hard_interrupt_requested", None)
+    # From here the returned list may be an adopted longer one: every exit but the commit's left the chat as it was.
+    agent._last_compression_outcome = CompressionOutcome("unchanged")
     phase = _run_summary_phase(
         agent, messages, lease=lease, in_place=in_place, checkpoint_required=checkpoint_required,
         approx_tokens=approx_tokens, focus_topic=focus_topic, force=force, bypass_cooldown=bypass_cooldown,
@@ -4030,6 +4033,7 @@ def compress_context(
                     STALL_INTERRUPTED_FAILURE_CLASS if _stall_backoff else "commit_fence_cancelled", attempt.seed,
                 )
                 return messages, _existing_sp
+        committed_outcome = CompressionOutcome.committed(agent.context_compressor)
         _warn_summary_or_aux_fallback(agent)
         # A just-delivered reply the engine folded away must stay live or the
         # next render drops it from the surface (#118900). It runs FIRST: the
@@ -4090,6 +4094,9 @@ def compress_context(
         # A rewrite that survived a later bookkeeping failure is still what the model sees: count it as saved.
         rewritten = commit.compacted_in_place or compressed is not messages
         lifecycle.history_kept = bool(rewritten or lifecycle.commit_status == "committed")
+        # A rolled-back rotation cleared its old session id; one that failed after publishing moved the chat.
+        agent._last_compression_outcome = (
+            committed_outcome if lifecycle.history_kept or commit.old_session_id else CompressionOutcome("commit_failed"))
         if lifecycle.history_kept:
             _reset_read_dedup_caches(task_id, session_id=agent.session_id or "")
             _record_committed_attempt_effect(agent, effect_messages_before, compressed, verbatim_tail, split_status)

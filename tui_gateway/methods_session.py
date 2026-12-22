@@ -1962,7 +1962,8 @@ def _compress_live(rid, sid: str, session: dict, focus_topic: str) -> dict:
         agent = session["agent"]
         _sync_session_key_after_compress(sid, session)
         summary = summarize_manual_compression(before_messages, messages, before_tokens, after_tokens,
-                                               compression_state=getattr(agent, "context_compressor", None))
+                                               compression_state=getattr(agent, "context_compressor", None),
+                                               outcome=getattr(agent, "_last_compression_outcome", None))
         info = _session_info(agent, session)
         _emit("session.info", sid, info)
         finalize_context_engine_compression_notification(agent, committed=True)

@@ -2,9 +2,32 @@
 
 from __future__ import annotations
 
-from typing import Any, Sequence
+from dataclasses import dataclass
+from typing import Any, Literal, Sequence
 
 from agent.redact import redact_sensitive_text
+
+
+@dataclass(frozen=True)
+class CompressionOutcome:
+    """What one attempt left in the chat, for the caller that reports it. ``compress_context`` keeps the latest on
+    ``agent._last_compression_outcome`` (``None`` until an attempt reaches the summary phase): the returned list
+    cannot tell, since a rotation may have swapped in a longer stored history, and the compressor's own fallback
+    fields are cleared by the commit's session-end reset."""
+
+    status: Literal["unchanged", "commit_failed", "committed"]
+    fallback_used: bool = False
+    dropped_count: Any = None
+    failure_reason: Any = None
+
+    @classmethod
+    def committed(cls, compressor: Any) -> CompressionOutcome:
+        """The report of *compressor*'s candidate, read before the commit resets it. A feasibility skip chose
+        the fallback on purpose, so it is not reported as a failed summary."""
+        return cls("committed", getattr(compressor, "_last_summary_fallback_used", False) is True
+                   and getattr(compressor, "_last_feasibility_skip", False) is not True,
+                   getattr(compressor, "_last_summary_dropped_count", None),
+                   getattr(compressor, "_last_summary_error", None))
 
 
 def describe_compression_lock_skip(lock_signal: Any) -> str:
@@ -56,8 +79,15 @@ def summarize_manual_compression(
     after_tokens: int,
     *,
     compression_state: Any = None,
+    outcome: Any = None,
 ) -> dict[str, Any]:
-    """Consistent user-facing feedback (headline, token line, optional note) for manual compression."""
+    """Consistent user-facing feedback (headline, token line, optional note) for manual compression.
+    ``outcome`` is the agent's ``_last_compression_outcome``; without one the message lists decide."""
+    if not isinstance(outcome, CompressionOutcome):  # none recorded, or a MagicMock agent's attribute
+        outcome = None
+    if outcome is not None and outcome.status != "committed":
+        after_messages, after_tokens = before_messages, before_tokens
+    commit_failed = outcome is not None and outcome.status == "commit_failed"
     before_count = len(before_messages)
     after_count = len(after_messages)
     noop = list(after_messages) == list(before_messages)
@@ -65,16 +95,25 @@ def summarize_manual_compression(
     def flag(name: str) -> bool:
         return getattr(compression_state, name, False) is True
 
-    aborted = flag("_last_compress_aborted")
+    aborted = commit_failed or flag("_last_compress_aborted")
     refused_would_grow = flag("_last_compress_refused_would_grow")
     fallback_used = flag("_last_summary_fallback_used")
+    dropped_count = getattr(compression_state, "_last_summary_dropped_count", None)
     failure_reason = getattr(compression_state, "_last_summary_error", None)
+    if commit_failed:  # nothing the summary did was kept, and the store's error is in the log
+        fallback_used, failure_reason = False, None
+    elif outcome is not None and outcome.status == "committed":
+        fallback_used, dropped_count = outcome.fallback_used, outcome.dropped_count
+        failure_reason = outcome.failure_reason
     if not isinstance(failure_reason, str) or not failure_reason.strip():
         failure_reason = None
 
     blocked_by_data_policy = aborted and summary_blocked_by_data_policy(failure_reason)
     note = None
-    if refused_would_grow:
+    if commit_failed:
+        headline = f"Compression failed: {before_count} messages preserved"
+        note = "The compressed history could not be saved; no messages were removed."
+    elif refused_would_grow:
         headline = f"Compression refused (summary would grow the conversation): {before_count} messages preserved"
         note = "The generated summary was larger than what it would replace; no messages were removed."
     elif blocked_by_data_policy:
@@ -86,7 +125,6 @@ def summarize_manual_compression(
         note = "Summary generation failed; no messages were removed."
     elif fallback_used:
         headline = f"Compressed with fallback: {before_count} → {after_count} messages"
-        dropped_count = getattr(compression_state, "_last_summary_dropped_count", None)
         if not isinstance(dropped_count, int) or isinstance(dropped_count, bool):
             dropped_count = max(before_count - after_count, 0)
         note = (

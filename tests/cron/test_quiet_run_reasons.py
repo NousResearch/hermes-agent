@@ -70,6 +70,7 @@ def test_agent_note_uses_the_delivery_matcher_and_is_terminal_safe(tmp_path, res
     "\u200bpassword=MySuperSecretPass99",
     "[SILENT]: \u200bpassword=MySuperSecretPass99",
     "checked https://example.org\npassword=MySuperSecretPass99",
+    pytest.param("password=MySuperSecretPass99\n" + "x" * 2050 + " https://example.org", id="late-url"),
     "-----BEGIN OPENSSH " + "PRIVATE KEY-----\nMySuperSecretPass99MySuperSecretPass99\nMySuperSecretPass99",
     "api_key=sk-abcdefghijkl\x0cmnopMySuperSecretPass99",  # a control character inside the token
 ])

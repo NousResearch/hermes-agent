@@ -839,6 +839,26 @@ class SQLiteHostedRoomDriverRepository:
         with translated():
             return self._files._hosted_read(placement, _read)
 
+    def unpublished_tasks(self, *, placement: HostedPlacement, room_id: str) -> tuple[Mapping[str, JsonValue], ...]:
+        def _read(conn: sqlite3.Connection) -> tuple[dict[str, Any], ...]:
+            # The policy checkpoint is created lazily. Before its first sync there are no receipts.
+            # Filter on the publication key before loading and decoding retained payloads.
+            missing = ""
+            if table_exists(conn, "hosted_room_policy_publications"):
+                missing = """AND NOT EXISTS (
+                    SELECT 1 FROM hosted_room_policy_publications p
+                    WHERE p.room_id=t.room_id AND p.task_id=t.task_id
+                      AND ((t.status='deferred' AND p.kind='turn.deferred'
+                            AND p.execution_generation=t.execution_generation)
+                        OR (t.status!='deferred' AND p.kind IN ('turn.settled', 'turn.failed', 'turn.cancelled'))))"""
+            rows = conn.execute(f"""SELECT t.* FROM hosted_room_driver_tasks t
+                WHERE t.room_id=? AND t.status IN ('deferred', 'settled', 'failed', 'cancelled')
+                {missing} {_TASK_ORDER}""", (room_id,))
+            return tuple(_task_from_row(row) for row in rows)
+
+        with translated():
+            return self._files._hosted_read(placement, _read)
+
     def room_task_summary(self, *, placement: HostedPlacement, room_id: str,
                           statuses: Collection[str]) -> tuple[Mapping[str, int], tuple[Mapping[str, JsonValue], ...]]:
         statuses = tuple(statuses)

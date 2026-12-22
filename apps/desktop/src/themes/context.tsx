@@ -33,6 +33,7 @@ import {
 import { writeBootPalette } from './boot-palette'
 import { $chatFontFamily, chosenChatFontFamily, resolveChatFontFamily } from './chat-font'
 import { harmonize, normalizeHex, readableInk } from './color'
+import { PixelIconContext } from './pixel-icon-context'
 import {
   BUILTIN_THEME_LIST,
   DEFAULT_TYPOGRAPHY,
@@ -787,7 +788,11 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     ]
   )
 
-  return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>
+  return (
+    <ThemeContext.Provider value={value}>
+      <PixelIconContext.Provider value={paintedTheme.pixelIcons}>{children}</PixelIconContext.Provider>
+    </ThemeContext.Provider>
+  )
 }
 
 export const useTheme = (): ThemeContextValue => useContext(ThemeContext)

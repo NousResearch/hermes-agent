@@ -1,0 +1,25 @@
+name: morpheus
+title: Morpheus
+repo: https://github.com/Rayhanson-Git/hermes-morpheus
+sha: 1cff21d8b67683ee27c2343f928d5d6819d1f5b0
+description: "Once a day, while Hermes is idle, Morpheus re-reads your recent conversations and proposes the few lasting facts, each with the sentence you wrote and its date. Nothing reaches memory until you press Save, and a save can be undone. Adds a Hermes Desktop page, the hermes morpheus command and /morpheus in chat. Disclosure — reads the profile's session history (read-only, archived chats included) and its two built-in memory files; sends recent conversation text, passed through Hermes's secret scrubber, to the model already configured in Hermes, one or more calls per review; changes memory only after the user's Save or Undo, through a one-time scheduled Hermes turn limited to the memory tool; keeps its own SQLite file in the plugin data folder. No third-party network calls, no shell commands, no stored credentials, no telemetry."
+maintainer: Rayhanson-Git
+tier: community
+category: memory
+requires_hermes: ">=1.0.8"
+docs_url: https://github.com/Rayhanson-Git/hermes-morpheus/blob/1cff21d8b67683ee27c2343f928d5d6819d1f5b0/README.md
+version: "0.1.2"
+image: "https://raw.githubusercontent.com/Rayhanson-Git/hermes-morpheus/1cff21d8b67683ee27c2343f928d5d6819d1f5b0/assets/social-preview.png"
+screenshots:
+  - "https://raw.githubusercontent.com/Rayhanson-Git/hermes-morpheus/1cff21d8b67683ee27c2343f928d5d6819d1f5b0/assets/page.png"
+readme: true
+platforms: []
+known_issues:
+  - "Run end to end on macOS only; the unit tests also pass on Linux and Windows."
+  - "The model prompt is in English, and it has only been run on English conversations."
+  - "Each save or undo leaves a finished one-time job in hermes cron list."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

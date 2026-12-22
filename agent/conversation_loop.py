@@ -1456,6 +1456,7 @@ def _preflight_timeout_result(agent, exc, conversation_history) -> dict[str, Any
         str(exc), list(conversation_history or []), 0,
         failed=True, compression_exhausted=True, turn_exit_reason="context_compression_timeout",
         failure_reason="context_overflow", failure_retryable=False,
+        **({} if exc.unsent_row_id is None else {"refused_turn_boundary_row_id": exc.unsent_row_id}),
     )
 
 

@@ -1,0 +1,144 @@
+"""Turn-start compaction must not hold the only copy of the input it was started by.
+
+The summary request can take minutes. The input's row used to be written after it, so a process that died
+during the call lost what the user typed: neither the transcript nor the next turn's request had it.
+"""
+
+import sqlite3
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+from agent.message_metadata import MESSAGE_UID
+from agent.turn_context import PreflightCompressionTimedOut
+from persistence.conversation.messages import ConversationRequest
+from tests.fixtures.storage_read import conversation, transcript_rows
+
+IMAGE = {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}
+
+
+class Killed(BaseException):
+    """Stands for the process dying: nothing after the summary request runs."""
+
+
+def _reply(content, prompt_tokens=5_000):
+    message = SimpleNamespace(content=content, tool_calls=None)
+    usage = SimpleNamespace(prompt_tokens=prompt_tokens, completion_tokens=100, total_tokens=prompt_tokens + 100)
+    return SimpleNamespace(
+        choices=[SimpleNamespace(message=message, finish_reason="stop")], model="test/model", usage=usage)
+
+
+@pytest.fixture(params=[True, False], ids=["in_place", "rotate"])
+def chat(request, tmp_path, monkeypatch):
+    """A chat whose last answer reported usage over the threshold, so its next turn compacts first."""
+    from persistence_assembly import open_persistence, profile_scope
+    from run_agent import AIAgent
+
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+    monkeypatch.setattr("agent.title_generator.call_llm", lambda **_kw: _reply("Title"))
+    db = open_persistence(profile_scope(home=tmp_path))
+    with patch("agent.process_bootstrap.OpenAI"):
+        agent = AIAgent(api_key="test-key-1234567890", base_url="https://openrouter.ai/api/v1", model="test/model",
+                        quiet_mode=True, persistence=db, session_id="sid", skip_context_files=True, skip_memory=True)
+    agent.client, agent.tool_delay, agent.save_trajectories = MagicMock(), 0, False
+    agent.compression_in_place = request.param
+    agent.context_compressor.prepared_compaction = None  # the summary is asked for at turn start, not ahead of it
+
+    def turn(text, summary=None, tokens=5_000, **kwargs):
+        history = [m for m in conversation(db, agent.session_id, ConversationRequest(repair_alternation=True))]
+        agent.client.chat.completions.create.reset_mock()
+        agent.client.chat.completions.create.side_effect = [_reply("answer " + "lorem ipsum " * 300, tokens)]
+        with patch("agent.context_compressor.call_llm", summary or (lambda **_kw: _reply("## Goal\nSteps."))):
+            return agent.run_conversation(text, conversation_history=history, task_id="sid", **kwargs)
+
+    for n in range(14):
+        turn(f"step {n}", tokens=200_000 if n == 13 else 5_000)
+    yield SimpleNamespace(db=db, agent=agent, turn=turn, path=tmp_path / "state.db")
+    db.close()
+
+
+def _saved(chat, text):
+    """Active rows holding ``text`` as an independent process sees them."""
+    with sqlite3.connect(f"file:{chat.path}?mode=ro", uri=True) as conn:
+        return [r[0] for r in conn.execute(
+            "SELECT content FROM messages WHERE active = 1 AND role = 'user' AND content LIKE ?", (f"%{text}%",))]
+
+
+def test_input_survives_a_process_killed_during_the_summary(chat):
+    seen = []
+
+    def die(**_kw):
+        seen.append(_saved(chat, "LIVE ASK"))
+        raise Killed
+
+    with pytest.raises(Killed):
+        chat.turn("[voice] LIVE ASK", die, persist_user_message="LIVE ASK")
+
+    assert seen == [["LIVE ASK"]]
+    (row,) = [r for r in transcript_rows(chat.db, "sid") if r["content"] == "LIVE ASK"]
+    assert row["api_content"] == "[voice] LIVE ASK"
+    # The next turn sends it once, with nothing between it and the new input lost.
+    chat.turn("FOLLOW UP")
+    sent = str(chat.agent.client.chat.completions.create.call_args.kwargs["messages"])
+    assert sent.count("LIVE ASK") == 1 and sent.count("FOLLOW UP") == 1
+
+
+@pytest.mark.parametrize("content", ["LIVE ASK", [{"type": "text", "text": "LIVE ASK"}, IMAGE]], ids=["text", "image"])
+def test_completed_compaction_keeps_one_row_with_the_sent_context(chat, content):
+    with patch("hermes_cli.lifecycle.invoke_hook",
+               side_effect=lambda name, **_kw: [{"context": "PLUGIN"}] if name == "pre_llm_call" else []):
+        result = chat.turn(content)
+
+    sent = chat.agent.client.chat.completions.create.call_args.kwargs["messages"]
+    ask = next(m["content"] for m in reversed(sent) if m["role"] == "user")
+    assert str(sent).count("LIVE ASK") == 1 and "PLUGIN" in str(ask)
+    if isinstance(content, list):  # the fake model has no vision: the live row, not the wire, holds the part
+        assert any(IMAGE in m["content"] for m in result["messages"] if isinstance(m["content"], list))
+    rows = [r for r in transcript_rows(chat.db, chat.agent.session_id) if "LIVE ASK" in str(r["content"])]
+    assert len(rows) == 1
+    assert "PLUGIN" in str(rows[0]["api_content"] or rows[0]["content"])
+
+
+def test_refused_turn_leaves_no_row_and_a_retry_adds_one(chat):
+    def refuse(messages, _system, **_kw):
+        assert _saved(chat, "LIVE ASK") == ["LIVE ASK"]
+        raise PreflightCompressionTimedOut("too large; the provider call was not sent")
+
+    before = [r["id"] for r in transcript_rows(chat.db, "sid")]
+    staged = {"role": "user", "content": "LIVE ASK"}
+    chat.agent._pending_cli_user_message = staged
+    with patch.object(chat.agent, "_compress_context", refuse):
+        result = chat.turn("LIVE ASK")
+    assert result["turn_exit_reason"] == "context_compression_timeout"
+    assert "refused_turn_boundary_row_id" not in result
+    assert [r["id"] for r in transcript_rows(chat.db, "sid")] == before
+    assert chat.agent._pending_cli_user_message is staged and not staged.get("_db_persisted")
+
+    chat.turn("LIVE ASK")
+    assert len(_saved(chat, "LIVE ASK")) == (1 if chat.agent.compression_in_place else 2)  # parent and child
+
+
+def test_vetoed_prompt_is_never_written_as_typed(chat):
+    during_hook = []
+
+    def veto(name, **_kw):
+        if name != "pre_llm_call":
+            return []
+        during_hook.append(_saved(chat, "LIVE ASK"))
+        return [{"action": "block", "message": "no"}]
+
+    with patch("hermes_cli.lifecycle.invoke_hook", side_effect=veto):
+        chat.turn("LIVE ASK")
+    assert during_hook == [[]] and _saved(chat, "LIVE ASK") == []
+
+
+def test_worker_names_the_refused_row_for_its_owner():
+    """A managed worker's store has no row removal, so the owner needs the address."""
+    from agent.turn_context import _withdraw_refused_input
+
+    exc = PreflightCompressionTimedOut("x")
+    agent = SimpleNamespace(session_id="sid", persistence=None, _session_db=object(), _current_turn_staged={MESSAGE_UID: "u"},
+                            _input_saved_for_compaction=("sid", 7))
+    _withdraw_refused_input(agent, exc, None)
+    assert exc.unsent_row_id == 7

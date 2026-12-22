@@ -412,7 +412,9 @@ function ClassicTitlebarControls({ leftTools = [], tools = [], onOpenSettings }:
   const bandHidden = useBandHiddenTools()
   const historyTools = usePortalHistoryTools(bandHidden)
   useTrackHistoryPosition()
-  useMouseHistoryButtons(portal, navigate)
+  // Both shells listen: the classic band now draws Back/Forward too, and the mouse buttons walk
+  // the same history (the browser-hosted tab keeps its own, see hostHas).
+  useMouseHistoryButtons(true, navigate)
 
   const sidebarTool: TitlebarTool = {
     ...TITLEBAR_FIXED_TOOLS.sidebar,

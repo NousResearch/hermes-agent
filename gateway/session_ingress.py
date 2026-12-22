@@ -32,6 +32,8 @@ busy_acceptance = ContextVar('busy_acceptance', default=None)
 # commit task, which command barriers and /restart wait on): ``busy_acceptance`` may already resolve
 # once the input's FIFO position is fixed behind an earlier input of its chat still capturing.
 busy_commit = ContextVar('busy_commit', default=None)
+# ``(authority, session_id, generation)`` of the claim ``_execute_claimed`` is running, for ``mark_worker_returned``.
+claimed_execution: ContextVar = ContextVar('claimed_execution', default=None)
 # ``_validate_native`` clauses about the message's own content, safe to name to the sender's chat.
 _CONTENT_CLAUSES = frozenset({
     'text', 'auto_skill', 'channel_prompt', 'channel_context', 'reply_expected',
@@ -420,6 +422,7 @@ async def _execute_claimed(authority, ref, row):
     captured = {}
     result_token = execution_result.set(captured)
     token = executing_admission.set(True)
+    claim_token = claimed_execution.set((authority, ref.session_id, row['generation']))
     # This drain, not the handler's unwind, releases the turn's crash marker (see below).
     event._turn_marker_handoff = True
     handed = False
@@ -480,11 +483,42 @@ async def _execute_claimed(authority, ref, row):
             _take_post_delivery(authority, row['admission_id'], event, route)
         if not handed:
             await _release_turn_marker(authority, event)
+        claimed_execution.reset(claim_token)
         executing_admission.reset(token)
         execution_result.reset(result_token)
         api_execution.reset(api_token)
         admission_author.reset(author_token)
         viewer_turn.reset(viewer_token)
+
+
+def mark_worker_returned():
+    """The running claim's turn got its worker's (``_run_agent``) result back; only post-turn work
+    (response shaping, hooks, transcript, delivery) is left before ``_execute_claimed`` stores the
+    result. From here a Stop or steer has no live turn to reach (``worker_returned``). Never called
+    when that await was cancelled or raised: the worker may still be running. A no-op outside an
+    authority claim; settlement clears it (``clear_worker_returned``)."""
+    claim = claimed_execution.get()
+    live = None if claim is None else claim[0].sessions.get(claim[1])
+    if live is None:
+        return
+    authority, session_id, generation = claim
+    with live.event_stream.lock:
+        marks = getattr(authority, '_worker_returned', None)
+        if marks is None:
+            marks = authority._worker_returned = {}
+        marks[session_id] = generation
+
+
+def worker_returned(authority, session_id, generation):
+    """``mark_worker_returned`` recorded *generation*'s claim; callers hold event_stream.lock."""
+    return getattr(authority, '_worker_returned', {}).get(session_id) == generation
+
+
+def clear_worker_returned(authority, session_id, generation):
+    """Drop the mark at settlement, unless it already names a later claim."""
+    marks = getattr(authority, '_worker_returned', {})
+    if marks.get(session_id) == generation:
+        del marks[session_id]
 
 
 def _wait_evidence(authority, ref, row, source, event):

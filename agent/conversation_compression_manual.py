@@ -110,11 +110,11 @@ def compress_now(
 
     before = list(history)
     before_tokens = estimate_request_tokens(agent, before)
-    head, tail = before, []
+    head, tail = list(before), []  # an engine may edit its input list; the report compares against ``before``
     if request.partial:
         head, tail = split_history_for_partial_compress(before, request.keep_last)
         if not tail:  # degenerate split: nothing to keep verbatim → full compression
-            head = before
+            head = list(before)
     if request.preview:
         report = summarize_compress_preview(before, request.partial, request.keep_last, request.focus_topic, before_tokens)
         return CompressResult("preview", before, before, before_tokens, before_tokens, request, lines=report["lines"])

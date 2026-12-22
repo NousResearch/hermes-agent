@@ -113,8 +113,9 @@ def summarize_manual_compression(
     blocked_by_data_policy = aborted and summary_blocked_by_data_policy(failure_reason)
     note = None
     if commit_failed:
-        headline = f"Compression failed: {before_count} messages preserved"
-        note = "The compressed history could not be saved; no messages were removed."
+        # A rollback restores a store other surfaces may have grown meanwhile; the attempt knows only its snapshot.
+        headline = "Compression failed: no messages were removed"
+        note = "The compressed history could not be saved."
     elif refused_would_grow:
         headline = f"Compression refused (summary would grow the conversation): {before_count} messages preserved"
         note = "The generated summary was larger than what it would replace; no messages were removed."

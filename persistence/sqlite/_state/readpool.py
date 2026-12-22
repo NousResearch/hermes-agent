@@ -119,6 +119,17 @@ _read_open_denied_fd_headroom = 0
 _fd_usage_lock = threading.Lock()
 _fd_usage_cache: tuple[float, Optional[int]] = (0.0, None)
 
+
+def _reset_fd_usage_after_fork() -> None:
+    """A fork while another thread lists descriptors copies the held lock into a child that has no
+    such thread: start the child with a free lock and no count (its descriptors are not ours)."""
+    global _fd_usage_lock, _fd_usage_cache
+    _fd_usage_lock, _fd_usage_cache = threading.Lock(), (0.0, None)
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_fd_usage_after_fork)
+
 # Set once `import resource` has failed (Windows): see _fd_soft_limit.
 _resource_unavailable = False
 
@@ -178,14 +189,13 @@ def _fd_headroom_ok(*, need: int = 1, fresh: bool = False) -> bool:
     if soft is None:
         return True
     global _fd_usage_cache
-    now = time.monotonic()
+    # One listing per window: readers that miss together wait for it instead of each listing
+    # /proc/self/fd (hundreds of entries on a busy multiplexed gateway).
     with _fd_usage_lock:
         stamp, cached = _fd_usage_cache
-        cache_valid = not fresh and cached is not None and (now - stamp) < _FD_USAGE_CACHE_SECONDS
-    if not cache_valid:
-        cached = _open_fd_count()
-        with _fd_usage_lock:
-            _fd_usage_cache = (now, cached)
+        if fresh or cached is None or time.monotonic() - stamp >= _FD_USAGE_CACHE_SECONDS:
+            cached = _open_fd_count()
+            _fd_usage_cache = (time.monotonic(), cached)
     if cached is None:
         return True
     return cached >= 0 and soft - cached - need >= _FD_HEADROOM_RESERVE

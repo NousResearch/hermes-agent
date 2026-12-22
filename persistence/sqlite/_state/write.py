@@ -5,6 +5,10 @@ import sqlite3
 import sys
 import threading
 import time
+from collections import deque
+from typing import Optional
+
+from persistence.core.context import foreground_write
 
 logger = logging.getLogger("hermes_state")
 
@@ -27,6 +31,124 @@ class WriterMutexTimeout(sqlite3.OperationalError):
         super().__init__(message)
         self.sqlite_errorcode = sqlite3.SQLITE_BUSY
         self.sqlite_errorname = "SQLITE_BUSY"
+
+
+class FairFifoLock:
+    """Non-reentrant lock that hands ownership to waiters in arrival order, foreground first.
+
+    ``threading.Lock`` wakes an arbitrary waiter and lets a newly arriving thread take the lock
+    before the woken one runs. A stream of short writers can therefore keep a transcript write or
+    a deadline-bound lease renewal waiting without any single holder being slow. Queues bound that
+    wait by the work queued ahead of it.
+
+    Two queues: a ``foreground`` waiter (a write on a person's wait for the first model reply,
+    ``persistence.core.context.foreground_write``) goes ahead of queued background waiters, so a
+    turn's setup writes do not wait for the backlog other sessions' tool loops, subagents and timers
+    queued. Arrival order holds within each queue. Foreground cannot starve background: after
+    ``FOREGROUND_RUN`` consecutive foreground grants while a background waiter is queued, the oldest
+    background waiter is next.
+
+    One rule decides every grant, in one step under the mutex: the lock is free, the ticket is next,
+    and its deadline has not passed; a ticket past its deadline leaves instead and wakes the next.
+    The mutex is only ever held for those short steps, never across a sleep: each waiter sleeps on
+    its own gate (a lock the next-in-line's waker opens) and takes the mutex afresh for every check.
+    A ticket's whole life (enqueue, sleeps, checks, grant) sits inside one guard, so a waiter leaving
+    any other way (an exception such as KeyboardInterrupt at any point) takes the mutex, leaves its
+    queue, gives back a grant that never reached its caller, and wakes the next waiter. A wakeup an
+    interrupt still loses (one landing inside ``release`` between freeing and waking) costs at most
+    ``_SLICE``: a sleeping waiter rechecks that often.
+    """
+
+    FOREGROUND_RUN = 4
+    _SLICE = 0.25
+
+    def __init__(self) -> None:
+        self._mutex = threading.Lock()
+        self._owner: Optional[int] = None  # the holder's thread
+        self._grant: Optional[object] = None  # the ticket the holder took it with (None: uncontended)
+        self._waiters: tuple[deque, deque] = (deque(), deque())  # (foreground, background)
+        self._foreground_run = 0  # consecutive foreground grants while a background waiter was queued
+
+    def _next(self) -> Optional[threading.Lock]:
+        foreground, background = self._waiters
+        if background and (not foreground or self._foreground_run >= self.FOREGROUND_RUN):
+            return background[0]
+        return foreground[0] if foreground else None
+
+    def _wake_next(self) -> None:
+        if self._owner is None and (gate := self._next()) is not None and gate.locked():
+            gate.release()
+
+    def _leave(self, queue: deque, ticket: Optional[threading.Lock]) -> None:
+        if ticket is not None:
+            if ticket in queue:
+                queue.remove(ticket)
+            elif self._grant is ticket:  # granted, but the grant never reached the caller
+                self._owner = self._grant = None
+        self._wake_next()
+
+    def _take(self, queue: deque, ticket: threading.Lock, foreground: bool, deadline: Optional[float]):
+        """Under the mutex: True when granted, False when past the deadline (left), None to sleep."""
+        if deadline is not None and time.monotonic() >= deadline:
+            self._leave(queue, ticket)
+            return False
+        if self._owner is None and self._next() is ticket:
+            queue.popleft()
+            self._foreground_run = self._foreground_run + 1 if foreground and self._waiters[1] else 0
+            self._grant, self._owner = ticket, threading.get_ident()
+            return True
+        return None
+
+    def acquire(self, blocking: bool = True, timeout: float = -1, *, foreground: bool = False) -> bool:
+        if not blocking and timeout != -1:
+            raise ValueError("can't specify a timeout for a non-blocking call")
+        with self._mutex:
+            # Like threading.Lock, an owner re-acquiring itself never succeeds. Non-blocking calls
+            # return at once; a timed call still queues so that it waits out its timeout (and, if
+            # another thread releases the lock, gets its turn) instead of raising.
+            if self._owner is None and not any(self._waiters):
+                self._owner, self._grant, self._foreground_run = threading.get_ident(), None, 0
+                return True
+            if not blocking or timeout == 0:
+                return False
+            deadline = None if timeout is None or timeout < 0 else time.monotonic() + timeout
+        queue, ticket = self._waiters[0 if foreground else 1], None
+        try:
+            ticket = threading.Lock()
+            ticket.acquire()  # the gate starts closed
+            with self._mutex:
+                queue.append(ticket)
+            while True:
+                with self._mutex:
+                    taken = self._take(queue, ticket, foreground, deadline)
+                if taken is not None:
+                    return taken
+                nap = self._SLICE if deadline is None else min(self._SLICE, deadline - time.monotonic())
+                ticket.acquire(True, max(nap, 0.0))
+        except BaseException:
+            with self._mutex:
+                self._leave(queue, ticket)
+            raise
+
+    def release(self) -> None:
+        with self._mutex:
+            if self._owner is None:
+                raise RuntimeError("release unlocked lock")
+            try:
+                self._owner = self._grant = None
+            finally:
+                self._wake_next()
+
+    def locked(self) -> bool:
+        with self._mutex:
+            return self._owner is not None
+
+    def __enter__(self) -> bool:
+        self.acquire()
+        return True
+
+    def __exit__(self, *exc_info) -> None:
+        self.release()
 
 
 _WRAPPER_NAMES = frozenset({"_write_sql", "_write_rowcount"})
@@ -91,7 +213,7 @@ def writer_mutex_until(lock, deadline, *, db=None, site=None):
     With ``db``, the holder (thread name, write callback, acquire time) is recorded on
     ``db._writer_owner`` while held, so a refused waiter can name it. Only code locations are
     recorded: no SQL, parameters or frame locals."""
-    if not lock.acquire(timeout=max(0.0, deadline - time.monotonic())):
+    if not lock.acquire(timeout=max(0.0, deadline - time.monotonic()), foreground=foreground_write()):
         if db is not None:
             _log_writer_owner(db, site)
         raise WriterMutexTimeout(

@@ -4,6 +4,7 @@ from contextlib import nullcontext, suppress
 import logging
 
 from gateway.session_authorities import all_authorities
+from persistence.core.context import foreground as as_foreground
 
 logger = logging.getLogger(__name__)
 
@@ -238,7 +239,8 @@ def track_mutation(authority, operation):
     return task
 
 
-async def tracked_write(authority, write, then=None, *, ordered=False, after=None, refused=None, runner=None):
+async def tracked_write(authority, write, then=None, *, ordered=False, after=None, refused=None, runner=None,
+                        foreground=False):
     """Run a synchronous ledger write (``write()``) in a worker thread, off the owner loop.
 
     A held SQLite writer (``_WRITE_PATIENCE_S``) must not freeze every session, timer, socket,
@@ -246,7 +248,11 @@ async def tracked_write(authority, write, then=None, *, ordered=False, after=Non
     coroutine: publication, scheduling, the claim's execution stamp) are one task tracked like ``track_mutation``, so
     retirement joins it, and shielded, so a cancelled caller cannot separate a commit from it.
     ``ordered`` writes (admissions) commit in call order, as they did on the loop: worker threads
-    alone would let a later input take an earlier FIFO position.
+    alone would let a later input take an earlier FIFO position. Every admission queues on that one
+    order, a person's message included, so an ordered write is a foreground state.db write
+    (``persistence.core.context.foreground``): a cron or automation admission holding the order
+    never waits out other sessions' background writes while a message waits behind it.
+    ``foreground`` marks another write a person waits on (the chat they open, a claim starting a turn).
 
     ``after(result)`` (an admission's drain scheduling) runs in the CALLER's own step once the
     write returns, as it did when admission was synchronous: the caller registers its delivery
@@ -259,6 +265,8 @@ async def tracked_write(authority, write, then=None, *, ordered=False, after=Non
         order = authority._ordered_writes = asyncio.Lock()
 
     hop = asyncio.to_thread if runner is None else runner
+    if ordered or foreground:
+        write = as_foreground(write)
 
     async def run():
         try:

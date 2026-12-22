@@ -107,7 +107,7 @@ async def reopen_for_turn(authority, ref):
         from gateway.session_api import reopen_api_session as reopen
     else:
         from gateway.session_local_recovery import reopen_local_session as reopen
-    await tracked_write(authority, partial(reopen, authority, ref))
+    await tracked_write(authority, partial(reopen, authority, ref), foreground=True)  # the turn waits on it
 
 
 async def note_if_unviewed(authority, ref, row):

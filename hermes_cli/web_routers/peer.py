@@ -9,10 +9,8 @@ API_SERVER_KEY the listener checks, which never leaves the machine, and with the
 in ``X-Hermes-Peer-Principal`` so jobs they create stay attributable. Every turn is credited to the
 pass holder. A messaging pass reaches only the agent's canonical Bot Chat, the one session every
 peer message lands in; a control pass has key-holder parity. Control actions are written to the
-dashboard-auth audit log. ``/api/peer/p/<profile>/...`` reaches one profile.
-
-``/api/peer/files`` is the exception to forwarding: this process serves it (``peer_files``), for a pass
-that carries ``agents:files``, which no other permission includes.
+dashboard-auth audit log. ``/api/peer/p/<profile>/...`` reaches one profile. ``/api/peer/files`` is
+served here instead of forwarded (``peer_files``).
 """
 from __future__ import annotations
 
@@ -21,12 +19,11 @@ import http.cookiejar
 import json
 import logging
 import urllib.parse
-from pathlib import Path
 from typing import Optional
 
 import httpx
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import JSONResponse, Response, StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.background import BackgroundTask
 
 from gateway.platforms.api_server_profile_prefix import DEFAULT_PROFILE_HANDLE, unknown_profile_body
@@ -34,7 +31,6 @@ from hermes_cli.dashboard_auth.audit import AuditEvent, audit_log
 from hermes_cli.dashboard_auth.peer_pass import PEER_PREFIX
 from hermes_cli.dashboard_auth.request_utils import client_ip
 from hermes_cli.web_routers import peer_files
-from hermes_constants import get_hermes_home
 
 _log = logging.getLogger(__name__)
 router = APIRouter()
@@ -44,8 +40,7 @@ router = APIRouter()
 MESSAGE = "agents:message"
 #: Control: what a user controls through the agent's API, in any session. Includes messaging.
 CONTROL = "agents:control"
-#: Files in the agent's workspace and its skills. Its own permission: a control pass has key-holder
-#: parity, and the API server's key opens no files.
+#: The agent's workspace files and skills. Control does not include it: the API server serves no files.
 FILES = "agents:files"
 
 # (method, path with ``*`` for one id segment) -> permission.
@@ -68,7 +63,7 @@ _ROUTES: dict[tuple[str, str], str] = {
         ("POST", "v1/chat/completions"), ("POST", "v1/responses"), ("GET", "v1/responses/*"),
         ("DELETE", "v1/responses/*"))},
 }
-_METHODS = sorted({method for method, _ in _ROUTES} | {"GET", "PUT", "DELETE"})  # the latter for files
+_METHODS = sorted({method for method, _ in _ROUTES})
 #: The routes whose turns the api_server credits to the body's ``author`` (memory attribution).
 _TURNS = frozenset({("POST", "api/sessions/*/chat"), ("POST", "api/sessions/*/chat/stream"), ("POST", "v1/runs")})
 #: The body fields a messaging pass may send where this route reads the body: what ``hermes peer``
@@ -108,6 +103,8 @@ _NOT_SENT = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
 
 def _route(method: str, segments: list[str]) -> Optional[tuple[str, str]]:
     """``(route template, permission)`` for *method* and *segments*, or None when not in the table."""
+    if segments[0] == "files" and method in ("GET", "POST"):
+        return "files", FILES
     for (route_method, template), permission in _ROUTES.items():
         parts = template.split("/")
         if route_method == method and len(parts) == len(segments) and all(
@@ -131,53 +128,22 @@ def _parse(scope) -> Optional[tuple[Optional[str], list[str]]]:
     return None, segments
 
 
-def _profile_home(profile: Optional[str]) -> Optional[tuple[str, Path]]:
-    """``(name, home)`` of *profile* (None: the profile this dashboard serves), or None when this host
-    has no such profile. The prefix reads as the api_server reads it: the default profile's handle
-    ``hermes`` is the default profile unless a profile has that name."""
+def _upstream(profile: Optional[str]) -> Optional[tuple[str, str]]:
+    """``(loopback base URL, API_SERVER_KEY)`` of the gateway api_server serving *profile* (None: the
+    profile this dashboard serves), or None when this host has no such profile. The prefix reads as
+    the api_server reads it: the default profile's handle ``hermes`` is the default profile unless a
+    profile has that name. Reads config and .env files: call it off the event loop."""
     from hermes_cli import profiles
     from hermes_cli import web_server_cron as cron
     if profile is None:
-        return cron._cron_profile_home(None)
+        name, home = cron._cron_profile_home(None)
+        return cron._gateway_api_target(name, home)
     name = profiles.normalize_profile_name(profile)
     if name == DEFAULT_PROFILE_HANDLE and not profiles.profile_exists(name):
         name = "default"
-    return (name, profiles.get_profile_dir(name)) if profiles.profile_exists(name) else None
-
-
-def _upstream(profile: Optional[str]) -> Optional[tuple[str, str]]:
-    """``(loopback base URL, API_SERVER_KEY)`` of the gateway api_server serving *profile*, or None when
-    this host has no such profile. Reads config and .env files: call it off the event loop."""
-    from hermes_cli import web_server_cron as cron
-    found = _profile_home(profile)
-    return cron._gateway_api_target(*found) if found else None
-
-
-async def _serve_files(request: Request, profile: Optional[str], segments: list[str], principal) -> Response:
-    if FILES not in principal.scopes:
-        audit_log(AuditEvent.TOKEN_AUTH_FAILURE, reason="insufficient_scope", principal=principal.principal,
-                  method=request.method, path=request.url.path, ip=client_ip(request))
-        return _refusal("insufficient_scope", f"This pass does not grant {FILES}.", 403)
-    status = 500
-    try:
-        if profile is None:  # this process's own home, which need not be any named profile's
-            name, home = None, get_hermes_home()
-        else:
-            found = await asyncio.to_thread(_profile_home, profile)
-            if found is None:
-                status = 404
-                return JSONResponse(unknown_profile_body(), status_code=404)
-            name, home = found
-        response = await peer_files.serve(request, name, home, segments)
-        status = response.status_code
-        return response
-    except HTTPException as exc:
-        status = exc.status_code
-        return _refusal("file_refused", str(exc.detail), status)
-    finally:
-        audit_log(AuditEvent.PEER_FILE, principal=principal.principal, provider=principal.provider,
-                  method=request.method, path=request.url.path, profile=profile or "", status=status,
-                  ip=client_ip(request))
+    if not profiles.profile_exists(name):
+        return None
+    return cron._gateway_api_target(name, profiles.get_profile_dir(name))
 
 
 def _gateway_client(state) -> httpx.AsyncClient:
@@ -321,19 +287,21 @@ async def peer_forward(request: Request, path: str):
     if principal is None:
         raise HTTPException(401, "A peer pass for this agent is required.")
     parsed = _parse(request.scope)
-    if parsed and parsed[1][0] == "files":
-        return await _serve_files(request, parsed[0], parsed[1][1:], principal)
     matched = _route(request.method, parsed[1]) if parsed else None
     if parsed is None or matched is None:
         return _refusal("not_found", "This agent's peer route does not carry that path.", 404)
     profile, segments = parsed
     template, needed = matched
     control = CONTROL in principal.scopes
-    if needed not in principal.scopes and not control:
+    if needed not in principal.scopes and (needed == FILES or not control):
         audit_log(AuditEvent.TOKEN_AUTH_FAILURE, reason="insufficient_scope", principal=principal.principal,
                   method=request.method, path=request.url.path, ip=client_ip(request))
         return _refusal("insufficient_scope", f"This pass does not grant {needed}.", 403)
     method = request.method
+    if needed == FILES:
+        audit_log(AuditEvent.PEER_FILE, principal=principal.principal, provider=principal.provider,
+                  method=method, path=request.url.path, ip=client_ip(request))
+        return await peer_files.serve(request, profile, segments[1:])
     body: Optional[dict] = None
     if (method, template) in _MESSAGING_FIELDS:
         body, invalid = await _json_object(request)

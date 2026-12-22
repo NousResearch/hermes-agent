@@ -13,7 +13,7 @@
 
 import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -246,19 +246,21 @@ function collectTsconfigProjects(configPath, projects, visited) {
 }
 
 /**
- * Typecheck `tsconfig.json` (and any nested solution `references`) using `tsrs`, isolating
- * `.tsbuildinfo` files inside `scratch` so both composite and non-composite projects
- * keep `source` strictly read-only. Returns `false` if any config cannot be parsed as
- * JSONC (letting the caller fall back to JS `tsc`).
+ * Typecheck `tsconfig.json` (and any nested solution `references`) using `tsrs`, storing
+ * `.tsbuildinfo` files inside `buildInfoDir` keyed by project config path hash. Pass a
+ * scratch directory for read-only out-of-tree builds, or `.cache/hermes-tsbuildinfo` for
+ * in-tree builds to reuse incremental state across runs. Returns `false` if any config
+ * cannot be parsed as JSONC (letting the caller fall back to JS `tsc`).
  */
-export function typecheckWithTsrs(tsrsBin, root, scratch, tsconfigName = 'tsconfig.json') {
+export function typecheckWithTsrs(tsrsBin, root, buildInfoDir, tsconfigName = 'tsconfig.json') {
   const tsconfigPath = path.join(root, tsconfigName)
   if (!existsSync(tsconfigPath)) return false
   const projects = []
   if (!collectTsconfigProjects(tsconfigPath, projects, new Set())) return false
-  for (let i = 0; i < projects.length; i++) {
-    const projectConfig = projects[i]
-    const buildInfo = path.join(scratch, `ts-${i}.tsbuildinfo`)
+  mkdirSync(buildInfoDir, { recursive: true })
+  for (const projectConfig of projects) {
+    const key = createHash('sha256').update(projectConfig).digest('hex').slice(0, 16)
+    const buildInfo = path.join(buildInfoDir, `ts-${key}.tsbuildinfo`)
     const res = spawnSync(
       process.execPath,
       [tsrsBin, '-p', projectConfig, '--noEmit', '--incremental', '--tsBuildInfoFile', buildInfo],

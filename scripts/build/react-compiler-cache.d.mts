@@ -45,6 +45,7 @@ export interface ReactCompilerCacheOptions {
   env?: Record<string, string | undefined>
   useWorkerPool?: boolean
   maxWorkers?: number
+  poolMinMisses?: number
   generationTtlMs?: number
   compile?: (code: string, id: string, opts?: unknown) => Promise<{ code?: string; map?: unknown } | null>
   dispose?: () => Promise<void> | void
@@ -54,3 +55,11 @@ export declare function withReactCompilerCache<T extends Plugin | object>(
   plugin: T,
   options: ReactCompilerCacheOptions,
 ): T
+
+export interface ReactCompilerBuildPluginOptions extends ReactCompilerCacheOptions {
+  codeFilter: RegExp | string | Array<RegExp | string>
+}
+
+export declare function createReactCompilerBuildPlugin(
+  options: ReactCompilerBuildPluginOptions,
+): Plugin

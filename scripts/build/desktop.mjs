@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { execFileSync } from 'node:child_process'
 import { cpSync, existsSync, readdirSync } from 'node:fs'
+import { enableCompileCache } from 'node:module'
 import { dirname, join, relative, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { bundleElectronMain, isElectronOutput } from '../../apps/desktop/scripts/bundle-electron-main.mjs'
@@ -77,14 +78,17 @@ export async function buildDesktop({ source, out, icons, stamp, nativeDeps, type
   return { out, reusedRenderer: reuse }
 
   async function compileRenderer(product, scratch) {
+    enableCompileCache?.()
     const publicDir = join(scratch, 'public')
     const sourcePublic = join(source, app, 'public')
     if (existsSync(sourcePublic)) cpSync(sourcePublic, publicDir, { recursive: true })
     cpSync(publicIcons, publicDir, { recursive: true })
+    const inTree = isInside(source, out)
     if (typecheck) {
       const appRoot = join(source, app)
       const tsrsBin = resolveSourceTsrs(source, appRoot)
-      if (!tsrsBin || !typecheckWithTsrs(tsrsBin, appRoot, scratch)) {
+      const tsBuildInfoDir = inTree ? join(source, '.cache/hermes-tsbuildinfo') : scratch
+      if (!tsrsBin || !typecheckWithTsrs(tsrsBin, appRoot, tsBuildInfoDir)) {
         const ts = workspaceTool(source, app, 'typescript')
         execFileSync(process.execPath, [join(dirname(ts), 'tsc.js'), '-p', join(appRoot, 'tsconfig.json'),
           '--noEmit', '--incremental', '--tsBuildInfoFile', join(scratch, 'renderer.tsbuildinfo')], { cwd: appRoot, stdio: 'inherit' })
@@ -93,7 +97,7 @@ export async function buildDesktop({ source, out, icons, stamp, nativeDeps, type
     const { build } = await import(pathToFileURL(workspaceTool(source, app, 'vite')).href)
     // Only persist the compiler cache inside `source` when publishing into `source`;
     // out-of-tree builds (release staging, isolated tests) treat `source` as read-only.
-    const compilerCacheRoot = isInside(source, out)
+    const compilerCacheRoot = inTree
       ? join(source, '.cache/hermes-react-compiler')
       : null
     await build({

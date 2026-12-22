@@ -14,8 +14,13 @@ not share a ``<dir>`` at the same time.
 
 Symbolic links count as they do for the installers. A plugin folder or manifest that is a link is followed, inside
 the repository only. A Desktop part that is a link or contains one is not installed, so it is reported as an error
-and not as a Desktop part. Two differences: a ``plugin.json`` that links out of its plugin folder is read here, and
-the installers refuse it; the app's own Desktop installer also refuses a plugin folder that is a link.
+and not as a Desktop part. The differences we know of:
+
+- a ``plugin.json`` that links out of its plugin folder is read here, and the installers refuse it
+- a ``plugin.yaml`` that links to a file outside the repository is not read here, and the installers follow it
+- a link under ``__pycache__`` does not matter here when ``plugin.js`` is at the root of the plugin folder, and the
+  webapp's Desktop installer refuses such a plugin
+- a plugin folder that is a link is followed here, and the app's own Desktop installer refuses it
 """
 
 from __future__ import annotations

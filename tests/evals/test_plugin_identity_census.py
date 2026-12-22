@@ -344,13 +344,24 @@ DESKTOP = "export default { id: 'x' }"
 
 @pytest.mark.parametrize(("files", "links"), [
     ({"plugin/plugin.yaml": "name: x", "plugin/desktop/plugin.js": DESKTOP}, {"plugin/docs": "../elsewhere"}),
-    ({"plugin/plugin.yaml": "name: x", "plugin/plugin.js": DESKTOP}, {"plugin/__pycache__/x": "../elsewhere"}),
     ({"real/place/plugin.yaml": "name: x", "real/place/desktop/plugin.js": DESKTOP}, {"plugin": "real/place"}),
-], ids=["link beside the Desktop part", "link in a folder that is not copied", "plugin folder is a link"])
+], ids=["link beside the Desktop part", "plugin folder is a link"])
 def test_a_plugin_is_read_through_links_the_installers_accept(files, links, linked_row):
     row = linked_row(files, links)
     assert row["failure"] is None
     assert (package_name(row), row["desktop"]["id"], row["errors"]) == ("x", "x", [])
+
+
+@pytest.mark.parametrize(("files", "links", "name"), [
+    ({"plugin/desktop/plugin.js": DESKTOP, "shared/plugin.json": '{"name": "x"}'},
+     {"plugin/plugin.json": "../shared/plugin.json"}, "x"),
+    ({"plugin/desktop/plugin.js": DESKTOP}, {"plugin/plugin.yaml": "../../outside/plugin.yaml"}, None),
+    ({"plugin/plugin.yaml": "name: x", "plugin/plugin.js": DESKTOP}, {"plugin/sub/__pycache__/x": "../elsewhere"}, "x"),
+], ids=["plugin.json out of its folder", "plugin.yaml out of the repository", "link under __pycache__"])
+def test_a_link_the_census_treats_unlike_an_installer_is_read_as_documented(files, links, name, linked_row):
+    row = linked_row(files, links)
+    assert (row["failure"], row["errors"]) == (None, [])
+    assert (package_name(row), row["desktop"]["id"]) == (name, "x")
 
 
 @pytest.mark.parametrize(("files", "links"), [

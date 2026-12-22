@@ -136,12 +136,11 @@ def _due(now: datetime) -> Optional[str]:
     return None
 
 
-def run_checkin(store: Any, session_id: str, *, now: datetime, chat: bool) -> Optional[Any]:
+def run_checkin(store: Any, session_id: str, *, now: datetime, home: Optional[Any] = None) -> Optional[Any]:
     """One check-in when due: returns the ``Post`` it has to say, or None (not due, nothing to read, or
     nothing worth saying). The time is recorded before the turn, so a crash never retries it at once.
-    ``chat``: the post goes to main Hermes's chat, so it is queued there (``awareness.posts``) in the
-    same commit that moves the accounts' coverage past this check-in; else (a home channel) the caller
-    returns it as the job's output right after that commit."""
+    The post is kept (``awareness.posts``) for main Hermes's chat, or for ``home`` (a home channel's
+    ``awareness.posts.Home``), in the same commit that moves the accounts' coverage past this check-in."""
     import uuid
 
     from awareness.posts import Post, enqueue_in
@@ -174,6 +173,6 @@ def run_checkin(store: Any, session_id: str, *, now: datetime, chat: bool) -> Op
         for account in accounts:
             if reads.get(account.key):
                 queue.write_state_in(conn, CHECKED_THROUGH + account.key, now.isoformat())
-        if post is not None and chat:
-            enqueue_in(conn, [post])
+        if post is not None:
+            enqueue_in(conn, [post], home)
     return post

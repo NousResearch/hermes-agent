@@ -5,6 +5,11 @@ caller first CLAIMS the waiting rows in one immediate transaction (a lease in ``
 of them never post the same row, and a row one caller adds is never overwritten by another's list.
 A posted row is deleted at once; the rest of a refused batch is released, in order, for the next caller. A
 caller that dies mid-post leaves its claim to expire (``LEASE_SECONDS``), so the row is retried.
+
+A post for a home channel is kept the same way (``home_output``), with the channel it was meant for:
+it is handed to the scheduler as a run's output and stays until that send's outcome is known. Sent or
+possibly sent, it is removed; provably not sent at all, a later run hands the same text to the same
+chat again (no model turn is repeated). The chat's flush never takes these rows, nor they its rows.
 """
 
 from __future__ import annotations
@@ -22,7 +27,7 @@ from hermes_time import now as hermes_now
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["LEASE_SECONDS", "Post", "enqueue", "enqueue_in", "flush", "waiting_count"]
+__all__ = ["LEASE_SECONDS", "Home", "Post", "enqueue", "enqueue_in", "flush", "home_output", "waiting_count"]
 
 LEASE_SECONDS = 300.0
 
@@ -34,6 +39,15 @@ class Post:
     text: str
     headline: str = ""
     source: str = ""
+
+
+@dataclass(frozen=True)
+class Home:
+    """A home channel as a post was meant for it: the job's ``deliver`` value then, and the exact chat
+    it resolved to (``route``: platform, chat id and thread as JSON; '' when it resolved to none)."""
+
+    deliver: str
+    route: str = ""
 
 
 def _adopt_legacy(conn) -> None:
@@ -50,11 +64,13 @@ def _adopt_legacy(conn) -> None:
     conn.execute("DELETE FROM awareness_state WHERE key = ?", (queue.STATE_PENDING_POSTS,))
 
 
-def _insert(conn, posts: Sequence[Post]) -> None:
+def _insert(conn, posts: Sequence[Post], home: Optional[Home] = None) -> None:
     at = hermes_now().isoformat()
+    deliver, route = (home.deliver, home.route) if home is not None else ("", "")
     conn.executemany(
-        "INSERT INTO awareness_posts (post_id, text, headline, source, created_at) VALUES (?, ?, ?, ?, ?)",
-        [(uuid.uuid4().hex, post.text, post.headline, post.source, at) for post in posts if post.text])
+        "INSERT INTO awareness_posts (post_id, text, headline, source, created_at, deliver, route) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+        [(uuid.uuid4().hex, post.text, post.headline, post.source, at, deliver, route) for post in posts if post.text])
 
 
 def enqueue(posts: Sequence[Post]) -> None:
@@ -63,17 +79,18 @@ def enqueue(posts: Sequence[Post]) -> None:
         enqueue_in(conn, posts)
 
 
-def enqueue_in(conn, posts: Sequence[Post]) -> None:
+def enqueue_in(conn, posts: Sequence[Post], home: Optional[Home] = None) -> None:
     """``enqueue`` inside the caller's transaction (``queue.transaction()``), so the post is kept in the
-    same commit that consumes what it is about."""
+    same commit that consumes what it is about: for main Hermes's chat, else (``home``) that channel."""
     _adopt_legacy(conn)
-    _insert(conn, posts)
+    _insert(conn, posts, home)
 
 
 def waiting_count() -> int:
+    """Posts waiting for main Hermes's chat (a home channel's are the scheduler's to send)."""
     with queue.transaction() as conn:
         _adopt_legacy(conn)
-        return int(conn.execute("SELECT COUNT(*) FROM awareness_posts").fetchone()[0])
+        return int(conn.execute("SELECT COUNT(*) FROM awareness_posts WHERE deliver = ''").fetchone()[0])
 
 
 def _claim() -> list[tuple[str, Post]]:
@@ -83,7 +100,7 @@ def _claim() -> list[tuple[str, Post]]:
     with queue.transaction() as conn:
         _adopt_legacy(conn)
         rows = conn.execute("SELECT post_id, text, headline, source, claimed_until FROM awareness_posts "
-                            "ORDER BY seq").fetchall()
+                            "WHERE deliver = '' ORDER BY seq").fetchall()
         free = []
         for post_id, text, headline, source, claimed_until in rows:
             if claimed_until > clock:
@@ -125,3 +142,52 @@ def flush(post: Callable[[Post, str], Optional[str]], posts: Sequence[Post] = ()
             break
         _settle([post_id], [])  # one at a time: a crash after this post never re-posts it
     return waiting_count()
+
+
+NOTHING_SENT = "last_delivery_nothing_sent_execution_id"  # cron.scheduler_delivery books it on a built-in job
+
+
+def _attempt_outcome(attempt: str, job_id: str) -> str:
+    """``free`` (never handed over, or provably not sent: hand it over again), ``pending`` (its run or
+    the gateway's send of it has not finished) or ``done`` (sent, possibly sent, or nothing proves
+    otherwise: never sent twice)."""
+    if not attempt:
+        return "free"
+    from cron.executions import _TERMINAL_STATES, get_execution
+    from cron.jobs import get_job
+
+    run = get_execution(attempt)
+    if run is not None and (run.get("status") not in _TERMINAL_STATES or run.get("delivery_outcome") == "queued"):
+        return "pending"
+    return "free" if (get_job(job_id) or {}).get(NOTHING_SENT) == attempt else "done"
+
+
+def home_output(job: Optional[dict], current: Optional[Home] = None) -> tuple[str, Optional[Home]]:
+    """What this run hands the scheduler for a home channel, and that channel: the waiting home posts
+    that are free (``_attempt_outcome``), for one channel (``current`` first, else the oldest post's),
+    joined in order and now held by this run (``job``'s execution) until its send's outcome is known.
+    Without an execution there is no outcome to learn: the posts are handed over and removed."""
+    execution, job_id = str((job or {}).get("execution_id") or ""), str((job or {}).get("id") or "")
+    with queue.transaction() as conn:
+        rows = conn.execute("SELECT post_id, text, deliver, route, attempt, attempt_job FROM awareness_posts "
+                            "WHERE deliver != '' ORDER BY seq").fetchall()
+    outcome = {row[0]: _attempt_outcome(row[4], row[5]) for row in rows}  # read outside the write lock
+    free = [row for row in rows if outcome[row[0]] == "free"]
+    homes = [Home(row[2], row[3]) for row in free]
+    channel = current if current in homes else (homes[0] if homes else None)
+    taken = []
+    with queue.transaction() as conn:
+        for post_id, _text, _deliver, _route, attempt, _job in rows:
+            if outcome[post_id] == "done":
+                conn.execute("DELETE FROM awareness_posts WHERE post_id = ? AND attempt = ?", (post_id, attempt))
+        for post_id, text, deliver, route, attempt, _job in free:
+            if Home(deliver, route) != channel:
+                continue
+            if execution:  # compare-and-swap: a concurrent run that took it first keeps it
+                held = conn.execute("UPDATE awareness_posts SET attempt = ?, attempt_job = ? WHERE post_id = ? "
+                                    "AND attempt = ?", (execution, job_id, post_id, attempt)).rowcount
+            else:
+                held = conn.execute("DELETE FROM awareness_posts WHERE post_id = ? AND attempt = ?",
+                                    (post_id, attempt)).rowcount
+            taken += [text] if held else []
+    return "\n\n".join(taken), channel if taken else None

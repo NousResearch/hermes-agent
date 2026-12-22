@@ -152,7 +152,7 @@ def test_a_digest_that_fails_before_its_message_is_kept_consumes_nothing(monkeyp
         monkeypatch.setattr(session, "resolve_target", lambda store: (_ for _ in ()).throw(LOCKED))
     else:
         patched, name, real = posts, "_insert", posts._insert
-        monkeypatch.setattr(posts, "_insert", lambda conn, items: (_ for _ in ()).throw(LOCKED))
+        monkeypatch.setattr(posts, "_insert", lambda conn, items, home=None: (_ for _ in ()).throw(LOCKED))
     with pytest.raises(sqlite3.OperationalError):
         pipeline.run_digest()
     assert main_chat.posts == [] and posts.waiting_count() == 0

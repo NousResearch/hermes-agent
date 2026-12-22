@@ -269,6 +269,10 @@ def _initialize_schema(conn: sqlite3.Connection) -> None:
     # The attempt that newly bound it, while no other attempt has used the binding: only that attempt
     # may release it. Any other attempt submitting on it clears this ('' = nobody may release it).
     add_column_if_missing(conn, "awareness_posts", "bound_by", "bound_by TEXT NOT NULL DEFAULT ''")
+    # A home channel's post (``awareness.posts.home_output``): the job's ``deliver`` value and exact chat
+    # it was meant for ('' = main Hermes's chat), and the run that last handed it to the scheduler.
+    for column in ("deliver", "route", "attempt", "attempt_job"):
+        add_column_if_missing(conn, "awareness_posts", column, f"{column} TEXT NOT NULL DEFAULT ''")
 
 
 def post_target(post_id: str) -> str:

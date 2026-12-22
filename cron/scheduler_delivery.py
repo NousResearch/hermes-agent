@@ -1133,7 +1133,7 @@ def _record_delivery_verification(job: dict, unverified_targets: list) -> None:
     values = {key: value for key, value in {
         "last_delivery_unverified": new_value, "last_delivery_queued": queued,
         "last_delivery_reached_none": reached_none,
-        "last_delivery_reached_none_execution_id": job.get("execution_id") if reached_none else None,
+        "last_delivery_reached_none_execution_id": job.get("execution_id") if reached_none else None, **nothing_sent_record(job, reached_none),
     }.items() if (job.get(key) or None) != value}
     if not values:
         return
@@ -1825,7 +1825,7 @@ def _deliver_result(
     skipped: list = []
     targets = list(with_existing_bot_chats(job, _resolve_delivery_targets(job, for_failure=for_failure, skipped=skipped), _resolve_single_delivery_target))
     if not targets:
-        job["_delivery_reached_none"] = (
+        job["_delivery_reached_none"] = job["_delivery_nothing_sent"] = (
             outcome := _unresolved_delivery_outcome(job, for_failure, skipped)) is not None
         _record_delivery_verification(job, [])
         return outcome
@@ -1921,7 +1921,8 @@ def _deliver_result(
     for error in skipped:
         logger.warning("Job '%s': %s", job["id"], error)
     delivery_errors = list(skipped)
-    reached = 0  # targets that received the text (bot chat / room / local count when error-free)
+    reached, unsure = 0, sum(  # targets that got the text (bot chat / room / local when error-free); that may have
+        t["platform"] in (BOT_CHAT_PLATFORM, ROOM_PLATFORM, _inbox.INBOX_PLATFORM, "local") for t in targets)
     suppressed_targets = 0  # local: `job` is snapshotted into durable deferred records mid-loop
     for target in targets:
         # A failure notice for a platform that hides warning notifications is a suppressed
@@ -1973,7 +1974,7 @@ def _deliver_result(
         delivered = t.live_adapter_ready and _deliver_via_live_adapter(
             t, cleaned_delivery_content, media_files, target_errors=target_errors,
             delivery_errors=delivery_errors, unverified_targets=unverified_targets)
-        reached += bool(delivered or _deliver_standalone(t, cleaned_delivery_content, media_files, target_errors, delivery_errors))
+        reached, unsure = reached + (landed := bool(delivered or _deliver_standalone(t, cleaned_delivery_content, media_files, target_errors, delivery_errors))), unsure + (not landed and not sent_nothing(t))
 
     # Filter-time drops apply to every target; report them once. A run whose every target was
     # suppressed sent nothing, so there is no drop to report.
@@ -1981,7 +1982,7 @@ def _deliver_result(
         job["_notification_all_targets_suppressed"] = True
     else:
         delivery_errors.extend(policy_drop_errors)
-    job["_delivery_reached_none"] = bool(delivery_errors) and not reached
+    job["_delivery_reached_none"], job["_delivery_nothing_sent"] = bool(delivery_errors) and not reached, not unsure
     _record_delivery_verification(job, unverified_targets)
     return "; ".join(delivery_errors) if delivery_errors else None
 
@@ -1996,5 +1997,5 @@ from cron.scheduler_delivery_media import _send_media_via_adapter
 from cron import scheduler_preflight as _preflight
 from cron import scheduler_script as _script
 from cron.scheduler_delivery_standalone import (
-    _queue_for_live_reconnect, _standalone_send)
+    _queue_for_live_reconnect, _standalone_send, nothing_sent_record, sent_nothing)
 from cron import scheduler_delivery_unloaded as _unloaded

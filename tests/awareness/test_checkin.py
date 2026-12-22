@@ -282,7 +282,7 @@ def test_a_check_in_whose_message_could_not_be_kept_covers_nothing(turns, main_c
     job = _checkin_job()
     turns.reads = [{"app": "linear", "tool": "LINEAR_SEARCH_ISSUES", "account": "work"}]
     real = posts._insert
-    monkeypatch.setattr(posts, "_insert", lambda conn, items: (_ for _ in ()).throw(
+    monkeypatch.setattr(posts, "_insert", lambda conn, items, home=None: (_ for _ in ()).throw(
         sqlite3.OperationalError("database is locked")))
     with pytest.raises(sqlite3.OperationalError):
         run_checkin_job(job, "")

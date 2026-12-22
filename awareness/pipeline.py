@@ -12,7 +12,7 @@ code below asks for one), created when the first account is watched and removed 
 
 What they say is posted into main Hermes's one ongoing chat as its own messages, each indexed as an
 Inbox row (awareness.session.post_to_main_chat), or is the job's output for a home channel (the job's
-``deliver``), never anywhere else. Only the default profile runs them. Every step is counted in
+``deliver``; kept until its send is known, awareness.posts.home_output), never anywhere else. Only the default profile runs them. Every step is counted in
 ``awareness_events``.
 """
 
@@ -32,7 +32,7 @@ from typing import Any, Callable, Iterator, Optional, Sequence
 from awareness import people, queue
 from awareness.choices import footer, without_footer
 from awareness.people_signals import refresh as refresh_people
-from awareness.posts import Post, enqueue_in, waiting_count
+from awareness.posts import Home, Post, enqueue_in, home_output, waiting_count
 from awareness.posts import flush as flush_waiting
 from awareness.queue import ChangeState, Held, QueuedChange, StateChange, Verdict
 from awareness.session import Target
@@ -280,8 +280,8 @@ def _ration_and_wake(store: Any, session_id: str, now: datetime) -> Optional[Pos
 
 @dataclass(frozen=True)
 class _WakePost(Post):
-    """A wake's message with the items it is about: until it is kept for delivery (queued for the chat,
-    or returned as the job's output for a home channel) a failure returns them to the digest."""
+    """A wake's message with the items it is about: until it is kept for delivery (queued for the chat
+    or the home channel) a failure returns them to the digest."""
 
     items: tuple[QueuedChange, ...] = ()
 
@@ -354,7 +354,7 @@ def run_awareness_tick(*, now: Optional[datetime] = None, job: Optional[dict] = 
         refresh_people(store, now)
         _triage_all(store, session_id, now)
         # Where it goes is known before a wake consumes anything: a failure finding it loses nothing.
-        target = _route(job, resolve_target(store))
+        home = _home_of(_route(job, resolve_target(store)))
         post: Optional[Post] = None
         kept = False
         try:
@@ -366,19 +366,15 @@ def run_awareness_tick(*, now: Optional[datetime] = None, job: Optional[dict] = 
                 if gaps:
                     notes.append(Post(gap_notice_text(gaps), gap_notice_headline(gaps), "Watching"))
                 posts = [p for p in (*notes, *([post] if post else [])) if p.text]
-                # The notices are told in the same commit that keeps them: for the chat, the one that queues
-                # them (from there a later tick or the gateway's drain posts them, so a failed flush never
-                # composes them again); for a home channel, right before the text is the job's output.
+                # The notices are told in the same commit that keeps them, for the chat or the home channel
+                # (from there a later run or the gateway's drain sends them, so a failed send never
+                # composes them again).
                 with queue.transaction() as conn:
-                    if target.chat:
-                        enqueue_in(conn, posts)
+                    enqueue_in(conn, posts, home)
                     notices.acknowledge_in(conn, broken, gaps)
                     _save_notes(store, [note.text for note in notes])
                 kept = True
-            if not target.chat:
-                return "\n\n".join(p.text for p in posts)
-            flush_posts(store)
-            return ""
+            return _deliver(store, job, home)
         except BaseException:
             if not kept:
                 _alert_failed(getattr(post, "items", ()))
@@ -423,7 +419,7 @@ def run_digest(*, now: Optional[datetime] = None, job: Optional[dict] = None) ->
         if data.empty:
             return ""
         # Where it goes is known before anything is spent or consumed.
-        target = _route(job, resolve_target(store))
+        home = _home_of(_route(job, resolve_target(store)))
         check_run()
         with _measured(store, session_id) as cost:
             text, _composed = compose_digest(data)
@@ -432,19 +428,14 @@ def run_digest(*, now: Optional[datetime] = None, job: Optional[dict] = None) ->
             check_run()  # cancelled while a wake held the session: save and consume nothing
             _save_notes(store, [text])
         post = Post(text, _digest_headline(items), "Daily digest")
-        # Its inputs are consumed in the same transaction that keeps the message for the chat (a crash
-        # before it consumes nothing; after it the message waits durably), or, for a home channel, right
-        # before the text is returned as the job's output.
+        # Its inputs are consumed in the same transaction that keeps the message for the chat or the
+        # home channel: a crash before it consumes nothing; after it the message waits durably.
         with queue.transaction() as conn:
             queue.write_state_in(conn, queue.STATE_LAST_DIGEST, text)  # the come-back note reuses it
             queue.set_states_in(conn, [StateChange(i.account, i.item_id, ChangeState.digested) for i in items])
             queue.record_event_in(conn, "digest", items=len(items), cost_usd=cost.usd, ref=cutoff)
-            if target.chat:
-                enqueue_in(conn, [post])
-        if not target.chat:
-            return text
-        flush_posts(store)
-        return ""
+            enqueue_in(conn, [post], home)
+        return _deliver(store, job, home)
     finally:
         store.close()
 
@@ -571,15 +562,39 @@ def run_checkin_job(job: dict, _argument: str) -> tuple[bool, str]:
     try:
         session_id = ensure_session(store)
         # Where it goes is known before the check-in consumes its accounts' coverage.
-        target = _route(job, resolve_target(store))
+        home = _home_of(_route(job, resolve_target(store)))
         with _delivery_lock(store):
-            post = run_checkin(store, session_id, now=_hermes_now(), chat=target.chat)
-        if not target.chat:
-            return True, post.text if post else ""
-        flush_posts(store)  # what waits, this check-in's post (kept by run_checkin) included
-        return True, ""
+            run_checkin(store, session_id, now=_hermes_now(), home=home)
+        return True, _deliver(store, job, home)  # what waits, this check-in's post (kept by run_checkin) included
     finally:
         store.close()
+
+
+def _home_of(target: Target) -> Optional[Home]:
+    """The home channel ``target`` is, as a post is kept for it: the ``deliver`` value and the exact
+    chat it resolves to now (None: main Hermes's chat)."""
+    from cron.scheduler_delivery import _resolve_single_delivery_target
+
+    if target.chat:
+        return None
+    deliver = str(target.platform)
+    chat = _resolve_single_delivery_target({}, deliver)
+    return Home(deliver, json.dumps([chat.get("platform"), chat.get("chat_id"), chat.get("thread_id")]) if chat else "")
+
+
+def _deliver(store: Any, job: Optional[dict], home: Optional[Home]) -> str:
+    """Post what waits for the chat, then return what this run hands the scheduler for a home channel
+    (``awareness.posts.home_output``), pointing this run's dispatched ``deliver`` at the exact chat
+    those posts were meant for: its ``deliver`` value while that still resolves there, else the chat
+    itself. The saved job keeps the destination in force (``_route``)."""
+    if home is None:
+        flush_posts(store)
+    text, channel = home_output(job, home)
+    if text and job is not None and channel is not None:
+        job["deliver"] = channel.deliver
+        if channel.route and channel != _home_of(Target(channel.deliver)):
+            job["deliver"] = ":".join(str(part) for part in json.loads(channel.route) if part not in (None, ""))
+    return text
 
 
 def _route(job: Optional[dict], target: Target) -> Target:

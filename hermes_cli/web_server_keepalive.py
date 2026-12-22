@@ -21,6 +21,11 @@ drift apart:
    behind (the docs cite the Cloudflare Tunnel's ~100 s). Where one longer cycle already owns the
    budget (the SSH-tunnel path's 60/600), the transport's own single-strike arithmetic is kept.
 
+3. **Drain guard** (``listener_ws_protocol``, what both builders hand uvicorn): on every bind,
+   loopback included, a peer that leaves the write buffer full for ``WS_WRITE_STALL_ABORT_S`` has
+   its transport aborted. A frozen client (SIGSTOP, a suspended terminal) sends no FIN, and no
+   close can be written to it, so without this its socket and session are held indefinitely.
+
 The strike policy overrides the sansio keepalive, so it applies only while uvicorn's own
 ``ws="auto"`` transport is a sansio that HAS that keepalive: on an older uvicorn there is nothing
 to extend, and the listener keeps uvicorn's transport untouched rather than a subclass whose ping
@@ -28,7 +33,12 @@ never fires.
 """
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import logging
+import os
+import socket
+import struct
 from typing import Any, Mapping, Optional
 
 _log = logging.getLogger(__name__)
@@ -207,3 +217,93 @@ def strike_keepalive_protocol(ws_ping: tuple[Optional[float], Optional[float]]) 
     protocol = _make_strike_protocol(base, strikes)
     _STRIKE_PROTOCOLS[strikes] = protocol
     return protocol
+
+
+#: A peer that has left the server's write buffer full this long (flow control paused the whole
+#: time: none of what it was sent has been read) is gone, and its transport is aborted. Measured
+#: on a suspended CLI: the kernel kept ~2.6 MB unsent and ACKed zero-window probes for 17 h, while
+#: the app's own 30 s send deadline had already given up on the socket and asked for a close that
+#: could never be written. Above that deadline, so the app's graceful 1011 always gets its turn.
+WS_WRITE_STALL_ABORT_S = 60.0
+
+#: A stall timer that fires this late measured a stalled event loop, not the peer: the write-ready
+#: event that would have resumed writing may be queued behind it, so it re-checks once first.
+_WRITE_STALL_RECHECK_S = 1.0
+
+_DRAIN_GUARDED: dict[Any, type[Any]] = {}
+
+
+def _make_drain_guard_protocol(base: type) -> type:
+    class DrainGuardProtocol(base):  # type: ignore[valid-type]
+        """A WebSocket transport that aborts a connection whose peer stopped reading.
+
+        Neither a close frame nor ``transport.close()`` can end such a connection: uvicorn's
+        ``send`` (``websocket.close`` included) waits for writing to resume, and asyncio's
+        ``close`` waits for the buffer to flush, so the socket, its buffers and the app's session
+        stay held for as long as the peer stays frozen. ``abort`` drops the buffer, and the app
+        sees an ordinary disconnect. A peer that is merely idle never fills the buffer.
+        """
+
+        _write_stall_timer: Any = None
+
+        def pause_writing(self) -> None:
+            super().pause_writing()
+            if self._write_stall_timer is None:
+                self._arm_write_stall(WS_WRITE_STALL_ABORT_S)
+
+        def resume_writing(self) -> None:
+            self._disarm_write_stall()
+            super().resume_writing()
+
+        def connection_lost(self, exc: Optional[Exception]) -> None:
+            self._disarm_write_stall()
+            super().connection_lost(exc)
+
+        def _arm_write_stall(self, delay: float) -> None:
+            loop = asyncio.get_running_loop()  # flow-control callbacks run on the loop
+            due = loop.time() + delay
+            self._write_stall_timer = loop.call_at(due, self._write_stall_expired, due)
+
+        def _disarm_write_stall(self) -> None:
+            if self._write_stall_timer is not None:
+                self._write_stall_timer.cancel()
+                self._write_stall_timer = None
+
+        def _write_stall_expired(self, due: float) -> None:
+            self._write_stall_timer = None
+            if asyncio.get_running_loop().time() - due > _WRITE_STALL_RECHECK_S:
+                self._arm_write_stall(_WRITE_STALL_RECHECK_S)
+                return
+            transport = self.transport
+            _log.warning("ws peer %s read nothing for %.0fs with %d bytes queued: aborting the connection",
+                         getattr(self, "client", None), WS_WRITE_STALL_ABORT_S,
+                         transport.get_write_buffer_size())
+            # Zero linger: the close resets the connection. Without it the kernel keeps the
+            # megabytes the peer never read, as an orphan still probing a zero window.
+            with contextlib.suppress(OSError, AttributeError, TypeError):
+                sock = transport.get_extra_info("socket")
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER,
+                                struct.pack("HH" if os.name == "nt" else "ii", 1, 0))
+            transport.abort()
+
+    return DrainGuardProtocol
+
+
+def listener_ws_protocol(ws_ping: tuple[Optional[float], Optional[float]]) -> Any:
+    """The ``uvicorn.Config(ws=...)`` value for every Hermes listener: the transport the keepalive
+    policy picks (``strike_keepalive_protocol``), with the drain guard on top. ``"auto"`` only when
+    this uvicorn has no WebSocket transport at all.
+    """
+    chosen = strike_keepalive_protocol(ws_ping)
+    if chosen == "auto":
+        try:
+            from uvicorn.protocols.websockets.auto import AutoWebSocketsProtocol
+        except ImportError:  # pragma: no cover -- a uvicorn build without websocket protocols
+            return "auto"
+        if AutoWebSocketsProtocol is None:  # neither websockets nor wsproto installed
+            return "auto"
+        chosen = AutoWebSocketsProtocol
+    guarded = _DRAIN_GUARDED.get(chosen)
+    if guarded is None:
+        guarded = _DRAIN_GUARDED[chosen] = _make_drain_guard_protocol(chosen)
+    return guarded

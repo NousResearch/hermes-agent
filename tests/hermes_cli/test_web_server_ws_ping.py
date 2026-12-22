@@ -12,6 +12,7 @@ import pytest
 import uvicorn
 
 from hermes_cli import web_server
+from hermes_cli.web_server_keepalive import listener_ws_protocol
 
 
 def _stub_uvicorn(monkeypatch):
@@ -446,10 +447,16 @@ def _sansio_transport_available(monkeypatch):
     yield _FakeSansioBase
 
 
+
+#: What a listener hands uvicorn when no strike policy applies: uvicorn's own transport, under the
+#: drain guard every listener carries (``listener_ws_protocol``).
+_UVICORN_OWN = listener_ws_protocol((None, None))
+
 def test_dashboard_builder_passes_the_strike_policy_to_uvicorn(monkeypatch):
     """``web_server._build_uvicorn_server`` is the standalone serve/dashboard listener.
     Non-loopback 20/20 must hand uvicorn the strike class; loopback (pings off) and the SSH-tunnel
-    60/600 cadence (one cycle already owns the detection budget) must hand it ``"auto"``."""
+    60/600 cadence (one cycle already owns the detection budget) must hand it uvicorn's own
+    transport (drain guard only)."""
     from hermes_cli import web_server as ws_mod
 
     monkeypatch.setattr(ws_mod.app.state, "auth_required", False, raising=False)
@@ -460,11 +467,11 @@ def test_dashboard_builder_passes_the_strike_policy_to_uvicorn(monkeypatch):
             "a non-loopback dashboard listener is missing the strike policy")
 
         local, _ = ws_mod._build_uvicorn_server("127.0.0.1", 0)
-        assert local.ws == "auto" and local.ws_ping_interval is None
+        assert local.ws is _UVICORN_OWN and local.ws_ping_interval is None
 
         try:
             tunnel, _ = ws_mod._build_uvicorn_server("127.0.0.1", 0, ssh_isolated=True)
-            assert tunnel.ws == "auto", "the SSH-tunnel cadence keeps the transport's own single cycle"
+            assert tunnel.ws is _UVICORN_OWN, "the SSH-tunnel cadence keeps the transport's own single cycle"
             assert (tunnel.ws_ping_interval, tunnel.ws_ping_timeout) == (60.0, 600.0)
         finally:
             ws_mod.app.state._state.pop("ssh_isolated_clients", None)  # process-global app: never leak
@@ -485,13 +492,13 @@ def test_gateway_listener_builder_passes_the_strike_policy_to_uvicorn(monkeypatc
 
         local, _ = build_listener_server(lambda scope, receive, send: None, "127.0.0.1", 0,
                                          auth_required=False)
-        assert local.ws == "auto" and local.ws_ping_interval is None
+        assert local.ws is _UVICORN_OWN and local.ws_ping_interval is None
 
     monkeypatch.setattr(config_mod, "load_config", lambda: dict(_TUNNEL_PING))
     with _sansio_transport_available(monkeypatch):
         slow, _ = build_listener_server(lambda scope, receive, send: None, "0.0.0.0", 0,
                                         auth_required=True)
-        assert slow.ws == "auto", "a cadence that cannot fit two cycles under the cap keeps the transport"
+        assert slow.ws is _UVICORN_OWN, "a cadence that cannot fit two cycles under the cap keeps the transport"
 
 
 # --------------------------------------------------------------------------------------
@@ -535,7 +542,7 @@ _BUILDERS = [pytest.param(_dashboard_builder, id="serve-dashboard"),
 def test_explicit_null_or_zero_turns_server_pings_off_on_a_non_loopback_bind(monkeypatch, builder, dash):
     config = builder(monkeypatch, dash)("0.0.0.0")
     assert (config.ws_ping_interval, config.ws_ping_timeout) == (None, None)
-    assert config.ws == "auto"
+    assert config.ws is _UVICORN_OWN
 
 
 @pytest.mark.parametrize("builder", _BUILDERS)
@@ -555,7 +562,7 @@ def test_unusable_ping_values_fall_back_to_the_default(monkeypatch, builder, das
 def test_loopback_binds_never_ping_whatever_the_config_says(monkeypatch, builder):
     config = builder(monkeypatch, {"ws_ping_interval": 5.0, "ws_ping_timeout": 5.0})("127.0.0.1")
     assert (config.ws_ping_interval, config.ws_ping_timeout) == (None, None)
-    assert config.ws == "auto"
+    assert config.ws is _UVICORN_OWN
 
 
 def test_both_builders_share_one_ping_setting_parser():

@@ -40,9 +40,6 @@ _PROBE_SCRIPT = (
 # Windows OpenSSH hands the command to cmd.exe or PowerShell, neither of which has ``uname`` or ``true``.
 # ``cmd /c`` makes the second probe behave the same under either default shell.
 _WINDOWS_PROBE_SCRIPT = 'cmd /c "echo %OS%& echo %PROCESSOR_ARCHITECTURE%& hostname& where hermes 2>nul"'
-_WINDOWS_SHELL_ERROR_RE = re.compile(
-    r"is not recognized as (?:an internal or external command|the name of a cmdlet)", re.IGNORECASE
-)
 
 
 def _validate_port(port: object) -> int:
@@ -148,8 +145,9 @@ def probe_ssh_machine(entry: dict[str, Any], *, timeout_s: float = 15.0) -> dict
 
     try:
         result = _run(_PROBE_SCRIPT)
-        # The connection worked but the far side is a Windows shell that lacks uname/true: ask it in its own terms.
-        if not result.ok and _WINDOWS_SHELL_ERROR_RE.search(result.stderr):
+        # A failure ssh itself can't explain came from the remote shell. cmd.exe and PowerShell word it
+        # differently (and in the host's language), so try the Windows probe without reading the text.
+        if not result.ok and classify_ssh_error(result.stderr) == "unknown":
             result = _run(_WINDOWS_PROBE_SCRIPT)
             windows = result.ok
         else:

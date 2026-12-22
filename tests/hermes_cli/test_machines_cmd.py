@@ -133,7 +133,10 @@ _CMD_NOT_RECOGNIZED = (
     "posix_stderr",
     [
         _CMD_NOT_RECOGNIZED,
-        "uname : The term 'uname' is not recognized as the name of a cmdlet, function, script file, or operable program.",
+        # Windows PowerShell 5.1 cannot parse ``||`` at all.
+        "The token '||' is not a valid statement separator in this version.",
+        # PowerShell 7.1 and later.
+        "uname: The term 'uname' is not recognized as a name of a cmdlet, function, script file, or executable program.",
     ],
 )
 def test_probe_ssh_machine_falls_back_to_windows_shell(monkeypatch, posix_stderr):

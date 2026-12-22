@@ -5,6 +5,7 @@ import pytest
 
 from agent.agent_init import _init_anthropic_client
 from agent.model_metadata import get_model_context_length
+from hermes_cli.models_catalog_static import _PROVIDER_MODELS
 
 
 CANONICAL_KIMI_CODING_URL = "https://api.kimi.com/coding"
@@ -21,8 +22,8 @@ def _without_external_metadata():
     )
 
 
-@pytest.mark.parametrize("model", ["k3.1-pro", "k3.1-pro-highspeed"])
-def test_kimi_k31_context_is_one_mi_only_on_canonical_coding_endpoint(model):
+@pytest.mark.parametrize("model", ["k3.1-pro", "k3.1-pro-highspeed", "k3.2-flash"])
+def test_kimi_coding_context_is_one_mi_only_on_canonical_endpoint(model):
     """A missing endpoint-scoped entry would silently compress these models at 256K."""
     patches = _without_external_metadata()
     with patches[0], patches[1], patches[2], patches[3], patches[4]:
@@ -40,6 +41,10 @@ def test_kimi_k31_context_is_one_mi_only_on_canonical_coding_endpoint(model):
             assert get_model_context_length(
                 model, provider="kimi-coding", base_url=base_url
             ) == 256_000
+
+
+def test_kimi_k32_flash_is_in_builtin_picker_catalog():
+    assert "k3.2-flash" in _PROVIDER_MODELS["kimi-coding"]
 
 
 def test_anthropic_initializer_publishes_kimi_endpoint_for_context_resolution():

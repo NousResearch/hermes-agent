@@ -209,6 +209,9 @@ def _turn_platform(session_key: str) -> str:
     return parts[2] if len(parts) > 2 else ""
 
 
+_PLUGIN_RELOAD_REASONS = frozenset({"plugin-reloaded", "reload-plugins"})
+
+
 def _receipt(profile: str, started, restarted, stopped, states: dict, reasons: dict, installed=()) -> dict:
     """The one ``reconcile-platforms`` answer shape, primary and secondary alike. ``installed``: plugins
     this reconcile installed for the profile (its credentials named a platform that had none)."""
@@ -775,11 +778,18 @@ class GatewayPlatformReconcileMixin:
             self._primary_dotenv = previous
         return _undo
 
+    def _restart_pending_or_draining(self) -> bool:
+        """True once a graceful restart has been requested or cutover drain has begun."""
+        return bool(getattr(self, "_restart_requested", False) or getattr(self, "_draining", False))
+
     async def _refresh_explicit_plugins(self, reason: str) -> PlatformPlan:
         """Only plugin code is reloadable for --config and caller-supplied settings.
         Never apply home config or dotenv edits, or adopt unmanaged adapters."""
         config = getattr(self, "config", None)
-        if config is None or reason not in ("plugin-reloaded", "reload-plugins"):
+        if config is None or reason not in _PLUGIN_RELOAD_REASONS:
+            return PlatformPlan((), (), ())
+        if self._restart_pending_or_draining():
+            logger.info("Skipping %s plugin hot-reload while gateway restart is pending or draining", reason)
             return PlatformPlan((), (), ())
         items = []
         built = getattr(self, "_primary_build_prints", None) or {}
@@ -800,6 +810,9 @@ class GatewayPlatformReconcileMixin:
 
     async def _apply_primary_platform_plan(self, reason: str) -> tuple:
         """``(plan applied, plugins installed first, config signature after their install marker or None)``."""
+        if reason in _PLUGIN_RELOAD_REASONS and self._restart_pending_or_draining():
+            logger.info("Skipping %s platform reconcile while gateway restart is pending or draining", reason)
+            return PlatformPlan((), (), ()), [], None
         fresh, wanted, self._primary_blocked_platforms, installed, own_write = (
             await self._run_housekeeping_in_executor(self._load_primary_platforms_now))
         built = getattr(self, "_primary_build_prints", None)
@@ -858,12 +871,46 @@ class GatewayPlatformReconcileMixin:
                     pending.append((platform, platform_config, adapter))
                 raw = await self._start_connect_pending(pending)
                 await self._start_aggregate_connect_results(raw or [], [], [])
+                self._ensure_unlanded_hot_starts_queued(items, pending)
             finally:
                 for platform, _config, _adapter in pending:
                     self._release_secondary_claims(primary, platform, holder)  # ty: ignore[missing-attribute]
         self.delivery_router.adapters = self.adapters
         if getattr(self, "_failed_platforms", None):
             self._ensure_reconnect_watcher_running()
+
+    def _ensure_unlanded_hot_starts_queued(self, items: list, pending: list) -> None:
+        """Never leave a still-wanted hot-started platform with neither a live adapter nor a reconnect slot.
+
+        Hot starts reuse boot's connect path, which can abort or drop a replacement without queueing
+        recovery (for example when a restart/drain flag flips ``startup_should_abort`` mid-apply). Queue
+        an unlanded replacement with the supervised reconnect watcher so an already-retired platform
+        cannot vanish from ``self.adapters`` permanently while the gateway keeps serving turns.
+        """
+        if not getattr(self, "_running", False):
+            return
+        if (getattr(self, "_stop_task", None) is not None
+                or getattr(self, "_stop_requested_by_signal", False)
+                or getattr(self, "_planned_takeover_shutdown", False)):
+            return  # real shutdown in progress — never resurrect adapters being stopped
+        failed = self._failed_platforms
+        if failed is None:
+            failed = self._failed_platforms = {}
+        by_platform = {p: a for p, _cfg, a in pending}
+        for platform, platform_config, _build_print in items:
+            if platform in self.adapters or platform in failed:
+                continue  # already published or already queued for retry
+            adapter = by_platform.get(platform)
+            if adapter is None or not self._primary_platform_wanted(platform, platform_config):
+                continue  # never built (its own build failure owns status), or no longer wanted
+            failed[platform] = self._reconnect_queue_entry(
+                platform, adapter, platform_config, attempts=0, delay=0.0, queued=True)
+            self._update_platform_runtime_status(
+                platform.value, platform_state="retrying", error_code=None,
+                error_message="hot start did not connect replacement; queued for reconnect",
+            )
+            logger.warning("Platform reconcile: %s hot start did not land an adapter; queued for reconnect",
+                           platform.value)
 
     def _deferred_install_serial(self) -> asyncio.Lock:
         """Boot's installs run one at a time, as boot ran them: a background one and a secondary profile's

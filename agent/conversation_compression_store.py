@@ -144,41 +144,58 @@ class RetainedTail(list):
     adopted_parent: Optional[str] = None
 
 
-_PAYLOAD_FIELDS = ("role", "content", "tool_call_id")
+def _replay_view(row: dict, owned_calls: set) -> Optional[tuple]:
+    """What a kept row says to the model and which stored rows it names: role, content, tool pairing, each tool
+    call's id/name/arguments, its identities, and whether it is a replay-only notice. ``None`` for a notice
+    naming no call in the tail (replay drops it)."""
+    from session_rules.recovery import is_projected_orphan
+    from session_rules.turns import ABSORBED_MESSAGE_UIDS, message_uid_or_none, uid_list
+
+    notice = is_projected_orphan(row)
+    if notice and row.get("tool_call_id") not in owned_calls:
+        return None
+    calls = tuple((c.get("id"), (c.get("function") or {}).get("name"), (c.get("function") or {}).get("arguments"))
+                  for c in row.get("tool_calls") or () if isinstance(c, dict))
+    return (row.get("role"), row.get("content"), row.get("tool_call_id"), calls, message_uid_or_none(row),
+            tuple(uid_list(row.get(ABSORBED_MESSAGE_UIDS))), notice)
 
 
 def _adopted_head(adopted: list, verbatim_tail: Optional[list], parent_session_id: str) -> list:
     """The part of an adopted durable parent to summarize. ``/compress here N`` hands rotation only the head, so the
     parent always looks grown and also carries the kept exchanges: cut it at the earliest row naming a kept row by
     ``message_uid`` or an absorbed uid (a resume merge may sit on either side) and make everything from there, later
-    appends included, the tail. Only when the parent holds every kept row whole: each of its identities stored, and
-    an unmerged row's payload unchanged. A merge naming a row never stored, an edit, or a row with no identity
-    leaves the parent whole (a repeat beats a lost row). Replay-only interrupted-tool notices are never stored, so
-    they neither block the cut nor survive it. The new tail rows keep their stored markers (they are the parent's
-    rows), so an exit that publishes nothing hands them back once, never beside the caller's copies."""
+    appends included, the tail. Only when the parent's rows from there, projected the way a resume projects
+    stored rows (merges, UNKNOWN notices for interrupted calls), open with exactly the kept rows: text, tool call
+    arguments and notices alike. A merge naming a row never stored, any edit, a receipt or turn stored since the
+    tail was loaded that changes its projection, or a row with no identity leaves the parent whole (a repeat beats
+    a lost row). The new tail is that projection, so its notices survive; its rows keep their stored markers (they
+    are the parent's rows), so an exit that publishes nothing hands them back once, never beside the caller's
+    copies."""
     if not isinstance(verbatim_tail, RetainedTail) or not verbatim_tail:
         return adopted
     from session_rules.recovery import is_projected_orphan
-    from session_rules.turns import ABSORBED_MESSAGE_UIDS, message_uid_or_none, uid_list
+    from session_rules.turns import ABSORBED_MESSAGE_UIDS, message_uid_or_none, repair_message_sequence, uid_list
 
     def _uids(row: dict) -> set:
         return {message_uid_or_none(row), *uid_list(row.get(ABSORBED_MESSAGE_UIDS))} - {None}
 
     at = {uid: i for i, row in reversed(list(enumerate(adopted))) for uid in _uids(row)}
-
-    def _stored_whole(row: dict) -> bool:
-        uids = _uids(row)
-        if not uids or not uids <= at.keys():
-            return False
-        if uid_list(row.get(ABSORBED_MESSAGE_UIDS)):  # a merge: its text is its stored parts joined
-            return True
-        own = adopted[at[message_uid_or_none(row)]]
-        return all(row.get(key) == own.get(key) for key in _PAYLOAD_FIELDS)
-
-    kept = [row for row in verbatim_tail if not is_projected_orphan(row)]
-    if not kept or not all(map(_stored_whole, kept)) or not (cut := min(at[u] for row in kept for u in _uids(row))):
+    named = [_uids(row) for row in verbatim_tail if not is_projected_orphan(row)]
+    if not named or not all(uids and uids <= at.keys() for uids in named):
         return adopted
-    verbatim_tail[:] = copy.deepcopy(adopted[cut:])
+    if not (cut := min(at[u] for uids in named for u in uids)):
+        return adopted
+    projected = copy.deepcopy(adopted[cut:])
+    repair_message_sequence(None, projected, store_read=True)
+    owned = {c.get("id") for row in verbatim_tail for c in row.get("tool_calls") or () if isinstance(c, dict)}
+
+    def _views(rows: list) -> list:
+        return [view for row in rows if (view := _replay_view(row, owned)) is not None]
+
+    held = _views(verbatim_tail)
+    if held != _views(projected)[:len(held)]:
+        return adopted
+    verbatim_tail[:] = projected
     verbatim_tail.adopted_parent = parent_session_id
     return adopted[:cut]
 

@@ -142,31 +142,31 @@ def _is_current_origin(
     return True
 
 
-def _pop_moa_for_response(agent: Any) -> tuple[Any, list[Any], Any, Optional[float]]:
+def _pop_moa_for_response(agent: Any, moa_client: Any) -> tuple[list[Any], Any, Optional[float]]:
     """Pop MoA advisor spend + flush MoA trace for ``record_response_usage`` WITHOUT prematurely
     folding ownership-bearing entries before the ``session_totals_lock`` commit boundary.
-    Returns ``(moa_client, pending_entries, duck_usage, duck_cost)``."""
-    _moa_client = _agent_client(agent)
+    ``moa_client`` is None for a held stream receipt, which owns no advisor spend.
+    Returns ``(pending_entries, duck_usage, duck_cost)``."""
     entries: list[Any] = []
     duck_usage: Any = None
     duck_cost: Optional[float] = None
-    if _has_moa_accounting(_moa_client):
+    if _has_moa_accounting(moa_client):
         from agent.moa_loop import MoAClient
 
-        if isinstance(_moa_client, MoAClient):
-            entries = _moa_client.consume_reference_entries()
+        if isinstance(moa_client, MoAClient):
+            entries = moa_client.consume_reference_entries()
         else:
-            duck_usage, duck_cost = _pop_moa_reference_usage(_moa_client)
-    if _moa_client is not None and hasattr(_moa_client, "consume_and_save_trace"):
+            duck_usage, duck_cost = _pop_moa_reference_usage(moa_client)
+    if moa_client is not None and hasattr(moa_client, "consume_and_save_trace"):
         try:
             # Streaming path: pass the streamed acting text so the trace is self-contained.
             _agg_streamed_text = getattr(agent, "_current_streamed_assistant_text", "") or ""
-            _moa_client.consume_and_save_trace(
+            moa_client.consume_and_save_trace(
                 agent.session_id, aggregator_output_fallback=_agg_streamed_text or None
             )
         except Exception as _moa_trace_exc:  # pragma: no cover - defensive
             logger.debug("MoA trace flush failed: %s", _moa_trace_exc, exc_info=True)
-    return _moa_client, entries, duck_usage, duck_cost
+    return entries, duck_usage, duck_cost
 
 
 def _commit_response_totals(
@@ -528,11 +528,7 @@ def record_response_usage(
         _agg_cost_model, _with_declared_write_tier(aggregator_usage, _cache_event), provider=_agg_cost_provider,
         base_url=_agg_cost_base_url, api_key=getattr(agent, "api_key", ""),
     )
-    _moa_entries: list[Any] = []
-    _duck_usage: Any = None
-    _duck_cost: Optional[float] = None
-    if receipt_route is None:
-        _moa_client, _moa_entries, _duck_usage, _duck_cost = _pop_moa_for_response(agent)
+    _moa_entries, _duck_usage, _duck_cost = _pop_moa_for_response(agent, _moa_client)
     if _duck_usage is not None:
         canonical_usage = canonical_usage + _duck_usage
     canonical_usage, _cost_delta, _commit_session_id, _commit_task = _commit_response_totals(

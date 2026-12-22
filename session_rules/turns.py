@@ -1938,6 +1938,7 @@ def _cut_after(message: str, marker: str, stop_marker: str, find) -> Optional[st
 # auto-load describer skips them so they are never read as the user's typed request.
 _SUPPORTING_FILES_END = "/scripts/foo.js`)."
 _TRAILING_BLOCK_ENDS = (("[Skill config (", "\n]"), ("[Skill setup note: ", "]\n\n"),
+                        ("[Skill environment note: ", "]\n\n"),
                         ("[This skill has supporting files", _SUPPORTING_FILES_END))
 
 

@@ -10,8 +10,10 @@ import pytest
 
 import terminal_backends.env_passthrough as _ep_mod
 from agent.skill_bundles import save_bundle
-from agent.skill_commands import build_preloaded_skills_prompt, build_skill_invocation_message
+from agent.skill_commands import (
+    _build_skill_message, _load_skill_payload, build_preloaded_skills_prompt, build_skill_invocation_message)
 from cron.scheduler import _build_job_prompt
+from session_rules.turns import extract_user_instruction_from_skill_message
 from tools import skills_sync, skills_tool
 from tools.registry import registry
 from tools.skill_usage import record_created
@@ -201,6 +203,20 @@ def test_cron_explains_skipped_passthrough(tmp_path, monkeypatch, caplog, attach
     for text in (prompt, "\n".join(logged)):
         assert "terminal.env_passthrough" in text and "EXAMPLE_CHART_COLOR" in text
         assert "chart-style" in text and "blue" not in text
+
+
+def test_auto_loaded_skill_note_is_not_the_typed_request(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("EXAMPLE_CHART_COLOR", "blue")
+    _create_skill(tmp_path / "skills", "chart-style", "required_environment_variables: [EXAMPLE_CHART_COLOR]\n")
+    loaded = _load_skill_payload("chart-style")
+    assert loaded
+    message = _build_skill_message(
+        loaded[0], loaded[1],
+        '[IMPORTANT: The "chart-style" skill is auto-loaded. Follow its instructions for this session.]')
+    assert "terminal.env_passthrough" in message
+    # No registered boundary: the turn was stored by an earlier process.
+    assert extract_user_instruction_from_skill_message(f"{message}\n\nDraw a pie chart.") == "Draw a pie chart."
 
 
 @pytest.mark.parametrize("mode", ["slash", "preload"])

@@ -860,13 +860,13 @@ Platform plugins may also populate these `MessageEvent` fields when the platform
 | Field | Meaning |
 |---|---|
 | `reply_to_message_id` | Platform ID of the message being quoted or replied to. |
-| `reply_to_text` | Text of that message, included as reply context in the agent turn. |
+| `reply_to_text` | Quoted message text. Hermes adds a reply pointer only when the text is non-empty and `reply_to_message_id` is set. |
 | `reply_to_author_name` | Display name of the original message's author. |
 | `reply_to_is_own_message` | `True` when the original message was sent by this bot. |
 | `channel_context` | Read-only surrounding channel messages, separate from the triggering message's `text`. |
 | `media_urls` | Local paths of inbound attachments available to the agent. |
 | `media_types` | MIME types corresponding to `media_urls`, in the same order. |
-| `media_text_inlined` | Per-attachment flags: `True` when text was already included in `text`; `None` retains the legacy text-inlining behavior. |
+| `media_text_inlined` | Flags aligned with `media_urls`. The attachment note treats a file's text as already included in `text` only if its flag is `True`. `False`, `None`, and missing flags are treated as not inlined. |
 
 Keep the three media lists aligned by attachment position. Leave unavailable
 reply or channel context fields unset rather than inventing content. These

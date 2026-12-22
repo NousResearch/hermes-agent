@@ -804,11 +804,19 @@ async def speak_stream_ws(ws: WebSocket) -> None:
                 if not cleaned:
                     continue
                 for piece in _split_text_for_speak_stream(cleaned, cap):
-                    for chunk in streamer.stream(piece):
-                        if stop.is_set():
-                            return
+                    # One WS frame per piece. The desktop client schedules every
+                    # binary frame as its own Web Audio buffer and Chromium
+                    # resamples each buffer independently (24k chunks into a
+                    # 48k context) — HTTP chunk boundaries become audible
+                    # resampler seams mid-sentence (the reported buzz).
+                    # Whole-piece frames move the seams to sentence gaps,
+                    # where they are masked by pauses.
+                    buf = b"".join(streamer.stream(piece))
+                    if stop.is_set():
+                        return
+                    if buf:
                         produced_audio = True
-                        loop.call_soon_threadsafe(chunks.put_nowait, chunk)
+                        loop.call_soon_threadsafe(chunks.put_nowait, buf)
         except Exception as exc:
             _log.warning("speak-stream synthesis failed: %s", exc)
             synthesis_failed = True

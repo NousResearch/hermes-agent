@@ -201,7 +201,8 @@ def test_probe_summary_only_block_is_not_text_before_a_tool_call(fake_llm, caplo
 _REFUSAL = "I can't help with that."
 
 
-@pytest.mark.parametrize("content", [[{"type": "text", "text": "partial"}], "   "], ids=["blocks", "blank-string"])
+@pytest.mark.parametrize("content", [[{"type": "text", "text": "partial"}], "   ", [{"type": "text", "text": None}]],
+                         ids=["blocks", "blank-string", "null-text"])
 def test_probe_content_the_transport_replaces_with_a_refusal_is_not_replayed(fake_llm, caplog, content):
     """List (or blank) content beside a structured refusal and no tool call: intake keeps only the refusal, so
     the replay shows none of the content and the refusal is the probe's first output."""

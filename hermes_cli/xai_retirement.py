@@ -90,7 +90,10 @@ def find_retired_xai_refs(config: dict[str, Any]) -> list[RetirementIssue]:
         # local, copilot, auto) may be served by that provider, so it is left alone.
         if isinstance(model, str) and model.strip().lower().startswith(("x-ai/", "xai/")):
             return True
-        return isinstance(provider, str) and provider.strip().lower() in ("xai", "x-ai", "grok")
+        if not isinstance(provider, str) or not provider.strip():
+            return False
+        from hermes_cli.providers import normalize_provider
+        return normalize_provider(provider) in ("xai", "xai-oauth")
 
     main_model = config.get("model")
     if isinstance(main_model, str):

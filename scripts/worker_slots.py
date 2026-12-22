@@ -143,12 +143,17 @@ def _scan(pool_dir: Path, size: int, ceiling: int, owner: str) -> list[int]:
     """Take this run's share of the free slots now; empty when every slot is held."""
     held: list[int] = []
     busy = 0
-    for index in range(size):
-        fd = _try_lock(pool_dir / f"slot-{index}")
-        if fd is None:
-            busy += 1
-        else:
-            held.append(fd)
+    try:
+        for index in range(size):
+            fd = _try_lock(pool_dir / f"slot-{index}")
+            if fd is None:
+                busy += 1
+            else:
+                held.append(fd)
+    except OSError:  # never keep the slots locked before the failure
+        for fd in held:
+            os.close(fd)
+        raise
     if not held:
         return held
     keep = _target(len(held), busy, size, ceiling)

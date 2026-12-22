@@ -103,3 +103,10 @@ def test_sync_persistence_and_completion_keep_heavy_startup_lazy():
         "print(p._dangerous_patterns_compiled.cache_info().currsize, "
         "e._hermes_provider_env_blocklist.cache_info().currsize)\n"
     ) == "0 0"
+
+
+def test_models_catalog_and_model_metadata_skip_redundant_startup_chains():
+    """Importing hermes_cli.models must not pull agent.model_metadata for the Codex -900k rule,
+    and importing agent.model_metadata must not trigger provider registry discovery."""
+    assert _run("import sys, hermes_cli.models; print('agent.model_metadata' in sys.modules)") == "False"
+    assert _run("import sys, agent.model_metadata; print('providers' in sys.modules)") == "False"

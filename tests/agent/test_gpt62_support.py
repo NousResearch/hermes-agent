@@ -10,7 +10,8 @@ import pytest
 @pytest.mark.parametrize("model,codex_window", [("gpt-6.2-astra", 272_000), ("gpt-6.2-sol", 500_000)])
 def test_first_party_model_routes_keep_capabilities_and_reasoning(monkeypatch, model, codex_window):
     from agent import models_dev
-    from agent.model_metadata import _resolve_codex_oauth_context_length_with_source, has_codex_context_variant
+    from agent.codex_context_variants import has_codex_context_variant
+    from agent.model_metadata import _resolve_codex_oauth_context_length_with_source
     from agent.reasoning_effort import codex_supported_efforts, is_astra_model
     from hermes_cli.codex_models import get_codex_model_ids
     from hermes_cli.model_normalize import normalize_model_for_provider
@@ -39,7 +40,7 @@ def test_first_party_model_routes_keep_capabilities_and_reasoning(monkeypatch, m
     assert _resolve_codex_oauth_context_length_with_source(model) == (codex_window, "fallback")
     assert _resolve_codex_oauth_context_length_with_source(f"{model}-900k") == (900_000, "fallback")
     # Offline, every -900k base resolves inside the verified cap, never the 1.05M direct-API window.
-    from agent.model_metadata import _CODEX_900K_ELIGIBLE_BASES
+    from agent.codex_context_variants import _CODEX_900K_ELIGIBLE_BASES
     assert all(_resolve_codex_oauth_context_length_with_source(f"{b}-900k")[0] == 900_000 for b in _CODEX_900K_ELIGIBLE_BASES)
     info = models_dev.get_model_info("openai", model)
     assert info is not None
@@ -353,7 +354,7 @@ def test_every_900k_variant_sends_its_base_request_on_codex():
     """A ``-900k`` picker variant only raises the local window: on the Codex backend it must send
     the exact request its base sends (same model, effort clamp, stripped parameters), else e.g.
     ``gpt-6.2-sol-900k`` sends ``effort: none`` and ``temperature``, which GPT-6.2 rejects."""
-    from agent.model_metadata import _CODEX_900K_ELIGIBLE_BASES
+    from agent.codex_context_variants import _CODEX_900K_ELIGIBLE_BASES
     from agent.transports.codex import ResponsesApiTransport
 
     transport = ResponsesApiTransport()

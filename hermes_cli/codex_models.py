@@ -55,12 +55,12 @@ def _add_context_variants(model_ids: list[str], windows: Optional[dict] = None) 
     """Insert ``<slug>-900k`` large-context picker variants after eligible base slugs.
 
     ``windows`` is the live account catalog's ``{slug: (context_window, max_context_window)}``; each
-    slug is judged by :func:`agent.model_metadata.codex_extended_window`, so a new catalog model with
+    slug is judged by :func:`agent.codex_context_variants.codex_extended_window`, so a new catalog model with
     a larger max gets its variant with no code change, and a slug the catalog does not extend gets
     none. Slugs without catalog windows (offline hints, forward-compat rows) use the offline allowlist.
     Base slugs keep the cheaper advertised window; the suffix is stripped before the wire.
     """
-    from agent.model_metadata import CODEX_CONTEXT_VARIANT_SUFFIX, codex_extended_window
+    from agent.codex_context_variants import CODEX_CONTEXT_VARIANT_SUFFIX, codex_extended_window
 
     out: list[str] = []
     present = set(model_ids)

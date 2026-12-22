@@ -19,8 +19,9 @@ For anything it recognises as outside these forms the answer is an :class:`Unres
 
 The work is bounded: a file with more than ``MAX_TOKENS`` tokens, or one whose names take more than ``WORK_BUDGET``
 steps to follow, gets the reason ``TOO_MUCH_WORK``. Values nested in more than ``MAX_DEPTH`` others are "nested too
-deeply". The reader counts and never looks at a clock, so neither answer depends on the machine, and the second one
-does not depend on the caller either while that is at most 500 calls deep (at Python's default limit of 1,000).
+deeply"; a name, a property read and an object literal each count as one. The reader counts and never looks at a
+clock, so neither answer depends on the machine. The second one does not depend on the caller either, while that is
+at most 500 calls deep (at Python's default limit of 1,000).
 
 Known limits. For these shapes it can return a literal that running the file would not give:
 

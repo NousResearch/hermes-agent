@@ -101,8 +101,12 @@ def _shared(target: GateTarget, mount: str, frozen: Iterable[str], backend: str)
     directory *mount* the sandbox sees, or reached through a link, which each side resolves for itself."""
     root = os.path.realpath(mount)
     for path in frozen:
-        named = os.path.normpath(os.path.join(os.path.realpath(target.host_cwd or root), os.path.expanduser(path)))
-        if os.path.realpath(named) != named or not Path(named).is_relative_to(root):
+        typed = os.path.join(target.host_cwd or mount, os.path.expanduser(path))
+        named = Path(os.path.normpath(typed))
+        for project in (target.host_cwd or mount, mount):  # the project folder itself may be reached through a link
+            if named.is_relative_to(project):
+                named = Path(os.path.realpath(project), named.relative_to(project))
+        if Path(os.path.realpath(typed)) != named or not named.is_relative_to(root):
             return GateTarget(None, _UNSEEN.format(where=f"{path} (outside the mounted project, or a link)", backend=backend))
     return target
 

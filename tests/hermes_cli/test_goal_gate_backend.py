@@ -172,6 +172,18 @@ def test_frozen_path_must_be_the_same_file_in_the_sandbox(docker_session):
     assert box.calls == []
 
 
+def test_freeze_accepts_a_project_folder_reached_through_a_link(docker_session, monkeypatch):
+    project, box = docker_session()
+    (project / "check.sh").write_text("true\n", encoding="utf-8")
+    link = project.parent / "link"
+    link.symlink_to(project)
+    monkeypatch.setenv("TERMINAL_CWD", str(link))
+    box.host_cwd = str(link)
+    for i, path in enumerate(("check.sh", link / "check.sh", project / "check.sh")):
+        assert _check(_goal(f"gate-link-{i}", f"--freeze {path} sh check.sh"))["verdict"] == "done"
+    assert len(box.calls) == 3
+
+
 def test_freeze_is_refused_when_the_container_gets_no_mount(docker_session, monkeypatch):
     """A per-session container mounts only a folder the session registered, whatever the mount flag says."""
     project, _ = docker_session()

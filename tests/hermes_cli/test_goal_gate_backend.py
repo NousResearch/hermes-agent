@@ -294,6 +294,28 @@ def test_missing_start_directory_pauses_without_using_a_retry(docker_session, mo
     assert _check(mgr)["verdict"] == "gate_failed" and mgr.state.gates[0].attempts == 1
 
 
+@pytest.mark.parametrize("mount_flag", ["-v", "--mount"])
+@pytest.mark.parametrize("frozen", ["checks/test.sh", "checks", "."])
+def test_gate_pauses_when_another_volume_covers_a_frozen_path(docker_session, frozen, mount_flag):
+    from terminal_backends.docker import DockerEnvironment
+    project, box = docker_session()
+    (project / "checks").mkdir()
+    (project / "checks/test.sh").write_text("true\n", encoding="utf-8")
+    (project / "other.sh").write_text("true\n", encoding="utf-8")
+    other = project.parent / "other"
+    other.mkdir()
+    box._persistent = False
+    volumes = [f"{other}:/workspace/checks:ro"] if mount_flag == "-v" else []
+    box._all_run_args, _ = DockerEnvironment._mount_args(box, volumes, str(project), True, "gate-overlay")
+    if mount_flag == "--mount":
+        box._all_run_args += ["--mount", f"type=bind,source={other},target=/workspace/checks,readonly"]
+    assert box.host_cwd_mount == "/workspace"
+    decision = _check(_goal("gate-overlay", f"--freeze {frozen} sh checks/test.sh"))
+    assert decision["status"] == "paused" and "under another volume" in decision["message"]
+    assert box.calls == []
+    assert _check(_goal("gate-beside", "--freeze other.sh sh other.sh"))["verdict"] == "done"
+
+
 @pytest.mark.parametrize("raw, mount, expected", [
     ("/srv/app", None, "/srv/app"),         # an in-container path the user configured
     ("/home/me/app", None, "/root"),        # a host path nothing mounts

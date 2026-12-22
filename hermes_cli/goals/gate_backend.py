@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import os
+import posixpath
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterable, NamedTuple, Optional
@@ -116,9 +117,22 @@ def _start_directory(raw: str, plan: Any, env: Any, project: Optional[str] = Non
         plan.config["cwd"] if _is_unusable_container_cwd(raw) else raw, plan.env_type, env)
 
 
-def _shared(target: GateTarget, mount: str, frozen: Iterable[str], backend: str) -> GateTarget:
+def _overlaid(env: Any, relative: Path) -> bool:
+    """Whether another mount of the running container covers *relative* in the mounted project, or part of it."""
+    from approval.boundary import _extra_args
+    from utils.path_containment import is_within
+
+    project = getattr(env, "host_cwd_mount", None) or ""
+    path = posixpath.join(project, relative.as_posix())
+    mounts = _extra_args({"docker_extra_args": getattr(env, "_all_run_args", ())}).mounts
+    return any(is_within(t, project) and not is_within(project, t) and (is_within(path, t) or is_within(t, path))
+               for t in (m.removesuffix(" (read-only)") for m in mounts))
+
+
+def _shared(target: GateTarget, mount: str, frozen: Iterable[str], backend: str, env: Any = None) -> GateTarget:
     """*target*, or a refusal when a frozen path is not the same file on both sides: outside the host
-    directory *mount* the sandbox sees, or reached through a link or ``..``, which each side resolves for itself."""
+    directory *mount* the sandbox sees, reached through a link or ``..``, which each side resolves for itself,
+    or under another volume of the running container *env*."""
     root = os.path.realpath(mount)
     for path in frozen:
         typed = os.path.join(target.host_cwd or mount, os.path.expanduser(path))
@@ -126,8 +140,9 @@ def _shared(target: GateTarget, mount: str, frozen: Iterable[str], backend: str)
         for project in (target.host_cwd or mount, mount):  # the project folder itself may be reached through a link
             if named.is_relative_to(project):
                 named = Path(os.path.realpath(project), named.relative_to(project))
-        if (".." in Path(path).parts or Path(os.path.realpath(typed)) != named or not named.is_relative_to(root)):
-            where = f"{path} (outside the mounted project, or through a link or ..)"
+        if (".." in Path(path).parts or Path(os.path.realpath(typed)) != named or not named.is_relative_to(root)
+                or _overlaid(env, named.relative_to(root))):
+            where = f"{path} (outside the mounted project, through a link or .., or under another volume)"
             return GateTarget(None, _UNSEEN.format(where=where, backend=backend))
     return target
 
@@ -177,4 +192,4 @@ def gate_target(session_id: str, *, frozen: Iterable[str]) -> GateTarget:
     if frozen and host_cwd is None:
         return GateTarget(None, _UNSEEN.format(where=cwd, backend=plan.env_type))
     sandbox = GateSandbox(lambda: _acquire_env(plan, session_id), plan.env_type, cwd, (plan.effective_task_id, session_id))
-    return _shared(GateTarget(host_cwd, None, sandbox), getattr(env, "host_cwd", None) or "", frozen, plan.env_type)
+    return _shared(GateTarget(host_cwd, None, sandbox), getattr(env, "host_cwd", None) or "", frozen, plan.env_type, env)

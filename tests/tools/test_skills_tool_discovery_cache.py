@@ -92,3 +92,36 @@ def test_cached_listing_follows_kanban_selection_on_every_tier(tmp_path, monkeyp
             on = listed()
         again = listed()
     assert (off, on, again) == ([], ["ext-task", "local-task"], [])
+
+
+@pytest.mark.parametrize("before", [False, True])
+def test_one_listing_gives_equivalent_kanban_gates_one_answer(tmp_path, monkeypatch, before):
+    """A Kanban change in the middle of building (or revalidating) a listing must not show one
+    Kanban-gated skill and hide another; the next call then follows the new state."""
+    import agent.skill_utils as su
+
+    gates = {"plain": "[kanban]", "scalar": "' Kanban '", "mixed": "[kanban, s6]"}
+    for name, gate in gates.items():
+        d = tmp_path / "skills" / "review" / name
+        d.mkdir(parents=True)
+        (d / "SKILL.md").write_text(
+            f"---\nname: {name}\ndescription: d\nenvironments: {gate}\n---\n", encoding="utf-8")
+    monkeypatch.setitem(su._ENV_DETECT_CACHE, "s6", False)
+    state = {"on": before, "flip": True}
+
+    def detect():
+        answer = state["on"]
+        if state["flip"]:  # the selection changes right after the first reading
+            state.update(on=not answer, flip=False)
+        return answer
+
+    monkeypatch.setitem(su._ENV_DETECTORS, "kanban", detect)
+
+    def listed():
+        return sorted(s["name"] for s in st.find_all_skills())
+
+    shown = {True: sorted(gates), False: []}
+    assert listed() == shown[before]  # flips mid-build
+    state["flip"] = True
+    assert listed() == shown[not before]  # flips back mid-revalidation
+    assert listed() == shown[before]

@@ -408,9 +408,11 @@ def _skill_catalog(*, skip_disabled: bool = False, include_hidden: bool = False)
     now = time.monotonic()
     cached = _SKILLS_CACHE.get(cache_key)
     # ``environments:`` verdicts (e.g. kanban) change without any file changing: the cached view
-    # holds only while every verdict it was filtered with still answers the same.
+    # holds only while every detector it was filtered with still answers the same. One call reads
+    # each detector once, so a change mid-call cannot split equivalent gates.
+    environment: dict[str, bool] = {}
     if cached is not None and cached[0] == signature and (now - cached[1]) < _SKILLS_CACHE_TTL_SECONDS and all(
-            skill_matches_environment({"environments": list(tags)}) == verdict for tags, verdict in cached[3]):
+            skill_matches_environment({"environments": [tag]}, environment) == active for tag, active in cached[3]):
         # Shallow copies: callers mutate the returned dicts (web_server annotates
         # s["enabled"]/s["usage"]); handing out cached objects would poison the cache.
         return [dict(s) for s in cached[2]]
@@ -421,17 +423,6 @@ def _skill_catalog(*, skip_disabled: bool = False, include_hidden: bool = False)
         else None
     )
     category_roots = _category_search_dirs()
-    verdicts: dict[tuple[str, ...], bool] = {}  # the exact answers this view is filtered with
-
-    def matches_environment(frontmatter: dict) -> bool:
-        envs = frontmatter.get("environments")
-        if not envs:
-            return True
-        tags = tuple(str(e) for e in (envs if isinstance(envs, list) else [envs]))
-        if tags not in verdicts:
-            verdicts[tags] = skill_matches_environment({"environments": list(tags)})
-        return verdicts[tags]
-
     scanned = []
     for idx, (tier, scan_dir) in enumerate(roots):  # project dirs go through the quarantine chokepoint
         root_sig = root_sigs[idx] if (root_sigs is not None and tier != TIER_PROJECT) else None
@@ -471,13 +462,13 @@ def _skill_catalog(*, skip_disabled: bool = False, include_hidden: bool = False)
                 "description": description,
                 "category": _get_category_from_path(skill_md, roots=category_roots), "tier": tier, "root": scan_dir,
                 "path": skill_md, "visible": bool(skill_matches_platform(frontmatter)
-                                                  and matches_environment(frontmatter)
+                                                  and skill_matches_environment(frontmatter, environment)
                                                   and skill_matches_apps(frontmatter))})
     skills = [s for s in resolve_skill_catalog(scanned)
               if (s.pop("visible") or include_hidden) and not is_disabled_entry(s, disabled)]
     # Keyed by the signature computed BEFORE the scan: a write racing the scan changes the
     # signature, so the next call re-scans instead of serving a torn result.
-    _SKILLS_CACHE[cache_key] = (signature, now, skills, tuple(verdicts.items()))
+    _SKILLS_CACHE[cache_key] = (signature, now, skills, tuple(environment.items()))
     return [dict(s) for s in skills]
 
 

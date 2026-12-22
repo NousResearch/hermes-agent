@@ -140,7 +140,7 @@ def _verify(monkeypatch, restart, *, fleet_state="current", plan=None, dashboard
     monkeypatch.setattr("hermes_cli.gateway_migrate.maybe_auto_migrate_after_update", lambda **_: None)
     monkeypatch.setattr("hermes_cli.update_cmd_stale_survivors.signal_stale_fleet_survivors", lambda *a: None)
     monkeypatch.setattr(fleet_verify, "_collect_fleet_snapshot",
-                        lambda outcome, expected: [{"profile": "default", "pid": 1563620, "state": fleet_state}])
+                        lambda outcome, expected, **kwargs: [{"profile": "default", "pid": 1563620, "state": fleet_state}])
     update_cmd_fleet._write_fleet_restart_pending_marker()
     with update_receipt.update_receipt_scope():
         update_receipt.begin_update_receipt()

@@ -75,7 +75,7 @@ _CHILD = textwrap.dedent('''
     from hermes_cli import git_commit_graph
     git_commit_graph.spawn_commit_graph_refresh = lambda root: False
     verify._print_legacy_units_warning = lambda: None
-    verify._collect_fleet_snapshot = lambda *args: []
+    verify._collect_fleet_snapshot = lambda *args, **kwargs: []
     windows_resume = None
     marker = home / ".update_exit_code"
     if mode.startswith("ipc-"):

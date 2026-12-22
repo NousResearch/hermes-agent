@@ -471,7 +471,7 @@ def test_update_defers_multiplex_migration_until_secondary_restart_finishes(flee
         killed_pids=set(), self_restart_pending_pids={busy},
     )
     snapshot = [{"profile": "coder", "pid": busy, "state": "restart_pending"}]
-    monkeypatch.setattr(fleet_verify, "_collect_fleet_snapshot", lambda *_: snapshot)
+    monkeypatch.setattr(fleet_verify, "_collect_fleet_snapshot", lambda *_, **kwargs: snapshot)
     monkeypatch.setattr(fleet_verify, "_print_legacy_units_warning", lambda: None)
     monkeypatch.setattr("hermes_cli.update_cmd_maint._refresh_dashboard_after_update", lambda **kw: None)
     monkeypatch.setattr("hermes_cli.update_cmd._surviving_pre_update_serve_runtimes", lambda plan: [])

@@ -269,7 +269,7 @@ def _publish_deps_fault_release(w: G.World, tag: str) -> str:
     """A release whose dependency preparation (``ensure_tools_for_sync``) fails while the toggle exists."""
     text = _head_file(w, "pm/client.py")
     if _DEPS_MARK not in text:
-        m = re.search(r"^def ensure_tools_for_sync\(\) -> None:\n    \"\"\".*?\"\"\"\n", text, re.DOTALL | re.MULTILINE)
+        m = re.search(r"^def ensure_tools_for_sync\([^)]*\) -> None:\n    \"\"\".*?\"\"\"\n", text, re.DOTALL | re.MULTILINE)
         assert m, "premise: pm/client.py has no ensure_tools_for_sync() with a docstring to inject after"
         text = text[:m.end()] + _HOSTILE_DEPS + text[m.end():]
     return w.publish(f"release: e2e hostile post deps {tag}", {

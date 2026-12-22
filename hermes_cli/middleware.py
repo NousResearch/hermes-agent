@@ -13,7 +13,7 @@ import reprlib
 from copy import deepcopy
 from dataclasses import dataclass, field
 from threading import get_ident
-from typing import TYPE_CHECKING, Any, Callable, Dict, List
+from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List
 
 if TYPE_CHECKING:
     from hermes_cli.plugin_sdk.activation import Activation
@@ -163,15 +163,28 @@ def run_llm_execution_middleware(
         request=request, original_request=context.pop("original_request", request), **context)
 
 
-def agent_tool_wrappers() -> tuple[list[Callable], list[Callable]]:
+class AgentToolWrappers(list[Callable]):
+    """One kind of registered ``tool_execution`` wrapper. The chain rereads the registry when it starts,
+    because a plugin may load or unload between listing the wrappers and running them."""
+
+    def __init__(self, callbacks: Iterable[Callable], *, sdk: bool) -> None:
+        super().__init__(cb for cb in callbacks if isinstance(cb, SdkMiddleware) is sdk)
+        self.sdk = sdk
+
+    def __bool__(self) -> bool:
+        """Whether this kind is registered now: a reload during the call may have added the first one."""
+        from hermes_cli.plugins import _delivery_manager
+
+        registered = _delivery_manager()._middleware.get(TOOL_EXECUTION_MIDDLEWARE, ())
+        return any(isinstance(cb, SdkMiddleware) is self.sdk for cb in registered)
+
+
+def agent_tool_wrappers() -> tuple[AgentToolWrappers, AgentToolWrappers]:
     """Native wrappers may rewrite before policy. SDK wrappers see the authorized call."""
     from hermes_cli.plugins import _delivery_manager
 
-    native: list[Callable] = []
-    sdk: list[Callable] = []
-    for callback in _delivery_manager()._middleware.get(TOOL_EXECUTION_MIDDLEWARE, ()):
-        (sdk if isinstance(callback, SdkMiddleware) else native).append(callback)
-    return native, sdk
+    registered = _delivery_manager()._middleware.get(TOOL_EXECUTION_MIDDLEWARE, ())
+    return AgentToolWrappers(registered, sdk=False), AgentToolWrappers(registered, sdk=True)
 
 
 def run_tool_execution_middleware(
@@ -186,44 +199,21 @@ def run_tool_execution_middleware(
 def run_checked_tool_execution(
     tool_name: str, args: dict[str, Any], next_call: Callable[[dict[str, Any]], Any], **context: Any,
 ) -> Any:
-    """Execution wrappers can short-circuit but must not change an already checked request."""
-    from hermes_cli.plugin_sdk.delivery import SdkCallback
-    from hermes_cli.plugins import _delivery_manager
-    from tools.registry import tool_error
+    """Run an authorized call. An SDK wrapper can short-circuit it but not change its arguments;
+    native wrappers keep ``next_call(modified_args)`` whichever other plugins are enabled."""
+    return run_tool_execution_middleware(tool_name, args, next_call, lock_sdk_args=True, **context)
 
-    manager = _delivery_manager()
-    wrappers = context.pop("wrappers", None)
-    if wrappers is None:
-        wrappers = list(manager._middleware.get(TOOL_EXECUTION_MIDDLEWARE, ()))
-    if not wrappers:
-        return run_tool_execution_middleware(tool_name, args, next_call, wrappers=wrappers, **context)
-    # Keep legacy forwarding unchanged unless an SDK wrapper or SDK pre_tool_call policy participates.
-    has_sdk_wrapper = any(isinstance(cb, SdkMiddleware) for cb in wrappers)
-    has_sdk_policy = manager.has_hook("pre_tool_call") and any(
-        isinstance(cb, SdkCallback) and cb.is_policy for cb in getattr(manager, "_hooks", {}).get("pre_tool_call", ())
-    )
-    if not has_sdk_wrapper and not has_sdk_policy:
-        return run_tool_execution_middleware(tool_name, args, next_call, wrappers=wrappers, **context)
+
+def _args_fingerprint(args: Any) -> str:
+    # Python equality considers True, 1 and 1.0 equal; the tool's schema does not.
+    return json.dumps(args, allow_nan=False, sort_keys=True)
+
+
+def _args_changed(proposed: Any, fingerprint: str) -> bool:
     try:
-        checked = deepcopy(args)
-        # Python equality considers True, 1 and 1.0 equal; the tool's schema does not.
-        fingerprint = json.dumps(checked, allow_nan=False, sort_keys=True)
-    except (ValueError, TypeError) as exc:
-        return tool_error(
-            f"Tool arguments must be JSON-serializable: {exc}",
-            error_type="invalid_arguments",
-        )
-
-    def dispatch(proposed: dict[str, Any]) -> Any:
-        try:
-            proposed_fingerprint = json.dumps(proposed, allow_nan=False, sort_keys=True)
-        except (ValueError, TypeError):
-            return tool_error("Tool arguments changed after authorization; make edits in tool_request instead")
-        if proposed_fingerprint != fingerprint:
-            return tool_error("Tool arguments changed after authorization; make edits in tool_request instead")
-        return next_call(checked)
-
-    return run_tool_execution_middleware(tool_name, args, dispatch, wrappers=wrappers, **context)
+        return _args_fingerprint(proposed) != fingerprint
+    except (ValueError, TypeError):
+        return True
 
 
 class _DownstreamExecutionError(Exception):
@@ -236,13 +226,18 @@ class _DownstreamExecutionError(Exception):
 
 
 def _run_execution_chain(kind: str, terminal_call: Callable[[Any], Any], *,
-                         wrappers: list[Callable] | None = None, **kwargs: Any) -> Any:
+                         wrappers: list[Callable] | None = None, lock_sdk_args: bool = False, **kwargs: Any) -> Any:
     from hermes_cli.plugins import _delivery_manager
     from hermes_cli.plugins_dispatch import PluginDispatchMixin
 
     payload_key = "request" if "request" in kwargs else "args"
     manager = _delivery_manager()
-    callbacks = wrappers if wrappers is not None else list(manager._middleware.get(kind, []))
+    # A list the caller built itself is not tied to the registry and runs as given.
+    from_registry = wrappers is None or isinstance(wrappers, AgentToolWrappers)
+    if isinstance(wrappers, AgentToolWrappers):
+        callbacks: list[Callable] = AgentToolWrappers(manager._middleware.get(kind, ()), sdk=wrappers.sdk)
+    else:
+        callbacks = wrappers if wrappers is not None else list(manager._middleware.get(kind, []))
     if not callbacks:
         return terminal_call(kwargs[payload_key])
 
@@ -251,6 +246,19 @@ def _run_execution_chain(kind: str, terminal_call: Callable[[Any], Any], *,
             return terminal_call(payload)
 
         callback = callbacks[index]
+        if from_registry and not any(cb is callback for cb in manager._middleware.get(kind, ())):
+            return call_at(index + 1, payload)  # unloaded while an outer wrapper ran
+        fingerprint: str | None = None
+        checked = payload
+        if lock_sdk_args and isinstance(callback, SdkMiddleware):
+            from tools.registry import tool_error
+
+            try:
+                # The wrapper gets its own copy, so editing it in place cannot change what is forwarded.
+                checked, payload = deepcopy(payload), deepcopy(payload)
+                fingerprint = _args_fingerprint(payload)
+            except (ValueError, TypeError) as exc:
+                return tool_error(f"Tool arguments must be JSON-serializable: {exc}", error_type="invalid_arguments")
         next_called = False
         next_succeeded = False
         next_result: Any = None
@@ -267,7 +275,13 @@ def _run_execution_chain(kind: str, terminal_call: Callable[[Any], Any], *,
                 )
             next_called = True
             try:
-                next_result = call_at(index + 1, payload if next_payload is None else next_payload)
+                if fingerprint is None:
+                    next_result = call_at(index + 1, payload if next_payload is None else next_payload)
+                elif next_payload is not None and _args_changed(next_payload, fingerprint):
+                    next_result = tool_error(
+                        "Tool arguments changed after authorization; make edits in tool_request instead")
+                else:
+                    next_result = call_at(index + 1, checked)
                 next_succeeded = True
                 return next_result
             except Exception as exc:

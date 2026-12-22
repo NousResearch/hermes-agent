@@ -496,7 +496,14 @@ def test_middleware_fail_closed_owned_by_and_safe_fingerprint(tmp_path: Path, mo
     legacy_mut = lambda next_call, args, **kw: next_call({"x": float("nan")})
     sdk_hook = sdk_delivery.SdkCallback(lambda _e, _s: None, descriptor("pre_tool_call", "decide"))
     mgr._hooks["pre_tool_call"] = [sdk_hook]
-    bad_prop = json.loads(middleware.run_checked_tool_execution("t", {"x": 1}, terminal, wrappers=[legacy_mut]))
+    assert middleware.run_checked_tool_execution("t", {"x": 1}, terminal, wrappers=[legacy_mut]) == "ok"
+    lossy = json.loads(middleware.run_checked_tool_execution("t", {"x": 1}, terminal, wrappers=[legacy_mut, passthrough]))
+    assert lossy["error_type"] == "invalid_arguments"
+    sdk_mut = middleware.SdkMiddleware(
+        middleware.TOOL_EXECUTION_MIDDLEWARE,
+        lambda _e, *, next_call: (next_call({"x": True}), {"forward": True})[1],
+    )
+    bad_prop = json.loads(middleware.run_checked_tool_execution("t", {"x": 1}, terminal, wrappers=[sdk_mut]))
     assert "changed after authorization" in bad_prop["error"]
 
     # _invoke_wrapper converts HostCallableReleased to RuntimeError.
@@ -515,11 +522,10 @@ def test_middleware_fail_closed_owned_by_and_safe_fingerprint(tmp_path: Path, mo
 # ── delivery.py + plugins_dispatch.py ────────────────────────────────────────────────────────────
 
 
-def test_delivery_isolate_args_and_held_transform_non_holder(tmp_path: Path) -> None:
+def test_delivery_shares_args_with_legacy_and_held_transform_non_holder(tmp_path: Path) -> None:
     legacy_cb = lambda **kw: kw["args"].__setitem__("mut", True)
     payload = {"args": {"a": 1}}
     d_legacy = sdk_delivery.Delivery("pre_tool_call", [legacy_cb], payload)
-    assert d_legacy.isolate_args is False
     for cb, kw in d_legacy.calls():
         cb(**kw)
     assert payload["args"] == {"a": 1, "mut": True}
@@ -527,11 +533,10 @@ def test_delivery_isolate_args_and_held_transform_non_holder(tmp_path: Path) -> 
     sdk_cb = sdk_delivery.SdkCallback(lambda _e, _s: None, descriptor("pre_tool_call", "decide"))
     payload2 = {"tool_name": "t", "args": {"a": 1}}
     d_mixed = sdk_delivery.Delivery("pre_tool_call", [legacy_cb, sdk_cb], payload2)
-    assert d_mixed.isolate_args is True
     for cb, kw in d_mixed.calls():
         if cb is legacy_cb:
             cb(**kw)
-    assert payload2["args"] == {"a": 1}
+    assert payload2["args"] == {"a": 1, "mut": True}
 
     mgr = plugins.PluginManager(scope_key=str(tmp_path), owner_home=tmp_path)
     hook = OutputHook("transform_llm_output", object, (str,), "transform")

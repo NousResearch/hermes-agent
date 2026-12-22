@@ -333,7 +333,14 @@ class PluginDispatchMixin:
         # unrelated adapter payloads into one monolithic compatibility contract.
         if hook_name != "gateway_platform_event":
             kwargs.setdefault("telemetry_schema_version", OBSERVER_SCHEMA_VERSION)
-        return self._run_hook_callbacks(Delivery(hook_name, self._hooks.get(hook_name, []), kwargs))
+        return self._run_hook_callbacks(self._delivery(hook_name, kwargs))
+
+    def _delivery(self, hook_name: str, payload: dict[str, Any]) -> Delivery:
+        """One emission to the current callbacks, each skipped if its plugin unloads before its turn."""
+        def registered() -> list[Callable]:
+            return self._hooks.get(hook_name, [])
+
+        return Delivery(hook_name, registered(), payload, registered=registered)
 
     def _tracked_hook_owner(self, hook_name: str, cb: Callable) -> Optional[str]:
         """Return the owning plugin id recorded by :meth:`track_hook`, or ``None`` if untracked."""
@@ -714,7 +721,7 @@ class PluginDispatchMixin:
         from hermes_cli.plugins import _resolve_hook_callback_timeout
         if hook_name != "gateway_platform_event":
             kwargs.setdefault("telemetry_schema_version", OBSERVER_SCHEMA_VERSION)
-        delivery = Delivery(hook_name, self._hooks.get(hook_name, []), kwargs)
+        delivery = self._delivery(hook_name, kwargs)
         results = delivery.results
         timeout = _resolve_hook_callback_timeout()
         use_timeout = _hook_uses_callback_timeout(hook_name, timeout)

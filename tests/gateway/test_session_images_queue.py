@@ -1,7 +1,9 @@
 """Non-canonical image.attach_bytes -> plain prompt.submit queueing on the gateway authority."""
 import asyncio
 import base64
+import io
 import json
+import struct
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -19,6 +21,9 @@ from tests.fixtures.storage_seed import seed_session
 from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
 
 PNG = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl2nL8AAAAASUVORK5CYII=')
+# 2x1, 24-bit: a red pixel, then a blue one.
+BMP = (b'BM' + struct.pack('<IHHI', 62, 0, 0, 54) + struct.pack('<IiiHHIIiiII', 40, 2, 1, 1, 24, 0, 8, 0, 0, 0, 0)
+       + b'\x00\x00\xff\xff\x00\x00\x00\x00')
 GIF = base64.b64decode('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7')
 
 
@@ -515,3 +520,26 @@ async def test_retry_of_imageless_plain_submit_ignores_later_upload(tmp_path, mo
         assert payload['attachments_v1']['media_types'] == ['image/png']
         assert Path(payload['attachments_v1']['media'][0]['path']).read_bytes() == PNG
         await owner.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('filename', ['photo.bmp', 'PHOTO.BMP', ''])
+async def test_bmp_upload_is_staged_as_png_and_admitted(tmp_path, monkeypatch, filename):
+    """The desktop picker offers BMP, which no provider is sure to accept: it is staged as PNG with the same pixels."""
+    from PIL import Image
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    with open_persistence(profile_scope(home=tmp_path)) as db:
+        conn = _attach_connection(_make_authority(tmp_path, db, monkeypatch))
+        uploaded = await _upload(conn, data=BMP, filename=filename)
+        assert 'result' in uploaded, uploaded
+        staged = Path(uploaded['result']['path'])
+        assert (staged.suffix, uploaded['result']['mime']) == ('.png', 'image/png')
+        assert uploaded['result']['bytes'] == staged.stat().st_size
+        submitted = await _submit(conn, 'bmp-turn')
+        assert 'result' in submitted, submitted
+        admitted = _admission_payload(db, 'bmp-turn')['attachments_v1']
+        assert admitted['media_types'] == ['image/png']
+        with Image.open(io.BytesIO(Path(admitted['media'][0]['path']).read_bytes())) as image:
+            assert image.format == 'PNG'
+            assert [image.convert('RGB').getpixel((x, 0)) for x in (0, 1)] == [(255, 0, 0), (0, 0, 255)]
+        await conn.close()

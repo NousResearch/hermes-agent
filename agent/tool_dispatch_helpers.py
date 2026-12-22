@@ -378,7 +378,12 @@ def _classify_batch_admission(tool_call, execution_cwd: Optional[Path], *, agent
 
 
 def _plan_tool_batch_segments(
-    tool_calls, *, agent=None, execution_cwd: Optional[Path] = None, trace: Optional[list[dict[str, Any]]] = None,
+    tool_calls,
+    *,
+    agent=None,
+    execution_cwd: Optional[Path] = None,
+    trace: Optional[list[dict[str, Any]]] = None,
+    log_trace: bool = False,
 ) -> list[tuple]:
     """Split a tool-call batch into ordered ``("parallel"|"sequential", calls)`` segments.
 
@@ -438,8 +443,11 @@ def _plan_tool_batch_segments(
         current_indices.append(index)
 
     _close_parallel()
+    ordered = [explained[i] for i in sorted(explained)] if (trace is not None or log_trace) else []
     if trace is not None:
-        trace.extend(explained[i] for i in sorted(explained))
+        trace.extend(ordered)
+    if log_trace and ordered:  # call indices + reason codes only (no args or paths)
+        logger.debug("Tool batch serialized calls (%d): %s", len(tool_calls), ordered)
     return segments
 
 

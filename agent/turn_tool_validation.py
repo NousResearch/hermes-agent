@@ -291,10 +291,16 @@ def validate_tool_calls(
         # them: dispatch the batch as emitted, so the reads run once and the executor answers
         # each broken call in place, by its own id, without running it. Any sibling that may
         # have a side effect keeps the whole-answer retry, so nothing runs from that answer.
+        from agent.inline_tool_executors import is_context_engine_tool, is_memory_provider_tool
         runnable = [tc for tc in tool_calls
                     if coalesce_tool_call_id(tc) not in invalid_json_args and tc.function.name in valid_names]
         if (finish_reason != FINISH_REASON_LENGTH and runnable
-                and not any(tool_may_have_side_effect(tc.function.name) for tc in runnable)):
+                and not any(
+                    tool_may_have_side_effect(tc.function.name)
+                    or is_context_engine_tool(agent, tc.function.name)
+                    or is_memory_provider_tool(agent, tc.function.name)
+                    for tc in runnable
+                )):
             agent._invalid_json_retries = 0
             agent._buffer_vprint(
                 f"⚠️  Not running {len(malformed)} call(s) with invalid JSON; executing {len(runnable)} read(s)"

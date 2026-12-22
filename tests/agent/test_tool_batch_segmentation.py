@@ -409,7 +409,7 @@ def test_trace_explains_every_serialized_call_and_matches_actual_dispatch(agent,
         return json.dumps({"ok": name})
 
     messages: list = []
-    with caplog.at_level("DEBUG", logger="run_agent"), patch("tools.calls.handle_function_call", side_effect=fake_handle):
+    with caplog.at_level("DEBUG", logger="agent.tool_dispatch_helpers"), patch("tools.calls.handle_function_call", side_effect=fake_handle):
         agent._execute_tool_calls(SimpleNamespace(content="", tool_calls=calls), messages, "task-1")
     assert order == ["r1", "t1", "r2"]
     assert [m["tool_call_id"] for m in messages] == ["r1", "t1", "r2"]

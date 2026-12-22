@@ -16,6 +16,7 @@ import {
   hermesApi,
   hermesApiAs,
   profileScoped,
+  type ResolvedOwner,
   resolveOwnerNow,
   STARTUP_REQUEST_TIMEOUT_MS
 } from './client'
@@ -68,6 +69,20 @@ export function getCronJob(jobId: string): Promise<CronJob> {
     path: `/api/cron/jobs/${encodeURIComponent(jobId)}`
   })
 }
+
+/** Every job in one resolved owner's store, sent as is: an owner with no connection never borrows the window's. */
+export function getCronJobsAs(owner: ResolvedOwner): Promise<CronJob[]> {
+  return hermesApiAs<CronJob[]>(owner, { path: `/api/cron/jobs${ownerQuery(owner)}` })
+}
+
+/** One job, found by the same lookup its delete uses; rejects with `isCronJobGone` when nothing holds it. */
+export function getCronJobAs(jobId: string, owner: ResolvedOwner): Promise<CronJob> {
+  return hermesApiAs<CronJob>(owner, { path: `/api/cron/jobs/${encodeURIComponent(jobId)}${ownerQuery(owner)}` })
+}
+
+/** The backend's own "Job not found", never another 404 (an unknown profile, a missing route). */
+export const isCronJobGone = (error: unknown) =>
+  /\bjob not found\b/i.test(error instanceof Error ? error.message : String(error))
 
 /** A Run-history row: a run session, plus the verdict of its own matched scheduler execution. */
 export interface CronRunRow extends SessionInfo {

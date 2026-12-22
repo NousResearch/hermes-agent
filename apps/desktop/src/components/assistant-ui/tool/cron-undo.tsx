@@ -1,7 +1,7 @@
 import { useStore } from '@nanostores/react'
-import { useState } from 'react'
+import { type QueryClient, useMutation, useMutationState, useQuery, useQueryClient } from '@tanstack/react-query'
 
-import { deleteCronJob } from '@/api/cron'
+import { deleteCronJob, getCronJobAs, getCronJobsAs, isCronJobGone } from '@/api/cron'
 import { useSessionView } from '@/app/chat/session-view'
 import { Button } from '@/components/ui/button'
 import { useI18n } from '@/i18n'
@@ -37,18 +37,40 @@ export function cronUndoJobId(toolName: string, result: unknown): string | undef
   return typeof jobId === 'string' && JOB_ID.test(jobId) ? jobId : undefined
 }
 
-type UndoState = 'failed' | 'idle' | 'removed' | 'removing'
-
 /** "Undo" beside a job Hermes saved without a card: removes that job through the job-remove path
  *  (`DELETE /api/cron/jobs/<id>`) on the gateway and profile that own this row's session, which can
- *  differ from the window's foreground connection in a session tile. */
+ *  differ from the window's foreground connection in a session tile.
+ *
+ *  The click lives in the mutation cache, not the row: a chat closed and reopened mid-delete, or after
+ *  it, still shows what happened. After a restart the owner's job store answers instead. */
 export function CronUndoAction({ jobId }: { jobId: string }) {
   const { t } = useI18n()
   const storedId = useStore(useSessionView().$storedId)
   const copy = t.assistant.approval.schedule
-  const [state, setState] = useState<UndoState>('idle')
+  const queryClient = useQueryClient()
+  const mutationKey = ['cron-undo', storedId, jobId]
+  const clicks = useMutationState({ filters: { exact: true, mutationKey }, select: click => click.state.status })
+  const last = clicks.at(-1)
 
-  if (state === 'removed') {
+  // networkMode: a gateway on this machine answers while the computer is offline.
+  const undo = useMutation({
+    gcTime: Infinity,
+    mutationFn: () => removeForOwner(storedId, jobId),
+    mutationKey,
+    networkMode: 'always'
+  })
+
+  const gone = useQuery({
+    enabled: Boolean(storedId) && last !== 'pending' && last !== 'success',
+    networkMode: 'always',
+    queryFn: () => jobIsGone(queryClient, storedId!, jobId),
+    queryKey: ['cron-undo-gone', storedId, jobId],
+    retry: false,
+    // A removed job's id never comes back.
+    staleTime: query => (query.state.data ? Infinity : JOBS_STALE_MS)
+  })
+
+  if (last === 'success' || gone.data) {
     return <span className="shrink-0 text-(--ui-text-tertiary)" data-slot="cron-undo-done">{copy.undone}</span>
   }
 
@@ -56,34 +78,80 @@ export function CronUndoAction({ jobId }: { jobId: string }) {
     <Button
       className="h-5 shrink-0 rounded-md px-1.5 text-[length:calc(0.7rem*var(--conversation-meta-scale,1))]"
       data-slot="cron-undo"
-      disabled={state === 'removing'}
+      disabled={last === 'pending'}
       onClick={event => {
         event.stopPropagation()
-        setState('removing')
-        void removeForOwner(storedId, jobId).then(setState)
+
+        if (!queryClient.isMutating({ exact: true, mutationKey })) {
+          undo.mutate()
+        }
       }}
       size="sm"
       type="button"
       variant="ghost"
     >
-      {state === 'failed' ? copy.undoFailed : copy.undo}
+      {last === 'error' ? copy.undoFailed : copy.undo}
     </Button>
   )
 }
 
-async function removeForOwner(sessionId: null | string, jobId: string): Promise<UndoState> {
+const JOBS_STALE_MS = 60_000
+
+async function removeForOwner(sessionId: null | string, jobId: string): Promise<void> {
   const owner = sessionId ? await connectionOwnerFor(sessionId, 'cron.remove') : null
 
   if (!owner) {
-    return 'failed'
+    throw new Error('The chat that saved this job has no known owner')
   }
 
   try {
-    const result = await deleteCronJob(jobId, { connectionId: owner.connectionId, profile: owner.profile }, sessionId ?? undefined)
+    const result = await deleteCronJob(jobId, owner, sessionId ?? undefined)
 
-    return result.ok ? 'removed' : 'failed'
-  } catch {
-    return 'failed'
+    if (!result.ok) {
+      throw new Error('The job was not removed')
+    }
+  } catch (error) {
+    // Already removed elsewhere, or by a click whose answer was lost.
+    if (!isCronJobGone(error)) {
+      throw error
+    }
+  }
+}
+
+/** Whether the job was removed, by Undo or anywhere else. One job list per chat covers all its rows; only
+ *  a job missing from it is looked up by itself, because the list can predate the job or be another
+ *  profile's. A failed read says nothing, so Undo stays. */
+async function jobIsGone(queryClient: QueryClient, sessionId: string, jobId: string): Promise<boolean> {
+  const { ids, owner } = await queryClient.fetchQuery({
+    networkMode: 'always',
+    queryFn: async () => {
+      const owner = await connectionOwnerFor(sessionId, 'cron.list')
+
+      if (!owner) {
+        throw new Error('The chat that saved this job has no known owner')
+      }
+
+      return { ids: (await getCronJobsAs(owner)).map(job => job.id), owner }
+    },
+    queryKey: ['cron-undo-jobs', sessionId],
+    retry: false,
+    staleTime: JOBS_STALE_MS
+  })
+
+  if (ids.includes(jobId)) {
+    return false
+  }
+
+  try {
+    await getCronJobAs(jobId, owner)
+
+    return false
+  } catch (error) {
+    if (isCronJobGone(error)) {
+      return true
+    }
+
+    throw error
   }
 }
 

@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { cleanup, fireEvent, render as renderBare, screen, waitFor } from '@testing-library/react'
 import { atom } from 'nanostores'
+import type { ReactElement } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { setApiRequestConnection } from '@/api/client'
@@ -16,7 +18,14 @@ const connectionOwnerFor = vi.fn(async (_sessionId: string, _method: string) => 
 
 const $storedId = atom<null | string>('stored-1')
 
-vi.mock('@/api/cron', () => ({
+const getCronJobsAs = vi.fn(async (_owner: object) => [{ id: '0a1b2c3d4e5f' }, { id: 'abcdef012345' }])
+
+const getCronJobAs = vi.fn(async (id: string, _owner: object) => ({ id }))
+
+vi.mock('@/api/cron', async importActual => ({
+  ...(await importActual<typeof CronApi>()),
+  getCronJobAs: (id: string, owner: object) => getCronJobAs(id, owner),
+  getCronJobsAs: (owner: object) => getCronJobsAs(owner),
   deleteCronJob: (id: string, scope?: CronOwnerScope, undoSession?: string) => deleteCronJob(id, scope, undoSession)
 }))
 vi.mock('@/app/chat/session-view', () => ({ useSessionView: () => ({ $storedId }) }))
@@ -26,11 +35,18 @@ vi.mock('@/store/connection-request', () => ({
 
 const { CronUndoAction, CronUndoOnReply, cronUndoJobId } = await import('./cron-undo')
 
+let queryClient = new QueryClient()
+
+const render = (ui: ReactElement) => renderBare(<QueryClientProvider client={queryClient}>{ui}</QueryClientProvider>)
+
 describe('Undo on a job Hermes saved without a card', () => {
   afterEach(() => {
     cleanup()
     deleteCronJob.mockClear()
     connectionOwnerFor.mockClear()
+    getCronJobsAs.mockClear()
+    getCronJobAs.mockClear()
+    queryClient = new QueryClient()
   })
 
   it('reads only the structured undo field of a successful cron create', () => {
@@ -69,7 +85,7 @@ describe('Undo on a job Hermes saved without a card', () => {
     const api = vi.fn(async (_request: Record<string, unknown>) => ({ ok: true }))
     vi.stubGlobal('hermesDesktop', { api })
     setApiRequestConnection('remote-1')
-    connectionOwnerFor.mockResolvedValueOnce({ connectionId, profile: 'work' })
+    connectionOwnerFor.mockResolvedValue({ connectionId, profile: 'work' })
     deleteCronJob.mockImplementationOnce(send)
 
     try {
@@ -85,17 +101,83 @@ describe('Undo on a job Hermes saved without a card', () => {
       })
       expect(api.mock.calls[0][0].connectionId).toBe(sent)
     } finally {
+      connectionOwnerFor.mockResolvedValue({ connectionId: 'tile-gw', profile: 'work' })
       setApiRequestConnection(null)
       vi.unstubAllGlobals()
     }
   })
 
   it('removes nothing when the owner cannot be resolved', async () => {
-    connectionOwnerFor.mockResolvedValueOnce(null as never)
+    connectionOwnerFor.mockResolvedValue(null as never)
+
+    try {
+      render(<CronUndoAction jobId="0a1b2c3d4e5f" />)
+      fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Could not remove' })).toBeTruthy())
+      expect(deleteCronJob).not.toHaveBeenCalled()
+    } finally {
+      connectionOwnerFor.mockResolvedValue({ connectionId: 'tile-gw', profile: 'work' })
+    }
+  })
+
+  it.each([
+    ['404: {"detail":"Job not found"}', 'Removed'],
+    ['500: Internal Server Error', 'Could not remove']
+  ])('a delete answered %s reads %s', async (message, label) => {
+    deleteCronJob.mockRejectedValueOnce(new Error(message))
     render(<CronUndoAction jobId="0a1b2c3d4e5f" />)
     fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
-    await waitFor(() => expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull())
-    expect(deleteCronJob).not.toHaveBeenCalled()
+    await waitFor(() => expect(screen.getByText(label)).toBeTruthy())
+  })
+
+  it('stays removed when the chat is closed mid-delete and reopened, before and after the delete lands', async () => {
+    let land = (_result: { ok: boolean }) => {}
+    deleteCronJob.mockImplementationOnce(() => new Promise(resolve => (land = resolve)))
+
+    const first = render(<CronUndoAction jobId="0a1b2c3d4e5f" />)
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
+    await waitFor(() => expect(deleteCronJob).toHaveBeenCalledOnce())
+    first.unmount()
+
+    const second = render(<CronUndoAction jobId="0a1b2c3d4e5f" />)
+    const button = screen.getByRole<HTMLButtonElement>('button', { name: 'Undo' })
+    expect(button.disabled).toBe(true)
+    land({ ok: true })
+    await waitFor(() => expect(screen.getByText('Removed')).toBeTruthy())
+    second.unmount()
+
+    render(<CronUndoAction jobId="0a1b2c3d4e5f" />)
+    expect(screen.getByText('Removed')).toBeTruthy()
+    expect(deleteCronJob).toHaveBeenCalledOnce()
+  })
+
+  it("asks the chat's owner after a restart: one list for every row, and only its own 'not found' counts", async () => {
+    // Gone; live but missing from the list; unreadable. Only the first loses its Undo.
+    getCronJobAs.mockImplementation(async id => {
+      if (id === 'dead00000001') {
+        throw new Error('404: {"detail":"Job not found"}')
+      }
+
+      if (id === 'dead00000003') {
+        throw new Error('404: {"detail":"Profile not found"}')
+      }
+
+      return { id }
+    })
+
+    const ids = ['0a1b2c3d4e5f', 'abcdef012345', 'dead00000001', 'dead00000002', 'dead00000003']
+
+    try {
+      render(ids.map(id => <CronUndoAction jobId={id} key={id} />) as never)
+      await waitFor(() => expect(screen.getByText('Removed')).toBeTruthy())
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0))
+      expect(screen.getAllByText('Removed')).toHaveLength(1)
+      expect(screen.getAllByRole('button', { name: 'Undo' })).toHaveLength(4)
+      expect(getCronJobsAs).toHaveBeenCalledExactlyOnceWith({ connectionId: 'tile-gw', profile: 'work' })
+      expect(getCronJobAs.mock.calls.map(([id]) => id)).toEqual(ids.slice(2))
+    } finally {
+      getCronJobAs.mockImplementation(async id => ({ id }))
+    }
   })
 
   it('sits on the reply itself, for a direct or bridged create, so a folded tool row never hides it', () => {

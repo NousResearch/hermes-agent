@@ -58,6 +58,7 @@ The repo ships these bundled plugins under `plugins/`. All are opt-in — enable
 | Plugin | Kind | Purpose |
 |---|---|---|
 | `disk-cleanup` | hooks + slash command | Auto-track ephemeral files and clean them on session end |
+| `auto-resume` | hook + slash command | Resume a session by itself when its usage limit resets |
 | `security-guidance` | hooks | Pattern-match dangerous code on `write_file`/`patch` and append a security warning (or block) — 25 rules (Apache-2.0 fork of Anthropic's `claude-plugins-official` patterns) |
 | `image_gen/openai` | image backend | OpenAI GPT Image 2 and 2.5 Flare/Sunburst generation and editing (API key) |
 | `image_gen/openai-codex` | image backend | OpenAI image generation via Codex OAuth |
@@ -66,6 +67,29 @@ The repo ships these bundled plugins under `plugins/`. All are opt-in — enable
 | `kanban/dashboard` | dashboard tab | Kanban board UI for the multi-agent dispatcher — tasks, comments, fan-out, board switching. See [Kanban Multi-Agent](./kanban.md). |
 
 Memory providers (`plugins/memory/*`) and context engines (`plugins/context_engine/*`) are listed separately on [Memory Providers](./memory-providers.md) — they're managed through `hermes memory` and `hermes plugins` respectively. The full per-plugin detail for the two long-running hooks-based plugins follows.
+
+### auto-resume
+
+Continues a session by itself after a provider's usage limit resets. It is off until you turn it on in a session:
+
+```
+/autoresume on     # resume this session after a usage limit
+/autoresume off    # stop, and cancel a scheduled resume
+/autoresume        # show ON or OFF and the scheduled time
+```
+
+When a turn in that session stops on a usage limit, the plugin schedules a one-shot [cron job](./cron.md) named `auto-resume-<session id>` for 10 seconds after the reset. The job reopens the session in its working directory and sends "Usage limit has reset. Continue seamlessly from where you left off." In a messaging chat the answer is posted to that chat. In a local session it is saved in the session's history.
+
+- **One session at a time.** Turning it on in another session moves it there and cancels the first session's scheduled resume. After `/new`, turn it on again.
+- **No reset time in the error:** it asks the provider's usage endpoint, where Hermes supports one. If that has no answer either, it tries again after 5 minutes, and once more if the limit is still active. Then it stops until a turn finishes normally.
+- **You continue first:** a turn that finishes normally before the reset cancels the scheduled resume.
+- **The gateway must be running** at the reset time, as for every cron job. A resume missed while the machine was asleep runs when it wakes.
+- **Unattended turn:** the resumed turn runs like `hermes chat -q`. Nobody is there to approve a dangerous command, so `approvals.single_query_mode` decides (blocked by default), and cron stops waiting for it after `cron.script_timeout_seconds` (one hour by default).
+- A message sent while the limit is already known can be refused before a turn starts. That refusal schedules nothing.
+
+**State** — `$HERMES_HOME/auto-resume-state.json`.
+
+**Enabling:** `hermes plugins enable auto-resume`, then start a new session.
 
 ### disk-cleanup
 

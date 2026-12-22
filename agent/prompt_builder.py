@@ -1133,7 +1133,8 @@ def drain_truncation_warnings() -> list:
 # per profile × platform), so the old cap of 8 could thrash on a gateway multiplexing default + several bots
 # (each miss = full os.walk manifest rebuild). ~32 costs low single-digit MB worst case.
 _SKILLS_PROMPT_CACHE_MAX = 32
-_SKILLS_PROMPT_CACHE: OrderedDict[tuple, tuple[str, bool]] = OrderedDict()  # key -> (index, host_gated)
+# key -> (index, app_gated, ((environment tag, verdict), ...)) over every tier's rows
+_SKILLS_PROMPT_CACHE: OrderedDict[tuple, tuple[str, bool, tuple]] = OrderedDict()
 _SKILLS_PROMPT_CACHE_LOCK = threading.Lock()
 # One launch profile, one cold scan. Consume each header at most once; never retain skill bodies.
 _SkillHeaders = dict[Path, tuple[bytes, dict]]
@@ -1239,10 +1240,13 @@ def _load_skills_snapshot(skills_dir: Path, manifest: Optional[dict] = None) -> 
     return None
 
 
-def _frontmatter_str_list(frontmatter: dict, key: str) -> list[str]:
+def _frontmatter_list(frontmatter: dict, key: str) -> list:
     raw = frontmatter.get(key)
-    items = raw if isinstance(raw, list) else [raw] if raw else []
-    return [str(a).strip() for a in items if str(a).strip()]
+    return raw if isinstance(raw, list) else [raw] if raw else []
+
+
+def _frontmatter_str_list(frontmatter: dict, key: str) -> list[str]:
+    return [str(a).strip() for a in _frontmatter_list(frontmatter, key) if str(a).strip()]
 
 
 def _build_snapshot_entry(skill_file: Path, skills_dir: Path, frontmatter: dict, description: str) -> dict:
@@ -1259,7 +1263,8 @@ def _build_snapshot_entry(skill_file: Path, skills_dir: Path, frontmatter: dict,
         "description": description, "platforms": [str(p).strip() for p in platforms],
         "conditions": extract_skill_conditions(frontmatter),
         "requires_apps": _frontmatter_str_list(frontmatter, "requires_apps"),
-        "environments": _frontmatter_str_list(frontmatter, "environments"),
+        # Blank tags are kept: ``environments: [""]`` names no active tag, so the cold scan hides it too.
+        "environments": [str(e) for e in _frontmatter_list(frontmatter, "environments")],
     }
     return entry
 
@@ -1555,17 +1560,22 @@ def _build_skills_system_prompt_inner(
         _platform_hint, tuple(sorted(disabled)), tuple(sorted(compact_categories or ())),
         _oneshot_prompt_variant(), tuple(plugin_rows), tuple(gateway_rows), get_skill_desc_limit(),
     )
-    # App presence and runtime environments (kanban is context-dependent, never memoized) are not in the key:
-    # an index built from gated entries is re-derived on every build, never served from the cache.
+    # App presence and runtime environments are not in the key. An index with an app-gated row (any tier) is
+    # re-derived on every build; one with environment-gated rows is reused only while every tag it saw keeps
+    # its verdict (kanban is context-dependent and never memoized; the other detectors answer from cache).
     with _SKILLS_PROMPT_CACHE_LOCK:
         # Transfer ownership once. The worker cannot publish into this batch after the pop.
         _FIRST_INDEX_BUILD.set()
         headers = _BOOT_HEADERS.pop(skills_dir, {})
         _BOOT_HEADERS.clear()
         cached = _SKILLS_PROMPT_CACHE.get(cache_key)
-        if cached is not None and not cached[1]:
-            _SKILLS_PROMPT_CACHE.move_to_end(cache_key)
-            return cached[0]
+    # Detectors run outside the lock (the kanban one reads config).
+    if cached is not None and not cached[1] and all(
+            skill_matches_environment({"environments": [tag]}) == verdict for tag, verdict in cached[2]):
+        with _SKILLS_PROMPT_CACHE_LOCK:
+            if cache_key in _SKILLS_PROMPT_CACHE:
+                _SKILLS_PROMPT_CACHE.move_to_end(cache_key)
+        return cached[0]
     snapshot = _load_skills_snapshot(skills_dir, manifest)
 
     def hides(skill_name: str, conditions: dict) -> bool:
@@ -1623,10 +1633,11 @@ def _build_skills_system_prompt_inner(
 
     unloadable = sorted({e["name"] for e in visible_entries if not e["load_name"]})
     result = _render_skills_index(skills_by_category, compact_categories, available_tools, unloadable)
-    host_gated = any(entry.get("requires_apps") or entry.get("environments")
-                     for entry, _ in candidates if isinstance(entry, dict))
+    app_gated = any(entry.get("requires_apps") for entry, _ in rows)
+    tags = {str(t).lower().strip() for entry, _ in rows for t in entry.get("environments") or []} - {""}
+    verdicts = tuple((tag, skill_matches_environment({"environments": [tag]})) for tag in sorted(tags))
     with _SKILLS_PROMPT_CACHE_LOCK:
-        _SKILLS_PROMPT_CACHE[cache_key] = (result, host_gated)
+        _SKILLS_PROMPT_CACHE[cache_key] = (result, app_gated, verdicts)
         _SKILLS_PROMPT_CACHE.move_to_end(cache_key)
         while len(_SKILLS_PROMPT_CACHE) > _SKILLS_PROMPT_CACHE_MAX:
             _SKILLS_PROMPT_CACHE.popitem(last=False)

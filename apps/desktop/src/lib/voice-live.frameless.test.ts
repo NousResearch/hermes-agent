@@ -114,8 +114,9 @@ describe('GPT-Live on the ChatGPT sign-in (frameless bidi)', () => {
   })
 
   // `repeated`: the tail is lost again on the retry. The voice asks once, then Hermes gets what was
-  // heard, so a hand-off that always carries extra words can never stall every request.
-  it.each(['missing', 'late', 'repeated'])('checks for a %s transcript tail before submitting to Hermes', async timing => {
+  // heard, so a hand-off that always carries extra words can never stall every request. `settled`: the
+  // same, with the retry's hand-off coming only after its words settled as an aside.
+  it.each(['missing', 'late', 'repeated', 'settled'])('checks for a %s transcript tail before submitting to Hermes', async timing => {
     vi.useFakeTimers()
     const { receive, sent } = mockPeer('frameless_bidi')
     const onSubmit = vi.fn()
@@ -164,6 +165,9 @@ describe('GPT-Live on the ChatGPT sign-in (frameless bidi)', () => {
       )
       await act(async () => {
         say(timing === 'missing' ? first + last : first)
+        if (timing === 'settled') {
+          await vi.advanceTimersByTimeAsync(2000)
+        }
         // A paraphrase must not replace or block user words.
         handoff('two', timing === 'missing' ? 'Check the day of the week.' : first + last)
         await vi.advanceTimersByTimeAsync(2500)
@@ -171,7 +175,7 @@ describe('GPT-Live on the ChatGPT sign-in (frameless bidi)', () => {
     }
 
     expect(onSubmit).toHaveBeenCalledOnce()
-    expect(onSubmit.mock.calls[0][0]).toBe(timing === 'repeated' ? first : first + last)
+    expect(onSubmit.mock.calls[0][0]).toBe(timing === 'repeated' || timing === 'settled' ? first : first + last)
   })
 
   it('answers a hand-off on its delegation item, and never sends a session.*.append', async () => {

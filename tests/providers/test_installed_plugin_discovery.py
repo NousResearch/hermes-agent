@@ -70,6 +70,33 @@ def test_other_plugins_in_the_flat_directory_are_left_to_the_plugin_manager(herm
     assert get_provider_profile("openrouter") is not None  # bundled set still intact
 
 
+@pytest.mark.parametrize("manifest", [
+    b"name: unparsed\nbad: [unclosed\nkind: model-provider\n",
+    b"- name: unparsed\n  kind: model-provider\n",
+    b"name: unparsed\nauthor: Ren\xe9\nkind: model-provider\n",  # not UTF-8
+])
+def test_a_flat_plugin_whose_manifest_does_not_parse_is_not_a_provider(hermes_home, manifest):
+    """The plugin list and dependency planning treat such a manifest as no provider; so does discovery."""
+    from hermes_cli.plugins_cmd import _default_on
+    from providers import list_providers
+
+    plugin_dir = hermes_home / "plugins" / "unparsed"
+    _write_plugin(plugin_dir, name="unparsed", manifest=None)
+    (plugin_dir / "plugin.yaml").write_bytes(manifest)
+
+    assert "unparsed" not in [p.name for p in list_providers()]
+    assert _default_on(plugin_dir, "user") is False
+
+
+def test_a_disabled_nested_provider_stays_off_when_its_manifest_does_not_parse(hermes_home):
+    (hermes_home / "config.yaml").write_text("plugins:\n  disabled:\n    - declared-name\n", encoding="utf-8")
+    _write_plugin(hermes_home / "plugins" / "model-providers" / "nested-dir", name="nested-dir",
+                  manifest="name: declared-name\nbad: [unclosed\nkind: model-provider\n")
+    from providers import list_providers
+
+    assert "nested-dir" not in [p.name for p in list_providers()]
+
+
 def test_disabled_plugins_are_never_imported_or_registered(hermes_home):
     # Flat install keys by manifest name; legacy layout keys as model-providers/<dir> (#137671).
     (hermes_home / "config.yaml").write_text(

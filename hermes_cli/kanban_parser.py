@@ -410,6 +410,16 @@ _SPECS = [
                   "it reads the full board context and replies in its own voice), or "
                   "'wake' (wake the agent only, no passive message). Omit to leave an "
                   "existing subscription's mode unchanged (new subs default to 'notify')."),
+        _arg("--wake-kinds",
+             help="Comma-separated event kinds this subscription opts IN to waking "
+                  "on (e.g. 'completed,blocked' — the kinds the 2026-11-29 local wake "
+                  "policy, t_3b083c90, once removed from the wake surface). Persisted "
+                  "as delivery_metadata.wake_kinds on the sub row: builds with a "
+                  "per-subscription wake gate union these into it; builds with a global "
+                  "wake surface ignore the field (inert-but-harmless, kept for "
+                  "cross-regime safety). Names the notifier cannot render are rejected "
+                  "(fail closed). Only meaningful with a waking --delivery-mode "
+                  "('wake' or 'notify+wake')."),
     ], help="Subscribe a gateway source to a task's terminal events (used by /kanban subscribe in the gateway adapter)"),
     _cmd("notify-list", [_arg("task_id", nargs="?"), _json_flag()],
          help="List notification subscriptions (optionally for a single task)"),

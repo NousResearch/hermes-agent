@@ -39,11 +39,13 @@ def test_reused_ids_unknown_outcomes_and_legacy_order():
     assert _uids(unknown + [_tool("c1")]) == []
     interrupted = '{"exit_code": 130, "output": "partial\\n[Command interrupted]"}'
     assert _uids([_asst(_call("c2")), _tool("c2", interrupted)]) == ["c2"]
-    # Folded turn repeating an id: results fill occurrences in call order; the unpaired tail stays pending and
-    # gets a distinct occurrence uid.
+    # Folded turn repeating an id: results fill occurrences in call order; each occurrence keeps its
+    # own monotonic suffix so a later call reusing a completed call's id never inherits its identity.
     f1, f2, f3 = _call("dup"), _call("dup"), _call("dup")
     pending = list(pending_calls([_asst(f1, f2, f3), _tool("dup")]))
-    assert [c for c, _ in pending] == [f2, f3] and [u for _, u in pending] == ["dup", "dup#2"]
+    assert [c for c, _ in pending] == [f2, f3] and [u for _, u in pending] == ["dup#2", "dup#3"]
+    # Legacy provider-ID reuse after an earlier conclusive call gets a distinct occurrence uid.
+    assert _uids([_asst(a1), _tool("call_x"), _asst(a2)]) == ["call_x#2"]
     # A result never pairs across a user turn, and an earlier answered occurrence is never re-opened.
     assert _uids([_asst(_call("c3")), {"role": "user", "content": "hi"}, _tool("c3")]) == ["c3"]
 

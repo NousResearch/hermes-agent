@@ -177,3 +177,35 @@ def test_owner_survives_compression_and_fresh_generated_id_collision_runs(spawns
     # Another chain (a fork of the conversation) holds nothing under that id: its calls keep their ids.
     fork_calls = [{"id": generated, "function": {"name": "delegate_task", "arguments": args}}]
     assert dispatch_receipts.held_request_ids(_parent("fork-1", db), fork_calls) == set()
+
+
+def test_concurrent_stale_claim_recovery_runs_once(spawns):
+    """Two concurrent retries racing on one dead NEVER_STARTED claim must execute only once."""
+    import threading
+    parent = _parent()
+    first = _delegate(parent, "call_race")
+    path = next(p for p in dispatch_receipts._dir().glob("*.json"))
+    crashed = {**json.loads(path.read_text()), "state": "admitting", "receipt": None, "pid": _dead_pid()}
+    never = {k: v for k, v in crashed.items() if k not in ("delegation_id", "children_may_start")}
+    path.write_text(json.dumps(never))
+
+    barrier = threading.Barrier(2)
+    results: list[dict] = []
+    errors: list[BaseException] = []
+
+    def _worker():
+        try:
+            barrier.wait(timeout=5)
+            results.append(_delegate(parent, "call_race"))
+        except BaseException as exc:
+            errors.append(exc)
+
+    threads = [threading.Thread(target=_worker) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=15)
+    assert not errors and len(results) == 2
+    assert len(spawns["units"]) == 2  # 1 initial + exactly 1 recovery, never 2 recoveries
+    assert first["delegation_id"] != results[0]["delegation_id"]
+    assert {r["delegation_id"] for r in results} == {results[0]["delegation_id"]}

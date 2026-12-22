@@ -36,6 +36,7 @@ import hashlib
 import json
 import logging
 import os
+import threading
 import time
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -95,9 +96,29 @@ def _read(path: Path) -> Optional[dict[str, Any]]:
 
 
 def _write(path: Path, record: dict[str, Any]) -> None:
-    tmp = path.with_suffix(f".{os.getpid()}.tmp")
-    tmp.write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
+    tmp = path.with_suffix(f".{os.getpid()}.{threading.get_ident()}.tmp")
+    fd = os.open(tmp, os.O_CREAT | os.O_TRUNC | os.O_WRONLY, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        json.dump(record, fh, ensure_ascii=False)
     os.replace(tmp, path)
+
+
+def _reclaim_and_claim(path: Path, expected_record: dict[str, Any], new_record: dict[str, Any]) -> bool:
+    """Atomically swap a confirmed-stale claim for ``new_record``. Returns True only for the one
+    worker that observed and replaced ``expected_record``; concurrent racers see the new claim."""
+    lock = path.with_suffix(".reclaim.lock")
+    try:
+        fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        os.close(fd)
+    except FileExistsError:
+        return False
+    try:
+        if _read(path) != expected_record:
+            return False
+        _write(path, new_record)
+        return True
+    finally:
+        lock.unlink(missing_ok=True)
 
 
 def _prune(directory: Path) -> None:
@@ -192,9 +213,9 @@ def _recovered_receipt(path: Path, record: dict[str, Any], row: dict[str, Any]) 
     return _replay(record)
 
 
-def _answer_existing(path: Path, owner: str, digest: str) -> Optional[str]:
+def _answer_existing(path: Path, owner: str, digest: str, new_record: dict[str, Any]) -> Optional[str]:
     """Reply for a request whose record already exists (resend, concurrent retry, or crashed admission); None when
-    the earlier admission demonstrably never started (its record is dropped, so this request may run)."""
+    the earlier admission demonstrably never started and this worker atomically claimed ``new_record``."""
     deadline = time.monotonic() + _CONCURRENT_WAIT_S
     while True:
         record = _read(path) or {}
@@ -211,8 +232,12 @@ def _answer_existing(path: Path, owner: str, digest: str) -> Optional[str]:
         if verdict == STARTED and row is not None:
             return _recovered_receipt(path, record, row)
         if verdict == NEVER_STARTED:
-            path.unlink(missing_ok=True)
-            return None
+            if _reclaim_and_claim(path, record, new_record):
+                return None
+            if time.monotonic() < deadline:
+                time.sleep(0.05)
+                continue
+            return _refusal("a retry of this request is being admitted.")
         deleg = record.get("delegation_id")
         return _refusal(
             "an earlier admission of this exact request did not confirm"
@@ -238,7 +263,7 @@ class Admission:
         self.path.unlink(missing_ok=True)
 
     def settle(self, result: str) -> None:
-        if _started_nothing(result):
+        if _started_nothing(result) and not self.record.get("children_may_start"):
             self.release()
             return
         self.record.update(state=ADMITTED, receipt=result)
@@ -264,10 +289,8 @@ def admit(parent_agent: Any, request_id: Optional[str], payload: dict[str, Any],
     record = {"owner": owner, "payload": digest, "state": ADMITTING, "pid": os.getpid(),
               "pid_started": _process_started_at(os.getpid()), "at": time.time()}
     if not _claim(path, record):
-        if (answer := _answer_existing(path, owner, digest)) is not None:
+        if (answer := _answer_existing(path, owner, digest, record)) is not None:
             return answer
-        if not _claim(path, record):  # another resend took the freed claim first
-            return _answer_existing(path, owner, digest) or _refusal("a retry of this request is being admitted.")
     _prune(path.parent)
     held = Admission(path, record)
     try:

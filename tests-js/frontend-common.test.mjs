@@ -37,3 +37,33 @@ test('rmTree does not retry unrelated failures like ENOENT or EPERM', async () =
   await expect(rmTree('/tmp/product-scratch')).rejects.toThrow('no such file')
   expect(rmSync).toHaveBeenCalledTimes(1)
 })
+
+test('applyThreadCap and ensureHeapCapForFreshProcess cap threads and re-exec with V8 heap limit', async () => {
+  const { spawnSync } = await import('node:child_process')
+  const { fileURLToPath } = await import('node:url')
+  const path = await import('node:path')
+  const commonUrl = new URL('../scripts/build/frontend-common.mjs', import.meta.url).href
+  const probeDir = path.dirname(fileURLToPath(import.meta.url))
+  const probeScript = path.join(probeDir, '.tmp-heap-cap-probe.mjs')
+  const actualFs = await vi.importActual('node:fs')
+  actualFs.writeFileSync(
+    probeScript,
+    `import { applyThreadCap, ensureHeapCapForFreshProcess } from ${JSON.stringify(commonUrl)}\n` +
+      `applyThreadCap()\n` +
+      `await ensureHeapCapForFreshProcess()\n` +
+      `console.log(JSON.stringify({ nodeOptions: process.env.NODE_OPTIONS, rayon: process.env.RAYON_NUM_THREADS }))\n`,
+    'utf8',
+  )
+  try {
+    const cleanEnv = { ...process.env, HERMES_WEB_BUILD_MAX_OLD_SPACE_SIZE: '1536', HERMES_WEB_BUILD_THREADS: '2' }
+    delete cleanEnv.NODE_OPTIONS
+    delete cleanEnv.RAYON_NUM_THREADS
+    const res = spawnSync(process.execPath, [probeScript], { env: cleanEnv, encoding: 'utf8' })
+    expect(res.status).toBe(0)
+    const parsed = JSON.parse(res.stdout.trim().split(/\r?\n/).at(-1))
+    expect(parsed.nodeOptions).toContain('--max-old-space-size=1536')
+    expect(parsed.rayon).toBe('2')
+  } finally {
+    actualFs.rmSync(probeScript, { force: true })
+  }
+})

@@ -1,5 +1,6 @@
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
+import os from 'node:os'
 import path from 'node:path'
 import { setTimeout } from 'node:timers/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -169,4 +170,66 @@ export function frontendArgs(args, extra = {}) {
   const { values } = parseArgs({ args, options: { source: { type: 'string' }, out: { type: 'string' }, ...extra } })
   if (!values.source || !values.out) throw new Error('--source and --out are required for product builds')
   return values
+}
+
+const MIN_HEAP_MB = 1024
+const MAX_HEAP_MB = 4096
+const MAX_THREADS = 8
+const TRUTHY = new Set(['1', 'true', 'yes', 'on'])
+
+const webBuildLight = () => TRUTHY.has(String(process.env.HERMES_WEB_BUILD_LIGHT ?? '').toLowerCase())
+
+function availableCores() {
+  try {
+    return Math.max(1, os.availableParallelism?.() ?? (os.cpus().length || 1))
+  } catch {
+    return 1
+  }
+}
+
+function boundedThreads() {
+  return Math.max(1, Math.min(MAX_THREADS, Math.ceil(availableCores() / 2)))
+}
+
+function readCgroupLimitMb() {
+  for (const cgroupPath of ['/sys/fs/cgroup/memory.max', '/sys/fs/cgroup/memory/memory.limit_in_bytes']) {
+    try {
+      const raw = String(readFileSync(cgroupPath, 'utf-8')).trim()
+      if (raw === 'max' || !/^\d+$/.test(raw)) continue
+      const value = Number(raw)
+      if (value <= 0 || value >= 2 ** 50) return null
+      return Math.floor(value / (1024 * 1024))
+    } catch { /* unconstrained or unsupported */ }
+  }
+  return null
+}
+
+function boundedHeapMb() {
+  const limitMb = readCgroupLimitMb()
+  const sized = limitMb ? Math.floor(limitMb * 0.75) : MAX_HEAP_MB
+  return Math.max(MIN_HEAP_MB, Math.min(MAX_HEAP_MB, sized))
+}
+
+export function applyThreadCap() {
+  if (process.env.RAYON_NUM_THREADS) return
+  const explicit = Number.parseInt(process.env.HERMES_WEB_BUILD_THREADS ?? '', 10)
+  const threads = Number.isFinite(explicit) && explicit > 0 ? explicit
+    : (webBuildLight() ? 1 : boundedThreads())
+  process.env.RAYON_NUM_THREADS = String(Math.max(1, threads))
+}
+
+export async function ensureHeapCapForFreshProcess() {
+  const tokens = (process.env.NODE_OPTIONS ?? '').split(/\s+/).filter(Boolean)
+  if (tokens.some(token => token.startsWith('--max-old-space-size='))) return
+  const explicit = Number.parseInt(process.env.HERMES_WEB_BUILD_MAX_OLD_SPACE_SIZE ?? '', 10)
+  const heapMb = Number.isFinite(explicit) && explicit > 0
+    ? Math.max(MIN_HEAP_MB, explicit)
+    : (webBuildLight() ? MIN_HEAP_MB : boundedHeapMb())
+  tokens.push(`--max-old-space-size=${heapMb}`)
+  const { spawnSync } = await import('node:child_process')
+  const result = spawnSync(process.execPath, process.argv.slice(1), {
+    stdio: 'inherit',
+    env: { ...process.env, NODE_OPTIONS: tokens.join(' ') },
+  })
+  process.exit(result.status ?? 1)
 }

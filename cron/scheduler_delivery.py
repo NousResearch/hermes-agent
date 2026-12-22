@@ -1133,7 +1133,8 @@ def _record_delivery_verification(job: dict, unverified_targets: list) -> None:
     values = {key: value for key, value in {
         "last_delivery_unverified": new_value, "last_delivery_queued": queued,
         "last_delivery_reached_none": reached_none,
-        "last_delivery_reached_none_execution_id": job.get("execution_id") if reached_none else None, **nothing_sent_record(job, reached_none),
+        "last_delivery_reached_none_execution_id": job.get("execution_id") if reached_none else None,
+        **nothing_sent_record(job, reached_none),
     }.items() if (job.get(key) or None) != value}
     if not values:
         return
@@ -1801,16 +1802,11 @@ def _unresolved_delivery_outcome(job: dict, for_failure: bool, skipped: list) ->
 
 
 def _should_wrap_cron_response(job: dict, user_cfg: Any) -> bool:
-    """Whether to wrap delivered output in the cron header/footer. A bool per-job
-    ``wrap_response`` overrides the global ``cron.wrap_response`` (read from the active
-    profile); an unreadable or malformed config falls back to the default (wrap)."""
+    """Prefer the job’s boolean wrap setting, then the profile’s; default to wrapping."""
     if isinstance(job.get("wrap_response"), bool):
         return job["wrap_response"]
     cron_cfg = user_cfg.get("cron") if isinstance(user_cfg, dict) else None
-    if not isinstance(cron_cfg, dict):
-        return True
-    # Truthiness, as the inline check this replaces used; YAML yields real bools here.
-    return bool(cron_cfg.get("wrap_response", True))
+    return not isinstance(cron_cfg, dict) or bool(cron_cfg.get("wrap_response", True))
 
 
 def _deliver_result(
@@ -1921,7 +1917,7 @@ def _deliver_result(
     for error in skipped:
         logger.warning("Job '%s': %s", job["id"], error)
     delivery_errors = list(skipped)
-    reached, unsure = 0, sum(  # targets that got the text (bot chat / room / local when error-free); that may have
+    reached, unsure = 0, sum(  # Internal targets do not report definitive standalone send failures.
         t["platform"] in (BOT_CHAT_PLATFORM, ROOM_PLATFORM, _inbox.INBOX_PLATFORM, "local") for t in targets)
     suppressed_targets = 0  # local: `job` is snapshotted into durable deferred records mid-loop
     for target in targets:
@@ -1974,7 +1970,9 @@ def _deliver_result(
         delivered = t.live_adapter_ready and _deliver_via_live_adapter(
             t, cleaned_delivery_content, media_files, target_errors=target_errors,
             delivery_errors=delivery_errors, unverified_targets=unverified_targets)
-        reached, unsure = reached + (landed := bool(delivered or _deliver_standalone(t, cleaned_delivery_content, media_files, target_errors, delivery_errors))), unsure + (not landed and not sent_nothing(t))
+        landed = delivered or _deliver_standalone(t, cleaned_delivery_content, media_files, target_errors, delivery_errors)
+        reached += bool(landed)
+        unsure += not landed and not sent_nothing(t)
 
     # Filter-time drops apply to every target; report them once. A run whose every target was
     # suppressed sent nothing, so there is no drop to report.
@@ -1982,7 +1980,8 @@ def _deliver_result(
         job["_notification_all_targets_suppressed"] = True
     else:
         delivery_errors.extend(policy_drop_errors)
-    job["_delivery_reached_none"], job["_delivery_nothing_sent"] = bool(delivery_errors) and not reached, not unsure
+    job["_delivery_reached_none"] = bool(delivery_errors) and not reached
+    job["_delivery_nothing_sent"] = not unsure
     _record_delivery_verification(job, unverified_targets)
     return "; ".join(delivery_errors) if delivery_errors else None
 

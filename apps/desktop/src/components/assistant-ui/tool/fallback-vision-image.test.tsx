@@ -74,7 +74,7 @@ describe('vision_analyze activity image', () => {
     const img = await screen.findByRole('img')
 
     await waitFor(() => expect(img.getAttribute('src')).toBe(DATA_URL))
-    expect(readFileDataUrl).toHaveBeenCalledWith(IMAGE_PATH)
+    expect(readFileDataUrl).toHaveBeenCalledWith(IMAGE_PATH, 'automatic')
     expect(api).not.toHaveBeenCalled()
 
     // "cannot be expanded": the inline preview opens the shared lightbox.

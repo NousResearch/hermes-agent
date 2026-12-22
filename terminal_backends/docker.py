@@ -241,7 +241,16 @@ def remove_workspace_containers(workspace_key: str, *, docker_exe: str | None = 
         nonzero="workspace container docker ps returned %d: %s")
     removed = 0
     for cid in (ln.strip() for ln in (listing.stdout if listing else "").splitlines() if ln.strip()):
-        result = _docker_query([docker, "rm", "-f", "-v", cid], timeout=30,
+        # Stop writers while inspect still describes the binds. As in the orphan sweep,
+        # plain rm leaves a concurrently restarted container for its own teardown.
+        stopped = _docker_query(
+            [docker, "stop", "-t", "0", cid], timeout=30,
+            fail="workspace container docker stop %s failed: %s", fail_args=(cid[:12],),
+            nonzero="workspace container docker stop %s returned %d: %s")
+        if stopped is None:
+            continue
+        strip_sandbox_privileges(docker, cid)
+        result = _docker_query([docker, "rm", "-v", cid], timeout=30,
                                fail="workspace container docker rm %s failed: %s", fail_args=(cid[:12],))
         if result is not None and result.returncode == 0:
             removed += 1
@@ -627,14 +636,21 @@ _HOST_CWD_FALLBACK_MOUNTS = ("/host-cwd", "/host-cwd-2", "/host-cwd-3")
 _REUSE_CANDIDATE_LIMIT = 5
 
 
-def _split_volume_spec(spec: str) -> tuple[str, str] | None:
-    """``host:container[:mode]`` → ``(host, container)``. Drive-letter hosts keep their colon."""
+def _volume_spec_parts(spec: str) -> tuple[str, str, str] | None:
+    """``host:container[:mode]`` → ``(host, container, mode)`` (mode ``""`` when absent).
+    Drive-letter hosts keep their colon."""
     if not isinstance(spec, str):
         return None
     match = _VOLUME_SPEC_RE.match(spec.strip())
     if not match:
         return None
-    return match.group("host"), match.group("container")
+    return match.group("host"), match.group("container"), match.group("mode") or ""
+
+
+def _split_volume_spec(spec: str) -> tuple[str, str] | None:
+    """``host:container[:mode]`` → ``(host, container)``. Drive-letter hosts keep their colon."""
+    parts = _volume_spec_parts(spec)
+    return parts[:2] if parts else None
 
 
 def _container_mount_taken(volume_args: list[str], mount: str) -> bool:

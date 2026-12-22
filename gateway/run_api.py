@@ -18,12 +18,16 @@ from dataclasses import dataclass
 import errno
 import logging
 import os
+from pathlib import Path
 import socket
 import sys
 import types
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from gateway.windows_proactor_accept import install_proactor_accept_guard
+
+if TYPE_CHECKING:
+    from gateway.listener.owner import ListenerOwner
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +51,7 @@ class GatewayAPIHandle:
     socket: socket.socket
     #: A specific-address Webapp bind's loopback socket on the same port (``loopback_companion``).
     companion: socket.socket | None = None
+    acceptor: "ListenerOwner | None" = None
 
 
 class ListenerAddressError(OSError):
@@ -291,6 +296,9 @@ async def start_gateway_api(runner, *, host: str = "127.0.0.1", port: int = 0, w
     if _ACTIVE_RUNNER is not None or (
             loaded_app is not None and getattr(loaded_app.state, "gateway_runner", None) is not None):
         raise RuntimeError("gateway API already started")
+    isolated = getattr(webapp, "isolate_listener", False) is True
+    if isolated and (host != "127.0.0.1" or not port):
+        raise ValueError("An isolated listener requires a fixed 127.0.0.1 port")
     public_url = _listener_public_url(webapp)
     if public_url is None:
         trusted = _dashboard_public_hosts()
@@ -315,6 +323,8 @@ async def start_gateway_api(runner, *, host: str = "127.0.0.1", port: int = 0, w
                                 dual_stack=family == socket.AF_INET6 and address[0] == "::")
     _ACTIVE_RUNNER = runner
     companion = None
+    acceptor = None
+    marker = None
     try:
         _bind_primary(listener, address, state.loopback_companion)
         if port:
@@ -323,7 +333,7 @@ async def start_gateway_api(runner, *, host: str = "127.0.0.1", port: int = 0, w
             # back at once instead of after the mount is up.
             listener.listen(config.backlog)
         listener.setblocking(False)
-        state.bound_port = listener.getsockname()[1]
+        bound_ip, state.bound_port = listener.getsockname()[:2]
         if state.loopback_companion:
             companion = _companion_socket(state.loopback_companion, state.bound_port, config.backlog)
         # Loading the ASGI graph may fail too; it owns the same bound socket.
@@ -338,10 +348,23 @@ async def start_gateway_api(runner, *, host: str = "127.0.0.1", port: int = 0, w
         server.lifespan = config.lifespan_class(config)
         install_proactor_accept_guard(asyncio.get_running_loop())
         sockets = [listener] if companion is None else [listener, companion]
-        await server.startup(sockets=sockets)
+        # An empty list starts the same ASGI server without registering a competing accept loop.
+        await server.startup(sockets=[] if isolated else sockets)
         if not server.started or server.should_exit:
             raise RuntimeError("gateway API lifespan startup failed")
+        if isolated:
+            from gateway.listener.owner import ListenerOwner
+            from gateway.webapp_listener import mark_isolated_owner
+            from hermes_constants import get_hermes_home
+            marker = mark_isolated_owner(Path(get_hermes_home()))
+            acceptor = ListenerOwner(listener, server)
+            await acceptor.replace(None)
     except BaseException:
+        if acceptor is not None:
+            await acceptor.close()
+        if marker is not None:
+            from gateway.webapp_listener import clear_isolated_owner
+            clear_isolated_owner(marker)
         listener.close()
         if companion is not None:
             companion.close()
@@ -355,8 +378,13 @@ async def start_gateway_api(runner, *, host: str = "127.0.0.1", port: int = 0, w
             await server.main_loop()
         finally:
             try:
-                await server.shutdown(sockets=sockets)
+                if acceptor is not None:
+                    await acceptor.close()
+                await server.shutdown(sockets=[] if isolated else sockets)
             finally:
+                if marker is not None:
+                    from gateway.webapp_listener import clear_isolated_owner
+                    clear_isolated_owner(marker)
                 listener.close()
                 if companion is not None:
                     companion.close()
@@ -369,8 +397,8 @@ async def start_gateway_api(runner, *, host: str = "127.0.0.1", port: int = 0, w
     return GatewayAPIHandle(
         # The address the socket bound, never a name: native clients accept only a numeric loopback
         # origin, and ``localhost`` may resolve to either family.
-        api_origin=dial_origin(listener.getsockname()[0], state.bound_port),
-        server=server, task=task, app=mount, socket=listener, companion=companion,
+        api_origin=dial_origin(bound_ip, state.bound_port),
+        server=server, task=task, app=mount, socket=listener, companion=companion, acceptor=acceptor,
     )
 
 

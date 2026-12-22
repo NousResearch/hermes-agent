@@ -3,10 +3,12 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, cleanup, fireEvent, render, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { en } from '@/i18n/en'
+import { $backdrop, setBackdrop } from '@/store/backdrop'
 import { $chatTextScale, CHAT_TEXT_SCALE_PRESETS, setChatTextScale } from '@/store/chat-text-scale'
 import { $composerAutopredict, setComposerAutopredict } from '@/store/composer-autopredict'
 import { $edgeHoverReveal, setEdgeHoverReveal } from '@/store/edge-hover-reveal'
@@ -14,8 +16,11 @@ import { $portalSidebarStyle, setPortalSidebarStyle } from '@/store/portal-sideb
 import { $shellChoice } from '@/store/shell-variant'
 import { type ThemeContextValue, ThemeProvider, useTheme } from '@/themes/context'
 
+import { appearanceAdvancedCopy } from './appearance-advanced-copy'
 import { AppearanceOverview } from './appearance-overview'
 import { appearanceOverviewCopy } from './appearance-overview-copy'
+import { appearanceSearchEntries } from './appearance-search'
+import { AppearanceAdvancedSettings } from './appearance-settings'
 import { SETTING_IDS, settingElementId } from './settings-manifest'
 
 const STORAGE_KEY = 'hermes.desktop.chat-text-scale.v1'
@@ -24,6 +29,7 @@ const initialScale = $chatTextScale.get()
 const initialChoice = $shellChoice.get()
 const initialEdgeHoverReveal = $edgeHoverReveal.get()
 const initialComposerAutopredict = $composerAutopredict.get()
+const initialBackdrop = $backdrop.get()
 
 beforeEach(() => {
   $shellChoice.set(true)
@@ -39,16 +45,17 @@ afterEach(() => {
   $shellChoice.set(initialChoice)
   setEdgeHoverReveal(initialEdgeHoverReveal)
   setComposerAutopredict(initialComposerAutopredict)
+  setBackdrop(initialBackdrop)
 })
 
-function renderOverview() {
+function renderOverview(route = '/settings?tab=config:appearance') {
   return render(
-    <MemoryRouter>
+    <MemoryRouter initialEntries={[route]}>
       <QueryClientProvider client={new QueryClient()}>
         <ThemeProvider>
           <AppearanceOverview
-            advanced={<div>Advanced</div>}
-            search={{ isSearching: false, query: '', results: [], setQuery: vi.fn() }}
+            advanced={<AppearanceAdvancedSettings />}
+            search={{ isSearching: false, query: '', results: [], setQuery: () => undefined }}
           />
         </ThemeProvider>
       </QueryClientProvider>
@@ -96,6 +103,72 @@ describe('Appearance overview composer autopredict', () => {
 
     expect($composerAutopredict.get()).toBe(true)
     expect(localStorage.getItem('hermes.desktop.composerAutopredict.v1')).toBe('true')
+  })
+})
+
+describe('Appearance overview flattened settings', () => {
+  it('shows Text, Chat, Layout and this-device groups and their controls on first render', () => {
+    const { container } = renderOverview()
+    const { groups } = appearanceAdvancedCopy('en')
+
+    // Nothing folds the settings away: every group is a sibling section of the overview.
+    expect(container.querySelector('details')).toBeNull()
+
+    for (const title of [groups.text, groups.chat, groups.layout, groups.device]) {
+      expect(screen.getByRole('heading', { level: 3, name: title })).toBeTruthy()
+    }
+
+    const ids = SETTING_IDS.appearance
+
+    for (const id of [
+      ids.uiScale,
+      ids.chatFont,
+      ids.textDirection,
+      ids.toolView,
+      ids.hideCodeDiffs,
+      ids.reasoningCollapsed,
+      ids.embeds,
+      ids.userBubble,
+      ids.sessionDensity,
+      ids.readingWidth,
+      ids.hideThreadTimeline,
+      ids.modelPricing,
+      ids.introSplash,
+      ids.terminalFont,
+      ids.backdrop,
+      ids.fileBrowser,
+      ids.composerPopout,
+      ids.resumeLastSession,
+      ids.pet
+    ]) {
+      expect(container.ownerDocument.getElementById(settingElementId(id)), id).not.toBeNull()
+    }
+  })
+
+  it('lands every searchable appearance row on the page', () => {
+    const { container } = renderOverview()
+
+    for (const entry of appearanceSearchEntries(en, 'en', true)) {
+      expect(container.ownerDocument.getElementById(settingElementId(entry.target.setting!)), entry.label).not.toBeNull()
+    }
+  })
+
+  it('takes an advanced row control on first render without opening anything', () => {
+    const { container } = renderOverview()
+    const row = container.ownerDocument.getElementById(settingElementId(SETTING_IDS.appearance.backdrop))!
+    const toggle = within(row).getByRole('switch')
+
+    expect($backdrop.get()).toBe(initialBackdrop)
+    fireEvent.click(toggle)
+    expect($backdrop.get()).toBe(!initialBackdrop)
+  })
+
+  it('highlights a deep-linked advanced row in place, with no disclosure to open', async () => {
+    const { container } = renderOverview('/settings?tab=config:appearance&setting=appearance.reading-width')
+    const row = container.ownerDocument.getElementById(settingElementId(SETTING_IDS.appearance.readingWidth))!
+
+    expect(container.querySelector('details')).toBeNull()
+    await waitFor(() => expect(row.classList.contains('setting-field-highlight')).toBe(true))
   })
 })
 

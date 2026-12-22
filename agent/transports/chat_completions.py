@@ -439,8 +439,8 @@ def _sanitize_message(
                 strip_extra_content or not _has_replayable_thought_signature(tc["extra_content"])
             ):
                 keys.append("extra_content")
-            key = coalesce_tool_call_id(tc) if mistral_tool_ids else ""
-            mapped = _mistral_tool_id(key) if key else None
+            key = coalesce_tool_call_id(tc) if (mistral_tool_ids or (keys and not tc.get("id"))) else ""
+            mapped = _mistral_tool_id(key) if (mistral_tool_ids and key) else (key if (keys and not tc.get("id") and key) else None)
             if keys or (mapped is not None and mapped != tc.get("id")):
                 if copied_tool_calls is None:
                     copied_tool_calls = list(tool_calls)
@@ -450,6 +450,62 @@ def _sanitize_message(
         if copied_tool_calls is not None:
             out_msg["tool_calls"] = copied_tool_calls
     return out_msg if strip_keys or remapped or copied_tool_calls is not None else None
+
+
+def _reconcile_chat_tool_ids(sanitized_pairs, *, mistral_tool_ids: bool = False):
+    """Reconcile tool_call_id spellings against serialized assistant wire ``id`` after stripping Responses fields."""
+    from session_rules.recovery import unique_variant_map
+    from session_rules.turns import tool_call_id_variants, tool_result_id_variants
+
+    active_variant_map: dict[str, str] = {}
+    unchanged_composites: set[str] = set()
+    reconciled = []
+    for orig, san in sanitized_pairs:
+        cur = orig if san is None else san
+        role = cur.get("role") if isinstance(cur, dict) else None
+        if role == "assistant":
+            active_variant_map = {}
+            unchanged_composites = set()
+            orig_tcs = orig.get("tool_calls") if isinstance(orig, dict) else None
+            cur_tcs = cur.get("tool_calls") if isinstance(cur, dict) else None
+            if isinstance(orig_tcs, list) and isinstance(cur_tcs, list) and len(orig_tcs) == len(cur_tcs):
+                pairs = [
+                    (tool_call_id_variants(o_tc), c_tc["id"])
+                    for o_tc, c_tc in zip(orig_tcs, cur_tcs)
+                    if isinstance(c_tc, dict) and isinstance(c_tc.get("id"), str) and c_tc["id"]
+                ]
+                active_variant_map = unique_variant_map(pairs)
+                if not mistral_tool_ids:
+                    unchanged_composites = {
+                        c_tc["id"]
+                        for o_tc, c_tc in zip(orig_tcs, cur_tcs)
+                        if isinstance(o_tc, dict) and isinstance(c_tc, dict)
+                        and isinstance(c_tc.get("id"), str) and "|" in c_tc["id"]
+                        and o_tc.get("id") == c_tc["id"]
+                    }
+        elif role == "tool" and active_variant_map:
+            orig_tid = orig.get("tool_call_id") if isinstance(orig, dict) else None
+            cur_tid = cur.get("tool_call_id")
+            mapped = active_variant_map.get(orig_tid) if isinstance(orig_tid, str) else None
+            if mapped is None and isinstance(orig_tid, str) and "|" in orig_tid:
+                targets = {active_variant_map[v] for v in tool_result_id_variants(orig_tid) if v in active_variant_map}
+                if len(targets) == 1:
+                    mapped = next(iter(targets))
+            if (
+                mapped
+                and mapped != cur_tid
+                and not (
+                    isinstance(cur_tid, str)
+                    and mapped in unchanged_composites
+                    and mapped.split("|", 1)[0] == cur_tid
+                )
+            ):
+                san = {**cur, "tool_call_id": mapped}
+        elif role != "tool":
+            active_variant_map = {}
+            unchanged_composites = set()
+        reconciled.append((orig, san))
+    return reconciled
 
 
 class ChatCompletionsTransport(ProviderTransport):
@@ -481,6 +537,7 @@ class ChatCompletionsTransport(ProviderTransport):
         sanitized_pairs = [(m, _sanitize_message(m, strip_extra_content, strip_reasoning, native_type,
                                                  mistral_tool_ids=mistral_ids))
                            for m in messages]
+        sanitized_pairs = _reconcile_chat_tool_ids(sanitized_pairs, mistral_tool_ids=mistral_ids)
         if all(s is None for _, s in sanitized_pairs):
             return messages
         return [m if s is None else s for m, s in sanitized_pairs]

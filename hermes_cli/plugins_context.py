@@ -447,6 +447,9 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
             return "worker"
         if self._manager.has_gateway_message_injector or os.environ.get("_HERMES_GATEWAY") == "1":
             return "gateway"
+        from hermes_cli.process_identity import is_serve_backend
+        if is_serve_backend():  # before "tui": the backend sets HERMES_GATEWAY_SESSION for its own chats
+            return "serve"
         if os.environ.get("HERMES_GATEWAY_SESSION") == "1":
             return "tui"
         return "cli"

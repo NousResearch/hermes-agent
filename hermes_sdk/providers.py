@@ -2,6 +2,7 @@
 
 import importlib
 import sys
+from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -106,6 +107,7 @@ __all__ = [
     "WebSearchProvider",
     "error_response",
     "image_result",
+    "interrupted",
     "is_page_value",
     "normalize_reference_images",
     "resolve_aspect_ratio",
@@ -116,6 +118,21 @@ __all__ = [
     "video_error",
     "video_result",
 ]
+
+
+_remote_interrupt: Callable[[], bool] | None = None
+"""Set only in the plugin host process, where the interrupted thread lives in Hermes."""
+
+
+def interrupted() -> bool:
+    """Whether the user asked the call running on this thread to stop. Poll it in long provider work.
+
+    False outside a call from Hermes, and on a thread the provider started itself.
+    """
+    if _remote_interrupt is not None:
+        return _remote_interrupt()
+    module = sys.modules.get("tools.context")  # not loaded: nothing can have been interrupted
+    return module is not None and module.is_interrupted()
 
 
 def _exports() -> dict[str, tuple[str, str]]:

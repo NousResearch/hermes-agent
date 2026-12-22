@@ -326,6 +326,8 @@ See [`Presenter`](./surface.md#presenter).
 
 Add text or a renderer receiving a PromptSession. Oversize sections are skipped.
 
+A renderer that declares a `services` parameter also receives this activation's Services.
+
 ```python
 Plugin.system_prompt_section(id: str, content: surface.PromptContent, *, max_chars: int = 4000) -> None
 ```
@@ -388,9 +390,13 @@ Declare a tool. The toolset defaults to the plugin ID. Keep an existing toolset
 name to preserve user selections. The display icon and environment names describe
 the tool; only `available` controls listing. Hermes supplies the first `ToolCall`.
 
+`default_platforms` names the platforms where the tool starts enabled until the user saves
+a choice in `hermes tools`. A toolset is limited this way only when each of its tools
+names platforms; without it the tool starts enabled everywhere.
+
 ```python
-Plugin.tool(fn: _F, *, available: Callable[[], bool] | Callable[[Services], bool] | None = None, toolset: str | None = None, summary: str = '', emoji: str = '', requires_env: tuple[str, ...] = ()) -> _F
-Plugin.tool(*, available: Callable[[], bool] | Callable[[Services], bool] | None = None, toolset: str | None = None, summary: str = '', emoji: str = '', requires_env: tuple[str, ...] = ()) -> Callable[[_F], _F]
+Plugin.tool(fn: _F, *, available: Callable[[], bool] | Callable[[Services], bool] | None = None, toolset: str | None = None, summary: str = '', emoji: str = '', requires_env: tuple[str, ...] = (), default_platforms: Sequence[str] | None = None) -> _F
+Plugin.tool(*, available: Callable[[], bool] | Callable[[Services], bool] | None = None, toolset: str | None = None, summary: str = '', emoji: str = '', requires_env: tuple[str, ...] = (), default_platforms: Sequence[str] | None = None) -> Callable[[_F], _F]
 ```
 
 See [`Services`](./services.md#services).
@@ -445,6 +451,8 @@ Plugin.declarations() -> dict[str, list[str]]
 The calling chat and its optional task. A task can change within one chat.
 
 Outside a chat the session ID is empty. Without a task, `task_id` is `None`.
+`conversation_id` stays the same when compression moves a chat to a new session ID.
+`user_task` is the user's request the agent is working on. Each is `None` when the caller gave none.
 
 `from hermes_sdk import ToolCall`
 
@@ -453,6 +461,8 @@ Outside a chat the session ID is empty. Without a task, `task_id` is `None`.
 class ToolCall:
     session_id: str
     task_id: str | None = None
+    conversation_id: str | None = field(default=None, kw_only=True)
+    user_task: str | None = field(default=None, kw_only=True)
 ```
 
 ### ToolCall.services [#tool-call-services]
@@ -522,6 +532,8 @@ _Event = TypeVar('_Event')
 _Answer = TypeVar('_Answer')
 Handler = Callable[[HookContext, _Event], _Answer]
 RpcHandler = Callable[[RpcContext, Mapping[str, object]], object]
+_SHORT_OPTION = re.compile('-[A-Za-z]')
+_HOST_SHORT_OPTIONS = frozenset({'-h', '-p', '-c', '-r'})
 CliScalar = str | int | float | bool
 CliValue = CliScalar | tuple[CliScalar, ...] | None
 SlashHandler = Callable[[CommandContext, str], str | None | Awaitable[str | None]]
@@ -537,4 +549,5 @@ _PREFIX = re.compile('[a-z][a-z0-9-]{3,15}')
 _PATH = re.compile('(?:/[A-Za-z0-9._~-]+|/\\{[a-z_][a-z0-9_]*\\})+')
 _TELEGRAM_DATA_BYTES = 64
 Provider = BrowserProvider | BrowserPageBackend | ModelProvider | ImageGenProvider | TTSProvider | TerminalEnvironmentProvider | TranscriptionProvider | VideoGenProvider | ProviderProfile | ContextEngine | ContextReferenceProvider | DelegationProvider | WebSearchProvider | SecretSource | ComputerUseProvider
+_remote_interrupt: Callable[[], bool] | None = None
 ```

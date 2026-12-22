@@ -69,6 +69,7 @@ def _make_adapter():
     adapter._team_bot_user_ids = {}
     adapter._team_clients = {HOST_TEAM: MagicMock()}
     adapter._dedup = MessageDeduplicator(ttl_seconds=1800)
+    adapter._message_history = {}
     return adapter
 
 

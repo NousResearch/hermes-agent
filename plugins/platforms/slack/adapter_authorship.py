@@ -12,7 +12,10 @@ adapter puts into that message on someone else's behalf must not carry a live re
 * a file's name in an attachment notice, picked by its uploader.
 """
 
+import hashlib
+import json
 import re
+from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
 
 from agent.context_references import inert_references
@@ -87,3 +90,166 @@ def attachment_label(file_obj: Optional[dict[str, Any]]) -> str:
     """Human label for a Slack file object in user-facing diagnostics. Its ``@`` is neutralized: a
     notice joins the turn text, which is read for ``@`` references, and the uploader picks the name."""
     return str((file_obj or {}).get("name") or (file_obj or {}).get("id") or "this attachment").replace("@", "_")
+
+
+_GENERATED_PREVIEW_KEYS = ("is_msg_unfurl", "from_url", "original_url", "app_unfurl_url", "service_name")
+
+
+def _generated_preview(attachment: dict) -> bool:
+    return not attachment.get("is_share") and any(attachment.get(key) for key in _GENERATED_PREVIEW_KEYS)
+
+
+def message_body_digest(message: dict) -> str:
+    """Authored content only: previews are Slack's enrichment, file metadata is not a new upload.
+
+    Keep blocks and authored cards, not just fallback text: changing either can summon the bot.
+    Hash rather than retaining message text in the bounded ingress baseline.
+    """
+    authored = [att for att in message.get("attachments") or []
+                if isinstance(att, dict) and not _generated_preview(att)]
+    files = [f.get("id") if isinstance(f, dict) else f for f in message.get("files") or [] if f is not None]
+    body = [message.get("text") or "", message.get("blocks") or [], authored, files]
+    return hashlib.sha256(json.dumps(body, sort_keys=True, ensure_ascii=True).encode()).hexdigest()
+
+
+@dataclass
+class MessageBodyRecord:
+    """One key's live observations, completed baseline and committed/held claims."""
+
+    pending: dict[int, tuple[str, bool]] = field(default_factory=dict)
+    completed: tuple[int, str] = (0, "")
+    committed: bool = False
+
+    def latest(self) -> tuple[int, str]:
+        sequence = next(reversed(self.pending), 0)
+        return (sequence, self.pending[sequence][0]) if sequence > self.completed[0] else self.completed
+
+    def processed(self) -> bool:
+        return self.committed or any(held for _, held in self.pending.values())
+
+
+def _message_record(adapter, key: str) -> Optional[MessageBodyRecord]:
+    return (getattr(adapter, "_active_message_bodies", {}).get(key)
+            or getattr(adapter, "_message_history", {}).get(key)
+            or getattr(adapter, "_claimed_history", {}).get(key))
+
+
+class MessageBodyObservation:
+    """Retain per-key state until every invocation exits, then bound completed history."""
+
+    def __init__(self, adapter):
+        self.adapter = adapter
+        self.key = ""
+        self.sequence = 0
+        # Fixtures may bypass __init__. Live records are bounded by handler coroutines,
+        # not history capacity: evicting them while an owner can resume reopens the race.
+        if not hasattr(adapter, "_active_message_bodies"):
+            adapter._active_message_bodies = {}
+        if not hasattr(adapter, "_message_history"):
+            adapter._message_history = {}
+        if not hasattr(adapter, "_claimed_history"):
+            adapter._claimed_history = {}
+
+    def __enter__(self):
+        return self
+
+    def remember(self, event: dict, team_id: str) -> None:
+        ts = str(event.get("ts") or "")
+        if not ts:
+            return
+        digest = message_body_digest(event)
+        adapter = self.adapter
+        self.key = adapter._workspace_event_id(team_id, ts)
+        self.sequence = getattr(adapter, "_message_body_sequence", 0) + 1
+        adapter._message_body_sequence = self.sequence
+        if self.key not in adapter._active_message_bodies:
+            adapter._active_message_bodies[self.key] = (
+                adapter._message_history.pop(self.key, None)
+                or adapter._claimed_history.pop(self.key, None) or MessageBodyRecord())
+        adapter._active_message_bodies[self.key].pending[self.sequence] = (digest, False)
+
+    def claim(self) -> None:
+        if self.key:
+            pending = self.adapter._active_message_bodies[self.key].pending
+            pending[self.sequence] = (pending[self.sequence][0], True)
+
+    def __exit__(self, exc_type, exc, traceback):
+        if not self.key:
+            return
+        adapter = self.adapter
+        record = adapter._active_message_bodies[self.key]
+        digest, held = record.pending.pop(self.sequence)
+        if exc_type is None:
+            # Keep the newer completion here while any older invocation can still resume.
+            if self.sequence > record.completed[0]:
+                record.completed = (self.sequence, digest)
+            record.committed |= held
+        if not record.pending:
+            del adapter._active_message_bodies[self.key]
+            if record.completed[0] or record.committed:
+                # Ignored-message churn must not evict committed claims.
+                history = adapter._claimed_history if record.committed else adapter._message_history
+                history[self.key] = record
+                if len(history) > adapter._PROCESSED_MESSAGE_TS_MAX:
+                    history.pop(next(iter(history)))
+
+
+def remember_message_body(adapter, event: dict, team_id: str, observation=None) -> None:
+    """Register before the first await; direct prefilter callers have no enclosing handler."""
+    if observation is not None:
+        observation.remember(event, team_id)
+    else:
+        with MessageBodyObservation(adapter) as observation:
+            observation.remember(event, team_id)
+
+
+def _cold_unfurl(event: dict, message: dict) -> bool:
+    if not any(_generated_preview(att) for att in message.get("attachments") or [] if isinstance(att, dict)):
+        return False
+    edited = message.get("edited")
+    edited_ts = str(edited.get("ts") or "") if isinstance(edited, dict) else ""
+    outer_ts = str(event.get("event_ts") or event.get("ts") or "")
+    # With no previous body, only a fresh edit marker evidences a user change. Keep this
+    # fallback specific to unfurls: ordinary restart redeliveries still reconcile to their row.
+    return not edited_ts or bool(outer_ts and outer_ts != message.get("ts") and edited_ts != outer_ts)
+
+
+def _unchanged_body(adapter, event: dict, message: dict, key: str) -> bool:
+    """Prefer observed or supplied bodies to the cold-cache timestamp guess."""
+    digest = message_body_digest(message)
+    record = _message_record(adapter, key)
+    known = record.latest() if record is not None else None
+    previous = event.get("previous_message")
+    # A known body decides inequality too. A missing/stale marker is not evidence against it.
+    if known is not None:
+        return digest == known[1]
+    if isinstance(previous, dict) and any(k in previous for k in ("text", "blocks", "attachments", "files")):
+        return digest == message_body_digest(previous)
+    return _cold_unfurl(event, message)
+
+
+def normalize_changed_message(adapter, event: dict, payload: Optional[dict] = None) -> Optional[dict]:
+    """Normalize an edit, dropping already-routed messages and unchanged authored bodies."""
+    updated = event.get("message")
+    if not isinstance(updated, dict):
+        return None
+    message = dict(updated)
+    for key in ("channel", "channel_type", "team", "team_id"):
+        if not message.get(key) and event.get(key):
+            message[key] = event[key]
+    ts = str(message.get("ts") or "")
+    team = adapter._event_team_id(message, payload, install_set=getattr(adapter, "_team_clients", None))
+    key = adapter._workspace_event_id(team, ts)
+    record = _message_record(adapter, key)
+    if ts and record is not None and record.processed():
+        return None
+    if _unchanged_body(adapter, event, message, key):
+        return None
+    edited = message.get("edited")
+    edited_ts = str(edited.get("ts") or "") if isinstance(edited, dict) else ""
+    outer_ts = str(event.get("ts") or "")
+    changed_ts = (str(event.get("event_ts") or edited_ts or "")
+                  or (outer_ts if outer_ts != ts else "") or (f"{ts}:changed" if ts else ""))
+    if changed_ts:
+        message["_slack_changed_event_ts"] = changed_ts
+    return message

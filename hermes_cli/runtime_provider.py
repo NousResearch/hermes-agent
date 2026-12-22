@@ -1289,8 +1289,8 @@ def _raise_if_local_alias_missing_endpoint(requested_provider: str, explicit_bas
         return
     raise AuthError(
         f"provider '{requested_provider}' has no endpoint configured, so the request is not sent anywhere "
-        f"(it would otherwise fall back to OpenRouter). Set providers.{requested_norm}.base_url or "
-        "model.base_url in config.yaml.",
+        f"(it would otherwise fall back to OpenRouter). Set providers.{requested_norm}.base_url, or "
+        f"set model.provider to '{requested_provider}' and model.base_url in config.yaml.",
         provider=requested_provider,
         code="missing_base_url",
     )

@@ -37,6 +37,8 @@ def test_local_alias_refuses_another_providers_saved_endpoint(
     ) as error:
         rp.resolve_runtime_provider(requested=requested)
     assert (error.value.provider, error.value.code) == (requested, "missing_base_url")
+    assert f"providers.{requested}.base_url" in str(error.value)
+    assert f"model.provider to '{requested}' and model.base_url" in str(error.value)
 
 
 def test_matching_local_alias_keeps_saved_endpoint(monkeypatch):

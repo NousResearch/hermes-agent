@@ -49,9 +49,11 @@ import { type ActiveRuntimeState, classifyActiveRuntime } from './active-runtime
 import { ExpectedApiNotFound } from './api-expected-404'
 import {
   destroyKeepaliveAgents,
-  htmlResponseError,
-  httpStatusError,
   jsonAgentFor,
+  jsonConditionalCache,
+  prepareConditionalHeaders,
+  resolveNotModified,
+  wireJsonHttpResponse,
   withRequestDeadline,
   withRetry
 } from './api-transport'
@@ -5058,22 +5060,30 @@ function fetchJson(url, token, options: any = {}) {
           return
         }
 
+        const method = String(options.method || 'GET').toUpperCase()
+        const requestHeaders: Record<string, string> = {
+          ...headersForRemoteRequest(url),
+          ...(options.headers || {}),
+          'Content-Type': contentType,
+          ...(nativeHeaders || { 'X-Hermes-Session-Token': token }),
+          // RFC 8252 native flow authenticates the gated gateway with a bearer
+          // token instead of the loopback session-token header. When
+          // ``options.bearer`` is set we send Authorization: Bearer <token>;
+          // the gateway's OAuth gate verifies it via the provider stack with
+          // no cookie involved.
+          ...(options.bearer ? { Authorization: `Bearer ${options.bearer}` } : {}),
+          ...(body ? { 'Content-Length': String(body.length) } : {})
+        }
+
+        const conditional = prepareConditionalHeaders(method, url, requestHeaders, [
+          'json',
+          options.gatewayDescriptor?.baseUrl,
+          options.gatewayDescriptor?.gatewayEndpoint?.profile_id
+        ])
         const req = client.request(parsed, {
           agent,
-          method: options.method || 'GET',
-          headers: {
-            ...headersForRemoteRequest(url),
-            ...(options.headers || {}),
-            'Content-Type': contentType,
-            ...(nativeHeaders || { 'X-Hermes-Session-Token': token }),
-            // RFC 8252 native flow authenticates the gated gateway with a bearer
-            // token instead of the loopback session-token header. When
-            // ``options.bearer`` is set we send Authorization: Bearer <token>;
-            // the gateway's OAuth gate verifies it via the provider stack with
-            // no cookie involved.
-            ...(options.bearer ? { Authorization: `Bearer ${options.bearer}` } : {}),
-            ...(body ? { 'Content-Length': String(body.length) } : {})
-          }
+          method,
+          headers: requestHeaders
         })
 
         // `req.setTimeout` below only starts once the agent assigns a socket, so
@@ -5083,59 +5093,7 @@ function fetchJson(url, token, options: any = {}) {
         const { reject: fail, resolve: settle } = withRequestDeadline<unknown>(req, timeoutMs, resolve, reject)
 
         req.on('response', res => {
-          const chunks: Buffer[] = []
-          res.on('error', fail)
-          res.on('data', chunk => chunks.push(chunk))
-          res.on('end', () => {
-            const text = Buffer.concat(chunks).toString('utf8')
-
-            if ((res.statusCode || 500) >= 400) {
-              const error = httpStatusError(res.statusCode, text, res.statusMessage)
-
-              // Rate-limit answers (portal §5 429) say when to come back.
-              if (res.headers['retry-after']) {
-                error.retryAfter = String(res.headers['retry-after'])
-              }
-
-              fail(error)
-
-              return
-            }
-
-            // http.request never follows redirects, so any 3xx -- with an HTML
-            // login page, an empty body, whatever -- is the request bouncing
-            // off a proxy or a scheme/slash mismatch, never JSON.
-            if ((res.statusCode ?? 0) >= 300) {
-              fail(htmlResponseError(url, res.statusCode ?? 0, res.headers.location))
-
-              return
-            }
-
-            if (!text) {
-              settle(null)
-
-              return
-            }
-
-            // A 2xx response whose body is HTML means the request fell through
-            // to the SPA index.html (e.g. an unregistered /api path). JSON.parse
-            // would throw an opaque `Unexpected token '<'` here, so surface a
-            // clear diagnostic with the offending URL instead.
-            const looksHtml = /^\s*<(?:!doctype|html)/i.test(text)
-            const contentType = String(res.headers['content-type'] || '')
-
-            if (looksHtml || contentType.includes('text/html')) {
-              fail(htmlResponseError(url, res.statusCode))
-
-              return
-            }
-
-            try {
-              settle(JSON.parse(text))
-            } catch {
-              fail(new Error(`Invalid JSON from ${url} (status ${res.statusCode}): ${text.slice(0, 200)}`))
-            }
-          })
+          wireJsonHttpResponse(res, { conditional, fail, settle, url })
         })
 
         req.on('error', fail)
@@ -5189,15 +5147,19 @@ function fetchPublicJson(url, options: any = {}) {
           return
         }
 
+        const method = String(options.method || 'GET').toUpperCase()
+        const requestHeaders: Record<string, string> = {
+          ...headersForRemoteRequest(url),
+          ...(options.headers || {}),
+          'Content-Type': 'application/json',
+          ...(body ? { 'Content-Length': String(body.length) } : {})
+        }
+
+        const conditional = prepareConditionalHeaders(method, url, requestHeaders, ['public'])
         const req = client.request(parsed, {
           agent,
-          method: options.method || 'GET',
-          headers: {
-            ...headersForRemoteRequest(url),
-            ...(options.headers || {}),
-            'Content-Type': 'application/json',
-            ...(body ? { 'Content-Length': String(body.length) } : {})
-          }
+          method,
+          headers: requestHeaders
         })
 
         // Wall-clock deadline, as in fetchJson: a request queued behind the
@@ -5205,45 +5167,7 @@ function fetchPublicJson(url, options: any = {}) {
         const { reject: fail, resolve: settle } = withRequestDeadline<unknown>(req, timeoutMs, resolve, reject)
 
         req.on('response', res => {
-          const chunks: Buffer[] = []
-          res.on('error', fail)
-          res.on('data', chunk => chunks.push(chunk))
-          res.on('end', () => {
-            const text = Buffer.concat(chunks).toString('utf8')
-
-            if ((res.statusCode || 500) >= 400) {
-              fail(httpStatusError(res.statusCode, text, res.statusMessage))
-
-              return
-            }
-
-            if ((res.statusCode ?? 0) >= 300) {
-              fail(htmlResponseError(url, res.statusCode ?? 0, res.headers.location))
-
-              return
-            }
-
-            if (!text) {
-              settle(null)
-
-              return
-            }
-
-            const looksHtml = /^\s*<(?:!doctype|html)/i.test(text)
-            const contentType = String(res.headers['content-type'] || '')
-
-            if (looksHtml || contentType.includes('text/html')) {
-              fail(htmlResponseError(url, res.statusCode))
-
-              return
-            }
-
-            try {
-              settle(JSON.parse(text))
-            } catch {
-              fail(new Error(`Invalid JSON from ${url} (status ${res.statusCode}): ${text.slice(0, 200)}`))
-            }
-          })
+          wireJsonHttpResponse(res, { conditional, fail, settle, url })
         })
 
         req.on('error', fail)
@@ -6888,8 +6812,9 @@ function fetchJsonViaOauthSession(url, options: any = {}) {
       const body = serializeJsonBody(options.body)
       const timeoutMs = resolveTimeoutMs(options.timeoutMs, DEFAULT_FETCH_TIMEOUT_MS)
 
+      const method = String(options.method || 'GET').toUpperCase()
       const request = electronNet.request({
-        method: options.method || 'GET',
+        method,
         url,
         session: sess,
         useSessionCookies: true,
@@ -6898,7 +6823,7 @@ function fetchJsonViaOauthSession(url, options: any = {}) {
 
       setJsonRequestHeaders(request)
 
-      const headerBag = { ...headersForRemoteRequest(url), ...(options.headers || {}) }
+      const headerBag: Record<string, string> = { ...headersForRemoteRequest(url), ...(options.headers || {}) }
 
       // Explicit mirror cookies ride last so an existing caller-supplied
       // Cookie header still wins, and the mirror never clobbers intent.
@@ -6910,6 +6835,9 @@ function fetchJsonViaOauthSession(url, options: any = {}) {
         headerBag.Cookie = explicit
       }
 
+      const conditional = prepareConditionalHeaders(method, url, headerBag, ['oauth', partition], {
+        addAcceptEncoding: false
+      })
       // The recovery deletes from the jar and the mirror this attempt used.
       noteSent(explicit, own)
 
@@ -6938,7 +6866,13 @@ function fetchJsonViaOauthSession(url, options: any = {}) {
           clearTimer: (): void => clearTimeout(timer),
           resolve,
           reject,
-          onSetCookies: setCookie => remoteSessionCookies.record(partition, url, setCookie)
+          onSetCookies: setCookie => remoteSessionCookies.record(partition, url, setCookie),
+          ...(conditional.enabled
+            ? {
+                onNotModified: etag => resolveNotModified(conditional, url, etag),
+                onEtag: (etag, rawJson) => jsonConditionalCache.set(conditional.scope, url, etag, rawJson)
+              }
+            : {})
         })
       })
       request.on('error', error => {

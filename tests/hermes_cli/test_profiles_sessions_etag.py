@@ -271,3 +271,196 @@ class TestProfilesSessionsSidebarEtag(_ProfilesEtagBase):
         assert again.content == b""
 
         assert len(calls) == 1, "the TTL window must be served from the singleflight cache"
+
+
+class TestProfilesProjectsTreeEtag(_ProfilesEtagBase):
+    @property
+    def _route(self):
+        return "/api/profiles/projects/tree"
+
+    @property
+    def _query(self):
+        return ""
+
+    @pytest.fixture(autouse=True)
+    def _isolate_sidebar_caches(self, monkeypatch):
+        from hermes_cli.web_routers import profiles
+
+        monkeypatch.setattr(profiles, "_SIDEBAR_CACHE_TTL_SECONDS", 5.0)
+        profiles._sidebar_profile_cache_clear()
+        yield
+        profiles._sidebar_profile_cache_clear()
+
+    def test_stale_etag_after_a_new_session_answers_200_with_the_new_body(self, monkeypatch):
+        from hermes_cli.web_routers import profiles
+
+        monkeypatch.setattr(profiles, "_SIDEBAR_CACHE_TTL_SECONDS", 0)
+        self._seed("p-tree-1")
+        old = self._get().headers["etag"]
+
+        self._seed("p-tree-2")
+        changed = self._get(headers={"If-None-Match": old})
+
+        assert changed.status_code == 200
+        assert changed.headers["etag"] != old
+
+    def test_in_process_call_still_returns_plain_dict(self):
+        from hermes_cli.web_routers.profiles import get_profiles_projects_tree
+
+        result = get_profiles_projects_tree()
+        assert isinstance(result, dict)
+        assert "projects" in result
+
+
+class TestSessionDetailAndMessagesEtag:
+    @pytest.fixture(autouse=True)
+    def _setup_test_client(self, monkeypatch, _isolate_hermes_home):
+        try:
+            from starlette.testclient import TestClient
+        except ImportError:
+            pytest.skip("fastapi/starlette not installed")
+
+        import hermes_state
+        from hermes_constants import get_hermes_home
+        from hermes_cli.web_server import app, _SESSION_HEADER_NAME, _SESSION_TOKEN
+
+        self.home = get_hermes_home()
+        monkeypatch.setattr(hermes_state, "DEFAULT_DB_PATH", self.home / "state.db")
+        self.client = TestClient(app)
+        self.client.headers[_SESSION_HEADER_NAME] = _SESSION_TOKEN
+
+    def _seed_session(self, sid: str, *contents: str):
+        from hermes_state import SessionDB
+
+        db = SessionDB(db_path=self.home / "state.db")
+        try:
+            if not db.get_session(sid):
+                db.create_session(sid, source="cli")
+            for content in contents:
+                db.append_message(session_id=sid, role="user", content=content)
+        finally:
+            db.close()
+
+    def test_session_detail_etag_and_304_rotates_on_change(self):
+        self._seed_session("s-detail-1", "hello")
+
+        first = self.client.get("/api/sessions/s-detail-1")
+        assert first.status_code == 200
+        etag = first.headers["etag"]
+        assert first.headers["cache-control"] == "no-cache"
+
+        again = self.client.get("/api/sessions/s-detail-1", headers={"If-None-Match": etag})
+        assert again.status_code == 304
+        assert again.content == b""
+        assert again.headers["etag"] == etag
+
+        self._seed_session("s-detail-1", "second message")
+        updated = self.client.get("/api/sessions/s-detail-1", headers={"If-None-Match": etag})
+        assert updated.status_code == 200
+        assert updated.headers["etag"] != etag
+        assert updated.json()["message_count"] == 2
+
+    def test_session_messages_etag_and_304_rotates_on_new_message(self):
+        self._seed_session("s-msg-1", "first")
+
+        first = self.client.get("/api/sessions/s-msg-1/messages")
+        assert first.status_code == 200
+        etag = first.headers["etag"]
+        assert first.headers["cache-control"] == "no-cache"
+        assert len(first.json()["messages"]) == 1
+
+        again = self.client.get("/api/sessions/s-msg-1/messages", headers={"If-None-Match": etag})
+        assert again.status_code == 304
+        assert again.content == b""
+        assert again.headers["etag"] == etag
+
+        self._seed_session("s-msg-1", "second")
+        updated = self.client.get("/api/sessions/s-msg-1/messages", headers={"If-None-Match": etag})
+        assert updated.status_code == 200
+        assert updated.headers["etag"] != etag
+        assert len(updated.json()["messages"]) == 2
+
+
+class TestHttpGzipCompression:
+    @pytest.fixture(autouse=True)
+    def _setup_test_client(self, monkeypatch, _isolate_hermes_home):
+        try:
+            from starlette.testclient import TestClient
+        except ImportError:
+            pytest.skip("fastapi/starlette not installed")
+
+        import hermes_state
+        from hermes_constants import get_hermes_home
+        from hermes_cli.web_server import app, _SESSION_HEADER_NAME, _SESSION_TOKEN
+
+        self.home = get_hermes_home()
+        monkeypatch.setattr(hermes_state, "DEFAULT_DB_PATH", self.home / "state.db")
+        self.client = TestClient(app)
+        self.client.headers[_SESSION_HEADER_NAME] = _SESSION_TOKEN
+
+    def test_compresses_large_json_responses_and_honors_304_with_gzip(self):
+        from hermes_state import SessionDB
+
+        db = SessionDB(db_path=self.home / "state.db")
+        try:
+            db.create_session("s-gzip-1", source="cli")
+            for i in range(20):
+                db.append_message(
+                    session_id="s-gzip-1",
+                    role="assistant",
+                    content=f"message {i}: " + ("repetitive transcript text " * 12),
+                )
+        finally:
+            db.close()
+
+        import gzip
+
+        raw_resp = self.client.get("/api/sessions/s-gzip-1/messages", headers={"Accept-Encoding": "identity"})
+        with self.client.stream(
+            "GET", "/api/sessions/s-gzip-1/messages", headers={"Accept-Encoding": "gzip"}
+        ) as gzip_stream:
+            wire_bytes = b"".join(gzip_stream.iter_raw())
+            gzip_headers = dict(gzip_stream.headers)
+            gzip_status = gzip_stream.status_code
+
+        assert raw_resp.status_code == 200
+        assert raw_resp.headers.get("content-encoding") is None
+        assert len(raw_resp.content) > 2048
+
+        assert gzip_status == 200
+        assert gzip_headers.get("content-encoding") == "gzip"
+        assert "accept-encoding" in gzip_headers.get("vary", "").lower()
+        assert gzip.decompress(wire_bytes) == raw_resp.content
+        assert len(wire_bytes) < len(raw_resp.content) // 2
+
+        # Conditional GET with Accept-Encoding: gzip still returns 304 with empty body.
+        not_mod = self.client.get(
+            "/api/sessions/s-gzip-1/messages",
+            headers={"Accept-Encoding": "gzip", "If-None-Match": gzip_headers["etag"]},
+        )
+        assert not_mod.status_code == 304
+        assert not_mod.content == b""
+
+    def test_skips_gzip_for_small_responses_and_sse_streams(self):
+        from fastapi import FastAPI
+        from fastapi.middleware.gzip import GZipMiddleware
+        from fastapi.responses import StreamingResponse
+        from starlette.testclient import TestClient
+
+        tiny = self.client.get("/api/profiles/sessions?profile=all", headers={"Accept-Encoding": "gzip"})
+        assert tiny.status_code == 200
+        assert len(tiny.content) < 1024
+        assert tiny.headers.get("content-encoding") is None
+
+        # SSE streams must never be buffered/gzipped even above minimum_size.
+        sse_app = FastAPI()
+        sse_app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=5)
+
+        @sse_app.get("/events")
+        def events():
+            return StreamingResponse(iter([f"data: {'x' * 2048}\n\n"]), media_type="text/event-stream")
+
+        sse_resp = TestClient(sse_app).get("/events", headers={"Accept-Encoding": "gzip"})
+        assert sse_resp.status_code == 200
+        assert sse_resp.headers.get("content-encoding") is None
+        assert "data: " in sse_resp.text

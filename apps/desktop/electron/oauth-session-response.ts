@@ -1,6 +1,6 @@
 import { Buffer } from 'node:buffer'
 
-import { httpStatusError } from './api-transport'
+import { headerValue, httpStatusError, type JsonCacheValue } from './api-transport'
 
 // Response-stream extraction based on Bartok9's #99135 (original issue #72530).
 export interface OauthResponseLike {
@@ -19,6 +19,10 @@ export interface WireOauthResponseOptions {
   reject: (error: Error) => void
   /** Observe the response's `Set-Cookie` header(s) at wire time (#61457). */
   onSetCookies?: (setCookie: string | string[] | undefined) => void
+  /** Return cached JSON value on 304 Not Modified when conditional GET hit. */
+  onNotModified?: (etag: string) => { hit: true; value: JsonCacheValue } | { hit: false }
+  /** Record an ETag + raw JSON payload on 200 OK for future conditional GETs. */
+  onEtag?: (etag: string, rawJson: string) => void
 }
 
 export function wireOauthSessionResponse(res: OauthResponseLike, opts: WireOauthResponseOptions): void {
@@ -61,6 +65,21 @@ export function wireOauthSessionResponse(res: OauthResponseLike, opts: WireOauth
     const text = Buffer.concat(chunks).toString('utf8')
     chunks.length = 0
     const statusCode = res.statusCode || 500
+    const etag = headerValue(res.headers, 'etag')
+
+    if (statusCode === 304) {
+      const cached = opts.onNotModified?.(etag)
+
+      if (cached?.hit) {
+        resolve(cached.value)
+
+        return
+      }
+
+      reject(httpStatusError(304, text || 'Not Modified'))
+
+      return
+    }
 
     if (statusCode >= 400) {
       reject(httpStatusError(statusCode, text))
@@ -84,7 +103,13 @@ export function wireOauthSessionResponse(res: OauthResponseLike, opts: WireOauth
     }
 
     try {
-      resolve(JSON.parse(text))
+      const parsed = JSON.parse(text) as JsonCacheValue
+
+      if (statusCode === 200 && etag) {
+        opts.onEtag?.(etag, text)
+      }
+
+      resolve(parsed)
     } catch {
       reject(new Error(`Invalid JSON from ${url} (status ${statusCode}): ${text.slice(0, 200)}`))
     }

@@ -395,6 +395,17 @@ def should_require_dashboard_auth(
     return should_require_auth(host) or public_hosts_engage_gate(trusted_public_hosts)
 
 
+# Compress JSON and text payloads >= 1 KiB when the client advertises Accept-Encoding: gzip.
+# Registered BEFORE all ``@app.middleware("http")`` (BaseHTTPMiddleware) layers so it runs
+# closest to the route handlers where single-shot responses still carry exact Content-Length
+# and ``more_body=False`` (otherwise BaseHTTPMiddleware turns every response into a stream,
+# bypassing minimum_size). Starlette's GZipMiddleware skips text/event-stream, WebSockets,
+# already-compressed media, and offloads payloads >= 128 KiB to a worker thread.
+from fastapi.middleware.gzip import GZipMiddleware
+
+app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=5)
+
+
 @app.middleware("http")
 async def _requested_profile_secrets(request: Request, call_next):
     """Registered before the auth middlewares (runs after every auth gate): an authenticated

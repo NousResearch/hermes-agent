@@ -13,17 +13,26 @@
  */
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
+import zlib from 'node:zlib'
 
 import { afterAll, describe, expect, it, vi } from 'vitest'
 
 import {
+  ACCEPT_ENCODING_JSON,
+  conditionalCacheScope,
+  ConditionalJsonCache,
+  decodeResponseBody,
   destroyKeepaliveAgents,
   htmlResponseError,
   httpStatusError,
   isIdempotentMethod,
   isTransientTransportError,
   jsonAgentFor,
+  type JsonCacheValue,
+  prepareConditionalHeaders,
+  resolveNotModified,
   shouldRetryRequest,
+  wireJsonHttpResponse,
   withRequestDeadline,
   withRetry
 } from './api-transport'
@@ -554,4 +563,159 @@ describe('withRequestDeadline', () => {
       server.close()
     }
   }, 10_000)
+})
+
+describe('decodeResponseBody', () => {
+  const sample = JSON.stringify({ sessions: Array.from({ length: 40 }, (_, i) => ({ id: `s-${i}`, title: 'hello world' })) })
+  const sampleBuf = Buffer.from(sample, 'utf8')
+
+  it('decompresses gzip, br, deflate and passes identity through', () => {
+    expect(decodeResponseBody(zlib.gzipSync(sampleBuf), 'gzip').toString('utf8')).toBe(sample)
+    expect(decodeResponseBody(zlib.gzipSync(sampleBuf), 'x-gzip').toString('utf8')).toBe(sample)
+    expect(decodeResponseBody(zlib.brotliCompressSync(sampleBuf), 'br').toString('utf8')).toBe(sample)
+    expect(decodeResponseBody(zlib.deflateSync(sampleBuf), 'deflate').toString('utf8')).toBe(sample)
+    expect(decodeResponseBody(sampleBuf, 'identity').toString('utf8')).toBe(sample)
+    expect(decodeResponseBody(sampleBuf, undefined).toString('utf8')).toBe(sample)
+    expect(decodeResponseBody(Buffer.alloc(0), 'gzip').length).toBe(0)
+  })
+
+  it('enforces maxOutputLength to reject decompression bombs', () => {
+    const bomb = zlib.gzipSync(Buffer.alloc(64 * 1024, 'a'))
+
+    expect(() => decodeResponseBody(bomb, 'gzip', 4096)).toThrow()
+  })
+})
+
+describe('ConditionalJsonCache and conditional headers', () => {
+  it('isolates cache entries across auth/profile scopes and never leaks mutations', () => {
+    const cache = new ConditionalJsonCache({ maxEntries: 4, maxEntryBytes: 1024, maxTotalBytes: 4096 })
+    const url = 'https://gw.example.com/api/profiles/sessions?profile=all'
+    const scopeA = conditionalCacheScope('json', 'token-a', 'profile-a')
+    const scopeB = conditionalCacheScope('json', 'token-b', 'profile-a')
+
+    expect(scopeA).not.toBe(scopeB)
+    cache.set(scopeA, url, '"etag-a"', JSON.stringify({ items: [1, 2] }))
+
+    expect(cache.get(scopeB, url)).toBeUndefined()
+
+    const first = cache.touch(scopeA, url) as { items: number[] }
+    first.items.push(999)
+
+    const second = cache.touch(scopeA, url) as { items: number[] }
+    expect(second.items).toEqual([1, 2])
+  })
+
+  it('evicts least-recently-used entries by count and byte budget, and honors in-flight 304 fallback', () => {
+    const cache = new ConditionalJsonCache({ maxEntries: 2, maxEntryBytes: 1024, maxTotalBytes: 2048 })
+    const headersA: Record<string, string> = { Authorization: 'Bearer tok' }
+
+    cache.set(conditionalCacheScope('json', 'Bearer tok', '', '', ''), 'http://h/a', '"ea"', '{"id":"a"}')
+    const ctxA = prepareConditionalHeaders('GET', 'http://h/a', headersA, ['json'], { cache })
+    expect(headersA['Accept-Encoding']).toBe(ACCEPT_ENCODING_JSON)
+    expect(headersA['If-None-Match']).toBe('"ea"')
+
+    // Evict /a while its conditional GET is in flight.
+    cache.set(ctxA.scope, 'http://h/b', '"eb"', '{"id":"b"}')
+    cache.set(ctxA.scope, 'http://h/c', '"ec"', '{"id":"c"}')
+    expect(cache.get(ctxA.scope, 'http://h/a')).toBeUndefined()
+
+    // 304 still resolves from the in-flight fallback snapshot and restores the cache entry.
+    const res = resolveNotModified(ctxA, 'http://h/a', '"ea-new"', cache)
+    expect(res).toEqual({ hit: true, value: { id: 'a' } })
+    expect(cache.get(ctxA.scope, 'http://h/a')?.etag).toBe('"ea-new"')
+  })
+
+  it('does not clobber a newer cached ETag when an older concurrent 304 arrives', () => {
+    const cache = new ConditionalJsonCache()
+    const url = 'http://h/sessions'
+    const headers: Record<string, string> = { Authorization: 'Bearer tok' }
+    const seedScope = conditionalCacheScope('json', 'Bearer tok', '', '', '')
+
+    cache.set(seedScope, url, '"e1"', '{"version":1}')
+    const inFlightCtx = prepareConditionalHeaders('GET', url, headers, ['json'], { cache })
+    expect(headers['If-None-Match']).toBe('"e1"')
+
+    // Concurrent request completes with newer 200 OK ("e2", version 2).
+    cache.set(inFlightCtx.scope, url, '"e2"', '{"version":2}')
+
+    // Earlier request's 304 ("e1") arrives late: must preserve ("e2", version 2) in cache.
+    const resolved = resolveNotModified(inFlightCtx, url, '"e1"', cache)
+    expect(resolved).toEqual({ hit: true, value: { version: 2 } })
+    expect(cache.get(inFlightCtx.scope, url)).toEqual({ body: '{"version":2}', etag: '"e2"' })
+  })
+
+  it('skips conditional caching for non-GET methods and caller-supplied If-None-Match', () => {
+    const cache = new ConditionalJsonCache()
+    const postHeaders: Record<string, string> = {}
+    const postCtx = prepareConditionalHeaders('POST', 'http://h/x', postHeaders, ['json'], { cache })
+    expect(postCtx.enabled).toBe(false)
+    expect(postHeaders['Accept-Encoding']).toBe(ACCEPT_ENCODING_JSON)
+
+    const customHeaders: Record<string, string> = { 'If-None-Match': '"manual"' }
+    const customCtx = prepareConditionalHeaders('GET', 'http://h/x', customHeaders, ['json'], {
+      addAcceptEncoding: false,
+      cache
+    })
+    expect(customCtx.enabled).toBe(false)
+    expect(customHeaders['Accept-Encoding']).toBeUndefined()
+  })
+
+  it('round-trips gzipped 200 and conditional 304 against a real HTTP server', async () => {
+    const payload = JSON.stringify({ sessions: Array.from({ length: 50 }, (_, i) => ({ id: `s-${i}`, body: 'x'.repeat(40) })) })
+    const etag = '"srv-etag-1"'
+    let sentBytes = 0
+
+    const server = http.createServer((req, res) => {
+      if (req.headers['if-none-match'] === etag) {
+        res.writeHead(304, { 'Cache-Control': 'no-cache', ETag: etag })
+        res.end()
+
+        return
+      }
+
+      const acceptsGzip = String(req.headers['accept-encoding'] || '').includes('gzip')
+      const body = acceptsGzip ? zlib.gzipSync(Buffer.from(payload, 'utf8')) : Buffer.from(payload, 'utf8')
+      sentBytes += body.length
+      res.writeHead(200, {
+        'Cache-Control': 'no-cache',
+        ...(acceptsGzip ? { 'Content-Encoding': 'gzip' } : {}),
+        'Content-Type': 'application/json',
+        ETag: etag
+      })
+      res.end(body)
+    })
+
+    const base = await listen(server)
+    const cache = new ConditionalJsonCache()
+    const url = `${base}/api/profiles/sessions?profile=all`
+
+    const doGet = (): Promise<{ status: number; value: JsonCacheValue }> =>
+      new Promise((resolve, reject) => {
+        const headers: Record<string, string> = { 'X-Hermes-Session-Token': 'secret' }
+        const conditional = prepareConditionalHeaders('GET', url, headers, ['json'], { cache })
+        const req = http.request(new URL(url), { headers, method: 'GET' }, res => {
+          wireJsonHttpResponse(res, {
+            cache,
+            conditional,
+            fail: reject,
+            settle: value => resolve({ status: res.statusCode ?? 0, value }),
+            url
+          })
+        })
+        req.on('error', reject)
+        req.end()
+      })
+
+    try {
+      const first = await doGet()
+      expect(first.status).toBe(200)
+      expect(sentBytes).toBeLessThan(payload.length / 4)
+
+      const second = await doGet()
+      expect(second.status).toBe(304)
+      expect(second.value).toEqual(first.value)
+    } finally {
+      server.close()
+    }
+  })
 })

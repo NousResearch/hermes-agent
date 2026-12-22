@@ -786,7 +786,7 @@ async def get_session_stats(profile: Optional[str] = None):
 
 
 @manage_router.get("/api/sessions/{session_id}")
-async def get_session_detail(session_id: str, profile: Optional[str] = None):
+async def get_session_detail(session_id: str, profile: Optional[str] = None, request: Request = None):  # type: ignore[assignment]  # None when awaited in-process
     def _detail(store):
         sid = _resolve_session_id(store, session_id)
         entry = store.sessions.summary(sid) if sid and hasattr(store.sessions, "summary") else None
@@ -826,7 +826,8 @@ async def get_session_detail(session_id: str, profile: Optional[str] = None):
                 session["git_repo_root"] = info["repo_root"]
         return session
 
-    return await asyncio.to_thread(_detail_with_repo_root)
+    detail = await asyncio.to_thread(_detail_with_repo_root)
+    return detail if request is None else _conditional_list_response(request, detail)
 
 
 @manage_router.get("/api/sessions/{session_id}/mutation-snapshot")
@@ -1118,7 +1119,7 @@ async def get_session_messages(
     if latest_page:
         pagination["has_more"] = has_more
         pagination["next_cursor"] = next_cursor.encode() if next_cursor is not None else None
-    return {
+    payload = {
         "session_id": sid,
         # The same stamp list rows carry, so the Desktop keys a page under the
         # owner it already routes the session by.
@@ -1126,6 +1127,7 @@ async def get_session_messages(
         "messages": projected_messages,
         "pagination": pagination,
     }
+    return payload if request is None else _conditional_list_response(request, payload)
 
 
 def _timeline_session_id(store, session_id: str, owner: str) -> tuple[str, str]:

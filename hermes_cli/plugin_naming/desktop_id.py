@@ -18,8 +18,8 @@ It is exact for these forms, which cover every Desktop file in the catalog that 
 For anything it recognises as outside these forms the answer is an :class:`Unresolved` reason.
 
 The work is bounded: a file with more than ``MAX_TOKENS`` tokens, or one whose names take more than ``WORK_BUDGET``
-steps to follow, gets the reason ``TOO_MUCH_WORK``. The reader counts and never looks at a clock, so a text gets the
-same answer on every machine.
+steps to follow, gets the reason ``TOO_MUCH_WORK``. The reader counts and never looks at a clock, so whether a
+text gets this answer does not depend on the machine.
 
 Known limits. For these shapes it can return a literal that running the file would not give:
 

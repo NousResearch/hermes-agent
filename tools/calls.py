@@ -20,7 +20,7 @@ from typing import Any, Optional
 from agent.subagents.effect_fence import refusal as fenced_refusal
 from approval.tool_policy import tool_policy_block
 from hermes_cli import middleware
-from session_rules.recovery import LEGACY_TOOL_ALIASES as _LEGACY_TOOL_ALIASES, normalize_tool_call_entries
+from session_rules.tool_call_entries import LEGACY_TOOL_ALIASES as _LEGACY_TOOL_ALIASES, normalize_tool_call_entries
 from tools import context as tool_context, schemas
 from tools.arg_coercion import coerce_tool_args
 from tools.connectors.effects import ApprovalSnapshot, approvals_checked, enforced
@@ -70,7 +70,7 @@ def suppress_post_tool_call_hook(suppressed: bool = True):
 _AGENT_LOOP_TOOLS = {"todo_list", "memory", "session_search", "delegate_task"}
 
 
-# Legacy tool-name aliases imported from session_rules.recovery above (name pinned by model_tools facade).
+# Legacy tool-name aliases imported from session_rules.tool_call_entries above (name pinned by model_tools facade).
 
 
 _READ_SEARCH_TOOLS = {"read_file", "search_files"}
@@ -431,8 +431,11 @@ def _execute_tool(function_name: str, function_args: dict[str, Any], original_ar
             return refusal
         if receipt := fenced_refusal(ids.session_id, function_name, next_args):
             return receipt
-        from tools.connectors import dispatch_connector_call, is_connector_name
+        from tools.connectors import is_connector_name  # health: allow PLC0415 -- lazy surface: eager import deadlocked the registry scan
         if is_connector_name(function_name):
+            # In a worker that outlives an update, the new connector stack does not import against the old
+            # modules it has cached, and must not fail its other tools.
+            from tools.connectors import dispatch_connector_call  # health: allow PLC0415 -- connector calls only
             # Execution middleware runs after the approval card was read; compare with the frozen copy,
             # not function_args, which a middleware may have edited in place.
             if approved is not None and (refusal := approved.changed_by(next_args)):
@@ -467,8 +470,9 @@ def _execute_tool(function_name: str, function_args: dict[str, Any], original_ar
     with _approval_observability(ids, function_name), _bound_grant(grant):
         if skip_tool_execution_middleware:
             return _dispatch(function_args)
-        return middleware.run_checked_tool_execution(
-            function_name, function_args, _dispatch, original_args=original_args, **ids.hook_kwargs(),
+        # run_checked_tool_execution, spelled out: a v1.0.8 process's cached middleware has only this entry.
+        return middleware.run_tool_execution_middleware(
+            function_name, function_args, _dispatch, lock_sdk_args=True, original_args=original_args, **ids.hook_kwargs(),
         )
 
 
@@ -546,8 +550,9 @@ def handle_function_call(
         result, underlying = bridged
         if underlying is None:
             return _emit(result, duration_ms=_elapsed_ms(start))
-        from tools.connectors import CONNECTOR_BATCH_SENTINEL, dispatch_connector_batch
+        from tools.connectors import CONNECTOR_BATCH_SENTINEL  # health: allow PLC0415 -- lazy surface; does not load dispatch
         if underlying[0] == CONNECTOR_BATCH_SENTINEL:
+            from tools.connectors import dispatch_connector_batch  # health: allow PLC0415 -- connector batches only
             return _emit(dispatch_connector_batch(
                 underlying[1]["calls"], ids, user_task=user_task,
                 enabled_tools=enabled_tools, middleware_trace=trace,

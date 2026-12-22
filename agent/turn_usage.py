@@ -16,10 +16,11 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
 from agent.image_token_cost import calibrate_from_usage
+from agent.moa_accounting import has_moa_accounting, has_token_usage, positive_finite_usd
 from agent.stream_diag import api_timing_field
 from agent.usage_anchor import capture_usage_anchor, set_usage_anchor
 from agent.usage_pricing import (
-    CanonicalUsage, CostResult, estimate_usage_cost, normalize_usage, positive_finite_usd, with_served_service_tier,
+    CanonicalUsage, CostResult, estimate_usage_cost, normalize_usage, with_served_service_tier,
 )
 from hermes_constants import PARTIAL_STREAM_STUB_ID
 
@@ -107,13 +108,9 @@ def _agent_client(agent: Any) -> Any:
     return getattr(agent, "client", None)
 
 
-def _has_moa_accounting(client: Any) -> bool:
-    return client is not None and hasattr(client, "consume_reference_usage")
-
-
 def _pop_moa_reference_usage(moa_client: Any, *, retire: bool = False) -> tuple[Any, Optional[float]]:
     """Pop pending MoA advisor fan-out ``(CanonicalUsage, finite_positive_cost_or_None)`` once."""
-    if not _has_moa_accounting(moa_client):
+    if not has_moa_accounting(moa_client):
         return None, None
     from agent.moa_loop import MoAClient
 
@@ -152,7 +149,7 @@ def _pop_moa_for_response(agent: Any, moa_client: Any) -> tuple[list[Any], Any, 
     entries: list[Any] = []
     duck_usage: Any = None
     duck_cost: Optional[float] = None
-    if _has_moa_accounting(moa_client):
+    if has_moa_accounting(moa_client):
         from agent.moa_loop import MoAClient
 
         if isinstance(moa_client, MoAClient):
@@ -252,7 +249,7 @@ def book_moa_advisor_usage(
     Validates ``session_id`` and ``reset_epoch`` inside ``session_totals_lock`` so a late callback
     after a session switch/reset persists to the originating session without polluting the new one."""
     try:
-        has_tokens = isinstance(ref_usage, CanonicalUsage) and ref_usage.has_tokens
+        has_tokens = isinstance(ref_usage, CanonicalUsage) and has_token_usage(ref_usage)
     except Exception as exc:
         logger.debug("MoA pending usage inspection failed: %s", exc, exc_info=True)
         has_tokens = False
@@ -324,7 +321,7 @@ def flush_pending_moa_usage(
     context authority. When ``retire=True``, retires the facade; when ``interrupt=True``, bumps
     its interrupt generation so in-flight fan-outs settle directly. Idempotent."""
     client = _agent_client(agent) if moa_client is None else moa_client
-    if not _has_moa_accounting(client):
+    if not has_moa_accounting(client):
         return False
     from agent.moa_loop import MoAClient
 
@@ -346,13 +343,6 @@ def flush_pending_moa_usage(
     if ref_usage is None and ref_cost is None:
         return False
     return book_moa_advisor_usage(agent, ref_usage, ref_cost, model=model, session_id=session_id)
-
-
-def retire_moa_facade(agent: Any, old_client: Any, new_client: Any = None, *, model: Optional[str] = None) -> bool:
-    """Flush and retire ``old_client`` when a route/client swap replaces or drops it."""
-    if old_client is None or old_client is new_client:
-        return False
-    return flush_pending_moa_usage(agent, moa_client=old_client, model=model, retire=True)
 
 
 def unlatch_compressor_on_usage_less_response(compressor: Any, *, accepted: bool = True) -> None:

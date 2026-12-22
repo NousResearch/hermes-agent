@@ -59,6 +59,111 @@ def _apply_user_turn_request_headers(agent: Any, api_kwargs: Any) -> None:
         _set_extra_header(api_kwargs, _key, _value)
 
 
+def _default_reasoning_present(agent: Any, api_kwargs: Any) -> bool:
+    """True when the built payload carries the profile's unset-effort default.
+
+    The profile default (custom / tencent-tokenhub fill ``medium``/``high`` at request time)
+    is re-applied after the middleware; this is the deferral gate. Only the chat-completions
+    wire carries a top-level ``reasoning_effort`` the middleware can replace, and only when
+    the user configured nothing.
+    """
+    if str(getattr(agent, "api_mode", "") or "") != "chat_completions":
+        return False
+    if getattr(agent, "reasoning_config", None) is not None:
+        return False
+    # An explicit reasoning_effort from request_overrides — the one per-request channel that
+    # lands top-level keys after the profile extras — is never the profile default: the
+    # middleware must see the user's value, and the default must not replace it. The
+    # fast-window / tier layers only ever layer speed/service_tier, never reasoning_effort.
+    overrides = getattr(agent, "request_overrides", None)
+    if isinstance(overrides, dict) and "reasoning_effort" in overrides:
+        return False
+    try:
+        from agent.reasoning_params import unset_reasoning_default
+        default = unset_reasoning_default(agent)
+    except Exception:
+        return False
+    if not default:
+        return False
+    if "reasoning_effort" not in api_kwargs:
+        return False
+    # A payload carrying a disable ("none") — the one-shot ephemeral continuation override —
+    # is never the profile default: don't defer it.
+    effort = str(api_kwargs.get("reasoning_effort") or "").strip().lower()
+    return effort not in ("", "none", "off", "false")
+
+
+def _wire_config_from_payload(api_kwargs: Any) -> dict | None:
+    """The ``reasoning_config`` shape that actually went out, for the rejection ladder."""
+    effort = str(api_kwargs.get("reasoning_effort") or "").strip().lower()
+    if effort:
+        return {"enabled": True, "effort": effort}
+    extra = api_kwargs.get("extra_body")
+    if isinstance(extra, dict):
+        reasoning = extra.get("reasoning")
+        if isinstance(reasoning, dict):
+            return dict(reasoning)
+    top_reasoning = api_kwargs.get("reasoning")
+    if isinstance(top_reasoning, dict) and top_reasoning:
+        effort = top_reasoning.get("effort")
+        if effort:
+            return {"enabled": top_reasoning.get("enabled", True), "effort": effort}
+        return None
+    return None
+
+
+def _reapply_default_reasoning(agent: Any, api_kwargs: Any) -> Any:
+    """Re-apply the profile's unset-effort default after the middleware, only if the
+    middleware left the request bare. Records what actually went out for the rejection ladder.
+
+    A request the middleware set (e.g. hermes-jev's reasoning-effort pick) is left alone.
+    """
+    from agent.reasoning_params import unset_reasoning_default
+
+    try:
+        default = unset_reasoning_default(agent)
+    except Exception:
+        return api_kwargs
+    if not default:
+        return api_kwargs
+    if getattr(agent, "reasoning_config", None) is not None:
+        return api_kwargs
+
+    extra = api_kwargs.get("extra_body")
+    extra_reasoning = extra.get("reasoning") if isinstance(extra, dict) else None
+    top_reasoning = api_kwargs.get("reasoning")
+    has_reasoning = (
+        str(api_kwargs.get("reasoning_effort") or "").strip()
+        or isinstance(extra_reasoning, dict)
+        or (isinstance(top_reasoning, dict) and bool(top_reasoning))
+    )
+    if has_reasoning:
+        # The middleware set the effort (or explicit fields rode the request): record what
+        # went out and leave it alone.
+        agent._wire_reasoning_config = _wire_config_from_payload(api_kwargs)
+        return api_kwargs
+
+    # Bare: re-apply the default through the same profile extras the build used.
+    from providers import get_provider_profile
+    profile = get_provider_profile(str(getattr(agent, "provider", "") or ""))
+    if profile is not None:
+        try:
+            _is_lmstudio = (getattr(agent, "provider", "") or "").strip().lower() == "lmstudio"
+            _, top_level = profile.build_api_kwargs_extras(
+                reasoning_config=default,
+                model=getattr(agent, "model", None),
+                base_url=getattr(agent, "base_url", None),
+                supports_reasoning=agent._supports_reasoning_extra_body(),
+                lmstudio_reasoning_options=agent._lmstudio_reasoning_options_cached() if _is_lmstudio else None,
+            )
+        except Exception:
+            top_level = {}
+        if top_level:
+            api_kwargs = {**api_kwargs, **top_level}
+            agent._wire_reasoning_config = default
+    return api_kwargs
+
+
 def _fire_pre_api_request_hook(
     agent: Any, api_kwargs: Any, api_messages: Any, _llm_middleware_trace: Any, *, messages: Any,
     original_user_message: Any, approx_tokens: Any, total_chars: Any, retry_count: Any,
@@ -165,6 +270,13 @@ def build_request_payload(
     if agent._empty_content_retries > 0 and agent._is_openrouter_url():
         _set_extra_header(api_kwargs, "X-OpenRouter-Cache", "false")
     _apply_user_turn_request_headers(agent, api_kwargs)
+    # Defer the profile's unset-effort default past the middleware: hand the plugin a
+    # bare request so it can pick the reasoning effort (hermes-jev). Re-applied below
+    # only if the middleware left the request bare — an explicit config or a plugin
+    # pick always wins.
+    _default_reasoning_deferred = _default_reasoning_present(agent, api_kwargs)
+    if _default_reasoning_deferred:
+        api_kwargs = {k: v for k, v in api_kwargs.items() if k != "reasoning_effort"}
     try:
         from hermes_cli.middleware import apply_llm_request_middleware
 
@@ -181,6 +293,8 @@ def build_request_payload(
         logger.warning("LLM request middleware failed; sending the request unmodified", exc_info=True)
         _original_api_kwargs = dict(api_kwargs)
         _llm_middleware_trace = []
+    if _default_reasoning_deferred:
+        api_kwargs = _reapply_default_reasoning(agent, api_kwargs)
     from agent.prompt_cache_clock import record_attempt_sent
     record_attempt_sent(agent, api_kwargs)
     return ApiRequestBuild(

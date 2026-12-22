@@ -19,6 +19,9 @@ from persistence.core.errors import AuthorityRefusal
 from session_rules.voice_transcripts import VOICE_CONTEXT_LIMIT as _VOICE_CONTEXT_LIMIT
 
 SURFACES = REPLY_SURFACES | {'hud', 'voice-live'}
+# The Desktop client's reply surfaces: its app window, the floating HUD and a live-voice turn.
+# A session continued from another client still gets the desktop client-surface toolsets on these.
+DESKTOP_CLIENT_SURFACES = frozenset({'desktop', 'hud', 'voice-live'})
 _SUBMIT_FIELDS = ('surface', 'voice_context', 'interrupted', 'voice_turn', 'voice_aside')
 _surface_turn = ContextVar('surface_turn', default=None)
 
@@ -140,6 +143,11 @@ def surface_turn_client():
         return dict(override)
     client = (_surface_turn.get() or {}).get('client')
     return dict(client) if client is not None else None
+
+
+def committed_turn_surface():
+    """The committed reply surface of the executing admission (``surface_v1['surface']``), or None."""
+    return (_surface_turn.get() or {}).get('surface')
 
 
 def surface_turn_note(agent):

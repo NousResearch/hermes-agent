@@ -349,7 +349,8 @@ def _gui_surface_toolsets(platform: str, surface: str | None = None) -> set[str]
     keeps its source (``local``/``cli``) when the desktop app continues it, so the source alone
     would never hand that desktop turn the client-surface toolsets (``desktop_ui``, ``catalog``)."""
     from tools.toolsets import CLIENT_SURFACE_TOOLSETS
-    return set(CLIENT_SURFACE_TOOLSETS) if platform == "desktop" or surface == "desktop" else {"project"}
+    from gateway.session_surface import DESKTOP_CLIENT_SURFACES
+    return set(CLIENT_SURFACE_TOOLSETS) if platform == "desktop" or surface in DESKTOP_CLIENT_SURFACES else {"project"}
 
 
 def _with_session_toolsets(selection, platform: str, surface: str | None = None) -> list[str]:

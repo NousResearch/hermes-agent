@@ -58,19 +58,20 @@ def _sync_client_surface_toolsets(sid: str, session: dict) -> None:
     turns (``agent_surface``), so the cost is one switch turn, not every turn.
     """
     surface = session.get("client_surface")
-    if surface != "desktop" or session.get("agent_surface") == surface:
+    from gateway.session_surface import DESKTOP_CLIENT_SURFACES
+    if surface not in DESKTOP_CLIENT_SURFACES or session.get("agent_surface") == "desktop":
         return
     agent = session.get("agent")
     if agent is None:
         return
     if "desktop_preview" in (getattr(agent, "valid_tool_names", None) or ()):
-        session["agent_surface"] = surface
+        session["agent_surface"] = "desktop"
         return
     try:
         _rebuild_session_agent(  # ty: ignore[unresolved-reference]
             sid, session, session_id=session["session_key"],
             platform_override=_session_source(session))  # ty: ignore[unresolved-reference]
-        session["agent_surface"] = surface
+        session["agent_surface"] = "desktop"
     except Exception:  # health: allow BLE001 -- a rebuild failure must not drop the turn; the old agent serves it and the traceback is logged
         from tui_gateway.server import logger
         logger.exception("Client-surface toolset sync failed for %s", sid)

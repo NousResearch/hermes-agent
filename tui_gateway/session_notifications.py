@@ -1040,6 +1040,15 @@ def _hud_surface_note(session: dict, voice_context: Any = ...) -> str:
         voice_context = session.get("voice_live_context") if surface == "voice-live" else None
     surface = "voice-live" if voice_context is not None else ("" if surface == "voice-live" else surface)
     direct = getattr(agent, "valid_tool_names", None) or set()
+    if surface in ("tui", "cli") and session.get("agent_surface") == "desktop":
+        # A session rebuilt for the Desktop client keeps its desktop tools listed (the tool pin
+        # preserves the cached prefix).  This terminal interface cannot answer them: say so
+        # instead of letting the model plan around a pane it cannot open.
+        from tools.toolsets import resolve_toolset
+        desktop_tools = sorted(set(resolve_toolset("desktop_ui", include_registry=False)) & set(direct))
+        if desktop_tools:
+            return ("[System: The desktop-only tools this conversation was built with stay listed "
+                    "but do not work in this terminal interface: " + ", ".join(desktop_tools) + ".]")
     if surface == "hud":
         from session_rules.recovery import TOOL_CALL_NAME
         if TOOL_CALL_NAME in direct:

@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import argparse
 import collections
+import errno
 import json
 import os
 import posixpath
@@ -76,6 +77,8 @@ _PERMANENT_FETCH_ERRORS = {
 }
 # A host refuses a blocked repository and a busy client alike, so only a refusal that lasts counts.
 _REFUSED = "returned error: 403"
+# What the system answers when a value of an entry is too long for a folder name or for a git command.
+_VALUE_TOO_LONG = (errno.ENAMETOOLONG, errno.E2BIG)
 _STORED_DETAIL = 400   # characters of an error text kept in the report, from its end
 
 
@@ -312,7 +315,9 @@ def census_row(item: CatalogFile, repos: dict[str, PinnedRepo]) -> dict[str, Any
         link = desktop and repo.desktop_link(entry.sha, folder, desktop["entry"])
     except CensusError as exc:
         return {**row, "failure": {"kind": exc.kind, "detail": exc.detail[-_STORED_DETAIL:]}}
-    except OSError as exc:                                   # its cache folder or git: a value may be too long for either
+    except OSError as exc:
+        if exc.errno not in _VALUE_TOO_LONG:                 # the cache folder or git does not work for any entry
+            raise
         return {**row, "failure": {"kind": "os_error", "detail": f"{type(exc).__name__}: {exc.strerror}"}}
     manifests = {name: read_manifest(name, files[name]) for name in (*MANIFEST_FILES, DASHBOARD_MANIFEST)
                  if name in files}

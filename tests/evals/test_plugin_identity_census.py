@@ -354,7 +354,23 @@ def test_a_catalog_value_git_cannot_be_given_is_an_error_of_its_own_entry(
     census_catalog.main()
     bad, good = json.loads((tmp_path / "results.json").read_text(encoding="utf-8"))
     assert (bad["file_stem"], bad["failure"]["kind"]) == ("bad", kind)
+    assert kind != "os_error" or "too long" in bad["failure"]["detail"]
     assert (package_name(good), good["failure"]) == ("good", None)
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.skipif(getattr(os, "geteuid", lambda: 1)() == 0, reason="root may write to a read-only folder")
+def test_a_cache_that_cannot_be_written_stops_the_census_and_leaves_the_previous_report(tmp_path, monkeypatch):
+    (tmp_path / "results.json").write_text("[{}]", encoding="utf-8")
+    catalog = tmp_path / "catalog"
+    catalog.mkdir()
+    (catalog / "good.yaml").write_text(_entry("good"), encoding="utf-8")
+    monkeypatch.setattr(census_catalog, "get_catalog_dir", lambda: catalog)
+    monkeypatch.setattr(sys, "argv", ["census_catalog.py", "--out", str(tmp_path)])
+    (tmp_path / "src").mkdir(mode=0o500)
+    with pytest.raises(PermissionError):
+        census_catalog.main()
+    assert (tmp_path / "results.json").read_text(encoding="utf-8") == "[{}]"
 
 
 def test_a_census_without_git_stops_and_leaves_the_previous_report(run_census, tmp_path, monkeypatch):

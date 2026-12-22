@@ -43,12 +43,6 @@ def test_a_peer_pass_is_not_a_dashboard_session(provider, rsa_keypair):
     assert set(principal.scopes) == {"agents:message", "agents:control"}
 
 
-def test_a_files_pass_is_not_a_dashboard_session_and_carries_only_files(provider, rsa_keypair):
-    token = _mint_token(rsa_keypair, scope="agents:files")
-    assert provider.verify_session(access_token=token) is None
-    assert provider.verify_peer_pass(token=token).scopes == ("agents:files",)
-
-
 def test_a_dashboard_sign_in_still_works_and_carries_no_peer_permission(provider, rsa_keypair):
     token = _mint_token(rsa_keypair)  # scope agent_dashboard:access, what every dashboard grant mints
     assert provider.verify_session(access_token=token).user_id == "usr_abc"

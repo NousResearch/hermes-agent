@@ -1363,15 +1363,11 @@ def _configure_hypothesis(config) -> None:
         "hermes",
         database=None,
         deadline=None,
-        derandomize=True,
+        # Hypothesis checks derandomize before a forced seed, so with a seed it must be off to redraw.
+        derandomize=config.getoption("hypothesis_seed", None) is None,
         print_blob=True,
     )
-    profile = "hermes"
-    # Hypothesis checks derandomize before a forced seed, so a seed alone would redraw the same examples.
-    if config.getoption("hypothesis_seed", None) is not None:
-        profile = "hermes-seeded"
-        settings.register_profile(profile, parent=settings.get_profile("hermes"), derandomize=False)
-    settings.load_profile(profile)
+    settings.load_profile("hermes")
 
 
 @pytest.hookimpl(trylast=True)  # after _pytest.tmpdir has built config._tmp_path_factory

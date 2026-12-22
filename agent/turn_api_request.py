@@ -177,18 +177,25 @@ def build_request_payload(
     _apply_user_turn_request_headers(agent, api_kwargs)
     planned_reserve = _output_reserve(agent, api_kwargs)
     from hermes_cli.middleware import (
-        RequestBlocked, SdkMiddlewareError, apply_llm_request_middleware, provider_identity,
+        LLM_REQUEST_MIDDLEWARE, RequestBlocked, SdkMiddlewareError,
+        apply_llm_request_middleware, provider_identity,
     )
+    from hermes_cli.plugins import has_middleware
     try:
-        provider_id, provider_id_source = provider_identity(
-            agent.provider, base_url=agent.base_url, model=agent.model,
-            requested=getattr(agent, "requested_provider", ""))
+        provider_context = {}
+        if has_middleware(LLM_REQUEST_MIDDLEWARE):
+            provider_id, provider_id_source = provider_identity(
+                agent.provider, base_url=agent.base_url, model=agent.model,
+                requested=getattr(agent, "requested_provider", ""))
+            provider_context = {
+                "provider_id": provider_id, "provider_id_source": provider_id_source,
+            }
         _llm_request_mw = apply_llm_request_middleware(
             api_kwargs, task_id=effective_task_id, turn_id=turn_id, api_request_id=api_request_id,
             session_id=agent.session_id or "", platform=agent.platform or "", model=agent.model,
             provider=agent.provider, base_url=agent.base_url, api_mode=agent.api_mode,
-            provider_id=provider_id, provider_id_source=provider_id_source,
             api_call_count=api_call_count,
+            **provider_context,
         )
         api_kwargs = _llm_request_mw.payload
         _original_api_kwargs = _llm_request_mw.original_payload

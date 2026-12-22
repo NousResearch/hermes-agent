@@ -184,6 +184,16 @@ describe('persistent pooled usage in the dialog', () => {
     expect(requestModelOptions).toHaveBeenCalledTimes(2)
   }, 15_000)
 
+  it('fills in a single login whose first reading was still pending', async () => {
+    const single: ModelOptionProvider = { models: ['gpt-test'], name: 'OpenAI Codex', slug: 'openai-codex' }
+
+    vi.mocked(requestModelOptions)
+      .mockResolvedValueOnce({ providers: [{ ...single, usage_pending: true }] })
+      .mockResolvedValue({ providers: [{ ...single, usage: { windows: [{ label: 'Weekly', used_percent: 8 }] } }] })
+    renderPicker()
+    expect(await screen.findByText('92% left', undefined, { timeout: 10_000 })).toBeTruthy()
+  }, 15_000)
+
   it('fetches on-demand usage once, merges it by slug and never selects from the popover', async () => {
     const onSelect = vi.fn()
 

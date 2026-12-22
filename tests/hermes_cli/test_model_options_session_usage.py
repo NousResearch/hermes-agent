@@ -233,6 +233,20 @@ def test_single_login_usage_survives_chats_that_cannot_claim_it(calls, monkeypat
     _apply_usage([result], context=session_picker_context(agent, policy=policy, session_requested=True))
     assert bool(result.get("usage")) is visible
 
+    # With nothing cached yet the row says a reading is on its way, so an open picker asks again.
+    reading = None
+    result = {"slug": slug, "authenticated": True}
+    _apply_usage([result], context=session_picker_context(agent, policy=policy, session_requested=True))
+    assert bool(result.get("usage_pending")) is visible and not result.get("usage")
+
+
+@pytest.mark.parametrize("chat_provider,allowed", [("openai-codex", True), ("nous", False)])
+def test_cold_chat_hides_the_portal_plan_only_on_its_own_provider(calls, chat_provider, allowed):
+    from hermes_cli.inventory import session_picker_context
+
+    policy = SimpleNamespace(provider=chat_provider, base_url=None, model="m")
+    assert session_picker_context(None, policy=policy, session_requested=True).allow_nous_plan() is allowed
+
 
 @pytest.mark.parametrize("provider", ["openrouter", "openai-codex"])
 def test_inherited_credential_is_not_a_destination_binding(provider, calls, bound_mirror):

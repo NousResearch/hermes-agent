@@ -31,7 +31,8 @@ class ConfigContext:
 
     def allow_nous_plan(self) -> bool:
         route = self.session_route
-        return route is None or route.provider not in ("", "nous") or route.proven()
+        return (route is None or route.proven()
+                or not _row_follows_session_route("nous", route, self.current_provider, 1))
 
     def with_overrides(
         self, *, current_provider: Optional[str] = None, current_model: Optional[str] = None,
@@ -267,7 +268,9 @@ def build_model_options_payload(
     providers only; it builds no catalog."""
     if picker_usage:
         from hermes_cli.model_picker_usage import on_demand_usage_payload
-        return on_demand_usage_payload(exclude=ctx.session_route.provider) if ctx.session_route else on_demand_usage_payload()
+        route = ctx.session_route
+        return on_demand_usage_payload(
+            skip=lambda slug: route is not None and _row_follows_session_route(slug, route, ctx.current_provider, 1))
     refresh = bool(refresh)
     payload = build_models_payload(
         ctx, explicit_only=bool(explicit_only), include_unconfigured=bool(include_unconfigured),
@@ -342,6 +345,8 @@ def _session_usage(row: dict, route: SessionUsageRoute, requests: list[dict]) ->
         row["usage"] = {"windows": [], "last_known": known}
     elif snapshot and not snapshot_is_stale(snapshot):
         row["usage"] = {"windows": wire_usage_windows(snapshot)}
+    else:
+        row["usage_pending"] = True
 
 
 def _row_follows_session_route(slug: str, route: SessionUsageRoute, current_provider: str, pool_size: int) -> bool:
@@ -440,6 +445,8 @@ def _apply_usage(rows: list[dict], *, context: Optional[ConfigContext] = None) -
                     refresh_failed=account_usage_refresh_failed(slug))
                 if usage is not None:
                     row["usage"] = usage
+                else:
+                    row["usage_pending"] = True
                 continue
             # After a failed or throttled refresh the last good reading travels apart from the
             # live windows, dated and with its retry time, never as a live gauge.
@@ -448,7 +455,9 @@ def _apply_usage(rows: list[dict], *, context: Optional[ConfigContext] = None) -
                 row["usage"] = {"windows": [], "last_known": last_known}
                 continue
             windows = _wire_windows(snapshot)
-            if windows and not snapshot_is_stale(snapshot):
+            if snapshot is None or snapshot_is_stale(snapshot):
+                row["usage_pending"] = True
+            elif windows:
                 row["usage"] = {"windows": windows}
             continue
         # Only the per-entry workers know which account they read. A second provider-wide

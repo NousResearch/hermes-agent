@@ -309,8 +309,9 @@ def note_tool_call(agent: Any, tool_name: str, args: Any, task_id: Optional[str]
         return
     try:
         from terminal_backends.lifecycle import get_active_env
-        if getattr(get_active_env(task_id or ""), "env_type", None) != "local":
-            return
+        from tools.user_device.descriptor import remote_device_name
+        if getattr(get_active_env(task_id or ""), "env_type", None) != "local" or remote_device_name(args):
+            return  # a ``device`` call names that machine's folders
         from tools.terminal_tool import tool_session_cwd
         used = [root for root in map(git_toplevel, dirs_for(args, tool_session_cwd(task_id), result)) if root]
         # Each checkout once, at its LAST use.

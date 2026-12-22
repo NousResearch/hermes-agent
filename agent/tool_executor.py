@@ -121,7 +121,7 @@ def _ensure_file_checkpoint(agent, function_name: str, function_args: dict, effe
 
     # Resolving an NT-namespace path is itself the NTLM-leak trigger; leave the
     # tool's raw-string guard to refuse it without a checkpoint stat.
-    if is_nt_namespace_path(file_path) or network_share_error(file_path, effective_task_id or "default"):
+    if is_nt_namespace_path(file_path) or network_share_error(file_path, effective_task_id or "default", args=function_args):
         return
     resolved_path = _resolve_path_for_task(file_path, effective_task_id or "default")
     agent._checkpoint_mgr.ensure_checkpoint(
@@ -1048,11 +1048,11 @@ def _begin_tool_execution(agent, ref: _ToolCallRef, display_index: int | None) -
         elif function_name == "terminal":
             command = function_args.get("command", "")
             if _is_destructive_command(command):
-                from terminal_backends.workspace_paths import container_backend_for_task
-                if container_backend_for_task(effective_task_id or "default") is None:
+                from terminal_backends.workspace_paths import container_backend_for_task, network_share_error
+                task, workdir = effective_task_id or "default", function_args.get("workdir") or ""
+                if container_backend_for_task(task) is None and not network_share_error(workdir, task, args=function_args):
                     from agent.runtime_cwd import scope_terminal_cwd
-                    cwd = function_args.get("workdir") or scope_terminal_cwd() or os.getcwd()
-                    agent._checkpoint_mgr.ensure_checkpoint(cwd, f"before terminal: {command[:60]}")
+                    agent._checkpoint_mgr.ensure_checkpoint(workdir or scope_terminal_cwd() or os.getcwd(), f"before terminal: {command[:60]}")
 
 
 def _emit_tool_complete_and_risk(agent, ref: _ToolCallRef, result, risk_metadata, blocked: bool) -> None:

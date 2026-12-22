@@ -395,13 +395,17 @@ def _resolve_path_for_task(filepath: str, task_id: str = "default") -> Path | Pu
                    lambda: _resolve_base_dir(task_id, container_paths=container_paths), container_paths)
 
 
-def network_share_error(filepath: str, task_id: str = "default", *, verb: str = "Access",
+def network_share_error(filepath: str, task_id: str = "default", *, verb: str = "Access", args: object = None,
                         windows: bool = os.name == "nt") -> str | None:
     """Refuse a network share on a Windows host whose task files live on another backend. The host's
     device check and denylists follow links, which would contact the server for a path only the
-    backend should open. The local backend keeps its shares; a hosted path is never looked up here."""
+    backend should open. The local backend keeps its shares; a hosted path is never looked up here.
+    Callers around the tool pass its ``args``: a ``device`` call runs on that machine, whatever the task's backend."""
     from terminal_backends.hosted_scope import hosted_scope  # health: allow PLC0415 -- lazy like every hosted_scope import here
-    if not windows or hosted_scope() is not None or (backend := _terminal_env_type_for_task(task_id)) == "local":
+    from tools.user_device.descriptor import remote_device_name  # health: allow PLC0415 -- lazy like every tools.* import here
+    if not windows or hosted_scope() is not None:
+        return None
+    if (backend := remote_device_name(args) or _terminal_env_type_for_task(task_id)) == "local":
         return None
     named = names_network_share(filepath) or names_network_share(_expand_tilde(filepath, task_id))
     if not named:

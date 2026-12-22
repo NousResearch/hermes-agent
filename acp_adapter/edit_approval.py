@@ -153,6 +153,11 @@ def build_edit_proposal(tool_name: str, arguments: dict[str, Any], task_id: str 
     if builder is None:
         return None
     from agent.display import edit_runs_on_local_backend
+    from agent.tool_dispatch_helpers import _extract_file_mutation_targets
+    from terminal_backends.workspace_paths import network_share_error
+    for path in _extract_file_mutation_targets(tool_name, arguments):  # the auto-approve check resolves it here
+        if err := network_share_error(path, task_id, verb="Write", args=arguments):
+            raise ValueError(err)
     return builder(arguments, edit_runs_on_local_backend(arguments, task_id))
 
 

@@ -3,15 +3,19 @@ without looking it up here: the lookup alone contacts the named server."""
 
 import json
 import os
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
 
-from agent import tool_dispatch_helpers, tool_executor
-from agent.file_safety import names_network_share
+from acp_adapter import edit_approval
+from agent import session_worktrees, tool_dispatch_helpers, tool_executor
+from agent.file_safety import names_network_share, names_other_share
+from agent.subdirectory_hints import SubdirectoryHintTracker
+from agent.turn_explainers import TurnExplainersMixin
 from terminal_backends.workspace_paths import network_share_error
-from tools import terminal_tool
+from tools import results, terminal_tool
 from tools.builtin.files import tool as file_tools
 from tools.builtin.files.models import SearchMatch, SearchResult
 
@@ -41,6 +45,8 @@ def test_share_is_refused_only_for_another_backend_on_windows(monkeypatch, backe
         assert network_share_error(path, windows=True) is None, path
     monkeypatch.setenv("TERMINAL_ENV", "local")
     assert network_share_error(SHARES[0], windows=True) is None
+    assert network_share_error(SHARES[0], args={"device": "agent"}, windows=True) is None
+    assert "network share" in (network_share_error(SHARES[0], args={"device": "user"}, windows=True) or "")
 
 
 def test_relative_path_under_a_share_like_sandbox_directory_is_refused(monkeypatch):
@@ -50,19 +56,17 @@ def test_relative_path_under_a_share_like_sandbox_directory_is_refused(monkeypat
     assert "network share" in (network_share_error("x", windows=True) or "")
 
 
-@pytest.mark.platforms("windows")
-@pytest.mark.parametrize("backend", ["docker", "ssh"])
-def test_file_tools_never_look_a_share_up_on_the_host(monkeypatch, backend):
-    """Planning the batch, the checkpoint before an edit, all four tools and their search hits."""
-    monkeypatch.setenv("TERMINAL_ENV", backend)
-    looked_up = []
+@pytest.fixture
+def looked_up(monkeypatch):
+    """Every host lookup of a ``files.example`` path, refused before it leaves the test."""
+    seen = []
 
     def watch(name):
         real = getattr(os, name)
 
         def wrapped(path, *args, **kwargs):
             if "files.example" in str(path):
-                looked_up.append((name, path))
+                seen.append((name, path))
                 raise OSError("not looked up in a test")
             return real(path, *args, **kwargs)
 
@@ -74,11 +78,117 @@ def test_file_tools_never_look_a_share_up_on_the_host(monkeypatch, backend):
 
     def realpath(path, **kwargs):
         if "files.example" in str(path):
-            looked_up.append(("realpath", path))
+            seen.append(("realpath", path))
             return str(path)
         return real_realpath(path, **kwargs)
 
     monkeypatch.setattr(os.path, "realpath", realpath)
+    return seen
+
+
+@pytest.fixture
+def windows_rules(monkeypatch):
+    """The Windows answers of the two text checks, on any host."""
+    for check in (network_share_error, names_other_share):
+        monkeypatch.setitem(check.__kwdefaults__, "windows", True)
+    monkeypatch.setattr("terminal_backends.workspace_paths._live_or_started_env", lambda _task: None)
+
+
+# Where a call's files live: another terminal backend, or (on the local one) the machine ``device`` names.
+ELSEWHERE = [("docker", {}), ("ssh", {}), ("local", {"device": "user"})]
+
+
+@pytest.mark.parametrize("backend,where", ELSEWHERE)
+def test_hint_discovery_skips_a_share(monkeypatch, tmp_path, looked_up, windows_rules, backend, where):
+    monkeypatch.setenv("TERMINAL_ENV", backend)
+    tracker = SubdirectoryHintTracker(working_dir=str(tmp_path))
+    for tool, args in (("read_file", {"path": SHARES[0]}), ("terminal", {"command": f"cat {SHARES[0]}", "workdir": SHARES[0]})):
+        assert tracker.check_tool_call(tool, {**args, **where}) is None
+    assert looked_up == []
+
+
+def test_hint_discovery_keeps_a_project_on_a_share():
+    project = Path("//files.example/team")
+    assert not names_other_share("//files.example/team/sub/x", project, windows=True)
+    assert names_other_share("//elsewhere.example/team/x", project, windows=True)
+    assert not names_other_share("//elsewhere.example/team/x", project, windows=False)
+
+
+@pytest.mark.parametrize("backend,where", ELSEWHERE)
+@pytest.mark.parametrize("tool,args", [
+    ("write_file", {"path": SHARES[0], "content": "x"}),
+    ("patch", {"path": SHARES[0], "old_string": "a", "new_string": "b"}),
+    ("patch", {"patch": f"*** Begin Patch\n*** Delete File: {SHARES[0]}\n*** End Patch"}),
+])
+def test_failed_edit_of_a_share_is_reported_without_a_lookup(monkeypatch, looked_up, windows_rules, backend, where, tool, args):
+    monkeypatch.setenv("TERMINAL_ENV", backend)
+    if where:  # a device call's own path resolution is text on Windows; this host's follows links
+        monkeypatch.setattr("agent.turn_explainers._file_mutation_identity", lambda path, _task: path)
+    agent = SimpleNamespace(_turn_failed_file_mutations={})
+    TurnExplainersMixin._record_file_mutation_result(agent, tool, {**args, **where}, json.dumps({"error": "refused"}), True)
+    failed = TurnExplainersMixin._file_mutations_still_failed(agent._turn_failed_file_mutations)
+    assert "refused" in TurnExplainersMixin._format_file_mutation_failure_footer(failed)
+    assert looked_up == []
+
+
+def test_failed_edit_of_a_share_on_the_local_backend_is_still_checked(monkeypatch, looked_up, windows_rules):
+    monkeypatch.setenv("TERMINAL_ENV", "local")
+    agent = SimpleNamespace(_turn_failed_file_mutations={})
+    TurnExplainersMixin._record_file_mutation_result(
+        agent, "write_file", {"path": SHARES[0]}, json.dumps({"error": "disk full"}), True)
+    assert "stat" in agent._turn_failed_file_mutations[SHARES[0]]
+    assert "stat" in [name for name, _path in looked_up]
+
+
+@pytest.mark.parametrize("backend,where", [("ssh", {}), ("local", {"device": "build-box"})])
+@pytest.mark.parametrize("tool,args", [
+    ("write_file", {"path": SHARES[0]}), ("terminal", {"command": "rm -rf build", "workdir": SHARES[0]})])
+def test_no_checkpoint_of_a_share(monkeypatch, windows_rules, backend, where, tool, args):
+    monkeypatch.setenv("TERMINAL_ENV", backend)
+    agent = SimpleNamespace(_checkpoint_mgr=MagicMock(enabled=True), quiet_mode=True, tool_progress_callback=None,
+                            tool_start_callback=None, _touch_activity=lambda *_: None)
+    ref = tool_executor._ToolCallRef(tool, {**args, **where}, "default", "call-1", [])
+    tool_executor._begin_tool_execution(agent, ref, None)
+    assert agent._checkpoint_mgr.method_calls == []
+    ref = tool_executor._ToolCallRef("terminal", {"command": "rm -rf build", "workdir": "/srv/app"}, "default", "call-2", [])
+    tool_executor._begin_tool_execution(agent, ref, None)
+    agent._checkpoint_mgr.ensure_checkpoint.assert_called_once_with("/srv/app", "before terminal: rm -rf build")
+
+
+@pytest.mark.parametrize("backend,where", ELSEWHERE)
+def test_edit_approval_refuses_a_share_before_its_path_checks(monkeypatch, looked_up, windows_rules, backend, where):
+    monkeypatch.setenv("TERMINAL_ENV", backend)
+    asked = []
+    token = edit_approval.set_edit_approval_requester(
+        lambda proposal: asked.append(proposal) or edit_approval.should_auto_approve_edit(proposal, "session"))
+    try:
+        blocked = edit_approval.maybe_require_edit_approval("write_file", {"path": SHARES[0], "content": "x", **where})
+    finally:
+        edit_approval.reset_edit_approval_requester(token)
+    assert "network share" in json.loads(blocked)["error"]
+    assert asked == [] and looked_up == []
+
+
+def test_device_call_is_not_searched_for_a_checkout_here(monkeypatch, looked_up):
+    monkeypatch.setattr("terminal_backends.lifecycle.get_active_env", lambda _task: SimpleNamespace(env_type="local"))
+    for args in ({"command": f"git -C {SHARES[0]} status", "workdir": SHARES[0]}, {"command": "ls", "workdir": SHARES[0]}):
+        session_worktrees.note_tool_call(SimpleNamespace(), "terminal", {**args, "device": "user"}, "t", "{}")
+        assert looked_up == []
+    session_worktrees.note_tool_call(SimpleNamespace(), "terminal", args, "t", "{}")
+    assert looked_up  # the same call on this host is
+
+
+def test_pruning_does_not_look_for_an_archive_on_a_share(monkeypatch, looked_up, windows_rules):
+    monkeypatch.setenv("TERMINAL_ENV", "local")
+    assert results._readback_archive_path("read_file", json.dumps({"path": SHARES[0], "device": "user"})) is None
+    assert looked_up == []
+
+
+@pytest.mark.platforms("windows")
+@pytest.mark.parametrize("backend", ["docker", "ssh"])
+def test_file_tools_never_look_a_share_up_on_the_host(monkeypatch, looked_up, backend):
+    """Planning the batch, the checkpoint before an edit, all four tools and their search hits."""
+    monkeypatch.setenv("TERMINAL_ENV", backend)
     ops = SimpleNamespace(env=SimpleNamespace(uses_host_filesystem=False), search=lambda **_kw: SearchResult(
         matches=[SearchMatch(path=SHARES[0], line_number=1, content="hit")], total_count=1))
     monkeypatch.setattr(file_tools, "_get_file_ops", lambda _task="default": ops)
@@ -88,14 +198,14 @@ def test_file_tools_never_look_a_share_up_on_the_host(monkeypatch, backend):
         agent = SimpleNamespace(_checkpoint_mgr=MagicMock(enabled=True))
         tool_executor._ensure_file_checkpoint(agent, "write_file", {"path": share}, "default")
         agent._checkpoint_mgr.ensure_checkpoint.assert_not_called()
-        for result in (
+        for outcome in (
             file_tools.read_file_tool(share),
             file_tools.write_file_tool(share, "data"),
             file_tools.patch_tool(path=share, old_string="a", new_string="b"),
             file_tools.patch_tool(patch=f"*** Begin Patch\n*** Delete File: {share}\n*** End Patch"),
             file_tools.search_tool("x", path=share),
         ):
-            assert "network share" in json.loads(result)["error"], share
+            assert "network share" in json.loads(outcome)["error"], share
     found = json.loads(file_tools.search_tool("hit", path="/workspace"))
     assert "_omitted" in found, found
     assert looked_up == []

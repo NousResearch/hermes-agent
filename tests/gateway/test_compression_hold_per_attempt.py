@@ -314,6 +314,58 @@ def test_unknown_holder_keeps_per_turn_budget(vt):
     assert w1 == pytest.approx(BUDGET) and w2 == pytest.approx(BUDGET)
 
 
+def _script_reads(vt, runner, script):
+    """Read ``n`` sees holder ``script[n]`` (None: the read fails to name one); returns read times."""
+    at = {}
+
+    def read(n, holder):
+        async def hook():
+            runner.report_holder = holder is not None
+            if holder is not None:
+                runner._lock["holder"] = holder
+            at[n] = vt.clock.now
+
+        return hook
+
+    runner.before_read.update({n: read(n, holder) for n, holder in script.items()})
+    return at
+
+
+def _proven(entry):
+    return entry.seconds + (entry.pending_to - entry.until)
+
+
+def test_unknown_read_keeps_same_holder_spans_without_the_gap(vt):
+    """A, unknown, A: A's span before the failed read stays counted; the gap around it does not."""
+    runner = _Runner({"holder": "attempt-A"})
+    t0 = vt.clock.now
+    # Reads 1-2 both land before the first poll (settings arrive at once): read 3 ends A's first span.
+    at = _script_reads(vt, runner, {1: "attempt-A", 2: "attempt-A", 3: "attempt-A", 4: None, 5: "attempt-A"})
+    ok1, w1 = _hold(vt, runner)
+    first = runner._compression_hold_spent["k"]
+    gap = at[5] - at[3]  # from the last read that saw A to the first read seeing it again
+    assert ok1 and w1 == pytest.approx(BUDGET) and at[3] > at[1] == t0 and gap > 0
+    assert first.holder == "attempt-A" and _proven(first) == pytest.approx(BUDGET - gap)
+    ok2, w2 = _hold(vt, runner)
+    assert ok2 and w2 == pytest.approx(gap)  # waits only the unobserved gap, not again for A
+    _, w3 = _hold(vt, runner)
+    assert w3 == 0.0
+
+
+def test_unknown_read_then_new_holder_charges_only_the_new_holder(vt):
+    """A, unknown, A, unknown, B: none of A's proven spans is credited to B."""
+    runner = _Runner({"holder": "attempt-A"})
+    t0 = vt.clock.now
+    at = _script_reads(vt, runner, {1: "attempt-A", 2: "attempt-A", 3: "attempt-A", 4: None,
+                                    5: "attempt-A", 6: "attempt-A", 7: None, 8: "attempt-B"})
+    ok1, w1 = _hold(vt, runner)
+    first = runner._compression_hold_spent["k"]
+    assert ok1 and w1 == pytest.approx(BUDGET) and at[3] > at[1] and at[6] > at[5]  # A proved spans
+    assert first.holder == "attempt-B" and _proven(first) == pytest.approx(t0 + BUDGET - at[8])
+    ok2, w2 = _hold(vt, runner)
+    assert ok2 and w2 == pytest.approx(at[8] - t0)  # B owes its full budget minus its own time
+
+
 def test_displacement_during_carried_over_hold_still_drops_turn(vt):
     lock = {"holder": "attempt-A"}
     runner = _Runner(lock)

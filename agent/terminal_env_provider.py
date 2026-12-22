@@ -20,32 +20,53 @@ from agent.provider_base import ProviderBase
 class ProcessHandle(Protocol):
     """A running script with cancellable, streaming output."""
 
-    def poll(self) -> int | None: ...
-    def kill(self) -> None: ...
-    def wait(self, timeout: float | None = None) -> int: ...
+    def poll(self) -> int | None:
+        """Return the exit status, or `None` while the script runs."""
+        ...
+
+    def kill(self) -> None:
+        """Stop the script."""
+        ...
+
+    def wait(self, timeout: float | None = None) -> int:
+        """Wait for the script to exit and return its status."""
+        ...
 
     @property
-    def stdout(self) -> IO[str] | None: ...
+    def stdout(self) -> IO[str] | None:
+        """The script's output stream, if captured."""
+        ...
 
     @property
-    def returncode(self) -> int | None: ...
+    def returncode(self) -> int | None:
+        """The exit status, or `None` while the script runs."""
+        ...
 
 
 class TerminalEnvironment(Protocol):
     """One terminal session. Explicit working directories need not change the session cwd."""
 
     @property
-    def cwd(self) -> str: ...
+    def cwd(self) -> str:
+        """The session's current working directory."""
+        ...
 
     def execute(
         self, command: str, cwd: str = "", *, timeout: int | None = None, stdin_data: str | None = None,
         rewrite_compound_background: bool = True, bounded_capture: bool = False,
         yield_handler: Callable[[ProcessHandle, str, str], dict[str, object]] | None = None,
         allow_cwd_fallback: bool = False,
-    ) -> dict[str, object]: ...
+    ) -> dict[str, object]:
+        """Run one command and return its result."""
+        ...
 
-    def get_temp_dir(self) -> str: ...
-    def cleanup(self) -> None: ...
+    def get_temp_dir(self) -> str:
+        """Return a temporary directory inside the environment."""
+        ...
+
+    def cleanup(self) -> None:
+        """Release the environment's resources."""
+        ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -193,18 +214,22 @@ class TerminalEnvironmentProvider(ProviderBase):
 
     @property
     def skip_container_guards(self) -> bool:
+        """Whether the sandbox is disposable enough to skip dangerous-command approval."""
         return self.is_container
 
     @property
     def cache_path_base(self) -> str | None:
+        """Where synced cache files land in the backend, or `None` when host paths apply."""
         return None
 
     @property
     def default_cwd(self) -> str | None:
+        """Where commands start when `terminal.cwd` is unset. `None` means `/root`."""
         return None
 
     @property
     def strip_env_keys(self) -> frozenset[str]:
+        """Vendor credential variables removed from every subprocess the agent starts."""
         return frozenset()
 
     @property

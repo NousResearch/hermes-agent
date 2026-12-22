@@ -10,6 +10,8 @@ from .projection import (
 )
 
 class FailoverReason(StrEnum):
+    """Why a model call failed. Hermes uses it to choose retry, compression, rotation or fallback."""
+
     auth = "auth"
     auth_permanent = "auth_permanent"
     billing = "billing"
@@ -47,47 +49,65 @@ class FailoverReason(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class ToolBlock:
+    """Refuse the tool call. The model receives `message`."""
+
     message: str
 
 
 @dataclass(frozen=True, slots=True)
 class RequestApproval:
+    """Ask the user to approve the tool call. `rule_key` sets what an "always" answer covers."""
+
     message: str | None = None
     rule_key: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
 class ModifyArgs:
+    """Merge `patch` into the tool's arguments."""
+
     patch: Mapping[str, InputJson]
 
 
 @dataclass(frozen=True, slots=True)
 class ReplaceOutput:
+    """Replace the captured terminal output."""
+
     text: str
 
 
 @dataclass(frozen=True, slots=True)
 class ReplaceResult:
+    """Replace the tool result the model receives."""
+
     text: str
 
 
 @dataclass(frozen=True, slots=True)
 class BlockTurn:
+    """End the turn before any model request and show `message` as the reply."""
+
     message: str
 
 
 @dataclass(frozen=True, slots=True)
 class AddContext:
+    """Append `text` to this turn's user message. The system prompt stays unchanged."""
+
     text: str
 
 
 @dataclass(frozen=True, slots=True)
 class ContinueTurn:
+    """Keep the turn going with `message` as its next instruction."""
+
     message: str
 
 
 @dataclass(frozen=True, slots=True)
 class Classification:
+    """Claim a failed model call and override how Hermes recovers. `None` keeps the default for a field."""
+
     reason: FailoverReason
     retryable: bool | None = None
     should_compress: bool | None = None
@@ -99,39 +119,52 @@ class Classification:
 
 @dataclass(frozen=True, slots=True)
 class Notice:
+    """Show `text` to the user when the session closes. It never becomes a model turn."""
+
     text: str
 
 
 @dataclass(frozen=True, slots=True)
 class Skip:
+    """Drop the incoming message without a reply or a turn."""
+
     reason: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
 class RewriteText:
+    """Replace the incoming message's text and continue."""
+
     text: str
 
 
 @dataclass(frozen=True, slots=True)
 class Allow:
-    pass
+    """Let the incoming message through to the normal authorization checks."""
 
 
 @dataclass(frozen=True, slots=True)
 class Handled:
+    """Consume the message without an agent turn. `reply` is sent when it is not empty."""
+
     reply: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
 class TranscriptionOverrides:
+    """Change the model, language or prompt of one transcription. `None` keeps the current value."""
+
     model: str | None = None
     language: str | None = None
     prompt: str | None = None
 
 
 ToolDecision: TypeAlias = ToolBlock | RequestApproval
+"""Answers accepted by `tool.before_call`."""
 TurnAction: TypeAlias = BlockTurn | AddContext
+"""Answers accepted by `turn.before_start`."""
 GatewayAction: TypeAlias = Skip | RewriteText | Allow
+"""Answers accepted by `gateway.before_dispatch`."""
 @dataclass(frozen=True, slots=True)
 class SkipSkills:
     """Skip automatic skill review without suppressing memory review."""

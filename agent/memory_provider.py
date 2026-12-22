@@ -76,11 +76,15 @@ def is_trivial_prompt(text: Optional[str]) -> bool:
 
 @dataclass(frozen=True, slots=True)
 class MemoryMessage:
+    """One user or assistant message from the session."""
+
     role: str
     text: str
 
 
 class MemoryStore(Protocol):
+    """Read-only history of the session a memory provider is bound to."""
+
     def recent(self, limit: int = 20) -> tuple[MemoryMessage, ...]:
         """Read recent user and assistant text from the current session, oldest first."""
         ...

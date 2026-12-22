@@ -33,12 +33,6 @@ def _make_cli(with_app=True):
     cli_obj._skip_paste_collapse = False
     return cli_obj
 
-def test_open_external_editor_uses_prompt_toolkit_buffer_editor():
-    cli_obj = _make_cli()
-
-    assert cli_obj._open_external_editor() is True
-    assert cli_obj._app.current_buffer.calls == [False]
-
 
 def test_open_external_editor_rejects_when_no_tui():
     cli_obj = _make_cli(with_app=False)

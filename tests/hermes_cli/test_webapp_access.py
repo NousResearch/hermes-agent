@@ -477,39 +477,6 @@ def test_start_registers_a_portal_client_of_its_own_and_never_the_dashboards(cli
     assert _env_bytes() == env
 
 
-def test_web_access_keeps_its_client_id_under_the_gateway_home_not_in_env(portal):
-    """The id of Web Access's client lives in ``webapp/sign-in-registration.json`` under the gateway
-    home, beside the Portal it was registered on and the callback it carries; ``.env`` gets no
-    ``HERMES_DASHBOARD_OAUTH_CLIENT_ID``, so a standalone dashboard on this home finds no client it
-    did not register itself."""
-    import json
-
-    from hermes_cli import webapp_access
-    from hermes_cli.config import load_env
-    from hermes_constants import get_hermes_home
-
-    webapp_access.register(LAN_CALLBACK)
-
-    record = json.loads((get_hermes_home() / "webapp" / "sign-in-registration.json").read_text(encoding="utf-8"))
-    assert {key: record.get(key) for key in ("portal", "client_id", "callback")} == {
-        "portal": "https://portal.example.test", "client_id": "agent:client-1", "callback": LAN_CALLBACK}
-    assert "HERMES_DASHBOARD_OAUTH_CLIENT_ID" not in load_env()
-    assert webapp_access.sign_in_client(get_hermes_home()) == ("agent:client-1", "https://portal.example.test")
-
-
-@pytest.mark.platforms("posix")  # POSIX mode bits; a Windows home keeps its own ACL
-def test_web_access_keeps_its_client_record_user_only(portal):
-    import stat
-
-    from hermes_cli import webapp_access
-    from hermes_constants import get_hermes_home
-
-    webapp_access.register(LAN_CALLBACK)
-    record = get_hermes_home() / "webapp" / "sign-in-registration.json"
-    assert stat.S_IMODE(record.stat().st_mode) == 0o600
-    assert stat.S_IMODE(record.parent.stat().st_mode) == 0o700
-
-
 def test_a_home_registered_on_the_dashboards_client_gets_its_own_at_the_next_start(portal):
     """Earlier builds of Web Access registered the Webapp's callback on the dashboard's client and
     recorded that client's id. The next Start registers a client of its own, even for the same

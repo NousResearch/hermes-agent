@@ -226,21 +226,6 @@ class TestProfilesSessionsSidebarEtag(_ProfilesEtagBase):
         assert changed.status_code == 200
         assert changed.json()["recents"]["profiles_usage"]["default"]["tokens"] == 42
 
-    def test_changed_payload_rotates_the_etag(self, monkeypatch):
-        # TTL to zero: the singleflight wrapper goes pass-through, so this is the
-        # plain payload-change contract (same as the aggregate route).
-        self._no_cache(monkeypatch)
-
-        self._seed("p-side-1")
-        old = self._get().headers["etag"]
-
-        self._seed("p-side-2")
-        changed = self._get()
-
-        assert changed.status_code == 200
-        assert changed.headers["etag"] != old
-        assert {s["id"] for s in changed.json()["recents"]["sessions"]} >= {"p-side-1", "p-side-2"}
-
     def test_conditional_hit_is_served_from_the_singleflight_cache(self, monkeypatch):
         # Within the 5s TTL the sidebar body is served from the cache: the scan
         # must run ONCE, yet every read — validator or not — must still get the

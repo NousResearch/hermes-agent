@@ -25,11 +25,15 @@ See [`Completion`](./services.md#completion).
 
 ### FakeLlm.calls [#fake-llm-calls]
 
+Every model call, oldest first.
+
 ```python
 FakeLlm.calls: list[dict[str, object]] = []
 ```
 
 ### FakeLlm.complete [#fake-llm-complete]
+
+Record the call and return the stubbed reply.
 
 ```python
 FakeLlm.complete(messages: Sequence[Mapping[str, object]], *, images: Sequence[Image] = (), max_tokens: int | None = None, task: str | None = None, purpose: str | None = None, temperature: float | None = None, timeout: float | None = None) -> str
@@ -39,6 +43,8 @@ See [`Image`](./services.md#image).
 
 ### FakeLlm.acomplete [#fake-llm-acomplete]
 
+Async form of `complete`.
+
 ```python
 FakeLlm.acomplete(messages: Sequence[Mapping[str, object]], *, images: Sequence[Image] = (), max_tokens: int | None = None, task: str | None = None, purpose: str | None = None, temperature: float | None = None, timeout: float | None = None) -> str
 ```
@@ -47,6 +53,8 @@ See [`Image`](./services.md#image).
 
 ### FakeLlm.structured [#fake-llm-structured]
 
+Record the call and return the stubbed completion. Raises `RuntimeError` without one.
+
 ```python
 FakeLlm.structured(instructions: str, inputs: Sequence[str | Image], *, schema: Mapping[str, object] | None = None, system: str | None = None, max_tokens: int | None = None, task: str | None = None, purpose: str | None = None, temperature: float | None = None, timeout: float | None = None) -> Completion
 ```
@@ -54,6 +62,8 @@ FakeLlm.structured(instructions: str, inputs: Sequence[str | Image], *, schema: 
 See [`Image`](./services.md#image), [`Completion`](./services.md#completion).
 
 ### FakeLlm.astructured [#fake-llm-astructured]
+
+Async form of `structured`.
 
 ```python
 FakeLlm.astructured(instructions: str, inputs: Sequence[str | Image], *, schema: Mapping[str, object] | None = None, system: str | None = None, max_tokens: int | None = None, task: str | None = None, purpose: str | None = None, temperature: float | None = None, timeout: float | None = None) -> Completion
@@ -75,11 +85,15 @@ See [`OAuthStatus`](./services.md#oauth-status), [`OAuthResponse`](./services.md
 
 ### FakeOAuth.requests [#fake-oauth-requests]
 
+Every OAuth request, oldest first.
+
 ```python
 FakeOAuth.requests: list[dict[str, object]] = []
 ```
 
 ### FakeOAuth.status [#fake-oauth-status]
+
+Return the configured status for this client.
 
 ```python
 FakeOAuth.status(client: str) -> OAuthStatus
@@ -89,6 +103,8 @@ See [`OAuthStatus`](./services.md#oauth-status).
 
 ### FakeOAuth.request [#fake-oauth-request]
 
+Record the request and return the stubbed response. Raises `OAuthError` without one.
+
 ```python
 FakeOAuth.request(client: str, method: str, url: str, *, json: object = None, content: bytes | None = None, headers: Mapping[str, str] | None = None, timeout: float = 30.0) -> OAuthResponse
 ```
@@ -97,6 +113,8 @@ See [`OAuthResponse`](./services.md#oauth-response).
 
 ### FakeOAuth.sign_in [#fake-oauth-sign-in]
 
+Mark the client signed in without opening a browser.
+
 ```python
 FakeOAuth.sign_in(client: str, *, open_browser: bool = True, timeout: float | None = None) -> OAuthStatus
 ```
@@ -104,6 +122,8 @@ FakeOAuth.sign_in(client: str, *, open_browser: bool = True, timeout: float | No
 See [`OAuthStatus`](./services.md#oauth-status).
 
 ### FakeOAuth.sign_out [#fake-oauth-sign-out]
+
+Mark the client signed out. `False` when it already was.
 
 ```python
 FakeOAuth.sign_out(client: str) -> bool
@@ -121,11 +141,15 @@ FakePolicy(*, version: str = '0.0.0-test', managed: set[str] | frozenset[str] = 
 
 ### FakePolicy.version [#fake-policy-version]
 
+Return the configured version.
+
 ```python
 FakePolicy.version() -> str
 ```
 
 ### FakePolicy.is_managed [#fake-policy-is-managed]
+
+Whether the key overlaps a configured `managed` key.
 
 ```python
 FakePolicy.is_managed(key: str) -> bool
@@ -133,17 +157,23 @@ FakePolicy.is_managed(key: str) -> bool
 
 ### FakePolicy.check_read [#fake-policy-check-read]
 
+Return a refusal for a path in `denied_reads`, else `None`.
+
 ```python
 FakePolicy.check_read(path: str | Path) -> str | None
 ```
 
 ### FakePolicy.check_write [#fake-policy-check-write]
 
+Return a refusal for a path in `denied_writes`, else `None`.
+
 ```python
 FakePolicy.check_write(path: str | Path) -> str | None
 ```
 
 ### FakePolicy.check_navigation [#fake-policy-check-navigation]
+
+Refuse a URL whose host is in `blocked_hosts`.
 
 ```python
 FakePolicy.check_navigation(url: str) -> NavigationDecision
@@ -153,11 +183,15 @@ See [`NavigationDecision`](./services.md#navigation-decision).
 
 ### FakePolicy.check_fetch [#fake-policy-check-fetch]
 
+Return a refusal for a blocked host or an invalid URL, else `None`.
+
 ```python
 FakePolicy.check_fetch(url: str) -> str | None
 ```
 
 ### FakePolicy.cache_path [#fake-policy-cache-path]
+
+Return the path unchanged.
 
 ```python
 FakePolicy.cache_path(path: str) -> str
@@ -175,11 +209,15 @@ FakeRedaction(*, secrets: Sequence[str] = (), registered: Sequence[str] = ())
 
 ### FakeRedaction.redact [#fake-redaction-redact]
 
+Replace every configured value with `[REDACTED]`.
+
 ```python
 FakeRedaction.redact(text: str) -> str
 ```
 
 ### FakeRedaction.redact_registered [#fake-redaction-redact-registered]
+
+Replace only the `registered` values with `[REDACTED]`.
 
 ```python
 FakeRedaction.redact_registered(text: str) -> str
@@ -197,17 +235,23 @@ FakeSecrets(values: Mapping[str, str] | None = None, *, location: str = '<test-s
 
 ### FakeSecrets.get [#fake-secrets-get]
 
+Return the value. Raises `ValueError` for a name missing from `declared`, when supplied.
+
 ```python
 FakeSecrets.get(name: str) -> str | None
 ```
 
 ### FakeSecrets.set [#fake-secrets-set]
 
+Store a value. Raises `ValueError` for reserved or undeclared names.
+
 ```python
 FakeSecrets.set(name: str, value: str) -> None
 ```
 
 ### FakeSecrets.location [#fake-secrets-location]
+
+Return the configured label.
 
 ```python
 FakeSecrets.location() -> str
@@ -304,17 +348,23 @@ See [`SessionOrigin`](./services.md#session-origin).
 
 ### FakeSession.posts [#fake-session-posts]
 
+Posted messages by ID, with edits applied.
+
 ```python
 FakeSession.posts: dict[str, str] = {}
 ```
 
 ### FakeSession.injected [#fake-session-injected]
 
+Text of every injected turn, oldest first.
+
 ```python
 FakeSession.injected: list[str] = []
 ```
 
 ### FakeSession.to_session_service [#fake-session-to-session-service]
+
+Return a `SessionService` that records into this fake.
 
 ```python
 FakeSession.to_session_service() -> SessionService
@@ -334,17 +384,23 @@ FakeSettings(initial: Mapping[str, object] | None = None, *, provider_settings: 
 
 ### FakeSettings.get [#fake-settings-get]
 
+Return a copy of the stored value, or `default`.
+
 ```python
 FakeSettings.get(key: str, default: object = None) -> object
 ```
 
 ### FakeSettings.set [#fake-settings-set]
 
+Store a copy of the value under a dotted key.
+
 ```python
 FakeSettings.set(key: str, value: object) -> None
 ```
 
 ### FakeSettings.provider [#fake-settings-provider]
+
+Return a configured provider setting, or `default`. Raises `ValueError` for a provider you did not supply.
 
 ```python
 FakeSettings.provider(family: str, name: str, key: str, default: object = None) -> object
@@ -362,17 +418,23 @@ FakeState(initial: Mapping[str, object] | None = None)
 
 ### FakeState.get [#fake-state-get]
 
+Return a copy of the stored value, or `default`.
+
 ```python
 FakeState.get(key: str, default: object = None) -> object
 ```
 
 ### FakeState.set [#fake-state-set]
 
+Store a copy of a JSON value.
+
 ```python
 FakeState.set(key: str, value: object) -> None
 ```
 
 ### FakeState.delete [#fake-state-delete]
+
+Remove the key if present.
 
 ```python
 FakeState.delete(key: str) -> None
@@ -405,6 +467,8 @@ TestHost(plugin: Plugin, *, services: FakeServices | None = None, plugin_id: str
 See [`Plugin`](./plugin.md#plugin), [`FakeServices`](./testing.md#fake-services), [`CliUI`](./commands.md#cli-ui).
 
 ### TestHost.echoed [#test-host-echoed]
+
+Lines that CLI handlers printed with `echo`.
 
 ```python
 TestHost.echoed: list[str] = []

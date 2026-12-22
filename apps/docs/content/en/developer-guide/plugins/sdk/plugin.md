@@ -35,6 +35,8 @@ class HookContext:
 
 ### HookContext.services [#hook-context-services]
 
+The serving profile's services. Raises `RuntimeError` when none are bound.
+
 ```python
 HookContext.services: Services
 ```
@@ -42,6 +44,8 @@ HookContext.services: Services
 See [`Services`](./services.md#services).
 
 ### HookContext.session [#hook-context-session]
+
+The chat behind this call. Raises `RuntimeError` when there is none.
 
 ```python
 HookContext.session: SessionService
@@ -80,11 +84,15 @@ Plugin.provider(instance: Provider | ProviderFactory) -> None
 
 ### Plugin.providers [#plugin-providers]
 
+Provider instances in registration order.
+
 ```python
 Plugin.providers: tuple[Provider, ...]
 ```
 
 ### Plugin.provider_factories [#plugin-provider-factories]
+
+Provider factories in registration order.
 
 ```python
 Plugin.provider_factories: tuple[ProviderFactory, ...]
@@ -100,6 +108,8 @@ Plugin.model_provider(factory: ModelFactory) -> None
 
 ### Plugin.model_factories [#plugin-model-factories]
 
+Model provider factories in registration order.
+
 ```python
 Plugin.model_factories: tuple[ModelFactory, ...]
 ```
@@ -113,6 +123,8 @@ Plugin.speech(factory: SpeechFactory) -> None
 ```
 
 ### Plugin.speech_factories [#plugin-speech-factories]
+
+Speech provider factories in registration order.
 
 ```python
 Plugin.speech_factories: tuple[SpeechFactory, ...]
@@ -130,6 +142,8 @@ See [`MemoryProvider`](./providers.md#memory-provider).
 
 ### Plugin.memory_factory [#plugin-memory-factory]
 
+The declared memory provider factory, if any.
+
 ```python
 Plugin.memory_factory: Callable[[], MemoryProvider] | None
 ```
@@ -137,6 +151,8 @@ Plugin.memory_factory: Callable[[], MemoryProvider] | None
 See [`MemoryProvider`](./providers.md#memory-provider).
 
 ### Plugin.extensions [#plugin-extensions]
+
+Commands, skills, RPC methods, auxiliary tasks, locale directories and idle tasks in registration order.
 
 ```python
 Plugin.extensions: tuple[Extension, ...]
@@ -344,17 +360,23 @@ Plugin.setup(fn: _Setup) -> _Setup
 
 ### Plugin.initializer [#plugin-initializer]
 
+The declared setup callback, if any.
+
 ```python
 Plugin.initializer: Setup | None
 ```
 
 ### Plugin.tools [#plugin-tools]
 
+Tool declarations in registration order.
+
 ```python
 Plugin.tools: tuple[Tool, ...]
 ```
 
 ### Plugin.subscriptions [#plugin-subscriptions]
+
+Hook subscriptions in registration order.
 
 ```python
 Plugin.subscriptions: tuple[Subscription, ...]
@@ -435,6 +457,8 @@ class ToolCall:
 
 ### ToolCall.services [#tool-call-services]
 
+The serving profile's services. Raises `RuntimeError` when none are bound.
+
 ```python
 ToolCall.services: Services
 ```
@@ -442,6 +466,8 @@ ToolCall.services: Services
 See [`Services`](./services.md#services).
 
 ### ToolCall.session [#tool-call-session]
+
+The chat behind this call. Raises `RuntimeError` when there is none.
 
 ```python
 ToolCall.session: SessionService

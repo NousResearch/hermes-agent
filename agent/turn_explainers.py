@@ -1,18 +1,17 @@
-"""File-mutation verification footers and turn-completion explanations for ``AIAgent``.
+"""Per-turn file-mutation bookkeeping and turn-completion explanations for ``AIAgent``.
 
-The footer tells the model (and user) when a claimed file mutation did not land; the explainer
+The recorder tracks which files this turn's ``write_file`` / ``patch`` calls changed; the explainer
 summarises why a turn ended without a final answer. Every method resolves through ``AIAgent``'s MRO.
 """
 import logging
 import os
-import re
 from contextlib import suppress
 from typing import Any, Dict, Optional
 
 from agent.i18n import t
 from persistence.core.errors import PERSISTENCE_ERROR_CAUSES
 from agent.tool_dispatch_helpers import (
-    _extract_error_preview, _extract_file_mutation_targets, _extract_landed_file_mutation_paths
+    _extract_file_mutation_targets, _extract_landed_file_mutation_paths
 )
 from tools.results import (
     FILE_MUTATING_TOOL_NAMES as _FILE_MUTATING_TOOLS, file_mutation_result_landed
@@ -73,28 +72,6 @@ def _persistence_explanation_keys(cause: Optional[str], tools_may_have_run: bool
     return ("explainer.persistence.tool_round_busy" if cause == "locked" else "explainer.persistence.tool_round",)
 
 
-def _file_mutation_identity(path: str, task_id: Optional[str]) -> str:
-    """One key per on-disk target: the file tools' task-resolved absolute path, case-folded
-    on case-insensitive hosts. A failure recorded as ``notes.md`` and the write that later
-    lands as ``/repo/notes.md`` (or ``Notes.md`` on Windows) must meet on the same key."""
-    try:
-        from terminal_backends.workspace_paths import _resolve_path_for_task
-
-        resolved = str(_resolve_path_for_task(path, task_id or "default"))
-    except Exception:
-        resolved = os.path.abspath(os.path.expanduser(path))
-    return os.path.normcase(os.path.normpath(resolved))
-
-
-def _file_stat_signature(identity: str) -> Optional[tuple]:
-    """``(mtime_ns, size)`` of the target, ``None`` when it does not exist (or cannot be read)."""
-    try:
-        st = os.stat(identity)
-    except OSError:
-        return None
-    return (st.st_mtime_ns, st.st_size)
-
-
 def _display_flag_enabled(agent, *, env_var: str, config_key: str, cache_attr: str) -> bool:
     """``display.<config_key>`` (default True), cached per agent on ``cache_attr``.
 
@@ -125,81 +102,37 @@ def _display_flag_enabled(agent, *, env_var: str, config_key: str, cache_attr: s
 
 
 class TurnExplainersMixin:
-    """File-mutation failure footer + turn-completion explainer (see module docstring)."""
+    """File-mutation bookkeeping + turn-completion explainer (see module docstring)."""
 
     def _record_file_mutation_result(
         self, tool_name: str, args: dict[str, Any], result: Any, is_error: bool,
         *, task_id: Optional[str] = None,
     ) -> None:
-        """Record a ``write_file`` / ``patch`` outcome for the turn-end verifier.
+        """Record the paths a landed ``write_file`` / ``patch`` changed this turn.
 
-        Failures store ``{path: {error_preview, tool, identity, stat}}`` keyed by the model's
-        spelling; ``identity`` is the resolved on-disk target and ``stat`` its signature at
-        failure time. A later success on the same identity (any spelling) removes the entry.
-        No-op when the per-turn state dict is not initialised (tool dispatched outside ``run_conversation``).
+        Feeds ``_turn_file_mutation_paths`` (turn stop gates) and the checkpoint agent-write
+        ledger. No-op when the per-turn set is not initialised (tool dispatched outside
+        ``run_conversation``).
         """
         from tools.context import host_feature_enabled
         if tool_name not in _FILE_MUTATING_TOOLS or not host_feature_enabled("file_mutation_bookkeeping"):
             return  # hosted: the target is in the agent's sandbox; it is never resolved or stat'd here
-        state = getattr(self, "_turn_failed_file_mutations", None)
-        if state is None:
+        changed = getattr(self, "_turn_file_mutation_paths", None)
+        if changed is None or not _extract_file_mutation_targets(tool_name, args):
             return
-        targets = _extract_file_mutation_targets(tool_name, args)
-        if not targets:
+        if not file_mutation_result_landed(tool_name, result):
             return
-        landed = file_mutation_result_landed(tool_name, result)
-        if landed:
-            landed_paths = _extract_landed_file_mutation_paths(tool_name, args, result)
-            changed = getattr(self, "_turn_file_mutation_paths", None)
-            if changed is not None:
-                changed.update(landed_paths)
-            # Feed the checkpoint agent-write ledger so /rollback's safe mode can tell
-            # Hermes-authored content from later user hand-edits.
-            mgr = getattr(self, "_checkpoint_mgr", None)
-            if mgr is not None and getattr(mgr, "enabled", False):
-                from terminal_backends.workspace_paths import container_backend_for_task
-                if container_backend_for_task(task_id or "default") is None:  # container paths carry no host ledger entry
-                    for _p in landed_paths:
-                        with suppress(Exception):
-                            mgr.record_agent_write(_p)
-        if is_error and not landed:
-            # Keep the FIRST error per path unless a later success replaces it.
-            preview = _extract_error_preview(result)
-            for path in targets:
-                identity = _file_mutation_identity(path, task_id)
-                state.setdefault(path, {
-                    "tool": tool_name, "error_preview": preview,
-                    "identity": identity, "stat": _file_stat_signature(identity),
-                })
-        else:
-            cleared = {
-                _file_mutation_identity(p, task_id)
-                for p in (landed_paths if landed else targets)
-            }
-            for path, info in list(state.items()):
-                if info.get("identity", _file_mutation_identity(path, task_id)) in cleared:
-                    state.pop(path, None)
-
-    @staticmethod
-    def _file_mutations_still_failed(failed: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
-        """Drop entries whose target changed on disk since the failed call.
-
-        The recorder only sees write_file/patch receipts; a terminal redirect or an
-        execute_code write leaves none. Re-checking the stat signature at turn end keeps
-        the footer from listing a file that was in fact modified later this turn. Entries
-        without a snapshot (hand-built dicts) are kept as-is.
-        """
-        return {
-            path: info for path, info in failed.items()
-            if "stat" not in info or _file_stat_signature(info["identity"]) == info["stat"]
-        }
-
-    def _file_mutation_verifier_enabled(self) -> bool:
-        """``display.file_mutation_verifier`` / ``HERMES_FILE_MUTATION_VERIFIER`` (a patchable seam)."""
-        return _display_flag_enabled(
-            self, env_var="HERMES_FILE_MUTATION_VERIFIER", config_key="file_mutation_verifier",
-            cache_attr="_file_mutation_verifier_enabled_cache",
-        )
+        landed_paths = _extract_landed_file_mutation_paths(tool_name, args, result)
+        changed.update(landed_paths)
+        # Feed the checkpoint agent-write ledger so /rollback's safe mode can tell
+        # Hermes-authored content from later user hand-edits.
+        mgr = getattr(self, "_checkpoint_mgr", None)
+        if mgr is not None and getattr(mgr, "enabled", False):
+            from terminal_backends.workspace_paths import container_backend_for_task
+            if container_backend_for_task(task_id or "default") is None:  # container paths carry no host ledger entry
+                for _p in landed_paths:
+                    with suppress(Exception):
+                        mgr.record_agent_write(_p)
 
     def _turn_completion_explainer_enabled(self) -> bool:
         """``display.turn_completion_explainer`` / ``HERMES_TURN_COMPLETION_EXPLAINER``."""
@@ -207,45 +140,6 @@ class TurnExplainersMixin:
             self, env_var="HERMES_TURN_COMPLETION_EXPLAINER", config_key="turn_completion_explainer",
             cache_attr="_turn_completion_explainer_enabled_cache",
         )
-
-    # Bare absolute / home / Windows-drive paths in a footer line. Mirrors the gateway's
-    # extract_local_files detector so anything it WOULD auto-attach is backticked first (#35584).
-    _FOOTER_PATH_RE = re.compile(
-        r"(?<![/:\w.`])(?:~/|/|[A-Za-z]:[/\\])(?:[\w.\-]+[/\\])*[\w.\-]+\.[\w]+",
-    )
-
-    @classmethod
-    def _neutralize_footer_paths(cls, text: str) -> str:
-        """Backtick bare file paths so the gateway's ``extract_local_files`` never auto-attaches them.
-
-        The extractor skips inline-code spans; already-backticked paths are left alone (no double-wrap).
-        """
-        if not text:
-            return text
-        return cls._FOOTER_PATH_RE.sub(lambda m: f"`{m.group(0)}`", text)
-
-    @classmethod
-    def _format_file_mutation_failure_footer(cls, failed: dict[str, dict[str, Any]]) -> str:
-        """Render the per-turn failed-mutation dict as a user-facing footer.
-
-        Up to 10 paths with their first error preview, then an overflow count; "" when nothing failed.
-        Every path is backtick-wrapped via ``_neutralize_footer_paths`` so protected files cannot be
-        auto-delivered.
-        """
-        if not failed:
-            return ""
-        lines = [t("explainer.file_mutation.header", count=len(failed))]
-        shown = list(failed.items())[:10]
-        for path, info in shown:
-            preview = (info.get("error_preview") or "").strip()
-            tool = info.get("tool") or "patch"
-            lines.append(t("explainer.file_mutation.entry", path=path, tool=tool,
-                           preview=preview or t("explainer.file_mutation.failed")))
-        remaining = len(failed) - len(shown)
-        if remaining > 0:
-            lines.append(t("explainer.shared.and_more", count=remaining))
-        # Neutralize paths the preview echoed; the lookbehind prevents double-wrapping the bullet path.
-        return cls._neutralize_footer_paths("\n".join(lines))
 
     @staticmethod
     def _format_turn_completion_explanation(

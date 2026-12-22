@@ -1,8 +1,10 @@
 """A native provider keeps its release until the next successful scan or disable."""
 
+import json
 import os
 import shutil
 from argparse import Namespace
+from pathlib import Path
 
 import pytest
 
@@ -271,6 +273,220 @@ def test_companion_restores_shadowed_profile(tmp_path, monkeypatch, mode):
             assert lookup(winner) is current and lookup(gone) is None
 
 
+_OWNED = """
+from hermes_sdk import Plugin
+from hermes_sdk.providers import ProviderProfile
+
+plugin = Plugin()
+
+def build(services):
+    class Owned(ProviderProfile):
+        def build_extra_body(self, **context):
+            services.data_dir.mkdir(parents=True, exist_ok=True)
+            with (services.data_dir / "writers").open("a") as log:
+                log.write(self.name + " ")
+            return {"data": str(services.data_dir), "login": str(services.login_dir),
+                    "endpoint": list(services.owner_setting("endpoint")),
+                    "writers": (services.data_dir / "writers").read_text().split()}
+    return Owned(name=PROFILE)
+
+plugin.model_provider(build)
+"""
+
+
+@pytest.mark.parametrize("mode", ["in_process", "host"])
+def test_companion_storage_belongs_to_its_plugin(tmp_path, monkeypatch, mode):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    monkeypatch.setenv("HERMES_BUNDLED_PLUGINS", str(empty))
+    monkeypatch.setattr(providers, "_BUNDLED_PLUGINS_DIR", empty)
+    standalone = ("other", "route", "my-prov")
+    companions = {"pkg-a/route": "other", "pkg-b/route": "route", "pkg-c/route": "route"}
+    for parent in ("pkg-a", "pkg-b", "pkg-c"):
+        folder = tmp_path / "plugins" / parent
+        folder.mkdir(parents=True)
+        (folder / "plugin.yaml").write_text(f"name: {parent}\nversion: 1.0.0\nprovides_model_providers: [route]\n")
+        (folder / "__init__.py").write_text("from hermes_sdk import Plugin\nplugin = Plugin()\n")
+    for path, name in (companions | {name: name for name in standalone}).items():
+        folder = tmp_path / "plugins" / path
+        folder.mkdir()
+        (folder / "plugin.yaml").write_text(f"name: {name}\nkind: model-provider\n")
+        (folder / "__init__.py").write_text(f"PROFILE = 'p-{path.replace('/', '-')}'\n" + _OWNED)
+    # pkg-c/route has no settings of its own, so it must read none.
+    entries = {key: {"settings": {"endpoint": key}} for key in (*standalone, "pkg-a/route", "pkg-b/route")}
+    (tmp_path / "config.yaml").write_text(json.dumps({"plugins": {
+        "isolation": mode, "enabled": ["pkg-a", "pkg-b", "pkg-c", *standalone], "entries": entries}}))
+    manager = plugins.get_plugin_manager()
+    with isolated_provider_registry():
+        try:
+            manager.discover_and_load(force=True)
+
+            def owned(path):
+                name = f"p-{path.replace('/', '-')}"
+                profile = providers.get_provider_profile(name)
+                assert profile is not None, providers.plugin_load_errors()
+                facts = profile.build_extra_body()
+                assert facts["writers"] == [name]  # nobody else wrote to this directory
+                return facts
+
+            for name in standalone:
+                facts = owned(name)
+                assert facts["data"] == str(tmp_path / "plugin-data" / name)
+                assert facts["login"] == str(tmp_path / "cli-logins" / name)
+                assert facts["endpoint"] == [name]
+            scoped = {path: owned(path) for path in companions}
+            assert [facts["endpoint"] for facts in scoped.values()] == [["pkg-a/route"], ["pkg-b/route"], []]
+            logins = {Path(facts["login"]) for facts in scoped.values()}
+            assert len(logins) == 3 and {path.parent for path in logins} == {tmp_path / "cli-logins"}
+            assert not {path.name for path in logins} & set(standalone)
+        finally:
+            manager.unload()
+            if host := manager._running_plugin_host():
+                host.shutdown()
+
+
+def _install_owned(tmp_path, monkeypatch, packages):
+    """Hosted model packages, path under ``plugins`` -> manifest name. Each one's settings hold its own key."""
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("HERMES_BUNDLED_PLUGINS", str(empty))
+    monkeypatch.setattr(providers, "_BUNDLED_PLUGINS_DIR", empty)
+    companions: dict[str, list[str]] = {}
+    for path, name in packages.items():
+        folder = tmp_path / "plugins" / path
+        folder.mkdir(parents=True)
+        (folder / "plugin.yaml").write_text(f"name: {name}\nkind: model-provider\n")
+        (folder / "__init__.py").write_text(f"PROFILE = 'p-{folder.name}'\n" + _OWNED)
+        if "/" in path:
+            companions.setdefault(path.split("/")[0], []).append(folder.name)
+    for parent, names in companions.items():
+        folder = tmp_path / "plugins" / parent
+        (folder / "plugin.yaml").write_text(
+            f"name: {parent}\nversion: 1.0.0\nprovides_model_providers: {json.dumps(names)}\n")
+        (folder / "__init__.py").write_text("from hermes_sdk import Plugin\nplugin = Plugin()\n")
+    keys = {path if "/" in path else name for path, name in packages.items()} | set(packages.values())
+    (tmp_path / "config.yaml").write_text(json.dumps({"plugins": {
+        "isolation": "host", "enabled": sorted(companions.keys() | set(packages.values())),
+        "entries": {key: {"settings": {"endpoint": key}} for key in keys}}}))
+
+
+def _identity(profile):
+    facts = profile.build_extra_body()
+    return facts["data"], facts["login"], facts["endpoint"]
+
+
+def _scoped(tmp_path, key):
+    from hermes_cli.plugins_state import _plugin_data_namespace
+
+    folder = _plugin_data_namespace(key, "")
+    return str(tmp_path / "plugin-data" / folder), str(tmp_path / "cli-logins" / folder), [key]
+
+
+def _drop_companions(parent):
+    (parent / "plugin.yaml").write_text(f"name: {parent.name}\nversion: 1.0.0\n")
+
+
+@pytest.mark.parametrize("called_before", [True, False], ids=["called", "first-call"])
+@pytest.mark.parametrize("change", [
+    _drop_companions,
+    lambda parent: (parent / "beta" / "__init__.py").unlink(),
+    lambda parent: (parent / "plugin.yaml").write_text("name: [unclosed\n"),
+], ids=["declaration-dropped", "sibling-broken", "parent-unparsable"])
+def test_held_hosted_companion_keeps_its_identity(tmp_path, monkeypatch, change, called_before):
+    _install_owned(tmp_path, monkeypatch, {"pkg-a/alpha": "other", "pkg-a/beta": "beta"})
+    expected = _scoped(tmp_path, "pkg-a/alpha")
+    manager = plugins.get_plugin_manager()
+    with isolated_provider_registry():
+        try:
+            manager.discover_and_load(force=True)
+            held = providers.get_provider_profile("p-alpha")
+            assert held is not None, providers.plugin_load_errors()
+            if called_before:
+                assert _identity(held) == expected
+            change(tmp_path / "plugins" / "pkg-a")
+            assert _identity(held) == expected
+            manager.discover_and_load(force=True)
+            assert providers.get_provider_profile("p-alpha") is None
+            assert _identity(held) == expected
+        finally:
+            manager.unload()
+            if host := manager._running_plugin_host():
+                host.shutdown()
+
+
+def test_reloaded_hosted_provider_resolves_its_own_manifest(tmp_path, monkeypatch):
+    _install_owned(tmp_path, monkeypatch, {"solo": "other"})
+    manager = plugins.get_plugin_manager()
+    with isolated_provider_registry():
+        try:
+            manager.discover_and_load(force=True)
+            held = providers.get_provider_profile("p-solo")
+            assert held is not None, providers.plugin_load_errors()
+            assert _identity(held) == _scoped(tmp_path, "other")
+            (tmp_path / "plugins" / "solo" / "plugin.yaml").write_text("name: renamed\nkind: model-provider\n")
+            assert _identity(held) == _scoped(tmp_path, "other")
+            config = json.loads((tmp_path / "config.yaml").read_text())
+            config["plugins"]["entries"]["renamed"] = {"settings": {"endpoint": "renamed"}}
+            config["plugins"]["enabled"].append("renamed")
+            (tmp_path / "config.yaml").write_text(json.dumps(config))
+            manager.discover_and_load(force=True)
+            fresh = providers.get_provider_profile("p-solo")
+            assert fresh is not None and fresh is not held, providers.plugin_load_errors()
+            assert _identity(fresh) == _scoped(tmp_path, "renamed")
+            assert _identity(held) == _scoped(tmp_path, "other")
+        finally:
+            manager.unload()
+            if host := manager._running_plugin_host():
+                host.shutdown()
+
+
+def test_hosted_companion_is_identified_before_its_code_is_read(tmp_path, monkeypatch):
+    """The parent plugin can change while the extraction child runs; ACP environment and calls stay scoped."""
+    from hermes_cli import plugin_host_profiles
+
+    _install_owned(tmp_path, monkeypatch, {"pkg-a/route": "other"})
+    with (tmp_path / "plugins" / "pkg-a" / "route" / "__init__.py").open("a") as source:
+        source.write("from hermes_sdk.models import AcpOptions, ExternalProcess, ModelProvider\n"
+                     "plugin.provider(ModelProvider('p-acp', ExternalProcess('sample-cli', acp=AcpOptions())))\n")
+    extract = plugin_host_profiles._cached_extraction
+
+    def changed_meanwhile(*args):
+        payload = extract(*args)
+        _drop_companions(tmp_path / "plugins" / "pkg-a")
+        return payload
+
+    monkeypatch.setattr(plugin_host_profiles, "_cached_extraction", changed_meanwhile)
+    manager = plugins.get_plugin_manager()
+    with isolated_provider_registry():
+        try:
+            providers.refresh_bound_home()
+            held, acp = (providers.get_provider_profile(name) for name in ("p-route", "p-acp"))
+            assert held is not None and acp is not None, providers.plugin_load_errors()
+            with pytest.raises(ValueError, match="^pkg-a/route: declare ROUTE_LABEL"):
+                acp._acp_env(("ROUTE_LABEL",))
+            assert _identity(held) == _scoped(tmp_path, "pkg-a/route")
+        finally:
+            _forget_mirror("p-acp")
+            manager.unload()
+            if host := manager._running_plugin_host():
+                host.shutdown()
+
+
+@pytest.mark.parametrize("path, name, hashed", [
+    ("pkg-a/route", "pkg-a/route", True), ("pkg-a/route", "other", True), ("solo", "vendor/solo", True),
+    ("solo", "other", False), ("solo", "My-Prov", False),
+])
+def test_login_folder_never_nests(tmp_path, monkeypatch, path, name, hashed):
+    from hermes_cli.plugin_sdk.model_host import ProfileModelHost, model_manifest
+
+    _install_owned(tmp_path, monkeypatch, {path: name})
+    login = ProfileModelHost(model_manifest(tmp_path / "plugins" / path)).login_dir()
+    expected = Path(_scoped(tmp_path, path if "/" in path else name)[1]) if hashed else tmp_path / "cli-logins" / name
+    assert login == expected and login.parent == tmp_path / "cli-logins"
+
+
 _CLI_MODEL = """
 import os
 from hermes_sdk import Plugin
@@ -342,6 +558,22 @@ def _model_package(tmp_path, monkeypatch, mode, source):
 def _forget_mirror(name):
     hermes_cli.auth.PROVIDER_REGISTRY.pop(name, None)
     hermes_cli.auth_plugin_providers.PLUGIN_MIRRORED_PROVIDERS.discard(name)
+
+
+def test_hosted_provider_with_a_yaml_date_name_answers_calls(tmp_path, monkeypatch):
+    """YAML reads an unquoted ``name: 2026-01-01`` as a date, which the call to the host cannot carry as is."""
+    native = _NATIVE.replace("dict(window=WINDOW, pid=os.getpid())", "42")
+    _model_package(tmp_path, monkeypatch, "host", "NAME, ALIASES, WINDOW = 'p-dated', (), 1\n" + native)
+    (tmp_path / "plugins" / "cli-model" / "plugin.yaml").write_text("name: 2026-01-01\nkind: model-provider\n")
+    with isolated_provider_registry():
+        try:
+            providers.refresh_bound_home()
+            held = providers.get_provider_profile("p-dated")
+            assert held is not None, providers.plugin_load_errors()
+            assert held.build_extra_body() == 42
+        finally:
+            if host := plugins.get_plugin_manager()._running_plugin_host():
+                host.shutdown()
 
 
 @pytest.mark.parametrize("mode", ["in_process", "host"])

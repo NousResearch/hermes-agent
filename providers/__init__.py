@@ -806,7 +806,7 @@ def _import_user_module(plugin_dir: Path, source: str, module_name: str,
     if isolation_mode(config) == ISOLATION_HOST:  # the plugin's code runs in the plugin host
         _import_hosted_plugin_dir(plugin_dir, source, module_name, config=config)
     else:
-        _exec_plugin_module(code_dir() if code_dir else plugin_dir, source, module_name)
+        _exec_plugin_module(code_dir() if code_dir else plugin_dir, source, module_name, plugin_dir)
 
 
 def _import_hosted_plugin_dir(plugin_dir: Path, source: str, module_name: str, *,
@@ -843,7 +843,7 @@ def _import_hosted_plugin_dir(plugin_dir: Path, source: str, module_name: str, *
         layer.hosted.add(module_name)
 
 
-def _exec_plugin_module(plugin_dir: Path, source: str, module_name: str) -> None:
+def _exec_plugin_module(plugin_dir: Path, source: str, module_name: str, installed: Path | None = None) -> None:
     global _current_source
     from hermes_cli.plugins_loader import adopt_published_for
     adopt_published_for(plugin_dir)
@@ -860,7 +860,7 @@ def _exec_plugin_module(plugin_dir: Path, source: str, module_name: str) -> None
         module = importlib.util.module_from_spec(spec)
         sys.modules[module_name] = module
         spec.loader.exec_module(module)
-        publish_profiles(module, register_provider)
+        publish_profiles(module, register_provider, installed=installed)
         _note_load_result(plugin_dir, None)
     except Exception as exc:  # health: allow BLE001 -- plugin import boundary (moved from _import_plugin_dir): one broken plugin never breaks discovery
         logger.warning(

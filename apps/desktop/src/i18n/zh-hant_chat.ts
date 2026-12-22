@@ -397,6 +397,11 @@ export const zhHantChat = {
       revertAll: '全部還原',
       revertConfirm: '捨棄對此檔案的變更並將其還原至已提交狀態？此操作無法復原。',
       revertAllConfirm: '捨棄所有變更並將檔案還原至已提交狀態？此操作無法復原。',
+      repoProgramsTitle: '執行此儲存庫的程式？',
+      repoProgramsBody: (remote, canSkip) =>
+        `對於此操作，Git 通常會執行以下程式。它們來自此儲存庫，並在任何沙箱之外、${remote ? '閘道所在的電腦上' : '這台電腦上'}執行。僅在你信任此儲存庫及其中包含的儲存庫時才執行。你的回答僅適用於此操作。${canSkip ? '' : 'git 設定中指定的程式無法關閉。'}`,
+      repoProgramsRun: '執行（我信任此儲存庫）',
+      repoProgramsSkip: '不執行並繼續',
       staged: '已暫存',
       noChanges: '沒有變更',
       notRepo: '不是 Git 儲存庫',

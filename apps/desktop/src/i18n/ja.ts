@@ -3133,6 +3133,11 @@ export const jaOverrides = {
       revertAll: 'すべて取り消し',
       revertConfirm: 'このファイルの変更を破棄してコミット済みの状態に戻しますか？この操作は元に戻せません。',
       revertAllConfirm: 'すべての変更を破棄してコミット済みの状態に戻しますか？この操作は元に戻せません。',
+      repoProgramsTitle: 'このリポジトリのプログラムを実行しますか？',
+      repoProgramsBody: (remote, canSkip) =>
+        `この操作では通常、Git が以下のプログラムを実行します。これらはこのリポジトリのもので、どのサンドボックスにも入らず、${remote ? 'ゲートウェイのコンピューター上' : 'このコンピューター上'}で実行されます。このリポジトリと、その中にあるリポジトリを信頼できる場合にのみ実行してください。回答はこの操作にのみ適用されます。${canSkip ? '' : 'Git の設定で指定されたプログラムは無効にできません。'}`,
+      repoProgramsRun: '実行する（このリポジトリを信頼します）',
+      repoProgramsSkip: '実行せずに続行',
       staged: 'ステージ済み',
       noChanges: '変更なし',
       notRepo: 'Git リポジトリではありません',

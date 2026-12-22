@@ -92,6 +92,18 @@ describe('desktop git facade', () => {
     })
   })
 
+  it('names the chat of a write, not its backend, and waits longer once programs may run', async () => {
+    $connection.set({ mode: 'remote' } as never)
+
+    await desktopGit()?.review.push('/srv/work', { backend: 'local', programs: 'run', sessionId: 's', sessionProfile: 'p' })
+    await desktopGit()?.review.push('/srv/work', { backend: 'local' })
+
+    const push = { method: 'POST', path: '/api/git/review/push' }
+
+    expect(api).toHaveBeenCalledWith({ ...push, body: { path: '/srv/work', programs: 'run', session_id: 's', session_profile: 'p' }, timeoutMs: 600_000 })
+    expect(api).toHaveBeenLastCalledWith({ ...push, body: { path: '/srv/work' } })
+  })
+
   it('routes remote git reads and writes through the active registered gateway', async () => {
     setApiRequestConnection('remote-user')
     $connection.set({ mode: 'remote', profile: 'default' } as never)

@@ -4041,6 +4041,11 @@ export const en: Translations = {
       revertAll: 'Revert all',
       revertConfirm: 'Discard changes to this file and restore it to the committed state? This cannot be undone.',
       revertAllConfirm: 'Discard every change and restore files to the committed state? This cannot be undone.',
+      repoProgramsTitle: "Run this repository's programs?",
+      repoProgramsBody: (remote, canSkip) =>
+        `Git would normally run the programs below for this action. They come from this repository and run ${remote ? 'on the computer Hermes is connected to' : 'on this computer'}, outside any sandbox. Run them only if you trust this repository and any repositories inside it. Your answer applies to this action only.${canSkip ? '' : ' Programs named in git settings cannot be switched off.'}`,
+      repoProgramsRun: 'Run them (I trust this repository)',
+      repoProgramsSkip: 'Continue without them',
       staged: 'Staged',
       noChanges: 'No changes',
       notRepo: 'Not a git repository',

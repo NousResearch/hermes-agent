@@ -540,7 +540,9 @@ def expose_pm_git(project_root: Path) -> None:
         os.environ["PATH"] = path
 
 
-def noninteractive_git_env(base: Mapping[str, str] | None = None) -> dict[str, str]:
+def noninteractive_git_env(
+    base: Mapping[str, str] | None = None, config: Mapping[str, str | None] | None = None
+) -> dict[str, str]:
     """Environment for *internal* git invocations that must never prompt.
 
     Copy of ``base`` (default ``os.environ``) with ``GIT_TERMINAL_PROMPT=0`` (fail instead of
@@ -564,6 +566,8 @@ def noninteractive_git_env(base: Mapping[str, str] | None = None) -> dict[str, s
     forever at call sites without one. Ported from openai/codex#34540 / #34612 ("detach non-interactive
     subprocesses from stdin"): a background tool invocation must fail fast with a readable error, not wait
     for input nobody can type.
+
+    ``config`` changes the pinned config: a value replaces or adds a pin, None leaves the key to the repository.
     """
     env = dict(base if base is not None else os.environ)
     # Captured before the isolation below rewrites GIT_CONFIG_GLOBAL/SYSTEM to /dev/null --
@@ -588,7 +592,8 @@ def noninteractive_git_env(base: Mapping[str, str] | None = None) -> dict[str, s
     env["GIT_PAGER"] = "cat"
     env["PAGER"] = "cat"
     env["GIT_EDITOR"] = "true"
-    overrides = list(_GIT_CONFIG_OVERRIDES.items())
+    pins = {**_GIT_CONFIG_OVERRIDES, **(config or {})}
+    overrides = [(key, value) for key, value in pins.items() if value is not None]
     # safe.directory is honoured ONLY from global/system config (git rejects it from repo-level
     # config so a hostile repo cannot self-authorise), and both are blanked just above. Without
     # re-injection every internal git call fails "detected dubious ownership" on any repo whose
@@ -624,6 +629,23 @@ _INCLUDE_KEY = re.compile(r"^include(?:if\..*)?\.path$", re.IGNORECASE)
 # `git config --get-regexp` pattern for the keys discovery reads (filter commands and includes).
 _DISCOVERY_KEYS_REGEXP = (r"^(filter\..*\.(clean|smudge|process)|hook\..*\.event|include\.path|includeif\..*\.path"
                           r"|extensions\.partialclone|remote\..*\.promisor)$")
+# What a clicked write runs under noninteractive_git_env, which pins the fixed program keys (sshCommand,
+# credential helpers) off. ``protocol.allow`` and ``protocol.ext.allow`` enable ``ext::`` URLs, whose text is
+# a command. Git LFS starts its own ``lfs.*`` programs. Same lists as the Desktop app's git-repo-programs.ts.
+_WRITE_PROGRAM_KEYS = (r"filter\..*\.(clean|smudge|process)|hook\..*\.(event|command)|gpg\.(.*\.)?program"
+                       r"|gpg\.ssh\.defaultkeycommand|gc\.recentobjectshook|lfs\.extension\..*\.(clean|smudge)"
+                       r"|lfs\.customtransfer\..*\.path")
+_PUSH_PROGRAM_KEYS = r"remote\..*\.(receivepack|vcs)|core\.gitproxy|protocol\.(ext\.)?allow"
+# A partial clone fetches a missing object over the same transport, plus the remote's upload-pack command.
+_LAZY_FETCH_PROGRAM_KEYS = r"remote\..*\.uploadpack"
+_PARTIAL_CLONE_KEYS = r"extensions\.partialclone|remote\..*\.(promisor|partialclonefilter)"
+_RECURSE_KEYS = r"push\.recursesubmodules|submodule\.recurse"  # start git in nested repositories
+# Hook scripts each write normally runs, besides post-index-change, which all of them can.
+_HOOK_SCRIPTS = {
+    "stage": (), "unstage": ("reference-transaction",), "revert": ("post-checkout",),
+    "commit": ("reference-transaction", "pre-commit", "prepare-commit-msg", "commit-msg", "post-commit", "pre-auto-gc"),
+    "push": ("reference-transaction", "pre-push"),
+}
 # Each include target costs one bounded spawn on every hardened git call; refuse past this many.
 _MAX_INCLUDE_TARGETS = 16
 # Each discovered key costs two env entries; a repo with tens of thousands of filters would make
@@ -752,16 +774,16 @@ def _child_expanduser(value: str, env: Mapping[str, str]) -> str | None:
     return home + value[1:] if home else None
 
 
-def _repo_filter_names(git: str, cwd: str | os.PathLike[str], env: Mapping[str, str]) -> list[str] | None:
-    """Filter-command and include keys git would load for the repository at *cwd*, or None when
-    discovery cannot be trusted (see :func:`noninteractive_repo_git_env`)."""
+def _repo_filter_names(git: str, cwd: str | os.PathLike[str], env: Mapping[str, str],
+                       keys: str = _DISCOVERY_KEYS_REGEXP) -> list[str] | None:
+    """Keys matching *keys* (filter commands and includes) git would load for the repository at *cwd*,
+    or None when discovery cannot be trusted (see :func:`noninteractive_repo_git_env`)."""
     # bounded_probe_run, not subprocess.run: Windows' post-timeout communicate() can deadlock and
     # a bare spawn flashes a console. (Not bounded_git_probe: rc 1 = "no filters" is a verdict.)
     # One probe lists the filter keys and the include paths with their origin file: -z --show-origin
     # yields "file:<origin>", "<key>\n<value>" pairs.
     proc = _discovery_probe(
-        git, ["-C", str(cwd), "config", "--includes", "--show-origin", "-z", "--get-regexp",
-         _DISCOVERY_KEYS_REGEXP],
+        git, ["-C", str(cwd), "config", "--includes", "--show-origin", "-z", "--get-regexp", keys],
         env,
     )
     if proc is None or proc.returncode not in (0, 1):
@@ -798,7 +820,7 @@ def _repo_filter_names(git: str, cwd: str | os.PathLike[str], env: Mapping[str, 
             return None  # a FIFO/device/directory, or too many targets to read on every call
         targets.add(target)
         probe = _discovery_probe(
-            git, ["config", "--file", str(target), "--name-only", "-z", "--get-regexp", _DISCOVERY_KEYS_REGEXP],
+            git, ["config", "--file", str(target), "--name-only", "-z", "--get-regexp", keys],
             env,
         )
         if probe is None or probe.returncode not in (0, 1):
@@ -812,8 +834,10 @@ def _repo_filter_names(git: str, cwd: str | os.PathLike[str], env: Mapping[str, 
     return names
 
 
-def _initialized_submodules(git: str, cwd: str | os.PathLike[str], env: Mapping[str, str]) -> list[Path] | None:
-    """Checked-out submodule roots (gitlinks with a ``.git`` entry) of the repository at *cwd*."""
+def _initialized_submodules(git: str, cwd: str | os.PathLike[str], env: Mapping[str, str],
+                            untracked: bool = False) -> list[Path] | None:
+    """Checked-out submodule roots (gitlinks with a ``.git`` entry) of the repository at *cwd*, and with
+    *untracked* the repositories that staging everything would record."""
     # ``:/`` lists the whole index from any subdirectory; paths stay relative to *cwd*. A non-zero
     # exit (not a repository, unreadable index) is "no submodules": status would die on the same
     # index read. Only a timeout is untrusted.
@@ -827,7 +851,74 @@ def _initialized_submodules(git: str, cwd: str | os.PathLike[str], env: Mapping[
         meta, _, path = entry.partition("\t")
         if meta.startswith("160000 ") and os.path.lexists(Path(cwd) / path / ".git"):
             roots.append(Path(cwd) / path)
+    if untracked:
+        others = _discovery_probe(
+            git, ["-C", str(cwd), "ls-files", "--others", "--exclude-standard", "-z", ":/"], env, timeout=5)
+        if others is None:
+            return None
+        # Only a nested repository is listed with a trailing slash.
+        roots.extend(Path(cwd) / path for path in others.stdout.split("\0") if path.endswith("/"))
     return roots
+
+
+def _checkout_config_names(git: str, cwd: str | os.PathLike[str], env: Mapping[str, str],
+                           keys: str = _DISCOVERY_KEYS_REGEXP, untracked: bool = False) -> list[str] | None:
+    """:func:`_repo_filter_names` of the repository at *cwd* and of every repository checked out in it."""
+    names: list[str] = []
+    pending, visited = [Path(cwd)], 0
+    while pending:
+        repo = pending.pop()
+        visited += 1
+        found = _repo_filter_names(git, repo, env, keys) if visited <= _MAX_SUBMODULE_REPOS else None
+        subs = _initialized_submodules(git, repo, env, untracked and visited == 1) if found is not None else None
+        if found is None or subs is None:
+            return None
+        names.extend(found)
+        pending.extend(subs)
+        # git opens a nested repository by its ``.git``: looked up like the top one, a repository owned by
+        # another user (a container's root) would read as having no config.
+        env = {**env, "GIT_DIR": ".git"}
+    return names
+
+
+class RepoPrograms(NamedTuple):
+    """What :func:`repo_write_programs` found."""
+
+    hooks: list[str]  # hook scripts of the repository
+    settings: list[str]  # config keys naming a program, of the repository or one nested in it
+    recurses: bool  # the write would also start git in nested repositories
+
+
+def repo_write_programs(cwd: str | os.PathLike[str], actions: Sequence[str]) -> RepoPrograms | None:
+    """The programs a clicked write (*actions*, keys of ``_HOOK_SCRIPTS``) at *cwd* would normally run, or
+    None when that cannot be told. It only decides whether the user is asked: hooks are off regardless."""
+    env = {**noninteractive_git_env(), **NO_LAZY_FETCH_ENV}
+    names = _checkout_config_names("git", cwd, env, (
+        rf"^({_WRITE_PROGRAM_KEYS}|{_PUSH_PROGRAM_KEYS}|{_LAZY_FETCH_PROGRAM_KEYS}|{_PARTIAL_CLONE_KEYS}"
+        rf"|{_RECURSE_KEYS}|include\.path|includeif\..*\.path)$"), "commit" in actions)
+    # Without the hooksPath pin, so that git names the directory it would use.
+    where = _discovery_probe("git", ["-C", str(cwd), "rev-parse", "--git-path", "hooks"],
+                             noninteractive_git_env(config={"core.hooksPath": None}))
+    if names is None or where is None:
+        return None
+
+    def matching(pattern: str) -> list[str]:
+        return [name for name in dict.fromkeys(names) if re.fullmatch(pattern, name, re.IGNORECASE | re.DOTALL)]
+
+    lazy_fetch = bool(matching(_PARTIAL_CLONE_KEYS))  # any write may fetch a missing object
+    runs = (_WRITE_PROGRAM_KEYS + (f"|{_PUSH_PROGRAM_KEYS}" if lazy_fetch or "push" in actions else "")
+            + (f"|{_LAZY_FETCH_PROGRAM_KEYS}" if lazy_fetch else ""))
+    scripts = {"post-index-change"}.union(*(_HOOK_SCRIPTS[action] for action in actions))
+    hooks_dir = Path(cwd) / where.stdout.removesuffix("\n")
+    try:
+        # Git skips a script that is not executable. Not a repository: the write fails with git's message.
+        hooks = sorted(entry for entry in (os.listdir(hooks_dir) if where.returncode == 0 else ())
+                       if entry.removesuffix(".exe") in scripts and os.access(hooks_dir / entry, os.X_OK))
+    except (FileNotFoundError, NotADirectoryError):
+        hooks = []
+    except (OSError, ValueError):
+        return None
+    return RepoPrograms(hooks, matching(runs), bool(matching(_RECURSE_KEYS)))
 
 
 def _read_git_version(git: str, env: Mapping[str, str]) -> tuple[int, int, int] | None:
@@ -935,17 +1026,9 @@ def _guarded_workspace(
     # ``status``/``diff`` recurse into every checked-out submodule to report it dirty, and that
     # nested git loads the SUBMODULE's own config, filters included (openai/codex#60669). The
     # neutralizing overrides travel in the inherited env, so discover each submodule's names too.
-    names: list[str] = []
-    pending, visited = [Path(cwd)], 0
-    while pending:
-        repo = pending.pop()
-        visited += 1
-        found = _repo_filter_names(git, repo, env) if visited <= _MAX_SUBMODULE_REPOS else None
-        subs = _initialized_submodules(git, repo, env) if found is not None else None
-        if found is None or subs is None:
-            return None
-        names.extend(found)
-        pending.extend(subs)
+    names = _checkout_config_names(git, cwd, env)
+    if names is None:
+        return None
 
     keys: list[str] = []
     required: list[str] = []

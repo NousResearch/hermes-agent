@@ -4555,6 +4555,11 @@ export const frOverrides = {
         "Abandonner les modifications de ce fichier et le rétablir à l'état validé ? Cela ne peut pas être annulé.",
       revertAllConfirm:
         "Abandonner toutes les modifications et rétablir les fichiers à l'état validé ? Cela ne peut pas être annulé.",
+      repoProgramsTitle: 'Exécuter les programmes de ce dépôt ?',
+      repoProgramsBody: (remote, canSkip) =>
+        `Git exécuterait normalement les programmes ci-dessous pour cette action. Ils viennent de ce dépôt et s’exécutent ${remote ? 'sur l’ordinateur de la passerelle' : 'sur cet ordinateur'}, hors de tout bac à sable. Ne les exécutez que si vous faites confiance à ce dépôt et aux dépôts qu’il contient. Votre réponse ne vaut que pour cette action.${canSkip ? '' : ' Les programmes indiqués dans la configuration git ne peuvent pas être désactivés.'}`,
+      repoProgramsRun: 'Les exécuter (je fais confiance à ce dépôt)',
+      repoProgramsSkip: 'Continuer sans eux',
       staged: 'En zone de préparation',
       noChanges: 'Aucune modification',
       notRepo: 'Pas un dépôt git',

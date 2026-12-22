@@ -96,26 +96,26 @@ export function registerGitIpc(deps: GitIpcDeps) {
   ipcMain.handle('hermes:git:fileDiff', async (_event, repoPath, filePath) =>
     (await loadReviewOps()).fileDiffVsHead(repoPath, filePath, resolveGitBinary())
   )
-  ipcMain.handle('hermes:git:review:stage', async (_event, repoPath, filePath) =>
-    (await loadReviewOps()).reviewStage(repoPath, filePath ?? null, resolveGitBinary())
+  ipcMain.handle('hermes:git:review:stage', async (_event, repoPath, filePath, options) =>
+    (await loadReviewOps()).reviewStage(repoPath, filePath ?? null, resolveGitBinary(), options)
   )
-  ipcMain.handle('hermes:git:review:unstage', async (_event, repoPath, filePath) =>
-    (await loadReviewOps()).reviewUnstage(repoPath, filePath ?? null, resolveGitBinary())
+  ipcMain.handle('hermes:git:review:unstage', async (_event, repoPath, filePath, options) =>
+    (await loadReviewOps()).reviewUnstage(repoPath, filePath ?? null, resolveGitBinary(), options)
   )
-  ipcMain.handle('hermes:git:review:revert', async (_event, repoPath, filePath) =>
-    (await loadReviewOps()).reviewRevert(repoPath, filePath ?? null, resolveGitBinary())
+  ipcMain.handle('hermes:git:review:revert', async (_event, repoPath, filePath, options) =>
+    (await loadReviewOps()).reviewRevert(repoPath, filePath ?? null, resolveGitBinary(), options)
   )
   ipcMain.handle('hermes:git:review:revParse', async (_event, repoPath, ref) =>
     (await loadReviewOps()).reviewRevParse(repoPath, ref, resolveGitBinary())
   )
-  ipcMain.handle('hermes:git:review:commit', async (_event, repoPath, message, push) =>
-    (await loadReviewOps()).reviewCommit(repoPath, message, Boolean(push), resolveGitBinary())
+  ipcMain.handle('hermes:git:review:commit', async (_event, repoPath, message, push, options) =>
+    (await loadReviewOps()).reviewCommit(repoPath, message, Boolean(push), resolveGitBinary(), options)
   )
   ipcMain.handle('hermes:git:review:commitContext', async (_event, repoPath) =>
     (await loadReviewOps()).reviewCommitContext(repoPath, resolveGitBinary())
   )
-  ipcMain.handle('hermes:git:review:push', async (_event, repoPath) =>
-    (await loadReviewOps()).reviewPush(repoPath, resolveGitBinary())
+  ipcMain.handle('hermes:git:review:push', async (_event, repoPath, options) =>
+    (await loadReviewOps()).reviewPush(repoPath, resolveGitBinary(), options)
   )
   ipcMain.handle('hermes:git:review:shipInfo', async (_event, repoPath) =>
     (await loadReviewOps()).reviewShipInfo(repoPath, resolveGhBinary(), resolveGitBinary())
@@ -123,8 +123,8 @@ export function registerGitIpc(deps: GitIpcDeps) {
   ipcMain.handle('hermes:git:review:prList', async (_event, repoPath, branches, numbers) =>
     (await loadReviewOps()).reviewPrList(repoPath, resolveGhBinary(), branches, numbers, resolveGitBinary())
   )
-  ipcMain.handle('hermes:git:review:createPr', async (_event, repoPath) =>
-    (await loadReviewOps()).reviewCreatePr(repoPath, resolveGitBinary(), resolveGhBinary())
+  ipcMain.handle('hermes:git:review:createPr', async (_event, repoPath, options) =>
+    (await loadReviewOps()).reviewCreatePr(repoPath, resolveGitBinary(), resolveGhBinary(), options)
   )
 
   // Repo-first project discovery: scan bounded roots for git repos (pure fs walk,

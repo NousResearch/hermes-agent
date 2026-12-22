@@ -3492,6 +3492,10 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       revertAll: string
       revertConfirm: string
       revertAllConfirm: string
+      repoProgramsTitle: string
+      repoProgramsBody: (remote: boolean, canSkip: boolean) => string
+      repoProgramsRun: string
+      repoProgramsSkip: string
       staged: string
       noChanges: string
       notRepo: string

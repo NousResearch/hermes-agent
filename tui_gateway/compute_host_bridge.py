@@ -297,6 +297,7 @@ def _apply_compute_host_metadata_mirror(session: dict, frame: dict | None) -> No
     info = frame.get("session_info")
     if isinstance(info, dict):
         session["_metadata_mirror"] = {**_metadata_mirror(session), **info}
+        session["turn_terminal_backend"] = str(info.get("terminal_backend") or "")  # the turn was bound over there
         session["_metadata_mirror_updated_at"] = time.time()
 
 
@@ -340,6 +341,7 @@ def _submit_prompt_to_compute_host(
     with session["history_lock"]:
         session["_compute_host_turn_id"] = turn_id
         session.pop("_compute_host_activity_ns", None)
+        session.pop("turn_terminal_backend", None)  # not known here until the host reports back
 
     def _complete(done: dict) -> None:
         # submit_turn reports a synchronous pipe failure via the callback before re-raising;

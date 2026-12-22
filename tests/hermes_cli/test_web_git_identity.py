@@ -100,7 +100,7 @@ def test_review_commit_keeps_behavior_isolated_and_missing_identity_refused(
     git(repo, "config", "core.editor", hook.as_posix())
     git(repo, "config", "filter.fixture.clean", hook.as_posix())
     git(repo, "config", "filter.fixture.smudge", hook.as_posix())
-    assert web_git.review_commit(str(repo), "isolated", push=False) == {"ok": True}
+    assert web_git.review_commit(str(repo), "isolated", push=False, backend="local") == {"ok": True}
     assert not marker.exists()
     # Even an active attribute driver must not run during identity metadata reads.
     attributes = repo / ".gitattributes"
@@ -111,5 +111,5 @@ def test_review_commit_keeps_behavior_isolated_and_missing_identity_refused(
     # Removing the only identity must not fall back to the operating-system user.
     config.write_text("[user]\n useConfigOnly = true\n", encoding="utf-8")
     with pytest.raises(RuntimeError, match="identity|auto-detection"):
-        web_git.review_commit(str(repo), "missing", push=False)
+        web_git.review_commit(str(repo), "missing", push=False, backend="local")
     assert not marker.exists()

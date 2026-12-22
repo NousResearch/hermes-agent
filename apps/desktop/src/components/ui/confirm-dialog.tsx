@@ -28,6 +28,8 @@ interface ConfirmDialogProps {
   doneLabel?: string
   cancelLabel?: string
   destructive?: boolean
+  /** Open on Cancel and let Enter answer the focused button, as the redesign's destructive confirms do. */
+  cancelByDefault?: boolean
   /** Close as soon as onConfirm resolves — for optimistic actions that finish in the background. */
   dismissOnConfirm?: boolean
   /** A third, non-destructive way out, shown between Cancel and Confirm (e.g.
@@ -58,12 +60,13 @@ export function ConfirmDialog({
   doneLabel,
   cancelLabel,
   destructive = false,
+  cancelByDefault = false,
   dismissOnConfirm = false,
   secondaryAction
 }: ConfirmDialogProps) {
   const { t } = useI18n()
   const portal = usePortalShell()
-  const safeDefault = portal && destructive
+  const safeDefault = cancelByDefault || (portal && destructive)
   const confirmRef = useRef<HTMLButtonElement>(null)
   const cancelRef = useRef<HTMLButtonElement>(null)
   const closeTimerRef = useRef<null | number>(null)

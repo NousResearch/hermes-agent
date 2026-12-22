@@ -697,21 +697,24 @@ declare global {
             baseRef?: null | string,
             staged?: boolean
           ) => Promise<string>
-          stage: (repoPath: string, filePath?: null | string) => Promise<{ ok: boolean }>
-          unstage: (repoPath: string, filePath?: null | string) => Promise<{ ok: boolean }>
-          revert: (repoPath: string, filePath?: null | string) => Promise<{ ok: boolean }>
+          // Each write names the chat whose repository it changes. Unless that chat's terminal backend is known
+          // to be `local`, it rejects when the repository's own programs would run, until `programs` carries the
+          // user's answer (store/review-programs.ts).
+          stage: (repoPath: string, filePath?: null | string, options?: HermesReviewWriteOptions) => Promise<{ ok: boolean }>
+          unstage: (repoPath: string, filePath?: null | string, options?: HermesReviewWriteOptions) => Promise<{ ok: boolean }>
+          revert: (repoPath: string, filePath?: null | string, options?: HermesReviewWriteOptions) => Promise<{ ok: boolean }>
           revParse: (repoPath: string, ref?: null | string) => Promise<null | string>
-          commit: (repoPath: string, message: string, push: boolean) => Promise<{ ok: boolean }>
+          commit: (repoPath: string, message: string, push: boolean, options?: HermesReviewWriteOptions) => Promise<{ ok: boolean }>
           // Diff (staged-or-all) + recent commit subjects for drafting a
           // commit message. Reads only; empty strings off-repo.
           commitContext: (repoPath: string) => Promise<{ diff: string; recent: string }>
-          push: (repoPath: string) => Promise<{ ok: boolean }>
+          push: (repoPath: string, options?: HermesReviewWriteOptions) => Promise<{ ok: boolean }>
           shipInfo: (repoPath: string) => Promise<HermesReviewShipInfo>
           // The PR on each of the given branches — plus any known only by
           // number — for badging a list of sessions in one request instead of
           // one `pr view` per checkout.
           prList: (repoPath: string, branches: string[], numbers?: number[]) => Promise<HermesRepoPullRequests>
-          createPr: (repoPath: string) => Promise<{ url: string }>
+          createPr: (repoPath: string, options?: HermesReviewWriteOptions) => Promise<{ url: string }>
         }
         // Repo-first discovery: scan bounded roots for git repos (depth-capped).
         scanRepos: (
@@ -2058,6 +2061,15 @@ export interface HermesBranchPullRequest {
 export interface HermesRepoPullRequests {
   ghReady: boolean
   prs: HermesBranchPullRequest[]
+}
+
+export interface HermesReviewWriteOptions {
+  /** The chat's terminal backend, for this computer's git. */
+  backend?: string
+  /** The chat and the profile that owns it, for a gateway's git, which looks the backend up itself. */
+  sessionId?: string
+  sessionProfile?: string
+  programs?: 'run' | 'skip'
 }
 
 // gh availability/auth + the current branch's PR — drives the review pane's PR

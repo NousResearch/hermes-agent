@@ -129,7 +129,7 @@ function tileRestScope(owner: SessionOwnerScope) {
     : owner
 }
 
-/** The model, policy and revision fields a tile resume writes, fenced like `applyRuntimeInfo`. The pick
+/** The model, policy, backend and revision fields a tile resume writes, fenced like `applyRuntimeInfo`. The pick
  *  ledger key follows the tile's owner the way the tile's own `useModelControls` does (session-tile.tsx). */
 function tileResumeRuntimeFields(
   info: SessionRuntimeInfo | undefined,

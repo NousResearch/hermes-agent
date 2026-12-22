@@ -25,6 +25,7 @@ export function ConfirmHost() {
   return (
     <ConfirmDialog
       busyLabel={shown.busyLabel}
+      cancelByDefault={shown.cancelByDefault}
       cancelLabel={shown.cancelLabel}
       confirmLabel={shown.confirmLabel}
       description={shown.description}

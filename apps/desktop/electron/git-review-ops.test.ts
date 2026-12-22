@@ -5,7 +5,7 @@ import fsPromises from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 
-import { afterEach, test, vi } from 'vitest'
+import { afterEach, beforeEach, describe, test, vi } from 'vitest'
 
 import { repoProgramEnv } from './git-repo-programs'
 import {
@@ -26,6 +26,7 @@ import {
   reviewShipInfo,
   reviewStage,
   reviewUnstage,
+  type ReviewWriteOptions,
   simpleGitHostEnv
 } from './git-review-ops'
 import type * as NoConsoleGit from './no-console-git'
@@ -854,7 +855,7 @@ test.skipIf(process.platform === 'win32')("a commit the user clicks still runs t
   })
   fs.writeFileSync(path.join(dir, 'tracked.txt'), 'changed\n')
 
-  await reviewCommit(dir, 'from the review pane', false, 'git')
+  await reviewCommit(dir, 'from the review pane', false, 'git', { backend: 'local' })
 
   assert.deepEqual(fs.readdirSync(markers), ['pre-commit'])
   assert.equal(git(dir, 'log', '-n', '1', '--pretty=format:%s'), 'from the review pane')
@@ -871,7 +872,7 @@ test.skipIf(process.platform === 'win32')("a push the user clicks still runs the
     mode: 0o755
   })
 
-  await reviewPush(dir, 'git')
+  await reviewPush(dir, 'git', { backend: 'local' })
 
   assert.deepEqual(fs.readdirSync(markers), ['pre-push'])
   assert.equal(git(remote, 'rev-parse', 'HEAD'), git(dir, 'rev-parse', 'HEAD'))
@@ -1179,4 +1180,324 @@ test('gitBin=null degrades reads and refuses mutations without spawning git or g
   await assert.rejects(reviewCreatePr(dir, null, 'gh'), /git is not available/)
   assert.equal(mockExecFile.mock.calls.length, 0)
   assert.equal(fs.readFileSync(path.join(dir, 'tracked.txt'), 'utf8'), 'modified\n')
+})
+
+// ── Writes on a sandboxed terminal backend ──────────────────────────────────────────────────────────
+
+type Write = (dir: string, options?: ReviewWriteOptions, bin?: string) => Promise<unknown>
+
+const WRITES: Record<string, Write> = {
+  stage: (dir, options, bin = 'git') => reviewStage(dir, null, bin, options),
+  unstage: (dir, options, bin = 'git') => reviewUnstage(dir, null, bin, options),
+  revert: (dir, options, bin = 'git') => reviewRevert(dir, null, bin, options),
+  commit: (dir, options, bin = 'git') => reviewCommit(dir, 'change', false, bin, options),
+  commitAndPush: (dir, options, bin = 'git') => reviewCommit(dir, 'change', true, bin, options),
+  push: (dir, options, bin = 'git') => reviewPush(dir, bin, options),
+  createPr: (dir, options, bin = 'git') => reviewCreatePr(dir, bin, 'gh', options)
+}
+
+const PUSHES = ['commitAndPush', 'push', 'createPr']
+const DOCKER = { backend: 'docker' }
+const ALL_HOOKS = ['post-index-change', 'reference-transaction', 'post-checkout', 'pre-commit', 'commit-msg', 'post-commit', 'pre-push']
+
+const gitIn = (cwd: string, ...args: string[]) =>
+  execFileSync(
+    'git',
+    ['-c', `core.hooksPath=${os.devNull}`, '-c', 'protocol.file.allow=always', '-c', 'user.name=t', '-c', 'user.email=t@t', ...args],
+    { cwd, encoding: 'utf8', stdio: 'pipe' }
+  )
+
+function plantHooks(hooksDir: string, hooks: string[], ran: string) {
+  fs.mkdirSync(hooksDir, { recursive: true })
+  hooks.forEach(hook => fs.writeFileSync(path.join(hooksDir, hook), `#!/bin/sh\necho ${hook} >> '${ran}'\n`, { mode: 0o755 }))
+}
+
+// A changed clone whose origin is reached over ssh; the stand-in ssh runs the remote command here. Every
+// planted program only appends to `.git/ran`.
+function writableRepo(hooks: string[] = []) {
+  const origin = makeRepo()
+  const dir = path.join(origin, '.git', 'clone')
+  const ran = path.join(dir, '.git', 'ran')
+  const ssh = path.join(origin, '.git', 'ssh')
+  const program = path.join(dir, '.git', 'program')
+
+  gitIn(origin, 'config', 'receive.denyCurrentBranch', 'ignore')
+  gitIn(origin, 'clone', '-q', `file://${origin}`, dir)
+  gitIn(dir, 'remote', 'set-url', 'origin', `ssh://host${origin}`)
+  gitIn(dir, 'config', 'user.name', 't')
+  gitIn(dir, 'config', 'user.email', 't@t')
+  gitIn(dir, 'commit', '-q', '--allow-empty', '-m', 'ahead')
+  fs.writeFileSync(path.join(dir, 'tracked.txt'), 'modified\n')
+  fs.writeFileSync(path.join(dir, '.gitattributes'), '*.txt filter=probe\n')
+  fs.writeFileSync(program, `#!/bin/sh\necho program >> '${ran}'\nexec cat\n`, { mode: 0o755 })
+  fs.writeFileSync(ssh, '#!/bin/sh\nfor last; do :; done\nexec sh -c "$last"\n', { mode: 0o755 })
+  vi.stubEnv('GIT_SSH_COMMAND', ssh)
+  plantHooks(path.join(dir, '.git', 'hooks'), hooks, ran)
+
+  return {
+    dir,
+    git: (...args: string[]) => gitIn(dir, ...args),
+    origin,
+    program,
+    ran: () => (fs.existsSync(ran) ? [...new Set(fs.readFileSync(ran, 'utf8').trim().split('\n'))] : []),
+    ranFile: ran
+  }
+}
+
+function nestedRepo(dir: string, origin: string, name: string, hooks: string[], ran: string, record = true) {
+  gitIn(dir, 'clone', '-q', `file://${origin}`, name)
+
+  const nested = path.join(dir, name)
+
+  if (record) {
+    gitIn(dir, 'add', name)
+    gitIn(dir, 'commit', '-qm', 'nested')
+  }
+
+  plantHooks(path.join(nested, '.git', 'hooks'), hooks, ran)
+  fs.utimesSync(path.join(nested, 'tracked.txt'), 1e9, 1e9) // reading its status then rewrites its index
+
+  return nested
+}
+
+// What the write asks about, or null when it went through.
+const asked = (write: Promise<unknown>) =>
+  write.then(
+    () => null,
+    error => {
+      const [, json] = /^review_programs: (\{.*\})$/s.exec(String(error.message)) ?? assert.fail(error)
+      const { hooks, settings } = JSON.parse(json)
+
+      return { hooks, settings }
+    }
+  )
+
+function okGh() {
+  const seen: Array<Record<string, string>> = []
+
+  mockExecFile.mockImplementation(((_bin: string, _args: string[], options: { env: Record<string, string> }, done: ExecFileCallback) => {
+    seen.push(options.env)
+    done(null, 'https://example.com/pr/1\n', '')
+  }) as never)
+
+  return seen
+}
+
+describe.skipIf(process.platform === 'win32')('writes on a sandboxed terminal backend', { timeout: 60_000 }, () => {
+  beforeEach(() => void okGh())
+  afterEach(() => void vi.unstubAllEnvs())
+
+  test.each([
+    ['stage', ['post-index-change']],
+    ['unstage', ['post-index-change', 'reference-transaction']],
+    ['revert', ['post-checkout', 'post-index-change']],
+    ['commit', ['commit-msg', 'post-commit', 'post-index-change', 'pre-commit', 'reference-transaction']],
+    ['commitAndPush', ['commit-msg', 'post-commit', 'post-index-change', 'pre-commit', 'pre-push', 'reference-transaction']],
+    ['push', ['post-index-change', 'pre-push', 'reference-transaction']],
+    ['createPr', ['post-index-change', 'pre-push', 'reference-transaction']]
+  ])('%s asks about the hook scripts it would run, and does what the user answers', async (name, hooks) => {
+    const { dir, git, origin, ran } = writableRepo(ALL_HOOKS)
+    const before = git('status', '--porcelain') + git('rev-parse', 'HEAD')
+
+    assert.deepEqual(await asked(WRITES[name](dir, DOCKER)), { hooks, settings: [] })
+    assert.deepEqual(await asked(WRITES[name](dir, { ...DOCKER, programs: 'yes' as never })), { hooks, settings: [] })
+    assert.equal(git('status', '--porcelain') + git('rev-parse', 'HEAD'), before)
+    assert.deepEqual(ran(), [])
+
+    await WRITES[name](dir, { ...DOCKER, programs: 'skip' })
+    assert.deepEqual(ran(), [])
+
+    if (name !== 'unstage') {
+      assert.notEqual(git('status', '--porcelain') + git('rev-parse', 'HEAD') + git('rev-parse', '@{u}'), before)
+    }
+
+    if (PUSHES.includes(name)) {
+      assert.equal(gitIn(origin, 'rev-parse', 'HEAD'), git('rev-parse', 'HEAD'))
+    }
+
+    const allowed = writableRepo(ALL_HOOKS)
+    const local = writableRepo(ALL_HOOKS)
+
+    await WRITES[name](allowed.dir, { ...DOCKER, programs: 'run' })
+    await WRITES[name](local.dir, { backend: 'local' })
+    assert.notDeepEqual(local.ran(), [])
+    assert.deepEqual(allowed.ran(), local.ran())
+  })
+
+  test.each([
+    ['stage', 'filter.probe.clean'],
+    ['stage', 'filter.lfs.process'], // Git LFS set up in this repository only
+    ['unstage', 'filter.probe.clean'],
+    ['revert', 'filter.probe.smudge'],
+    ['commit', 'gpg.program'],
+    ['commit', 'hook.probe.command'],
+    ['commitAndPush', 'remote.origin.receivepack'],
+    ['push', 'credential.https://example.com.helper'],
+    ['push', 'core.sshCommand'],
+    ['push', 'lfs.customtransfer.probe.path'],
+    ['createPr', 'remote.origin.receivepack']
+  ])('%s cannot continue without the program %s names', async (name, key) => {
+    const { dir, git, program, ran } = writableRepo()
+
+    git('config', key, program)
+
+    for (const programs of [undefined, 'skip'] as const) {
+      assert.deepEqual(await asked(WRITES[name](dir, { ...DOCKER, programs })), { hooks: [], settings: [key.replace('sshCommand', 'sshcommand')] })
+    }
+
+    assert.deepEqual(ran(), [])
+    assert.equal(fs.readFileSync(path.join(dir, 'tracked.txt'), 'utf8'), 'modified\n')
+  })
+
+  test('nothing found asks nothing, and every write works', async () => {
+    for (const name of Object.keys(WRITES)) {
+      const { dir, git, origin, ranFile } = writableRepo()
+
+      // Neither runs: a sample, and a script git ignores because it is not executable.
+      plantHooks(path.join(dir, '.git', 'hooks'), ['pre-commit.sample', 'pre-push'], ranFile)
+      fs.chmodSync(path.join(dir, '.git', 'hooks', 'pre-push'), 0o644)
+      git('config', 'push.recurseSubmodules', 'on-demand')
+      assert.equal(await asked(WRITES[name](dir, DOCKER)), null, name)
+
+      if (PUSHES.includes(name)) {
+        assert.equal(gitIn(origin, 'rev-parse', 'HEAD'), git('rev-parse', 'HEAD'), name)
+      }
+    }
+  })
+
+  test.each(['plain', 'line\nbreak', 'return\r'])('a hooks directory named %j is found', async name => {
+    const { dir, git, ran, ranFile } = writableRepo()
+
+    plantHooks(path.join(dir, '.git', name), ALL_HOOKS, ranFile)
+    git('config', 'core.hooksPath', `.git/${name}`)
+    assert.deepEqual(await asked(WRITES.commit(dir, DOCKER)).then(found => found?.hooks.includes('pre-commit')), true)
+
+    for (const write of Object.keys(WRITES)) {
+      await WRITES[write](dir, { ...DOCKER, programs: 'skip' })
+    }
+
+    assert.deepEqual(ran(), [])
+  })
+
+  test.each(['sub', 'su\nb', 'sub\r'])('hook scripts of a nested repository named %j stay off without a question', async name => {
+    for (const write of Object.keys(WRITES)) {
+      for (const record of [true, false]) {
+        const { dir, git, origin, ran, ranFile } = writableRepo()
+
+        nestedRepo(dir, origin, name, ALL_HOOKS, ranFile, record)
+        git('config', 'submodule.recurse', 'true')
+        assert.equal(await asked(WRITES[write](dir, DOCKER)), null)
+        assert.deepEqual(ran(), [], `${write} ${record}`)
+      }
+    }
+  })
+
+  test.each([true, false])("a nested repository's git settings count, also when owned by another user (recorded: %s)", async record => {
+    const { dir, origin, program, ran, ranFile } = writableRepo()
+    const nested = nestedRepo(dir, origin, 'sub', [], ranFile, record)
+    const bin = path.join(dir, '.git', 'git')
+
+    fs.writeFileSync(path.join(nested, '.git', 'info', 'attributes'), '*.txt filter=probe\n')
+    gitIn(nested, 'config', 'filter.probe.clean', program)
+    fs.writeFileSync(bin, `#!/bin/sh\nGIT_TEST_ASSUME_DIFFERENT_OWNER=1 exec git -c safe.directory='${dir}' "$@"\n`, { mode: 0o755 })
+
+    for (const git of ['git', bin]) {
+      assert.deepEqual(await asked(WRITES.commit(dir, DOCKER, git)), { hooks: [], settings: ['filter.probe.clean'] })
+    }
+
+    assert.deepEqual(ran(), [])
+  })
+
+  test('a push stops at a nested commit that is not on its remote instead of pushing it', async () => {
+    const { dir, git, origin, ran, ranFile } = writableRepo()
+    const nested = nestedRepo(dir, origin, 'sub', ALL_HOOKS, ranFile)
+
+    gitIn(nested, 'commit', '-q', '--allow-empty', '-m', 'more')
+    git('add', 'sub')
+    git('commit', '-qm', 'bump')
+    git('rm', '-q', '--cached', 'sub') // only older commits record it now
+    git('config', 'push.recurseSubmodules', 'on-demand')
+    await assert.rejects(WRITES.push(dir, DOCKER), /recurse-submodules/)
+    assert.deepEqual(ran(), [])
+  })
+
+  test('a push address on this disk is refused until the user lets the repository run its programs', async () => {
+    const { dir, git, origin, ranFile, ran } = writableRepo(['pre-push'])
+    const remote = path.join(dir, '.git', 'remote.git')
+
+    gitIn(dir, 'clone', '-q', '--bare', `file://${origin}`, remote)
+    git('remote', 'set-url', 'origin', remote)
+    plantHooks(path.join(remote, 'hooks'), ['pre-receive', 'update', 'post-receive'], ranFile)
+
+    for (const name of ['push', 'commitAndPush']) {
+      await assert.rejects(WRITES[name](dir, { ...DOCKER, programs: 'skip' }), /transport 'file' not allowed/)
+    }
+
+    await WRITES.createPr(dir, { ...DOCKER, programs: 'skip' })
+    assert.deepEqual(ran(), [])
+    await WRITES.push(dir, { ...DOCKER, programs: 'run' })
+    assert.deepEqual(ran(), ['pre-push', 'pre-receive', 'update', 'post-receive'])
+  })
+
+  test('a partial clone counts its transport for every write', async () => {
+    const { dir, git, program } = writableRepo()
+
+    git('config', 'core.sshCommand', program)
+    git('config', 'remote.origin.uploadpack', program)
+    assert.equal(await asked(WRITES.stage(dir, DOCKER)), null)
+    git('config', 'remote.origin.promisor', 'true')
+    assert.deepEqual(await asked(WRITES.revert(dir, DOCKER)), {
+      hooks: [],
+      settings: ['core.sshcommand', 'remote.origin.uploadpack']
+    })
+    assert.equal(fs.readFileSync(path.join(dir, 'tracked.txt'), 'utf8'), 'modified\n')
+  })
+
+  test('a repository that cannot be checked is refused with the reason', async () => {
+    const { dir, git, ran } = writableRepo(['pre-commit'])
+
+    execFileSync('mkfifo', [path.join(dir, '.git', 'fifo')])
+    git('config', 'includeIf.onbranch:other.path', 'fifo')
+    await assert.rejects(WRITES.commit(dir, { ...DOCKER, programs: 'skip' }), /could not be checked/)
+    assert.deepEqual(ran(), [])
+  })
+
+  test('the git gh starts gets the same switches, and none after "run" or on the local backend', async () => {
+    const seen = okGh()
+    const { dir } = writableRepo()
+    const hooksPath = (env: Record<string, string>) => {
+      const key = Object.keys(env).find(name => name.startsWith('GIT_CONFIG_KEY_') && env[name] === 'core.hooksPath')
+
+      return key && env[key.replace('KEY', 'VALUE')]
+    }
+
+    await WRITES.createPr(dir, DOCKER)
+    await WRITES.createPr(dir, { ...DOCKER, programs: 'run' })
+    await WRITES.createPr(dir, { backend: 'local' })
+    assert.deepEqual(seen.map(hooksPath), [os.devNull, undefined, undefined])
+    assert.deepEqual(seen.map(env => env.GIT_ALLOW_PROTOCOL), ['https:http:ssh:git', process.env.GIT_ALLOW_PROTOCOL, process.env.GIT_ALLOW_PROTOCOL])
+  })
+
+  test('with a known local backend the repository runs its programs unasked', async () => {
+    const { dir, git, program, ran } = writableRepo(['pre-commit'])
+
+    git('config', 'filter.probe.clean', program)
+    await WRITES.commit(dir, { backend: 'local' })
+    assert.deepEqual(ran().sort(), ['pre-commit', 'program'])
+  })
+
+  test.each([undefined, {}, { backend: '' }, { backend: 'Local' }, { backend: 'elsewhere' }])(
+    'with %j, not known to be local, every write asks',
+    async options => {
+      const { dir, git, program, ran } = writableRepo(['pre-commit'])
+
+      git('config', 'filter.probe.clean', program)
+
+      for (const write of Object.values(WRITES)) {
+        await assert.rejects(write(dir, options), /review_programs/)
+      }
+
+      assert.deepEqual(ran(), [])
+    }
+  )
 })

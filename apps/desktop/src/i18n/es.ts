@@ -4538,6 +4538,11 @@ export const esOverrides = {
         '¿Descartar los cambios en este archivo y restaurarlo al estado comprometido? Esto no se puede deshacer.',
       revertAllConfirm:
         '¿Descartar todos los cambios y restaurar archivos al estado comprometido? Esto no se puede deshacer.',
+      repoProgramsTitle: '¿Ejecutar los programas de este repositorio?',
+      repoProgramsBody: (remote, canSkip) =>
+        `Git ejecutaría normalmente los programas de abajo para esta acción. Vienen de este repositorio y se ejecutan ${remote ? 'en el equipo del gateway' : 'en este equipo'}, fuera de cualquier entorno aislado. Ejecútalos solo si confías en este repositorio y en los repositorios que contiene. Tu respuesta vale solo para esta acción.${canSkip ? '' : ' Los programas indicados en la configuración de git no se pueden desactivar.'}`,
+      repoProgramsRun: 'Ejecutarlos (confío en este repositorio)',
+      repoProgramsSkip: 'Continuar sin ellos',
       staged: 'Preparados',
       noChanges: 'Sin cambios',
       notRepo: 'No es un repositorio Git',

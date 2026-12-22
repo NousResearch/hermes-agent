@@ -698,27 +698,29 @@ class PluginHost:
             result = _run_on_gateway_loop(result)
         return self._encode_for_host(result)
 
-    def _plugin_ctx(self, params: dict[str, Any]) -> tuple[Any, bool]:
-        """The caller's ctx, and whether the load it names is current or still running its cleanup."""
+    def _plugin_ctx(self, params: dict[str, Any]) -> tuple[Any, bool, bool]:
+        """The caller's ctx, whether the load it names may still use it, and whether that load is only
+        running its cleanup."""
         plugin_key, load = str(params.get("plugin")), params.get("load")
         retiring = self._retiring.get((plugin_key, load))
         if retiring is not None:
-            return retiring, True
+            return retiring, True, True
         ctx = self._contexts.get(plugin_key)
         if ctx is None:
             raise LookupError(f"plugin {params.get('plugin')!r} is not loaded in this host")
-        return ctx, load == self._loads.get(plugin_key)
+        return ctx, load == self._loads.get(plugin_key), False
 
     def _serve_ctx(self, params: dict[str, Any]) -> Any:
         from hermes_cli.plugin_isolation import (
             HOST_OBJECT_BASES, HOST_SKIPPED_CTX_METHODS, HOST_UNSUPPORTED_CTX_METHODS, HOST_UNSUPPORTED_HOOKS,
         )
-        ctx, live = self._plugin_ctx(params)
-        # register() may already be running when its deadline expires. Its remote context
-        # must not register against a later load of the same plugin.
-        if not live:
-            return None
+        ctx, live, retiring = self._plugin_ctx(params)
         method = str(params.get("method") or "")
+        # register() may already be running when its deadline expires. Its remote context
+        # must not register against a later load of the same plugin. Cleanup may still use the ctx, but
+        # what it registers would outlive the load: its registrations are already being released.
+        if not live or (retiring and (method.startswith("register_") or method == "subscribe")):
+            return None
         if (method.startswith("_") or method in HOST_UNSUPPORTED_CTX_METHODS
                 or method in HOST_SKIPPED_CTX_METHODS or method in {"on_unload", "spawn_task"}):
             raise PluginHostUnsupported(f"ctx.{method}() cannot be called across the plugin host")
@@ -773,7 +775,7 @@ class PluginHost:
 
     def _serve_facade(self, params: dict[str, Any]) -> Any:
         from hermes_cli.plugin_isolation import HOST_REMOTE_FACADES
-        ctx, live = self._plugin_ctx(params)
+        ctx, live, _ = self._plugin_ctx(params)
         # A ctx kept from an earlier load must not read or write the current load's state. Refused, not
         # answered with None: the plugin would take a dropped write for a saved one.
         if params.get("load") is None or not live:

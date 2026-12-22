@@ -155,6 +155,28 @@ def test_a_home_channel_post_whose_send_provably_failed_is_sent_again_by_the_nex
     assert len(send.sent) == 2  # delivered: never again
 
 
+def test_a_queued_home_post_keeps_its_destination_until_the_gateway_drains_it(monkeypatch):
+    from cron import delivery_queue
+    from cron.scheduler_delivery import _resolve_delivery_targets
+
+    _home(monkeypatch)
+    pipeline.ensure_pipeline_jobs()
+    job = pipeline._job(pipeline.DIGEST_RUNNER)
+    _digest(monkeypatch)
+    text = pipeline.run_digest(job=job)
+    assert "Ana sent photos" in text
+    delivery_queue.enqueue("held-digest", job, text)
+    _home(monkeypatch, chat="9999")
+    targets = []
+
+    def deliver(snapshot, content, for_failure):
+        targets.extend(_resolve_delivery_targets(snapshot, for_failure=for_failure))
+
+    assert delivery_queue.drain(deliver, execution_id="held-digest") == 1
+    assert [(t["platform"], str(t["chat_id"])) for t in targets] == [("telegram", "4242")]
+    assert pipeline._job(pipeline.DIGEST_RUNNER)["deliver"] == "telegram"
+
+
 def test_a_failed_failure_notice_keeps_the_original_delivery_evidence(monkeypatch):
     from awareness.posts import NOTHING_SENT
     from cron import scheduler

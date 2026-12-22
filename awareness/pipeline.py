@@ -586,15 +586,15 @@ def _home_of(target: Target) -> Optional[Home]:
 def _deliver(store: Any, job: Optional[dict], home: Optional[Home]) -> str:
     """Post what waits for the chat, then return what this run hands the scheduler for a home channel
     (``awareness.posts.home_output``), pointing this run's dispatched ``deliver`` at the exact chat
-    those posts were meant for: its ``deliver`` value while that still resolves there, else the chat
-    itself. The saved job keeps the destination in force (``_route``)."""
+    those posts were meant for, even when the gateway drains the run after a home change. Only the
+    dispatched copy is pinned; the saved job follows the home for future runs (``_route``)."""
     if home is None:
         flush_posts(store)
     check_run()  # A stopped worker cannot hand any claimed text back to the scheduler.
     text, channel = home_output(job, home)
     if text and job is not None and channel is not None:
         job["deliver"] = channel.deliver
-        if channel.route and channel != _home_of(Target(channel.deliver)):
+        if channel.route:
             job["deliver"] = ":".join(str(part) for part in json.loads(channel.route) if part not in (None, ""))
     return text
 

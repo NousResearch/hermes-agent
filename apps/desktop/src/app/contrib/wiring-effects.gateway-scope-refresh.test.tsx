@@ -3,6 +3,7 @@ import { QueryClient } from '@tanstack/react-query'
 import { act, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import type { HermesConnection } from '@/global'
 import type * as HermesApi from '@/hermes'
 import { getGlobalModelInfo } from '@/hermes'
 import type * as ProfileStore from '@/store/profile'
@@ -55,7 +56,7 @@ describe('useGatewayScopeRefresh model pick preservation', () => {
     $activeSessionId.set(null)
     $activeGatewayProfile.set('default')
     // Reset composer selection scope back to bare legacy local scope ('').
-    setConnection({ baseUrl: 'http://127.0.0.1:9119', connectionId: 'local', isFullscreen: false, mode: 'local' })
+    setConnection({ baseUrl: 'http://127.0.0.1:9119', connectionId: 'local', isFullscreen: false, mode: 'local' } as HermesConnection)
     setCurrentModel('')
     setCurrentProvider('')
     setCurrentModelSource('')

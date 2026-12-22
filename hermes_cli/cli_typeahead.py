@@ -44,11 +44,12 @@ def replay_on_start(app) -> None:
 
 def _replay(app) -> None:
     global _kept
-    kept, _kept = _kept.decode("utf-8", "ignore"), b""
+    kept, _kept = _kept, b""
     reader = getattr(app.input, "stdin_reader", None)  # POSIX only: the Windows console queues key events
     if reader is None or not app.is_running:
         return
-    typed = kept
+    # Through the reader's own decoder: a probe may have stopped reading in the middle of a character.
+    typed = reader._stdin_decoder.decode(kept)
     while chunk := reader.read():
         typed += chunk
     typed = typed.replace("\n", "\r")

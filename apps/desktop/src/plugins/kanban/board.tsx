@@ -86,6 +86,7 @@ import { BoardSwitcher } from './board-switcher'
 import { TaskDrawer } from './drawer'
 import { EMPTY_OVERRIDE, ModelOverrideField, overrideCreateFields, type TaskModelOverride } from './model-override'
 import { OrchestrationPanel } from './orchestration'
+import { wakeLabel } from './schedule-field'
 import { columnMeta, type KanbanBoard, type KanbanTask, type TaskEstimate } from './types'
 import {
   $newTaskLane,
@@ -204,6 +205,16 @@ function CardFooter({ arc, task }: { arc: ArcState | null; task: KanbanTask }) {
       {arc === 'stale' && (
         <Tip label={k.arcStale}>
           <span className="shrink-0 cursor-help font-medium text-ds-warning">{k.noHeartbeat}</span>
+        </Tip>
+      )}
+      {task.status === 'scheduled' && (
+        // A parked card's wake time is the one thing the column can't show on
+        // its own: the deadline is on every task payload, so read it here.
+        <Tip label={task.scheduled_until ? k.wakesInTip : k.noWakeTime}>
+          <span className="inline-flex shrink-0 cursor-help items-center gap-1" style={{ color: meta.tone }}>
+            <Codicon name="watch" size="0.7rem" />
+            {wakeLabel(task.scheduled_until, k) ?? k.wakesNone}
+          </span>
         </Tip>
       )}
       {task.status === 'blocked' && task.block_kind && (

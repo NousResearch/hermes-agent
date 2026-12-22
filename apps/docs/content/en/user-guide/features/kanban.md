@@ -1067,7 +1067,10 @@ hermes kanban schedule t_1234 "vendor reopens Monday" --until 2026-10-19T09:00:0
 ```
 
 A worker sets the same deadline with the tool's `until` field, or by writing
-`SCHEDULED_UNTIL=<ISO8601>` in the `reason`. A stamp without an offset is read in the configured Hermes `timezone` (server-local when none is set), and a
+`SCHEDULED_UNTIL=<ISO8601>` in the `reason`. In the Desktop app the card drawer's **Wake time** field
+sets the same deadline (and moves or clears it on an already-parked card, or wakes it now): it sends
+`status: "scheduled"` with the ISO `scheduled_until` on `PATCH /api/plugins/kanban/tasks/{id}`, and a
+parked card shows `Wakes in …` on its board tile. A stamp without an offset is read in the configured Hermes `timezone` (server-local when none is set), and a
 date alone means local midnight. A deadline that cannot be read is refused rather than parked, so
 a timed park never quietly becomes one nobody wakes. A park with no deadline is an event-park:
 only `hermes kanban unblock` ends it. Parks made before this timer existed have their

@@ -20,6 +20,20 @@ type KanbanMessages = {
     { label: string; help: string }
   >
   locked: { review: string; running: string; scheduled: string }
+  /** Wake-time control in the card drawer + the deadline label on a parked card. */
+  wakeTime: string
+  scheduleAction: string
+  rescheduleAction: string
+  wakeNow: string
+  scheduleSubmit: string
+  scheduleReason: string
+  scheduleReasonPlaceholder: string
+  scheduleHint: string
+  scheduleInvalid: string
+  noWakeTime: string
+  wakesNone: string
+  wakesIn: (when: string) => string
+  wakesInTip: string
   arcRunning: string
   arcStale: string
   title: string
@@ -249,8 +263,21 @@ export const en: KanbanMessages = {
   locked: {
     review: 'Review is entered by the dispatcher when a review agent takes the card.',
     running: 'Running is set by the dispatcher when a worker claims the card.',
-    scheduled: 'Scheduled needs a wake-up time — agents set it; it can’t be dragged into.'
+    scheduled: 'Scheduled needs a wake-up time — set one in the card drawer; it can’t be dragged into.'
   },
+  wakeTime: 'Wake time',
+  scheduleAction: 'Schedule…',
+  rescheduleAction: 'Change time…',
+  wakeNow: 'Wake now',
+  scheduleSubmit: 'Schedule',
+  scheduleReason: 'Schedule reason',
+  scheduleReasonPlaceholder: 'Reason (optional)',
+  scheduleHint: 'The card waits in Scheduled and the dispatcher wakes it on its first tick after this time.',
+  scheduleInvalid: 'Pick a time in the future.',
+  noWakeTime: 'No wake time — wakes only when unblocked.',
+  wakesNone: 'No wake time',
+  wakesIn: when => `Wakes ${when}`,
+  wakesInTip: 'Parked until this time — the dispatcher wakes it on its first tick after it.',
   arcRunning: 'An agent is working on this now.',
   arcStale: 'Claimed, but no worker heartbeat for 2+ minutes — the dispatcher will reclaim it.',
   title: 'Kanban',
@@ -482,8 +509,21 @@ const ja: KanbanMessages = {
   locked: {
     review: 'レビューは、レビューエージェントがカードを取得するとディスパッチャによって設定されます。',
     running: '実行中は、ワーカーがカードを取得するとディスパッチャによって設定されます。',
-    scheduled: 'スケジュールには起動時刻が必要です — エージェントが設定します。ドラッグでは移動できません。'
+    scheduled: 'スケジュールには起動時刻が必要です — カードのドロワーで設定してください。ドラッグでは移動できません。'
   },
+  wakeTime: '起動時刻',
+  scheduleAction: '予定する…',
+  rescheduleAction: '時刻を変更…',
+  wakeNow: '今すぐ起動',
+  scheduleSubmit: '予定',
+  scheduleReason: '予定の理由',
+  scheduleReasonPlaceholder: '理由（任意）',
+  scheduleHint: 'カードはスケジュールに入り、この時刻を過ぎた最初のディスパッチャのティックで起動します。',
+  scheduleInvalid: '未来の時刻を選んでください。',
+  noWakeTime: '起動時刻なし — 解除されるまで起動しません。',
+  wakesNone: '起動時刻なし',
+  wakesIn: when => `${when} に起動`,
+  wakesInTip: 'この時刻まで待機中 — 過ぎた最初のティックでディスパッチャが起動します。',
   arcRunning: 'エージェントが現在作業中です。',
   arcStale: '取得済みですが、2分以上ワーカーのハートビートがありません — ディスパッチャが再取得します。',
   title: 'カンバン',
@@ -714,8 +754,21 @@ const zh: KanbanMessages = {
   locked: {
     review: '审查状态由调度器在审查代理领取卡片时设置。',
     running: '运行中由调度器在工作单元领取卡片时设置。',
-    scheduled: '排期需要唤醒时间 — 由代理设置；无法拖入。'
+    scheduled: '排期需要唤醒时间 — 请在卡片抽屉中设置；无法拖入。'
   },
+  wakeTime: '唤醒时间',
+  scheduleAction: '排期…',
+  rescheduleAction: '修改时间…',
+  wakeNow: '立即唤醒',
+  scheduleSubmit: '排期',
+  scheduleReason: '排期原因',
+  scheduleReasonPlaceholder: '原因（可选）',
+  scheduleHint: '卡片会在“已排期”中等待，调度器会在该时间之后的第一个轮询周期唤醒它。',
+  scheduleInvalid: '请选择未来的时间。',
+  noWakeTime: '无唤醒时间 — 仅在解除阻塞时唤醒。',
+  wakesNone: '无唤醒时间',
+  wakesIn: when => `${when} 唤醒`,
+  wakesInTip: '在此之前保持等待 — 到期后的第一个轮询周期由调度器唤醒。',
   arcRunning: '有代理正在处理它。',
   arcStale: '已领取，但超过 2 分钟没有工作单元心跳 — 调度器将重新领取。',
   title: '看板',
@@ -943,8 +996,21 @@ const zhHant: KanbanMessages = {
   locked: {
     review: '審查狀態由排程器在審查代理領取卡片時設定。',
     running: '執行中由排程器在工作單元領取卡片時設定。',
-    scheduled: '排程需要喚醒時間 — 由代理設定；無法拖入。'
+    scheduled: '排程需要喚醒時間 — 請在卡片抽屜中設定；無法拖入。'
   },
+  wakeTime: '喚醒時間',
+  scheduleAction: '排程…',
+  rescheduleAction: '變更時間…',
+  wakeNow: '立即喚醒',
+  scheduleSubmit: '排程',
+  scheduleReason: '排程原因',
+  scheduleReasonPlaceholder: '原因（選填）',
+  scheduleHint: '卡片會在「已排程」中等待，調度器會在此時間後的第一個輪詢週期喚醒它。',
+  scheduleInvalid: '請選擇未來的時間。',
+  noWakeTime: '沒有喚醒時間 — 只會在解除封鎖時喚醒。',
+  wakesNone: '沒有喚醒時間',
+  wakesIn: when => `${when} 喚醒`,
+  wakesInTip: '在此之前保持等待 — 到期後的第一個輪詢週期由調度器喚醒。',
   arcRunning: '有代理正在處理它。',
   arcStale: '已領取，但超過 2 分鐘沒有工作單元心跳 — 排程器將重新領取。',
   title: '看板',

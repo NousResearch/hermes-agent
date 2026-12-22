@@ -58,6 +58,7 @@ import {
   useKanbanScope
 } from './api'
 import { ModelOverrideField, overridePatch } from './model-override'
+import { canSchedule, ScheduleField } from './schedule-field'
 import {
   type Diagnostic,
   type DiagnosticAction,
@@ -904,6 +905,15 @@ export function TaskDrawer({
       (err: unknown) => host.notify({ kind: 'error', message: errText(err) })
     )
 
+  // Wake-time control: park with a deadline (or move one), and "wake now" —
+  // both are ordinary PATCHes so the backend's own workflow checks and 400s
+  // reach the user as error toasts instead of silent optimistic state.
+  const scheduleMut = useMutation({
+    mutationFn: (patch: Record<string, unknown>) => patchTask(id!, patch),
+    onError: err => host.notify({ kind: 'error', message: errText(err) }),
+    onSettled: invalidate
+  })
+
   const commentMut = useMutation({
     mutationFn: (body: string) => addComment(id!, body),
     onError: err => host.notify({ kind: 'error', message: errText(err) }),
@@ -1112,6 +1122,25 @@ export function TaskDrawer({
                   </MetaRow>
                 )}
                 {task.tenant && <MetaRow label={k.metaTenant}>{task.tenant}</MetaRow>}
+                {/* The Scheduled lane is locked to drag — a park needs a wake
+                    time. This is where one is set, read and changed. */}
+                {canSchedule(task.status) && (
+                  <MetaRow label={k.wakeTime}>
+                    <ScheduleField
+                      onSchedule={(untilISO, reason) =>
+                        scheduleMut.mutate({
+                          status: 'scheduled',
+                          scheduled_until: untilISO,
+                          ...(reason ? { block_reason: reason } : {})
+                        })
+                      }
+                      onWake={() => scheduleMut.mutate({ status: 'ready' })}
+                      pending={scheduleMut.isPending}
+                      scheduledUntil={task.scheduled_until}
+                      status={task.status}
+                    />
+                  </MetaRow>
+                )}
                 {/* #124391 — block detail the API already returns. The kind is
                     retained across unblock, so present it as CURRENT only
                     while the card sits in the blocked column. */}

@@ -34,6 +34,11 @@ export interface KanbanTask {
   /** Unblock-loop counter — how many times this task re-blocked for the same
    *  reason after a human unblock. 0/absent on legacy payloads. */
   block_recurrences?: number
+  /** Wake deadline (epoch seconds) while the card is parked in `scheduled`: the
+   *  dispatcher wakes it on its first tick after this time. Null/absent on an
+   *  event-park (no timer — only an unblock ends it) and outside that column.
+   *  The backend has always returned this field on every task payload. */
+  scheduled_until?: null | number
 }
 
 export interface KanbanColumn {

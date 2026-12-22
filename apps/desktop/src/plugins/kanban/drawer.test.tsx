@@ -431,3 +431,99 @@ describe('blocked task detail', () => {
     )
   })
 })
+
+describe('scheduling a card from the drawer', () => {
+  const schedulableDetail = { ...legacyDetail, attachments: [] as [] }
+
+  it('parks a ready card with the picked wake time', async () => {
+    detail = schedulableDetail
+    openDrawer()
+
+    fireEvent.click(await screen.findByRole('button', { name: en.scheduleAction }))
+
+    fireEvent.change(screen.getByLabelText(en.wakeTime), { target: { value: '2030-01-01T09:30' } })
+    fireEvent.click(screen.getByRole('button', { name: en.scheduleSubmit }))
+
+    await waitFor(() =>
+      expect(rest).toHaveBeenCalledWith(
+        '/tasks/t_example',
+        expect.objectContaining({
+          method: 'PATCH',
+          body: { status: 'scheduled', scheduled_until: new Date('2030-01-01T09:30').toISOString() }
+        })
+      )
+    )
+  })
+
+  it('sends a typed reason as the park reason', async () => {
+    detail = schedulableDetail
+    openDrawer()
+
+    fireEvent.click(await screen.findByRole('button', { name: en.scheduleAction }))
+
+    fireEvent.change(screen.getByLabelText(en.wakeTime), { target: { value: '2030-01-01T09:30' } })
+    fireEvent.change(screen.getByLabelText(en.scheduleReason), { target: { value: 'vendor reopens' } })
+    fireEvent.click(screen.getByRole('button', { name: en.scheduleSubmit }))
+
+    await waitFor(() =>
+      expect(rest).toHaveBeenCalledWith(
+        '/tasks/t_example',
+        expect.objectContaining({
+          method: 'PATCH',
+          body: {
+            status: 'scheduled',
+            scheduled_until: new Date('2030-01-01T09:30').toISOString(),
+            block_reason: 'vendor reopens'
+          }
+        })
+      )
+    )
+  })
+
+  it('refuses a past wake time without asking the backend', async () => {
+    detail = schedulableDetail
+    openDrawer()
+
+    fireEvent.click(await screen.findByRole('button', { name: en.scheduleAction }))
+    fireEvent.change(screen.getByLabelText(en.wakeTime), { target: { value: '2000-01-01T00:00' } })
+    fireEvent.click(screen.getByRole('button', { name: en.scheduleSubmit }))
+
+    expect(await screen.findByText(en.scheduleInvalid)).toBeTruthy()
+    expect(rest).not.toHaveBeenCalledWith(
+      '/tasks/t_example',
+      expect.objectContaining({ method: 'PATCH' })
+    )
+  })
+
+  it('shows a parked card’s wake time and wakes it now', async () => {
+    const until = Math.floor(Date.now() / 1000) + 8 * 3600
+    detail = {
+      ...legacyDetail,
+      attachments: [] as [],
+      task: { ...legacyDetail.task, status: 'scheduled', scheduled_until: until }
+    }
+    openDrawer()
+
+    expect(await screen.findByText(en.wakeTime)).toBeTruthy()
+    expect(screen.getByText(/Wakes in/)).toBeTruthy()
+    expect(screen.getByRole('button', { name: en.rescheduleAction, hidden: false })).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: en.wakeNow }))
+
+    await waitFor(() =>
+      expect(rest).toHaveBeenCalledWith(
+        '/tasks/t_example',
+        expect.objectContaining({ method: 'PATCH', body: { status: 'ready' } })
+      )
+    )
+  })
+
+  it('offers no wake-time control on a done card', async () => {
+    detail = { ...legacyDetail, attachments: [] as [], task: { ...legacyDetail.task, status: 'done' } }
+    openDrawer()
+
+    await screen.findByRole('heading', { name: legacyDetail.task.title })
+    expect(screen.queryByText(en.wakeTime)).toBeNull()
+    expect(screen.queryByRole('button', { name: en.scheduleAction })).toBeNull()
+  })
+})

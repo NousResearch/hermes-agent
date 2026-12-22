@@ -1,3 +1,4 @@
+import { settledCopies } from '@/app/chat/transcript-settled-turns'
 import { resolveSessionRpcOwner } from '@/app/contrib/wiring-routing'
 import { textWithoutReferenceLines } from '@/components/assistant-ui/reference-kinds'
 import { getSession } from '@/hermes'
@@ -656,6 +657,7 @@ export function preserveLocalPendingTurnMessages(
   )
 
   const contentRefusedCounterparts = refusedPromptCounterparts(nextMessages)
+  const alreadyDrawn = settledCopies(previousMessages, nextMessages)
   const hasCommittedNextUser = nextMessages.some(isCommittedPrompt)
 
   const preserved: ChatMessage[] = []
@@ -680,6 +682,11 @@ export function preserveLocalPendingTurnMessages(
 
     const ordinal = previousRoleCounts.get(message.role) ?? 0
     previousRoleCounts.set(message.role, ordinal + 1)
+
+    // Its own finished turn is on the page, under whatever stored ids: nothing is pending (#162028).
+    if (alreadyDrawn.has(message)) {
+      continue
+    }
 
     const isOptimisticUser = message.role === 'user' && message.id.startsWith('user-')
 

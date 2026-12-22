@@ -24,6 +24,7 @@ import {
   swapPageRowsCutByTheBoundaryForLiveCopy,
   withStoredToolResults
 } from '@/app/chat/transcript-receipt-turns'
+import { cutTurnSeam, matchSettledTurns, pageOrder, windowOrder, withStrays } from '@/app/chat/transcript-settled-turns'
 import { transcriptRowIds } from '@/app/session/hooks/use-session-actions/pending-turn-identity'
 import { getOlderSessionMessages, getSessionMessages, type ProfileScope } from '@/hermes'
 import { type ChatMessage, chatMessageText, heldSubmissionIds, toChatMessages } from '@/lib/chat-messages'
@@ -98,9 +99,7 @@ export function transcriptBackfillAvailable(
  */
 function retiredOptimisticUserIndices(existing: ChatMessage[], olderPage: ChatMessage[]): Set<number> {
   const storedSubmissions = new Set(
-    olderPage.flatMap(message =>
-      message.role === 'user' ? heldSubmissionIds(message).map(id => `user-${id}`) : []
-    )
+    olderPage.flatMap(message => (message.role === 'user' ? heldSubmissionIds(message).map(id => `user-${id}`) : []))
   )
   const retired = new Set<number>()
 
@@ -771,8 +770,16 @@ function mergeOverlappingTail(previous: ChatMessage[], refreshedTail: ChatMessag
   const freshRows = dropPageRowsOfStoppedTurns(previous, dropPageFoldsCutByTheBoundary(previous, cut.page))
   const refreshedTrailing = place(freshRows, true)
 
+  // Rows keep the order they were read in; ids alone can put a compacted row below newer ones.
+  const order = new Map([...windowOrder(previous), ...pageOrder(refreshedTail)])
+  const drawnAt = new Map([...previous, ...refreshedTail].map((message, index) => [message.rowId, index]))
+  const sortKey = (rowId: number) => order.get(rowId) ?? rowId
+
   const stored = [...byRowId.entries()]
-    .sort((left, right) => left[0] - right[0])
+    .sort(
+      ([left], [right]) =>
+        sortKey(left) - sortKey(right) || (drawnAt.get(left) ?? -1) - (drawnAt.get(right) ?? -1) || left - right
+    )
     .flatMap(([rowId, { leading, message }]) => [...leading, ...(anchored.get(rowId) ?? []), message])
 
   const page = [...stored, ...refreshedTrailing]
@@ -784,9 +791,34 @@ function mergeOverlappingTail(previous: ChatMessage[], refreshedTail: ChatMessag
   return [...page, ...previousTrailing, ...unplaced]
 }
 
-export function graftRefreshedTailOntoBackfill(page: ChatMessage[], previous: ChatMessage[]): ChatMessage[] {
-  const refreshedTail = retainPendingStep(previous, page)
-  if (refreshedTail.length === 0 || previous.length === 0) {
+export function graftRefreshedTailOntoBackfill(page: ChatMessage[], held: ChatMessage[]): ChatMessage[] {
+  const refreshedTail = retainPendingStep(held, page)
+
+  if (refreshedTail.length === 0 || held.length === 0) {
+    return refreshedTail
+  }
+
+  // Finished turns the page holds are the page's to draw, whatever stored ids their
+  // live rows have: a compaction gives the same turn new ones (#162028).
+  const { strays, window } = matchSettledTurns(held, refreshedTail)
+
+  const seam = cutTurnSeam(window, refreshedTail)
+
+  if (seam) {
+    const rest = refreshedTail.slice(seam.pageStart)
+    const after = window.slice(seam.windowEnd)
+
+    return withStrays(
+      [...window.slice(0, seam.windowEnd), ...(rest.length ? graftOntoWindow(rest, after) : after)],
+      strays
+    )
+  }
+
+  return withStrays(graftOntoWindow(refreshedTail, window), strays)
+}
+
+function graftOntoWindow(refreshedTail: ChatMessage[], previous: ChatMessage[]): ChatMessage[] {
+  if (previous.length === 0) {
     return refreshedTail
   }
 

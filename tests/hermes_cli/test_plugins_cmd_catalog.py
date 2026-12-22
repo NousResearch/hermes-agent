@@ -285,7 +285,12 @@ def test_pinned_url_install_of_a_catalog_entrys_own_source_is_that_entry(world):
     assert cat._write_catalog_block(target, stale, {"name": "other"}) is None
     same = {k: v for k, v in pc._read_install_metadata()["cat-plugin"].items() if k != "catalog"}
     assert cat._write_catalog_block(target, same, {"name": "other"}) is None
+    assert cat._write_catalog_block(target, same, {"name": "cat-plugin"})["pin"] == ""  # a racing reader sees it
     assert pc._read_install_metadata()["cat-plugin"]["catalog"]["name"] == "cat-plugin"
+    # At the reviewed sha it is recorded exactly as `install cat-plugin --ref <pin>`: reviewed, not held.
+    pc._install_plugin_core(source, force=True, ref=world["sha1"])
+    record = pc._read_install_metadata()["cat-plugin"]
+    assert record["catalog"]["pin"] == world["sha1"] and not held_with_ref(record)
 
 
 def test_ref_install_records_installed_sha_so_update_is_offered(world):

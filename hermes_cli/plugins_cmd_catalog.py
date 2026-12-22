@@ -122,8 +122,11 @@ def _write_catalog_block(plugin_dir: Path, record: dict, block: dict) -> Optiona
         # The record read before the catalog lookup may have been replaced since (a reinstall):
         # never graft this identity onto a different source or revision.
         # A record that already carries a catalog block (a fresh install) is never overwritten either.
-        if (current is None or isinstance(current.get("catalog"), dict)
-                or any(current.get(k) != record.get(k) for k in ("source", "revision", "pinned"))):
+        if current is None or any(current.get(k) != record.get(k) for k in ("source", "revision", "pinned")):
+            return current
+        stored = current.get("catalog")
+        if isinstance(stored, dict):  # another reader linked it first: report what is stored, if the same entry
+            written.extend([stored] if stored.get("name") == block.get("name") else [])
             return current
         written.append(block)
         migrated = dict(current)
@@ -133,7 +136,7 @@ def _write_catalog_block(plugin_dir: Path, record: dict, block: dict) -> Optiona
         return migrated
 
     _update_install_record(plugin_dir.name, migrate)
-    return block if written else None
+    return written[0] if written else None
 
 
 def _adopt_legacy_sidecar(plugin_dir: Path, record: dict) -> Optional[dict]:
@@ -198,47 +201,53 @@ def same_source_catalog(source: str) -> Optional[dict]:
     return {"name": entry.name, "repo": entry.repo, "tier": entry.tier, "pin": entry.sha} if entry else None
 
 
-def recorded_catalog_name(row: dict) -> Optional[str]:
+def _entry_owned_elsewhere(name: str, owner: str) -> bool:
+    """Another install record already links catalog entry *name*: a second copy stays a separate install."""
+    from hermes_cli.plugins_cmd import _read_install_metadata
+    for key, row in _read_install_metadata().items():
+        block = row.get("catalog") if isinstance(row, dict) else None
+        linked = block.get("name") if isinstance(block, dict) else (row or {}).get("catalog_name")
+        if key != owner and linked == name:
+            return True
+    return False
+
+
+def same_source_link(owner: Optional[str], row: dict) -> Optional[dict]:
+    """The catalog block a pinned clone of a catalog entry's own repo + subdirectory carries, exactly as
+    ``install <name> --ref <sha>`` records it (``pin`` = the reviewed sha when installed at it, else empty),
+    or ``None``: unpinned (keeps its git-pull updates), no match, or *owner* is not the record linking that
+    entry. Every reader (install, adoption, check-updates, holds) applies this one rule."""
+    source, sha = str(row.get("source") or ""), str(row.get("revision") or "").lower()
+    same = same_source_catalog(source) if source and sha and row.get("pinned") is True else None
+    if same is None or (owner is not None and _entry_owned_elsewhere(same["name"], owner)):
+        return None
+    pin = same["pin"] if at_catalog_pin({"sha": sha}, same["pin"]) else ""
+    return {"name": same["name"], "repo": source.split("#", 1)[0], "tier": same["tier"], "pin": pin, "sha": sha}
+
+
+def recorded_catalog_name(owner: str, row: dict) -> Optional[str]:
     """Catalog entry name of one raw install record, without writing it: its catalog block, the PM-era
-    top-level field, or (a pinned clone recorded before installs linked it) the same-source entry."""
+    top-level field, or the same-source link a pinned clone recorded before installs linked it."""
     block = row.get("catalog")
     name = (block.get("name") if isinstance(block, dict) else None) or row.get("catalog_name")
-    source = str(row.get("source") or "")
-    if name or row.get("pinned") is not True or not source:
-        return name
-    return (same_source_catalog(source) or {}).get("name")
-
-
-def catalog_for_install(catalog: Optional[dict], source: str, *, pinned: bool) -> Optional[dict]:
-    """The catalog block an install records: the entry it was installed through, else (for a pinned clone)
-    the entry whose own repo + subdirectory it cloned, so the Marketplace card, `check-updates` and
-    `update` treat it as the catalog install it is. An unpinned clone keeps its git-pull updates."""
-    if catalog or not pinned:
-        return catalog
-    return same_source_catalog(source)
+    return name or (same_source_link(owner, row) or {}).get("name")
 
 
 def _adopt_handoff_install(plugin_dir: Path, record: dict) -> Optional[dict]:
     """A URL install is adopted as the catalog entry it came from: the entry that superseded an archived
-    handoff repo, or the entry whose repo + subdirectory a pinned install was cloned from (``install
-    <repo>#<subdir> --ref X`` and ``install <name>`` are the same plugin, so the Marketplace card must
-    show it installed; an unpinned clone keeps its own git-pull updates). ``pin`` stays empty, as the
-    installer records it for such a clone."""
+    handoff repo, or its :func:`same_source_link` (``install <repo>#<subdir> --ref X`` and ``install
+    <name>`` are the same plugin, so the Marketplace card must show it installed)."""
     source = str(record.get("source") or "")
     sha = str(record.get("revision") or "").lower()
     handoff = _HANDOFF_REPOS.get(_normalize_repo(source.split("#", 1)[0]))
-    if handoff:
-        entry = get_live_catalog_entry(handoff)
-        if entry is None:
-            return None
-        block = {"name": entry.name, "tier": entry.tier, "pin": sha}
-    else:
-        same = same_source_catalog(source) if source and sha and record.get("pinned") is True else None
-        if same is None:
-            return None
-        # ``pin`` empty, as `install` records it: a --ref clone is not a reviewed install, even at the pin's sha.
-        block = {"name": same["name"], "tier": same["tier"], "pin": ""}
-    return _write_catalog_block(plugin_dir, record, {**block, "repo": source.split("#", 1)[0], "sha": sha})
+    if not handoff:
+        link = same_source_link(plugin_dir.name, record)
+        return _write_catalog_block(plugin_dir, record, link) if link else None
+    entry = get_live_catalog_entry(handoff)
+    if entry is None:
+        return None
+    return _write_catalog_block(plugin_dir, record, {"name": entry.name, "repo": source.split("#", 1)[0],
+                                                     "tier": entry.tier, "pin": sha, "sha": sha})
 
 
 def read_catalog_sidecar(plugin_dir) -> Optional[dict]:

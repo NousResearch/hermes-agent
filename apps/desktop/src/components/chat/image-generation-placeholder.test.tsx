@@ -1,4 +1,4 @@
-import { act } from 'react'
+import { act, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -10,13 +10,13 @@ let root: Root | null = null
 let container: HTMLDivElement | null = null
 let windowState: WindowStateBridge
 
-function render() {
+function render(ui: ReactNode = <DiffusionCanvas />) {
   container = document.createElement('div')
   document.body.append(container)
   root = createRoot(container)
 
   act(() => {
-    root!.render(<DiffusionCanvas />)
+    root!.render(ui)
   })
 }
 
@@ -159,17 +159,12 @@ describe('DiffusionCanvas scheduling', () => {
     vi.resetModules()
     const { DiffusionCanvas: Placeholder } = await import('./image-generation-placeholder')
 
-    container = document.createElement('div')
-    document.body.append(container)
-    root = createRoot(container)
-    act(() => {
-      root!.render([1, 2, 3, 4].map(n => <Placeholder key={n} />))
-    })
+    render([1, 2, 3, 4].map(n => <Placeholder key={n} />))
     act(() => {
       deliver(observed.map(target => ({ target }) as ResizeObserverEntry), {} as ResizeObserver)
     })
 
-    const canvases = [...container.querySelectorAll('canvas')]
+    const canvases = [...container!.querySelectorAll('canvas')]
     expect(canvases).toHaveLength(4)
     expect(canvases.map(canvas => painted.has(canvas))).toEqual([true, true, true, true])
   })

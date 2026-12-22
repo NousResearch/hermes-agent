@@ -1,22 +1,31 @@
+import { LOCAL_CONNECTION_ID } from '@hermes/shared'
+
 import { hermesApi } from '@/api/client'
-import { desktopFsProfile, isDesktopFsRemoteMode } from '@/lib/desktop-fs'
+import { type DesktopFsSessionScope, fsRoute, isDesktopFsRemoteMode } from '@/lib/desktop-fs'
 
 /** Host path behind a docker agent's container path (`/workspace/x.md`), or null.
  *  Local mode reads through Electron, which can't see docker mounts; the local
- *  backend owns the `docker_volumes` mapping (#143098). Remote mode already
- *  reads through the backend, which translates on its own. */
-export async function resolveAgentHostPath(path: string): Promise<null | string> {
-  if (isDesktopFsRemoteMode() || !path.startsWith('/') || path.startsWith('//')) {
+ *  gateway maps them, per session, under its own read guards (#143098). Remote
+ *  mode already reads through the gateway, which translates on its own. */
+export async function resolveAgentHostPath(path: string, scope?: DesktopFsSessionScope): Promise<null | string> {
+  if (!path.startsWith('/') || path.startsWith('//')) {
     return null
   }
 
   try {
-    const result = await hermesApi<{ path?: string }>({
-      path: `/api/fs/resolve-agent-path?path=${encodeURIComponent(path)}`,
-      profile: desktopFsProfile()
+    const { owner, sessionId } = fsRoute(scope)
+
+    if (owner.connectionId ? owner.connectionId !== LOCAL_CONNECTION_ID : isDesktopFsRemoteMode()) {
+      return null
+    }
+
+    const result = await hermesApi<{ mtimeMs?: number; path?: string }>({
+      path: `/api/fs/stat?path=${encodeURIComponent(path)}${sessionId ? `&session_id=${encodeURIComponent(sessionId)}` : ''}`,
+      ...owner
     })
 
-    return result?.path && result.path !== path ? result.path : null
+    // An SSH workspace answers without `mtimeMs`: its path names a file on that machine.
+    return result?.path && result.mtimeMs !== undefined && result.path !== path ? result.path : null
   } catch {
     return null
   }

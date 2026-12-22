@@ -528,6 +528,36 @@ describe('createMediaProtocolHandler', () => {
     expect(onDevice.fetchRemote).not.toHaveBeenCalled()
   })
 
+  it.each([
+    'hermes-media://stream/%2Fworkspace%2Fclip.mp4?profile=work&sessionId=sess-1',
+    'hermes-media://remote/%2Fworkspace%2Fclip.mp4?connectionId=local&profile=work&sessionId=sess-1'
+  ])('streams a clip only the Docker sandbox has through the local gateway (#174094): %s', async url => {
+    const resolveRemoteConnection = vi.fn(async () => ({
+      authMode: 'token' as const,
+      baseUrl: 'http://127.0.0.1:9119',
+      mode: 'local' as const,
+      token: 'secret'
+    }))
+
+    const sandboxed = dependencies({ resolveLocalFile: vi.fn().mockRejectedValue(new Error('ENOENT')), resolveRemoteConnection })
+    const played = await createMediaProtocolHandler(sandboxed)(request(url, { Range: 'bytes=0-1' }))
+
+    expect(played.status).toBe(206)
+    const [endpoint, headers] = vi.mocked(sandboxed.fetchRemote).mock.calls[0]
+    expect(Object.fromEntries(new URL(endpoint).searchParams)).toEqual({
+      path: '/workspace/clip.mp4',
+      profile: 'work',
+      session_id: 'sess-1'
+    })
+    expect(headers.get('range')).toBe('bytes=0-1')
+
+    // A host that really has the file keeps reading it from disk.
+    const onDisk = dependencies({ resolveRemoteConnection })
+    await createMediaProtocolHandler(onDisk)(request(url))
+    expect(onDisk.fetchLocal).toHaveBeenCalledOnce()
+    expect(onDisk.fetchRemote).not.toHaveBeenCalled()
+  })
+
   it('hands a local owner file URL clip to the local reader as a native path', async () => {
     const deps = dependencies({
       resolveRemoteConnection: vi.fn(async () => ({ baseUrl: 'http://127.0.0.1:9119', mode: 'local' as const }))

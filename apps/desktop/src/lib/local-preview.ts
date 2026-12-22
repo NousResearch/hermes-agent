@@ -937,10 +937,13 @@ async function enrichPreviewTarget(target: PreviewTarget | null, scope?: Desktop
 }
 
 // A docker agent's container path misses on this disk; retry once with its host path (#143098).
-async function agentHostPreviewTarget(rawTarget: string, cwd?: null | string): Promise<PreviewTarget | null> {
-  const hostPath = await resolveAgentHostPath(rawTarget.trim())
+async function agentHostPreviewTarget(
+  rawTarget: string,
+  scope?: DesktopFsSessionScope
+): Promise<PreviewTarget | null> {
+  const hostPath = await resolveAgentHostPath(rawTarget.trim(), scope)
 
-  return hostPath ? normalizeOrLocalPreviewTarget(hostPath, cwd) : null
+  return hostPath ? ((await window.hermesDesktop?.normalizePreviewTarget?.(hostPath)) ?? null) : null
 }
 
 export async function normalizeOrLocalPreviewTarget(
@@ -968,7 +971,7 @@ export async function normalizeOrLocalPreviewTarget(
           return enrichPreviewTarget(localPreviewTarget(rawTarget, cwd), scope)
         }
 
-        return normalized.previewKind === 'missing' ? agentHostPreviewTarget(rawTarget, cwd) : null
+        return normalized.previewKind === 'missing' ? agentHostPreviewTarget(rawTarget, scope) : null
       }
 
       return enrichPreviewTarget(normalized, scope)
@@ -981,7 +984,7 @@ export async function normalizeOrLocalPreviewTarget(
     // preview tab (#101683). Remote-backend paths, and a dev server without
     // the bridge, keep it.
     if (!isDesktopFsRemoteMode() && normalized === null) {
-      return agentHostPreviewTarget(rawTarget, cwd)
+      return agentHostPreviewTarget(rawTarget, scope)
     }
   } catch {
     // Running Electron may still have the old HTML-only preview IPC. Fall

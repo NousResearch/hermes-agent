@@ -84,8 +84,10 @@ describe('normalizeOrLocalPreviewTarget non-previewable results', () => {
     } as never
     resolveAgentHostPath.mockResolvedValueOnce(hostTarget.path)
 
-    await expect(normalizeOrLocalPreviewTarget('/workspace/report.md')).resolves.toEqual(hostTarget)
-    expect(resolveAgentHostPath).toHaveBeenCalledWith('/workspace/report.md')
+    await expect(normalizeOrLocalPreviewTarget('/workspace/report.md', null, { sessionId: 'sess-1' })).resolves.toEqual(
+      hostTarget
+    )
+    expect(resolveAgentHostPath).toHaveBeenCalledWith('/workspace/report.md', { sessionId: 'sess-1' })
   })
 
   it('treats a null main-process result as authoritative in local mode', async () => {

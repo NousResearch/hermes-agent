@@ -200,12 +200,12 @@ export function createMediaProtocolHandler(dependencies: MediaProtocolDependenci
 
     const headers = mediaRequestHeaders(request.headers)
 
-    const streamLocal = async (): Promise<Response> => {
-      // A local owner's clip may still be a `file:` URL; the WSL bridge and disk read native paths.
-      const filePath = /^file:/i.test(target.filePath) ? mediaFileUrlPath(target.filePath) : target.filePath
+    // A local owner's clip may still be a `file:` URL; the WSL bridge and disk read native paths.
+    const nativePath = /^file:/i.test(target.filePath) ? mediaFileUrlPath(target.filePath) : target.filePath
 
+    const streamLocal = async (): Promise<Response> => {
       try {
-        const resolvedPath = await dependencies.resolveLocalFile(filePath ?? '')
+        const resolvedPath = await dependencies.resolveLocalFile(nativePath ?? '')
 
         if (!isStreamableMediaPath(resolvedPath)) {
           return new Response('Unsupported media type', { status: 415 })
@@ -217,8 +217,15 @@ export function createMediaProtocolHandler(dependencies: MediaProtocolDependenci
       }
     }
 
-    if (target.mode === 'stream') {
-      return streamLocal()
+    // A Docker agent's container path (`/workspace/…`) is not on this disk, but the local gateway
+    // serves it from the chat's sandbox (#174094). Disk first, so a real host file still wins.
+    const settles = (local: Response): boolean =>
+      local.status !== 404 || !target.sessionId || !nativePath?.startsWith('/') || nativePath.startsWith('//')
+
+    const local = target.mode === 'stream' ? await streamLocal() : null
+
+    if (local && settles(local)) {
+      return local
     }
 
     try {
@@ -230,14 +237,18 @@ export function createMediaProtocolHandler(dependencies: MediaProtocolDependenci
       // A `local` owner can still resolve to an SSH/URL profile override; only a backend that
       // resolves to this machine reads the clip from local disk.
       if (connection.mode !== 'remote') {
-        return await streamLocal()
+        const response = local ?? (await streamLocal())
+
+        if (settles(response)) {
+          return response
+        }
       }
 
       // Shared backends serve every profile, so the clip names its owner's profile per request.
       const endpoint = remoteMediaEndpoint(
         connection.baseUrl,
         target.filePath,
-        connection.sharedRemote || connection.sharedPrimary ? target.profile : undefined,
+        connection.mode !== 'remote' || connection.sharedRemote || connection.sharedPrimary ? target.profile : undefined,
         target.sessionId
       )
 

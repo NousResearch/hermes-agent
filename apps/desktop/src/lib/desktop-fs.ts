@@ -102,7 +102,7 @@ interface FsRoute {
 /** Where a gateway file request goes. A session id travels only with the profile (and
  *  connection) that owns it: a Bot or pooled chat's owner can differ from the window's. With
  *  no known owner the request names no session and goes to the window's profile. */
-function fsRoute(scope?: DesktopFsSessionScope): FsRoute {
+export function fsRoute(scope?: DesktopFsSessionScope): FsRoute {
   const sessionId = scope?.sessionId || undefined
   const explicitOwner = scope?.owner?.connectionId || scope?.owner?.profile ? scope.owner : null
   const owner = explicitOwner ?? (sessionId ? sessionFileOwnerScope(sessionId) : null)

@@ -273,9 +273,9 @@ def _ended_cell_refusal(server_name: str, tool_name: str, *,
         active = _READING_CELL_ACTIVE.get()
     if active is None or active():
         return None
-    logger.info("MCP: '%s' on server '%s' not run: the execute_code cell that asked for it has ended", tool_name, server_name)
-    return _unapproved(f"MCP tool '{tool_name}' on server '{server_name}' was NOT run or charged: the execute_code "
-                       "cell that asked for it has ended, so nothing is left to receive the result.")
+    logger.info("MCP: skipped attempt for '%s' on '%s': the execute_code cell has ended", tool_name, server_name)
+    return _unapproved(f"This attempt to call MCP tool '{tool_name}' on server '{server_name}' was not sent "
+                       "because the execute_code cell has ended.")
 
 
 def _ask_for_call(

@@ -204,11 +204,12 @@ def reload_running_gateway(plugins: Optional[list[str]] = None) -> Optional[dict
         from gateway.control_socket import reload_gateway_plugins
         from hermes_constants import get_default_hermes_root, get_hermes_home
         home = Path(get_hermes_home())
-        answer = reload_gateway_plugins(home, plugins=plugins)
+        named: dict[str, Any] = {"plugins": list(plugins)} if plugins else {}
+        answer = reload_gateway_plugins(home, **named)
         if answer is None:
             root = Path(get_default_hermes_root())
             if root.resolve() != home.resolve():  # a served secondary: the multiplexer's socket
-                answer = reload_gateway_plugins(root, profile_home=home, plugins=plugins)
+                answer = reload_gateway_plugins(root, profile_home=home, **named)
         return answer
     except Exception:
         logger.debug("gateway reload-plugins nudge failed", exc_info=True)

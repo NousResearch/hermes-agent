@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 
 import { test } from 'vitest'
 
-import { createGlobalRemoteSessionRoute } from './global-remote-session-route'
+import { createGlobalRemoteSessionRoute, probeRemoteAuthMode } from './global-remote-session-route'
 import { fetchPrimaryProfileSessions, primaryAggregateConnectionId } from './profile-session-routing'
 
 // Mixed remote mode (#81198): app-global remote + an explicit override on the active profile.
@@ -68,4 +68,18 @@ test('the aggregate owner is the global remote it was read from, not the overrid
   assert.equal(await primaryAggregateConnectionId(sessions.aggregateBackend), 'conn-global')
   const plain = route({ primaryHasRemoteOverride: () => false }).sessions
   assert.equal(await primaryAggregateConnectionId(plain.aggregateBackend), 'conn-override')
+})
+
+test('the connection probe offers the session-token field for a session-token-gated gateway', async () => {
+  const urls: string[] = []
+
+  const result = await probeRemoteAuthMode('https://gateway.example.test:9119', async url => {
+    urls.push(url)
+
+    return { auth_required: true, auth_providers: ['session-token'], auth_flows: ['cookie'], version: '0.23.6' }
+  })
+
+  assert.equal(result.authMode, 'token')
+  assert.deepEqual(result.providers, [])
+  assert.deepEqual(urls, ['https://gateway.example.test:9119/api/status'])
 })

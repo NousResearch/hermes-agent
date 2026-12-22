@@ -42,6 +42,8 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, NamedTuple
 from uuid import uuid4
 
+from agent.context_compressor_tail import without_skill_safety_rule
+from agent.message_metadata import is_unread_excerpt
 from agent.model_metadata import CHARS_PER_TOKEN
 from session_rules.recovery import NO_EFFECT_TOOL_NAMES, tool_may_have_side_effect
 from agent.redaction.exact_stream import redact_exact_values
@@ -608,6 +610,16 @@ def has_archive_pointer(content: str) -> bool:
     return len(content) < 2_000 and ARCHIVE_POINTER_SEP in content and _ARCHIVE_POINTER_RE.search(content) is not None
 
 
+def _excerpt_archive_path(row: dict[str, Any], body: str) -> str | None:
+    """A long source path can push an archived unread excerpt past the short-stub limit.
+    Reuse only the trailing pointer on a marked excerpt, never one quoted inside the output.
+    """
+    if not is_unread_excerpt(row):
+        return None
+    _, sep, path = without_skill_safety_rule(body).rpartition(ARCHIVE_POINTER_SEP)
+    return path if sep and _ARCHIVE_POINTER_RE.fullmatch(sep + path) else None
+
+
 def _with_pointer(content: Any, display_path: str) -> Any:
     """Stub *content* with the archive pointer, kept before an attached Skill Safety Rule."""
     pointer = f"{ARCHIVE_POINTER_SEP}{display_path}"
@@ -682,8 +694,12 @@ def archive_pruned_originals(
                 or not isinstance(replacement, dict) or replacement.get("content") == original.get("content")):
             continue
         body = original.get("content")
-        if isinstance(body, str) and has_archive_pointer(body):
-            continue
+        if isinstance(body, str) and ARCHIVE_POINTER_SEP in body:
+            if path := _excerpt_archive_path(original, body):
+                rows[i] = {**replacement, "content": _with_pointer(replacement.get("content"), path)}
+                continue
+            if has_archive_pointer(body):
+                continue
         text = body if isinstance(body, str) else json.dumps(body, ensure_ascii=False)
         call_id = str(original.get("tool_call_id") or "")
         tool_name, tool_args = call_at[i]

@@ -132,6 +132,51 @@ def test_overflow_falls_back_without_committing_an_unusable_prune(overflow, reas
     assert conversation(db, "s") == before
 
 
+def test_later_compaction_does_not_archive_the_unread_excerpt_again(tmp_path, monkeypatch):
+    from tests.agent.test_compaction_archive_once import _no_pointer_summary, _transcript
+    from tools.results import pruned_archive_refs
+
+    monkeypatch.setenv("TERMINAL_ENV", "local")
+    history = _transcript(n=24)
+    rows = history[:10]
+    for row in rows:
+        if row["role"] == "tool":
+            row["content"] *= 7
+    path = "reports/quarterly/" * 28 + "data.txt"
+    rows[-2]["tool_calls"][0]["function"]["arguments"] = json.dumps({"path": path})
+    rows[-1]["content"] += "\nRECORDS=381"
+    st, _, _ = _seed_recovery(tmp_path, monkeypatch, rows)
+    _recover_context_length(st, TurnRetryState(), "prompt is too long: 82000 tokens")
+    st.agent._compress_context.assert_not_called()
+    unread = st.messages[-1]
+    assert "RECORDS=381" in unread["content"]
+    original, = pruned_archive_refs([unread])
+    assert (tmp_path / original).read_bytes() == rows[-1]["content"].encode()
+
+    # After the model has answered, the excerpt can fall inside the next summary window.
+    engine = st.agent.context_compressor
+    engine.protect_first_n, engine.protect_last_n = 2, 4
+    messages = st.messages + history[10:]
+    with _no_pointer_summary() as summarize:
+        compacted = engine.compress(messages, current_tokens=engine.threshold_tokens + 1, force=True)
+    assert summarize.called
+    assert original in pruned_archive_refs(compacted)
+
+
+def test_tool_output_quoting_an_archive_path_still_gets_its_own_archive(tmp_path, monkeypatch):
+    from tools.results import ARCHIVE_POINTER_SEP, archive_pruned_originals
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("TERMINAL_ENV", "local")
+    body = "log line\n" * 400 + ARCHIVE_POINTER_SEP + "~/cache/pruned/quoted.txt"
+    rows, written, reverted = archive_pruned_originals(
+        [{"role": "tool", "content": body}], [{"role": "tool", "content": "[terminal]"}], "s",
+    )
+    assert not reverted and len(written) == 1
+    assert Path(written[0]).read_bytes() == body.encode()
+    assert Path(written[0]).name in rows[0]["content"]
+
+
 def test_output_reservation_is_counted_once(overflow):
     st, _, _ = overflow
     engine = st.agent.context_compressor
@@ -199,18 +244,21 @@ def test_retry_rebuilds_the_request_in_the_turn_loop(tmp_path, monkeypatch):
     send.side_effect = [*calls, error, _stop_response()]
     originals = [f"file{i} " + "x" * 78000 for i in range(4)]
     with (
-        patch("tools.calls.handle_function_call", side_effect=originals),
+        patch("tools.calls.handle_function_call", side_effect=originals) as dispatch,
         patch.object(agent, "_compress_context", side_effect=AssertionError("unexpected compaction")) as summarize,
         patch.object(agent, "_cleanup_task_resources"),
     ):
         result = agent.run_conversation("Read all four reports.")
     assert summarize.call_count == 0
     assert result["completed"], str(result.get("error"))[:300]
+    assert dispatch.call_count == 4
     assert send.call_count == 6
     rejected = [m["content"] for m in send.call_args_list[-2].kwargs["messages"] if m["role"] == "tool"]
     retry = [m["content"] for m in send.call_args.kwargs["messages"] if m["role"] == "tool"]
     assert len(retry) == len(rejected) == 4
     assert all(len(content) > 70000 for content in rejected)
     assert sum(map(len, retry)) < 10000
-    assert all("full result: " in body for body in retry)
+    for body, full in zip(retry, rejected):
+        path = Path(body.rsplit("full result: ", 1)[1]).expanduser()
+        assert path.read_bytes() == full.encode()
     assert [m["content"] for m in conversation(db, "overflow") if m["role"] == "tool"] == retry

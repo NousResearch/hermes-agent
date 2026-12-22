@@ -39,15 +39,14 @@ const WING_SETTINGS: DeepPartial<WingBreezeSettings> = {
   wing: { ...WING.wing, dotSize: 1, widthPct: 42, offsetXPct: 3, offsetYPct: 4 }
 }
 
-// Exit choreography (ms): the wing dissolves to nothing while the copy fades, then the screen.
-const DISSOLVE_OUT_MS = 1000
-const DISSOLVE_DONE_MS = DISSOLVE_OUT_MS + 50
-const OVERLAY_OUT_MS = 450
+// The exit (ms): the wing dissolves while the screen fades over an app that already takes input.
+// Matches the `duration-[240ms]` below (DESIGN.md `--portal-motion-slow`).
+const EXIT_MS = 240
 // Preview-only: how long to "connect" for, and the pause before replaying.
 const PREVIEW_CONNECT_MS = 2600
 const PREVIEW_REPLAY_MS = 1100
 
-type Phase = 'live' | 'art-out' | 'overlay-out' | 'gone'
+type Phase = 'live' | 'leaving' | 'gone'
 /** Dev affordance: `?connecting=1` loops the exit; `?connecting=still` holds the wing for a look. */
 type Preview = 'loop' | 'still'
 
@@ -171,9 +170,7 @@ function SlowRemoteActions() {
 }
 
 function ConnectingOverlayView({ headline, onExit, onWingReady, phase, subtitle, waitingForRemote }: ConnectingOverlayViewProps) {
-  // Any phase past `live` is leaving: the copy fades out while the wing dissolves under it.
   const leaving = phase !== 'live'
-  const overlayHidden = phase === 'overlay-out' || phase === 'gone'
   const waking = wakingMessage(useStore($notifications))
   const headlineRef = useRef<HTMLHeadingElement | null>(null)
   const ink = useWingInk(headlineRef)
@@ -181,8 +178,8 @@ function ConnectingOverlayView({ headline, onExit, onWingReady, phase, subtitle,
   return (
     <div
       className={cn(
-        'fixed inset-0 z-(--z-connecting) grid place-items-center bg-(--ui-chat-surface-background) transition-opacity duration-[450ms] ease-out',
-        overlayHidden ? 'pointer-events-none opacity-0' : 'opacity-100'
+        'fixed inset-0 z-(--z-connecting) grid place-items-center bg-(--ui-chat-surface-background) transition-opacity duration-[240ms] ease-out',
+        leaving ? 'pointer-events-none opacity-0' : 'opacity-100'
       )}
       // Masks the whole app while booting — must stay filled under window
       // glass or the shell shows through. Contract: `[data-glass-opaque]`
@@ -196,13 +193,7 @@ function ConnectingOverlayView({ headline, onExit, onWingReady, phase, subtitle,
           <div className="portal-connecting-wing">
             <WingBreeze className="portal-connecting-canvas" onReady={onWingReady} settings={settings} src={wingUrl} />
           </div>
-          <div
-            className={cn(
-              'portal-connecting-copy transition duration-300 ease-out',
-              leaving ? 'translate-y-1 opacity-0' : 'translate-y-0 opacity-100'
-            )}
-            role="status"
-          >
+          <div className="portal-connecting-copy" role="status">
             <h1 className="portal-connecting-headline" ref={headlineRef}>{headline}</h1>
             <p className="portal-connecting-subtitle">{subtitle}</p>
             {waking && <p className="text-xs text-muted-foreground">{waking}</p>}
@@ -290,7 +281,7 @@ export function GatewayConnectingOverlay() {
     }
 
     if (preview) {
-      const id = window.setTimeout(() => setPhase('art-out'), PREVIEW_CONNECT_MS)
+      const id = window.setTimeout(() => setPhase('leaving'), PREVIEW_CONNECT_MS)
 
       return () => window.clearTimeout(id)
     }
@@ -302,15 +293,15 @@ export function GatewayConnectingOverlay() {
     const ready = gatewayState === 'open' || bootDone || cloudPrimary
 
     if (ready && shownRef.current && !onboardingHolds) {
-      setPhase(reduce ? 'gone' : 'art-out')
+      setPhase(reduce ? 'gone' : 'leaving')
     }
   }, [phase, preview, gatewayState, bootDone, cloudPrimary, onboardingHolds, reduce])
 
-  // The dissolve: the wing sheds its last feathers while the copy fades, then the screen itself goes.
+  // The dissolve: the wing sheds its last feathers while the screen fades.
   // The phase advances on the clock rather than on the animation, so a canvas that never mounted
   // (jsdom, a blocked canvas) and a background tab both finish the exit on time.
   useEffect(() => {
-    if (phase !== 'art-out') {
+    if (phase !== 'leaving') {
       return
     }
 
@@ -320,7 +311,7 @@ export function GatewayConnectingOverlay() {
     if (api) {
       const startedAt = performance.now()
       const step = (now: number) => {
-        const k = Math.min(1, (now - startedAt) / DISSOLVE_OUT_MS)
+        const k = Math.min(1, (now - startedAt) / EXIT_MS)
         const eased = k * k * (3 - 2 * k)
         api.update({ dissolve: { strengthPct: WING_DISSOLVE + (100 - WING_DISSOLVE) * eased } })
         if (k < 1) {raf = requestAnimationFrame(step)}
@@ -329,7 +320,7 @@ export function GatewayConnectingOverlay() {
       raf = requestAnimationFrame(step)
     }
 
-    const id = window.setTimeout(() => setPhase('overlay-out'), DISSOLVE_DONE_MS)
+    const id = window.setTimeout(() => setPhase('gone'), EXIT_MS)
 
     return () => {
       cancelAnimationFrame(raf)
@@ -338,12 +329,6 @@ export function GatewayConnectingOverlay() {
   }, [phase])
 
   useEffect(() => {
-    if (phase === 'overlay-out') {
-      const id = window.setTimeout(() => setPhase('gone'), OVERLAY_OUT_MS)
-
-      return () => window.clearTimeout(id)
-    }
-
     // Preview replays so we can keep watching the transition, from a whole wing again.
     if (phase === 'gone' && preview === 'loop') {
       const id = window.setTimeout(() => {

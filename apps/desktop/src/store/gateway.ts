@@ -1156,7 +1156,11 @@ function noteOneOff(entry: Secondary, answered: boolean | undefined): boolean {
 
 /** No request, retain, pin, foreground surface or active route holds this socket: idle dispose may close it. */
 const idleDisposable = (entry: Secondary): boolean =>
-  entry.activeRequests === 0 && !entry.retained && !pinnedOpen(entry) && !foregroundPinned(entry) && g.activeKey !== entry.scope
+  entry.activeRequests === 0 &&
+  !entry.retained &&
+  !pinnedOpen(entry) &&
+  !foregroundPinned(entry) &&
+  g.activeKey !== entry.scope
 
 /**
  * Finish a material-edit redial once no request, relay lease or foreground surface owns the old socket (a keep

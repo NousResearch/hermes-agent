@@ -145,9 +145,7 @@ describe('archive undo toast', () => {
       toast?.action?.onClick()
     })
 
-    const restored = vi
-      .mocked(setSessionArchived)
-      .mock.calls.filter(([, archived]) => archived === false)
+    const restored = vi.mocked(setSessionArchived).mock.calls.filter(([, archived]) => archived === false)
 
     expect(restored).toEqual([['s-1', false, 'sage']])
   })

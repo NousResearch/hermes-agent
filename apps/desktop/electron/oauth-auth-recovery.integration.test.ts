@@ -149,7 +149,10 @@ async function fixture(beforeRefreshResponse?: () => Promise<void>) {
       userId: 'test'
     })
 
-  const mint = (issue: typeof mintGatewayWsTicket | typeof mintGatewayWsTicketWithRetries = mintGatewayWsTicket, onCookieTicket?: () => void) =>
+  const mint = (
+    issue: typeof mintGatewayWsTicket | typeof mintGatewayWsTicketWithRetries = mintGatewayWsTicket,
+    onCookieTicket?: () => void
+  ) =>
     issue(baseUrl, {
       onCookieTicket,
       ensureNativeAccessToken: coordinator.ensure,
@@ -199,8 +202,14 @@ test.each([401, 503, 200, null])('window accepts consecutive tickets with refres
     expect(!!slot.tokens).toBe(status === 200 || status === 503)
     if (status === 503) {
       const result = await win.logout(f.baseUrl, {
-        cloud: () => false, clear: url => f.coordinator.clearTokens(url), post: async () => ({ revoked: true }),
-        clearCookies: async () => { f.state.cookie = false; return true }, liveCookies: async () => f.state.cookie
+        cloud: () => false,
+        clear: url => f.coordinator.clearTokens(url),
+        post: async () => ({ revoked: true }),
+        clearCookies: async () => {
+          f.state.cookie = false
+          return true
+        },
+        liveCookies: async () => f.state.cookie
       })
       expect(f.state.cookie).toBe(false)
       expect(result.connected).toBe(false)
@@ -209,8 +218,11 @@ test.each([401, 503, 200, null])('window accepts consecutive tickets with refres
       expect(win.connected(f.baseUrl, false)).toBe(false)
       const late = mint()
       const result = await win.logout(f.baseUrl, {
-        cloud: () => false, clear: () => {}, post: async () => ({ revoked: true }),
-        clearCookies: async () => true, liveCookies: async () => false
+        cloud: () => false,
+        clear: () => {},
+        post: async () => ({ revoked: true }),
+        clearCookies: async () => true,
+        liveCookies: async () => false
       })
       expect(result.remoteConfirmed).toBe(false)
       await expect(late).rejects.toMatchObject({ needsOauthLogin: true })
@@ -221,49 +233,56 @@ test.each([401, 503, 200, null])('window accepts consecutive tickets with refres
   }
 })
 
-test.each(['primary', 'registry'])('%s retries failed cookie removal after a 503 fallback only until success', async path => {
-  const f = await fixture()
-  try {
-    f.seed()
-    f.state.refreshStatus = 503
-    f.state.cookie = true
-    const win = new RemoteLogins(() => {}, { load: url => loadNativeTokenSet(url, f.io) })
-    const mintTicket = (url: string) => win.mint(url, onCookie => f.mint(mintGatewayWsTicketWithRetries, onCookie))
-    const registry = createRegistryGatewayWsUrlHandler({
-      ensureBackend: async () => ({ authMode: 'oauth', baseUrl: f.baseUrl, wsUrl: '' }),
-      mintTicket,
-      buildTicketUrl: win.dial,
-      rememberHeaders: () => {}
-    })
-    const dial = path === 'primary' ? win.dial(f.baseUrl, await mintTicket(f.baseUrl)) : await registry({ connectionId: 'remote' })
-    expect(new URL(dial).searchParams.get('ticket')).toBe('one-use-1')
-    let attempts = 0
-    const logout = () => win.logout(f.baseUrl, {
-      cloud: () => false,
-      clear: url => f.coordinator.clearTokens(url),
-      post: async () => ({ revoked: true }),
-      clearCookies: async () => {
-        if (++attempts === 1) {
-          return false
-        }
-        f.state.cookie = false
-        return true
-      },
-      liveCookies: async () => f.state.cookie
-    })
-    await expect(logout()).resolves.toMatchObject({ connected: true, replaced: false })
-    expect(loadNativeTokenSet(f.baseUrl, f.io)).toBeNull()
-    expect(win.connected(f.baseUrl, f.state.cookie)).toBe(true)
-    await expect(mintTicket(f.baseUrl)).rejects.toMatchObject({ needsOauthLogin: true })
-    await expect(logout()).resolves.toMatchObject({ connected: false })
-    expect(f.state.cookie).toBe(false)
-    expect(attempts).toBe(2)
-    await logout()
-    expect(attempts).toBe(2)
-  } finally {
-    await f.close()
+test.each(['primary', 'registry'])(
+  '%s retries failed cookie removal after a 503 fallback only until success',
+  async path => {
+    const f = await fixture()
+    try {
+      f.seed()
+      f.state.refreshStatus = 503
+      f.state.cookie = true
+      const win = new RemoteLogins(() => {}, { load: url => loadNativeTokenSet(url, f.io) })
+      const mintTicket = (url: string) => win.mint(url, onCookie => f.mint(mintGatewayWsTicketWithRetries, onCookie))
+      const registry = createRegistryGatewayWsUrlHandler({
+        ensureBackend: async () => ({ authMode: 'oauth', baseUrl: f.baseUrl, wsUrl: '' }),
+        mintTicket,
+        buildTicketUrl: win.dial,
+        rememberHeaders: () => {}
+      })
+      const dial =
+        path === 'primary'
+          ? win.dial(f.baseUrl, await mintTicket(f.baseUrl))
+          : await registry({ connectionId: 'remote' })
+      expect(new URL(dial).searchParams.get('ticket')).toBe('one-use-1')
+      let attempts = 0
+      const logout = () =>
+        win.logout(f.baseUrl, {
+          cloud: () => false,
+          clear: url => f.coordinator.clearTokens(url),
+          post: async () => ({ revoked: true }),
+          clearCookies: async () => {
+            if (++attempts === 1) {
+              return false
+            }
+            f.state.cookie = false
+            return true
+          },
+          liveCookies: async () => f.state.cookie
+        })
+      await expect(logout()).resolves.toMatchObject({ connected: true, replaced: false })
+      expect(loadNativeTokenSet(f.baseUrl, f.io)).toBeNull()
+      expect(win.connected(f.baseUrl, f.state.cookie)).toBe(true)
+      await expect(mintTicket(f.baseUrl)).rejects.toMatchObject({ needsOauthLogin: true })
+      await expect(logout()).resolves.toMatchObject({ connected: false })
+      expect(f.state.cookie).toBe(false)
+      expect(attempts).toBe(2)
+      await logout()
+      expect(attempts).toBe(2)
+    } finally {
+      await f.close()
+    }
   }
-})
+)
 
 test('HTTP rotation survives encrypted restart and concurrent ticket dials without replaying committed mutations', async () => {
   let markRefreshStarted!: () => void

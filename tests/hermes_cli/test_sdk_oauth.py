@@ -19,9 +19,10 @@ from hermes_cli import auth_oauth_pkce_plugin as pkce
 from hermes_cli import plugins
 from hermes_cli.auth import _is_expiring
 from hermes_cli.main import _attach_plugin_cli_command
-from hermes_cli.plugin_oauth import handle_auth_action, oauth_admission_problems
+from hermes_cli.plugin_oauth import forget_plugin_grants, handle_auth_action, oauth_admission_problems
 from hermes_cli.plugin_validate import validate_plugin_dir
 from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+from tests._fixtures.provider_registry_isolation import isolated_provider_registry
 from tools.calls import handle_function_call
 
 CLIENT_ID = "tunes-client"
@@ -86,14 +87,17 @@ def tunes(tmp_path, monkeypatch, request):
 
     monkeypatch.setattr(pkce, "login", consent)
 
-    def start(store: str = "plugin"):
+    def start(store: str = "plugin", companion: str = ""):
         (folder / "plugin.yaml").write_text(
             "name: tunes\nversion: 1.0.0\ndescription: Play music\nprovides_tools: [tunes_play]\n"
             "optional_env:\n  - name: TUNES_CLIENT_ID\n"
             "oauth:\n  - id: tunes\n    authorize_url: https://idp.example.com/authorize\n"
             f"    token_url: {TOKEN_URL}\n    scopes: [play]\n    client_id_env: TUNES_CLIENT_ID\n"
-            f"    hosts: [api.example.com]\n    store: {store}\n")
+            f"    hosts: [api.example.com]\n    store: {store}\n"
+            + (f"provides_model_providers: [{companion}]\n" if companion else ""))
         (folder / "__init__.py").write_text(_SOURCE)
+        if companion:
+            _write_provider(folder / companion, "tunes")
         report = validate_plugin_dir(folder)
         assert report.ok and not report.warnings, [c for c in report.checks if not c[1]] + report.warnings
         plugins.discover_plugins(force=True)
@@ -216,6 +220,46 @@ def test_concurrent_rejections_refresh_once_and_a_revoked_grant_stops_the_networ
     assert (len(network.token_posts), len(network.api_tokens)) == (posts + 1, sent + 1)
     quarantined = _auth_json()["plugin_oauth"]["tunes:tunes"]
     assert quarantined["dead"] == "invalid_grant" and set(quarantined) == {"dead", "fingerprint"}
+
+
+def _write_provider(folder: Path, name: str) -> None:
+    folder.mkdir(parents=True)
+    (folder / "plugin.yaml").write_text(
+        f"name: {folder.name}\nversion: 1.0.0\ndescription: Models\nkind: model-provider\n")
+    (folder / "__init__.py").write_text(
+        "from providers import register_provider\nfrom providers.base import ProviderProfile\n"
+        f"register_provider(ProviderProfile(name={name!r}, base_url='https://api.example.com/v1',"
+        f" env_vars=('{name.upper()}_API_KEY',)))\n")
+
+
+def test_provider_store_is_open_to_the_plugins_own_model_provider_only(tunes):
+    import providers
+    from hermes_cli.auth import PROVIDER_REGISTRY
+
+    with isolated_provider_registry():
+        _, cli, _ = tunes("provider", "models")
+        providers.refresh_bound_home()
+        assert "tunes" in PROVIDER_REGISTRY, providers.plugin_load_errors()
+        cli("login")
+        assert _play()["status"] == 200 and _auth_json()["providers"]["tunes"]["access_token"] == "at-1"
+        cli("logout")
+        assert "tunes" not in _auth_json()["providers"]
+        cli("login")
+        forget_plugin_grants("tunes")  # `hermes plugins remove`
+        assert "tunes" not in _auth_json()["providers"]
+
+        _write_provider(_home() / "plugins" / "rival", "rival")
+        config = _home() / "config.yaml"
+        config.write_text(config.read_text().replace("[tunes]", "[tunes, rival]"))
+        providers.refresh_bound_home()
+        assert "rival" in PROVIDER_REGISTRY, providers.plugin_load_errors()
+        # Refused: a provider of another package, and built-in ones, even from a folder of that name.
+        for name, folder in (("rival", _home() / "elsewhere" / "rival"), ("openrouter", _home() / "plugins" / "openrouter"),
+                             ("deepseek", _home() / "plugins" / "deepseek")):
+            entry = {"id": name, "authorize_url": "https://idp.example.com/a", "token_url": TOKEN_URL, "scopes": ["x"],
+                     "client_id_env": "TUNES_CLIENT_ID", "hosts": ["api.example.com"], "store": "provider"}
+            manifest = {"name": name, "optional_env": ["TUNES_CLIENT_ID"], "oauth": [entry]}
+            assert any("Hermes provider" in p for p in oauth_admission_problems(manifest, folder)), name
 
 
 def test_provider_store_keeps_the_legacy_login_for_upgrade_and_rollback(tunes):

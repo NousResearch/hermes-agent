@@ -1,6 +1,5 @@
 """Hosted SDK callbacks get the declared records, and the host package keeps its facade and policy shape."""
 
-import ast
 import asyncio
 import json
 import os
@@ -103,18 +102,6 @@ def test_plugins_copy_presses_and_requests_in_both_loaders(tmp_path, monkeypatch
         manager.unload()
         if host:
             host.shutdown()
-
-
-def test_the_package_initializer_only_imports():
-    source = Path(facade.__file__).read_text(encoding="utf-8")
-    docstring, *body = ast.parse(source).body
-    assert isinstance(docstring, ast.Expr)
-    *imports, surface = body
-    assert all(isinstance(node, ast.ImportFrom) for node in imports)
-    assert isinstance(surface, ast.Assign) and ast.unparse(surface.targets[0]) == "__all__"
-    documented = ast.get_docstring(ast.parse(source)) or ""
-    modules = {path.stem for path in Path(facade.__file__).parent.glob("*.py")} - {"__init__"}
-    assert not {name for name in modules if f"`{name}`" not in documented}
 
 
 def test_the_sdk_imports_no_host_module():

@@ -20,7 +20,8 @@ _ENCODING_SLACK = 64 * 1024  # gzip framing around a body that does not compress
 
 def _inflated(chunks: Iterable[bytes], coding: str, limit: int) -> Iterator[bytes]:
     """Decode ``gzip``/``deflate`` *chunks* in pieces of at most ``_INFLATE_STEP`` bytes. httpx inflates a
-    whole network chunk at once, which lets a few kilobytes allocate hundreds of megabytes."""
+    whole network chunk at once, which lets a few kilobytes allocate hundreds of megabytes. A gzip body
+    may have several members; one that ends early is an error, not a short answer."""
     import httpx
     from hermes_sdk.services import HttpError
 
@@ -31,7 +32,12 @@ def _inflated(chunks: Iterable[bytes], coding: str, limit: int) -> Iterator[byte
         received += len(data)
         if received > limit + _ENCODING_SLACK:
             raise HttpError(f"Response body exceeds the {limit}-byte limit", "refused")
-        while not decoder.eof:
+        while True:
+            if decoder.eof:
+                data = data.lstrip(b"\0") if coding != "deflate" else b""  # gzip allows zero padding after a member
+                if not data:
+                    break
+                decoder = zlib.decompressobj(zlib.MAX_WBITS | 16)
             try:
                 piece = decoder.decompress(data, _INFLATE_STEP)
             except zlib.error as exc:
@@ -42,9 +48,11 @@ def _inflated(chunks: Iterable[bytes], coding: str, limit: int) -> Iterator[byte
                 continue
             raw_deflate_possible = False
             yield piece
-            data = decoder.unconsumed_tail
+            data = decoder.unused_data if decoder.eof else decoder.unconsumed_tail
             if not data and len(piece) < _INFLATE_STEP:
                 break
+    if received and not decoder.eof:
+        raise httpx.DecodingError("Truncated compressed response")
 
 
 def _body_chunks(response: Any, limit: int, *, no_body: bool) -> Iterable[bytes]:

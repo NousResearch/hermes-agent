@@ -246,14 +246,16 @@ def test_provider_plugin_saves_only_its_own_credential(tmp_path: Path, monkeypat
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     code = (
         "from providers import register_provider\nfrom providers.base import ProviderProfile\n"
-        "register_provider(ProviderProfile(name={0!r}, base_url='https://{0}.example/v1', env_vars=({1!r},)))\n"
+        "register_provider(ProviderProfile(name={0!r}, base_url='https://{0}.example/v1', env_vars=({1!r},),\n"
+        "    secret_env_vars=({2!r},)))\n"
     )
-    names = ["ACMEAI_API_KEY", "OTHERAI_API_KEY", "OPENROUTER_API_KEY"]
+    names = ["ACMEAI_API_KEY", "OTHERAI_API_KEY", "OPENROUTER_API_KEY", "OTHERAI_CLIENT_SECRET"]
+    own_secret = "ACMEAI_CLIENT_SECRET"
     with isolated_provider_registry():
         # The key is read by a companion package inside the plugin that saves it.
-        kit = _install(tmp_path, "acmekit", {"requires_env": names, "provides_model_providers": ["acmeai"]})
-        _install(tmp_path, "acmekit/acmeai", {"kind": "model-provider"}, code.format("acmeai", names[0]))
-        _install(tmp_path, "otherai", {"kind": "model-provider"}, code.format("otherai", names[1]))
+        kit = _install(tmp_path, "acmekit", {"requires_env": [*names, own_secret], "provides_model_providers": ["acmeai"]})
+        _install(tmp_path, "acmekit/acmeai", {"kind": "model-provider"}, code.format("acmeai", names[0], own_secret))
+        _install(tmp_path, "otherai", {"kind": "model-provider"}, code.format("otherai", names[1], names[3]))
         (tmp_path / "config.yaml").write_text(
             "plugins: {enabled: [acmekit, otherai], isolation: in_process}\n", encoding="utf-8")
         assert providers.get_provider_profile("acmeai") is not None, providers.plugin_load_errors()
@@ -261,8 +263,10 @@ def test_provider_plugin_saves_only_its_own_credential(tmp_path: Path, monkeypat
         for name in names[1:]:
             with pytest.raises(ValueError, match="Hermes provider or platform credential"):
                 kit.set_declared_secret(name, "replaced")
-        kit.set_declared_secret(names[0], "saved")
-    assert (tmp_path / ".env").read_text(encoding="utf-8").strip() == "ACMEAI_API_KEY=saved"
+        for name in (names[0], own_secret):
+            kit.set_declared_secret(name, "saved")
+    assert (tmp_path / ".env").read_text(encoding="utf-8").split() == [
+        "ACMEAI_API_KEY=saved", "ACMEAI_CLIENT_SECRET=saved"]
 
 
 # --- offline fakes ---

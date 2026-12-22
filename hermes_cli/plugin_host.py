@@ -99,6 +99,8 @@ class PluginHost:
         # in, so code left running from an unloaded load is not taken for a reload of the same plugin.
         self._loads: dict[str, int] = {}
         self._load_ids = itertools.count(1)
+        # Contexts whose ``unload`` is still running in the host: their cleanup may use them until it returns.
+        self._retiring: dict[tuple[str, int], Any] = {}
         self._handles: dict[int, Any] = {}
         self._handle_ids = itertools.count(1)
         # Host-side callables a hosted provider may call back (``notice_callback`` crossed inside an
@@ -297,6 +299,7 @@ class PluginHost:
             # A read error marks the channel closed without closing its pipes. EOF on stdin
             # lets the interpreter exit even when we can no longer send it a shutdown RPC.
             channel.close("shutdown")
+        self._retiring.clear()
         if proc is not None:
             try:
                 proc.wait(timeout=_SHUTDOWN_GRACE_SECS)
@@ -535,12 +538,17 @@ class PluginHost:
                    timeout=timeout, before_send=lambda: refuse_moved_plugin_dir(dashboard_dir))
 
     def _unload(self, plugin_key: str) -> None:
-        self._contexts.pop(plugin_key, None)
-        self._loads.pop(plugin_key, None)
+        with self._load_lock:
+            ctx, load = self._contexts.pop(plugin_key, None), self._loads.pop(plugin_key, None)
         channel = self._channel
         if channel is None or channel.closed_reason is not None:
             return
-        errors = (channel.call("unload", {"plugin_key": plugin_key}) or {}).get("errors") or []
+        if ctx is not None and load is not None:
+            self._retiring[plugin_key, load] = ctx
+        try:
+            errors = (channel.call("unload", {"plugin_key": plugin_key}) or {}).get("errors") or []
+        finally:
+            self._retiring.pop((plugin_key, load), None)
         for error in errors:
             logger.warning("Plugin '%s' on_unload callback failed in the plugin host: %s", plugin_key, error)
 
@@ -690,20 +698,25 @@ class PluginHost:
             result = _run_on_gateway_loop(result)
         return self._encode_for_host(result)
 
-    def _plugin_ctx(self, params: dict[str, Any]) -> Any:
-        ctx = self._contexts.get(str(params.get("plugin")))
+    def _plugin_ctx(self, params: dict[str, Any]) -> tuple[Any, bool]:
+        """The caller's ctx, and whether the load it names is current or still running its cleanup."""
+        plugin_key, load = str(params.get("plugin")), params.get("load")
+        retiring = self._retiring.get((plugin_key, load))
+        if retiring is not None:
+            return retiring, True
+        ctx = self._contexts.get(plugin_key)
         if ctx is None:
             raise LookupError(f"plugin {params.get('plugin')!r} is not loaded in this host")
-        return ctx
+        return ctx, load == self._loads.get(plugin_key)
 
     def _serve_ctx(self, params: dict[str, Any]) -> Any:
         from hermes_cli.plugin_isolation import (
             HOST_OBJECT_BASES, HOST_SKIPPED_CTX_METHODS, HOST_UNSUPPORTED_CTX_METHODS, HOST_UNSUPPORTED_HOOKS,
         )
-        ctx = self._plugin_ctx(params)
+        ctx, live = self._plugin_ctx(params)
         # register() may already be running when its deadline expires. Its remote context
         # must not register against a later load of the same plugin.
-        if params.get("load") != self._loads.get(str(params.get("plugin"))):
+        if not live:
             return None
         method = str(params.get("method") or "")
         if (method.startswith("_") or method in HOST_UNSUPPORTED_CTX_METHODS
@@ -760,11 +773,10 @@ class PluginHost:
 
     def _serve_facade(self, params: dict[str, Any]) -> Any:
         from hermes_cli.plugin_isolation import HOST_REMOTE_FACADES
-        ctx = self._plugin_ctx(params)
+        ctx, live = self._plugin_ctx(params)
         # A ctx kept from an earlier load must not read or write the current load's state. Refused, not
         # answered with None: the plugin would take a dropped write for a saved one.
-        load = params.get("load")
-        if load is None or load != self._loads.get(str(params.get("plugin"))):
+        if params.get("load") is None or not live:
             raise HostCallableReleased(f"plugin {params.get('plugin')!r} was reloaded; this ctx is no longer valid")
         facade, method = str(params.get("facade") or ""), str(params.get("method") or "")
         if facade not in HOST_REMOTE_FACADES or method.startswith("_"):

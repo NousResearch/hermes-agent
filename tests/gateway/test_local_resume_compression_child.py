@@ -200,6 +200,27 @@ async def test_a_read_by_the_owner_id_keeps_an_unadopted_tip_as_the_reads_own_bu
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('label', ['bot_room', 'cron'])
+async def test_resume_by_the_owner_id_of_a_room_or_cron_chat_still_catches_up_an_unadopted_tip(
+        tmp_path, monkeypatch, label):
+    """A compression an older writer published past the receipt (#140060): resuming by the owner id
+    refuses once while the catch-up commits off the loop, then opens. The segment mapping must not
+    send the owner id through ``resolve_local_target``, which refuses that tip before any catch-up."""
+    state = await _unadopted_tip(tmp_path, monkeypatch)
+    _stamp_source(state.warm.persistence, state.owner, label)
+    _stamp_source(state.warm.persistence, state.tip, label)
+    first = await _resume(state.warm, 'owner', state.owner)
+    if 'error' in first:
+        assert first['error']['message'] == 'storage_unavailable', first
+        catch_up = getattr(state.warm, '_local_adoptions', {}).get(state.owner)
+        if catch_up is not None:
+            await catch_up
+    reply = await _resume(state.warm, 'owner', state.owner)
+    assert 'result' in reply, reply
+    assert reply['result']['session_id'] == state.owner
+
+
+@pytest.mark.asyncio
 async def test_a_segment_of_another_owner_stays_refused(tmp_path, monkeypatch):
     compressed = await _compressed(tmp_path, monkeypatch)
     authority = await _cold(compressed)

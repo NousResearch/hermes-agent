@@ -17,6 +17,20 @@ from agent.reasoning_carriers import route_google_thought
 from agent.reasoning_summaries import separate_glued_reasoning_blocks
 
 
+def _relay_stream_identity(agent, name_default: str) -> dict:
+    """``session_id``/``name``/``model_name`` kwargs for ``relay_llm.stream``."""
+    return {"session_id": str(getattr(agent, "session_id", "") or ""),
+        "name": str(getattr(agent, "provider", "") or name_default),
+        "model_name": str(getattr(agent, "model", "") or "")}
+
+
+def _relay_stream_metadata(agent, api_mode: str) -> dict:
+    from agent import relay_llm
+
+    return {"api_mode": api_mode, "api_request_id": getattr(agent, "_current_api_request_id", None),
+        "call_role": relay_llm.model_call_role(agent)}
+
+
 def _tool_call_delta_view(tc_delta: Any) -> Any:
     """Attribute view of a JSON tool-call delta for ``_ToolCallAccumulator.feed`` (written
     against SDK objects). Only ``function`` is wrapped: ``feed`` passes ``extra_content``

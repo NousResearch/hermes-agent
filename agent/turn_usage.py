@@ -19,7 +19,8 @@ from agent.image_token_cost import calibrate_from_usage
 from agent.stream_diag import api_timing_field
 from agent.usage_anchor import capture_usage_anchor, set_usage_anchor
 from agent.usage_pricing import (
-    CanonicalUsage, CostResult, estimate_usage_cost, normalize_usage, positive_finite_usd, with_served_service_tier,
+    CanonicalUsage, CostResult, estimate_usage_cost, normalize_usage, positive_finite_usd, with_response_usage_fields,
+    with_served_service_tier,
 )
 
 logger = logging.getLogger("agent.conversation_loop")
@@ -420,8 +421,9 @@ def record_response_usage(
         _record_usage_less_response(agent, compressor, api_duration, accepted=accepted)
         return ResponseUsageOutcome(compression_attempts=compression_attempts, rearmed=rearmed)
 
-    canonical_usage = with_served_service_tier(
-        normalize_usage(response.usage, provider=agent.provider, api_mode=agent.api_mode), response)
+    canonical_usage = with_response_usage_fields(with_served_service_tier(
+        normalize_usage(response.usage, provider=agent.provider, api_mode=agent.api_mode), response),
+        response, agent.provider)
     # Aggregator-only usage kept for context authority and pricing; defer destructive MoA
     # consumption until right before ``_commit_response_totals`` so an exception in context
     # engine, calibration, cache accounting or pricing cannot lose unconsumed advisor spend.

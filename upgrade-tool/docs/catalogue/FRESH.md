@@ -23,7 +23,7 @@ One row counts one creation contract, not one inode. H = each admitted home, R =
 |`SOUL.md`|H|D|home ensure, missing or recognized template `v2026.8.3:hermes_cli/config.py:840`|F|stock-persona|
 |`config.yaml`|H|D|actual writer only: explicit update effects, provider/monitoring writes, topology or first-stamp inputs; not a missing-file read `v2026.8.3:hermes_cli/config.py:1827`|F|config-migration, multiplex-default, config-migration (extend)|
 |`.env`|N|D|eligible missing sibling at update; not root `v2026.8.3:hermes_cli/update_cmd.py:4423`|F|seed-profile-env|
-|`auth.json, .anthropic_oauth.json`|H|D|modeled START with a proved tagged seed/save, not empty auth lookup; otherwise leave absent, one scoped owed-seed report where applicable `v2026.8.3:hermes_cli/auth.py:1172`|F|auth-open, pool-open|
+|`auth.json, .anthropic_oauth.json`|H|D|modeled START with a proved tagged seed/save, not empty auth lookup; otherwise leave absent, one scoped owed-seed report (A31) where applicable `v2026.8.3:hermes_cli/auth.py:1172`|F|auth-open, pool-open|
 |`platforms/pairing/ or pairing/`|H|D|gateway PairingStore even without approvals; prefer populated legacy `v2026.8.3:gateway/pairing.py:438`|F|pairing-open|
 |`state.db`|H|D|writable session owner before first message `v2026.8.3:gateway/session.py:1260`, `v1.0.2:gateway/run_runtime_init.py:163`|F|state-open|
 |`state.db: delivery_obligations`|selected launch home|D|Reached sweep, launch `config.yaml` `gateway.delivery_ledger` defaults on; no second ledger merely because a profile is served (`v2026.8.13:gateway/delivery_ledger.py:236–267,339–352`; `v2026.9.24:gateway/delivery_ledger.py:171–185`). See gateway §3.|F|delivery-ledger (extend)|
@@ -33,7 +33,7 @@ One row counts one creation contract, not one inode. H = each admitted home, R =
 |`kanban/boards/<slug>/kanban.db`|B|D|Reached dispatcher enumerates active named directories: database or metadata through 0.21.5, `board.json` required from 0.21.6 (`v0.21.6:hermes_cli/kanban_db_boards.py:19–25,122–143`).|F|board-open|
 |`kanban/current, kanban/boards/<slug>/board.json`|B|D|use: selection/metadata write, not implicit default `v2026.8.3:hermes_cli/kanban_db.py:541`, `v1.0.2:hermes_cli/kanban_db_boards.py:72`|F|—|
 |`cron/output/`|H|D|job load calls ensure_dirs before absence check `v2026.8.3:cron/jobs.py:530`, `v1.0.2:cron/jobs.py:1386`|F|jobs-load|
-|`cron/executions.db`|H|D|Tag: reached provider recovery, even idle. Offline: established scheduler-owning boot with existing execution ledger only (cron §3 launch premise); no independent incident seed from idle recovery.|F|executions-open|
+|`cron/executions.db`|H|D|Tag: reached provider recovery, even idle. Offline: established scheduler-owning boot with existing execution ledger plus valid ticker marker and no stored veto (cron §3 launch premise); no independent incident seed from idle recovery.|F|executions-open|
 |`cron/notepad.db`|H|D|use: job notes transaction `v2026.8.13:cron/notepad.py:51`|0.20.1|notepad-open|
 |`cron/deliveries.db`|H|D|worker queue transaction; idle drain checks existence `v2026.9.7:cron/scheduler.py:1110`|0.21.1|deliveries-open|
 |`cron/jobs.json, cron/suggestions.json, cron/output/<job>/*.md`|H|D|use: save job/suggestion or run; absent read returns empty `v2026.8.3:cron/jobs.py:1013`, `v2026.8.3:cron/suggestions.py:76`, `v1.0.2:cron/jobs.py:3359`|F|jobs-load, suggestions-save; output —|
@@ -288,7 +288,7 @@ One numbered item is one edit instruction, including its associated cells. Do **
 
 ### cron.md
 
-1. `executions-declared-schema`: the release can declare empty execution tables on reached recovery; under the launch premise decided 2026-12-12 require an existing execution ledger as evidence of scheduler-owning boot. Incident DDL alone is pulled in on an existing ledger for absent/tagged shapes, not a separate idle-recovery open.
+1. `executions-declared-schema`: the release can declare empty execution tables on reached recovery; under the launch premise decided 2026-12-12 require the existing execution ledger plus valid ticker marker and no stored veto as evidence of scheduler-owning boot. Incident DDL alone is pulled in on an existing ledger for absent/tagged shapes, not a separate idle-recovery open.
 2. `jobs-container` add a before-read directory branch even if absent; absence produces no JSON. `deliveries-declared-schema` and `notepad-declared-schema` admit fresh transactions but not idle drain.
 
 ### gateway.md

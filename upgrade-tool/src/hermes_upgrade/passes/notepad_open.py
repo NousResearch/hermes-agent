@@ -1,4 +1,9 @@
-"""Initialize the existing notes store without making a note request."""
+"""Eager (c): declare the table in an existing notepad store without creating notes.
+
+get_note/list_notes run the declaration before reading (v2026.8.13:cron/notepad.py:
+41-75,123-149; v1.0.2:cron/notepad.py:36-65,108-134). No request-only file
+creation, journal or mode change, or note CRUD is part of the migration.
+"""
 
 import sqlite3
 from collections.abc import Iterator
@@ -7,42 +12,42 @@ from contextlib import closing, contextmanager
 from hermes_upgrade import RELEASES, git_tag
 from hermes_upgrade.engine.api import StepContext
 from hermes_upgrade.passes.api import Binding, Group, Member, Settings
-from hermes_upgrade.passes.executions_open_memory import _journal
+from hermes_upgrade.passes.executions_open_memory import integrity_failed, schema_probe
 from hermes_upgrade.passes.machine import Machine
-from hermes_upgrade.passes.notepad_open_memory import KEY, Memory, State, apply_wal_companions, settings
+from hermes_upgrade.passes.notepad_open_memory import KEY
 from hermes_upgrade.routines.notepad_declared_schema import VARIANTS
 
 
 @contextmanager
 def open_work(
     ctx: StepContext, member: Member, write: bool, machine: Machine
-) -> Iterator[tuple[sqlite3.Connection, Memory]]:
+) -> Iterator[tuple[sqlite3.Connection, str]]:
     home = member.home
-    exists = home.store_exists(KEY)
-    memory = settings(home, machine, ctx.target, exists=exists)
-    if not exists:
+    probe = schema_probe(home, KEY)
+    if probe is None or (write and integrity_failed(probe)):
+        damage = (
+            "SQLite could not read the notepad schema" if probe is None else "SQLite integrity check failed"
+        )
         with closing(sqlite3.connect(":memory:", autocommit=True)) as db:
-            yield db, memory
+            yield db, damage
         return
-    db = home.store(KEY) if write else home.store_reader(KEY)
+    db = home.store(KEY) if write else probe
     if write:
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA busy_timeout=5000")
-        if _journal(db, memory, machine) == "wal":
-            apply_wal_companions(db, machine)
-    yield db, memory
+    yield db, ""
 
 
-def admit(db: sqlite3.Connection, state: State) -> bool:
-    # No idle start opens the notepad; dormant declarations await the class (c) ruling.
-    return False
+def members(ctx: StepContext) -> Iterator[Member]:
+    if ctx.home.store_exists(KEY):
+        yield Member(ctx.home, KEY)
 
 
 _SLOT = "notepad-declared-schema"
 _SOURCES = {t: f"{git_tag(t)}:cron/notepad.py:_connect,_initialize_schema,_transaction" for t in RELEASES[1:]}
 BINDING = Binding(
     open_work,
-    admit=admit,
+    members=members,
     groups={t: (Group(_SLOT, _SLOT, "autocommit", source),) for t, source in _SOURCES.items()},
     settings={t: Settings(False, source) for t, source in _SOURCES.items()},
 )

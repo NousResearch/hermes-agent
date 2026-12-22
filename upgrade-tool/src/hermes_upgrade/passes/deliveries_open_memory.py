@@ -9,7 +9,7 @@ from hermes_upgrade.engine.api import HomeView
 from hermes_upgrade.lib import sqlitex
 from hermes_upgrade.passes.api import PassState
 from hermes_upgrade.passes.executions_open_memory import Memory as Journal
-from hermes_upgrade.passes.executions_open_memory import configure, inspect, network_default
+from hermes_upgrade.passes.executions_open_memory import configure, damaged_store, inspect, network_default
 from hermes_upgrade.passes.machine import Machine
 
 KEY = "cron/deliveries.db"
@@ -21,12 +21,15 @@ WIDE = TARGETS[TARGETS.index("0.21.4") :]
 class Memory:
     journal: Journal
     private: bool
+    damage: str = ""
 
 
 type State = PassState[Memory]
 
 
 def settings(home: HomeView, machine: Machine, target: str, *, exists: bool) -> Memory:
+    if not start_established(home):
+        return Memory(Journal(False, False, False), private=False)
     journal = inspect(home, KEY, machine, target=target, exists=exists)
     position = TARGETS.index(target)
     mount = machine.mount_type(home.location(KEY)) if machine.family == "linux" else ""
@@ -54,6 +57,11 @@ def settings(home: HomeView, machine: Machine, target: str, *, exists: bool) -> 
     )
 
 
+def start_established(home: HomeView) -> bool:
+    # An existing queue admits DDL, not the gateway drain or its VFS policy.
+    return False
+
+
 # Copied from hermes-agent v2026.9.21 cron/delivery_queue.py:92-105; changes: stage the same savepoint.
 def widen(db: sqlite3.Connection, table: str) -> None:
     row = db.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone()
@@ -73,6 +81,27 @@ def narrow(db: sqlite3.Connection, table: str) -> bool:
     return bool(row and "'suppressed'" not in row[0])
 
 
+def widen_slot(db: sqlite3.Connection, state: State, table: str) -> None:
+    try:
+        widen(db, table)
+    except sqlite3.DatabaseError as exc:
+        stop_on_input_error(db, state, exc, f"widen {table}")
+    attempted(state).add(table)
+
+
+def stop_on_input_error(
+    db: sqlite3.Connection, state: State, exc: sqlite3.DatabaseError, operation: str
+) -> None:
+    if db.in_transaction:
+        db.execute("ROLLBACK")
+    # Statements in the tagged initializer can fail on the stored schema or rows.
+    # IO, permissions, authorization and unexpected tool failures remain fatal.
+    code = getattr(exc, "sqlite_errorcode", 0) & 0xFF
+    if code not in (sqlite3.SQLITE_ERROR, sqlite3.SQLITE_CONSTRAINT) and not damaged_store(exc):
+        raise exc
+    state.stop("deliveries-open", f"{state.key}: SQLite could not {operation}")
+
+
 def attempted(state: State) -> set[str]:
     value = state.invocation
     assert isinstance(value, set)
@@ -80,6 +109,11 @@ def attempted(state: State) -> set[str]:
 
 
 def prepare(db: sqlite3.Connection, home: HomeView, machine: Machine, target: str, memory: Memory) -> None:
+    if not start_established(home):
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA busy_timeout=5000")
+        db.execute("PRAGMA synchronous=FULL")
+        return
     # The first ledger chmods before WAL; open_db callers chmod after the declarations.
     if target in ("0.21.1", "0.21.2"):
         private(home, memory)

@@ -104,9 +104,23 @@ target release, which passes exist and which slots each has.
   premise of `docs/catalogue/gateway.md` and `cron.md`); never an assumed default-home boot.
 - FURTHER DECISIONS OF THE PROJECT OWNER (2026-12-12):
   A LIBRARY THE RELEASES PIN AT TWO VERSIONS (`croniter` 6.0.0 through 0.22.5, 6.2.4 from 0.22.6):
-  the tool depends on the newer version only. Where the version the target pins could give a
-  different result for a stored input, the result is unknown and the object is left untouched;
-  the set of such inputs is derived from the two versions' source and stated in the catalogue.
+  BOTH versions are vendored in the tool (with what the older one needs), and each target computes
+  with the version it pins: exact, no job held for a version difference. (This replaces the
+  earlier 'newer version only' decision: its cost, about 8 percent of ordinary schedule
+  computations unknown through 0.22.5 and no guaranteed convergence, was not acceptable.)
+  FACTS OUTSIDE THE HOME THAT THE TOOL CANNOT SEE (a `.env` beside the release's code, plugins
+  installed into the release's own Python environment, sudo configuration of the surrounding
+  environment, a default administrator directory that cannot be read): the STOCK STATE IS ASSUMED
+  (none of them present) unless the user declares otherwise on the command line; every such
+  assumption is a `Machine` fact with that default, never a guess inside a pass. A fact INSIDE the
+  home that cannot be established stays unknown, and unknown means no write.
+  DAMAGED ROWS THE RELEASE SKIPS (malformed session metadata, audit id S11): the release's own
+  outcome: the damaged row is skipped and left as it is, everything else is done, the version
+  stamp is published as the release publishes it, and the row is reported by name. No hold.
+  A PARTIAL SWEEP THE RELEASE PERFORMS (inline images without complete correspondence to the
+  retained references, audit id S21): the pass performs the ONE tagged sweep exactly as the
+  release would (also where it replaces only some images) and reports the store; a later
+  migration of the chain is a later sweep.
   THE UPDATER'S PRE-UPDATE SNAPSHOTS are neither created nor pruned by the tool.
   A NOTICE may substitute a stored INTEGER (a version stamp, a count), never a string.
   WHAT THE RELEASE ITSELF LOSES IS LOST: where the tagged conversion folds or drops stored data

@@ -1,8 +1,15 @@
-"""Open an existing delivery queue before the scheduler drains it."""
+"""Eager (c): declare and widen an existing delivery queue, even if dormant.
+
+The first queue transaction initializes before get_status reads both tables
+(v2026.9.7:cron/delivery_queue.py:97-129,175-186; v1.0.2:89-151,206-217).
+Claims, sends and retention are caller actions, not schema work. Journal and
+chmod still require a modelled start; none is inferred from a queue file.
+"""
 
 import sqlite3
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
+from dataclasses import replace
 
 from hermes_upgrade import git_tag
 from hermes_upgrade.engine.api import StepContext
@@ -18,6 +25,7 @@ from hermes_upgrade.passes.deliveries_open_memory import (
     private,
     settings,
 )
+from hermes_upgrade.passes.executions_open_memory import integrity_failed, schema_probe
 from hermes_upgrade.passes.machine import Machine
 from hermes_upgrade.routines import (
     deliveries_declared_schema,
@@ -37,21 +45,24 @@ def open_work(
     ctx: StepContext, member: Member, write: bool, machine: Machine
 ) -> Iterator[tuple[sqlite3.Connection, Memory]]:
     home = member.home
-    exists = home.store_exists(KEY)
-    memory = settings(home, machine, ctx.target, exists=exists)
-    if not exists:
+    memory = settings(home, machine, ctx.target, exists=True)
+    probe = schema_probe(home, KEY)
+    if probe is None or (write and integrity_failed(probe)):
+        damage = (
+            "SQLite could not read the queue schema" if probe is None else "SQLite integrity check failed"
+        )
         with closing(sqlite3.connect(":memory:", autocommit=True)) as db:
-            yield db, memory
+            yield db, replace(memory, damage=damage)
         return
-    db = home.store(KEY) if write else home.store_reader(KEY)
+    db = home.store(KEY) if write else probe
     if write:
         prepare(db, home, machine, ctx.target, memory)
     yield db, memory
 
 
-def admit(db: sqlite3.Connection, state: State) -> bool:
-    # A queue is not evidence that a gateway drain will run. Await launch-scope resolution.
-    return False
+def members(ctx: StepContext) -> Iterator[Member]:
+    if ctx.home.store_exists(KEY):
+        yield Member(ctx.home, KEY)
 
 
 def invocation(ctx: StepContext, member: Member, machine: Machine) -> set[str]:
@@ -81,7 +92,7 @@ def source(target: str) -> str:
 
 BINDING = Binding(
     open_work,
-    admit=admit,
+    members=members,
     invocation=invocation,
     save=save,
     groups={

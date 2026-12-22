@@ -25,6 +25,7 @@ class Memory:
     typed_lock_errors: bool = False
     execution_timeout: int = 5000
     journal_unknown: bool = False
+    damage: str = ""
 
 
 type State = PassState[Memory]
@@ -41,6 +42,38 @@ READONLY_COPY = Deviation(
     "The tagged opener writes the original path",
     "cron.md J23",
 )
+
+PREEXISTING_DAMAGE = Deviation(
+    "Q07",
+    "Keep a pre-damaged SQLite member unchanged and continue with siblings",
+    "The tagged initializer can write before encountering or without reading the damaged pages",
+    "PASSES.md Q07",
+)
+
+
+def damaged_store(exc: sqlite3.DatabaseError) -> bool:
+    return getattr(exc, "sqlite_errorcode", 0) & 0xFF in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB)
+
+
+def schema_probe(home: HomeView, key: str) -> sqlite3.Connection | None:
+    try:
+        db = home.store_reader(key)
+        db.execute("SELECT count(*) FROM sqlite_schema").fetchone()
+    except sqlite3.DatabaseError as exc:
+        if not damaged_store(exc):
+            raise
+        return None
+    return db
+
+
+def integrity_failed(db: sqlite3.Connection) -> bool:
+    # Match the publication check in engine/txn.py. Never report SQLite's diagnostic text.
+    try:
+        return db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]
+    except sqlite3.DatabaseError as exc:
+        if not damaged_store(exc):
+            raise
+        return True
 
 
 # Copied from hermes-agent v2026.8.13 hermes_cli/sqlite_runtime.py:18-37; changes: typed input.

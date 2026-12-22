@@ -85,10 +85,18 @@ async def config_get(connection, ref, params):
         from hermes_cli.config_effective import load_user_config_effective
         from hermes_constants import DEFAULT_INDICATOR_STYLE
         from approval.context import _get_approval_mode
+        from hermes_cli.managed_scope import is_key_managed
         home = Path(connection.authority.profile_id)
         with _profile_runtime_scope(home):
             cfg = load_config()
             display = cfg.get('display') or {}
+
+            def _approval_mode_payload():
+                payload = {'value': _get_approval_mode()}
+                if is_key_managed('approvals.mode'):
+                    payload['managed'] = True
+                return payload
+
             getters = {
                 # The user's own settings, not DEFAULT_CONFIG: clients read an absent key as their
                 # own default (the TUI streams unless display.streaming is explicitly false).
@@ -104,8 +112,8 @@ async def config_get(connection, ref, params):
                 'theme': lambda: {'value': display.get('tui_theme', 'auto')},
                 'indicator': lambda: {'value': display.get('tui_status_indicator', DEFAULT_INDICATOR_STYLE)},
                 'details_mode': lambda: {'value': display.get('details_mode', 'collapsed')},
-                'approvals.mode': lambda: {'value': _get_approval_mode()},
-                'approval_mode': lambda: {'value': _get_approval_mode()},
+                'approvals.mode': _approval_mode_payload,
+                'approval_mode': _approval_mode_payload,
                 'project': lambda: _project(params, policy, cfg),
                 'profile': lambda: {'home': str(home), 'display': str(home)},
             }

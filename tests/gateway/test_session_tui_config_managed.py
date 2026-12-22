@@ -170,3 +170,20 @@ def test_owner_config_set_under_ignore_user_config_names_the_flag(home, monkeypa
     assert (refused.value.reason, refused.value.field) == ("permission_denied", "config")
     assert "--ignore-user-config" in refused.value.detail
     assert (home / "config.yaml").read_text() == before
+
+
+@pytest.mark.parametrize("key", ["approvals.mode", "approval_mode"])
+@pytest.mark.parametrize("pinned", [True, False], ids=["managed", "unmanaged"])
+def test_owner_config_get_approval_mode_reports_managed_state(home, monkeypatch, key, pinned):
+    """Owner ``config.get`` reports ``managed: True`` only when ``approvals.mode`` is pinned."""
+    import asyncio
+    from gateway import session_config
+    from hermes_cli import managed_scope
+    (home / "config.yaml").write_text("approvals:\n  mode: smart\n")
+    (home.parent / "managed" / "config.yaml").write_text("approvals:\n  mode: manual\n" if pinned else "display:\n  skin: corp\n")
+    managed_scope.invalidate_managed_cache()
+    monkeypatch.setattr(session_config, "_authorize", lambda *a: None)
+    connection = SimpleNamespace(authority=SimpleNamespace(profile_id=str(home)))
+    result = asyncio.run(session_config.config_get(connection, SimpleNamespace(session_id=None), {"key": key}))
+    expected = {"value": "manual", "managed": True} if pinned else {"value": "smart"}
+    assert result == expected

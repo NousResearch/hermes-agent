@@ -230,7 +230,12 @@ export function useSessionStateCache({
           runtimeIdByStoredSessionIdRef.current.delete(state.storedSessionId)
         }
 
-        releaseSessionTranscript(runtimeId, state)
+        // A status poll can mark the chat running in the published store after the
+        // cache last saw it: release the cached history without that stale status.
+        const published = $sessionStates.get()[runtimeId]
+        const { awaitingResponse, busy, needsInput } = published ?? state
+
+        releaseSessionTranscript(runtimeId, { ...state, awaitingResponse, busy, needsInput })
         markTranscriptReleased(runtimeId)
       }
     })

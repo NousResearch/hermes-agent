@@ -6661,6 +6661,14 @@ _WRONG_WORKSPACE_TOKEN_ERRORS = frozenset(
         "channel_not_found"})
 
 
+def _post_refused(answer: Any) -> bool:
+    """A ``chat.postMessage`` answer (or a ``SlackApiError`` carrying one) that refused the token or
+    channel outright: Slack posted nothing. Any other failure (``internal_error``, ``fatal_error``,
+    no error code) may have acted before failing, so it does not qualify."""
+    payload = _slack_response_payload(getattr(answer, "response", answer))
+    return payload.get("ok") is False and payload.get("error") in _WRONG_WORKSPACE_TOKEN_ERRORS
+
+
 def _load_slack_bot_tokens(raw_token: str, *, quiet: bool) -> list[str]:
     """Comma-separated ``raw_token`` plus saved ``slack_tokens.json`` OAuth tokens (deduped, file
     order). ``quiet`` (standalone): no permission warning / per-token INFO; failures swallowed."""
@@ -6812,10 +6820,15 @@ async def _standalone_send_media(
             post_payload = await _standalone_post_text(
                 client, chat_id, text_to_send, unfurl_kwargs, thread_id)
             if not post_payload.get("ok", True):
-                return send_error(f"Slack API error: {post_payload.get('error', 'unknown')}")
+                # The first request of this send: a refusal leaves the chat untouched.
+                return send_error(
+                    f"Slack API error: {post_payload.get('error', 'unknown')}",
+                    nothing_sent=_post_refused(post_payload))
             last_message_id = post_payload.get("ts")
         except Exception as e:
-            return send_error(f"Slack send failed: {describe_proxy_error(e, proxy) or e}")
+            return send_error(
+                f"Slack send failed: {describe_proxy_error(e, proxy) or e}",
+                nothing_sent=_post_refused(e) or request_never_left(e))
     caption_pending = caption_as_upload_comment
     uploaded_any = False
     for media_path, _is_voice in media_files:
@@ -6898,10 +6911,10 @@ async def _standalone_send(
                 token = _tok
                 break
         if resolved is None:
-            return {
-                "error": (
-                    f"Slack user ID resolution failed for {chat_id} "
-                    "(conversations.open — check the bot's im:write scope)")}
+            # conversations.open never posts a message, so a failed lookup sent nothing.
+            return send_error(
+                f"Slack user ID resolution failed for {chat_id} "
+                "(conversations.open — check the bot's im:write scope)", nothing_sent=True)
         chat_id = resolved
     formatted = _standalone_format_mrkdwn(message) if message else message
     formatted_caption = _standalone_format_mrkdwn(caption) if caption else caption
@@ -6919,7 +6932,7 @@ async def _standalone_send(
         return send_error("aiohttp not installed. Run: pip install aiohttp")
     try:
         _sess_kw, _req_kw = _standalone_proxy_kwargs()
-        last_error = "unknown"
+        last_error, refused = "unknown", True
         async with aiohttp.ClientSession(
             timeout=aiohttp.ClientTimeout(total=30), **_sess_kw) as session:
             payload = _standalone_post_kwargs(chat_id, formatted, unfurl_kwargs, thread_id)
@@ -6930,9 +6943,11 @@ async def _standalone_send(
                         "success": True, "platform": "slack", "chat_id": chat_id,
                         "message_id": data.get("ts")}
                 last_error = data.get("error", "unknown")
+                refused = refused and _post_refused(data)
                 if last_error not in _WRONG_WORKSPACE_TOKEN_ERRORS:
                     break
-        return send_error(f"Slack API error: {last_error}")
+        # Retryable only when every token tried was refused outright: then nothing was posted.
+        return send_error(f"Slack API error: {last_error}", nothing_sent=refused)
     except Exception as e:  # the text may echo the proxy URL: it reaches the model
         return send_error(f"Slack send failed: {describe_proxy_error(e, resolve_proxy_url()) or e}", nothing_sent=request_never_left(e))
 

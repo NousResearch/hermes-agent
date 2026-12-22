@@ -828,15 +828,22 @@ def is_partial_clone_pack_objects_crash(stderr: str) -> bool:
     return any(terminator in text for terminator in _PACK_OBJECTS_CRASH_TERMINATORS)
 
 
+def is_shallow_checkout(repo_root: Path) -> bool:
+    """True when *repo_root* still has a shallow graft boundary."""
+    return _shallow_file_path(repo_root) is not None
+
+
 def fetch_update_target(runner, git_cmd, fetch_args, repo_root, *, include_tags: bool):
-    """Fetch a branch and version tags together, leaving pinned release requests untouched."""
-    args = [*fetch_args, "refs/tags/v*:refs/tags/v*"] if include_tags else fetch_args
+    """Fetch a branch and version tags together, leaving pinned release requests and shallow repos untouched."""
+    # Fetching v* tags into a still-shallow checkout drags in ancient ancestry behind the boundary.
+    with_tags = include_tags and not is_shallow_checkout(repo_root)
+    args = [*fetch_args, "refs/tags/v*:refs/tags/v*"] if with_tags else fetch_args
     result = fetch_with_partial_clone_recovery(runner, git_cmd, args, repo_root)
-    if include_tags and result.returncode == 1:
+    if with_tags and result.returncode == 1:
         # A local tag pointing elsewhere must neither move nor block a branch update.
         # Retry the branch alone and leave the best-effort tag refresh armed.
         return fetch_with_partial_clone_recovery(runner, git_cmd, fetch_args, repo_root), False
-    return result, include_tags and result.returncode == 0
+    return result, with_tags and result.returncode == 0
 
 
 def fetch_with_partial_clone_recovery(runner: Callable[..., subprocess.CompletedProcess],

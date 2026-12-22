@@ -492,3 +492,27 @@ def test_branch_fetch_refreshes_version_tags_even_on_no_tags_clone(update_tree):
     assert result.returncode == 0 and refreshed
     assert git(t.clone, "rev-parse", "v1.1.0^{}") == t.wanted
     assert git(t.clone, "rev-parse", "origin/main") == t.newer
+
+
+def test_branch_fetch_skips_version_tags_on_shallow_checkout(update_tree, tmp_path):
+    """If unshallowing failed before the fetch, combining v* tags pulls ancient ancestry."""
+    t = update_tree
+    shallow = tmp_path / "shallow-clone"
+    git(tmp_path, "clone", "--depth=1", f"file://{t.origin}", str(shallow))
+    from hermes_cli.gitlock import fetch_update_target, is_shallow_checkout
+
+    assert is_shallow_checkout(shallow)
+    assert "v1.1.0" not in git(shallow, "tag", "-l").splitlines()
+    seen_args: list[list[str]] = []
+
+    def spy_run(gc, args):
+        seen_args.append(list(args))
+        return update_cmd._git_run(gc, args)
+
+    result, refreshed = fetch_update_target(
+        spy_run, ["git"], ["fetch", "origin", "+refs/heads/main:refs/remotes/origin/main"],
+        shallow, include_tags=True)
+    assert result.returncode == 0
+    assert refreshed is False
+    assert seen_args == [["fetch", "origin", "+refs/heads/main:refs/remotes/origin/main"]]
+    assert "v1.1.0" not in git(shallow, "tag", "-l").splitlines()

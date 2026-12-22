@@ -189,7 +189,7 @@ export function AdvancedFields({ draft, routineId, scriptOnly, set }: AdvancedFi
       </div>
       {routineId && (
         <p className="routines-field-note">
-          {copy.routineId}: <code>{routineId}</code>
+          {copy.routineId}: <code data-selectable-text="true">{routineId}</code>
         </p>
       )}
     </div>

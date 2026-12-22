@@ -84,7 +84,9 @@ export function RoutineGroups({ actions, shown, source }: RoutineGroupsProps) {
                     type="button"
                   >
                     <span className="routines-row-copy">
-                      <span className="routines-row-title">{routineTitle(job)}</span>
+                      <span className="routines-row-title" data-selectable-text="true">
+                        {routineTitle(job)}
+                      </span>
                       {schedule && <span className="routines-row-schedule">{schedule}</span>}
                     </span>
                     <span className="routines-row-meta">

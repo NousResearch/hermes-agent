@@ -249,7 +249,7 @@ def oauth_admission_problems(manifest: Mapping[str, Any], plugin_dir: Path) -> l
         for name in filter(None, (client.client_id_env, client.client_secret_env)):
             if name not in declared:
                 problems.append(f"oauth {client.id!r}: {name} must be declared under requires_env or optional_env")
-        if client.store == "provider" and (problem := _provider_store_problem(client.id, plugin_key(plugin_dir))):
+        if client.store == "provider" and (problem := _provider_store_problem(client.id, plugin_key(plugin_dir), plugin_dir)):
             problems.append(problem)
     if clients and plugin_dir.name == "custom":
         problems.append("a plugin named 'custom' cannot declare oauth: `hermes auth add custom:<name>` is a custom provider")
@@ -296,22 +296,40 @@ class _Slot:
         return self.client.id if self.client.store == "provider" else ""
 
 
-def _provider_store_problem(oauth_id: str, plugin: str) -> str:
-    """Why plugin key *plugin* may not keep *oauth_id*'s grant in ``providers.<oauth_id>``; empty when it may.
-    That record is the plugin's own earlier login, never one Hermes signs in to itself."""
-    from hermes_cli.auth import BUILTIN_PROVIDER_IDS, PROVIDER_REGISTRY
+def _is_core_provider(oauth_id: str) -> bool:
+    import providers
+    from hermes_cli.auth import BUILTIN_PROVIDER_IDS
     from hermes_cli.plugin_provider_requests import _PROVIDERS
+
+    providers.list_providers()  # finish discovery, so the registry below is complete
+    return oauth_id in BUILTIN_PROVIDER_IDS or oauth_id in _PROVIDERS or oauth_id in providers._REGISTRY
+
+
+def _ships_provider(plugin_dir: Path, provider: str) -> bool:
+    """True when *provider* is registered by a model-provider package inside *plugin_dir*."""
+    import providers
+
+    layer = providers._home_layer()
+    package = layer.packages.get(layer.owner.get(provider, ""))
+    return package is not None and package.resolve().is_relative_to(plugin_dir.resolve())
+
+
+def _provider_store_problem(oauth_id: str, plugin: str, plugin_dir: Path | None = None) -> str:
+    """Why plugin key *plugin* may not keep *oauth_id*'s grant in ``providers.<oauth_id>``; empty when it may.
+    That record is the plugin's own earlier login, never one Hermes or another plugin signs in to itself."""
+    from hermes_cli.auth import PROVIDER_REGISTRY
 
     if oauth_id != plugin:
         return f"oauth {oauth_id!r}: store: provider needs the id to be the plugin's own name ({plugin!r})"
-    if oauth_id in BUILTIN_PROVIDER_IDS or oauth_id in PROVIDER_REGISTRY or oauth_id in _PROVIDERS:
+    if _is_core_provider(oauth_id) or (
+            oauth_id in PROVIDER_REGISTRY and not (plugin_dir and _ships_provider(plugin_dir, oauth_id))):
         return f"oauth {oauth_id!r}: store: provider cannot use the record of a Hermes provider"
     return ""
 
 
 def _slot_for(plugin_dir: Path, client: OAuthClient) -> _Slot:
     key = plugin_key(plugin_dir)
-    if client.store == "provider" and (problem := _provider_store_problem(client.id, key)):
+    if client.store == "provider" and (problem := _provider_store_problem(client.id, key, plugin_dir)):
         raise PermissionError(problem)
     return _Slot(client, f"{key}:{client.id}")
 
@@ -352,8 +370,9 @@ def _read(slot: _Slot) -> Optional[dict]:
 
 
 def _is_plugin_provider_grant(state: Any, plugin: str) -> bool:
-    """True when ``providers[plugin]`` holds a flat grant written by ``plugin_oauth``."""
-    return (isinstance(state, Mapping) and not _provider_store_problem(plugin, plugin)
+    """True when ``providers[plugin]`` holds a flat grant written by ``plugin_oauth``, the only writer of a
+    fingerprint there."""
+    return (isinstance(state, Mapping) and not _is_core_provider(plugin)
             and isinstance(state.get("fingerprint"), str) and bool(state["fingerprint"]))
 
 

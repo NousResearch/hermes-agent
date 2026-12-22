@@ -10,6 +10,7 @@ import pytest
 
 import hermes_yaml as yaml
 from hermes_cli import plugins
+from hermes_cli.plugin_host_wire import HostCallableReleased
 from hermes_cli.plugins_loader import _evict_modules, load_package
 from tests.hermes_cli.plugin_host_support import _home_with_plugins
 
@@ -260,6 +261,87 @@ def test_abandoned_setup_waits_for_a_running_cleanup_before_disposing_its_servic
     nested.start()
     nested.join(20)
     assert not nested.is_alive() and runs == ["ran"]
+
+
+def test_a_cleanup_in_the_setup_thread_may_take_the_discovery_lock_the_unload_holds(tmp_path, monkeypatch):
+    from hermes_cli.plugin_sdk.activation import Activation
+    from hermes_sdk import Plugin
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    manager = plugins.PluginManager(scope_key=str(tmp_path), owner_home=tmp_path)
+    ctx = plugins.PluginContext(plugins.PluginManifest(name="late", path=str(tmp_path)), manager)
+    declaration, activation, seen = Plugin(), Activation(ctx), []
+    in_setup, finish_setup, in_cleanup, unloaded = (threading.Event() for _ in range(4))
+
+    @declaration.setup
+    def start(setup):
+        def save():
+            in_cleanup.set()
+            seen.append(manager.holds_stream())
+            unloaded.wait(20)  # the unload has already asked for the services to be disposed
+            setup.services.state.set("saved", True)
+            seen.append(setup.services.state.get("saved"))
+
+        setup.on_cleanup(save)
+        in_setup.set()
+        finish_setup.wait(20)
+
+    def unload():
+        with manager._discovery_lock:
+            finish_setup.set()
+            assert in_cleanup.wait(20)
+            manager.unload("late")
+        unloaded.set()
+
+    worker = threading.Thread(target=activation.start, args=(declaration,), daemon=True)
+    loader = threading.Thread(target=unload, daemon=True)
+    worker.start()
+    assert in_setup.wait(20)
+    ctx._abandon_load()
+    loader.start()
+    for thread in (loader, worker):
+        thread.join(2)
+        assert not thread.is_alive()
+    assert manager._discovery_lock.acquire(timeout=1)
+    manager._discovery_lock.release()
+    assert seen == [False, True]
+    with pytest.raises(RuntimeError):
+        activation.services.state.get("saved")
+
+
+@pytest.mark.parametrize("mode", ["in_process", "host"])
+def test_cleanup_can_save_state_and_later_calls_of_that_load_are_refused(tmp_path, monkeypatch, mode):
+    home = _home_with_plugins(tmp_path, monkeypatch, {"bye": """
+from hermes_sdk import Plugin
+plugin = Plugin()
+
+@plugin.setup
+def start(ctx):
+    ctx.on_cleanup(lambda: ctx.services.state.set("bye", True))
+"""}, isolation=mode)
+    manager = plugins.get_plugin_manager()
+    try:
+        manager.discover_and_load(force=True)
+        assert not manager.failed_loads()
+        host = manager._running_plugin_host()
+        assert (host is not None) == (mode == "host")
+        load = host._loads["bye"] if host else None
+        manager.unload("bye")
+        ctx = plugins.PluginContext(plugins.PluginManifest(name="bye", path=str(home / "plugins" / "bye")), manager)
+        assert ctx.state.get("bye") is True
+        if host:
+            assert not host._retiring
+            write = {"plugin": "bye", "load": load, "facade": "state", "method": "set", "args": ["bye", "stale"]}
+            with pytest.raises(LookupError):
+                host._serve_facade(write)
+            manager.discover_and_load(force=True)
+            assert host._loads["bye"] != load
+            for stale in (load, None):
+                with pytest.raises(HostCallableReleased):
+                    host._serve_facade({**write, "load": stale})
+            assert ctx.state.get("bye") is True
+    finally:
+        _stop(manager)
 
 
 _STALE = """

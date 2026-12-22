@@ -176,6 +176,32 @@ def test_body_of_exactly_the_limit_is_returned_and_one_more_byte_is_refused(fetc
         fetch(gzip.compress(bytes(_MIB + 1)), "gzip")
 
 
+@pytest.mark.parametrize("size", [1, 7, 65536])
+def test_gzip_members_are_joined_and_a_cut_body_is_an_error(fetch, size):
+    first, second = gzip.compress(b"one"), gzip.compress(b"two")
+    for body, expected in ((first + second, b"onetwo"), (first + bytes(9), b"one"), (b"", b"")):
+        assert fetch(body, "gzip", size=size)[0].body == expected
+    for body, encoding in ((first[:-9], "gzip"), (first[:-1], "x-gzip"), (first + second[:-1], "gzip"),
+                           (first + b"junk", "gzip"), (zlib.compress(b"one")[:-1], "deflate")):
+        with pytest.raises(HttpError) as error:
+            fetch(body, encoding, size=size)
+        assert error.value.reason == "failed"
+
+
+def test_a_later_gzip_member_counts_towards_the_limit(fetch):
+    half = gzip.compress(bytes(_MIB // 2))
+    assert len(fetch(half + half, "gzip")[0].body) == _MIB
+    bomb = gzip.compress(b"one") + _zeros_bomb(1)
+    tracemalloc.start()
+    try:
+        with pytest.raises(HttpError, match="limit") as error:
+            fetch(bomb, "gzip")
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert error.value.reason == "refused" and peak < 4 * _MIB
+
+
 def test_undecodable_encodings(fetch):
     with pytest.raises(HttpError) as unsupported:
         fetch(b"x", "br", headers={"accept-encoding": "br"})

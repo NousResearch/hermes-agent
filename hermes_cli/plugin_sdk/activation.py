@@ -5,7 +5,7 @@ import logging
 import sys
 import threading
 from collections.abc import Callable, Mapping
-from functools import wraps
+from functools import partial, wraps
 from inspect import isawaitable, iscoroutinefunction
 from pathlib import Path
 from types import MappingProxyType
@@ -45,15 +45,15 @@ _PROVIDER_REGISTRARS: Mapping[tuple[str, str], str] = MappingProxyType({
 })
 
 
-def _once(callback: Callable[[], None]) -> Callable[[], None]:
-    """Run *callback* once; other threads wait for it, so nothing disposes services it still uses."""
+def _once(callback: Callable[[], None]) -> Callable[..., None]:
+    """Run *callback* once; another thread waits for it, unless it passes ``wait=False``."""
     if not callable(callback):
         raise TypeError("A cleanup callback must be callable")
     lock, done = threading.Lock(), threading.Event()
     runner: int | None = None
 
     @wraps(callback)
-    def release() -> None:
+    def release(*, wait: bool = True) -> None:
         nonlocal runner
         me = threading.get_ident()
         with lock:
@@ -65,7 +65,7 @@ def _once(callback: Callable[[], None]) -> Callable[[], None]:
                 return callback()
             finally:
                 done.set()
-        if runner != me:  # a callback that releases itself must not wait for itself
+        if wait and runner != me:  # a callback that releases itself must not wait for itself
             done.wait()
 
     return release
@@ -456,15 +456,45 @@ class Activation:
         from hermes_sdk import SetupContext
 
         registered: list[Callable[[], object]] = []
+        lock, active, want_dispose = threading.Lock(), 0, False
+        dispose = _once(self.dispose)
+
+        def request_dispose() -> None:
+            """Dispose now, or when the last running cleanup returns: it may still use the services."""
+            nonlocal want_dispose
+            with lock:
+                want_dispose = True
+                if active:
+                    return
+            dispose(wait=False)
 
         def on_unload(callback: Callable[[], None]) -> object:
-            release = _once(callback)
-            registered.append(release)
+            once = _once(callback)
+
+            # The loader may hold the discovery lock, which a cleanup running in the setup thread can need,
+            # so only the setup thread waits. Counted before it is claimed: a skipped cleanup is always seen.
+            @wraps(callback)
+            def release(*, wait: bool = False) -> None:
+                nonlocal active
+                with lock:
+                    active += 1
+                try:
+                    return once(wait=wait)
+                finally:
+                    with lock:
+                        active -= 1
+                        last = want_dispose and not active
+                    if last:
+                        dispose(wait=False)
+
+            registered.append(partial(release, wait=True))
             return None if self._abandoned() else self.ctx.on_unload(release)
 
         # Register dispose first so reverse-order unload runs plugin cleanup and task shutdown first,
         # then fences any retained Services/SessionService handles (including after failed setup).
-        on_unload(self.dispose)
+        registered.append(request_dispose)
+        if not self._abandoned():
+            self.ctx.on_unload(request_dispose)
         setup = declaration.initializer
         try:
             if setup is not None:

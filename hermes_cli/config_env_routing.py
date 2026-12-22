@@ -83,7 +83,8 @@ def is_env_owned_elsewhere(name: str, plugin_dir: Path | None) -> bool:
     others = [p for key, p in layer.registry.items()
               if own is None or (pkg := layer.packages.get(layer.owner.get(key, ""))) is None
               or not pkg.resolve().is_relative_to(own)]
-    names.update(var.upper() for p in (*providers._REGISTRY.values(), *others) for var in p.env_vars)
+    names.update(var.upper() for p in (*providers._REGISTRY.values(), *others)
+                 for var in (*p.env_vars, *p.secret_env_vars))
     names.update(var.upper() for key in BUILTIN_PROVIDER_IDS for var in dict.__getitem__(PROVIDER_REGISTRY, key).api_key_env_vars)
     prefix = name.split("_", 1)[0] + "_"
     return name in names or (is_setup_hidden_env(name) and any(other.startswith(prefix) for other in names))

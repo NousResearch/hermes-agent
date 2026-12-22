@@ -70,7 +70,12 @@ export function CronUndoAction({ jobId }: { jobId: string }) {
     staleTime: query => (query.state.data ? Infinity : JOBS_STALE_MS)
   })
 
-  if (last === 'success' || gone.data) {
+  // Absence alone doesn't mean the user clicked Undo: completed reminders age out too.
+  if (gone.data && !last) {
+    return null
+  }
+
+  if (last === 'success') {
     return <span className="shrink-0 text-(--ui-text-tertiary)" data-slot="cron-undo-done">{copy.undone}</span>
   }
 

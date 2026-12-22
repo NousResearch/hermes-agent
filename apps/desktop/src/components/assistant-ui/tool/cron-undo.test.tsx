@@ -169,10 +169,10 @@ describe('Undo on a job Hermes saved without a card', () => {
 
     try {
       render(ids.map(id => <CronUndoAction jobId={id} key={id} />) as never)
-      await waitFor(() => expect(screen.getByText('Removed')).toBeTruthy())
+      await waitFor(() => expect(screen.getAllByRole('button', { name: 'Undo' })).toHaveLength(4))
       await waitFor(() => expect(queryClient.isFetching()).toBe(0))
-      expect(screen.getAllByText('Removed')).toHaveLength(1)
-      expect(screen.getAllByRole('button', { name: 'Undo' })).toHaveLength(4)
+      // A completed one-shot can disappear through ordinary retention, without an Undo click.
+      expect(screen.queryByText('Removed')).toBeNull()
       expect(getCronJobsAs).toHaveBeenCalledExactlyOnceWith({ connectionId: 'tile-gw', profile: 'work' })
       expect(getCronJobAs.mock.calls.map(([id]) => id)).toEqual(ids.slice(2))
     } finally {

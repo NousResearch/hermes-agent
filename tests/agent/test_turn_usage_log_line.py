@@ -5,6 +5,8 @@ import json
 import logging
 from types import SimpleNamespace
 
+import pytest
+
 
 def _agent(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
@@ -339,3 +341,231 @@ def test_a_finished_agent_leaves_no_attempt_clock_on_its_worker_thread():
     stream_diag.api_timed_open(_Agent(session_id="gone"), lambda: None)
     gc.collect()
     assert len(stream_diag._attempt_owner.by_agent) == 0
+
+
+def _turn_line(fake_llm, caplog, *script, **agent_kwargs):
+    from agent.stream_diag import TURN_TRACE, TurnTrace
+    from run_agent import AIAgent
+    fake_llm.push(*script)
+    agent = AIAgent(base_url=fake_llm.base_url, api_key="sk-fake-test", provider="custom", model="fake-model",
+                    quiet_mode=True, skip_context_files=True, skip_memory=True, enabled_toolsets=["todo"],
+                    **agent_kwargs)
+    agent.stream_delta_callback = lambda _text: None
+    agent._api_max_retries = 2
+    token = TURN_TRACE.set(TurnTrace(session_id="s"))
+    try:
+        with caplog.at_level(logging.INFO, logger="agent.stream_diag"):
+            agent.run_conversation("hi")
+    finally:
+        TURN_TRACE.reset(token)
+        agent.close()
+    return next(r.getMessage() for r in caplog.records if r.getMessage().startswith("Turn timing:"))
+
+
+def test_a_retried_request_says_how_many_sends_preceded_the_first_output(fake_llm, caplog):
+    """A 429 retry's wait sits between prompt_built and the answering request's http_send: the turn
+    line counts the sends so that gap is not read as prompt or client time; one send adds nothing."""
+    from tests.fakes.fake_llm_provider import Error, Text
+    assert " sends=" not in _turn_line(fake_llm, caplog, Text(text="hello", chunk_chars=64))
+    caplog.clear()
+    line = _turn_line(fake_llm, caplog, Error(status=429, retry_after=0.2), Text(text="hello", chunk_chars=64))
+    assert line.endswith(" sends=2") and " first_output=text " in line, line
+
+
+def test_the_non_streaming_5xx_probe_times_its_output_from_its_own_send(fake_llm, caplog):
+    """A stream killed by a 5xx is re-issued once without streaming: that probe is a second send on its
+    own clock, so the replayed text is not timed from the dead stream's send."""
+    from tests.fakes.fake_llm_provider import Error, Text
+    line = _turn_line(fake_llm, caplog, Error(status=500), Text(text="hello", chunk_chars=64))
+    assert line.endswith(" sends=2") and " first_output=text " in line, line
+
+
+def test_a_tool_only_5xx_probe_reply_is_the_turns_first_output(fake_llm, caplog):
+    """The probe's tool-call-only reply is the first output: the turn line must not wait for (and
+    count) the follow-up request that answers after the tool ran."""
+    from tests.fakes.fake_llm_provider import Error, Text, ToolCall
+    with caplog.at_level(logging.INFO, logger="agent.conversation_loop"):
+        line = _turn_line(fake_llm, caplog, Error(status=500), ToolCall(name="todo", args={}),
+                          Text(text="done", chunk_chars=64))
+    assert line.endswith(" sends=2") and " first_output=tool " in line, line
+    first_call = next(r.getMessage() for r in caplog.records if r.getMessage().startswith("API call #1:"))
+    assert first_call.endswith(" first=tool"), first_call
+
+
+@pytest.mark.parametrize("reply, kind", [
+    ({"text": "", "refusal": "I can't help with that."}, "refusal"),
+    ({"text": "", "finish_reason": "content_filter"}, "refusal"),
+    ({"text": "partial", "finish_reason": "content_filter"}, "text"),
+], ids=["refusal-only", "empty-content-filter", "text-before-filter-keeps-its-stamp"])
+def test_a_refusing_5xx_probe_reply_is_the_turns_first_output(fake_llm, caplog, reply, kind):
+    """A refusal from the non-streaming 5xx probe is first output on the probe's send: the turn line
+    must not wait for (and count) the fallback request the refusal triggers; earlier text keeps its stamp."""
+    from tests.fakes.fake_llm_provider import Error, FakeLLMServer, Text
+    with FakeLLMServer([Text(text="from fallback", chunk_chars=64)]) as fallback:
+        line = _turn_line(fake_llm, caplog, Error(status=500), Text(chunk_chars=64, **reply),
+                          fallback_model={"provider": "custom", "model": "fallback-model",
+                                          "base_url": fallback.base_url, "api_key": "sk-fake-fallback"})
+    assert line.endswith(" sends=2") and f" first_output={kind} " in line, line
+
+
+def test_replayed_refusal_reads_model_extra_and_ignores_malformed_payloads(caplog):
+    """The replay stamps a refusal parked in ``model_extra`` (as the stream's ``delta.refusal``) and
+    stamps nothing, without a swallowed fault, for malformed or non-refusal payloads."""
+    from agent.chat_completion_helpers import _StreamingCall
+    from agent.stream_diag import api_timing_start
+    ns = SimpleNamespace
+    refusing = ns(choices=[ns(finish_reason="stop", message=ns(content=None, refusal=None,
+                                                             model_extra={"refusal": "I can't."}))])
+    malformed = [ns(choices={"0": None}), ns(choices="content_filter"), ns(choices=[None]),
+                 ns(choices=[ns(finish_reason="stop", message=ns(content=None, refusal={"reason": "x"}))]),
+                 ns(choices=[ns(finish_reason="stop", message=ns(content=None, refusal="  "))])]
+    def replay(calls, reason="stop"):
+        return ns(choices=[ns(finish_reason=reason, message=ns(content=None, tool_calls=calls))])
+
+    malformed.extend([replay([None]), replay([ns(function=ns())]), replay(42)])
+    filtered = replay([None], "content_filter")
+    upper = replay([], "CONTENT_FILTER")
+    mixed = replay([None, ns(function=ns(name="todo"))])
+    for response, kind in [(refusing, "refusal"), (filtered, "refusal"), (upper, "refusal"), (mixed, "tool"),
+                           *((m, None) for m in malformed)]:
+        agent = _Agent(session_id="s")
+        timing = api_timing_start(agent)
+        call = ns(agent=agent, _emit_reasoning=None, _fire_first_delta=None)
+        with caplog.at_level(logging.DEBUG, logger="agent.stream_diag"):
+            assert _StreamingCall._replay_final_response(call, response) is response
+        assert timing.get("first_kind") == kind, response
+    assert not [r for r in caplog.records if "timing diagnostic" in r.getMessage()]
+
+
+@pytest.mark.parametrize("finish", ["tool_calls", "content_filter"])
+def test_replayed_text_blocks_precede_tool_or_filter(tmp_path, monkeypatch, finish):
+    from agent.chat_completion_helpers import _StreamingCall
+    from agent.stream_diag import api_timing_start
+    agent = _agent(tmp_path, monkeypatch)
+    try:
+        deltas = []
+        agent.stream_delta_callback = deltas.append
+        call = _StreamingCall.__new__(_StreamingCall)
+        call.agent = agent
+        monkeypatch.setattr(call, "_fire_first_delta", lambda: None)
+        blocks = [{"type": "text", "text": part} for part in ("par", "tial")]
+        tools = [SimpleNamespace(function=SimpleNamespace(name="todo"))] if finish == "tool_calls" else None
+        message = SimpleNamespace(content=blocks, tool_calls=tools)
+        timing = api_timing_start(agent)
+        call._replay_final_response(SimpleNamespace(choices=[SimpleNamespace(message=message, finish_reason=finish)]))
+        assert timing.get("first_kind") == "text"
+        assert deltas == ["par\ntial"]
+    finally:
+        agent.close()
+
+
+def test_missing_choices_still_fails_replay_so_the_original_5xx_can_retry():
+    from agent.chat_completion_helpers import _StreamingCall
+    call = _StreamingCall.__new__(_StreamingCall)
+    call.agent = _Agent(session_id="s")
+    with pytest.raises(AttributeError, match="choices"):
+        call._replay_final_response(SimpleNamespace())
+
+
+def test_a_mixed_text_and_tool_5xx_probe_reply_keeps_text_first(fake_llm, caplog):
+    """Text the probe replays before its tool call is the first output; the tool stamp does not override it."""
+    from tests.fakes.fake_llm_provider import Error, Text, ToolCall
+    with caplog.at_level(logging.INFO, logger="agent.conversation_loop"):
+        line = _turn_line(fake_llm, caplog, Error(status=500), ToolCall(name="todo", args={}, text="looking"),
+                          Text(text="done", chunk_chars=64))
+    assert line.endswith(" sends=2") and " first_output=text " in line, line
+    first_call = next(r.getMessage() for r in caplog.records if r.getMessage().startswith("API call #1:"))
+    assert first_call.endswith(" first=text"), first_call
+
+
+def test_a_superseded_writers_replay_stamps_no_tool_or_refusal(tmp_path, monkeypatch):
+    """A replay on a thread whose stream claim a newer attempt superseded is fenced like its deltas:
+    its text, tool call and refusal stamp nothing; the same reply on the current writer does stamp."""
+    import threading
+    from agent.chat_completion_helpers import _StreamingCall
+    from agent.stream_diag import api_timing_start
+    ns = SimpleNamespace
+    reply = ns(choices=[ns(finish_reason="content_filter", message=ns(
+        content="hi", refusal="no", tool_calls=[ns(id="c1", function=ns(name="todo", arguments="{}"))]))])
+    agent = _agent(tmp_path, monkeypatch)
+    try:
+        for superseded, kind in ((False, "text"), (True, None)):
+            agent._claim_stream_writer()
+            if superseded:
+                newer = threading.Thread(target=agent._claim_stream_writer)
+                newer.start()
+                newer.join(5)
+            timing = api_timing_start(agent)
+            _StreamingCall._replay_final_response(ns(agent=agent, _emit_reasoning=None, _fire_first_delta=lambda: None),
+                                                  reply)
+            assert timing.get("first_kind") == kind, (superseded, timing)
+        for content in ("", None):  # no text to fence: only the tool/refusal stamps could fire
+            reply.choices[0].message.content = content
+            timing = api_timing_start(agent)
+            _StreamingCall._replay_final_response(ns(agent=agent, _emit_reasoning=None, _fire_first_delta=lambda: None),
+                                                  reply)
+            assert "first_kind" not in timing, timing
+    finally:
+        agent.close()
+
+
+def _thought_reply(content, *, thought=True, reasoning=None):
+    ns = SimpleNamespace
+    extra = {"google": {"thought": True}} if thought else None
+    message = ns(content=content, reasoning_content=reasoning, extra_content=extra, tool_calls=None, refusal=None)
+    return ns(choices=[ns(finish_reason="stop", message=message)])
+
+
+@pytest.mark.parametrize("content, thought", [
+    ([{"type": "text", "text": "internal"}, {"type": "text", "text": "plan"}], "internal\nplan"),  # intake's decoder
+    ("internal plan", "internal plan")])
+@pytest.mark.parametrize("reasoning", [None, "explicit; "])
+def test_replayed_google_thought_content_routes_to_reasoning_like_the_live_stream(tmp_path, monkeypatch,
+                                                                                content, thought, reasoning):
+    """A Google/Vertex thought-flagged reply replays as reasoning (joined after any explicit reasoning),
+    never as visible text, the same as the live stream's ``route_google_thought``."""
+    from agent.chat_completion_helpers import _StreamingCall
+    from agent.stream_diag import api_timing_start
+    agent = _agent(tmp_path, monkeypatch)
+    try:
+        deltas, thoughts = [], []
+        agent.stream_delta_callback = deltas.append
+        agent.reasoning_callback = thoughts.append
+        call = _StreamingCall.__new__(_StreamingCall)
+        call.agent = agent
+        monkeypatch.setattr(call, "_fire_first_delta", lambda: None)
+        timing = api_timing_start(agent)
+        reply = _thought_reply(content, reasoning=reasoning)
+        call._replay_final_response(reply)
+        assert deltas == []
+        assert "".join(thoughts) == (reasoning or "") + thought
+        assert (reply.choices[0].message.content, reply.choices[0].message.reasoning_content) == (None, "".join(thoughts))
+        assert timing.get("first_kind") != "text", timing
+    finally:
+        agent.close()
+
+
+def test_replayed_unflagged_list_text_stays_visible_and_superseded_thoughts_are_fenced(tmp_path, monkeypatch):
+    import threading
+    from agent.chat_completion_helpers import _StreamingCall
+    from agent.stream_diag import api_timing_start
+    agent = _agent(tmp_path, monkeypatch)
+    try:
+        deltas, thoughts = [], []
+        agent.stream_delta_callback = deltas.append
+        agent.reasoning_callback = thoughts.append
+        call = _StreamingCall.__new__(_StreamingCall)
+        call.agent = agent
+        monkeypatch.setattr(call, "_fire_first_delta", lambda: None)
+        call._replay_final_response(_thought_reply([{"type": "text", "text": "hi"}], thought=False))
+        assert deltas == ["hi"] and thoughts == []
+        deltas.clear()
+        agent._claim_stream_writer()
+        newer = threading.Thread(target=agent._claim_stream_writer)
+        newer.start()
+        newer.join(5)
+        timing = api_timing_start(agent)
+        call._replay_final_response(_thought_reply([{"type": "text", "text": "secret"}], reasoning="r"))
+        assert deltas == [] and thoughts == [] and "first_kind" not in timing, (deltas, thoughts, timing)
+    finally:
+        agent.close()

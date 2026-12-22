@@ -1,0 +1,213 @@
+"""Model facts, account limits and call prices for SDK plugins, read in the plugin's profile.
+
+`HostModels` is `ctx.models`, a remote facade on the owning process: every answer is plain
+data without credentials, so the same object serves both plugin loaders.
+"""
+
+from collections.abc import Callable, Mapping
+from pathlib import Path
+from typing import TYPE_CHECKING
+from urllib.parse import urlsplit
+
+from .adapters import _rebuilt
+
+if TYPE_CHECKING:
+    from agent.account_usage import AccountUsageSnapshot
+    from hermes_cli.providers import ProviderDef
+    from hermes_sdk.models import AccountUsage, ModelRoute, ProviderRow, UsageCost
+    from .activation import Registrar
+
+
+def _count(usage: Mapping[str, object], name: str) -> int:
+    value = usage.get(name)
+    return value if type(value) is int else 0
+
+
+def usage_cost(model: str, usage: Mapping[str, object], provider: str, base_url: str | None) -> "UsageCost":
+    """Price *usage* (`CanonicalUsage` buckets) as Hermes prices its own calls."""
+    from agent.turn_usage import usage_cost_or_unknown
+    from agent.usage_pricing import CanonicalUsage
+
+    tiers = usage.get("cache_write_by_ttl")
+    tiered = tuple(
+        (str(pair[0]), pair[1]) for pair in tiers
+        if isinstance(pair, (list, tuple)) and len(pair) == 2 and type(pair[1]) is int
+    ) if isinstance(tiers, (list, tuple)) else ()
+    counted = CanonicalUsage(
+        input_tokens=_count(usage, "input_tokens"),
+        output_tokens=_count(usage, "output_tokens"),
+        cache_read_tokens=_count(usage, "cache_read_tokens"),
+        cache_write_tokens=_count(usage, "cache_write_tokens"),
+        reasoning_tokens=_count(usage, "reasoning_tokens"),
+        cache_write_by_ttl=tiered,
+    )
+    result = usage_cost_or_unknown(model, counted, provider=provider, base_url=base_url or None)
+    amount = result.amount_usd
+    return {"amount_usd": None if amount is None else float(amount), "status": result.status, "label": result.label}
+
+
+def event_cost(payload: Mapping[str, object]) -> "UsageCost | None":
+    """The price of the model call a `post_api_request` / `post_auxiliary_call` payload reports."""
+    usage = payload.get("usage")
+    if not isinstance(usage, dict):
+        return None
+    model = payload.get("response_model") or payload.get("model")
+    base_url = payload.get("base_url")
+    return usage_cost(
+        str(model or ""), {str(key): value for key, value in usage.items()}, str(payload.get("provider") or ""),
+        base_url if isinstance(base_url, str) else None,
+    )
+
+
+def _public_url(value: object) -> str:
+    if not isinstance(value, str) or not value:
+        return ""
+    url = urlsplit(value)
+    host = url.netloc.rpartition("@")[2]
+    return f"{url.scheme}://{host}{url.path}" if url.scheme and host else ""
+
+
+def _account_usage(snapshot: "AccountUsageSnapshot") -> "AccountUsage":
+    from hermes_sdk.models import AccountUsage, UsageWindow
+
+    windows = tuple(
+        UsageWindow(
+            window.label,
+            window.used_percent,
+            None if window.reset_at is None else window.reset_at.timestamp(),
+            window.detail or "",
+            "model" if window.scope == "model" else "account",
+        )
+        for window in snapshot.windows
+    )
+    return AccountUsage(
+        snapshot.provider, snapshot.title, snapshot.fetched_at.timestamp(), snapshot.plan or "", windows,
+        tuple(snapshot.details), snapshot.unavailable_reason or "",
+    )
+
+
+class HostModels:
+    """`hermes_sdk.models.ModelFacts` for the profile at *home*, plus call pricing for the SDK adapter."""
+
+    def __init__(self, home: Callable[[], Path]) -> None:
+        self._home = home
+
+    def _rows(self) -> list[dict[str, object]]:
+        from hermes_cli.inventory import build_aux_picker_rows
+        from hermes_cli.plugins_loader import _plugin_home_scope
+
+        with _plugin_home_scope(self._home()):
+            return build_aux_picker_rows()
+
+    def providers(self) -> "tuple[ProviderRow, ...]":
+        from hermes_sdk.models import ProviderRow
+
+        rows = []
+        for row in self._rows():
+            slug, custom = str(row.get("slug") or ""), row.get("is_user_defined") is True
+            if slug:
+                url = _public_url(row.get("api_url")) if custom else ""
+                rows.append(ProviderRow(slug, str(row.get("name") or slug), custom, url))
+        return tuple(rows)
+
+    def models(self, provider: str) -> tuple[str, ...]:
+        wanted = provider.strip().lower()
+        for row in self._rows():
+            listed = row.get("models")
+            if str(row.get("slug") or "").lower() == wanted and isinstance(listed, list):
+                return tuple(str(model) for model in listed)
+        return ()
+
+    def efforts(self, provider: str, model: str) -> tuple[str, ...]:
+        from hermes_cli.main_provider_setup import _main_model_reasoning_efforts
+        from hermes_cli.plugins_loader import _plugin_home_scope
+
+        with _plugin_home_scope(self._home()):
+            levels = _main_model_reasoning_efforts(model, provider) or ()
+        return tuple(level for level in levels if level != "none")
+
+    def known(self, provider: str) -> bool:
+        return self._definition(provider) is not None
+
+    def _definition(self, provider: str) -> "ProviderDef | None":
+        from hermes_cli.config import get_compatible_custom_providers, load_config_readonly
+        from hermes_cli.plugins_loader import _plugin_home_scope
+        from hermes_cli.providers import resolve_provider_full
+
+        with _plugin_home_scope(self._home()):
+            config = load_config_readonly() or {}
+            return resolve_provider_full(provider, config.get("providers"), get_compatible_custom_providers(config))
+
+    def route(self) -> "ModelRoute":
+        from agent.auxiliary_client import _read_main_model, _read_main_provider
+        from hermes_cli.plugins_loader import _plugin_home_scope
+        from hermes_sdk.models import ModelRoute
+
+        with _plugin_home_scope(self._home()):
+            return ModelRoute(_read_main_provider() or "", _read_main_model() or "")
+
+    def account_usage(self, provider: str) -> "AccountUsage | None":
+        from agent.account_usage import fetch_account_usage
+        from hermes_cli.plugins_loader import _plugin_home_scope
+
+        with _plugin_home_scope(self._home()):
+            snapshot = fetch_account_usage(provider, read_only=True)
+        return None if snapshot is None else _account_usage(snapshot)
+
+    def usage_cost(self, provider: str, model: str, usage: Mapping[str, object]) -> "UsageCost":
+        """Price a completion this plugin received from `ctx.llm`, at *provider*'s own endpoint."""
+        from hermes_cli.plugins_loader import _plugin_home_scope
+
+        definition = self._definition(provider)
+        with _plugin_home_scope(self._home()):
+            return usage_cost(model, usage, provider, definition.base_url if definition else None)
+
+
+class _Models:
+    def __init__(self, ctx: "Registrar", check: Callable[[], None]) -> None:
+        self._ctx = ctx
+        self._check = check
+
+    def providers(self) -> "tuple[ProviderRow, ...]":
+        from hermes_sdk.models import ProviderRow
+
+        self._check()
+        return tuple(_rebuilt(ProviderRow, row) for row in self._ctx.models.providers())
+
+    def models(self, provider: str) -> tuple[str, ...]:
+        self._check()
+        return tuple(str(model) for model in self._ctx.models.models(provider))
+
+    def efforts(self, provider: str, model: str) -> tuple[str, ...]:
+        self._check()
+        return tuple(str(level) for level in self._ctx.models.efforts(provider, model))
+
+    def known(self, provider: str) -> bool:
+        self._check()
+        return self._ctx.models.known(provider) is True
+
+    def route(self) -> "ModelRoute":
+        from hermes_sdk.models import ModelRoute
+
+        self._check()
+        return _rebuilt(ModelRoute, self._ctx.models.route())
+
+    def account_usage(self, provider: str) -> "AccountUsage | None":
+        from hermes_sdk.models import AccountUsage, UsageWindow
+
+        self._check()
+        value = self._ctx.models.account_usage(provider)
+        if value is None or isinstance(value, AccountUsage):
+            return value
+        if not isinstance(value, Mapping):
+            raise TypeError(f"Expected AccountUsage, got {type(value).__name__}")
+        fields = {str(key): item for key, item in value.items()}
+        windows = fields.pop("windows", ())
+        details = fields.pop("details", ())
+        if not isinstance(windows, (list, tuple)) or not isinstance(details, (list, tuple)):
+            raise TypeError("Expected AccountUsage windows and details")
+        return _rebuilt(AccountUsage, {
+            **fields,
+            "windows": tuple(_rebuilt(UsageWindow, window) for window in windows),
+            "details": tuple(str(detail) for detail in details),
+        })

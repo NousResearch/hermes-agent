@@ -363,15 +363,23 @@ def _same_payload(row, message):
                              _parse_tool_calls(message.get("tool_calls"))))
 
 
-def _matching_active_ids(holder: StoreHolder, conn, session_id: str, message: dict[str, Any]) -> list[int]:
-    """Active row ids whose stored role and content equal *message*. Empty when it was never persisted."""
+def _matching_active_ids(
+    holder: StoreHolder, conn, session_id: str, message: dict[str, Any], watermark: Optional[int] = None,
+) -> list[int]:
+    """Active row ids whose stored role and content equal *message*. Empty when it was never persisted.
+
+    Only rows at or below *watermark*: the compressor held its history at the snapshot, so a later
+    equal row is another surface's append and must stay live as concurrent tail.
+    """
     content = message.get("content")
     if not isinstance(content, str):
         return []
     stored = _encode_content(_loaded_view_content(message.get("role", "unknown"), content))
+    bound = watermark is not None
     return [int(row["id"]) for row in conn.execute(
-        "SELECT id FROM messages WHERE session_id = ? AND active = 1 AND role = ? AND content = ?",
-        (session_id, message.get("role"), stored)).fetchall()]
+        "SELECT id FROM messages WHERE session_id = ? AND active = 1 AND role = ? AND content = ?"
+        f"{' AND id <= ?' if bound else ''}",
+        (session_id, message.get("role"), stored, *((int(watermark),) if bound else ()))).fetchall()]
 
 
 def _matching_retired_ids(
@@ -510,7 +518,7 @@ def _proved_coverage(
         run = _merged_user_run(holder, conn, session_id, message, watermark)
         if run is None or (message.get(MERGED_DURABLE_ROWS) and not run):
             return None
-        matches = [] if run else _matching_active_ids(holder, conn, session_id, message)
+        matches = [] if run else _matching_active_ids(holder, conn, session_id, message, watermark)
         if len(matches) > 1 or (
                 message.get(_DB_PERSISTED_MARKER) and len(matches) != 1 and not run):
             return None

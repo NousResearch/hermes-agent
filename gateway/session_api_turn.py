@@ -12,6 +12,7 @@ import threading
 import uuid
 
 from gateway.config import Platform
+from gateway.platforms.api_server_sessions import stored_cwd_state, sync_turn_cwd
 from gateway.session_api import bind_api_steps, restore_api_session, run_steps, run_steps_off_loop
 from gateway.session_authority import admission_row
 from gateway.session_persistence import authority_persistence
@@ -89,6 +90,22 @@ def api_session_vars():
     return {'session_history_delivery': current['settings'].get('session_history_delivery') or ''}
 
 
+def api_session_cwd():
+    """The executing API admission's session working directory (``cwd`` on ``/api/sessions``), or ``''``
+    when it has none or no API admission is executing."""
+    current = api_execution.get()
+    return (current.get('cwd') or '') if current else ''
+
+
+def seed_api_turn_cwd(session_key, policy=None):
+    """Start this API turn's local terminal and file tools in its session's working directory (or
+    clear stale state when a previously anchored folder was deleted)."""
+    current = api_execution.get()
+    if current is None:
+        return
+    sync_turn_cwd(session_key, api_session_cwd(), policy=policy, clear_stale=bool(current.get('cwd_missing')))
+
+
 def check_api_settings(adapter, settings):
     dispatch = settings.get('room_dispatch')
     # A room policy is only ever issued with the dispatch it was verified for; a policy-only
@@ -112,15 +129,21 @@ def check_api_settings(adapter, settings):
 
 @contextmanager
 def api_policy_scope():
+    """The executing API admission's room policy and session working directory: the system prompt,
+    context-file discovery and the agent's cwd resolve from the session's ``cwd`` for the turn."""
+    from agent.runtime_cwd import reset_session_cwd, set_session_cwd
     current = api_execution.get()
     policy = current['settings'].get('room_execution_policy') if current else None
     token = None
     if policy is not None:
         from gateway.hosted_room_execution_policy import RoomExecutionPolicy, bind_room_execution_policy
         token = bind_room_execution_policy(RoomExecutionPolicy.from_mapping(policy))
+    cwd_token = set_session_cwd(cwd) if (cwd := api_session_cwd()) else None
     try:
         yield
     finally:
+        if cwd_token is not None:
+            reset_session_cwd(cwd_token)
         if token is not None:
             from gateway.hosted_room_execution_policy import reset_room_execution_policy
             reset_room_execution_policy(token)
@@ -533,11 +556,13 @@ def prepare_api_execution(authority, ref, payload):
     if data and isinstance(content, list):
         from gateway.session_api_media import restore_api_images
         content = restore_api_images(content, data.get('media') or [])
+    cwd, cwd_missing = stored_cwd_state(authority_persistence(authority), ref.session_id)
     return {'adapter': adapter, 'settings': settings, 'history': data['history'] if data else None,
             'content': content, 'turn_author': data.get('turn_author') if data else None,
             'relay_metadata': data.get('relay_metadata') if data else None,
             'resume_unanswered': bool(data and data.get('resume_unanswered')),
             'durable_approvals': bool(data and data.get('durable_approvals')),
+            'cwd': cwd, 'cwd_missing': cwd_missing,
             'live': authority.sessions[ref.session_id]}
 
 

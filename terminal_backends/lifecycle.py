@@ -345,6 +345,34 @@ def drain_teardown_workers(timeout: float = 15.0) -> None:
             sys.modules["terminal_backends.docker"].DockerEnvironment.wait_for_all_teardowns(timeout=timeout)
 
 
+def sync_local_session_cwd(
+    session_key: Optional[str], cwd: Optional[str], *, fallback_cwd: Optional[str] = None,
+) -> None:
+    """Update *session_key*'s recorded cwd and any live cached local environment's ``env.cwd``.
+
+    When *cwd* is non-empty, record it and move any live local env for *session_key* to it. When
+    *cwd* is empty, clear the cwd record and reset any live local env to *fallback_cwd* (if given).
+    """
+    from tools.terminal_tool import (  # health: allow PLC0415 -- tools.terminal_tool imports this module; the cache is read at call time
+        _active_environments, _env_lock, _qualify_task_key, clear_session_cwd, record_session_cwd)
+    if not session_key:
+        return
+    if isinstance(cwd, str) and cwd.strip():
+        record_session_cwd(session_key, cwd)
+        target = cwd
+    else:
+        clear_session_cwd(session_key)
+        target = fallback_cwd if isinstance(fallback_cwd, str) and fallback_cwd.strip() else None
+    if not target:
+        return
+    keys = (_qualify_task_key(f"session:{session_key}"), _qualify_task_key(session_key), session_key)
+    with _env_lock:
+        for key in keys:
+            env = _active_environments.get(key)
+            if env is not None and getattr(env, "env_type", None) == "local":
+                env.cwd = target
+
+
 def cleanup_all_environments():
     """Clean up ALL active environments (process exit). Use with caution."""
     from tools.terminal_tool import _active_environments

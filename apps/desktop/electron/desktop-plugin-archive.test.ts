@@ -124,6 +124,11 @@ describe('installing a plugin on a computer without git', () => {
     expect(await probe(SHA)).toMatchObject({ ok: false, unavailable: true })
     expect(await install()).toMatchObject({ ok: false, error: expect.stringMatching(/too large/) })
 
+    // A name this disk cannot hold may still be fine on the gateway's.
+    serve(() => new Response(archive({ [`accent/${'n'.repeat(300)}`]: 'x' })))
+    expect(await probe(SHA)).toMatchObject({ ok: false, unavailable: true })
+    expect(await install()).toMatchObject({ ok: false, error: expect.stringMatching(/could not unpack/i) })
+
     // The connection drops after the headers arrived.
     serve(
       () =>

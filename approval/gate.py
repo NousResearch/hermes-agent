@@ -50,7 +50,7 @@ from approval.floors import (
     _command_matches_permanent_allowlist, _hardline_block_result, _has_allowlist_shell_operator,
     _matching_permanent_allowlist_entry, _match_user_deny_rule, _sudo_stdin_block_result, _user_deny_block_result,
 )
-from approval.gateway_wait import _await_gateway_decision
+from approval.gateway_wait import _await_gateway_decision, split_changes_choice
 from approval import preapproved
 from approval.provenance import allowlisted_result, nearest_saved_rule, preapproved_result, prompt_reason
 from approval.prompt import _present_with_selected_transport, _transport_choice, prompt_dangerous_approval
@@ -167,7 +167,8 @@ def unregister_gateway_notify(session_key: str) -> None:
 def resolve_gateway_approval(session_key: str, choice: str,
                              resolve_all: bool = False,
                              reason: Optional[str] = None,
-                             request_id: Optional[str] = None) -> int:
+                             request_id: Optional[str] = None,
+                             feedback: str | None = None) -> int:
     """Unblock waiting agent thread(s) from the gateway's /approve or /deny handler.
 
     *resolve_all* resolves every pending approval (``/approve all``); otherwise the oldest
@@ -177,7 +178,8 @@ def resolve_gateway_approval(session_key: str, choice: str,
     # Canonicalize where the answer is stored, not only in ``grant``: coalesced followers
     # (``choice == "once"`` covers only the leader) and the protected-write and elicitation
     # gates read ``entry.result`` directly, so an alias of "once" must already be "once" here.
-    choice = canonical_approval_choice(choice)
+    if choice != "changes":
+        choice = canonical_approval_choice(choice)
     with _lock:
         queue = _gateway_queues.get(session_key)
         if not queue:
@@ -199,7 +201,13 @@ def resolve_gateway_approval(session_key: str, choice: str,
         # ``_drop_entry`` reads ``entry.result`` under this same lock after its deadline check, so a
         # choice acked to the client here can never be popped-and-lost as a timeout (#112548).
         for entry in targets:
-            entry.result = _settled_choice(entry, choice)
+            if choice == "changes":
+                # Keep the payload on the entry so the waiter can tell a revision
+                # request from consent. Empty feedback is a deny — never an approval.
+                text_fb = (feedback or "").strip()
+                entry.result = {"choice": "changes", "feedback": text_fb} if text_fb else "deny"
+            else:
+                entry.result = _settled_choice(entry, choice)
             if reason:
                 entry.reason = reason
             entry.event.set()
@@ -861,7 +869,7 @@ def _approved() -> dict:
 # ``approval.summary.<outcome>`` (``approval.summary.default`` for unknown outcomes). ``message`` is
 # addressed to the model ("Do NOT retry ..."); surfaces render ``user_summary`` first and fold the
 # model text away, so a Reject click does not read like an error the user caused.
-_USER_SUMMARY_OUTCOMES = frozenset({"denied", "timeout", "notify_failed", "cancelled", "blocked", "preapproved"})
+_USER_SUMMARY_OUTCOMES = frozenset({"denied", "timeout", "notify_failed", "cancelled", "blocked", "preapproved", "changes_requested"})
 # ``_GateSpec.noun`` values (identifiers) -> ``approval.noun.<noun>`` for the human sentence.
 _USER_SUMMARY_NOUNS = frozenset({"command", "code", "action"})
 
@@ -881,6 +889,37 @@ def _denied(message: str, *, pattern_key: str, description: str, outcome: str, n
     return {"approved": False, "message": message, "pattern_key": pattern_key,
             "description": description, "outcome": outcome, "user_consent": False,
             "user_summary": _user_summary(outcome, noun), **extra}
+
+
+def _changes_message(feedback: str) -> str:
+    """BLOCKED-with-feedback text for a request-changes answer (issue #25693).
+
+    The command did not run. Wording is stable — tests assert the prefix and
+    the ``[Approval feedback]:`` label. This is not consent and not a deny that
+    forbids a revised command; the revision is checked again.
+    """
+    feedback = (feedback or "").strip()
+    return (
+        "BLOCKED: User requested changes to this command. The command did "
+        "NOT run. Revise the command according to the feedback below and "
+        "try again.\n"
+        f"[Approval feedback]: {feedback}"
+    )
+
+
+def _changes_requested(feedback: str, *, pattern_key: str, description: str, noun: str = "command") -> dict:
+    """Non-consent result: the flagged action did not run, and the agent may revise it."""
+    return {
+        "approved": False,
+        "changes_requested": True,
+        "feedback": feedback,
+        "message": _changes_message(feedback),
+        "pattern_key": pattern_key,
+        "description": description,
+        "outcome": "changes_requested",
+        "user_consent": False,
+        "user_summary": _user_summary("changes_requested", noun),
+    }
 
 
 def _blocked(message: str, *, pattern_key: str, description: str) -> dict:
@@ -1487,7 +1526,10 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
                 return deny(spec.gateway_refused, "timeout", reason="timed out without user response",
                             reason_addendum="", timeout_addendum=" Silence is not consent.",
                             deny_reason=deny_reason)
-            if choice is None or choice == "deny":
+            feedback = str(decision.get("feedback") or "").strip()
+            if choice == "changes" and feedback:
+                return _changes_requested(feedback, pattern_key=pattern_key, description=description, noun=spec.noun)
+            if choice is None or choice == "deny" or choice == "changes":
                 return deny(spec.gateway_refused, "denied", reason="denied by user",
                             reason_addendum=(f' Reason given by the user: "{deny_reason}".' if deny_reason else ""),
                             timeout_addendum="", deny_reason=deny_reason)
@@ -1518,7 +1560,12 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
     choice = prompt_dangerous_approval(prompt_command, prompt_description, allow_permanent=allow_permanent,
                                        allow_session=not one_shot, smart_denied=smart_denied,
                                        approval_callback=approval_callback, why=why_text)
+    choice, feedback = split_changes_choice(choice)
     approval_context._fire_approval_hook("post_approval_response", **hook_kwargs, choice=choice)
+    if choice == "changes" and feedback:
+        return _changes_requested(feedback, pattern_key=pattern_key, description=description, noun=spec.noun)
+    if choice == "changes":
+        return deny(spec.cli_denied, "denied")
     if choice == "timeout":
         return deny(spec.cli_timeout, "timeout")
     if choice == "cancelled":

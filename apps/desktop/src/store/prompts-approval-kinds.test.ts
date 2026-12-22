@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from 'vitest'
 
+import { clearStoppedTurnPanels } from '@/app/session/hooks/use-prompt-actions/stop-turn'
+
 import {
   approvalKindFields,
   approvalNamesNothing,
@@ -166,13 +168,24 @@ describe('networkTargetName', () => {
 })
 
 describe('turn-end prompt clear', () => {
-  it('drops command approvals and keeps folder and site cards', () => {
-    parkMixedQueue()
+  it('drops turn commands and keeps replayed child, folder and site cards', async () => {
+    await replayPendingApproval({ request: async method => method === 'approval.pending' ? { approvals: [
+      { request_id: 'cmd', command: 'ls' }, { request_id: 'child', command: 'pwd', lifetime: 'dispatch' },
+      { request_id: 'folder', kind: 'access', path: '/docs' }, { request_id: 'site', kind: 'network', host: 'example.com' }
+    ] } : { acknowledged: true } }, 's1')
 
     clearAllPrompts('s1', 'turn-end')
-
-    expect(kinds('s1')).toEqual(['access', 'network'])
+    expect(sessionApprovalRequests('s1').get().map(p => p.requestId)).toEqual(['child', 'folder', 'site'])
     expect(sessionCommandApprovalPending('s1').get()).toBe(false)
+  })
+
+  it('keeps only dispatch cards when Stop interrupts the foreground, then drops them on teardown', () => {
+    parkMixedQueue()
+    setApprovalRequest({ command: 'pwd', description: '', requestId: 'child', sessionId: 's1', lifetime: 'dispatch' })
+    clearStoppedTurnPanels('s1')
+    expect(sessionApprovalRequests('s1').get().map(p => p.requestId)).toEqual(['child'])
+    clearAllPrompts('s1')
+    expect(sessionApprovalRequests('s1').get()).toEqual([])
   })
 
   it('removes a command-only queue entirely', () => {

@@ -1544,13 +1544,8 @@ class SessionAuthority:
             raise AuthorityRefusal("invalid_params")
         self.authorize(actor, ref, capability)
         live = self.sessions[ref.session_id]
-        with live.event_stream.lock:
-            if actor not in live.subscribers.values():
-                raise AuthorityRefusal("permission_denied", **SUBSCRIPTION_REQUIRED)
-            if type(generation) is not int:
-                raise AuthorityRefusal("stale_generation")
 
-        def answer():
+        def answer() -> dict:
             if actor not in live.subscribers.values():
                 raise AuthorityRefusal("permission_denied", **SUBSCRIPTION_REQUIRED)
             if not isinstance(prompt_id, str) or not prompt_id:
@@ -1558,8 +1553,14 @@ class SessionAuthority:
             return live.controls.respond(ref.session_id, generation, prompt_id, response, kind=kind)
 
         from gateway.session_prompt_restore import gate_answer  # an answer is taken once, across restarts too
-        return await gate_answer(self, actor, ref, generation, prompt_id, response, kind,
-                                 lambda: self.with_running_generation_async(ref.session_id, generation, answer))
+
+        async def answer_turn() -> dict:
+            return await gate_answer(self, actor, ref, generation, prompt_id, response, kind,
+                                     lambda: self.with_running_generation_async(ref.session_id, generation, answer))
+
+        return await live.controls.respond_for_viewer(
+            ref.session_id, live, actor, generation, prompt_id, response, kind, answer_turn,
+        )
 
     async def _claim_next(self, ref, live):
         # False asks the pump to re-read after a queued head changed during preflight.

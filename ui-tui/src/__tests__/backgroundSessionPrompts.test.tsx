@@ -9,9 +9,12 @@ import { expect, it, vi } from 'vitest'
 
 import { backgroundSessionNotices, createBackgroundSessionWatch } from '../app/backgroundSessionNotices.js'
 import { createServerRequestHandler } from '../app/createServerRequestHandler.js'
+import { openCanonicalApproval, settleSharedPrompt } from '../app/gatewayCanonicalEvents.js'
 import { $overlayState, resetOverlayState } from '../app/overlayStore.js'
 import { turnController } from '../app/turnController.js'
+import { getTurnState } from '../app/turnStore.js'
 import { getUiState, patchUiState, resetUiState } from '../app/uiStore.js'
+import { approvalAnswers } from '../app/useApprovalAnswers.js'
 import { useSessionLifecycle } from '../app/useSessionLifecycle.js'
 import { GatewayClient } from '../gatewayClient.js'
 
@@ -119,6 +122,36 @@ it('switching back on the legacy transport opens the question the background ses
     await vi.waitFor(() => expect($overlayState.get().clarify?.requestId).toBe('srq-bg'))
     expect($overlayState.get().clarify?.questions[0]?.question).toBe('which colour?')
   } finally { h.cleanup() }
+})
+
+it('answers the original dispatch card after parent idle without settling its successor', async () => {
+  resetOverlayState()
+  resetUiState()
+  const sid = 'dispatch'
+  const ask = (id: string, lifetime?: 'dispatch') => openCanonicalApproval({ type: 'approval.request', session_id: sid,
+    payload: { execution_generation: 3, prompt_id: id, lifetime } }, noop, noop)
+  const settle = (id: string) => settleSharedPrompt({ type: 'approval.settled', session_id: sid,
+    payload: { execution_generation: 3, prompt_id: id } })
+  ask('parent')
+  ask('first', 'dispatch')
+  turnController.idle()
+  patchUiState({ info: { ...info(sid), execution_generation: 4 } })
+  ask('second', 'dispatch')
+  const { status } = getUiState()
+  const { outcome } = getTurnState()
+  const rpc = vi.fn().mockResolvedValue({ status: 'resolved', prompt_id: 'first' })
+  const { answerApproval } = approvalAnswers({ approval: $overlayState.get().approval, canonical: true,
+    enqueue: vi.fn(), respondWith: noop, rpc, sys: noop })
+  await answerApproval('once')
+  expect(rpc).toHaveBeenCalledWith('approval.respond', { session_id: sid, execution_generation: 3, prompt_id: 'first', choice: 'once' })
+  expect($overlayState.get().approval?.requestId).toBe('second')
+  expect(getTurnState().outcome).toBe(outcome)
+  expect(getUiState().status).toBe(status)
+  settle('first')
+  expect($overlayState.get().approval?.requestId).toBe('second')
+  turnController.fullReset()
+  expect($overlayState.get().approval).toBeNull()
+  resetUiState()
 })
 
 it('announces a session left mid-turn that finished before any poll saw it busy', () => {

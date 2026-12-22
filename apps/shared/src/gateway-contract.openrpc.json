@@ -10722,6 +10722,19 @@
             "title": "Kind",
             "type": "string"
           },
+          "lifetime": {
+            "anyOf": [
+              {
+                "const": "dispatch",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Lifetime"
+          },
           "prompt_id": {
             "title": "Prompt Id",
             "type": "string"
@@ -29826,6 +29839,19 @@
             "default": null,
             "title": "Request Id"
           },
+          "lifetime": {
+            "anyOf": [
+              {
+                "const": "dispatch",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Lifetime"
+          },
           "command": {
             "anyOf": [
               {
@@ -41691,6 +41717,11 @@
           "model": {
             "title": "Model",
             "type": "string"
+          },
+          "pending_dispatch_approval": {
+            "default": false,
+            "title": "Pending Dispatch Approval",
+            "type": "boolean"
           },
           "preview": {
             "title": "Preview",

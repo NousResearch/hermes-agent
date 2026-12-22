@@ -1,6 +1,7 @@
 import { JSON_RPC_INTERNAL_ERROR } from '@hermes/shared'
 
 import type { ScopedServerRequest } from '@/store/gateway'
+import { isSessionGone } from '@/store/runtime-gone'
 
 import type { GatewayEventDeps } from './types'
 
@@ -39,8 +40,12 @@ export const markNeedsInput = (ctx: ServerRequestContext) => {
  * the tool returns now instead of waiting out its deadline. Sessionless requests
  * (app-level Bot Screen install) are never gated.
  */
-export const declineIfSessionStopped = (ctx: ServerRequestContext): boolean => {
-  if (!ctx.sessionId || !ctx.deps.sessionInterrupted(ctx.sessionId)) {
+export const declineIfSessionStopped = (ctx: ServerRequestContext, lifetime?: 'dispatch'): boolean => {
+  const stopped = lifetime === 'dispatch'
+    ? ctx.deps.sessionStateByRuntimeIdRef.current.get(ctx.sessionId)?.closing || isSessionGone(ctx.sessionId)
+    : ctx.deps.sessionInterrupted(ctx.sessionId)
+
+  if (!ctx.sessionId || !stopped) {
     return false
   }
 

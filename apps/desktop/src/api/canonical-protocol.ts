@@ -5,6 +5,8 @@
 
 import { randomUuid } from '@hermes/shared'
 
+import { isDispatchApproval } from '../lib/execution-authority'
+
 export const CANONICAL_GATEWAY_PROTOCOL = 'hermes-gateway-v1'
 
 /** Dial `/api/ws` or a sibling stream beside it. A local gateway's one-use ticket leaves the URL
@@ -48,7 +50,7 @@ export function canonicalPromptParams(kind: unknown, sessionId: string, prompt: 
     ? { session_id: sessionId, answers: prompt.answers,
         questions: Array.isArray(prompt.questions) ? prompt.questions : [{ qid: prompt.prompt_id, question: prompt.question, choices, multi_select: prompt.multi_select }] }
     : { session_id: sessionId, request_id: prompt.prompt_id, command: prompt.command, description: prompt.description, choices,
-        allow_permanent: choices.includes('always'), edit: prompt.edit, why: prompt.why, effect: prompt.effect,
+        allow_permanent: choices.includes('always'), edit: prompt.edit, lifetime: prompt.lifetime, why: prompt.why, effect: prompt.effect,
         ...(typeof prompt.runs_on === 'string' ? { runs_on: prompt.runs_on } : {}),
         ...(prompt.boundary && typeof prompt.boundary === 'object' ? { boundary: prompt.boundary } : {}) }
 }
@@ -629,7 +631,7 @@ export class CanonicalDesktopProtocol {
     const sessionId = params.session_id ?? prompt?.session_id
 
     if (!prompt || prompt.session_id !== sessionId || prompt.profile !== canonicalProfile(params.profile) ||
-        prompt.execution_generation !== this.generations.get(canonicalSessionKey(sessionId, params.profile))) {
+        (prompt.lifetime !== 'dispatch' && prompt.execution_generation !== this.generations.get(canonicalSessionKey(sessionId, params.profile)))) {
       throw new Error('Prompt is stale or unavailable; reconnect before responding')
     }
 
@@ -703,7 +705,7 @@ export class CanonicalDesktopProtocol {
 
     const generation = event.execution_generation ?? payload.execution_generation
 
-    if (typeof generation === 'number') {
+    if (typeof generation === 'number' && !isDispatchApproval(event.type, payload.lifetime)) {
       const current = this.generations.get(owner) ?? -1
 
       if (generation < current) { return }

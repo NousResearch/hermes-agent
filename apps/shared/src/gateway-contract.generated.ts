@@ -3362,6 +3362,7 @@ export interface ApprovalPendingResult {
 /** One unresolved ``approval/gate.py`` gateway queue entry as ``server._approval_request_payload`` renders it (command redacted; ``choices`` precomputed). The key set is owned by the approval tool. */
 export interface PendingApproval {
   request_id?: string | null
+  lifetime?: 'dispatch' | null
   command?: string | null
   description?: string | null
   pattern_key?: string | null
@@ -3802,6 +3803,7 @@ export interface SessionActiveItem {
   last_active: number
   message_count: number
   model: string
+  pending_dispatch_approval?: boolean
   preview: string
   session_key: string
   source?: string | null
@@ -5793,6 +5795,7 @@ export interface CanonicalDetachedHold {
 }
 export interface CanonicalPendingPrompt {
   kind: 'approval' | 'clarify'
+  lifetime?: 'dispatch' | null
   prompt_id: string
   execution_generation: number
   choices: string[]

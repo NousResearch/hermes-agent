@@ -857,6 +857,7 @@ export const TRANSCRIPT_RETURN_REFRESH_MIN_GAP_MS = 5_000
 interface LiveSessionStatusItem {
   id?: string
   last_active?: number
+  pending_dispatch_approval?: boolean
   session_key?: string
   source?: null | string
   status?: 'idle' | 'starting' | 'waiting' | 'working'
@@ -909,13 +910,23 @@ function snapshotDiffers(
   existing: ClientSessionState | undefined,
   storedSessionId: string,
   busy: boolean,
-  needsInput: boolean
+  needsInput: boolean,
+  pendingDispatchApproval: boolean | undefined
 ): boolean {
   if (!existing) {
-    return busy || needsInput
+    return busy || needsInput || Boolean(pendingDispatchApproval)
   }
 
-  return existing.storedSessionId !== storedSessionId || existing.busy !== busy || existing.needsInput !== needsInput
+  return (
+    existing.storedSessionId !== storedSessionId ||
+    existing.busy !== busy ||
+    existing.needsInput !== needsInput ||
+    existing.pendingDispatchApproval !== pendingDispatchApproval
+  )
+}
+
+function hasLiveStatusToClear(state: ClientSessionState): boolean {
+  return Boolean(state.busy || state.needsInput || state.awaitingResponse || state.pendingDispatchApproval)
 }
 
 /** Restore sidebar liveness after a renderer/backend reconnect. Stream events
@@ -976,11 +987,12 @@ export function rehydrateLiveSessionStatuses(
     // Avoid re-arming the watchdog on every poll. Publish only when the
     // authoritative live snapshot differs from the renderer mirror; normal
     // gateway events continue to own subsequent transitions.
-    if (snapshotDiffers(existing, storedSessionId, busy, needsInput)) {
+    if (snapshotDiffers(existing, storedSessionId, busy, needsInput, session.pending_dispatch_approval)) {
       publishSessionState(runtimeSessionId, {
         ...(existing ?? createClientSessionState(storedSessionId)),
         busy,
         needsInput,
+        pendingDispatchApproval: session.pending_dispatch_approval,
         storedSessionId
       })
     }
@@ -1033,12 +1045,13 @@ export function rehydrateLiveSessionStatuses(
         continue
       }
 
-      if (existing?.busy || existing?.needsInput || existing?.awaitingResponse) {
+      if (existing && hasLiveStatusToClear(existing)) {
         publishSessionState(runtimeSessionId, {
           ...existing,
           awaitingResponse: false,
           busy: false,
           needsInput: false,
+          pendingDispatchApproval: false,
           streamId: null,
           turnStartedAt: null,
           turnLive: false,

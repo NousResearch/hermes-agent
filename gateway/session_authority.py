@@ -205,9 +205,9 @@ class SessionAuthority:
         self.persistence = persistence
         self.epoch = epoch
         self.sessions = {}
-        # gateway.detached_workers: verified survivors waiting for their drain, unverified holds waiting
-        # for their first re-check, the running re-check per hold, and the sessions whose worker handshake
-        # is in flight (set True by a stop a successor follows: the worker is handed on, not Stopped).
+        self.has_admitted_turn = False
+        # Detached workers: survivors awaiting drain, holds awaiting verification, re-checks per hold,
+        # and in-flight handshakes (True on handoff: a successor inherits the worker rather than stopping it).
         self.detached_resume_slots = {}
         self.detached_hold_slots = {}
         self._detached_hold_checks = {}
@@ -972,6 +972,7 @@ class SessionAuthority:
         return current if current in self.sessions else session_id
 
     def _admitted(self, ref, event, row):
+        self.has_admitted_turn = True  # End first-turn speculation before the caller schedules the drain.
         if event is not None:
             event._gateway_accepted = True
             if row['status'] == 'queued' and (committed := getattr(event, '_on_commit', None)) is not None:
@@ -981,8 +982,7 @@ class SessionAuthority:
         return self._receipt(row)
 
     def _schedule_admitted(self, ref, _receipt=None):
-        # tracked_write's ``after``: in the admitting caller's own step (see tracked_write).
-        self._schedule(ref)
+        self._schedule(ref)  # tracked_write's after hook runs in the admitting caller's step.
 
     def _wake_full_fifo(self, ref, exc=None):
         """Schedule a drain when a full FIFO refused new input (#166476); also ``tracked_write``'s

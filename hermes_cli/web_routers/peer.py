@@ -40,7 +40,7 @@ router = APIRouter()
 MESSAGE = "agents:message"
 #: Control: what a user controls through the agent's API, in any session. Includes messaging.
 CONTROL = "agents:control"
-#: The agent's workspace files and skills. Control does not include it: the API server serves no files.
+#: The agent's workspace files. Control does not include it: the API server serves no files.
 FILES = "agents:files"
 
 # (method, path with ``*`` for one id segment) -> permission.

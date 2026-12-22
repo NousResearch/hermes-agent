@@ -571,9 +571,6 @@ def test_the_listener_port_is_the_one_the_gateway_binds(tmp_path, monkeypatch, e
     assert _web_server_cron._gateway_api_target("default", tmp_path)[0] == expected
 
 
-SKILL = b"---\nname: greet\ndescription: Use when greeting.\n---\n\n# Greet\n\nSay hello.\n"
-
-
 def _file(peer, path, data=None, token="pass-files"):
     """Download *path*, or upload *data* to it."""
     return peer.client.request("GET" if data is None else "POST", f"/api/peer/{path}", headers=_bearer(token),
@@ -584,18 +581,17 @@ def _file(peer, path, data=None, token="pass-files"):
 def test_a_files_pass_uploads_lists_and_downloads_in_the_profiles_workspace(peer, prefix):
     home = get_profile_dir("work") if prefix else get_hermes_home()
     saved = home / "workspace" / "build" / "data.bin"
-    assert _file(peer, f"{prefix}files/workspace/build/data.bin", b"old").status_code == 200
-    put = _file(peer, f"{prefix}files/workspace/build/data.bin", b"\x00\xff")
+    assert _file(peer, f"{prefix}files/build/data.bin", b"old").status_code == 200
+    put = _file(peer, f"{prefix}files/build/data.bin", b"\x00\xff")
     assert put.json() == {"path": str(saved.resolve()), "size": 2} and saved.read_bytes() == b"\x00\xff"
-    assert _file(peer, f"{prefix}files/workspace").json() == {"entries": ["build/"]}
-    assert _file(peer, f"{prefix}files/workspace/build/data.bin").content == b"\x00\xff"
-    assert _file(peer, f"{prefix}files/workspace/build", b"x").status_code == 409
+    assert _file(peer, f"{prefix}files").json() == {"entries": ["build/"]}
+    assert _file(peer, f"{prefix}files/build/data.bin").content == b"\x00\xff"
+    assert _file(peer, f"{prefix}files/build", b"x").status_code == 409
     assert peer.seen == []  # served here, never forwarded
     assert "peer_file" in (get_hermes_home() / "logs" / "dashboard-auth.log").read_text(encoding="utf-8")
 
 
-@pytest.mark.parametrize("path", ["config.yaml", "workspace/..%2Fconfig.yaml", "workspace/%2Fetc%2Fhosts",
-                                  "workspace/out/state.db", "workspace/.env", "skills/greet/SKILL.md"])
+@pytest.mark.parametrize("path", ["..%2Fconfig.yaml", "%2Fetc%2Fhosts", "out/state.db", ".env"])
 def test_a_files_pass_reads_nothing_outside_the_workspace_and_no_credential(peer, path):
     home = get_hermes_home()
     (home / "workspace").mkdir()
@@ -603,23 +599,11 @@ def test_a_files_pass_reads_nothing_outside_the_workspace_and_no_credential(peer
     (home / "workspace" / "out").symlink_to(home)
     (home / "state.db").write_text("db", encoding="utf-8")
     assert _file(peer, f"files/{path}").status_code in {403, 404}
-    if not path.startswith("skills/"):
-        assert _file(peer, f"files/{path}", b"x").status_code in {403, 404}
+    assert _file(peer, f"files/{path}", b"x").status_code in {403, 404}
     assert (home / "state.db").read_text(encoding="utf-8") == "db"
 
 
 def test_only_a_files_pass_opens_files_and_it_opens_nothing_else(peer):
     for token in ("pass-message", "pass-control", "pass-dashboard"):
-        assert _file(peer, "files/workspace", token=token).json()["error"] == "insufficient_scope"
+        assert _file(peer, "files", token=token).json()["error"] == "insufficient_scope"
     assert _file(peer, "v1/capabilities").json()["error"] == "insufficient_scope"
-
-
-def test_a_skill_deploys_through_the_skill_writer(peer):
-    root = get_hermes_home() / "skills" / "greet"
-    assert _file(peer, "files/skills/greet/SKILL.md", b"no frontmatter").status_code == 400 and not root.exists()
-    for data in (SKILL, SKILL.replace(b"hello", b"goodbye")):  # create, then replace
-        assert _file(peer, "files/skills/greet/SKILL.md", data).status_code == 200
-        assert (root / "SKILL.md").read_bytes() == data
-    assert _file(peer, "files/skills/greet/scripts/lib/hi.sh", b"echo hi\n").status_code == 200
-    assert _file(peer, "files/skills/greet/scripts/lib", b"x").status_code == 400  # a directory is there
-    assert (root / "scripts" / "lib" / "hi.sh").read_bytes() == b"echo hi\n"

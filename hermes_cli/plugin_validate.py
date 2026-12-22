@@ -19,8 +19,7 @@ import re
 import subprocess
 import sys
 import tempfile
-from collections.abc import Mapping
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
@@ -213,7 +212,7 @@ _PROBE_SCRIPT = r"""
 import importlib.util
 import json
 import sys
-from types import SimpleNamespace
+from pathlib import Path
 
 from hermes_agent.compat import install
 
@@ -221,7 +220,26 @@ install()
 
 plugin_dir = sys.argv[1]
 sentinel = sys.argv[2]
-options = json.load(sys.stdin)  # argv would cap the manifest at 128 KiB on Linux
+options = json.loads(sys.argv[3])
+
+
+def _parse_manifest():
+    # What the loader gives an installed plugin, read here because YAML values (dates, integer keys) do not
+    # survive JSON, and before any plugin code runs. A manifest the loader refuses (the parent's other checks
+    # report why) still names the plugin and its directory.
+    import hermes_yaml
+    from hermes_cli.plugins_manifest import PluginManifest, parse_manifest_file
+
+    root = Path(plugin_dir)
+    path = next(p for p in (root / "plugin.yaml", root / "plugin.yml") if p.is_file())
+    parsed = parse_manifest_file(path, root, "user", "")
+    if parsed is not None:
+        return parsed
+    name = hermes_yaml.safe_load(path.read_text(encoding="utf-8-sig")).get("name")
+    return PluginManifest(name=str(name or root.name), source="user", path=str(root))
+
+
+plugin_manifest = _parse_manifest()
 # Public method names of the real contexts, computed by the parent so the
 # stub's attribute surface cannot drift from the class plugins run against.
 context_methods = set(options["context_methods"])
@@ -252,7 +270,7 @@ class RecordingContext:
     plugin_config = {}
     profile_name = "default"
     plugin_id = "hermes_validate_probe_plugin"
-    manifest = SimpleNamespace(**options["manifest"])
+    manifest = plugin_manifest
 
     @property
     def policy(self):
@@ -429,19 +447,7 @@ def _registration_shape(method: Any) -> Optional[str]:
     return "handles" if returns.startswith("list[") else "handle"
 
 
-def _probe_manifest(plugin_dir: Path, manifest: dict) -> dict[str, Any]:
-    """The fields of ``ctx.manifest``, parsed as the loader does for an installed plugin. A manifest the loader
-    refuses (other checks report why) still names the plugin and its directory."""
-    from hermes_cli.plugins_manifest import PluginManifest, parse_manifest_file
-    from pm.plugin_declarations import native_manifest_file
-
-    manifest_file = native_manifest_file(plugin_dir)
-    parsed = parse_manifest_file(manifest_file, plugin_dir, "user", "") if manifest_file else None
-    return asdict(parsed or PluginManifest(
-        name=str(manifest.get("name") or plugin_dir.name), source="user", path=str(plugin_dir)))
-
-
-def _probe_options(plugin_dir: Path, manifest: dict) -> dict:
+def _probe_options(manifest: dict) -> dict:
     from hermes_cli.plugins import PluginContext
     from plugins.computer_use import _ProviderCollector as ComputerUseCollector
     from plugins.cron_providers import _ProviderCollector as CronCollector
@@ -452,7 +458,6 @@ def _probe_options(plugin_dir: Path, manifest: dict) -> dict:
     public = [n for n in dir(PluginContext) if not n.startswith("_")]
     return {
         "kind": str(manifest.get("kind") or ""),
-        "manifest": _probe_manifest(plugin_dir, manifest),
         "context_methods": sorted({
             n for context in contexts for n in dir(context)
             if not n.startswith("_") and callable(getattr(context, n))
@@ -466,15 +471,6 @@ def _probe_options(plugin_dir: Path, manifest: dict) -> dict:
             and (shape := _registration_shape(getattr(PluginContext, n)))
         },
     }
-
-
-def _json_safe(value: Any) -> Any:
-    """*value* with everything YAML has and JSON lacks (dates, also as mapping keys) as strings."""
-    if isinstance(value, Mapping):
-        return {str(key): _json_safe(item) for key, item in value.items()}
-    if isinstance(value, (list, tuple, set, frozenset)):
-        return [_json_safe(item) for item in value]
-    return value if value is None or isinstance(value, (str, int, float)) else str(value)
 
 
 def _run_capability_probe(
@@ -505,8 +501,8 @@ def _run_capability_probe(
                     _PROBE_SCRIPT,
                     str(plugin_dir),
                     _PROBE_SENTINEL,
+                    json.dumps(_probe_options(manifest)),
                 ],
-                input=json.dumps(_json_safe(_probe_options(plugin_dir, manifest))),
                 capture_output=True,
                 text=True, encoding="utf-8", errors="replace",
                 timeout=_PROBE_TIMEOUT,

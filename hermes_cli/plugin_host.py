@@ -22,6 +22,7 @@ from __future__ import annotations
 from hermes_cli.skill_catalog.provider import SkillCatalogProvider
 
 import asyncio
+import contextlib
 import contextvars
 import dataclasses
 import inspect
@@ -696,10 +697,26 @@ class PluginHost:
         args = decode(params.get("args") or [], self._resolve_ref)
         kwargs = decode(params.get("kwargs") or {}, self._resolve_ref)
         args, kwargs = restore_callback_arguments(fn, args, kwargs)
-        result = fn(*args, **kwargs)
-        if asyncio.iscoroutine(result):
-            result = _run_on_gateway_loop(result)
-        return self._encode_for_host(result)
+        with self._callback_home(origin):
+            result = fn(*args, **kwargs)
+            if asyncio.iscoroutine(result):
+                result = _run_on_gateway_loop(result)
+            return self._encode_for_host(result)
+
+    def _callback_home(self, origin: Optional[int]) -> Any:
+        """What a host-side callable runs under: the context of the caller waiting on the plugin, else (the
+        plugin's own thread) the profile's current name, refused like a ``ctx`` request once none leads there.
+        ``_base_context``, which a request with no caller is served in, is bound to the name the host started under."""
+        if self._channel is not None and self._channel.context_of(origin) is not None:
+            return contextlib.nullcontext()
+        home = self._serving_home()
+        if home == self._home:
+            return contextlib.nullcontext()
+        from agent.runtime_scope import bind_state, scope_for_profile
+        from agent.secret_scope import build_profile_secret_scope, is_multiplex_active
+        if not is_multiplex_active():
+            return _plugin_home_scope(home)
+        return bind_state(scope_for_profile(home), secrets=build_profile_secret_scope(home), terminal=False)
 
     def _plugin_ctx(self, params: dict[str, Any]) -> tuple[Any, bool, bool]:
         """The caller's ctx, whether the load it names may still use it, and whether that load is only

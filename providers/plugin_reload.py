@@ -240,10 +240,8 @@ def import_into_layer(plugin_dir: Path, source: str, base_name: str) -> None:
 
 def _clear_incomplete(layer, base_name: str, plugin_dir: Path) -> None:
     """The live tree's missing code is back unchanged: only what its own import recorded still holds."""
-    import providers as P
-
-    if layer.errors.get(plugin_dir.name) == P._incomplete_error(plugin_dir):
-        del layer.errors[plugin_dir.name]
+    if base_name in layer.incomplete:
+        layer.errors.pop(plugin_dir.name, None)
         layer.errors.update(layer.publications[base_name].errors)
 
 

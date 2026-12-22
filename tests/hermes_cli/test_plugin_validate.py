@@ -767,3 +767,28 @@ def test_the_probe_hands_register_the_parsed_manifest(tmp_path: Path) -> None:
 def test_the_probe_accepts_any_manifest_the_loader_parses(tmp_path: Path, extra) -> None:
     report = validate_plugin_dir(_make_plugin(tmp_path, manifest=dict(BASE_MANIFEST, **extra)))
     assert report.failures == []
+
+
+def test_the_probe_manifest_keeps_the_values_a_normal_load_gives(tmp_path: Path) -> None:
+    schema = {"ports": {"type": "dict", "default": {1: "one", date(2026, 1, 2): date(2026, 1, 3)}}}
+    plugin = _make_plugin(tmp_path, manifest=dict(BASE_MANIFEST, config_schema=schema), init_py=(
+        "import datetime\n"
+        "from pathlib import Path\n"
+        "from hermes_cli.plugins_manifest import parse_manifest_file\n"
+        "def register(ctx):\n"
+        f"    assert ctx.manifest.config_schema['ports']['default'] == {schema['ports']['default']!r}\n"
+        "    here = Path(__file__).parent\n"
+        "    assert ctx.manifest == parse_manifest_file(here / 'plugin.yaml', here, 'user', '')\n"))
+    report = validate_plugin_dir(plugin)
+    assert report.failures == []
+
+
+def test_the_probe_manifest_names_a_plugin_whose_manifest_the_loader_refuses(tmp_path: Path) -> None:
+    """The refusal is reported by its own check; register() still sees the plugin's name and directory."""
+    plugin = _make_plugin(tmp_path, manifest=dict(BASE_MANIFEST, provides_model_providers=["../outside"]), init_py=(
+        "def register(ctx):\n"
+        f"    assert (ctx.manifest.name, ctx.manifest.source) == ({BASE_MANIFEST['name']!r}, 'user')\n"
+        "    from pathlib import Path\n"
+        "    assert Path(ctx.manifest.path) == Path(__file__).parent\n"))
+    checks = {name: ok for name, ok, _ in validate_plugin_dir(plugin).checks}
+    assert (checks["model providers"], checks["capability probe"]) == (False, True)

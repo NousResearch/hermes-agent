@@ -279,6 +279,177 @@ def test_removing_the_rest_of_an_incomplete_update_clears_its_load_error(plugin,
     assert not plugin_load_error("demo-provider")
 
 
+_FOLDERS = pytest.mark.parametrize("served, leftover", [("plugins", "plugins/model-providers"),
+                                                         ("plugins/model-providers", "plugins")])
+
+
+@_FOLDERS
+def test_a_leftover_folder_without_code_does_not_mark_the_provider_served_from_another(plugin, served, leftover):
+    from hermes_cli.auth_oauth_grants import _declared_single_use
+    from hermes_cli.plugins_activation import plugin_activation_summary
+    from providers import get_provider_profile, plugin_load_errors
+
+    working, empty = (plugin.parents[1] / parent / plugin.name for parent in (served, leftover))
+    _write(working, 1)
+    empty.mkdir(parents=True)
+    shutil.copy(working / "plugin.yaml", empty)
+    live = get_provider_profile("demo-provider")
+    for _ in range(2):  # the first scan imports the working folder, the next ones find it unchanged
+        manager = _forced_sweep()
+        assert get_provider_profile("demo-provider") is live is not None
+        assert plugin_load_errors() == {} and _declared_single_use("unrelated-provider") is None
+        for key in (k for k in manager._plugins if k.endswith("demo-provider")):
+            assert plugin_activation_summary(manager, key)["activated_now"] == {"provider": ["demo-provider"]}
+
+
+def test_a_companion_package_without_code_does_not_mark_a_provider_plugin_of_the_same_folder_name(plugin):
+    from providers import get_provider_profile, plugin_load_errors
+
+    _write(plugin, 1)
+    kit = plugin.parent / "kit"
+    (kit / plugin.name).mkdir(parents=True)
+    (kit / "plugin.yaml").write_text(f"name: kit\nprovides_model_providers: [{plugin.name}]\n")
+    (kit / "__init__.py").write_text("def register(ctx):\n    pass\n")
+    shutil.copy(plugin / "plugin.yaml", kit / plugin.name)
+    (plugin.parents[1] / "config.yaml").write_text(json.dumps({"plugins": {"enabled": ["kit"]}}))
+    _forced_sweep()
+    assert get_provider_profile("demo-provider") is not None and plugin_load_errors() == {}
+    (plugin / "__init__.py").unlink()  # now nothing complete carries the name
+    _forced_sweep()
+    assert "__init__.py is missing" in plugin_load_errors()[plugin.name]
+
+
+@_FOLDERS
+def test_only_the_folder_that_provides_a_provider_keeps_it_serving_without_its_code(plugin, served, leftover):
+    from providers import get_provider_profile, plugin_load_errors
+
+    working, empty = (plugin.parents[1] / parent / plugin.name for parent in (served, leftover))
+    _write(working, 1)
+    empty.mkdir(parents=True)
+    shutil.copy(working / "plugin.yaml", empty)
+    live = get_provider_profile("demo-provider")
+    (working / "__init__.py").unlink()  # half-written: this folder does count
+    _forced_sweep()
+    assert get_provider_profile("demo-provider") is live
+    assert str(working / "__init__.py") in plugin_load_errors()["demo-provider"]
+
+    shutil.rmtree(working)  # removed: the leftover never provided it, so it does not keep it serving
+    _forced_sweep()
+    assert get_provider_profile("demo-provider") is None
+
+
+@pytest.mark.parametrize("removed, serving", [("plugins", False), ("plugins/model-providers", True)])
+def test_a_second_folder_that_fails_to_import_does_not_take_over_the_served_provider(plugin, removed, serving):
+    from hermes_cli.auth_oauth_grants import _declared_single_use
+    from providers import get_provider_profile, plugin_load_error
+
+    nested = plugin.parent / "model-providers" / plugin.name
+    _write(plugin, 1)
+    live = get_provider_profile("demo-provider")
+    (plugin / "__init__.py").unlink()
+    _write(nested, 2, broken=True)
+    _forced_sweep()
+    assert get_provider_profile("demo-provider") is live is not None
+    assert "broken release" in plugin_load_error("demo-provider")
+
+    shutil.rmtree(plugin.parents[1] / removed / plugin.name)
+    if not serving:  # the folder that provided it is gone; the other one never did
+        (nested / "__init__.py").unlink()
+    _forced_sweep()
+    assert get_provider_profile("demo-provider") is (live if serving else None)
+    assert plugin_load_error("demo-provider").startswith("incomplete plugin")
+    assert _declared_single_use("unrelated") is True
+
+
+def test_a_provider_moved_unchanged_to_the_other_folder_is_kept_by_its_new_folder(plugin):
+    from providers import get_provider_profile, plugin_load_error
+
+    nested = plugin.parent / "model-providers" / plugin.name
+    _write(plugin, 1)
+    live = get_provider_profile("demo-provider")
+    nested.parent.mkdir()
+    plugin.rename(nested)  # same files and times: nothing is imported again
+    _forced_sweep()
+    (nested / "__init__.py").unlink()
+    _forced_sweep()
+    assert get_provider_profile("demo-provider") is live is not None
+    assert plugin_load_error("demo-provider").startswith("incomplete plugin")
+
+
+def test_a_working_companion_package_does_not_hide_a_provider_plugin_of_the_same_name_without_code(plugin):
+    from hermes_cli.auth_oauth_grants import _declared_single_use
+    from hermes_cli.plugins_activation import plugin_activation_summary
+    from providers import get_provider_profile, plugin_load_error
+
+    _write(plugin, 1)
+    live = get_provider_profile("demo-provider")
+    (plugin / "__init__.py").unlink()
+    kit = plugin.parent / "kit"
+    (kit / plugin.name).mkdir(parents=True)
+    (kit / "plugin.yaml").write_text(f"name: kit\nprovides_model_providers: [{plugin.name}]\n")
+    (kit / "__init__.py").write_text("def register(ctx):\n    pass\n")
+    shutil.copy(plugin / "plugin.yaml", kit / plugin.name)
+    (kit / plugin.name / "__init__.py").write_text(
+        "from providers import register_provider\nfrom providers.base import ProviderProfile\n"
+        "register_provider(ProviderProfile(name='kit-route', base_url='https://kit.example/v1'))\n")
+    (plugin.parents[1] / "config.yaml").write_text(json.dumps({"plugins": {"enabled": ["kit"]}}))
+    manager = _forced_sweep()
+    assert get_provider_profile("demo-provider") is live is not None
+    assert get_provider_profile("kit-route") is not None
+    assert plugin_load_error("demo-provider").startswith("incomplete plugin")
+    assert plugin_activation_summary(manager, "demo-provider")["activated_now"] == {}
+    assert _declared_single_use("unrelated") is True
+
+
+@pytest.mark.platforms("posix")  # a directory symlink
+@pytest.mark.parametrize("sweep_between", [False, True])
+def test_code_restored_after_its_profile_link_was_renamed_is_no_longer_reported_missing(
+        tmp_path, monkeypatch, plugin, sweep_between):
+    from hermes_cli.plugins import _reset_plugin_managers_for_tests, get_plugin_manager
+    from providers import get_provider_profile, plugin_load_error
+
+    def sweep():  # by the process's own manager, which runs under the profile's name, not its directory
+        get_plugin_manager().discover_and_load(force=True)
+
+    _reset_plugin_managers_for_tests()
+    target, profiles = tmp_path / "outside", tmp_path / "root" / "profiles"
+    plugin = target / "plugins" / plugin.name
+    _write(plugin, 1)
+    profiles.mkdir(parents=True)
+    (profiles / "ops").symlink_to(target, target_is_directory=True)
+    monkeypatch.setenv("HERMES_HOME", str(profiles / "ops"))
+    live = get_provider_profile("demo-provider")
+    (plugin / "__init__.py").rename(plugin / "__init__.py.bak")
+    sweep()
+    assert "__init__.py is missing" in plugin_load_error("demo-provider")
+
+    (profiles / "ops").rename(profiles / "ops2")
+    monkeypatch.setenv("HERMES_HOME", str(profiles / "ops2"))
+    if sweep_between:
+        sweep()
+        assert get_provider_profile("demo-provider") is live  # still the same half-written update
+    (plugin / "__init__.py.bak").rename(plugin / "__init__.py")
+    sweep()
+    assert get_provider_profile("demo-provider") is live is not None
+    assert plugin_load_error("demo-provider") == ""
+
+
+def test_going_back_to_the_served_release_through_a_missing_file_clears_a_failed_updates_error(plugin):
+    from providers import get_provider_profile, plugin_load_error
+
+    _write(plugin, 1)
+    live = get_provider_profile("demo-provider")
+    _write(plugin, 2, broken=True)
+    _forced_sweep()
+    assert "broken release" in plugin_load_error("demo-provider")
+    (plugin / "__init__.py").unlink()
+    _forced_sweep()
+    assert "__init__.py is missing" in plugin_load_error("demo-provider")
+    _write(plugin, 1)
+    _forced_sweep()
+    assert get_provider_profile("demo-provider") is live and plugin_load_error("demo-provider") == ""
+
+
 def test_a_provider_plugin_that_never_had_code_is_not_reported_active(plugin):
     from hermes_cli.plugins_activation import plugin_activation_summary
 

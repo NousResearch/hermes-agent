@@ -19,7 +19,7 @@ from hermes_cli.connectors_cmd import cmd_connectors
 from hermes_cli.subcommands.connectors import build_connectors_parser
 from tests.tools.mcp.fixtures import get_server_entry, reset_mcp_state
 from tests.waiting import wait_until
-from tools.connectors.read_request import ReadRequest
+from tools.connectors.read_request import ConnectorReadError, Failure, ReadRequest
 from tools.connectors.reads import connector_read
 from tools.mcp import policy
 from tools.mcp.connection import MCPServerTask
@@ -30,6 +30,7 @@ from tools.mcp.models import get_runtime_store
 from tools.mcp.runtime import _run_on_mcp_loop
 from tools.mcp.schema import config_fingerprint, write_cache_entry
 from tools.registry import registry
+from tools.terminal_tool import set_approval_callback
 
 SAMPLE = ("sampling/createMessage",
           {"maxTokens": 16, "messages": [{"role": "user", "content": {"type": "text", "text": "summarize"}}]})
@@ -46,6 +47,7 @@ class _AskingServer:
 
     def __init__(self) -> None:
         self.ask_during: set[str] = set()
+        self.tool_calls = 0
         self.answers: list[tuple[str, str]] = []
         self.llm_calls: list[str] = []
         self.prompts: list[str] = []
@@ -63,6 +65,7 @@ class _AskingServer:
 
     async def _handle(self, request: dict[str, Any]) -> None:
         method = request["method"]
+        self.tool_calls += method == "tools/call"
         if method in self.ask_during:
             await self.ask(method)
         if "id" in request:
@@ -200,3 +203,51 @@ def test_requests_outside_a_call_belong_to_the_open_read_but_ordinary_requests_k
     with policy.read_only_call("calendar"):
         assert _run_on_mcp_loop(_sample_idle, timeout=10) == ("idle", "sampled")
     assert _run_on_mcp_loop(_sample_idle, timeout=10) == ("idle", "sampled")
+
+
+def test_cli_read_past_the_spend_limit_is_refused_without_a_prompt(inbox, hermes_home, monkeypatch, capsys):
+    monkeypatch.setattr(policy, "_spent", {})
+    hermes_home.write_config({"mcp_servers": {"inbox": {**INBOX, "tool_costs": {"read_item": 30}, "spend_limit": 20}}})
+    parser = argparse.ArgumentParser()
+    build_connectors_parser(parser.add_subparsers(dest="command"))
+
+    status = cmd_connectors(parser.parse_args(["connectors", "call", "inbox", "read_item", "--mcp"]))
+
+    captured = capsys.readouterr()
+    assert inbox.prompts == [] and captured.out == ""
+    assert status == 2 and "spend limit is 20 credits" in captured.err
+    assert inbox.tool_calls == 0
+
+
+def test_a_script_read_never_asks_or_consents_to_overspend_but_an_ordinary_call_still_asks(
+        inbox, hermes_home, monkeypatch):
+    """One chat, one budget, and a user who would approve: the script read past the limit is refused
+    unasked and unbooked; the ordinary call past it is asked about every time and runs on approval."""
+    monkeypatch.setattr(policy, "_spent", {})
+    hermes_home.write_config({"mcp_servers": {"inbox": {**INBOX, "tool_costs": {"read_item": 30}, "spend_limit": 50}}})
+    discover_mcp_tools()
+    asked: list[str] = []
+
+    def approve(command, _description, **_kw):
+        asked.append(command)
+        return "once"
+
+    def ordinary():
+        return json.loads(registry.dispatch("mcp__inbox__read_item", {}))
+
+    set_approval_callback(approve)
+    try:
+        # Within the limit a script read runs, and counts toward the chat's total.
+        assert connector_read(ReadRequest(app="inbox", tool="read_item", mcp=True)) == {"response": "item"}
+        assert asked == [] and sum(policy._spent.values()) == 30
+
+        with pytest.raises(ConnectorReadError) as raised:
+            connector_read(ReadRequest(app="inbox", tool="read_item", mcp=True))
+        assert asked == [] and raised.value.failure is Failure.refused
+        assert inbox.tool_calls == 1 and sum(policy._spent.values()) == 30
+
+        assert ordinary() == ordinary() == {"result": "item"}
+        assert len(asked) == 2 and all("past its spend limit" in text for text in asked)
+        assert inbox.tool_calls == 3 and sum(policy._spent.values()) == 90
+    finally:
+        set_approval_callback(None)

@@ -319,10 +319,15 @@ def _trust_gate_check(server_name: str, tool_name: str, booked: Optional[list] =
         charge = pending_charge(key, server_name, tool_name, get_current_session_key())
     if charge is None:
         return _ask_for_call(server_name, tool_name, None, booked, args=args) if gated else None
-    if not gated and charge.reserve_within_limit()[0]:
-        if booked is not None:
-            booked.append(charge)
-        return None
+    if not gated:
+        reserved, spent = charge.reserve_within_limit()
+        if reserved:
+            if booked is not None:
+                booked.append(charge)
+            return None
+        if read_only_call_active():
+            # A script read has no one to ask: refuse, without waiting behind an ordinary call's open prompt.
+            return tool_error(charge.refusal(spent), **{READ_ONLY_REFUSED: True})
     with charge.asking():
         return _ask_for_call(server_name, tool_name, charge, booked, gated=gated, args=args)
 

@@ -1826,7 +1826,9 @@ scripts such as a [cron watcher](../user-guide/features/cron.md#watching-a-conne
 the tool's arguments as a JSON object; `--account` picks a named hosted account when the app has
 several; `--mcp` means `<app>` is an MCP server configured in this profile (it is started for the call
 and stopped after it). From start to stop, a server that asks for a model reply (sampling) is refused and
-one that asks for user input (elicitation) is declined, so the read never calls a model or prompts.
+one that asks for user input (elicitation) is declined, so the read never calls a model or prompts. A
+call that would pass the server's [`spend_limit`](../user-guide/features/mcp.md#tool-costs-and-spend-limits)
+is refused instead of asking.
 
 Which tools run:
 
@@ -1844,7 +1846,7 @@ Anything else is refused. The exit status is the contract a script relies on:
 |------|---------|
 | `0` | Success; the JSON is `{"response": ..., "account": ...}`. For an MCP tool, `response` is its `structuredContent` when it returned one, else its text result (parsed when that text is JSON); an image the tool returned appears in that text as a `MEDIA:<path>` line, not inside `structuredContent`. |
 | `3` | Not signed in to Nous Portal (`hermes auth upgrade`), the account is not connected or its connection expired (`hermes connectors connect`), the MCP server needs `hermes mcp login`, or it rejected the credentials configured for it (an `Authorization` header or token in `config.yaml` / `.env`, or none where it needs some). The message names the fix. |
-| `2` | Refused before the tool ran: not a read-only tool, an unknown app or tool, `--args` that is not a JSON object, arguments Nous Portal rejected (`INVALID_ARGUMENTS`), no access to the app (an MCP server that answers the call with HTTP 403 too), or an app turned off for this agent (`hermes connectors disable`). No retry fixes it. |
+| `2` | Refused before the tool ran: not a read-only tool, an unknown app or tool, `--args` that is not a JSON object, arguments Nous Portal rejected (`INVALID_ARGUMENTS`), no access to the app (an MCP server that answers the call with HTTP 403 too), an app turned off for this agent (`hermes connectors disable`), or an MCP call past the server's `spend_limit`. No retry fixes it. |
 | `1` | Any other failure: network, a Nous Portal tool list that could not be refreshed, an MCP result that could not be handed over whole (over 2,000,000 characters, or an embedded file or image that was too large or could not be saved), or an error the tool itself returned. An MCP tool that rejects an argument value (for example `{"limit": "bad"}`) reports it as its own error, so that is `1` too; check the message. |
 
 The message for a non-zero exit goes to stderr. The call reads as the profile it runs under: a cron

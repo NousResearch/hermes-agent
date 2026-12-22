@@ -962,6 +962,7 @@ export interface SessionResumeResult {
     command?: string
     description?: string
     request_id?: string
+    smart_reason?: string
     smart_denied?: boolean
     why?: string
   }

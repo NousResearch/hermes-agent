@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import pytest
 
+import approval.denial_breaker as denial_breaker
 import approval.gate as approval_module
 from approval import context as approval_context
 from approval.gate import check_all_command_guards
@@ -54,12 +55,12 @@ def _clean_approval_env(monkeypatch):
     monkeypatch.setattr(approval_context, "_get_approval_mode", lambda: "manual")
     approval_module._session_approved.clear()
     approval_module._permanent_approved.clear()
-    approval_module._denial_tally.clear()
+    denial_breaker._denial_tally.clear()
     set_approval_callback(None)
     yield
     approval_module._session_approved.clear()
     approval_module._permanent_approved.clear()
-    approval_module._denial_tally.clear()
+    denial_breaker._denial_tally.clear()
     set_approval_callback(None)
 
 

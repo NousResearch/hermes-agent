@@ -50,7 +50,11 @@ export function canonicalPromptParams(kind: unknown, sessionId: string, prompt: 
     : { session_id: sessionId, request_id: prompt.prompt_id, command: prompt.command, description: prompt.description, choices,
         allow_permanent: choices.includes('always'), edit: prompt.edit, why: prompt.why, effect: prompt.effect,
         ...(typeof prompt.runs_on === 'string' ? { runs_on: prompt.runs_on } : {}),
-        ...(prompt.boundary && typeof prompt.boundary === 'object' ? { boundary: prompt.boundary } : {}) }
+        ...(prompt.boundary && typeof prompt.boundary === 'object' ? { boundary: prompt.boundary } : {}),
+        // Guardian escalation context (approval-explain): the card renders the reason. Without
+        // these two keys the projection drops them before the renderer ever sees them.
+        ...(typeof prompt.smart_reason === 'string' ? { smart_reason: prompt.smart_reason } : {}),
+        ...(prompt.smart_denied === true ? { smart_denied: true } : {}) }
 }
 
 // Only the authenticated adapter can establish this renderer-side provenance;

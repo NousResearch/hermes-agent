@@ -19,6 +19,7 @@ from unittest.mock import patch
 
 import pytest
 
+import approval.denial_breaker as denial_breaker
 import approval.gate as approval_module
 from approval import context as approval_context
 from approval.gate import check_all_command_guards, check_execute_code_guard
@@ -48,10 +49,10 @@ def _clean_approval_env(monkeypatch):
     approval_module._permanent_approved.clear()
     # The consecutive-denial breaker is process-global; a tally left behind by
     # another test would leak its escalated addendum into these assertions.
-    approval_module._denial_tally.clear()
+    denial_breaker._denial_tally.clear()
     set_approval_callback(None)
     yield
-    approval_module._denial_tally.clear()
+    denial_breaker._denial_tally.clear()
     set_approval_callback(None)
 
 
@@ -199,7 +200,7 @@ class TestExecuteCodeGuardCliDenialBreakerParity:
             result = check_execute_code_guard("print('hi')", "local")
             assert result.get("outcome") == "denied"
 
-        assert not approval_module._denial_tally, (
+        assert not denial_breaker._denial_tally, (
             "a human deny must not advance the guardian-verdict breaker "
             "(check_all_command_guards does not)"
         )
@@ -209,9 +210,9 @@ class TestExecuteCodeGuardCliDenialBreakerParity:
     ):
         monkeypatch.setenv("HERMES_EXEC_ASK", "1")
         session_key = approval_module.get_current_session_key()
-        threshold = approval_module._get_denial_breaker_threshold()
+        threshold = denial_breaker._get_denial_breaker_threshold()
         for _ in range(threshold):
-            approval_module._record_denial(session_key)
+            denial_breaker._record_denial(session_key)
         expected = approval_module._denial_breaker_addendum(session_key)
         assert expected, "breaker should be tripped for this fixture"
 

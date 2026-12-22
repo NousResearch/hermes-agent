@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import pytest
 
+from approval import denial_breaker as D
 from approval import gate as A
 from approval import prompt as approval_prompt
 from approval.detection import patterns as approval_detection
@@ -38,8 +39,8 @@ def breaker_session(monkeypatch):
     monkeypatch.delenv("HERMES_EXEC_ASK", raising=False)
     monkeypatch.setattr(approval_context, "_get_approval_mode", lambda: "smart")
     monkeypatch.setattr(A, "_YOLO_MODE_FROZEN", False)
-    monkeypatch.setattr(approval_smart, "_smart_approve", lambda _c, _d: "deny")
-    monkeypatch.setattr(A, "_get_denial_breaker_threshold", lambda: 3)
+    monkeypatch.setattr(approval_smart, "_smart_approve", lambda _c, _d: ("deny", ""))
+    monkeypatch.setattr(D, "_get_denial_breaker_threshold", lambda: 3)
     monkeypatch.setattr(
         A, "detect_dangerous_command",
         lambda command: (True, "breaker-test-danger", f"risk:{command}"),
@@ -51,7 +52,7 @@ def breaker_session(monkeypatch):
 
     session_key = "breaker-test-session"
     token = approval_context.set_current_session_key(session_key)
-    A._reset_denials(session_key)
+    D._reset_denials(session_key)
     with A._lock:
         A._permanent_approved.discard("breaker-test-danger")
         A._permanent_approved.discard("execute_code")
@@ -63,7 +64,7 @@ def breaker_session(monkeypatch):
         yield session_key
     finally:
         approval_context.reset_current_session_key(token)
-        A._reset_denials(session_key)
+        D._reset_denials(session_key)
         with A._lock:
             A._gateway_queues.pop(session_key, None)
             A._gateway_notify_cbs.pop(session_key, None)
@@ -118,12 +119,12 @@ def test_approval_resets_tally(breaker_session, monkeypatch):
     _denied_terminal("dangerous two")
 
     # Guardian approves the next command → tally resets.
-    monkeypatch.setattr(approval_smart, "_smart_approve", lambda _c, _d: "approve")
+    monkeypatch.setattr(approval_smart, "_smart_approve", lambda _c, _d: ("approve", ""))
     ok = _denied_terminal("benign command")
     assert ok["approved"] is True and ok.get("smart_approved") is True
 
     # Back to denials: the count restarts, so the next deny is #1, not #3.
-    monkeypatch.setattr(approval_smart, "_smart_approve", lambda _c, _d: "deny")
+    monkeypatch.setattr(approval_smart, "_smart_approve", lambda _c, _d: ("deny", ""))
     after = _denied_terminal("dangerous again")
     assert after["approved"] is False
     assert BREAKER_MARKER not in after["message"]
@@ -171,8 +172,8 @@ def test_headless_smart_deny_increments_and_trips(monkeypatch):
     monkeypatch.setenv("HERMES_EXEC_ASK", "0")
     monkeypatch.setattr(approval_context, "_get_approval_mode", lambda: "smart")
     monkeypatch.setattr(A, "_YOLO_MODE_FROZEN", False)
-    monkeypatch.setattr(approval_smart, "_smart_approve", lambda _c, _d: "deny")
-    monkeypatch.setattr(A, "_get_denial_breaker_threshold", lambda: 3)
+    monkeypatch.setattr(approval_smart, "_smart_approve", lambda _c, _d: ("deny", ""))
+    monkeypatch.setattr(D, "_get_denial_breaker_threshold", lambda: 3)
     monkeypatch.setattr(A, "_is_interactive_cli", lambda: True)
     monkeypatch.setattr(
         A, "detect_dangerous_command",
@@ -190,7 +191,7 @@ def test_headless_smart_deny_increments_and_trips(monkeypatch):
 
     session_key = "headless-breaker-session"
     token = approval_context.set_current_session_key(session_key)
-    A._reset_denials(session_key)
+    D._reset_denials(session_key)
     with A._lock:
         A._permanent_approved.discard("headless-breaker-danger")
         A._session_approved.get(session_key, set()).discard(
@@ -204,7 +205,7 @@ def test_headless_smart_deny_increments_and_trips(monkeypatch):
         assert BREAKER_MARKER in third["message"]
     finally:
         approval_context.reset_current_session_key(token)
-        A._reset_denials(session_key)
+        D._reset_denials(session_key)
 
 
 # ---------------------------------------------------------------------------
@@ -213,20 +214,20 @@ def test_headless_smart_deny_increments_and_trips(monkeypatch):
 
 def test_tally_evicts_oldest_sessions():
     with A._lock:
-        saved = dict(A._denial_tally)
-        A._denial_tally.clear()
+        saved = dict(D._denial_tally)
+        D._denial_tally.clear()
     try:
-        for i in range(A._DENIAL_TALLY_MAX_SESSIONS + 10):
-            A._record_denial(f"evict-session-{i}")
+        for i in range(D._DENIAL_TALLY_MAX_SESSIONS + 10):
+            D._record_denial(f"evict-session-{i}")
         with A._lock:
-            assert len(A._denial_tally) == A._DENIAL_TALLY_MAX_SESSIONS
+            assert len(D._denial_tally) == D._DENIAL_TALLY_MAX_SESSIONS
             # Oldest entries were evicted, newest survive.
-            assert "evict-session-0" not in A._denial_tally
+            assert "evict-session-0" not in D._denial_tally
             assert (
-                f"evict-session-{A._DENIAL_TALLY_MAX_SESSIONS + 9}"
-                in A._denial_tally
+                f"evict-session-{D._DENIAL_TALLY_MAX_SESSIONS + 9}"
+                in D._denial_tally
             )
     finally:
         with A._lock:
-            A._denial_tally.clear()
-            A._denial_tally.update(saved)
+            D._denial_tally.clear()
+            D._denial_tally.update(saved)

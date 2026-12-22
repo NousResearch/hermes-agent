@@ -98,8 +98,11 @@ def commit_compaction(
     for key in ("held_for_cas", "carried_messages"):
         if kwargs.get(key):
             kwargs[key] = [m for m in kwargs[key] if not projected(m)]
+    # Transcript-only writes must still bind to adapters predating the prompt keyword.
+    system_prompt = kwargs.pop("system_prompt", None)
+    prompt = {} if system_prompt is None else {"system_prompt": system_prompt}
     if persistence is None:
-        session_db.archive_and_compact(session_id, compacted_messages, **kwargs)
+        session_db.archive_and_compact(session_id, compacted_messages, **kwargs, **prompt)
         return
 
     def held(key: str) -> Optional[tuple[HeldMessage, ...]]:
@@ -112,10 +115,9 @@ def commit_compaction(
         watermark=None if watermark is None else Watermark(MessageId(int(watermark)) if watermark else None),
         carried_tail_count=kwargs.get("tail_count", 0), lock_holder=kwargs.get("lock_holder"),
         model_config_patch=kwargs.get("model_config_patch"), carried=held("carried_messages") or (),
-        system_prompt=kwargs.get("system_prompt"),
         coverage=None if covered_ids is None else HeldCoverage(
             covered_ids=tuple(MessageId(int(i)) for i in covered_ids), unresolved=held("unresolved_held") or ()),
-        held_for_cas=held("held_for_cas"))
+        held_for_cas=held("held_for_cas"), **prompt)
     with post_commit_annotations():
         stamp_live(compacted_messages, result)
 

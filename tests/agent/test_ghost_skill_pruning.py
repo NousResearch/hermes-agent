@@ -282,11 +282,14 @@ class TestMarkerSurvivesRealCompress:
         from agent.context_compressor_prune import tool_output_text
         from tools.results import _pageable_text, pageable_archive_text
 
-        raw = prefix * 100_000 + "0" + suffix * 100_000
+        # The decoder can accept arrays whose indented form grows quadratically.
+        depth = 256 if prefix == "[" else 100_000
+        raw = prefix * depth + "0" + suffix * depth
         assert tool_output_text("terminal", raw) == raw
         assert _pageable_text(raw).content == raw
-        page, wrapped = pageable_archive_text(raw, "result.json", 2000)
+        page, wrapped = pageable_archive_text(raw, "result.json", 200)
         assert wrapped and page.replace("\n", "") == raw
+        assert pageable_archive_text("[1,2]", "result.json", 200) == ("[\n  1,\n  2\n]", False)
 
     def test_failed_summary_lists_files_from_deeply_nested_arguments(self):
         """Arguments that decode but nest past Python's recursion limit still reach the local fallback

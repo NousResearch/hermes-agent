@@ -918,13 +918,28 @@ def is_pruned_archive(path: str) -> bool:
     return isinstance(path, str) and _PRUNED_ARCHIVE_RE.search(path) is not None
 
 
+def _too_deep_to_indent(payload: list) -> bool:
+    """Avoid quadratic whitespace growth even on runtimes that decode very deep arrays."""
+    stack = [iter(payload)]
+    while stack:
+        for item in stack[-1]:
+            if isinstance(item, (list, dict)):
+                if len(stack) >= 128:
+                    return True
+                stack.append(iter(item.values() if isinstance(item, dict) else item))
+                break
+        else:
+            stack.pop()
+    return False
+
+
 def _json_archive_text(raw: str, width: int) -> str:
     """A JSON archive pages by the text it wraps; a top-level array is printed one item per line."""
     if raw.lstrip().startswith("["):
         try:
             payload = json.loads(raw)
             if isinstance(payload, list):
-                return json.dumps(payload, ensure_ascii=False, indent=2)
+                return raw if _too_deep_to_indent(payload) else json.dumps(payload, ensure_ascii=False, indent=2)
         except RecursionError:
             return raw
         except (TypeError, ValueError):

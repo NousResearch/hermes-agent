@@ -11,7 +11,8 @@ import pytest
 
 from evals.plugin_identity import census_catalog
 from evals.plugin_identity.census_catalog import (
-    PinnedRepo, package_name, read_desktop_part, read_entry_points, read_manifest, summary,
+    PinnedRepo, catalog_files, census_row, package_name, read_desktop_part, read_entry_points, read_manifest,
+    summary,
 )
 
 DEEP = 200_000   # more nested lists than any supported Python decodes
@@ -171,3 +172,11 @@ def test_a_report_that_cannot_be_written_leaves_the_previous_one(run_census, tmp
     finally:
         resource.setrlimit(resource.RLIMIT_FSIZE, limits)
     assert report.read_text(encoding="utf-8") == "[{}]"
+
+
+def test_a_catalog_file_that_cannot_be_read_is_an_invalid_entry(tmp_path):
+    (tmp_path / "bad.yaml").write_bytes(b"name: caf\xe9\n")
+    (tmp_path / "good.yaml").write_text(_entry("good"), encoding="utf-8")
+    bad, good = catalog_files(tmp_path)
+    assert (bad.stem, bad.entry, good.entry.name) == ("bad", None, "good")
+    assert census_row(bad, {})["failure"]["kind"] == "invalid_entry"

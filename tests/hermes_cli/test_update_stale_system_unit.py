@@ -1,6 +1,7 @@
 """#151375: before the commit point and the drain, a non-root ``hermes update`` leaves running its own
 system unit whose ``ExecStart`` differs from the generated one."""
 import getpass
+import signal
 from types import SimpleNamespace
 
 import pytest
@@ -69,12 +70,76 @@ def test_stale_survivor_escalation_skips_only_the_left_running_units_gateways(tm
     svc, out, _mutating, drained = _restart_installed_unit(
         tmp_path, monkeypatch, lambda line: LEGACY_EXEC if line.startswith("ExecStart=") else line)
     unit_cgroup = f"/system.slice/{svc}.service"
-    cgroups = {MAIN_PID: unit_cgroup, 5555: unit_cgroup, 777: "/user.slice/user-1000.slice/session-2.scope", 888: None}
+    cgroups = {
+        MAIN_PID: unit_cgroup, 5555: unit_cgroup + "/child",
+        777: f"/system.slice/other.service/delegated/{svc}.service",
+        888: None,
+    }
+    monkeypatch.setattr(pause, "_unit_cgroup", lambda scope, unit: unit_cgroup)
     monkeypatch.setattr(pause, "_pid_cgroup", lambda pid: cgroups[pid])
+    monkeypatch.setattr(gateway_mod, "_get_service_pids", lambda **kw: {MAIN_PID})
     rows = [{"profile": "default", "pid": pid, "state": "stale", "code_sha": "a" * 40} for pid in cgroups]
 
     assert signal_stale_fleet_survivors(rows, out, 1.0) == [777]
     assert drained == [777]
+
+
+@pytest.mark.platforms("linux")
+@pytest.mark.parametrize("control_group_readable", [True, False])
+def test_fleet_manual_sweep_protects_left_running_system_unit_children(
+    monkeypatch, capsys, control_group_readable,
+):
+    """The wrapper is the only supervisor PID; its child must not be treated as manual (#162332)."""
+    from hermes_cli import update_cmd_posix_pause as pause
+
+    svc = "hermes-gateway"
+    unit_cgroup = f"/system.slice/{svc}.service"
+    groups = {
+        5555: unit_cgroup + "/child",
+        777: f"/system.slice/other.service/delegated/{svc}.service",
+        888: None,
+    }
+    relaunch = []
+    signals = []
+
+    def leave_system_unit(_restarted, failed, _scoped, _budget, _pending, left_running):
+        failed.append(svc)
+        left_running.add(svc)
+
+    def systemctl(argv, **_kwargs):
+        assert argv == ["systemctl", "show", svc, "--property=ControlGroup", "--value"]
+        return SimpleNamespace(
+            returncode=0 if control_group_readable else 1,
+            stdout=unit_cgroup + "\n" if control_group_readable else "",
+        )
+
+    monkeypatch.setattr(fleet, "_systemctl", systemctl)
+    monkeypatch.setattr(fleet, "_restart_systemd_gateway_units", leave_system_unit)
+    monkeypatch.setattr(fleet, "_scoped_manual_gateway_pids", lambda pids, **kw: list(pids))
+    monkeypatch.setattr(fleet, "_idle_on_demand_gateways", lambda pids: set())
+    monkeypatch.setattr(fleet, "_process_start_times", lambda pids: {})
+    monkeypatch.setattr(fleet, "_force_kill_stuck_gateways", lambda killed: None)
+    monkeypatch.setattr(fleet, "_recover_after_restart_phase_abort",
+                        lambda exc, *_a, **_k: pytest.fail(f"restart phase aborted: {exc!r}"))
+    monkeypatch.setattr(fleet.os, "kill", lambda pid, signum: signals.append((pid, signum)))
+    monkeypatch.setattr(pause, "_pid_cgroup", lambda pid: groups[pid])
+    monkeypatch.setattr(pause, "already_restarted", lambda: {"pids": set()})
+    monkeypatch.setattr(gateway_mod, "find_gateway_pids", lambda **kw: list(groups))
+    monkeypatch.setattr(gateway_mod, "_get_service_pids", lambda **kw: {MAIN_PID})
+    monkeypatch.setattr(gateway_mod, "find_profile_gateway_processes",
+                        lambda **kw: [SimpleNamespace(pid=5555, profile="default")])
+    monkeypatch.setattr(gateway_mod, "_prepare_profile_gateway_update_restart",
+                        lambda profile, pid: relaunch.append((profile, pid)))
+
+    restart = fleet._restart_gateway_fleet_after_update(SimpleNamespace(runtimes=[]), gateway_mode=False)
+
+    assert restart.incomplete
+    assert relaunch == []
+    assert signals == ([(777, signal.SIGTERM)] if control_group_readable else [])
+    assert restart.killed_pids == ({777} if control_group_readable else set())
+    output = capsys.readouterr().out
+    assert "PID 888" in output and "restart is still owed" in output
+    assert ("PID 777" in output) is not control_group_readable
 
 
 @pytest.mark.platforms("linux")

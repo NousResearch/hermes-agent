@@ -884,10 +884,7 @@ export function releaseSessionTranscript(runtimeId: string, state?: ClientSessio
   flushSettledTranscriptTail(retained, runtimeSessionOwner(runtimeId), sessionNeedsInput(retained, runtimeId))
   $sessionStates.set({
     ...current,
-    [runtimeId]:
-      Array.isArray(retained.messages) && retained.messages.length === 0
-        ? retained
-        : { ...retained, messages: [], transcriptReleased: true }
+    [runtimeId]: retained.messages?.length === 0 ? retained : { ...retained, messages: [], transcriptReleased: true }
   })
 }
 

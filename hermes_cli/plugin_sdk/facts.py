@@ -6,7 +6,7 @@ data without credentials, so the same object serves both plugin loaders.
 
 from collections.abc import Callable, Mapping
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 from urllib.parse import urlsplit
 
 from .adapters import _rebuilt
@@ -14,7 +14,7 @@ from .adapters import _rebuilt
 if TYPE_CHECKING:
     from agent.account_usage import AccountUsageSnapshot
     from hermes_cli.providers import ProviderDef
-    from hermes_sdk.models import AccountUsage, ModelRoute, ProviderRow, UsageCost
+    from hermes_sdk.models import AccountUsage, CostBreakdown, ModelRoute, ProviderRow, UsageCost
     from .activation import Registrar
 
 
@@ -24,7 +24,10 @@ def _count(usage: Mapping[str, object], name: str) -> int:
 
 
 def usage_cost(model: str, usage: Mapping[str, object], provider: str, base_url: str | None) -> "UsageCost":
-    """Price *usage* (`CanonicalUsage` buckets) as Hermes prices its own calls."""
+    """Price *usage* (`CanonicalUsage` buckets) as Hermes prices its own calls.
+
+    No key is passed on: the price lookup itself uses the one configured for exactly *base_url*.
+    """
     from agent.turn_usage import usage_cost_or_unknown
     from agent.usage_pricing import CanonicalUsage
 
@@ -43,7 +46,12 @@ def usage_cost(model: str, usage: Mapping[str, object], provider: str, base_url:
     )
     result = usage_cost_or_unknown(model, counted, provider=provider, base_url=base_url or None)
     amount = result.amount_usd
-    return {"amount_usd": None if amount is None else float(amount), "status": result.status, "label": result.label}
+    cost: UsageCost = {
+        "amount_usd": None if amount is None else float(amount), "status": result.status, "label": result.label,
+    }
+    if result.breakdown:
+        cost["breakdown"] = cast("CostBreakdown", {kind: float(dollars) for kind, dollars in result.breakdown})
+    return cost
 
 
 def event_cost(payload: Mapping[str, object]) -> "UsageCost | None":
@@ -138,6 +146,36 @@ class HostModels:
             config = load_config_readonly() or {}
             return resolve_provider_full(provider, config.get("providers"), get_compatible_custom_providers(config))
 
+    def normalize_provider(self, name: str) -> str:
+        from hermes_cli.config import load_config_readonly
+        from hermes_cli.models import normalize_provider
+        from hermes_cli.plugins_loader import _plugin_home_scope
+        from hermes_cli.providers import resolve_user_provider
+
+        raw = name.strip().lower()
+        with _plugin_home_scope(self._home()):
+            # `providers.ollama` is the user's own endpoint, though `ollama` is also an alias.
+            if not raw or resolve_user_provider(raw, (load_config_readonly() or {}).get("providers") or {}):
+                return raw
+            return normalize_provider(raw)
+
+    def service_tier(self, provider: str, model: str, tier: str) -> str | None:
+        from agent.fast_mode import STATIC_TIERS, parse_exact_service_tier, service_tier_word
+        from hermes_cli.models import resolve_fast_mode_overrides
+        from hermes_cli.plugins_loader import _plugin_home_scope
+
+        wire = parse_exact_service_tier(tier)
+        if wire and wire not in STATIC_TIERS:
+            raise ValueError(f"unknown service tier: {tier}")  # `auto` and `cold` are session modes, not tiers
+        if not wire:
+            return service_tier_word(wire)
+        definition = self._definition(provider)
+        custom = definition is not None and definition.source == "user-config"
+        with _plugin_home_scope(self._home()):
+            offered = resolve_fast_mode_overrides(
+                model, provider=provider, base_url=definition.base_url if definition and custom else None, tier=wire)
+        return service_tier_word(wire) if offered else None
+
     def route(self) -> "ModelRoute":
         from agent.auxiliary_client import _read_main_model, _read_main_provider
         from hermes_cli.plugins_loader import _plugin_home_scope
@@ -185,6 +223,15 @@ class _Models:
     def known(self, provider: str) -> bool:
         self._check()
         return self._ctx.models.known(provider) is True
+
+    def normalize_provider(self, name: str) -> str:
+        self._check()
+        return str(self._ctx.models.normalize_provider(name))
+
+    def service_tier(self, provider: str, model: str, tier: str) -> str | None:
+        self._check()
+        offered = self._ctx.models.service_tier(provider, model, tier)
+        return None if offered is None else str(offered)
 
     def route(self) -> "ModelRoute":
         from hermes_sdk.models import ModelRoute

@@ -16,6 +16,7 @@ def test_retire_agent_flushes_pending_memory_before_shutdown():
         _session_messages = [{'role': 'user', 'content': 'hi'}]
 
         def shutdown_memory_provider(self, messages):
+            assert messages == self._session_messages
             calls.append('shutdown')
 
         def release_clients(self):

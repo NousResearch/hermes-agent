@@ -1,0 +1,15 @@
+name: temper-ontology
+repo: https://github.com/DjarinDin/temper-ontology
+sha: 5f2f034c2cdd7ce23ebe26512052dad632ba7bc1
+version: "1.0.1"
+description: Load shared definitions from the active Hermes profile into each new session prompt after memory.
+maintainer: DjarinDin
+tier: community
+category: memory
+requires_hermes: ">=0.22.0"
+docs_url: https://github.com/DjarinDin/temper-ontology#readme
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

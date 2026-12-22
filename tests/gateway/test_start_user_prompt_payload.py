@@ -200,22 +200,26 @@ def test_start_user_prompt_payload_defers_native_messages_enriched_after_admissi
     }
 
 
-def test_tui_synthesized_followup_and_notification_turns_pass_human_prompt_false(monkeypatch):
+def test_tui_run_prompt_submit_omits_start_fields_for_synthesized_turns_only(monkeypatch):
+    from contextlib import nullcontext
+    from types import SimpleNamespace
     from tui_gateway import server
 
-    captured: list[tuple[str, bool]] = []
+    emitted: list[tuple[str, dict | None]] = []
+    monkeypatch.setattr(server, "_ensure_session_db_row", lambda _s: True)
+    monkeypatch.setattr(server, "_admit_prompt_turn", lambda *_a, **_kw: ([], SimpleNamespace(session_id="s1")))
+    monkeypatch.setattr(server, "_session_profile_runtime_scope", lambda _s: nullcontext())
+    monkeypatch.setattr(server, "_emit", lambda event, _sid, payload=None: emitted.append((event, payload)))
+    monkeypatch.setattr(server, "_routing_provenance_db", lambda _s: nullcontext(None))
+    monkeypatch.setattr(server, "_start_session_work", lambda *_a, **_kw: object())
+    synth_session = {"session_key": "s1", "_notif_turn_claim": object()}
+    server._run_prompt_submit("r-goal", "s1", synth_session, "[Continuing toward your standing goal]")
+    server._run_prompt_submit("r-drain", "s1", synth_session, "queued human prompt", queued_prompt_generation=1)
+    server._run_prompt_submit("r-human", "s1", {"session_key": "s1"}, "direct human prompt")
 
-    def fake_submit(rid, sid, session, text, **kwargs):
-        captured.append((str(text), kwargs.get("human_prompt", True)))
-        return True
-
-    monkeypatch.setattr(server, "_emit", lambda *_a, **_kw: None)
-    monkeypatch.setattr(server, "_run_prompt_submit", fake_submit)
-
-    server._dispatch_followup_turn("r1", "s1", {"_notif_turn_claim": object()}, "[Continuing toward your standing goal]", "goal")
-    server._notif_submit("r2", "s1", {"_notif_turn_claim": object()}, "[Kanban batch]", "kanban")
-
-    assert captured == [
-        ("[Continuing toward your standing goal]", False),
-        ("[Kanban batch]", False),
+    start_payloads = [payload for event, payload in emitted if event == "message.start"]
+    assert start_payloads == [
+        None,
+        {"user_text": "queued human prompt"},
+        {"user_text": "direct human prompt"},
     ]

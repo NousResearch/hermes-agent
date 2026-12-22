@@ -194,8 +194,13 @@ def _oversized_entry_message(target: str, before: list[str], after: list[str], l
     if not too_long:
         return None
     rest = [e for e in after if e not in too_long]
-    room = max(0, limit - len(ENTRY_DELIMITER.join(rest + [""] * len(too_long))))
+    room = limit - len(ENTRY_DELIMITER.join(rest + [""] * len(too_long)))
     one = len(too_long) == 1
+    if room < len(too_long):
+        space = (f"shortening alone cannot work. Even at one character per entry you need "
+                 f"{len(too_long) - room:,} more chars of space including separators.")
+    else:
+        space = f"{room:,} chars are free for {'the complete entry' if one else 'those entries together'}."
     skill = "" if target == "user" else (
         "If it is a reusable procedure or reference, keep the full text where it loads only when needed: create a "
         "skill with skill_manage, confirm it with skill_view, then add a short pointer entry here (e.g. 'Release "
@@ -203,9 +208,8 @@ def _oversized_entry_message(target: str, before: list[str], after: list[str], l
         "missing note. Do not put personal facts in a skill. ")
     return (f"{'This entry is' if one else 'These entries are'} {' and '.join(f'{len(e):,}' for e in too_long)} chars "
             f"but the whole store holds {limit:,}, so no compaction can make {'it' if one else 'them'} fit. Nothing "
-            f"was saved and the text was not truncated. Keep the existing entries. To save {'it' if one else 'them'} here, shorten "
-            f"{'it' if one else 'them'} and retry: {room:,} chars are free for {'the complete entry' if one else 'those entries together'}; free "
-            f"room only for what the shortened version still needs. {skill}{_provider_hint()}")
+            f"was saved and the text was not truncated. Shorten the proposed text. If you retry with the same other changes "
+            f"in place, {space} {skill}{_provider_hint()}")
 
 
 def _repeated_span_message(old_text: str, count: int) -> str:

@@ -1,8 +1,10 @@
 """A native provider keeps its release until the next successful scan or disable."""
 
+import json
 import os
 import shutil
 from argparse import Namespace
+from pathlib import Path
 
 import pytest
 
@@ -269,6 +271,79 @@ def test_companion_restores_shadowed_profile(tmp_path, monkeypatch, mode):
             current = lookup("shared-kit")
             assert current is not None and current.display_name == winner
             assert lookup(winner) is current and lookup(gone) is None
+
+
+_OWNED = """
+from hermes_sdk import Plugin
+from hermes_sdk.providers import ProviderProfile
+
+plugin = Plugin()
+
+def build(services):
+    class Owned(ProviderProfile):
+        def build_extra_body(self, **context):
+            services.data_dir.mkdir(parents=True, exist_ok=True)
+            with (services.data_dir / "writers").open("a") as log:
+                log.write(self.name + " ")
+            return {"data": str(services.data_dir), "login": str(services.login_dir),
+                    "endpoint": list(services.owner_setting("endpoint")),
+                    "writers": (services.data_dir / "writers").read_text().split()}
+    return Owned(name=PROFILE)
+
+plugin.model_provider(build)
+"""
+
+
+@pytest.mark.parametrize("mode", ["in_process", "host"])
+def test_companion_storage_belongs_to_its_plugin(tmp_path, monkeypatch, mode):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    monkeypatch.setenv("HERMES_BUNDLED_PLUGINS", str(empty))
+    monkeypatch.setattr(providers, "_BUNDLED_PLUGINS_DIR", empty)
+    standalone = ("other", "route", "my-prov")
+    companions = {"pkg-a/route": "other", "pkg-b/route": "route", "pkg-c/route": "route"}
+    for parent in ("pkg-a", "pkg-b", "pkg-c"):
+        folder = tmp_path / "plugins" / parent
+        folder.mkdir(parents=True)
+        (folder / "plugin.yaml").write_text(f"name: {parent}\nversion: 1.0.0\nprovides_model_providers: [route]\n")
+        (folder / "__init__.py").write_text("from hermes_sdk import Plugin\nplugin = Plugin()\n")
+    for path, name in (companions | {name: name for name in standalone}).items():
+        folder = tmp_path / "plugins" / path
+        folder.mkdir()
+        (folder / "plugin.yaml").write_text(f"name: {name}\nkind: model-provider\n")
+        (folder / "__init__.py").write_text(f"PROFILE = 'p-{path.replace('/', '-')}'\n" + _OWNED)
+    # pkg-c/route has no settings of its own, so it must read none.
+    entries = {key: {"settings": {"endpoint": key}} for key in (*standalone, "pkg-a/route", "pkg-b/route")}
+    (tmp_path / "config.yaml").write_text(json.dumps({"plugins": {
+        "isolation": mode, "enabled": ["pkg-a", "pkg-b", "pkg-c", *standalone], "entries": entries}}))
+    manager = plugins.get_plugin_manager()
+    with isolated_provider_registry():
+        try:
+            manager.discover_and_load(force=True)
+
+            def owned(path):
+                name = f"p-{path.replace('/', '-')}"
+                profile = providers.get_provider_profile(name)
+                assert profile is not None, providers.plugin_load_errors()
+                facts = profile.build_extra_body()
+                assert facts["writers"] == [name]  # nobody else wrote to this directory
+                return facts
+
+            for name in standalone:
+                facts = owned(name)
+                assert facts["data"] == str(tmp_path / "plugin-data" / name)
+                assert facts["login"] == str(tmp_path / "cli-logins" / name)
+                assert facts["endpoint"] == [name]
+            scoped = {path: owned(path) for path in companions}
+            assert [facts["endpoint"] for facts in scoped.values()] == [["pkg-a/route"], ["pkg-b/route"], []]
+            logins = {Path(facts["login"]) for facts in scoped.values()}
+            assert len(logins) == 3 and {path.parent for path in logins} == {tmp_path / "cli-logins"}
+            assert not {path.name for path in logins} & set(standalone)
+        finally:
+            manager.unload()
+            if host := manager._running_plugin_host():
+                host.shutdown()
 
 
 _CLI_MODEL = """

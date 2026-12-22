@@ -467,8 +467,20 @@ In-memory `SettingsService` supporting dotted keys and provider settings.
 `from hermes_sdk.testing import FakeSettings`
 
 ```python
-FakeSettings(initial: Mapping[str, object] | None = None, *, provider_settings: Mapping[tuple[str, str, str], object] | None = None)
+FakeSettings(initial: Mapping[str, object] | None = None, *, provider_settings: Mapping[tuple[str, str, str], object] | None = None, platforms: Mapping[str, PlatformSettings] | None = None)
 ```
+
+See [`PlatformSettings`](./platform.md#platform-settings).
+
+### FakeSettings.platform [#fake-settings-platform]
+
+Return the settings you supplied. Raises `ValueError` for a platform you did not supply.
+
+```python
+FakeSettings.platform(name: str) -> PlatformSettings
+```
+
+See [`PlatformSettings`](./platform.md#platform-settings).
 
 ### FakeSettings.get [#fake-settings-get]
 

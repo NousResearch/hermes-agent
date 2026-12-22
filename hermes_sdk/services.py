@@ -13,7 +13,7 @@ from .projection import Json, thaw
 if TYPE_CHECKING:
     from cron.blueprint_catalog import BlueprintSlot
     from cron.execution_identity import CronExecution
-    from gateway.platform_adapter import Attachment
+    from gateway.platform_adapter import Attachment, PlatformSettings
     from .invocation import CommandContext
     from hermes_cli.plugin_events import PluginInventory, RegisteredPlugin, RegisteredTool
     from hermes_cli.plugins_idle_tasks import IdleTaskRun
@@ -273,6 +273,14 @@ class SettingsService(Protocol):
         """Read one public setting of a media provider registered by this plugin."""
         ...
 
+    def platform(self, name: str) -> "PlatformSettings":
+        """The `platforms.<name>` settings of a platform this plugin declared, read fresh each time.
+
+        Raises `ValueError` for any other platform, and in `@plugin.setup`, which runs before
+        Hermes registers the platform.
+        """
+        ...
+
 
 class SecretsReader(Protocol):
     """Only names in requires_env or optional_env are available."""
@@ -530,6 +538,13 @@ class MediaService(Protocol):
 
         Hermes classifies it by name and type as the built-in platforms do; `kind` decides only
         when those are ambiguous. Raises `ValueError` for an image Hermes cannot read.
+        """
+        ...
+
+    def max_inbound_bytes(self) -> int:
+        """The largest received file the user lets Hermes hold in memory. `0` means no limit.
+
+        Check a file's announced size before downloading it.
         """
         ...
 

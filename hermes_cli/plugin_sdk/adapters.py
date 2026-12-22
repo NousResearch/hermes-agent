@@ -180,6 +180,10 @@ class _Media:
         self._check()
         return self._ctx.media.save_inbound(data, filename=filename, mime_type=mime_type, kind=kind)
 
+    def max_inbound_bytes(self) -> int:
+        self._check()
+        return self._ctx.media.max_inbound_bytes()
+
     def accepts_images(self) -> bool:
         self._check()
         return self._ctx.media.accepts_images()

@@ -10,6 +10,8 @@ from .adapters import _public_url, _rebuilt
 from .backends import reserved_names
 
 if TYPE_CHECKING:
+    from gateway.platform_adapter import PlatformSettings
+    from gateway.platform_registry import PlatformEntry
     from hermes_cli.plugins_context import PluginContext
     from hermes_sdk import NavigationDecision
     from hermes_sdk.projection import Json
@@ -349,6 +351,36 @@ class HostPolicy:
 
         return all(rank(ctx.plugin_id) > rank(other) for other in namesakes)
 
+    def _own_platform(self, name: str) -> "PlatformEntry":
+        from gateway.platform_registry import platform_registry
+
+        ctx = self._require_ctx()
+        manager = ctx._manager
+        # Without the discovery lock: a sweep holding it can be waiting for the very callback that asks.
+        held = next((item for item in reversed(list(manager._registration_order))
+                     if item.active and item.kind == "platform" and item.key == name), None)
+        entry, _ = platform_registry.snapshot_registration(name, scope=manager.scope_key)
+        if held is None or held.plugin_key != ctx.plugin_id or entry is None:
+            raise ValueError(f"This plugin has not registered a platform named {name!r}")
+        return entry
+
+    def platform_settings(self, name: str) -> "PlatformSettings":
+        """The settings of platform *name*, only for the plugin whose registration of it is current."""
+        from agent.runtime_scope import bind_state, scope_for_profile
+        from agent.secret_scope import build_profile_secret_scope, current_secret_scope_home, is_multiplex_active
+        from gateway.config_env import own_platform_config
+        from gateway.platform_adapter import platform_settings
+        from hermes_constants import hermes_home_key
+
+        entry = self._own_platform(name)
+        home = self._home()
+        bound = current_secret_scope_home()
+        if not is_multiplex_active() or (bound is not None and hermes_home_key(bound) == hermes_home_key(home)):
+            return self._in_owner_home(lambda: platform_settings(own_platform_config(home, entry)))
+        # Another profile's turn, or none, is running: this profile's own environment holds the values.
+        with bind_state(scope_for_profile(home), secrets=build_profile_secret_scope(home), terminal=False):
+            return platform_settings(own_platform_config(home, entry))
+
     def skills(self) -> list[dict[str, object]]:
         """Loadable skills in this profile's skill folders, each with whether the user enabled it."""
         from hermes_cli.plugins_loader import _plugin_home_scope
@@ -428,6 +460,13 @@ class _Settings:
     def provider(self, family: str, name: str, key: str, default: object = None) -> object:
         self._check()
         return self._ctx.provider_setting(family, name, key, default)
+
+    def platform(self, name: str) -> "PlatformSettings":
+        from gateway.platform_adapter import PlatformSettings
+        from hermes_cli.plugin_host_wire import restore
+
+        self._check()
+        return restore(self._ctx.policy.platform_settings(name), PlatformSettings)
 
 
 class _StateAdapter:

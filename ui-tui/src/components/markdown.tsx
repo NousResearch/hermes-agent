@@ -203,27 +203,66 @@ export const stripInlineMarkup = (v: string) =>
 
 const SAFETY_MARGIN = 4
 const MIN_COL_WIDTH = 3
-const COL_GAP = 2 // the '  ' between columns
+const CELL_PAD = 1 // spaces on each side of a cell's content inside the box
 const TABLE_PADDING_LEFT = 2 // paddingLeft={2} on the outer <Box>
+
+// A table cell is a run of plain-text and inline-`code` segments. Widths are
+// measured on the stripped plain text (CJK-aware via stringWidth); code
+// segments keep their verbatim content and render in the syntax color, so
+// `code` spans survive the table renderer instead of being flattened away.
+type CellSeg = { text: string; code: boolean }
+
+const CODE_SPAN_RE = /`([^`]+)`/g
+
+const cellSegments = (raw: string): CellSeg[] => {
+  const segs: CellSeg[] = []
+  let last = 0
+
+  for (const m of raw.matchAll(CODE_SPAN_RE)) {
+    const i = m.index ?? 0
+
+    if (i > last) {
+      segs.push({ text: stripInlineMarkup(raw.slice(last, i)), code: false })
+    }
+
+    segs.push({ text: m[1]!, code: true })
+    last = i + m[0].length
+  }
+
+  if (last < raw.length) {
+    segs.push({ text: stripInlineMarkup(raw.slice(last)), code: false })
+  }
+
+  return segs.filter(s => s.text.length > 0)
+}
+
+const segText = (segs: CellSeg[]) => segs.map(s => s.text).join('')
+const segWidth = (segs: CellSeg[]) => stringWidth(segText(segs))
+
+const mergeSegs = (segs: CellSeg[]): CellSeg[] => {
+  const out: CellSeg[] = []
+
+  for (const s of segs) {
+    if (!s.text) {
+      continue
+    }
+
+    const prev = out[out.length - 1]
+
+    if (prev && prev.code === s.code) {
+      prev.text += s.text
+    } else {
+      out.push({ ...s })
+    }
+  }
+
+  return out
+}
 
 const renderTable = (k: number, rows: string[][], t: Theme, cols?: number) => {
   // Guard: empty table
   if (rows.length === 0 || rows[0]!.length === 0) {
     return null
-  }
-
-  const cellDisplayWidth = (raw: string) => stringWidth(stripInlineMarkup(raw))
-
-  // Minimum width: longest word in a cell (to avoid breaking words)
-  const minCellWidth = (raw: string) => {
-    const text = stripInlineMarkup(raw)
-    const words = text.split(/\s+/).filter(w => w.length > 0)
-
-    if (words.length === 0) {
-      return MIN_COL_WIDTH
-    }
-
-    return Math.max(...words.map(w => stringWidth(w)), MIN_COL_WIDTH)
   }
 
   const numCols = rows[0]!.length
@@ -237,37 +276,48 @@ const renderTable = (k: number, rows: string[][], t: Theme, cols?: number) => {
     return [...row, ...Array<string>(numCols - row.length).fill('')]
   })
 
+  const rowSegs = normalizedRows.map(row => row.map(cellSegments))
+
   // Ideal widths: max cell content per column
-  const idealWidths = normalizedRows[0]!.map((_, ci) =>
-    Math.max(...normalizedRows.map(r => cellDisplayWidth(r[ci] ?? '')), MIN_COL_WIDTH)
+  const idealWidths = rowSegs[0]!.map((_, ci) =>
+    Math.max(...rowSegs.map(r => segWidth(r[ci] ?? [])), MIN_COL_WIDTH)
   )
 
-  // Min widths: longest word per column
-  const minWidths = normalizedRows[0]!.map((_, ci) =>
-    Math.max(...normalizedRows.map(r => minCellWidth(r[ci] ?? '')), MIN_COL_WIDTH)
+  // Min widths: longest word per column (to avoid breaking words)
+  const minWidths = rowSegs[0]!.map((_, ci) =>
+    Math.max(
+      ...rowSegs.map(r => {
+        const words = segText(r[ci] ?? [])
+          .split(/\s+/)
+          .filter(w => w.length > 0)
+
+        return words.length === 0 ? MIN_COL_WIDTH : Math.max(...words.map(w => stringWidth(w)))
+      }),
+      MIN_COL_WIDTH
+    )
   )
 
-  // Available width: cols minus table padding minus column gaps minus safety.
-  // transcriptBodyWidth (source of cols) subtracts message gutter + scrollbar,
-  // but NOT this table's paddingLeft — we subtract it here.
-  const gapOverhead = (numCols - 1) * COL_GAP
+  // Available width: cols minus table padding, box-border overhead and safety.
+  // The full box adds (numCols + 1) vertical border columns plus CELL_PAD
+  // spaces on each side of every cell — subtract all of it so the frame still
+  // fits the terminal. transcriptBodyWidth (source of cols) subtracts message
+  // gutter + scrollbar, but NOT this table's paddingLeft — we subtract it here.
+  const borderOverhead = numCols + 1 + numCols * 2 * CELL_PAD
 
   const availableWidth = cols
-    ? Math.max(cols - TABLE_PADDING_LEFT - gapOverhead - SAFETY_MARGIN, numCols * MIN_COL_WIDTH)
+    ? Math.max(cols - TABLE_PADDING_LEFT - borderOverhead - SAFETY_MARGIN, numCols * MIN_COL_WIDTH)
     : Infinity
 
   const totalIdeal = idealWidths.reduce((a, b) => a + b, 0)
   const totalMin = minWidths.reduce((a, b) => a + b, 0)
 
   let columnWidths: number[]
-  let needsWrap = false
 
   if (totalIdeal <= availableWidth) {
     // Tier 1: everything fits at ideal widths
     columnWidths = idealWidths
   } else if (totalMin <= availableWidth) {
     // Tier 2: proportional shrink — distribute extra space beyond minimums
-    needsWrap = true
     const extraSpace = availableWidth - totalMin
     const overflows = idealWidths.map((ideal, i) => ideal - minWidths[i]!)
     const totalOverflow = overflows.reduce((a, b) => a + b, 0)
@@ -276,7 +326,6 @@ const renderTable = (k: number, rows: string[][], t: Theme, cols?: number) => {
       columnWidths = [...minWidths]
     } else {
       const rawAlloc = minWidths.map((min, i) => min + (overflows[i]! / totalOverflow) * extraSpace)
-
       columnWidths = rawAlloc.map(v => Math.floor(v))
       // Distribute rounding remainders to columns with largest fractional part
       let remainder = availableWidth - columnWidths.reduce((a, b) => a + b, 0)
@@ -296,7 +345,6 @@ const renderTable = (k: number, rows: string[][], t: Theme, cols?: number) => {
     // Tier 3: even min-widths don't fit — scale proportionally, allow hard breaks.
     // NOTE: Math.max(..., MIN_COL_WIDTH) can push total above availableWidth when
     // many columns are scaled below 3. This is caught by safetyOverflow → vertical fallback.
-    needsWrap = true
     const scaleFactor = availableWidth / totalMin
     const rawAlloc = minWidths.map(w => w * scaleFactor)
     columnWidths = rawAlloc.map(v => Math.max(Math.floor(v), MIN_COL_WIDTH))
@@ -323,145 +371,220 @@ const renderTable = (k: number, rows: string[][], t: Theme, cols?: number) => {
   const graphemes = (s: string): string[] =>
     segmenter ? [...segmenter.segment(s)].map((seg: { segment: string }) => seg.segment) : [...s]
 
-  // Word-wrap plain text to fit within `width` display columns.
-  // Operates on stripped text for correct width measurement.
-  const wrapCell = (raw: string, width: number, hard: boolean): string[] => {
-    const text = stripInlineMarkup(raw)
+  // Split segments into words: maximal non-space runs, possibly spanning
+  // plain/code segment boundaries. Whitespace collapses to single spaces,
+  // matching the plain-text wrapper this replaces.
+  const segWords = (segs: CellSeg[]): CellSeg[][] => {
+    const words: CellSeg[][] = []
+    let cur: CellSeg[] = []
 
+    const flush = () => {
+      if (cur.length > 0) {
+        words.push(mergeSegs(cur))
+        cur = []
+      }
+    }
+
+    for (const seg of segs) {
+      const parts = seg.text.split(/\s+/)
+
+      parts.forEach((part, pi) => {
+        if (pi > 0) {
+          flush()
+        }
+
+        if (part) {
+          cur.push({ text: part, code: seg.code })
+        }
+      })
+    }
+
+    flush()
+
+    return words
+  }
+
+  // Word-wrap segments to fit within `width` display columns. Width math runs
+  // on the plain segment text (CJK-aware); code spans stay intact across the
+  // wrap and render colored, so no ANSI-aware re-wrapping is needed.
+  const wrapCell = (segs: CellSeg[], width: number, hard: boolean): CellSeg[][] => {
     if (width <= 0) {
-      return [text]
+      return [segs]
     }
 
-    if (stringWidth(text) <= width) {
-      return [text]
+    if (segWidth(segs) <= width) {
+      return [segs]
     }
 
-    const words = text.split(/\s+/).filter(w => w.length > 0)
-    const lines: string[] = []
-    let current = ''
+    const words = segWords(segs)
+    const lines: CellSeg[][] = []
+    let current: CellSeg[] = []
     let currentWidth = 0
 
-    for (const word of words) {
-      const w = stringWidth(word)
+    const pushLine = () => {
+      lines.push(mergeSegs(current))
+      current = []
+      currentWidth = 0
+    }
 
-      if (currentWidth === 0) {
-        if (hard && w > width) {
-          for (const ch of graphemes(word)) {
-            const cw = stringWidth(ch)
+    // Place a word at the start of a fresh line, hard-breaking it by grapheme
+    // when it is wider than the column. Carries each piece's plain/code kind
+    // so a `code` span split across lines stays colored on both sides.
+    const placeWord = (word: CellSeg[], w: number) => {
+      if (hard && w > width) {
+        const pieces: CellSeg[] = []
 
-            if (currentWidth + cw > width && current) {
-              lines.push(current)
-              current = ''
-              currentWidth = 0
-            }
-
-            current += ch
-            currentWidth += cw
+        for (const s of word) {
+          for (const g of graphemes(s.text)) {
+            pieces.push({ text: g, code: s.code })
           }
-        } else {
-          current = word
-          currentWidth = w
         }
-      } else if (currentWidth + 1 + w <= width) {
-        current += ' ' + word
-        currentWidth += 1 + w
+
+        for (const piece of pieces) {
+          const cw = stringWidth(piece.text)
+
+          if (currentWidth + cw > width && currentWidth > 0) {
+            pushLine()
+          }
+
+          current.push(piece)
+          currentWidth += cw
+        }
       } else {
-        lines.push(current)
-        current = word
+        current = word.map(s => ({ ...s }))
         currentWidth = w
       }
     }
 
-    if (current) {
-      lines.push(current)
+    for (const word of words) {
+      const w = segWidth(word)
+
+      if (currentWidth === 0) {
+        placeWord(word, w)
+      } else if (currentWidth + 1 + w <= width) {
+        current.push({ text: ' ', code: false }, ...word.map(s => ({ ...s })))
+        currentWidth += 1 + w
+      } else {
+        pushLine()
+        placeWord(word, w)
+      }
     }
 
-    return lines.length > 0 ? lines : ['']
+    if (current.length > 0) {
+      pushLine()
+    }
+
+    return lines.length > 0 ? lines : [[]]
   }
 
   const isHard = totalMin > availableWidth // tier 3 needs hard word breaks
-  const sep = columnWidths.map(w => '─'.repeat(Math.max(1, w))).join('  ')
 
-  // When wrapping isn't needed, build single-line strings per row.
-  // All cells render as plain text via stripInlineMarkup.
-  // TODO: follow-up — format to ANSI then wrap with wrapAnsi for inline markdown preservation.
-  // See free-code/src/components/MarkdownTable.tsx L44-L62 for approach.
-  if (!needsWrap) {
-    const buildRowString = (row: string[]): string =>
-      row
-        .map((cell, ci) => {
-          const text = stripInlineMarkup(cell)
-          const pad = ' '.repeat(Math.max(0, columnWidths[ci]! - stringWidth(text)))
-          const gap = ci < numCols - 1 ? '  ' : ''
+  // Full box-drawing frame — top ┌─┬─┐, header/body separator ├─┼─┤, bottom
+  // └─┴─┘, vertical │ between cells — adapted from QwenCode's TableRenderer
+  // (Apache-2.0, github.com/QwenLM/qwen-code,
+  // packages/cli/src/ui/utils/MarkdownDisplay.tsx). Each cell gets CELL_PAD
+  // spaces of inner padding on both sides; borders use the theme muted tone.
+  const borderLine = (left: string, mid: string, right: string) =>
+    left + columnWidths.map(w => '─'.repeat(Math.max(1, w + 2 * CELL_PAD))).join(mid) + right
 
-          return text + pad + gap
-        })
-        .join('')
+  const topBorder = borderLine('┌', '┬', '┐')
+  const midBorder = borderLine('├', '┼', '┤')
+  const bottomBorder = borderLine('└', '┴', '┘')
 
-    return (
-      <Box flexDirection="column" key={k} paddingLeft={TABLE_PADDING_LEFT}>
-        {normalizedRows.map((row, ri) => (
-          <Fragment key={ri}>
-            <Text bold={ri === 0} color={ri === 0 ? t.color.accent : undefined} wrap="truncate-end">
-              {buildRowString(row)}
-            </Text>
-            {ri === 0 && normalizedRows.length > 1 ? (
-              <Text color={t.color.muted} dimColor wrap="truncate-end">
-                {sep}
-              </Text>
-            ) : null}
-          </Fragment>
-        ))}
-      </Box>
+  const borderNode = (text: string) => (
+    <Text color={t.color.muted} dimColor wrap="truncate-end">
+      {text}
+    </Text>
+  )
+
+  const segNodes = (segs: CellSeg[]): ReactNode[] =>
+    segs.map((s, i) =>
+      s.code ? (
+        <Text color={t.color.syntaxString} key={i}>
+          {s.text}
+        </Text>
+      ) : (
+        s.text
+      )
     )
+
+  // One visual row line: │ cell │ cell │ … with per-cell padding. Returns the
+  // plain text (for width math / safety checks) alongside the styled node.
+  const rowLine = (cells: CellSeg[][], isHeader: boolean) => {
+    const chunks = cells.map((segs, ci) => {
+      const text = segText(segs)
+      const pad = ' '.repeat(Math.max(0, columnWidths[ci]! - stringWidth(text)))
+
+      return { text, pad, segs }
+    })
+
+    const plain = '│' + chunks.map(c => ' ' + c.text + c.pad + ' ').join('│') + '│'
+
+    const children: ReactNode[] = [
+      <Text color={t.color.muted} dimColor key="b-1">
+        │
+      </Text>
+    ]
+
+    chunks.forEach((c, ci) => {
+      const content = segNodes(c.segs)
+
+      children.push(
+        <Text key={`c${ci}`}>
+          {' '}
+          {isHeader ? (
+            <Text bold color={t.color.accent}>
+              {content}
+            </Text>
+          ) : (
+            content
+          )}
+          {c.pad}{' '}
+        </Text>,
+        <Text color={t.color.muted} dimColor key={`b${ci}`}>
+          │
+        </Text>
+      )
+    })
+
+    return { plain, node: <Text wrap="truncate-end">{children}</Text> }
   }
 
-  // Wrapping path: build multi-line rows as complete strings.
-  type LineEntry = { text: string; kind: 'header' | 'separator' | 'body' }
+  // Build all lines with metadata for styling, tracking tallest body row.
+  // Both the fits-at-ideal (single-line) and wrapping cases flow through here:
+  // wrapCell returns a single line when the cell already fits its column.
+  type LineEntry = { text: string; node: ReactNode; kind: 'header' | 'separator' | 'body' }
 
-  const buildRowLines = (row: string[]): string[] => {
-    const cellLines = row.map((cell, ci) => wrapCell(cell, columnWidths[ci]!, isHard))
+  const allEntries: LineEntry[] = [{ text: topBorder, node: borderNode(topBorder), kind: 'separator' }]
+  let tallestBodyRow = 0
 
+  normalizedRows.forEach((row, ri) => {
+    const cellLines = row.map((_, ci) => wrapCell(rowSegs[ri]![ci] ?? [], columnWidths[ci]!, isHard))
     const maxLines = Math.max(...cellLines.map(l => l.length), 1)
+    const isHeader = ri === 0
 
-    const result: string[] = []
-
-    for (let li = 0; li < maxLines; li++) {
-      let line = ''
-
-      for (let ci = 0; ci < numCols; ci++) {
-        const cl = cellLines[ci] ?? ['']
-        const cellText = li < cl.length ? cl[li]! : ''
-        const pad = ' '.repeat(Math.max(0, columnWidths[ci]! - stringWidth(cellText)))
-        line += cellText + pad
-
-        if (ci < numCols - 1) {
-          line += '  '
-        }
-      }
-
-      result.push(line)
+    // QwenCode draws a separator between every body row; keep multi-line
+    // rows visually separated inside the box.
+    if (ri > 1) {
+      allEntries.push({ text: midBorder, node: borderNode(midBorder), kind: 'separator' })
     }
 
-    return result
-  }
-
-  // Build all lines with metadata for styling, tracking tallest body row
-  const allEntries: LineEntry[] = []
-  let tallestBodyRow = 0
-  normalizedRows.forEach((row, ri) => {
-    const kind = ri === 0 ? ('header' as const) : ('body' as const)
-    const rowLines = buildRowLines(row)
-    rowLines.forEach(text => allEntries.push({ text, kind }))
+    for (let li = 0; li < maxLines; li++) {
+      const cells = cellLines.map(cl => (li < cl.length ? cl[li]! : []))
+      const { plain, node } = rowLine(cells, isHeader)
+      allEntries.push({ text: plain, node, kind: isHeader ? 'header' : 'body' })
+    }
 
     if (ri > 0) {
-      tallestBodyRow = Math.max(tallestBodyRow, rowLines.length)
+      tallestBodyRow = Math.max(tallestBodyRow, maxLines)
     }
 
     if (ri === 0 && normalizedRows.length > 1) {
-      allEntries.push({ text: sep, kind: 'separator' })
+      allEntries.push({ text: midBorder, node: borderNode(midBorder), kind: 'separator' })
     }
   })
+
+  allEntries.push({ text: bottomBorder, node: borderNode(bottomBorder), kind: 'separator' })
 
   // Post-render safety condition: compute max line width.
   const maxLineWidth = Math.max(...allEntries.map(e => stringWidth(e.text)))
@@ -516,19 +639,11 @@ const renderTable = (k: number, rows: string[][], t: Theme, cols?: number) => {
     )
   }
 
-  // Render wrapped horizontal rows — one <Text> per visual line.
+  // Render the boxed table — one <Text> per visual line.
   return (
     <Box flexDirection="column" key={k} paddingLeft={TABLE_PADDING_LEFT}>
       {allEntries.map((entry, i) => (
-        <Text
-          bold={entry.kind === 'header'}
-          color={entry.kind === 'header' ? t.color.accent : entry.kind === 'separator' ? t.color.muted : undefined}
-          dimColor={entry.kind === 'separator'}
-          key={i}
-          wrap="truncate-end"
-        >
-          {entry.text}
-        </Text>
+        <Fragment key={i}>{entry.node}</Fragment>
       ))}
     </Box>
   )

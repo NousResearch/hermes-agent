@@ -8,7 +8,9 @@ expected to share one cache entry, see ``_cohort_key``) and lets each cohort's f
 once. It holds the rest of that cohort until the leader's first response has started, it has finished, or the
 cap elapses, whichever comes first. The wait is gone the moment the cache can be read, so the cost of opting in
 is one time-to-first-token, not a fixed per-child sleep. An uncached or differently routed task 0 no longer
-leaves later cache-sharing siblings ungated, and one cohort's leader never holds another cohort's members.
+leaves later cache-sharing siblings ungated, and one cohort's leader never holds another cohort's members. A child
+whose credential is only picked when it starts (a pool with several entries) joins no cohort: its pre-lease key says
+nothing about the account its request will use.
 """
 
 from __future__ import annotations
@@ -17,6 +19,8 @@ import hashlib
 import threading
 import time
 from typing import Any, Callable, Optional
+
+from agent.model_metadata_memo_keys import endpoint_memo_key
 
 # Set by the streaming paths on the first chunk of a response (chat completions and Responses).
 _FIRST_CHUNK_ACTIVITY = "receiving stream response"
@@ -33,18 +37,26 @@ def _digest(value: Any) -> Optional[str]:
 
 def _cohort_key(child: Any) -> tuple:
     """Children with equal keys are expected to share one provider cache entry: same route, same account scope
-    (profile home and credential; only a digest of the key is held) and same frozen prefix (system prompt and
-    tool names). A scheduling heuristic, not proof of identical request bytes: a false match costs at most one
-    wait, and request bytes are never touched."""
+    (profile home and credential) and same frozen prefix (system prompt and tool names). The credential is keyed by
+    ``endpoint_memo_key``, which never calls a token source: a string key by its fingerprint, a token source by
+    its stable ``cache_identity`` (key_cmd, MiniMax OAuth), any other callable by object identity, so only children
+    holding that one object share it. A scheduling heuristic, not proof of identical request bytes: a false match
+    costs at most one wait, and request bytes are never touched."""
     tools = getattr(child, "tools", None) or ()
     tool_names = tuple(sorted(str((t.get("function") or {}).get("name")) for t in tools if isinstance(t, dict)))
-    return (_route_key(child), str(getattr(child, "_delegate_profile_home", None)), _digest(getattr(child, "api_key", None)),
+    return (_route_key(child), str(getattr(child, "_delegate_profile_home", None)),
+            endpoint_memo_key("", getattr(child, "api_key", None))[1],
             _digest(getattr(child, "ephemeral_system_prompt", None)), tool_names)
 
 
-def _caches_prompts(child: Any) -> bool:
-    """Only routes Hermes marks for prompt caching benefit; for the rest the wait would be pure latency."""
-    return getattr(child, "_use_prompt_caching", False) is True
+def _joins_a_cohort(child: Any) -> bool:
+    """Only routes Hermes marks for prompt caching benefit; for the rest the wait would be pure latency. A child
+    that leases from a pool with several entries binds its credential only once it runs, after the gate, so it
+    neither leads nor follows."""
+    if getattr(child, "_use_prompt_caching", False) is not True:
+        return False
+    pool = getattr(child, "_credential_pool", None)
+    return pool is None or len(pool.entries()) <= 1
 
 
 def _first_response_started(child: Any) -> bool:
@@ -74,7 +86,7 @@ class PrefixCacheGate:
         leaders: dict = {}
         has_follower = False
         for _, _, child in children:
-            if not _caches_prompts(child):
+            if not _joins_a_cohort(child):
                 continue
             key = _cohort_key(child)
             if key in leaders:
@@ -87,7 +99,7 @@ class PrefixCacheGate:
         return id(child) in self._done
 
     def leader_of(self, child: Any) -> Optional[Any]:
-        if not _caches_prompts(child) or self._is_leader(child):
+        if not _joins_a_cohort(child) or self._is_leader(child):
             return None
         return self._leaders.get(_cohort_key(child))
 

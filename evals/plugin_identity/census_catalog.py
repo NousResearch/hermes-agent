@@ -84,7 +84,7 @@ class CensusError(Exception):
 
 @dataclass(frozen=True)
 class CatalogFile:
-    """One ``plugin-catalog/*.yaml``: ``entry`` is ``None`` when Hermes would not accept the file."""
+    """One ``plugin-catalog/*.yaml``: ``entry`` is ``None`` when Hermes would not accept the file, or git its values."""
 
     stem: str
     name: Any
@@ -100,11 +100,18 @@ def catalog_files(root: Path) -> list[CatalogFile]:
         try:
             data = yaml.safe_load(path.read_text(encoding="utf-8-sig"))
             name = data.get("name") if isinstance(data, dict) else None
-            str(name).encode()
+            entry = entry_from_mapping(data, str(path))
+            _check_text(name, *((entry.repo, entry.subdir) if entry else ()))
         except (OSError, ValueError, RecursionError, yaml.YAMLError):
-            data = name = None
-        files.append(CatalogFile(path.stem, name, entry_from_mapping(data, str(path))))
+            name = entry = None
+        files.append(CatalogFile(path.stem, name, entry))
     return files
+
+
+def _check_text(*values: Any) -> None:
+    """Raise ``ValueError`` for a value that cannot be encoded or that no command line can hold."""
+    if b"\0" in "\n".join(map(str, values)).encode():
+        raise ValueError("a value holds a NUL character")
 
 
 class PinnedRepo:
@@ -284,7 +291,7 @@ def census_row(item: CatalogFile, repos: dict[str, PinnedRepo]) -> dict[str, Any
     row: dict[str, Any] = {"file_stem": item.stem, "name": item.name, "name_type": type(item.name).__name__,
                            "failure": None}
     if entry is None:
-        return {**row, "failure": {"kind": "invalid_entry", "detail": "the catalog loader rejects this file"}}
+        return {**row, "failure": {"kind": "invalid_entry", "detail": "this file or a value in it cannot be used"}}
     folder = posixpath.normpath(entry.subdir).strip("/") if entry.subdir else ""
     folder = "" if folder == "." else folder
     repo_name = entry.repo.rstrip("/").rsplit("/", 1)[-1].removesuffix(".git")

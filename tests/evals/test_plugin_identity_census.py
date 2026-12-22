@@ -178,11 +178,16 @@ def test_a_report_that_cannot_be_written_leaves_the_previous_one(run_census, tmp
     assert report.read_text(encoding="utf-8") == "[{}]"
 
 
-def test_a_catalog_file_that_cannot_be_read_is_an_invalid_entry(tmp_path):
-    (tmp_path / "bad.yaml").write_bytes(b"name: caf\xe9\n")
+@pytest.mark.parametrize("content", [b"name: caf\xe9\n", b"[" * DEEP + b"]" * DEEP, b'name: "\\ud800"', None],
+                         ids=["not UTF-8", "nested too deeply", "name that is not text", "a folder"])
+def test_a_catalog_file_that_cannot_be_read_is_an_invalid_entry(content, tmp_path):
+    if content is None:
+        (tmp_path / "bad.yaml").mkdir()
+    else:
+        (tmp_path / "bad.yaml").write_bytes(content)
     (tmp_path / "good.yaml").write_text(_entry("good"), encoding="utf-8")
     bad, good = catalog_files(tmp_path)
-    assert (bad.stem, bad.entry, good.entry.name) == ("bad", None, "good")
+    assert (bad.stem, bad.name, bad.entry, good.entry.name) == ("bad", None, None, "good")
     assert census_row(bad, {})["failure"]["kind"] == "invalid_entry"
 
 
@@ -301,6 +306,26 @@ def test_an_interrupted_run_can_be_continued(interrupted, publish, tmp_path, mon
     cache.mkdir()
     interrupted(cache, url)
     assert PinnedRepo(url, cache).read(sha, "", ["plugin.yaml"]) == {"plugin.yaml": b"name: hello"}
+
+
+@pytest.mark.parametrize("subdir", ["a\\ud800", "a\\0"], ids=["not text", "NUL"])
+def test_a_catalog_value_git_cannot_be_given_is_an_error_of_its_own_entry(subdir, publish, tmp_path, monkeypatch):
+    url, sha = publish({"plugin.yaml": "name: good"})
+    repo = "https://example.invalid/repo"
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", f"url.{url}.insteadOf")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", repo)
+    catalog = tmp_path / "catalog"
+    catalog.mkdir()
+    (catalog / "good.yaml").write_text(_entry("good", repo, sha), encoding="utf-8")
+    bad_entry = _entry("bad", repo, sha).replace("subdir: ''", f'subdir: "{subdir}"')
+    (catalog / "bad.yaml").write_text(bad_entry, encoding="utf-8")
+    monkeypatch.setattr(census_catalog, "get_catalog_dir", lambda: catalog)
+    monkeypatch.setattr(sys, "argv", ["census_catalog.py", "--out", str(tmp_path)])
+    census_catalog.main()
+    bad, good = json.loads((tmp_path / "results.json").read_text(encoding="utf-8"))
+    assert (bad["file_stem"], bad["failure"]["kind"]) == ("bad", "invalid_entry")
+    assert (package_name(good), good["failure"]) == ("good", None)
 
 
 @pytest.fixture

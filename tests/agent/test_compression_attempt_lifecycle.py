@@ -233,6 +233,45 @@ class TestDurableAttemptBackoff:
         assert db.messages.read_compression_cooldown("BACKOFF_CLEAR", time.time()) is None
         assert compressor.should_compress_info(500_000)[0] is True
 
+    def test_timeout_streak_escalation_survives_simulated_gateway_restart(self, tmp_path: Path):
+        """Deterministic stall-fallback escalation arms off the timeout counter, but the gateway
+        binds a fresh compressor every turn: a memory-only ladder restarts at zero and a session
+        that keeps timing out never earns the fallback rung (#173101)."""
+        from agent.conversation_compression import _prior_timeout_failures
+
+        db, agent = _build_agent(tmp_path, "STREAK_RESTART")
+        compressor = agent.context_compressor
+        compressor.record_timeout_failure("stall", failure_kind="stalled")
+        compressor.record_timeout_failure("stall again", failure_kind="stalled")
+        assert compressor._consecutive_timeout_failures == 2
+        # Simulated restart: brand-new storage handle + brand-new agent objects rebuilt from the
+        # same state.db file (the gateway's fresh-agent-per-turn shape).
+        db2 = storage_handle(tmp_path)
+        _db2, agent2 = _build_agent(tmp_path, "STREAK_RESTART", db=db2)
+        cooldown = agent2.context_compressor.get_active_compression_failure_cooldown(refresh=True)
+        assert cooldown is not None
+        assert _prior_timeout_failures(agent2) == 2, (
+            "the timeout ladder rung must survive a restart via the durable cooldown row (#173101)"
+        )
+
+    def test_streak_restore_never_lowers_and_ignores_unstamped_rows(self):
+        from agent.context_compressor import _restore_timeout_streak
+
+        class _Stub:
+            pass
+
+        stub = _Stub()
+        stub._consecutive_timeout_failures = 5
+        _restore_timeout_streak(stub, "backoff:timeout:streak=1:strategy=lean: boom")
+        assert stub._consecutive_timeout_failures == 5  # never lowers a live counter
+        _restore_timeout_streak(stub, "session hygiene compression timed out")  # unstamped row
+        _restore_timeout_streak(stub, None)
+        assert stub._consecutive_timeout_failures == 5
+        fresh = _Stub()
+        fresh._consecutive_timeout_failures = 0
+        _restore_timeout_streak(fresh, "backoff:stalled:streak=2:strategy=lean: boom")
+        assert fresh._consecutive_timeout_failures == 2
+
 
     def test_stall_backoff_is_never_shorter_than_the_idle_window(self, tmp_path: Path, monkeypatch):
         """The ladder's first rung (60s) undercut a 120s idle stall window, so the next oversized turn

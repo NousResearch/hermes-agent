@@ -5,8 +5,11 @@ import sqlite3
 import pytest
 
 from tests.agent.test_conversation_compression_manual import (
-    _compress_here, _exchanges, _resume, _stored_agent, seed_messages, session_db as stored_chat,
+    _compress_here, _exchanges, _resume, _stored_agent, seed_messages, session_db as _stored_chat,
 )
+
+
+stored_chat = _stored_chat
 
 
 @pytest.mark.parametrize("rollback", [False, True])

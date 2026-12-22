@@ -1141,17 +1141,22 @@ def content_hash(skill_path: Path) -> str:
 
 
 def matches_install_record(skill_path: Path, entry: dict) -> bool:
-    """Whether the files still match a Hub lock entry, including one from before the hash covered paths.
+    """Whether the files still match a Hub lock entry, including one written with an earlier hash.
 
-    Those records hold a digest of the contents in path order plus the list of installed files. Together
-    they pin every path and byte, but not where one file ends and the next one starts.
+    From 3f78d8073cd until ee472a7fdbb the same input was hashed in Path order. Before that, records hold a
+    digest of the contents alone, also in Path order, plus the list of installed files. Together those pin
+    every path and byte, but not where one file ends and the next one starts.
     """
     recorded = entry.get("content_hash")
     if recorded == content_hash(skill_path):
         return True
+    files = sorted(p for p in skill_path.rglob("*") if p.is_file())
+    # Path order puts `api/auth.md` before `api.md`; string order does the opposite.
+    data = b"".join(p.relative_to(skill_path).as_posix().encode("utf-8") + b"\x00" + p.read_bytes() for p in files)
+    if recorded == f"sha256:{hashlib.sha256(data).hexdigest()[:16]}":
+        return True
     if "scan_provenance" in entry:  # newer than the path-covering hash
         return False
-    files = sorted(p for p in skill_path.rglob("*") if p.is_file())
     names = {p.relative_to(skill_path).as_posix() for p in files}
     if names != {str(name).replace("\\", "/") for name in entry.get("files") or []}:
         return False

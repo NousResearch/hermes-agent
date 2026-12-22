@@ -250,6 +250,33 @@ def test_untouched_old_format_hub_install_registers(tmp_path, monkeypatch, helpe
     assert _registers()
 
 
+@pytest.mark.parametrize("provenance", [False, True])  # recorded since July 2026
+def test_hub_install_hashed_in_path_order_registers(tmp_path, monkeypatch, provenance):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("EXAMPLE_CHART_COLOR", "blue")
+    root = tmp_path / "skills"
+    directory = _chart_skill(root, helper=False)
+    # As paths `api/auth.md` sorts before `api.md`; as strings it sorts after.
+    order = ["SKILL.md", "references/api/auth.md", "references/api.md"]
+    (directory / "references" / "api").mkdir(parents=True)
+    for name in order[1:]:
+        (directory / name).write_text(f"{name}\n")
+    _install(root, directory)
+    # The digest releases from 3f78d8073cd until ee472a7fdbb recorded.
+    digest = hashlib.sha256(b"".join(n.encode() + b"\0" + (directory / n).read_bytes() for n in order)).hexdigest()
+    lock = HubLockFile(root / ".hub" / "lock.json")
+    data = lock.load()
+    entry = data["installed"]["chart-style"]
+    entry.update(content_hash=f"sha256:{digest[:16]}", files=order)
+    if not provenance:
+        del entry["scan_provenance"]
+    lock.save(data)
+    assert entry["content_hash"] != content_hash(directory)
+    assert _registers() and not skills_cli._has_local_edits(entry)
+    (directory / "references" / "api.md").write_text("Local changes")
+    assert not _registers() and skills_cli._has_local_edits(entry)
+
+
 @pytest.mark.parametrize("change", [
     # The digest alone misses the empty files and the rename: contents and order stay the same.
     pytest.param(lambda d: (d / "scripts" / "draw.py").write_text("print('drew')\n"), id="byte"),

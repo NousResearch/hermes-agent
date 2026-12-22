@@ -894,7 +894,7 @@ Agent-created, manually copied, edited, and unverified skills still report their
 
 The check covers every file in the skill directory, so a `__pycache__` folder left by a Python helper also stops the match. Delete the generated files, or restore a bundled skill with `hermes skills reset <name> --restore`, which discards local edits, then load the skill again.
 
-Hub installs recorded before the hash covered file paths (May 2026) are compared with that older hash and must also have exactly the recorded files. This cannot detect text moved from the end of one file to the start of the next. `hermes skills update` replaces the old record when it reinstalls the skill.
+Hub installs recorded with an earlier version of the hash are still recognised. Records from May to August 2026 cover the same paths and contents in a different file order. Records from before May 2026 cover only the contents, so the skill must also have exactly the recorded files. That older check cannot detect text moved from the end of one file to the start of the next. `hermes skills update` replaces the old record when it reinstalls the skill.
 
 ```yaml
 # In a skill's SKILL.md frontmatter

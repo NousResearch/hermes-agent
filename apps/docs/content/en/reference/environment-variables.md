@@ -533,8 +533,11 @@ These are set automatically by the Docker terminal backend when `proxy.enabled: 
 | `MATRIX_REACTIONS` | Enable processing-lifecycle emoji reactions on inbound messages (default: `true`). Set to `false` to disable. |
 | `MATRIX_REQUIRE_MENTION` | Require `@mention` in rooms (default: `true`). Set to `false` to respond to all messages. A room with 2 or fewer joined members is auto-classified as a DM and never requires a mention, regardless of this setting — add a third member if you need a deliberately-2-person room to behave like a regular room. |
 | `MATRIX_FREE_RESPONSE_ROOMS` | Comma-separated room IDs where bot responds without `@mention`. Rooms auto-classified as DMs (2 or fewer joined members) already respond without a mention and ignore this list. |
+| `MATRIX_MENTION_PATTERNS` | JSON array, newline-separated list, or comma-separated list of case-insensitive regex wake words that count as addressing the bot in mention-gated rooms (e.g. its display name). Off by default: only Matrix mentions, the bot's user ID and its localpart as a whole word count. Equivalent to `matrix.mention_patterns`. |
 | `MATRIX_IGNORE_USER_PATTERNS` | Comma-separated regular expressions for Matrix bridge/appservice ghost user IDs to ignore |
 | `MATRIX_PROCESS_NOTICES` | Process inbound Matrix `m.notice` events (default: `false`) |
+| `MATRIX_OBSERVE_UNMENTIONED_GROUP_MESSAGES` | Passively observe unmentioned room messages into the room's shared session context, in `MATRIX_OBSERVE_ALLOWED_ROOMS` rooms only (default: `false`). Equivalent to `matrix.observe_unmentioned_group_messages`. |
+| `MATRIX_OBSERVE_ALLOWED_ROOMS` | Comma-separated room IDs where observe mode applies, or `*` for every group room (still limited by `MATRIX_ALLOWED_ROOMS` when set; DMs and free-response rooms are never observed). Required: empty means nothing is observed. Equivalent to `matrix.observe_allowed_rooms`. |
 | `MATRIX_SESSION_SCOPE` | Matrix session scope for project rooms: `auto`, `room`, or `thread` (default: `auto`) |
 | `MATRIX_ALLOW_ROOM_MENTIONS` | Allow outbound `@room` mentions to notify all room members (default: `false`) |
 | `MATRIX_AUTO_THREAD` | Auto-create threads for room messages (default: `true`). Does not apply to rooms auto-classified as DMs (2 or fewer joined members) — those follow `MATRIX_DM_AUTO_THREAD` instead. |

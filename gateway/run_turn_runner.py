@@ -1129,7 +1129,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         """
         from gateway.run import (
             _auto_continue_freshness_window, _is_fresh_gateway_interruption,
-            _last_transcript_timestamp, _prepare_resume_pending_message, _uses_telegram_observed_group_context, build_resume_recovery_note,
+            _last_transcript_timestamp, _prepare_resume_pending_message, _uses_observed_group_context, build_resume_recovery_note,
         )
         ctx = self._ctx
         persist_override: Optional[Any] = ctx.persist_user_message
@@ -1165,7 +1165,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             if self._live_resume_history is not None:
                 return ResumeEvidence(self._live_resume_history)
             return resume_evidence_history(self._runner.session_store, entry, ctx, agent_history,
-                                           separate_observed=_uses_telegram_observed_group_context(ctx.channel_prompt))
+                                           separate_observed=_uses_observed_group_context(ctx.channel_prompt))
 
         if resume_pending and (interruption_is_fresh or mark_is_fresh):
             # Empty message = the startup auto-resume turn; there is no NEW user message.

@@ -288,9 +288,20 @@ async def mark_durable_active_turn(
             delattr(event, "_gateway_marker_cancel")
     if token:
         event._gateway_active_turn_token = token
+        if getattr(event, "_unsaved_touch", None) == session_key:
+            event._unsaved_touch = None  # the marker row carried resolve's activity touch
         return True
     drop_turn_marker_attrs(event)
     return False
+
+
+async def save_unsaved_touch(runner: Any, event: Any) -> None:
+    """Persist resolve's activity touch for a turn that wrote no crash marker (private-reply lane,
+    lost marker CAS): the same single-row save resolve used to make, and it raises like that one."""
+    key = getattr(event, "_unsaved_touch", None)
+    if key:
+        event._unsaved_touch = None
+        await run_store_setup(runner, runner.async_session_store._save_entry, key)
 
 
 # Bound how long /stop, /new, and turn finalizers wait on a tracked durable CAS cleanup task

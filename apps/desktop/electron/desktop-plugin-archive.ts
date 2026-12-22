@@ -1,4 +1,6 @@
 import fsp from 'node:fs/promises'
+import type { IncomingMessage } from 'node:http'
+import https from 'node:https'
 import os from 'node:os'
 import path from 'node:path'
 
@@ -52,26 +54,30 @@ export function resolvePluginArchiveUrl(gitUrl: string, sha: string): string | n
   return null
 }
 
+/** Not `fetch`: it marks every request `sec-fetch-mode: cors`, which GitLab answers with 406 unless its
+ *  CDN already holds the file. Redirects are not followed. */
 async function download(url: string): Promise<Buffer> {
+  let response: IncomingMessage | undefined
+
   try {
-    const response = await fetch(url, {
-      credentials: 'omit',
-      redirect: 'error',
-      signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS)
+    response = await new Promise<IncomingMessage>((resolve, reject) => {
+      https.get(url, { signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS) }, resolve).on('error', reject)
     })
 
-    if (response.status === 404 || response.status === 410) {
-      throw new PluginArchiveError('not-found', `The plugin's source was not found (HTTP ${response.status}).`)
+    const status = response.statusCode
+
+    if (status === 404 || status === 410) {
+      throw new PluginArchiveError('not-found', `The plugin's source was not found (HTTP ${status}).`)
     }
 
-    if (!response.ok || !response.body) {
-      throw new PluginArchiveError('unavailable', `Could not download the plugin (HTTP ${response.status}).`)
+    if (status !== 200) {
+      throw new PluginArchiveError('unavailable', `Could not download the plugin (HTTP ${status}).`)
     }
 
     const chunks: Uint8Array[] = []
     let size = 0
 
-    for await (const chunk of response.body as unknown as AsyncIterable<Uint8Array>) {
+    for await (const chunk of response as AsyncIterable<Uint8Array>) {
       size += chunk.byteLength
 
       if (size > MAX_DOWNLOAD_BYTES) {
@@ -91,6 +97,8 @@ async function download(url: string): Promise<Buffer> {
       'unavailable',
       `Could not download the plugin: ${err instanceof Error ? err.message : String(err)}`
     )
+  } finally {
+    response?.destroy()
   }
 }
 

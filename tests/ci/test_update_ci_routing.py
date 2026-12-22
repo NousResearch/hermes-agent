@@ -841,6 +841,7 @@ def test_pull_requests_and_main_pushes_never_run_e2e(event_name):
     for lane in ("e2e", "e2e_upgrade", "e2e_desktop_update"):
         assert not any(_consumers_reached(run, lane).values()), f"{event_name}: {lane} ran"
     assert "e2e-desktop-core" not in run
+    assert "e2e-desktop-perf" not in run
     assert "tests" in run and "tests-os" in run  # the unit lanes still run
 
 
@@ -855,6 +856,7 @@ def test_a_canary_e2e_run_reaches_every_e2e_suite():
         reached = _consumers_reached(run, lane)
         assert reached and all(reached.values()), f"{lane}: {reached}"
     assert "e2e-desktop-core" in run
+    assert _reached(run, "e2e-desktop-perf", "perf") is not None
 
 
 def test_windows_install_update_dispatch_alone_sets_strict():

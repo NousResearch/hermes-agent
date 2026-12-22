@@ -5,6 +5,7 @@ import {
   type GatewayClientOptions,
   type GatewayEvent,
   type GatewayEventName,
+  GatewayReauthRequiredError,
   GatewayTransportError,
   isRelayGatewayCloseCode,
   jsonRpcErrorReason,
@@ -148,7 +149,18 @@ export type GatewayDialTarget = Pick<HermesConnection, 'connectionId' | 'launche
  *  profile backend runs on this one. */
 export const reachesOtherMachine = (target: GatewayDialTarget) => target.mode === 'remote' && !target.launcher
 
+// Shared by the primary and pool. Keep ended generations fenced even after a fresh login.
+const endedLogins = new Set<string>()
+const remoteChats = new Set<HermesGateway>()
+let stopWatchingLogouts: (() => void) | undefined
+
 export class HermesGateway extends JsonRpcGatewayClient {
+  private loginId = ''
+
+  get signedOut(): boolean {
+    return endedLogins.has(this.loginId)
+  }
+
   private canonical = false
   private desktopLocal = false
   /** The resolved connection this gateway dials (the window's, or a secondary's): read at declaration time. */
@@ -297,6 +309,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
   }
 
   override close(): void {
+    remoteChats.delete(this)
     this.readiness.fail()
     this.connectionGeneration++
     this.deliveredPrompts.clear()
@@ -558,7 +571,21 @@ export class HermesGateway extends JsonRpcGatewayClient {
     }
 
     const generation = ++this.connectionGeneration
-    const dial = new URL(wsUrl).searchParams.get('native_dial')
+    const params = new URL(wsUrl).searchParams
+    this.loginId = params.get('desktop_login') ?? ''
+    if (this.loginId) {
+      stopWatchingLogouts ??= window.hermesDesktop?.onRemoteLogout?.(id => {
+        endedLogins.add(id)
+        for (const chat of Array.from(remoteChats).filter(chat => chat.loginId === id)) {
+          chat.close()
+        }
+      })
+      if (this.signedOut) {
+        throw new GatewayReauthRequiredError('Remote sign-in required')
+      }
+      remoteChats.add(this)
+    }
+    const dial = params.get('native_dial')
     this.nativeDial = dial !== null
     // Browser-hosted dials use native_dial=browser for canonical readiness, not local-Desktop authority.
     this.desktopLocal = Boolean(dial) && dial !== BROWSER_NATIVE_DIAL
@@ -1233,6 +1260,9 @@ export class HermesGateway extends JsonRpcGatewayClient {
             : `code ${close.code}`
           : undefined
 
+      if (state === 'closed') {
+        remoteChats.delete(this)
+      }
       this.readiness.trackTransport(state, detail)
     })
     this.dialTarget = dialTarget

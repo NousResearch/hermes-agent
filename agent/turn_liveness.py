@@ -100,22 +100,12 @@ def reconcile_steer_tickets(agent: Any) -> dict:
     boundary's evidence, ``note_model_response``; not a claim the model acted on it),
     ``needs_confirmation`` when it was sent and no response came back, ``unknown`` when a drain took it
     with no evidence recorded. Only ``pending`` is ever re-run."""
-    from agent.interrupt_control import _ic_lock, _steer_fates, _steer_parts
-
-    states = {}
-    with _ic_lock(agent, "_pending_steer_lock"):
-        for part in _steer_parts(agent):
-            if part.ticket is not None:
-                states[part.ticket] = STEER_PENDING
-        fates = dict(_steer_fates(agent))
-    evidence = getattr(agent, "steer_evidence", None)
-    for ticket, delivered in fates.items():
-        if delivered and ticket not in states:
-            states[ticket] = (evidence(ticket) if callable(evidence) else None) or STEER_UNKNOWN
-    return states
+    from agent.interrupt_control import reconcile_steer_tickets as _reconcile_steer_tickets
+    return _reconcile_steer_tickets(agent)
 
 
 _RECONCILE_FAILED = None
+_RECONCILE_UNSET = object()
 
 
 def _resend_guidance(states) -> str:
@@ -203,9 +193,12 @@ class TurnLivenessWatchdog:
         message = f"Turn made no progress for {int(snapshot.idle_seconds)}s; aborting to release the session."
         if not self._commit_abort(snapshot, message):
             return None
+        # Snapshot steer evidence immediately after commit_abort publishes the interrupt and BEFORE
+        # _deactivate_turn() lets the owner's settlement withdraw tickets from the agent.
+        reconciled = self._reconciled_steers()
         # Stop renewing the lease so a wedge the interrupt cannot unwind expires via TTL.
         self._deactivate_turn()
-        self._surface_committed_abort(snapshot)
+        self._surface_committed_abort(snapshot, reconciled=reconciled)
         from hermes_cli.observability.shared_metrics_process import record_watchdog_turn_abort
         record_watchdog_turn_abort(self._agent)
         return False
@@ -307,7 +300,7 @@ class TurnLivenessWatchdog:
                            self._current_session_id(), states)
         return states
 
-    def _surface_committed_abort(self, snapshot: ActivitySnapshot) -> None:
+    def _surface_committed_abort(self, snapshot: ActivitySnapshot, *, reconciled: Any = _RECONCILE_UNSET) -> None:
         """Publish the definitive settlement once the abort has authority.
 
         Runs only once ``_commit_abort`` succeeded (the interrupt was published) and the turn lease was
@@ -322,10 +315,11 @@ class TurnLivenessWatchdog:
             self._current_session_id(),
             snapshot.idle_seconds,
         )
+        states = self._reconciled_steers() if reconciled is _RECONCILE_UNSET else reconciled
         self._emit_warning(
             "⚠️ Turn aborted by the liveness watchdog "
             f"({int(snapshot.idle_seconds)}s without activity); "
             "lease renewal stopped so the session can be reclaimed. "
-            + _resend_guidance(self._reconciled_steers()),
+            + _resend_guidance(states),
             "Failed to emit committed-abort warning",
         )

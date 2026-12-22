@@ -13,9 +13,9 @@ import hashlib
 import json
 from collections.abc import Mapping
 from contextlib import contextmanager
-from typing import Any, Generator, Optional
+from typing import Any, Generator, Optional, get_args
 
-from persistence.authority.admissions import SteerTransfers
+from persistence.authority.admissions import SteerEvidence, SteerTransfers
 from persistence.authority.vocabulary import ADMITTED_REQUEST_CONFLICT, STEERING, admission_fingerprint, retry_input
 from persistence.core.canonical import canonical_json
 from persistence.core.errors import AuthorityRefusal, FenceStale, ProofRejected, StaleFenceKind, UnknownExecution
@@ -216,7 +216,7 @@ def settle_steer_transfers(conn, *, epoch: int, generation: int, transfers: Stee
                          (steer_evidence_key(admission_id), json.dumps(steer_evidence_state(delivered))))
 
 
-STEER_EVIDENCE_STATES = frozenset({'consumed', 'needs_confirmation', 'unknown'})
+STEER_EVIDENCE_STATES = frozenset(get_args(SteerEvidence))
 
 
 def steer_evidence_state(delivered) -> str:

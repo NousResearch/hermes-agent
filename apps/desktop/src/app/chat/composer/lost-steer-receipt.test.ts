@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { JsonRpcGatewayError } from '@hermes/shared'
 import { afterEach, expect, it, vi } from 'vitest'
 
 import { $queuedPromptsBySession } from '@/store/composer-queue'
@@ -198,3 +199,17 @@ it('cancelling before the steer itself answers never sends it twice and reads no
   await expect(first).resolves.toBe('unknown')
   expect(request.mock.calls.map(([method]) => method)).toEqual(['prompt.steer_queued'])
 })
+
+it.each(['admission_started', 'profile_mismatch', 'runtime_retired', 'runtime_draining', 'stale_epoch'])(
+  'rethrows explicit gateway refusal %s immediately without polling prompt.receipt',
+  async reason => {
+    working(true)
+    const refusal = new JsonRpcGatewayError(`Refused: ${reason}`, { data: { reason } })
+    const request = vi.fn((_method: string) => Promise.reject(refusal))
+
+    await expect(steerQueuedPromptReconciled('runtime-1', 'stored', 'adm-refused', request as never)).rejects.toBe(
+      refusal
+    )
+    expect(request.mock.calls.map(([method]) => method)).toEqual(['prompt.steer_queued'])
+  }
+)

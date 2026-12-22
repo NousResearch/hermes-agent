@@ -79,7 +79,10 @@ def queued_controls(authority, row):
         return []
     # A quoted row cannot be steered as plain text: the transfer carries no display metadata, so the
     # quote (and the reply header the eventual turn persists) would be dropped. Editing it preserves.
-    if (payload.get('display_v1') or {}).get('reply_to'):
+    # Slash commands execute as commands rather than plain model text, so they cannot be steered either.
+    # Use MessageEvent.get_command() so ordinary messages starting with a Unix file path stay steerable.
+    from gateway.platforms.event import MessageEvent
+    if (payload.get('display_v1') or {}).get('reply_to') or MessageEvent(text=text).get_command() is not None:
         return ['replace']
     return ['steer', 'replace']
 
@@ -210,15 +213,23 @@ _INTERRUPTED_STEER_DETAIL = {
 }
 
 
+async def interrupted_steer_evidence(authority, receipt):
+    """Delivery evidence for an interrupted steered admission, or ``None`` for any other row."""
+    if (receipt.status, receipt.outcome) != ('terminal', 'interrupted'):
+        return None
+    return await asyncio.to_thread(
+        authority_persistence(authority).admissions.steer_evidence,
+        admission_id=receipt.admission_id,
+    )
+
+
 async def _started_refusal(authority, receipt) -> AuthorityRefusal:
     """``admission_started`` for a steer of an admission no longer queued; a delivered-then-interrupted
     transfer also names its delivery evidence (field ``admission_id``), every other row stays bare."""
-    if (receipt.status, receipt.outcome) == ('terminal', 'interrupted'):
-        evidence = await asyncio.to_thread(authority_persistence(authority).admissions.steer_evidence,
-                                           admission_id=receipt.admission_id)
-        if evidence in _INTERRUPTED_STEER_DETAIL:
-            return AuthorityRefusal('admission_started', field='admission_id',
-                                    detail=f'steer_evidence={evidence}: {_INTERRUPTED_STEER_DETAIL[evidence]}')
+    evidence = await interrupted_steer_evidence(authority, receipt)
+    if evidence in _INTERRUPTED_STEER_DETAIL:
+        return AuthorityRefusal('admission_started', field='admission_id',
+                                detail=f'steer_evidence={evidence}: {_INTERRUPTED_STEER_DETAIL[evidence]}')
     return AuthorityRefusal('admission_started')
 
 

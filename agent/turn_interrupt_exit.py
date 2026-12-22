@@ -38,6 +38,8 @@ def abort_turn_on_interrupt(
     # already-executed tool result. Strip only that request-local scaffold before
     # closing, so this exit owner can persist its specific interrupt reason.
     agent._drop_trailing_empty_response_scaffolding(messages)
+    from agent.interrupt_control import take_back_undispatched_steers
+    take_back_undispatched_steers(agent, messages)
     close_interrupted_tool_sequence(messages, interrupt_text, stopped=True)
     from agent.turn_usage import flush_pending_moa_usage
     flush_pending_moa_usage(agent, interrupt=True)

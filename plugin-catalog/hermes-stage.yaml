@@ -1,12 +1,12 @@
 name: hermes-stage
 repo: https://github.com/davidpgil/hermes-stage
-sha: 499504b5fb29867909a7e9ac15a67caf8867470b
-description: "A multi-profile terminal bot room for Hermes with one shared transcript, profile lens tabs, and public @name routing (`@everyone` and `@all` are not room addresses). Profiles load lazily; due cron jobs wake them, and public profile speech and cron notifications are mirrored from non-default profiles' state.db files into the room. The feed excludes tool calls, failed turns, private user prompts, assistant (pass) rows, and duplicate room rows. Disclosure — joins the profiles you choose into one room: every room message (including other profiles' replies) is sent to each addressed profile's agent session, and a bot reply containing `@name` may wake a cold profile and start a turn (up to 3 rounds / 10 messages per discussion); starts the Hermes gateway for a room profile when none is running (`hermes gateway attach --start`) and holds a host-wide gateway ticket that lets the room's one connection act for every profile that gateway serves; to size the room it reads each room profile's model key through Hermes' secret store and sends it only to that profile's own local or LAN model endpoint (`/props`, redirects refused; remote endpoints are not probed); saves the room transcript in plaintext under the Hermes state directory, and needs a one-time `npm install` of its Node dependencies (ink, react, string-width)."
+sha: e8e85f6b70bf88e6ed144a7a40759559b93dec80
+description: "A multi-profile terminal bot room for Hermes with one shared transcript, profile lens tabs, and public @name routing (`@everyone` and `@all` are not room addresses). A bare STAGE message goes to the last speaker (the default profile before anyone has spoken); every resolved @name anywhere in a user message routes only to the named profiles, and the user bubble appears in each addressed lens and in STAGE. Profiles load lazily; due cron jobs wake them, and public profile speech and cron notifications are mirrored from non-default profiles' state.db files into the room; the feed excludes tool calls, failed turns, private user prompts, assistant (pass) rows, and duplicate room rows. Disclosure \u2014 joins the profiles you choose into one room: room dialogue is public across the seated profiles (user messages and member replies enter bounded catch-up prompts: 32K total, 8K per message, oldest first; up to 3 rounds with a budget of max(10, members \u00d7 3)); starts the Hermes gateway for a room profile when none is running (`hermes gateway attach --start`) and holds a host-wide gateway ticket that lets the room's one connection act for every profile that gateway serves; to size the room it reads each room profile's model key through Hermes' secret store and sends it only to that profile's own local or LAN model endpoint (`/props`, redirects refused; remote endpoints are not probed); saves the room transcript in plaintext under the Hermes state directory, and needs a one-time `npm install` of its Node dependencies (ink, react, string-width, wrap-ansi)."
 maintainer: David Philipe Gil
 tier: community
 category: automation
-requires_hermes: ">=0.23.2"
-version: "0.70.0"
+requires_hermes: ">=1.0.4"
+version: "1.6.4"
 readme: true
 platforms:
   - linux

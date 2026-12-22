@@ -596,8 +596,8 @@ def qwen_subscription_pool_seed() -> tuple[str, dict[str, Any]] | None:
     try:
         from hermes_cli.auth import resolve_qwen_subscription_runtime_credentials
         creds = resolve_qwen_subscription_runtime_credentials(refresh_if_expiring=False)
-    except Exception as exc:
-        if getattr(exc, "code", None) in NO_LOGIN_CODES:
+    except AuthError as exc:
+        if exc.code in NO_LOGIN_CODES:
             logger.debug("Qwen Plus/Pro subscription token seed skipped (no login): %s", exc)
         else:
             logger.warning("Qwen Plus/Pro subscription token seed failed: %s", exc, exc_info=True)

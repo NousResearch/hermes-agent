@@ -593,7 +593,9 @@ def test_picker_catalog_signed_out_falls_through_to_curated(sub_path):
     from hermes_cli import models
     prof = get_provider_profile("qwen-subscription")
     assert prof.picker_catalog(False) is None
-    assert models.provider_model_ids("qwen-subscription") == ["qwen4-max", "qwen3.8-max", "qwen3.8-flash"]
+    ids = models.provider_model_ids("qwen-subscription")
+    assert ids and all(isinstance(model, str) for model in ids)
+    assert ids == list(prof.fallback_models)
 
 
 # ---------------------------------------------------------------------------

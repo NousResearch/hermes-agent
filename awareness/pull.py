@@ -489,17 +489,43 @@ def settled(definition: WatcherDefinition, item: Mapping[str, Any]) -> bool:
         bool(definition.skip_detail_labels.intersection(str(label) for label in labels))
 
 
+@dataclass
+class _DeletionProof:
+    """Where a tick's proof of deletions stands (:func:`_with_details`). ``resume``: the message an
+    earlier tick at this cursor and watch could not prove yet, and how far it read the deletion record
+    since the cursor without finding it, so this tick reads on from there. ``left``: the same for the
+    next tick, set when this tick's pages ran out before the record named the message it was cut at."""
+
+    resume: Optional[tuple[str, str]] = None  # (item id, the record's stamp read through)
+    left: Optional[tuple[str, str]] = None
+
+
+@dataclass(frozen=True)
+class _Deleted:
+    """One bounded read of the deletion record (:func:`_deleted_since`)."""
+
+    ids: frozenset[str]
+    complete: bool               # read to its end: an id it does not name was not deleted since ``start``
+    through: Optional[str]       # the newest stamp read, where a cut-short read goes on next tick
+    for_item: Optional[str]      # the message a resumed read began past the cursor for, or None
+
+
 def _with_details(reader: _Reader, definition: WatcherDefinition, account: str, items: list[Mapping[str, Any]],
-                  values: Mapping[str, Optional[str]]) -> tuple[list[Mapping[str, Any]], int]:
+                  values: Mapping[str, Optional[str]], proof: Optional[_DeletionProof] = None
+                  ) -> tuple[list[Mapping[str, Any]], int]:
     """Items with their detail read, and how many leading items were handled: an item already queued
     needs no detail call (a re-read backlog costs nothing), at most ``_MAX_DETAILS`` new ones are read,
-    and the items after that cut are left for the next tick."""
+    and the items after that cut are left for the next tick. A detail answered "not found" is skipped
+    only when the deletion record names it; when that record (read once a tick, at most ``_MAX_PAGES``)
+    runs out of pages first, the tick is cut at the item instead, and ``proof.left`` says where the
+    next tick reads on."""
     if definition.detail is None:
         return items, len(items)
+    proof = proof if proof is not None else _DeletionProof()
     known = known_item_ids(account, [i for i in (item_key(definition, item) for item in items) if i])
     detailed: list[Mapping[str, Any]] = []
     reads = 0
-    deleted: Optional[frozenset[str]] = None
+    deleted: Optional[_Deleted] = None
     for index, item in enumerate(items):
         item_id = item_key(definition, item)
         if definition.detail_unless in item or item_id is None or item_id in known or settled(definition, item):
@@ -514,9 +540,19 @@ def _with_details(reader: _Reader, definition: WatcherDefinition, account: str, 
             if not missing_item(exc):
                 raise  # a temporary failure: the tick fails and its cursor stays for the retry
             if deleted is None:
-                deleted = _deleted_since(reader, definition, values)
-            if item_id not in deleted:
-                raise  # "not found" with no deletion on record (a whole mailbox's 404): nothing is skipped
+                resume = proof.resume if proof.resume and proof.resume[0] == item_id else None
+                deleted = _deleted_since(reader, definition, values, resume)
+            if item_id not in deleted.ids:
+                # Only a read from the cursor, or the one resumed for this very item, covers it.
+                covered = deleted.for_item in (None, item_id)
+                if covered and deleted.complete:
+                    raise  # "not found" with no deletion on record (a whole mailbox's 404): nothing is skipped
+                # Not proven either way within this tick's pages: cut here, skip nothing, read on next tick.
+                if covered and deleted.through:
+                    proof.left = (item_id, deleted.through)
+                logger.info("Watcher %s: %s not found and not yet in the deletion record read so far; "
+                            "proving it next tick", account, item_id)
+                return detailed, index
             # Deleted since the listing named it: handled history (nothing left to tell), so a later
             # tick never asks for it again and the mail after it still arrives.
             logger.info("Watcher %s: %s no longer exists; nothing to read", account, item_id)
@@ -526,21 +562,32 @@ def _with_details(reader: _Reader, definition: WatcherDefinition, account: str, 
     return detailed, len(items)
 
 
-def _deleted_since(reader: _Reader, definition: WatcherDefinition,
-                   values: Mapping[str, Optional[str]]) -> frozenset[str]:
+def _deleted_since(reader: _Reader, definition: WatcherDefinition, values: Mapping[str, Optional[str]],
+                   resume: Optional[tuple[str, str]] = None) -> _Deleted:
     """The ids the provider records as deleted since the tick's cursor (``deleted_feed``), read once,
-    after a detail read answered "not found". With no cursor, no such record, or a record that could
-    not be read, nothing counts as deleted: the tick fails, keeps its cursor and lists again."""
-    if definition.deleted_feed is None or not values.get("cursor"):
-        return frozenset()
+    after a detail read answered "not found", at most ``_MAX_PAGES`` pages. ``resume`` (an item and the
+    stamp an earlier tick read the record through for it) starts past that stamp instead: what lies
+    before it was read and does not name that item. With no cursor, no such record, or a record that
+    could not be read, nothing counts as deleted and the read is complete: the tick fails, keeps its
+    cursor and lists again."""
+    cursor = values.get("cursor")
+    nothing = _Deleted(ids=frozenset(), complete=True, through=None, for_item=None)
+    if definition.deleted_feed is None or not cursor:
+        return nothing
+    start, for_item = str(cursor), None
+    if resume is not None and _as_number(resume[1]) > _as_number(str(cursor)):
+        start, for_item = resume[1], resume[0]
     try:
-        listing = _fetch(reader, definition.deleted_feed, definition.deleted_items, definition, values, scoped=True)
+        listing = _fetch(reader, definition.deleted_feed, definition.deleted_items, definition,
+                         {**values, "cursor": start}, scoped=True)
     except WatchPaused:
         raise
     except WatcherBroken as exc:
         logger.info("Watcher %s: the deletion record could not be read: %s", reader.account.key, exc)
-        return frozenset()
-    return frozenset(key for key in (item_key(definition, item) for item in listing.items) if key)
+        return nothing
+    ids = frozenset(key for key in (item_key(definition, item) for item in listing.items) if key)
+    through = _highest([start, *(str(item.get("_stamp") or "") for item in listing.items)])
+    return _Deleted(ids=ids, complete=listing.complete, through=through, for_item=for_item)
 
 
 @dataclass(frozen=True)
@@ -620,26 +667,49 @@ class _DetailProgress:
     cursor: str
     generation: Optional[str]
     done: frozenset[str]
+    # The message the tick was cut at because the deletion record ran out of pages before naming it,
+    # and the stamp it was read through (``_DeletionProof``): the next tick reads the record on from there.
+    deletion: Optional[tuple[str, str]] = None
 
-    @classmethod
-    def load(cls, account: str, cursor: Optional[str], generation: Optional[str]) -> frozenset[str]:
+    @staticmethod
+    def _stored(account: str, cursor: Optional[str], generation: Optional[str]) -> Optional[dict]:
         stored = read_state(detail_progress_key(account)) if cursor is not None else None
         try:
             raw = json.loads(stored[0]) if stored is not None else None
         except ValueError:
-            return frozenset()
+            return None
         if not isinstance(raw, dict) or raw.get("cursor") != cursor or raw.get("generation") != generation \
                 or not isinstance(raw.get("done"), list):
-            return frozenset()
-        return frozenset(str(item_id) for item_id in raw["done"])
+            return None
+        return raw
+
+    @classmethod
+    def load(cls, account: str, cursor: Optional[str], generation: Optional[str]) -> frozenset[str]:
+        raw = cls._stored(account, cursor, generation)
+        return frozenset(str(item_id) for item_id in raw["done"]) if raw is not None else frozenset()
+
+    @classmethod
+    def deletion_at(cls, account: str, cursor: Optional[str], generation: Optional[str]) -> Optional[tuple[str, str]]:
+        """Where an earlier tick at this cursor and watch left the deletion proof of the message it was
+        cut at; None when it left none, or anything it saved is malformed (the proof starts at the cursor)."""
+        raw = cls._stored(account, cursor, generation)
+        deletion = raw.get("deletion") if raw is not None else None
+        if not isinstance(deletion, dict):
+            return None
+        item, through = deletion.get("item"), deletion.get("through")
+        if not isinstance(item, str) or not item or not isinstance(through, str) or not through.isdigit():
+            return None
+        return item, through
 
     @classmethod
     def after(cls, definition: WatcherDefinition, listed: list[Mapping[str, Any]], done_before: frozenset[str],
               pending: list[Mapping[str, Any]], handled: int, cursor: Optional[str],
-              generation: Optional[str]) -> _DetailProgress:
+              generation: Optional[str], deletion: Optional[tuple[str, str]] = None) -> _DetailProgress:
         """What the next tick at ``cursor`` need not read again after a tick cut short by the detail
         budget (``handled`` of the ``pending`` items): the ``listed`` items read in full by it or an
-        earlier tick that a listing from ``cursor`` still lists; nothing for an uncut tick or no cursor."""
+        earlier tick that a listing from ``cursor`` still lists; nothing for an uncut tick or no cursor.
+        ``deletion``: the proof the tick was cut at (``_DeletionProof.left``), kept only for a cursor
+        that still lists that message."""
         cut = handled < len(pending)
         read_through = {*done_before, *(item_key(definition, item) for item in pending[:handled])} if cut else set()
         done: set[str] = set()
@@ -647,14 +717,22 @@ class _DetailProgress:
             key = item_key(definition, item)
             if key is not None and key in read_through and not _behind(definition, item, str(cursor)):
                 done.add(key)
-        return cls(cursor=str(cursor or ""), generation=generation, done=frozenset(done))
+        keep = cut and cursor and deletion is not None and handled < len(pending) \
+            and item_key(definition, pending[handled]) == deletion[0] \
+            and not _behind(definition, pending[handled], str(cursor))
+        return cls(cursor=str(cursor or ""), generation=generation, done=frozenset(done),
+                   deletion=deletion if keep else None)
 
     def writes(self, definition: WatcherDefinition, account: str) -> dict[str, Optional[str]]:
-        """Saved when anything is left to skip; otherwise the account keeps none (None deletes it)."""
+        """Saved when anything is left to skip or prove; otherwise the account keeps none (None deletes it)."""
         if definition.detail is None:
             return {}
-        return {detail_progress_key(account): json.dumps(
-            {"cursor": self.cursor, "generation": self.generation, "done": sorted(self.done)}) if self.done else None}
+        if not self.done and self.deletion is None:
+            return {detail_progress_key(account): None}
+        record: dict[str, Any] = {"cursor": self.cursor, "generation": self.generation, "done": sorted(self.done)}
+        if self.deletion is not None:
+            record["deletion"] = {"item": self.deletion[0], "through": self.deletion[1]}
+        return {detail_progress_key(account): json.dumps(record)}
 
 
 def _unread(definition: WatcherDefinition, account: str, cursor: Optional[str], generation: Optional[str],
@@ -905,7 +983,9 @@ def _run_watch_tick(account: WatchAccount, *, now: Optional[datetime] = None) ->
         values = {**values, "cursor": None}
     # Items an earlier tick at this cursor already read and committed are not read (or judged) again.
     done, pending = _unread(definition, account.key, cursor, generation, listing.items)
-    items, handled = _with_details(reader, definition, account.key, pending, values)
+    proof = _DeletionProof(resume=_DetailProgress.deletion_at(account.key, cursor, generation)
+                           if definition.deleted_feed is not None else None)
+    items, handled = _with_details(reader, definition, account.key, pending, values, proof)
     side = read_side_listings(definition, _side_reader(reader, definition, account.key), account.key, cursor,
                               started, values, lambda: current_watch(account.key, generation))
     window_keys = {key for key in (item_key(definition, item) for item in items) if key}
@@ -978,7 +1058,7 @@ def _run_watch_tick(account: WatchAccount, *, now: Optional[datetime] = None) ->
     # Cut by the detail budget: what was read in full is remembered with the cursor it stays behind
     # (a first tick's cursor comes from its start call, past everything listed: nothing to remember).
     progress = _DetailProgress.after(definition, listing.items, done, pending, handled,
-                                     None if start_response is not None else new_cursor, generation)
+                                     None if start_response is not None else new_cursor, generation, proof.left)
     check_run()
     dropped: set[str] = set()
     seen = len(items) + len(beyond.items)

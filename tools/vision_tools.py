@@ -838,10 +838,10 @@ async def _call_vision_llm(call_kwargs: dict, empty_log: str, response=None):
     if response is None:
         response = await async_call_llm(**call_kwargs)
     analysis = extract_content_or_reasoning(response)
-    if not analysis:
+    if not analysis or not analysis.strip():
         logger.warning(empty_log)
         analysis = extract_content_or_reasoning(await async_call_llm(**call_kwargs))
-    return analysis
+    return analysis if analysis and analysis.strip() else ""
 
 
 async def _run_analysis(

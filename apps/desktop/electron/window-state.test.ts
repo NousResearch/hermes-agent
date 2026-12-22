@@ -11,6 +11,7 @@ import { test, vi } from 'vitest'
 
 import {
   bindGeometryPersistence,
+  chromeMinHeight,
   computeWindowOptions,
   debounce,
   matchingWorkArea,
@@ -271,4 +272,10 @@ test('a window that never emits moved/resized still saves its geometry', () => {
 
   win.emit('move')
   assert.ok(saves > 0)
+})
+
+test('chromeMinHeight lets the compositor decide on Linux (#165060)', () => {
+  assert.equal(chromeMinHeight('linux'), undefined)
+  assert.equal(chromeMinHeight('darwin'), MIN_HEIGHT)
+  assert.equal(chromeMinHeight('win32'), MIN_HEIGHT)
 })

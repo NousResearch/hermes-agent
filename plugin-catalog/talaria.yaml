@@ -1,9 +1,9 @@
 name: talaria
 title: Talaria
 repo: https://github.com/otsoa-dubief/talaria
-sha: b214fabbd78aca109416cd5530766886b70c755b
+sha: c5d2058a2c024e9e2db13d105bf6bf49e3084780
 subdir: talaria
-version: "0.15.2"
+version: "0.17.0"
 description: >-
   Voice-driven computer use for Hermes Agent: press a shortcut in any app, say what you need, and watch it happen.
   Talaria Live (a native Swift app built on the user's Mac, or an Electron app on Windows and Linux) shows a small
@@ -25,12 +25,12 @@ maintainer: otsoa-dubief
 tier: community
 category: desktop
 requires_hermes: ">=1.0.7"
-docs_url: https://github.com/otsoa-dubief/talaria/blob/b214fabbd78aca109416cd5530766886b70c755b/README.md
-image: https://raw.githubusercontent.com/otsoa-dubief/talaria/b214fabbd78aca109416cd5530766886b70c755b/docs/images/social-preview.png
+docs_url: https://github.com/otsoa-dubief/talaria/blob/c5d2058a2c024e9e2db13d105bf6bf49e3084780/README.md
+image: https://raw.githubusercontent.com/otsoa-dubief/talaria/c5d2058a2c024e9e2db13d105bf6bf49e3084780/docs/images/social-preview.png
 screenshots:
-  - https://raw.githubusercontent.com/otsoa-dubief/talaria/b214fabbd78aca109416cd5530766886b70c755b/docs/images/screenshots/calculation.png
-  - https://raw.githubusercontent.com/otsoa-dubief/talaria/b214fabbd78aca109416cd5530766886b70c755b/docs/images/screenshots/dictation.png
-  - https://raw.githubusercontent.com/otsoa-dubief/talaria/b214fabbd78aca109416cd5530766886b70c755b/docs/images/screenshots/hermes-page.png
+  - https://raw.githubusercontent.com/otsoa-dubief/talaria/c5d2058a2c024e9e2db13d105bf6bf49e3084780/docs/images/screenshots/calculation.png
+  - https://raw.githubusercontent.com/otsoa-dubief/talaria/c5d2058a2c024e9e2db13d105bf6bf49e3084780/docs/images/screenshots/dictation.png
+  - https://raw.githubusercontent.com/otsoa-dubief/talaria/c5d2058a2c024e9e2db13d105bf6bf49e3084780/docs/images/screenshots/hermes-page.png
 readme: true
 platforms: [macos, windows, linux]
 capabilities:

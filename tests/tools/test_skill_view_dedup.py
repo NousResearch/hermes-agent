@@ -91,6 +91,30 @@ class TestSkillViewDedup:
         guide.write_text("short", encoding="utf-8")
         assert _view(name, path)["content"] == _view(name, "./" + path)["content"] == "short"
 
+    @pytest.mark.skipif(os.name == "nt", reason="symlink privilege required")
+    def test_link_retarget_back_cannot_reuse_stale_delivery(self, skills_home):
+        name = "demo-dedup-skill"
+        refs = skills_home / "skills" / name / "references"
+        link = refs / "link"
+        for letter in "ABA":
+            dest = refs / f"{letter}.md"
+            dest.write_text(letter * 1024, encoding="utf-8")
+            link.unlink(missing_ok=True)
+            link.symlink_to(dest)
+            assert _view(name, "references/link").get("content") == letter * 1024
+        alias = _view(name, "references/A.md")
+        assert "Earlier view: demo-dedup-skill / references/link" in alias["message"]
+        from approval.context import _approval_tool_call_id
+        from tools.skills_tool_dedup import release_replaced_skill_view
+
+        token = _approval_tool_call_id.set("preview")
+        try:
+            _view(name, "references/link", task="preview-task")
+        finally:
+            _approval_tool_call_id.reset(token)
+        release_replaced_skill_view("preview-task", "preview", "truncated")
+        assert _view(name, "references/A.md", task="preview-task")["content"] == "A" * 1024
+
     def test_different_tasks_do_not_share_cache(self, skills_home):
         _view("demo-dedup-skill", task="task-A")
         r = _view("demo-dedup-skill", task="task-B")

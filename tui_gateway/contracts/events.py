@@ -22,6 +22,7 @@ from pydantic import Field
 from .base import JsonValue, Payload, WireEnum
 from .common import MessageReaction, PlanGauge, SessionLiveInfo, SubagentStatus, ToolLabel, ToolLabelKind, Usage
 from .config_free_tier_control import FreeTierChallengePayload, SessionControlSnapshot
+from .provider_auth import ProviderAuthChangedPayload
 from .registry import event
 
 
@@ -62,6 +63,10 @@ class GatewayReadyPayload(Payload):
     # WebSocket transport bound to a session authority: session verbs speak the canonical wire
     # (``runtime.describe`` / ``session.create source=…``), so an explicit attach must negotiate it.
     session_authority: bool | None = None
+    # Accepts ordinary reply formats as well as HUD/live voice on canonical submissions.
+    reply_surface: bool | None = None
+    # Local owner accepts an explicit first-turn desktop observation request.
+    observe_computer: bool | None = None
     #: Content etag of ``skin`` (``change_watcher.skin_etag``): a client that already holds this
     #: skin body can tell it is unchanged without comparing the body. Reconnects are the case this
     #: exists for; a first connect has no cache either way.
@@ -329,6 +334,9 @@ class MessageCompletePayload(Payload):
     persisted_turn: PersistedTurn | None = None
     #: An interrupted turn its interrupter will continue (``session.interrupt`` ``resume``): not stopped for good.
     paused: bool | None = None
+    #: The session store did not take this turn's reply (``storage_errors.classify_persistence_error``
+    #: cause, e.g. ``disk``); ``warning`` says so. A viewer offers no resume for it.
+    unsaved: str | None = None
 
 
 event("message.complete", MessageCompletePayload, doc="The turn ended: final text, usage and outcome.")
@@ -663,6 +671,18 @@ event("btw.complete", SideAgentCompletePayload, doc="A /btw side question was an
 event("preview.restart.complete", SideAgentCompletePayload, doc="The hidden preview-restart agent finished.")
 
 
+class PromptSuggestionPayload(Payload):
+    """``gateway/session_prompt_suggestion.publish_suggestion``: the likely next message after the
+    turn whose ``message.start`` carried ``turn_id``; published only while the session is idle on it."""
+
+    text: str
+    turn_id: str
+
+
+event("prompt.suggestion", PromptSuggestionPayload,
+      doc="Ghost text for an empty composer after a finished turn; accepting it fills the draft, never sends.")
+
+
 class PreviewRestartProgressPayload(Payload):
     """``methods_prompt`` restart body + ``agent_callbacks._preview_restart_callbacks``."""
 
@@ -954,6 +974,8 @@ event("pairing.changed", ChangeSignalPayload, doc="Pairing state moved; refetch 
 event("skills.changed", ChangeSignalPayload,
       doc="A skill root moved (installed/removed elsewhere); refetch commands.catalog from the gateway.")
 event("bot_relay.outbox.pending", ChangeSignalPayload, doc="A bot-relay outbox envelope is queued; drain it.")
+event("model_catalog.changed", ChangeSignalPayload,
+      doc="A profile's cached model catalog manifest was replaced; an open model picker re-reads model.options.")
 
 
 # ── groups.changed (names the rooms that moved) ──────────────────────────────────────────────
@@ -970,6 +992,8 @@ class GroupsChangedPayload(OpenPayload):
 
 event("groups.changed", GroupsChangedPayload,
       doc="A Group Chat log, task or live status moved; an open room re-reads its log delta and groups.state.")
+event("provider.auth.changed", ProviderAuthChangedPayload,
+      doc="An OAuth provider's auth health changed (stale, refreshing, or restored to healthy).")
 
 
 __all__ = [
@@ -980,7 +1004,7 @@ __all__ = [
     "NotificationClearPayload", "NotificationShowPayload", "OpenPayload", "PaneRevealPayload",
     "PetChangedPayload", "PetGenerateProgressPayload", "PetHatchProgressPayload", "PreviewClosePayload",
     "PreviewOpenPayload", "PreviewRestartProgressPayload", "ProfileSessionsChangePayload",
-    "ProjectsChangedPayload", "ReactionPayload", "ResumePhaseStatus",
+    "ProjectsChangedPayload", "ProviderAuthChangedPayload", "ReactionPayload", "ResumePhaseStatus",
     "ReviewSummaryPayload", "SessionControlSnapshot", "SessionControlUpdatePayload",
     "SessionReclaimedPayload", "SessionResumeProgressPayload", "SessionTitlePayload",
     "SessionUsagePayload", "SessionsChangedPayload",

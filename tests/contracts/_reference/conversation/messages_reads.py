@@ -228,14 +228,30 @@ class MessageReadsMixin(MessageBase):
                                             include_row_ids=request.include_row_ids, include_summary_markers=request.repair_alternation))
 
     def read_resume_conversations(self, session_id: SessionId) -> ResumeConversations:
+        return self._read_resume(session_id, with_ancestor_prefix=False)
+
+    def read_resume_with_prefix(self, session_id: SessionId) -> ResumeConversations:
+        return self._read_resume(session_id, with_ancestor_prefix=True)
+
+    def _read_resume(self, session_id: SessionId, *, with_ancestor_prefix: bool) -> ResumeConversations:
         scope = self._backend.scope
         pairs = self._pairs(scope, resume_lineage(self._backend, scope, str(session_id)))
         # The model projection is the tip's working context: active rows, without the gateway's session_meta bookkeeping row.
         model = [row for sid, row in pairs if sid == str(session_id) and row.visibility is RowVisibility.ACTIVE and row.message.role != "session_meta"]
-        display = [row for _sid, row in dedupe_display(pairs)]
+        deduped = dedupe_display(pairs)
+        display = [row for _sid, row in deduped]
+        prefix: Optional[tuple[ConversationMessage, ...]] = None
+        if with_ancestor_prefix:
+            ancestor_ids = {row.id for sid, row in deduped if sid != str(session_id)}
+            if ancestor_ids:
+                dicts = conversation_dicts(display, include_lineage=True, repair_alternation=False, include_row_ids=True, include_summary_markers=False)
+                prefix = _messages([{k: v for k, v in m.items() if k != "_row_id"} for m in dicts if m.get("_row_id") in ancestor_ids])
+            else:
+                prefix = ()
         return ResumeConversations(
             model=_messages(conversation_dicts(model, include_lineage=False, repair_alternation=True, include_row_ids=True, include_summary_markers=True)),
-            display=_messages(conversation_dicts(display, include_lineage=True, repair_alternation=False, include_row_ids=True, include_summary_markers=False)))
+            display=_messages(conversation_dicts(display, include_lineage=True, repair_alternation=False, include_row_ids=True, include_summary_markers=False)),
+            ancestor_prefix=prefix)
 
     def assert_resume_safe(self, session_id: SessionId, *, max_messages: int, tip_only: bool = False) -> int:
         scope = self._backend.scope

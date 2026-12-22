@@ -107,10 +107,12 @@ def _cached_read(path: Path, cache: dict[str, tuple], parse, *, strict: bool = F
         return None
     key = file_cache_version(path, st)
     path_key = str(path)
+    from hermes_cli.config_backend import versioned_cache_value
+
     with _CACHE_LOCK:
-        hit = cache.get(path_key)
-        if hit is not None and hit[:len(key)] == key:
-            return copy.deepcopy(hit[len(key)])
+        cached = versioned_cache_value(cache, path_key, key)
+        if cached is not None:
+            return copy.deepcopy(cached)
     try:
         parsed = parse(path)
     except Exception as exc:
@@ -178,7 +180,7 @@ def promote_bare_models(config: dict, managed: dict) -> tuple[dict, dict]:
     return config, managed
 
 
-def apply_managed_overlay(config: dict, *, strict: bool = False) -> dict:
+def apply_managed_overlay(config: dict, *, strict: bool = False, expand: bool = True) -> dict:
     """Overlay administrator-pinned config values on top of an already-built dict.
 
     ``${VAR}`` refs in the managed config expand against the PROCESS env only, so a user cannot
@@ -186,7 +188,8 @@ def apply_managed_overlay(config: dict, *, strict: bool = False) -> dict:
     to ``model.default`` so it can't clobber the dict shape callers expect; managed values
     deep-merge ON TOP per leaf while sibling keys stay user-controlled. Returns ``config`` unchanged
     when no scope is present; an error also returns it unchanged, or raises under *strict*.
-    Otherwise returns a merged copy.
+    Otherwise returns a merged copy. Use ``expand=False`` only for provenance reads
+    that must retain the original templates in both layers.
     """
     try:
         managed = load_managed_config(strict=strict)
@@ -194,8 +197,8 @@ def apply_managed_overlay(config: dict, *, strict: bool = False) -> dict:
             return config
         # Imported lazily to avoid an import cycle (config imports managed_scope).
         from hermes_cli.config import _deep_merge, _expand_env_vars, _normalize_root_model_keys
-        managed_expanded = _normalize_root_model_keys(_expand_env_vars(managed))
-        return _deep_merge(*promote_bare_models(config, managed_expanded))
+        normalized = _normalize_root_model_keys(_expand_env_vars(managed) if expand else managed)
+        return _deep_merge(*promote_bare_models(config, normalized))
     except Exception:
         if strict:
             raise

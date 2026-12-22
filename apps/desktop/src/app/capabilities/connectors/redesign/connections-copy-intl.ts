@@ -68,9 +68,16 @@ export const ja: ConnectionsCopy = {
     }
   },
   disconnect: {
+    accounts: names => `使えなくなるアカウント: ${names}`,
     body: name => `再接続するまで、${name} はチャットで使えなくなります。`,
     cancel: 'キャンセル',
+    chooseOne: '1 つのアカウントだけ削除する',
+    changed: 'このダイアログを開いた後にアカウントが変わりました。一覧を確認して、もう一度確定してください。',
+    loading: '切断するアカウントを読み込んでいます…',
+    unavailable: app => `${app} のアカウントを読み込めなかったため、何も切断していません。`,
     confirm: '切断',
+    keeps: name =>
+      `切断しても Hermes 内のものは削除されません。${name} を使ったチャットやファイルは、あなたが削除するまで残ります。${name} に Hermes が表示されなくなったかは、${name} アカウントのセキュリティ設定で確認してください。`,
     title: name => `${name} を切断しますか？`
   },
   errors: {
@@ -148,13 +155,14 @@ export const ja: ConnectionsCopy = {
     addAnotherAccount: '＋ 別のアカウントを追加',
     availableLocalSubtitle: 'オフにすると、このエージェントはサーバーのツールを使えなくなります。インストールと設定はそのまま残ります。',
     availableLocalTitle: 'このエージェントで利用可能',
-    availableSubtitle: 'オフにすると、このアカウントでサインインしているエージェントはアプリのツールを使えなくなります。アカウントは接続されたままです。',
-    availableToAgents: 'エージェントで利用可能',
+    availableSubtitle: 'オフにすると、このエージェントはアプリのツールを使えなくなります。アカウントは接続されたままで、他のエージェントは引き続き使えます。',
+    availableToAgents: 'このエージェントで利用可能',
     cancelConnection: '接続をキャンセル',
     changeAfterConnect: '接続後に変更できます。',
     close: '閉じる',
     connected: '接続済み',
     connectedOn: date => `${date} に接続`,
+    numberedAccount: (name, n) => `${name}（${n}）`,
     disconnectFailed: app => `${app} を切断できませんでした。接続を確認して、`,
     facetDescriptions: {
       destructive: '完全削除',
@@ -332,9 +340,16 @@ export const zh: ConnectionsCopy = {
     }
   },
   disconnect: {
+    accounts: names => `将停止工作的账户：${names}。`,
     body: name => `在你重新连接之前，${name} 将无法在对话中使用。`,
     cancel: '取消',
+    chooseOne: '只移除一个账户',
+    changed: '打开后账户已有变化。请检查列表，然后再次确认。',
+    loading: '正在加载将断开的账户…',
+    unavailable: app => `无法加载 ${app} 账户，因此未断开任何连接。`,
     confirm: '断开连接',
+    keeps: name =>
+      `断开连接不会删除 Hermes 中的任何内容：已使用 ${name} 的对话和文件会保留，直到你删除它们。要确认 ${name} 不再列出 Hermes，请查看你的 ${name} 账户的安全设置。`,
     title: name => `断开 ${name}？`
   },
   errors: {
@@ -412,13 +427,14 @@ export const zh: ConnectionsCopy = {
     addAnotherAccount: '+ 添加其他账户',
     availableLocalSubtitle: '关闭后：当前智能体的工具列表里不再出现该服务器；它仍保持安装与配置。',
     availableLocalTitle: '对当前智能体启用',
-    availableSubtitle: '关闭后：登录此账号的智能体不再看到该应用的工具；账号与授权保持连接。',
-    availableToAgents: '可供所有智能体使用',
+    availableSubtitle: '关闭后：当前智能体不再看到或使用该应用的工具；账号保持连接，其他智能体不受影响。',
+    availableToAgents: '对当前智能体启用',
     cancelConnection: '取消连接',
     changeAfterConnect: '连接后可以更改这些设置。',
     close: '关闭',
     connected: '已连接',
     connectedOn: date => `连接于 ${date}`,
+    numberedAccount: (name, n) => `${name}（${n}）`,
     disconnectFailed: app => `无法断开 ${app}。请检查连接并 `,
     facetDescriptions: {
       destructive: '永久删除',
@@ -594,9 +610,16 @@ export const zhHant: ConnectionsCopy = {
     }
   },
   disconnect: {
+    accounts: names => `將停止運作的帳戶：${names}。`,
     body: name => `在你重新連線之前，${name} 將無法在對話中使用。`,
     cancel: '取消',
+    chooseOne: '只移除一個帳戶',
+    changed: '開啟後帳戶已有變更。請檢查清單，然後再次確認。',
+    loading: '正在載入將中斷連線的帳戶…',
+    unavailable: app => `無法載入 ${app} 帳戶，因此沒有中斷任何連線。`,
     confirm: '中斷連線',
+    keeps: name =>
+      `中斷連線不會刪除 Hermes 中的任何內容：已使用 ${name} 的對話和檔案會保留，直到你刪除它們。要確認 ${name} 不再列出 Hermes，請查看你的 ${name} 帳戶的安全性設定。`,
     title: name => `中斷 ${name} 的連線？`
   },
   errors: {
@@ -674,13 +697,14 @@ export const zhHant: ConnectionsCopy = {
     addAnotherAccount: '＋ 新增其他帳戶',
     availableLocalSubtitle: '關閉後：目前智慧代理的工具清單中不再出現該伺服器；它仍保持安裝與設定。',
     availableLocalTitle: '對目前智慧代理啟用',
-    availableSubtitle: '關閉後：登入此帳號的智慧代理不再看到該應用程式的工具；帳號與授權保持連線。',
-    availableToAgents: '可供所有智慧代理使用',
+    availableSubtitle: '關閉後：目前智慧代理不再看到或使用該應用程式的工具；帳號保持連線，其他智慧代理不受影響。',
+    availableToAgents: '對目前智慧代理啟用',
     cancelConnection: '取消連線',
     changeAfterConnect: '連線後可以變更這些設定。',
     close: '關閉',
     connected: '已連線',
     connectedOn: date => `已於 ${date} 連線`,
+    numberedAccount: (name, n) => `${name}（${n}）`,
     disconnectFailed: app => `無法中斷 ${app} 的連線。請檢查你的連線並 `,
     facetDescriptions: {
       destructive: '永久刪除',
@@ -873,9 +897,16 @@ export const ru: ConnectionsCopy = {
     }
   },
   disconnect: {
+    accounts: names => `Аккаунты, которые перестанут работать: ${names}.`,
     body: name => `${name} перестанет работать в чате, пока вы снова его не подключите.`,
     cancel: 'Отмена',
+    chooseOne: 'Удалить только один аккаунт',
+    changed: 'Аккаунты изменились после открытия. Проверьте список и подтвердите ещё раз.',
+    loading: 'Загружаем аккаунты, которые будут отключены…',
+    unavailable: app => `Не удалось загрузить аккаунты ${app}, поэтому ничего не отключено.`,
     confirm: 'Отключить',
+    keeps: name =>
+      `Отключение ничего не удаляет в Hermes: чаты и файлы, где уже использовался ${name}, остаются, пока вы их не удалите. Чтобы убедиться, что ${name} больше не показывает Hermes, проверьте настройки безопасности своего аккаунта ${name}.`,
     title: name => `Отключить ${name}?`
   },
   errors: {
@@ -955,13 +986,14 @@ export const ru: ConnectionsCopy = {
     addAnotherAccount: '+ Добавить другой аккаунт',
     availableLocalSubtitle: 'Если выключить, этот агент перестанет видеть инструменты сервера. Сервер останется установленным и настроенным.',
     availableLocalTitle: 'Доступно этому агенту',
-    availableSubtitle: 'Если выключить, агенты этого аккаунта перестанут видеть инструменты приложения. Аккаунт останется подключённым.',
-    availableToAgents: 'Доступно агентам',
+    availableSubtitle: 'Если выключить, этот агент перестанет видеть и использовать инструменты приложения. Аккаунт останется подключённым, другие агенты сохранят доступ.',
+    availableToAgents: 'Доступно этому агенту',
     cancelConnection: 'Отменить подключение',
     changeAfterConnect: 'Их можно изменить после подключения.',
     close: 'Закрыть',
     connected: 'Подключено',
     connectedOn: date => `Подключено ${date}`,
+    numberedAccount: (name, n) => `${name} (${n})`,
     disconnectFailed: app => `Не удалось отключить ${app}. Проверьте подключение и `,
     facetDescriptions: {
       destructive: 'Безвозвратное удаление',
@@ -1054,7 +1086,7 @@ export const ru: ConnectionsCopy = {
     off: 'Выключено',
     on: 'Включено',
     pageSummary: (on, total, app) =>
-      `${on} из ${total} инструментов включено. Изменения применяются ко всем агентам, использующим ${app}.`,
+      `${on} из ${total} ${total % 10 === 1 && total % 100 !== 11 ? 'инструмента' : 'инструментов'} включено. Изменения применяются ко всем агентам, использующим ${app}.`,
     pageTitle: app => `Инструменты ${app}`,
     permissionChipLabel: 'Разрешение',
     searchAppTools: app => `Поиск инструментов ${app}`,
@@ -1139,9 +1171,16 @@ export const ar: ConnectionsCopy = {
     }
   },
   disconnect: {
+    accounts: names => `الحسابات التي ستتوقف عن العمل: ${names}.`,
     body: name => `سيتوقف ${name} عن العمل في المحادثة حتى تعيد الاتصال به.`,
     cancel: 'إلغاء',
+    chooseOne: 'إزالة حساب واحد بدلًا من ذلك',
+    changed: 'تغيّرت الحسابات منذ فتح هذه النافذة. راجع القائمة ثم أكّد مرة أخرى.',
+    loading: 'جارٍ تحميل الحسابات التي سيُقطع اتصالها…',
+    unavailable: app => `تعذّر تحميل حسابات ${app}، لذا لم يُقطع أي اتصال.`,
     confirm: 'قطع الاتصال',
+    keeps: name =>
+      `قطع الاتصال لا يحذف شيئًا في Hermes: تبقى المحادثات والملفات التي استخدمت ${name} حتى تحذفها. للتأكد من أن ${name} لم يعد يعرض Hermes، راجع إعدادات الأمان في حسابك على ${name}.`,
     title: name => `قطع اتصال ${name}؟`
   },
   errors: {
@@ -1219,13 +1258,14 @@ export const ar: ConnectionsCopy = {
     addAnotherAccount: '+ إضافة حساب آخر',
     availableLocalSubtitle: 'عند الإيقاف، لن يرى هذا الوكيل أدوات الخادم. يبقى مثبتًا ومُعدًّا.',
     availableLocalTitle: 'متاح لهذا الوكيل',
-    availableSubtitle: 'عند الإيقاف، لن يرى الوكلاء المسجّلون بهذا الحساب أدوات التطبيق. يبقى الحساب متصلًا.',
-    availableToAgents: 'متاح للوكلاء',
+    availableSubtitle: 'عند الإيقاف، لن يرى هذا الوكيل أدوات التطبيق ولن يستخدمها. يبقى الحساب متصلًا ويحتفظ به الوكلاء الآخرون.',
+    availableToAgents: 'متاح لهذا الوكيل',
     cancelConnection: 'إلغاء الاتصال',
     changeAfterConnect: 'يمكنك تغييرها بعد الاتصال.',
     close: 'إغلاق',
     connected: 'متصل',
     connectedOn: date => `متصل في ${date}`,
+    numberedAccount: (name, n) => `${name} (${n})`,
     disconnectFailed: app => `تعذّر قطع اتصال ${app}. تحقق من اتصالك و`,
     facetDescriptions: {
       destructive: 'حذف دائم',

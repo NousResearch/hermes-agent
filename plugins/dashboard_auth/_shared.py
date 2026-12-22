@@ -376,6 +376,12 @@ class JwtOAuthProvider(DashboardAuthProvider):
     _jwks_client: Any = None
     _client_id: str = ""
 
+    @property
+    def issuer_id(self) -> Optional[str]:
+        """The OAuth client id: public (it rides in every authorize URL), and it is what the issuer's
+        tokens carry as their audience, so a local supervisor can check which client is in effect."""
+        return self._client_id or None
+
     def _get_jwks_client(self) -> Any:
         if self._jwks_client is None:
             self._jwks_client = make_jwks_client(self._jwks_uri())

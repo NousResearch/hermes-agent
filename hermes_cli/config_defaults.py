@@ -7,6 +7,13 @@ docs of config.yaml.
 from typing import Any
 from hermes_cli.config_defaults_auxiliary import _aux
 from hermes_cli.config_defaults_voice import VOICE_DEFAULTS
+from hermes_cli.config_schema import (
+    AttachmentsSection,
+    DatabaseSection,
+    FallbackSection,
+    RuntimeSection,
+    SessionSection,
+)
 
 #: Image every container terminal backend (docker/modal/daytona, the singularity plugin) uses unless the
 #: user pins one. LEGACY_SANDBOX_IMAGES are the plain defaults that preceded the desktop stack
@@ -26,31 +33,21 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # min_switch_reset_seconds: opt-in (0 = off). When a rate-limited primary declares a reset
     # sooner than this many seconds, stay on it (the retry backoff rides out the window) instead
     # of switching the turn to a fallback model.
-    "fallback": {"min_switch_reset_seconds": 0},
+    "fallback": FallbackSection.defaults(),
     "credential_pool_strategies": {},
     "toolsets": ["hermes-cli"],
     # journal_mode: SQLite journal mode for every Hermes DB. "wal" default; use "delete" on
     # weak-fsync/shared filesystems where WAL is not crash-safe (macOS virtiofs, NFS, SMB).
-    "database": {
-        "journal_mode": "wal",
-        # WAL sizing pragmas (ints). None = SQLite defaults (autocheckpoint 1000 pages, no limit).
-        "wal_autocheckpoint": None,
-        "journal_size_limit": None,
-    },
-    # Server-process fd soft limit (clamped to the hard limit) + glibc arena cap; 0/false/null = off.
-    "runtime": {"nofile_soft_limit": 4096, "malloc_arena_max": 4},
+    "database": DatabaseSection.defaults(),
+    # Server-process fd soft limit, glibc arena cap and emergency disk reserve; 0/false/null = off.
+    "runtime": RuntimeSection.defaults(),
     # Global active chat session cap across CLI, TUI/dashboard, and messaging. None/0 = unbounded.
     "max_concurrent_sessions": None,
     # Soft LRU cap on in-memory TUI/desktop/dashboard sessions. Above it the gateway evicts the
     # least-recently-active DETACHED sessions (no live client); reopening re-resumes from disk.
     # 0/null disables.
     "max_live_sessions": 16,
-    "session": {
-        # Per-terminal `hermes -c`: each CLI session writes a breadcrumb under
-        # $HERMES_HOME/terminal-sessions/<terminal-id>, so bare -c/--continue resumes THIS
-        # terminal's session (tmux/kitty/wezterm pane, tty). false = resume globally most-recent.
-        "terminal_continue": True,
-    },
+    "session": SessionSection.defaults(),
     # Where the TUI/desktop gateway stages session file attachments (uploads, pasted
     # text). "hermes-home" (default) keeps <profile home>/attachments — the dir
     # container backends bind-mount, so @file: refs resolve in the sandbox (#76577).
@@ -58,9 +55,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # inside the allowed ref root, so the same profile's agent can always read its
     # own attachments back (#110662). Read per profile from that profile's config;
     # a remote (ssh) workspace keeps the profile home dir either way.
-    "attachments": {
-        "storage": "hermes-home",
-    },
+    "attachments": AttachmentsSection.defaults(),
     "agent": {
         # Turn cap. null = unlimited (default; caps caused silent mid-task truncation). Positive int
         # caps; "none"/"unlimited"/"inf"/0/-1 also mean unlimited (resolve_turn_limit).
@@ -120,12 +115,11 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # SDK also retries (max_retries=2). Set 1 for fast failover to fallbacks; raise for longer hiccups.
         "api_max_retries": 3,
         "codex_request_compression": True,  # zstd to official Codex; a bare-400 frame resends as JSON
-        # Once api_max_retries AND the fallback chain are spent on a transient outage (5xx,
-        # overloaded/529, connect/read timeouts) with nothing delivered yet, wait and retry this many
-        # more cycles (jittered 15/30/60/60/60s; a provider Retry-After wins up to 120s) with a
-        # visible "retrying automatically" countdown instead of ending the turn. Esc/interrupt stops
-        # the wait; auth/format/billing/policy errors never enter. 0 disables.
+        # Once api_max_retries AND the fallback chain are spent on a transient outage (5xx, 529, timeouts)
+        # with nothing delivered yet, retry this many more cycles (15/30/60/60/60s, Retry-After up to 120s)
+        # with a visible countdown; Esc stops it, auth/format/billing/policy never enter. 0 disables.
         "auto_recovery_cycles": 5,
+        "offline_wait_minutes": 360,  # this machine can't reach the provider: wait, then continue. 0 = off
         # Seconds the Codex/Responses stream may keep reading after its terminal frame so the relay
         # finalizer can run. Relays that never close the SSE socket after response.completed would
         # otherwise wedge the turn until the idle watchdog discards the already-billed response
@@ -258,12 +252,12 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # instead of hanging forever. Env HERMES_LOCAL_STREAM_STALE_TIMEOUT overrides.
         "local_stream_stale_timeout": 900,
         "stream_max_lifetime": 0,  # opt-in whole-stream cap in s, 0 = off (agent/stream_max_lifetime.py)
-        # How user-attached images reach the main model (gateway, TUI, CLI /attach). "auto" = native
-        # when the model reports supports_vision=True AND auxiliary.vision.provider is not
-        # explicitly set, else text; "native" = always attach (non-vision models error at the
-        # provider or get a last-chance text fallback); "text" = always pre-analyze with
-        # vision_analyze and prepend the description. vision_analyze stays a tool regardless.
-        "image_input_mode": "auto",
+        # How user-attached images/audio/video reach the main model (agent/media_input.py). "auto" =
+        # native when the model takes it (supports_vision/supports_audio or its catalog; an explicit
+        # auxiliary.vision backend keeps images on text), else text; "native" = always attach;
+        # "text" = images pre-analyzed by vision_analyze, audio/video left as a path note for a tool.
+        # Voice notes keep going through STT; vision_analyze stays a tool regardless.
+        "image_input_mode": "auto", "audio_input_mode": "auto", "video_input_mode": "auto",
         "disabled_toolsets": [],
         # Model name (any reasonable spelling) -> effort level; overrides agent.reasoning_effort
         # when the current model matches. Edit in config.yaml (no CLI support: dots in keys).
@@ -281,7 +275,6 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # non-positive poll) warn and fall back to defaults. See agent/turn_liveness.py.
         "turn_liveness": {"timeout_s": 600.0, "poll_s": 15.0},
     },
-
     "terminal": {
         "backend": "local",
         "modal_mode": "auto",
@@ -375,8 +368,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # SSH: carry exported env vars between commands (cwd always carries). false = every command
         # starts from the login env, profile functions included. Local: TERMINAL_LOCAL_PERSISTENT.
         "persistent_shell": True,
+        "ssh_sync_files": True,
+        "ssh_passthrough_env": True,
     },
-
     "web": {
         "backend": "",           # shared fallback — applies to both search and extract
         "search_backend": "",    # per-capability override for web_search (e.g. "searxng")
@@ -464,11 +458,11 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # `hermes config set browser.camofox.<key>` is accepted and user values are never stripped.
         "camofox": {},
     },
-    # Stale git worktree lifecycle (`hermes -w`, `/worktree new`, subagent isolation, Desktop). The
-    # sweep runs at `hermes -w` startup and every 6h from the cron ticker over every repo Hermes made
-    # a worktree in. Trees idle past their tier (hermes-*/subagent-* 24h, named 72h) that are clean
-    # and merged are removed; dirty or unpushed ones are archived to refs/hermes/archive/<tree>
-    # first (`hermes worktree restore <name>`). Live trees and Kanban t_<hex> trees are never touched.
+    "worktree_min_free_gb": 2,  # no new worktree unless its disk keeps this many GB + 2x the checkout free; 0 = off
+    # Stale git worktree lifecycle: the sweep (at `hermes -w` startup, every 6h from the cron ticker, in
+    # every repo Hermes made a worktree in) removes clean merged trees idle past their tier (hermes-*/
+    # subagent-* 24h, named 72h) and archives dirty or unpushed ones to refs/hermes/archive/<tree> first
+    # (`hermes worktree restore <name>`). Live and Kanban t_<hex> trees are never touched.
     "worktrees": {
         "archive_dirty": True,  # false = never remove a dirty/unpushed tree (the pre-archive behaviour)
         # Untracked files larger than this (MB) are not archived, so a tree holding one is kept.
@@ -637,10 +631,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # silence before the summary request itself would time out.
         "context_timeout_seconds": 120,
         # Absolute cap on the *pre-commit* compress_context wait (summary/stream phase) even while
-        # tokens move. Clamped >= context_timeout_seconds when that is > 0. A started SessionDB
-        # commit is never abandoned: past the ceiling it is logged (WARNING, then ERROR) and
-        # surfaced on the warning channel while the host keeps waiting.
-        "context_total_ceiling_seconds": 600,
+        # tokens move. Clamped >= context_timeout_seconds when that is > 0. A started SessionDB commit is
+        # never abandoned: past the ceiling it is logged (WARNING, then ERROR) and surfaced while the host
+        # waits. context_hard_ceiling_seconds: opt-in limit prompt reading can't extend (0 = off).
+        "context_total_ceiling_seconds": 600, "context_hard_ceiling_seconds": 0,
         # Non-system head messages always kept verbatim, in ADDITION to the (always protected)
         # system prompt. 0 = pin nothing but system prompt + summary + tail.
         "protect_first_n": 3,
@@ -833,7 +827,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "resume_last_session": True,
         # One-time TUI hint ("subagents working · /agents to watch live") on first delegation.
         "tui_agents_nudge": True,
-        "bell_on_complete": False,
+        "bell_on_complete": False, "prompt_suggestions": True,  # next-prompt ghost text, one cached request
         "bell_on_prompt": False,   # bell when a blocking prompt opens (clarify/approval/sudo)
         "program_status": True, "program_resume": True,  # OSC 7501 status & OSC 7577 resume reports
         # Stream reasoning live before the response; otherwise thinking models show a bare spinner.
@@ -978,7 +972,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
             "unicode_cols": 0,  # Hard override for terminal column width; 0 = derive from scale.
         },
     },
-    "webapp": {"enabled": False, "host": "127.0.0.1", "port": 9120, "public_url": ""},  # gateway/webapp_listener.py
+    "webapp": {"enabled": False, "host": "127.0.0.1", "port": 9120, "public_url": "", "isolate_listener": False},
     "dashboard": {
         # Visual theme: "default" | "midnight" | "ember" | "mono" | "cyberpunk" | "rose"
         "theme": "default",
@@ -1048,9 +1042,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "public_url": "",
     },
 
-    "privacy": {
-        "redact_pii": False,  # hash user IDs and strip phone numbers from LLM context
-    },
+    # redact_pii: hash user IDs and strip phone numbers from LLM context. private_account_usage: gateway
+    # /usage and /billing show account plan, spend and resets only in the owner's private chat (else a DM invite).
+    "privacy": {"redact_pii": False, "private_account_usage": False},
     # Text-to-speech. Each provider accepts an optional `max_text_length:` override for the
     # per-request input-character cap; omit to use the provider's documented limit (OpenAI 4096, xAI
     # 15000, MiniMax 10000, ElevenLabs 5k-40k model-aware, Gemini 32000, Edge 5000, Mistral 4000,
@@ -1139,7 +1133,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "enabled": True,
         # Echo the raw transcript of gateway voice messages back as a 🎙️ message.
         "echo_transcripts": True,
-        # No seeded "provider" (a stored value is an explicit pick; unset = autodetect): local | groq |
+        # No seeded "provider" (stored = explicit pick; unset = Nous if signed in, else local): local | groq |
         # openai | mistral | elevenlabs | deepinfra | xai | gemini. Global language hint unless a per-provider one
         # overrides it; "en" because Whisper auto-detect misreads short clips; "" = auto; "es", ...
         "language": "en",
@@ -1350,7 +1344,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "goals": {
         # Max continuation turns before auto-pause (/goal resume) — guards against judge false
         # negatives and unbounded spend.
-        "max_turns": 20,
+        "max_turns": 250,
     },
     # Loops — /loop re-runs a prompt or slash command on a cadence in-session. Fixed interval fires
     # on the user's clock; self-paced (no interval) starts at the floor and backs off exponentially
@@ -1626,19 +1620,19 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Extra rules appended to the smart-approval guardian's SYSTEM prompt, e.g. "Always ESCALATE
         # commands touching /etc".
         "smart_policy": "",
-        # After this many consecutive guardian DENYs in a session, the deny message escalates to a
-        # hard-stop (report to user / ask for /approve). Approval resets; 0 off.
+        # After this many consecutive guardian DENYs, the deny message escalates to a hard-stop. Approval resets; 0 off.
         "denial_breaker_threshold": 3,
-        # Case-insensitive fnmatch globs against terminal commands; a match blocks even under --yolo / mode=off.
-        # Quote in YAML when starting with * or containing {}/!/: e.g. "git push --force*".
-        "deny": [],
+        # Case-insensitive fnmatch globs against terminal commands; a match blocks even under --yolo / mode=off. Quote in
+        # YAML when starting with * or containing {}/!/: e.g. "git push --force*". `tools`: per-tool policy
+        # {name-or-glob[(arg=glob)]: deny|ask|allow}; strictest wins. Grants cover exact arguments only (security.md).
+        "deny": [], "tools": {},
         # Who may answer a chat approval/slash confirm/clarify: ["*"] any admitted member; [] requester + admins (+ ids).
         "approvers": ["*"],
         "approvers_only": False,  # opt-in: exec approvals need a listed approver/admin, never just the requester (peer bot)
+        "shared_chat_always": True,  # false: no Always on shared-chat exec approvals with narrowed approvers (session tier)
         # /reload mcp confirms before rebuilding the MCP tool set (it invalidates the prompt cache). "Always Approve" → false.
         "mcp_reload_confirm": True,
-        # /clear, /new, /reset, /undo confirm before discarding state (Approve Once / Always Approve / Cancel via
-        # approval.slash_confirm; native buttons on Telegram/Discord/Slack). "Always Approve" → false; HERMES_TUI_NO_CONFIRM=1 skips the TUI modal.
+        # /clear, /new, /reset, /undo confirm before discarding state (approval.slash_confirm). "Always Approve" → false; HERMES_TUI_NO_CONFIRM=1 skips the TUI modal.
         "destructive_slash_confirm": True,
     },
     # Permanently allowed dangerous command patterns (added via "always" approval).
@@ -1662,13 +1656,13 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # skipped with the reason "load timed out" and the rest keep loading; the stuck worker thread is
         # abandoned. 0 = no deadline (load inline). Max 600.
         "load_timeout_seconds": 10,
-        # Read-only plugin update-check cadence, hours (gateway tick; 0 disables). Applying stays
-        # explicit: `hermes plugins update <name>`, or auto_apply below (catalog and tracked git
-        # plugins, scan-gated by that same pipeline).
+        # Plugin update-check cadence, hours (gateway tick; 0 disables checks AND auto_apply below).
+        # Updates found are applied by auto_apply; `hermes plugins update <name>` applies one now
+        # (catalog and tracked git plugins, scan-gated by that same pipeline).
         "auto_update_check_hours": 24,
-        # Opt-in unattended apply (`hermes plugins auto-update on`, Desktop's Plugins tab): catalog +
-        # tracked git plugins, same scan/consent pipeline as the manual update (never a widened pin).
-        "auto_apply": False,
+        # Unattended apply, on by default (off: `hermes plugins auto-update off` / Desktop's Plugins
+        # tab). Same scan/consent pipeline as the manual update; anything needing consent is skipped.
+        "auto_apply": True,
         # Where third-party Python plugins run. in_process: imported into Hermes (default).
         # host: one plugin-host process per profile runs them and they reach Hermes only through
         # ctx (a crashing or hanging plugin takes down its host, which restarts; Hermes keeps
@@ -1734,9 +1728,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # hermes_cli/security_advisories.py.
         "acked_advisories": [],
         # Lazy-install opt-in backend packages from PyPI when a backend that needs them is first
-        # enabled (e.g. `elevenlabs`). False = require explicit pip install for everything beyond
-        # the base set (restricted/audited/air-gapped environments).
+        # enabled (e.g. `elevenlabs`). False = explicit pip installs only (air-gapped setups).
         "allow_lazy_installs": True,
+        "require_https_downloads": False,  # True: PM refuses a plain-http npm mirror, even pinned
     },
 
     "cron": {
@@ -1978,13 +1972,13 @@ DEFAULT_CONFIG: dict[str, Any] = {
     },
     # Remote model-catalog manifest: curated OpenRouter / Nous Portal model lists fetched from this
     # URL (falls back to the in-repo snapshot on network failure), so picker lists update without a
-    # release. Default URL is served by the docs-site GitHub Pages deploy.
+    # release. The default URL mirrors the docs-site deploy; the docs and raw GitHub copies follow it.
     "model_catalog": {
         "enabled": True,
-        "url": "https://hermes-agent.nousresearch.com/docs/api/model-catalog.json",
-        # Disk cache TTL in minutes. The gateway refreshes in the background on this cadence; the
-        # CLI refetches on the next /model or `hermes model` once the cache is older. Network
-        # failures silently use the stale cache. Legacy `ttl_hours` is honoured if set.
+        "url": "https://hermes-assets.nousresearch.com/api/model-catalog.json",
+        # Disk cache TTL in minutes. A /model open on an older cache sends one conditional request
+        # (If-None-Match); nothing refreshes on a timer. Network failures silently use the stale
+        # cache. Legacy `ttl_hours` is honoured if set.
         "ttl_minutes": 20,
         # Per-provider override URLs for self-hosted curation lists using the same schema, e.g.
         # providers: {openrouter: {url: https://example.com/my-curation.json}}.
@@ -2327,7 +2321,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # write_file/patch. Runs only when the cwd or edited file is inside a git worktree; otherwise
     # dormant and the in-process syntax check is the only tier.
     "lsp": {
-        "enabled": True,  # False disables the whole subsystem: no servers, no event loop, no cost.
+        "enabled": False,  # Opt in before starting language servers, even when already installed.
         # document = wait up to wait_timeout seconds for the current file's diagnostics; full = also
         # request workspace-wide diagnostics (slower).
         "wait_mode": "document",
@@ -2353,9 +2347,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # project code start, pinned to Hermes-side tools, and the npx tsc / rustfmt lint fallbacks
         # are skipped.
         "trusted_workspaces": [],
-        # Missing server binaries: auto = install via npm/go/pip into <HERMES_HOME>/lsp/bin/ on
-        # first use; manual = only binaries on PATH; off = alias for manual.
-        "install_strategy": "auto",
+        # manual = use servers already in <HERMES_HOME>/lsp/bin/, Hermes tool envs or on PATH, download
+        # nothing; auto = also npm/go/pip-install a missing one there on first use; off = manual.
+        "install_strategy": "manual",
         # Node package manager for the npm-recipe servers: npm | pnpm | yarn. Installs still land in
         # <HERMES_HOME>/lsp/node_modules; a configured manager that is not installed, or an unknown
         # value, skips the install (no silent fallback to npm) so a pnpm/yarn supply-chain policy is
@@ -2466,8 +2460,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # check.
         "min_free_memory_mb": 1536,
         # Stop a screen nobody has used (no computer_use action, browser spawn, viewer or takeover) for this
-        # long; it restarts on the next use. Idle Xvnc + Xfce hold ~220 MB, an abandoned browser far more.
-        # 0 keeps screens up until stopped.
+        # long, and close a computer_use driver unused as long (it keeps an idle-pausing sandbox awake); both
+        # come back on the next use. Idle Xvnc + Xfce hold ~220 MB. 0 keeps both up until stopped.
         "idle_stop_minutes": 30,
         # Where the screen (and with it computer_use and the bot's browser) runs.
         #   auto      follow the terminal backend: inside the docker / ssh / streaming plugin sandbox when one is
@@ -2657,7 +2651,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Extra ports detection probes for an external llama-server (besides 8080).
         "detect_ports": [],
     },
-    "_config_version": 58,  # Config schema version - bump this when adding new required fields
+    "_config_version": 61,  # Config schema version - bump this when adding new required fields
 }
 
 

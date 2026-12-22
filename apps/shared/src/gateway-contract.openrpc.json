@@ -79,6 +79,24 @@
       }
     },
     {
+      "name": "approval.save_rule",
+      "summary": "Save an expired approval's proposed rule for next time; never runs the expired action.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/ApprovalSaveRuleParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ApprovalSaveRuleResult"
+        }
+      }
+    },
+    {
       "name": "billing.auto_reload",
       "summary": "Enable/disable auto top-up with its threshold and reload amount (billing:manage).",
       "params": [
@@ -224,7 +242,7 @@
     },
     {
       "name": "bot_relay.outbox.drain",
-      "summary": "Atomically claim every pending cross-connection envelope queued on this gateway.",
+      "summary": "Atomically claim the pending cross-connection envelopes the calling Desktop may carry: unstamped ones and its own.",
       "params": [
         {
           "name": "params",
@@ -260,7 +278,7 @@
     },
     {
       "name": "bot_relay.roster.sync",
-      "summary": "Replace this gateway's view of agents on other connections; answers the accepted row count.",
+      "summary": "Replace the calling Desktop's rows in this gateway's view of agents on other connections; answers the accepted row count.",
       "params": [
         {
           "name": "params",
@@ -1303,6 +1321,24 @@
       }
     },
     {
+      "name": "groups.list_all",
+      "summary": "List rooms across this backend's profiles, each tagged with the profile that stores it.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/GroupsListParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/GroupsListAllResult"
+        }
+      }
+    },
+    {
       "name": "groups.log",
       "summary": "A monotonic room-log delta after since_seq, bounded by count and page bytes.",
       "params": [
@@ -1664,7 +1700,7 @@
     },
     {
       "name": "image.detach",
-      "summary": "Drop a queued image before the turn is sent.",
+      "summary": "Drop a queued image or audio/video clip before the turn is sent.",
       "params": [
         {
           "name": "params",
@@ -2055,6 +2091,42 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/McpServersTestResult"
+        }
+      }
+    },
+    {
+      "name": "media.attach",
+      "summary": "Queue a gateway-visible audio file or video for the next turn; 4016 when it is neither.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/MediaAttachParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/AttachedMediaResult"
+        }
+      }
+    },
+    {
+      "name": "media.attach_bytes",
+      "summary": "Queue an audio file or video uploaded as base64 (remote client); reply mirrors media.attach.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/MediaAttachBytesParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/AttachedMediaResult"
         }
       }
     },
@@ -2995,6 +3067,24 @@
       }
     },
     {
+      "name": "projects.set_agents",
+      "summary": "Share a project with exactly these agents, or unshare it from the omitted ones.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/ProjectsSetAgentsParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ProjectResult"
+        }
+      }
+    },
+    {
       "name": "projects.set_primary",
       "summary": "Make one attached folder the project's primary path.",
       "params": [
@@ -3099,6 +3189,42 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/PromptSubmitResult"
+        }
+      }
+    },
+    {
+      "name": "provider.auth.refresh",
+      "summary": "Re-read, verify, and hot-swap OAuth credentials for a provider, broadcasting the updated health.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/ProviderAuthRefreshParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ProviderAuthRefreshResult"
+        }
+      }
+    },
+    {
+      "name": "provider.auth.status",
+      "summary": "Current OAuth auth-health snapshots for watched providers in the active profile.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/ProviderAuthStatusParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ProviderAuthStatusResult"
         }
       }
     },
@@ -3950,7 +4076,7 @@
     },
     {
       "name": "shared_metrics.desktop_onboarding",
-      "summary": "Count one Desktop first-run step transition (fire-and-forget; once per step+event; a no-op unless on).",
+      "summary": "Count one Desktop first-run step transition, once per step+event; recorded=false keeps it for a retry.",
       "params": [
         {
           "name": "params",
@@ -3962,7 +4088,7 @@
       "result": {
         "name": "result",
         "schema": {
-          "$ref": "#/components/schemas/OkResult"
+          "$ref": "#/components/schemas/SharedMetricsDesktopOnboardingResult"
         }
       }
     },
@@ -4922,6 +5048,36 @@
             ],
             "title": "Execution Generation"
           },
+          "cancelled_input_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Cancelled Input Ids"
+          },
+          "terminal_input_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Terminal Input Ids"
+          },
           "session_id": {
             "title": "Session Id",
             "type": "string"
@@ -5157,6 +5313,36 @@
               }
             ],
             "title": "Execution Generation"
+          },
+          "cancelled_input_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Cancelled Input Ids"
+          },
+          "terminal_input_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Terminal Input Ids"
           }
         },
         "required": [
@@ -5241,6 +5427,18 @@
             ],
             "default": null,
             "title": "Catalog Tier"
+          },
+          "catalog_default": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Catalog Default"
           },
           "installed_sha": {
             "anyOf": [
@@ -5437,6 +5635,132 @@
         "title": "ApprovalAccessLevel",
         "type": "string"
       },
+      "ApprovalBoundary": {
+        "additionalProperties": true,
+        "description": "``approval/boundary.py::boundary_facts``: where a command runs and how Hermes knows it.",
+        "properties": {
+          "host": {
+            "enum": [
+              "tool_host",
+              "device"
+            ],
+            "title": "Host",
+            "type": "string"
+          },
+          "availability": {
+            "enum": [
+              "verified",
+              "configured",
+              "unavailable",
+              "unknown"
+            ],
+            "title": "Availability",
+            "type": "string"
+          },
+          "mounts": {
+            "$ref": "#/components/schemas/ApprovalBoundaryMounts"
+          },
+          "network": {
+            "$ref": "#/components/schemas/ApprovalBoundaryNetwork"
+          }
+        },
+        "required": [
+          "host",
+          "availability",
+          "mounts",
+          "network"
+        ],
+        "title": "ApprovalBoundary",
+        "type": "object"
+      },
+      "ApprovalBoundaryMounts": {
+        "additionalProperties": true,
+        "description": "What the command's backend can see on disk: ``host``/``device`` (everything there), ``listed``\n(``paths``: container-side targets only) or ``unknown``.",
+        "properties": {
+          "scope": {
+            "enum": [
+              "host",
+              "device",
+              "listed",
+              "unknown"
+            ],
+            "title": "Scope",
+            "type": "string"
+          },
+          "source": {
+            "enum": [
+              "verified",
+              "configured",
+              "unknown"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "paths": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Paths"
+          },
+          "host_access": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Host Access"
+          }
+        },
+        "required": [
+          "scope",
+          "source"
+        ],
+        "title": "ApprovalBoundaryMounts",
+        "type": "object"
+      },
+      "ApprovalBoundaryNetwork": {
+        "additionalProperties": true,
+        "properties": {
+          "policy": {
+            "enum": [
+              "unrestricted",
+              "on",
+              "off",
+              "unknown"
+            ],
+            "title": "Policy",
+            "type": "string"
+          },
+          "source": {
+            "enum": [
+              "verified",
+              "configured",
+              "unknown"
+            ],
+            "title": "Source",
+            "type": "string"
+          }
+        },
+        "required": [
+          "policy",
+          "source"
+        ],
+        "title": "ApprovalBoundaryNetwork",
+        "type": "object"
+      },
       "ApprovalCancelledPayload": {
         "additionalProperties": false,
         "description": "``session_lifecycle._announce_cancelled_gateway_approvals`` (broadcast).\n\nOne frame for every pending approval dropped by an interrupt / reap / teardown (#106678) \u2014 the\ndeny-resolve is silent without it, so a reconnecting client's prompt looks lost rather than cancelled.\n``cancelled_count`` is the number of dropped entries; ``request_ids`` omits empty/missing ids, so the\ntwo can disagree when an entry has no request_id.",
@@ -5483,6 +5807,67 @@
           "deny"
         ],
         "title": "ApprovalChoice",
+        "type": "string"
+      },
+      "ApprovalEffect": {
+        "additionalProperties": false,
+        "description": "What a connector call will do, read from its own arguments (``tools/connectors/effects.py``):\nwho receives it, the signed-in account that acts (null until a call on that connector has\nreported one), whether it can be undone (null when unknown), and what the card did not read.",
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/ApprovalEffectAction"
+          },
+          "recipients": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Recipients",
+            "type": "array"
+          },
+          "account": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Account"
+          },
+          "reversible": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reversible"
+          },
+          "unreadable": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Unreadable",
+            "type": "array"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "title": "ApprovalEffect",
+        "type": "object"
+      },
+      "ApprovalEffectAction": {
+        "enum": [
+          "send",
+          "draft",
+          "delete"
+        ],
+        "title": "ApprovalEffectAction",
         "type": "string"
       },
       "ApprovalKind": {
@@ -5740,6 +6125,63 @@
             ],
             "default": null,
             "title": "Risk"
+          },
+          "runs_on": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Runs On"
+          },
+          "boundary": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ApprovalBoundary"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "why": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Why"
+          },
+          "rule_proposal": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RuleProposal"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "effect": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ApprovalEffect"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "required": [
@@ -5875,6 +6317,79 @@
         ],
         "title": "ApprovalResult",
         "type": "object"
+      },
+      "ApprovalSaveRuleParams": {
+        "additionalProperties": false,
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "request_id": {
+            "title": "Request Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "request_id"
+        ],
+        "title": "ApprovalSaveRuleParams",
+        "type": "object"
+      },
+      "ApprovalSaveRuleResult": {
+        "additionalProperties": false,
+        "properties": {
+          "status": {
+            "$ref": "#/components/schemas/ApprovalSaveRuleStatus"
+          },
+          "pattern_keys": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Pattern Keys"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "title": "ApprovalSaveRuleResult",
+        "type": "object"
+      },
+      "ApprovalSaveRuleStatus": {
+        "enum": [
+          "saved",
+          "already_covered",
+          "already_saved",
+          "pending",
+          "unknown",
+          "not_allowed",
+          "profile_gone",
+          "not_saved"
+        ],
+        "title": "ApprovalSaveRuleStatus",
+        "type": "string"
       },
       "ArgumentMode": {
         "enum": [
@@ -6018,6 +6533,133 @@
           "attached"
         ],
         "title": "AttachedImageResult",
+        "type": "object"
+      },
+      "AttachedMediaResult": {
+        "additionalProperties": false,
+        "description": "``methods_prompt.py::_attached_media_result``: an audio file or video is queued for the next turn\n(``agent/media_input.py`` decides native parts vs a path note at submit).",
+        "properties": {
+          "attached": {
+            "title": "Attached",
+            "type": "boolean"
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "enum": [
+                  "audio",
+                  "video"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Kind"
+          },
+          "path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Path"
+          },
+          "mime": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Mime"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Name"
+          },
+          "count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Count"
+          },
+          "bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Bytes"
+          },
+          "remainder": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Remainder"
+          },
+          "text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Text"
+          },
+          "message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Message"
+          }
+        },
+        "required": [
+          "attached"
+        ],
+        "title": "AttachedMediaResult",
         "type": "object"
       },
       "AutoContinue": {
@@ -7910,6 +8552,19 @@
             ],
             "default": null,
             "title": "Profile"
+          },
+          "desktop": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{32}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Desktop"
           }
         },
         "title": "BotRelayOutboxDrainParams",
@@ -8023,6 +8678,19 @@
             ],
             "default": null,
             "title": "Agents"
+          },
+          "desktop": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{32}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Desktop"
           }
         },
         "title": "BotRelayRosterSyncParams",
@@ -8943,6 +9611,21 @@
               }
             ],
             "default": null
+          },
+          "attachments": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/CanonicalAttachment"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Attachments"
           }
         },
         "required": [
@@ -9289,9 +9972,46 @@
               }
             ],
             "default": null
+          },
+          "cols": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Cols"
           }
         },
         "title": "CanonicalCreateParams",
+        "type": "object"
+      },
+      "CanonicalDetachedHold": {
+        "additionalProperties": false,
+        "description": "Epoch seconds and time left on the owner clock. Expiry ends checks, not the hold.",
+        "properties": {
+          "first_detected_at": {
+            "title": "First Detected At",
+            "type": "number"
+          },
+          "check_deadline_at": {
+            "title": "Check Deadline At",
+            "type": "number"
+          },
+          "remaining_s": {
+            "title": "Remaining S",
+            "type": "number"
+          }
+        },
+        "required": [
+          "first_detected_at",
+          "check_deadline_at",
+          "remaining_s"
+        ],
+        "title": "CanonicalDetachedHold",
         "type": "object"
       },
       "CanonicalEventsParams": {
@@ -9585,6 +10305,64 @@
         "title": "CanonicalInterruptParams",
         "type": "object"
       },
+      "CanonicalInterruptResult": {
+        "additionalProperties": false,
+        "description": "``session.interrupt``'s handle. ``hold_stored`` is ``false`` only when a Stop's ``hold_queue``\nheld queued input but the owner could not store that hold: the turn is stopped and this owner keeps\nthe queue paused, but an owner restart releases it. Absent otherwise.",
+        "properties": {
+          "ref": {
+            "$ref": "#/components/schemas/CanonicalSessionRef"
+          },
+          "instance_id": {
+            "title": "Instance Id",
+            "type": "string"
+          },
+          "authority_epoch": {
+            "title": "Authority Epoch",
+            "type": "integer"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "execution_generation": {
+            "title": "Execution Generation",
+            "type": "integer"
+          },
+          "execution_state": {
+            "enum": [
+              "idle",
+              "running",
+              "waiting",
+              "unknown",
+              "terminal"
+            ],
+            "title": "Execution State",
+            "type": "string"
+          },
+          "hold_stored": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Hold Stored"
+          }
+        },
+        "required": [
+          "ref",
+          "instance_id",
+          "authority_epoch",
+          "revision",
+          "execution_generation",
+          "execution_state"
+        ],
+        "title": "CanonicalInterruptResult",
+        "type": "object"
+      },
       "CanonicalListParams": {
         "additionalProperties": false,
         "properties": {
@@ -9802,6 +10580,47 @@
             ],
             "title": "Execution Generation"
           },
+          "cancelled_input_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Cancelled Input Ids"
+          },
+          "terminal_input_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Terminal Input Ids"
+          },
+          "detached_hold": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CanonicalDetachedHold"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "input_id": {
             "title": "Input Id",
             "type": "string"
@@ -9990,6 +10809,79 @@
             ],
             "default": null,
             "title": "Timeout S"
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Created At"
+          },
+          "deadline_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Deadline At"
+          },
+          "remaining_s": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Remaining S"
+          },
+          "restored": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Restored"
+          },
+          "why": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Why"
+          },
+          "effect": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Effect"
           }
         },
         "required": [
@@ -10050,6 +10942,11 @@
             "default": "",
             "title": "Display Name",
             "type": "string"
+          },
+          "display_name_from_machine": {
+            "default": false,
+            "title": "Display Name From Machine",
+            "type": "boolean"
           },
           "skill_count": {
             "default": 0,
@@ -10212,6 +11109,23 @@
             "title": "Text",
             "type": "string"
           },
+          "surface": {
+            "anyOf": [
+              {
+                "enum": [
+                  "desktop",
+                  "tui",
+                  "cli"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Surface"
+          },
           "attachments": {
             "anyOf": [
               {
@@ -10251,6 +11165,19 @@
             ],
             "default": null,
             "title": "Title Preview"
+          },
+          "reply_to": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reply To"
           }
         },
         "required": [
@@ -12181,6 +13108,18 @@
             "title": "Queued",
             "type": "boolean"
           },
+          "interrupt_admission_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Interrupt Admission Id"
+          },
           "attachments": {
             "anyOf": [
               {
@@ -12281,6 +13220,19 @@
             "default": null,
             "title": "Title Preview"
           },
+          "reply_to": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reply To"
+          },
           "turn_author": {
             "anyOf": [
               {
@@ -12304,6 +13256,18 @@
             "default": null,
             "title": "Api Text"
           },
+          "goal_resume": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Goal Resume"
+          },
           "model_override": {
             "anyOf": [
               {
@@ -12318,6 +13282,11 @@
           "clarify_batch": {
             "default": false,
             "title": "Clarify Batch",
+            "type": "boolean"
+          },
+          "observe_computer": {
+            "default": false,
+            "title": "Observe Computer",
             "type": "boolean"
           }
         },
@@ -12912,9 +13881,16 @@
             "type": "string"
           },
           "can_alert": {
-            "default": true,
-            "title": "Can Alert",
-            "type": "boolean"
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Can Alert"
           },
           "away": {
             "default": false,
@@ -13296,6 +14272,18 @@
             ],
             "default": null,
             "title": "Notice"
+          },
+          "goal_resume": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Goal Resume"
           },
           "display": {
             "anyOf": [
@@ -17728,6 +18716,18 @@
             ],
             "default": null,
             "title": "Job"
+          },
+          "consumes_prepared": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Consumes Prepared"
           }
         },
         "required": [
@@ -20282,6 +21282,204 @@
         "title": "FreeTierClaimNudgeResult",
         "type": "object"
       },
+      "FreeTierNotice": {
+        "additionalProperties": false,
+        "description": "One backend-authored free-tier announcement (trial heads-up, trial ended, payment\nconfirmed). Desktop drops a malformed entry and any link off the Portal origin.",
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "placement": {
+            "$ref": "#/components/schemas/FreeTierNoticePlacement"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "body": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Body"
+          },
+          "compact_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Compact Title"
+          },
+          "compact_body": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Compact Body"
+          },
+          "badge": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Badge"
+          },
+          "tone": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FreeTierNoticeTone"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "cta_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Cta Label"
+          },
+          "cta_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Cta Url"
+          },
+          "secondary_cta_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Secondary Cta Label"
+          },
+          "secondary_cta_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Secondary Cta Url"
+          },
+          "dismissible": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Dismissible"
+          },
+          "expires_at": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Expires At"
+          },
+          "experiment": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Experiment"
+          },
+          "experiment_variant": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Experiment Variant"
+          }
+        },
+        "required": [
+          "id",
+          "placement",
+          "title"
+        ],
+        "title": "FreeTierNotice",
+        "type": "object"
+      },
+      "FreeTierNoticePlacement": {
+        "description": "Where Desktop draws a free-tier notice: the rail's Notifications popover, or in the\ncomposer's place on a chat owned by the connection that sent it.",
+        "enum": [
+          "limit_card",
+          "tray"
+        ],
+        "title": "FreeTierNoticePlacement",
+        "type": "string"
+      },
+      "FreeTierNoticeTone": {
+        "enum": [
+          "neutral",
+          "warning",
+          "danger",
+          "success"
+        ],
+        "title": "FreeTierNoticeTone",
+        "type": "string"
+      },
       "FreeTierProvisionResult": {
         "additionalProperties": false,
         "properties": {
@@ -20459,6 +21657,21 @@
             ],
             "default": null,
             "title": "Connector Nudge Due In"
+          },
+          "notices": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/FreeTierNotice"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Notices"
           }
         },
         "required": [
@@ -20529,6 +21742,30 @@
             ],
             "default": null,
             "title": "Session Authority"
+          },
+          "reply_surface": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reply Surface"
+          },
+          "observe_computer": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Observe Computer"
           },
           "skin_etag": {
             "default": "",
@@ -21448,6 +22685,50 @@
           "task"
         ],
         "title": "GroupsDiscardResult",
+        "type": "object"
+      },
+      "GroupsListAllResult": {
+        "additionalProperties": false,
+        "properties": {
+          "rooms": {
+            "items": {
+              "$ref": "#/components/schemas/ListedProfileRoom"
+            },
+            "title": "Rooms",
+            "type": "array"
+          },
+          "next_offset": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Offset"
+          },
+          "unread_profiles": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Unread Profiles"
+          }
+        },
+        "required": [
+          "rooms",
+          "next_offset"
+        ],
+        "title": "GroupsListAllResult",
         "type": "object"
       },
       "GroupsListParams": {
@@ -24390,6 +25671,137 @@
         "title": "LegacyPluginRow",
         "type": "object"
       },
+      "ListedProfileRoom": {
+        "additionalProperties": false,
+        "properties": {
+          "room_id": {
+            "title": "Room Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "members": {
+            "items": {
+              "$ref": "#/components/schemas/RoomMember"
+            },
+            "title": "Members",
+            "type": "array"
+          },
+          "authority_gateway_id": {
+            "title": "Authority Gateway Id",
+            "type": "string"
+          },
+          "authority_epoch": {
+            "title": "Authority Epoch",
+            "type": "integer"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "number"
+          },
+          "updated_at": {
+            "title": "Updated At",
+            "type": "number"
+          },
+          "idempotent": {
+            "default": false,
+            "title": "Idempotent",
+            "type": "boolean"
+          },
+          "disbanded_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Disbanded At"
+          },
+          "latest_seq": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Latest Seq"
+          },
+          "adopted": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Adopted"
+          },
+          "claim_event": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RoomEvent"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "authority_claim": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RoomEvent"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "event": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RoomEvent"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "profile": {
+            "title": "Profile",
+            "type": "string"
+          }
+        },
+        "required": [
+          "room_id",
+          "name",
+          "members",
+          "authority_gateway_id",
+          "authority_epoch",
+          "revision",
+          "created_at",
+          "updated_at",
+          "profile"
+        ],
+        "title": "ListedProfileRoom",
+        "type": "object"
+      },
       "LiveSessionStatus": {
         "enum": [
           "idle",
@@ -25944,6 +27356,112 @@
         "title": "McpToolAnnotations",
         "type": "object"
       },
+      "MediaAttachBytesParams": {
+        "additionalProperties": false,
+        "description": "``content_base64`` (or the ``data`` alias) carries the bytes (\u2264 64 MiB decoded); ``filename`` /\n``ext`` name the extension, which decides audio vs video (ambiguous containers by their streams).",
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "content_base64": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Content Base64"
+          },
+          "data": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Data"
+          },
+          "filename": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Filename"
+          },
+          "ext": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Ext"
+          }
+        },
+        "required": [
+          "session_id"
+        ],
+        "title": "MediaAttachBytesParams",
+        "type": "object"
+      },
+      "MediaAttachParams": {
+        "additionalProperties": false,
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "path"
+        ],
+        "title": "MediaAttachParams",
+        "type": "object"
+      },
       "MessageCompletePayload": {
         "additionalProperties": false,
         "description": "``prompt_turn._complete_turn_payload`` / ``session_auto_continue._emit_terminal_turn_error`` /\n``agent_callbacks._mirror_subagent_to_child`` (child watch mirror: ``text``, plus ``status`` for a completed child) /\n``compute_host_bridge`` (``text`` + ``status``).",
@@ -26144,6 +27662,18 @@
             ],
             "default": null,
             "title": "Paused"
+          },
+          "unsaved": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Unsaved"
           }
         },
         "title": "MessageCompletePayload",
@@ -26688,6 +28218,11 @@
             ],
             "default": null,
             "title": "Can Disable Reasoning"
+          },
+          "persistent_reasoning": {
+            "default": false,
+            "title": "Persistent Reasoning",
+            "type": "boolean"
           },
           "reasoning_efforts": {
             "anyOf": [
@@ -28404,6 +29939,52 @@
             ],
             "default": null,
             "title": "Tool Name"
+          },
+          "runs_on": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Runs On"
+          },
+          "boundary": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ApprovalBoundary"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "why": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Why"
+          },
+          "rule_proposal": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RuleProposal"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "title": "PendingApproval",
@@ -33001,6 +34582,11 @@
             "title": "Display Name",
             "type": "string"
           },
+          "display_name_from_machine": {
+            "default": false,
+            "title": "Display Name From Machine",
+            "type": "boolean"
+          },
           "skill_count": {
             "default": 0,
             "title": "Skill Count",
@@ -34459,6 +36045,21 @@
             },
             "title": "Folders",
             "type": "array"
+          },
+          "agents": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Agents"
           }
         },
         "required": [
@@ -34643,6 +36244,21 @@
             "default": false,
             "title": "Isnoproject",
             "type": "boolean"
+          },
+          "folders": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Folders"
           },
           "sessionCount": {
             "default": 0,
@@ -35346,6 +36962,21 @@
             "default": false,
             "title": "Use",
             "type": "boolean"
+          },
+          "agents": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Agents"
           }
         },
         "required": [
@@ -35712,6 +37343,41 @@
         "title": "ProjectsSetActiveParams",
         "type": "object"
       },
+      "ProjectsSetAgentsParams": {
+        "additionalProperties": false,
+        "description": "The full set of agents (profiles) the project should be shared with; never empty.",
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "agents": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Agents",
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "agents"
+        ],
+        "title": "ProjectsSetAgentsParams",
+        "type": "object"
+      },
       "ProjectsTreeParams": {
         "additionalProperties": false,
         "properties": {
@@ -36011,15 +37677,127 @@
             "type": "string"
           },
           "admission_id": {
-            "title": "Admission Id",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Admission Id"
+          },
+          "input_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Input Id"
+          },
+          "admission_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Admission Ids"
+          },
+          "input_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Input Ids"
+          }
+        },
+        "required": [
+          "session_id"
+        ],
+        "title": "PromptCancelParams",
+        "type": "object"
+      },
+      "PromptHistoryAddParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "text": {
+            "title": "Text",
             "type": "string"
           }
         },
         "required": [
-          "session_id",
-          "admission_id"
+          "text"
         ],
-        "title": "PromptCancelParams",
+        "title": "PromptHistoryAddParams",
+        "type": "object"
+      },
+      "PromptHistoryAddResult": {
+        "additionalProperties": false,
+        "properties": {
+          "ok": {
+            "title": "Ok",
+            "type": "boolean"
+          },
+          "remembered": {
+            "title": "Remembered",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok",
+          "remembered"
+        ],
+        "title": "PromptHistoryAddResult",
+        "type": "object"
+      },
+      "PromptHistoryListResult": {
+        "additionalProperties": false,
+        "description": "Newest first, unique, at most 1000: the owner's typed prompts from every surface.",
+        "properties": {
+          "entries": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Entries",
+            "type": "array"
+          }
+        },
+        "required": [
+          "entries"
+        ],
+        "title": "PromptHistoryListResult",
         "type": "object"
       },
       "PromptReceiptParams": {
@@ -36104,6 +37882,36 @@
             ],
             "title": "Execution Generation"
           },
+          "cancelled_input_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Cancelled Input Ids"
+          },
+          "terminal_input_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Terminal Input Ids"
+          },
           "result": {
             "anyOf": [
               {},
@@ -36138,6 +37946,25 @@
           "execution_generation"
         ],
         "title": "PromptReceiptResult",
+        "type": "object"
+      },
+      "PromptRecheckDetachedHoldResult": {
+        "additionalProperties": false,
+        "properties": {
+          "status": {
+            "enum": [
+              "alive",
+              "dead",
+              "unverified"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "title": "PromptRecheckDetachedHoldResult",
         "type": "object"
       },
       "PromptResolveUnknownParams": {
@@ -36210,6 +38037,18 @@
           "text": {
             "default": "",
             "title": "Text"
+          },
+          "goal_resume": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Goal Resume"
           },
           "display_kind": {
             "anyOf": [
@@ -36305,6 +38144,19 @@
             ],
             "default": null,
             "title": "Title Preview"
+          },
+          "reply_to": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reply To"
           },
           "truncate_before_user_ordinal": {
             "anyOf": [
@@ -36528,10 +38380,182 @@
           "streaming",
           "queued",
           "steered",
-          "redirected"
+          "redirected",
+          "cancelled"
         ],
         "title": "PromptSubmitStatus",
         "type": "string"
+      },
+      "PromptSuggestionPayload": {
+        "additionalProperties": false,
+        "description": "``gateway/session_prompt_suggestion.publish_suggestion``: the likely next message after the\nturn whose ``message.start`` carried ``turn_id``; published only while the session is idle on it.",
+        "properties": {
+          "text": {
+            "title": "Text",
+            "type": "string"
+          },
+          "turn_id": {
+            "title": "Turn Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text",
+          "turn_id"
+        ],
+        "title": "PromptSuggestionPayload",
+        "type": "object"
+      },
+      "ProviderAuthChangedPayload": {
+        "additionalProperties": false,
+        "description": "``tui_gateway/methods_provider_auth.py``: live OAuth provider auth-health snapshot/transition.",
+        "properties": {
+          "provider": {
+            "title": "Provider",
+            "type": "string"
+          },
+          "provider_label": {
+            "title": "Provider Label",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "healthy",
+              "stale",
+              "absent"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "cli_command": {
+            "title": "Cli Command",
+            "type": "string"
+          },
+          "checked_at": {
+            "title": "Checked At",
+            "type": "number"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reason"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Detail"
+          },
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          }
+        },
+        "required": [
+          "provider",
+          "provider_label",
+          "status",
+          "cli_command",
+          "checked_at"
+        ],
+        "title": "ProviderAuthChangedPayload",
+        "type": "object"
+      },
+      "ProviderAuthRefreshParams": {
+        "additionalProperties": false,
+        "properties": {
+          "provider": {
+            "title": "Provider",
+            "type": "string"
+          },
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          }
+        },
+        "required": [
+          "provider"
+        ],
+        "title": "ProviderAuthRefreshParams",
+        "type": "object"
+      },
+      "ProviderAuthRefreshResult": {
+        "additionalProperties": false,
+        "properties": {
+          "health": {
+            "$ref": "#/components/schemas/ProviderAuthChangedPayload"
+          }
+        },
+        "required": [
+          "health"
+        ],
+        "title": "ProviderAuthRefreshResult",
+        "type": "object"
+      },
+      "ProviderAuthStatusParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          }
+        },
+        "title": "ProviderAuthStatusParams",
+        "type": "object"
+      },
+      "ProviderAuthStatusResult": {
+        "additionalProperties": false,
+        "properties": {
+          "providers": {
+            "items": {
+              "$ref": "#/components/schemas/ProviderAuthChangedPayload"
+            },
+            "title": "Providers",
+            "type": "array"
+          }
+        },
+        "required": [
+          "providers"
+        ],
+        "title": "ProviderAuthStatusResult",
+        "type": "object"
       },
       "ProviderLimit": {
         "additionalProperties": false,
@@ -36604,6 +38628,17 @@
             ],
             "default": null,
             "title": "Accounts"
+          },
+          "last_known": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProviderUsageLastKnown"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           },
           "on_demand": {
             "anyOf": [
@@ -36772,6 +38807,48 @@
           "state"
         ],
         "title": "ProviderUsageAccount",
+        "type": "object"
+      },
+      "ProviderUsageLastKnown": {
+        "additionalProperties": false,
+        "description": "``hermes_cli/model_picker_usage.py::wire_last_known`` \u2014 the single-account provider's last\ngood reading after a refresh that started later failed: a dated reference, never a live gauge.\n``reason`` says whether the usage endpoint throttled the read (HTTP 429) or it failed otherwise;\n``retry_at`` is when the next background read is allowed (ISO); ``expires_at`` (ISO) is when the\nreading reaches its bounded age and must no longer be shown, even if no new catalog arrives.",
+        "properties": {
+          "windows": {
+            "items": {
+              "$ref": "#/components/schemas/ProviderUsageWindow"
+            },
+            "title": "Windows",
+            "type": "array"
+          },
+          "as_of": {
+            "title": "As Of",
+            "type": "string"
+          },
+          "expires_at": {
+            "title": "Expires At",
+            "type": "string"
+          },
+          "reason": {
+            "enum": [
+              "throttled",
+              "failed"
+            ],
+            "title": "Reason",
+            "type": "string"
+          },
+          "retry_at": {
+            "title": "Retry At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "windows",
+          "as_of",
+          "expires_at",
+          "reason",
+          "retry_at"
+        ],
+        "title": "ProviderUsageLastKnown",
         "type": "object"
       },
       "ProviderUsageShare": {
@@ -37023,6 +39100,18 @@
             ],
             "default": null,
             "title": "Online"
+          },
+          "install": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Install"
           }
         },
         "title": "RelayAgentRow",
@@ -37133,7 +39222,7 @@
       },
       "ReloadMcpParams": {
         "additionalProperties": false,
-        "description": "Without ``confirm`` the handler may answer ``confirm_required`` (per ``approvals.mcp_reload_confirm``);\n``always`` persists the opt-out; ``rev`` is the config revision the caller wants loaded (coalescing).",
+        "description": "Without consent the handler may answer ``confirm_required`` (per ``approvals.mcp_reload_confirm``);\na typed cancel answers ``cancelled``. Consent is ``confirm``, ``always`` (also persists the opt-out) or ``answer``, the word a user typed after\n``/reload mcp`` (``now``, ``always``, ...), which the gateway parses (``approval.slash_confirm``) so no\nclient keeps its own word list. ``rev`` is the config revision the caller wants loaded (coalescing).",
         "properties": {
           "session_id": {
             "anyOf": [
@@ -37157,6 +39246,18 @@
             "title": "Always",
             "type": "boolean"
           },
+          "answer": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Answer"
+          },
           "rev": {
             "anyOf": [
               {
@@ -37175,7 +39276,7 @@
       },
       "ReloadMcpResult": {
         "additionalProperties": false,
-        "description": "``session``: what the calling local session's MCP servers did (a new policy generation, nothing to\nchange, or deferred while a turn runs or waits); ``unavailable``: configured servers that did not connect\nbeside what did apply; ``session_servers``: the MCP servers that session's committed policy runs.",
+        "description": "``session``: what the calling local session's MCP servers did (a new policy generation, nothing to\nchange, or deferred while a turn runs or waits); ``unavailable``: configured servers that did not connect\nbeside what did apply; ``session_servers``: the MCP servers that session's committed policy runs;\n``opted_out``: an ``always`` consent persisted ``approvals.mcp_reload_confirm: false``; ``loaded_rev``:\nthe config revision the servers now hold, ``\"\"`` when the config changed during every pass so none is\nknown loaded (absent: the revision asked for).",
         "properties": {
           "status": {
             "$ref": "#/components/schemas/ReloadMcpStatus"
@@ -37191,6 +39292,18 @@
             ],
             "default": null,
             "title": "Message"
+          },
+          "opted_out": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Opted Out"
           },
           "loaded_rev": {
             "anyOf": [
@@ -37298,6 +39411,7 @@
       "ReloadMcpStatus": {
         "enum": [
           "confirm_required",
+          "cancelled",
           "reloaded"
         ],
         "title": "ReloadMcpStatus",
@@ -39047,6 +41161,36 @@
         "title": "RoomTombstone",
         "type": "object"
       },
+      "RuleProposal": {
+        "additionalProperties": false,
+        "description": "The narrow rule an ``always`` answer would save (``approval/expired_rules.py::rule_proposal``):\nthis profile's ``command_allowlist`` entries for these detector keys. Present only when saving\none is safe, so a client offers \"save a rule for next time\" on an expired card only then.",
+        "properties": {
+          "kind": {
+            "const": "command_patterns",
+            "title": "Kind",
+            "type": "string"
+          },
+          "scope": {
+            "const": "profile",
+            "title": "Scope",
+            "type": "string"
+          },
+          "pattern_keys": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Pattern Keys",
+            "type": "array"
+          }
+        },
+        "required": [
+          "kind",
+          "scope",
+          "pattern_keys"
+        ],
+        "title": "RuleProposal",
+        "type": "object"
+      },
       "RuntimeDescribeParams": {
         "additionalProperties": false,
         "properties": {},
@@ -40123,6 +42267,18 @@
             ],
             "default": null,
             "title": "Profile"
+          },
+          "reset_to_session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reset To Session Id"
           }
         },
         "required": [
@@ -40479,8 +42635,32 @@
       },
       "SessionControlArgs": {
         "additionalProperties": false,
-        "description": "``subgoal.add`` reads ``text``; ``subgoal.remove`` reads the 1-based ``index``.",
+        "description": "Goal edits compare the original title before applying text; subgoal indices are 1-based.\n``expected_created_at`` names the goal round (a goal set again with the same text is another).",
         "properties": {
+          "expected_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Expected Title"
+          },
+          "expected_created_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Expected Created At"
+          },
           "text": {
             "anyOf": [
               {
@@ -40669,6 +42849,18 @@
           },
           "dispatch": {
             "$ref": "#/components/schemas/SessionControlDispatch"
+          },
+          "goal_resume": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Goal Resume"
           }
         },
         "required": [
@@ -40777,6 +42969,24 @@
               }
             ],
             "default": null
+          },
+          "attachments": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Attachments"
           }
         },
         "required": [
@@ -41396,6 +43606,18 @@
             ],
             "default": null,
             "title": "End Reason"
+          },
+          "reset_to_session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reset To Session Id"
           }
         },
         "required": [
@@ -42443,7 +44665,7 @@
       },
       "SessionMutateParams": {
         "additionalProperties": false,
-        "description": "``operation`` + ``payload`` are validated by ``persistence.authority.runtime.parse_mutation``;\n``expected_generation`` is required for delete/rewind/reset/branch/model/compress/reasoning/workspace.\n``reasoning`` (``{effort}``) and ``workspace`` (``{cwd}``, refused ``session_busy`` mid-turn) rewrite\nthe session's frozen policy: session-scope ``/reasoning`` and Desktop's Move to project. ``edit_policy``\n(``{policy}``: ask / workspace_session / session) is an ACP session's edit approval (main's ACP modes).",
+        "description": "``operation`` + ``payload`` are validated by ``persistence.authority.runtime.parse_mutation``;\n``expected_generation`` is required for delete/rewind/reset/branch/model/compress/reasoning/workspace.\n``rename`` (``{title}``, plus ``voice_chat: true`` for a Desktop voice-only chat: derived title, listed with no\nmessage) and ``reasoning`` (``{effort}``) and ``workspace`` (``{cwd}``, refused ``session_busy`` mid-turn) rewrite\nthe session's frozen policy: session-scope ``/reasoning`` and Desktop's Move to project. ``edit_policy``\n(``{policy}``: ask / workspace_session / session) is an ACP session's edit approval (main's ACP modes).",
         "properties": {
           "session_id": {
             "title": "Session Id",
@@ -43548,6 +45770,18 @@
             ],
             "default": null,
             "title": "Title"
+          },
+          "voice_chat": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Voice Chat"
           }
         },
         "required": [
@@ -45341,7 +47575,7 @@
       },
       "SharedMetricsDesktopConnectionInventory": {
         "additionalProperties": false,
-        "description": "Counts read from the saved-connection registry when the day is reported; no label, host, URL or id.",
+        "description": "Saved connection counts and optional layout at report time; no label, host, URL or id.",
         "properties": {
           "saved_ssh": {
             "default": 0,
@@ -45409,6 +47643,72 @@
             "default": 0,
             "title": "Access Headers",
             "type": "integer"
+          },
+          "sidebar_style": {
+            "anyOf": [
+              {
+                "enum": [
+                  "cards",
+                  "slim",
+                  "rows"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Sidebar Style"
+          },
+          "portal_density": {
+            "anyOf": [
+              {
+                "enum": [
+                  "comfortable",
+                  "compact"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Portal Density"
+          },
+          "session_list_density": {
+            "anyOf": [
+              {
+                "enum": [
+                  "compact",
+                  "comfortable",
+                  "detailed"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Session List Density"
+          },
+          "shell": {
+            "anyOf": [
+              {
+                "enum": [
+                  "redesign",
+                  "classic"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Shell"
           }
         },
         "title": "SharedMetricsDesktopConnectionInventory",
@@ -45821,6 +48121,25 @@
         "title": "SharedMetricsDesktopOnboardingParams",
         "type": "object"
       },
+      "SharedMetricsDesktopOnboardingResult": {
+        "additionalProperties": false,
+        "properties": {
+          "ok": {
+            "default": true,
+            "title": "Ok",
+            "type": "boolean"
+          },
+          "recorded": {
+            "title": "Recorded",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "recorded"
+        ],
+        "title": "SharedMetricsDesktopOnboardingResult",
+        "type": "object"
+      },
       "SharedMetricsSetParams": {
         "additionalProperties": false,
         "description": "``send`` is ignored unless ``enabled``; ``first_run`` marks the Desktop first-run answer.",
@@ -45982,7 +48301,7 @@
       },
       "SharedMetricsUpdateRunParams": {
         "additionalProperties": false,
-        "description": "One Desktop PACKAGED self-update (electron-updater / App Installer / Store). Source-checkout\nhand-offs run ``hermes update`` and are counted from its receipt, never here. Raw words; the\nbackend buckets them: ``outcome`` success|failed|noop|refused, ``failed_stage``\ndownload|verify|apply|restart, ``mechanism`` the updater strategy kind, ``duration_ms`` wall\ntime, ``from_commit_date`` the updated-from build's commit time (epoch seconds) when known.",
+        "description": "One Desktop PACKAGED self-update (electron-updater / App Installer / Store). Source-checkout\nhand-offs run ``hermes update`` and are counted from its receipt, never here. Raw words; the\nbackend buckets them: ``outcome`` success|failed|noop|refused, ``failed_stage``\ndownload|prepare|verify|apply|restart (``prepare`` = checks before the installer ran), ``mechanism`` the updater strategy kind, ``duration_ms`` wall\ntime, ``from_commit_date`` the updated-from build's commit time (epoch seconds) when known.",
         "properties": {
           "profile": {
             "anyOf": [
@@ -46153,6 +48472,7 @@
       },
       "SideAgentParams": {
         "additionalProperties": false,
+        "description": "``attachments`` names exactly the files this side agent sees (never the staged queue\nimplicitly); a backend predating it refuses the key (``invalid_params`` / ``4000``) rather\nthan dropping the files.",
         "properties": {
           "session_id": {
             "title": "Session Id",
@@ -46173,6 +48493,21 @@
           "text": {
             "title": "Text",
             "type": "string"
+          },
+          "attachments": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/SideAttachment"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Attachments"
           }
         },
         "required": [
@@ -46180,6 +48515,26 @@
           "text"
         ],
         "title": "SideAgentParams",
+        "type": "object"
+      },
+      "SideAttachment": {
+        "additionalProperties": false,
+        "description": "One file for a side agent, in ``prompt.submit``'s ``attachments`` shape: an image\n(png/jpeg/gif/webp) or audio/video staged for native input. Non-media files ride ``text`` as\n``@file:`` refs.",
+        "properties": {
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "mime": {
+            "title": "Mime",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "mime"
+        ],
+        "title": "SideAttachment",
         "type": "object"
       },
       "SkillBrowseItem": {
@@ -46766,6 +49121,21 @@
             ],
             "default": null,
             "title": "Ask Owner"
+          },
+          "attachments": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/SideAttachment"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Attachments"
           }
         },
         "required": [
@@ -46850,6 +49220,18 @@
             "default": null,
             "title": "Notice"
           },
+          "goal_resume": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Goal Resume"
+          },
           "display": {
             "anyOf": [
               {
@@ -46885,6 +49267,18 @@
             ],
             "default": null,
             "title": "Status"
+          },
+          "attachments_used": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Attachments Used"
           }
         },
         "title": "SlashExecResult",
@@ -51551,6 +53945,18 @@
             "default": null,
             "title": "Allowed Origins"
           },
+          "revision": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Revision"
+          },
           "backend": {
             "title": "Backend",
             "type": "string"
@@ -51999,7 +54405,7 @@
       },
       "VaultUpdateParams": {
         "additionalProperties": false,
-        "description": "A field left out keeps its stored value; ``secret`` is partial: omit ``password`` to keep the\nsaved one (an empty ``password`` is rejected, a login needs one), and an empty optional field\n(``otp_secret``, ``address_line2``, ...) removes it. ``kind`` is fixed at creation. The result\ncarries only the id.",
+        "description": "A field left out keeps its stored value; ``secret`` is partial: omit ``password`` to keep the\nsaved one (an empty ``password`` is rejected, a login needs one), and an empty optional field\n(``otp_secret``, ``address_line2``, ...) removes it. ``kind`` is fixed at creation. The result\ncarries only the id. Pass ``revision`` from ``vault.list`` as ``expected_revision`` to\nreject outdated edits (5195).",
         "properties": {
           "profile": {
             "anyOf": [
@@ -52024,6 +54430,18 @@
             ],
             "default": null,
             "title": "Id"
+          },
+          "expected_revision": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Expected Revision"
           },
           "label": {
             "anyOf": [
@@ -53556,6 +55974,56 @@
         "title": "WakeUnheardPhrase",
         "type": "object"
       },
+      "WorkerAdoption": {
+        "additionalProperties": true,
+        "description": "The adopted execution plus what this owner supports: ``dispatch_receipts`` means an occupied-ID\n``delegation.dispatch`` refusal is recorded as a replayable receipt (``refusal_receipt``).",
+        "properties": {
+          "execution_id": {
+            "title": "Execution Id",
+            "type": "string"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "owner_epoch": {
+            "title": "Owner Epoch",
+            "type": "integer"
+          },
+          "generation": {
+            "title": "Generation",
+            "type": "integer"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "last_sequence": {
+            "title": "Last Sequence",
+            "type": "integer"
+          },
+          "dispatch_receipts": {
+            "title": "Dispatch Receipts",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "execution_id",
+          "session_id",
+          "kind",
+          "owner_epoch",
+          "generation",
+          "status",
+          "last_sequence",
+          "dispatch_receipts"
+        ],
+        "title": "WorkerAdoption",
+        "type": "object"
+      },
       "WorkerExecution": {
         "additionalProperties": true,
         "description": "A ``worker_executions`` row without its adoption digest.",
@@ -54180,6 +56648,24 @@
       }
     },
     {
+      "name": "groups.list_all",
+      "summary": "Host scoped: list visible rooms across served local profiles, most recently changed first.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/GroupsListParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/GroupsListAllResult"
+        }
+      }
+    },
+    {
       "name": "groups.peer.invite",
       "summary": "Operator only: mint one room grant for a member of another gateway's room.",
       "params": [
@@ -54360,6 +56846,42 @@
       }
     },
     {
+      "name": "prompt.history.add",
+      "summary": "Append one prompt the owner sent from Desktop to the profile's prompt history (skipped when it repeats the newest entry or has a credential shape).",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/PromptHistoryAddParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/PromptHistoryAddResult"
+        }
+      }
+    },
+    {
+      "name": "prompt.history.list",
+      "summary": "The machine owner's prompt history (`<profile home>/.hermes_history`, the file the classic CLI and the TUI complete from), for Desktop's composer suggestions. A prompt with a credential shape is left out.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/ProfileParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/PromptHistoryListResult"
+        }
+      }
+    },
+    {
       "name": "prompt.receipt",
       "summary": "Current receipt of one admission the caller submitted (or controls).",
       "params": [
@@ -54374,6 +56896,24 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/PromptReceiptResult"
+        }
+      }
+    },
+    {
+      "name": "prompt.recheck_detached_hold",
+      "summary": "Check a held execution after automatic checks end. Never discard or retry its input.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/PromptResolveUnknownParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/PromptRecheckDetachedHoldResult"
         }
       }
     },
@@ -54643,7 +57183,7 @@
       "result": {
         "name": "result",
         "schema": {
-          "$ref": "#/components/schemas/CanonicalSessionHandle"
+          "$ref": "#/components/schemas/CanonicalInterruptResult"
         }
       }
     },
@@ -54841,7 +57381,7 @@
       "result": {
         "name": "result",
         "schema": {
-          "$ref": "#/components/schemas/WorkerExecution"
+          "$ref": "#/components/schemas/WorkerAdoption"
         }
       }
     },
@@ -55620,6 +58160,18 @@
       ]
     },
     {
+      "name": "model_catalog.changed",
+      "summary": "A profile's cached model catalog manifest was replaced; an open model picker re-reads model.options.",
+      "params": [
+        {
+          "name": "payload",
+          "schema": {
+            "$ref": "#/components/schemas/ChangeSignalPayload"
+          }
+        }
+      ]
+    },
+    {
       "name": "notice",
       "summary": "Informational one-liner for the session (capabilities refreshed).",
       "params": [
@@ -55807,6 +58359,30 @@
           "name": "payload",
           "schema": {
             "$ref": "#/components/schemas/ProjectsChangedPayload"
+          }
+        }
+      ]
+    },
+    {
+      "name": "prompt.suggestion",
+      "summary": "Ghost text for an empty composer after a finished turn; accepting it fills the draft, never sends.",
+      "params": [
+        {
+          "name": "payload",
+          "schema": {
+            "$ref": "#/components/schemas/PromptSuggestionPayload"
+          }
+        }
+      ]
+    },
+    {
+      "name": "provider.auth.changed",
+      "summary": "An OAuth provider's auth health changed (stale, refreshing, or restored to healthy).",
+      "params": [
+        {
+          "name": "payload",
+          "schema": {
+            "$ref": "#/components/schemas/ProviderAuthChangedPayload"
           }
         }
       ]

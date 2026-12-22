@@ -209,9 +209,19 @@ export function cancelHermesUpdate(
 
 /** Query the connected backend's own update state. In remote mode this is the
  *  authoritative source for the backend's behind-count + "what's changed",
- *  distinct from the Electron client clone's git state. */
-export function checkHermesUpdate(force = false, owner?: ResolvedOwner): Promise<BackendUpdateCheckResponse> {
-  const request = { path: `/api/hermes/update/check${force ? '?force=true' : ''}` }
+ *  distinct from the Electron client clone's git state. `passive` asks only an
+ *  already-warm backend (main never dials, bootstraps or spawns for it);
+ *  `timeoutMs` bounds the request for a caller the user is waiting on. */
+export function checkHermesUpdate(
+  force = false,
+  owner?: ResolvedOwner,
+  { passive, timeoutMs }: { passive?: boolean; timeoutMs?: number } = {}
+): Promise<BackendUpdateCheckResponse> {
+  const request = {
+    path: `/api/hermes/update/check${force ? '?force=true' : ''}`,
+    ...(passive ? { passive: true } : {}),
+    ...(timeoutMs ? { timeoutMs } : {})
+  }
 
   return owner
     ? hermesApiAs<BackendUpdateCheckResponse>(owner, request)
@@ -301,14 +311,18 @@ export const AUDIO_TTS_LEASE_REQUEST_TIMEOUT_MS = 180_000
  * (`active: true`) or release it once no surface needs it (`active: false`).
  * `lease` names the toggle — `desktop:read-aloud`, `desktop:conversation`.
  */
-export function setTtsLease(lease: string, active: boolean): Promise<AudioTtsLeaseResponse> {
-  return hermesApi<AudioTtsLeaseResponse>({
-    ...profileScoped(),
+/** `owner`: the agent whose engine the lease warms (a call's pinned agent); omitted, the active route. */
+export function setTtsLease(lease: string, active: boolean, owner?: ResolvedOwner): Promise<AudioTtsLeaseResponse> {
+  const request = {
     path: '/api/audio/tts-lease',
     method: 'POST',
     body: { active, lease },
     timeoutMs: AUDIO_TTS_LEASE_REQUEST_TIMEOUT_MS
-  })
+  }
+
+  return owner
+    ? hermesApiAs<AudioTtsLeaseResponse>(owner, request)
+    : hermesApi<AudioTtsLeaseResponse>({ ...profileScoped(), ...request })
 }
 
 // Same cold-start class as TTS: acquiring a lease pre-loads the local STT

@@ -26,6 +26,8 @@ import {
   useComposerActions
 } from './use-composer-actions'
 
+afterEach(clearNotifications)
+
 // A Finder/Explorer drop carries a native File handle; an in-app drag (project
 // tree, gutter line ref) is path-only. The split decides whether a drop becomes
 // an inline @file: ref (in-app, workspace-relative, gateway-resolvable) or goes
@@ -477,6 +479,87 @@ describe('useComposerActions native image drops', () => {
         path: durablePath
       })
     )
+  })
+})
+
+describe('useComposerActions audio and video clips', () => {
+  afterEach(() => {
+    Reflect.deleteProperty(window, 'hermesDesktop')
+    vi.clearAllMocks()
+  })
+
+  it('keeps a local clip drop on the attach pipeline instead of an inline @file: ref', () => {
+    const song = osDrop('/Users/me/Music/beeps.wav')
+    const movie = osDrop('/Users/me/Movies/clip.mp4')
+
+    const { inAppRefs, osDrops } = partitionDroppedFiles([song, movie], {
+      backendCwd: '/Users/me/project',
+      remote: false,
+      terminalBackend: 'local'
+    })
+
+    expect(inAppRefs).toEqual([])
+    expect(osDrops).toEqual([song, movie])
+  })
+
+  it('saves a pathless Desktop clip with its media extension and never writes a late chip into another draft', async () => {
+    const bytes = new Uint8Array([1, 2, 3])
+    const file = new File([bytes], 'clipboard', { type: 'video/mp4' })
+    Object.defineProperty(file, 'arrayBuffer', { value: async () => bytes.buffer })
+    const saveImageBuffer = vi.fn(async () => '/cache/clipboard_abcd12.mp4')
+    Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: { saveImageBuffer } })
+    const add = vi.fn<(attachment: ComposerAttachment) => void>()
+    const { result } = renderHook(() =>
+      useComposerActions({
+        activeSessionId: 'a',
+        currentCwd: '',
+        requestGateway: vi.fn(),
+        scope: { add, remove: vi.fn(() => null), target: 'main', update: vi.fn(() => true), updateIfCurrent: vi.fn(() => true) }
+      })
+    )
+
+    await act(async () => {
+      await result.current.attachDroppedItems([{ file, path: '' }])
+    })
+    expect(saveImageBuffer).toHaveBeenCalledWith(bytes, '.mp4', file.name)
+    expect(add).toHaveBeenCalledWith(expect.objectContaining({ kind: 'video', label: 'clipboard.mp4', path: '/cache/clipboard_abcd12.mp4' }))
+
+    let current = true
+    saveImageBuffer.mockImplementationOnce(async () => {
+      current = false
+
+      return '/cache/late.mp4'
+    })
+    await act(async () => {
+      await result.current.attachDroppedItems([{ file, path: '' }, osDrop('/late.mp3')], () => current)
+    })
+    expect(saveImageBuffer).toHaveBeenCalledTimes(2)
+    expect(add).toHaveBeenCalledTimes(1)
+  })
+
+  it('turns a dropped audio file and video into clip chips, not file references', async () => {
+    const add = vi.fn<(attachment: ComposerAttachment) => void>()
+
+    const { result } = renderHook(() =>
+      useComposerActions({
+        activeSessionId: null,
+        currentCwd: '/Users/me/project',
+        requestGateway: vi.fn(),
+        scope: { add, remove: vi.fn(() => null), target: 'main', update: vi.fn(() => true), updateIfCurrent: vi.fn(() => true) }
+      })
+    )
+
+    await act(async () => {
+      await result.current.attachDroppedItems([
+        osDrop('/Users/me/Music/beeps.wav'),
+        { file: new File(['x'], 'clip.mp4', { type: 'video/mp4' }), path: '/Users/me/Movies/clip.mp4' }
+      ])
+    })
+
+    expect(add.mock.calls.map(([attachment]) => [attachment.kind, attachment.path, attachment.refText])).toEqual([
+      ['audio', '/Users/me/Music/beeps.wav', undefined],
+      ['video', '/Users/me/Movies/clip.mp4', undefined]
+    ])
   })
 })
 
@@ -1051,7 +1134,7 @@ describe('useComposerActions pickContextPaths', () => {
     $composerAttachments.set([])
     takeSessionDraft('chat-a')
     $connection.set(null)
-    clearNotifications()
+
     Reflect.deleteProperty(window, 'hermesDesktop')
     vi.unstubAllGlobals()
     vi.restoreAllMocks()

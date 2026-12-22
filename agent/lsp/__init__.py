@@ -1,8 +1,8 @@
 """Language Server Protocol (LSP) integration for Hermes Agent.
 
 Real language servers (pyright, gopls, ...) run as subprocesses and their
-``publishDiagnostics`` feed the post-write lint delta filter of ``write_file`` /
-``patch`` (wiring: ``FileOperations._check_lint_delta``).  LSP is **gated on git
+``publishDiagnostics`` feed the post-write check of ``write_file`` / ``patch``
+(entry point: :mod:`agent.lsp.check`).  LSP is **gated on git
 workspace detection** so user-home cwd's (e.g. Telegram gateway chats) never
 spawn daemons; ``get_service()`` returns the singleton or ``None`` when disabled.
 """
@@ -11,9 +11,10 @@ from __future__ import annotations
 import atexit
 import logging
 import threading
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 
-from agent.lsp.manager import LSPService
+if TYPE_CHECKING:
+    from agent.lsp.manager import LSPService
 
 logger = logging.getLogger("agent.lsp")
 
@@ -48,6 +49,7 @@ def get_service() -> Optional[LSPService]:
     process group) kills whatever is left then.
     """
     global _service
+    from agent.lsp.manager import LSPService
     from hermes_constants import get_hermes_home_override, hermes_home_key
     if get_hermes_home_override() is not None:
         home_key = hermes_home_key()
@@ -99,6 +101,14 @@ def _atexit_shutdown() -> None:
         shutdown_service()
     except Exception as e:
         logger.debug("atexit LSP shutdown failed: %s", e)
+
+
+def __getattr__(name: str):
+    if name == "LSPService":
+        from agent.lsp.manager import LSPService
+
+        return LSPService
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 __all__ = ["LSPService", "get_service", "release_workspace", "shutdown_service"]

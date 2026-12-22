@@ -117,6 +117,16 @@ def test_auto_mounts_the_first_engine_with_a_key(keys, available, expected):
     assert not any(key in json.dumps(status) for key in _KEYS.values())
 
 
+def test_auto_retries_follow_the_same_order_as_the_initial_choice(keys):
+    keys.available = {"grok-live", "gemini-live", "elevenlabs-live"}
+    status = resolve_voice_live_status({"voice_chat_mode": "auto"})
+    assert status["auto_candidates"] == ["grok-live", "gemini-live"]
+    assert status["mode"] == status["auto_candidates"][0]
+
+    keys.available = {"elevenlabs-live"}
+    assert resolve_voice_live_status({"voice_chat_mode": "auto"})["auto_candidates"] == []
+
+
 def test_an_explicit_engine_is_kept_even_without_its_key(keys):
     """The renderer falls back to chained with a notice; the backend never silently re-picks."""
     keys.available = {"gemini-live"}
@@ -135,7 +145,7 @@ def test_mode_spellings(raw, expected):
 
 @pytest.mark.parametrize("engine", _ENGINES)
 def test_every_engine_sends_the_shared_delegation_policy(keys, vendor, monkeypatch, engine):
-    """The "answer simple things yourself, delegate real work" policy is in the instructions each
+    """The "Hermes answers every question, the voice keeps the conversation" policy is in the instructions each
     vendor receives, and the function-calling engines declare the same hand-off tools."""
     keys.available = {engine}
     _use_config(monkeypatch, {"voice_chat_mode": engine})
@@ -160,8 +170,9 @@ def test_every_engine_sends_the_shared_delegation_policy(keys, vendor, monkeypat
 
 @pytest.mark.parametrize("engine", _ENGINES)
 def test_every_engine_stays_conversational_while_hermes_works(keys, vendor, monkeypatch, engine):
-    """Grok Bot / ChatGPT voice parity: a hand-off is acknowledged by restating the task, the voice
-    keeps answering side questions and status asks (from Hermes' progress notes, never invented),
+    """Grok Bot / ChatGPT voice parity: a hand-off is acknowledged by restating the task, side
+    questions join the running task for Hermes to answer, status asks are answered (from Hermes'
+    progress notes, never invented),
     and steer/cancel are confirmed out loud. A "stay silent until the result" rule must not ship."""
     keys.available = {engine}
     _use_config(monkeypatch, {"voice_chat_mode": engine})
@@ -177,6 +188,11 @@ def test_every_engine_stays_conversational_while_hermes_works(keys, vendor, monk
     }[engine]().lower()
     assert "restates it" in sent and "never go silent" in sent
     assert "side questions" in sent and "do not stop, replace or re-send the running task" in sent
+    # Hermes answers a side question too (it joins the running task as a note); the voice never does.
+    assert "never answer it yourself" in sent and "hermes answers it" in sent
+    if engine != "gpt-live":
+        # A function-calling engine has no quiet note path: any tool call mid-task interrupts it.
+        assert "call no tool for a side question" in sent and "right after the result" in sent
     assert "how it is going" in sent and "status note" in sent and "never guess a result" in sent
     assert "going with emmer and rye" in sent and "cancelled." in sent
     assert "stay silent until the result" not in sent
@@ -467,7 +483,7 @@ def test_gpt_live_auth_preference_orders_the_credentials(openai_creds, auth, inl
     section = {**({"api_key": inline} if inline else {}), **({"auth": auth} if auth else {})}
     status = live.gpt_live_status({"gpt_live": section})
     assert (status["available"], status["source"], status["auth"]) == (source is not None, source, auth or "auto")
-    assert status["credentials"] == {"subscription": signed_in, "api_key": bool(inline or api_key)}
+    assert status["credentials"] == {"subscription": signed_in, "api_key": bool(inline or api_key), "nous": False}
     assert not any(secret in json.dumps(status) for secret in ("sk-inline", "sk-env", _SIGN_IN))
     if source is None:
         assert status["reason"]
@@ -497,6 +513,9 @@ def test_chatgpt_sign_in_dials_the_subscription_live_call(openai_creds, monkeypa
 
     assert result["transport"] == {"type": "webrtc", "sdp": "v=0\r\nanswer"}
     assert result["session"] == {"id": "rtc_sub123"}
+    # The subscription call speaks Codex's frameless dialect, not the Live API's session.* events:
+    # the renderer must be told, or every append it sends is rejected and no caption arrives.
+    assert result["protocol"] == "frameless_bidi"
     assert seen["url"].startswith(f"{_CODEX_BASE}/realtime/calls?")
     assert seen["headers"]["authorization"] == f"Bearer {_SIGN_IN}"
     assert seen["headers"]["chatgpt-account-id"] == "acct-live-test"
@@ -535,8 +554,10 @@ def test_auto_moves_a_spent_or_refused_chatgpt_plan_to_the_api_key(openai_creds,
 
     assert dialled == [f"{_CODEX_BASE}/realtime/calls", "https://api.openai.com/v1/live/sessions"]
     assert result["transport"]["sdp"] == "answer"
+    assert "protocol" not in result  # the API key's call speaks the Live API's own events
     assert result["auth_fallback"] == {"reason": reason, "status": chatgpt_status,
-                                       "detail": "Voice is unavailable until usage resets."}
+                                       "detail": "Voice is unavailable until usage resets.", "from": "subscription",
+                                       "to": "api_key"}
 
 
 def test_a_spent_chatgpt_plan_pinned_to_the_subscription_points_at_the_api_key(openai_creds, monkeypatch):
@@ -569,3 +590,40 @@ def test_a_chatgpt_refresh_the_login_server_cannot_answer_leaves_the_api_key_wor
     assert live.gpt_live_status({})["source"] == "OpenAI API key"
     result = create_live_session(LiveSessionRequest(engine="gpt-live", sdp="v=0 offer"))
     assert dialled == ["https://api.openai.com/v1/live/sessions"] and result["transport"]["sdp"] == "answer"
+
+
+def test_a_status_probe_does_not_warn_per_poll_about_a_missing_sign_in(openai_creds, monkeypatch, caplog):
+    """Regression for #169592: the Desktop polls the live-status endpoint every few seconds and a
+    profile with no ChatGPT sign-in is an expected state there, so the read-only probe stays quiet
+    (DEBUG); a real session attempt still warns."""
+    import logging
+
+    openai_creds.api_key, openai_creds.signed_in = "", False
+    _use_config(monkeypatch, {"voice_chat_mode": "chained"})
+
+    with caplog.at_level(logging.DEBUG, logger="speech.voice.live"):
+        live.gpt_live_status({})
+    assert [r for r in caplog.records if r.levelno == logging.DEBUG
+            and "sign-in is unavailable" in r.getMessage()]
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING
+                and "sign-in is unavailable" in r.getMessage()]
+    caplog.clear()
+
+    with caplog.at_level(logging.DEBUG, logger="speech.voice.live"):
+        with pytest.raises(MissingLiveCredential):
+            live.create_webrtc_session("v=0 offer")
+    assert [r for r in caplog.records if r.levelno >= logging.WARNING
+            and "sign-in is unavailable" in r.getMessage()]
+    caplog.clear()
+
+    # An unreadable auth store is a fault, not an absent sign-in: the status probe still warns.
+    from hermes_cli import auth_codex
+
+    def unreadable(**_kw):
+        raise OSError("auth.json unreadable")
+
+    monkeypatch.setattr(auth_codex, "resolve_codex_runtime_credentials", unreadable)
+    with caplog.at_level(logging.DEBUG, logger="speech.voice.live"):
+        live.gpt_live_status({})
+    assert [r for r in caplog.records if r.levelno >= logging.WARNING
+            and "sign-in is unavailable (OSError)" in r.getMessage()]

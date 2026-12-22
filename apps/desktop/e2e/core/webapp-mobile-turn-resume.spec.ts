@@ -11,7 +11,7 @@ import { spawnSync } from 'node:child_process'
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 
-import { type Browser, chromium, expect, type Page, test } from '@playwright/test'
+import { type Browser, expect, type Page, test } from '@playwright/test'
 
 import {
   composer,
@@ -22,6 +22,7 @@ import {
   DESKTOP_ROOT,
   freePort,
   hermesCli,
+  launchCoreChromium,
   recordWebSockets,
   renderedTranscript,
   REPO_ROOT,
@@ -120,7 +121,7 @@ test('390px mobile Webapp resumes an active turn across background suspension an
     const started = hermesCli(sandbox, ['webapp', '--no-open', '--skip-build'])
     expect(started.code, started.output).toBe(0)
 
-    browser = await chromium.launch({ executablePath: process.env.HERMES_E2E_CHROMIUM || undefined })
+    browser = await launchCoreChromium()
     const context = await browser.newContext({
       hasTouch: true,
       viewport: { width: 390, height: 844 }

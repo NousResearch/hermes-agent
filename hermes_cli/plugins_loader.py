@@ -201,7 +201,7 @@ def _load_error_text(exc: BaseException) -> str:
     """Human-readable load failure; ``sys.exit(0)`` has an empty ``str()`` so name the class and code."""
     if isinstance(exc, SystemExit):
         return f"SystemExit({exc.code!r}) raised during import/register()"
-    return str(exc)
+    return str(exc) or type(exc).__name__  # an empty message still names what failed
 
 
 def _dist_name(req: str) -> str:
@@ -362,6 +362,19 @@ def adopt_published_dependencies() -> bool:
     except (OSError, RuntimeError, ValueError):  # unreadable selection: keep the restart remedy
         logger.debug("dependency generation adoption failed", exc_info=True)
         return False
+
+
+def adopt_published_for(plugin_dir: Path) -> None:
+    """Before importing a user plugin by directory (memory, context engine, cron, computer use, model
+    providers), move onto a generation published since boot that carries its missing dependencies:
+    Desktop's start can stop waiting before the installer publishes them. Also on a module cache hit, since
+    a plugin may import its SDK only when first used. A probe for the load, never a reason to fail it."""
+    try:
+        missing = missing_dependencies_in(plugin_dir)
+        if missing and installed_in_selected_environment(missing):
+            adopt_published_dependencies()
+    except Exception:  # health: allow BLE001 -- a malformed declaration must not stop a usable plugin
+        logger.debug("dependency adoption check failed for %s", plugin_dir, exc_info=True)
 
 
 class PluginLoaderMixin:
@@ -693,6 +706,9 @@ class PluginLoaderMixin:
         if reason:
             loaded.error = reason
             logger.warning("Plugin '%s' skipped: %s", plugin_key, reason)
+            from hermes_cli.plugins_overrides import warn_if_override
+
+            warn_if_override(manifest)  # skipped, not failed: the remedy line still names the copy
             self._plugins[plugin_key] = loaded
             return
         registration_start = len(self._registration_order)
@@ -731,6 +747,9 @@ class PluginLoaderMixin:
             if register_fn is None:
                 loaded.error = "no register() function"
                 logger.warning("Plugin '%s' has no register() function", manifest.name)
+                from hermes_cli.plugins_overrides import warn_if_override
+
+                warn_if_override(manifest)  # skipped, not failed: the remedy line still names the copy
                 return False
             register_fn(ctx)
             return True
@@ -740,9 +759,9 @@ class PluginLoaderMixin:
                 self._attribute_registrations(loaded, plugin_key, registration_start)
                 self._publish_staged_registrations(ctx)
                 loaded.enabled = True
-                from hermes_cli.plugins_ledger import _hook_source_of
+                from hermes_cli.plugins_ledger import _loaded_hook_source
 
-                self._drop_fallback_hooks(_hook_source_of(manifest.name, loaded.module))
+                self._drop_fallback_hooks(_loaded_hook_source(loaded))
         except (Exception, SystemExit) as exc:
             # SystemExit too: a plugin module with an unguarded ``main()``/``sys.exit()`` must not take the
             # whole process (and every other plugin's registry) down with it; KeyboardInterrupt still propagates.
@@ -757,6 +776,9 @@ class PluginLoaderMixin:
             # from later event dispatch.
             self._remove_plugin_subscriptions(plugin_key)
             logger.warning("Failed to load plugin '%s': %s", manifest.name, _load_error_text(exc), exc_info=_PLUGINS_DEBUG)
+            from hermes_cli.plugins_overrides import warn_if_override
+
+            warn_if_override(manifest)  # a user copy of a bundled plugin: the remedy, on every attempt path
         # The failure path swept this plugin's whole ledger (not just the registration_start slice), so
         # discovery-time pre-registrations are gone too.
         # There is no live tool left to credit — attribution and the registry agree at zero. Only the

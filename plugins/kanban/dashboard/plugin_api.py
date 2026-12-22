@@ -524,10 +524,16 @@ async def upload_task_attachment(
     """Store an upload under ``attachments_root(board)/<task_id>/`` (sanitised,
     collision-resolved name; ``_safe_attachment_name`` ValueError → 400) and record it."""
     with _board_conn(board) as (board, conn), _value_error_400():
-        _require_task(conn, task_id)
+        task = _require_task(conn, task_id)
         safe_name = _safe_attachment_name(file.filename or "")
-        dest_dir = kanban_db.task_attachments_dir(task_id, board=board)
+        # The configured root may be a link, but the task directory must be a direct child.
+        root = kanban_db.attachments_root(board=board).resolve()
+        dest_dir = root / task.id
+        if task.id in {"", ".", ".."} or dest_dir.name != task.id or dest_dir.is_symlink():
+            raise ValueError("invalid task attachment directory")
         dest_dir.mkdir(parents=True, exist_ok=True)
+        if dest_dir.resolve() != dest_dir:
+            raise ValueError("invalid task attachment directory")
         dest_path = _collision_free_path(dest_dir, safe_name)  # foo.pdf → foo (1).pdf …
         total = 0  # stream in chunks with a hard size cap so one upload can't fill the disk
         try:
@@ -1315,10 +1321,13 @@ def get_task_log(task_id: str, tail: Optional[int] = Query(None, ge=1, le=2_000_
 
 
 @router.post("/dispatch")
-def dispatch(dry_run: bool = Query(False), max_n: int = Query(8, alias="max"), board: Optional[str] = Query(None)):
-    """Dispatch nudge so the UI doesn't wait out the 60 s dispatcher tick."""
+def dispatch(dry_run: bool = Query(False), max_n: Optional[int] = Query(None, alias="max"),
+             board: Optional[str] = Query(None)):
+    """Dispatch nudge so the UI doesn't wait out the 60 s dispatcher tick. Desktop fires it after
+    every board edit, so it honours the configured caps; ``?max=`` replaces ``kanban.max_spawn`` only."""
+    caps = kbd.resolve_dispatch_caps(max_n)
     with _board_conn(board) as (board, conn):
-        result = kbd.dispatch_once(conn, dry_run=dry_run, max_spawn=max_n, board=board)
+        result = kbd.dispatch_once(conn, dry_run=dry_run, board=board, **caps)
         try:
             return asdict(result)  # DispatchResult is a dataclass
         except TypeError:

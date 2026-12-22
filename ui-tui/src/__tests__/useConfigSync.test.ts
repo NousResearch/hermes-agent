@@ -437,6 +437,16 @@ describe('syncMcpReload (revision-aware ack)', () => {
     expect(state.accepted).toBe('rev-c')
   })
 
+  it('keeps accepted when the server reports no loaded rev (config moved on every pass)', async () => {
+    const gw = gwOk({ status: 'reloaded', loaded_rev: '' })
+    const state = freshState()
+
+    await syncMcpReload(gw, 's1', 'rev-b', state)
+
+    expect(state.accepted).toBe('rev-a')
+    expect(state.refused).toBeUndefined()
+  })
+
   it('is a no-op when the revision is already accepted or empty', async () => {
     const gw = gwOk({ status: 'reloaded' })
     const state = freshState()

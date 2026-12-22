@@ -160,18 +160,21 @@ method("client.capabilities", params=ClientCapabilitiesParams, result=ClientCapa
 
 
 class ClientActivityParams(Params):
-    #: Every session this client has in view right now: the connection's whole statement. The owner
-    #: drops this connection's records of any session not listed, input it saw itself included, so
-    #: an empty list withdraws them all. At most 16 ids, each at most 256 characters.
+    #: Every session this client has in view right now: replaces this connection's previously
+    #: reported sessions without erasing owner-seen input. An empty list updates connection-level
+    #: presence when ``can_alert`` is a boolean or withdraws it when ``can_alert`` is omitted/null.
+    #: At most 16 ids, each at most 256 characters.
     sessions: list[Annotated[str, Field(min_length=1, max_length=256)]] = Field(max_length=16)
     #: How long ago the user's last input was, by the client's clock source.
     idle_seconds: float = Field(ge=0)
     #: ``system``: the OS idle clock (input in any app counts). ``page``: input inside the Hermes window only.
     basis: Literal["system", "page"]
     #: This client can get the user's attention for these sessions itself (on screen in a focused
-    #: window, or its own turn-done notification is on).
-    can_alert: bool = True
-    #: The user is gone now (screen locked, machine suspending): clears this connection's reports.
+    #: window, or its own turn-done notification is on). Omitting it (``None``) matches legacy
+    #: withdrawal when ``sessions`` is empty and defaults to ``True`` when ``sessions`` is non-empty.
+    can_alert: bool | None = None
+    #: The user is gone now (screen locked, machine suspending): clears this connection's records
+    #: up to this report's receipt time.
     away: bool = False
 
 

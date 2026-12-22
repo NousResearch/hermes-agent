@@ -192,8 +192,30 @@ def _with_poll_to_wait_note(action: str, sid: str, result: dict) -> dict:
     return result
 
 
-def apply_wait_poll_policy(action: str, session_id: str, result: dict) -> dict:
-    """Post-process one ``process_manage`` session action result (see module docstring)."""
+def _finite_turn_reserves(registry, session, task_id) -> bool:
+    """Whether this finite turn's stop gate is now sure to hand the caller *session*'s exit: the gate
+    waits only on processes its own task owns (``agent.turn_finite_completions``), and a job an
+    earlier turn armed is reserved from the gateway watcher only once held, which must happen while
+    it still runs (an exit before the hold may already be delivered elsewhere)."""
+    from gateway.session_finite import hold_for_finite_turn  # health: allow PLC0415 -- lazy gateway import
+    if not task_id or session.owner_task_id != task_id or not hold_for_finite_turn(session):
+        return False
+    with registry._lock:
+        return not session._finish_claimed and session.id in registry._running
+
+
+def _add_wait_guidance(registry, session, result: dict, task_id) -> None:
+    """A notification flag is not proof that the waiting agent receives the exit."""
+    delivers = _can_deliver_completion() and _caller_receives_completion(session) and (
+        not finite_turn_delivers_completions() or _finite_turn_reserves(registry, session, task_id))
+    advice = (" You will be notified on exit — do other work instead of waiting again." if delivers
+              else " No automatic update here; wait again if you need the result.")
+    result["timeout_note"] = result.get("timeout_note", "") + advice
+
+
+def apply_wait_poll_policy(action: str, session_id: str, result: dict, task_id: str | None = None) -> dict:
+    """Post-process one ``process_manage`` session action result (see module docstring). *task_id* is
+    the calling task, which a finite turn's stop gate serves."""
     if not isinstance(result, dict) or not _enabled():
         return result
     from terminal_backends.process_registry import process_registry
@@ -211,6 +233,8 @@ def apply_wait_poll_policy(action: str, session_id: str, result: dict) -> dict:
         if action not in ("wait", "poll") or result.get("status") != "interrupted":
             _forget(session.id)
         return result
+    if action == "wait" and session.notify_on_complete:
+        _add_wait_guidance(process_registry, session, result, task_id)
     if session.exited or _count_unchanged(session) < _PROMOTE_AFTER:
         return result
     if not _can_deliver_completion():
@@ -220,9 +244,13 @@ def apply_wait_poll_policy(action: str, session_id: str, result: dict) -> dict:
     if finite_turn_delivers_completions():
         # The note below promises this turn the result, so hold it whether this call or an earlier turn
         # armed the notice; BEFORE enabling notify_on_complete, so a running watcher cannot race an exit
-        # between claim and promote and deliver a duplicate notice.
+        # between claim and promote and deliver a duplicate notice. process_manage passes the calling
+        # task: its stop gate must own and hold the job; legacy direct callers (no task) just hold it.
         from gateway.session_finite import hold_for_finite_turn  # health: allow PLC0415 -- lazy gateway import
-        hold_for_finite_turn(session)
+        if task_id is None:
+            hold_for_finite_turn(session)
+        elif not _finite_turn_reserves(process_registry, session, task_id):
+            return _with_poll_to_wait_note(action, session.id, result)
     if not session.notify_on_complete:
         if not _claim_notify_if_running(process_registry, session):
             # Exited between the wait/poll and this check, before the flag was set: no completion

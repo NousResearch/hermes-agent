@@ -19,6 +19,8 @@ and its plugins reloaded (bounded restarts; a plugin that killed the host while 
 
 from __future__ import annotations
 
+from hermes_cli.skill_catalog.provider import SkillCatalogProvider
+
 import asyncio
 import contextvars
 import dataclasses
@@ -82,6 +84,7 @@ class PluginHost:
         self._lock = threading.Lock()
         self._proc: Optional[subprocess.Popen] = None
         self._channel: Optional[Channel] = None
+        self._load_lock = threading.Lock()
         self._contexts: dict[str, Any] = {}
         # The current load of each plugin_key: a request (and the tasks it spawns) carries the load it ran
         # in, so code left running from an unloaded load is not taken for a reload of the same plugin.
@@ -304,10 +307,14 @@ class PluginHost:
         plugin_key = manifest_key(manifest)
         # Claimed before ensure_started() can block on a host start, so a load abandoned at its deadline there
         # cannot take the key back from a newer load of this plugin when it resumes (see the except branch).
-        self._contexts[plugin_key] = ctx
-        self._loads[plugin_key] = next(self._load_ids)
+        with self._load_lock:
+            if ctx._load_abandoned:
+                return ""
+            load_id = next(self._load_ids)
+            self._loads[plugin_key] = load_id
+            self._contexts[plugin_key] = ctx
         params = {
-            "plugin_key": plugin_key, "load": self._loads[plugin_key], "plugin_id": ctx.plugin_id,
+            "plugin_key": plugin_key, "load": load_id, "plugin_id": ctx.plugin_id,
             "name": manifest.name,
             "path": manifest.path, "module_name": module_name, "entrypoint": entrypoint,
             "manifest": {k: getattr(manifest, k, None) for k in (
@@ -319,8 +326,20 @@ class PluginHost:
             channel = self.ensure_started()
             # After the start: a restart can move the host to another home (a renamed link's old name).
             params["profile_name"] = self._base_context.copy().run(lambda: ctx.profile_name)
-            self._loading = plugin_key
-            result = channel.call("load", params)
+            with self._load_lock:
+                if self._contexts.get(plugin_key) is not ctx:
+                    return ""
+                if ctx._load_abandoned:
+                    # No load was sent, so drop only our claim, not host-side state.
+                    self._contexts.pop(plugin_key)
+                    self._loads.pop(plugin_key)
+                    return ""
+                self._loading = plugin_key
+            try:
+                result = channel.call("load", params)
+            finally:
+                if self._contexts.get(plugin_key) is ctx:
+                    self._loading = None
         except BaseException:
             # register() may have queued host-side on_unload callbacks before raising: run them, as
             # the in-process failure path does, so the failed load leaves nothing behind in the host.
@@ -333,8 +352,6 @@ class PluginHost:
                 except Exception:
                     logger.warning("Plugin '%s' cleanup after a failed load failed", plugin_key, exc_info=True)
             raise
-        finally:
-            self._loading = None
         ctx.on_unload(functools.partial(self._unload, plugin_key))
         return str((result or {}).get("module") or module_name or "")
 
@@ -445,6 +462,7 @@ class PluginHost:
         """``returns`` is the type a core ABC declares for the result; the reply is rebuilt as it. ``before_send``
         runs once the queued releases are flushed, right before *method* is sent."""
         channel = self._channel
+        deadline = time.monotonic() + timeout if timeout is not None else None
         try:
             if channel is None:
                 raise PluginHostUnavailable("not started")
@@ -452,9 +470,10 @@ class PluginHost:
                 raise PluginHostUnavailable("this object belonged to a plugin host process that has exited")
             if self._releases:
                 released, self._releases = self._releases, []
-                channel.call("release", {"refs": released})
+                channel.call("release", {"refs": released}, timeout=timeout)
             if before_send is not None:
                 before_send()
+            timeout = max(0, deadline - time.monotonic()) if deadline is not None else None
             resolve = functools.partial(self._resolve_result_ref, base=_host_object_base(returns))
             return restore(decode(channel.call(method, params, timeout=timeout), resolve), returns)
         except PluginHostUnavailable as exc:
@@ -571,9 +590,13 @@ class PluginHost:
 
     def _serve_ctx(self, params: dict[str, Any]) -> Any:
         from hermes_cli.plugin_isolation import (
-            HOST_OBJECT_BASES, HOST_SKIPPED_CTX_METHODS, HOST_UNSUPPORTED_CTX_METHODS,
+            HOST_OBJECT_BASES, HOST_SKIPPED_CTX_METHODS, HOST_UNSUPPORTED_CTX_METHODS, HOST_UNSUPPORTED_HOOKS,
         )
         ctx = self._plugin_ctx(params)
+        # register() may already be running when its deadline expires. Its remote context
+        # must not register against a later load of the same plugin.
+        if params.get("load") != self._loads.get(str(params.get("plugin"))):
+            return None
         method = str(params.get("method") or "")
         if (method.startswith("_") or method in HOST_UNSUPPORTED_CTX_METHODS
                 or method in HOST_SKIPPED_CTX_METHODS or method in {"on_unload", "spawn_task"}):
@@ -582,6 +605,20 @@ class PluginHost:
         resolve = functools.partial(self._resolve_ref, base=base)
         args = decode(params.get("args") or [], resolve)
         kwargs = decode(params.get("kwargs") or {}, resolve)
+        if method == "register_skill_catalog":
+            from hermes_cli.skill_catalog.identity import Descriptor
+            tagged, = args
+            descriptor = Descriptor.from_wire(tagged["catalog_descriptor"])
+            provider = tagged["object_ref"]
+            if base is None or not isinstance(provider, base):
+                raise ValueError("Invalid catalog reference.")
+            object.__setattr__(provider, "_skill_catalog_descriptor", descriptor)
+            args = [provider]
+        if method == "register_hook":
+            hook = args[0] if args else kwargs.get("hook_name")
+            reason = HOST_UNSUPPORTED_HOOKS.get(hook)
+            if reason:
+                raise PluginHostUnsupported(f"Hook {hook!r} cannot run in the plugin host: {reason}")
         result = getattr(ctx, method)(*args, **kwargs)
         return self._encode_for_host(result)
 
@@ -799,6 +836,13 @@ def _method_proxy(host: PluginHost, slot: _ObjectSlot, name: str, meta: dict[str
         return await asyncio.to_thread(host.obj_invoke, slot, name, args, kwargs, returns)
 
     def sync_method(self_: Any, *args: Any, **kwargs: Any) -> Any:
+        if isinstance(self_, SkillCatalogProvider):
+            request, = args
+            remaining = max(0, request['context']['deadline_ms'] / 1000 - time.time())
+            ref, generation = slot.live()
+            return host._call("obj_invoke", {"ref": ref, "method": name,
+                "args": encode(list(args)), "kwargs": encode(kwargs)}, generation=generation,
+                returns=returns, timeout=remaining)
         return host.obj_invoke(slot, name, args, kwargs, returns)
 
     method: Any = async_method if meta.get("async") else sync_method

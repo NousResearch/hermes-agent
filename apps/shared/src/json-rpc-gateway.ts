@@ -1,5 +1,6 @@
 import type { CanonicalClientIdentity } from './gateway-contract.generated.js'
 import type { GatewayEvent, GatewayEventName } from './gateway-events.js'
+import { GatewayTransportError } from './gateway-failure.js'
 import {
   DEFAULT_HEARTBEAT_DEADLINE_MS,
   DEFAULT_HEARTBEAT_INTERVAL_MS,
@@ -51,6 +52,7 @@ export interface GatewayClientOptions {
   onSocketClose?: (event: SocketCloseInfo) => boolean | void
   /** Fetch `session.events.since` after a reconnect (default). Off for notification-only feeds whose peer never answers RPCs. */
   replay?: boolean
+  replySurface?: JsonRpcRequestChannelOptions['replySurface']
   requestIdPrefix?: string
   requestTimeoutMs?: number
   /**
@@ -148,7 +150,7 @@ const socketTransport = (socket: WebSocketLike): JsonRpcTransport => ({
   send: text => {
     // A closing socket's `send` drops the frame without a word; say so, so the channel can tell.
     if (socket.readyState !== WebSocket.OPEN) {
-      throw new Error('socket is not open')
+      throw new GatewayTransportError('not_connected', 'socket is not open')
     }
 
     socket.send(text)
@@ -260,6 +262,7 @@ export class JsonRpcGatewayClient {
   /** Bounds the wait for the ready frame on a generation armed for the fold. */
   private deferredReplayTimer: ReturnType<typeof setTimeout> | null = null
   private readonly stateHandlers = new Set<(state: ConnectionState) => void>()
+  private readonly capabilityHandlers = new Set<() => void>()
   private readonly options: Required<
     Omit<GatewayClientOptions, 'onRequestHandlerError' | 'onUncorrelatedError' | 'onUnhandledRequest' | 'socketFactory'>
   > &
@@ -271,6 +274,19 @@ export class JsonRpcGatewayClient {
    */
   protected isDesktopLocal(): boolean {
     return false
+  }
+
+  /** Synchronously known client identity included in `client.hello.capabilities`; none by default. */
+  protected clientIdentitySync(): CanonicalClientIdentity | null {
+    const identity = this.clientIdentity()
+
+    if (identity && typeof (identity as PromiseLike<unknown>).then === 'function') {
+      void Promise.resolve(identity).catch(() => undefined)
+
+      return null
+    }
+
+    return identity as CanonicalClientIdentity | null
   }
 
   /** Which client this is, announced once per connection on its first `gateway.ready` (`JsonRpcRequestChannelOptions.clientIdentity`); none by default. */
@@ -297,6 +313,7 @@ export class JsonRpcGatewayClient {
       notConnectedErrorMessage: options.notConnectedErrorMessage ?? 'gateway not connected',
       onSocketClose: options.onSocketClose ?? (() => false),
       replay: options.replay ?? true,
+      replySurface: options.replySurface ?? null,
       requestIdPrefix: options.requestIdPrefix ?? 'r',
       onRequestHandlerError: options.onRequestHandlerError,
       onUncorrelatedError: options.onUncorrelatedError,
@@ -307,6 +324,7 @@ export class JsonRpcGatewayClient {
     }
     this.channel = new JsonRpcRequestChannel({
       clientIdentity: () => this.clientIdentity(),
+      replySurface: this.options.replySurface,
       createRequestId: this.options.createRequestId,
       desktopLocal: () => this.isDesktopLocal(),
       heartbeatDeadlineMs: this.options.heartbeatDeadlineMs,
@@ -320,6 +338,11 @@ export class JsonRpcGatewayClient {
         onResult: result => this.applyHelloFold(result),
         onUnsupported: () => this.fanOutDeferredReplay(),
         timeoutMs: REPLAY_REQUEST_TIMEOUT_MS
+      },
+      onCapabilitiesChange: () => {
+        for (const handler of this.capabilityHandlers) {
+          handler()
+        }
       },
       onEvent: event => this.handleEvent(event),
       onHeartbeatFailure: error => this.invalidate(error.message),
@@ -448,7 +471,7 @@ export class JsonRpcGatewayClient {
         return
       }
 
-      this.dropSocket(new Error(this.closeErrorMessage(closeInfo)))
+      this.dropSocket(new GatewayTransportError('disconnected', this.closeErrorMessage(closeInfo)))
     })
 
     await new Promise<void>((resolve, reject) => {
@@ -555,7 +578,7 @@ export class JsonRpcGatewayClient {
   }
 
   private connectFailure(detail: string): Error {
-    return new Error(`${this.options.connectErrorMessage} (${detail})`)
+    return new GatewayTransportError('unreachable', `${this.options.connectErrorMessage} (${detail})`)
   }
 
   private closeErrorMessage(close: SocketCloseInfo): string {
@@ -586,7 +609,7 @@ export class JsonRpcGatewayClient {
     // Drop the generation BEFORE closing: a synchronous `close` event from
     // the socket must hit the identity guard and not run the default
     // closed-path a second time on top of whatever the owner redialed.
-    this.dropSocket(new Error(message))
+    this.dropSocket(new GatewayTransportError('disconnected', message))
 
     try {
       socket.close()
@@ -616,6 +639,13 @@ export class JsonRpcGatewayClient {
     return this.channel.onRequest(handler)
   }
 
+  /** Notify when `clientActivity` or `clientActivityConnection` flips to `true` after a handshake answer. */
+  onCapabilitiesChange(handler: () => void): () => void {
+    this.capabilityHandlers.add(handler)
+
+    return () => this.capabilityHandlers.delete(handler)
+  }
+
   onState(handler: (state: ConnectionState) => void): () => void {
     this.stateHandlers.add(handler)
     handler(this.state)
@@ -629,17 +659,13 @@ export class JsonRpcGatewayClient {
     timeoutMs = this.options.requestTimeoutMs,
     signal?: AbortSignal
   ): Promise<T> {
+    const notConnected = () => new GatewayTransportError('not_connected', this.options.notConnectedErrorMessage)
+
     if (!this.socket || this.socket.readyState !== WebSocket.OPEN) {
-      return Promise.reject(new Error(this.options.notConnectedErrorMessage))
+      return Promise.reject(notConnected())
     }
 
-    return this.channel.request<T>(
-      method,
-      params,
-      timeoutMs,
-      signal,
-      () => new Error(this.options.notConnectedErrorMessage)
-    )
+    return this.channel.request<T>(method, params, timeoutMs, signal, notConnected)
   }
 
   private handleEvent(event: GatewayEvent): void {
@@ -885,8 +911,10 @@ export class JsonRpcGatewayClient {
       }
     }
 
+    const client = this.clientIdentitySync()
+
     return {
-      capabilities: { server_requests: true },
+      capabilities: { server_requests: true, ...(client ? { client } : {}) },
       watermarks,
       ...(this.replayEpoch ? { replay_epoch: this.replayEpoch } : {}),
       ...(Object.keys(epochs).length > 0 ? { session_epochs: epochs } : {}),

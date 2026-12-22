@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.hermes_cli.bundle_migration_test_support import _fake_bundle_root, _seed_hermes_home
+from tests.hermes_cli.bundle_migration_test_support import _fake_bundle_root, _record_source_python, _seed_hermes_home
 
 
 @pytest.fixture
@@ -28,11 +28,12 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
 
 def _win_cmd(home: Path, name: str, checkout: Path) -> Path:
+    from hermes_cli import _launchers
+
     shim = home / "bin" / name
     shim.parent.mkdir(exist_ok=True)
-    shim.write_text(
-        f"@echo off\r\n\"C:\\python.exe\" -I -c \"sys.path.insert(0, '{checkout}')\" %*\r\n", encoding="utf-8"
-    )
+    script = _launchers._launcher_script(shim.stem, checkout, None)
+    shim.write_bytes(_launchers._cmd_launcher_body(_record_source_python(home), script).encode())
     return shim
 
 
@@ -211,7 +212,8 @@ def test_renamed_exe_never_overwrites_an_earlier_backup(env, monkeypatch):
     _, _, home = env
     exe = home / "bin" / "hermes.exe"
     exe.parent.mkdir()
-    with ZipFile(exe, "w") as archive:
+    exe.write_bytes(f"MZ\0#!{_record_source_python(home)} -I\n".encode())
+    with ZipFile(exe, "a") as archive:
         archive.writestr("__main__.py", _launcher_script("hermes", home / "hermes-agent", None))
     stale = exe.read_bytes()
     earlier = exe.with_name(f"hermes.exe.migrated.{os.getpid()}")
@@ -235,22 +237,26 @@ def test_unproven_bundled_cli_fails_closed_and_keeps_launcher(env):
 
 
 def test_windows_availability_requires_own_package_alias(monkeypatch, tmp_path):
+    from hermes_cli import _launchers
     import hermes_cli.gateway_windows_store as store
     import hermes_platform.resolver.windows_package as pkg
     from hermes_cli.bundle_migration.shim_repair import bundled_cli_unavailable_reason
 
     shim = tmp_path / "hermes.cmd"
-    monkeypatch.setenv("LOCALAPPDATA", r"C:\Users\u\AppData\Local")
+    console = {"LOCALAPPDATA": r"C:\Users\u\AppData\Local", "PATH": r"C:\Users\u\AppData\Local\Microsoft\WindowsApps"}
+    monkeypatch.setenv("LOCALAPPDATA", console["LOCALAPPDATA"])
+    monkeypatch.setattr(_launchers, "_new_console_environment", lambda: console)
     monkeypatch.setattr(store, "_alias_name", lambda: "hermes-canary")
     monkeypatch.setattr(pkg, "package_full_name", lambda _p, _e: None)
-    assert "installed Hermes package" in bundled_cli_unavailable_reason("win32", shim)
+    assert "installed Hermes package" in (bundled_cli_unavailable_reason("win32", shim) or "")
 
     monkeypatch.setattr(pkg, "package_full_name", lambda _p, _e: "Nous.Hermes_1.2.3.0_x64__abc123")
     seen: list[str] = []
     monkeypatch.setattr(pkg, "alias_present", lambda p: seen.append(p) or False)
-    assert "off or missing" in bundled_cli_unavailable_reason("win32", shim)
+    assert "off or missing" in (bundled_cli_unavailable_reason("win32", shim) or "")
     monkeypatch.setattr(pkg, "alias_present", lambda p: seen.append(p) or True)
-    assert bundled_cli_unavailable_reason("win32", shim) is None
+    # A channel-specific alias doesn't replace the unqualified `hermes` command.
+    assert bundled_cli_unavailable_reason("win32", shim) is not None
     # The per-package alias folder, never a versioned package folder.
     assert seen[-1].endswith(r"WindowsApps\Nous.Hermes_abc123\hermes-canary.exe")
 
@@ -387,12 +393,16 @@ def test_windows_forwarder_and_minted_cmd_are_repaired(env, monkeypatch):
     monkeypatch.setattr(_launchers, "_is_windows", lambda: True)
     monkeypatch.setattr(_launchers, "_load_script_maker", lambda: None)
     monkeypatch.setattr(_launchers, "_store_script_maker", lambda _py: None)
-    cmd = _launchers.mint_launcher("hermes", managed, bin_dir, tmp_path / "Python Tools" / "python.exe", None)
+    python = _record_source_python(home)
+    cmd = _launchers.mint_launcher("hermes", managed, bin_dir, python, None)
     assert cmd is not None and cmd == bin_dir / "hermes.cmd"
     ps1 = bin_dir / "hermes.ps1"
     ps1.write_text(f"& '{managed}/venv/Scripts/hermes.exe' @args\nexit $LASTEXITCODE\n", encoding="utf-8-sig")
     # Discovery can decode the embedded checkout even in a commented-out .cmd.
     original = cmd.read_bytes()
+    script = _launchers._launcher_script("hermes", managed, None) + "\nprint('custom')\n"
+    cmd.write_bytes(_launchers._cmd_launcher_body(python, script).encode())
+    assert _inspect(tmp_path, home, monkeypatch, "win32")["repairable_shims"] == [str(ps1)]
     cmd.write_bytes(original.replace(b'"', b'rem "', 1) + b'"C:\\other\\hermes.exe" %*\r\n')
     assert _inspect(tmp_path, home, monkeypatch, "win32")["repairable_shims"] == [str(ps1)]
     cmd.write_bytes(original)

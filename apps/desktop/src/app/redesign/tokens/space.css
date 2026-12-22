@@ -131,6 +131,11 @@
   /* The developer tool panel's default width (Files, Terminal, Review and Browser share one width,
      redesign/developer-tool-panel.ts): room for an 80-column terminal beside the conversation. */
   --portal-tool-panel-width: 23.75rem;
+  /* Dragging the panel's sash this far under its minimum (the Overview tab's 17.5rem floor)
+     folds the panel away — the right side's mirror of --sessions-pane-collapse-width — as the
+     ⌘\ toggle does; a drag that stops short rests at the minimum. Classic has no such width,
+     so its sash never folds. */
+  --developer-tool-panel-collapse-width: calc(17.5rem - 4.5rem);
   /* The least a page's column keeps clear of its stage's sides, when the stage is narrower than the
      column. */
   --page-content-inset: 1.5rem;
@@ -228,8 +233,8 @@
      transcript reserves no header band. The conversation therefore starts at the column's own top
      edge, and nothing fades beneath a label row that no longer exists. */
   --portal-stage-header-height: 0px;
-  /* The Engineer-mode chat bar at the top of the chat column (48px): chat tabs, the status pill,
-     the side-panel toggle and the View menu share one row. */
+  /* The Engineer-mode chat bar at the top of the chat column (48px): chat tabs and their `+`
+     (another chat tab), the status pill, the side-panel toggle and the View menu share one row. */
   --portal-chat-bar-height: 3rem;
   --portal-composer-row: 1.125rem;
   --portal-composer-gap: 1rem;

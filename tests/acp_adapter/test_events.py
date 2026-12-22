@@ -117,6 +117,7 @@ class TestStepCallback:
         assert tool_call_meta["tc-meta"] == {
             "args": {"path": "diff-test.txt", "content": "hello"},
             "snapshot": "snapshot",
+            "call_id": None,
         }
         mock_send.assert_called_once()
 
@@ -295,6 +296,37 @@ class TestToolCallsAlwaysReachATerminalStatus:
             assert flush_open_tool_calls(mock_conn, "s", event_loop_fixture, ids, meta) == 0
         statuses = [c.args[1].status for c in mock_conn.session_update.call_args_list]
         assert statuses == ["completed", "failed"]
+        assert ids == {} and meta == {}
+
+    def test_same_name_calls_finishing_in_reverse_order_each_close_their_own_call(self, mock_conn, event_loop_fixture):
+        """Parallel same-name calls can complete in either order: the Hermes call id, not the per-name
+        FIFO, picks the ACP call a completion closes."""
+        ids, meta = {}, {}
+        progress = make_tool_progress_cb(mock_conn, "s", event_loop_fixture, ids, meta)
+        with self._patch() as rcts, patch("acp_adapter.events.make_tool_call_id", side_effect=["acp-A", "acp-B"]), \
+                patch("acp_adapter.events.build_tool_complete") as btc:
+            rcts.return_value = MagicMock(spec=Future)
+            progress("tool.started", "web_search", None, {"query": "a"}, tool_call_id="call_A")
+            progress("tool.started", "web_search", None, {"query": "b"}, tool_call_id="call_B")
+            progress("tool.completed", "web_search", None, None, result="result B", tool_call_id="call_B")
+            progress("tool.completed", "web_search", None, None, result="result A", is_error=True, tool_call_id="call_A")
+        closed = [(c.args[0], c.kwargs["result"], c.kwargs["function_args"], c.kwargs["is_error"]) for c in btc.call_args_list]
+        assert closed == [("acp-B", "result B", {"query": "b"}, False), ("acp-A", "result A", {"query": "a"}, True)]
+        assert ids == {} and meta == {}
+
+    def test_a_completion_whose_start_was_never_projected_closes_no_other_call(self, mock_conn, event_loop_fixture):
+        """B's preview failed, so only A's start was projected: B's error must not close A's card, which
+        A's own result later completes."""
+        ids, meta = {}, {}
+        progress = make_tool_progress_cb(mock_conn, "s", event_loop_fixture, ids, meta)
+        with self._patch() as rcts, patch("acp_adapter.events.make_tool_call_id", side_effect=["acp-A"]), \
+                patch("acp_adapter.events.build_tool_complete") as btc:
+            rcts.return_value = MagicMock(spec=Future)
+            progress("tool.started", "session_search", None, {"query": "first query"}, tool_call_id="call_A")
+            progress("tool.completed", "session_search", None, None, result="B failed", is_error=True, tool_call_id="call_B")
+            progress("tool.completed", "session_search", None, None, result="A ok", tool_call_id="call_A")
+        closed = [(c.args[0], c.kwargs["result"], c.kwargs["is_error"]) for c in btc.call_args_list]
+        assert closed == [("acp-A", "A ok", False)]
         assert ids == {} and meta == {}
 
     def test_tool_completed_is_error_flag_closes_the_call_as_failed(self, mock_conn, event_loop_fixture):

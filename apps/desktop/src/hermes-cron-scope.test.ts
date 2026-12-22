@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { setApiRequestLocalMode } from './api/client'
 import {
   createCronJob,
+  createPausedCronJob,
   deleteCronJob,
   getCronJob,
   getCronJobRuns,
@@ -91,6 +92,22 @@ describe('cron helpers are profile-scoped', () => {
       expect((call[0] as { connectionId?: string }).connectionId).toBe('gw-tailscale')
       expect(call[0].profile).toBe('research')
     }
+  })
+
+  it('never retries a paused save against the ordinary create route on an older machine', async () => {
+    setApiRequestProfile('default')
+    setApiRequestConnection('other')
+    const body = { prompt: 'Check mail', schedule: 'every 1h' }
+    const owner = { connectionId: 'studio', profile: 'ops' }
+    api.mockRejectedValueOnce(new Error('404 Not Found'))
+    await expect(createPausedCronJob('draft', body, owner, { install_id: 'machine', profile: 'ops' })).rejects.toThrow('404 Not Found')
+    expect(api).toHaveBeenCalledTimes(1)
+    expect(api.mock.calls[0][0]).toMatchObject({
+      ...owner,
+      body: { ...body, paused: true },
+      method: 'POST',
+      path: '/api/cron/jobs/paused/draft?profile=ops&expected_install=machine&expected_profile=ops'
+    })
   })
 
   it('list accepts an explicit ?profile= for endpoint-level filtering', () => {

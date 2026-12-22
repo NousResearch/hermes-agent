@@ -44,7 +44,6 @@ import {
 } from '@/store/session-states'
 import { parkSetupBeat, type SetupBeatCard } from '@/store/setup-beat'
 import { parkThemePick } from '@/store/theme-pick'
-import { requestScrollToBottom } from '@/store/thread-scroll'
 import { $toursEnabled } from '@/store/tours'
 
 import { approval } from './approval-request'
@@ -307,9 +306,8 @@ const parkClarify = (ctx: ServerRequestContext, clarifyRequest: ClarifyRequest) 
       }
     })
 
-    if (sessionId === deps.activeSessionIdRef.current) {
-      requestScrollToBottom(sessionId)
-    }
+    // The inline question follows normal transcript growth. Only a reader's
+    // explicit jump should leave scrollback, even on the active session.
   }
 
   notifyInput(ctx, clarifyRequest.questions.map(q => q.question).join(' · '))

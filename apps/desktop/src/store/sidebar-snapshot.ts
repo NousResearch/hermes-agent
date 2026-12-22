@@ -51,6 +51,14 @@ const PERSIST_DEBOUNCE_MS = 250
  *  never a skeleton, because rows are already on screen. */
 export const $sidebarSnapshotRefreshing = atom(false)
 
+// Store listeners run during setSessions, before the refresh state changes. Keep
+// provenance on the row through local spreads, but out of JSON and live pages.
+const snapshotSource = Symbol('sidebarSnapshot')
+
+export function isSidebarSnapshotRow(row: SessionInfo): boolean {
+  return snapshotSource in row
+}
+
 interface SnapshotScope {
   machine: string
   profile: string
@@ -188,6 +196,7 @@ const SNAPSHOT_ROW_FIELDS = [
   'parent_session_id',
   '_reset_from',
   '_branched_from',
+  '_voice_chat',
   'fork_after_row_id',
   'first_branch_message',
   '_lineage_root_id',
@@ -300,6 +309,7 @@ function parseStoredRow(value: unknown): null | SessionInfo {
     parent_session_id: optionalString(row.parent_session_id),
     _reset_from: optionalString(row._reset_from),
     _branched_from: optionalString(row._branched_from),
+    ...(row._voice_chat === true && { _voice_chat: true }),
     fork_after_row_id: optionalNonNegativeInt(row.fork_after_row_id),
     first_branch_message: typeof row.first_branch_message === 'string' ? row.first_branch_message : undefined,
     _lineage_root_id: optionalString(row._lineage_root_id),
@@ -583,7 +593,7 @@ export function hydrateSidebarSnapshot(scopeKey: string): number {
     lastSavedRowsByScope.set(scopeKey, decoded.rowsJson)
   }
 
-  setSessions(rows)
+  setSessions(rows.map(row => ({ ...row, [snapshotSource]: true })))
   painted = { key: scopeKey, source: 'snapshot' }
   $sidebarSnapshotRefreshing.set(true)
 

@@ -88,9 +88,12 @@ def _find_session_id(platform: str, chat_id: str, thread_id: Optional[str] = Non
     before the sessions.json fallback, so a stale JSON entry never beats a live row.
     """
     probes = (str(thread_id),) if thread_id is not None else ("1", "", str(chat_id))
+    profile_name = "default"
     try:
         from persistence_assembly import open_persistence, profile_scope
-        with open_persistence(profile_scope()) as store:
+        scope = profile_scope()
+        profile_name = scope.name
+        with open_persistence(scope) as store:
             for probe in probes:
                 session_id = store.routing.session_for_origin(platform=platform, chat_id=chat_id, thread_id=probe, user_id=user_id)
                 if session_id:
@@ -106,14 +109,30 @@ def _find_session_id(platform: str, chat_id: str, thread_id: Optional[str] = Non
     except Exception:
         return None
     for probe in probes:
-        session_id = _find_in_sessions_index(data, platform, chat_id, probe, user_id)
+        session_id = _find_in_sessions_index(data, platform, chat_id, probe, user_id, profile_name=profile_name)
         if session_id:
             return session_id
     return None
 
 
+def _index_entry_belongs_to_profile(key: object, profile_name: str) -> bool:
+    """Whether a ``sessions.json`` key may belong to *profile_name*.
+
+    Under a multiplexed gateway the legacy index also carries sibling profiles' keys
+    (``agent:<profile>:...``); adopting one here would write a session id the active
+    profile's state.db has no parent row for. Unscoped legacy keys (not ``agent:...``)
+    stay eligible; scoped keys must name this profile's canonical namespace.
+    """
+    key = str(key)
+    if not key.startswith("agent:"):
+        return True
+    from gateway.session import _session_key_namespace
+    namespace = _session_key_namespace(profile_name)
+    return key == namespace or key.startswith(f"{namespace}:")
+
+
 def _find_in_sessions_index(data: dict, platform: str, chat_id: str, thread_id: str,
-                            user_id: Optional[str]) -> Optional[str]:
+                            user_id: Optional[str], *, profile_name: str = "default") -> Optional[str]:
     """One exact-thread lookup in the pre-migration ``sessions.json`` index."""
     def _matches(entry: dict) -> bool:
         origin = entry.get("origin") or {}
@@ -122,7 +141,12 @@ def _find_in_sessions_index(data: dict, platform: str, chat_id: str, thread_id: 
                 and str(origin.get("thread_id") or "") == thread_id)
 
     # Keys starting with "_" (e.g. the gateway's "_README") are metadata sentinels.
-    candidates = [e for k, e in data.items() if not str(k).startswith("_") and isinstance(e, dict) and _matches(e)]
+    candidates = [
+        e for k, e in data.items()
+        if not str(k).startswith("_") and isinstance(e, dict)
+        and _index_entry_belongs_to_profile(k, profile_name)
+        and _matches(e)
+    ]
     if not candidates:
         return None
     if user_id:

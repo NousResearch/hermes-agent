@@ -1193,8 +1193,8 @@ def _tool_result_row(agent, ref: _ToolCallRef, spilled, subdir_hints: str, facts
     elif subdir_hints:
         spilled += subdir_hints
     content = agent._tool_result_content_for_active_model(ref.name, spilled)
-    return spilled, make_tool_result_message(
-        ref.name, content, ref.call_id, effect_disposition=effect_disposition,
+    return spilled, make_tool_result_message(  # the executor's own disposition outranks what dispatch recorded
+        ref.name, content, ref.call_id, effect_disposition=effect_disposition or facts.effect_disposition,
         untrusted_source=facts.untrusted_source or untrusted_bridge_entry(ref.name, ref.args),
     )
 

@@ -1,7 +1,7 @@
 """Count the files a snapshot of a directory would stage, re-reading only directories that changed.
 
 The count runs before every checkpoint. Creating, deleting or renaming an entry changes its
-directory's timestamps, so an unchanged directory costs one ``lstat`` instead of a listing.
+directory's timestamps, so an unchanged directory costs one ``stat`` instead of a listing.
 Process-wide, because the gateway builds a new CheckpointManager for every turn.
 """
 
@@ -76,7 +76,7 @@ def count_candidates(root: str, excludes: tuple[str, ...], limit: int) -> int:
     while pending and count <= limit:
         path = pending.pop()
         try:
-            st = os.lstat(path)
+            st = os.stat(path)  # not lstat: a Windows junction is walked, so its target must be stamped
             stamp = (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_ctime_ns)
             listing = known.get(path)
             if (listing is None or listing.stamp != stamp

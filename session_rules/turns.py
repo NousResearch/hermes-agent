@@ -16,6 +16,7 @@ from typing import Any, Optional
 from uuid import uuid4
 
 from persistence.conversation.messages import CONTENT_JSON_PREFIX, CONTENT_REFUSED_DISPLAY_KIND
+from session_rules.display_kinds import MACHINERY_DISPLAY_KINDS
 from session_rules.recovery import (
     PROVISIONAL_FINISH_REASONS, is_projected_orphan, project_partial_batches, project_store_read_batches,
 )
@@ -633,6 +634,22 @@ def _is_blank_user_turn(message: Any) -> bool:
         return False
 
     return all(map(_blank_part, content))
+
+
+def notification_event_key(row: Any, user_message: Any) -> tuple | None:
+    """Match the source event across compaction, since an older notice can have the same text."""
+    if not isinstance(row, dict) or row.get("role") != "user" or row.get("content") != user_message:
+        return None
+    kind = row.get("display_kind")
+    if kind is None:
+        if not isinstance(user_message, str) or not user_message.startswith(_BACKGROUND_PROCESS_NOTIFICATION_PREFIX):
+            return None
+    elif not isinstance(kind, str) or kind not in MACHINERY_DISPLAY_KINDS:
+        return None
+    if is_compaction_summary_message(row) or _is_blank_user_turn(row):
+        return None
+    timestamp, platform_id = row.get("timestamp"), row.get("platform_message_id")
+    return (kind, timestamp, platform_id) if timestamp is not None or platform_id is not None else None
 
 
 def _is_actionable_user_turn(message: Any) -> bool:

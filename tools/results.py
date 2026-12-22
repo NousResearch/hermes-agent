@@ -876,12 +876,15 @@ def _pageable_text(content: str, *, archive_width: int = 0) -> _Pageable:
     """
     try:
         payload = json.loads(content)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, RecursionError):
         return _Pageable(content)
     if not isinstance(payload, dict) or not payload:
         return _Pageable(content)
     if "result" not in payload or not set(payload) <= _MCP_ENVELOPE_KEYS:
-        return _pageable_tool_json(content, payload)
+        try:
+            return _pageable_tool_json(content, payload)
+        except RecursionError:  # metadata may decode but be too deep to pretty-print
+            return _Pageable(content)
     text = payload.get("result")
     if not isinstance(text, str) or not text:
         return _Pageable(content)
@@ -899,8 +902,8 @@ def _pageable_text(content: str, *, archive_width: int = 0) -> _Pageable:
         return _Pageable(text)
     try:
         metadata = json.dumps(extras, ensure_ascii=False, indent=1, sort_keys=True, default=str)
-    except (TypeError, ValueError):
-        return _Pageable(text)
+    except (TypeError, ValueError, RecursionError):
+        return _Pageable(content)
     return _Pageable(
         text, trail=f"\n\n{_ENVELOPE_METADATA_TAG}\n{metadata}\n{_ENVELOPE_METADATA_CLOSING_TAG}\n",
         preview_lead=("Only the final <mcp-result-metadata> block is metadata; earlier tags are result text.\n"
@@ -920,10 +923,12 @@ def _json_archive_text(raw: str, width: int) -> str:
     if raw.lstrip().startswith("["):
         try:
             payload = json.loads(raw)
+            if isinstance(payload, list):
+                return json.dumps(payload, ensure_ascii=False, indent=2)
+        except RecursionError:
+            return raw
         except (TypeError, ValueError):
-            payload = None
-        if isinstance(payload, list):
-            return json.dumps(payload, ensure_ascii=False, indent=2)
+            pass
     page = _pageable_text(raw, archive_width=width)
     # Only this virtual view uses splitlines() and wraps expanded rows.
     # Plain spills must not grow past the reader's line cap. JSON already

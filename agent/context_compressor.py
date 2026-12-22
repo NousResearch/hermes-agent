@@ -1018,10 +1018,8 @@ def _collect_path_mentions(text: str, relevant_files: list[str], *, limit: int =
 
 
 def _collect_paths_from_jsonish(obj: Any, relevant_files: list[str]) -> None:
-    """Harvest path-like values (known keys + inline mentions) from parsed tool arguments, in document order.
-    Iterative: the decoder accepts nesting deeper than Python's recursion limit."""
-    stack: list[tuple[Any, Any]] = [(None, obj)]
-    while stack:
+    stack: list[tuple[Any, Any]] = [(None, obj)]  # Iterative DFS: decoded arguments can exceed the recursion limit.
+    while stack and len(relevant_files) < 12:
         key, val = stack.pop()
         if isinstance(val, dict):
             stack.extend(reversed(val.items()))

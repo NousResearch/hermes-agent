@@ -239,7 +239,7 @@ def tool_output_text(tool_name: str, content: str) -> str:
         return content
     try:
         parsed = json.loads(content)
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, RecursionError):
         return content
     if not isinstance(parsed, dict):
         return content

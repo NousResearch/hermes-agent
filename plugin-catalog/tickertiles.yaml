@@ -1,0 +1,22 @@
+name: tickertiles
+title: TickerTiles
+repo: https://github.com/tickertiles/tickertiles-mcp
+sha: "f2c0006bcf16a7ea5fb05aabd9be2b814f3d740d"
+subdir: agent-plugin
+version: "1.0.8"
+description: "Why US stocks moved, through TickerTiles' hosted MCP server (Streamable HTTP at https://mcp.tickertiles.com/mcp, OAuth 2.1 with PKCE and dynamic client registration): the written reason for a notable move, and how much of the pull was the market, its theme, its industry, style factors or the company itself. Bundles five routines (why-did-it-move, why-my-list-moved, before-the-open, after-the-close, build-a-dashboard) that also teach the agent how to read a breakdown. Portable Agent Plugins v1 package (plugin.json + mcp.json + skills/), no code. Disclosure — every tool call goes to mcp.tickertiles.com, signed in as the user; the tool list is served at run time, so the pinned commit doesn't cover it; answers enter the session and so reach the user's model provider; Hermes stores and refreshes the sign-in; some tools create, change or delete the user's own TickerTiles watchlists and dashboards, and the package marks the server untrusted so Hermes asks before any tool that isn't read-only. A free account has a daily allowance of data answers; earlier sessions, longer periods and more answers depend on the user's TickerTiles plan. No prices in chat, no trading, no investment advice."
+maintainer: tickertiles
+tier: community
+category: tools
+requires_hermes: ">=1.0.0"
+docs_url: https://mcp.tickertiles.com/help
+image: https://raw.githubusercontent.com/tickertiles/tickertiles-mcp/f2c0006bcf16a7ea5fb05aabd9be2b814f3d740d/assets/logo.png
+readme: true
+platforms: []
+known_issues:
+  - "Sign in once after installing: hermes mcp login tickertiles"
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

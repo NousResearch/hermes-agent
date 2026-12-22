@@ -18,7 +18,7 @@ import time
 import uuid
 import weakref
 from abc import ABC, abstractmethod
-from contextvars import ContextVar
+from contextvars import ContextVar, copy_context
 from hermes_dir_acl import make_user_dir, unusable_dir_remedy
 from gateway.platforms.base_log_safety import _log_safe_path, describe_proxy_error, env_proxy_for_redaction, safe_proxy_url_for_log, safe_url_for_log
 from gateway.platforms.base_image_sniff import _looks_like_image
@@ -4254,6 +4254,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         typing_task = self._start_typing_refresh(event, interrupt_event, _typing_metadata)
         generation, cleanup = None, contextlib.ExitStack()
         loop, owner, abandoned = asyncio.get_running_loop(), asyncio.current_task(), False
+        turn_context = copy_context()  # GC may run on a thread bound to a different profile
         try:
             handler = self._message_handler
             if handler is None:
@@ -4342,7 +4343,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         except BaseException as e:
             if closing_turn(e, owner):  # Off-thread context resets can mask GeneratorExit. Never load plugins here.
                 abandoned = True
-                abandon_processing(self, event)
+                turn_context.run(abandon_processing, self, event)
                 raise GeneratorExit from e
             await self._run_processing_hook("on_processing_complete", event, ProcessingOutcome.FAILURE)
             logger.error("[%s] Error handling message: %s", self.name, e, exc_info=True)
@@ -4371,7 +4372,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
                 await self._flush_text_debounce_now(session_key)
                 self._finish_session_task(session_key, interrupt_event)
             if abandoned:
-                defer_turn_cleanup(loop, self, session_key, interrupt_event, owner, typing_task, finish)
+                turn_context.run(defer_turn_cleanup, loop, self, session_key, interrupt_event, owner, typing_task, finish)
             else:
                 await finish()
 

@@ -614,6 +614,17 @@ async def test_abandoned_turn_releases_its_backfill_claim_on_owner_loop(adapter)
     """A turn whose coroutine is closed (GC, any thread) must not leave the message claimed as
     'processing' for 10 minutes: the owner loop records the failure, so backfill re-offers it."""
     from gateway.session import build_session_key
+    from contextvars import Context, ContextVar
+    scope = ContextVar("discord_scope", default="closer")
+    scope.set("owner")
+    recorded = []
+    complete = adapter._record_discord_processing_complete
+
+    def record(event, outcome):
+        recorded.append(scope.get())
+        return complete(event, outcome)
+
+    adapter._record_discord_processing_complete = record
     message = make_message(message_id=96)
     event = _turn_event(message)
     adapter.config.typing_indicator = False
@@ -633,11 +644,13 @@ async def test_abandoned_turn_releases_its_backfill_claim_on_owner_loop(adapter)
         assert done, "start hook did not finish"
         waiting = turn.send(None)
     assert await adapter._should_backfill_discord_message(message) is False
-    await asyncio.to_thread(turn.close)
+    # Write the completion in the context that registered the message, not the closing thread.
+    await asyncio.to_thread(Context().run, turn.close)
     deadline = asyncio.get_running_loop().time() + 5
     while not await adapter._should_backfill_discord_message(message):
         assert asyncio.get_running_loop().time() < deadline, "abandoned message still claimed"
         await asyncio.sleep(0.05)
+    assert recorded == ["owner"]
 
 
 @pytest.mark.asyncio

@@ -1411,26 +1411,43 @@ def _append_multimodal_context(
 
 def save_input_before_compaction(
     agent: Any, messages: list[Any], conversation_history: Optional[list[Any]],
-) -> None:
+) -> bool:
     """Write this turn's input before turn-start compaction asks for a summary: a process that dies during
     that call must not take the only copy with it. Later writers address the row by ``_row_id``, so it is
     written once and ``api_content`` still reaches it. No tip adoption or session-row heal here:
-    compaction's own rotation check and the turn-start persist decide those with the full transcript. A
-    failed write leaves the row unmarked for them to retry."""
+    compaction's own rotation check and the turn-start persist decide those with the full transcript.
+
+    False when the input is not known to be saved: the caller skips this compaction. A write that raised is
+    first looked up (``_settle_unacknowledged_input``) and repeated once only if the store has no such row."""
+    from agent.agent_init_session import agent_interface
     from agent.context_compressor import _DB_PERSISTED_MARKER
     from agent.session_persistence import SessionPersistenceMixin, _persist_lock
 
     if not isinstance(agent, SessionPersistenceMixin):
-        return  # no transcript of its own to write
+        return True  # no transcript of its own to write
     staged = agent._current_turn_staged
     if staged is None or staged.get(_DB_PERSISTED_MARKER) or not any(m is staged for m in messages):
-        return  # already durable, or an earlier pass replaced the rows and saved them itself
+        return True  # already durable, or an earlier pass replaced the rows and saved them itself
     with _persist_lock(agent):
-        if agent._flush_messages_to_session_db_unlocked(messages, conversation_history, _adoption_budget=0) is not True:
-            return
+        for last_try in (False, True):
+            saved = agent._flush_messages_to_session_db_unlocked(messages, conversation_history, _adoption_budget=0)
+            if saved is not False:
+                break
+            cause = getattr(agent, "_last_persistence_error_cause", None)
+            if cause == "compression_closed":
+                return True  # refused, not lost: compaction adopts the live continuation without a summary
+            if agent_interface(agent) is not None:
+                agent._unsettled_input = (agent.session_id, staged)
+            # A worker's store replays its own journal; a lock wait already ran its full patience.
+            if last_try or agent._unsettled_input is None or cause == "locked":
+                logger.warning("compaction skipped: this turn's input is not saved yet (session=%s)", agent.session_id)
+                return False
+        if saved is not True:
+            return True  # this agent does not persist
         agent._input_saved_for_compaction = (agent.session_id, staged.get("_row_id"))
         if agent._pending_cli_user_message is staged:
             agent._pending_cli_user_message = None
+    return True
 
 
 def _withdraw_refused_input(agent: Any, exc: PreflightCompressionTimedOut, pending_cli_message: Any) -> None:

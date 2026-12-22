@@ -796,3 +796,119 @@ def test_review_requested_does_not_wake_a_notify_only_subscription(
     assert adapter.handled == [], (
         "notify-only subscriptions must not be woken by a review handoff"
     )
+
+
+# ---------------------------------------------------------------------------
+# The review-lane race: a review handoff the dispatcher's review lane claims
+# is the one review. Waking the origin session too runs a second autonomous
+# reviewer beside the dispatched worker run; the woken origin closed the card
+# under the live claim and the reaper then killed that run's launcher.
+# ---------------------------------------------------------------------------
+
+
+def _review_dispatch_config(monkeypatch, enabled):
+    """Pin ``kanban.review_dispatch`` and make every assignee spawnable."""
+    import hermes_cli.config as cfgmod
+    import hermes_cli.profiles as profmod
+
+    monkeypatch.setattr(profmod, "profile_exists", lambda name: True)
+    monkeypatch.setattr(
+        cfgmod, "load_config",
+        lambda *a, **k: {"kanban": {"review_dispatch": enabled}},
+    )
+
+
+def test_review_requested_wake_suppressed_when_dispatcher_will_claim_review(
+    tmp_path, monkeypatch,
+):
+    """An unclaimed review card the dispatcher is about to claim must not wake
+    the origin session: the dispatched reviewer run is the one review."""
+    monkeypatch.setenv("HERMES_KANBAN_DB", str(tmp_path / "review-dispatched.db"))
+    kb.init_db()
+    _review_dispatch_config(monkeypatch, enabled=True)
+    tid = _review_handoff_task()
+
+    adapter = RecordingAdapter()
+    runner = _make_runner(adapter)
+    asyncio.run(_run_one_notifier_tick(monkeypatch, runner))
+
+    assert len(adapter.sent) == 1, "the passive review ping is unchanged"
+    assert adapter.handled == [], (
+        "a review the dispatcher will claim must not also wake the origin session"
+    )
+    # The suppressed wake still consumes the event: the cursor advanced past it
+    # (a rewind would replay the wake on every tick).
+    conn = kbc.connect()
+    try:
+        _, remaining = kbn.unseen_events_for_sub(
+            conn, task_id=tid, platform="telegram", chat_id="chat-1",
+            kinds=["review_requested"],
+        )
+    finally:
+        conn.close()
+    assert remaining == []
+
+
+def test_review_requested_wake_suppressed_when_reviewer_already_claimed(
+    tmp_path, monkeypatch,
+):
+    """The dispatcher claimed the review card before the notifier tick: a live
+    reviewer run owns the card, so the origin session is not woken beside it."""
+    monkeypatch.setenv("HERMES_KANBAN_DB", str(tmp_path / "review-claimed.db"))
+    kb.init_db()
+    _review_dispatch_config(monkeypatch, enabled=True)
+    tid = _review_handoff_task()
+    conn = kbc.connect()
+    try:
+        claimed = kb.claim_review_task(conn, tid, expect_assignee="worker")
+        assert claimed is not None and claimed.status == "running" and claimed.claim_lock
+    finally:
+        conn.close()
+
+    adapter = RecordingAdapter()
+    runner = _make_runner(adapter)
+    asyncio.run(_run_one_notifier_tick(monkeypatch, runner))
+
+    assert len(adapter.sent) == 1
+    assert adapter.handled == [], (
+        "a live reviewer run on the card must not be joined by an origin wake"
+    )
+
+
+def test_review_requested_wake_kept_when_review_dispatch_is_disabled(
+    tmp_path, monkeypatch,
+):
+    """Human-only review boards have no dispatcher reviewer: the wake remains
+    the review handoff trigger."""
+    monkeypatch.setenv("HERMES_KANBAN_DB", str(tmp_path / "review-human.db"))
+    kb.init_db()
+    _review_dispatch_config(monkeypatch, enabled=False)
+    tid = _review_handoff_task()
+
+    adapter = RecordingAdapter()
+    runner = _make_runner(adapter)
+    asyncio.run(_run_one_notifier_tick(monkeypatch, runner))
+
+    assert len(adapter.sent) == 1
+    assert tid in _wake_text(adapter)
+
+
+def test_review_requested_wake_kept_when_review_respawn_guarded(
+    tmp_path, monkeypatch,
+):
+    """A review card blocked by the dispatcher's respawn guard will not be
+    spawned, so the origin session must still be woken."""
+    from hermes_cli import kanban_db_dispatch as kbd
+
+    monkeypatch.setenv("HERMES_KANBAN_DB", str(tmp_path / "review-guarded.db"))
+    kb.init_db()
+    _review_dispatch_config(monkeypatch, enabled=True)
+    monkeypatch.setattr(kbd, "check_respawn_guard", lambda conn, tid, lane="review": "rate_limit_cooldown")
+    tid = _review_handoff_task()
+
+    adapter = RecordingAdapter()
+    runner = _make_runner(adapter)
+    asyncio.run(_run_one_notifier_tick(monkeypatch, runner))
+
+    assert len(adapter.sent) == 1
+    assert tid in _wake_text(adapter)

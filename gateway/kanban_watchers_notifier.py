@@ -384,6 +384,20 @@ def _notifier_collect(runner: Any, kb: Any, *, notifier_profile: Optional[str], 
     ).collect()
 
 
+def _review_lane_owned(board: Optional[str], task_id: str) -> bool:
+    """Whether the dispatcher's review lane owns (or will claim) *task_id*.
+
+    A probe failure fails open (returns ``False``) so the wake is preserved.
+    """
+    try:
+        from hermes_cli import kanban_db_dispatch as kbd
+        with _pin_first(), _kbc().connect_closing(board=board) as conn:
+            return kbd.review_lane_owns_task(conn, task_id)
+    except Exception as exc:
+        logger.debug("kanban notifier: review-lane ownership probe failed for %s: %s", task_id, exc)
+        return False
+
+
 # --- Per-event message formatting: kind -> (msg, wake_handoff, wake_review_detail) ---
 # ``None`` for handoff / review_detail leaves the accumulated wake value untouched.
 
@@ -543,6 +557,9 @@ class _KanbanNotification:
         self.adapter: Any = None
         self.is_push_adapter = True
         self.wake_kinds: set = set()
+        # Set in deliver() when the dispatcher's review lane owns the card:
+        # build_wake_text() then drops ``review_requested`` from the wake.
+        self.review_lane_owned = False
 
     # -- cursor / subscription ops (blocking, run in a fresh-context thread) --
 
@@ -594,6 +611,10 @@ class _KanbanNotification:
         """Set ``wake_kinds`` / ``session_key`` / ``synth`` for the wake paths."""
         task, sub = self.task, self.sub
         self.wake_kinds = {ev.kind for ev in self.d["events"] if ev.kind in _WAKE_KINDS} if self.wake_agent else set()
+        if self.review_lane_owned:
+            # The dispatcher's review lane is the reviewer: its run is the one
+            # review, so the origin session is not woken to review beside it.
+            self.wake_kinds.discard("review_requested")
         self.wake_diagnostic = all(diagnostic_event(ev) for ev in self.d["events"] if ev.kind in self.wake_kinds)
         if not self.wake_kinds:
             return
@@ -784,6 +805,23 @@ class _KanbanNotification:
         self.adapter = adapter
         from gateway.wake import adapter_supports_push
         self.is_push_adapter = adapter_supports_push(adapter)
+
+        # ``review_requested`` wakes the origin to review the handoff. Probe the
+        # board row at the wake boundary: when the dispatcher's review lane
+        # already owns the card (live claim) or will claim it (unclaimed review
+        # row, review dispatch on, spawnable assignee), that wake would run a
+        # second reviewer beside the dispatched run. The probe runs before the
+        # subscriber scope is entered so its config read resolves this gateway's
+        # home, the same one the dispatcher tick reads.
+        if self.wake_agent and any(ev.kind == "review_requested" for ev in self.d["events"]):
+            self.review_lane_owned = await _to_thread_process_service(
+                _review_lane_owned, self.board_slug, self.task_id,
+            )
+            if self.review_lane_owned:
+                logger.info(
+                    "kanban notifier: suppressed review wake for %s on %s/%s; the dispatcher review lane owns the card",
+                    self.task_id, self.platform_str, self.sub["chat_id"],
+                )
 
         # Pings, artifact uploads (media policy) and the wake text (display.language) all read the
         # SUBSCRIBER profile's config; the notifier thread itself runs in the launch profile's scope.

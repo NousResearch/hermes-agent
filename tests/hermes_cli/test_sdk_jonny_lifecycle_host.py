@@ -206,6 +206,62 @@ def test_activation_of_an_abandoned_load_disposes_its_services_without_running_s
         activation.services.state.get("k")
 
 
+def test_abandoned_setup_waits_for_a_running_cleanup_before_disposing_its_services(tmp_path, monkeypatch):
+    from hermes_cli.plugin_sdk.activation import Activation, _once
+    from hermes_sdk import Plugin
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    manager = plugins.PluginManager(scope_key=str(tmp_path), owner_home=tmp_path)
+    ctx = plugins.PluginContext(plugins.PluginManifest(name="late", path=str(tmp_path)), manager)
+    declaration, activation, seen = Plugin(), Activation(ctx), []
+    in_setup, finish_setup, in_cleanup, finish_cleanup = (threading.Event() for _ in range(4))
+
+    @declaration.setup
+    def start(setup):
+        def save():
+            in_cleanup.set()
+            finish_cleanup.wait(20)
+            setup.services.state.set("saved", True)
+            seen.append({"saved": setup.services.state.get("saved")})
+
+        setup.on_cleanup(save)
+        in_setup.set()
+        finish_setup.wait(20)
+
+    worker = threading.Thread(target=activation.start, args=(declaration,), daemon=True)
+    unload = threading.Thread(target=manager.unload, args=("late",), daemon=True)
+    try:
+        worker.start()
+        assert in_setup.wait(20)
+        ctx._abandon_load()
+        unload.start()
+        assert in_cleanup.wait(20)
+        finish_setup.set()
+        worker.join(0.5)  # returns early only when setup did not wait for the running cleanup
+        finish_cleanup.set()
+        for thread in (worker, unload):
+            thread.join(20)
+            assert not thread.is_alive()
+    finally:
+        finish_setup.set()
+        finish_cleanup.set()
+    assert seen == [{"saved": True}]
+    with pytest.raises(RuntimeError):
+        activation.services.state.get("saved")
+
+    runs = []
+
+    def reenter():
+        runs.append("ran")
+        release()
+
+    release = _once(reenter)
+    nested = threading.Thread(target=release, daemon=True)
+    nested.start()
+    nested.join(20)
+    assert not nested.is_alive() and runs == ["ran"]
+
+
 _STALE = """
 import threading, time
 from pathlib import Path

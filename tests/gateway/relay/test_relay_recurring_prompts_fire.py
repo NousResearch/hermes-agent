@@ -182,6 +182,11 @@ async def test_saved_prompts_stop_firing_once_their_sender_leaves_the_allowlist(
         await async_wait_until(lambda: any('Loop set' in str(r) for r in connector.replies('relay-chat')),
                                timeout=20, what='/loop answered')
         entry = next(e for e in runner.session_store.list_sessions() if e.origin and e.origin.chat_id == 'relay-chat')
+        # The command holds the chat until its reply is acknowledged; a tick then is skipped, not queued.
+        adapter = runner.adapters[Platform.RELAY]
+        await async_wait_until(lambda: entry.session_key not in adapter._active_sessions
+                               and not runner._is_session_running(entry.session_key),
+                               timeout=20, what='/loop settled')
         # A heartbeat saved before /heartbeat retired (its row as that command wrote it) keeps its engine.
         save_heartbeat(entry.session_id, HeartbeatState(prompt='HEARTBEAT_AFTER_REMOVAL', interval_seconds=60))
         entry.origin.delivered_via_upstream_relay = False

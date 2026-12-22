@@ -2,7 +2,8 @@ import { LOCAL_CONNECTION_ID } from '@hermes/shared'
 
 import type { HermesConnection } from '@/global'
 import { connectionScopeSuffix } from '@/lib/connection-scoped'
-import { persistString, storedString } from '@/lib/storage'
+import { modelPickFamilyId } from '@/lib/context-variant'
+import { persistString, readJson, storedString } from '@/lib/storage'
 
 // The composer's model/effort/fast is sticky UI state, NOT the profile default
 // (that lives in Settings → Model). Persisting it in localStorage makes a pick
@@ -13,11 +14,19 @@ import { persistString, storedString } from '@/lib/storage'
 export const COMPOSER_MODEL_KEY = 'hermes.desktop.composer.model'
 export const COMPOSER_PROVIDER_KEY = 'hermes.desktop.composer.provider'
 export const COMPOSER_MODEL_SOURCE_KEY = 'hermes.desktop.composer.model-source'
+export const COMPOSER_EFFORT_PICK_KEY = 'hermes.desktop.composer.reasoning-effort-pick'
 const LOCAL_PICK_SETTLED_KEY = 'hermes.desktop.composer.local-pick-settled'
 
 export type ComposerModelSource = '' | 'default' | 'manual'
 
+/** A reasoning level the user chose, and the model it was chosen for. */
+export interface ComposerEffortPick {
+  effort: string
+  model: string
+}
+
 export interface ComposerModelSelection {
+  effortPick?: ComposerEffortPick | null
   model: string
   provider: string
   source: ComposerModelSource
@@ -60,10 +69,22 @@ export function savedComposerSelection(scope: string | null): ComposerModelSelec
   const source = read(COMPOSER_MODEL_SOURCE_KEY)
 
   return {
+    effortPick:
+      scope === null ? null : readJson<ComposerEffortPick>(`${COMPOSER_EFFORT_PICK_KEY}${composerStorageScope(scope)}`),
     model: read(COMPOSER_MODEL_KEY),
     provider: read(COMPOSER_PROVIDER_KEY),
     source: source === 'default' || source === 'manual' ? source : ''
   }
+}
+
+/** The level a new chat on this selection is pinned to: the one the user chose for that model. '' leaves the
+ *  level to the backend, which knows the per-model overrides (#168891). */
+export function launchEffort({ effortPick, model, source }: ComposerModelSelection): string {
+  if (!effortPick || source !== 'manual') {
+    return ''
+  }
+
+  return !model || modelPickFamilyId(model) === modelPickFamilyId(effortPick.model) ? effortPick.effort : ''
 }
 
 function anyLocalRegistryPick(): boolean {
@@ -95,7 +116,7 @@ export function settleLegacyLocalPick(connection: HermesConnection | null): bool
     return false
   }
 
-  const keys = [COMPOSER_MODEL_KEY, COMPOSER_PROVIDER_KEY, COMPOSER_MODEL_SOURCE_KEY]
+  const keys = [COMPOSER_MODEL_KEY, COMPOSER_PROVIDER_KEY, COMPOSER_MODEL_SOURCE_KEY, COMPOSER_EFFORT_PICK_KEY]
   const read = (scope: string) => keys.map(key => storedString(`${key}${scope}`))
   const write = (scope: string, values: (null | string)[]) =>
     keys.forEach((key, i) => persistString(`${key}${scope}`, values[i]))

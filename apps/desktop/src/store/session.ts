@@ -24,14 +24,17 @@ import {
 import type { SessionInfo, UsageStats } from '@/types/hermes'
 
 import {
+  COMPOSER_EFFORT_PICK_KEY,
   COMPOSER_MODEL_KEY,
   COMPOSER_MODEL_SOURCE_KEY,
   COMPOSER_PROVIDER_KEY,
+  type ComposerEffortPick,
   type ComposerModelSelection,
   type ComposerModelSource,
   composerScopeForConnection,
   composerScopeForOwner,
   composerStorageScope,
+  launchEffort,
   savedComposerSelection,
   settleLegacyLocalPick
 } from './composer-scope'
@@ -42,7 +45,6 @@ import { readOpenedChat } from './session-unread-remote'
 
 type Updater<T> = T | ((current: T) => T)
 
-const COMPOSER_EFFORT_KEY = 'hermes.desktop.composer.reasoning-effort'
 const COMPOSER_FAST_KEY = 'hermes.desktop.composer.fast'
 const COMPOSER_SERVICE_TIER_KEY = 'hermes.desktop.composer.service-tier'
 
@@ -1399,7 +1401,7 @@ export function getSessionOwnerHint(
 export const $resumeExhaustedSessionId = atom<string | null>(null)
 export const $currentModel = atom(shownComposerSelection.model)
 export const $currentProvider = atom(shownComposerSelection.provider)
-export const $currentReasoningEffort = atom(storedString(COMPOSER_EFFORT_KEY) ?? '')
+export const $currentReasoningEffort = atom(launchEffort(shownComposerSelection))
 export const $currentServiceTier = atom(storedString(COMPOSER_SERVICE_TIER_KEY) ?? '')
 export const $currentFastMode = atom(storedBoolean(COMPOSER_FAST_KEY, false))
 // Effective approval-bypass state mirrored from the gateway (session.info).
@@ -1462,6 +1464,10 @@ function showSavedComposerSelection(): void {
   $currentModel.set(shownComposerSelection.model)
   $currentProvider.set(shownComposerSelection.provider)
   $currentModelSource.set(shownComposerSelection.source)
+
+  if ($currentReasoningEffort.get() !== launchEffort(shownComposerSelection)) {
+    setCurrentReasoningEffort(launchEffort(shownComposerSelection))
+  }
 }
 
 function rescopeComposerSelection(nextScope: string | null, settled = false): void {
@@ -1807,9 +1813,18 @@ export const markComposerSelectionManual = (): void => {
   setCurrentModelSource('manual')
 }
 
+export const setComposerEffortPick = (effortPick: ComposerEffortPick | null): void => {
+  const key = composerSelectionKey(COMPOSER_EFFORT_PICK_KEY)
+
+  if (key !== null) {
+    writeJson(key, effortPick)
+    shownComposerSelection = { ...shownComposerSelection, effortPick }
+  }
+}
+
+/** The level on screen; '' shows the default. New chats launch on `launchEffort()`. */
 export const setCurrentReasoningEffort = (next: Updater<string>) => {
   updateAtom($currentReasoningEffort, next)
-  persistString(COMPOSER_EFFORT_KEY, $currentReasoningEffort.get() || null)
   // The wire level is only meaningful for the effort the gateway computed it
   // for; an optimistic pick clears it until the next session.info re-stamps.
   $currentReasoningEffortWire.set('')

@@ -24,6 +24,7 @@ async function openWindow(profile = 'default', registryScoped = false) {
   const session = await import('@/store/session')
   const gateway = await import('@/store/gateway')
   const profiles = await import('@/store/profile')
+  const { pickComposerEffort } = await import('@/store/composer-effort')
   const { desktopSessionCreateParams } = await import('@/app/session/hooks/use-session-actions/session-create-request')
   const descriptor = { baseUrl: '', connectionId: 'local', mode: 'local', profile, registryScoped } as never
 
@@ -42,12 +43,24 @@ async function openWindow(profile = 'default', registryScoped = false) {
 
       return model
     },
+    newChatEffort: async () => {
+      const { reasoning_effort } = await desktopSessionCreateParams('', { connectionId: 'local', profile })
+      session.restoreComposerModelSelection()
+
+      return reasoning_effort
+    },
     pick: (model: string) => {
       session.setCurrentModel(model)
       session.setCurrentProvider('p')
       session.markComposerSelectionManual()
     },
+    pickEffort: (effort: string) => {
+      session.markComposerSelectionManual()
+      pickComposerEffort(session.$currentModel.get(), effort)
+      session.setCurrentReasoningEffort(effort)
+    },
     pill: () => session.$currentModel.get(),
+    pillEffort: () => session.$currentReasoningEffort.get(),
     reconnect
   }
 }
@@ -98,4 +111,21 @@ describe('one local agent has one saved model pick (#176120)', () => {
     expect(await upgraded.newChat('other')).toBeUndefined()
     expect(await (await openWindow(agent)).newChat()).toBe('registryScoped' in route ? 'bare' : sends)
   })
+})
+
+it.each(['default', 'work'])('a draft of "%s" sends the reasoning level it shows (#168891)', async profile => {
+  const first = await openWindow(profile)
+  first.pick('m')
+  expect([first.pillEffort(), await first.newChatEffort()]).toEqual(['', undefined])
+  first.pickEffort('low')
+
+  const second = await openWindow(profile)
+  second.pickEffort('high')
+
+  expect([first.pillEffort(), await first.newChatEffort()]).toEqual(['low', 'low'])
+  expect([first.pillEffort(), await first.newChatEffort()]).toEqual(['high', 'high'])
+
+  // Another model has no chosen level of its own.
+  first.pick('other')
+  expect(await first.newChatEffort()).toBeUndefined()
 })

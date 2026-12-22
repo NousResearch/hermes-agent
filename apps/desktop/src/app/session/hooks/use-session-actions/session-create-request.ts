@@ -1,5 +1,6 @@
 import { DEFAULT_REASONING_EFFORT, REASONING_EFFORT_VALUES } from '@hermes/shared'
 
+import { launchEffort } from '@/store/composer-scope'
 import { activeGatewayConnectionId, requestGatewayForAgent } from '@/store/gateway'
 import {
   $activeGatewayProfile,
@@ -13,8 +14,8 @@ import {
 } from '@/store/profile'
 import {
   $currentFastMode,
-  $currentReasoningEffort,
   $currentServiceTier,
+  $defaultReasoningEffort,
   composerScopeForOwner,
   createFolderParams,
   getComposerModelSelection,
@@ -165,6 +166,11 @@ function composerPickForCreate(capturedRoute: AgentProfileRoute | null) {
   return activeMatchesTarget ? getNewChatModelSelection() : getComposerModelSelection(targetScope)
 }
 
+// A level the user did not choose stays out: the backend resolves the per-model override, then the
+// global default (#168891). Persistent is the exception: inherited silently, some routes clamp it to
+// Max; sent, an incapable route refuses it and createGatewaySession retries with a safe level.
+const inheritedEffortForCreate = () => ($defaultReasoningEffort.get() === 'persistent' ? 'persistent' : '')
+
 // `session.create` params from the current profile + sticky-UI model/effort/fast,
 // ensuring the gateway is on that profile first. Shared by the primary send path
 // and the "open in split" tile path; `cwd` is the one thing that differs (the
@@ -174,9 +180,9 @@ function composerPickForCreate(capturedRoute: AgentProfileRoute | null) {
 // mode one backend serves every profile, so an omitted profile silently lands the
 // chat on the launch (default) profile — the "rubberbands back to default" bug.
 // A no-op for single-profile/local-pooled users (a backend resolves its own launch
-// profile to None). Effort/fast still ride as per-session overrides. Model and
-// provider only ride when the composer source is 'manual' — a default-sourced
-// value is a mirror of Settings → Model and must not pin the new chat.
+// profile to None). Fast still rides as a per-session override. Model, provider
+// and effort only ride when the user picked them — a default-sourced value is a
+// mirror of the profile config and must not pin the new chat.
 export async function desktopSessionCreateParams(
   cwd: string,
   capturedRoute = resolveNewChatOwnerRoute(),
@@ -196,7 +202,7 @@ export async function desktopSessionCreateParams(
   const isManualSelection = picked.source === 'manual'
 
   const selection = {
-    effort: $currentReasoningEffort.get().trim(),
+    effort: launchEffort(picked) || inheritedEffortForCreate(),
     fast: $currentFastMode.get(),
     serviceTier: $currentServiceTier.get().trim(),
     model: isManualSelection ? picked.model.trim() : '',

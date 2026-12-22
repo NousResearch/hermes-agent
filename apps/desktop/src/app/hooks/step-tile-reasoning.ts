@@ -1,5 +1,5 @@
 import { translateNow } from '@/i18n'
-import { cachedDeclaredEffortLevels } from '@/lib/model-options'
+import { cachedModelCapabilities } from '@/lib/model-options'
 import { stepReasoningEffort, writeSessionReasoningEffort } from '@/lib/reasoning-step'
 import type { GatewayRequester } from '@/lib/yolo-session'
 import { $focusedAgentOwner } from '@/store/focused-agent'
@@ -25,13 +25,14 @@ export function stepTileReasoning(direction: 1 | -1, requestGateway: GatewayRequ
   const owner = $focusedAgentOwner.get()
   const previous = state.reasoningEffort
 
-  const levels = cachedDeclaredEffortLevels(
+  const caps = cachedModelCapabilities(
     { ownerConnectionId: owner?.connectionId, profile: owner?.profile, sessionId },
     state.provider,
     state.model
   )
 
-  const next = stepReasoningEffort(previous, direction, $defaultReasoningEffort.get() || undefined, levels)
+  const fallback = caps?.configured_effort || $defaultReasoningEffort.get() || undefined
+  const next = stepReasoningEffort(previous, direction, fallback, caps?.reasoning_efforts ?? undefined)
 
   if (next === previous.trim().toLowerCase()) {
     return

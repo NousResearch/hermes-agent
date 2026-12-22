@@ -604,6 +604,9 @@ class ModelCapabilities(Result):
     # The model's explicitly declared effort levels (config ``reasoning_efforts`` or the managed
     # catalog, ``agent.reasoning_effort.explicit_route_efforts``); absent = the full ladder.
     reasoning_efforts: list[str] | None = None
+    # The level ``agent.reasoning_overrides`` sets for the model (``none`` = thinking off); absent = the
+    # profile's ``agent.reasoning_effort`` applies.
+    configured_effort: str | None = None
 
 
 class ProviderLimit(Result):

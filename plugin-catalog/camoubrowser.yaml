@@ -1,13 +1,13 @@
-name: camou-browser
+name: camoubrowser
 title: "CamouBrowser: Camoucat"
 repo: https://github.com/CamouBrowser/skills
-sha: "693cdd7db89b7cc6d23422acfd39b8e863417e2c"
-version: "0.1.0"
+sha: "db60ef671d6eb47ec3df68991482415315f41d91"
+version: "0.1.1"
 description: "Lets Hermes use Camoucat (formerly Camoufox, 15k+ GitHub stars), an open-source Firefox-based browser: open and read pages, click, type, fill in forms, upload files, take screenshots and hand the window to you. Agent Plugins v1 package (plugin.json, mcp.json and one skill). Disclosure: runs the camoucat npm package, pinned to 0.5.12, as a local MCP server through npx; its first launch downloads the browser from GitHub releases. Camoucat is an anti-detect browser: it sets its device details inside the engine. The skill tells the agent to stop when a site refuses it and to hand CAPTCHAs, payments and unsaved passwords to you."
 maintainer: CamouBrowser
 tier: community
 category: web
-docs_url: https://github.com/CamouBrowser/skills/blob/693cdd7db89b7cc6d23422acfd39b8e863417e2c/README.md
+docs_url: https://github.com/CamouBrowser/skills/blob/db60ef671d6eb47ec3df68991482415315f41d91/README.md
 readme: true
 platforms: []
 capabilities:

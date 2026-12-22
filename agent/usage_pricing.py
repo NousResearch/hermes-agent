@@ -727,6 +727,14 @@ _CHAT_USAGE_SHAPE = (
 )
 
 
+def has_chat_usage_counts(usage: Any) -> bool:
+    """A Chat usage snapshot: some prompt/completion counter ``normalize_usage`` reads (alias or explicit
+    zero) is present, and every present one is a non-negative int. A parsed ``{}`` is no snapshot."""
+    counts = [n for paths in _CHAT_USAGE_SHAPE[:2] for (key,) in paths
+              if (n := usage.get(key) if isinstance(usage, dict) else getattr(usage, key, None)) is not None]
+    return bool(counts) and all(type(n) is int and n >= 0 for n in counts)
+
+
 # Where each wire reports the tier a cache write was granted at: (tier, path).
 _CACHE_WRITE_TIER_PATHS = (
     ("5m", ("cache_creation", "ephemeral_5m_input_tokens")),

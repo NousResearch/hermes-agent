@@ -188,6 +188,16 @@ def test_interrupt_sends_session_interrupt_and_settles_interrupted(make_agent):
     assert out["interrupted"] is True and out["completed"] is False
 
 
+def test_gateway_stop_reason_is_not_cli_followup_input(make_agent):
+    agent, _ = make_agent(
+        [frame("message.complete", {"outcome": "interrupted"})],
+        result={"interrupted": True, "interrupt_message": "Turn made no progress; aborting.",
+                "final_response": "Check what changed."})
+    result = agent.run_conversation("q")
+    assert result["interrupted"] and result["final_response"] == "Check what changed."
+    assert result["interrupt_message"] is None
+
+
 def test_result_dict_has_every_key_hermes_cli_reads(make_agent):
     agent, _ = make_agent([frame("message.complete", {"text": "x", "outcome": "completed"})],
                           result={"final_response": "x", "api_calls": 2, "input_tokens": 10, "output_tokens": 3},

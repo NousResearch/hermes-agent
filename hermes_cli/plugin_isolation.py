@@ -126,7 +126,8 @@ def isolation_mode(config: Optional[Mapping[str, Any]] = None) -> str:
 
 
 def host_launcher(config: Optional[Mapping[str, Any]] = None, *, home: Any = None) -> list[str]:
-    """``plugins.host.launcher``: argv prefix the host process runs under (a sandbox runner). Read from the
+    """``plugins.host.launcher``: argv prefix the host process runs under (a sandbox runner). It confines that
+    process only: what a plugin asks for through ``ctx`` (tools, session env) Hermes does outside it. Read from the
     config (no *config*), a launcher the managed overlay sets wins, even one that expands to nothing, its
     ``${VAR}``s expanded against the process env as ``apply_managed_overlay`` documents, whichever profile's
     secret scope the caller has bound. For a profile a plugin runs elsewhere (*home*, else this process's)

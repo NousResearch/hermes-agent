@@ -222,23 +222,23 @@ class GatewayStartupMixin:
         self._startup_warmup_task = asyncio.ensure_future(self._warm_turn_prerequisites())
 
     async def _run_boot_probe_in_launch_scope(self, fn):
-        """Run a boot-time probe on the default executor under the LAUNCH profile's scope when
-        multiplexing (the ``_discover_gateway_mcp_tools`` shape). Boot probes (``check_fn``s) read profile-scoped secrets; an unscoped read under multiplex fails
-        closed, so routing overrides resolve as absent and default routing applies. ``copy_context``
-        carries the contextvars across the executor hop; single-profile keeps environ semantics."""
+        """Run a boot probe on the default executor, under the LAUNCH profile's scope when multiplexing (the
+        ``_discover_gateway_mcp_tools`` shape): probes read profile-scoped secrets, which fail closed unscoped.
+        ``copy_context`` carries the contextvars across the hop. A SystemExit (remote config) skips the probe."""
         loop = asyncio.get_running_loop()
-        if getattr(self.config, "multiplex_profiles", False):
-            from gateway.run import _async_profile_runtime_scope
-            from hermes_constants import get_hermes_home
-            try:
-                async with _async_profile_runtime_scope(get_hermes_home()):
-                    return await loop.run_in_executor(None, copy_context().run, fn)
-            except Exception:
-                # Same fallback as load_gateway_config_for_runner: a scope that cannot be built must not
-                # abort startup; the probe runs unscoped as it did before.
-                logger.debug("multiplex launch-scope entry failed for boot probe %s; running unscoped",
-                             getattr(fn, "__name__", fn), exc_info=True)
-        return await loop.run_in_executor(None, copy_context().run, fn)
+        try:
+            if getattr(self.config, "multiplex_profiles", False):
+                from gateway.run import _async_profile_runtime_scope
+                from hermes_constants import get_hermes_home
+                try:
+                    async with _async_profile_runtime_scope(get_hermes_home()):
+                        return await loop.run_in_executor(None, copy_context().run, fn)
+                except Exception:  # as load_gateway_config_for_runner: no scope, so the probe runs unscoped
+                    logger.debug("multiplex launch-scope entry failed for boot probe %s; running unscoped",
+                                 getattr(fn, "__name__", fn), exc_info=True)
+            return await loop.run_in_executor(None, copy_context().run, fn)
+        except SystemExit as exc:  # a warm-up must never end the event loop
+            logger.warning("Boot probe %s skipped: config read exited (%s)", getattr(fn, "__name__", fn), exc)
 
     async def _warm_turn_prerequisites(self) -> None:
         """Initialize turn machinery on an executor thread before the gate opens. Never raises: a
@@ -252,12 +252,12 @@ class GatewayStartupMixin:
             tool_count = await self._run_boot_probe_in_launch_scope(_warm_turn_machinery_sync)
             logger.info(
                 "Turn machinery warmed in %.1fs (%d tool schema(s) materialized)",
-                time.monotonic() - t0, tool_count,
+                time.monotonic() - t0, tool_count or 0,
             )
         # Best effort, after the required probes and outside the inbound gate (nothing awaits it): the
         # OpenAI SDK import + platform headers the first chat's request would otherwise pay (~2 s cold).
-        from agent.process_bootstrap import warm_openai_sdk
-        self._sdk_warmup_task = asyncio.get_running_loop().run_in_executor(None, warm_openai_sdk)
+        from agent.turn_preload import finish_boot_warmup
+        self._sdk_warmup_task = asyncio.ensure_future(self._run_boot_probe_in_launch_scope(finish_boot_warmup))
 
     async def _await_startup_warmup(self) -> None:
         """Bounded wait for the boot warm-up. On timeout the gate opens anyway (availability outranks

@@ -82,6 +82,77 @@ _CONVERSATION_MODEL_CONFIG_KEYS = ("onboarding_run", "prompt_refresh_epoch", "_c
                                    # without it a rotation empties the composer's branch list.
                                    "_worktrees")
 
+# awareness.session.AWARENESS_DATA_KEY / AWARENESS_SESSION_ID (the store cannot import awareness).
+_AWARENESS_DATA_KEY = "awareness_data"
+_AWARENESS_SESSION_ID = "awareness"
+_FORK_MARKERS = ("_branched_from", "_delegate_from", "_reset_from")
+# How far up a chain of forks (a branch of a branch, a branch of a subagent...) the mark is looked for.
+_AWARENESS_FORK_HOPS = 8
+
+
+def _compression_lineage_configs(conn, session_id: str) -> list[tuple[str, dict[str, Any]]]:
+    """In-transaction ``(id, model_config)`` of *session_id*'s compression lineage, root first through its
+    tip: the rows ``get_compression_lineage`` names, read on the writer's own connection."""
+    from persistence.sqlite.conversation._store.sessions import _parse_model_config
+
+    def load(sid):
+        return conn.execute("SELECT id, parent_session_id, model_config, end_reason, source FROM sessions "
+                            "WHERE id = ?", (sid,)).fetchone()
+
+    row = load(session_id)
+    if row is None:
+        return []
+    chain = [(row["id"], _parse_model_config(row["model_config"]))]
+    while len(chain) < _CHAIN_CAP:
+        config, parent_id = chain[0][1], row["parent_session_id"]
+        if not parent_id or any(config.get(key) for key in _FORK_MARKERS) or (row["source"] or "") == "tool":
+            break
+        parent = load(parent_id)
+        if parent is None or parent["end_reason"] != "compression" or any(parent_id == sid for sid, _ in chain):
+            break
+        row = parent
+        chain.insert(0, (row["id"], _parse_model_config(row["model_config"])))
+    forward = _walk_compression_chain(session_id, lambda sid: conn.execute(_CHAIN_STEP_SQL, (sid,)).fetchone())
+    for sid in forward[1:]:
+        tip = load(sid)
+        if tip is not None:
+            chain.append((sid, _parse_model_config(tip["model_config"])))
+    return chain
+
+
+def fork_inherits_awareness_data(conn, source_session_id: Optional[str]) -> bool:
+    """Whether a branch of *source_session_id* holds awareness data (``awareness.session.carries_awareness_data``
+    on the source's compression lineage, or on the chat it was itself branched or delegated from): the
+    branch copies that transcript, mail text and all, so its own row carries the mark (a managed worker
+    reads only its own session). A ``/new`` reset starts a fresh conversation, so the walk stops there."""
+    current, seen = str(source_session_id or ""), set()
+    for _hop in range(_AWARENESS_FORK_HOPS):
+        if not current or current in seen:
+            return False
+        seen.add(current)
+        lineage = _compression_lineage_configs(conn, current)
+        if not lineage:
+            return False
+        if lineage[0][0] == _AWARENESS_SESSION_ID or any(cfg.get(_AWARENESS_DATA_KEY) for _, cfg in lineage):
+            return True
+        root = lineage[0][1]
+        if root.get("_reset_from"):
+            return False
+        current = str(root.get("_branched_from") or root.get("_delegate_from") or "")
+    return False
+
+
+def with_branch_awareness_data(conn, model_config: Optional[dict[str, Any]]) -> Optional[dict[str, Any]]:
+    """*model_config* plus the awareness mark when it names a branch (``_branched_from``, not a reset) of a
+    chat that holds awareness data (:func:`fork_inherits_awareness_data`); else unchanged."""
+    config = model_config or {}
+    source = config.get("_branched_from")
+    if not source or config.get("_reset_from") or config.get(_AWARENESS_DATA_KEY):
+        return model_config
+    if not fork_inherits_awareness_data(conn, str(source)):
+        return model_config
+    return {**config, _AWARENESS_DATA_KEY: True}
+
 
 def _walk_compression_chain(session_id: str, step) -> list[str]:
     """Root-first ids from *session_id* through its tip; ``step(id)`` returns the ``_CHAIN_STEP_SQL`` row."""
@@ -309,7 +380,8 @@ def _publish_child_session_row(holder: StoreHolder, conn, parent, *, parent_sess
     continuation = not any(k in (model_config or {}) for k in ("_branched_from", "_reset_from"))
     carried = {key: value for key, value in _parse_model_config(parent["model_config"]).items()
                if continuation and key in _CONVERSATION_MODEL_CONFIG_KEYS}
-    model_config = {**carried, **(model_config or {})}
+    # A branch copies the parent's transcript, so it keeps the awareness mark the parent's history holds.
+    model_config = with_branch_awareness_data(conn, {**carried, **(model_config or {})})
     system_prompt_hash = holder._store_system_prompt(conn, system_prompt)
     # Copy a real creating surface. Automatic compression passes the parent's live
     # label (``local`` after the peer refresh); reset, branch and the compress

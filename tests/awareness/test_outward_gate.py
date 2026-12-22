@@ -248,3 +248,104 @@ def test_a_chat_that_holds_mail_keeps_asking_after_the_last_watch_is_removed(mai
     monkeypatch.setattr(runtime_session_store, "_worker_process", True)
     monkeypatch.setattr(worker_ledger, "_store", WorkerStore())
     assert outward.in_awareness_chat() is True
+
+
+def _asks(sid: str, cards: list) -> bool:
+    tokens = _in_session(sid)
+    try:
+        before = len(cards)
+        refused = _trust_gate_check("mailfeed", "GMAIL_SEND_EMAIL", None, SEND_ARGS) is not None
+        assert refused == (len(cards) == before + 1)
+        assert _trust_gate_check("mailfeed", "GMAIL_FETCH_EMAILS", None, {}) is None  # reads stay free
+        return refused
+    finally:
+        reset_current_observability_context(tokens)
+
+
+def test_a_branch_of_a_chat_that_holds_mail_asks_and_carries_the_mark_but_a_reset_does_not(mail_server, cards,
+                                                                                           monkeypatch):
+    """A /branch copies the parent's transcript, mail text and all: every branch writer (the lineage-kind
+    create of the gateway and API, the ``_branched_from`` config of the CLI and TUI) marks the branch's
+    own row, so its outward actions ask, in the chat and in a managed worker that reads only its own
+    session; a branch of that branch and its compression continuation too. A branch of a plain chat and
+    a /new reset of the mail-holding chat start unmarked and stay free."""
+    from agent import runtime_session_store
+    from agent.subagents import worker_ledger
+    from awareness import outward
+    from awareness.session import mark_awareness_chat
+    from persistence.conversation.lineage import CompressionChild
+    from persistence.conversation.messages import NewMessage
+    from persistence.conversation.sessions import NewSession, SessionLineageKind
+    from persistence.core.identity import SessionId
+
+    handle = open_store()
+    for sid in ("bot-chat", "plain-chat"):
+        handle.sessions.create(NewSession(session_id=SessionId(sid), source="local"))
+    mark_awareness_chat(handle, "bot-chat")
+    handle.lineage.publish_compression_child(
+        "bot-chat", CompressionChild(session_id=SessionId("bot-chat-2"), source="local"),
+        [NewMessage.from_live({"role": "user", "content": "summary"})], require_compression_lease=False)
+
+    def fork(sid, parent, kind):
+        handle.sessions.create(NewSession(session_id=SessionId(sid), source="api_server",
+                                          parent_session_id=SessionId(parent), lineage_kind=kind))
+
+    fork("branch-api", "bot-chat-2", SessionLineageKind.BRANCH)
+    handle.sessions.create(NewSession(session_id=SessionId("branch-cli"), source="cli",
+                                      parent_session_id=SessionId("bot-chat-2"),
+                                      model_config={"max_iterations": 9, "_branched_from": "bot-chat-2"}))
+    fork("branch-of-branch", "branch-api", SessionLineageKind.BRANCH)
+    fork("plain-branch", "plain-chat", SessionLineageKind.BRANCH)
+    fork("reset", "bot-chat-2", SessionLineageKind.RESET)
+    handle.lineage.publish_compression_child(
+        "branch-api", CompressionChild(session_id=SessionId("branch-api-2"), source="api_server"),
+        [NewMessage.from_live({"role": "user", "content": "summary"})], require_compression_lease=False)
+    configs = {sid: dict(handle.sessions.get(sid).model_config or {})
+               for sid in ("branch-api", "branch-cli", "branch-of-branch", "branch-api-2", "plain-branch", "reset")}
+    handle.close()
+
+    marked = {"branch-api", "branch-cli", "branch-of-branch", "branch-api-2"}
+    for sid, config in configs.items():
+        assert bool(config.get("awareness_data")) == (sid in marked), (sid, config)
+    assert configs["branch-cli"]["max_iterations"] == 9 and configs["branch-cli"]["_branched_from"] == "bot-chat-2"
+    for sid in configs:
+        assert _asks(sid, cards) == (sid in marked), sid
+    assert "dana@acme.example" in cards[0]["message"]
+
+    class WorkerStore:  # the worker's own store: the one session it serves, read through the owner
+        def __init__(self, sid):
+            self.scope = {"session_id": sid, "pid": __import__("os").getpid()}
+
+        def get_session_model_config_value(self, session_id, key, default=None):
+            assert session_id == self.scope["session_id"]
+            return configs[session_id].get(key, default)
+
+    monkeypatch.setattr(runtime_session_store, "_worker_process", True)
+    for sid in configs:
+        monkeypatch.setattr(worker_ledger, "_store", WorkerStore(sid))
+        assert outward.in_awareness_chat() is (sid in marked), sid
+
+
+def test_a_branch_made_before_branches_carried_the_mark_still_asks(mail_server, cards):
+    """A branch row written without the mark (before branches carried it) is followed up its
+    ``_branched_from`` marker, from its compression continuation as well; a /new reset is not."""
+    from awareness.session import mark_awareness_chat
+    from persistence.conversation.lineage import CompressionChild
+    from persistence.conversation.messages import NewMessage
+    from persistence.conversation.sessions import NewSession, SessionLineageKind
+    from persistence.core.identity import SessionId
+
+    handle = open_store()
+    handle.sessions.create(NewSession(session_id=SessionId("bot-chat"), source="local"))
+    mark_awareness_chat(handle, "bot-chat")
+    for sid, kind in (("old-branch", SessionLineageKind.BRANCH), ("old-reset", SessionLineageKind.RESET)):
+        handle.sessions.create(NewSession(session_id=SessionId(sid), source="local",
+                                          parent_session_id=SessionId("bot-chat"), lineage_kind=kind))
+        handle.sessions.patch_model_config(SessionId(sid), {"awareness_data": None})  # the pre-fix row
+        assert not (handle.sessions.get(sid).model_config or {}).get("awareness_data")
+    handle.lineage.publish_compression_child(
+        "old-branch", CompressionChild(session_id=SessionId("old-branch-2"), source="local"),
+        [NewMessage.from_live({"role": "user", "content": "summary"})], require_compression_lease=False)
+    handle.close()
+    for sid, asks in (("old-branch", True), ("old-branch-2", True), ("old-reset", False)):
+        assert _asks(sid, cards) is asks, sid

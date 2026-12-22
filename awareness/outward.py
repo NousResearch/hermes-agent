@@ -33,8 +33,10 @@ _DELEGATE_DEPTH = 8
 
 def in_awareness_chat() -> bool:
     """Whether the tool call runs in a chat whose history carries awareness data
-    (``carries_awareness_data``: the chat or any compression ancestor), or in a subagent it delegated to: lineage keeps a delegate a separate conversation (its ``_delegate_from``
-    marker), but the child works over the same mail, so the rule follows the marker up."""
+    (``carries_awareness_data``: the chat or any compression ancestor), or in a conversation forked from
+    one: a delegated subagent (its ``_delegate_from`` marker) or a ``/branch`` copy (``_branched_from``).
+    Lineage keeps either a separate conversation, but each works over the same mail, so the rule follows
+    the marker up. A ``/new`` reset (``_reset_from``) starts fresh and is not followed."""
     from agent.runtime_session_store import is_worker_process
 
     if is_worker_process():
@@ -44,22 +46,39 @@ def in_awareness_chat() -> bool:
         return False
     store = open_store()
     try:
+        seen: set[str] = set()
         for _hop in range(_DELEGATE_DEPTH):
-            if not session_id:
+            if not session_id or session_id in seen:
                 return False
+            seen.add(session_id)
             if carries_awareness_data(store, session_id):
                 return True
-            row = store.sessions.get(session_id)
-            session_id = str(((row.model_config or {}) if row is not None else {}).get("_delegate_from") or "")
+            session_id = _forked_from(store, session_id)
         return False
     finally:
         store.close()
 
 
+def _forked_from(store: Any, session_id: str) -> str:
+    """The chat ``session_id``'s conversation was delegated or branched from (a branch copies its
+    transcript, mail text and all), read off its compression root, where the fork marker lives; empty
+    for a ``/new`` reset, which starts a fresh conversation."""
+    lineage = store.lineage.lineage(session_id) or (session_id,)
+    for row_id in dict.fromkeys((lineage[0], session_id)):
+        row = store.sessions.get(row_id)
+        config = (row.model_config or {}) if row is not None else {}
+        if config.get("_reset_from"):
+            return ""
+        if parent := str(config.get("_delegate_from") or config.get("_branched_from") or ""):
+            return parent
+    return ""
+
+
 def _worker_turn_carries_awareness_data() -> bool:
     """A managed worker never opens the canonical database: it asks its own store (the owner's RPC)
     about the one session it serves, whose live tip carries the mark (compression copies it onto every
-    continuation, and a delegated subagent's session gets it at spawn: :func:`mark_delegate`). Fails
+    continuation, and a delegated subagent's session gets it at spawn: :func:`mark_delegate`; a
+    ``/branch`` copy gets it when its row is created: the store's ``with_branch_awareness_data``). Fails
     closed: a worker whose store is not bound asks before every outward action."""
     from agent.subagents.worker_ledger import bound_worker_store
 

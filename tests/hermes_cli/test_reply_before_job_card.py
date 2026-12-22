@@ -9,9 +9,10 @@ import pytest
 import cli as cli_module
 from cli import HermesCLI
 from hermes_cli.gateway_agent import GatewayAgent, _Turn
-from tests.hermes_cli.test_classic_cli_gateway_session import SID, gateway
+from tests.hermes_cli import test_classic_cli_gateway_session as sessions
 from tools import terminal_tool
 
+SID, gateway = sessions.SID, sessions.gateway
 FIRST, LAST = "Have a good trip.", "I suggested two reminders."
 CARD = {"prompt_id": "p1", "execution_generation": 7, "approval_kind": "schedule", "command": "<cronjob_manage>",
         "description": "Schedule a job", "choices": ["once", "deny"]}

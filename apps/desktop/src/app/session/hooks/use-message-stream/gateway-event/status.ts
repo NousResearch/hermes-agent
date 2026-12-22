@@ -203,6 +203,24 @@ function appendNoticeOnce(
   )
 }
 
+function appendStatusNotice(ctx: GatewayEventContext, sessionId: string): void {
+  const { deps, event, payload, occurredAt } = ctx
+  const text = coerceGatewayText(payload?.text).trim()
+
+  // Proposed jobs are not saved until the turn-end card settles.
+  if (payload?.kind === 'schedule_outcome') {
+    if (text) {
+      appendNoticeOnce(deps, sessionId, { at: occurredAt, id: noticeId('schedule-outcome', event), text })
+    }
+  } else if (isFallbackSwitchStatus(payload?.kind, coerceGatewayText(payload?.text))) {
+    appendNoticeOnce(deps, sessionId, {
+      at: occurredAt,
+      id: noticeId('fallback-switch', event, '', occurredAt),
+      text
+    })
+  }
+}
+
 export function handleStatusEvent(ctx: GatewayEventContext): boolean {
   const { deps, event, payload, sessionId, isActiveEvent, occurredAt } = ctx
 
@@ -291,25 +309,8 @@ export function handleStatusEvent(ctx: GatewayEventContext): boolean {
       void refreshBackgroundProcesses(sessionId)
     } else if (sessionId && payload?.kind === 'goal') {
       applyGoalStatusText(sessionId, coerceGatewayText(payload?.text))
-    } else if (sessionId && payload?.kind === 'schedule_outcome') {
-      // What a turn-end schedule card saved, left out or could not save (tools/cronjob_turn_proposals.py).
-      // The tool rows above it say only "Proposed", and the model hears the answer at the next message.
-      const text = coerceGatewayText(payload?.text).trim()
-
-      if (text) {
-        appendNoticeOnce(deps, sessionId, { at: occurredAt, id: noticeId('schedule-outcome', event), text })
-      }
-    } else if (sessionId && isFallbackSwitchStatus(payload?.kind, coerceGatewayText(payload?.text))) {
-      // A provider/model switch is durable: the TUI paints it on the status rail, but Desktop
-      // used to swallow every non-compaction status.update, so the reply came from a different
-      // model with no indication.
-      const text = coerceGatewayText(payload?.text).trim()
-
-      appendNoticeOnce(deps, sessionId, {
-        at: occurredAt,
-        id: noticeId('fallback-switch', event, '', occurredAt),
-        text
-      })
+    } else if (sessionId) {
+      appendStatusNotice(ctx, sessionId)
     }
 
     return true

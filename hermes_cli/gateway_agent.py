@@ -1179,6 +1179,8 @@ class GatewayAgent:
     # event handlers (agent thread) ------------------------------------------------------------
     def _on_delta(self, payload, stream_callback, starts):
         text, turn = payload.get("text"), self._turn
+        if turn is None:
+            return
         if not isinstance(text, str):
             return self._close_segment(starts, separator=True)
         if turn.gapped:

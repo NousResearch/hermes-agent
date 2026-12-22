@@ -48,7 +48,7 @@ reclaim object storage.  A size-cap pass drops the oldest checkpoints per
 project until total store size is under ``max_total_size_mb``.
 """
 
-import fnmatch
+import contextlib
 import hashlib
 import json
 import logging
@@ -58,8 +58,8 @@ import shutil
 import subprocess
 import tempfile
 import time
-from functools import lru_cache
 from pathlib import Path, PurePosixPath
+from agent.checkpoints.candidates import count_candidates
 from hermes_constants import get_hermes_home
 from hermes_cli._subprocess_compat import selected_git_env, windows_hide_flags
 from hermes_platform.resolver.git import resolve_usable_git
@@ -907,46 +907,13 @@ def _pre_v2_shadow_repos(base: Path) -> list[dict]:
     return out
 
 
-@lru_cache(maxsize=1)
-def _exclude_matchers(patterns: tuple[str, ...]) -> tuple[re.Pattern[str], re.Pattern[str]]:
-    """Compile the case-sensitive basename globs once per exclude list, never cache a tree count."""
-    def compile_group(directory_only: bool) -> re.Pattern[str]:
-        parts = (fnmatch.translate(p.removesuffix("/")) for p in patterns if p.endswith("/") == directory_only)
-        return re.compile("|".join(parts) or r"(?!)")  # an empty group matches nothing
-
-    return compile_group(False), compile_group(True)
-
-
 def _dir_file_count(path: str) -> int:
-    """Count snapshot candidates, stopping even mid-directory at the first excess file."""
+    """Count checkpoint candidates, pruning the default excludes; stops at the first one past the limit."""
     try:
-        pending = [str(_normalize_path(path))]
+        root = str(_normalize_path(path))
     except OSError:
         return 0
-    exclude, exclude_dir = _exclude_matchers(tuple(DEFAULT_EXCLUDES))
-    count = 0
-    while pending:
-        try:
-            with os.scandir(pending.pop()) as entries:
-                for entry in entries:
-                    # Slash-less git patterns also apply to directories. A directory
-                    # symlink is staged as a file, even if its name matches 'build/'.
-                    if exclude.match(entry.name):
-                        continue
-                    try:
-                        is_dir = entry.is_dir(follow_symlinks=False)
-                    except OSError:
-                        is_dir = False  # os.walk treats an unclassifiable entry as a file
-                    if is_dir:
-                        if not exclude_dir.match(entry.name):
-                            pending.append(entry.path)
-                    else:
-                        count += 1
-                        if count > _MAX_FILES:
-                            return count
-        except OSError:
-            continue  # an unreadable directory does not hide its siblings
-    return count
+    return count_candidates(root, tuple(DEFAULT_EXCLUDES), _MAX_FILES)
 
 
 def _too_broad(abs_dir: str) -> bool:
@@ -957,16 +924,15 @@ def _too_broad(abs_dir: str) -> bool:
 
 def _dir_size_bytes(path: Path) -> int:
     """Best-effort recursive size in bytes.  Returns 0 on error."""
-    total = 0
-    try:
-        for p in path.rglob("*"):
-            try:
-                if p.is_file():
-                    total += p.stat().st_size
-            except OSError:
-                continue
-    except OSError:
-        pass
+    total, pending = 0, [str(path)]
+    while pending:
+        with contextlib.suppress(OSError), os.scandir(pending.pop()) as entries:
+            for entry in entries:
+                with contextlib.suppress(OSError):
+                    if entry.is_dir(follow_symlinks=False):
+                        pending.append(entry.path)
+                    elif entry.is_file():
+                        total += entry.stat().st_size
     return total
 
 
@@ -1663,6 +1629,11 @@ class CheckpointManager:
         # projects: a registered root claims every write below it, so none would get a snapshot.
         if oversized:
             logger.debug("Checkpoint skipped: >%d files in %s", _MAX_FILES, working_dir)
+            ok, has_snapshot, _ = _run_git(["for-each-ref", ref], store, working_dir)
+            if ok and not has_snapshot:
+                _unlink_quiet(_project_meta_path(store, dir_hash))  # registered by an older build
+            else:
+                _touch_project(store, working_dir)  # still in use: retention must keep its snapshots
             return False
         _touch_project(store, working_dir)
 

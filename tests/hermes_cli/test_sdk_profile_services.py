@@ -275,7 +275,7 @@ def test_model_storage_uses_the_package_id_in_the_serving_profile(
 
 
 @pytest.mark.parametrize("mode", ["in_process", "host"])
-def test_legacy_settings_distinguish_absent_from_malformed(tmp_path, monkeypatch, mode):
+def test_legacy_settings_allow_defaults_unless_a_mapping(tmp_path, monkeypatch, mode):
     source = """
 from hermes_sdk import Plugin, ToolCall
 plugin = Plugin()
@@ -294,11 +294,11 @@ def report_enabled(ctx: ToolCall):
             return json.loads(handle_function_call("report_enabled", {}))
 
         assert report() == {"enabled": True}
-        config.write_text(base + "  reporter: null\n")
-        assert report() == {"enabled": True}
-        for value in ("false", "[]"):
+        for value in ("null", "false", "[]", "text", "3"):
             config.write_text(base + f"  reporter: {value}\n")
-            assert "plugins.reporter" in report()["error"]
+            assert report() == {"enabled": True}, value
+        config.write_text(base + "  reporter: {enabled: false}\n")
+        assert report() == {"enabled": False}
         config.write_text(base + "  reporter: null\n  entries: {reporter: {settings: {enabled: false}}}\n")
         assert report() == {"enabled": False}
     finally:

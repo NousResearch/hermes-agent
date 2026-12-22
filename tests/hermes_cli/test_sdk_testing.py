@@ -126,6 +126,7 @@ def test_async_teardown_finishes_setup_tasks_before_disposing_services():
             finally:
                 await asyncio.sleep(0)  # Cleanup that yields must still finish.
                 services.state.set("cleaned", True)
+                services.data_dir.mkdir(parents=True)
                 (services.data_dir / "done").write_text("ok")
                 cleaned.append((services.state.get("cleaned"), (directory / "done").read_text()))
 

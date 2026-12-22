@@ -29,7 +29,7 @@ from .models import ModelFacts
 from .plugin import Plugin
 from .projection import thaw
 from .services import (
-    Backends, Completion, CronService, HostSettings, HttpService,
+    Backends, Completion, CronService, HostSettings, HttpService, Image,
     McpService, MediaKind, MediaService, PostedMessage, ProcessRole, Profiles,
     SessionOrigin, SessionReader, SkillInfo, ToolsService,
     NavigationDecision,
@@ -160,6 +160,7 @@ _BLOCKED_SECRET_ENV_VARS = frozenset({
     "LD_PRELOAD", "LD_LIBRARY_PATH", "DYLD_INSERT_LIBRARIES", "DYLD_LIBRARY_PATH",
     "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE",
     "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
+    "NODE_EXTRA_CA_CERTS", "NODE_TLS_REJECT_UNAUTHORIZED", "HERMES_ENABLE_PROJECT_PLUGINS",
 })
 
 
@@ -186,6 +187,8 @@ class FakeSecrets(_Guarded):
 
     def set(self, name: str, value: str) -> None:
         self._check()
+        if not isinstance(value, str):
+            raise TypeError("A secret value must be a string")
         if not isinstance(name, str) or name.strip().upper() in _BLOCKED_SECRET_ENV_VARS:
             raise ValueError(f"{name!r} is a reserved Hermes/runtime environment variable")
         self.get(name)
@@ -358,7 +361,10 @@ class FakePolicy(_Guarded):
         return {"url": url, "error": None, "host": host, "rule": None, "source": None}
 
     def check_fetch(self, url: str) -> str | None:
-        return self.check_navigation(url)["error"]
+        try:
+            return self.check_navigation(url)["error"]
+        except ValueError:
+            return "Blocked: invalid URL"
 
     def cache_path(self, path: str) -> str:
         self._check()
@@ -381,25 +387,86 @@ class FakeLlm(_Guarded):
         self._default_reply = default_reply
         self.calls: list[dict[str, object]] = []
 
-    def complete(self, messages: Sequence[Mapping[str, object]], **options: object) -> str:
+    @staticmethod
+    def _supplied(**options: object) -> dict[str, object]:
+        """Record only the options a call set, so a responder need not accept the rest."""
+        return {key: value for key, value in options.items() if value is not None and value != ()}
+
+    def complete(
+        self,
+        messages: Sequence[Mapping[str, object]],
+        *,
+        images: Sequence[Image] = (),
+        max_tokens: int | None = None,
+        task: str | None = None,
+        purpose: str | None = None,
+        temperature: float | None = None,
+        timeout: float | None = None,
+    ) -> str:
         self._check()
-        record = deepcopy({"messages": list(messages), **options})
+        record = deepcopy({"messages": list(messages), **self._supplied(
+            images=images, max_tokens=max_tokens, task=task, purpose=purpose,
+            temperature=temperature, timeout=timeout,
+        )})
         self.calls.append(record)
         return self._default_reply if self._responder is None else self._responder(**record)
 
-    async def acomplete(self, messages: Sequence[Mapping[str, object]], **options: object) -> str:
-        return self.complete(messages, **options)
+    async def acomplete(
+        self,
+        messages: Sequence[Mapping[str, object]],
+        *,
+        images: Sequence[Image] = (),
+        max_tokens: int | None = None,
+        task: str | None = None,
+        purpose: str | None = None,
+        temperature: float | None = None,
+        timeout: float | None = None,
+    ) -> str:
+        return self.complete(
+            messages, images=images, max_tokens=max_tokens, task=task, purpose=purpose,
+            temperature=temperature, timeout=timeout,
+        )
 
-    def structured(self, instructions: str, inputs: Sequence[str | tuple[str, bytes]], **options: object) -> Completion:
+    def structured(
+        self,
+        instructions: str,
+        inputs: Sequence[str | Image],
+        *,
+        schema: Mapping[str, object] | None = None,
+        system: str | None = None,
+        max_tokens: int | None = None,
+        task: str | None = None,
+        purpose: str | None = None,
+        temperature: float | None = None,
+        timeout: float | None = None,
+    ) -> Completion:
         self._check()
-        record = deepcopy({"instructions": instructions, "inputs": list(inputs), **options})
+        record = deepcopy({"instructions": instructions, "inputs": list(inputs), **self._supplied(
+            schema=schema, system=system, max_tokens=max_tokens, task=task, purpose=purpose,
+            temperature=temperature, timeout=timeout,
+        )})
         self.calls.append(record)
         if self._structured is None:
             raise RuntimeError("Supply a structured completion responder")
         return deepcopy(self._structured(**record))
 
-    async def astructured(self, instructions: str, inputs: Sequence[str | tuple[str, bytes]], **options: object) -> Completion:
-        return self.structured(instructions, inputs, **options)
+    async def astructured(
+        self,
+        instructions: str,
+        inputs: Sequence[str | Image],
+        *,
+        schema: Mapping[str, object] | None = None,
+        system: str | None = None,
+        max_tokens: int | None = None,
+        task: str | None = None,
+        purpose: str | None = None,
+        temperature: float | None = None,
+        timeout: float | None = None,
+    ) -> Completion:
+        return self.structured(
+            instructions, inputs, schema=schema, system=system, max_tokens=max_tokens, task=task, purpose=purpose,
+            temperature=temperature, timeout=timeout,
+        )
 
 
 class FakeOAuth(_Guarded):
@@ -529,7 +596,6 @@ class FakeServices:
         self._root = Path(self._tempdir.name)
         self._profile_home = self._root if profile_home is None else Path(profile_home)
         self._data_dir = self._root / "data"
-        self._data_dir.mkdir(parents=True, exist_ok=True)
         self._providers = set(providers)
         self.settings = (
             settings if isinstance(settings, FakeSettings) else FakeSettings(settings)
@@ -610,7 +676,10 @@ class FakeServices:
 
     @property
     def data_dir(self) -> Path:
-        """Temporary plugin-local data directory removed on ``dispose()``."""
+        """Temporary plugin-local data directory removed on ``dispose()``.
+
+        Like Hermes, this does not create it: call ``mkdir(parents=True, exist_ok=True)`` before writing.
+        """
         self._check()
         return self._data_dir
 
@@ -685,11 +754,9 @@ def _parse_cli_args(
     for spec in specs:
         if spec.flag:
             if spec.negatable:
-                parser.add_argument(
-                    spec.name, action=argparse.BooleanOptionalAction, help=spec.help
-                )
+                parser.add_argument(spec.name, action=argparse.BooleanOptionalAction)
             else:
-                parser.add_argument(spec.name, action="store_true", help=spec.help)
+                parser.add_argument(spec.name, action="store_true")
             continue
         default: object = (
             list(spec.default)
@@ -703,7 +770,6 @@ def _parse_cli_args(
             choices=spec.choices or None,
             default=default,
             nargs="?" if spec.optional else None,
-            help=spec.help,
         )
     parsed = vars(parser.parse_args(argv))
     return {

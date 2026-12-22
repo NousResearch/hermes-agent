@@ -84,7 +84,7 @@ Install the directory using the [plugin installation guide](./index.md). Ask Her
   - Pydantic field aliases become public parameter names, and `ctx` is always reserved. Declare defaults on the fields; a plain `default` appears in the schema, while `default_factory` keeps it out.
   - By default, Hermes rejects unknown keys, wrong primitive types and nonfinite numbers. If an existing tool ignored extra keys, `class Inputs(ToolParams, extra="ignore")` preserves that behavior.
   - Typed tool parameters reject `bytes`, `bytearray` and `memoryview` (including nested models, dataclasses, `TypedDict` and `TypeAliasType`); pass a base64-encoded `str` instead.
-  - Hermes refuses invalid arguments before the tool runs and returns `{"error": ..., "error_type": "invalid_arguments"}`, naming each field, its constraint, the received value and the field's `description`. A `field_validator` that raises `ValueError("...")` supplies its own message.
+  - Hermes refuses invalid arguments before the tool runs and returns `{"error": ..., "error_type": "invalid_arguments"}`, naming each field, its constraint, the received value and the field's `description`. A `field_validator` that raises `ValueError("...")` supplies its own message. An `int` input accepts a whole number written as `2.0` and passes `2`.
 - Keep an existing toolset name with `@plugin.tool(toolset="warehouse")` so saved selections still work. Without it, the toolset defaults to the plugin ID. `emoji` sets a display icon. `requires_env=("PACKING_ZONE",)` lists configuration names and does not grant access to secrets.
 - `plugin.include(group)` copies declarations in order. Import and include each group explicitly. Use ordinary Python objects, bound methods or closures to share dependencies. Only the root plugin can declare setup.
 - In `@plugin.setup`, call `ctx.on_cleanup(client.close)` immediately after acquiring a resource (or return a cleanup function).
@@ -238,8 +238,7 @@ takes a synchronous receiver. Return `True` to request another chunk.
 
 `services.inventory()` lists registered plugins and tools for this profile.
 `ctx.session.cron` identifies the current cron execution, or returns `None` outside one.
-A missing or empty (`null`) legacy settings block allows defaults. If `plugins.<id>` is set to another
-non-mapping value, a lookup that reaches it raises `ValueError`.
+A missing or non-mapping legacy `plugins.<id>` entry allows defaults.
 
 Use `hermes_sdk.context` for turn snapshots and compaction events, and
 `hermes_sdk.memory.MemoryStore` for the history bound to a session.

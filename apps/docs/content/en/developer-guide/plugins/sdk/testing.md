@@ -32,30 +32,34 @@ FakeLlm.calls: list[dict[str, object]] = []
 ### FakeLlm.complete [#fake-llm-complete]
 
 ```python
-FakeLlm.complete(messages: Sequence[Mapping[str, object]], **options: object) -> str
+FakeLlm.complete(messages: Sequence[Mapping[str, object]], *, images: Sequence[Image] = (), max_tokens: int | None = None, task: str | None = None, purpose: str | None = None, temperature: float | None = None, timeout: float | None = None) -> str
 ```
+
+See [`Image`](./services.md#image).
 
 ### FakeLlm.acomplete [#fake-llm-acomplete]
 
 ```python
-FakeLlm.acomplete(messages: Sequence[Mapping[str, object]], **options: object) -> str
+FakeLlm.acomplete(messages: Sequence[Mapping[str, object]], *, images: Sequence[Image] = (), max_tokens: int | None = None, task: str | None = None, purpose: str | None = None, temperature: float | None = None, timeout: float | None = None) -> str
 ```
+
+See [`Image`](./services.md#image).
 
 ### FakeLlm.structured [#fake-llm-structured]
 
 ```python
-FakeLlm.structured(instructions: str, inputs: Sequence[str | tuple[str, bytes]], **options: object) -> Completion
+FakeLlm.structured(instructions: str, inputs: Sequence[str | Image], *, schema: Mapping[str, object] | None = None, system: str | None = None, max_tokens: int | None = None, task: str | None = None, purpose: str | None = None, temperature: float | None = None, timeout: float | None = None) -> Completion
 ```
 
-See [`Completion`](./services.md#completion).
+See [`Image`](./services.md#image), [`Completion`](./services.md#completion).
 
 ### FakeLlm.astructured [#fake-llm-astructured]
 
 ```python
-FakeLlm.astructured(instructions: str, inputs: Sequence[str | tuple[str, bytes]], **options: object) -> Completion
+FakeLlm.astructured(instructions: str, inputs: Sequence[str | Image], *, schema: Mapping[str, object] | None = None, system: str | None = None, max_tokens: int | None = None, task: str | None = None, purpose: str | None = None, temperature: float | None = None, timeout: float | None = None) -> Completion
 ```
 
-See [`Completion`](./services.md#completion).
+See [`Image`](./services.md#image), [`Completion`](./services.md#completion).
 
 ## FakeOAuth [#fake-oauth]
 
@@ -235,6 +239,8 @@ FakeServices.disposed: bool
 ### FakeServices.data_dir [#fake-services-data-dir]
 
 Temporary plugin-local data directory removed on `dispose()`.
+
+Like Hermes, this does not create it: call `mkdir(parents=True, exist_ok=True)` before writing.
 
 ```python
 FakeServices.data_dir: Path

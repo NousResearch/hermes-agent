@@ -176,7 +176,8 @@ def test_get_config_excludes_category_roots_and_blocks_runtime_env_vars(tmp_path
         assert c.get_config("own") == f"ok-{root}"
     assert _ctx(home, name="regular").get_config("k") == "legacy-ok"
 
-    blocked = ["HERMES_HOME", "path", "Ld_Preload", "DYLD_INSERT_LIBRARIES", "SSL_CERT_FILE", "https_proxy", "PYTHONPATH"]
+    blocked = ["HERMES_HOME", "path", "Ld_Preload", "DYLD_INSERT_LIBRARIES", "SSL_CERT_FILE", "https_proxy", "PYTHONPATH",
+               "NODE_EXTRA_CA_CERTS", "node_tls_reject_unauthorized", "HERMES_ENABLE_PROJECT_PLUGINS"]
     sec_ctx = _ctx(home, name="sec", requires_env=blocked + ["SAFE_PLUGIN_TOKEN"])
     for name in blocked:
         with pytest.raises(ValueError, match="reserved"):
@@ -185,7 +186,7 @@ def test_get_config_excludes_category_roots_and_blocks_runtime_env_vars(tmp_path
     assert not env_file.exists() or "evil" not in env_file.read_text(encoding="utf-8")
 
 
-def test_get_config_allows_null_legacy_section_and_rejects_other_non_mappings(
+def test_get_config_allows_defaults_for_non_mapping_legacy_sections(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     home = _home_with_plugins(
@@ -206,8 +207,7 @@ def test_get_config_allows_null_legacy_section_and_rejects_other_non_mappings(
         mgr.unload()
 
     (home / "config.yaml").write_text('plugins:\n  nat: "bad"\n', encoding="utf-8")
-    with pytest.raises(ValueError, match=r"Expected a mapping at plugins\.nat"):
-        _ctx(home, name="nat").get_config("k", "fallback")
+    assert _ctx(home, name="nat").get_config("k", "fallback") == "fallback"
 
 
 def test_fake_secrets_set_blocks_reserved_env_vars_in_parity_with_host() -> None:

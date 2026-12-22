@@ -515,6 +515,30 @@ async def test_input_stops_warmup_before_preflight(entry, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_idle_submit_dispatch_before_cold_adoption(tmp_path, monkeypatch):
+    import asyncio
+    from gateway import session_local_adoption
+    from gateway.session_controls import _stopping
+
+    owner, connection = await _owner(_home(tmp_path), monkeypatch)
+
+    async def adopt(authority, session_id):
+        assert session_id == 'cold'
+        assert _stopping(authority.runner)
+        raise asyncio.CancelledError
+
+    try:
+        monkeypatch.setattr(session_local_adoption, 'adopt_before_restore', adopt)
+        assert not _stopping(owner.runner)
+        with pytest.raises(asyncio.CancelledError):
+            await connection.dispatch({'id': 1, 'method': 'prompt.submit', 'params': {
+                'session_id': 'cold', 'input_id': 'one', 'text': 'hello'}})
+    finally:
+        await connection.close()
+        close_stores_under(owner.persistence.scope.profile_dir)
+
+
+@pytest.mark.asyncio
 async def test_idle_http_reservation_before_request_body():
     from gateway.platforms.api_server import _admit_api_agent_request
     from gateway.session_controls import _stopping

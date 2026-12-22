@@ -2361,6 +2361,9 @@ updates:
   #   off   - no backup
   # pre_update_backup: quick
 
+  # The quick snapshot skips files larger than this (MiB) with a warning; 0 = no limit.
+  # snapshot_max_file_size_mb: 1024
+
   # Number of pre-update backup zips to retain.
   backup_keep: 5
 

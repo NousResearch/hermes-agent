@@ -858,7 +858,7 @@ def _verify_state_db_after_snapshot(snapshot_id: str) -> None:
     if _src_path is None or not _src_path.exists():
         return
     _integrity = verify_sqlite_integrity(
-        _src_path, check_header=True, run_pragma=True, max_bytes=_snapshot_max_file_size() or 0,
+        _src_path, check_header=True, run_pragma=True, max_bytes=_PRE_UPDATE_SNAPSHOT_MAX_FILE_SIZE,
     )
     if _integrity.get("valid") is not False:  # None: unreadable now, re-checked after the update
         return

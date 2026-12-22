@@ -194,6 +194,8 @@ def test_a_portable_package_declares_its_old_names_under_the_hermes_extension(ho
     assert probe({"plugins": {"enabled": ["foo.bar"]}})
     assert not probe({"plugins": {"enabled": ["foo-bar"], "disabled": ["foo.bar"]}})
     assert not probe({"plugins": {"enabled": ["foo"]}})
+    _plugin(home / "plugins", "other", "other", "foo.bar")  # now the old name could mean two plugins
+    assert not probe({"plugins": {"enabled": ["foo.bar"]}}) and probe({"plugins": {"enabled": ["foo-bar"]}})
 
 
 def test_a_name_another_plugin_has_turns_on_only_that_plugin_and_off_both(home):
@@ -224,6 +226,28 @@ def test_an_old_name_of_two_plugins_turns_neither_on_and_both_off(home):
         "plugins.disabled lists 'old', an old name of a and team/b; it keeps them off. "
         "To turn off only one, use 'a' or 'team/b'"]
     assert _notices(home, ["old", "a", "team/b"]) == []  # both are on: nothing waits for the entry
+
+
+def test_a_shared_old_name_in_both_lists_is_reported_as_the_contradiction_it_is(home):
+    _plugin(home / "plugins", "a", "a", "x")
+    _plugin(home / "plugins", "b", "b", "x")
+    _lists(home, ["x"], ["x"])
+    assert sorted(plugins_discovery.plugins_in_both_lists()) == ["a", "b"]
+
+
+@pytest.mark.parametrize("rel, name", [("team/p", "q"), ("folder", "team/p")])
+def test_the_last_part_of_a_key_is_not_given_to_another_plugin(home, rel, name):
+    """The commands take ``p`` for ``team/p``, also where the folder has another name."""
+    _plugin(home / "plugins", rel, name)
+    _plugin(home / "plugins", "b", "b", "p")
+    assert _gates(home, ["p"]) == {"b": "placeholder", "team/p": "placeholder"}
+    assert _gates(home, ["b"], ["p"])["b"] == "disabled"
+
+
+def test_a_plugin_that_lists_the_removed_relay_name_as_an_old_name_loads(home):
+    _plugin(home / "plugins", "new", "new", "nemo_relay")
+    _lists(home, ["new"])
+    assert _loaded() == {"new": (True, None)}
 
 
 def test_a_disable_that_also_names_another_plugin_is_not_advised_away(home):
@@ -639,5 +663,19 @@ def test_dependencies_and_has_plugin_try_an_old_name_last(home):
     manager.discover_and_load()
     try:
         assert manager._plugins["a"].module.SEEN == {"z-old": True, "off": False, "z": True, "nope": False}
+    finally:
+        manager.unload()
+
+
+def test_a_dependency_is_the_plugin_with_that_name_before_one_that_had_it(home):
+    body = "SEEN = {}\ndef register(ctx):\n    SEEN['named'] = ctx.has_plugin('team/named')\n"
+    _plugin(home / "plugins", "a", "a", body=body, requires_plugins=[{"id": "n"}])
+    _plugin(home / "plugins", "b", "b", "n")
+    _plugin(home / "plugins", "team/named", "n")
+    _lists(home, ["a", "b", "team/named"])
+    manager = PluginManager()
+    manager.discover_and_load()
+    try:
+        assert manager._plugins["a"].module.SEEN == {"named": True}  # loaded before ``a``
     finally:
         manager.unload()

@@ -44,8 +44,19 @@ def test_reused_ids_unknown_outcomes_and_legacy_order():
     f1, f2, f3 = _call("dup"), _call("dup"), _call("dup")
     pending = list(pending_calls([_asst(f1, f2, f3), _tool("dup")]))
     assert [c for c, _ in pending] == [f2, f3] and [u for _, u in pending] == ["dup#2", "dup#3"]
-    # Legacy provider-ID reuse after an earlier conclusive call gets a distinct occurrence uid.
+    # Legacy provider-ID reuse after an earlier conclusive call gets a distinct occurrence uid,
+    # and appending a literal provider ID matching an earlier generated suffix ("x#2") never
+    # inherits that earlier identity.
     assert _uids([_asst(a1), _tool("call_x"), _asst(a2)]) == ["call_x#2"]
+    assert _uids([_asst(_call("x")), _tool("x"), _asst(_call("x")), _tool("x"), _asst(_call("x#2"))]) == ["x#2#2"]
+    # Appending an explicit durable UID matching an earlier legacy generated suffix ("x#2")
+    # must neither shift the earlier occurrence nor inherit its identity.
+    assert _uids([
+        _asst(_call("x")), _tool("x"), _asst(_call("x")), _tool("x"),
+        _asst(_call("y"), uids={"y": "x#2"}),
+    ]) == ["x#2#2"]
+    # Without per-call UIDs, distinct message UIDs still separate occurrences across history truncation.
+    assert _uids([_asst(_call("call_1"), uid="msg-a")]) != _uids([_asst(_call("call_1"), uid="msg-b")])
     # A result never pairs across a user turn, and an earlier answered occurrence is never re-opened.
     assert _uids([_asst(_call("c3")), {"role": "user", "content": "hi"}, _tool("c3")]) == ["c3"]
 

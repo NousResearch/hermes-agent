@@ -209,3 +209,357 @@ def test_concurrent_stale_claim_recovery_runs_once(spawns):
     assert len(spawns["units"]) == 2  # 1 initial + exactly 1 recovery, never 2 recoveries
     assert first["delegation_id"] != results[0]["delegation_id"]
     assert {r["delegation_id"] for r in results} == {results[0]["delegation_id"]}
+
+
+def test_repeated_compressed_away_id_collisions_all_get_fresh_ids(spawns):
+    """Five consecutive fresh delegate_task emissions reusing call_0 with empty visible history
+    must each receive an unused id and dispatch fresh delegations rather than replaying."""
+    from types import SimpleNamespace
+    from agent.message_sanitization import uniquify_tool_call_ids
+    from agent.turn_tool_validation import repair_turn_tool_ids
+
+    parent = _parent()
+    parent._uniquify_tool_call_ids = lambda calls, taken=(): uniquify_tool_call_ids(calls, taken=taken)
+    seen_ids: set[str] = set()
+    seen_delegs: set[str] = set()
+    for _ in range(5):
+        tc = SimpleNamespace(
+            id="call_0",
+            type="function",
+            function=SimpleNamespace(name="delegate_task", arguments=json.dumps({"goal": "file the report"})),
+        )
+        msg = SimpleNamespace(tool_calls=[tc], provider_data=None)
+        repair_turn_tool_ids(parent, msg, [], initial=True)
+        assert tc.id not in seen_ids
+        seen_ids.add(tc.id)
+        out = _delegate(parent, tc.id)
+        assert out["status"] == "dispatched" and "replayed" not in out
+        seen_delegs.add(out["delegation_id"])
+    assert len(seen_delegs) == 5 and len(spawns["units"]) == 5
+
+
+def test_transient_lineage_failure_fails_closed_without_dispatching(spawns):
+    """A transient failure reading compression lineage must refuse admission rather than
+    falling back to the tip session id and bypassing an existing root-scoped receipt."""
+    class _FailingLineage:
+        def get_compression_lineage(self, sid):
+            raise RuntimeError("sqlite busy")
+
+    out = _delegate(_parent("seg-2", _FailingLineage()), "call_lineage_err")
+    assert "error" in out and "lineage" in out["error"]
+    assert len(spawns["units"]) == 0
+
+
+def test_prune_rechecks_mtime_under_reclaim_lock(spawns):
+    """If an expired receipt is refreshed before the pruner acquires its reclaim lock,
+    _prune must not delete the freshly written claim."""
+    import os
+    parent = _parent()
+    _delegate(parent, "call_prune_race")
+    path = next(p for p in dispatch_receipts._dir().glob("*.json"))
+    old = 1.0
+    os.utime(path, (old, old))
+    # Simulate a refresh happening right after initial stat by touching mtime inside _reclaim_lock.
+    orig_lock = dispatch_receipts._reclaim_lock
+
+    def _refreshing_lock(path):
+        os.utime(path, None)
+        return orig_lock(path)
+
+    dispatch_receipts._reclaim_lock = _refreshing_lock
+    try:
+        dispatch_receipts._prune(path.parent)
+    finally:
+        dispatch_receipts._reclaim_lock = orig_lock
+    assert path.exists()
+
+
+def test_tool_source_rotation_shares_owner_root(spawns, monkeypatch):
+    """Tool-source compression segments where lineage() returns only the tip still resolve
+    to the same owner via tool_rotation_root() so a resend replays instead of duplicating."""
+    from types import SimpleNamespace
+    store = SimpleNamespace(
+        lineage=SimpleNamespace(
+            lineage=lambda sid: (sid,),
+            tool_rotation_root=lambda sid: "tool-root-1",
+        )
+    )
+    monkeypatch.setattr("agent.subagents.registry.agent_interface", lambda _agent: store)
+    first = _delegate(_parent("tool-root-1"), "call_tool_rot")
+    replay = _delegate(_parent("tool-seg-2"), "call_tool_rot")
+    assert replay["replayed"] is True and replay["delegation_id"] == first["delegation_id"]
+    assert len(spawns["units"]) == 1
+
+
+def test_worker_backed_tool_rotation_root_and_failure(spawns):
+    """Worker-backed _session_db fallback also follows get_tool_rotation_root() and fails closed on error."""
+    class _WorkerDB:
+        def get_compression_lineage(self, sid):
+            return (sid,)
+
+        def get_tool_rotation_root(self, sid):
+            return "worker-root-1"
+
+    class _FailingWorkerDB:
+        def get_compression_lineage(self, sid):
+            return (sid,)
+
+        def get_tool_rotation_root(self, sid):
+            raise RuntimeError("worker rpc unavailable")
+
+    first = _delegate(_parent("worker-root-1", _WorkerDB()), "call_worker_rot")
+    replay = _delegate(_parent("worker-seg-2", _WorkerDB()), "call_worker_rot")
+    assert replay["replayed"] is True and replay["delegation_id"] == first["delegation_id"]
+    assert len(spawns["units"]) == 1
+
+    err = _delegate(_parent("worker-seg-2", _FailingWorkerDB()), "call_worker_rot_err")
+    assert "error" in err and "lineage" in err["error"]
+    assert len(spawns["units"]) == 1
+
+
+def test_build_children_failure_releases_claim_for_same_id_retry(spawns, monkeypatch):
+    """Both a returned construction error and a raised construction exception happen before
+    any child can start, so the claim is released and an identical same-ID retry succeeds."""
+    import pytest
+    from agent.subagents import spawn as spawn_mod
+
+    orig_build = spawn_mod._build_children
+    parent = _parent("sess-build-retry")
+
+    # 1. Returned construction error
+    monkeypatch.setattr(spawn_mod, "_build_children", lambda *a, **kw: ([], "transient child init failure"))
+    err = _delegate(parent, "call_build_err")
+    assert "transient child init failure" in err.get("error", "")
+    assert len(spawns["units"]) == 0
+
+    monkeypatch.setattr(spawn_mod, "_build_children", orig_build)
+    ok = _delegate(parent, "call_build_err")
+    assert ok.get("status") == "dispatched" and ok.get("replayed") is not True
+    assert len(spawns["units"]) == 1
+
+    # 2. Raised construction exception
+    def _boom(*a, **kw):
+        raise RuntimeError("boom during build")
+
+    monkeypatch.setattr(spawn_mod, "_build_children", _boom)
+    with pytest.raises(RuntimeError, match="boom during build"):
+        _delegate(parent, "call_build_exc")
+    assert len(spawns["units"]) == 1
+
+    monkeypatch.setattr(spawn_mod, "_build_children", orig_build)
+    ok2 = _delegate(parent, "call_build_exc")
+    assert ok2.get("status") == "dispatched" and ok2.get("replayed") is not True
+    assert len(spawns["units"]) == 2
+
+
+def test_whole_call_admission_failed_releases_claim_but_partial_dispatch_replays(spawns, monkeypatch):
+    """A whole-call first-unit admission_failed rejection started nothing, so a same-ID retry
+    runs; a partial dispatch that already started earlier units stays admitted and replays."""
+    import json
+    from agent.subagents import spawn as spawn_mod
+
+    orig_run_batch = spawn_mod._run_batch
+    parent = _parent("sess-admit-retry")
+
+    # 1. Whole-call first-unit admission_failed rejection -> claim released -> retry succeeds
+    monkeypatch.setattr(
+        spawn_mod,
+        "_run_batch",
+        lambda _batch, _bg: json.dumps({"error": "ledger unavailable", "status": "rejected", "reason": "admission_failed"}),
+    )
+    rej = _delegate(parent, "call_admit_rej")
+    assert rej.get("status") == "rejected" and rej.get("reason") == "admission_failed"
+    assert len(spawns["units"]) == 0
+
+    monkeypatch.setattr(spawn_mod, "_run_batch", orig_run_batch)
+    ok = _delegate(parent, "call_admit_rej")
+    assert ok.get("status") == "dispatched" and ok.get("replayed") is not True
+    assert len(spawns["units"]) == 1
+
+    # 2. Partial dispatch (first unit started, second refused) -> stays admitted -> same-ID retry replays
+    partial_calls = []
+
+    def _partial_batch(_batch, _bg):
+        partial_calls.append(1)
+        return json.dumps({
+            "status": "dispatched",
+            "delegation_id": "deleg_partial_1",
+            "error": "second unit admission_failed",
+        })
+
+    monkeypatch.setattr(spawn_mod, "_run_batch", _partial_batch)
+    first_partial = _delegate(parent, "call_partial_admit")
+    assert first_partial["delegation_id"] == "deleg_partial_1"
+    replay_partial = _delegate(parent, "call_partial_admit")
+    assert replay_partial.get("replayed") is True and replay_partial["delegation_id"] == "deleg_partial_1"
+    assert len(partial_calls) == 1
+
+
+def test_crashed_before_submission_with_ledger_row_refuses_unconfirmed(spawns, monkeypatch):
+    """A ledger row persisted before runner submission (submitted=False, state='running') or
+    owned by a still-live process is not proof of dispatch and must refuse unconfirmed."""
+    import time
+    from agent.subagents import background
+    parent = _parent("sess-pre-submit")
+    first = _delegate(parent, "call_presub")
+    path = next(p for p in dispatch_receipts._dir().glob("*.json"))
+    base = json.loads(path.read_text())
+    background._persist_dispatch({
+        "delegation_id": first["delegation_id"], "parent_session_id": "sess-pre-submit",
+        "dispatched_at": time.time(), "goal": "file the report",
+    })
+    # 1. Dead owner, ledger row exists, but submitted=False (crashed between register and submit)
+    pre_submit = {**base, "state": "admitting", "receipt": None, "pid": _dead_pid(), "submitted": False}
+    path.write_text(json.dumps(pre_submit))
+    out = _delegate(parent, "call_presub")
+    assert "did not confirm" in out.get("error", "") and out.get("replayed") is not True
+    assert len(spawns["units"]) == 1
+
+    # 2. Startup recovery marks abandoned running rows as 'unknown'; with submitted=False that
+    #    must still refuse unconfirmed rather than replaying a false dispatched receipt.
+    orig_liveness = background._owner_liveness
+    monkeypatch.setattr(background, "_owner_liveness", lambda: (lambda _pid, _started=None: False))
+    try:
+        background.recover_abandoned_delegations()
+    finally:
+        monkeypatch.setattr(background, "_owner_liveness", orig_liveness)
+    row = background.get_durable_delegation(first["delegation_id"])
+    assert row is not None and row["state"] == "unknown"
+    out_unknown = _delegate(parent, "call_presub")
+    assert "did not confirm" in out_unknown.get("error", "") and out_unknown.get("replayed") is not True
+    assert len(spawns["units"]) == 1
+
+    # 3. Live owner, submitted=True, ledger row exists -> still admitting, must not recover yet
+    live_owner = {**base, "state": "admitting", "receipt": None, "pid": os.getppid(), "pid_started": None, "submitted": True}
+    path.write_text(json.dumps(live_owner))
+    out2 = _delegate(parent, "call_presub")
+    assert "did not confirm" in out2.get("error", "") and out2.get("replayed") is not True
+    assert len(spawns["units"]) == 1
+
+
+def test_receipts_and_fences_follow_bound_profile_home_across_ambient_drift(tmp_path, monkeypatch, spawns):
+    """Changing ambient HERMES_HOME between attempts must not split receipts or hide effect fences
+    when the parent carries a bound persistence.scope.profile_dir."""
+    from types import SimpleNamespace
+    from agent.subagents import background, effect_fence
+
+    bound_home = tmp_path / "profile-a"
+    drifted_home = tmp_path / "profile-b"
+    bound_home.mkdir()
+    drifted_home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(bound_home))
+
+    parent = _parent("sess-bound")
+    parent.persistence = SimpleNamespace(
+        scope=SimpleNamespace(profile_dir=bound_home),
+        lineage=SimpleNamespace(lineage=lambda sid: [sid], tool_rotation_root=lambda sid: None),
+    )
+    first = _delegate(parent, "call_profile_bound")
+    assert first["status"] == "dispatched" and len(spawns["units"]) == 1
+    background._persist_dispatch({
+        "delegation_id": first["delegation_id"], "parent_session_id": "sess-bound",
+        "dispatched_at": 1.0, "goal": "file the report",
+    })
+
+    # Ambient HERMES_HOME drifts to a different profile; retry with same bound parent still replays!
+    monkeypatch.setenv("HERMES_HOME", str(drifted_home))
+    second = _delegate(parent, "call_profile_bound")
+    assert second["replayed"] is True and second["delegation_id"] == first["delegation_id"]
+    assert len(spawns["units"]) == 1
+    held = dispatch_receipts.held_request_ids(
+        parent, [{"id": "call_profile_bound", "function": {"name": "delegate_task", "arguments": "{}"}}],
+    )
+    assert held is not None and "call_profile_bound" in held
+
+    # Crashed admission recovery under ambient drift: receipt + submitted ledger row live in
+    # bound_home while HERMES_HOME points at drifted_home; recovery must still find bound_home's ledger.
+    rec_path = dispatch_receipts._record_path("sess-bound", "call_profile_bound", home=bound_home)
+    saved = json.loads(rec_path.read_text(encoding="utf-8"))
+    rec_path.write_text(json.dumps({
+        **saved, "state": "admitting", "receipt": None, "pid": 999999, "pid_started": None, "submitted": True,
+    }), encoding="utf-8")
+    monkeypatch.setattr(background, "_owner_liveness", lambda: (lambda _pid, _started=None: False))
+    recovered = _delegate(parent, "call_profile_bound")
+    assert recovered["replayed"] is True and recovered["delegation_id"] == first["delegation_id"]
+    assert recovered.get("recovered_from") == "delegation_ledger"
+    assert len(spawns["units"]) == 1
+
+    # Effect fence persisted under bound_home stays visible and carries across compression despite ambient drift
+    history = [{"role": "assistant", "content": "", "tool_calls": [
+        {"id": "w1", "function": {"name": "write_file", "arguments": json.dumps({"path": "a.txt", "content": "x"})}},
+    ]}]
+    fenced = effect_fence.reconcile("sa-bound", "sess-bound", "child-seg-1", history, home=bound_home)
+    try:
+        assert len(fenced) == 1
+        effect_fence.carry_fence("child-seg-1", "child-seg-2")
+        assert effect_fence._load("sa-bound", home=bound_home)["session_id"] == "child-seg-2"
+        assert effect_fence._load("sa-bound", home=drifted_home) == {}
+    finally:
+        effect_fence.release("child-seg-2")
+
+
+def test_note_delegation_write_failure_releases_claim_and_settles_transcripts(monkeypatch, spawns):
+    """If Admission.note_delegation() raises before any child starts, transcripts and manifest are
+    settled, the claim is released, and an immediate same-ID retry succeeds."""
+    from hermes_constants import get_hermes_home
+    parent = _parent("sess-note-fail")
+    orig_write = dispatch_receipts._write
+    failed_once = {"done": False}
+
+    def _flaky_write(path, record):
+        if record.get("children_may_start") and not failed_once["done"]:
+            failed_once["done"] = True
+            raise OSError("disk full")
+        return orig_write(path, record)
+
+    monkeypatch.setattr(dispatch_receipts, "_write", _flaky_write)
+    with pytest.raises(OSError, match="disk full"):
+        _delegate(parent, "call_note_fail")
+    assert len(spawns["units"]) == 0
+    assert not dispatch_receipts._record_path("sess-note-fail", "call_note_fail").exists()
+    manifests = list(get_hermes_home().rglob("manifest.json"))
+    assert len(manifests) == 1
+    manifest = json.loads(manifests[0].read_text(encoding="utf-8"))
+    assert manifest.get("completed")
+    assert manifest["tasks"][0]["status"] == "error"
+
+    # Immediate same-ID retry now succeeds cleanly without waiting or returning an unconfirmed refusal.
+    retried = _delegate(parent, "call_note_fail")
+    assert retried["status"] == "dispatched" and retried.get("replayed") is not True
+    assert len(spawns["units"]) == 1
+
+
+def test_repair_turn_tool_ids_terminates_on_persistent_lineage_failure():
+    """Persistent lineage failure during turn tool-ID validation must terminate in one pass
+    without looping and assign a fresh non-colliding effective ID across both plain and
+    Codex/Responses ToolCall objects (preserving composite item suffixes and updating call_id)."""
+    from types import SimpleNamespace
+    from agent.message_sanitization import uniquify_tool_call_ids
+    from agent.transports.types import ToolCall
+    from agent.turn_tool_validation import repair_turn_tool_ids
+    from session_rules.turns import coalesce_tool_call_id
+
+    calls = {"n": 0}
+
+    class _FailingLineage:
+        def get_compression_lineage(self, _sid):
+            calls["n"] += 1
+            raise RuntimeError("sqlite database is locked")
+
+    agent = _parent("sess-broken-lineage", _FailingLineage())
+    agent._uniquify_tool_call_ids = uniquify_tool_call_ids
+    plain_tc = SimpleNamespace(id="call_0", function=SimpleNamespace(name="delegate_task", arguments="{}"))
+    codex_tc = ToolCall(
+        id="call_1|fc_item_99",
+        name="delegate_task",
+        arguments="{}",
+        provider_data={"call_id": "call_1"},
+    )
+    assistant_message = SimpleNamespace(tool_calls=[plain_tc, codex_tc])
+    repair_turn_tool_ids(agent, assistant_message, messages=[])
+    assert calls["n"] == 1
+    assert plain_tc.id != "call_0" and plain_tc.id.startswith("call_0_")
+    effective = coalesce_tool_call_id(codex_tc)
+    assert effective != "call_1" and effective.startswith("call_1_")
+    assert codex_tc.call_id == effective
+    assert codex_tc.id == f"{effective}|fc_item_99"

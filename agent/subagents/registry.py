@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import logging
 import json
+from pathlib import Path
 import threading
 import time
 from typing import Any, Dict, Iterator, List, Optional
 from agent.agent_init_session import agent_interface
 from agent.interrupt_compat import request_hard_interrupt
+from agent.runtime_session_store import call_off_event_loop
 from agent.subagents.live_log import show_transcript_paths
 from tools.registry import tool_error
 
@@ -261,22 +263,54 @@ def _resolve_session_lineage(session_id: Optional[str], parent_agent: Any) -> st
     except Exception:
         return sid
 
-def durable_owner_id(session_id: Optional[str], parent_agent: Any, store: Any = None) -> str:
-    """The durable identity of the conversation *session_id* belongs to: the root of its compression chain, read from
-    *store* (else the parent's own storage handle). Only validated compression hops are walked, so a fork, branch,
-    delegate child or another conversation is its own root and never inherits this one's children; the id itself
-    when no lineage is readable."""
+def profile_home(parent_agent: Any, store: Any = None) -> Optional[Path]:
+    """Resolve the owning profile home from bound persistence/store state rather than ambient env."""
+    for candidate in (store, getattr(parent_agent, "persistence", None)):
+        prof_dir = getattr(getattr(candidate, "scope", None), "profile_dir", None)
+        if isinstance(prof_dir, (str, Path)):
+            return Path(prof_dir)
+    db = getattr(parent_agent, "_session_db", None)
+    db_path = getattr(db, "db_path", None)
+    if isinstance(db_path, (str, Path)):
+        return Path(db_path).parent
+    return None
+
+
+def durable_owner_id(
+    session_id: Optional[str], parent_agent: Any, store: Any = None, *, strict: bool = False,
+) -> str:
+    """The durable identity of the conversation *session_id* belongs to: the root of its compression chain
+    (including tool-source rotations), read from *store*, the parent's storage handle, or legacy ``_session_db``.
+    Only validated compression hops are walked, so a fork, branch, delegate child or another conversation is its
+    own root and never inherits this one's children. When ``strict=True``, lookup failures raise instead of
+    falling back to *session_id*."""
     sid = str(session_id or "")
     if not sid:
         return ""
     try:
         if store is None:
             store = agent_interface(parent_agent)
-        chain = tuple(store.lineage.lineage(sid)) if store is not None else ()
+        if store is not None:
+            chain = tuple(call_off_event_loop(store.lineage.lineage, sid))
+            root = str(chain[0]) if chain else sid
+            if root == sid:
+                tool_root = call_off_event_loop(store.lineage.tool_rotation_root, sid)
+                if tool_root:
+                    root = str(tool_root)
+            return root
+        db = getattr(parent_agent, "_session_db", None)
+        chain = tuple(call_off_event_loop(db.get_compression_lineage, sid)) if db is not None else ()
+        root = str(chain[0]) if chain else sid
+        if root == sid and db is not None and hasattr(db, "get_tool_rotation_root"):
+            tool_root = call_off_event_loop(db.get_tool_rotation_root, sid)
+            if tool_root:
+                root = str(tool_root)
+        return root
     except Exception:
         logger.debug("compression lineage lookup failed for %s", sid, exc_info=True)
-        chain = ()
-    return str(chain[0]) if chain else sid
+        if strict:
+            raise
+        return sid
 
 def _owns_subagent_record(record: dict[str, Any], parent_agent: Any) -> bool:
     """True when *parent_agent*'s conversation owns this live-child record.

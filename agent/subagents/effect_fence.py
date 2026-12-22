@@ -44,7 +44,7 @@ def register_readback(tool: str, fn: Callable[[dict[str, Any]], Optional[str]]) 
     _readbacks[tool] = fn
 
 
-def carry_fence(previous: str, current: str) -> None:
+def carry_fence(previous: str, current: str, *, home: Optional[Path] = None) -> None:
     """Keep an interrupted child's unresolved operations across a compression rotation."""
     if previous and current and previous != current:
         with _lock:
@@ -53,10 +53,15 @@ def carry_fence(previous: str, current: str) -> None:
             if ops := _fences.get(previous):
                 _fences[current] = ops
                 _fences.pop(previous)
-                sid = next(iter(ops.values()))["subagent_id"]
-                record = _load(sid)
-                if record.get("session_id") == previous:
-                    _save(sid, {**record, "session_id": current})
+                first = next(iter(ops.values()))
+                sid = first["subagent_id"]
+                op_home = home or (Path(first["home"]) if first.get("home") else None)
+                try:
+                    record = _load(sid, home=op_home)
+                    if record.get("session_id") == previous:
+                        _save(sid, {**record, "session_id": current}, home=op_home)
+                except (OSError, ValueError):
+                    logger.warning("effect fence record hand-off failed for %s", sid, exc_info=True)
 
 
 def operation_digest(tool: str, args: Any) -> str:
@@ -105,15 +110,17 @@ def uncertain_calls(history: list[dict[str, Any]]) -> list[tuple[str, dict[str, 
     return out
 
 
-def _path(sid: str) -> Path:
-    from hermes_constants import get_hermes_home
+def _path(sid: str, home: Optional[Path] = None) -> Path:
     safe = hashlib.sha256(sid.encode()).hexdigest()[:32]
+    if home is not None:
+        return home / "subagents" / "effect_fences" / f"{safe}.json"
+    from hermes_constants import get_hermes_home
     return get_hermes_home() / "subagents" / "effect_fences" / f"{safe}.json"
 
 
-def _load(sid: str) -> dict[str, Any]:
+def _load(sid: str, *, home: Optional[Path] = None) -> dict[str, Any]:
     try:
-        data = json.loads(_path(sid).read_text(encoding="utf-8-sig"))
+        data = json.loads(_path(sid, home).read_text(encoding="utf-8-sig"))
     except FileNotFoundError:
         return {}
     if not isinstance(data, dict) or not isinstance(data.get("ops"), list):
@@ -121,8 +128,8 @@ def _load(sid: str) -> dict[str, Any]:
     return data
 
 
-def _save(sid: str, record: dict[str, Any]) -> None:
-    path = _path(sid)
+def _save(sid: str, record: dict[str, Any], *, home: Optional[Path] = None) -> None:
+    path = _path(sid, home)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(f".{os.getpid()}.tmp")
     tmp.write_text(json.dumps(record, sort_keys=True), encoding="utf-8")
@@ -141,39 +148,48 @@ def _readback(tool: str, args: dict[str, Any]) -> str:
     return verdict if verdict in (ABSENT, PRESENT) else UNRESOLVED
 
 
-def reconcile(sid: str, owner: str, session_id: str, history: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def reconcile(
+    sid: str, owner: str, session_id: str, history: list[dict[str, Any]], *, home: Optional[Path] = None,
+) -> list[dict[str, Any]]:
     """Read back each uncertain attempt. A decision never authorizes a later identical write."""
-    record = _load(sid)
+    record = _load(sid, home=home)
     if record.get("owner") not in (None, owner):
         raise ValueError("Saved operation belongs to a different parent")
+    from tools.arg_coercion import coerce_tool_args
     ops = {o["operation"]: o for o in record.get("ops", [])}
     for tool, args, occurrence in uncertain_calls(history):
         digest = operation_digest(tool, args)
+        coerced_digest = operation_digest(tool, coerce_tool_args(tool, args))
+        digests = [digest] if coerced_digest == digest else [digest, coerced_digest]
         operation = operation_digest(digest, {"occurrence": occurrence})
         if ops.get(operation, {}).get("status") in (ABSENT, APPROVED):
             continue
-        ops[operation] = {"operation": operation, "digest": digest, "tool": tool, "status": _readback(tool, args)}
+        ops[operation] = {
+            "operation": operation, "digest": digest, "digests": digests,
+            "tool": tool, "status": _readback(tool, args),
+        }
     fenced = [o for o in ops.values() if o["status"] in _FENCED]
+    home_str = str(home) if home is not None else None
     with _lock:
         if ops:
-            _save(sid, {"owner": owner, "subagent_id": sid, "session_id": session_id, "ops": list(ops.values())})
+            _save(sid, {"owner": owner, "subagent_id": sid, "session_id": session_id, "ops": list(ops.values())}, home=home)
         if fenced:
-            _fences[session_id] = {o["operation"]: {**o, "subagent_id": sid} for o in fenced}
+            _fences[session_id] = {o["operation"]: {**o, "subagent_id": sid, "home": home_str} for o in fenced}
         else:
             _fences.pop(session_id, None)
     return fenced
 
 
-def approve(sid: str, owner: str, operation: str) -> bool:
+def approve(sid: str, owner: str, operation: str, *, home: Optional[Path] = None) -> bool:
     """Release only this unresolved attempt on the current session segment."""
     with _lock:
-        record = _load(sid)
+        record = _load(sid, home=home)
         if record.get("owner") != owner:
             return False
         for op in record["ops"]:
             if op["operation"] == operation and op["status"] in _FENCED:
                 op["status"] = APPROVED
-                _save(sid, record)
+                _save(sid, record, home=home)
                 _fences.get(record["session_id"], {}).pop(operation, None)
                 return True
     return False
@@ -189,22 +205,32 @@ def fence_note(fenced: list[dict[str, Any]]) -> str:
             "starts with \"BLOCKED:\" naming it.")
 
 
+def has_fence(session_id: Optional[str]) -> bool:
+    """Fast check whether *session_id* currently holds any active effect fence."""
+    return bool(session_id and _fences and session_id in _fences)
+
+
 def refusal(session_id: Optional[str], tool: str, args: Any) -> Optional[str]:
     """A ``blocked`` receipt (tool result JSON) when *session_id* repeats a fenced call, else None."""
     if not session_id or not _fences:
         return None
+    candidates = _underlying(tool, args) if isinstance(args, dict) else [(tool, args)]
     with _lock:
-        digest = operation_digest(tool, args)
-        op = next((item for item in _fences.get(session_id, {}).values()
-                   if item.get("digest", item["operation"]) == digest), None)
-        if op is None:
+        fenced = _fences.get(session_id, {})
+        if not fenced:
             return None
-        _refused.setdefault(session_id, set()).add(tool)
-    return json.dumps({
-        "status": "blocked", "operation": op["operation"], "tool": tool, "readback": op["status"],
-        "error": (f"BLOCKED: this exact {tool} call may already have run before the restart ({op['status']}); "
-                  "it was not submitted again. Look its effect up with a read, or report BLOCKED to your parent."),
-    })
+        for cand_tool, cand_args in candidates:
+            digest = operation_digest(cand_tool, cand_args)
+            op = next((item for item in fenced.values()
+                       if digest in item.get("digests", (item.get("digest", item["operation"]),))), None)
+            if op is not None:
+                _refused.setdefault(session_id, set()).add(cand_tool)
+                return json.dumps({
+                    "status": "blocked", "operation": op["operation"], "tool": cand_tool, "readback": op["status"],
+                    "error": (f"BLOCKED: this exact {cand_tool} call may already have run before the restart ({op['status']}); "
+                              "it was not submitted again. Look its effect up with a read, or report BLOCKED to your parent."),
+                })
+    return None
 
 
 def take_refusals(session_id: Optional[str]) -> list[str]:
@@ -216,6 +242,7 @@ def take_refusals(session_id: Optional[str]) -> list[str]:
 
 
 def release(session_id: str) -> None:
-    """Drop the in-memory fence of a finished run (its durable record stays for the next resume)."""
+    """Drop the in-memory fence and attempt-local refusals of a finished run (its durable record stays)."""
     with _lock:
         _fences.pop(session_id, None)
+        _refused.pop(session_id, None)

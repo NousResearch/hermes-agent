@@ -1456,6 +1456,9 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     localModels: {
       connectionChanged: string
       title: string
+      endpointsTitle: string
+      endpointsDetail: string
+      optionalRuntimeTitle: string
       runtimeTitle: string
       runtimeReady: (backend: string) => string
       serverRunning: string

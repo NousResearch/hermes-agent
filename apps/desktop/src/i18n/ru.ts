@@ -1500,6 +1500,12 @@ export const ruOverrides = {
       deepLinkErrorTooLarge: 'Пакет конфигурации превышает лимит 32 КБ.'
     },
     model: ruModelSettings,
+    localModels: {
+      endpointsTitle: 'Модели локальных эндпоинтов',
+      endpointsDetail:
+        'Модели из раздела «Свои эндпоинты» отображаются здесь, даже если сервер недоступен. Выберите модель в чате.',
+      optionalRuntimeTitle: 'Среда выполнения llama.cpp (необязательно)'
+    },
     providers: {
       connectAccount: 'Подключить аккаунт',
       haveApiKey: 'Ввести API-ключ вместо этого?',

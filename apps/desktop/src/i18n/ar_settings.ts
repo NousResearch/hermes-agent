@@ -1122,6 +1122,12 @@ export const arSettings = {
         routing: arDelegationRouting
       }
     },
+    localModels: {
+      endpointsTitle: 'نماذج نقاط النهاية المحلية',
+      endpointsDetail:
+        'تظهر هنا النماذج المحفوظة في نقاط النهاية المخصصة حتى عندما يكون الخادم غير متصل. اختر نموذجًا في المحادثة.',
+      optionalRuntimeTitle: 'بيئة تشغيل llama.cpp الاختيارية'
+    },
     providers: {
       connectAccount: 'ربط حساب',
       haveApiKey: 'لديك مفتاح API بدلاً من ذلك؟',

@@ -21,8 +21,10 @@ from agent.usage_anchor import capture_usage_anchor, set_usage_anchor
 from agent.usage_pricing import (
     CanonicalUsage, CostResult, estimate_usage_cost, normalize_usage, positive_finite_usd, with_served_service_tier,
 )
+from hermes_constants import PARTIAL_STREAM_STUB_ID
 
 logger = logging.getLogger("agent.conversation_loop")
+_USAGE_ALREADY_SETTLED_SENTINEL = object()
 
 
 def add_session_usage(agent: Any, usage: Any, *, prompt_tokens: int, completion_tokens: int,
@@ -217,9 +219,11 @@ def _commit_response_totals(
     return canonical_usage, cost_delta, commit_session_id, commit_task
 
 
-def _with_declared_write_tier(usage: Any, event: Any) -> Any:
+def _with_declared_write_tier(usage: Any, event: Any, declared_tier: str | None = None) -> Any:
     """A route that honours the tier it was sent but reports no split (OpenRouter Claude) bills its
     writes at the requested tier: name it so pricing charges a 1h write at the 1h rate."""
+    if declared_tier is not None:
+        return with_write_tier(usage, declared_tier)
     if event is None:
         return usage
     from agent.prompt_cache_clock import declared_write_tier
@@ -398,11 +402,59 @@ def usage_cost_or_unknown(model: str, usage: Any, **route: Any) -> CostResult:
         return CostResult(amount_usd=None, status="unknown", source="none", label="n/a")
 
 
+def _response_usage_already_settled(response: Any, receipt_route: tuple[str, str, str, str] | None) -> bool:
+    """True only for internally stamped partial-stream stubs already settled under their dispatch route."""
+    if receipt_route is not None:
+        return False
+    try:
+        return (
+            response.id == PARTIAL_STREAM_STUB_ID
+            and response._usage_already_settled is _USAGE_ALREADY_SETTLED_SENTINEL
+        )
+    except AttributeError:
+        return False
+
+
+def _record_cache_event_for_response(
+    agent: Any, response: Any, aggregator_usage: Any,
+    receipt_route: tuple[str, str, str, str] | None,
+    model: str, provider: str, base_url: str, api_mode: str,
+) -> Any:
+    """Fold live responses into the agent's prompt-cache clock; held/discarded receipts never
+    mutate live cache-clock state (which may belong to a newly switched route or MoA client)."""
+    if receipt_route is not None:
+        return None
+    from agent.prompt_cache_clock import record_cache_response, response_upstream
+    from agent.prompt_cache_lifecycle.warmer import fold_reply
+    return fold_reply(agent, lambda: record_cache_response(
+        agent, aggregator_usage, model=model, provider=provider, base_url=base_url,
+        api_mode=api_mode, upstream=response_upstream(response)))
+
+
+def _pricing_api_key(agent: Any, receipt_route: tuple[str, str, str, str] | None) -> str:
+    """Held/discarded receipts carry an immutable dispatch route and never read live agent.api_key."""
+    return "" if receipt_route is not None else getattr(agent, "api_key", "")
+
+
+def _resolve_aggregator_pricing_route(
+    agent: Any, moa_client: Any, model: str, provider: str, base_url: str,
+) -> tuple[str, str, str]:
+    """MoA virtual preset/'moa' has no pricing entry; price at the real aggregator slot."""
+    agg_slot = getattr(moa_client, "last_aggregator_slot", None) if moa_client is not None else None
+    if agg_slot and agg_slot.get("model"):
+        return (
+            agg_slot["model"],
+            agg_slot.get("provider") or agent.provider,
+            agg_slot.get("base_url") or agent.base_url,
+        )
+    return model, provider, base_url
+
+
 def record_response_usage(
     agent: Any, response: Any, *, messages: list[dict[str, Any]], api_call_count: int,
     api_duration: float, compression_attempts: int, max_compression_attempts: int,
     accepted: bool = True, receipt_route: tuple[str, str, str, str] | None = None,
-    receipt_task: str | None = None,
+    receipt_task: str | None = None, receipt_write_tier: str | None = None,
 ) -> ResponseUsageOutcome:
     """Fold ``response.usage`` into compressor, anchors, session counters, state.db
     and the API-call log line (see module docstring). Responses without usage still count as calls
@@ -413,6 +465,8 @@ def record_response_usage(
     output never joins the transcript as priced, so it must not become the context anchor
     or touch the compressor."""
     rearmed = False
+    if _response_usage_already_settled(response, receipt_route):
+        return ResponseUsageOutcome(compression_attempts=compression_attempts, rearmed=rearmed)
     compressor = agent.context_compressor
     # Count every completed provider attempt, including providers that omit usage.
     # Token/cost accounting below stays gated on real usage, but the request itself
@@ -510,23 +564,16 @@ def record_response_usage(
             compressor._context_probed = False
             compressor._context_probe_persistable = False
 
-    # MoA: agent.model/provider are the virtual preset/"moa" with no pricing entry, silently
-    # dropping aggregator spend. Price at the REAL model/provider from the aggregator slot.
-    _agg_cost_model, _agg_cost_provider, _agg_cost_base_url = model, provider, base_url
-    _agg_slot = getattr(_moa_client, "last_aggregator_slot", None) if _moa_client is not None else None
-    if _agg_slot and _agg_slot.get("model"):
-        _agg_cost_model = _agg_slot["model"]
-        _agg_cost_provider = _agg_slot.get("provider") or agent.provider
-        _agg_cost_base_url = _agg_slot.get("base_url") or agent.base_url
-    from agent.prompt_cache_clock import record_cache_response, response_upstream
-    from agent.prompt_cache_lifecycle.warmer import fold_reply
-    # Under the warmer's lock: a keep-alive of this request renews its attempt before, or folds after.
-    _cache_event = fold_reply(agent, lambda: record_cache_response(
-        agent, aggregator_usage, model=model, provider=provider, base_url=base_url,
-        api_mode=api_mode, upstream=response_upstream(response)))
+    _agg_cost_model, _agg_cost_provider, _agg_cost_base_url = _resolve_aggregator_pricing_route(
+        agent, _moa_client, model, provider, base_url,
+    )
+    _cache_event = _record_cache_event_for_response(
+        agent, response, aggregator_usage, receipt_route, model, provider, base_url, api_mode,
+    )
     cost_result = usage_cost_or_unknown(
-        _agg_cost_model, _with_declared_write_tier(aggregator_usage, _cache_event), provider=_agg_cost_provider,
-        base_url=_agg_cost_base_url, api_key=getattr(agent, "api_key", ""),
+        _agg_cost_model, _with_declared_write_tier(aggregator_usage, _cache_event, receipt_write_tier),
+        provider=_agg_cost_provider,
+        base_url=_agg_cost_base_url, api_key=_pricing_api_key(agent, receipt_route),
     )
     _moa_entries, _duck_usage, _duck_cost = _pop_moa_for_response(agent, _moa_client)
     if _duck_usage is not None:
@@ -563,12 +610,12 @@ def record_response_usage(
         _ident += f" upstream={_upstream}"
     logger.info(
         "API call #%d: model=%s provider=%s in=%d out=%d total=%d latency=%.1fs%s%s%s",
-        agent.session_api_calls, agent.model, agent.provider or "unknown",
+        agent.session_api_calls, model, provider or "unknown",
         prompt_tokens, completion_tokens, total_tokens,
         api_duration, _cache_pct, _ident, api_timing_field(agent),
     )
-    # nous.anthropic_wire=auto: the session's wire is decided once, from this first response.
-    if agent.session_api_calls == 1 and (agent.provider or "") == "nous":
+    # nous.anthropic_wire=auto: the session's wire is decided once, from a live first response (never historical receipts).
+    if receipt_route is None and agent.session_api_calls == 1 and (agent.provider or "") == "nous":
         with suppress(Exception):
             from agent.nous_wire import maybe_switch_wire_after_first_response
             maybe_switch_wire_after_first_response(agent, response, agent.session_api_calls)

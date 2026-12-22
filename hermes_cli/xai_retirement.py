@@ -160,7 +160,12 @@ def _walk_to_parent(yaml_doc: Any, dotted_path: str) -> tuple[Any, str]:
             return yaml_doc, "model"
         if isinstance(raw, dict):
             for key in ("default", "model", "name"):
-                if raw.get(key):
+                value = raw.get(key)
+                if isinstance(value, dict):  # nested ``default: {provider: xai, model: grok-3}``
+                    for inner in ("model", "default", "name"):
+                        if isinstance(value.get(inner), str) and value.get(inner):
+                            return value, inner
+                elif value:
                     return raw, key
         raise KeyError(f"No main model in the file for {dotted_path!r}")
     *parents, leaf = dotted_path.split(".")

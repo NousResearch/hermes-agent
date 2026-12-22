@@ -131,9 +131,22 @@ except ImportError as _import_exc:
     # Not installed is a normal optional state (debug); installed-but-broken logs its traceback (#87455).
     logger.log(logging.DEBUG if _import_exc.name == "telegram" else logging.WARNING, "[Telegram] python-telegram-bot import failed: %s", _import_exc, exc_info=True)
     TELEGRAM_AVAILABLE = False
-    Update = Bot = Message = InlineKeyboardButton = InlineKeyboardMarkup = Application = Any
-    CommandHandler = CallbackQueryHandler = InlineQueryHandler = TypeHandler = TelegramMessageHandler = HTTPXRequest = Any
-    LinkPreviewOptions = filters = ParseMode = ChatType = None
+    Update: Any = None
+    Bot: Any = None
+    Message: Any = None
+    InlineKeyboardButton: Any = None
+    InlineKeyboardMarkup: Any = None
+    Application: Any = None
+    CommandHandler: Any = None
+    CallbackQueryHandler: Any = None
+    InlineQueryHandler: Any = None
+    TypeHandler: Any = None
+    TelegramMessageHandler: Any = None
+    HTTPXRequest: Any = None
+    LinkPreviewOptions: Any = None
+    filters: Any = None
+    ParseMode: Any = None
+    ChatType: Any = None
 
     # Mock so ContextTypes.DEFAULT_TYPE annotations don't crash class definition without the lib.
     ContextTypes = type("_MockContextTypes", (), {"DEFAULT_TYPE": Any})
@@ -175,25 +188,25 @@ _MEDIA_KIND_KEYS = {
     "voice message": "platform.telegram.media.kind_voice", "audio file": "platform.telegram.media.kind_audio",
     "video file": "platform.telegram.media.kind_video", "video note": "platform.telegram.media.kind_video"}
 
-from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome
+from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome, TextBatchKey, shared_sender_suffix
 from plugins.platforms.telegram.telegram_audio_meta import (
     _coerce_duration_seconds, _probe_video_geometry, _probe_voice_duration_seconds, _video_thumbnail_jpeg, audio_player_fields)
 from plugins.platforms.telegram.telegram_dm_topic_send import dead_topic_may_reroute, dead_topic_retry_kwargs, private_chat, topic_gone
 from plugins.platforms.telegram.telegram_entities import (
     addressing_sources, addressing_text, expand_link_entities, expand_quote_link_entities, rich_message_filter, rich_message_text)
 from plugins.platforms.telegram.telegram_held_inbound import TelegramHeldInboundMixin
-from plugins.platforms.telegram.telegram_ingress import TelegramContactMixin
+from plugins.platforms.telegram.telegram_ingress import TelegramContactMixin, venue_lines
 from plugins.platforms.telegram.telegram_replacement import TelegramReplacementMixin
 from plugins.platforms.telegram.telegram_polling_probe import TelegramPendingProbeMixin
 from plugins.platforms.telegram.telegram_intake import effective_update_message
-from plugins.platforms.telegram.telegram_live_gates import env_allowlist_decision, refresh_telegram_gates
+from plugins.platforms.telegram.telegram_live_gates import authorization_ready, env_allowlist_decision, refresh_telegram_gates
 from plugins.platforms.telegram.telegram_media_group import (
     add_item_note, flush_media_group_event, inline_item_text, queue_media_group_event)
 from plugins.platforms.telegram.telegram_live_location import is_redundant_live_refresh
 from plugins.platforms.telegram.telegram_text_photo_pairing import (
     IMAGE_EXTENSIONS as _TELEGRAM_IMAGE_EXTENSIONS, absorb_claimed_text, claim_pending_text, is_image_document, tracking_media_items,
     wait_text_flush)
-from plugins.platforms.telegram.telegram_media_flood import TelegramMediaFloodMixin
+from plugins.platforms.telegram.telegram_media_flood import TelegramMediaFloodMixin, flood_wait_seconds
 from plugins.platforms.telegram.telegram_media_retry import unconfirmed_media_result as _unconfirmed
 from plugins.platforms.telegram import telegram_flood_window as _flood_window
 from plugins.platforms.telegram.telegram_media_fetch import (
@@ -201,6 +214,7 @@ from plugins.platforms.telegram.telegram_media_fetch import (
 from plugins.platforms.telegram.telegram_ids import normalize_telegram_chat_id, parse_send_target, parse_telegram_message_id
 from plugins.platforms.telegram.telegram_resolved_prompt import edit_keeping_prompt
 from plugins.platforms.telegram.telegram_clarify_binding import ClarifyPrompt, tap_matches_prompt
+from plugins.platforms.telegram.dm_topic_callbacks import DmPromptIndex
 from plugins.platforms.telegram.telegram_clarify_multi import handle_multi_token, multi_prompt_extras, resolve_clarify_choice
 from plugins.platforms.telegram.telegram_topic_transfer import TopicTransferFn, apply_root_dm_topic_transfer
 from gateway.approval_actor import picker_refusal, update_prompt_refusal
@@ -216,7 +230,7 @@ from plugins.platforms.telegram.telegram_split import (
     REPLY_FILE_MAX_BYTES, reply_message_count, send_reply_document, split_reply_anchor)
 from plugins.platforms.telegram.telegram_typing_gate import claim_ai_action, typing_may_fire
 from plugins.platforms.telegram.telegram_voice_mention import admit_media, cache_inbound_voice
-from plugins.platforms.telegram.telegram_group_observe import apply_group_observe_attribution, observed_media_note, shared_sender_suffix
+from plugins.platforms.telegram.telegram_group_observe import apply_group_observe_attribution, observed_media_note
 from plugins.platforms.telegram.telegram_picker_labels import model_button_labels
 from plugins.platforms.telegram.telegram_topic_routing import TelegramTopicRoutingMixin
 from plugins.platforms.telegram.telegram_vault_code import TelegramVaultCodeMixin
@@ -519,7 +533,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         self._media_group_events: dict[str, MessageEvent] = {}
         self._media_group_tasks: dict[str, asyncio.Task] = {}
         # Flushes past their pop, by (family, key): a newer chunk must not cancel them (teardown still does).
-        self._committed_flush_tasks: dict[tuple[str, str], asyncio.Task] = {}
+        self._committed_flush_tasks: dict[tuple[str, TextBatchKey], asyncio.Task] = {}
         # Aggregate client-side splits of long messages into one MessageEvent; bounds are conservative
         # for Telegram's ~1 edit/s flood envelope.
         self._text_batch_delay_seconds = self._env_float_clamped(
@@ -598,10 +612,11 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         self._model_picker_state: dict[str, dict] = {}  # per-chat interactive picker state
         self._choice_picker_state: dict[str, dict] = {}
         self._approval_state: dict[int, str] = {}  # message_id → session_key
-        self._approval_request_ids: dict[int, str] = {}  # message_id → tools.approval request id
+        self._approval_request_ids: dict[int, str] = {}  # message_id → approval.gate request id
         self._slash_confirm_state: dict[str, str] = {}  # confirm_id → session_key
         self._clarify_state: dict[str, ClarifyPrompt] = {}  # clarify_id → prompt bound to its sent message
         self._clarify_multi: dict[str, set[int]] = {}  # clarify_id → checked indices (multi-select only)
+        self._dm_prompt_index = DmPromptIndex()  # restores the card of a message-less DM-Topic tap
         # "important" (default): only final responses, approvals and slash confirmations notify;
         # "all": every message notifies (display.platforms.telegram.notifications).
         self._notifications_mode: str = "important"
@@ -1026,11 +1041,11 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         return any(marker in str(error).lower() for marker in ("message to be replied not found", "reply message not found"))
 
     async def _send_with_dm_topic_reply_anchor_retry(
-        self, send_fn: Any, send_kwargs: dict[str, Any], metadata: Optional[dict[str, Any]], media_label: str, reset_media: Optional[Any] = None, deadline: Optional[float] = None) -> Any:
-        """Send private-topic media, retrying a deleted anchor or a dead topic one step at a time. Serialized per chat with
+        self, send_fn: Any, send_kwargs: dict[str, Any], metadata: Optional[dict[str, Any]], media_label: str, reset_media: Optional[Any] = None,
+        deadline: Optional[float] = None, *, same_thread_retried: bool = False) -> Any:
+        """Send private-topic media or overflow text, retrying a deleted anchor or a dead topic one step at a time. Serialized per chat with
         ``send()`` so a file upload cannot land between two chunks of the text it accompanies. ``deadline`` bounds each try."""
         async with self._media_send_slot(send_kwargs.get("chat_id")):
-            same_thread_retried = False  # a one-off "thread not found" flake retries the same thread first, as send() does
             while True:  # anchor drop / same thread once / chat root, so it ends
                 try:
                     return await _await_with_thread_deadline(
@@ -2511,7 +2526,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                 logger.warning("[%s] set_my_commands FAILED for scope %s: %s", self.name, scope_name, scope_err)
         if hidden_count:
             logger.info(
-                "[%s] Telegram menu: %d commands registered, %d hidden (over %d limit). Use /commands for full list.",
+                "[%s] Telegram menu: %d commands registered, %d hidden (over %d limit). Use /help <page> for the full list.",
                 self.name, len(menu_commands), hidden_count, max_commands)
 
     @staticmethod
@@ -2734,13 +2749,13 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         before = {g: list(hs) for g, hs in handlers.items()}
         super()._wire_plugin_handlers(native)
         for group, current in handlers.items():
-            prior = before.get(group, [])
-            prior_ids = {id(h) for h in prior}
+            prior_ids = {id(h) for h in before.get(group, ())}
+            kept = [h for h in current if id(h) in prior_ids]
             added = [h for h in current if id(h) not in prior_ids]
-            first_core = next((i for i, h in enumerate(prior) if id(h) in core_ids), None)
+            first_core = next((i for i, h in enumerate(kept) if id(h) in core_ids), None)
             if not added or first_core is None:
                 continue
-            current[:] = prior[:first_core] + added + prior[first_core:]
+            current[:] = kept[:first_core] + added + kept[first_core:]
 
     async def _build_ptb_requests(self) -> tuple:
         """Build the (general, getUpdates) HTTPXRequest pair: fallback-IP transport, explicit proxy, or
@@ -3665,40 +3680,39 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
     async def _send_overflow_continuation(
         self, chat_id: str, chunk: str, reply_to_id: Optional[int], thread_kwargs: dict[str, Any],
         thread_id: Optional[str], metadata: Optional[dict[str, Any]], finalize: bool):
-        """Send one continuation chunk (MarkdownV2 then plain on finalize; raw when streaming); drops the
-        reply anchor once on 'reply message not found'. Returns the sent message, the flood-cap result on
-        a flood refusal, or None."""
+        """Send a continuation, recovering a lost anchor or private topic one constraint at a time.
+        Returns the sent message, a flood-cap result, or None."""
         base = {**self._link_preview_kwargs(), **self._notification_kwargs(metadata)}
         for use_markdown in (True, False) if finalize else (False,):
             try:
-                if use_markdown:
-                    text = _separate_chunk_indicator_from_fence(self.format_message(chunk))
-                else:
-                    # Degrade to stripped text on finalize (raw ** / ``` would render literally); previews stay raw.
-                    text = _strip_mdv2(chunk) if finalize else chunk
+                # Final plain retries strip Markdown; streaming previews stay raw.
+                text = (_separate_chunk_indicator_from_fence(self.format_message(chunk)) if use_markdown
+                        else _strip_mdv2(chunk) if finalize else chunk)
                 return await _await_with_thread_deadline(
                     self._bot.send_message(
                     chat_id=normalize_telegram_chat_id(chat_id), text=text, parse_mode=ParseMode.MARKDOWN_V2 if use_markdown else None,
                     reply_to_message_id=reply_to_id, **thread_kwargs, **base),
                     timeout=_TEXT_SEND_DEADLINE, label="telegram-send", dump_on_blocked_loop=False)
             except Exception as send_err:
-                if self._is_reply_anchor_missing_error(send_err):
-                    retry_thread_kwargs = self._thread_kwargs_for_send(
-                        chat_id, thread_id, metadata, reply_to_message_id=None)
+                gone = thread_id and dead_topic_may_reroute(chat_id, metadata) and topic_gone(chat_id, send_err)
+                if gone or self._is_reply_anchor_missing_error(send_err):
+                    if gone:  # Retry the private thread once; its anchor may also be stale.
+                        retry_thread_kwargs = {**thread_kwargs, "reply_to_message_id": reply_to_id}
+                        metadata = {**(metadata or {}), "telegram_dm_topic_reply_fallback": True}
+                    else:
+                        retry_thread_kwargs = self._thread_kwargs_for_send(chat_id, thread_id, metadata, reply_to_message_id=None)
                     try:
-                        return await _await_with_thread_deadline(
-                            self._bot.send_message(
-                            chat_id=normalize_telegram_chat_id(chat_id), text=_strip_mdv2(chunk) if finalize else chunk,
-                            **retry_thread_kwargs, **base),
-                            timeout=_TEXT_SEND_DEADLINE, label="telegram-send", dump_on_blocked_loop=False)
+                        return await self._send_with_dm_topic_reply_anchor_retry(
+                            self._bot.send_message,
+                            {"chat_id": normalize_telegram_chat_id(chat_id), "text": _strip_mdv2(chunk) if finalize else chunk,
+                             **retry_thread_kwargs, **base}, metadata, "overflow", deadline=_TEXT_SEND_DEADLINE, same_thread_retried=bool(gone))
                     except Exception as _retry_err:
                         if getattr(_retry_err, "retry_after", None) is not None or "retry after" in str(_retry_err).lower():
-                            return _flood_cap_result(float(getattr(_retry_err, "retry_after", None) or 30.0))
-                        logger.warning(
-                            "[%s] Overflow continuation no-reply retry failed: %s", self.name, _redact_telegram_error_text(_retry_err))
+                            return _flood_cap_result(flood_wait_seconds(_retry_err) or 30.0)
+                        logger.warning("[%s] Overflow continuation retry failed: %s", self.name, _redact_telegram_error_text(_retry_err))
                         return None
                 if getattr(send_err, "retry_after", None) is not None or "retry after" in str(send_err).lower():
-                    return _flood_cap_result(float(getattr(send_err, "retry_after", None) or 30.0))  # no plain retry into the penalty (#76494)
+                    return _flood_cap_result(flood_wait_seconds(send_err) or 30.0)  # no plain retry into the penalty (#76494)
                 if use_markdown:
                     continue  # try plain text on next loop iteration
                 logger.warning("[%s] Overflow continuation send failed: %s", self.name, _redact_telegram_error_text(send_err))
@@ -3780,6 +3794,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             msg = await self._send_control_message(
                 chat_id, text, parse_mode=parse_mode if parse_mode is not None else ParseMode.MARKDOWN_V2,
                 reply_markup=keyboard, thread_id=thread_id, metadata=metadata, reply_to_mode=reply_to_mode)
+            self._dm_prompt_index.remember(keyboard, msg)
             if on_sent is not None:
                 on_sent(msg)
             return SendResult(success=True, message_id=str(msg.message_id))
@@ -3798,9 +3813,11 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         def build():
             default_hint = t("platform.telegram.prompt.default_hint", default=default) if default else ""
             text = self.format_message(f"☤ *{t('platform.telegram.prompt.update_header')}*\n\n{prompt}{default_hint}")
-            if not hasattr(self, "_update_prompt_counter"):
-                self._update_prompt_counter = prompt_id_counter()
-            prompt_id = next(self._update_prompt_counter)  # an old /update card must not answer this one
+            counter = getattr(self, "_update_prompt_counter", None)
+            if counter is None:
+                counter = prompt_id_counter()
+                self.__dict__["_update_prompt_counter"] = counter
+            prompt_id = next(counter)  # an old /update card must not answer this one
             keyboard = InlineKeyboardMarkup([[
                 InlineKeyboardButton(t("platform.telegram.prompt.affirm"), callback_data=f"update_prompt:y:{prompt_id}"),
                 InlineKeyboardButton(t("platform.telegram.prompt.negate"), callback_data=f"update_prompt:n:{prompt_id}")]])
@@ -3846,9 +3863,11 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         text ``/approve`` flow."""
         def build():
             # Short ids in callback_data map back to session_key; restart-unique (prompt_id_counter).
-            if not hasattr(self, "_approval_counter"):
-                self._approval_counter = prompt_id_counter()
-            approval_id = next(self._approval_counter)
+            counter = getattr(self, "_approval_counter", None)
+            if counter is None:
+                counter = prompt_id_counter()
+                self.__dict__["_approval_counter"] = counter
+            approval_id = next(counter)
             buttons = [InlineKeyboardButton(label, callback_data=f"ea:{choice}:{approval_id}")
                        for label, choice, _ in prompt.actions]
             def on_sent(_msg):
@@ -4047,7 +4066,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
 
     def _build_model_keyboard(self, models: list, page: int, provider: Optional[dict] = None) -> tuple:
         """Build paginated model buttons. Returns (keyboard, page_info_text). Window plans: each button
-        carries the plan word (``model-b · Large``) from the provider row; other accounts are unchanged."""
+        carries the plan chip (``model-b · 3×``) from the provider row; other accounts are unchanged."""
         from hermes_cli.model_picker_usage import picker_row_suffix
         page_models, page_meta = self._format_choice_page(models, page, self._MODEL_PAGE_SIZE)
         labels = model_button_labels([str(m) for m in models], lambda m: picker_row_suffix(provider, m))
@@ -4246,7 +4265,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         user_id = str(getattr(from_user, "id", "") or "").strip()
         try:
             # No chat context on inline queries — authorize on user identity alone, DM-shaped.
-            authorized = bool(user_id) and self._is_callback_user_authorized(
+            authorized = bool(user_id) and await authorization_ready(self) and self._is_callback_user_authorized(
                 user_id, chat_id=user_id, chat_type="private", user_name=getattr(from_user, "username", None))
         except Exception:
             logger.debug("[%s] inline picker auth check failed", self.name, exc_info=True)
@@ -4291,7 +4310,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
 
     async def _callback_authorized(self, query, cb: dict[str, Any], denial_text: str) -> bool:
         """Gate a button tap on the callback allowlist; answers ``denial_text`` when refused."""
-        if self._is_callback_user_authorized(
+        if await authorization_ready(self) and self._is_callback_user_authorized(
             str(getattr(query.from_user, "id", "")), chat_id=cb["chat_id"],
             chat_type=str(cb["chat_type"]) if cb["chat_type"] is not None else None,
             thread_id=str(cb["thread_id"]) if cb["thread_id"] is not None else None, user_name=cb["user_name"]):
@@ -4305,6 +4324,8 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         if not query:
             return
         self._accept_update()
+        # DM Topics can omit the tapped card (#162919); edits of our DM cards keep its index current.
+        query = self._dm_prompt_index.track(query, self._bot)
         data = query.data or ""
         cb = self._callback_ctx(query)
         # Model picker / generic choice picker (/reasoning, /fast) need a chat id.
@@ -4312,9 +4333,12 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             (("mp:", "mpg:", "mpv:", "mm:", "mc:", "mb", "mx", "mg:"), self._handle_model_picker_callback, "_model_picker_state"),
             (("cp:",), self._handle_choice_picker_callback, "_choice_picker_state")):
             if data.startswith(prefixes):
-                chat_id = str(query.message.chat_id) if query.message else None
+                if query.message is None:  # no card to bind to: answer, or the tap spins forever (#163068)
+                    await answer_callback(query, _toast("platform.telegram.picker.expired_rerun"))
+                    return
+                chat_id = str(query.message.chat_id)
                 state = getattr(self, states).get(chat_id) or {}  # one gate for every picker: admitted, then its opener or an admin
-                if chat_id and await self._callback_authorized(query, cb, _unauthorized()):
+                if await self._callback_authorized(query, cb, _unauthorized()):
                     # Old cards keep their callback_data after a restart; bind taps to the sent message.
                     tapped = getattr(query.message, "message_id", None)
                     if state and None not in (state.get("msg_id"), tapped) and str(state["msg_id"]) != str(tapped):
@@ -4325,12 +4349,17 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                             extra=self.config.extra)):
                         await handler(query, data, chat_id)
                 return
-        for prefix, handler in (
-            ("gt:", self._handle_gmail_triage_callback), ("ea:", self._handle_exec_approval_callback),
-            ("sc:", self._handle_slash_confirm_callback), ("cl:", self._handle_clarify_callback),
-            ("update_prompt:", self._handle_update_prompt_callback)):
+        # Prompt cards are bound to the chat that got them; a tap with no card (one this process did not
+        # send to the tapper's own DM) fails closed. gt: cards come from a script and need none.
+        for prefix, handler, needs_card in (
+            ("gt:", self._handle_gmail_triage_callback, False), ("ea:", self._handle_exec_approval_callback, True),
+            ("sc:", self._handle_slash_confirm_callback, True), ("cl:", self._handle_clarify_callback, True),
+            ("update_prompt:", self._handle_update_prompt_callback, True)):
             if data.startswith(prefix):
-                await handler(query, data, cb)
+                if needs_card and query.message is None:
+                    await answer_callback(query, _toast("platform.telegram.slash_confirm.already_resolved"))
+                else:
+                    await handler(query, data, cb)
                 return
         logger.debug("[%s] unhandled callback query (data=%r)", self.name, data[:64])
         await answer_callback(query)  # no handler owns it (stale build, data-less game tap): ack anyway or it spins (#78788)
@@ -4353,7 +4382,8 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         try:
             approval_id = int(parts[2])
         except (ValueError, IndexError):
-            return await answer_callback(query, _toast("platform.telegram.approval.toast_invalid_data"))
+            await answer_callback(query, _toast("platform.telegram.approval.toast_invalid_data"))
+            return
         resolved = _toast("platform.telegram.approval.toast_already_resolved")
         if not (session_key := await self._claim_callback_state(
                 query, cb, self._approval_state, approval_id, _unauthorized(), resolved, pop=False)):
@@ -4361,13 +4391,15 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         from gateway.approval_actor import approval_refusal, refusal_text
         request_id = self._approval_request_ids.get(approval_id)
         if requester := approval_refusal(session_key, getattr(query.from_user, "id", ""), extra=self.config.extra, request_id=request_id, choice=choice):
-            return await answer_callback(query, refusal_text(requester)[:_TOAST_LIMIT], show_alert=True)
+            await answer_callback(query, refusal_text(requester)[:_TOAST_LIMIT], show_alert=True)
+            return
         if not self._approval_state.pop(approval_id, None):  # a concurrent tap claimed it first
-            return await answer_callback(query, resolved)
+            await answer_callback(query, resolved)
+            return
         self._approval_request_ids.pop(approval_id, None)
         user_display = getattr(query.from_user, "first_name", None) or t("platform.telegram.user_fallback")
         try:  # resolve FIRST, render after: a tap after the wait timed out (count == 0) is not "Approved" (#63501)
-            from tools.approval import resolve_gateway_approval_card
+            from approval.gate import resolve_gateway_approval_card
             count = resolve_gateway_approval_card(session_key, choice, request_id,
                                                   actor_id=getattr(query.from_user, "id", ""), extra=self.config.extra)
             logger.info("Telegram button resolved %d approval(s) for session %s (choice=%s, user=%s)", count, session_key, choice, getattr(query.from_user, "id", None))
@@ -4401,9 +4433,11 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             return
         from gateway.approval_actor import refusal_text, slash_confirm_refusal
         if requester := slash_confirm_refusal(session_key, confirm_id, getattr(query.from_user, "id", ""), extra=self.config.extra):
-            return await answer_callback(query, refusal_text(requester)[:_TOAST_LIMIT], show_alert=True)
+            await answer_callback(query, refusal_text(requester)[:_TOAST_LIMIT], show_alert=True)
+            return
         if not self._slash_confirm_state.pop(confirm_id, None):  # a concurrent tap claimed it first
-            return await answer_callback(query, resolved)
+            await answer_callback(query, resolved)
+            return
         label_key = {"once": "slash_confirm.resolved_once", "always": "slash_confirm.resolved_always", "cancel": "slash_confirm.resolved_cancel"}.get(
             choice, "approval.resolved_generic")
         user_display = getattr(query.from_user, "first_name", None) or t("platform.telegram.user_fallback")
@@ -4413,8 +4447,8 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         await edit_keeping_prompt(self, query, decided)
         # The runner stored a handler keyed by session_key; run it and send any returned text as a follow-up.
         try:
-            from tools import slash_confirm as _slash_confirm_mod
-            result_text = await _slash_confirm_mod.resolve(session_key, confirm_id, choice)
+            from approval.slash_confirm import resolve as resolve_slash_confirm
+            result_text = await resolve_slash_confirm(session_key, confirm_id, choice)
             if result_text and query.message:
                 # Inherit the prompt's topic: forums use message_thread_id; private DM-topic lanes need
                 # both the topic id and the prompt reply anchor.
@@ -4453,7 +4487,8 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             return
         from gateway.approval_actor import clarify_refusal, refusal_text
         if requester := clarify_refusal(clarify_id, getattr(query.from_user, "id", ""), extra=self.config.extra):
-            return await answer_callback(query, refusal_text(requester)[:_TOAST_LIMIT], show_alert=True)
+            await answer_callback(query, refusal_text(requester)[:_TOAST_LIMIT], show_alert=True)
+            return
         user_display = getattr(query.from_user, "first_name", None) or t("platform.telegram.user_fallback")
         if await handle_multi_token(self, query, clarify_id, choice_token, prompt, user_display):
             return
@@ -4462,7 +4497,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             # Flip to text-capture (the next message resolves it); keep _clarify_state until then.
             flipped = False
             try:
-                from tools.clarify_gateway import mark_awaiting_text
+                from approval.clarify_gateway import mark_awaiting_text
                 flipped = mark_awaiting_text(clarify_id)
             except Exception as exc:
                 logger.warning("[%s] mark_awaiting_text failed: %s", self.name, exc)
@@ -4485,7 +4520,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             return
         resolved_text: Optional[str] = None
         try:
-            from tools.clarify_gateway import get_pending
+            from approval.clarify_gateway import get_pending
             entry = get_pending(clarify_id)
             if entry and entry.choices and 0 <= idx < len(entry.choices):
                 resolved_text = entry.choices[idx]
@@ -4561,7 +4596,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         success = False
         try:
             # A user script under HERMES_HOME the agent can write: scrubbed like cron and quick-command scripts.
-            from tools.environments.local import build_subprocess_env
+            from terminal_backends.local import build_subprocess_env
             proc = await asyncio.create_subprocess_exec(
                 str(script_path), arg, *extra_args, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
                 env=build_subprocess_env(strip_launch_profile=True))
@@ -4870,11 +4905,11 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         animations = [img for img in images if is_anim(img[0])]
         photos = [img for img in images if not is_anim(img[0])]
         from plugins.platforms.telegram.telegram_album import send_animations, send_photo_album
-        delivered, ambiguous = await send_animations(self, chat_id, animations, metadata, human_delay)  # a lost GIF receipt stays unknown
+        delivered, ambiguous, linked = await send_animations(self, chat_id, animations, metadata, human_delay)  # a lost GIF receipt stays unknown
         if not photos:
-            return SendResult(success=delivered, error=None if delivered else "all images failed to send",
+            return SendResult(success=delivered, error=None if delivered else "all images failed to send", link_fallback=bool(linked) and not delivered,
                               raw_response={"ambiguous": True} if ambiguous else None)
-        return await send_photo_album(self, chat_id, photos, metadata, human_delay, delivered=delivered, ambiguous=ambiguous)
+        return await send_photo_album(self, chat_id, photos, metadata, human_delay, delivered=delivered, ambiguous=ambiguous, linked=linked)
 
     async def send_image_file(
         self, chat_id: str, image_path: str, caption: Optional[str] = None, reply_to: Optional[str] = None,
@@ -4894,7 +4929,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             else:
                 logger.warning(
                     "[%s] Failed to send Telegram local image as photo, trying document fallback: %s", self.name,
-                    _redact_telegram_error_text(e), exc_info=True)
+                    _redact_telegram_error_text(e), exc_info=e)
             # Document has no dimension limit (50MB only); if even that fails, base adapter text.
             try:
                 return await self.send_document(
@@ -4972,7 +5007,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         """Send a URL image as a Telegram photo: URL send (<5MB) → download+upload (≤10MB) → base text."""
         if not self._bot:
             return SendResult(success=False, error="Not connected")
-        from tools.url_safety import is_safe_url
+        from utils.url_safety import is_safe_url
         if not is_safe_url(image_url):
             logger.warning("[%s] Blocked unsafe image URL (SSRF protection)", self.name)
             return await super().send_image(chat_id, image_url, caption, reply_to, metadata=metadata)
@@ -4990,7 +5025,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                 "[%s] URL-based send_photo failed, trying file upload: %s", self.name, _redact_telegram_error_text(e), exc_info=True)
             try:
                 from gateway.platforms.base import read_httpx_body_with_limit, ssrf_redirect_guard
-                from tools.url_safety import create_ssrf_safe_async_client
+                from utils.url_safety import create_ssrf_safe_async_client
                 async with create_ssrf_safe_async_client(timeout=30.0, event_hooks={"response": [ssrf_redirect_guard]}) as client, \
                         client.stream("GET", image_url) as resp:
                     resp.raise_for_status()
@@ -5068,7 +5103,8 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             return
         lock = locks.setdefault(key, asyncio.Lock())
         async with lock:
-            owners[key] = task
+            if task is not None:
+                owners[key] = task
             try:
                 yield
             finally:
@@ -5640,10 +5676,10 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             event.text = self._append_observed_note(event.text, "[Observed Telegram attachment could not be read, not cached.]")
             return
         if status == "ok":
-            event.media_urls = []
-            event.media_types = []
-            event.media_text_inlined = []
-            self._attach_cached(event, cached, observed_media_note(cached), "[Telegram] Cached observed group %s at %s")
+            event.media_urls, event.media_types, event.media_text_inlined = [], [], []
+            note = observed_media_note(cached)
+            event.__dict__["_observed_media"] = {"kind": cached.kind, "name": cached.display_name, "length": len(note)}
+            self._attach_cached(event, cached, note, "[Telegram] Cached observed group %s at %s")
 
     def _attach_cached(self, event: MessageEvent, cached, note: str, log_fmt: str, *, retype: bool = True) -> None:
         """Append a cached attachment to the event (with ``retype``, the first one's kind sets the message type)."""
@@ -5722,15 +5758,15 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         try:
             event = event or self._build_message_event(message, msg_type, update_id=update_id)
             session_entry = store.get_or_create_session(self._telegram_group_observe_shared_source(event.source))
-            entry = {
-                "role": "user", "content": self._telegram_group_observe_attributed_text(event),
-                "timestamp": time.time(), "observed": True}
+            entry = {"role": "user", "content": self._telegram_group_observe_attributed_text(event),
+                     "timestamp": time.time(), "observed": True}
+            if media := getattr(event, "_observed_media", None):
+                entry["display_metadata"] = {"observed_media": media}
             if event.message_id:
                 entry["message_id"] = str(event.message_id)
             self._accept_update()
             store.append_to_transcript(session_entry.session_id, entry)
-            logger.info(
-                "[%s] Telegram group message observed (no bot trigger): chat=%s from=%s", adapter_name,
+            logger.info("[%s] Telegram group message observed (no bot trigger): chat=%s from=%s", adapter_name,
                 getattr(getattr(message, "chat", None), "id", "unknown"), event.source.user_id or "unknown")
         except Exception as exc:
             self._fail_update_preparation()
@@ -5839,7 +5875,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         media cached, attribution applied."""
         from plugins.platforms.telegram.telegram_context import group_trigger_text
         event = self._build_message_event(msg, msg_type, update_id=update.update_id)
-        event.text = group_trigger_text(self, msg, event.text)
+        event.text = group_trigger_text(self, msg, event.text) or ""
         await self._cache_replied_media(msg, event)
         return self._apply_telegram_group_observe_attribution(event)
 
@@ -5849,7 +5885,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         if not msg or not (msg.text or rich_message_text(msg)):
             return
         # Auth check first: blocked users must not reach batching, the observed transcript, or the agent.
-        if not self._is_user_authorized_from_message(msg):
+        if not (await authorization_ready(self) and self._is_user_authorized_from_message(msg)):
             self._log_blocked_user(msg)
             return
         if await self.consume_vault_code_reply(msg):  # a one-time code: deleted, handed over, never a turn
@@ -5866,7 +5902,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             return
         if not self._should_process_message(msg, is_command=True):
             return
-        if not self._is_user_authorized_from_message(msg):
+        if not (await authorization_ready(self) and self._is_user_authorized_from_message(msg)):
             self._log_blocked_user(msg)
             return
         await self._ensure_forum_commands(msg)
@@ -5884,7 +5920,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         msg = self._effective_update_message(update)
         if not msg:
             return
-        if not self._is_user_authorized_from_message(msg):
+        if not (await authorization_ready(self) and self._is_user_authorized_from_message(msg)):
             self._log_blocked_user(msg)
             return
         venue = getattr(msg, "venue", None)
@@ -5897,14 +5933,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             return
         if not self._gate_or_observe(msg, update, MessageType.LOCATION):
             return
-        parts = ["[The user shared a location pin.]"]
-        if venue:
-            title = getattr(venue, "title", None)
-            address = getattr(venue, "address", None)
-            if title:
-                parts.append(f"Venue: {title}")
-            if address:
-                parts.append(f"Address: {address}")
+        parts = ["[The user shared a location pin.]", *venue_lines(venue)]
         parts += [
             f"latitude: {lat}", f"longitude: {lon}", f"Map: https://www.google.com/maps/search/?api=1&query={lat},{lon}",
             "Ask what they'd like to find nearby (restaurants, cafes, etc.) and any preferences."]
@@ -5913,10 +5942,6 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         await self.handle_message(self._apply_telegram_group_observe_attribution(event))
 
     # -- Text message aggregation (handles Telegram client-side splits) --
-
-    def _text_batch_key(self, event: MessageEvent) -> str:
-        """The mixin's batching key (topic recovery included) plus the sender, so two observed-group members never merge."""
-        return super()._text_batch_key(event) + shared_sender_suffix(event)
 
     def _enqueue_text_event(self, event: MessageEvent) -> None:
         """Buffer a text chunk, or hold it while delayed delivery must be dropped."""
@@ -5931,7 +5956,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             record_typed_text(existing, merged)
         self._accept_update()
 
-    async def _flush_buffered(self, pending: dict, tasks: dict, key: str, delay: float, where: str, log_fn=None, pause=None) -> None:
+    async def _flush_buffered(self, pending: dict, tasks: dict, key: TextBatchKey, delay: float, where: str, log_fn=None, pause=None) -> None:
         """Shared delayed-flush body: sleep (or ``pause(delay)``), pop, hold if teardown started, else dispatch.
         A cancel after the pop but before durable dispatch re-holds the event (never lose it)."""
         current_task = asyncio.current_task()
@@ -5985,12 +6010,12 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             return min(self._text_batch_delay_seconds, self._TEXT_BATCH_SHORT_DELAY_S)
         return self._text_batch_delay_seconds
 
-    async def _flush_text_batch(self, key: str) -> None:
+    async def _flush_text_batch(self, key: TextBatchKey) -> None:
         """Own flush body (a cancel after the pop HOLDs the event: PTB acked it); a claiming image holds it (#33270)."""
         await self._flush_buffered(
             self._pending_text_batches, self._pending_text_batch_tasks, key,
             self._text_batch_delay_for(self._pending_text_batches.get(key)), "text",
-            lambda ev: logger.info("[Telegram] Flushing text batch %s (%d chars)", key, len(ev.text or "")),
+            lambda ev: logger.info("[Telegram] Flushing text batch %s (%d chars)", hash_for_log(key), len(ev.text or "")),
             pause=lambda delay: wait_text_flush(self, key, delay))
 
     # -- Photo batching --
@@ -6171,21 +6196,21 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         msg = self._effective_update_message(update)  # channel posts arrive as update.channel_post
         if not msg:
             return
-        if not self._is_user_authorized_from_message(msg):
+        if not (await authorization_ready(self) and self._is_user_authorized_from_message(msg)):
             self._log_blocked_user(msg, level=logging.INFO, what="media from unauthorized user")
             return
         if (clips := await admit_media(self, msg)) is None:  # {} = admitted as usual, else spoken-wake-word clips
             if self._should_observe_unmentioned_group_message(msg):
                 _event = self._build_message_event(msg, self._media_message_type(msg), update_id=update.update_id)
                 if msg.caption:
-                    _event.text = self._clean_bot_trigger_text(expand_link_entities(msg))
+                    _event.text = self._clean_bot_trigger_text(expand_link_entities(msg)) or ""
                 await self._cache_observed_media(msg, _event)
                 self._observe_unmentioned_group_message(msg, _event.message_type, update_id=update.update_id, event=_event)
             return
         event = self._build_message_event(msg, self._media_message_type(msg), update_id=update.update_id)
         if msg.caption:
             from plugins.platforms.telegram.telegram_context import group_trigger_text
-            event.text = group_trigger_text(self, msg, expand_link_entities(msg))
+            event.text = group_trigger_text(self, msg, expand_link_entities(msg)) or ""
         # Stickers: _handle_sticker overwrites event.text with its vision description, so observe attribution must run after it.
         if msg.sticker:
             await self._handle_sticker(msg, event)

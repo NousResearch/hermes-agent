@@ -64,6 +64,7 @@ _FUTURE_TYPES = (asyncio.Future, concurrent.futures.Future)
 _DEFAULT_BOUNDARY_PLACEHOLDER = "⏸ 等待审批中..."
 
 
+
 @dataclass
 class StreamConsumerConfig:
     """Runtime config for a single stream consumer instance."""
@@ -144,13 +145,20 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
         # ``_run_agent_mark_streamed_delivery`` must not fire for it (#105341). Default True: every
         # other construction site (incl. the proxy path) creates consumers only when streaming is on.
         self.stream_deltas_enabled = True
-        # Only platforms needing an explicit finalize call (DingTalk AI Cards) force a
+        # Only platforms needing an explicit finalize call (e.g. AI Cards) force a
         # redundant final edit; ``is True`` keeps MagicMock adapters out.
         self._adapter_requires_finalize = getattr(adapter, "REQUIRES_EDIT_FINALIZE", False) is True
         # Telegram bounds edit retries at 5s; a fallback must not wait longer.
         self._max_fallback_flood_retry_seconds = 5.0
 
         self._queue: queue.Queue = queue.Queue()
+        # finish() wakes the run loop's tick sleep: the turn's cleanup awaits this task, so the
+        # reply's terminal frame must not wait out a whole poll interval.
+        self._done_wake = asyncio.Event()
+        self._run_loop_ref: asyncio.AbstractEventLoop | None = None
+        # _DONE is queued and not drained yet: a drain that stopped at an earlier control item
+        # (segment break, commentary, flush, approval boundary) must not sleep before reaching it.
+        self._done_queued = False
         # Every real preview id on screen this response (fresh-final deletes them all);
         # the per-segment set holds only the active segment so failure recovery never
         # deletes an earlier finalized preamble/commentary.
@@ -404,7 +412,7 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
 
     def close_for_approval_prompt(
         self, placeholder: str | None = None, reason: str = "Approval", reopen: bool = False,
-    ) -> asyncio.Future:
+    ) -> asyncio.Future | concurrent.futures.Future | tuple[asyncio.Future | concurrent.futures.Future, dict[str, bool]]:
         """Queue an interaction boundary (approval / clarify prompt) from sync context.
         run() finalizes the current native stream (``placeholder`` when empty), then per
         ``reopen``: False (approval; unbounded waits) degrades to one send() at got_done;
@@ -572,11 +580,31 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
         loop adopts it as the finalize payload.  Interrupt/error paths call ``finish()`` bare."""
         if final_text is not None:
             self._queue.put((_FINAL_TEXT, final_text))
+        self._done_queued = True  # before the put: the drain that takes _DONE clears it
         self._queue.put(_DONE)
+        if (loop := self._run_loop_ref) is not None:
+            with contextlib.suppress(RuntimeError):  # the loop already closed: nothing waits on the tick
+                loop.call_soon_threadsafe(self._done_wake.set)
+
+    async def _tick(self) -> None:
+        """The poll interval between drains; ``finish()`` cuts one short. The wake is consumed, so a
+        loop that keeps polling after it (a drain that could not finish) sleeps again, never spins.
+        No sleep while ``_DONE`` is still queued behind a control item the last drain stopped at."""
+        if self._done_queued and not self._queue.empty():
+            # Only with something left to drain, and always yielding: a flag that outlived its _DONE
+            # falls through to the wake wait (finish() sets the wake after its put), never a spin.
+            self._done_wake.clear()
+            await asyncio.sleep(0)
+            return
+        with contextlib.suppress(TimeoutError):
+            async with asyncio.timeout(0.05):
+                await self._done_wake.wait()
+        self._done_wake.clear()
 
     async def run(self) -> None:
         """Async task that drains the queue and edits the platform message. Its sends are pieces of
         one reply the consumer counts itself, so the adapter never files one on its own."""
+        self._run_loop_ref = asyncio.get_running_loop()
         with reply_file_off():
             await self._run_loop()
 
@@ -665,7 +693,7 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
                 if tick.got_flush:
                     self._signal_flush(tick.flush_event)
 
-                await asyncio.sleep(0.05)  # Small yield to not busy-loop
+                await self._tick()  # Small yield to not busy-loop
 
         except asyncio.CancelledError:
             await self._on_cancelled()
@@ -719,6 +747,7 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
             except queue.Empty:
                 return tick
             if item is _DONE:
+                self._done_queued = False
                 tick.got_done = True
                 return tick
             if item is _NEW_SEGMENT:
@@ -989,7 +1018,7 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
         # unlike an EDIT, which REQUIRES_EDIT_FINALIZE adapters still need a pass for.
         tick.draft_final_fresh_send = (tick.got_done and self._use_draft_streaming
                                        and self._message_id is None)
-        # Segment break finalizes so platforms needing explicit closure (DingTalk AI
+        # Segment break finalizes so platforms needing explicit closure (e.g. AI
         # Cards) don't leave the segment stuck loading; it closes a preamble, not the
         # answer.
         tick.update_visible = await self._send_or_edit(

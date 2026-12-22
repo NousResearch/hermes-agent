@@ -23,6 +23,7 @@ from persistence.conversation.sessions import (
     RuntimeLock,
     SessionLineageKind,
     SessionRecord,
+    SessionTitleRef,
     TitleConflict,
     TitleSource,
     sanitize_title,
@@ -186,6 +187,15 @@ class SessionTitlesConfigMixin:
         row = self._table(scope).get(session_id)
         return None if row is None or row["title"] is None else row["title_source"]
 
+    def title_by_id_or_key(self, *, session_id: Optional[SessionId] = None,
+                           session_key: Optional[str] = None) -> Optional[SessionTitleRef]:
+        table = self._table(self._backend.scope)
+        row = table.get(session_id) if session_id else None
+        if row is None and session_key:
+            keyed = [r for r in table.values() if r["session_key"] == session_key]
+            row = max(keyed, key=lambda r: r["last_activity_at"] if r["last_activity_at"] is not None else r["started_at"].timestamp(), default=None)
+        return None if row is None else SessionTitleRef(session_id=SessionId(row["session_id"]), title=row["title"])
+
     def _titled(self, scope: ProfileScope, title: str) -> Optional[dict[str, Any]]:
         """The row holding ``title``; a retired canonical Bot Chat reads as absent."""
         row = next((row for row in self._table(scope).values() if row["title"] == title), None)
@@ -267,6 +277,20 @@ class SessionTitlesConfigMixin:
         if row is not None:
             self._set_config(row, self._merged(row["model_config"], patch))
 
+    def patch_model_config_at_tip(self, session_id: SessionId,
+                                  patch: Mapping[str, Optional[JsonValue]]) -> SessionId:
+        scope = self._backend.scope
+        if not session_id or not patch:
+            return session_id
+        from .lineage import compression_tip
+
+        with self._backend._lock:
+            tip = compression_tip(self._backend, scope, str(session_id))
+            row = self._table(scope).get(tip)
+            if row is not None:
+                self._set_config(row, self._merged(row["model_config"], patch))
+            return SessionId(tip)
+
     def advance_onboarding_run(self, session_id: SessionId, event: Any, *, now: float) -> OnboardingAdvance:
         scope = self._backend.scope
         from session_rules.onboarding_flow import Facts, apply, is_active
@@ -299,6 +323,16 @@ class SessionTitlesConfigMixin:
         rows = [row for row in self._table(scope).values() if row["model_config"].get(key) is not None]
         rows.sort(key=lambda row: (row["started_at"], row["session_id"]), reverse=True)
         return tuple(SessionId(row["session_id"]) for row in rows)
+
+    def recent_model_config_key_ids(self, key: str, limit: int) -> tuple[SessionId, ...]:
+        scope = self._backend.scope
+        if limit <= 0:
+            return ()
+        rows = [row for row in self._table(scope).values()
+                if row["model_config"].get(key) is not None
+                and (row.get("end_reason") or "") != "compression"]
+        rows.sort(key=lambda row: (row["started_at"], row["session_id"]), reverse=True)
+        return tuple(SessionId(row["session_id"]) for row in rows[:limit])
 
     def update_model(
         self,

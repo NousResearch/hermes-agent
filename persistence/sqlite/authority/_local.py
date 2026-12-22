@@ -15,8 +15,9 @@ from persistence.authority.bindings import SessionBinding
 from persistence.authority.vocabulary import LEGACY_LOCAL_SOURCES
 from persistence.core.errors import AuthorityRefusal
 from persistence.core.identity import SessionId
+from persistence.sqlite._schema_ddl import LOCAL_POLICY_GLOB_LITERAL, local_policy_target_expr
 from session_rules.legacy_local import not_client_labels
-from session_rules.local_create import same_create_retry
+from session_rules.local_create import refused_retry_detail, same_create_retry
 
 from ..gateway._local_lineage import hand_off_conversations, moved_receipts
 from ._runtime import _epoch, _json
@@ -44,11 +45,15 @@ def commit_local_session(holder, *, epoch, receipt, client_request, created_sour
                 saved = json.loads(old[0])
                 same = all(saved[k] == receipt[k] for k in (
                     'profile_id', 'principal_id', 'request_id', 'session_id', 'route'))
-                same = same and same_create_retry(saved['policy'], receipt['policy']['request_json'], request)
+                detail = None
+                if same and not same_create_retry(saved['policy'], receipt['policy']['request_json'], request):
+                    detail = refused_retry_detail(saved['policy'], receipt['policy']['request_json'], request)
             except (ValueError, TypeError, KeyError) as exc:
                 raise AuthorityRefusal('storage_unavailable') from exc
             if not same:
                 raise AuthorityRefusal('invalid_params')
+            if detail:
+                raise AuthorityRefusal('invalid_params', field='request_id', detail=detail)
             return saved, False
         from ..conversation._store.retirement import RETIRED_PREFIX
         if conn.execute('SELECT 1 FROM state_meta WHERE key=?', (RETIRED_PREFIX + sid,)).fetchone():
@@ -75,11 +80,11 @@ def commit_local_session(holder, *, epoch, receipt, client_request, created_sour
         created = created_source or None
         from ..conversation._store.sessions import _own_profile_name
         conn.execute('''INSERT INTO sessions(id,source,created_source,user_id,session_key,chat_id,chat_type,
-            model,cwd,profile_name,origin_json,started_at) VALUES(?,?,?,?,?,?,'dm',?,?,?,?,?)
+            model,cwd,profile_name,origin_json,started_at,project_id) VALUES(?,?,?,?,?,?,'dm',?,?,?,?,?,?)
             ON CONFLICT(id) DO NOTHING''',
             (sid, policy['source'], created, receipt['principal_id'], route,
              entry['origin']['chat_id'], policy['model'], _row_cwd(policy), _own_profile_name(holder),
-             _json(entry['origin']), started))
+             _json(entry['origin']), started, _row_project_id(policy)))
         conn.execute("INSERT INTO gateway_routing(scope,session_key,entry_json,updated_at) VALUES('',?,?,?)",
                      (route, _json(entry), started))
         conn.execute('INSERT INTO state_meta(key,value) VALUES(?,?)', (key, encoded))
@@ -97,6 +102,16 @@ def _row_cwd(policy):
         request = {}
     value = request.get('row_cwd') if isinstance(request, dict) else None
     return policy['cwd'] if not isinstance(value, str) else (value or None)
+
+
+def _row_project_id(policy):
+    """The sessions-row ``project_id`` from the create request (row metadata only; absent -> None)."""
+    try:
+        request = json.loads(policy.get('request_json') or '{}')
+    except (TypeError, ValueError):
+        request = {}
+    value = request.get('project_id') if isinstance(request, dict) else None
+    return value if isinstance(value, str) and value.strip() else None
 
 
 def release_handed_off_receipts(holder, *, epoch, lanes):
@@ -194,10 +209,11 @@ def handoff_head(holder, session_id):
 # The receipts boot restores: an open row (or one compressed away, for its catch-up), unsettled input
 # or a stored close. An ended session keeps its receipt and stays resumable; ``authorize`` restores it
 # on first touch, so the live registry no longer grows with every session ever opened (#143547 LC-36).
+# The key GLOB and the join expression match idx_state_meta_local_policy_target, so the scan reads each
+# receipt's target from the index rather than parsing its blob.
 _BOOT_RECEIPTS_SQL = (
-    "SELECT m.key FROM state_meta m LEFT JOIN sessions s "
-    "ON s.id = CASE WHEN json_valid(m.value) THEN json_extract(m.value, '$.entry.session_id') END "
-    "WHERE m.key LIKE ? AND (s.ended_at IS NULL OR s.end_reason = 'compression' "
+    f"SELECT m.key FROM state_meta m LEFT JOIN sessions s ON s.id = {local_policy_target_expr('m.value')} "
+    f"WHERE m.key GLOB {LOCAL_POLICY_GLOB_LITERAL} AND (s.ended_at IS NULL OR s.end_reason = 'compression' "
     "OR EXISTS (SELECT 1 FROM session_admissions a WHERE a.target_session_id = substr(m.key, ?) "
     "AND a.status IN ('queued','started','unknown')) "
     "OR EXISTS (SELECT 1 FROM state_meta c WHERE c.key = ? || substr(m.key, ?)))")
@@ -210,7 +226,7 @@ def local_receipt_ids(holder):
     start = len(POLICY_PREFIX) + 1
     with holder._read_ctx() as conn:
         return [row[0][len(POLICY_PREFIX):] for row in conn.execute(
-            _BOOT_RECEIPTS_SQL, (POLICY_PREFIX + '%', start, CLOSE_PREFIX, start))]
+            _BOOT_RECEIPTS_SQL, (start, CLOSE_PREFIX, start))]
 
 
 def end_idle_local_session(holder, *, epoch, session_id, target_id, reason):
@@ -395,6 +411,23 @@ def local_session_ids(holder):
     with holder._read_ctx() as conn:
         return [row[0][len(POLICY_PREFIX):] for row in conn.execute(
             'SELECT key FROM state_meta WHERE key LIKE ?', (POLICY_PREFIX + '%',))]
+
+
+def acp_candidate_ids(holder):
+    """Ids that can hold an ACP policy receipt, read from the indexed ``sessions`` table.
+
+    A receipt with ``policy.source='acp'`` creates its row as ``source='acp'``, and a peer refresh
+    relabels it ``source='local'`` with ``created_source='acp'`` (``session_policy.STORED_AS_LOCAL``).
+    A row stored before ``created_source`` was written (``source='local'``, NULL ``created_source``) says
+    nothing either way, so an OPEN one that holds a receipt is a candidate too: its receipt decides, and
+    closed legacy history is never read.
+    A candidate is only a lookup key: the caller still judges the receipt's own policy."""
+    from ..conversation._store.local import POLICY_PREFIX
+    with holder._read_ctx() as conn:
+        return [row[0] for row in conn.execute(
+            "SELECT id FROM sessions WHERE source='acp' OR (source='local' AND (created_source='acp' OR ("
+            "created_source IS NULL AND ended_at IS NULL"
+            " AND EXISTS (SELECT 1 FROM state_meta WHERE key = ? || sessions.id))))", (POLICY_PREFIX,))]
 
 
 def local_lineages(holder):

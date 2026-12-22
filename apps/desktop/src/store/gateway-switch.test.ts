@@ -1,7 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $apiRequestScope, setApiRequestConnection } from '@/api/client'
+import { completionOwner } from '@/app/chat/composer/hooks/completion-route'
+import { loadPromptHistory, promptHistoryEntries } from '@/app/chat/composer/prompt-history'
+import type { HermesGateway } from '@/hermes'
+import { rememberArchivedSession, resetArchiveUndoHistory, takeLastArchivedSession } from '@/store/archive-undo'
+import { $goalDialogDrafts } from '@/store/goal-editor-drafts'
 import { $sessionsLimit, resetSessionsLimit, SIDEBAR_SESSIONS_PAGE_SIZE } from '@/store/layout'
+import { $notifications, clearNotifications, notify } from '@/store/notifications'
 import { $projectScope, ALL_PROJECTS } from '@/store/project-scope'
 import {
   $activeSessionId,
@@ -61,6 +67,18 @@ vi.mock('@/lib/query-client', () => ({
   invalidateProfileScopedQueries: vi.fn()
 }))
 
+vi.mock('@/lib/github-pr-links', () => ({
+  resetGithubPrPreviews: vi.fn()
+}))
+
+const { resetGithubPrPreviews } = await import('@/lib/github-pr-links')
+
+vi.mock('@/lib/linear-issue-links', () => ({
+  resetLinearIssuePreviews: vi.fn()
+}))
+
+const { resetLinearIssuePreviews } = await import('@/lib/linear-issue-links')
+
 vi.mock(import('@/store/profile'), async importOriginal => {
   const actual = await importOriginal()
 
@@ -96,6 +114,52 @@ describe('wipeSessionListsForGatewaySwitch', () => {
     setSessionsLoading(true)
     $gatewaySwitching.set(false)
     clearTranscriptTailPaging()
+  })
+
+  it('isolates new-chat history across live gateway picks and soft re-homes', async () => {
+    const owner = completionOwner(null)
+    const client = (text: string) =>
+      ({ socketIdentity: {}, request: vi.fn().mockResolvedValue({ entries: [text] }) }) as unknown as HermesGateway
+    const a = client('private on A')
+    const b = client('private on B')
+
+    loadPromptHistory(a, owner, 'default')
+    await vi.waitFor(() => expect(promptHistoryEntries(owner, 'default', a)).toEqual(['private on A']))
+
+    // A live pick changes sockets without wiping the other registered gateways.
+    loadPromptHistory(b, owner, 'default')
+    expect.soft(promptHistoryEntries(owner, 'default', b)).toEqual([])
+    expect.soft(b.request).toHaveBeenCalledWith('prompt.history.list', { profile: 'default' })
+
+    await vi.waitFor(() => expect(promptHistoryEntries(owner, 'default', b)).toEqual(['private on B']))
+
+    // A Settings apply can reuse the same client for a different backend.
+    wipeSessionListsForGatewaySwitch()
+    expect(promptHistoryEntries(owner, 'default', a)).toEqual([])
+    expect(promptHistoryEntries(owner, 'default', b)).toEqual([])
+  })
+
+  it('keeps open goal dialogs: each is keyed by its own machine and profile, and a recycle of the same backend must not close it', () => {
+    const drafts = {
+      'conn-a\u0000default\u0000s1': {
+        edit: { id: 'd1', round: { createdAt: 1, title: 'Ship' }, selectionEnd: 0, selectionStart: 0, text: 'Ship it' }
+      }
+    }
+    $goalDialogDrafts.set(drafts)
+    wipeSessionListsForGatewaySwitch()
+    expect($goalDialogDrafts.get()).toBe(drafts)
+  })
+
+  it("forgets the outgoing gateway's PR link previews", () => {
+    vi.mocked(resetGithubPrPreviews).mockClear()
+    wipeSessionListsForGatewaySwitch()
+    expect(resetGithubPrPreviews).toHaveBeenCalledTimes(1)
+  })
+
+  it("forgets the outgoing gateway's Linear issue link previews", () => {
+    vi.mocked(resetLinearIssuePreviews).mockClear()
+    wipeSessionListsForGatewaySwitch()
+    expect(resetLinearIssuePreviews).toHaveBeenCalledTimes(1)
   })
 
   it('clears lists and arms loading so sidebar skeletons retrigger', () => {
@@ -464,5 +528,22 @@ describe('beginGatewaySwitch / endGatewaySwitch — the shared switch commit poi
       '[gateway-switch] cannot repaint the active source because no switch lifecycle is registered'
     )
     debug.mockRestore()
+  })
+})
+
+describe('archive undo across a gateway switch', () => {
+  afterEach(() => {
+    resetArchiveUndoHistory()
+    clearNotifications()
+  })
+
+  it('drops the outgoing backend’s pending restore and its toast', () => {
+    rememberArchivedSession({ sessionId: 'old-archived' })
+    notify({ durationMs: 5_000, message: 'Archived' })
+
+    wipeSessionListsForGatewaySwitch()
+
+    expect(takeLastArchivedSession()).toBeUndefined()
+    expect($notifications.get()).toEqual([])
   })
 })

@@ -9,17 +9,53 @@ import { arCommon } from './ar_common'
 import { arConnectors } from './ar_connectors'
 import { arDiagnostics } from './ar_diagnostics'
 import { arFirstRun } from './ar_first_run'
+import { arInbox } from './ar_inbox'
 import { arSettings } from './ar_settings'
 import { defineLocale, type TranslationOverrides } from './define-locale'
+import { portalComposerCopy } from './portal-composer-copy'
+import { simplifiedAgentsCopy } from './simplified-agents'
 
 export const arOverrides = {
+  githubPrLink: {
+    stateMerged: 'مدموج',
+    stateOpen: 'مفتوح',
+    stateDraft: 'مسودة',
+    stateClosed: 'مغلق',
+    branch: 'الفرع',
+    privateRepo: 'مستودع خاص'
+  },
+  linearIssueLink: {
+    stateTriage: 'الفرز',
+    stateBacklog: 'قائمة الانتظار',
+    stateUnstarted: 'للتنفيذ',
+    stateStarted: 'قيد التنفيذ',
+    stateCompleted: 'مكتمل',
+    stateCanceled: 'ملغى',
+    priorityUrgent: 'عاجل',
+    priorityHigh: 'عالية',
+    priorityMedium: 'متوسطة',
+    priorityLow: 'منخفضة',
+    priority: 'الأولوية',
+    assignee: 'المكلّف',
+    labels: 'التصنيفات'
+  },
+  simplifiedAgents: simplifiedAgentsCopy['ar'],
   gatewayGroupOpen: {
-    opening: "جارٍ فتح محادثة المجموعة…",
+    opening: 'جارٍ فتح محادثة المجموعة…',
     lookupFailed: "تعذّر العثور على هذه المجموعة على البوابة. حاول مجددًا.",
-    missing: "لم تعد محادثة المجموعة هذه موجودة."
+    missing: 'لم تعد محادثة المجموعة هذه موجودة.'
+  },
+
+  chatAgentChip: {
+    hideAgentName: 'إخفاء اسم الوكيل',
+    showAgentName: 'إظهار اسم الوكيل'
   },
 
   catalog: {
+    searchCategories: 'البحث في الفئات',
+    noCategoryMatches: (query: string) => `لا توجد فئات تطابق «${query}».`,
+    clearSearch: 'مسح البحث',
+    showAllCategories: (count: number) => `عرض الكل (${count})`,
     add: 'إضافة',
     added: 'تمت الإضافة',
     discover: 'اكتشف',
@@ -30,6 +66,7 @@ export const arOverrides = {
     newest: 'الأحدث',
     recentlyUpdated: 'المحدثة مؤخرًا',
     mostUsed: 'الأكثر استخدامًا',
+    relevance: 'الصلة',
     updateAvailable: 'تحديث',
     updatesAvailable: (count: number) => `التحديثات · ${count}`,
     alphabetical: 'الاسم',
@@ -80,7 +117,31 @@ export const arOverrides = {
     snapshotHint: 'من كتالوج Hermes. لا يتصل التصفح بمستودعات المصدر مطلقًا.',
     installHint: 'راجع المصدر قبل التثبيت. تسري التغييرات على الجلسات الجديدة.',
     results: (count: number) => `النتائج: ${count.toLocaleString('ar')}`,
-    back: 'العودة إلى النتائج'
+    back: 'العودة إلى النتائج',
+    provider: {
+      review: (action: string) => `مراجعة ${action}`,
+      confirm: (action: string) => `تأكيد ${action}`,
+      actions: { install: 'التثبيت', update: 'التحديث', uninstall: 'إلغاء التثبيت' },
+      managed: 'مثبّت من هذا المصدر. تتم مراجعة التحديث والإزالة أولًا؛ ويحدد المصدر كيفية التعامل مع التعديلات المحلية.',
+      loading: 'جارٍ تحميل المصدر…',
+      empty: 'لا توجد مهارات مطابقة في هذا المصدر.',
+      signIn: 'سجّل الدخول عبر الإضافة المزوِّدة لتصفّح هذا المصدر.',
+      unavailable: 'هذا المصدر غير متاح. مهاراتك المحلية لم تتغير.',
+      incomplete: 'المراجعة غير مكتملة أو أن سياسة المزوِّد لا تسمح بالتأكيد.',
+      changed: 'هذه المراجعة لم تعد حديثة. أغلقها واطلب مراجعة جديدة.',
+      unknown: 'النتيجة غير معروفة بعد. استعد التأكيد الأصلي قبل بدء إجراء آخر.',
+      recover: 'استعادة العملية الأصلية',
+      setup: 'إرشادات إعداد فقط. التأكيد لا ينفّذ هذه التعليمات.',
+      more: (source: string) => `تحميل المزيد من ${source}`,
+      scanVerdict: 'نتيجة الفحص',
+      verdicts: { safe: 'آمن', caution: 'تحذير', dangerous: 'خطير', unknown: 'غير معروف' },
+      preview: 'معاينة المهارة',
+      status: {
+        not_installed: 'غير مثبّتة', installed: 'مثبّتة', removed: 'أُزيلت خارج هذا المصدر',
+        unmanaged_local: 'نسخة محلية غير مُدارة', pending: 'العملية معلّقة', unavailable: 'المصدر غير متاح',
+        unknown: 'النتيجة غير معروفة', completed: 'اكتملت', failed: 'رُفضت العملية'
+      }
+    }
   },
   connectors: {
     directory: {
@@ -94,6 +155,7 @@ export const arOverrides = {
     }
   },
   sharedMetrics: arCommon.sharedMetrics,
+  inbox: arInbox,
   firstRun: arFirstRun,
   externalOpenFailed: arChrome.externalOpenFailed,
   sessionImport: arConnectors.sessionImport,
@@ -106,6 +168,7 @@ export const arOverrides = {
   butterbar: arBoot.butterbar,
   promptNotices: arBoot.promptNotices,
   keepAwakeOffer: arBoot.keepAwakeOffer,
+  freePlanLimit: arCommon.freePlanLimit,
   titlebar: arChrome.titlebar,
   keybinds: arChrome.keybinds,
   language: arSettings.language,
@@ -122,9 +185,19 @@ export const arOverrides = {
   artifactPreview: arArtifacts.artifactPreview,
   sidebar: arChrome.sidebar,
   composer: {
+    ...portalComposerCopy.ar,
     ...arChat.composer,
     redirect: 'إعادة توجيه التشغيل الحالي',
     queueLostNote: 'فُقد الدور أثناء إعادة التشغيل',
+    workerChecking: 'جارٍ التحقق من التشغيل السابق',
+    workerPaused: 'تم إيقاف المحادثة مؤقتًا. قد يكون التشغيل السابق مستمرًا.',
+    workerStillPaused: 'لا تزال المحادثة متوقفة مؤقتًا. قد يكون التشغيل السابق مستمرًا.',
+    workerCheckAgain: 'التحقق مجددًا',
+    workerInspect: 'عرض التقدم',
+    workerLeavePaused: 'الإبقاء على الإيقاف المؤقت',
+    workerCheckFailed: 'تعذر التحقق من التشغيل السابق. لا تزال المحادثة متوقفة مؤقتًا.',
+    workerNoProgress: 'لم يتم حفظ أي تقدم بعد.',
+    workerReadFailed: 'تعذرت قراءة التقدم المحفوظ.',
     restoreImageDraft: 'استعادة مسودة الصورة',
     queueCancelFailed: 'تعذّر إزالة الدور المنتظر',
     queueLostDiscard: 'تجاهل',
@@ -148,6 +221,15 @@ export const arOverrides = {
   errors: arDiagnostics.errors,
   tips: arChat.tips,
   ui: arCommon.ui,
+  pageDescriptions: {
+    library: 'الصور والملفات والروابط التي أنشأها وكلاؤك أو حفظوها، في مكان واحد.',
+    agent: 'ما يستطيع هذا الوكيل فعله، وما يعرفه، ومتى يعمل من تلقاء نفسه.',
+    providers: 'خدمات الذكاء الاصطناعي التي تعمل عليها وكلاؤك. سجّل الدخول بحساب أو أضف مفتاحًا.',
+    toolsKeys: 'مفاتيح تتيح لوكلائك استخدام أدوات خارجية، مثل البحث على الويب أو الصوت.',
+    mainModel: 'النموذج الذي تبدأ به المحادثات الجديدة، ومدى عمق تفكيره.',
+    behavior: 'كيف يتحدث إليك وكلاؤك وما يعرضونه في المحادثة.',
+    projectsDiscovery: 'حيث يعمل وكلاؤك على هذا الكمبيوتر، والمجلدات التي يفحصها Hermes بحثًا عن المشاريع.'
+  },
   freeTier: {
     offer: {
       heading: 'واصل مع Hermes',

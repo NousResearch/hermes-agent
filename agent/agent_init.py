@@ -23,7 +23,10 @@ from typing import Any, Callable, Dict, List, Optional
 from urllib.parse import parse_qs, urlparse, urlunparse
 
 from agent.context_compressor import ContextCompressor
-from agent.agent_init_fallback import _fallback_entries, _init_fallback_chain, recompute_init_fallback_api_mode
+from agent.context_engine.host import bind_engine_host, build_stock_compressor, current_context_length
+from agent.agent_init_fallback import (
+    bind_init_fallback_runtime, _fallback_entries, _init_fallback_chain, raise_init_provider_unresolved,
+    walk_init_fallback_chain)
 from agent.agent_init_params import _CALLBACK_PARAMS, _GATEWAY_IDENTITY_PARAMS, _PASSTHROUGH_PARAMS
 from agent.agent_runtime_helpers import _ra
 from agent.iteration_budget import IterationBudget, normalize_budget_warning_ratio
@@ -31,6 +34,7 @@ from agent.memory_context import StreamingContextScrubber
 from agent.memory_provider import is_core_memory_provider
 from agent.session_activity import ActivityProvenance
 from agent.model_metadata import MINIMUM_CONTEXT_LENGTH, fetch_model_metadata
+from agent.native_compaction import native_compaction_settings, resolve_native_compaction_capabilities
 from agent.process_transport import is_local_server
 from agent.agent_init_ollama import _clamp_compressor_to_ollama_num_ctx, _configure_ollama_num_ctx
 from agent.agent_init_compression_notice import _emit_compression_summary
@@ -44,7 +48,7 @@ from agent.tool_guardrails import (
     ToolCallGuardrailConfig, ToolCallGuardrailController
 )
 from hermes_cli.config import DEFAULT_CONFIG, cfg_get
-from hermes_cli.route_identity import normalize_route_base_url
+from hermes_cli.route_identity import normalize_route_base_url, provider_bound_base_url
 from hermes_cli.timeouts import get_provider_request_timeout
 from hermes_constants import get_hermes_home
 from session_rules.session_ids import new_session_id
@@ -333,9 +337,9 @@ def _finalize_routing(agent, api_mode, credential_pool):
     # #63425).
     if credential_pool is not None:
         try:
-            from agent.credential_pool import credential_pool_matches_provider
-            if not credential_pool_matches_provider(
-                credential_pool, agent.provider, base_url=agent.base_url,
+            from agent.custom_entry_pool import pool_matches_runtime
+            if not pool_matches_runtime(
+                credential_pool, agent.provider, agent.requested_provider, base_url=agent.base_url,
             ):
                 agent._credential_pool = None
         except Exception:
@@ -517,7 +521,7 @@ _SESSION_STATE: dict[str, Any] = {
     "_session_persist_lock": threading.RLock,
     # CLI's just-accepted user dict, reused by turn setup so its durable marker survives a
     # close-persistence race.
-    "_pending_cli_user_message": None,
+    "_pending_cli_user_message": None, "_issued_turn_user_uid": None, "_current_turn_message_uid": None, "_current_turn_staged": None, "_current_turn_uids": set, "_pre_turn_history": None, "_request_context_row": None,
     "_last_flushed_db_idx": 0,  # DB-write cursor (prevents duplicate writes)
     "_session_db_created": False,  # DB row deferred to run_conversation()
     # False on helper agents (compression / hygiene / review forks) that hand the session to
@@ -589,8 +593,8 @@ def _init_prompt_cache_config(agent):
     if ttl in ("5m", "1h"):  # a tuple: an unhashable YAML value (a list) must not raise here
         agent._cache_ttl = ttl
     elif ttl == AUTO_CACHE_TTL and not getattr(agent, "side_agent", False):
-        # From the session's source (delegate_tool clamps children to 5m; a side agent keeps 5m); a 1h
-        # choice starts on 5m and upgrades at the first pause over 5 minutes (prompt_cache_lifecycle.tier).
+        # From the session's source (agent/subagents/spawn.py clamps children to 5m; a side agent keeps 5m); a 1h
+        # choice starts on 5m and upgrades once its 5m entry first expires (prompt_cache_lifecycle.tier).
         agent._cache_ttl = auto_start_cache_ttl(agent)
     elif cache_ttl_means_disabled(ttl):
         agent._use_prompt_caching = False
@@ -680,7 +684,8 @@ def _init_anthropic_client(agent, api_key, base_url, _provider_timeout):
     # cause 401/403 on their endpoints. See #1739.
     from agent.anthropic_credentials import anthropic_route_is_oauth
     agent._is_anthropic_oauth = anthropic_route_is_oauth(base_url, effective_key, provider=agent.provider)
-    agent._anthropic_client = build_anthropic_client(effective_key, base_url, timeout=_provider_timeout)
+    agent._anthropic_client = build_anthropic_client(effective_key, base_url, timeout=_provider_timeout, provider=agent.provider,
+                                                     requested_provider=getattr(agent, "requested_provider", None))
     if not agent.quiet_mode:
         print(f"🤖 AI Agent initialized with model: {agent.model} (Anthropic native)")
         _print_key_banner(effective_key, "token")
@@ -745,16 +750,33 @@ def _explicit_client_kwargs(agent, api_key, base_url, _provider_timeout) -> dict
     return client_kwargs
 
 
+def _init_fallback_client_kwargs(agent, pick) -> Optional[dict[str, Any]]:
+    """OpenAI-client kwargs for the rung ``walk_init_fallback_chain`` put the agent on; ``None`` when
+    its client is already bound (a MoA facade, or the native client of an Anthropic-wire rung)."""
+    if pick.bound:
+        return None
+    _provider_timeout = get_provider_request_timeout(agent.provider, agent.model)  # the rung's, not the primary's
+    if getattr(agent, "api_mode", None) != "anthropic_messages":
+        return _client_kwargs_from_routed(pick.client, _provider_timeout)
+    # The rung speaks the Anthropic wire (#141486, #150445): build the native client, as the
+    # per-turn fallback does, on the rung's endpoint (route identity and snapshot follow it).
+    agent.base_url = str(pick.client.base_url)
+    _key_provider = vars(pick.client).get("_api_key_provider")
+    _init_anthropic_client(agent, _key_provider if callable(_key_provider) else pick.client.api_key,
+                           agent.base_url, _provider_timeout)
+    return None
+
+
 def _routed_client_kwargs(agent, fallback_model, _provider_timeout) -> Optional[dict[str, Any]]:
     """OpenAI-client kwargs via the centralized provider router (no explicit creds).
 
     Falls through to the init-time fallback chain, then raises with the missing-key /
-    no-provider diagnostic. ``None`` when the chain landed on a MoA preset: the facade is
-    already bound and there is no OpenAI client to construct.
+    no-provider diagnostic. ``None`` when the chain landed on a MoA preset or an Anthropic-wire
+    rung: the facade or native client is already bound and there is no OpenAI client to construct.
     """
     from agent.auxiliary_client import resolve_provider_client
-    _routed_client, _ = resolve_provider_client(
-        agent.provider or "auto", model=agent.model, raw_codex=True)
+    _routed_client, _ = resolve_provider_client(agent.provider or "auto", model=agent.model, raw_codex=True,  # #149695
+        explicit_base_url=provider_bound_base_url(agent.provider, agent.base_url))
     if _routed_client is not None:
         from hermes_cli.providers import is_actual_route, normalize_provider
         effective_provider = getattr(_routed_client, "_hermes_aux_effective_provider", "")
@@ -762,96 +784,12 @@ def _routed_client_kwargs(agent, fallback_model, _provider_timeout) -> Optional[
             agent.provider = normalize_provider(effective_provider)
         return _client_kwargs_from_routed(_routed_client, _provider_timeout)
     # No credentials: try the fallback chain BEFORE failing (an exhausted single-entry pool
-    # must not die with a misleading "No LLM provider configured"); only explicitly named
+    # must not die with a misleading "No LLM provider configured", #17929); only explicitly named
     # providers keep the missing-key diagnostic.
-    # An exhausted single-entry pool (typically ``openrouter`` under free-tier daily quotas) must still
-    # reach the chain instead of dying at init with a misleading "No LLM provider configured" error. See
-    # #17929.
-    _explicit = (agent.provider or "").strip().lower()
-    _refused_entries = []
-    for _fb in _fallback_entries(fallback_model):
-        _fb_provider = str(_fb["provider"])
-        try:
-            from hermes_cli.fallback_config import resolve_entry_api_key
-            _fb_explicit_key = resolve_entry_api_key(_fb)
-            _fb_client, _fb_model = resolve_provider_client(
-                _fb["provider"], model=_fb["model"], raw_codex=True,
-                explicit_base_url=_fb.get("base_url"), explicit_api_key=_fb_explicit_key,
-            )
-        except Exception as _fb_exc:
-            logger.debug("Init-time fallback entry %s failed: %s", _fb_provider, _fb_exc)
-            # A bare exception (``KeyError()``) stringifies empty; name its type instead.
-            _refused_entries.append((_fb_provider, str(_fb_exc) or type(_fb_exc).__name__))
-            continue
-        if _fb_client is None:
-            # The router returns None when no credentials are usable for the entry — a skip
-            # that leaves no trace otherwise, hiding key-less fallback entries from the log.
-            logger.debug(
-                "Init-time fallback entry %s resolved no usable credentials", _fb_provider
-            )
-            _refused_entries.append((_fb_provider, "no usable credentials"))
-            continue
-        agent._fallback_activated = True
-        if _fb_provider.strip().lower() == "moa":
-            # The chokepoint handed back the preset's aggregator client, which only proves the
-            # preset resolves and its aggregator has credentials. A MoA entry means the preset
-            # itself (same as ``provider: moa`` in config), so bind the facade, not the aggregator.
-            from agent.moa_loop import bind_moa_runtime
-            bind_moa_runtime(agent, _fb["model"])
-            return None
-        agent.provider = agent.requested_provider = _fb["provider"]
-        agent.model = _fb_model or _fb["model"]
-        recompute_init_fallback_api_mode(agent, _fb_client)
-        return _client_kwargs_from_routed(_fb_client, _provider_timeout)
-    # A burned credential pool (#119533) is otherwise indistinguishable from missing config,
-    # so name it even when no fallback entries are configured.
-    _pool_exhausted = False
-    _pool = None
-    if _explicit and _explicit != "auto":
-        with suppress(Exception):
-            from agent.credential_pool import load_pool
-            _pool = load_pool(_explicit)
-            _pool_exhausted = _pool.has_credentials() and not _pool.has_available(model=agent.model)
-    if _refused_entries or _pool_exhausted:
-        # Neutral wording: the explicit-provider branch below raises the provider-specific
-        # missing-credentials message, not the generic "No LLM provider configured" one.
-        logger.warning(
-            "Init-time provider resolution failed: primary %r unresolvable (%s); fallback entries refused: %s",
-            agent.provider,
-            "credential pool exhausted" if _pool_exhausted else "no usable credentials",
-            "; ".join(f"{_p} ({_r})" for _p, _r in _refused_entries) or "none configured",
-        )
-    # A fully-exhausted pool is a billing/quota failure, NOT a config problem: name it for EVERY
-    # explicit provider. ``openrouter`` / ``custom`` have no provider-specific missing-credentials
-    # branch, so a burned override pool there fell through to the generic "No LLM provider
-    # configured" setup message even though the config default was fine (#94785). Prefer a billing
-    # verdict (402 / classifier "billing") and fall back to the existing cooldown wording (which
-    # names the 429 reset time, #56810); raise before the missing-credentials branch so a genuine
-    # 402 is never described as a missing key or a transient rate limit.
-    if _pool_exhausted:
-        from agent.auxiliary_unavailable import (
-            ProviderCredentialsExhaustedError,
-            pool_billing_message,
-            pool_cooldown_message,
-        )
-        _exhausted_message = (
-            pool_billing_message(_explicit, model=agent.model, pool=_pool)
-            or pool_cooldown_message(_explicit)
-        )
-        if _exhausted_message:
-            raise ProviderCredentialsExhaustedError(_exhausted_message, provider=_explicit)
-    if _explicit and _explicit not in {"auto", "openrouter", "custom"}:
-        # Explicit non-OpenRouter provider with no creds and no usable fallback: fail fast.
-        from agent.auxiliary_unavailable import ProviderNotConfiguredError, missing_provider_credentials_message
-        raise ProviderNotConfiguredError(missing_provider_credentials_message(_explicit))
-    from hermes_constants import profile_cli_selector
-    from agent.auxiliary_unavailable import ProviderNotConfiguredError
-    _sel = profile_cli_selector()
-    raise ProviderNotConfiguredError(
-        "No LLM provider configured. Run `hermes model` to "
-        "select a provider, or run `hermes setup` for first-time "
-        "configuration."
-    )
+    _pick = walk_init_fallback_chain(agent, fallback_model)
+    if _pick.bound or _pick.client is not None:
+        return _init_fallback_client_kwargs(agent, _pick)
+    raise_init_provider_unresolved(agent, _pick.refused)
 
 
 def _apply_openai_header_policy(agent, client_kwargs: dict[str, Any]) -> None:
@@ -871,17 +809,16 @@ def _apply_openai_header_policy(agent, client_kwargs: dict[str, Any]) -> None:
     # model.default_headers override provider/SDK defaults (WAFs rejecting SDK headers).
     agent._apply_user_default_headers()
     try:
-        from hermes_cli.config import (
-            apply_custom_provider_extra_headers_to_client_kwargs,
-            apply_custom_provider_tls_to_client_kwargs, get_compatible_custom_providers,
-            load_config,
-        )
+        from agent.custom_entry_pool import custom_header_name
+        from hermes_cli.config import (apply_custom_provider_extra_headers_to_client_kwargs,
+            apply_custom_provider_tls_to_client_kwargs, get_compatible_custom_providers, load_config)
         _cp_entries = get_compatible_custom_providers(load_config())
         _cp_base_url = str(client_kwargs.get("base_url") or agent.base_url or "")
         apply_custom_provider_tls_to_client_kwargs(client_kwargs, _cp_base_url, _cp_entries)
-        # Per-provider extra_headers applied last so the most specific config level wins.
-        # SECURITY: values may carry credentials — never log them.
-        apply_custom_provider_extra_headers_to_client_kwargs(client_kwargs, _cp_base_url, _cp_entries)
+        # Per-provider extra_headers applied last so the most specific config level wins; a named route sends
+        # only its own entry's, never another account's at its URL. SECURITY: values may carry credentials — never log them.
+        apply_custom_provider_extra_headers_to_client_kwargs(client_kwargs, _cp_base_url, _cp_entries, provider_name=(
+            custom_header_name(agent.provider, agent.requested_provider, _cp_base_url, client_kwargs.get("api_key"))))
     except Exception:
         logger.debug("custom-provider TLS resolution skipped", exc_info=True)
 
@@ -892,10 +829,45 @@ def _init_openai_client(agent, api_key, base_url, fallback_model, _provider_time
         client_kwargs = _explicit_client_kwargs(agent, api_key, base_url, _provider_timeout)
     else:
         client_kwargs = _routed_client_kwargs(agent, fallback_model, _provider_timeout)
-        if client_kwargs is None:  # init-time fallback bound the MoA facade
-            if not agent.quiet_mode:
+        if client_kwargs is None:  # init-time fallback bound the MoA facade or the Anthropic client
+            if not agent.quiet_mode and agent._anthropic_client is None:
                 print(f"🤖 AI Agent initialized with MoA preset: {agent.model}")
             return
+    try:
+        _construct_openai_client(agent, client_kwargs, base_url)
+    except Exception as e:
+        if not _build_on_init_fallback(agent, fallback_model, e):
+            raise
+
+
+def _build_on_init_fallback(agent, fallback_model, primary_exc: Exception) -> bool:
+    """A primary that resolves but cannot build its client (a process plugin whose SDK is gone) is as
+    unusable as one without credentials: put the agent on the first fallback rung that resolves AND
+    builds (#157305). A rung that resolves but cannot build (an Anthropic-wire rung without the SDK) is
+    skipped for the next one. False when none does: the caller re-raises the primary's error."""
+    primary = (agent.provider, agent.model)
+    entries = _fallback_entries(fallback_model)
+    while entries:
+        pick = walk_init_fallback_chain(agent, entries, primary=primary)
+        if not (pick.bound or pick.client is not None):
+            return False
+        entries = entries[pick.index + 1:]
+        try:
+            client_kwargs = _init_fallback_client_kwargs(agent, pick)
+            if client_kwargs is not None:  # None: a MoA facade or an Anthropic-wire client, already bound
+                _construct_openai_client(agent, client_kwargs, None)
+        except Exception as fb_exc:
+            logger.warning("Init-time fallback %s/%s could not build its client either: %s",
+                           agent.provider, agent.model, fb_exc, exc_info=True)
+            continue
+        logger.warning("Primary client failed to initialize (%s); falling back to %s via %s",
+                       primary_exc, agent.model, agent.provider, exc_info=primary_exc)
+        return True
+    return False
+
+
+def _construct_openai_client(agent, client_kwargs, base_url):
+    """Apply route/Bedrock/header policy to ``client_kwargs`` and build the shared OpenAI client."""
     from hermes_cli.providers import is_actual_route
     if is_actual_route(agent.provider, client_kwargs.get("base_url", "")):
         agent.api_mode = "chat_completions"
@@ -903,7 +875,7 @@ def _init_openai_client(agent, api_key, base_url, fallback_model, _provider_time
             agent._transport_cache.clear()
     try:
         from agent.bedrock_adapter import configure_bedrock_openai_client_kwargs
-        configure_bedrock_openai_client_kwargs(client_kwargs, timeout=_provider_timeout)
+        configure_bedrock_openai_client_kwargs(client_kwargs, timeout=client_kwargs.get("timeout"))
     except Exception:
         if agent.provider == "bedrock" and "bedrock-mantle." in str(client_kwargs.get("base_url", "")):
             raise
@@ -922,7 +894,7 @@ def _init_openai_client(agent, api_key, base_url, fallback_model, _provider_time
             _print_key_banner(client_kwargs.get("api_key", "none"), "API key",
                               warn_missing=warning_notifications_enabled(agent.platform))
     except Exception as e:
-        raise RuntimeError(f"Failed to initialize OpenAI client: {e}")
+        raise RuntimeError(f"Failed to initialize OpenAI client: {e}") from e
 
 
 def _build_client(agent, api_key, base_url, fallback_model):
@@ -939,6 +911,8 @@ def _build_client(agent, api_key, base_url, fallback_model):
         _init_bedrock_client(agent, base_url)
     else:
         _init_openai_client(agent, api_key, base_url, fallback_model, _provider_timeout)
+    if getattr(agent, "_fallback_activated", False):  # during construction, only the init-time chain walk sets it
+        bind_init_fallback_runtime(agent)
 
 
 def _lazy_headers(module: str, name: str, pass_key: bool = False, pass_base: bool = False):
@@ -963,7 +937,8 @@ _HOST_DEFAULT_HEADERS: list[tuple[str, Callable[[Any, str], dict[str, str]]]] = 
     ("api.kimi.com", lambda _k, _b: {"User-Agent": "claude-code/0.1.0"}),
     ("portal.qwen.ai", _lazy_headers("agent.client_lifecycle", "_qwen_portal_headers")),
     ("chatgpt.com", _lazy_headers("agent.codex_headers", "codex_cloudflare_headers", pass_key=True)),
-    ("x.ai", _lazy_headers("tools.xai_http", "hermes_xai_default_headers")),
+    ("cli-chat-proxy.grok.com", _lazy_headers("hermes_cli.auth_xai", "xai_grok_proxy_headers_for", pass_base=True)),
+    ("x.ai", _lazy_headers("agent.client_lifecycle", "xai_default_headers")),
 ]
 
 
@@ -995,7 +970,7 @@ def _load_tools(agent, enabled_toolsets, disabled_toolsets):
     # are in this snapshot; outcomes wait for a turn someone sees (deliver_kept_startup_notices), maybe not ours.
     from hermes_cli.left_core_migration import recover_at_startup
     recover_at_startup()
-    # A multiplexed gateway may have switched HERMES_HOME since model_tools was imported;
+    # A multiplexed gateway may have switched HERMES_HOME since tools.schemas was imported;
     # make sure this profile's plugins are discovered before the tool snapshot.
     try:
         from hermes_cli.plugins import discover_plugins
@@ -1008,14 +983,14 @@ def _load_tools(agent, enabled_toolsets, disabled_toolsets):
     from agent.delegation_backends import saved_backend
     from tools.registry import registry as _snapshot_registry
     agent._tool_snapshot_generation, agent._delegation_backend = _snapshot_registry._generation, saved_backend()
-    import model_tools
+    from tools import schemas as tool_schemas
     from agent.oneshot_footprint import agent_is_oneshot
-    from toolsets import agent_tool_surface, session_disabled_toolsets, tool_selection_key
+    from tools.toolsets import agent_tool_surface, session_disabled_toolsets, tool_selection_key
     agent._configured_disabled_toolsets, disabled_toolsets = disabled_toolsets, session_disabled_toolsets(
         disabled_toolsets, getattr(agent, "platform", None), oneshot=agent_is_oneshot(agent))  # pin restore reads both
     agent.disabled_toolsets = disabled_toolsets  # so the tool_search bridge and delegate children drop them too
     agent._tool_snapshot_selection = tool_selection_key(enabled_toolsets, disabled_toolsets)  # tools[] freeze gate
-    agent.tools = agent_tool_surface(agent, model_tools.get_tool_definitions(
+    agent.tools = agent_tool_surface(agent, tool_schemas.get_tool_definitions(
         enabled_toolsets=enabled_toolsets, disabled_toolsets=disabled_toolsets, quiet_mode=agent.quiet_mode) or [])
     agent.valid_tool_names = {tool["function"]["name"] for tool in agent.tools} if agent.tools else set()
     # Kanban guidance is session-static for the dispatcher-owned worker only. Profiles may
@@ -1034,8 +1009,8 @@ def _load_tools(agent, enabled_toolsets, disabled_toolsets):
             print(f"   ✅ Enabled toolsets: {', '.join(enabled_toolsets)}")
         if disabled_toolsets:
             print(f"   ❌ Disabled toolsets: {', '.join(disabled_toolsets)}")
-        import model_tools
-        requirements = model_tools.check_toolset_requirements()
+        from tools import schemas as tool_schemas
+        requirements = tool_schemas.check_toolset_requirements()
         missing_reqs = [name for name, available in requirements.items() if not available]
         if missing_reqs:
             agent._safe_print(f"⚠️  Some tools may not work due to missing requirements: {missing_reqs}", diagnostic=True)
@@ -1088,7 +1063,7 @@ def _init_session_state(agent, session_id, session_db, parent_session_id, reason
     # Process-scoped --yolo is persisted so `hermes --resume` restores the bypass
     # (SessionDB.session_yolo_enabled); session-scoped /yolo toggles persist separately.
     with suppress(Exception):
-        from tools.approval import _YOLO_MODE_FROZEN
+        from approval.gate import _YOLO_MODE_FROZEN
         if _YOLO_MODE_FROZEN:
             agent._session_init_model_config["yolo_mode"] = True
 
@@ -1144,7 +1119,7 @@ def _init_memory(agent, _agent_cfg, skip_memory, platform, memory_manager=None):
     agent._turns_since_memory = 0
     agent._iters_since_skill = 0
     from agent.safe_worker_policy import safe_worker_enabled
-    from tools.hosted_tool_policy import host_feature_enabled
+    from tools.context import host_feature_enabled
     if safe_worker_enabled() or not host_feature_enabled("builtin_memory"):  # hosted: not the agent's memory
         agent._memory_manager = None
         return
@@ -1184,12 +1159,10 @@ def _init_memory(agent, _agent_cfg, skip_memory, platform, memory_manager=None):
                 )
                 agent._memory_store.load_from_disk()
 
-    # External memory provider plugin (one at a time, alongside built-in): memory.provider.
-    agent._memory_manager = None
+    agent._memory_manager = None  # external memory provider plugin (one at a time, alongside built-in)
     if memory_manager is not None and not skip_memory:
-        # A caller that rebuilds the agent per turn (gateway api_server) hands back the session's
-        # already-initialized manager: providers keep their prefetch/retain state across turns instead
-        # of being re-initialized (#120116). No initialize_all — the providers are already bound.
+        # A caller rebuilding the agent per turn (gateway api_server) hands back the session's initialized
+        # manager: providers keep prefetch/retain state across turns, no initialize_all (#120116).
         agent._memory_manager = memory_manager
     elif not skip_memory:
         try:
@@ -1197,7 +1170,7 @@ def _init_memory(agent, _agent_cfg, skip_memory, platform, memory_manager=None):
             if not is_core_memory_provider(_mem_provider_name):
                 from agent.memory_manager import MemoryManager as _MemoryManager
                 agent._memory_manager = _MemoryManager()
-                _mp = resolve_memory_provider(_mem_provider_name, say=agent._emit_startup_warning)
+                _mp = resolve_memory_provider(_mem_provider_name, say=agent._emit_startup_warning, agent=agent)
                 if _mp is not None:
                     agent._memory_manager.add_provider(_mp)
                 if agent._memory_manager.providers and agent._memory_manager.initialize_for_agent(
@@ -1261,7 +1234,7 @@ def _apply_agent_section(agent, _agent_cfg):
     # Warm the probe (~0.5s of subprocesses) off-thread so the first prompt build finds it cached.
     if agent._environment_probe:
         with suppress(Exception):
-            from tools.env_probe import warm_environment_probe_async
+            from agent.environment_probe import warm_environment_probe_async
             warm_environment_probe_async()
 
     # "Bot Chat" gate hint for hosts that defer the DB title write past the first prompt build.
@@ -1284,10 +1257,8 @@ def _apply_agent_section(agent, _agent_cfg):
         agent._auto_recovery_cycles = 5
 
 
-def _positive_int(raw: Any, *, reject: tuple = ()) -> Optional[int]:
-    """``int(raw)`` when positive, else None. ``reject`` lists types refused outright (bool, float)."""
-    if reject and isinstance(raw, reject):
-        return None
+def _positive_int(raw: Any) -> Optional[int]:
+    """``int(raw)`` when positive, else None."""
     try:
         parsed = int(raw)
     except (TypeError, ValueError):
@@ -1326,8 +1297,7 @@ def _compression_threshold(agent, cfg: dict[str, Any]) -> tuple[float, bool]:
     return threshold, notice_enabled
 
 
-def _compression_codex_settings(cfg: dict[str, Any]) -> tuple[str, bool, Optional[int]]:
-    """``codex_app_server_auto`` / ``codex_responses_native`` / ``codex_responses_compact_threshold``."""
+def _codex_app_server_auto(cfg: dict[str, Any]) -> str:
     app_server_auto = str(cfg.get("codex_app_server_auto", "native") or "native").lower()
     if app_server_auto not in {"native", "hermes", "off"}:
         _ra().logger.warning(
@@ -1336,20 +1306,7 @@ def _compression_codex_settings(cfg: dict[str, Any]) -> tuple[str, bool, Optiona
             app_server_auto,
         )
         app_server_auto = "native"
-    # Native Responses server-side compaction (opt-in; gate in agent/native_compaction.py).
-    # Truthy coercion so "false"/"off" strings stay disabled.
-    responses_native = is_truthy_value(cfg.get("codex_responses_native", False))
-    _raw = cfg.get("codex_responses_compact_threshold")
-    compact_threshold = None
-    if _raw is not None:
-        compact_threshold = _positive_int(_raw, reject=(bool, float))
-        if compact_threshold is None:
-            _ra().logger.warning(
-                "Invalid compression.codex_responses_compact_threshold=%r; "
-                "using the automatic threshold derived from local compression.",
-                _raw,
-            )
-    return app_server_auto, responses_native, compact_threshold
+    return app_server_auto
 
 
 def _parse_compression_config(agent, _agent_cfg) -> CompressionSettings:
@@ -1375,7 +1332,7 @@ def _parse_compression_config(agent, _agent_cfg) -> CompressionSettings:
     checkpoint_required = is_truthy_value(cfg.get("checkpoint_required"), default=False)
     from agent.conversation_compression_checkpoint import _refuse_checkpoint_required_on_codex_app_server
     _refuse_checkpoint_required_on_codex_app_server(checkpoint_required, getattr(agent, "api_mode", None))
-    app_server_auto, responses_native, compact_threshold = _compression_codex_settings(cfg)
+    responses_native, compact_threshold = native_compaction_settings(cfg)
     # Opt-in idle compaction: compact up front when a session resumes after this many
     # seconds idle (0 = disabled). Consumed by build_turn_context().
     idle_compact_after_seconds = max(0, int(cfg.get("idle_compact_after_seconds", 0)))
@@ -1422,11 +1379,11 @@ def _parse_compression_config(agent, _agent_cfg) -> CompressionSettings:
         micro_compact_defrag_tokens=max(
             1, _parse_config_int(cfg.get("micro_compact_defrag_threshold_tokens", 2000), 2000)
         ),
-        codex_app_server_auto=app_server_auto,
+        codex_app_server_auto=_codex_app_server_auto(cfg),
         codex_responses_native=responses_native,
         codex_responses_compact_threshold=compact_threshold,
         idle_compact_after_seconds=idle_compact_after_seconds,
-        prepare_ahead=is_truthy_value(cfg.get("prepare_ahead"), default=False),
+        prepare_ahead=is_truthy_value(cfg.get("prepare_ahead"), default=True),
     )
 
 
@@ -1739,16 +1696,14 @@ def _select_context_engine(_agent_cfg):
 
     if safe_worker_enabled():
         return None
-    _engine_name = "compressor"
-    with suppress(Exception):
-        _ctx_cfg = _agent_cfg.get("context", {}) if isinstance(_agent_cfg, dict) else {}
-        _engine_name = _ctx_cfg.get("engine", "compressor") or "compressor"
-    if _engine_name == "compressor":
-        return None  # built-in; don't auto-activate plugins
+    from plugins.context_engine import BUILTIN_ENGINE, configured_engine, load_context_engine
+
+    _engine_name = configured_engine(_agent_cfg)
+    if _engine_name == BUILTIN_ENGINE:
+        return None  # built-in (also unset / legacy "default"); don't auto-activate plugins
     _selected_engine = None
     _copy_failed = False
     try:
-        from plugins.context_engine import load_context_engine
         _selected_engine = load_context_engine(_engine_name)
     except Exception as _ce_load_err:
         _ra().logger.debug("Context engine load from plugins/context_engine/: %s", _ce_load_err)
@@ -1785,21 +1740,21 @@ def _select_context_engine(_agent_cfg):
 
 
 def _compressor_max_tokens(agent):
-    """``agent.max_tokens``, or the native-Gemini adapter default when unset: generateContent
-    still sends maxOutputTokens=65,535 and the threshold is pct×(window − max_tokens), so
-    reserving 0 let the provider 400 before compaction fired."""
+    """``agent.max_tokens``, or the provider's implicit output reservation when unset (native Gemini
+    still sends maxOutputTokens=65,535 so reserving 0 let the provider 400 before compaction fired)."""
     if agent.max_tokens is not None:
         return agent.max_tokens
     with suppress(Exception):
-        from agent.gemini_native_adapter import (
-            GEMINI_DEFAULT_MAX_OUTPUT_TOKENS, is_native_gemini_base_url
-        )
-        _gemini_provider = str(agent.provider or "").strip().lower() in {
-            "gemini", "google", "google-gemini", "google-ai-studio",
-        }
-        if _gemini_provider or is_native_gemini_base_url(agent.base_url):
-            return GEMINI_DEFAULT_MAX_OUTPUT_TOKENS
-    return None
+        from providers import get_provider_profile
+        profile = get_provider_profile(getattr(agent, "provider", "") or "")
+        reserved = profile.implicit_max_output_tokens(
+            model=getattr(agent, "model", None), base_url=str(getattr(agent, "base_url", "") or ""),
+        ) if profile is not None else None
+        if reserved is not None:
+            return reserved
+    from agent.gemini_model_family import GEMINI_DEFAULT_MAX_OUTPUT_TOKENS
+    from agent.gemini_urls import is_native_gemini_base_url
+    return GEMINI_DEFAULT_MAX_OUTPUT_TOKENS if is_native_gemini_base_url(agent.base_url) else None
 
 
 def _build_context_engine(agent, _agent_cfg, cs, _custom_providers, _effective_context_length, session_db,
@@ -1807,12 +1762,8 @@ def _build_context_engine(agent, _agent_cfg, cs, _custom_providers, _effective_c
     _selected_engine = _select_context_engine(_agent_cfg)
     if _selected_engine is not None:
         agent.context_compressor = _selected_engine
-        # External engines own compaction policy — the host threshold (and its Codex
-        # autoraise) never reaches the plugin, so drop the notice.
+        # The threshold notice only applies when Hermes owns the compaction policy.
         agent._compression_threshold_autoraised = None
-        # External engines own compaction policy: the host compression threshold (including the Codex
-        # gpt-5.5 autoraise above) only configures the built-in ContextCompressor and never reaches the
-        # plugin, so the autoraise notice would announce a change that does not apply. (#44439)
         from agent.model_metadata import get_model_context_length
         _plugin_ctx_len = get_model_context_length(
             agent.model, base_url=agent.base_url, api_key=getattr(agent, "api_key", ""),
@@ -1830,21 +1781,17 @@ def _build_context_engine(agent, _agent_cfg, cs, _custom_providers, _effective_c
         if not agent.quiet_mode:
             _ra().logger.info("Using context engine: %s", _selected_engine.name)
     else:
-        agent.context_compressor = ContextCompressor(
-            model=agent.model, threshold_percent=cs.threshold, protect_first_n=cs.protect_first,
-            protect_last_n=cs.protect_last, summary_target_ratio=cs.target_ratio,
-            summary_model_override=None, quiet_mode=agent.quiet_mode, base_url=agent.base_url,
-            api_key=getattr(agent, "api_key", ""), config_context_length=_effective_context_length,
-            provider=agent.provider, api_mode=agent.api_mode,
-            abort_on_summary_failure=cs.abort_on_summary_failure,
-            max_tokens=_compressor_max_tokens(agent), model_thresholds=cs.model_thresholds,
-            threshold_tokens_cap=cs.threshold_tokens,
-            proactive_prune_tokens=cs.proactive_prune_tokens,
-            proactive_prune_min_result_chars=cs.proactive_prune_min_chars,
-            proactive_prune_min_reclaim_tokens=cs.proactive_prune_min_reclaim,
-            min_tail_user_messages=cs.min_tail_users, tail_mode=cs.tail_mode,
-            custom_providers=_custom_providers,
+        agent.context_compressor = build_stock_compressor(
+            agent, cs, _custom_providers, _effective_context_length,
+            max_tokens=_compressor_max_tokens, compressor_cls=ContextCompressor,
         )
+    bind_engine_host(
+        agent,
+        lambda owner: build_stock_compressor(
+            owner, cs, _custom_providers, current_context_length(owner, _effective_context_length),
+            max_tokens=_compressor_max_tokens, compressor_cls=ContextCompressor,
+        ),
+    )
     _bind_session_state = getattr(agent.context_compressor, "bind_session_state", None)
     if callable(_bind_session_state):
         from agent.conversation_compression import context_engine_persistence, context_engine_session_db
@@ -1879,7 +1826,6 @@ def _build_context_engine(agent, _agent_cfg, cs, _custom_providers, _effective_c
     agent.codex_app_server_auto_compaction = cs.codex_app_server_auto
     agent.codex_responses_native_compaction = cs.codex_responses_native
     agent.codex_responses_compact_threshold = cs.codex_responses_compact_threshold
-    from agent.native_compaction import resolve_native_compaction_capabilities
     agent.runtime_capabilities = resolve_native_compaction_capabilities(
         model=agent.model, base_url=agent.base_url, provider=agent.provider,
         is_codex_backend=(agent.provider or "").strip().lower() == "openai-codex",
@@ -1952,7 +1898,7 @@ def _inject_context_engine_tools(agent):
     # Context engine tool schemas (lcm_*), deduped against existing names (plugins may
     # register the same schemas; duplicates 400 provider-side) and gated on enabled_toolsets
     # so `platform_toolsets: telegram: []` can't leak them.
-    # Skip names that are already present — the model_tools.get_tool_definitions() quiet_mode cache returned a
+    # Skip names that are already present — the tools.schemas.get_tool_definitions() quiet_mode cache returned a
     # shared list pre-#17335, so a stray mutation here would poison subsequent agent inits in the same
     # Gateway process and trip provider-side 'duplicate tool name' errors. Even with the cache fix, dedup is
     # the right defense against plugin paths that may register the same schemas via ctx.register_tool().

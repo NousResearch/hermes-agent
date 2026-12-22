@@ -142,9 +142,8 @@ def _assemble_and_wire(agent, history):
 
     assembled = assemble_api_request(
         agent, messages=copy.deepcopy(history), current_turn_user_idx=len(history) - 1,
-        _ext_prefetch_cache="", _plugin_user_context="", moa_config=None,
-        active_system_prompt="", original_user_message=history[-1]["content"],
-        pending_moa_prepared_request=None,
+        _ext_prefetch_cache="", _plugin_user_context="",
+        active_system_prompt="", pending_moa_prepared_request=None,
         request_logger=logging.getLogger("anthropic-preserved-thinking-test"),
     )
     _, wire = convert_messages_to_anthropic(

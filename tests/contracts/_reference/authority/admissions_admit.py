@@ -14,6 +14,7 @@ from typing import Any, Mapping
 from persistence.authority.admissions import (
     ActiveReplace,
     AdmissionGate,
+    AdmissionHold,
     AdmissionRecord,
     ApiTargetClaim,
     CarrierRewind,
@@ -73,7 +74,10 @@ class AdmitMixin:
 
     def admit(self, *, epoch: int, principal_id: str, session_id: str, request_id: str, payload: Mapping[str, Any], intent: str = "queue", gate: AdmissionGate = None,
               replaces: QueuedReplacement | None = None, supersedes: str | None = None, api_target: ApiTargetClaim | None = None,
-              rewrite: TranscriptRewrite | None = None, hosted: Any = None, fold: QueuedFold | None = None) -> tuple[AdmissionRecord, bool]:
+              rewrite: TranscriptRewrite | None = None, hosted: Any = None, fold: QueuedFold | None = None, resumes_hold: bool = False,
+              inherits_hold_from: str | None = None, hold_result: AdmissionHold | None = None) -> tuple[AdmissionRecord, bool]:
+        if hold_result is not None:  # stamped only by the write that creates the row
+            hold_result.held = hold_result.kept = False
         for value in (principal_id, session_id, request_id):
             rows.text(value)
         if intent not in ("queue", "steer", "redirect"):
@@ -102,6 +106,19 @@ class AdmitMixin:
             raise_gate(gate)
             self._run_extras(authority, principal_id, session_id, request_id, replaces, supersedes, api_target, rewrite, hosted, fold)
             authority = state.snapshot
+            held = rows.held_requests(authority, session_id)
+            for previous in (replaces and replaces.admission_id, supersedes, fold and fold.admission_id):
+                if previous is not None and rows.admission(authority, previous)["request_id"] in held:
+                    rows.add_held(authority, session_id, (request_id,))
+            if inherits_hold_from is not None and request_id in rows.held_requests(authority, inherits_hold_from):
+                rows.add_held(authority, session_id, (request_id,))
+            kept = resumes_hold
+            if (resumes_hold and not any(row["status"] == "unknown" for row in rows.session_rows(authority, session_id))
+                    and "unknown" not in self._worker_states(authority, self._tables(), rows._bound_id(session_id))):
+                rows.release_hold(authority, session_id)
+                kept = False
+            if hold_result is not None:
+                hold_result.held, hold_result.kept = request_id in rows.held_requests(authority, session_id), kept
             meta = authority["meta"]
             meta["admissions_seq"] = meta.get("admissions_seq", 0) + 1
             admission_id = uuid.uuid4().hex

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 import asyncio
 import dataclasses
 import inspect
@@ -12,9 +12,8 @@ import queue
 import threading
 import time
 from agent.i18n import t
-from agent.turn_failure_copy import (
-    FAILED_TURN_DISPLAY_KIND, FAILED_TURN_NOTICE, OPEN_TURN_TAIL_ROLES, PARTIAL_FAILED_TURN_NOTICE,
-)
+from agent.turn_failure_copy import failed_turn_notice
+from session_rules.turns import FAILED_TURN_DISPLAY_KIND, OPEN_TURN_TAIL_ROLES, PARTIAL_FAILED_TURN_NOTICE
 from agent.session_activity import format_iteration_progress
 from contextlib import nullcontext, suppress
 from contextvars import copy_context
@@ -120,6 +119,8 @@ class GatewayTurnPersistenceMixin:
         if _is_gateway_hidden_reasoning_incomplete_turn(agent_result):
             response = ""
         _intentional_silence = self._is_intentional_silence(agent_result, response)
+        if source.platform == Platform.LOCAL and type(agent_result.get('silenced')) is bool:
+            _intentional_silence = agent_result['silenced']
         # A queued (/queue) chain's TERMINAL turn owns the silence verdict, not the event that
         # opened the chain: an internal follow-up, or a message not addressed to the bot, may go
         # silent; any other human one must not.
@@ -177,6 +178,12 @@ class GatewayTurnPersistenceMixin:
 
         # Normalize empty responses: surface errors, partial failures, and work-without-text.
         # Fix for #18765.
+        if source.platform == Platform.LOCAL:
+            from gateway.reply_delivery import local_silence_verdict
+            local_silent = local_silence_verdict(agent_result, _silence_kind, _silence_reply_expected, candidate=_intentional_silence)
+            if _intentional_silence and not local_silent:
+                response = ''  # a failed marker-only turn needs the ordinary failure explanation
+            _intentional_silence = local_silent
         if not _intentional_silence:
             response = strip_trailing_silence_marker(response)
             # A bot peer gets the model's own words only: the runtime's retry hints and "not
@@ -205,6 +212,23 @@ class GatewayTurnPersistenceMixin:
                     "moved from %s to %s before compression finished",
                     session_key or "?", _run_start_session_id, session_entry.session_id,
                 )
+        if source.platform == Platform.LOCAL:
+            # Settlement/replay must retain the terminal turn's delivery verdict, not
+            # rediscover silence from the raw marker (or refill a transformed empty reply).
+            from gateway.session_results import execution_result
+            from gateway.reply_delivery import settle_local_reply_for_runner
+            await settle_local_reply_for_runner(self, agent_result, _intentional_silence)
+            captured = execution_result.get()
+            if captured is not None and isinstance(captured.get("result"), dict):
+                receipt = captured["result"]
+                receipt['silenced'] = bool(_intentional_silence)
+                if _intentional_silence:
+                    receipt.update(final_response='', pre_transform_response=None)
+                elif cast("GatewayRunner", self)._silence_allowed_for_source(
+                    _silence_source, _silence_kind, _silence_reply_expected, agent_result,
+                ):
+                    # Only eligible receipts drop a closing marker; keep their transform origin.
+                    receipt['final_response'] = strip_trailing_silence_marker(receipt.get('final_response'))
         return response, _intentional_silence, agent_messages
 
     # reasoning_style → (header catalog key, per-line quote prefix for blank / non-blank lines)
@@ -305,7 +329,7 @@ class GatewayTurnPersistenceMixin:
 
         # Pending process watchers (check_interval on background processes)
         try:
-            from tools.process_registry import process_registry
+            from terminal_backends.process_registry import process_registry
             # Detach the batch atomically (reassign, not clear()) so concurrent appends aren't dropped.
             watchers = process_registry.pending_watchers
             process_registry.pending_watchers = []
@@ -319,7 +343,7 @@ class GatewayTurnPersistenceMixin:
         # Drain watch notifications that arrived during the run; the queue also carries process /
         # async-delegation completions owned elsewhere — inject only watch-type events.
         try:
-            from tools.process_registry import process_registry as _pr
+            from terminal_backends.process_registry import process_registry as _pr
             await self._drain_watch_notifications(_pr.completion_queue)
         except Exception as e:
             logger.debug("Watch queue drain error: %s", e)
@@ -335,18 +359,13 @@ class GatewayTurnPersistenceMixin:
     def _hmwa_failed_turn_notice(self, agent_result):
         """Choose retry guidance without assuming completed tool effects can be repeated safely."""
         from gateway.media_repair import _current_turn_messages
-        # Compression during the failed turn can move the slice boundary; the shared helper falls
-        # back to the last user row so tool evidence is not silently dropped.
-        turn_messages = _current_turn_messages(
-            agent_result.get("messages", []) or [], agent_result.get("history_offset", 0),
-        )
-        if any(
-            message.get("role") == "tool"
-            or (message.get("role") == "assistant" and message.get("tool_calls"))
-            for message in turn_messages
-        ):
-            return PARTIAL_FAILED_TURN_NOTICE
-        return FAILED_TURN_NOTICE
+        # Compaction resets the persistence offset to zero to rewrite history, not to
+        # attribute retained tool calls to this turn. Prefer the agent's result anchor.
+        messages = agent_result.get("messages") or []
+        start = agent_result.get("current_turn_user_idx")
+        if type(start) is int and 0 <= start < len(messages) and messages[start].get("role") == "user":
+            return failed_turn_notice(messages[start:])
+        return failed_turn_notice(_current_turn_messages(messages, agent_result.get("history_offset", 0)))
 
     async def _hmwa_close_failed_turn(self, session_id, notice):
         """Append the gateway-owned assistant boundary iff the durable tail is open (a user row, or the
@@ -380,7 +399,7 @@ class GatewayTurnPersistenceMixin:
         # user turn so the conversation is preserved. (#7100)
         agent_failed_early = bool(agent_result.get("failed"))
         hidden_reasoning_incomplete = _is_gateway_hidden_reasoning_incomplete_turn(agent_result)
-        from gateway.run_turn import is_context_overflow_failure_result
+        from gateway.run_turn_context_overflow import is_context_overflow_failure_result
         is_context_overflow_failure = is_context_overflow_failure_result(agent_result, len(history))
         if is_context_overflow_failure:
             logger.info(
@@ -431,8 +450,11 @@ class GatewayTurnPersistenceMixin:
                 response = f"{response}\n\n{guidance}" if response else guidance
         elif agent_result.get("compression_exhausted") and session_entry and session_key:
             if not self._hmwa_defer_exhaustion_reset(session_entry, session_key, source):
-                session_entry = await self._hmwa_rotate_exhausted_session(session_entry, session_key, source)
+                session_entry = await self._hmwa_rotate_exhausted_session(session_entry, session_key, source, event)
                 self._hmwa_replay_exhausted_request(event, agent_result, session_entry, session_key, source)
+            else:  # the deferred reset evicts after settlement: return a buffered steer with this result
+                self._queue_steer_after_eviction(  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+                    session_key, source, self._take_steer_before_eviction(session_key, source, event))  # ty: ignore[missing-attribute]  # GatewayRunner mixin
             response = (response or "") + t("gateway.session.auto_reset_context_exhausted")
         return response, session_entry
 
@@ -447,19 +469,30 @@ class GatewayTurnPersistenceMixin:
         repeat it. A voice note would re-run STT and its transcript echo, so it keeps the resend notice.
         Nor when follow-ups already wait on the fresh session (re-homed by the reset): the re-run would
         be admitted behind them and answer out of order, so the user, who has moved on, resends."""
-        if (event is None or event.internal
+        # A queued follow-up owns this result, but event still holds the opening request.
+        # The terminal key is present even for a follow-up without a platform message id.
+        if (event is None or event.internal or "queued_terminal_inbound_id" in agent_result
                 or agent_result.get("already_sent") or agent_result.get("response_previewed")
                 or self._pending_event_audio_paths(event)):
             return
         from gateway.session_ingress import executing_admission
         if executing_admission.get() and not getattr(event, "_adapter_drains_after", False):
             return  # an authority-run row no adapter task awaits: a parked retry would never run
-        from gateway.media_repair import _current_turn_messages
         messages = agent_result.get("messages") or []
         offset = agent_result.get("history_offset", 0) or 0
-        new_messages = _current_turn_messages(messages, offset)
-        if offset > len(messages) and not new_messages:
-            return  # compaction kept no user message to bound the turn: what ran is unknown, resend
+        # A stale offset or the last user row (/steer) can hide an earlier tool.
+        # Never narrow an outer follow-up drain. Without a proven start, check all rows.
+        from session_rules.results import current_turn_user_index
+        start = current_turn_user_index(agent_result, messages)
+        if start is not None:
+            new_messages = messages[max(0, min(offset, start)):]
+        elif (agent_result.get("turn_exit_reason") == "context_compression_timeout"
+              and agent_result.get("api_calls") == 0 and offset == len(messages)):
+            new_messages = []  # preflight returned only prior history, not this request
+        elif offset > len(messages) and not any(m.get("role") == "user" for m in messages):
+            return  # compaction kept no user message to bound the turn
+        else:
+            new_messages = messages
         if (any(m.get("role") in ("tool", "function") or m.get("tool_calls") for m in new_messages)
                 or self._hmwa_fresh_session_has_pending_input(session_entry)):
             return
@@ -499,14 +532,16 @@ class GatewayTurnPersistenceMixin:
             session_entry, session_key, source)
         return True
 
-    async def _hmwa_rotate_exhausted_session(self, session_entry, session_key, source):
-        """The compression-exhaustion auto-reset itself; returns the route's (fresh) entry."""
+    async def _hmwa_rotate_exhausted_session(self, session_entry, session_key, source, event=None):
+        """The compression-exhaustion auto-reset itself; returns the route's (fresh) entry. A steer
+        still buffered on the evicted agent runs on the fresh session as its next turn."""
         logger.info("Auto-resetting session %s after compression exhaustion.", session_entry.session_id)
         from gateway.session_automation import move_route_wakes, reset_and_rehome_messages
         # Messages queued behind the exhausted turn still run, on the fresh session (unlike /new).
         new_entry, release_fresh = await reset_and_rehome_messages(self, session_key, session_entry.session_id)
         try:
             await move_route_wakes(self, session_key, session_entry.session_id)
+            steer = self._take_steer_before_eviction(session_key, source, event)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
             self._evict_cached_agent(session_key)
             # The /queue overflow behind the deferred head slot is queued user input, like the
             # re-homed native rows: it survives the boundary the funnel below otherwise clears.
@@ -515,6 +550,7 @@ class GatewayTurnPersistenceMixin:
             self._clear_conversation_scope(session_key, reason="compression_exhausted_reset")
             if queued:
                 self._session_state(session_key).conversation.queued_events.extend(queued)
+            self._queue_steer_after_eviction(session_key, source, steer)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
             if new_entry is not None:
                 # Re-point the Telegram topic binding at the fresh session, or the binding-heal walk
                 # switches the next message back onto the bloated child and re-triggers exhaustion
@@ -601,7 +637,7 @@ class GatewayTurnPersistenceMixin:
             # Mirrors the context_overflow no-grow rule (#1630); only a non-retryable block drops.
             if agent_persisted:
                 await self._hmwa_retain_content_policy_refused_turn(
-                    sid, session_key, agent_result.get("refused_turn_boundary_row_id"))
+                    sid, session_key, agent_result.get("refused_turn_boundary_row_id"), source=source, event=event)
         else:
             if not history and source.platform != Platform.LOCAL:
                 # Fresh session: the tool definitions (as sent in the API request) make the transcript
@@ -671,7 +707,8 @@ class GatewayTurnPersistenceMixin:
         # trigger a rebuild next turn (destroying prompt caching).
         await self._refresh_agent_cache_message_count(session_key, sid)
 
-    async def _hmwa_retain_content_policy_refused_turn(self, sid, session_key, boundary_row_id=None):
+    async def _hmwa_retain_content_policy_refused_turn(self, sid, session_key, boundary_row_id=None, *,
+                                                       source=None, event=None):
         """Retain a safety-refused turn for display while forcing the next turn to rebuild from the
         clean (model) transcript. The ONE owner-side refusal cleanup for every durable gateway owner:
         the in-process runner (this persist path), the managed worker (Bot Chat / safe-mode, via
@@ -707,8 +744,11 @@ class GatewayTurnPersistenceMixin:
                 "the chat may stay locked until the user runs /undo", sid)
             return
         if session_key is not None:
+            # A steer left buffered on the agent would be dropped with it: it runs as the next turn.
+            steer = self._take_steer_before_eviction(session_key, source, event) if source is not None else None  # ty: ignore[missing-attribute]  # GatewayRunner mixin
             with suppress(Exception):
                 self._evict_cached_agent(session_key)
+            self._queue_steer_after_eviction(session_key, source, steer)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
 
     @staticmethod
     def _usage_window_chat_wording(agent_result: dict, response: str) -> str:
@@ -732,6 +772,7 @@ class GatewayTurnPersistenceMixin:
         )
         if (delivered or agent_result.get("already_sent")) and not intentional_silence:
             self._note_bot_reply(source)
+        self._hold_bot_chain_after_failure(source, agent_result)
         if isinstance(agent_result.get("usage_limit"), dict):
             self._schedule_usage_limit_offer(event, agent_result["usage_limit"], session_key=session_key,
                                              generation=run_generation)
@@ -794,11 +835,33 @@ class GatewayTurnPersistenceMixin:
             response = ""
 
         adapter = self._delivery_adapter_for(source)
+        # Realtime supervisor consult: hand the result back to the voice model (it speaks its
+        # own summary) instead of TTS-ing the reply.
+        _rt_consumed = False
+        _rt_controller = self._voice_realtime_controller_for_event(event)  # ty: ignore[missing-attribute]
+        if _rt_controller is not None:
+            try:
+                # A steer interrupts the running consult turn; when the steered follow-up is
+                # drained in-band, ``agent_result`` is the follow-up's (not interrupted) while
+                # ``event.text`` is still the original task — the controller matches both.
+                _rt_consumed = _rt_controller.on_turn_complete(
+                    event.text, response, interrupted=bool(agent_result.get("interrupted")))
+            except Exception:
+                logger.warning("realtime consult completion failed", exc_info=True)
+        if _rt_consumed:
+            # The voice model spoke its own summary. The adapter's auto-TTS would read the full
+            # reply OVER it (classic playback can't be interrupted by voice), and the text posts
+            # to the bound channel only when mirrored.
+            event.voice_reply_consumed = True
+            if self._voice_discord_text_mirror(_rt_controller):  # ty: ignore[missing-attribute]
+                event.voice_text_mirror = True
+            logger.info("[%s] consult reply handed to the realtime voice model (%d chars, text mirror %s)",
+                        source.platform.value, len(response or ""), event.voice_text_mirror)
         # Auto voice reply (TTS audio before the text) unless streaming TTS already delivered audio.
         _streaming_tts_done = adapter is not None and bool(
             getattr(adapter, "_streaming_tts_turn_completed", lambda *_a, **_k: False)(session_key, run_generation)
         )
-        if not _streaming_tts_done and self._should_send_voice_reply(
+        if not _rt_consumed and not _streaming_tts_done and self._should_send_voice_reply(
             event, response, agent_messages, already_sent=bool(agent_result.get("already_sent")),
         ):
             await self._send_voice_reply(event, response)
@@ -849,12 +912,16 @@ class GatewayTurnPersistenceMixin:
         await self._hmwa_stop_typing_for_turn(event, source)
         logger.exception("Agent error in session %s", session_key)
         status_code = getattr(e, "status_code", None)
-        if status_code in {400, 500} and len(prepared.history) > 50:
+        from gateway.run_turn_context_overflow import is_content_policy_exception, is_context_overflow_exception
+        last_prompt_tokens = getattr(session_entry, "last_prompt_tokens", 0)
+        if is_context_overflow_exception(e, prepared.history, last_prompt_tokens):
             # Context overflow / payload too large: a deterministic rejection (#107567), and the same
             # no-grow rule as the persist path (#1630) — nothing is written into an oversized session.
             from gateway.run import _context_overflow_reply
             from gateway.session_results import record_unexecuted_failure
             return record_unexecuted_failure(_context_overflow_reply())
+        if is_content_policy_exception(e, prepared.history, last_prompt_tokens):
+            return await self._hmwa_content_policy_error_reply(e, event, source, session_entry, session_key, prepared)
         # Replay can coalesce inputs; only this input's durable marker establishes ownership.
         try:
             if prepared.message_text is not None and session_entry is not None:
@@ -876,7 +943,7 @@ class GatewayTurnPersistenceMixin:
             from agent.turn_failure_copy import relogin_command_hint
 
             _turn_agent = getattr(self._session_state(session_key).turn, "agent", None)
-            status_hint = t(_hint_key, relogin=relogin_command_hint(getattr(_turn_agent, "provider", None)))
+            status_hint = t(_hint_key, relogin=relogin_command_hint(getattr(_turn_agent, "provider", None), _turn_agent))
         elif status_code == 429:
             # Plan usage limit (resets on a schedule) vs a transient rate limit
             _err_json = {}
@@ -909,6 +976,41 @@ class GatewayTurnPersistenceMixin:
         return record_unexecuted_failure(self._hmwa_add_failed_turn_notice(
             t("gateway.errors.generic_failed_with_hint", hint=status_hint), PARTIAL_FAILED_TURN_NOTICE,
         ), error=local_error)
+
+    async def _hmwa_content_policy_error_reply(self, e, event, source, session_entry, session_key, prepared):
+        """An escaped safety-filter block: the same outcome as a refusal the agent stamps itself. The
+        user's message stays in the chat as the greyed refused notice but leaves the model's replay
+        (``_hmwa_retain_content_policy_refused_turn``); a replayed refused message re-trips the filter
+        on every later turn. The reply is the refusal copy, not a /retry offer."""
+        store = self.async_session_store
+        try:
+            if prepared.message_text is not None and session_entry is not None:
+                if not await store.has_input_owner(prepared.persistence_session_id, prepared.persistence_owner):
+                    await store.append_to_transcript(
+                        session_entry.session_id, self._hmwa_user_transcript_entry(event, prepared, time.time()))
+                # This input's own row on the live continuation, never the newest user turn: that can
+                # be an earlier exchange, a mid-turn correction, or sit on a parent compression closed.
+                located = await store.live_input_row(prepared.persistence_session_id, prepared.persistence_owner)
+                if located is None:
+                    logger.warning("content-policy refusal: no active row for the refused input in %s; "
+                                   "the chat may stay locked until the user runs /undo", session_entry.session_id)
+                else:
+                    await self._hmwa_retain_content_policy_refused_turn(
+                        located[0], session_key, located[1], source=source, event=event)
+        except Exception:
+            logger.debug("Failed to retain the refused user message after agent exception", exc_info=True)
+        from agent.api_error_summary import ApiErrorSummaryMixin
+        from agent.turn_failure_copy import content_policy_copy, provider_label_for
+        from gateway.session_results import record_unexecuted_failure
+        if not automatic_notices_allowed(source):
+            record_unexecuted_failure(t("gateway.errors.generic_failed"))
+            return None
+        turn_agent = getattr(self._session_state(session_key).turn, "agent", None)
+        provider = getattr(turn_agent, "provider", None)
+        label = provider_label_for(provider) if provider else "The provider"
+        return record_unexecuted_failure(
+            "⚠️ " + content_policy_copy(label=label, summary=ApiErrorSummaryMixin._summarize_api_error(e)),
+            "content_policy_blocked")
 
     def _hmwa_discard_stale_result(self, source, _quick_key, run_generation):
         """A newer run generation superseded this turn: drop its deferred post-delivery callback."""

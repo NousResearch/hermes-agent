@@ -1,10 +1,12 @@
-"""The OpenAI-compatible URL a client built from a provider URL calls: dual-surface hosts that serve
-both an Anthropic ``/anthropic`` route and an OpenAI sibling map to the sibling."""
+"""Provider-URL classification for auxiliary clients: the OpenAI-compatible URL a client built from a
+provider URL calls (dual-surface hosts that serve both an Anthropic ``/anthropic`` route and an OpenAI
+sibling map to the sibling), and which URLs the aux Anthropic path may be pointed at."""
 from __future__ import annotations
 
 import logging
 from urllib.parse import urlparse
 
+from agent.proxy_bypass import is_loopback_host
 from utils import base_url_host_matches, base_url_hostname
 
 logger = logging.getLogger("agent.auxiliary_client")
@@ -55,3 +57,35 @@ def _to_openai_base_url(base_url: str) -> str:
         logger.debug("Auxiliary client: rewrote Kimi base URL %s → %s", url, rewritten)
         return rewritten
     return url
+
+
+# Hosts the aux Anthropic path may be pointed at via model.base_url; anything else falls back
+# to the Anthropic default so a foreign host never leaks in.
+_ANTHROPIC_COMPATIBLE_HOSTS = frozenset({"api.anthropic.com"})
+
+
+def _is_anthropic_compatible_host(url: str) -> bool:
+    """True for native Anthropic hosts and gateways serving Messages under a ``/anthropic`` path
+    (same convention as runtime_provider / ``_wrap_if_needed``), so a configured ``model.base_url``
+    whose gateway holds auth is not discarded. A bare non-Anthropic base_url is False."""
+    if not url:
+        return False
+    try:
+        parsed = urlparse(url)
+        if (parsed.hostname or "").strip().lower().rstrip(".") in _ANTHROPIC_COMPATIBLE_HOSTS:
+            return True
+        path = (parsed.path or "").rstrip("/").lower()
+        return path.endswith("/anthropic") or path.endswith("/anthropic/v1")
+    except Exception:
+        return False
+
+
+def _is_aux_anthropic_target(url: str) -> bool:
+    """Whether the aux Anthropic path may call *url*, from config.yaml or an explicit override alike:
+    an Anthropic-compatible host, or the user's own loopback proxy root, bare or ``/v1`` (the SDK
+    strips that and appends /v1/messages), as on the primary (#148400). A loopback URL whose path
+    names another protocol (``/openai/v1``) is a foreign endpoint."""
+    if _is_anthropic_compatible_host(url):
+        return True
+    parsed = urlparse(url)
+    return is_loopback_host(parsed.hostname) and parsed.path.strip("/") in ("", "v1")

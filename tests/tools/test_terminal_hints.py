@@ -6,7 +6,7 @@ from unittest.mock import patch as mock_patch
 
 import pytest
 
-from tools.environments.base_session_env import _wrap_command_script
+from terminal_backends.environment_session_env import _wrap_command_script
 from tools.terminal_hints import annotate_failure, annotate_masked_success
 
 
@@ -154,6 +154,17 @@ class TestMaskedSuccess:
             "FAILED tests/test_x.py::test_y - AssertionError\n= 3 failed in 1.2s\n",
         )
         assert hint is not None
+
+    @pytest.mark.parametrize("failure", ["1 failed", "0 failed, 1 error", "0 failed, 1 file CRASHED"])
+    def test_runner_summary_survives_later_success(self, failure):
+        line = f"=== Summary: 2 files, 3 tests passed, {failure}; FAILED: 1 of 2 files (100% complete) in 0.5s (2 workers) ==="
+        cmd = "scripts/run_tests.sh tests/test_a.py; echo done"
+        hint = annotate_masked_success(cmd, "progress\n" * 600 + line + "\ndone")
+        assert hint and "reported" in hint and "exit_code" in hint
+        for quoted in ('bash "scripts/run_tests.sh" tests/a.py; echo done', "scripts/run_tests.sh; echo done"):
+            assert annotate_masked_success(quoted, line) == hint
+        assert not annotate_masked_success("cat test.log; echo done", line)
+        assert not annotate_masked_success(cmd, "=== Summary: 2 files, 3 tests passed, 0 failed (100% complete) in 0.5s (2 workers) ===")
 
     def test_bare_command_not_flagged(self):
         # No pipe, no ||: exit 0 with error-looking output is not our call.

@@ -405,6 +405,7 @@ def test_direct_runtime_records_without_enabling_a_plugin(direct_runtime, tmp_pa
         "model": "claude-sonnet",
         "outcome": "success",
         "provider": "anthropic",
+        "route_class": "other",
         "ttft_bucket": "unknown",
     }
     serialized_events = json.dumps(direct_runtime.events)
@@ -427,6 +428,7 @@ def test_direct_runtime_records_without_enabling_a_plugin(direct_runtime, tmp_pa
         "hermes.client.active",
         "hermes.install.milestone",
         "hermes.install.snapshot",
+        "hermes.model_attempt.count",
         "hermes.model_route.count",
         "hermes.task_cost.count",
         "hermes.task_run.duration",
@@ -447,15 +449,7 @@ def test_direct_runtime_records_without_enabling_a_plugin(direct_runtime, tmp_pa
         "dimensions": {},
         "value": 1,
     }
-    assert metrics["hermes.model_route.count"]["dimensions"] == {
-        "call_role": "primary",
-        # The call recovered from an unclassified provider error before succeeding.
-        "error_class": "unknown",
-        "model": "claude-sonnet",
-        "outcome": "success",
-        "provider": "anthropic",
-        "ttft_bucket": "unknown",
-    }
+    assert metrics["hermes.model_route.count"]["dimensions"] == ends[0][2]
     assert metrics["hermes.model_route.count"]["value"] == 1
     assert metrics["hermes.tool_call.count"] == {
         "name": "hermes.tool_call.count",
@@ -670,7 +664,7 @@ def test_real_binding_drives_lifecycle_aggregation_export_and_snapshot(
     store = SharedMetricsStore(root / "metrics.sqlite3", root / "outbox")
     tomorrow = datetime.now(UTC) + timedelta(days=1)
     monkeypatch.setattr(
-        "hermes_cli.observability.shared_metrics._utc_now",
+        "hermes_cli.observability.shared_metrics.store._utc_now",
         lambda: tomorrow,
     )
     assert len(store.create_and_export_package_if_due()) == 1
@@ -700,6 +694,7 @@ def test_real_binding_drives_lifecycle_aggregation_export_and_snapshot(
             "model": "custom",
             "outcome": outcome,
             "provider": "custom",
+            "route_class": "other",
             "ttft_bucket": route_by_outcome[outcome]["dimensions"]["ttft_bucket"],
         }
         assert route_by_outcome[outcome]["value"] == 1
@@ -817,9 +812,9 @@ def test_real_binding_correlates_plugin_approval_denial_to_tool_metric(
     monkeypatch,
 ):
     from hermes_cli.observability.shared_metrics import SharedMetricsStore
-    from tools import approval
-    from tools import approval_prompt
-    from tools import approval_context
+    from approval import gate as approval
+    from approval import prompt as approval_prompt
+    from approval import context as approval_context
 
     assert real_binding_runtime._native is not None
     base = {
@@ -1749,6 +1744,7 @@ def test_terminal_model_error_retains_the_failed_route(direct_runtime):
         "model": "claude-sonnet",
         "outcome": "failed",
         "provider": "anthropic",
+        "route_class": "unknown",
         "ttft_bucket": "unknown",
     }
 
@@ -1795,6 +1791,7 @@ def test_nonretryable_provider_error_can_recover_within_one_logical_call(
         "model": "gpt-5",
         "outcome": "success",
         "provider": "openai-api",
+        "route_class": "unknown",
         "ttft_bucket": "unknown",
     }
 
@@ -2360,10 +2357,10 @@ def test_tool_category_comes_from_runtime_registry_metadata(
     direct_runtime,
     monkeypatch,
 ):
-    import model_tools
+    from tools import schemas as tool_schemas
 
     monkeypatch.setattr(
-        model_tools,
+        tool_schemas,
         "get_toolset_for_tool",
         lambda name: "terminal" if name == "runtime_only_tool" else None,
     )
@@ -2462,7 +2459,7 @@ def test_failed_flush_keeps_daily_export_open_for_later_task(
 ):
     current_time = datetime(2026, 7, 28, 9, tzinfo=UTC)
     monkeypatch.setattr(
-        "hermes_cli.observability.shared_metrics._utc_now",
+        "hermes_cli.observability.shared_metrics.store._utc_now",
         lambda: current_time,
     )
     original_flush = direct_runtime.subscribers.flush
@@ -2531,7 +2528,7 @@ def _finish_desktop_task(session_id: str, task_id: str) -> None:
 def parked_flush(direct_runtime, monkeypatch):
     """A flush that blocks like the real barrier does while another session's tool runs."""
     monkeypatch.setattr(
-        "hermes_cli.observability.shared_metrics._utc_now",
+        "hermes_cli.observability.shared_metrics.store._utc_now",
         lambda: datetime(2026, 7, 28, 9, tzinfo=UTC),
     )
     state = SimpleNamespace(attempts=0, entered=threading.Event(), release=threading.Event())
@@ -2863,7 +2860,7 @@ def test_install_snapshot_is_daily_and_carries_only_bucketed_counts(
         "main_provider": "none", "mcp_server_count_bucket": "1", "memory_provider": "plugin",
         "messaging_platform_count_bucket": "0", "plugin_count_bucket": "3_to_5",
         "profile_count_bucket": snapshot["profile_count_bucket"], "skill_count_bucket": "0",
-        "terminal_backend": "local", "local_model_provider_used": "no", "compression_prepare_ahead": "off",
+        "terminal_backend": "local", "local_model_provider_used": "no", "compression_prepare_ahead": "on",
         **{k: snapshot[k] for k in ("behind_bucket", "gpu_class", "ram_bucket", "release_channel", "version_age_bucket")},
     }
 

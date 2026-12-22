@@ -1,9 +1,92 @@
 """Exact scheduled identities, independent of mutable jobs.json dispatch stamps, plus the
 profile-local stale-schedule catch-up counter marker."""
 from datetime import datetime, timedelta, timezone, UTC
+import hashlib
 import logging
+import os
+import secrets
 
 logger = logging.getLogger(__name__)
+
+# The ticker fires up to one tick after a slot; a spread never reaches into the catch-up window.
+_SPREAD_TICK_SLACK_SECONDS = 60
+
+
+def _spread_salt():
+    """Profile-local random salt, created once and kept, so offsets survive restarts but differ
+    between installs that share job ids. Empty when the store cannot hold it (offsets then key on
+    job and slot only, still stable)."""
+    from cron.jobs import _current_cron_store
+
+    path = _current_cron_store().cron_dir / "spread_salt"
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(secrets.token_hex(16))
+    except FileExistsError:
+        pass
+    except OSError:
+        return ""
+    try:
+        return path.read_text(encoding="utf-8-sig").strip()
+    except OSError:
+        return ""
+
+
+def _spread_grace_seconds(job, schedule, grace_minutes, raw_instant, instant_iso):
+    """Grace window anchored to the slot in the job's schedule timezone (not wall clock) so
+    irregular cron schedules keep the exact same jitter bound and offset across restarts."""
+    from cron import jobs as _jobs, jobs_time
+
+    override = jobs_time.grace_seconds_override(grace_minutes)
+    if override is not None:
+        return max(override, _jobs._MIN_GRACE_SECONDS)
+    expr = schedule.get("expr") if isinstance(schedule, dict) else None
+    if expr and _jobs._ensure_croniter() and _jobs.croniter is not None:
+        try:
+            anchor = _jobs._parse_aware(raw_instant) if isinstance(raw_instant, str) else None
+            if anchor is None:
+                anchor = datetime.fromisoformat(instant_iso)
+            zone = jobs_time.zone_for_job(job)
+            if zone is not None:
+                anchor = anchor.astimezone(zone)
+            next_slot = _jobs.croniter(expr, anchor).get_next(datetime)
+            gap = (next_slot.astimezone(UTC) - anchor.astimezone(UTC)).total_seconds()
+            if gap > 0:
+                return max(_jobs._MIN_GRACE_SECONDS, min(int(gap / 2), _jobs._MAX_GRACE_SECONDS))
+        except (ValueError, TypeError, KeyError, OverflowError):
+            logger.debug("Falling back to cached cadence for expr %r", expr, exc_info=True)
+    return _jobs._compute_grace_seconds(schedule, grace_minutes)
+
+
+def spread_offset_seconds(job, instant):
+    """Fixed late-only start offset for one cron slot of an opted-in job (``jitter_seconds``).
+
+    Deterministic in (local salt, job id, nominal slot), so a restart, a second scan or a restored
+    pending slot all wait the same amount, and the slot keeps its nominal identity. Bounded below
+    the job's catch-up window so a spread run is never booked as missed. Zero for one-shots and
+    interval jobs (their next slot follows the run), for manual fires, and for jobs that did not
+    opt in."""
+    raw_instant = instant
+    instant = scheduled_instant(instant)
+    schedule = job.get("schedule") or {}
+    if (not job.get("jitter_seconds") or instant is None or schedule.get("kind") != "cron"
+            or job.get("manual_run_at") == job.get("next_run_at")):
+        return 0
+    cap = _spread_grace_seconds(job, schedule, job.get("grace_minutes"), raw_instant, instant) - _SPREAD_TICK_SLACK_SECONDS
+    bound = min(int(job["jitter_seconds"]), max(0, cap))
+    key = f"{_spread_salt()}|{job['id']}|{instant}".encode()
+    return int.from_bytes(hashlib.sha256(key).digest()[:8], "big") % (bound + 1)
+
+
+def spread_holds(job, due_at, now):
+    """Whether an opted-in job's due slot is still inside its spread offset (not due yet). Stamps
+    the offset on the dispatch snapshot so lateness is judged against the spread start."""
+    from cron.jobs import _elapsed_seconds
+
+    offset = spread_offset_seconds(job, job.get("next_run_at"))
+    job["_spread_seconds"] = offset
+    return offset > 0 and _elapsed_seconds(now, due_at) < offset
 
 
 def scheduled_instant(value):
@@ -53,6 +136,27 @@ def completed_occurrence(job, instant):
     except Exception:
         logger.warning("Cannot check completed occurrence for job %s", job['id'], exc_info=True)
         return False
+
+
+def redelivered_occurrence_taken(job, occurrence, current_instant):
+    """Whether *occurrence*, the slot an external fire names (NAS sends the ``fire_at`` it was
+    armed for), is a past slot a run already took: it completed, or it is still in flight. A
+    redelivery (the hosted caller timed out while the first delivery waited on a busy ledger, then
+    retried) would otherwise claim as an off-tick fire once the first run cleared its claim, and
+    run the job twice. In flight is read off the ledger, not the fire claim, because completion
+    clears the claim before the ledger row turns ``completed``. Failed, unknown and cancelled
+    attempts stay eligible, as for :func:`completed_occurrence`. Raises when the ledger cannot be
+    read, so the transport answers a retryable error instead of running twice."""
+    from cron.executions import _transaction
+
+    instant = scheduled_instant(occurrence)
+    if instant is None or instant == current_instant:
+        return False  # no identity, or the job's own current slot (the claim checks that one)
+    with _transaction() as conn:
+        in_flight = conn.execute(
+            "SELECT 1 FROM executions WHERE job_id=? AND scheduled_instant=? "
+            "AND status IN ('claimed','running') LIMIT 1", (str(job['id']), instant)).fetchone()
+    return in_flight is not None or completed_occurrence(job, instant)
 
 
 # --- Pending slot: the occurrence a tick took off the schedule but has not yet claimed ---

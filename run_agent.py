@@ -101,10 +101,10 @@ if not _loaded_env_paths:
     logger.info("No .env file found. Using system environment variables.")
 
 
-from model_tools import get_toolset_for_tool
-from tools.terminal_tool_lifecycle import cleanup_vm, get_active_env
-from tools.interrupt import set_interrupt as _set_interrupt
-from tools.browser_session_lifecycle import cleanup_browser
+from tools.schemas import get_toolset_for_tool
+from terminal_backends.lifecycle import cleanup_vm
+from tools.context import set_interrupt as _set_interrupt
+from browser.session_lifecycle import cleanup_browser
 from tools.connectors.turn import agent_connection_surface, scoped_connection_surface
 
 from agent.memory_provider import is_trivial_prompt
@@ -135,7 +135,8 @@ from agent.codex_responses_adapter import (
     _split_responses_tool_id as _codex_split_responses_tool_id,
     _summarize_user_message_for_log,
 )
-from agent.tool_guardrails import ToolGuardrailDecision, append_toolguard_guidance, toolguard_synthetic_result
+from agent.tool_guardrails import (
+    ToolGuardrailDecision, append_tool_result_note, append_toolguard_guidance, toolguard_synthetic_result)
 from hermes_cli.observability.shared_metrics_harness import record_guardrail_decision, record_guardrail_warnings
 from utils import base_url_host_matches, base_url_hostname, env_float
 
@@ -289,6 +290,8 @@ class AIAgent(
             warnings.warn("tool_delay is deprecated and ignored; sequential tool calls "
                           "no longer sleep between executions.", DeprecationWarning, stacklevel=2)
         from agent.agent_init import init_agent
+        from hermes_cli.profiles_run_elsewhere import require_home_runs_here
+        require_home_runs_here()  # no agent on this host for a profile a plugin runs elsewhere
         init_agent(self, **init_kwargs)
 
     def _get_session_db_for_recall(self):
@@ -297,7 +300,7 @@ class AIAgent(
         as both the store and its interface."""
         # Persistence-isolated forks (background review) must not lazily open the canonical state DB —
         # that would re-arm the flush to write the fork's harness turn into the user's real session.
-        from tools.hosted_tool_policy import host_feature_enabled
+        from tools.context import host_feature_enabled
         if getattr(self, "_persist_disabled", False) or not host_feature_enabled("session_recall"):
             return None  # hosted: the profile's state.db is not the agent's recall store
         if self._session_db is not None:
@@ -315,7 +318,7 @@ class AIAgent(
     def _session_row_model_config(self) -> Any:
         """``model_config`` for the lazily created session row: the init config plus a live /yolo toggled
         before the first turn (``hermes --resume`` restores it)."""
-        from tools.approval_yolo import with_session_yolo
+        from approval.yolo import with_session_yolo
         return with_session_yolo(self._session_init_model_config, self.session_id)
 
     def _ensure_db_session(self) -> None:
@@ -338,9 +341,13 @@ class AIAgent(
                 profile_for_session = None
             # Carry the gateway routing identity: when the gateway SessionStore degraded to JSONL (corrupt
             # state.db) this lazy create is the ONLY durable write, and an identity-less row is unrecoverable.
+            # Read the session's own model and system prompt through session_runtime_view so a lazy
+            # retry mid-voice-turn never stamps the temporary voice route's identity onto the row.
+            from agent.voice_turn_route import session_runtime_view
+            view = session_runtime_view(self)
             row = dict(
-                session_id=self.session_id, source=source, model=self.model,
-                model_config=self._session_row_model_config(), system_prompt=self._cached_system_prompt,
+                session_id=self.session_id, source=source, model=view.model,
+                model_config=self._session_row_model_config(), system_prompt=view._cached_system_prompt,
                 user_id=getattr(self, "_user_id", None), session_key=getattr(self, "_gateway_session_key", None),
                 chat_id=getattr(self, "_chat_id", None), chat_type=getattr(self, "_chat_type", None),
                 thread_id=getattr(self, "_thread_id", None),
@@ -407,8 +414,10 @@ class AIAgent(
         full transition lifecycle instead of a bare reset.
         """
         from agent.prompt_cache_lifecycle import reset_prompt_cache_session, session_totals_lock
+        from agent.turn_usage import flush_pending_moa_usage
 
-        with session_totals_lock(self):  # a keep-alive in flight adds to these under the same lock
+        flush_pending_moa_usage(self, session_id=old_session_id)
+        with session_totals_lock(self):  # a keep-alive or late MoA callback adds under the same lock
             reset_prompt_cache_session(self)  # a fresh session: an old keep-alive miss no longer stops warming
             for counter in (
                 "session_total_tokens", "session_input_tokens", "session_output_tokens", "session_prompt_tokens",
@@ -599,7 +608,7 @@ class AIAgent(
             return implicit
 
         from agent.chat_completion_helpers import _high_effort_silence_floor, cap_to_run_budget, estimate_request_context_tokens
-        from agent.gemini_long_decode import long_decode_stale_multiplier
+        from agent.output_budget_timeout import output_budget_stale_multiplier
         est_tokens = estimate_request_context_tokens(api_payload)
         explicit = self._stale_timeout_is_explicit()
         # The context tiers raise only an implicit base: an explicit value can shorten patience (#115024).
@@ -610,7 +619,7 @@ class AIAgent(
         if self.api_mode == "codex_responses" and not explicit:
             timeout = max(timeout, _high_effort_silence_floor(self))
         if not explicit:
-            timeout *= long_decode_stale_multiplier(api_payload)
+            timeout *= output_budget_stale_multiplier(api_payload)
         # Run-budget cap: an implicit stale timeout is capped at half the remaining budget (>= 60s) so one
         # hung call cannot eat the run. Never raises the timeout; explicit user config still wins.
         if not explicit:
@@ -641,9 +650,9 @@ class AIAgent(
             "on chatgpt.com/backend-api/codex (no stream events, no error). "
             "This is a known backend-side pattern that has affected ChatGPT "
             "Plus accounts intermittently. "
-            "Workaround: try `gpt-5.4` on the same OAuth profile, "
-            "or switch to a different model/provider in your fallback chain. "
-            "Some ChatGPT Codex accounts do not support `gpt-5.4-codex`. "
+            "gpt-5.5 is also retired from Codex with ChatGPT sign-in: switch to `gpt-6.1-sol` "
+            "(`gpt-6-luna` on Free/Go plans) with `hermes model`, "
+            "or to a different model/provider in your fallback chain. "
             "See hermes-agent#21444 for symptom history."
         )
 
@@ -710,9 +719,12 @@ class AIAgent(
         """Extract the outgoing response token cap from a prepared request."""
         if not isinstance(api_kwargs, dict):
             return None
-        for key in ("max_output_tokens", "max_completion_tokens", "max_tokens"):
+        inference = api_kwargs.get("inferenceConfig")  # Bedrock Converse keeps the cap one level down
+        candidates = [api_kwargs.get(key) for key in ("max_output_tokens", "max_completion_tokens", "max_tokens")]
+        candidates.append(inference.get("maxTokens") if isinstance(inference, dict) else None)
+        for raw in candidates:
             try:
-                value = int(api_kwargs.get(key))
+                value = int(raw)
             except (TypeError, ValueError):
                 continue
             if value > 0:
@@ -785,7 +797,8 @@ class AIAgent(
     _summarize_background_review_actions = _forward_static("agent.background_review", "summarize_background_review_actions")
 
     def _spawn_background_review(self, messages_snapshot: list[dict], review_memory: bool = False,
-                                 review_skills: bool = False, focus: Optional[str] = None, explicit: bool = False) -> None:
+                                 review_skills: bool = False, focus: Optional[str] = None, explicit: bool = False,
+                                 media: Optional[list[tuple[str, str]]] = None) -> None:
         """Post-turn review entry point: decide WHEN, then spawn.
 
         A review whose runtime is the MANAGED LOCAL llama-server is queued for machine idle (``defer: auto``)
@@ -793,7 +806,7 @@ class AIAgent(
         (/refine, with or without focus) is user-initiated: it bypasses the automatic-only delegate,
         ``enabled`` and idle-defer gates (#87250: ``enabled: false`` stops only automatic forks).
         """
-        from tools.hosted_tool_policy import host_feature_enabled
+        from tools.context import host_feature_enabled
         if not host_feature_enabled("background_review"):
             return  # hosted: the review fork writes the profile's memory and skills on this host
         # Automatic-review gates run at enqueue/spawn time; the idle dispatcher re-checks `enabled` at dispatch time.
@@ -811,19 +824,24 @@ class AIAgent(
         # Structural clone at the single chokepoint every review path (automatic, /refine, idle-queue
         # deferral) goes through. See #100795.
         from agent.turn_finalizer import _clone_background_review_messages
-        kwargs = dict(messages_snapshot=_clone_background_review_messages(messages_snapshot),
+        kwargs: dict[str, Any] = dict(messages_snapshot=_clone_background_review_messages(messages_snapshot),
                       review_memory=review_memory, review_skills=review_skills, focus=focus, task_cfg=task_cfg,
                       explicit=explicit)
-        if focus is None and not explicit and _review_should_defer(self, task_cfg):
-            from agent.review_idle_queue import QUEUE
-            QUEUE.enqueue(self, _review_queue_key(self), kwargs)
-            return
-        self._spawn_background_review_now(**kwargs)
+        if media:  # /refine evidence ((path, mime) pairs) the fork reads natively; explicit, never deferred
+            from agent.background_review import _media_arg
+            kwargs["media"] = _media_arg(media)  # keeps parts prepare_review_media built
+        from agent.voice_turn_route import review_reasoning_scope
+        with review_reasoning_scope(self):
+            if focus is None and not explicit and _review_should_defer(self, task_cfg):
+                from agent.review_idle_queue import QUEUE
+                QUEUE.enqueue(self, _review_queue_key(self), kwargs)
+                return
+            self._spawn_background_review_now(**kwargs)
 
     def _spawn_background_review_now(self, messages_snapshot: list[dict], review_memory: bool = False,
                                      review_skills: bool = False, focus: Optional[str] = None,
                                      task_cfg: Optional[dict[str, Any]] = None, _requeue_attempts: int = 0,
-                                     explicit: bool = False) -> None:
+                                     explicit: bool = False, media: Optional[list[tuple[str, str]]] = None) -> None:
         """Spawn the background memory/skill review thread.
 
         ``threading.Thread`` is constructed here so tests patching ``run_agent.threading.Thread`` keep working.
@@ -835,7 +853,7 @@ class AIAgent(
         from agent.background_review import (
             finish_background_review_run, prepare_background_review_run, spawn_background_review_thread,
         )
-        from tools.thread_context import propagate_context_to_thread
+        from tools.context import propagate_context_to_thread
 
         review_run = prepare_background_review_run(self)
         if review_run is None:
@@ -843,7 +861,7 @@ class AIAgent(
         try:
             target, _prompt = spawn_background_review_thread(
                 self, messages_snapshot, review_memory=review_memory, review_skills=review_skills,
-                focus=focus, task_cfg=task_cfg, review_run=review_run, explicit=explicit,
+                focus=focus, task_cfg=task_cfg, review_run=review_run, explicit=explicit, media=media,
             )
 
             def _target_with_requeue() -> None:
@@ -851,7 +869,7 @@ class AIAgent(
                 self._maybe_requeue_preempted_review(review_run, dict(
                     messages_snapshot=messages_snapshot, review_memory=review_memory, review_skills=review_skills,
                     focus=focus, task_cfg=task_cfg, _requeue_attempts=_requeue_attempts + 1,
-                    explicit=explicit))
+                    explicit=explicit, media=media))
 
             # Carry the active profile into the review thread so MEMORY.md / skill review writes land in the
             # right profile.
@@ -869,8 +887,11 @@ class AIAgent(
         forever.
         """
         try:
-            # Not cancelled == ran to completion (or was never admitted).
-            if not review_run.cancel_requested.is_set() or kwargs.get("focus") is not None or kwargs.get("explicit"):
+            # Not cancelled == ran to completion (or was never admitted). A cancel that landed after the
+            # fork's loop completed (a live turn during teardown) found the snapshot already examined:
+            # replaying it would consolidate the same conversation again.
+            if (not review_run.cancel_requested.is_set() or getattr(review_run, "examined", False)
+                    or kwargs.get("focus") is not None or kwargs.get("explicit")):
                 return
             if kwargs.get("_requeue_attempts", 0) > self._REVIEW_REQUEUE_MAX_ATTEMPTS:
                 logger.info("Preempted background review dropped after %d requeues", self._REVIEW_REQUEUE_MAX_ATTEMPTS)
@@ -974,6 +995,14 @@ class AIAgent(
             _quietly(self._memory_manager.release_soft)
         from agent.prepared_compaction import release_for_agent
         _quietly(release_for_agent, self)
+        _quietly(self._release_token_memo, getattr(self, "_session_messages", None))
+
+    def _release_token_memo(self, messages) -> None:
+        # History and prompt pieces can be estimated before a turn is bound. The
+        # owner also covers request-only strings no longer reachable from history.
+        from agent.model_metadata_token_memo import forget_message_token_memo
+        forget_message_token_memo((messages, getattr(self, "_cached_system_prompt", None),
+                                   getattr(self, "_cached_system_prompt_static", None)), owner=self)
 
     def close(self) -> None:
         """Release every resource this agent holds (idempotent); each phase is guarded so one failure never
@@ -995,14 +1024,7 @@ class AIAgent(
         self._session_messages = []
         self._db_flush_scan_prefix = None
         self._streamed_assistant_text_parts = []
-        if isinstance(session_messages, list):
-            # The token-estimate memo pins message strings; a closed conversation's can never hit again. The
-            # system prompt reaches the memo only through api_messages, never through the history, and a
-            # prompt-caching request splits it into the static prefix + a per-request suffix slice: the
-            # prefix's pin evicts that split entry.
-            from agent.model_metadata_token_memo import forget_message_token_memo
-            _quietly(forget_message_token_memo, (session_messages, getattr(self, "_cached_system_prompt", None),
-                                                 getattr(self, "_cached_system_prompt_static", None)))
+        _quietly(self._release_token_memo, session_messages)
         _quietly(self._trim_process_memory)
         from agent.conversation_compression import close_context_engine_session_db
         _quietly(close_context_engine_session_db, self)
@@ -1036,6 +1058,8 @@ class AIAgent(
         # them.
         client = getattr(self, "client", None)
         if client is not None:
+            from agent.turn_usage import retire_moa_facade
+            retire_moa_facade(self, client, None)
             close_fn(client)
             self.client = None
 
@@ -1193,7 +1217,7 @@ class AIAgent(
         # place; the codex_responses adapter also surfaces commentary text via msg["reasoning"], so the
         # string branch below would otherwise drop a carrier before the sidecar is ever inspected. See
         # #82108.
-        from agent.native_compaction import has_compaction_checkpoint
+        from session_rules.checkpoints import has_compaction_checkpoint
 
         if has_compaction_checkpoint(msg.get("codex_reasoning_items")):
             return False
@@ -1235,7 +1259,7 @@ class AIAgent(
     def _cap_delegate_task_calls(tool_calls: list) -> list:
         """Cap delegate_task calls in one turn at max_concurrent_children (non-delegate calls all kept);
         returns the original list when nothing was truncated."""
-        from tools.delegate_tool import _get_max_concurrent_children
+        from agent.subagents.spawn import _get_max_concurrent_children
         max_children = _get_max_concurrent_children()
         delegate_count = sum(1 for tc in tool_calls if tc.function.name == "delegate_task")
         if delegate_count <= max_children:
@@ -1300,10 +1324,11 @@ class AIAgent(
     _build_api_kwargs = _forward("agent.chat_completion_helpers", "build_api_kwargs")
 
     def _set_tool_guardrail_halt(self, decision: ToolGuardrailDecision) -> None:
-        """Record the first guardrail decision that should stop this turn."""
+        """Record the first guardrail decision that should stop this turn; a steer is metered
+        but never stops it."""
         if decision.should_halt and self._tool_guardrail_halt_decision is None:
             self._tool_guardrail_halt_decision = decision
-        if decision.should_halt:
+        if decision.should_halt or decision.action == "steer":
             record_guardrail_decision(self, decision.action, decision.code)
 
     def _toolguard_controlled_halt_response(self, decision: ToolGuardrailDecision) -> str:
@@ -1320,7 +1345,7 @@ class AIAgent(
         decision = self._tool_guardrails.after_call(tool_name, function_args, function_result, failed=failed)
         # Identical-call stall guards observe the RAW result (before the per-call loop suffix) and are applied
         # at result construction so tool results stay append-only / cache-safe.
-        stall_notice = result_stub = stall_kind = None
+        stall_notice = result_stub = stall_kind = stall_steer = None
         if self._stall_guards_enabled():
             try:
                 observation = self._tool_guardrails.observe_call(
@@ -1328,6 +1353,7 @@ class AIAgent(
                     tool_call_id=tool_call_id, failed=failed,
                 )
                 stall_notice, result_stub, stall_kind = observation.notice, observation.stub, observation.kind
+                stall_steer = observation.steer
             except Exception as exc:
                 logger.debug("stall-guard identical-call observation failed: %s", exc)
         # Result-reference stubbing: a 2nd+ identical call with a byte-identical FRESH result enters
@@ -1336,17 +1362,14 @@ class AIAgent(
             function_result = result_stub
         if decision.action in {"warn", "halt"}:
             function_result = append_toolguard_guidance(function_result, decision)
-        record_guardrail_warnings(self, decision, stall_kind if stall_notice else None)
-        if decision.should_halt:
-            self._set_tool_guardrail_halt(decision)
-        else:
-            # observe_call may have raised the identical-call streak or batch-cycle halt (hard_stop_enabled, tool-agnostic).
-            streak_halt = self._tool_guardrails.halt_decision
-            if streak_halt is not None and streak_halt.code in ("identical_call_streak_halt", "identical_cycle_halt"):
-                function_result = append_toolguard_guidance(function_result, streak_halt)
-                self._set_tool_guardrail_halt(streak_halt)
+        record_guardrail_warnings(self, decision, stall_kind if stall_notice and stall_steer is None else None)
+        self._set_tool_guardrail_halt(decision)
+        if stall_steer is not None:
+            # Identical-call streak / batch-cycle steer: its note IS stall_notice, riding the result
+            # of the call that reached it; the turn goes on.
+            self._set_tool_guardrail_halt(stall_steer)
         if stall_notice:
-            function_result = (function_result or "") + "\n\n" + stall_notice
+            function_result = append_tool_result_note(function_result, stall_notice)
         return function_result
 
     def _stall_guards_enabled(self) -> bool:
@@ -1371,10 +1394,8 @@ class AIAgent(
                 if len(tool_calls) <= 1:
                     self._execute_tool_calls_sequential(*args)
                 else:
-                    from agent.tool_dispatch_helpers import _plan_tool_batch_segments
-                    active_env = get_active_env(effective_task_id)
-                    exec_cwd = Path(active_env.cwd) if active_env is not None and active_env.cwd else None
-                    segments = _plan_tool_batch_segments(tool_calls, execution_cwd=exec_cwd)
+                    from agent.tool_executor import plan_tool_execution
+                    segments = plan_tool_execution(self, tool_calls, effective_task_id)
                     if len(segments) == 1:
                         run = self._execute_tool_calls_concurrent if segments[0][0] == "parallel" else self._execute_tool_calls_sequential
                         run(*args)
@@ -1395,7 +1416,8 @@ class AIAgent(
 
     def _dispatch_delegate_task(self, function_args: dict) -> str:
         """Single call site for delegate_task dispatch; new DELEGATE_TASK_SCHEMA fields are added only here."""
-        from tools.delegate_tool import _strip_model_hidden_task_fields, delegate_task as _delegate_task
+        from tools.delegate_task_tool import _strip_model_hidden_task_fields
+        from agent.subagents.spawn import delegate_task as _delegate_task
         # Top-level MODEL delegations run in the background (handle returned, results re-enter as messages),
         # unless the session's delegate_task is the joined variant (one-shot, delegation.gateway_mode inline).
         # An ORCHESTRATOR SUBAGENT (depth > 0) stays synchronous — it needs results in-turn and owns no gateway
@@ -1474,8 +1496,8 @@ _LIST_TOOLS_USAGE = """
 
 def _print_tool_listing() -> None:
     """``--list_tools``: print toolsets (basic / composite / scenario / legacy), every tool, and usage examples."""
-    from model_tools import get_all_tool_names, get_available_toolsets
-    from toolsets import get_all_toolsets, get_toolset_info
+    from tools.schemas import get_all_tool_names, get_available_toolsets
+    from tools.toolsets import get_all_toolsets, get_toolset_info
 
     print("📋 Available Tools & Toolsets:")
     print("-" * 50)

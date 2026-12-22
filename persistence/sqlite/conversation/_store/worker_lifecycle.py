@@ -24,8 +24,8 @@ def insert_session_row_in_transaction(
     # A delayed constructor/accounting backfill must not recreate a deleted session
     # beside its durable tombstone (the exact delete retry would then report a stale
     # success while a fresh delete collides with the existing marker).
-    if (conn.execute('SELECT 1 FROM sessions WHERE id=?', (session_id,)).fetchone() is None
-            and conn.execute('SELECT 1 FROM state_meta WHERE key=?', (RETIRED_PREFIX + session_id,)).fetchone()):
+    prior = conn.execute('SELECT parent_session_id FROM sessions WHERE id=?', (session_id,)).fetchone()
+    if prior is None and conn.execute('SELECT 1 FROM state_meta WHERE key=?', (RETIRED_PREFIX + session_id,)).fetchone():
         raise AuthorityRefusal('not_found')
     if not (profile_name or "").strip():
         profile_name = _own_profile_name(holder)
@@ -93,7 +93,9 @@ def insert_session_row_in_transaction(
     if system_prompt_hash is not None:
         _delete_unreferenced_system_prompts(conn)
     if parent_session_id:
-        _inherit_parent_session_metadata(conn, session_id)
+        # The upsert keeps an existing parent edge, so a row that already had one is a re-upsert
+        # (the legacy server repeats it on every submit): its NULL membership is then the user's auto.
+        _inherit_parent_session_metadata(conn, session_id, inherit_project=prior is None or prior[0] is None)
     # The upsert may have just filled a compression tip's created_source (update_token_counts).
     from persistence.sqlite.conversation._store.compression import stamp_compression_ancestors
     stamp_compression_ancestors(conn, session_id)

@@ -1,4 +1,4 @@
-import type { ModelOptionProvider } from '@hermes/shared'
+import { LOCAL_CONNECTION_ID, type ModelOptionProvider } from '@hermes/shared'
 import { atom } from 'nanostores'
 
 import { invalidateAllConnectors } from '@/app/capabilities/connectors/data/keys'
@@ -17,10 +17,20 @@ import {
 } from '@/hermes'
 import { translateNow } from '@/i18n'
 import { writeClipboardText } from '@/lib/clipboard'
+import { isLoopbackPreviewUrl } from '@/lib/local-preview'
 import { restOfLongPollGap } from '@/lib/long-poll'
+import { isBrowserHostedDesktop } from '@/lib/platform'
 import { isProviderSetupErrorMessage } from '@/lib/provider-setup-errors'
 import { evaluateRuntimeReadiness, type RuntimeReadinessResult } from '@/lib/runtime-readiness'
 import { readKey, writeKey } from '@/lib/storage'
+import {
+  $cliSignInAttempt,
+  attachCliSession,
+  beginCliAttempt,
+  type CliSignInAttempt,
+  endCliAttempt,
+  isCurrentCliAttempt
+} from '@/store/cli-sign-in-attempt'
 import {
   $freeTierStatus,
   ackFreeTierNotice,
@@ -29,18 +39,33 @@ import {
   setFreeTierRoute
 } from '@/store/free-tier'
 import { followHandoff, handoffStillMoving } from '@/store/free-tier-sign-in'
+import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
 import { $gatewayBootGeneration } from '@/store/live-sync'
 import { $localModelsEnabled } from '@/store/local-models-flag'
 import { setMainModelAssignment } from '@/store/model-assignment'
 import { dismissNotification, notify, notifyError } from '@/store/notifications'
+import { $setupGuidePhase } from '@/store/onboarding-phase'
 import { afterOnboardingSurfaceClear, onboardingSurfaceOpen } from '@/store/onboarding-presence'
 import { captureOnboardingScope, type OnboardingScope } from '@/store/onboarding-scope'
 import { requestRoute } from '@/store/recovery-requests'
 import { setModelPickerOpen } from '@/store/session'
+import { $setupGuideOnboarding } from '@/store/shell-policy'
 import type { AppHandoffStatus, OAuthPollResponse, OAuthProvider, OAuthStartResponse } from '@/types/hermes'
 
 type PkceStart = Extract<OAuthStartResponse, { flow: 'pkce' }>
 type DeviceStart = Extract<OAuthStartResponse, { flow: 'device_code' }>
+
+/** Hermes runs the provider CLI's own sign-in: the page it opened, a code the user pastes back, and what the
+ *  CLI said to the last code. `opened` is the page the app opened (null until the CLI printed one). Which account
+ *  and which backend session it is live only in `$cliSignInAttempt`. */
+export interface CliLoginFlow {
+  code: string
+  message: null | string
+  opened: null | string
+  provider: OAuthProvider
+  status: 'cli_login'
+  submitting: boolean
+}
 
 export type OnboardingMode = 'apikey' | 'oauth'
 
@@ -49,7 +74,9 @@ export interface OnboardingSignedIn {
   handoff: AppHandoffStatus | null
 }
 
-function signedInFrom(result: OAuthPollResponse): OnboardingSignedIn | undefined {
+function signedInFrom(
+  result: Pick<OAuthPollResponse, 'account_email' | 'handoff_status'>
+): OnboardingSignedIn | undefined {
   const email = result.account_email ?? null
   const handoff = result.handoff_status ?? null
 
@@ -63,6 +90,9 @@ export type OnboardingFlow =
   | { copied: boolean; provider: OAuthProvider; start: DeviceStart; status: 'polling' }
   | { provider: OAuthProvider; start: OAuthStartResponse; status: 'submitting' }
   | { copied: boolean; provider: OAuthProvider; status: 'external_pending' }
+  | CliLoginFlow
+  // Another account (or one signed in again) joined the provider's pool; no model step follows.
+  | { account: string; provider: OAuthProvider; status: 'cli_account_done' }
   | { provider: OAuthProvider; status: 'success' }
   | {
       // After successful credential acquisition, before completing
@@ -75,6 +105,9 @@ export type OnboardingFlow =
       currentModel: string
       label: string
       providerSlug: string
+      // The pair came from the config a `saved_model` command (`hermes model`) just wrote: Begin
+      // must not write it back (#161244).
+      savedModel?: boolean
       saving: boolean
       // A Nous sign-in's account and what the free tier's apps did, shown on the screen it happened on.
       signedIn?: OnboardingSignedIn
@@ -229,7 +262,7 @@ function clearPollExpiry() {
  * polling a dead session forever. Uses the flow's own `expires_in`; the
  * backend poller may still flip the session to error first, and its message
  * (surfaced by `pollSession`) is preferred whenever it arrives in time. */
-function schedulePollExpiry(start: DeviceStart, onExpire: () => void) {
+function schedulePollExpiry(start: OAuthStartResponse, onExpire: () => void) {
   clearPollExpiry()
   const ttlMs = Math.max(1, Number(start.expires_in) || 0) * 1000
   pollExpiryTimer = window.setTimeout(() => {
@@ -336,11 +369,11 @@ export function settleLocalRuntimeNotice(runtime: RuntimeReadinessResult) {
 // The Webapp has no Local models pane (the flag is Electron-only), so there the way forward it can
 // offer is another model, and the sentence must not send the user to a pane they cannot open.
 const WEBAPP_LOCAL_RUNTIME_DOWN =
-  "The local model server isn't serving. Start it from the Hermes desktop app or `hermes model` in a terminal, or choose another model."
+  "The local model server isn't running. Install or start the runtime in the Hermes desktop app or run `hermes model` in a terminal, or choose another model."
 
 // Desktop has the pane, so its notice names it next to the button that opens it.
 const DESKTOP_LOCAL_RUNTIME_DOWN =
-  "The local model server isn't serving. It may still be starting, or it was turned off: check Settings → Providers → Local models, or choose another model."
+  "The local model server isn't running. Check Settings → Providers → Local models. If the runtime is missing, choose Install runtime."
 
 function keepConfiguredWithLocalRuntimeDown(reason: string) {
   const pane = $localModelsEnabled.get()
@@ -392,6 +425,34 @@ function notifyGatewayTools(tools: string[] | undefined) {
   })
 }
 
+/** Where the model-confirm step takes its provider/model: the first of these provider slugs the
+ *  catalog lists, or {@link SAVED_MODEL}, the pair the config already names. */
+type DefaultsSource = string[] | typeof SAVED_MODEL
+
+const SAVED_MODEL = 'saved_model'
+
+/** A provider/model pair for the confirm card; `label` names the provider when it is not the card's own. */
+interface ModelDefaults {
+  providerSlug: string
+  defaultModel: string
+  label?: string
+}
+
+/** The provider/model the config names now, verbatim (a `hermes model` run just saved it), plus the
+ *  saved provider's display name from its `is_current` catalog row, or null. */
+async function fetchSavedModel(profile?: ProfileScope): Promise<ModelDefaults | null> {
+  try {
+    const options = await getGlobalModelOptions({ includeUnconfigured: true, explicitOnly: false }, profile)
+    const providerSlug = String(options?.provider ?? '').trim()
+    const defaultModel = String(options?.model ?? '').trim()
+    const label = options?.providers?.find(p => p.is_current)?.name?.trim() || providerSlug
+
+    return providerSlug && defaultModel ? { providerSlug, defaultModel, label } : null
+  } catch {
+    return null
+  }
+}
+
 // After credentials are persisted, ask the backend which provider+models
 // are now authenticated. Pick the first curated model for the matching
 // provider as a sensible default, persist it via /api/model/set, and
@@ -404,7 +465,7 @@ function notifyGatewayTools(tools: string[] | undefined) {
 async function fetchProviderDefaultModel(
   preferredSlugs: string[],
   profile?: ProfileScope
-): Promise<null | { providerSlug: string; defaultModel: string }> {
+): Promise<ModelDefaults | null> {
   let options
 
   try {
@@ -483,7 +544,7 @@ async function fetchProviderDefaultModel(
 async function completeWithModelConfirm(
   ctx: OnboardingContext,
   providerLabel: string,
-  preferredSlugs: string[],
+  defaultsFrom: DefaultsSource,
   onFail: (reason: null | string) => void,
   // When true, a failing runtime check no longer blocks progression — the
   // user is allowed through onboarding regardless. Used by the API-key path,
@@ -506,7 +567,12 @@ async function completeWithModelConfirm(
     return
   }
 
-  const defaults = await fetchProviderDefaultModel(preferredSlugs, ctx.scope)
+  const preferredSlugs = defaultsFrom === SAVED_MODEL ? [] : defaultsFrom
+
+  const defaults =
+    defaultsFrom === SAVED_MODEL
+      ? await fetchSavedModel(ctx.scope)
+      : await fetchProviderDefaultModel(preferredSlugs, ctx.scope)
 
   if (generation !== flowGeneration) {
     return
@@ -520,7 +586,8 @@ async function completeWithModelConfirm(
   // confirmOnboardingModel persists on Begin instead.
   const manual = $desktopOnboarding.get().manual
 
-  if (defaults && !manual) {
+  // A saved model is already the config's own pair: writing it back could only lose detail.
+  if (defaults && !manual && defaultsFrom !== SAVED_MODEL) {
     // First-run only: persist the chosen provider/model before the runtime
     // gate so a stale config provider (e.g. anthropic from a prior failed
     // setup) cannot make setup.runtime_check validate the wrong backend
@@ -578,7 +645,9 @@ async function completeWithModelConfirm(
     status: 'confirming_model',
     providerSlug: defaults.providerSlug,
     currentModel: defaults.defaultModel,
-    label: providerLabel,
+    // A saved model names its own provider: the card's provider may be the login it replaced.
+    label: defaults.label ?? providerLabel,
+    savedModel: defaultsFrom === SAVED_MODEL,
     saving: false,
     signedIn
   })
@@ -759,9 +828,36 @@ export function startManualLocalEndpoint(reason: null | string = null, profile?:
 // overlay render and never needs to persist or re-render anything itself.
 let pendingProviderOAuthId: null | string = null
 
-export function startManualProviderOAuth(providerId: string, profile?: ProfileScope) {
+/** `cliAccount`: the pool account a Settings action signs in (`new`, or a row id); it becomes the attempt the
+ *  overlay starts, and closing or replacing setup ends it like any other. */
+export function startManualProviderOAuth(providerId: string, profile?: ProfileScope, cliAccount?: string) {
   pendingProviderOAuthId = providerId
   startManualOnboarding(null, profile)
+
+  if (cliAccount) {
+    beginCliAttempt({
+      account: cliAccount,
+      phase: 'requested',
+      provider: providerId,
+      scope: $desktopOnboarding.get().targetScope
+    })
+  }
+}
+
+/** Where a Hermes Cloud sign-in lands: the Nous login is the install's (one grant every profile
+ *  shares), held by the gateway that owns Cloud machines -- this computer's on Desktop, the serving
+ *  one in the Webapp -- under its default profile, whichever connection the window shows. `authHost`:
+ *  that default is this machine's own even under a remote override for it, the one the pass mint reads. */
+export const CLOUD_NOUS_SIGN_IN_SCOPE = {
+  authHost: true,
+  connectionId: LOCAL_CONNECTION_ID,
+  profile: 'default'
+} as const
+
+/** Sign in to Nous again for Hermes Cloud (a login the portal refuses machines to). Its success is
+ *  heard like every Nous sign-in's (lib/cloud-signin.ts). */
+export function startCloudNousSignIn() {
+  startManualProviderOAuth('nous', CLOUD_NOUS_SIGN_IN_SCOPE)
 }
 
 // Read the pending provider id without clearing it. The overlay only clears it
@@ -948,11 +1044,12 @@ async function applyFreeTierIntro(ctx: OnboardingContext, runtime: RuntimeReadin
   setFreeTierRoute(runtime.freeTier)
   await refreshFreeTierStatus(ctx.requestGateway)
 
-  // The onboarding intro is the introduction: opening it acks the notice
-  // (store/onboarding-run.ts). Read the status when the overlay is free, not
-  // now, so that ack is honoured.
+  // Setup itself introduces the model. Completed/skipped guides must not reopen a second welcome overlay.
   afterOnboardingSurfaceClear(() => {
-    if (freeTierReadyPending($freeTierStatus.get(), runtime.freeTier ?? null)) {
+    if (
+      (!$setupGuideOnboarding.get() || !['done', 'skipped'].includes($setupGuidePhase.get())) &&
+      freeTierReadyPending($freeTierStatus.get(), runtime.freeTier ?? null)
+    ) {
       patch({ freeTierReady: true })
     }
   })
@@ -997,7 +1094,25 @@ export async function startProviderOAuth(provider: OAuthProvider, ctx: Onboardin
   flowScope = ctx.scope
   clearPoll()
 
+  // The account Settings asked this provider's sign-in for; any other attempt is replaced by this pick.
+  const attempt = $cliSignInAttempt.get()
+  const account = attempt?.phase === 'requested' && attempt.provider === provider.id ? attempt.account : null
+  endCliAttempt()
+
   if (provider.flow === 'external') {
+    // Its CLI is not installed where Hermes runs: stop at the pick with the install sentence, nothing saved.
+    if (provider.cli_missing) {
+      setFlow({ status: 'error', provider, message: provider.cli_missing })
+
+      return
+    }
+
+    if (account && provider.cli_login) {
+      await startCliSignIn(provider, ctx, account)
+
+      return
+    }
+
     setFlow({ status: 'external_pending', provider, copied: false })
 
     return
@@ -1014,6 +1129,10 @@ export async function startProviderOAuth(provider: OAuthProvider, ctx: Onboardin
       return
     }
 
+    if (start.flow === 'cli_login') {
+      return
+    }
+
     const browserUrl = start.flow === 'device_code' ? start.verification_url : start.auth_url
     await openSignInUrl(browserUrl)
 
@@ -1025,6 +1144,18 @@ export async function startProviderOAuth(provider: OAuthProvider, ctx: Onboardin
 
     if (start.flow === 'pkce') {
       setFlow({ status: 'awaiting_user', provider, start, code: '' })
+
+      if (start.poll_interval && start.poll_interval > 0) {
+        schedulePollExpiry(start, () =>
+          setFlow({
+            status: 'error',
+            provider,
+            start,
+            message: translateNow('onboarding.signInExpired')
+          })
+        )
+        void pollSession(provider, start, ctx, generation)
+      }
 
       return
     }
@@ -1048,13 +1179,22 @@ export async function startProviderOAuth(provider: OAuthProvider, ctx: Onboardin
   }
 }
 
-// Long-poll a session-backed device-code flow until it resolves. The loop ends with its flow: a
-// cancel, a newer flow, or the local expiry floor all move the flow off this session's `polling`.
-async function pollSession(provider: OAuthProvider, start: DeviceStart, ctx: OnboardingContext, generation: number) {
+// Long-poll a session-backed device-code or loopback PKCE flow until it resolves. The loop ends with its flow: a
+// cancel, a newer flow, or the local expiry floor all move the flow off this session's `polling`/`awaiting_user`.
+async function pollSession(
+  provider: OAuthProvider,
+  start: OAuthStartResponse,
+  ctx: OnboardingContext,
+  generation: number
+) {
   const live = () => {
     const { flow } = $desktopOnboarding.get()
 
-    return generation === flowGeneration && flow.status === 'polling' && sessionIdFor(flow) === start.session_id
+    return (
+      generation === flowGeneration &&
+      (flow.status === 'polling' || flow.status === 'awaiting_user') &&
+      sessionIdFor(flow) === start.session_id
+    )
   }
 
   try {
@@ -1137,14 +1277,26 @@ export async function submitOnboardingCode(ctx: OnboardingContext) {
       return
     }
 
-    if (resp.ok && resp.status === 'approved') {
+    // The session is settled either way: stop the expiry timer so it cannot
+    // later overwrite the real outcome with "expired".
+    clearPoll()
+
+    // `approved` wins even on a race response (`ok: false`): the loopback
+    // callback may have completed the same session first.
+    if (resp.status === 'approved') {
       setFlow({ status: 'success', provider })
-      await completeWithModelConfirm(ctx, provider.name, [provider.id], reason =>
-        setFlow({
-          status: 'error',
-          provider,
-          message: providerResolutionFailure(reason)
-        })
+      await completeWithModelConfirm(
+        ctx,
+        provider.name,
+        [provider.id],
+        reason =>
+          setFlow({
+            status: 'error',
+            provider,
+            message: providerResolutionFailure(reason)
+          }),
+        false,
+        signedInFrom({ account_email: resp.account_email ?? null })
       )
     } else {
       setFlow({ status: 'error', provider, start, ...signInDidNotFinish(provider, resp.message) })
@@ -1154,6 +1306,7 @@ export async function submitOnboardingCode(ctx: OnboardingContext) {
       return
     }
 
+    clearPoll()
     setFlow({ status: 'error', provider, start, ...signInDidNotFinish(provider, error) })
   }
 }
@@ -1161,6 +1314,7 @@ export async function submitOnboardingCode(ctx: OnboardingContext) {
 export function cancelOnboardingFlow() {
   flowGeneration++
   clearPoll()
+  endCliAttempt()
   const sessionId = sessionIdFor($desktopOnboarding.get().flow)
 
   if (sessionId) {
@@ -1205,6 +1359,231 @@ export async function copyDeviceCode() {
   await copyAndFlash(flow.start.user_code, f => f.status === 'polling' && f.start.session_id === sid)
 }
 
+// The CLI runs on the gateway's machine. Its own page (`callback_url`) finishes by itself but only opens from that
+// machine; the printed one (`auth_url`) works anywhere and may show a code to paste back.
+function cliGatewayIsLocal(scope: OnboardingScope | undefined): boolean {
+  // The Webapp names the gateway serving it `local` wherever the browser is: it shares that machine only when it
+  // reached the gateway over loopback.
+  if (isBrowserHostedDesktop() && !isLoopbackPreviewUrl(window.location.href)) {
+    return false
+  }
+
+  const connectionId = scope?.connectionId
+
+  return connectionId ? connectionId === LOCAL_CONNECTION_ID : $primaryGatewayRoute.get().mode === 'local'
+}
+
+// How long a local sign-in waits for the CLI to name its own page before opening the printed one.
+const CLI_CALLBACK_GRACE_MS = 2000
+
+function cliPageToOpen(result: OAuthPollResponse, local: boolean, printedAt: number): null | string {
+  if (local && result.callback_url) {
+    return result.callback_url
+  }
+
+  if (!result.auth_url || (local && Date.now() - printedAt < CLI_CALLBACK_GRACE_MS)) {
+    return null
+  }
+
+  return result.auth_url
+}
+
+/** Run the provider CLI's own sign-in: `account` is `primary` (this profile's login), `new` (another account for
+ *  the pool) or a pool row id (sign that account in again). */
+export async function startCliSignIn(provider: OAuthProvider, ctx: OnboardingContext, account = 'primary') {
+  ctx = captureContext(ctx)
+  const generation = ++flowGeneration
+  flowScope = ctx.scope
+  clearPoll()
+  let attempt = beginCliAttempt({ account, phase: 'starting', provider: provider.id, scope: ctx.scope })
+  setFlow({ status: 'starting', provider })
+
+  try {
+    const start = await startOAuthLogin(provider.id, ctx.scope, account)
+
+    if (generation !== flowGeneration && isCurrentCliAttempt(attempt)) {
+      endCliAttempt()
+    }
+
+    // An attempt that ended while the CLI was starting gets that CLI cancelled here.
+    const running = attachCliSession(attempt, start.session_id, ctx.scope)
+
+    if (!running) {
+      return
+    }
+
+    attempt = running
+
+    if (start.flow !== 'cli_login') {
+      throw new Error(`Unexpected sign-in flow ${start.flow}`)
+    }
+
+    setFlow({ status: 'cli_login', provider, code: '', message: null, opened: null, submitting: false })
+    void pollCliSignIn(provider, running, ctx)
+  } catch (error) {
+    failCliAttempt(generation === flowGeneration ? attempt : null, provider, error)
+  }
+}
+
+// A CLI sign-in that stopped: its CLI is cancelled, its account kept for Try again.
+function failCliAttempt(attempt: CliSignInAttempt | null, provider: OAuthProvider, raw: unknown) {
+  if (!attempt || !isCurrentCliAttempt(attempt)) {
+    return
+  }
+
+  endCliAttempt('failed')
+  setFlow({ status: 'error', provider, ...signInDidNotFinish(provider, raw) })
+}
+
+/** Try again after a failed sign-in: a CLI sign-in repeats for the account it was for, anything else restarts. */
+export async function retryFailedSignIn(provider: OAuthProvider, ctx: OnboardingContext) {
+  // The card said its CLI is missing: read it again first, since the user may have just installed it.
+  if (provider.cli_missing) {
+    const generation = flowGeneration
+    await refreshProviders()
+
+    if (generation !== flowGeneration) {
+      return
+    }
+
+    provider = $desktopOnboarding.get().providers?.find(fresh => fresh.id === provider.id) ?? provider
+  }
+
+  const attempt = $cliSignInAttempt.get()
+
+  if (attempt?.phase === 'failed' && attempt.provider === provider.id) {
+    await startCliSignIn(provider, ctx, attempt.account)
+
+    return
+  }
+
+  await startProviderOAuth(provider, ctx)
+}
+
+function liveCliFlow(attempt: CliSignInAttempt): CliLoginFlow | null {
+  const { flow } = $desktopOnboarding.get()
+
+  return isCurrentCliAttempt(attempt) && flow.status === 'cli_login' ? flow : null
+}
+
+async function pollCliSignIn(provider: OAuthProvider, attempt: CliSignInAttempt, ctx: OnboardingContext) {
+  const local = cliGatewayIsLocal(ctx.scope)
+  const sessionId = attempt.sessionId!
+  let printedAt = 0
+
+  try {
+    for (;;) {
+      const askedAt = Date.now()
+      // Short holds until a page is open, so the local grace for the CLI's own page is honoured.
+      const opened = liveCliFlow(attempt)?.opened
+      const result = await pollOAuthSession(provider.id, sessionId, ctx.scope, opened ? OAUTH_LONG_POLL_SECONDS : 1)
+      const flow = liveCliFlow(attempt)
+
+      if (!flow) {
+        return
+      }
+
+      if (result.status === 'approved') {
+        endCliAttempt('finished')
+        await finishCliSignIn(provider, attempt.account, ctx)
+
+        return
+      }
+
+      if (result.status !== 'pending') {
+        failCliAttempt(attempt, provider, result.error_message || result.status)
+
+        return
+      }
+
+      printedAt = printedAt || (result.auth_url ? Date.now() : 0)
+      const page = flow.opened ? null : cliPageToOpen(result, local, printedAt)
+
+      if (page) {
+        await openSignInUrl(page)
+      }
+
+      const message = result.cli_message ?? null
+
+      if (page || message !== flow.message) {
+        const current = liveCliFlow(attempt)
+
+        // Cancelled (or replaced) while the page was opening: never restore the stale flow.
+        if (!current) {
+          return
+        }
+
+        setFlow({
+          ...current,
+          opened: current.opened ?? page,
+          message,
+          submitting: message ? false : current.submitting
+        })
+      }
+
+      await restOfLongPollGap(askedAt)
+    }
+  } catch (error) {
+    failCliAttempt(liveCliFlow(attempt) ? attempt : null, provider, error)
+  }
+}
+
+async function finishCliSignIn(provider: OAuthProvider, account: string, ctx: OnboardingContext) {
+  if (account !== 'primary') {
+    setFlow({ status: 'cli_account_done', provider, account })
+
+    return
+  }
+
+  setFlow({ status: 'success', provider })
+  await completeWithModelConfirm(ctx, provider.name, [provider.id], reason =>
+    setFlow({
+      status: 'error',
+      provider,
+      message: providerResolutionFailure(reason)
+    })
+  )
+}
+
+export function setCliSignInCode(code: string) {
+  const { flow } = $desktopOnboarding.get()
+
+  if (flow.status === 'cli_login') {
+    setFlow({ ...flow, code })
+  }
+}
+
+/** Type the code the sign-in page showed into the CLI; its answer comes back on the next poll. */
+export async function submitCliSignInCode(ctx: OnboardingContext) {
+  ctx = captureContext(ctx)
+  const { flow } = $desktopOnboarding.get()
+  const attempt = $cliSignInAttempt.get()
+
+  if (flow.status !== 'cli_login' || !attempt?.sessionId || !flow.code.trim() || flow.submitting) {
+    return
+  }
+
+  setFlow({ ...flow, message: null, submitting: true })
+
+  try {
+    await submitOAuthCode(flow.provider.id, attempt.sessionId, flow.code.trim(), ctx.scope)
+  } catch (error) {
+    const current = liveCliFlow(attempt)
+
+    if (current) {
+      setFlow({ ...current, message: errMessage(error), submitting: false })
+    }
+  }
+}
+
+export async function reopenCliSignInPage() {
+  const { flow } = $desktopOnboarding.get()
+
+  if (flow.status === 'cli_login' && flow.opened) {
+    await openSignInUrl(flow.opened)
+  }
+}
+
 export async function copyExternalCommand() {
   const { flow } = $desktopOnboarding.get()
 
@@ -1226,7 +1605,17 @@ export async function recheckExternalSignin(ctx: OnboardingContext) {
   }
 
   const { provider } = flow
-  await completeWithModelConfirm(ctx, provider.name, [provider.id], reason =>
+
+  if (provider.cli_missing) {
+    setFlow({ status: 'error', provider, message: provider.cli_missing })
+
+    return
+  }
+
+  // A `saved_model` card's command saved its own pick (for a discontinued login, another provider):
+  // confirm that choice instead of writing this card's provider back as the default (#161244).
+  const target: DefaultsSource = provider.completion === 'saved_model' ? SAVED_MODEL : [provider.id]
+  await completeWithModelConfirm(ctx, provider.name, target, reason =>
     setFlow({
       status: 'error',
       provider,
@@ -1503,16 +1892,20 @@ export async function confirmOnboardingModel(ctx: OnboardingContext) {
     return
   }
 
-  if (manual) {
+  // A saved model is already on disk (and a pick from the picker was saved by setOnboardingModel).
+  if (manual && !flow.savedModel) {
     // Best-effort: the overlay is already on its way out (cinematic exit
     // choreography in the caller isn't gated on this), so a failure here is
     // reported and swallowed rather than left blocking — same as the rest of
     // this file's non-blocking gateway calls. The alternative (silently
     // keeping the previous default) is still safer than the bug this fixes.
     try {
-      const res = await setMainModelAssignment({ provider: flow.providerSlug, model: flow.currentModel }, undefined, {
-        skipConfirmPrompt: true
-      })
+      const res = await setMainModelAssignment(
+        { provider: flow.providerSlug, model: flow.currentModel },
+        // The profile the flow was opened for: unscoped, multiplex writes it to the window's default.
+        ctx.scope ?? $desktopOnboarding.get().targetScope,
+        { skipConfirmPrompt: true }
+      )
 
       notifyGatewayTools(res.gateway_tools)
     } catch (error) {

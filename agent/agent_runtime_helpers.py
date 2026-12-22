@@ -12,27 +12,36 @@ import logging
 import re
 import threading
 import time
+import hermes_time
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+from hermes_cli.runtime_provider_missing_key import NO_KEY_PLACEHOLDER
+from agent.served_model import install_llm_response_hook
 from hermes_cli.timeouts import get_provider_request_timeout
+from hermes_cli.auth_xai import apply_xai_grok_proxy_headers
 from agent.message_sanitization import _FULL_ARGS_LOG_BOUND, coerce_tool_name
 from session_rules.turns import coalesce_tool_call_id, tool_call_id_variants, tool_result_id_variants
 from agent.cache_bounds import publish_lru
 from agent.agent_init_session import agent_interface
-from agent.prompt_builder import steer_user_row
+from agent.voice_turn_route import spoken_steer_row
 from agent.tool_dispatch_helpers import _trajectory_normalize_msg, make_tool_result_message
+from tools.connectors.effects import ApprovalSnapshot, approvals_checked, enforcing
 from agent.route_verdicts import ROUTE_VERDICT_FIELDS, reset_route_verdicts, reset_route_verdicts_if_moved
 from agent.think_scrubber import THINK_TAG_NAMES
 from agent.trajectory import convert_scratchpad_to_think
 from agent.credential_pool import (
     STATUS_EXHAUSTED, _parse_absolute_timestamp, credential_pool_entry_serves_endpoint,
-    credential_pool_matches_provider,
 )
+from agent.custom_entry_pool import pool_matches_runtime, snapshot_pool_matches
 from agent.error_classifier import FailoverReason
-from agent.retry_utils import parse_retry_after_seconds, reset_delay_from_message
+from agent.credential_pool_model_cooldowns import first_429_rotates, record_plan_window
+from agent.provider_error_resets import (
+    body_reset, metadata_header, set_reset_from_retry_after, set_reset_from_unified_headers, set_reset_from_vendor_headers,
+)
+from agent.retry_utils import reset_delay_from_message, reset_envelope, retry_error_source
 from agent.agent_runtime_helpers_placeholders import _INTERRUPTED_PLACEHOLDER
-from agent.primary_runtime_snapshot import _build_primary_runtime_snapshot
+from agent.primary_runtime_snapshot import _build_primary_runtime_snapshot, live_pool_entry
 from utils import base_url_host_matches, base_url_hostname, env_var_enabled, atomic_json_write
 from session_rules.turns import _msg_has_payload, repair_message_sequence
 logger = logging.getLogger(__name__)
@@ -459,8 +468,6 @@ _STATUS_TO_FAILOVER_REASON = {
     402: FailoverReason.billing, 429: FailoverReason.rate_limit, 401: FailoverReason.auth,
     403: FailoverReason.auth,
 }
-_USAGE_LIMIT_REASON_TOKENS = ("usage_limit_reached", "gousagelimit")
-_USAGE_LIMIT_MESSAGE_TOKENS = ("usage limit reached", "usage limit has been reached")
 
 
 def _failed_credential_identity(agent, pool) -> tuple[Optional[str], Optional[str]]:
@@ -524,7 +531,7 @@ def _recover_auth_failure(agent, pool, **kwargs):
     return recover_auth_failure(agent, pool, **kwargs)
 
 
-def _recover_rate_limit(pool, *, has_retried_429, error_context, api_key_hint, credential_id, rotate_and_swap):
+def _recover_rate_limit(pool, *, has_retried_429, error_context, api_key_hint, credential_id, rotate_and_swap, model, base_url):
     # Already-exhausted credential: rotate immediately. Avoids the "cancel-between-429s" trap where
     # the local has_retried_429 resets per prompt and retries forever.
     current_entry = None
@@ -543,14 +550,7 @@ def _recover_rate_limit(pool, *, has_retried_429, error_context, api_key_hint, c
             current_last_status,
         )
         return (True, False) if rotate_and_swap(429, "rate limit, pre-exhausted") else (False, True)
-    usage_limit_reached = False
-    if error_context:
-        context_reason = str(error_context.get("reason") or "").lower()
-        context_message = str(error_context.get("message") or "").lower()
-        usage_limit_reached = any(t in context_reason for t in _USAGE_LIMIT_REASON_TOKENS) or any(
-            t in context_message for t in _USAGE_LIMIT_MESSAGE_TOKENS
-        )
-    if not has_retried_429 and not usage_limit_reached:
+    if not has_retried_429 and not first_429_rotates(error_context, pool, current_entry, model, base_url):
         return False, True
     return (True, False) if rotate_and_swap(429, "rate limit") else (False, True)
 
@@ -577,8 +577,8 @@ def recover_with_credential_pool(
     # #33163). The pool should only act when the agent is still on the same provider that seeded the pool.
     current_provider = (getattr(agent, "provider", "") or "").strip().lower()
     pool_provider = (getattr(pool, "provider", "") or "").strip().lower()
-    if pool_provider and not credential_pool_matches_provider(
-        pool, current_provider, base_url=getattr(agent, "base_url", None)
+    if pool_provider and not pool_matches_runtime(
+        pool, current_provider, getattr(agent, "requested_provider", None), getattr(agent, "base_url", None)
     ):
         # Same fail-closed boundary predicate as runtime binding.
         _ra().logger.warning(
@@ -592,16 +592,16 @@ def recover_with_credential_pool(
     if effective_reason is None:
         effective_reason = _STATUS_TO_FAILOVER_REASON.get(status_code)
 
-    def _rotate_and_swap(default_status: int, label: str) -> bool:
+    def _rotate_and_swap(default_status: int, label: str, *, bench: bool = False) -> bool:
         """Rotate away from the failed credential; True when a new entry was swapped in."""
         rotate_status = status_code if status_code is not None else default_status
         kwargs = {
             "status_code": rotate_status,
             "error_context": error_context,
             "api_key_hint": api_key_hint,
+            **({"credential_id": credential_id} if credential_id else {}),
+            **({"bench": True} if bench else {}),
         }
-        if credential_id:
-            kwargs["credential_id"] = credential_id
         # Pass classified semantics, not just the status: a billing 403 and an edge-throttle 403
         # need opposite cooldowns.
         if effective_reason is not None:
@@ -664,8 +664,8 @@ def recover_with_credential_pool(
         return (True, False) if _rotate_and_swap(402, "billing") else (False, has_retried_429)
     if effective_reason == FailoverReason.rate_limit:
         return _recover_rate_limit(
-            pool, has_retried_429=has_retried_429, error_context=error_context,
-            api_key_hint=api_key_hint, credential_id=credential_id, rotate_and_swap=_rotate_and_swap,
+            pool, has_retried_429=has_retried_429, error_context=error_context, model=getattr(agent, "model", None),
+            api_key_hint=api_key_hint, credential_id=credential_id, rotate_and_swap=_rotate_and_swap, base_url=getattr(agent, "base_url", None),
         )
     if effective_reason == FailoverReason.model_entitlement:
         # The pool benches (credential, model) only and hands back the next entry that is not
@@ -704,8 +704,8 @@ def _build_anthropic_client_from_runtime(agent, rt: dict[str, Any]) -> None:
     agent._anthropic_api_key = rt["anthropic_api_key"]
     agent._anthropic_base_url = rt["anthropic_base_url"]
     agent._anthropic_client = build_anthropic_client(
-        rt["anthropic_api_key"], rt["anthropic_base_url"],
-        timeout=get_provider_request_timeout(agent.provider, agent.model),
+        rt["anthropic_api_key"], rt["anthropic_base_url"], requested_provider=agent.requested_provider,
+        timeout=get_provider_request_timeout(agent.provider, agent.model), provider=agent.provider,
     )
     agent._is_anthropic_oauth = rt["is_anthropic_oauth"]
     agent.client = None
@@ -713,15 +713,11 @@ def _build_anthropic_client_from_runtime(agent, rt: dict[str, Any]) -> None:
 
 def _rebuild_primary_client(agent, rt: dict[str, Any], *, reason: str) -> None:
     """Rebuild the primary client from a ``_primary_runtime`` snapshot (MoA facade / native Anthropic / OpenAI wire)."""
+    old_client = getattr(agent, "client", None)
     if (agent.provider or "").strip().lower() == "moa":
-        # MoA has empty client_kwargs; rebuild via the shared facade factory so the
-        # reference_callback relay survives recovery.
         from agent.moa_loop import build_moa_facade
         agent.client = build_moa_facade(agent, agent.model)
-        # MoA is a virtual chat-completions provider. It never has real OpenAI client kwargs; restoring it
-        # after a fallback must recreate the facade, not call OpenAI() with an empty api_key. Use the shared
-        # factory so the restored facade keeps the reference_callback relay wired at init — a bare
-        # MoAClient() would silently stop emitting moa.reference/moa.aggregating display events (#53802).
+        # MoA is virtual (empty client_kwargs): recreate via build_moa_facade so the reference_callback relay survives (#53802).
         agent._anthropic_client = None
     elif agent.provider == "bedrock" and agent.api_mode in ("anthropic_messages", "bedrock_converse"):
         from agent.bedrock_adapter import bind_bedrock_runtime
@@ -730,6 +726,8 @@ def _rebuild_primary_client(agent, rt: dict[str, Any], *, reason: str) -> None:
         _build_anthropic_client_from_runtime(agent, rt)
     else:
         agent.client = agent._create_openai_client(dict(rt["client_kwargs"]), reason=reason, shared=True)
+    from agent.turn_usage import retire_moa_facade
+    retire_moa_facade(agent, old_client, getattr(agent, "client", None))
 
 
 def try_recover_primary_transport(
@@ -748,20 +746,20 @@ def try_recover_primary_transport(
     ):
         return False
     try:
-        # Never hard-close the shared client here: stale streaming workers may still be unwinding on
-        # the old pool; _retire_shared_openai_client defers FD release to GC.
         # Retire the existing client to release stale connections. #70773: never hard-close the shared
-        # client here — this runs on the conversation-loop thread while workers from stale-killed streaming
-        # attempts may still be unwinding their SSL BIOs on the old pool. ``_retire_shared_openai_client``
-        # shuts the sockets down (FD-safe from any thread) and defers the FD release to GC, which cannot
-        # complete until every borrowing thread has unwound.
+        # client here: workers from stale-killed streaming attempts may still be unwinding their SSL BIOs
+        # on the old pool. ``_retire_shared_openai_client`` shuts the sockets down (FD-safe from any thread)
+        # and defers the FD release to GC, which cannot complete until every borrowing thread has unwound.
         if getattr(agent, "client", None) is not None:
             with contextlib.suppress(Exception):
                 agent._retire_shared_openai_client(agent.client, reason="primary_recovery")
         rt, prior_base_url = agent._primary_runtime, agent.base_url
+        live_entry = live_pool_entry(agent, rt)  # before the snapshot's (maybe rotated-out) key lands
         _apply_primary_runtime_fields(agent, rt)
         reset_route_verdicts_if_moved(agent, prior_base_url)  # a pool rotation may have moved off rt's URL
         _rebuild_primary_client(agent, rt, reason="primary_recovery")
+        if live_entry is not None:
+            agent._swap_credential(live_entry)
         wait_time = min(3 + retry_count, 8)
         agent._vprint(
             f"{agent.log_prefix}🔁 Transient {error_type} on {agent.provider} — "
@@ -819,11 +817,11 @@ def drop_thinking_only_and_merge_users(
         if prev is not None and prev.get("role") == "user" and m.get("role") == "user":
             content = _merge_user_content(prev.get("content", ""), m.get("content", ""))
         if content is _UNMERGEABLE:
-            # Not a user pair, or an unknown content shape: append separately (the latter violates
-            # alternation, but is safer than raising in a hot path).
-            merged.append(m)
+            merged.append(m)  # Keep unknown shapes separate rather than failing the send.
         else:
             merged[-1] = {**prev, "content": content}  # copy so caller dicts are never mutated
+            if m.get("_delegated_brief"):  # prefill can end on a user row
+                merged[-1]["_delegated_brief"] = True
             merges += 1
     if dropped == 0 and merges == 0:
         return messages
@@ -835,9 +833,9 @@ def drop_thinking_only_and_merge_users(
 
 
 def _primary_reset_gate_blocks(agent, rt, primary_provider, primary_runtime_base_url, matches_primary, load_primary_pool):
-    """Reset-aware gate: skip a guaranteed-to-fail restore while the primary pool reports a
-    future reset; fails open on any error/None. Returns ``(blocked, prefetched_pool, prefetched)``
-    so the rebind step reuses the loaded pool (one auth.json read at most)."""
+    """Reset-aware gate: skip a guaranteed-to-fail restore while the primary pool's entries for the primary
+    endpoint (the ones the rebind step re-selects) report a future reset; fails open on any error/None. Returns
+    ``(blocked, prefetched_pool, prefetched)`` so the rebind step reuses the loaded pool (one auth.json read at most)."""
     prefetched_pool, prefetched = None, False
     try:
         pool = getattr(agent, "_credential_pool", None)
@@ -845,7 +843,7 @@ def _primary_reset_gate_blocks(agent, rt, primary_provider, primary_runtime_base
             prefetched_pool = pool = load_primary_pool()
             prefetched = True
         primary_model = str(rt.get("model") or "").strip()
-        next_at = getattr(pool, "next_available_at", lambda **_kwargs: None)(model=primary_model or None)
+        next_at = getattr(pool, "next_available_at", lambda **_kwargs: None)(model=primary_model or None, endpoint_url=primary_runtime_base_url or None)
         if next_at is not None and next_at > time.time():
             if not getattr(agent, "_restore_wait_logged", False):
                 agent._restore_wait_logged = True
@@ -873,8 +871,8 @@ def _restore_runtime_capabilities(agent, rt: dict[str, Any]) -> None:
 def _rebind_primary_credential_pool(agent, primary_provider, primary_model, matches_primary, load_primary_pool, prefetched_pool, prefetched) -> None:
     """Rebind and re-select the primary credential pool after a fallback turn. A cross-provider
     fallback attaches its own pool, which would trip the provider-mismatch guard on the next
-    401/429: reload the primary pool, else clear it. The snapshot api_key may be stale after
-    rotation; re-select the pool's best entry, keeping the snapshot key when none is usable."""
+    401/429: reload the primary pool, else clear it. The snapshot api_key may be stale after rotation;
+    re-select the best entry serving the snapshot's base_url, else keep the snapshot key (as rotation does)."""
     pool = getattr(agent, "_credential_pool", None)
     pool_provider = str(getattr(pool, "provider", "") or "").strip().lower()
     if pool is not None and pool_provider and not matches_primary(pool):
@@ -889,7 +887,7 @@ def _rebind_primary_credential_pool(agent, primary_provider, primary_model, matc
             )
     agent._credential_pool_entry_id = None
     pool = getattr(agent, "_credential_pool", None)
-    entry = pool.select(model=primary_model or None) if pool is not None and pool.has_available(model=primary_model or None) else None
+    entry = pool.select(model=primary_model or None, endpoint_url=getattr(agent, "base_url", None) or None) if pool is not None and pool.has_available(model=primary_model or None) else None
     if entry is None or not (getattr(entry, "runtime_api_key", None) or getattr(entry, "access_token", "")):
         return
     if matches_primary(entry):
@@ -910,34 +908,7 @@ def _rebind_primary_credential_pool(agent, primary_provider, primary_model, matc
         )
 
 
-def _revert_credential_rotation(agent) -> None:
-    """Move a live session back onto the credential a quota bench rotated it off, once the bench
-    lifts. New sessions already do this through ``select()``; without it a long-lived (gateway)
-    session keeps billing the fallback for its whole life (#114501). Credential-only: the
-    model/base_url/compressor restore stays gated on ``_fallback_activated``."""
-    revert_id = getattr(agent, "_credential_pool_revert_id", None)
-    if not revert_id:
-        return
-    pool = getattr(agent, "_credential_pool", None)
-    if pool is None or getattr(agent, "_credential_pool_entry_id", None) == revert_id:
-        agent._credential_pool_revert_id = None
-        return
-    try:
-        entry = pool.reclaim(revert_id, model=getattr(agent, "model", None))
-    except Exception as exc:
-        logger.warning("Credential revert check failed: %s", exc)
-        return
-    if entry is None:
-        return  # still cooling down; check again next turn
-    if agent._swap_credential(entry) is not False:
-        logger.info(
-            "Credential %s (%s) available again — reverted pool rotation",
-            getattr(entry, "id", "?"), getattr(entry, "label", "?"),
-        )
-    agent._credential_pool_revert_id = None
-
-
-def _primary_quota_reopened_early(agent, primary_provider, primary_model, matches_primary, load_primary_pool) -> bool:
+def _primary_quota_reopened_early(agent, primary_provider, primary_model, matches_primary, load_primary_pool, endpoint_url) -> bool:
     """True when a Codex quota window that the primary pool still has benched has reopened.
 
     A Codex 429 benches the entry, and arms ``_rate_limited_until``, until a ``resets_at`` that can be
@@ -964,10 +935,10 @@ def _primary_quota_reopened_early(agent, primary_provider, primary_model, matche
         if pool is None:
             return False
         model = primary_model or None
-        benched_until = pool.next_available_at(model=model)
+        benched_until = pool.next_available_at(model=model, endpoint_url=endpoint_url)
         if benched_until is None or benched_until <= time.time():
             return False
-        return pool.lift_reopened_cooldowns(model=model)
+        return pool.lift_reopened_cooldowns(model=model, endpoint_url=endpoint_url)
     except Exception:
         logger.debug("Early quota-reopen check failed; keeping the cooldown", exc_info=True)
         return False
@@ -980,6 +951,7 @@ def restore_primary_runtime(agent) -> bool:
         # Reset the index even without activation: a failed _try_activate_fallback() can strand
         # _fallback_index past the chain end and silently block future fallbacks (#20465).
         agent._fallback_index = 0
+        from agent.agent_runtime_credentials import _revert_credential_rotation
         _revert_credential_rotation(agent)
         return False
     rt = agent._primary_runtime
@@ -997,16 +969,16 @@ def restore_primary_runtime(agent) -> bool:
     primary_runtime_base_url = str((rt or {}).get("base_url") or "")
 
     def _matches_primary(candidate) -> bool:
-        return credential_pool_matches_provider(candidate, primary_provider, base_url=primary_runtime_base_url)
+        return snapshot_pool_matches(candidate, rt)
 
     def _load_primary_pool():
         """The primary's pool (entry-scoped for a custom entry); None when absent or provider-mismatched."""
         from agent.custom_entry_pool import load_runtime_pool
         loaded = load_runtime_pool(primary_provider, primary_runtime_base_url, (rt or {}).get("requested_provider"), rt or {})
         return loaded if loaded is not None and _matches_primary(loaded) else None
-    if _primary_quota_reopened_early(agent, primary_provider, primary_model, _matches_primary, _load_primary_pool):
+    if _primary_quota_reopened_early(agent, primary_provider, primary_model, _matches_primary, _load_primary_pool, primary_runtime_base_url or None):
         agent._rate_limited_until = 0
-    if getattr(agent, "_rate_limited_until", 0) > time.monotonic():
+    if getattr(agent, "_rate_limited_until", 0) > hermes_time.deadline_clock():
         return False  # primary still in rate-limit cooldown, stay on fallback
     blocked, prefetched_pool, prefetched = _primary_reset_gate_blocks(
         agent, rt, primary_provider, primary_runtime_base_url, _matches_primary, _load_primary_pool
@@ -1456,7 +1428,7 @@ def _provider_supplied_client(agent, client_kwargs: dict) -> Any | None:
     try:
         return profile.create_client(**client_kwargs)
     except Exception:
-        if getattr(profile, "auth_type", "") == "external_process":
+        if getattr(profile, "auth_type", "") == "external_process" or getattr(profile, "strict_client", False):
             raise
         _ra().logger.warning(
             "Provider profile %r failed to create a client; falling back to the standard client path",
@@ -1476,6 +1448,8 @@ def _profile_for_base_url(base_url: str) -> Any | None:
         return None
     target = base_url.rstrip("/").lower()
     for candidate in candidates or []:
+        if getattr(candidate, "hidden", False):
+            continue
         own = str(getattr(candidate, "base_url", "") or "").rstrip("/").lower()
         if own and (target == own or target.startswith(own + "/")):
             return candidate
@@ -1499,27 +1473,6 @@ def _ensure_route_client_headers(client_kwargs: dict, provider: str) -> None:
     client_kwargs["default_headers"] = existing
 
 
-def _gemini_native_client(agent, client_kwargs: dict, httpx_verify, *, reason: str, shared: bool):
-    """Native Gemini client when the base_url is the Gemini API, else None."""
-    from agent.gemini_native_adapter import GeminiNativeClient, is_native_gemini_base_url
-    base_url = str(client_kwargs.get("base_url", "") or "")
-    if not is_native_gemini_base_url(base_url):
-        return None
-    safe_kwargs = {
-        k: v for k, v in client_kwargs.items()
-        if k in {"api_key", "base_url", "default_headers", "timeout", "http_client"}
-    }
-    if "http_client" not in safe_kwargs:
-        keepalive_http = agent._build_keepalive_http_client(base_url, verify=httpx_verify)
-        if keepalive_http is not None:
-            safe_kwargs["http_client"] = keepalive_http
-    client = GeminiNativeClient(**safe_kwargs)
-    _ra().logger.info(
-        "Gemini native client created (%s, shared=%s) %s", reason, shared, agent._client_log_context()
-    )
-    return client
-
-
 def create_openai_client(agent, client_kwargs: dict, *, reason: str, shared: bool) -> Any:
     from agent.auxiliary_client import (
         _to_openai_base_url,
@@ -1529,12 +1482,6 @@ def create_openai_client(agent, client_kwargs: dict, *, reason: str, shared: boo
     from agent.ssl_verify import resolve_httpx_verify
     # Treat client_kwargs as read-only: callers pass agent._client_kwargs, and in-place mutation
     # leaks into later requests (a torn-down httpx transport got reused).
-    # Callers pass agent._client_kwargs (or shallow copies of it) in; any in-place mutation leaks back into
-    # the stored dict and is reused on subsequent requests. #10933 hit this by injecting an httpx.Client
-    # transport that was torn down after the first request, so the next request wrapped a closed transport
-    # and raised "Cannot send a request, as the client has been closed" on every retry. The revert resolved
-    # that specific path; this copy locks the contract so future transport/keepalive work can't reintroduce
-    # the same class of bug.
     client_kwargs = dict(client_kwargs)
     if client_kwargs.get("base_url"):
         client_kwargs["base_url"] = _to_openai_base_url(client_kwargs["base_url"])
@@ -1578,12 +1525,7 @@ def create_openai_client(agent, client_kwargs: dict, *, reason: str, shared: boo
             "%s client created from provider profile (%s, shared=%s) %s",
             agent.provider, reason, shared, agent._client_log_context(),
         )
-        return provider_client
-    from agent.auxiliary_client import _GEMINI_NATIVE_PROVIDER_NAMES
-    if agent.provider in _GEMINI_NATIVE_PROVIDER_NAMES:
-        client = _gemini_native_client(agent, client_kwargs, httpx_verify, reason=reason, shared=shared)
-        if client is not None:
-            return client
+        return install_llm_response_hook(provider_client)
     # TCP keepalives so dead provider connections are detected (~60s) instead of hanging in
     # CLOSE-WAIT. Injected into the local copy only, so each client gets its own httpx.Client;
     # pinned by tests/agent/test_create_openai_client_reuse.py. What IS shared across those per-client wrappers is the
@@ -1613,13 +1555,7 @@ def create_openai_client(agent, client_kwargs: dict, *, reason: str, shared: boo
         if keepalive_http is not None:
             client_kwargs["http_client"] = keepalive_http
     # Retries belong to the outer conversation loop (honors Retry-After); SDK retries would
-    # double-retry inside it. auxiliary_client keeps SDK retries as it isn't wrapped.
-    # Delegate all rate-limit / 5xx retry to hermes's outer conversation loop, which honors Retry-After and
-    # applies adaptive/jittered backoff. The OpenAI SDK default (max_retries=2) uses its own 1-2s backoff
-    # that ignores Retry-After and double-retries inside our loop — the same deadlock the Anthropic clients
-    # hit (#26293). This is the single chokepoint every primary OpenAI/aggregator client passes through
-    # (init, switch_model, recovery, restore, request-scoped); auxiliary_client builds its own clients and
-    # keeps SDK retries because it is NOT wrapped by the conversation loop.
+    # double-retry inside it (#26293). auxiliary_client keeps its own retry policy.
     client_kwargs.setdefault("max_retries", 0)
     _ensure_route_client_headers(client_kwargs, str(getattr(agent, "provider", "") or ""))
     # All primary construction and recovery paths must identify Hermes to the official Codex
@@ -1629,6 +1565,7 @@ def create_openai_client(agent, client_kwargs: dict, *, reason: str, shared: boo
         client_kwargs, access_token=client_kwargs.get("api_key", ""),
         base_url=str(client_kwargs.get("base_url", "")),
     )
+    apply_xai_grok_proxy_headers(client_kwargs)
     # ``process_bootstrap.OpenAI`` is a lazy SDK proxy; resolved at call time so tests can patch it.
     from agent import process_bootstrap
     client = process_bootstrap.OpenAI(**client_kwargs)
@@ -1636,7 +1573,7 @@ def create_openai_client(agent, client_kwargs: dict, *, reason: str, shared: boo
     from agent.served_model import install_served_model_capture
     install_served_model_capture(agent, client)
     _ra().logger.info("OpenAI client created (%s, shared=%s) %s", reason, shared, agent._client_log_context())
-    return client
+    return install_llm_response_hook(client)
 
 
 def _apply_switched_provider_request_overrides(agent, new_provider):
@@ -1740,7 +1677,7 @@ def _build_switched_client(agent, new_provider, api_key, base_url, api_mode, new
         # MoA speaks only chat.completions via the MoAClient facade; the aggregator's real transport
         # is applied inside the fan-out. The binder pins api_mode so the loop never dispatches
         # client.responses.create against the facade (same pins as agent_init / fallback).
-        bind_moa_runtime(agent, agent.model, api_key)
+        bind_moa_runtime(agent, agent.model, api_key, retire_previous=False)
         return
     if new_provider == "bedrock" and api_mode in ("anthropic_messages", "bedrock_converse"):
         # Non-Mantle Bedrock wires authenticate through boto3, never through the generic
@@ -1772,7 +1709,7 @@ def _build_switched_client(agent, new_provider, api_key, base_url, api_mode, new
         agent._anthropic_base_url = base_url or getattr(agent, "_anthropic_base_url", None)
         agent._anthropic_client = build_anthropic_client(
             effective_key, agent._anthropic_base_url,
-            timeout=get_provider_request_timeout(agent.provider, agent.model),
+            timeout=get_provider_request_timeout(agent.provider, agent.model), provider=new_provider,
         )
         agent._is_anthropic_oauth = anthropic_route_is_oauth(agent._anthropic_base_url, effective_key, provider=new_provider)
         agent.client = None
@@ -1785,11 +1722,7 @@ def _build_switched_client(agent, new_provider, api_key, base_url, api_mode, new
             apply_custom_provider_tls_to_client_kwargs, get_compatible_custom_providers,
             load_config_readonly,
         )
-        # Read live config, not agent._custom_providers, so mid-session ssl_ca_cert / ssl_verify
-        # edits are honored.
-        # Read custom_providers from live config (not the init-time snapshot on ``agent._custom_providers``)
-        # so ssl_ca_cert / ssl_verify edits are honored when switching mid-session, matching the
-        # context-length reload below (#15779).
+        # Read custom_providers from live config so mid-session ssl_ca_cert / ssl_verify edits are honored (#15779).
         apply_custom_provider_tls_to_client_kwargs(
             agent._client_kwargs, str(effective_base or ""),
             get_compatible_custom_providers(load_config_readonly()),
@@ -1815,7 +1748,8 @@ def _swap_switch_runtime(agent, new_model, new_provider, api_key, base_url, api_
     agent._reasoning_echo_flag = agent._read_reasoning_echo_from_config()
     # Empty base_url while the provider changes means upstream resolution failed; falling back to
     # the old provider's URL pairs the wrong host and persists via _primary_runtime. Fail loud.
-    # Same-provider re-select (credential refresh) may keep the URL.
+    # Same-provider re-select (credential refresh) may keep the URL. A moved route never keeps its old key.
+    agent.api_key = api_key or (NO_KEY_PLACEHOLDER if old_norm != new_norm or (base_url or agent.base_url or "").rstrip("/") != (agent.base_url or "").rstrip("/") else agent.api_key)
     if base_url:
         agent.base_url = base_url
     elif old_norm != new_norm:
@@ -1829,8 +1763,6 @@ def _swap_switch_runtime(agent, new_model, new_provider, api_key, base_url, api_
     if hasattr(agent, "_transport_cache"):
         agent._transport_cache.clear()
     reset_route_verdicts(agent)
-    if api_key:
-        agent.api_key = api_key
     # Reload the credential pool on provider change: a pool with a mismatched provider makes
     # recover_with_credential_pool short-circuit. Reload failure is non-fatal.
     if old_norm != new_norm or getattr(agent, "_credential_pool", None) is None:
@@ -1853,21 +1785,15 @@ def _resolve_switch_context_length(agent, snapshot):
     """Resolve the destination context length (LM Studio preload first); returns ``(custom_providers, effective_len)``."""
     custom_providers = None
     try:
-        from hermes_cli.config import (
-            get_compatible_custom_providers, get_custom_provider_context_length, load_config
-        )
-        from agent.agent_init import config_context_length_for_runtime
+        from hermes_cli.config import get_compatible_custom_providers, load_config
+        from agent.context_pin import configured_context_length_for_runtime
         switch_cfg = load_config()
         custom_providers = get_compatible_custom_providers(switch_cfg)
         # The durable ``model.context_length`` pin is re-read from live config (never carried over
         # blindly, never simply dropped): the destination IS the configured default route -> keep the
         # ceiling; it is some other route -> the scoping inside returns None. Same precedence as
         # construction, where the pin outranks custom_providers metadata (#116467).
-        intent = config_context_length_for_runtime(agent, switch_cfg)
-        if intent is None:
-            intent = get_custom_provider_context_length(
-                model=agent.model, base_url=agent.base_url, custom_providers=custom_providers
-            )
+        intent = configured_context_length_for_runtime(agent, switch_cfg)
     except Exception:
         intent = None
     from agent.agent_init import set_config_context_length
@@ -1929,7 +1855,7 @@ def _finish_switch(agent, new_provider, old_norm, new_norm) -> None:
     """Post-switch bookkeeping: fallback reset/prune, request_overrides, billing route."""
     agent._fallback_activated = False
     agent._provider_fallback_active = False
-    agent._provider_fallback_route = None
+    agent._provider_fallback_route = agent._explicit_route_api_key = None
     agent._fallback_index = 0
     agent._credential_pool_revert_id = None
     # On a deliberate provider swap, prune fallback entries targeting the OLD or NEW primary;
@@ -2002,6 +1928,9 @@ def switch_model(
     )
     if hasattr(agent, "context_compressor") and agent.context_compressor:
         _update_switch_compressor(agent, custom_providers, effective_context_length, snapshot)
+    # Switch is now committed (past all rollback points): retire any outgoing MoA facade once.
+    from agent.turn_usage import retire_moa_facade
+    retire_moa_facade(agent, snapshot.get("client"), getattr(agent, "client", None), model=old_model)
     # Re-read the per-model reasoning_effort override so it applies immediately (per-model > global;
     # YAML False = disabled).
     try:
@@ -2024,10 +1953,8 @@ def switch_model(
     _reset_stale_streak(agent)
     agent._primary_runtime = _build_primary_runtime_snapshot(agent, api_mode)
     _finish_switch(agent, new_provider, old_norm, new_norm)
-    logger.info(
-        "Model switched in-place: %s (%s) -> %s (%s)",
-        old_model, old_provider, new_model, new_provider,
-    )
+    agent._reconcile_credits_after_switch()  # Nous credits lines leave with the Nous route
+    logger.info("Model switched in-place: %s (%s) -> %s (%s)", old_model, old_provider, new_model, new_provider)
     _persist_switch_billing_route(agent)
 
 
@@ -2057,8 +1984,8 @@ def invoke_tool(agent, function_name: str, function_args: dict, effective_task_i
     no display logic. Used by the concurrent path; the sequential path keeps its own inline
     invocation for display."""
     from agent.inline_tool_executors import (
-        InlineToolContext, apply_transform_tool_result, emit_terminal_post_tool_call,
-        resolve_invoke_tool_executor, tool_hook_ids
+        InlineToolContext, apply_transform_tool_result, emit_on_tool_start, emit_terminal_post_tool_call,
+        resolve_invoke_tool_executor, tool_hook_ids,
     )
     if not isinstance(function_args, dict):
         function_args = {}
@@ -2068,34 +1995,36 @@ def invoke_tool(agent, function_name: str, function_args: dict, effective_task_i
         from hermes_cli.middleware import apply_tool_request_middleware
         if not skip_tool_request_middleware:
             _tool_request_mw = apply_tool_request_middleware(function_name, function_args, **hook_ids)
-            function_args = _tool_request_mw.payload
-            _tool_middleware_trace = _tool_request_mw.trace
+            function_args, _tool_middleware_trace = _tool_request_mw.payload, _tool_request_mw.trace
     except Exception as _mw_err:
         logger.debug("tool_request middleware error: %s", _mw_err)
     block_message: Optional[str] = None
+    approved: Optional[ApprovalSnapshot] = None  # frozen at the gate: execution middleware runs after it
     if not pre_tool_block_checked:
-        block_message, function_args = _pre_tool_block_message(
-            agent, function_name, function_args, effective_task_id, tool_call_id, _tool_middleware_trace
-        )
+        with approvals_checked() as effects_seen:
+            block_message, function_args = _pre_tool_block_message(
+                agent, function_name, function_args, effective_task_id, tool_call_id, _tool_middleware_trace)
+        approved = ApprovalSnapshot.of(function_name, function_args, effects_seen)
     if block_message is not None:
         result = json.dumps({"error": block_message}, ensure_ascii=False)
         emit_terminal_post_tool_call(
             agent, function_name=function_name, function_args=function_args, result=result,
             effective_task_id=effective_task_id, tool_call_id=tool_call_id, status="blocked",
-            error_type="plugin_block", error_message=block_message,
-            middleware_trace=_tool_middleware_trace,
+            error_type="plugin_block", error_message=block_message, middleware_trace=_tool_middleware_trace,
         )
         return result
     tool_start_time = time.monotonic()
     inline_executor = resolve_invoke_tool_executor(agent, function_name)
     if inline_executor is not None:
-        inline_ctx = InlineToolContext(
-            effective_task_id=effective_task_id, tool_call_id=tool_call_id, messages=messages
-        )
+        inline_ctx = InlineToolContext(effective_task_id=effective_task_id, tool_call_id=tool_call_id, messages=messages)
 
         def _execute(next_args: dict) -> Any:
-            result = inline_executor(agent, next_args, inline_ctx)
             call_args = next_args if isinstance(next_args, dict) else function_args
+            if not pre_tool_block_checked:
+                emit_on_tool_start(agent, function_name=function_name, function_args=call_args,
+                                   effective_task_id=effective_task_id, tool_call_id=tool_call_id,
+                                   middleware_trace=_tool_middleware_trace)
+            result = inline_executor(agent, next_args, inline_ctx)
             duration_ms = int((time.monotonic() - tool_start_time) * 1000)
             emit_terminal_post_tool_call(
                 agent, function_name=function_name, function_args=call_args,
@@ -2108,35 +2037,33 @@ def invoke_tool(agent, function_name: str, function_args: dict, effective_task_i
             )
     else:
         def _execute(next_args: dict) -> Any:
-            dispatch_kwargs = dict(
+            dispatch_kwargs: dict[str, Any] = dict(
                 tool_call_id=tool_call_id, session_id=agent.session_id or "", conversation_id=hook_ids["conversation_id"],
-                turn_id=getattr(agent, "_current_turn_id", "") or "",
-                api_request_id=getattr(agent, "_current_api_request_id", "") or "",
+                turn_id=getattr(agent, "_current_turn_id", "") or "", api_request_id=getattr(agent, "_current_api_request_id", "") or "",
                 enabled_tools=list(agent.valid_tool_names) if agent.valid_tool_names else None,
-                skip_pre_tool_call_hook=True, skip_tool_request_middleware=True,
+                skip_pre_tool_call_hook=True, skip_tool_request_middleware=True, tool_policy_checked=bool(pre_tool_block_checked),
                 enabled_toolsets=getattr(agent, "enabled_toolsets", None),
                 disabled_toolsets=getattr(agent, "disabled_toolsets", None),
                 tool_request_middleware_trace=list(_tool_middleware_trace),
             )
             if skip_tool_execution_middleware:
                 dispatch_kwargs["skip_tool_execution_middleware"] = True
-            import model_tools
-            return model_tools.handle_function_call(function_name, next_args, effective_task_id, **dispatch_kwargs)
-    if skip_tool_execution_middleware:
-        return _execute(function_args)
+            from tools import calls as call_path
+            return call_path.handle_function_call(function_name, next_args, effective_task_id, **dispatch_kwargs)
     from hermes_cli.middleware import run_tool_execution_middleware
-    return run_tool_execution_middleware(
-        function_name, function_args,
-        lambda next_args: _execute(next_args if isinstance(next_args, dict) else function_args),
-        original_args=function_args, **hook_ids,
-    )
+    with enforcing(approved):
+        if skip_tool_execution_middleware:
+            return _execute(function_args)
+        return run_tool_execution_middleware(function_name, function_args, lambda next_args: _execute(
+            next_args if isinstance(next_args, dict) else function_args), original_args=function_args, **hook_ids)
 
 
 def repair_tool_call(agent, tool_name: str) -> str | None:
     """Repair a mismatched tool name (case, separators, CamelCase, ``_tool`` suffixes twice so
-    ``TodoTool_tool`` reduces fully, then fuzzy match) before aborting. Returns the repaired
-    name if in valid_tool_names, else None."""
-    from difflib import get_close_matches
+    ``TodoTool_tool`` reduces fully) before aborting. Returns the repaired name if in
+    valid_tool_names, else None. Only spellings of the SAME name are repaired; a merely
+    similar name is never run on the model's behalf (it can be a different, even opposite,
+    operation) -- ``_invalid_tool_name_error_content`` offers it as a "Did you mean" hint."""
     if not tool_name:
         return None
     # VolcEngine api/plan leaks XML attribute fragments into tool_use.name (`terminal"
@@ -2144,7 +2071,7 @@ def repair_tool_call(agent, tool_name: str) -> str | None:
     # "write file" must reach ``_norm`` -> ``write_file``.
     # `terminal" parameter="command" string="true` `execute_code" parameter="code" string="true`
     # `session_search" parameter="session_id" string="true` We trim at the first unambiguous XML/quote
-    # character so the rest of the repair pipeline (lowercase / snake_case / fuzzy match) can resolve the
+    # character so the rest of the repair pipeline (lowercase / snake_case / suffix strip) can resolve the
     # cleaned name to a real tool. Crucially we DO NOT split on whitespace: legitimate inputs like "write
     # file" must keep flowing through ``_norm`` -> ``write_file`` (covered by test_space_to_underscore in
     # tests/agent/test_repair_tool_call_name.py). See #33007.
@@ -2178,8 +2105,7 @@ def repair_tool_call(agent, tool_name: str) -> str | None:
     for c in cands:
         if c and c in agent.valid_tool_names:
             return c
-    matches = get_close_matches(lowered, agent.valid_tool_names, n=1, cutoff=0.7)
-    return matches[0] if matches else None
+    return None
 
 
 # Escalate repeated heals once per session window, then stay quiet: repeated heals of the same poisoned
@@ -2656,17 +2582,12 @@ def _realign_tool_result_names(messages: list[dict[str, Any]]) -> list[dict[str,
 
 
 def sanitize_api_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Fix orphaned tool_call / tool_result pairs before every LLM call; runs unconditionally (not
-    gated on the compressor). Order matters: empty non-final messages are healed first so the
-    substituted turn participates in the pairing and dedup passes."""
-    messages = _drop_invalid_roles(messages)
-    messages = repair_empty_non_final_messages(messages)
-    messages = _drop_empty_tool_calls_arrays(messages)
+    """Fix orphaned tool_call / tool_result pairs before every LLM call (unconditional)."""
+    from session_rules.recovery import alias_duplicate_occurrence_wire_ids
+    messages = _drop_empty_tool_calls_arrays(repair_empty_non_final_messages(_drop_invalid_roles(messages)))
     _repair_invalid_tool_call_names(messages)
-    messages = _drop_results_without_ids(messages)
-    messages = _pair_tool_calls_positionally(messages)
-    messages = _dedupe_tool_call_ids(messages)
-    return _realign_tool_result_names(messages)
+    messages = alias_duplicate_occurrence_wire_ids(_drop_results_without_ids(messages))
+    return _realign_tool_result_names(_dedupe_tool_call_ids(_pair_tool_calls_positionally(messages)))
 
 
 _ACK_FUTURE_RE = re.compile(r"\b(i['’]ll|i will|let me|i can do that|i can help with that)\b")
@@ -2690,7 +2611,7 @@ def looks_like_codex_intermediate_ack(
     turn's own user row: ``messages`` is the whole session, #69778, and a nudge row starts no new turn).
     A response then needs a future ack + action marker, or a bounded pronounless clause + transition cue."""
     from agent.turn_context import reanchor_current_turn_user_idx as turn_user_idx
-    if any(isinstance(m, dict) and m.get("role") == "tool" for m in messages[turn_user_idx(messages, user_message) + 1:]):
+    if any(isinstance(m, dict) and m.get("role") == "tool" for m in messages[turn_user_idx(messages, user_message, getattr(agent, "_current_turn_message_uid", None)) + 1:]):
         return False
     assistant_text = agent._strip_think_blocks(assistant_content or "").strip().lower()
     if not assistant_text or len(assistant_text) > 1200:
@@ -3124,58 +3045,11 @@ def _iter_pool_sockets(client: Any):
                     yield sock
 
 
-def _set_reset_from_retry_after(context: dict[str, Any], retry_after: Any) -> None:
-    if "reset_at" in context:
-        return
-    seconds = parse_retry_after_seconds(retry_after)
-    if seconds is not None:
-        context["reset_at"] = time.time() + seconds
-
-
-# OpenAI-style relative windows: "6m0s", "1.5s", "20ms", "1h2m3s" (also a bare number of seconds).
-_DURATION_COMPONENT_RE = re.compile(r"(\d+(?:\.\d+)?)(ms|h|m|s)")
-_DURATION_UNIT_SECONDS = {"h": 3600.0, "m": 60.0, "s": 1.0, "ms": 0.001}
-# Lowest-priority reset sources, after Retry-After and x-ratelimit-reset: OpenAI's per-bucket
-# durations and Anthropic's per-bucket ISO-8601 timestamps. Plain OpenAI/Anthropic 429s often
-# carry only these, and without them the retry status never names the reset window.
-_VENDOR_RESET_HEADERS = (
-    "x-ratelimit-reset-requests", "x-ratelimit-reset-tokens",
-    "anthropic-ratelimit-requests-reset", "anthropic-ratelimit-tokens-reset",
-)
-
-
-def _duration_string_seconds(text: str) -> Optional[float]:
-    raw = text.strip().lower()
-    if not raw:
-        return None
-    try:
-        return float(raw)
-    except ValueError:
-        pass
-    parts = _DURATION_COMPONENT_RE.findall(raw)
-    if not parts or "".join(n + u for n, u in parts) != raw:
-        return None
-    return sum(float(n) * _DURATION_UNIT_SECONDS[u] for n, u in parts)
-
-
-def _set_reset_from_vendor_headers(context: dict[str, Any], headers: Any) -> None:
-    for name in _VENDOR_RESET_HEADERS:
-        value = headers.get(name)
-        if not isinstance(value, str) or not value.strip():
-            continue
-        seconds = _duration_string_seconds(value)
-        if seconds is None:
-            absolute = _parse_absolute_timestamp(value)
-            seconds = None if absolute is None else absolute - time.time()
-        if seconds is not None and seconds > 0:
-            context["reset_at"] = time.time() + seconds
-            return
-
-
 def extract_api_error_context(error: Exception) -> dict[str, Any]:
     """Extract structured rate-limit details from provider errors."""
     context: dict[str, Any] = {}
-    body = getattr(error, "body", None)
+    error = retry_error_source(error)
+    body = reset_envelope(error, getattr(error, "body", None))
     payload = (body.get("error") if isinstance(body.get("error"), dict) else body) if isinstance(body, dict) else None
     if isinstance(payload, dict):
         reason = payload.get("code") or payload.get("type") or payload.get("error")
@@ -3183,31 +3057,33 @@ def extract_api_error_context(error: Exception) -> dict[str, Any]:
             context["reason"] = reason.strip()
         message = payload.get("message") or payload.get("error_description")
         if not message and isinstance(payload.get("error"), str):
-            # xAI uses a top-level string ``error`` beside a structured ``code``.
             message = payload.get("error")
         if isinstance(message, str) and message.strip():
             context["message"] = message.strip()
-        reset = next((payload.get(k) for k in ("resets_at", "reset_at") if payload.get(k) not in {None, ""}), None)
-        if reset is not None:
-            context["reset_at"] = reset
-        elif isinstance(payload.get("resets_in_seconds"), (int, float)):
-            # Codex/ChatGPT usage-limit bodies carry a relative window beside (or instead of) the epoch.
-            context["reset_at"] = time.time() + float(payload["resets_in_seconds"])
-        _set_reset_from_retry_after(context, payload.get("retry_after"))
+        if (reset := body_reset(payload) or (body_reset(body) if body is not payload else None)) is not None:
+            context["reset_at"] = reset[0]
+        elif _parse_absolute_timestamp(openrouter_reset := metadata_header(payload, "x-ratelimit-reset")) is not None:
+            context["reset_at"] = openrouter_reset
     headers = getattr(getattr(error, "response", None), "headers", None)
+    for retry_after in (headers, *(s.get("retry_after") for s in (payload, body) if isinstance(s, dict))):  # header first
+        set_reset_from_retry_after(context, retry_after)  # then a body retry_after, nested or beside the error object
     if headers:
-        _set_reset_from_retry_after(context, headers)
-        ratelimit_reset = headers.get("x-ratelimit-reset")
-        if ratelimit_reset and "reset_at" not in context:
+        if "reset_at" not in context and (ratelimit_reset := headers.get("x-ratelimit-reset")):
             context["reset_at"] = ratelimit_reset
+        record_plan_window(context, headers)
         if "reset_at" not in context:
-            _set_reset_from_vendor_headers(context, headers)
+            set_reset_from_vendor_headers(context, headers)
+        # Always read unified account status, even if another header supplied the deadline.
+        set_reset_from_unified_headers(context, headers)
     if "message" not in context and str(error).strip():
         context["message"] = str(error).strip()[:500]
     if "reset_at" not in context and isinstance(context.get("message") or "", str):
-        delay = reset_delay_from_message(context.get("message") or "")
-        if delay is not None:
+        if (delay := reset_delay_from_message(context.get("message") or "")) is not None:
             context["reset_at"] = time.time() + delay
+    # Preserve the original timestamp for diagnostics only after all usable waits.
+    if "reset_at" not in context and isinstance(payload, dict) and ("reset_at" in payload or "resets_at" in payload):
+        if expired := body_reset(payload, keep_expired=True):
+            context["reset_at"] = expired[0]
     return context
 
 
@@ -3251,7 +3127,7 @@ def apply_pending_steer_to_tool_results(agent, messages: list, num_tool_msgs: in
         # user message (which persists like any other user turn).
         _requeue_pending_steer(agent, steer_text)
         return
-    messages.append(steer_user_row(steer_text))
+    messages.append(spoken_steer_row(agent, steer_text))
     _ra().logger.info(
         "Delivered /steer to agent after tool batch (%d chars) as new user message: %s", len(steer_text),
         steer_text[:120] + ("..." if len(steer_text) > 120 else ""),

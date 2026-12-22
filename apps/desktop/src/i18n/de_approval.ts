@@ -40,5 +40,40 @@ export const deApproval: Partial<ApprovalCopy> = {
     alwaysTitle: 'Diese Website immer erlauben?',
     alwaysDescription:
       'Die Website wird den erlaubten Websites dieses Profils hinzugefügt. Hermes fragt in keinem Chat mehr danach.'
+  },
+  device: {
+    badge: 'Dein Computer',
+    badgeHint: 'Lief auf deinem Computer, nicht auf dem Rechner des Agenten.',
+    askTitle: (agent, machine) => `${agent} auf ${machine} diesen Computer nutzen lassen?`,
+    askBody:
+      'Der Agent kann hier Befehle ausführen, Dateien bearbeiten und Apps nutzen – mit deinen üblichen Befehlsfreigaben. „Nicht erlauben“ schaltet das für diesen Agenten aus; auf seiner Seite kannst du es wieder einschalten.',
+    allow: 'Erlauben',
+    deny: 'Nicht erlauben',
+    askFailed: 'Deine Antwort konnte nicht gespeichert werden'
+  },
+  runsOn: {
+    device: 'Läuft auf deinem Computer',
+    deviceHint: 'Über diese App, außerhalb des Rechners oder der Sandbox des Agenten. Erlaube nur, was auf diesem Computer passieren soll.',
+    ssh: 'Läuft auf dem SSH-Host des Agenten',
+    docker: 'Läuft im Docker-Container des Agenten',
+    sandbox: 'Läuft in der Cloud-Sandbox des Agenten',
+    other: name => `Läuft in der ${name}-Umgebung des Agenten`,
+    agentHint: 'Eingebundene Dateien können betroffen sein.'
+  },
+  boundary: {
+    hostLabel: 'Wo',
+    toolHost: 'Der Tool-Host des Agenten',
+    device: 'Dein Computer',
+    availabilityLabel: 'Verfügbar',
+    availability: { verified: 'Jetzt geprüft', configured: 'Konfiguriert, noch nicht geprüft', unavailable: 'Nicht verfügbar', unknown: 'Unbekannt' },
+    unavailableNotice: 'Gerade nicht verfügbar. Dieser Befehl wird nicht ausgeführt, und Hermes führt ihn auch nicht anderswo aus.',
+    filesLabel: 'Dateien',
+    files: { host: 'Der ganze Rechner', device: 'Dein ganzer Computer', unknown: 'Nicht gemeldet' },
+    filesNone: 'Keine Ordner eingebunden',
+    filesMore: count => `+${count} weitere`,
+    hostAccess: 'Host-Zugriff aktiv',
+    networkLabel: 'Netzwerk',
+    network: { unrestricted: 'Keine Sandbox-Grenze', on: 'An', off: 'Aus', unknown: 'Nicht gemeldet' },
+    source: { verified: 'geprüft', configured: 'konfiguriert', unknown: 'unbekannt' }
   }
 }

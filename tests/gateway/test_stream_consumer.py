@@ -1,6 +1,7 @@
 """Tests for GatewayStreamConsumer — media directive stripping in streaming."""
 
 import asyncio
+import contextlib
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -128,9 +129,7 @@ class TestEditMessageFinalizeSignature:
             ("plugins.platforms.slack.adapter", "SlackAdapter"),
             ("plugins.platforms.matrix.adapter", "MatrixAdapter"),
             ("plugins.platforms.mattermost.adapter", "MattermostAdapter"),
-            ("plugins.platforms.feishu.adapter", "FeishuAdapter"),
             ("plugins.platforms.whatsapp.adapter", "WhatsAppAdapter"),
-            ("plugins.platforms.dingtalk.adapter", "DingTalkAdapter"),
         ],
     )
     def test_edit_message_accepts_finalize(self, module_path, class_name):
@@ -1594,3 +1593,95 @@ class TestFlushPendingSync:
         consumer.finish()
         await task
 
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("before_finish", [(), ("a", None)], ids=["finish", "delta_segment_finish"])
+async def test_finish_from_the_agent_thread_ends_the_run_without_waiting_out_a_poll_tick(
+        monkeypatch, before_finish):
+    """The turn's cleanup awaits this task before the authority publishes ``message.complete``, so
+    ``finish()`` from the agent's thread must end the run at once, not at the drain loop's next
+    poll tick (up to 50 ms on every turn). The tick is stretched to 30 s: only the wake can end it.
+    A segment break queued ahead of ``_DONE`` stops the woken drain early; ``_DONE`` must not then
+    wait out a fresh tick."""
+    import threading
+    import time
+
+    from gateway import stream_consumer
+
+    real_sleep, real_timeout = asyncio.sleep, asyncio.timeout
+    ticking = threading.Event()  # the drain loop has entered its poll tick
+
+    async def long_sleep(delay, *args, **kwargs):  # a tick that sleeps it out
+        if delay == 0.05:
+            ticking.set()
+            delay = 30
+        return await real_sleep(delay, *args, **kwargs)
+
+    def long_timeout(delay):  # a tick that waits for the wake under a timeout
+        if delay == 0.05:
+            ticking.set()
+            delay = 30
+        return real_timeout(delay)
+
+    monkeypatch.setattr(stream_consumer.asyncio, "sleep", long_sleep)
+    monkeypatch.setattr(stream_consumer.asyncio, "timeout", long_timeout)
+    holder = {}
+
+    def agent_thread():  # as the agent thread does, once the loop is already in its tick
+        assert ticking.wait(5)
+        for delta in before_finish:
+            holder["consumer"].on_delta(delta)
+        holder["consumer"].finish()
+
+    async def send(**_kw):
+        if not holder.get("finishing"):
+            holder["finishing"] = True
+            threading.Thread(target=agent_thread).start()
+        return SimpleNamespace(success=True, message_id="m1")
+
+    adapter = MagicMock()
+    adapter.REQUIRES_EDIT_FINALIZE = False
+    adapter.MAX_MESSAGE_LENGTH = 4096
+    adapter.send = AsyncMock(side_effect=send)
+    adapter.edit_message = AsyncMock(return_value=SimpleNamespace(success=True, message_id="m1"))
+    consumer = holder["consumer"] = GatewayStreamConsumer(
+        adapter, "chat", StreamConsumerConfig(edit_interval=0.01, buffer_threshold=5, cursor=""))
+    consumer.on_delta("Hello there.")
+    started = time.monotonic()
+    await asyncio.wait_for(consumer.run(), timeout=5)  # the consumer absorbs a timeout's cancel: time it
+    adapter.send.assert_awaited()
+    assert time.monotonic() - started < 2.5
+
+
+def test_a_consumed_finish_wake_never_spins_a_loop_that_keeps_polling():
+    """A drain that cannot end on ``_DONE`` (an oversized whitespace-only buffered reply loses it to the
+    overflow retry) keeps polling: the woken tick must still sleep between polls, never busy-spin the
+    gateway's event loop (other coroutines keep running)."""
+    import threading
+
+    progress = []
+
+    async def scenario():
+        adapter = MagicMock()
+        adapter.REQUIRES_EDIT_FINALIZE = False
+        adapter.MAX_MESSAGE_LENGTH = 1000
+        adapter.send = AsyncMock(return_value=SimpleNamespace(success=True, message_id="m1"))
+        adapter.edit_message = AsyncMock(return_value=SimpleNamespace(success=True, message_id="m1"))
+        consumer = GatewayStreamConsumer(adapter, "chat", StreamConsumerConfig(buffer_only=True, cursor=""))
+        consumer.on_delta(" " * 1100)
+        task = asyncio.create_task(consumer.run())
+        await asyncio.sleep(0)  # the consumer starts and drains its first tick
+        await asyncio.to_thread(consumer.finish)
+        for _ in range(20):  # other coroutines on this loop must keep getting turns, past the retry's 50 ms
+            await asyncio.sleep(0.01)  # health: allow HX013 -- the elapsed time IS the behaviour: the loop must keep yielding across ticks
+            progress.append(1)
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+
+    runner = threading.Thread(target=lambda: asyncio.run(scenario()), daemon=True)
+    runner.start()
+    runner.join(timeout=10)
+    assert not runner.is_alive(), "the consumer's loop spun and starved every other coroutine"
+    assert len(progress) == 20

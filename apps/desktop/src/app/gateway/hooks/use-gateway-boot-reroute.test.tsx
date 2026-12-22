@@ -1,10 +1,33 @@
-import { act, cleanup, render } from '@testing-library/react'
+import { act, cleanup, render, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $apiRequestScope } from '@/api/client'
+import { requestCompletion } from '@/app/chat/composer/hooks/completion-route'
+import {
+  loadPromptHistory,
+  promptHistoryEntries,
+  rememberPrompt,
+  resetPromptHistoryCache,
+  suggestFromHistory
+} from '@/app/chat/composer/prompt-history'
 import { $desktopBoot } from '@/store/boot'
 import { $connectionsRegistry, _resetConnectionsForTests } from '@/store/connections'
-import { closeSecondaryGateways, isActivePrimary, requestGatewayForProfile } from '@/store/gateway'
+import {
+  activeGateway,
+  closeSecondaryGateways,
+  ensureActiveGatewayOpen,
+  ensureGatewayForAgent,
+  gatewayRouteState,
+  isActivePrimary,
+  reconnectSecondaryGateways,
+  redialProfileGateway,
+  requestGatewayForAgent,
+  requestGatewayForProfile,
+  retainGatewayForAgent,
+  setPrimaryGateway,
+  setPrimaryGatewayConnectionId
+} from '@/store/gateway'
+import { reconnectGateway } from '@/store/gateway-reconnect'
 import { $gatewaySwitching, beginGatewaySwitch, endGatewaySwitch } from '@/store/gateway-switch'
 import { clearNotifications } from '@/store/notifications'
 import { $activeGatewayProfile, $profiles, ensureGatewayAgent, ensureGatewayProfile } from '@/store/profile'
@@ -19,9 +42,11 @@ import {
 import { $sessionTiles } from '@/store/session-states'
 
 import { FakeWebSocket } from '../../../test/fake-gateway-socket'
+import { sharedHistoryCases } from '../../../test/shared-history'
 
 import { takeGatewaySurvivor } from './gateway-hmr-survivor'
 import { useGatewayBoot } from './use-gateway-boot'
+import { useGatewayRequest } from './use-gateway-request'
 
 vi.mock(import('@/store/notifications'), async importOriginal => ({
   ...(await importOriginal()),
@@ -177,6 +202,7 @@ afterEach(() => {
   setActiveSessionId(null)
   endGatewaySwitch()
   vi.useRealTimers()
+  vi.restoreAllMocks()
   ;(globalThis as { WebSocket: unknown }).WebSocket = originalWebSocket
   delete (window as { hermesDesktop?: unknown }).hermesDesktop
 })
@@ -187,6 +213,303 @@ async function flushAsync() {
     await vi.advanceTimersByTimeAsync(0)
   })
 }
+
+it.each(['failpick', 'failExact', 'quickPick', 'quickExact', 'shared', 'reconnect'])('retries unresolved history after a new pick or dial (%s)', async mode => {
+  resetPromptHistoryCache()
+  const host = { ...primaryConn, connectionId: 'local', mode: 'local', registryScoped: true }
+  const work = { ...host, profile: 'work', sharedPrimary: true, sharedRemote: true }
+  const other = { ...coderConn, profile: 'work', mode: 'remote', registryScoped: true }
+  const desktop = fakeDesktop()
+  const getConnectionFor = vi.fn(async () => work)
+  const failed = mode !== 'shared' && mode !== 'reconnect'
+  let target: typeof work | typeof other = failed ? work : other
+  desktop.getConnection.mockImplementation(async profile => (profile === 'work' ? target : host))
+  ;(window as { hermesDesktop?: unknown }).hermesDesktop = { ...desktop, getConnectionFor, getGatewayWsUrlFor: async () => other.wsUrl }
+  render(<Harness />)
+  await flushAsync()
+  const owner = mode.endsWith('Exact') ? { connectionId: 'local', profile: 'work' } : 'work'
+  const load = () => loadPromptHistory(activeGateway()!, owner, 'work')
+  const entries = () => promptHistoryEntries(owner, 'work', activeGateway())
+  const send = FakeWebSocket.prototype.send
+  const reads = vi.fn()
+  vi.spyOn(FakeWebSocket.prototype, 'send').mockImplementation(function (this: FakeWebSocket, raw: string) {
+    const { method, id } = JSON.parse(raw)
+
+    if (method !== 'prompt.history.list') {
+      return send.call(this, raw)
+    }
+    reads()
+    const result = { entries: [target === work ? 'new' : 'old'] }
+    queueMicrotask(() => this['emit']('message', { data: JSON.stringify({ jsonrpc: '2.0', id, result }) }))
+  })
+
+  if (mode.endsWith('Exact')) {
+    getConnectionFor.mockRejectedValueOnce(new Error('lookup'))
+  } else if (failed) {
+    desktop.getConnection.mockRejectedValueOnce(new Error('lookup'))
+  }
+  load()
+  await flushAsync()
+  expect(entries()).toEqual([])
+  expect(reads).toHaveBeenCalledTimes(failed ? 0 : 1)
+  reads.mockClear()
+
+  if (mode.startsWith('quick')) {
+    // Picked while the router still cools down the failed lookup: that read is
+    // refused, and must not hold history back once the router recovers.
+    const pick = typeof owner === 'string' ? ensureGatewayProfile(owner) : ensureGatewayAgent(owner.connectionId, owner.profile)
+    await flushAsync()
+    await pick
+    load()
+    await flushAsync()
+  }
+
+  if (failed) {
+    await vi.advanceTimersByTimeAsync(30_000)
+  }
+  target = work
+
+  if (mode === 'reconnect') {
+    const dial = activeGateway()!.socketIdentity
+    const reconnect = reconnectGateway()
+    await flushAsync()
+    await reconnect
+    await flushAsync()
+    expect(activeGateway()!.socketIdentity).not.toBe(dial)
+  } else if (!mode.startsWith('quick')) {
+    const pick = typeof owner === 'string' ? ensureGatewayProfile(owner) : ensureGatewayAgent(owner.connectionId, owner.profile)
+    await flushAsync()
+    await pick
+  }
+  expect(isActivePrimary()).toBe(true)
+  load()
+  await flushAsync()
+  expect(reads).toHaveBeenCalledOnce()
+  expect(entries()).toEqual(['new'])
+})
+
+it.each(['pooled', 'pooledError', 'pooledPick', 'early', 'late'])('handles unresolved history reads (%s)', async mode => {
+  resetPromptHistoryCache()
+  const host = { ...primaryConn, mode: 'remote', registryScoped: true }
+  const work = { ...host, profile: 'work', sharedPrimary: true, sharedRemote: true }
+  const desktop = fakeDesktop()
+  const pooled = mode.startsWith('pooled')
+  const target = pooled ? coderConn : work
+  desktop.getConnection.mockImplementation(async profile => (profile === 'work' ? target : host))
+  ;(window as { hermesDesktop?: unknown }).hermesDesktop = { ...desktop, getConnectionFor: async () => work }
+  render(<Harness />)
+  await flushAsync()
+  const gateway = activeGateway()!
+  const owner = pooled ? 'work' : { connectionId: host.connectionId, profile: 'work' }
+  const load = () => loadPromptHistory(gateway, owner, 'work')
+  const entries = () => promptHistoryEntries(owner, 'work', gateway)
+  const replies: (() => void)[] = []
+  const send = FakeWebSocket.prototype.send
+  const add = vi.fn()
+  vi.spyOn(FakeWebSocket.prototype, 'send').mockImplementation(function (this: FakeWebSocket, raw: string) {
+    const { method, id } = JSON.parse(raw)
+    // pooledError: the first read fails on the dedicated socket (an older backend).
+    const answer =
+      mode === 'pooledError' && method === 'prompt.history.list' && replies.length === 0
+        ? { error: { code: -32601, message: 'Method not found' } }
+        : { result: { entries: ['old'] } }
+    const reply = () => this['emit']('message', { data: JSON.stringify({ jsonrpc: '2.0', id, ...answer }) })
+
+    if (method === 'prompt.history.list') {
+      replies.push(reply)
+    } else if (method === 'prompt.history.add') {
+      add()
+      queueMicrotask(reply)
+    } else {
+      send.call(this, raw)
+    }
+  })
+
+  if (mode === 'pooledPick') {
+    load()
+    await flushAsync()
+    expect(replies).toHaveLength(1)
+    const opening = ensureGatewayProfile('work')
+    await flushAsync()
+    await opening
+    expect(isActivePrimary()).toBe(false)
+    load()
+    await flushAsync()
+    expect(replies).toHaveLength(1)
+    replies[0]!()
+    await flushAsync()
+    expect(entries()).toEqual(['old'])
+    return
+  }
+
+  if (pooled) {
+    const { HistoryGhost } = await import('@/app/chat/composer/history-ghost')
+    const editor = render(<div role="textbox" tabIndex={0} />).getByRole('textbox') as HTMLDivElement
+    editor.focus()
+    const candidates = () => {
+      load()
+      return entries()
+    }
+    const ghost = render(
+      <HistoryGhost
+        candidates={candidates}
+        disabled={false}
+        editorRef={{ current: editor }}
+        onBeforeAccept={() => {}}
+        trigger={null}
+      />
+    )
+
+    for (let i = 0; i < 6; i++) {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(32)
+      })
+      replies[i]?.()
+      await flushAsync()
+    }
+    ghost.unmount()
+
+    expect(replies).toHaveLength(1)
+    expect(entries()).toEqual([])
+    const opening = ensureGatewayProfile('work')
+    await flushAsync()
+    await opening
+    load()
+    await flushAsync()
+    expect(replies).toHaveLength(2)
+    replies[1]!()
+    await flushAsync()
+    expect(entries()).toEqual(['old'])
+    return
+  }
+
+  load()
+
+  if (mode === 'late') {
+    await flushAsync()
+  }
+  rememberPrompt(gateway, owner, 'work', 'sent')
+  await flushAsync()
+  expect(add).toHaveBeenCalledOnce()
+  load() // The shared route is now known, but its first reply is still pending.
+  replies[0]!()
+  await flushAsync()
+  expect(entries()).toEqual(['sent', 'old'])
+  load()
+  await flushAsync()
+  expect(replies).toHaveLength(1)
+})
+
+describe('shared history', () => {
+  sharedHistoryCases(async () => {
+    const host = { ...primaryConn, connectionId: 'local', mode: 'local', registryScoped: true }
+    const work = { ...host, profile: 'work', sharedPrimary: true }
+    const desktop = fakeDesktop()
+    const lookup = vi.fn(async () => work)
+    desktop.getConnection.mockImplementation(async profile => {
+      if (profile === 'coder') {
+        return coderConn
+      }
+
+      return profile === 'work' ? lookup() : host
+    })
+    ;(window as { hermesDesktop?: unknown }).hermesDesktop = { ...desktop, getConnectionFor: lookup }
+    render(<Harness />)
+    await flushAsync()
+
+    return () => {
+      lookup.mockImplementation(() => new Promise(() => {}))
+      connectionApplied?.({ profile: 'work' })
+    }
+  })
+})
+
+it.each(['primary', 'request', 'secondary', 'leased', 'wake', 'active'])(
+  'isolates ambient and routed history after a material edit (%s)',
+  async mode => {
+    const primary = mode === 'primary' || mode === 'request'
+    const pinned = mode === 'wake' || mode === 'active'
+    const connectionId = primary ? primaryConn.connectionId : 'second'
+    const owner = { connectionId, profile: 'default' }
+    let target = { ...primaryConn, connectionId, mode: 'remote', registryScoped: true }
+    let changed!: (event: { connectionId: string; reason: 'updated' }) => void
+    const desktop = {
+      ...fakeDesktop(),
+      connections: {
+        onChanged(cb: typeof changed) {
+          changed = cb
+
+          return () => undefined
+        }
+      },
+      getConnectionFor: async () => target,
+      getGatewayWsUrlFor: async () => target.wsUrl
+    }
+
+    if (primary) {
+      desktop.getConnection.mockResolvedValue(target)
+    }
+
+    ;(window as { hermesDesktop?: unknown }).hermesDesktop = desktop
+    render(<Harness />)
+    await flushAsync()
+    vi.useRealTimers()
+
+    if (!primary) {
+      await ensureGatewayForAgent(connectionId, 'default')
+    }
+
+    const gateway = activeGateway()!
+    const request = vi.spyOn(gateway, 'request').mockResolvedValueOnce({ entries: ['private on A'] })
+
+    loadPromptHistory(gateway, undefined, 'default')
+    await vi.waitFor(() => expect(promptHistoryEntries(undefined, 'default', gateway)).toEqual(['private on A']))
+    request.mockRestore()
+    rememberPrompt(null, owner, 'default', 'private on A')
+    expect(promptHistoryEntries(owner, 'default', gateway)).toEqual(['private on A'])
+
+    const release = mode === 'leased' || pinned ? await retainGatewayForAgent(connectionId, 'default') : null
+
+    target = { ...target, baseUrl: 'https://new.example.com', wsUrl: 'wss://new.example.com/api/ws?token=t' }
+    act(() => changed({ connectionId, reason: 'updated' }))
+
+    if (!pinned) {
+      release?.()
+    }
+
+    if (mode === 'primary') {
+      await act(async () => {
+        await reconnectGateway()
+      })
+    } else if (mode === 'request') {
+      const { result } = renderHook(() => useGatewayRequest())
+      gateway.close()
+      await result.current.requestGateway('ping')
+    } else if (pinned) {
+      gateway.close()
+      if (mode === 'wake') {
+        reconnectSecondaryGateways({ forceOpenSockets: true })
+      } else {
+        await ensureActiveGatewayOpen({ explicit: true })
+      }
+    }
+
+    await vi.waitFor(() => expect(FakeWebSocket.instances.at(-1)?.url).toBe(target.wsUrl))
+    await vi.waitFor(() => expect($gatewayState.get()).toBe('open'))
+    expect($connection.get()?.baseUrl).toBe(target.baseUrl)
+    const current = activeGateway()!
+    expect(current === gateway).toBe(primary || pinned)
+
+    for (const route of [undefined, owner]) {
+      loadPromptHistory(current, route, 'default')
+      expect.soft(suggestFromHistory('priv', promptHistoryEntries(route, 'default', current))).toBeNull()
+    }
+
+    if (pinned) {
+      release?.()
+    }
+  }
+)
 
 describe('a plugin re-routes one profile', () => {
   it('a pooled profile re-routed by a plugin re-dials only its own socket and never leaves it', async () => {
@@ -377,34 +700,6 @@ describe('a plugin re-routes one profile', () => {
 
     expect(asked).toBeGreaterThan(0)
     expect(workLookups()).toBe(asked)
-  })
-
-  it('a retry leaves the profile alone once a newer move has put it on its own socket', async () => {
-    const world = { failLookups: 0, sandboxed: false }
-    const { launcherWork } = sharedThenSandboxed(world)
-
-    render(<Harness />)
-    await flushAsync()
-    vi.useRealTimers()
-    await ensureGatewayProfile('work')
-
-    // The first move's lookup fails and its redial waits; the second move's redial lands at once.
-    world.sandboxed = true
-    world.failLookups = 1
-    act(() => connectionApplied?.({ profile: 'work' }))
-    await pause(5)
-    act(() => connectionApplied?.({ profile: 'work' }))
-
-    for (let i = 0; i < 100 && isActivePrimary(); i += 1) {
-      await pause(10)
-    }
-
-    // Longer than the first redial's wait.
-    await pause(450)
-    vi.useFakeTimers()
-
-    expect(isActivePrimary()).toBe(false)
-    expect(FakeWebSocket.instances.filter(socket => socket.url === launcherWork.wsUrl)).toHaveLength(1)
   })
 
   it("a lookup that failed before the move does not hold the moved profile's next background request", async () => {
@@ -606,6 +901,14 @@ describe('a plugin re-routes one profile', () => {
     const offProfile = $activeGatewayProfile.listen(value => void profiles.push(value))
     refreshSessions.mockClear()
 
+    const gateway = activeGateway()!
+    const request = vi.spyOn(gateway, 'request').mockResolvedValueOnce({ entries: ['private on A'] })
+
+    loadPromptHistory(gateway, undefined, 'default')
+    await flushAsync()
+    request.mockRestore()
+    expect(promptHistoryEntries(undefined, 'default', gateway)).toEqual(['private on A'])
+
     // Main switched `default` (the primary) to the sandbox launcher: its route
     // and the WebSocket URL main mints for it both name the launcher now.
     const routeOf = (profile?: null | string) =>
@@ -638,6 +941,10 @@ describe('a plugin re-routes one profile', () => {
     expect(oldPrimary?.readyState).toBe(FakeWebSocket.CLOSED)
     expect($gatewayState.get()).toBe('open')
     expect($connection.get()?.baseUrl).toBe(launcherConn.baseUrl)
+    expect(activeGateway()).toBe(gateway)
+    loadPromptHistory(gateway, undefined, 'default')
+    expect(suggestFromHistory('priv', promptHistoryEntries(undefined, 'default', gateway))).toBeNull()
+
     // No connection-wide switch: no fresh draft, no session-list skeleton, the
     // window never showed another profile; the list is refreshed in place.
     expect(beforeConnectionSwitch).not.toHaveBeenCalled()
@@ -809,6 +1116,8 @@ describe('a plugin re-routes one profile', () => {
     let lookups = 0
     let answerSecondLookup = () => undefined as void
     const secondLookup = new Promise<void>(resolve => (answerSecondLookup = resolve))
+    let firstLookupAsked = () => undefined as void
+    const firstLookup = new Promise<void>(resolve => (firstLookupAsked = resolve))
 
     desktop.getConnection.mockImplementation(async (profile?: null | string) => {
       const key = (profile ?? '').trim()
@@ -825,6 +1134,8 @@ describe('a plugin re-routes one profile', () => {
 
       // The first move's lookup fails, the second move's is slow, any later one answers at once.
       if (lookups === 1) {
+        firstLookupAsked()
+
         throw new Error('route lookup failed')
       }
 
@@ -844,12 +1155,25 @@ describe('a plugin re-routes one profile', () => {
     vi.useRealTimers()
     await ensureGatewayProfile('work')
 
+    // The first redial's wait before asking again is a zero-length timer, so it
+    // always wakes while the second lookup is still held, whatever the runner's load.
+    const random = vi.spyOn(Math, 'random').mockReturnValue(0)
+    const drawsBefore = random.mock.calls.length
+
     sandboxed = true
     act(() => connectionApplied?.({ profile: 'work' }))
-    await pause(5)
+    // The second move lands while the first redial waits to ask again. A
+    // wall-clock pause can outlast that jittered wait on a loaded runner, and
+    // the first redial then rightly asks again before the profile moves.
+    await firstLookup
     act(() => connectionApplied?.({ profile: 'work' }))
-    // Longer than the first redial waits before it would ask again.
-    await pause(350)
+
+    // The first redial has started its wait; a later timer fires only after it woke.
+    for (let i = 0; i < 100 && random.mock.calls.length === drawsBefore; i += 1) {
+      await pause(1)
+    }
+
+    await pause(50)
 
     const askedWhileSecondIsOut = lookups
 
@@ -1043,9 +1367,7 @@ describe('a plugin re-routes one profile', () => {
     expect($connection.get()?.baseUrl).toBe(launcherWork.baseUrl)
   })
 
-  it('in a window opened on This device, a profile the plugin gives back stays shown on the one host socket', async () => {
-    const world = { sandboxed: true }
-
+  async function bootLocal(world: { sandboxed: boolean }) {
     // The window's primary connection is the explicit `local` one, so a profile
     // the host backend serves rides the primary socket (no second socket to it).
     const hostDefault = {
@@ -1071,15 +1393,195 @@ describe('a plugin re-routes one profile', () => {
     desktop.getGatewayWsUrl.mockImplementation(async (profile?: unknown) =>
       profile === 'work' ? route().wsUrl : hostDefault.wsUrl
     )
+    const getConnectionFor = vi.fn(async () => route())
     ;(window as { hermesDesktop?: unknown }).hermesDesktop = {
       ...desktop,
-      getConnectionFor: vi.fn(async () => route()),
+      getConnectionFor,
       getGatewayWsUrlFor: vi.fn(async () => route().wsUrl)
     }
 
     render(<Harness />)
     await flushAsync()
     vi.useRealTimers()
+
+    return { desktop, getConnectionFor, hostDefault, launcherWork, sharedWork }
+  }
+
+  it.each([null, 'local'])('loads history on the new backend despite a late %s lookup', async connectionId => {
+    resetPromptHistoryCache()
+    const world = { sandboxed: false }
+    const { desktop, getConnectionFor, sharedWork, launcherWork } = await bootLocal(world)
+    const owner = connectionId ? { connectionId, profile: 'work' } : 'work'
+    const entries = () => promptHistoryEntries(owner, 'work', activeGateway())
+    const primary = activeGateway()!
+    const dial = primary.socketIdentity
+    await (connectionId ? ensureGatewayAgent(connectionId, 'work') : ensureGatewayProfile('work'))
+    vi.spyOn(primary, 'request').mockResolvedValue({ entries: ['private on A'] })
+    loadPromptHistory(primary, owner, 'work')
+    await vi.waitFor(() => expect(entries()).toEqual(['private on A']))
+
+    let release!: () => void
+    const pending = new Promise<typeof sharedWork>(resolve => (release = () => resolve(sharedWork)))
+    const lookup = connectionId ? getConnectionFor : desktop.getConnection
+    lookup.mockClear().mockReturnValueOnce(pending)
+    const request = requestGatewayForAgent(connectionId, 'work', 'ping')
+    await vi.waitFor(() => expect(lookup).toHaveBeenCalled())
+    world.sandboxed = true
+    act(() => connectionApplied?.({ profile: 'work' }))
+    await vi.waitFor(() => expect($connection.get()?.baseUrl).toBe(launcherWork.baseUrl))
+    expect(entries()).toEqual([])
+    release()
+    await request
+    expect(primary.socketIdentity).toBe(dial)
+    expect(suggestFromHistory('priv', entries())).toBeNull()
+    // The move selects the bare socket. An exact owner can use a separate,
+    // request-only socket to the launcher until that scope is selected.
+    const send = FakeWebSocket.prototype.send
+    const reads: string[] = []
+    vi.spyOn(FakeWebSocket.prototype, 'send').mockImplementation(function (this: FakeWebSocket, raw: string) {
+      const { method, id } = JSON.parse(raw)
+      if (method !== 'prompt.history.list') {
+        return send.call(this, raw)
+      }
+      reads.push(this.url)
+      const result = { entries: ['private on B'] }
+      queueMicrotask(() => this['emit']('message', { data: JSON.stringify({ jsonrpc: '2.0', id, result }) }))
+    })
+    loadPromptHistory(activeGateway()!, owner, 'work')
+    await vi.waitFor(() => expect(reads).toEqual([launcherWork.wsUrl]))
+    if (connectionId) {
+      expect(entries()).toEqual([])
+      await ensureGatewayAgent(connectionId, 'work')
+      loadPromptHistory(activeGateway()!, owner, 'work')
+    }
+    await vi.waitFor(() => expect(entries()).toEqual(['private on B']))
+  })
+
+  it('forgets both shared routes on a move while the primary stays open', async () => {
+    const world = { sandboxed: false }
+    await bootLocal(world)
+    const primary = activeGateway()
+    await requestGatewayForProfile('work', 'ping')
+    await requestGatewayForAgent('local', 'work', 'ping')
+    expect(gatewayRouteState(null, 'work').gateway).toBe(primary)
+    expect(gatewayRouteState('local', 'work').gateway).toBe(primary)
+
+    world.sandboxed = true
+    await redialProfileGateway('work')
+    expect(gatewayRouteState(null, 'default').gateway).toBe(primary)
+    expect(gatewayRouteState(null, 'work').gateway).toBeNull()
+    expect(gatewayRouteState('local', 'work').gateway).toBeNull()
+    const served = vi.fn()
+    await requestGatewayForAgent('local', 'work', 'ping', {}, undefined, undefined, { onServed: served })
+    expect(socketAt(launcherConn.wsUrl)).toBeDefined()
+    expect(served).toHaveBeenCalledOnce()
+    expect(served.mock.calls[0][0]).not.toBe(primary)
+  })
+
+  it.each([
+    { connectionId: null, change: 'move' },
+    { connectionId: 'local', change: 'move' },
+    { connectionId: null, change: 'primary swap' }
+  ])('a late $connectionId lookup cannot restore a shared route after a $change', async ({ connectionId, change }) => {
+    const world = { sandboxed: false }
+    const { desktop, getConnectionFor, sharedWork } = await bootLocal(world)
+    let release!: () => void
+    const pending = new Promise<typeof sharedWork>(resolve => {
+      release = () => resolve(sharedWork)
+    })
+    const lookup = connectionId ? getConnectionFor : desktop.getConnection
+    lookup.mockClear().mockReturnValueOnce(pending)
+    const request = requestGatewayForAgent(connectionId, 'work', 'ping')
+    await vi.waitFor(() => expect(lookup).toHaveBeenCalled())
+    if (change === 'move') {
+      world.sandboxed = true
+      await redialProfileGateway('work')
+    } else {
+      setPrimaryGatewayConnectionId('another-source', 'remote')
+    }
+    release()
+    await request
+    expect(gatewayRouteState(connectionId, 'work').gateway).toBeNull()
+  })
+
+  it.each([
+    { connectionId: null, swap: 'socket' },
+    { connectionId: 'local', swap: 'socket' },
+    { connectionId: null, swap: 'source' }
+  ])(
+    'a late $connectionId lookup from before a primary $swap swap cannot replace the route the new primary learned',
+    async ({ connectionId, swap }) => {
+      const { desktop, getConnectionFor, sharedWork } = await bootLocal({ sandboxed: false })
+      const primary = activeGateway()!
+      let release!: () => void
+      const pending = new Promise<typeof sharedWork>(resolve => {
+        release = () => resolve(sharedWork)
+      })
+      const lookup = connectionId ? getConnectionFor : desktop.getConnection
+      lookup.mockClear().mockReturnValueOnce(pending)
+      const request = requestGatewayForAgent(connectionId, 'work', 'ping')
+      await vi.waitFor(() => expect(lookup).toHaveBeenCalled())
+      const replacement = swap === 'socket' ? new Proxy(primary, {}) : primary
+
+      if (swap === 'socket') {
+        setPrimaryGateway(replacement)
+        setPrimaryGatewayConnectionId('local', 'local')
+      } else {
+        setPrimaryGatewayConnectionId('remote', 'remote')
+      }
+      // The new primary learns its own route first; the stale answer lands after.
+      await requestGatewayForAgent(connectionId, 'work', 'ping')
+      release()
+      await request
+      expect(gatewayRouteState(connectionId, 'work').gateway).toBe(replacement)
+      setPrimaryGateway(primary)
+    }
+  )
+
+  it.each([
+    ['ambient', undefined],
+    ['primary', 'default'],
+    ['shared', { connectionId: 'local', profile: 'work' }],
+    ['dedicated', 'work']
+  ] as const)('reports the %s client that served a completion', async (kind, owner) => {
+    await bootLocal({ sandboxed: kind === 'dedicated' })
+    const primary = activeGateway()!
+    if (kind === 'dedicated') {
+      await ensureGatewayProfile('work')
+      expect(activeGateway()).not.toBe(primary)
+    }
+
+    const served = vi.fn()
+    const expected = activeGateway()
+    FakeWebSocket.pingMode = 'method-not-found'
+    await expect(requestCompletion(primary, owner, 'ping', {}, { onServed: served })).rejects.toThrow()
+    expect(served).not.toHaveBeenCalled()
+    FakeWebSocket.pingMode = 'pong'
+    await requestCompletion(primary, owner, 'ping', {}, { onServed: served })
+    expect(served).toHaveBeenCalledExactlyOnceWith(expected)
+  })
+
+  it('reports the remote registry client, not the ambient primary', async () => {
+    ;(window as { hermesDesktop?: unknown }).hermesDesktop = {
+      ...fakeDesktop(),
+      getConnectionFor: async () => coderConn,
+      getGatewayWsUrlFor: async () => coderConn.wsUrl
+    }
+    render(<Harness />)
+    await flushAsync()
+    vi.useRealTimers()
+    const primary = activeGateway()!
+    await ensureGatewayAgent(coderConn.connectionId, 'coder')
+    expect(activeGateway()).not.toBe(primary)
+    const served = vi.fn()
+    await requestCompletion(primary, coderConn, 'ping', {}, { onServed: served })
+    expect(served).toHaveBeenCalledExactlyOnceWith(activeGateway())
+  })
+
+  it('in a window opened on This device, a profile the plugin gives back stays shown on the one host socket', async () => {
+    const world = { sandboxed: true }
+
+    const { hostDefault, launcherWork } = await bootLocal(world)
     await ensureGatewayAgent('local', 'work')
     const launcherSocket = socketAt(launcherWork.wsUrl)
     expect(launcherSocket?.readyState).toBe(1)

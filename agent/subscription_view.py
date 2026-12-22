@@ -1,4 +1,4 @@
-"""Surface-agnostic core for the ``/subscription`` TUI screen.
+"""Surface-agnostic core for the ``/billing upgrade`` TUI screen.
 
 Companion to :mod:`agent.billing_view` — same fail-open philosophy (``logged_in=False``
 when not logged in / portal unreachable; never crash) and decimal money end-to-end.
@@ -13,9 +13,12 @@ import logging
 import os
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 from agent.billing_view import OrgRoleCapability, fetch_portal_state, format_money, parse_money, parse_org_fields
+
+if TYPE_CHECKING:
+    from hermes_cli.nous_billing import BillingLookupFailure
 
 logger = logging.getLogger(__name__)
 
@@ -83,6 +86,24 @@ class SubscriptionState(OrgRoleCapability):
     tiers: tuple[SubscriptionTier, ...] = ()  # selectable catalog (picker)
     portal_url: Optional[str] = None
     error: Optional[str] = None  # set when the fetch failed (vs cleanly not-logged-in)
+    failure: Optional[BillingLookupFailure] = None  # set on any failed fetch: credential refused vs outage
+    no_subscription: bool = False  # NAS explicitly returned current: null, not a partial response.
+
+    @property
+    def paid_plan(self) -> Optional[bool]:
+        """True for a paid subscription, False for Free, None when the plan cannot be identified."""
+        if not self.logged_in:
+            return None
+        tier = next((t for t in self.tiers if
+                     (t.tier_id == self.current.tier_id if self.current else t.is_current)), None)
+        if tier is not None:
+            if tier.tier_order > 0 or (tier.dollars_per_month or 0) > 0:
+                return True
+            if tier.name.casefold() == "free" and tier.dollars_per_month == 0:
+                return False
+        elif self.no_subscription or (self.current and (self.current.tier_name or "").casefold() == "free"):
+            return False
+        return None
 
 
 # ── Payload parsing ──────────────────────────────────────────────────────────
@@ -160,6 +181,7 @@ def subscription_state_from_payload(payload: dict[str, Any], *, portal_url: Opti
         can_change_plan_raw=can_change_plan_raw,
         context=raw_context if raw_context in ("personal", "team") else "personal",
         current=_parse_current(payload.get("current")),
+        no_subscription="current" in payload and payload["current"] is None,
         tiers=tuple(filter(None, map(_parse_tier, raw_tiers))) if isinstance(raw_tiers, list) else (),
         portal_url=portal_url,
     )
@@ -171,9 +193,18 @@ def subscription_state_from_payload(payload: dict[str, Any], *, portal_url: Opti
 def build_subscription_state(*, timeout: float = 15.0) -> SubscriptionState:
     """Fetch + parse ``GET /api/billing/subscription``; fail-open like ``fetch_portal_state``.
     ``HERMES_DEV_SUBSCRIPTION_FIXTURE`` short-circuits to a fixture so every state is testable offline."""
-    fixture = dev_fixture_subscription_state()
-    if fixture is not None:
-        return fixture
+    state = dev_fixture_subscription_state()
+    if state is None:
+        state = _live_subscription_state(timeout)
+    # The desktop returns from checkout to this read before offering a resend. Don't let
+    # the old free bucket reject that resend; a paid account's own cooldown stays intact.
+    if state.org_id and state.paid_plan is True:
+        from agent.nous_rate_guard import clear_upgraded_free_plan_limit
+        clear_upgraded_free_plan_limit(state.org_id)
+    return state
+
+
+def _live_subscription_state(timeout: float) -> SubscriptionState:
     return fetch_portal_state(
         "get_subscription_state", "subscription",
         failed=lambda **kw: SubscriptionState(logged_in=False, **kw),
@@ -283,7 +314,7 @@ def dev_fixture_subscription_state() -> Optional[SubscriptionState]:
 
     common = dict(logged_in=True, org_name="Acme Inc", org_id="org_acme", role="OWNER", portal_url=_DEV_FIXTURE_PORTAL)
     states: dict[str, dict[str, Any]] = {
-        "free": dict(current=None, tiers=_dev_tiers(None)),
+        "free": dict(current=None, no_subscription=True, tiers=_dev_tiers(None)),
         "mid": _dev_plan("plus", "420"),
         "top": _dev_plan("ultra", "5000"),
         "not-admin": {**_dev_plan("plus", "420"), "role": "MEMBER"},

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import threading
+import time
 
 from websockets.sync.server import serve
 
@@ -56,6 +57,46 @@ def test_live_session_streams_partials_before_end_and_keeps_early_audio():
     assert result == {"success": True, "transcript": "w0 w1", "provider": "xai"}
     assert len(received) == 2
     assert partials[-1] == "w0 w1"
+
+
+def test_finalize_before_transcript_created_keeps_buffered_audio():
+    """A short utterance finalized before the handshake completes keeps its audio.
+
+    xAI drops audio sent before ``transcript.created``, so early audio is
+    buffered. Ending the audio before that event arrives must not flush the
+    buffer away: the buffered audio goes out once the session is created,
+    ahead of ``audio.done``.
+    """
+    received: list = []
+
+    def handler(ws):
+        time.sleep(0.3)  # transcript.created lands after the user has finished speaking
+        ws.send(json.dumps({"type": "transcript.created"}))
+        words = []
+        for raw in ws:
+            if isinstance(raw, bytes):
+                received.append(raw)
+                words.append(f"w{len(words)}")
+                ws.send(json.dumps({"type": "transcript.partial", "text": " ".join(words),
+                                    "is_final": False, "speech_final": False}))
+            elif json.loads(raw).get("type") == "audio.done":
+                ws.send(json.dumps({"type": "transcript.partial", "text": " ".join(words),
+                                    "is_final": True, "speech_final": True}))
+                ws.send(json.dumps({"type": "transcript.done", "text": ""}))
+                return
+
+    server = serve(handler, "127.0.0.1", 0)
+    port = server.socket.getsockname()[1]
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+    session = ts.XAIStreamingSession("k", f"http://127.0.0.1:{port}/v1", "grok-voice-transcribe-2.0",
+                                     "en").start()
+    session.push_audio(b"\x01\x00" * 160)
+    result = session.finalize(timeout=5)
+    server.shutdown()
+
+    assert result == {"success": True, "transcript": "w0", "provider": "xai"}
+    assert received == [b"\x01\x00" * 160]
 
 
 class _Session:

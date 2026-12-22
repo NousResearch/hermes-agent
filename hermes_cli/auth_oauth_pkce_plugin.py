@@ -22,6 +22,7 @@ provider discovery is still running inside ``hermes_cli.auth``'s own import.
 
 from __future__ import annotations
 
+import errno
 import hmac
 import logging
 import os
@@ -437,6 +438,27 @@ def _authorize_url(cfg: OAuthPKCEConfig, redirect_uri: str, state: str, challeng
     return f"{cfg.authorize_url}{'&' if urlparse(cfg.authorize_url).query else '?'}{urlencode(params)}", nonce
 
 
+_DYNAMIC_PORT_MIN = 49152
+_DYNAMIC_PORT_MAX = 65535
+
+
+def _is_bind_permission_error(exc: BaseException) -> bool:
+    """True when a loopback bind failed because the OS or sandbox denied permission."""
+    for candidate in (exc, exc.__cause__):
+        if isinstance(candidate, PermissionError):
+            return True
+        if isinstance(candidate, OSError) and candidate.errno in (errno.EPERM, errno.EACCES):
+            return True
+    return False
+
+
+def _manual_paste_redirect_port(configured_port: int) -> int:
+    """Return the redirect URI port when operating without a loopback listener."""
+    if configured_port > 0:
+        return configured_port
+    return _DYNAMIC_PORT_MIN + secrets.randbelow(_DYNAMIC_PORT_MAX - _DYNAMIC_PORT_MIN + 1)
+
+
 class PKCELoopbackSession:
     """The single PKCE engine: loopback listener, verifier/state/nonce, authorize URL, callback wait
     (loopback redirect, caller reader, or terminal paste), code exchange, and cleanup.
@@ -474,6 +496,10 @@ class PKCELoopbackSession:
         self._closed = False
         self._exchanged = False
 
+    @property
+    def has_loopback_listener(self) -> bool:
+        return self._server is not None
+
     @classmethod
     def start(cls, provider: str, cfg: OAuthPKCEConfig, *, force_consent: bool = False) -> PKCELoopbackSession:
         """Validate *cfg*, bind the loopback listener and build the authorize URL."""
@@ -486,10 +512,22 @@ class PKCELoopbackSession:
         validate_config(provider, cfg)
         path = cfg.redirect_path if cfg.redirect_path.startswith("/") else f"/{cfg.redirect_path}"
         handler_cls, result = _make_pkce_callback_handler(path, display_name=cfg.label or provider)
-        server = _bind_loopback_callback_server(
-            "127.0.0.1", int(cfg.redirect_port), handler_cls,
-            err=lambda message, code: _err(provider, message, code), bind_failed_code="oauth_callback_bind_failed")
-        redirect_uri = f"http://{cfg.redirect_host}:{server.server_address[1]}{path}"
+        configured_port = int(cfg.redirect_port)
+        try:
+            server: Any = _bind_loopback_callback_server(
+                "127.0.0.1", configured_port, handler_cls,
+                err=lambda message, code: _err(provider, message, code), bind_failed_code="oauth_callback_bind_failed")
+            bound_port = server.server_address[1]
+        except AuthError as exc:
+            if not (cfg.allow_manual_callback_paste and _is_bind_permission_error(exc)):
+                raise
+            server = None
+            bound_port = _manual_paste_redirect_port(configured_port)
+            logger.info(
+                "%s: loopback callback bind denied by environment; falling back to manual callback URL paste.",
+                provider,
+            )
+        redirect_uri = f"http://{cfg.redirect_host}:{bound_port}{path}"
         verifier = _pkce_code_verifier()
         state = secrets.token_urlsafe(32)
         auth_url, nonce = _authorize_url(
@@ -550,11 +588,13 @@ class PKCELoopbackSession:
         with self._lock:
             if self._closed or self._exchanged:
                 return None
-            self._serving = True
+            self._serving = self._server is not None
 
-        thread = spawn_context_thread(
-            self._server.serve_forever, name="oauth-pkce-loopback", daemon=True, kwargs={"poll_interval": 0.05})
-        thread.start()
+        thread: Optional[threading.Thread] = None
+        if self._server is not None:
+            thread = spawn_context_thread(
+                self._server.serve_forever, name="oauth-pkce-loopback", daemon=True, kwargs={"poll_interval": 0.05})
+            thread.start()
         manual_lock, manual, reader_stop = threading.Lock(), {}, threading.Event()
         if manual_callback_reader is not None:
             _start_manual_reader(manual_callback_reader, manual_lock, manual, reader_stop)
@@ -574,7 +614,8 @@ class PKCELoopbackSession:
         finally:
             reader_stop.set()
             self.close()
-            thread.join(timeout=1.0)
+            if thread is not None:
+                thread.join(timeout=1.0)
         raise _err(self.provider, "Authorization timed out waiting for the local callback.", "oauth_callback_timeout")
 
     def submit_code(self, raw_code_or_url: str) -> dict[str, Any]:
@@ -598,6 +639,8 @@ class PKCELoopbackSession:
                 return
             self._closed = True
             serving = self._serving
+        if self._server is None:
+            return
         if serving:
             try:
                 self._server.shutdown()
@@ -633,12 +676,27 @@ def login(
     display_name = cfg.label or provider
     remote_or_headless = _is_remote_session() or not open_browser or not _can_open_graphical_browser()
     # Only advertise pasting when something will actually read the paste on this host.
-    paste_readable = manual_callback_reader is not None or (remote_or_headless and _stdin_supports_poll())
+    paste_readable = manual_callback_reader is not None or (
+        (remote_or_headless or not session.has_loopback_listener) and _stdin_supports_poll()
+    )
     allow_paste = bool(cfg.allow_manual_callback_paste and paste_readable)
+    if not session.has_loopback_listener and not allow_paste:
+        session.close()
+        raise _err(
+            provider,
+            "Loopback callback bind was denied and no interactive terminal or manual callback reader is available.",
+            "oauth_callback_bind_failed",
+        )
 
     print(f"\nOpen this URL to authorize Hermes with {display_name}:\n  {session.auth_url}\n")
-    print(f"Waiting for callback on {session.redirect_uri} (timeout {int(cfg.timeout_seconds)}s, Ctrl+C to cancel)...")
-    _print_loopback_ssh_hint(session.redirect_uri)
+    if session.has_loopback_listener:
+        print(f"Waiting for callback on {session.redirect_uri} (timeout {int(cfg.timeout_seconds)}s, Ctrl+C to cancel)...")
+        _print_loopback_ssh_hint(session.redirect_uri)
+    else:
+        print(
+            f"Loopback listener unavailable in this environment; waiting for pasted callback URL "
+            f"(timeout {int(cfg.timeout_seconds)}s, Ctrl+C to cancel)..."
+        )
     if allow_paste:
         _print_manual_paste_hint(session.redirect_uri)
     if open_browser and _can_open_graphical_browser():

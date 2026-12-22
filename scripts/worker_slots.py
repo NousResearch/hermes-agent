@@ -30,6 +30,7 @@ POSIX only (fcntl, pwd: the `windows-footgun: ok` marks); callers skip the pool 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import errno
 import fcntl  # windows-footgun: ok
 import os
@@ -153,15 +154,15 @@ def _scan(pool_dir: Path, size: int, ceiling: int, owner: str) -> list[int]:
         if not held:
             return held
         keep = _target(len(held), busy, size, ceiling)
-        for fd in held[keep:]:
-            os.close(fd)
-        del held[keep:]
+        while len(held) > keep:  # pop first: a failed close is never retried
+            os.close(held.pop())
         for fd in held:
             os.ftruncate(fd, 0)
             os.pwrite(fd, owner.encode(), 0)
     except OSError:
         for fd in held:
-            os.close(fd)
+            with contextlib.suppress(OSError):
+                os.close(fd)
         raise
     return held
 

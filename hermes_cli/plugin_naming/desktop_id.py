@@ -17,8 +17,9 @@ It is exact for these forms, which cover every Desktop file in the catalog that 
 
 For anything it recognises as outside these forms the answer is an :class:`Unresolved` reason.
 
-The work is bounded: the reader counts its own steps, and a file that takes more than ``WORK_BUDGET`` of them gets the
-reason ``TOO_MUCH_WORK``. It counts steps and never looks at a clock, so a text gets the same answer on every machine.
+The work is bounded: a file with more than ``MAX_TOKENS`` tokens, or one whose names take more than ``WORK_BUDGET``
+steps to follow, gets the reason ``TOO_MUCH_WORK``. The reader counts and never looks at a clock, so a text gets the
+same answer on every machine.
 
 Known limits. For these shapes it can return a literal that running the file would not give:
 
@@ -73,8 +74,8 @@ def read_desktop_id(source: str) -> DesktopId:
         value = module.member(module.default_export(), "id", frozenset())
     except _Stop as stop:
         return DesktopId(unresolved=stop.reason, detail=stop.detail)
-    except _TooMuchWork:
-        return DesktopId(unresolved=Unresolved.TOO_MUCH_WORK, detail=f"it takes more than {WORK_BUDGET} steps")
+    except _TooMuchWork as limit:
+        return DesktopId(unresolved=Unresolved.TOO_MUCH_WORK, detail=str(limit))
     except RecursionError:
         return DesktopId(unresolved=Unresolved.UNREADABLE, detail="nested too deeply")
     if not value:
@@ -97,11 +98,12 @@ class _NoMember(_Stop):
 
 
 class _TooMuchWork(Exception):
-    """The budget is used up. Not a :class:`_Stop`: no later entry of an object can make up for it."""
+    """A limit is reached. Not a :class:`_Stop`: no later entry of an object can make up for it."""
 
 
-# In steps. When it was set, the largest file in the catalog took less than a twentieth of it.
-WORK_BUDGET = 60_000_000
+# When these were set, no file in the catalog reached a twentieth of either.
+MAX_TOKENS = 60_000_000
+WORK_BUDGET = 10_000_000
 
 # ── Tokens ───────────────────────────────────────────────────────────────────
 
@@ -180,8 +182,8 @@ class _Tokenizer:
         return _Stop(Unresolved.UNREADABLE, f"line {line}: {what}")
 
     def _add(self, kind: str, text: str, end: int) -> None:
-        if len(self.tokens) >= WORK_BUDGET:
-            raise _TooMuchWork
+        if len(self.tokens) >= MAX_TOKENS:
+            raise _TooMuchWork(f"it has more than {MAX_TOKENS} tokens")
         self.tokens.append(_Token(kind, text, self.newline, self.open[-1] if self.open else -1))
         self.at = end
 
@@ -315,7 +317,7 @@ class _Module:
     def _spend(self, steps: int) -> None:
         self.steps += steps
         if self.steps > WORK_BUDGET:
-            raise _TooMuchWork
+            raise _TooMuchWork(f"it takes more than {WORK_BUDGET} steps")
 
     def _is(self, index: int, *texts: str) -> bool:
         """Whether the token at *index* is one of *texts*. Every search asks this, so it is what the budget counts."""

@@ -239,6 +239,77 @@ def test_account_lookup_outage_is_a_failed_call_not_a_broken_sign_in(monkeypatch
     assert reads.gateway_config.connectors_available() is False
 
 
+def _jwt(exp_offset: int) -> str:
+    import base64
+    import time
+
+    part = lambda d: base64.urlsafe_b64encode(json.dumps(d).encode()).rstrip(b"=").decode()
+    return f"{part({'alg': 'none'})}.{part({'exp': int(time.time()) + exp_offset})}.sig"
+
+
+def _refresh_error(kind: str) -> BaseException:
+    """What resolve_nous_access_token raises: real ``_refresh_access_token`` answers for the HTTP cases."""
+    import httpx
+    from hermes_cli.auth_constants import AuthError
+    from hermes_cli.auth_nous import _refresh_access_token
+
+    if kind == "dropped":
+        return httpx.ConnectError("connection refused")
+    if kind == "missing":
+        return AuthError("Hermes is not logged into Nous Portal.", provider="nous", code="nous_auth_missing")
+    status, body = {"404 page": (404, "<html>Not Found</html>"), "400 page": (400, "<html>Bad</html>"),
+                    "invalid_grant": (400, '{"error": "invalid_grant"}')}[kind]
+    client = httpx.Client(transport=httpx.MockTransport(lambda _req: httpx.Response(status, text=body)))
+    with pytest.raises(AuthError) as raised:
+        _refresh_access_token(client=client, portal_base_url="https://portal.invalid", client_id="c", refresh_token="r")
+    return raised.value
+
+
+@pytest.mark.parametrize("who", ["guest", "member"])
+@pytest.mark.parametrize(("refresh", "exit_status"), [
+    ("dropped", 1), ("404 page", 1), ("400 page", 1),  # the refresh failed; the sign-in was not rejected
+    ("invalid_grant", 3), ("missing", 3),  # the credential was refused or is not there: sign in again
+])
+def test_failed_token_refresh_is_a_failed_read_unless_the_sign_in_was_rejected(monkeypatch, capsys, who, refresh,
+                                                                                  exit_status):
+    """The real token read, Portal client and listing cache: an expired guest token, or a member token a
+    managed gateway already refused, needs a refresh; how the refresh failed decides exit 1 vs 3."""
+    from hermes_cli import auth
+    from hermes_cli.nous_billing import BillingLookupFailure, classify_billing_lookup_failure
+    from tools import managed_tool_gateway
+
+    error = _refresh_error(refresh)
+    # The account lookup classes the same failure the same way (the member's availability check).
+    assert (classify_billing_lookup_failure(error) is BillingLookupFailure.RETRYABLE) == (exit_status == 1)
+    if who == "guest":
+        state = {"auth_method": "anonymous", "access_token": _jwt(-60)}
+    else:
+        state = {"access_token": _jwt(3600)}
+        monkeypatch.setattr(managed_tool_gateway, "_REFUSED_BEARERS", set())
+        managed_tool_gateway.reject_nous_access_token(state["access_token"])
+
+    def refresh_fails(**_kw):
+        raise error
+
+    def never(*_a, **_kw):
+        raise AssertionError("a read with no live token reaches no tool")
+
+    monkeypatch.setattr(reads.gateway_config, "connectors_availability", lambda: reads.gateway_config.Availability(True))
+    monkeypatch.setattr(reads.gateway_config, "guest_identity_pending", lambda: False)
+    monkeypatch.setattr(managed_tool_gateway, "_read_user_token_override", lambda: None)
+    monkeypatch.setattr(managed_tool_gateway, "_read_nous_provider_state", lambda: state)
+    monkeypatch.setattr(auth, "resolve_nous_access_token", refresh_fails)
+    monkeypatch.setattr(tool_calls, "handle_function_call", never)
+
+    assert cmd_connectors(_parse("connectors", "call", "gmail", "GMAIL_FETCH_EMAILS")) == exit_status
+    assert ("auth upgrade" in capsys.readouterr().err) == (exit_status == 3)
+    # execute_code's connector_call gets the same class over the sandbox RPC.
+    rpc = json.loads(reads.rpc_read({"app": "gmail", "tool": "GMAIL_FETCH_EMAILS"}))
+    assert rpc["connector_error"] == (Failure.failed if exit_status == 1 else Failure.not_signed_in).value
+    # Every other reader still gets the plain answer: no token.
+    assert managed_tool_gateway.read_nous_access_token() is None
+
+
 @pytest.mark.parametrize(("listing", "failure"), [
     (InvalidConnectorSlug("bad"), Failure.refused),
     (GatewayAuthError("rejected", status=401), Failure.not_signed_in),

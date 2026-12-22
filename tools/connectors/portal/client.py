@@ -24,7 +24,7 @@ from tools.connectors.portal.wire import (
     ConnectorPolicyWriteResponse,
     ConnectorToolsListing,
 )
-from tools.managed_gateway_auth import read_nous_access_token
+from tools.managed_tool_gateway import read_nous_access_token_outcome
 from tools.managed_gateway_identity import connector_headers, log_connector_outcome, response_request_id
 
 
@@ -63,7 +63,11 @@ def _default_endpoint_resolver() -> str:
 
 
 def _default_header_provider(_url: str) -> dict[str, str]:
-    token = read_nous_access_token()
+    token, refresh_retryable = read_nous_access_token_outcome()
+    if refresh_retryable:
+        # No token only because its refresh failed for a reason that may pass (an outage): the same
+        # NO_TOKEN answer, marked retryable so a caller does not report the sign-in as broken.
+        raise GatewayAuthError("portal authorization required", code="NO_TOKEN", status=401, retryable=True)
     return {"Authorization": f"Bearer {token}"} if isinstance(token, str) and token.strip() else {}
 
 

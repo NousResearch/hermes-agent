@@ -111,6 +111,9 @@ def _hosted_read_slug(app: str, tool: str) -> str:
     except InvalidConnectorSlug:
         raise_failure(Failure.refused, f"{app!r} is not a connector name.")
     except GatewayAuthError as exc:
+        if exc.retryable:
+            # The sign-in's refresh failed for a reason that may pass (outage): not a broken sign-in.
+            raise_failure(Failure.failed, "Could not refresh this profile's Nous Portal sign-in; try again later.")
         if gateway_auth_code(exc) in _PORTAL_SIGN_IN_CODES:
             raise_failure(Failure.not_signed_in, f"Nous Portal did not accept this profile's sign-in. {_SIGN_IN}")
         raise_failure(Failure.refused, f"Nous Portal refused access to {app}: {exc}")

@@ -56,6 +56,14 @@ def is_skill_support_path(path, *, root: Optional[Path] = None) -> bool:
     )
 
 
+def can_read_skills() -> bool:
+    """Only read local profile skills outside safe workers and host-restricted scopes."""
+    from agent.safe_worker_policy import safe_worker_enabled
+    from tools.context import host_feature_enabled
+
+    return not safe_worker_enabled() and host_feature_enabled("skills")
+
+
 _yaml_load_fn = None
 
 

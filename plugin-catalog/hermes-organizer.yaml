@@ -1,0 +1,33 @@
+name: hermes-organizer
+repo: https://github.com/tradersurfer/hermes-organizer
+sha: a55f0169ab703f32585f64b9bdf9a0f4283a8655
+subdir: hermes-plugin
+title: Hermes Organizer
+description: >-
+  Finds unnamed images in Google Drive, reads them with on-device OCR
+  (and an optional vision model), and proposes a clean name and folder
+  for each. Nothing is renamed or moved until you approve that exact
+  file; every change is logged, checked against Drive, and can be
+  undone, and nothing is ever deleted. Includes a live Hermes Desktop
+  pane to approve, watch and undo. Google sign-in runs through Hermes
+  (hermes auth add hermes-organizer:google-drive); the plugin never
+  sees the token. Vision keys are optional — OCR-only scanning works
+  with no credentials at all.
+maintainer: tradersurfer93
+tier: community
+category: tools
+requires_hermes: ">=0.22.3"
+docs_url: https://github.com/tradersurfer/hermes-organizer/tree/main/hermes-plugin
+version: "0.2.0"
+capabilities:
+  provides_tools:
+    - organizer_scan
+    - organizer_propose
+    - organizer_approve
+    - organizer_execute
+    - organizer_verify
+    - organizer_rollback
+    - organizer_report
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

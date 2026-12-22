@@ -3638,7 +3638,7 @@ class TestSlackThreadParentContext:
             history=[{"role": "user", "content": "original task"}],
         )
 
-        assert prepared == "one more detail"
+        assert prepared == "[Slack user <@U_USER>] one more detail"
         assert "[Replying to:" not in prepared
 
 

@@ -690,10 +690,15 @@ def label_shared_sender(
     same label whether the message opens a turn or lands mid-turn (steer / redirect). Display names
     are attacker-influenceable: newlines and control characters are neutralized, or a hostile name
     masquerades as a markdown section. On Slack the speaker's verifiable ``<@U…>`` id rides along, a
-    trusted target for "mention me" (#17916)."""
-    if not (source.user_name and is_shared_multi_user_session(
+    trusted target for "mention me" (#17916). Per-user Slack sessions need that target too,
+    but already have the display name in session context."""
+    if not is_shared_multi_user_session(
             source, group_sessions_per_user=group_sessions_per_user,
-            thread_sessions_per_user=thread_sessions_per_user)):
+            thread_sessions_per_user=thread_sessions_per_user):
+        if source.platform == Platform.SLACK and source.user_id:
+            return f"[Slack user <@{source.user_id}>] {text}"
+        return text
+    if not source.user_name:
         return text
     # The tag's own delimiters are dropped too, so a name can neither end the [Name] prefix early,
     # forge bracketed structure, nor a second "| Slack user <@id>" span (#127053).

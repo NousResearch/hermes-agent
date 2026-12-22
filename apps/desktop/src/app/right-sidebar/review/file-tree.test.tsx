@@ -117,6 +117,34 @@ describe('ReviewFileTree', () => {
     expect(screen.getByText('file-0000.so')).toBeTruthy()
   })
 
+  it('starts dependency and build folders folded, one click away', () => {
+    $reviewFiles.set([file('scripts/build/desktop.mjs'), file('src/app.ts')])
+
+    renderTree()
+
+    expect(screen.getByText('app.ts')).toBeTruthy()
+    expect(screen.queryByText('desktop.mjs')).toBeNull()
+
+    fireEvent.click(screen.getByText('scripts/build'))
+
+    expect(screen.getByText('desktop.mjs')).toBeTruthy()
+  })
+
+  it('keeps other folders open when only a vendor update makes the tree heavy', () => {
+    $reviewFiles.set([file('src/app.ts'), ...Array.from({ length: 200 }, (_, i) => file(`vendor/lib/file-${i}.go`))])
+
+    renderTree()
+
+    expect(screen.getByText('app.ts')).toBeTruthy()
+    expect(screen.queryByText('file-0.go')).toBeNull()
+
+    fireEvent.click(screen.getByText('vendor/lib'))
+    expect(screen.getByText('file-0.go')).toBeTruthy()
+
+    fireEvent.click(screen.getByText('src'))
+    expect(screen.queryByText('app.ts')).toBeNull()
+  })
+
   it('keeps rendering small trees in full (animated path untouched)', () => {
     $reviewFiles.set([file('a.ts'), file('b.ts'), file('src/c.ts')])
 

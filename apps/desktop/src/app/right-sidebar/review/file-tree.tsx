@@ -18,6 +18,7 @@ import type { HermesReviewFile } from '@/global'
 import { useI18n } from '@/i18n'
 import { isDesktopFsRemoteMode } from '@/lib/desktop-fs'
 import { displayPath } from '@/lib/display-path'
+import { isExcludedPath } from '@/lib/excluded-paths'
 import { normalizeOrLocalPreviewTarget } from '@/lib/local-preview'
 import { cn } from '@/lib/utils'
 import {
@@ -121,9 +122,18 @@ export function ReviewFileTree() {
   // which is a single top-level node but must still take the virtualized path.
   const heavy = useMemo(() => countAllNodes(tree) > HEAVY_LIST_CAP, [tree])
 
-  // Visible rows for the virtualized path. Heavy trees start fully collapsed
-  // (folders default closed) so even the first mount is a handful of rows; the
-  // user expands a folder to reveal its children, still virtualized.
+  // Dependency and build folders start folded: Revert all and Commit act on
+  // them, so they must be listed, but one row each is enough. In a heavy tree the
+  // other folders start open only while that is still a short list.
+  const startsOpen = useMemo(() => {
+    const isOwn = (id: string) => !isExcludedPath(id)
+
+    return flattenReviewRows(tree, isOwn).length > HEAVY_LIST_CAP ? () => false : isOwn
+  }, [tree])
+
+  // Visible rows for the virtualized path. The first mount is a handful of rows
+  // (see `startsOpen`); the user expands a folder to reveal its children, still
+  // virtualized.
   const nodeOpen = useStore($sidebarWorkspaceNodeOpen)
 
   const rows = useMemo(() => {
@@ -131,8 +141,8 @@ export function ReviewFileTree() {
       return []
     }
 
-    return flattenReviewRows(tree, id => nodeOpen[`review:${id}`] ?? false)
-  }, [heavy, nodeOpen, tree])
+    return flattenReviewRows(tree, id => nodeOpen[`review:${id}`] ?? startsOpen(id))
+  }, [heavy, nodeOpen, startsOpen, tree])
 
   const scrollerRef = useRef<HTMLDivElement | null>(null)
 
@@ -169,7 +179,7 @@ export function ReviewFileTree() {
       ref={scrollerRef}
     >
       {heavy ? (
-        <VirtualizedReviewList rows={rows} scrollRef={scrollerRef} />
+        <VirtualizedReviewList rows={rows} scrollRef={scrollerRef} startsOpen={startsOpen} />
       ) : (
         <ReviewNodeList animate={animate} depth={0} nodes={tree} />
       )}
@@ -190,7 +200,7 @@ function ReviewNodeList({ animate, depth, nodes }: { animate: boolean; depth: nu
           transition={animate ? ROW_TRANSITION : ROW_INSTANT}
         >
           {node.isDir ? (
-            <ReviewDirRow animate={animate} depth={depth} node={node} />
+            <ReviewDirRow animate={animate} defaultOpen={!isExcludedPath(node.id)} depth={depth} node={node} />
           ) : (
             <ReviewFileRow depth={depth} node={node} />
           )}
@@ -208,10 +218,12 @@ function ReviewNodeList({ animate, depth, nodes }: { animate: boolean; depth: nu
 // the flattened row list, not inline — so expanding one just grows the list.
 function VirtualizedReviewList({
   rows,
-  scrollRef
+  scrollRef,
+  startsOpen
 }: {
   rows: ReviewFlatRow[]
   scrollRef: RefObject<HTMLDivElement | null>
+  startsOpen: (id: string) => boolean
 }) {
   const virtualizer = useVirtualizer({
     count: rows.length,
@@ -249,7 +261,13 @@ function VirtualizedReviewList({
             }}
           >
             {row.node.isDir ? (
-              <ReviewDirRow animate={false} defaultOpen={false} depth={row.depth} leaf node={row.node} />
+              <ReviewDirRow
+                animate={false}
+                defaultOpen={startsOpen(row.node.id)}
+                depth={row.depth}
+                leaf
+                node={row.node}
+              />
             ) : (
               <ReviewFileRow depth={row.depth} node={row.node} />
             )}
@@ -271,13 +289,13 @@ function rowStyle(depth: number): CSSProperties {
 
 function ReviewDirRow({
   animate,
-  defaultOpen = true,
+  defaultOpen,
   depth,
   leaf = false,
   node
 }: {
   animate: boolean
-  defaultOpen?: boolean
+  defaultOpen: boolean
   depth: number
   /** Virtualized rows render their children from the flattened row list, not inline. */
   leaf?: boolean

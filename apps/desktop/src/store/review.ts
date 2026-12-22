@@ -4,7 +4,6 @@ import { togglePaneReveal } from '@/components/pane-shell'
 import { isNarrowViewport, isPaneVisible, revealTreePane } from '@/components/pane-shell/tree/store'
 import type { HermesReviewFile, HermesReviewScope, HermesReviewShipInfo } from '@/global'
 import { desktopGit } from '@/lib/desktop-git'
-import { isExcludedPath } from '@/lib/excluded-paths'
 import { requestOneShot } from '@/lib/oneshot'
 import { Codecs, persistentAtom } from '@/lib/persisted'
 import { modeBound } from '@/store/interface-mode'
@@ -249,9 +248,10 @@ export async function refreshReview(): Promise<boolean> {
       return false
     }
 
-    // Hide dep/build/cache dirs and OS noise even when the repo tracks them —
-    // .gitignored paths are already dropped upstream by `git status`.
-    const files = result.files.filter(file => !isExcludedPath(file.path))
+    // Every change git reports, with no name filter: Revert all, Stage all and
+    // Commit act on the whole tree, so a change left out here is lost or
+    // committed without the user ever seeing it.
+    const { files } = result
 
     $reviewFiles.set(files)
 

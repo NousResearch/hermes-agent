@@ -25,6 +25,19 @@ from rich.markup import escape as _escape
 logger = logging.getLogger("cli")
 
 
+def _prewarm_agent_runtime() -> None:
+    """Import the agent runtime ahead of the first turn. Plugins load first: ``import run_agent`` loads them
+    too, but from inside its own import, and a plugin that imports the runtime then waits on that import
+    lock until its load deadline."""
+    try:
+        from hermes_cli.plugins import discover_plugins
+        discover_plugins()
+        import run_agent
+        import openai
+    except Exception:
+        logger.debug("agent runtime pre-import failed", exc_info=True)
+
+
 class CLITuiRuntimeMixin:
     """Classic-TUI run loop phases: input processing, after-turn bookkeeping, startup banner/prewarm/maintenance, prompt_toolkit application build, signal handlers and shutdown."""
 
@@ -413,13 +426,6 @@ class CLITuiRuntimeMixin:
         # lock makes an early submit block on the remaining work rather than redo it.
         # Skipped when Termux defers agent startup on purpose.
         if os.environ.get("HERMES_DEFER_AGENT_STARTUP") != "1":
-            def _prewarm_agent_runtime() -> None:
-                try:
-                    import run_agent
-                    import openai
-                except Exception:
-                    logger.debug("agent runtime pre-import failed", exc_info=True)
-
             threading.Thread(target=_prewarm_agent_runtime, name="agent-runtime-prewarm", daemon=True).start()
 
         # Redaction is ON by default; be loud when the operator turned it off.

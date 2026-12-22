@@ -181,7 +181,7 @@ ExportedMessage = TranscriptRow
 
 @dataclass(frozen=True, slots=True)
 class PruneCriteria:
-    """The prune filters, in evaluation order; ``source`` is the verbs' positional argument. Times are epoch seconds; an empty text filter is unset. ``include_open`` lifts the ended-session guard (archive only; ``prune_sessions`` refuses it)."""
+    """The prune filters, in evaluation order; ``source`` is the verbs' positional argument and selects as the listings do: a creating surface (``session_rules.surfaces.SURFACE_GROUPS``) also matches a ``local`` row with that ``created_source``. Times are epoch seconds; an empty text filter is unset. ``include_open`` lifts the ended-session guard (archive only; ``prune_sessions`` refuses it)."""
 
     last_active_before: Optional[float] = None
     last_active_after: Optional[float] = None

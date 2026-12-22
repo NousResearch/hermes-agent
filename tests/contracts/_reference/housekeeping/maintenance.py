@@ -46,6 +46,7 @@ from persistence.housekeeping.maintenance import (
 )
 from session_rules.imports import IMPORT_MESSAGE_JSON_FIELDS, validate_import_payload
 from session_rules.session_ids import new_session_id
+from session_rules.surfaces import SURFACE_GROUPS
 
 from .._authority import authority_state
 from .._lease_fence import _lease_rows, lease_guarded
@@ -190,6 +191,13 @@ def _export_row(record: SessionRecord, *, last_active: Optional[float] = None) -
     return SessionExportRow(**columns)
 
 
+def _source_match(record: SessionRecord, source: str) -> bool:
+    group = SURFACE_GROUPS.get(source)
+    if group is None:
+        return record.source == source
+    return record.source in group or (record.source == "local" and record.created_source in group)
+
+
 class InMemoryMaintenance:
     """See module docstring; semantics follow persistence/housekeeping/maintenance.py."""
 
@@ -250,7 +258,7 @@ class InMemoryMaintenance:
     @staticmethod
     def _text_match(record: SessionRecord, c: PruneCriteria, source: Optional[str]) -> bool:
         return not (
-            (source and record.source != source)
+            (source and not _source_match(record, source))
             or (c.title_like and not _like(record.title, c.title_like))
             or (c.end_reason and record.end_reason != c.end_reason)
             or (c.cwd_prefix and not _under(record.cwd, c.cwd_prefix))

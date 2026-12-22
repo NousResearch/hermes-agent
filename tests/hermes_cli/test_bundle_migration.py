@@ -1254,7 +1254,8 @@ def test_installer_desktop_output_allows_switch_but_never_checkout_deletion(
     root = home / "hermes-agent"
     head = _init_source_repo(root)
     (root / ".git" / "info" / "exclude").write_text(
-        ".hermes/\napps/desktop/release/\n.hermes-bootstrap-complete\ninstall-stamp.json\n.bytecode-fingerprint\n"
+        ".hermes/\napps/desktop/release/\n.hermes-bootstrap-complete\ninstall-stamp.json\n"
+        ".bytecode-fingerprint\n.bytecode-compiled\n"
         "hermes_cli/web_dist/\napps/desktop/dist-webapp/\n.web_ui_build.lock\n",
         encoding="utf-8",
     )
@@ -1286,6 +1287,11 @@ def test_installer_desktop_output_allows_switch_but_never_checkout_deletion(
     assert state.safe_to_switch and not state.safe_to_delete
     assert source_stamp.write_source_stamp(root)
     (root / ".bytecode-fingerprint").write_text(f"git:refs/heads/main:{head}", encoding="utf-8-sig")
+    (root / ".bytecode-compiled").write_text(f"cpython-314:git:refs/heads/main:{head}", encoding="utf-8-sig")
+    assert inspect().safe_to_switch
+    (root / ".bytecode-compiled").write_text("tampered", encoding="utf-8-sig")
+    assert not inspect().safe_to_switch
+    (root / ".bytecode-compiled").write_text(f"cpython-314:git:refs/heads/main:{head}", encoding="utf-8-sig")
     assert inspect().safe_to_switch
     for product, path in (("web", "hermes_cli/web_dist"), ("webapp", "apps/desktop/dist-webapp")):
         output = root / path

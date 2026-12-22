@@ -124,6 +124,12 @@ def write_stamp(root: Path, filename: str, value: str) -> None:
     tmp_path.replace(stamp_path)
 
 
+def clear_compiled_stamp(root: Path) -> None:
+    """Drop ``.bytecode-compiled`` before clearing ``__pycache__`` so it never outlives the cache."""
+    with suppress(OSError):
+        (root / BYTECODE_COMPILED_FILE).unlink()
+
+
 def clear_bytecode_cache(root: Path) -> int:
     """Remove all ``__pycache__`` directories under *root*."""
     removed = 0
@@ -310,7 +316,10 @@ def refresh_checkout_bytecode(
     Returns ``True`` when the checkout's runtime bytecode is compiled and up to
     date for the active interpreter (always ``False`` on Windows).
     """
-    current = fingerprint_fn(root) or ""
+    raw_current = fingerprint_fn(root) or ""
+    # Reftable or broken checkouts can produce ``git:<ref>:unresolved``; never treat an unresolved
+    # ref as a pinned commit or early-return on it (always full-sweep and skip the compiled stamp).
+    current = raw_current if _is_object_id(raw_current.rpartition(":")[2]) else ""
     compiled_stamp = f"{sys.implementation.cache_tag}:{current}" if current else ""
     recorded_swept = read_stamp(root, BYTECODE_FINGERPRINT_FILE)
     recorded_compiled = read_stamp(root, BYTECODE_COMPILED_FILE)
@@ -334,6 +343,7 @@ def refresh_checkout_bytecode(
         )
         changes = changed_fn(root, recorded_swept) if can_incremental else None
         if changes is None:
+            clear_compiled_stamp(root)
             removed = clear_fn(root)
             if removed:
                 print(f"  ✓ Cleared {removed} stale __pycache__ director{'y' if removed == 1 else 'ies'}")
@@ -355,11 +365,9 @@ def refresh_checkout_bytecode(
             with suppress(OSError):
                 write_stamp(root, BYTECODE_COMPILED_FILE, compiled_stamp)
         elif dirty:
-            with suppress(OSError):
-                (root / BYTECODE_COMPILED_FILE).unlink()
+            clear_compiled_stamp(root)
     elif dirty:
-        with suppress(OSError):
-            (root / BYTECODE_COMPILED_FILE).unlink()
+        clear_compiled_stamp(root)
     return compiled_ok
 
 

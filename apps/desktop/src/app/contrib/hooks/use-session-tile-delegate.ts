@@ -62,12 +62,6 @@ import type { usePromptActions } from '../../session/hooks/use-prompt-actions'
 import { singleFlightSessionResume } from '../../session/hooks/use-prompt-actions/single-flight-resume'
 import { markSessionRecentlyInterrupted, withSessionNotFoundResume } from '../../session/hooks/use-prompt-actions/utils'
 import type { useSessionActions } from '../../session/hooks/use-session-actions'
-import { conflictingToolOnlyTurn, mergeToolOnlyTurn } from '../../session/hooks/use-session-actions/committed-reply'
-import {
-  conflictingPromptIdentity,
-  hasPriorPrompt,
-  optimisticUserMatchesSubmission
-} from '../../session/hooks/use-session-actions/optimistic-user-dedup'
 import {
   graftTranscriptPage,
   rereadPageAfterResumeBarrier
@@ -171,34 +165,6 @@ function isWarmTileState(
   return cached?.storedSessionId === storedSessionId && (cached.busy || cached.messages.length > 0)
 }
 
-function mergeUnanchoredTileStream(
-  merged: ChatMessage[],
-  persisted: ChatMessage[],
-  stream: ChatMessage
-): ChatMessage[] {
-  if (persisted.some(message => message.role === 'user')) {
-    return [...merged, stream]
-  }
-
-  const matches = persisted.flatMap(message => {
-    const row = mergeToolOnlyTurn(stream, message, { storedTruncated: true })
-
-    return row ? [{ id: message.id, row }] : []
-  })
-
-  if (matches.length !== 1) {
-    return [...merged, stream]
-  }
-
-  // Locate the matched fold by id rather than its `persisted` index so rows
-  // spliced ahead by `spliceOlderPreservedRows` cannot shift the target.
-  const target = merged.findIndex(message => message.id === matches[0].id)
-
-  return target < 0
-    ? [...merged, stream]
-    : merged.map((message, index) => (index === target ? matches[0].row : message))
-}
-
 function mergeTileTranscript(
   previous: ChatMessage[],
   prefetched: ChatMessage[],
@@ -213,16 +179,11 @@ function mergeTileTranscript(
   // The known stream belongs to this turn even when its text repeats an older
   // answer; the generic reconnect reconciler only has text/ordinal heuristics.
   const stream = previous.find(message => message.id === streamId)
-  const withoutStream = stream ? previous.filter(message => message !== stream) : previous
 
-  // Exclude `stream` from `reconcileResumeMessages` so ordinal heuristics cannot
-  // promote a fold (or an unrelated compacted reply) to `stream.id`, while
-  // keeping `stream` in `previous` for truncated-page prompt coverage and
-  // excluding it from generic preservation, durable retention, and waiting liveness.
-  const merged = preserveLocalPendingTurnMessages(reconcileResumeMessages(persisted, withoutStream), previous, {
-    committedMessages: persisted,
-    excludedMessage: stream
-  })
+  const merged = preserveLocalPendingTurnMessages(
+    reconcileResumeMessages(persisted, previous),
+    stream ? previous.filter(message => message !== stream) : previous
+  )
 
   if (!stream) {
     return merged
@@ -235,19 +196,13 @@ function mergeTileTranscript(
 
   let anchor = user
     ? persisted.findIndex(
-        message =>
-          message.id === user.id ||
-          (user.rowId !== undefined && message.rowId === user.rowId) ||
-          optimisticUserMatchesSubmission(user, message)
+        message => message.id === user.id || (user.rowId !== undefined && message.rowId === user.rowId)
       )
     : -1
 
   if (user && anchor < 0) {
     const matches = persisted.filter(
-      message =>
-        message.role === 'user' &&
-        !conflictingPromptIdentity(user, message) &&
-        chatMessageText(message) === chatMessageText(user)
+      message => message.role === 'user' && chatMessageText(message) === chatMessageText(user)
     )
 
     anchor = matches.length === 1 ? persisted.indexOf(matches[0]) : -1
@@ -265,33 +220,20 @@ function mergeTileTranscript(
       message => message.id === stream.id || (stream.rowId !== undefined && message.rowId === stream.rowId)
     ) ?? (nextUser < 0 ? turn : turn.slice(0, nextUser)).filter(message => message.role === 'assistant')[ordinal]
 
-  if (!counterpart) {
-    return mergeUnanchoredTileStream(merged, persisted, stream)
-  }
-
-  const counterpartIndex = persisted.indexOf(counterpart)
   const localText = chatMessageText(stream)
-  const storedText = chatMessageText(counterpart)
-  const storedTruncated = anchor < 0 && !hasPriorPrompt(persisted, counterpartIndex)
-  const toolMerged = mergeToolOnlyTurn(stream, counterpart, { storedTruncated })
+  const storedText = counterpart ? chatMessageText(counterpart) : ''
 
-  if (
-    !toolMerged &&
-    (!(storedText.startsWith(localText) || localText.startsWith(storedText)) ||
-      conflictingToolOnlyTurn(stream, counterpart, { storedTruncated }))
-  ) {
+  if (!counterpart || !(storedText.startsWith(localText) || localText.startsWith(storedText))) {
     return [...merged, stream]
   }
 
-  // Keep the stream id for subsequent deltas, but preserve completed tool calls
-  // on prose-less counterparts and prefer REST's fuller answer text otherwise.
+  // Keep the stream id for subsequent deltas, but use REST's fuller answer.
   const reply =
-    toolMerged ??
-    (storedText.length > localText.length
+    storedText.length > localText.length
       ? { ...reconcileResumeMessages([counterpart], [stream])[0], id: stream.id }
-      : stream)
+      : stream
 
-  return merged.map((message, index) => (index === counterpartIndex ? reply : message))
+  return merged.map((message, index) => (index === persisted.indexOf(counterpart) ? reply : message))
 }
 
 interface SessionTileDelegateParams {

@@ -689,6 +689,7 @@ def _companion_packages(layer: _HomeLayer, plugin_dir: Path) -> list[Path]:
     """The ``provides_model_providers`` packages inside an installed plugin, while the general plugin loader
     would load that plugin: they come and go with it, and are never copied elsewhere."""
     from hermes_cli.plugins import gate_manifest, parse_manifest_file
+    from hermes_constants import get_hermes_home
 
     manifest_file = next((f for f in (plugin_dir / "plugin.yaml", plugin_dir / "plugin.yml") if f.is_file()), None)
     manifest = parse_manifest_file(manifest_file, plugin_dir, "user", "") if manifest_file else None
@@ -696,7 +697,9 @@ def _companion_packages(layer: _HomeLayer, plugin_dir: Path) -> list[Path]:
         return []
     layer.gates = lists = _plugin_lists()
     disabled, enabled = lists
-    if gate_manifest(manifest, set(disabled), None if enabled is None else set(enabled)).action == "placeholder":
+    aliases = tree_alias_use(get_hermes_home() / "plugins", plugin_dir)
+    if gate_manifest(manifest, set(disabled), None if enabled is None else set(enabled),
+                     aliases=aliases).action == "placeholder":
         return []
     return [plugin_dir / name for name in manifest.provides_model_providers]
 

@@ -36,7 +36,7 @@ def _lookup(profile):
     from hermes_cli.plugins import get_plugin_manager
     from hermes_cli.config import load_config_readonly
     from hermes_cli.plugin_capabilities import plugin_capability_granted
-    from hermes_cli.plugins_discovery import gate_manifest
+    from hermes_cli.plugins_discovery import alias_scope, gate_manifest
     from hermes_cli.skill_catalog.provenance import installed_plugins
     with _config_profile_scope(profile):
         from hermes_constants import get_hermes_home
@@ -45,8 +45,10 @@ def _lookup(profile):
         manifests = installed_plugins()
         section = config.get('plugins') or {}
         enabled, disabled = section.get('enabled'), section.get('disabled') or []
+        aliases = alias_scope(manifests.values(), disabled, enabled)
         if any('skills.catalog' in manifest.capabilities
-               and gate_manifest(manifest, set(disabled), set(enabled) if enabled is not None else None).action in ('load', 'load_now')
+               and gate_manifest(manifest, set(disabled), set(enabled) if enabled is not None else None,
+                                 aliases=aliases.of(key)).action in ('load', 'load_now')
                and plugin_capability_granted(key, 'skills.catalog', config=config)
                for key, manifest in manifests.items()):
             with _load_lock:

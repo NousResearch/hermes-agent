@@ -7,10 +7,12 @@ from hermes_constants import hermes_home_key
 from hermes_cli.config import load_config_readonly
 from hermes_cli.config_backend import ConfigBackendUnavailable
 from hermes_cli.plugin_capabilities import plugin_capability_granted
+from hermes_cli.plugin_naming import NO_ALIASES
 from hermes_cli.plugins_loader import _plugin_home_scope
-from hermes_cli.plugins_discovery import gate_manifest
+from hermes_cli.plugins_discovery import alias_scope, gate_manifest
 from hermes_cli.plugins_manifest import PluginManifest, manifest_key
 from hermes_cli.skill_catalog.identity import Descriptor, describe, source_id
+from hermes_cli.skill_catalog.provenance import installed_plugins
 
 _lock = threading.RLock()
 _entries: dict[str, dict[str, "Entry"]] = {}
@@ -32,7 +34,10 @@ class Entry:
                 cfg = load_config_readonly()
                 section = cfg.get('plugins') or {}
                 enabled, disabled = section.get('enabled'), section.get('disabled') or []
-                verdict = gate_manifest(self.manifest, set(disabled), set(enabled) if enabled is not None else None)
+                aliases = (alias_scope(installed_plugins().values(), disabled, enabled).of(self.plugin_key)
+                           if self.manifest.aliases.names else NO_ALIASES)
+                verdict = gate_manifest(self.manifest, set(disabled), set(enabled) if enabled is not None else None,
+                                        aliases=aliases)
                 plugin = (section.get('entries') or {}).get(self.plugin_key) or {}
                 return (verdict.action in ('load', 'load_now') and plugin.get('enabled') is not False
                         and plugin_capability_granted(self.plugin_key, 'skills.catalog', config=cfg))

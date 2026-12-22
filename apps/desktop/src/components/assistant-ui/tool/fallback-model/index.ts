@@ -1,7 +1,7 @@
 import { stripAnsi } from '@hermes/shared/ansi'
 
 import { type ToolTitleKey, translateNow } from '@/i18n'
-import { type ConnectorOutcome, connectorOutcome } from '@/lib/connector-tools'
+import { connectorOutcomeUnknown } from '@/lib/connector-tools'
 import { normalizeExternalUrl } from '@/lib/external-link'
 import { isLocalFilesystemImageTarget, mediaKind } from '@/lib/media'
 import { shellCopy } from '@/lib/shell-copy'
@@ -704,21 +704,15 @@ function toolErrorText(part: ToolPart, result: Record<string, unknown>): string 
   return ''
 }
 
-const CAUTION_OUTCOMES: ReadonlySet<ConnectorOutcome> = new Set(['confirmed', 'unknown'])
-
-// `failed` (the app answered with an error) keeps the plain error row.
-const OUTCOME_COPY_KEYS: Partial<Record<ConnectorOutcome, string>> = {
-  confirmed: 'assistant.tool.connectorOutcome.confirmed',
-  not_sent: 'assistant.tool.connectorOutcome.notSent',
-  unknown: 'assistant.tool.connectorOutcome.unknown'
-}
-
-/** The row's word for where a failed app call stopped, so "not sent" never reads like "may have run",
- *  and the sentence the expanded row leads with. */
+/** The row's word for an app call that may have run although it failed, so it never reads like a plain
+ *  failure, and the sentence the expanded row leads with. Every other failure keeps the plain error row. */
 function outcomeCopy(part: ToolPart, status: ToolStatus): { detail: string; label?: string } {
-  const key = status === 'success' ? undefined : OUTCOME_COPY_KEYS[connectorOutcome(part.result) ?? 'failed']
-
-  return key ? { detail: translateNow(`${key}Detail`), label: translateNow(key) } : { detail: '' }
+  return status !== 'success' && connectorOutcomeUnknown(part.result)
+    ? {
+        detail: translateNow('assistant.tool.connectorOutcome.unknownDetail'),
+        label: translateNow('assistant.tool.connectorOutcome.unknown')
+      }
+    : { detail: '' }
 }
 
 function toolStatus(part: ToolPart, resultRecord: Record<string, unknown>): ToolStatus {
@@ -744,8 +738,8 @@ function toolStatus(part: ToolPart, resultRecord: Record<string, unknown>): Tool
     return 'success'
   }
 
-  // An app call that may have run, or did run, is not a plain failure: retrying it blindly could repeat it.
-  if (CAUTION_OUTCOMES.has(connectorOutcome(part.result) ?? 'failed')) {
+  // An app call that may have run is not a plain failure: retrying it blindly could repeat it.
+  if (connectorOutcomeUnknown(part.result)) {
     return 'warning'
   }
 

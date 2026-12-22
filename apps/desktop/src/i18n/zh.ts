@@ -5047,12 +5047,8 @@ export const zhOverrides = {
       resultUnavailable: '结果不可用',
       resultInterrupted: '已中断',
       connectorOutcome: {
-        notSent: '未发送',
         unknown: '结果未知',
-        confirmed: '已执行，输出未保存',
-        notSentDetail: '应用中没有任何更改。',
-        unknownDetail: '没有收到回应，因此此操作可能已在应用中完成。如果它会更改应用中的内容，请先在应用中确认，再重试。',
-        confirmedDetail: '应用已完成此操作；只是未能在这台电脑上保存其输出。'
+        unknownDetail: '没有收到回应，因此此操作可能已在应用中完成。如果它会更改应用中的内容，请先在应用中确认，再重试。'
       },
       memoryWriteNoted: '已记下记忆写入',
       previewSummary: size => `当前为预览（共 ${size}）`,

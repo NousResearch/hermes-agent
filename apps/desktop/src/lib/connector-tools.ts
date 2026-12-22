@@ -182,16 +182,13 @@ export function connectorCalls(name: string, args: ToolCallMessagePart['result']
   })
 }
 
-/** Where a failed connector call stopped, as the backend stamps it on the call's error: `not_sent` changed
- *  nothing, `unknown` may have run, `confirmed` ran and only saving its output failed. */
-export type ConnectorOutcome = 'confirmed' | 'failed' | 'not_sent' | 'unknown'
+/** The one code a connector call fails under when it was sent and no answer showed how it ended, so it may
+ *  already have run in the app (`REPLAY_STOPPED_CODE` in tools/connectors/gateway/errors.py; its saved row
+ *  carries `effect_disposition: "unknown"`). */
+const OUTCOME_UNKNOWN_CODE = 'OUTCOME_UNKNOWN'
 
-const CONNECTOR_OUTCOMES: readonly ConnectorOutcome[] = ['confirmed', 'failed', 'not_sent', 'unknown']
-
-export function connectorOutcome(result: ToolCallMessagePart['result']): ConnectorOutcome | undefined {
-  const outcome = connectorText(recordOf(recordOf(result).error).outcome)
-
-  return CONNECTOR_OUTCOMES.find(known => known === outcome)
+export function connectorOutcomeUnknown(result: ToolCallMessagePart['result']): boolean {
+  return connectorText(recordOf(recordOf(result).error).code) === OUTCOME_UNKNOWN_CODE
 }
 
 /** Authorization URLs may carry tokens; reject non-HTTPS or embedded credentials. */

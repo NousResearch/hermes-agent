@@ -5781,12 +5781,8 @@ export const frOverrides = {
       resultUnavailable: 'Résultat indisponible',
       resultInterrupted: 'Interrompu',
       connectorOutcome: {
-        notSent: 'Non envoyé',
         unknown: 'Résultat inconnu',
-        confirmed: 'Exécuté, sortie non enregistrée',
-        notSentDetail: 'Rien n’a été modifié dans l’app.',
-        unknownDetail: 'Aucune réponse n’est revenue : l’action a peut-être déjà eu lieu dans l’app. Si elle y modifie quelque chose, vérifiez avant de réessayer.',
-        confirmedDetail: 'L’app l’a déjà fait ; seul l’enregistrement de sa sortie sur cet ordinateur a échoué.'
+        unknownDetail: 'Aucune réponse n’est revenue : l’action a peut-être déjà eu lieu dans l’app. Si elle y modifie quelque chose, vérifiez avant de réessayer.'
       },
       memoryWriteNoted: 'Écriture en mémoire enregistrée',
       previewSummary: size => `Aperçu (${size} au total)`,

@@ -1387,7 +1387,7 @@ def _mount_discovered_plugin_apis(app) -> None:
         from hermes_cli.plugins_cmd import _get_enabled_set, _get_disabled_set
         enabled_set = _get_enabled_set()
         disabled_set = _get_disabled_set()
-    except Exception:
+    except Exception:  # health: allow BLE001 -- an unreadable config grants no consent (empty sets), as startup always did
         enabled_set = set()
         disabled_set = set()
     before = len(app.router.routes)

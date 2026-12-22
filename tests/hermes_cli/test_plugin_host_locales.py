@@ -21,6 +21,59 @@ def register(ctx):
     ctx._runtime.ctx_call(ctx._plugin_key, ctx._load, "{method}", {args})
 '''
 
+# Hermes binds no context for a context engine, so what else it registers is dropped, not an error.
+# The constructor argument keeps the engine from loading by class scan when register() stops early.
+_ENGINE = '''
+from pathlib import Path
+from agent.context_engine import ContextEngine
+
+class Engine(ContextEngine):
+    def __init__(self, label):
+        self.label = label
+    @property
+    def name(self):
+        return self.label
+    def update_from_response(self, usage):
+        pass
+    def should_compress(self, prompt_tokens=None):
+        return False
+    def compress(self, messages, current_tokens=None, **kw):
+        return messages
+
+def register(ctx):
+    here = Path(__file__).parent
+    ctx.register_locale("pl", {"approval": {"denied": "Odrzucono"}})
+    ctx.register_locale("pl", here / "missing.yaml")
+    assert ctx.register_locale_dir(here / "locales") is None
+    ctx.register_context_engine(Engine("localeengine"))
+'''
+
+# A memory provider's locales do reach Hermes; one that cannot be read must not cost the provider.
+_MEMORY = '''
+from pathlib import Path
+from agent.memory_provider import MemoryProvider
+
+class Memory(MemoryProvider):
+    def __init__(self, label):
+        self.label = label
+    @property
+    def name(self):
+        return self.label
+    def is_available(self):
+        return True
+    def initialize(self, session_id, **kwargs):
+        pass
+    def get_tool_schemas(self):
+        return []
+
+def register(ctx):
+    here = Path(__file__).parent
+    assert ctx.register_locale("pl", here / "missing.yaml") is None
+    assert ctx.register_locale_dir(None) is None
+    assert len(ctx.register_locale_dir(here / "locales")) == 1
+    ctx.register_memory_provider(Memory("localememory"))
+'''
+
 
 @pytest.fixture(autouse=True)
 def _fresh_packs():
@@ -70,3 +123,38 @@ def test_hermes_opens_no_file_a_hosted_plugin_names(tmp_path, monkeypatch, metho
     finally:
         manager.unload()
         manager._plugin_host().shutdown()
+
+
+@pytest.mark.platforms("any")
+def test_a_hosted_context_engine_that_registers_locales_still_loads(tmp_path, monkeypatch):
+    from hermes_cli.plugin_isolation import user_plugin_host
+    from plugins.context_engine import load_context_engine
+
+    home = _home_with_plugins(tmp_path, monkeypatch, {"localeengine": _ENGINE})
+    locales = home / "plugins" / "localeengine" / "locales"
+    locales.mkdir()
+    (locales / "pl.yaml").write_text("approval:\n  denied: Odrzucono\n", encoding="utf-8")
+    try:
+        engine = load_context_engine("localeengine")
+        assert engine is not None and engine.name == "localeengine"
+        assert i18n_layers.pack_layer("pl") == {}
+    finally:
+        user_plugin_host().shutdown()
+
+
+@pytest.mark.platforms("any")
+def test_an_unreadable_locale_does_not_cost_a_hosted_memory_provider(tmp_path, monkeypatch):
+    from hermes_cli.plugin_isolation import user_plugin_host
+    from plugins.memory import load_memory_provider
+
+    home = _home_with_plugins(tmp_path, monkeypatch, {"localememory": _MEMORY})
+    locales = home / "plugins" / "localememory" / "locales"
+    locales.mkdir()
+    (locales / "de.yaml").write_text("- not a mapping\n", encoding="utf-8")
+    (locales / "pl.yaml").write_text("approval:\n  denied: Odrzucono\n", encoding="utf-8")
+    try:
+        provider = load_memory_provider("localememory")
+        assert provider is not None and provider.name == "localememory"
+        assert i18n_layers.pack_layer("pl") == {"approval.denied": "Odrzucono"}
+    finally:
+        user_plugin_host().shutdown()

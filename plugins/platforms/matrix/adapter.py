@@ -2091,7 +2091,7 @@ class MatrixAdapter(BasePlatformAdapter):
         # non-allowlisted room must not pull media onto the host only to drop it.
         # First await: mark a voice that may park in-flight so a concurrent bare mention waits for it.
         thread_id = _thread_root(relates_to)
-        gate = self._parked_voices.begin(room_id, sender, thread_id=thread_id) if self._voice_may_park(
+        gate = self._parked_voices.begin(room_id, sender, thread_id=thread_id, event_id=event_id) if self._voice_may_park(
             room_id, body, source_content, relates_to, mention_claimed) else None
         try:
             ctx = await self._resolve_message_context(

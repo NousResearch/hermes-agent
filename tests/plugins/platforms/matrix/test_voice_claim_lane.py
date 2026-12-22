@@ -180,3 +180,53 @@ async def test_concurrent_claims_do_not_wait_for_or_discard_other_lanes(
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("in_flight", [False, True], ids=["parked", "in-flight"])
+async def test_mention_in_thread_started_on_the_voice_claims_it(adapter, in_flight):
+    """Element's "reply in thread" on a room-root voice: that thread is the voice's own lane."""
+    gate_started, finish_gate = asyncio.Event(), asyncio.Event()
+    identity = adapter._resolve_room_identity.return_value
+
+    async def resolve_identity(_room):
+        if in_flight and not gate_started.is_set():
+            gate_started.set()
+            await finish_gate.wait()
+        return identity
+
+    adapter._resolve_room_identity.side_effect = resolve_identity
+    voice = asyncio.create_task(adapter._on_room_message(event("$voice", None, voice=True)))
+    try:
+        if in_flight:
+            await asyncio.wait_for(gate_started.wait(), timeout=2)
+            mention = asyncio.create_task(adapter._on_room_message(event("$mention", "$voice")))
+            await asyncio.sleep(0.05)
+            assert not mention.done()  # waits for the voice it may be owed
+            finish_gate.set()
+            await asyncio.wait_for(asyncio.gather(voice, mention), timeout=2)
+        else:
+            await voice
+            await adapter._on_room_message(event("$mention", "$voice"))
+    finally:
+        finish_gate.set()
+        voice.cancel()
+    await adapter._on_room_message(event("$again", None))  # claimed once, not again from the root
+
+    messages = [c.args[0] for c in adapter.handle_message.await_args_list]
+    assert [m.message_id for m in messages] == ["$voice", "$again"]
+    assert messages[0].message_type == MessageType.VOICE
+    adapter._client.download_media.assert_awaited_once_with("mxc://example.org/voice")
+    assert not adapter._parked_voices._parked
+
+
+@pytest.mark.asyncio
+async def test_parked_voices_are_bounded_per_room_and_sender_across_threads(adapter):
+    lanes = [f"$thread-{i}" for i in range(voice_mention.MAX_PARKED_PER_SENDER + 2)]
+    for i, lane in enumerate(lanes):
+        await adapter._on_room_message(event(f"$voice-{i}", lane, voice=True))
+    for i, lane in enumerate(lanes):
+        await adapter._on_room_message(event(f"$mention-{i}", lane))
+
+    assert [c.args[0].message_id for c in adapter.handle_message.await_args_list] == [
+        "$mention-0", "$mention-1", "$voice-2", "$voice-3", "$voice-4", "$voice-5"]

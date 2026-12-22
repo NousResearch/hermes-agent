@@ -20,7 +20,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 vi.mock('electron', () => ({ app: { getName: () => 'Hermes Light', getPath: () => '/unused' } }))
 const disk = vi.hoisted(() => ({
   rename: null as (() => Promise<void>) | null,
-  stuck: (_dir: string) => false
+  stuck: (_dir: string): boolean => false
 }))
 vi.mock('node:fs/promises', async importOriginal => {
   const real = await importOriginal<{
@@ -170,19 +170,13 @@ it('puts back a tool whose program is gone', async () => {
   expect(readdirSync(path.dirname(root))).toEqual(['tools'])
 })
 
-it.skipIf(process.platform === 'win32')(
-  'an old version that cannot be deleted is out of the lookups first',
-  async () => {
-    const stuck = path.join('cua-driver-1.9.0', 'helpers')
-    mkdirSync(path.join(root, stuck), { recursive: true })
-    writeFileSync(path.join(root, stuck, 'run.sh'), 'old')
-    chmodSync(path.join(root, stuck), 0o500)
-    request.mockResolvedValueOnce(new Response(driver))
-    expect((await tools().act('install')).status).toBe('installed')
-    expect(readdirSync(root)).toEqual(['cua-driver-2.0.0'])
-    chmodSync(path.join(`${root}.removed`, 'helpers'), 0o700)
-  }
-)
+it('an old version that cannot be deleted is out of the lookups first', async () => {
+  mkdirSync(path.join(root, 'cua-driver-1.9.0'), { recursive: true })
+  disk.stuck = dir => existsSync(dir) && !dir.endsWith('.partial')
+  request.mockResolvedValueOnce(new Response(driver))
+  expect((await tools().act('install')).status).toBe('installed')
+  expect(readdirSync(root)).toEqual(['cua-driver-2.0.0'])
+})
 
 it.runIf(process.platform === 'win32')('a cancel still counts while Windows holds the new folder', async () => {
   const light = tools()

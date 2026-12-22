@@ -4,10 +4,9 @@ import { type ReactNode, useMemo, useRef, useState } from 'react'
 import { LandingGreeting } from '@/app/discovery/starter-ideas'
 import { $introHoldsThread } from '@/components/onboarding/first-run/intro'
 import { useStoreSelector } from '@/lib/use-session-slice'
-import { getLastFocusedChat } from '@/store/last-focused-chat'
+import { $launchRestore } from '@/store/launch-restore'
 import { $introView } from '@/store/onboarding-intro'
-import { $activeGatewayProfile } from '@/store/profile'
-import { $freshDraftReady, getRememberedSessionId } from '@/store/session'
+import { $freshDraftKey, $freshDraftReady } from '@/store/session'
 import { $setupGuideOnboarding } from '@/store/shell-policy'
 import { usePortalShell } from '@/store/shell-variant'
 import { $signUpRequired } from '@/store/visitor-access'
@@ -26,25 +25,37 @@ export function useClassicIntro(isPrimary: boolean) {
   return { classicPrimary, guideStarted, introHoldsThread }
 }
 
-/** The launch will leave the new chat for the one that was open at quit (`useRememberedNavigation`). */
-const reopensLastChat = (): boolean =>
-  Boolean(getLastFocusedChat() || getRememberedSessionId($activeGatewayProfile.get()))
+interface LaunchDraftInput {
+  activeSessionId: null | string
+  isPrimary: boolean
+  messagesEmpty: boolean
+  selectedSessionId: null | string
+}
 
 /**
- * Whether the new chat's empty draft is on screen. The store answers once the gateway has opened. A
- * launch that stays on the new chat lays it out from its first frame, so the composer does not move
- * under what is already being typed.
+ * What the launch shows before the gateway has opened. The store says a new chat's draft is ready
+ * only from then on, so until a chat has been open the launch lays the new chat out itself: the
+ * composer must not move under what is already being typed. A launch that reopens the last chat shows
+ * that chat loading instead (`$launchRestore`).
  */
-export function useDraftReady(chatOpen: boolean): boolean {
+export function useLaunchDraft({ activeSessionId, isPrimary, messagesEmpty, selectedSessionId }: LaunchDraftInput) {
   const ready = useStore($freshDraftReady)
-  const [opensNewChat] = useState(() => !reopensLastChat())
-  const launchingRef = useRef(true)
+  const restore = useStore($launchRestore)
+  const draftKey = useStore($freshDraftKey)
+  const [launchKey] = useState(draftKey)
+  const launchingRef = useRef(isPrimary)
+  const chatOpen = Boolean(activeSessionId || selectedSessionId) || !messagesEmpty
 
   if (ready || chatOpen) {
     launchingRef.current = false
   }
 
-  return ready || (opensNewChat && launchingRef.current)
+  const held = isPrimary && restore !== 'settled' && !chatOpen && draftKey === launchKey
+
+  return {
+    freshDraftReady: (ready || launchingRef.current) && !held,
+    reopening: held && restore === 'pending'
+  }
 }
 
 export function useChatLanding(

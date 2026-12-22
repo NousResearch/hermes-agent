@@ -118,6 +118,20 @@ def test_model_the_file_routes_serve_is_still_hardlinked_or_copied(client, tmp_p
     assert copied.read_bytes() == other.read_bytes() and not copied.samefile(other)
 
 
+@pytest.mark.platforms("posix")
+def test_model_outside_a_locked_root_does_not_hide_the_rest_of_the_library(client, tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_DASHBOARD_FILES_ROOT", str(tmp_path / ".hermes"))
+    inside = _model(tmp_path / ".hermes" / "downloads" / "Other-Q4_K_M.gguf", 64)
+    for src in (inside, _model(tmp_path / "mount" / NAME, 64)):
+        assert _add(client, src).status_code == 200
+
+    listing = client.get("/api/files", params={"path": str(bootstrap.models_dir())})
+
+    assert listing.status_code == 200
+    assert [e["name"] for e in listing.json()["entries"]] == [inside.name]
+    assert _downloads(client, bootstrap.models_dir() / NAME) == {403}
+
+
 def test_two_adds_of_one_model_at_once_both_succeed(client, tmp_path, monkeypatch):
     async def yield_then_run(func, *args):
         await asyncio.sleep(0)  # the other request runs here

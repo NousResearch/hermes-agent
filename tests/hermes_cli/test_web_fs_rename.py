@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import errno
 import os
+import subprocess
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -394,6 +395,50 @@ def test_ssh_workspace_rename_guard_and_invalid_inputs():
     with pytest.raises(ssh_workspace_fs.SshWorkspaceFsError) as bad_name:
         fs.rename("/srv/project/old.txt", "../bad")
     assert bad_name.value.code == "EINVAL"
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("backend", ["local", "ssh"])
+def test_a_gateway_store_copy_stays_refused_by_every_workspace_route(fs_workspace, monkeypatch, backend):
+    """Renaming the kept copy of a gateway store would give it a name the reads allow, so a rename knows it
+    by the same rule as the listing, the reads and the save, on this host and on an SSH machine."""
+    user, home, work, client = fs_workspace
+
+    class LocalShellEnv:
+        cwd = _remote_home = str(user)
+        timeout = 30
+
+        def execute(self, command, *, stdin_data=None, **_kwargs):
+            proc = subprocess.run(["bash", "-c", command], input=stdin_data or "", capture_output=True, text=True, check=False)
+            return {"output": proc.stdout + proc.stderr, "returncode": proc.returncode}
+
+    if backend == "ssh":
+        monkeypatch.setattr(
+            file_routes, "_fs_backend", lambda profile=None: ssh_workspace_fs.SshWorkspaceFs(LocalShellEnv()))
+    copy = home / "gateway-connections.json.corrupt-1700000000000"
+    nested = work / "saved" / "Gateway-Connection-Tokens.json.corrupt-1"
+    nested.parent.mkdir()
+    alias, plain, similar = work / "alias.txt", work / "plain.txt", work / "gateway-connections.md"
+    for path in (copy, nested, plain, similar):
+        path.write_text("FAKE", encoding="utf-8")
+    alias.symlink_to(copy)
+
+    refused = {
+        "the copy": (copy, "notes.txt"),
+        "a folder holding one": (nested.parent, "saved2"),
+        "a link to one": (alias, "alias2.txt"),
+        "onto such a name": (plain, copy.name),
+    }
+    assert {what: _rename(client, *args).status_code for what, args in refused.items()} == dict.fromkeys(refused, 403)
+    assert all(os.path.lexists(path) for path, _name in refused.values())
+
+    for route in ("read-text", "read-data-url", "download", "stat"):
+        assert client.get(f"/api/fs/{route}", params={"path": str(copy)}).status_code == 403, route
+    assert client.post("/api/fs/write-text", json={"path": str(copy), "content": "new"}).status_code == 403
+    assert client.get("/api/fs/list", params={"path": str(nested.parent)}).json()["entries"] == []
+
+    assert _rename(client, similar, "gateways.md").status_code == 200
+    assert (work / "gateways.md").read_text(encoding="utf-8") == "FAKE"
 
 
 def test_status_advertises_fs_rename_capability_for_verified_callers(fs_workspace, monkeypatch):

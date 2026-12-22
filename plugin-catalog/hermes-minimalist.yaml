@@ -16,7 +16,7 @@ screenshots:
   - https://raw.githubusercontent.com/andreygargul/hermes-minimalist/d5a80f4756907451729ec66bdab96a2f391d443b/docs/settings.png
 platforms: [macos]
 known_issues:
-  - "Styles target the app's internal markup; a Hermes update can break parts of the look until the plugin is updated. ‚åòK ‚Üí Minimalist layout: on/off switches it off."
+  - "Styles target the app's internal markup; a Hermes update can break parts of the look until the plugin is updated. ⌘K → Minimalist layout: on/off switches it off."
 capabilities:
   provides_tools: []
   provides_hooks: []

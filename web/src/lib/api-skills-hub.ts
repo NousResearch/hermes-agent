@@ -10,6 +10,6 @@ export interface SkillHubPreview {
   skill_md: string;
   /** Relative paths of every file in the bundle. */
   files: string[];
-  /** Ties a scan or install to exactly these files; null when not installable. */
+  /** Ties a scan or install to exactly these files; null when they cannot be pinned. */
   content_hash: string | null;
 }

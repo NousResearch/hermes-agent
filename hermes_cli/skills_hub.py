@@ -1807,7 +1807,7 @@ def _slash_expect_hash(args: list[str]) -> Optional[str]:
     mistyped flag refuses instead of installing unchecked."""
     if not any(a.partition("=")[0] == "--expect-hash" for a in args):
         return None
-    return _opt_value([part for a in args for part in a.split("=", 1)], "--expect-hash", "", last=True)
+    return _opt_value([*(part for a in args for part in a.split("=", 1)), ""], "--expect-hash", "", last=True)
 
 
 def _slash_search(args, c):

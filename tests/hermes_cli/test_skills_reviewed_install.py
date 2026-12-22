@@ -127,9 +127,11 @@ def test_inspect_prints_a_command_that_installs_only_what_it_showed(monkeypatch,
     assert (status, bool(_installed())) == ((1, False) if changed else (0, True))
 
 
-@pytest.mark.parametrize("flag", ["--expect-hash sha256:00", "--expect-hash=sha256:00", "--expect-hash"])
+@pytest.mark.parametrize("flag", [
+    "--expect-hash sha256:00", "--expect-hash=sha256:00", "--expect-hash", "--expect-hash {current} --expect-hash"])
 def test_slash_install_never_drops_the_expected_hash(registry, output, flag):
-    cli_hub.handle_skills_slash(f"/skills install {IDENT} {flag}")
+    current = cli_hub.bundle_review_hash(registry.fetch(IDENT))
+    cli_hub.handle_skills_slash(f"/skills install {IDENT} {flag.format(current=current)}")
     assert _installed() == {}
 
 

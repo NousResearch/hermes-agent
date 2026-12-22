@@ -253,7 +253,7 @@ async def _hub_lookup(fn, ident: str, log_msg: str, prefix: str):
 async def preview_skill_hub(identifier: str = "", profile: Optional[str] = None):
     """A hub skill's SKILL.md + file manifest WITHOUT installing it; scoped to
     ``profile`` so different hub taps resolve against THAT source router. ``content_hash`` ties a
-    scan or install to exactly these files (None when there is nothing installable)."""
+    scan or install to exactly these files (None when they cannot be pinned)."""
     ident = require(identifier, "identifier is required")
 
     def _run():

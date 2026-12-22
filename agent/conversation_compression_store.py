@@ -144,10 +144,17 @@ class RetainedTail(list):
     adopted_parent: Optional[str] = None
 
 
-def _replay_view(row: dict, owned_calls: set) -> Optional[tuple]:
-    """What a kept row says to the model and which stored rows it names: role, content, tool pairing, each tool
-    call's id/name/arguments, its identities, and whether it is a replay-only notice. ``None`` for a notice
-    naming no call in the tail (replay drops it)."""
+def _stored_form(role: Any, content: Any) -> Any:
+    """``content`` as storing it and reading it back yields: images and audio become their text markers, and
+    user/assistant text is sanitized and stripped on load. A live row the session flushed unedited equals its row."""
+    from session_rules.turns import _durable_content, _loaded_view_content, decode_content
+    return _loaded_view_content(role, decode_content(_durable_content(content)))
+
+
+def _replay_view(row: dict, owned_calls: set, content: Any = None) -> Optional[tuple]:
+    """What a kept row says to the model and which stored rows it names: role, content in its stored form (or
+    ``content`` when given), tool pairing, each tool call's id/name/arguments, its identities, and whether it is a
+    replay-only notice. ``None`` for a notice naming no call in the tail (replay drops it)."""
     from session_rules.recovery import is_projected_orphan
     from session_rules.turns import ABSORBED_MESSAGE_UIDS, message_uid_or_none, uid_list
 
@@ -156,7 +163,8 @@ def _replay_view(row: dict, owned_calls: set) -> Optional[tuple]:
         return None
     calls = tuple((c.get("id"), (c.get("function") or {}).get("name"), (c.get("function") or {}).get("arguments"))
                   for c in row.get("tool_calls") or () if isinstance(c, dict))
-    return (row.get("role"), row.get("content"), row.get("tool_call_id"), calls, message_uid_or_none(row),
+    text = _stored_form(row.get("role"), row.get("content") if content is None else content)
+    return (row.get("role"), text, row.get("tool_call_id"), calls, message_uid_or_none(row),
             tuple(uid_list(row.get(ABSORBED_MESSAGE_UIDS))), notice)
 
 
@@ -185,17 +193,30 @@ def _adopted_head(adopted: list, verbatim_tail: Optional[list], parent_session_i
         return adopted
     if not (cut := min(at[u] for uids in named for u in uids)):
         return adopted
-    projected = copy.deepcopy(adopted[cut:])
-    repair_message_sequence(None, projected, store_read=True)
     owned = {c.get("id") for row in verbatim_tail for c in row.get("tool_calls") or () if isinstance(c, dict)}
+    # Project only through the last kept constituent: a user row appended later would merge into a trailing kept
+    # user row on replay and make the kept rows look edited. Later rows are projected on their own; a receipt among
+    # them for a kept call changes what the kept rows replay as (its UNKNOWN notice), so it keeps the parent whole.
+    last = max(at[u] for uids in named for u in uids) + 1
+    if any(row.get("role") == "tool" and row.get("tool_call_id") in owned for row in adopted[last:]):
+        return adopted
+    projected, later = copy.deepcopy(adopted[cut:last]), copy.deepcopy(adopted[last:])
+    for rows in (projected, later):
+        repair_message_sequence(None, rows, store_read=True)
 
     def _views(rows: list) -> list:
-        return [view for row in rows if (view := _replay_view(row, owned)) is not None]
+        return [(row, view) for row in rows if (view := _replay_view(row, owned)) is not None]
 
-    held = _views(verbatim_tail)
-    if held != _views(projected)[:len(held)]:
+    def _same(held_view: tuple, stored: tuple) -> bool:
+        # A persist override stores the clean prompt and keeps the bytes the live row still holds as api_content.
+        row, view = stored
+        return held_view == view or ("api_content" in row and held_view == _replay_view(row, owned, row["api_content"]))
+
+    held = [view for _, view in _views(verbatim_tail)]
+    stored = _views(projected)
+    if len(stored) != len(held) or not all(map(_same, held, stored)):
         return adopted
-    verbatim_tail[:] = projected
+    verbatim_tail[:] = [*projected, *later]
     verbatim_tail.adopted_parent = parent_session_id
     return adopted[:cut]
 

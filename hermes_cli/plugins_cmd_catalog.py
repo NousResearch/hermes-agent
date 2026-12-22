@@ -154,17 +154,32 @@ def _adopt_legacy_sidecar(plugin_dir: Path, record: dict) -> Optional[dict]:
 _HANDOFF_REPOS = {"github.com/nousresearch/hermes-plugin-holographic": "holographic"}
 
 
+def _same_source_entry(source: str, subdir: str) -> Optional[PluginCatalogEntry]:
+    """The catalog entry whose repo and subdirectory ARE this installer-recorded source, else ``None``."""
+    repo, subdir = _normalize_repo(source), subdir.strip("/")
+    return next((e for e in load_catalog_live()
+                 if _normalize_repo(e.repo) == repo and e.subdir.strip("/") == subdir), None)
+
+
 def _adopt_handoff_install(plugin_dir: Path, record: dict) -> Optional[dict]:
-    source = str(record.get("source") or "").split("#", 1)[0]
-    name = _HANDOFF_REPOS.get(_normalize_repo(source))
-    if not name:
-        return None
-    entry = get_live_catalog_entry(name)
+    """A URL install is adopted as the catalog entry it came from: the entry that superseded an archived
+    handoff repo, or the entry whose repo + subdirectory a pinned install was cloned from (``install
+    <repo>#<subdir> --ref X`` and ``install <name>`` are the same plugin, so the Marketplace card must
+    show it installed; an unpinned clone keeps its own git-pull updates). Off the reviewed pin, ``pin``
+    stays empty so ``update`` offers the reviewed sha."""
+    source, _, subdir = str(record.get("source") or "").partition("#")
+    sha = str(record.get("revision") or "").lower()
+    handoff = _HANDOFF_REPOS.get(_normalize_repo(source))
+    if handoff:
+        entry = get_live_catalog_entry(handoff)
+        pin = sha
+    else:
+        entry = _same_source_entry(source, subdir) if source and sha and record.get("pinned") is True else None
+        pin = sha if entry and at_catalog_pin({"sha": sha}, entry.sha) else ""
     if entry is None:
         return None
-    sha = str(record.get("revision") or "").lower()
     return _write_catalog_block(plugin_dir, record, {"name": entry.name, "repo": source, "tier": entry.tier,
-                                                     "pin": sha, "sha": sha})
+                                                     "pin": pin, "sha": sha})
 
 
 def read_catalog_sidecar(plugin_dir) -> Optional[dict]:

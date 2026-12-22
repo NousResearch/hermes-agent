@@ -258,6 +258,19 @@ def test_url_install_of_an_archived_handoff_repo_is_repinned_to_its_catalog_entr
     assert record["source"] == world["repo"].as_uri() and record["catalog"]["repo"] == world["repo"].as_uri()
 
 
+def test_pinned_url_install_of_a_catalog_entrys_own_source_is_that_entry(world):
+    """`install <repo>#<subdir> --ref X` is the catalog entry cloned from that repo: the Marketplace card
+    shows it installed (no second, unlinked row) and an off-pin sha offers the reviewed update."""
+    source = world["repo"].as_uri()
+    target = pc._install_plugin_core(source, force=False)[0]
+    assert cat.read_catalog_sidecar(target) is None  # control: an unpinned clone keeps its git-pull updates
+    target = pc._install_plugin_core(source, force=True, ref=world["sha2"])[0]
+    assert cat.read_catalog_sidecar(target)["catalog_name"] == "cat-plugin"
+    state = cat.installed_catalog_state({"cat-plugin": {"dir": str(target), "runtime_status": None}})
+    assert state["entries"][0]["installed"] is True and state["entries"][0]["update_available"] is True
+    assert pc._read_install_metadata()["cat-plugin"]["catalog"]["pin"] == ""
+
+
 def test_ref_install_records_installed_sha_so_update_is_offered(world):
     """`install NAME --ref X` checks out X, not the reviewed pin; provenance must say X so list/TUI flag the
     drift and `update` re-pins instead of answering 'already at catalog pin'."""

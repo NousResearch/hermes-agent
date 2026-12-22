@@ -619,6 +619,11 @@ class PluginHost:
             reason = HOST_UNSUPPORTED_HOOKS.get(hook)
             if reason:
                 raise PluginHostUnsupported(f"Hook {hook!r} cannot run in the plugin host: {reason}")
+        # The host reads its plugin's locale files and sends the catalog (RemotePluginContext); a
+        # path here would be a file this process opens for the plugin, outside the host's launcher.
+        if method == "register_locale_dir" or (method == "register_locale" and not isinstance(
+                args[1] if len(args) > 1 else kwargs.get("source"), dict)):
+            raise PluginHostUnsupported(f"ctx.{method}() takes a catalog, not a path, across the plugin host")
         result = getattr(ctx, method)(*args, **kwargs)
         return self._encode_for_host(result)
 

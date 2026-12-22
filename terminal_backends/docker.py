@@ -681,6 +681,17 @@ def _free_host_cwd_mount(volume_args: list[str]) -> str:
     return _HOST_CWD_FALLBACK_MOUNTS[-1]
 
 
+def planned_host_cwd_mount(volumes: list, host_dir: str) -> str | None:
+    """Container path where ``_mount_args`` binds *host_dir* given ``docker_volumes``, or None when it
+    refuses to. For callers that need the path after the container is gone."""
+    specs = [vol for vol in volumes if isinstance(vol, str)]
+    if existing := _existing_host_mount(specs, host_dir):
+        return existing
+    if host_cwd_mount_refusal(host_dir):
+        return None
+    return _free_host_cwd_mount(specs) if _container_mount_taken(specs, "/workspace") else "/workspace"
+
+
 def _abs_host_cwd(host_cwd: str) -> str:
     """Absolute host path. A Windows drive path is not prefixed with the POSIX process cwd."""
     expanded = os.path.expanduser(host_cwd)

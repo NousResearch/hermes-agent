@@ -1590,6 +1590,8 @@ def _granted_scratch_workspace(monkeypatch, tid, env_type):
         conn.close()
     monkeypatch.setenv("HERMES_KANBAN_WORKSPACE", str(ws))
     monkeypatch.setenv("TERMINAL_ENV", env_type)
+    # The mount guard also reads the OS account's home, which HERMES_HOME does not isolate.
+    monkeypatch.setattr("hermes_constants._account_home", lambda: ws.parents[2])
     return ws
 
 
@@ -1601,9 +1603,9 @@ def test_complete_maps_docker_workspace_artifacts_to_host_scratch(monkeypatch, w
     from hermes_cli import kanban_db_connect as kbc
     from tools import kanban_tools as kt
     ws = _granted_scratch_workspace(monkeypatch, worker_env, "docker")
-    (ws / "focus.py").write_text("print('focus')\n")
+    (ws / "focus.py").write_text("print('focus')\n", encoding="utf-8")
     (ws / "tests").mkdir()
-    (ws / "tests" / "test_focus.py").write_text("def test_ok(): pass\n")
+    (ws / "tests" / "test_focus.py").write_text("def test_ok(): pass\n", encoding="utf-8")
 
     out = json.loads(kt._handle_complete({
         "summary": "built the focus app",
@@ -1619,8 +1621,36 @@ def test_complete_maps_docker_workspace_artifacts_to_host_scratch(monkeypatch, w
     finally:
         conn.close()
     assert set(attachments) == {"focus.py", "test_focus.py"}
-    assert open(attachments["focus.py"]).read() == "print('focus')\n"
+    assert open(attachments["focus.py"], encoding="utf-8-sig").read() == "print('focus')\n"
     assert sorted(run.metadata["artifacts"]) == sorted(attachments.values())
+
+
+@pytest.mark.parametrize("volume, mount", [
+    ("example-data:/workspace", "/host-cwd"),
+    ("{ws}:/data", "/data"),
+])
+def test_complete_maps_artifacts_from_where_the_card_is_really_mounted(monkeypatch, worker_env, volume, mount):
+    """With /workspace claimed by another volume, or the card already mounted by the user, the
+    card is not at /workspace: its files map from the real mount and /workspace is left alone."""
+    from hermes_cli import kanban_db as kb
+    from hermes_cli import kanban_db_connect as kbc
+    from tools import kanban_tools as kt
+    ws = _granted_scratch_workspace(monkeypatch, worker_env, "docker")
+    monkeypatch.setenv("TERMINAL_DOCKER_VOLUMES", json.dumps([volume.format(ws=ws)]))
+    (ws / "focus.py").write_text("print('focus')\n", encoding="utf-8")
+
+    mapped = kt._host_artifact_paths({"artifacts": [f"{mount}/focus.py", "/workspace/focus.py"]})
+    assert mapped["artifacts"] == [str(ws / "focus.py"), "/workspace/focus.py"]
+
+    out = json.loads(kt._handle_complete({"summary": "built it", "artifacts": [f"{mount}/focus.py"]}))
+    assert out.get("ok") is True, out
+    conn = kbc.connect()
+    try:
+        attachments = {a.filename: a.stored_path for a in kb.list_attachments(conn, worker_env)}
+    finally:
+        conn.close()
+    assert set(attachments) == {"focus.py"}
+    assert open(attachments["focus.py"], encoding="utf-8-sig").read() == "print('focus')\n"
 
 
 def test_complete_leaves_workspace_paths_alone_without_docker(monkeypatch, worker_env):

@@ -297,8 +297,7 @@ class TestSessionScopedMountResolution:
 
     def test_kanban_grant_refuses_non_docker_unowned_and_invalid_paths(self, monkeypatch, tmp_path):
         """The grant is narrow: Docker only, an owned task, an existing absolute directory."""
-        from agent import delegation_context
-        from agent.delegation_context import kanban_workspace_grant
+        from agent.delegation_context import kanban_workspace_grant, non_dispatcher_owned_context
 
         workspace = tmp_path / "task-workspace"
         workspace.mkdir()
@@ -312,10 +311,44 @@ class TestSessionScopedMountResolution:
         monkeypatch.delenv("HERMES_KANBAN_TASK")
         assert kanban_workspace_grant({"env_type": "docker"}) is None
 
-        # A delegated child or a cron run inherits the env but does not own the task.
+        # A cron run inside the worker inherits the env but is not working on the card.
         self._grant_env(monkeypatch, workspace)
-        monkeypatch.setattr(delegation_context, "is_dispatcher_owned_worker_context", lambda: False)
-        assert kanban_workspace_grant({"env_type": "docker"}) is None
+        with non_dispatcher_owned_context():
+            assert kanban_workspace_grant({"env_type": "docker"}) is None
+
+    def test_child_that_runs_first_creates_the_container_with_the_card_mounted(self, monkeypatch, tmp_path):
+        """A delegated child shares its parent's container; created without the bind, the parent
+        would reuse it and lose the card's files."""
+        from agent.delegation_context import delegated_child_context, owned_kanban_task
+
+        self._grant_env(monkeypatch, tmp_path)
+        cfg = self._config(mount=False)
+        with delegated_child_context():
+            assert owned_kanban_task() == "", "the mount must not hand the child the card itself"
+            assert terminal_tool._resolve_task_host_cwd(cfg, "child-session") == str(tmp_path)
+            assert terminal_tool._resolve_config_cwd("docker", False) == ("/workspace", str(tmp_path))
+        assert terminal_tool._resolve_task_host_cwd(cfg, "worker-session") == str(tmp_path)
+
+    def test_everything_inside_the_worker_keeps_guards_on_for_the_mounted_card(self, monkeypatch, tmp_path):
+        """Children and cron runs can reach the parent's bound container, so approvals stay on."""
+        from agent.delegation_context import delegated_child_context, non_dispatcher_owned_context
+
+        self._grant_env(monkeypatch, tmp_path)
+        cfg = self._config(mount=False)
+        with delegated_child_context():
+            assert terminal_tool._docker_has_host_access(cfg) is True
+        with non_dispatcher_owned_context():
+            assert terminal_tool._docker_has_host_access(cfg) is True
+
+    def test_granted_workspace_beats_an_unrelated_configured_cwd(self, monkeypatch, tmp_path):
+        """TERMINAL_CWD naming another project must not bind that project instead of the card."""
+        card, other = tmp_path / "card", tmp_path / "other-project"
+        card.mkdir()
+        other.mkdir()
+        self._grant_env(monkeypatch, card)
+        monkeypatch.setenv("TERMINAL_CWD", str(other))
+        for mount_flag in (False, True):
+            assert terminal_tool._resolve_config_cwd("docker", mount_flag) == ("/workspace", str(card))
 
     def test_granted_workspace_keeps_dangerous_command_guards_on(self, monkeypatch, tmp_path):
         """A read-write host bind must never be treated as an empty sandbox."""

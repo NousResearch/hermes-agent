@@ -413,21 +413,28 @@ def _merge_artifacts(metadata: Any, artifacts: list[str]) -> dict:
 def _host_artifact_paths(metadata: Any) -> Any:
     """Map a Docker worker's ``/workspace/...`` artifact paths onto the host workspace.
 
-    A dispatcher-granted workspace is bind-mounted at ``/workspace``, so the worker
-    names its files by container path. Completion resolves artifacts on the host;
-    left as-is they look outside the scratch workspace, nothing is preserved, and
-    cleanup then deletes the files. Only a Docker grant is mapped: elsewhere
-    ``/workspace`` is a real host path. Paths that escape the mount are left for
-    the containment check in ``kanban_db`` to reject.
+    A dispatcher-granted workspace is bind-mounted at ``/workspace``, or elsewhere when
+    ``docker_volumes`` already claims that path, so the worker names its files by container
+    path. Completion resolves artifacts on the host; left as-is they look outside the
+    scratch workspace, nothing is preserved, and cleanup then deletes the files. Only a
+    Docker grant is mapped: elsewhere ``/workspace`` is a real host path. Paths that escape
+    the mount are left for the containment check in ``kanban_db`` to reject.
     """
     grant = kanban_workspace_grant({"env_type": _tenv("TERMINAL_ENV", "local")})
-    if not grant or not isinstance(metadata, dict):
+    if not grant or not owned_kanban_task() or not isinstance(metadata, dict):
         return metadata
     raw = metadata.get("artifacts")
     if not isinstance(raw, (list, tuple)):
         return metadata
+    # health: allow PLC0415 -- terminal_backends.docker costs ~0.7 s to import; read only for a Docker card's artifacts
+    from terminal_backends.docker import planned_host_cwd_mount
+    # health: allow PLC0415 -- the terminal tool is heavy; only a Docker card's artifacts need its volume config
+    from tools.terminal_tool import _get_env_config
+    mount = planned_host_cwd_mount(_get_env_config().get("docker_volumes") or [], grant)
+    if not mount:
+        return metadata
     mapped = [
-        (translate_mounted_host_path(item, "/workspace", grant) or item) if isinstance(item, str) else item
+        (translate_mounted_host_path(item, mount, grant) or item) if isinstance(item, str) else item
         for item in raw
     ]
     return {**metadata, "artifacts": mapped}

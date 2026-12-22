@@ -198,16 +198,30 @@ def delegated_child_subprocess_env(
     return scrub_kanban_env(os.environ if env is None else env)
 
 
-def kanban_workspace_grant(config: Mapping[str, object]) -> str | None:
-    """Host workspace the Kanban dispatcher granted this Docker worker, else None.
+def worker_kanban_workspace() -> str | None:
+    """Host workspace the dispatcher gave this worker PROCESS, whichever in-process context asks.
 
-    Unlike ``TERMINAL_CWD`` this is a per-task grant, not profile policy: it must
-    survive a profile that disables the generic cwd mount or isolates sessions.
-    Only an existing absolute directory is accepted.
+    Safety checks use this one: a delegated child or cron run inside the worker can land in the
+    container that binds the workspace, so none of them may treat it as an empty sandbox. Marked
+    descendants are out: their env is scrubbed of the task. Only an existing absolute directory counts.
     """
     workspace = os.environ.get("HERMES_KANBAN_WORKSPACE", "")
-    if config.get("env_type") != "docker" or not owned_kanban_task():
+    if os.environ.get(DELEGATED_CHILD_ENV_MARKER) or not (os.environ.get("HERMES_KANBAN_TASK") or "").strip():
         return None
     if workspace and os.path.isabs(workspace) and os.path.isdir(workspace):
         return os.path.abspath(workspace)
     return None
+
+
+def kanban_workspace_grant(config: Mapping[str, object]) -> str | None:
+    """Host workspace to bind into this Docker worker's container, else None.
+
+    Unlike ``TERMINAL_CWD`` this is a per-task grant, not profile policy: it must
+    survive a profile that disables the generic cwd mount or isolates sessions.
+    An in-process delegated child gets it too. It shares its parent's container, so
+    whichever of them runs first must create that container with the bind. The grant
+    is a mount, not ownership: see :func:`owned_kanban_task` for who may act on the card.
+    """
+    if config.get("env_type") != "docker" or _NON_DISPATCHER_OWNED_CONTEXT.get():
+        return None
+    return worker_kanban_workspace()

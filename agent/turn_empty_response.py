@@ -18,13 +18,14 @@ from typing import Any, Dict, List, Optional
 from agent import empty_response_guard as _empty_guard
 from agent.message_metadata import append_message
 from agent.message_sanitization import _sanitize_surrogates
+from agent.think_scrubber import THINK_OPEN_TAG_ATTRS
 from agent.turn_context_compaction import _refund_api_call
 from agent.turn_interrupt_exit import interruptible_backoff_sleep
 from session_rules.display_kinds import MACHINERY_DISPLAY_KINDS
 
 logger = logging.getLogger("agent.conversation_loop")
 
-_INLINE_THINK_RE = re.compile(r'<think>|<thinking>|<reasoning>', re.IGNORECASE)
+_INLINE_THINK_RE = re.compile(rf'<(?:think|thinking|reasoning){THINK_OPEN_TAG_ATTRS}>', re.IGNORECASE)
 
 # Loop exit stamped when a machinery turn ends with the model adding nothing.
 NOTIFICATION_NO_REPLY_EXIT = "notification_no_reply"

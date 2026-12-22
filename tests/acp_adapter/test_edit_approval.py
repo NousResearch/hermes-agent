@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import tempfile
+import threading
 from pathlib import Path
 
 import pytest
+from acp.schema import AllowedOutcome, RequestPermissionResponse
 
 from acp_adapter.edit_approval import (
     EditProposal,
@@ -354,3 +357,36 @@ class TestProposalFollowsTheCallsBackend:
         assert with_task.path == without_task.path == str(process / "notes.txt")
         assert should_auto_approve_edit(with_task, "workspace_session", str(process))
         assert not should_auto_approve_edit(with_task, "workspace_session", str(task_cwd))
+
+
+@pytest.mark.parametrize(("option_id", "allowed"), [("allow_once", True), ("deny", False)])
+def test_requester_an_older_running_acp_process_imports_still_gates_edits(tmp_path, option_id, allowed):
+    """v0.21.6 to v0.22.2 import this factory on their first turn, after ``hermes update`` may have replaced
+    the file. Called as their ``_wire_turn_callbacks`` calls it: the user's answer decides the edit."""
+    from acp_adapter.edit_approval import make_acp_edit_approval_requester
+
+    asked, updates = [], []
+
+    async def request_permission(**kwargs):
+        asked.append(kwargs["session_id"])
+        return RequestPermissionResponse(outcome=AllowedOutcome(option_id=option_id, outcome="selected"))
+
+    loop = asyncio.new_event_loop()
+    thread = threading.Thread(target=loop.run_forever, daemon=True)
+    thread.start()
+    target = tmp_path / "sample.txt"
+    try:
+        set_edit_approval_requester(make_acp_edit_approval_requester(
+            request_permission, loop, "s1", auto_approve_getter=lambda: ("ask", str(tmp_path)),
+            send_update=updates.append))
+        result = json.loads(handle_function_call(
+            "write_file", {"path": str(target), "content": "new\n"}, task_id="acp-older-process"))
+    finally:
+        loop.call_soon_threadsafe(loop.stop)
+        thread.join()
+        loop.close()
+
+    assert asked == ["s1"]
+    assert [u.status for u in updates] == ["completed" if allowed else "failed"]
+    assert target.exists() is allowed
+    assert ("denied by ACP client" in result.get("error", "")) is not allowed

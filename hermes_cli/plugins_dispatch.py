@@ -288,13 +288,15 @@ class PluginDispatchMixin:
     _hook_owners: dict[tuple[str, int], str]
 
     @staticmethod
-    def _hook_callback_kwargs(callback: Callable, payload: dict[str, Any]) -> dict[str, Any]:
-        """The slice of *payload* a callback accepts: everything for ``**kwargs`` (or
-        un-introspectable) callbacks, only declared names for narrow legacy signatures."""
+    def _hook_callback_kwargs(callback: Callable, payload: dict[str, Any], *,
+                              on_uninspectable_all: bool = True) -> dict[str, Any]:
+        """The slice of *payload* a callback accepts: everything for ``**kwargs`` callbacks, only declared
+        names for narrow legacy signatures. One that cannot be introspected gets everything, or nothing
+        with ``on_uninspectable_all=False``."""
         try:
             parameters = inspect.signature(callback).parameters
         except (TypeError, ValueError):
-            return dict(payload)  # no introspectable signature
+            return dict(payload) if on_uninspectable_all else {}  # no introspectable signature
         if any(p.kind == inspect.Parameter.VAR_KEYWORD for p in parameters.values()):
             return dict(payload)
         keyword_kinds = {inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY}

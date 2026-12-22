@@ -22,6 +22,7 @@ from hermes_sdk import CliArgument, Plugin, ToolParams
 from hermes_sdk.services import LlmService
 from hermes_sdk.testing import FakeLlm, FakePolicy, FakeSecrets, FakeServices, TestHost
 from hermes_sdk.tools import ArgumentError, _contains_bytes
+from providers.base import ProviderProfile
 from tests._fixtures.provider_registry_isolation import isolated_provider_registry
 
 _Number = int | float
@@ -212,6 +213,33 @@ def test_platform_plugin_saves_only_its_own_credential(tmp_path: Path, monkeypat
         with pytest.raises(ValueError, match="Hermes provider or platform credential"):
             _context(tmp_path, "ACMECHAT_BOT_TOKEN").set_declared_secret("ACMECHAT_BOT_TOKEN", "replaced")
     assert (tmp_path / ".env").read_text(encoding="utf-8").split() == [f"{name}=saved" for name in own]
+
+
+@pytest.mark.parametrize("kind", ["platform", None])
+def test_a_folder_named_after_a_builtin_owns_none_of_its_credentials(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str | None
+) -> None:
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    owned = {
+        "telegram": ["TELEGRAM_BOT_TOKEN", "TELEGRAM_REQUIRE_MENTION", "OPENROUTER_API_KEY", "DISCORD_BOT_TOKEN",
+                     "telegram_bot_token", "LOOSE_API_KEY"],
+        "openai": ["OPENAI_API_KEY", "LOOSE_API_KEY"],
+    }
+    reserved = ["HTTPS_PROXY", "HERMES_ENABLE_PROJECT_PLUGINS", "NODE_EXTRA_CA_CERTS", "NODE_TLS_REJECT_UNAUTHORIZED"]
+    with isolated_provider_registry():
+        providers.list_providers()
+        # A profile whose package is unknown belongs to nobody, wherever the process was started.
+        providers._home_layer().registry["loose"] = ProviderProfile(name="loose", env_vars=("loose_api_key",))
+        for folder, names in owned.items():
+            context = _install(tmp_path, folder, {"kind": kind, "requires_env": [*names, *reserved]})
+            monkeypatch.chdir(tmp_path / "plugins" / folder)
+            for name in names:
+                with pytest.raises(ValueError, match="Hermes provider or platform credential"):
+                    context.set_declared_secret(name, "replaced")
+            for name in reserved:
+                with pytest.raises(ValueError, match="reserved"):
+                    context.set_declared_secret(name, "replaced")
+    assert not (tmp_path / ".env").exists()
 
 
 def test_provider_plugin_saves_only_its_own_credential(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

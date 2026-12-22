@@ -142,8 +142,9 @@ class RemotePluginContext:
 
     @property
     def _load_abandoned(self) -> bool:
-        """This load was unloaded or replaced while its ``register()`` was still running."""
-        return self._runtime.loads.get(self._plugin_key) != self._load
+        """This load timed out, or was unloaded or replaced, while the host was still running it."""
+        return (self._runtime.loads.get(self._plugin_key) != self._load
+                or (self._plugin_key, self._load) in self._runtime.abandoned_loads)
 
     def on_unload(self, callback: Callable[[], Any]) -> None:
         if not callable(callback):
@@ -238,6 +239,7 @@ class HostRuntime:
         self.unload_callbacks: dict[str, list[Callable[[], Any]]] = {}
         self.modules: dict[str, str] = {}
         self.loads: dict[str, Optional[int]] = {}  # plugin_key -> its current load, as Hermes numbered it
+        self.abandoned_loads: set[tuple[str, Optional[int]]] = set()  # loads Hermes stopped waiting for
         self.asgi_apps: dict[str, _ApiCache] = {}
         self.profiles: dict[tuple[str, str], dict[str, Any]] = {}
         self._profile_lock = threading.Lock()
@@ -444,6 +446,11 @@ class HostRuntime:
             self.modules[plugin_key] = str(module_name or "")
         self._run(register(RemotePluginContext(self, plugin_key, params)))
         return {"module": module_name, "legacy_entry": legacy_entry(target)}
+
+    def op_abandon_load(self, params: dict[str, Any]) -> None:
+        """Served on its own thread, so it arrives while ``op_load`` is still importing or in setup."""
+        with self._lock:
+            self.abandoned_loads.add((str(params["plugin_key"]), params.get("load")))
 
     def op_load_instance(self, params: dict[str, Any]) -> Any:
         """Category plugins (memory provider, context engine, cron scheduler): import the directory,
@@ -696,7 +703,9 @@ class HostRuntime:
             for ref in [r for r, owner in self.owners.items() if owner == plugin_key]:
                 self.refs.pop(ref, None)
                 self.owners.pop(ref, None)
-        self.loads.pop(plugin_key, None)
+            # A load without a current entry counts as abandoned anyway.
+            self.loads.pop(plugin_key, None)
+            self.abandoned_loads = {entry for entry in self.abandoned_loads if entry[0] != plugin_key}
         module_name = self.modules.pop(plugin_key, "")
         if module_name:
             from hermes_cli.plugins_loader import release_package
@@ -714,7 +723,8 @@ class HostRuntime:
 
 
 _HANDLERS: dict[str, Callable[[HostRuntime, dict[str, Any]], Any]] = {
-    "hello": HostRuntime.op_hello, "load": HostRuntime.op_load, "load_instance": HostRuntime.op_load_instance,
+    "hello": HostRuntime.op_hello, "load": HostRuntime.op_load,
+    "abandon_load": HostRuntime.op_abandon_load, "load_instance": HostRuntime.op_load_instance,
     "asgi": HostRuntime.op_asgi, "asgi_load": HostRuntime.op_asgi_load, "profile_call": HostRuntime.op_profile_call,
     "invoke": HostRuntime.op_invoke,
     "obj_invoke": HostRuntime.op_obj_invoke, "obj_getattr": HostRuntime.op_obj_getattr,

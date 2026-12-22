@@ -55,6 +55,7 @@ logger = logging.getLogger("hermes_cli.plugins")
 _HOST_MODULE = "hermes_cli.plugin_host_child"
 _START_TIMEOUT_SECS = 30.0
 _SHUTDOWN_GRACE_SECS = 3.0
+_ABANDON_ACK_SECS = 1.0
 # Keyword arguments that cross to the host as callables the plugin may call back only while that one
 # invocation runs: the middleware continuation, and a CLI action's terminal line and Ctrl-C wait.
 _CONTINUATIONS = ("next_call", "cli_echo", "cli_wait", "cli_choose", "cli_checklist", "cli_ask", "cli_confirm", "cli_model")
@@ -322,6 +323,8 @@ class PluginHost:
             load_id = next(self._load_ids)
             self._loads[plugin_key] = load_id
             self._contexts[plugin_key] = ctx
+        # Set before the last check below, so a deadline that passes after it always reaches the host.
+        ctx._on_abandon = functools.partial(self._abandon_load, plugin_key, load_id)
         params = {
             "plugin_key": plugin_key, "load": load_id, "plugin_id": ctx.plugin_id,
             "name": manifest.name,
@@ -368,6 +371,26 @@ class PluginHost:
         if (result or {}).get("legacy_entry") is True:
             self._manager.legacy_notices.report(plugin_key, manifest.source)
         return str((result or {}).get("module") or module_name or "")
+
+    def _abandon_load(self, plugin_key: str, load_id: int) -> None:
+        """Tell the host this load timed out, so it does not start ``setup`` once a stalled import returns.
+        Best effort: a host too stuck to answer cannot hold up the loading thread for long."""
+        from agent.memory_provider import spawn_context_thread
+
+        channel = self._channel
+        if channel is None:
+            return
+
+        def notify() -> None:
+            try:
+                channel.call("abandon_load", {"plugin_key": plugin_key, "load": load_id}, timeout=_ABANDON_ACK_SECS)
+            except Exception:
+                logger.debug("Plugin host did not confirm the timeout of '%s'", plugin_key, exc_info=True)
+
+        # Its own thread: the pipe write itself blocks when a stuck host has stopped reading.
+        worker = spawn_context_thread(notify, name="plugin-host-abandon")
+        worker.start()
+        worker.join(_ABANDON_ACK_SECS)
 
     def load_instance(self, plugin_dir: Path, *, module_name: str, base_ref: str, capture: str,
                       ctx: Any = None, before_reload: Optional[Callable[[], None]] = None) -> Any:

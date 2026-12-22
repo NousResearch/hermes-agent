@@ -1,5 +1,6 @@
 """Behavior that plugins written before the SDK keep when SDK plugins and declarations are present."""
 
+import functools
 import json
 
 import pytest
@@ -130,3 +131,9 @@ def test_a_client_factory_receives_env_only_when_it_accepts_it():
         ModelProvider("local-cli", ExternalProcess("local-cli", client=factory)).profile().create_client(command="cli")
     assert [call["command"] for call in calls] == ["cli"] * 3
     assert ["env" in call for call in calls] == [False, True, True]
+
+
+def test_a_client_factory_without_a_readable_signature_is_called_without_env():
+    client = _Client()
+    factory = functools.partial(next, iter([client]))
+    assert ModelProvider("local-cli", ExternalProcess("local-cli", client=factory)).profile().create_client() is client

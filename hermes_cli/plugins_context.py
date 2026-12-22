@@ -72,11 +72,14 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         # Set when this context's load overran ``plugins.load_timeout_seconds``: the abandoned worker may
         # still be running register(), and nothing it registers from then on may reach a registry.
         self._load_abandoned = False
+        self._on_abandon: Callable[[], None] | None = None  # tells the plugin host, which runs a hosted load
         self._staged: list[PluginRegistration] = []  # this load's staged registrations, published if it succeeds
 
     def _abandon_load(self) -> None:
         """Mark this load as timed out; every later ``register_*``/``subscribe``/``on_unload`` is ignored."""
         self._load_abandoned = True
+        if self._on_abandon is not None:
+            self._on_abandon()
 
     @property
     def plugin_id(self) -> str:

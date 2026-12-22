@@ -5,6 +5,7 @@ and default-model fallback)."""
 
 from __future__ import annotations
 
+import errno
 import socket
 import sys
 import threading
@@ -714,3 +715,146 @@ def test_windows_stdin_supports_poll_with_real_msvcrt(monkeypatch):
     """On a real Windows host, a TTY stdin is pollable via msvcrt."""
     monkeypatch.setattr(sys, "stdin", _TtyStdin())
     assert pkce._stdin_supports_poll() is True
+
+
+def _make_bind_error(err_no: int, message: str = "bind failed"):
+    def _fail(*args, **kwargs):
+        os_err = PermissionError(err_no, message) if err_no in (errno.EPERM, errno.EACCES) else OSError(err_no, message)
+        raise AuthError(f"Could not bind callback server: {os_err}", provider="test", code="oauth_callback_bind_failed") from os_err
+
+    return _fail
+
+
+def _make_bindless_cfg(**overrides: Any) -> tuple[pkce.OAuthPKCEConfig, dict[str, Any]]:
+    captured: dict[str, Any] = {}
+
+    def _token_request(grant: dict[str, str]) -> dict[str, Any]:
+        captured["grant"] = dict(grant)
+        return {"access_token": "tok-bindless", "refresh_token": "ref-bindless", "expires_in": 3600}
+
+    defaults: dict[str, Any] = {
+        "client_id": "cid-bindless",
+        "authorize_url": "https://accounts.example.invalid/authorize",
+        "token_url": "https://oauth2.example.invalid/token",
+        "scopes": ("openid", "email"),
+        "redirect_port": 0,
+        "redirect_path": "/oauth2callback",
+        "allowed_hosts": ("accounts.example.invalid", "oauth2.example.invalid"),
+        "redirect_host": "127.0.0.1",
+        "oidc_nonce": True,
+        "allow_manual_callback_paste": True,
+        "timeout_seconds": 2.0,
+        "token_request": _token_request,
+    }
+    defaults.update(overrides)
+    return pkce.OAuthPKCEConfig(**defaults), captured
+
+
+def test_bind_eperm_falls_back_to_paste_only_and_submits(monkeypatch):
+    """Under SocketBindDeny=any (EPERM), start() falls back to paste-only and submit_code() completes."""
+    cfg, captured = _make_bindless_cfg()
+    monkeypatch.setattr("hermes_cli.auth_device_flow._bind_loopback_callback_server", _make_bind_error(errno.EPERM))
+
+    session = pkce.PKCELoopbackSession.start("bindless-test", cfg)
+    assert session.has_loopback_listener is False
+    parsed_redir = urlparse(session.redirect_uri)
+    assert parsed_redir.hostname == "127.0.0.1"
+    assert parsed_redir.port is not None and 49152 <= parsed_redir.port <= 65535
+    assert parsed_redir.path == "/oauth2callback"
+
+    auth_q = parse_qs(urlparse(session.auth_url).query)
+    assert auth_q["redirect_uri"] == [session.redirect_uri]
+
+    wait_results: list[Any] = []
+    waiter = threading.Thread(target=lambda: wait_results.append(session.wait_for_callback()), daemon=True)
+    waiter.start()
+
+    pasted = f"{session.redirect_uri}?{urlencode({'code': 'paste-code-1', 'state': auth_q['state'][0]})}"
+    tokens = session.submit_code(pasted)
+    waiter.join(timeout=2.0)
+
+    assert not waiter.is_alive()
+    assert wait_results == [None]
+    assert tokens["access_token"] == "tok-bindless"
+    assert captured["grant"]["code"] == "paste-code-1"
+    assert captured["grant"]["redirect_uri"] == session.redirect_uri
+    assert captured["grant"]["nonce"] == auth_q["nonce"][0]
+
+
+def test_bind_eacces_falls_back_and_preserves_pinned_port(monkeypatch):
+    """EACCES also falls back to paste-only while preserving an explicitly pinned redirect_port."""
+    cfg, _ = _make_bindless_cfg(redirect_port=8765)
+    monkeypatch.setattr("hermes_cli.auth_device_flow._bind_loopback_callback_server", _make_bind_error(errno.EACCES))
+
+    session = pkce.PKCELoopbackSession.start("bindless-pinned", cfg)
+    assert session.has_loopback_listener is False
+    assert session.redirect_uri == "http://127.0.0.1:8765/oauth2callback"
+    session.close()
+    session.close()
+
+
+def test_bind_eaddrinuse_and_paste_disabled_do_not_fall_back(monkeypatch):
+    """EADDRINUSE or allow_manual_callback_paste=False must still fail closed on bind failure."""
+    cfg_pinned, _ = _make_bindless_cfg(redirect_port=8765)
+    monkeypatch.setattr(
+        "hermes_cli.auth_device_flow._bind_loopback_callback_server",
+        _make_bind_error(errno.EADDRINUSE, "Address already in use"),
+    )
+    with pytest.raises(AuthError) as eaddr:
+        pkce.PKCELoopbackSession.start("bind-inuse", cfg_pinned)
+    assert eaddr.value.code == "oauth_callback_bind_failed"
+
+    cfg_no_paste, _ = _make_bindless_cfg(allow_manual_callback_paste=False)
+    monkeypatch.setattr("hermes_cli.auth_device_flow._bind_loopback_callback_server", _make_bind_error(errno.EPERM))
+    with pytest.raises(AuthError) as nopaste:
+        pkce.PKCELoopbackSession.start("bind-nopaste", cfg_no_paste)
+    assert nopaste.value.code == "oauth_callback_bind_failed"
+
+
+def test_bindless_wait_for_callback_honors_cancel_and_timeout(monkeypatch):
+    """A bindless session exits cleanly on cancel and raises oauth_callback_timeout at deadline."""
+    cfg, _ = _make_bindless_cfg(timeout_seconds=0.12)
+    monkeypatch.setattr("hermes_cli.auth_device_flow._bind_loopback_callback_server", _make_bind_error(errno.EPERM))
+
+    cancelled_session = pkce.PKCELoopbackSession.start("bindless-cancel", cfg)
+    assert cancelled_session.wait_for_callback(cancelled=lambda: True) is None
+
+    timeout_session = pkce.PKCELoopbackSession.start("bindless-timeout", cfg)
+    with pytest.raises(AuthError) as excinfo:
+        timeout_session.wait_for_callback()
+    assert excinfo.value.code == "oauth_callback_timeout"
+
+
+def test_bindless_cli_login_completes_via_manual_reader_and_fails_fast_without_paste_input(monkeypatch, capsys):
+    """CLI login() skips the SSH port-forward hint in paste-only mode and fails fast if no paste input exists."""
+    cfg, captured = _make_bindless_cfg(timeout_seconds=2.0)
+    monkeypatch.setattr("hermes_cli.auth_device_flow._bind_loopback_callback_server", _make_bind_error(errno.EPERM))
+    monkeypatch.setattr("hermes_cli.auth_device_flow._can_open_graphical_browser", lambda: False)
+
+    seen: dict[str, pkce.PKCELoopbackSession] = {}
+    orig_start = pkce.PKCELoopbackSession.start
+
+    def _capture_start(*args, **kwargs):
+        sess = orig_start(*args, **kwargs)
+        seen["sess"] = sess
+        return sess
+
+    def _manual_reader() -> str:
+        wait_until(lambda: "sess" in seen, timeout=1.0)
+        sess = seen["sess"]
+        q = parse_qs(urlparse(sess.auth_url).query)
+        return f"{sess.redirect_uri}?{urlencode({'code': 'cli-paste-1', 'state': q['state'][0]})}"
+
+    monkeypatch.setattr(pkce.PKCELoopbackSession, "start", _capture_start)
+    capsys.readouterr()
+    tokens = pkce.login("bindless-cli", cfg, open_browser=False, manual_callback_reader=_manual_reader)
+    out = capsys.readouterr().out
+    assert tokens["access_token"] == "tok-bindless"
+    assert captured["grant"]["code"] == "cli-paste-1"
+    assert "ssh -l" not in out.lower()
+    assert "loopback listener unavailable" in out.lower()
+
+    monkeypatch.setattr(pkce, "_stdin_supports_poll", lambda: False)
+    with pytest.raises(AuthError) as excinfo:
+        pkce.login("bindless-cli-notty", cfg, open_browser=False)
+    assert excinfo.value.code == "oauth_callback_bind_failed"

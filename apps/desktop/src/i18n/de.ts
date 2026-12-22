@@ -4343,6 +4343,16 @@ export const deOverrides = {
     workerReadFailed: 'Gespeicherter Fortschritt konnte nicht geladen werden.',
     restoreImageDraft: 'Bildentwurf wiederherstellen',
     queueCancelFailed: 'Der wartende Zug konnte nicht entfernt werden',
+    steerAnsweredTitle: 'Korrektur hat den Agenten erreicht',
+    steerAnsweredBody: 'Die Verbindung brach ab, aber laut Hermes hat der Agent deine Korrektur erhalten und danach geantwortet, bevor der Zug endete. Sie wurde nicht erneut gesendet – prüfe in der Antwort, ob sie gewirkt hat.',
+    steerUnansweredTitle: 'Korrektur gesendet, keine Antwort',
+    steerUnansweredBody: 'Deine Korrektur wurde gesendet, aber der Zug endete, bevor der Agent darauf antwortete. Sie wurde nicht erneut gesendet – prüfe, ob sie gewirkt hat, bevor du sie wiederholst.',
+    steerUnknownTitle: 'Korrektur nicht bestätigt',
+    steerUnknownBody: 'Die Verbindung brach ab, bevor Hermes deine Korrektur bestätigte; die Zustellung lässt sich nicht prüfen. Sie wurde nicht erneut gesendet – sieh im Chat nach, bevor du sie wiederholst.',
+    steerRanSeparatelyTitle: 'Als eigene Nachricht gesendet',
+    steerRanSeparatelyBody: 'Die Verbindung brach ab, bevor Hermes deine Korrektur in den laufenden Zug lenken konnte, daher hat die Warteschlange sie als eigenen Zug ausgeführt. Sie wurde zugestellt und wird nicht erneut gesendet – die Antwort steht im Chat.',
+    steerRanSeparatelyFailedTitle: 'Als eigene Nachricht gesendet, fehlgeschlagen',
+    steerRanSeparatelyFailedBody: 'Die Verbindung brach ab, bevor Hermes deine Korrektur in den laufenden Zug lenken konnte, daher hat die Warteschlange sie als eigenen Zug ausgeführt, und dieser Zug endete mit einem Fehler. Sie wurde zugestellt und wird nicht erneut gesendet – sieh dir den Fehler im Chat an.',
     queueLostDiscard: 'Verwerfen',
     queueLostDiscardTip:
       'Das Gateway wurde mitten im Turn neu gestartet und kann ihn nicht abschließen. Verwirf ihn, damit die eingereihten Turns dahinter laufen.',
@@ -5773,6 +5783,10 @@ export const deOverrides = {
       statusDone: 'Fertig',
       resultUnavailable: 'Ergebnis nicht verfügbar',
       resultInterrupted: 'Unterbrochen',
+      connectorOutcome: {
+        unknown: 'Ergebnis unbekannt',
+        unknownDetail: 'Es kam keine Antwort, daher ist dies in der App möglicherweise schon passiert. Falls es dort etwas ändert, prüfe es, bevor du es erneut versuchst.'
+      },
       memoryWriteNoted: 'Speicher-Schreiben notiert',
       previewSummary: size => `Vorschau (${size} gesamt)`,
       previewSummaryUnknown: 'Vorschau wird angezeigt',

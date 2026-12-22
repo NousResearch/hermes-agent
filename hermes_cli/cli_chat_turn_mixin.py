@@ -207,14 +207,13 @@ class CLIChatTurnMixin:
         keeps the last known-good chain instead of reading as "chain removed"."""
         from cli import logger
         try:
-            from gateway.run import GatewayRunner
             from hermes_cli.config_effective import load_user_config_effective
-            from hermes_cli.fallback_config import get_fallback_chain
+            from hermes_cli.fallback_config import apply_fallback_chain_to_agent, get_fallback_chain
             self._fallback_model = get_fallback_chain(load_user_config_effective(fail_closed=True))
         except Exception as e:
             logger.debug("fallback chain sync skipped (keeping current chain): %s", e)
             return
-        GatewayRunner._apply_fallback_chain_to_agent(agent, self._fallback_model)
+        apply_fallback_chain_to_agent(agent, self._fallback_model)
 
     def chat(self, message, images: list | None = None, voice_input: bool = False) -> Optional[str]:
         """Run one user turn; returns the agent's response, or None on error.
@@ -888,6 +887,8 @@ class CLIChatTurnMixin:
             warning = warning or result.get("warning")
         if warning:
             _cprint(f"\n⚠ {warning}")
+        if result.get("steer_notice"):  # a recovered queued correction a stalled turn had taken
+            _cprint(f"\n⚠ {result['steer_notice']}")
 
     def _chat_resolve_interrupt(self, turn, agent_thread, interrupt_msg, response):
         """Return ``(pending_message, show_marker)``; clears a stale agent interrupt flag.

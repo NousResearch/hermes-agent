@@ -7,7 +7,9 @@ change could have broken.
 
 from __future__ import annotations
 
+import importlib
 import importlib.util
+import inspect
 import io
 import json
 import os
@@ -92,6 +94,10 @@ def _lanes(python=False, frontend=False, site=False, scan=False, deps=False, uv_
 
 
 CASES = {
+    "SDK declarations drive the public reference": (["hermes_sdk/plugin.py"], _lanes(python=True, site=True, scan=True)),
+    # The reference also renders classes the SDK re-exports, and reads its module list from this file.
+    "SDK event sources → site": (["hermes_cli/plugin_events.py"], _lanes(python=True, site=True, scan=True)),
+    "SDK module list → site": (["hermes_cli/data/plugin_api.json"], _lanes(python=True, site=True)),
     # source_build runs it on every source update, and the Desktop build steps
     # through the same compilers (tests/ci/test_update_ci_routing.py).
     "shared JS builder → frontend + both update suites": (
@@ -982,3 +988,20 @@ def test_main_emits_deflake_outputs_and_preserves_lane_routing_for_status_tsv(
     )
     assert push_outputs["desktop_core_deflake"] == "false"
     assert push_outputs["desktop_core_deflake_specs"] == ""
+
+
+def test_every_core_file_defining_an_sdk_export_runs_the_docs_lane():
+    """generate-sdk-docs.py renders these files; griffe, which it needs, is only in the docs lane."""
+    root = _PATH.parents[2]
+    api = json.loads((root / "hermes_cli/data/plugin_api.json").read_text(encoding="utf-8"))
+    modules = {e for g in api["groups"] for e in g["entries"] if e.split(".")[0] == "hermes_sdk"}
+    sources = set()
+    for module in map(importlib.import_module, modules):
+        for export in (getattr(module, name) for name in module.__all__):
+            for owner in inspect.getmro(export) if inspect.isclass(export) else [export]:
+                path = getattr(sys.modules.get(getattr(owner, "__module__", None) or ""), "__file__", None)
+                if path and Path(path).is_relative_to(root):
+                    sources.add(Path(path).relative_to(root).as_posix())
+    assert "hermes_cli/plugin_events.py" in sources
+    assert not {path for path in sources if not classify([path])["site"]}
+    assert all((root / _mod.current_path(path)).is_file() for path in _mod._SDK_DOC_SOURCES)

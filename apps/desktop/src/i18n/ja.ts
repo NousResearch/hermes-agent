@@ -2923,6 +2923,16 @@ export const jaOverrides = {
     workerReadFailed: '保存された進捗を読み取れませんでした。',
     restoreImageDraft: '画像の下書きを復元',
     queueCancelFailed: 'キュー内のターンを削除できませんでした',
+    steerAnsweredTitle: '修正はエージェントに届きました',
+    steerAnsweredBody: '接続が切れましたが、Hermes によるとエージェントは修正を受け取り、ターン終了前にその後で応答しました。再送はしていません。応答を見て反映されたか確認してください。',
+    steerUnansweredTitle: '修正を送信しましたが応答がありません',
+    steerUnansweredBody: '修正は送信されましたが、エージェントが応答する前にターンが終了しました。再送はしていません。繰り返す前に反映されたか確認してください。',
+    steerUnknownTitle: '修正を確認できませんでした',
+    steerUnknownBody: 'Hermes が修正を確認する前に接続が切れたため、配信を確認できません。再送はしていません。繰り返す前にチャットを確認してください。',
+    steerRanSeparatelyTitle: '個別のメッセージとして送信しました',
+    steerRanSeparatelyBody: 'Hermes が修正を実行中のターンに反映する前に接続が切れたため、キューはそれを個別のターンとして実行しました。配信済みのため再送はしません。応答はチャットにあります。',
+    steerRanSeparatelyFailedTitle: '個別のメッセージとして送信しましたが失敗しました',
+    steerRanSeparatelyFailedBody: 'Hermes が修正を実行中のターンに反映する前に接続が切れたため、キューはそれを個別のターンとして実行しましたが、そのターンはエラーで終了しました。配信済みのため再送はしません。チャットでエラーを確認してください。',
     queueLostDiscard: '破棄',
     queueLostDiscardTip:
       'ターン中にゲートウェイが再起動したため完了できません。破棄すると後続のキュー済みターンが実行されます。',
@@ -4094,6 +4104,10 @@ export const jaOverrides = {
       statusDone: '完了',
       resultUnavailable: '結果を取得できません',
       resultInterrupted: '中断されました',
+      connectorOutcome: {
+        unknown: '結果不明',
+        unknownDetail: '応答が返ってこなかったため、アプリではすでに実行されている可能性があります。アプリ内の内容を変更する操作なら、再試行する前にアプリで確認してください。'
+      },
       memoryWriteNoted: 'メモリへの書き込みを記録',
       previewSummary: size => `プレビューを表示中（合計 ${size}）`,
       previewSummaryUnknown: 'プレビューを表示中',

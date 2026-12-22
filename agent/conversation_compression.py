@@ -2960,8 +2960,6 @@ def _rebuild_system_prompt_at_boundary(agent: Any, system_message: str) -> str:
             "compaction tool-definition refresh failed; keeping the session's existing tool snapshot", exc_info=True
         )
 
-    # ALWAYS rebuild the prompt here: keeping old bytes meant prompt-builder changes
-    # never reached long sessions. Equal bytes keep KV; preserve object identity.
     # ALWAYS rebuild the prompt at the admitted-commit boundary (maintainer-directed, #95681 arc). The
     # previous "keep-prompt" containment branch put the OLD bytes back whenever the reloaded memory blocks
     # were already embedded — which meant prompt-builder changes (guidance diets, new blocks, renames) NEVER
@@ -2989,38 +2987,50 @@ def _rebuild_system_prompt_at_boundary(agent: Any, system_message: str) -> str:
     return new_system_prompt
 
 
+def _arm_split_failure_cooldown(agent: Any, error: Exception) -> None:
+    """Keep the next turn from rerunning the doomed compression (#97948). Never masks ``error`` in the handler."""
+    with _swallow('could not record split-failure cooldown', exc_info=True):
+        agent.context_compressor._record_compression_failure_cooldown(
+            _SPLIT_FAILURE_COOLDOWN_SECONDS, f"session_split_failed: {error}")
+
+
 def _salvage_or_refuse_grown_transcript(
-    agent: Any, messages: list, compressed: list, messages_before_compression: Optional[list], *,
-    system_message: str, attempt: _Attempt,
-) -> tuple[Optional[list], Optional[str], set[int]]:
+    agent: Any, messages: list, compressed: list, messages_before_compression: Optional[list], *, attempt: _Attempt,
+) -> tuple[Optional[list], set[int]]:
     """Anti-growth guard for a transcript about to be stored (in-place commits before the gateway can inspect).
     Compares like-for-like rough estimates; on growth tries one mechanical salvage pass, else treats the attempt as a
-    refused no-op. Returns ``(compressed, None, tail ids)`` to proceed or ``(None, prompt, tail ids)`` when refused."""
+    refused no-op. Returns ``(compressed, tail ids)``, or ``(None, set())`` when refused or not measurable."""
     if not agent._session_db:
-        return compressed, None, set()
-    # Pop _compaction_tail tags before the size estimate / rotation: they must not
-    # inflate anti-growth or reach the provider. Track ids: salvage may subset list.
-    tail_tagged_ids = {id(m) for m in compressed if isinstance(m, dict) and m.pop("_compaction_tail", None)}
-    original_messages = messages_before_compression if messages_before_compression is not None else messages
-    # Exempt newly attached native checkpoints: plaintext stays locally, while eligible replay shrinks the wire.
-    if has_new_native_compaction_checkpoint(original_messages, compressed):
-        return compressed, None, tail_tagged_ids
-    _rough_in = estimate_messages_tokens_rough(original_messages)
-    _rough_out = estimate_messages_tokens_rough(compressed)
-    if _rough_out > _rough_in:
-        # Todo refresh and user-turn anchoring run after the compressor's own size check
-        # and can tip a break-even candidate; give it one mechanical salvage pass.
-        from agent.context_compressor import salvage_grown_transcript
-        _salvaged = salvage_grown_transcript(original_messages, compressed, budget=_rough_in)
-        if _salvaged is not None:
-            _salv_est = estimate_messages_tokens_rough(_salvaged)
-            if _salv_est < _rough_in:
-                logger.info(
-                    "Compression salvage recovered a shrinking transcript (session=%s, ~%s -> ~%s tokens)",
-                    agent.session_id or "none", f"{_rough_in:,}", f"{_salv_est:,}",
-                )
-                compressed = _salvaged
-                _rough_out = _salv_est
+        return compressed, set()
+    try:
+        # Pop _compaction_tail tags before the size estimate / rotation: they must not
+        # inflate anti-growth or reach the provider. Track ids: salvage may subset list.
+        tail_tagged_ids = {id(m) for m in compressed if isinstance(m, dict) and m.pop("_compaction_tail", None)}
+        original_messages = messages_before_compression if messages_before_compression is not None else messages
+        # Exempt newly attached native checkpoints: plaintext stays locally, while eligible replay shrinks the wire.
+        if has_new_native_compaction_checkpoint(original_messages, compressed):
+            return compressed, tail_tagged_ids
+        _rough_in = estimate_messages_tokens_rough(original_messages)
+        _rough_out = estimate_messages_tokens_rough(compressed)
+        if _rough_out > _rough_in:
+            # Todo refresh and user-turn anchoring run after the compressor's own size check
+            # and can tip a break-even candidate; give it one mechanical salvage pass.
+            from agent.context_compressor import salvage_grown_transcript
+            _salvaged = salvage_grown_transcript(original_messages, compressed, budget=_rough_in)
+            if _salvaged is not None:
+                _salv_est = estimate_messages_tokens_rough(_salvaged)
+                if _salv_est < _rough_in:
+                    logger.info(
+                        "Compression salvage recovered a shrinking transcript (session=%s, ~%s -> ~%s tokens)",
+                        agent.session_id or "none", f"{_rough_in:,}", f"{_salv_est:,}")
+                    compressed = _salvaged
+                    _rough_out = _salv_est
+    except Exception as e:  # a plugin engine's malformed row: a failed attempt, never a failed turn
+        logger.warning("Compression candidate not measurable (session=%s)", agent.session_id or "none", exc_info=True)
+        _arm_split_failure_cooldown(agent, e)
+        _emit_aborted_attempt_telemetry(agent, attempt.started_at, "session_split_failed", attempt.seed)
+        _restore_prune_rearm_tokens(agent.context_compressor, attempt.snapshot)
+        return None, set()
     if _rough_out > _rough_in:
         logger.warning(
             "Compression refused: compressed transcript would be larger than the original (session=%s, ~%s -> ~%s "
@@ -3034,7 +3044,6 @@ def _salvage_or_refuse_grown_transcript(
             agent.context_compressor._last_compress_refused_would_grow = True
         with contextlib.suppress(Exception):
             agent._emit_warning(COMPRESSION_REFUSED_WOULD_GROW_WARNING)
-        _existing_sp = _existing_system_prompt(agent, system_message)
         _emit_aborted_attempt_telemetry(agent, attempt.started_at, "would_grow", attempt.seed)
         # Count the refusal as an ineffective-compaction strike so the anti-thrash
         # breaker latches; otherwise auto-compress retries the same summary every turn.
@@ -3044,8 +3053,8 @@ def _salvage_or_refuse_grown_transcript(
             # keeps bypassing the latch (force=True skips the guards).
             agent.context_compressor.record_rejected_compaction()
         _restore_prune_rearm_tokens(agent.context_compressor, attempt.snapshot)
-        return None, _existing_sp, tail_tagged_ids
-    return compressed, None, tail_tagged_ids
+        return None, set()
+    return compressed, tail_tagged_ids
 
 
 def _carry_session_state_to_child(agent: Any, old_session_id: str, old_title: Any) -> None:
@@ -3602,13 +3611,7 @@ def _commit_compaction(
                 )
             else:
                 logger.warning("Session DB compression split failed — new session will NOT be indexed: %s", e)
-            # Arm the failure cooldown so the next turn can't rerun the doomed compression;
-            # try/except so a stub compressor can't mask the original error in this handler.
-            with _swallow('could not record split-failure cooldown', exc_info=True):
-                # See #97948.
-                agent.context_compressor._record_compression_failure_cooldown(
-                    _SPLIT_FAILURE_COOLDOWN_SECONDS, f"session_split_failed: {e}"
-                )
+            _arm_split_failure_cooldown(agent, e)
     return _CommitOutcome(
         compressed=compressed, commit_started_at=commit_started_at, old_session_id=old_session_id,
         split_status=split_status, session_commit_succeeded=session_commit_succeeded,
@@ -4056,12 +4059,11 @@ def compress_context(
         compressed_user_turn_outcome = _ensure_compressed_has_user_turn(messages, compressed)
         # Admit BEFORE the rebuild: it reloads memory, tools and plugin sections, and a refusal persists none
         # of it, so the running prompt would change once and then revert when the session is reopened.
-        compressed, refused_prompt, tail_tagged_ids = _salvage_or_refuse_grown_transcript(
-            agent, messages, compressed, messages_before_compression, system_message=system_message, attempt=attempt,
-        )
+        compressed, tail_tagged_ids = _salvage_or_refuse_grown_transcript(
+            agent, messages, compressed, messages_before_compression, attempt=attempt)
         if compressed is None:
             _restore_messages_snapshot(messages, messages_before_compression)
-            return messages, refused_prompt
+            return messages, _existing_system_prompt(agent, system_message)
         new_system_prompt = _rebuild_system_prompt_at_boundary(agent, system_message)
         commit = _commit_compaction(
             agent, messages, compressed, in_place=in_place, lease=lease, new_system_prompt=new_system_prompt,

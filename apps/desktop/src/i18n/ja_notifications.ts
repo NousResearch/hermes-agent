@@ -4,6 +4,24 @@ export const jaNotifications = {
   intro: 'アプリ内トーストとは別の、ネイティブのデスクトップ通知です。設定は端末ごとに保存されます。',
   enableAll: '通知を有効にする',
   enableAllDesc: 'オフで以下の通知をすべて無効にします。',
+  webPushPolicy: {
+    title: '回答が完了したとき',
+    inherit: '既定値を使用（オフ）',
+    inheritOn: '既定値を使用（オン）',
+    on: 'オン',
+    off: 'オフ',
+    failed: 'この会話の通知設定を保存できませんでした。'
+  },
+  webPushProfileDefault: {
+    label: '回答完了通知の既定値（{profile}）',
+    description: '端末間で共有され、このプロフィールの既定値を使用する会話に適用されます。',
+    failed: 'プロフィールの既定値を保存できませんでした。',
+    unavailable: 'プロフィールの既定値を取得できませんでした。'
+  },
+  webPushPreview: {
+    label: 'メッセージのプレビューを表示',
+    description: 'この端末のロック画面に会話のタイトルと最終回答の一部を表示します。オフにすると一般的な通知を表示します。'
+  },
   focusedHint: '完了通知は Hermes がバックグラウンドにあるときのみ表示されます。',
   kinds: {
     approval: {
@@ -42,6 +60,7 @@ export const jaNotifications = {
   browserPermission: {
     title: 'ブラウザー通知',
     allow: '許可',
+    requestFailed: 'ブラウザーが通知の許可を要求できませんでした。このサイトの通知設定を確認してください。',
     states: {
       default:
         'タブがバックグラウンドにある間、このブラウザーで通知を表示します。許可するまではタブのタイトルだけが点滅します。',
@@ -65,6 +84,7 @@ export const jaNotifications = {
   testBody: '通知は正常に動作しています。',
   testSent: 'テストを送信しました。表示されない場合は、OS の通知許可と集中モード／おやすみモードを確認してください。',
   testUnsupported: 'このシステムはネイティブ通知に対応していません。',
+  testFailed: 'テスト通知を送信できませんでした。Hermes を再読み込みして、もう一度お試しください。',
   muteSoundsTitle: 'インターフェース音をミュート',
   muteSoundsDesc:
     '完了・ウェイクワード・思考中の自動通知音、触覚フィードバック、OS 通知の音を無効にします。サウンドのプレビューと音声による応答は引き続き再生されます。',

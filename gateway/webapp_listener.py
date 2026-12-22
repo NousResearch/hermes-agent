@@ -60,6 +60,7 @@ class WebappSettings:
     #: Why a ``webapp:`` block that asks for the Webapp keeps it off (it cannot be used), else None.
     reason: str | None = None
     isolate_listener: bool = False
+    web_push: bool = False
 
     @property
     def bind(self) -> tuple[str, int]:
@@ -77,6 +78,7 @@ class WebappMount:
     home: Path
     public_url: str | None = ""
     isolate_listener: bool = False
+    web_push: bool = False
 
 
 def _config_document(home: Path) -> dict:
@@ -136,7 +138,7 @@ def webapp_settings(home, *, document: dict | None = None) -> WebappSettings:
         return off(f"webapp.isolate_listener must be true or false in {path}", configured)
     if isolated and (os_family() != "linux" or host != DEFAULT_HOST):
         return off("webapp.isolate_listener requires Linux and 127.0.0.1", configured)
-    return replace(configured, enabled=True, isolate_listener=isolated)
+    return replace(configured, enabled=True, isolate_listener=isolated, web_push=block.get("web_push") is True)
 
 
 def configured_port(value: object) -> int | None:
@@ -338,7 +340,7 @@ def listener_plan(home, *, listen: str | None = None) -> tuple[str, int, WebappM
     from hermes_cli.config import get_project_root
     from hermes_cli.webapp import webapp_dist_dir
     mount = WebappMount(dist=webapp_dist_dir(get_project_root()), home=Path(home), public_url=settings.public_url,
-                        isolate_listener=settings.isolate_listener)
+                        isolate_listener=settings.isolate_listener, web_push=settings.web_push)
     return (*settings.bind, mount, None)
 
 

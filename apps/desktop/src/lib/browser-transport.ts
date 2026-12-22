@@ -5,6 +5,7 @@ import type { HermesApiRequest } from '@/global'
 import { getRuntimeI18nLocale } from '@/i18n/runtime'
 import { ImportReplyLost, TransferTargetChanged } from '@/lib/agent-transfer'
 import { readWebappSession, webappSignInRequired } from '@/lib/browser-launch-session'
+import { PUSH_INSTALLATION_HEADER, pushInstallation } from '@/lib/browser-push-installation'
 import { announceCloudSignIn } from '@/lib/cloud-signin-refusal'
 import { type BrowserHostGlobals, hasBrowserHostBootstrap } from '@/lib/platform'
 
@@ -529,9 +530,9 @@ export function isMachineAsleep(error: unknown): boolean {
 export async function browserApi<T>(
   bootstrap: BrowserBootstrap,
   request: HermesApiRequest,
-  options?: { signal?: AbortSignal }
+  options?: { headers?: HeadersInit; signal?: AbortSignal }
 ): Promise<T> {
-  const headers = new Headers()
+  const headers = new Headers(options?.headers)
   let body: BodyInit | undefined
 
   if (request.expectedTransferUrl !== undefined) {
@@ -686,6 +687,7 @@ export async function ticketedWebsocketUrl(
   options?: TicketedWebsocketUrlOptions
 ): Promise<string> {
   const gateway = path === '/api/ws'
+  const installation = gateway && bootstrap.authRequired ? pushInstallation(bootstrap.basePath) : undefined
 
   const result = await browserApi<null | { ticket?: string }>(
     bootstrap,
@@ -695,7 +697,12 @@ export async function ticketedWebsocketUrl(
       profile: gateway ? profile : undefined,
       timeoutMs: options?.timeoutMs
     },
-    options?.signal ? { signal: options.signal } : undefined
+    installation || options?.signal
+      ? {
+          ...(installation ? { headers: { [PUSH_INSTALLATION_HEADER]: installation } } : {}),
+          ...(options?.signal ? { signal: options.signal } : {})
+        }
+      : undefined
   )
 
   const ticket = String(result?.ticket || '').trim()

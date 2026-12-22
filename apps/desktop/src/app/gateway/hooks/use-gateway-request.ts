@@ -72,7 +72,7 @@ async function recoverUnregisteredPrimaryGateway(existing: HermesGateway): Promi
       return { gateway: null, reauthError: null }
     }
 
-    await existing.connect(wsUrl)
+    await existing.connect(wsUrl, conn.connectionId)
 
     return { gateway: existing, reauthError: null }
   } catch (error) {

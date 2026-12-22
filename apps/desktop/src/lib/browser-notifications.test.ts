@@ -544,4 +544,23 @@ describe('installBrowserNotifications', () => {
 
     expect(port.postMessage).toHaveBeenCalledWith(beforeTab)
   })
+
+  it('uses a distinct OS tag for each submitted turnDone response in the same conversation', async () => {
+    FakeNotification.permission = 'granted'
+    const registration = new FakeRegistration()
+    stubServiceWorker(registration)
+    const payload = { focusSessionId: 'stored-chat', kind: 'turnDone', sessionId: 'running-chat', silent: true }
+
+    expect(await notifications.showBrowserNotification({ ...payload, tag: 'first-turn' })).toBe(true)
+    expect(await notifications.showBrowserNotification({ ...payload, tag: 'second-turn' })).toBe(true)
+
+    expect(registration.shown[0].options).toMatchObject({
+      silent: true,
+      tag: 'hermes:turnDone:turn:first-turn'
+    })
+    expect(registration.shown[1].options).toMatchObject({
+      silent: true,
+      tag: 'hermes:turnDone:turn:second-turn'
+    })
+  })
 })

@@ -787,6 +787,7 @@ def _action_create(a: dict[str, Any]) -> str:
             failure_deliver=_resolve_cron_context_deliver(_normalize_deliver_param(a["failure_deliver"])),
             catch_up=a["catch_up"], wrap_response=_wrap_response_override(a["wrap_response"]),
             **({"owner_plugin": a["_owner_plugin"]} if a.get("_owner_plugin") else {}),
+            target_session_id=a["target_session_id"],
             **({"paused": a["paused"], "paused_reason": a["paused_reason"]}
                if a["paused"] is not False or a["paused_reason"] is not None else {}))
     except CronSchedulerRegistrationError as exc:
@@ -1065,6 +1066,8 @@ def _action_update(job: dict[str, Any], a: dict[str, Any]) -> str:
         error = step(job, a, updates)
         if error:
             return tool_error(error, success=False)
+    if a["target_session_id"] is not None:
+        updates["target_session_id"] = a["target_session_id"]
     if not updates:
         return tool_error("No updates provided.", success=False)
     # Checked on the job as it will be stored: either field may be the one this update changes.
@@ -1163,6 +1166,7 @@ def cronjob(
     timezone: Optional[str] = None,
     grace_minutes: Optional[int | str] = None,
     jitter_seconds: Optional[int | str] = None,
+    target_session_id: Optional[str] = None,
     *, _owner_plugin: str | None = None,
 ) -> str:
     """Unified cron job management tool."""

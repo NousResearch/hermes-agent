@@ -11,6 +11,7 @@ from persistence.core.canonical import canonical_json
 from persistence.core.errors import AuthorityRefusal, PermanentStoreError
 from session_rules.api_payloads import compacted_api_payload
 
+from ..gateway.web_push import has_outbox
 from . import admissions_rows as rows
 from .admissions_results import load_result
 
@@ -73,7 +74,7 @@ class AdmissionReadsMixin:
 
     def get(self, *, admission_id: str) -> AdmissionRecord | None:
         row = rows.lookup(self._committed(), admission_id)
-        return rows.record(row) if row is not None else None
+        return rows.record(row, web_push=has_outbox(self._tables(), row)) if row is not None else None
 
     def queue_hold(self, *, session_id: str) -> frozenset[str]:
         return rows.held_requests(self._committed(), session_id)

@@ -424,7 +424,7 @@ function CompactZoneTabs({ activeId, belowControls, closeable, newTab, node, por
             restoreTreePane(paneId)
           }
 
-          activateTreePane(node.id, paneId)
+          activateTreePane(node.id, paneId, 'tab-selection')
         }}
         portal={concise}
         tabActions={tabActions}
@@ -983,7 +983,7 @@ export function TreeGroup({
       restoreTreePane(paneId)
     }
 
-    activateTreePane(node.id, paneId)
+    activateTreePane(node.id, paneId, 'tab-selection')
   }
 
   // A pane whose store owns Close keeps the gesture even when the pane itself

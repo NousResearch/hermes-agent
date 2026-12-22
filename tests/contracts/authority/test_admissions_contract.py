@@ -71,6 +71,7 @@ def test_admission_record_is_the_row_without_digest_or_lineage():
     # CONTRACT: intent, status and outcome are their StrEnums, equal to the stored strings.
     record = AdmissionRecord(seq=1, admission_id="adm-1", request_id="req-1", principal_id=PRINCIPAL, target_session_id=SESSION,
                              payload={}, intent="queue", status="queued", outcome=None, owner_epoch=1, generation=None)
+    assert record.response_ready_control is False and record.web_push is False
     assert record.status == AdmissionStatus.QUEUED and record.intent == AdmissionIntent.QUEUE
     assert type(record.status) is AdmissionStatus and type(record.intent) is AdmissionIntent
     # The outcome column is not constrained to a set, so a stored outcome outside AdmissionOutcome still reads back as its string.

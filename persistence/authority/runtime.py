@@ -16,6 +16,7 @@ from ..core.canonical import canonical_json
 from ..core.errors import AuthorityRefusal
 from ..core.identity import SessionId
 from .admissions import GateRefusal
+from ..gateway.web_push import MODES
 from .vocabulary import OwnerRule, admission_fingerprint
 
 __all__ = [
@@ -346,8 +347,15 @@ class Sidebar(_Command):
         return out
 
 
+@dataclass(frozen=True, slots=True)
+class ResponseReady(_Command):
+    mode: str
+    operation: ClassVar[str] = "response_ready"
+    _keys: ClassVar[tuple[str, ...]] = ("mode",)
+
+
 #: The closed command union of ``mutate`` and ``prepare_mutation``.
-MutationCommand = ModelPick | Branch | ReasoningPick | Workspace | EditorMcp | EditPolicy | Compress | Delete | Reset | Import | Rewind | Rename | Archive | Sidebar
+MutationCommand = ModelPick | Branch | ReasoningPick | Workspace | EditorMcp | EditPolicy | Compress | Delete | Reset | Import | Rewind | Rename | Archive | Sidebar | ResponseReady
 
 
 def _editor_fingerprint(value: Any) -> str | None:
@@ -449,6 +457,10 @@ _PARSERS = {
 def parse_mutation(operation: Any, payload: Any) -> MutationCommand:
     """Validate an operation and its payload and return the typed command: an unknown operation or an invalid payload is ``AuthorityRefusal('invalid_params')``."""
     if not isinstance(payload, dict) or not isinstance(operation, str):
+        raise AuthorityRefusal("invalid_params")
+    if operation == "response_ready":
+        if payload.keys() == {"mode"} and isinstance(payload["mode"], str) and payload["mode"] in MODES:
+            return ResponseReady(payload["mode"])
         raise AuthorityRefusal("invalid_params")
     parser = _PARSERS.get(operation)
     parsed = parser(operation, payload) if parser is not None else None

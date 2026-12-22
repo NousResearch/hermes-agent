@@ -79,6 +79,7 @@ SESSION_RECORD_DEFAULTS: dict[str, Any] = {
     "tool_pin": None,
     "transcript_revision": 0,
     "runtime_revision": 0,
+    "response_ready": "inherit",
     "runtime_generation": 0,
     "lineage_origin_id": None,
     "model_config_corrupt": False,

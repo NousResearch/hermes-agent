@@ -94,6 +94,7 @@ def pending_rows(authority, ref):
     client must not retire an admission it no longer sees. Callers do NOT hold the stream lock:
     transfer IDs are snapshotted under a brief lock, then all storage reads run outside it."""
     from gateway.session_authority import admission_row
+    from gateway.session_cron_reports import report_payload
     pending = authority._pending_rows(ref)
     if any(row['status'] == 'unknown' for row in pending):
         from gateway.session_detached_workers import project_held_turns, read_hold_slots
@@ -102,7 +103,8 @@ def pending_rows(authority, ref):
         holds = read_hold_slots(authority)
         pending = authority._pending_rows(ref)
         project_held_turns(holds, ref, pending)
-    rows = {row['admission_id']: row for row in pending}
+    # Completion notes wait in the same FIFO, but only their committed note belongs to the viewer.
+    rows = {row['admission_id']: row for row in pending if report_payload(row) is None}
     live = authority.sessions.get(ref.session_id)
     if live is not None:
         with live.event_stream.lock:
@@ -375,7 +377,8 @@ async def replace_queued(connection, ref, params):
         raise AuthorityRefusal('admission_conflict')  # that request id names other work
     try:
         admitted = await authority.submit(actor, request, queue_while_restarting=connection._operator is True,
-                                          replaces=QueuedReplacement(old_id))
+                                          replaces=QueuedReplacement(old_id),
+                                          _web_push_binding=await connection.web_push_binding())
     except Exception:
         # Refused before its write (whose own task retires the reservation, even for a cancelled caller).
         from gateway.session_queue_hold import retire

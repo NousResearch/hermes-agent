@@ -324,6 +324,12 @@ def apply_command(repo: Any, session_id: str, command: MutationCommand, prepared
     payload = rows.encode(command.payload())
     if command.operation in _PREPARED:
         return _PREPARED[command.operation](repo, session_id, payload, prepared)
+    if command.operation == "response_ready":
+        from ..gateway.web_push import change_policy
+
+        _, authority, tables = _ctx(repo)
+        target, policy = change_policy(tables, authority, session_id, payload["mode"])
+        return {target}, {"response_ready_policy": policy}
     if command.operation == "delete":
         return _delete(repo, session_id, payload, media_root, owner)
     if command.operation == "import":

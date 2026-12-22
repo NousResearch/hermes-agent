@@ -155,10 +155,10 @@ export function Harness({
   const sessionStates = useRef(new Map<string, ClientSessionState>())
   const queryClient = useRef(new QueryClient())
 
-  const updateSessionState: Parameters<typeof useMessageStream>[0]['updateSessionState'] = (
-    sessionId,
-    updater,
-    storedId
+  const updateSessionState = (
+    sessionId: string,
+    updater: (state: ClientSessionState) => ClientSessionState,
+    storedId?: string | null
   ) => {
     const next = updater(stateRef.current)
     stateRef.current = next as never

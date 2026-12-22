@@ -1,12 +1,17 @@
+import { LOCAL_CONNECTION_ID } from '@hermes/shared'
 import { QueryClient } from '@tanstack/react-query'
 import { act, cleanup } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { isTargetSessionBusy } from '@/app/session/hooks/use-prompt-actions/utils'
 import type { ClientSessionState } from '@/app/types'
+import * as browserPush from '@/lib/browser-web-push'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { modelOptionsQueryKey } from '@/lib/model-options'
-import { setCurrentModel, setCurrentProvider } from '@/store/session'
+import * as gateways from '@/store/gateway'
+import { $activeGatewayProfile } from '@/store/profile'
+import { $sessions, setCurrentModel, setCurrentProvider } from '@/store/session'
+import { $focusedRuntimeId } from '@/store/session-states'
 
 import { type MessageStreamHarness, renderMessageStream } from './test-harness'
 import { PRE_TURN_LIVE_SETTLE_GRACE_MS } from './utils'
@@ -55,6 +60,74 @@ afterEach(() => {
   setCurrentProvider('')
   vi.useRealTimers()
   vi.restoreAllMocks()
+})
+
+describe('cron report notifications', () => {
+  const transcriptOwner = { connectionId: LOCAL_CONNECTION_ID, profile: ACTIVE_PROFILE }
+
+  const reportInfo = (payload: Record<string, unknown>) => act(() => stream.handleEvent({
+    ...transcriptOwner, payload, session_id: ACTIVE_SID, type: 'session.info'
+  }))
+
+  const previousProfile = $activeGatewayProfile.get()
+
+  beforeEach(() => {
+    $activeGatewayProfile.set(ACTIVE_PROFILE)
+    vi.spyOn(gateways, 'activeGatewayConnectionId').mockReturnValue(LOCAL_CONNECTION_ID)
+  })
+
+  afterEach(() => $activeGatewayProfile.set(previousProfile))
+
+  it.each([true, false])('appends a committed report once and acknowledges only the focused document (%s)', visible => {
+    const acknowledge = vi.spyOn(browserPush, 'acknowledgeBrowserPush').mockImplementation(() => {})
+    vi.spyOn(window.document, 'hidden', 'get').mockReturnValue(!visible)
+    vi.spyOn(window.document, 'hasFocus').mockReturnValue(visible)
+    vi.spyOn($focusedRuntimeId, 'get').mockReturnValue(ACTIVE_SID)
+    mountStream()
+    sessionStates!.set(ACTIVE_SID, { ...createClientSessionState(), transcriptOwner, storedSessionId: 'target-chat' })
+    const report = { content: 'Synthetic report note', id: 'b'.repeat(32), row_id: 10, timestamp: 100 }
+    reportInfo({ cron_report: report, stored_session_id: 'target-chat' })
+    expect(sessionStates!.get(ACTIVE_SID)!.messages.map(row => row.rowId)).toEqual([10])
+    expect(acknowledge).toHaveBeenCalledTimes(visible ? 1 : 0)
+
+    reportInfo({ cron_report: report, stored_session_id: 'target-chat' })
+    reportInfo({ cron_report: { ...report, row_id: 9 }, stored_session_id: 'target-chat' })
+    expect(sessionStates!.get(ACTIVE_SID)!.messages.map(row => row.rowId)).toEqual([10])
+  })
+
+  it('applies and acknowledges the logical root report on a bound compressed tip', () => {
+    const acknowledge = vi.spyOn(browserPush, 'acknowledgeBrowserPush').mockImplementation(() => {})
+    vi.spyOn(window.document, 'hidden', 'get').mockReturnValue(false)
+    vi.spyOn(window.document, 'hasFocus').mockReturnValue(true)
+    vi.spyOn($focusedRuntimeId, 'get').mockReturnValue(ACTIVE_SID)
+    vi.spyOn($sessions, 'get').mockReturnValue([{
+      _lineage_ids: ['root', 'tip'],
+      _lineage_root_id: 'root',
+      id: 'tip',
+      profile: ACTIVE_PROFILE
+    } as never])
+    mountStream()
+    sessionStates!.set(ACTIVE_SID, { ...createClientSessionState(), transcriptOwner, storedSessionId: 'tip' })
+    const report = { content: 'Synthetic compressed report', id: 'd'.repeat(32), row_id: 42, timestamp: 100 }
+
+    reportInfo({ cron_report: report, stored_session_id: 'root' })
+    reportInfo({ cron_report: { ...report, row_id: 43 }, stored_session_id: 'foreign' })
+
+    expect(sessionStates!.get(ACTIVE_SID)!.messages.map(row => row.rowId)).toEqual([42])
+    expect(acknowledge).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not acknowledge a report on a different stored binding', () => {
+    const acknowledge = vi.spyOn(browserPush, 'acknowledgeBrowserPush').mockImplementation(() => {})
+    mountStream()
+    sessionStates!.set(ACTIVE_SID, { ...createClientSessionState(), transcriptOwner, storedSessionId: 'other-chat' })
+    reportInfo({
+      cron_report: { content: 'Synthetic report note', id: 'b'.repeat(32), row_id: 10, timestamp: 100 },
+      stored_session_id: 'target-chat'
+    })
+    expect(sessionStates!.get(ACTIVE_SID)!.messages).toEqual([])
+    expect(acknowledge).not.toHaveBeenCalled()
+  })
 })
 
 describe('session.info config refetch gating', () => {

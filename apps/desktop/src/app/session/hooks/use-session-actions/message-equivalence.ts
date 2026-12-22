@@ -51,6 +51,8 @@ const COMPARED_FIELDS = [
   // The inline resend offer and its payload: a refresh that learns or loses it
   // changes whether the notice is actionable.
   'failedTurnRetry',
+  // The report flag switches the user row to the Markdown report presentation.
+  'cronReport',
   'hidden',
   'branchGroupId',
   'interim',
@@ -181,7 +183,7 @@ export function chatReactionsEquivalent(a: ChatMessage['reactions'], b: ChatMess
 // the continuation's start, so a resume waiting meanwhile must keep it;
 // `voiceAside` can reach a row only on a later refresh, and voice speech reads
 // it to keep the unheard answer before that row; `afterHiddenPrompt` moves the work fold.
-const FLAG_FIELDS = ['interim', 'queuedTurnStarted', 'continued', 'voiceAside', 'afterHiddenPrompt'] as const
+const FLAG_FIELDS = ['interim', 'queuedTurnStarted', 'continued', 'voiceAside', 'afterHiddenPrompt', 'cronReport'] as const
 
 const flagsDiffer = (a: ChatMessage, b: ChatMessage) =>
   a.pluginCard?.cardId !== b.pluginCard?.cardId ||

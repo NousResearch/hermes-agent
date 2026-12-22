@@ -25,6 +25,9 @@ VALID = [
     ("import", {"sessions": [{"id": "s"}]}, rt.Import(({"id": "s"},))),
     ("rewind", {"target_message_id": 4, "preserve_compaction_handoff": False}, rt.Rewind(4, False)),
     ("rename", {"title": "t"}, rt.Rename("t")),
+    ("response_ready", {"mode": "inherit"}, rt.ResponseReady("inherit")),
+    ("response_ready", {"mode": "on"}, rt.ResponseReady("on")),
+    ("response_ready", {"mode": "off"}, rt.ResponseReady("off")),
     ("archive", {"archived": True}, rt.Archive(True)),
     ("sidebar", {"pinned": True, "unread": False}, rt.Sidebar(pinned=True, unread=False)),
 ]
@@ -34,6 +37,8 @@ INVALID = [
     ("branch", {"through_message_id": 0}), ("branch", {"mcp_servers": {"fingerprint": 1}}), ("reasoning", {"effort": "loud"}),
     ("workspace", {"cwd": "  "}), ("edit_policy", {"policy": "never"}), ("compress", {"keep_last": 2}), ("compress", {"preview": 1}),
     ("delete", {"x": 1}), ("delete", {"keep_pinned": 1}), ("import", {"sessions": {}}), ("rewind", {"target_message_id": True}), ("rename", {"title": 1}),
+    ("response_ready", {}), ("response_ready", {"mode": True}), ("response_ready", {"mode": "yes"}),
+    ("response_ready", {"mode": "on", "extra": False}),
     ("archive", {"archived": 1}), ("sidebar", {}), ("sidebar", {"color": "red"}), ("unknown", {}), (None, {}), ("rename", ["title"]),
 ]
 

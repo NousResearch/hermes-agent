@@ -24,7 +24,7 @@ from gateway.session_contract import (
 from gateway.run_inbound_reaped import evict_reaped_agent_off_loop
 from gateway.session_backfills.legacy_rows import backfill_compression_created_sources, backfill_legacy_session_owners
 from gateway.session_events import READ_THEN_LOCK_READS, Overtaken, SessionEvents
-from gateway import session_input_cancel, session_queue_hold
+from gateway import session_cron_reports, session_input_cancel, session_queue_hold
 from gateway.session_live_listing import masked_pending, shown_before_read
 from gateway.session_pending_controls import PendingControls
 from gateway.reply_delivery import reconcile_local_replies
@@ -68,6 +68,8 @@ def admission_row(record):
     row = asdict(record)
     row.pop('queued_owner_epoch', None)
     row.pop('batch', None)
+    if not row.get('web_push'):
+        row.pop('web_push', None)
     return row
 
 
@@ -594,7 +596,7 @@ class SessionAuthority:
                                 display_kind=(payload.get('display_v1') or {}).get('kind'),
                                 detached_hold=row.get('detached_hold'))
 
-    def _publish_pending(self, ref):
+    def _publish_pending(self, ref, *, cron_report=None):
         from gateway.session_retirement import restore_retired
         restore_retired(self, ref.session_id)  # input committed after its conversation retired
         live = self.sessions[ref.session_id]
@@ -624,6 +626,7 @@ class SessionAuthority:
                     'running': handle.execution_state == 'running',
                     'execution_generation': handle.execution_generation,
                     'revision': handle.revision,
+                    **({'cron_report': cron_report} if cron_report else {}),
                 }, event_type='session.info')
                 break
         else:
@@ -1040,7 +1043,7 @@ class SessionAuthority:
 
     async def submit(self, actor: SessionActor, request: Submission, *, queue_while_restarting=False,
                      _kanban_card=None, replaces=None, supersedes=None, api_target=None, hosted=None,
-                     resumes_hold=False):
+                     resumes_hold=False, _web_push_binding=None):
         """``queue_while_restarting``: the caller is an interactive client attached to a restart's
         after-turn wait, which commits the input queued for the next owner. Machine callers (a2a,
         kanban, hosted rooms) keep the plain ``runtime_draining`` refusal and retry against the next
@@ -1066,10 +1069,11 @@ class SessionAuthority:
             with capture_lease():  # captured bytes are held from capture until commit or refusal
                 return session_input_cancel.cancelled_input_receipt(self, actor, request) or await self._submit(
                     actor, request, queue_only=queue_while_restarting is True, _kanban_card=_kanban_card, replaces=replaces,
-                    supersedes=supersedes, api_target=api_target, hosted=hosted, resumes_hold=resumes_hold, _trace=received)
+                    supersedes=supersedes, api_target=api_target, hosted=hosted, resumes_hold=resumes_hold, _trace=received,
+                    _web_push_binding=_web_push_binding)
 
     async def _submit(self, actor, request, *, queue_only=False, _kanban_card=None, replaces=None, supersedes=None,
-                      api_target=None, hosted=None, resumes_hold=False, _trace=None):
+                      api_target=None, hosted=None, resumes_hold=False, _trace=None, _web_push_binding=None):
         self._require_admission_open(queue_only=queue_only)
         if (request.intent != 'queue' or not {'text'} <= set(request.payload) <= {
                 'text', 'attachments', 'finite', 'unattended', 'hermes_launched', 'surface', 'voice_context', 'interrupted',
@@ -1104,6 +1108,8 @@ class SessionAuthority:
             payload['local_operator_v1'] = {
                 'profile_id': self.profile_id, 'session_id': request.ref.session_id,
                 'principal_id': actor.subject}
+        from gateway.web_push.conversation import owns_policy
+        can_control_push = owns_policy(self, request.ref, actor.subject) and 'session:control' in actor.capabilities
         def admit():
             decision = AdmissionHold()  # the store's release decision, from this write: a second read could fail
             try:
@@ -1112,7 +1118,8 @@ class SessionAuthority:
                     request_id=request.request_id, payload=payload,
                     intent='redirect' if request.interrupt_admission_id else request.intent,
                     gate=self.gate_refusal(queue_only=queue_only), replaces=replaces, supersedes=supersedes,
-                    api_target=api_target, hosted=hosted, resumes_hold=bool(resumes_hold), hold_result=decision)
+                    api_target=api_target, hosted=hosted, resumes_hold=bool(resumes_hold), hold_result=decision,
+                    response_ready_control=can_control_push, push_target=_web_push_binding)
                 return admission_row(row), created, decision.kept
             except Exception:
                 self._release_refused_capture(request, payload)
@@ -1571,6 +1578,8 @@ class SessionAuthority:
             if any(row['status'] == 'unknown' for row in pending):
                 raise AuthorityRefusal('unknown_execution')
             first = session_queue_hold.next_queued(pending)
+            if (rep := await session_cron_reports.claim_if_report(self, ref, live, first)) is not None:
+                return rep[0], first
             if await session_queue_hold.drain_holds_head(self, ref, live, first):
                 return 'held', first
             from gateway.config import Platform
@@ -1887,6 +1896,8 @@ class SessionAuthority:
                 from gateway.session_prompt_suggestion import retire_or_offer_at_idle
                 retire_or_offer_at_idle(self, ref, live)
                 return
+            if await session_cron_reports.finish_report(self, ref, live, row):
+                continue
             if not await self._run_claimed(ref, live, row):
                 return
 

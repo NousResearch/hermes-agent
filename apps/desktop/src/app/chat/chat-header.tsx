@@ -13,6 +13,7 @@ import type { SessionInfo } from '@/types/hermes'
 import { titlebarHeaderBaseClass, titlebarHeaderShadowClass, titlebarHeaderTitleClass } from '../shell/titlebar'
 
 import { ProfileTag } from './profile-tag'
+import { ConversationResponseReadyPolicy } from './response-ready-policy'
 import { SessionActionsMenu } from './sidebar/session-actions-menu'
 
 export interface ChatHeaderProps {
@@ -20,6 +21,7 @@ export interface ChatHeaderProps {
   isRoutedSessionView: boolean
   onDeleteSelectedSession: () => void
   onToggleSelectedPin: () => void
+  routeMatchesRuntime?: boolean
   selectedSessionId: null | string
 }
 
@@ -59,6 +61,7 @@ export function ChatHeader({
   isRoutedSessionView,
   onDeleteSelectedSession,
   onToggleSelectedPin,
+  routeMatchesRuntime = true,
   selectedSessionId
 }: ChatHeaderProps) {
   const sessions = useStore($sessions)
@@ -118,6 +121,7 @@ export function ChatHeader({
         >
           <ChatHeaderIdentitySlot sessionId={identitySessionId} title={title} />
         </SessionActionsMenu>
+        {activeSessionId && routeMatchesRuntime && <ConversationResponseReadyPolicy sessionId={activeSessionId} />}
       </div>
     </header>
   )

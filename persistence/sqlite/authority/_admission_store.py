@@ -19,11 +19,14 @@ from persistence.authority.vocabulary import (
     ADMISSION_QUEUE_MAX, ADMITTED_REQUEST_CONFLICT, STEERING, admission_fingerprint, retry_input)
 from persistence.authority.admissions import (
     SteerEvidence, SteerTransfers, check_batch, check_return_batch, merged_wait, raise_gate, wait_values, wait_view)
+from persistence.authority.cron_reports import REPORT_PRINCIPAL
 from persistence.core.errors import AuthorityRefusal
 
 from .._schema import _delete_meta, _meta_row
+from ..gateway import _web_push_store as web_push
 from ._admission_owner import authorize_admission, close_discarded_turn
 from ._queue_hold import add_held, held_requests, inherit_hold, release_hold, resume_hold
+from . import _cron_reports as reports
 from ._runtime import (
     WAIT_PREFIX,
     _CANCEL_QUEUED,
@@ -82,7 +85,8 @@ def admit_session_input(holder, *, epoch: int, principal_id: str, session_id: st
                         request_id: str, payload: Mapping[str, Any], intent: str = 'queue',
                         gate=None, replaces=None, supersedes=None, api_target=None, rewrite=None,
                         hosted=None, fold=None, resumes_hold=False, inherits_hold_from=None,
-                        hold_result=None) -> tuple[dict, bool]:
+                        hold_result=None, response_ready_control=False, push_target=None,
+                        cron_report_target=None) -> tuple[dict, bool]:
     """Admit input; ``(row, created)``. ``gate`` (the owner's ``GateRefusal``, or a callable answered here on every
     attempt) refuses a NEW write after the queue cap, then the typed extras run in the same write before the insert. Exact
     existing and terminal replays bypass both; ``replaces`` runs its replay check on the exact live replay. Only the
@@ -93,6 +97,8 @@ def admit_session_input(holder, *, epoch: int, principal_id: str, session_id: st
         _text(value)
     if intent not in ('queue', 'steer', 'redirect'):
         raise AuthorityRefusal('invalid_params')
+    if (principal_id == REPORT_PRINCIPAL) != (cron_report_target is not None):
+        raise AuthorityRefusal("permission_denied")
     stored_payload = _sqlite_payload_json(payload)
     if hold_result is not None:  # stamped only by the write that creates the row
         hold_result.held = hold_result.kept = False
@@ -129,6 +135,8 @@ def admit_session_input(holder, *, epoch: int, principal_id: str, session_id: st
         authorize_admission(holder, conn, epoch=epoch, principal_id=principal_id, session_id=session_id,
                             request_id=request_id, replaces=replaces, supersedes=supersedes,
                             api_target=api_target, rewrite=rewrite, hosted=hosted, fold=fold)
+        if cron_report_target is not None:
+            reports.checked_target(conn, session_id, cron_report_target)
         # Every way of replacing a held row holds its replacement: the replacement carries its input.
         for previous in (replaces and replaces.admission_id, supersedes, fold and fold.admission_id):
             if previous is not None:
@@ -140,17 +148,21 @@ def admit_session_input(holder, *, epoch: int, principal_id: str, session_id: st
             hold_result.held, hold_result.kept = request_id in held_requests(conn, session_id), kept
         admission_id = uuid.uuid4().hex
         conn.execute('''INSERT INTO session_admissions(admission_id,request_id,principal_id,
-            target_session_id,lineage_json,payload_json,payload_digest,intent,status,owner_epoch)
-            VALUES(?,?,?,?,?,?,?,?,'queued',?)''',
-            (admission_id, request_id, principal_id, session_id, json.dumps([session_id]), stored_payload, digest, intent, epoch))
-        return _row(_admission(conn, admission_id)), True
+            target_session_id,lineage_json,payload_json,payload_digest,intent,status,owner_epoch,response_ready_control)
+            VALUES(?,?,?,?,?,?,?,?,'queued',?,?)''',
+            (admission_id, request_id, principal_id, session_id, json.dumps([session_id]), stored_payload, digest,
+             intent, epoch, response_ready_control))
+        if push_target is not None:
+            web_push.bind(conn, admission_id, push_target.device, push_target.owner, push_target.login,
+                          push_target.vapid, grant=push_target.grant, version=push_target.version)
+        return web_push.annotate(conn, _row(_admission(conn, admission_id))), True
     return holder._execute_write(write)
 
 
 def get_session_admission(holder, *, admission_id: str) -> dict | None:
     with holder._read_ctx() as conn:
         row = conn.execute('SELECT * FROM session_admissions WHERE admission_id=?', (admission_id,)).fetchone()
-        return _row(row if row is not None else terminal_admission(conn, admission_id))
+        return web_push.annotate(conn, _row(row if row is not None else terminal_admission(conn, admission_id)))
 
 
 def steer_evidence(holder, *, admission_id: str) -> SteerEvidence | None:
@@ -199,7 +211,7 @@ _ANY_HEAD = object()
 
 
 def claim_session_input(holder, *, epoch: int, session_id: str, gate=None, head=_ANY_HEAD,
-                        batch=()) -> dict[str, Any] | Literal[False] | None:
+                        batch=(), cron_report=None) -> dict[str, Any] | Literal[False] | None:
     """Claim the FIFO head. ``gate`` (the owner's ``GateRefusal``, or a callable answered here on every attempt)
     refuses right after the epoch fence. ``head`` is the admission id the caller's preclaim checks validated (None: it saw nothing queued); if
     the head is another row by the time this write runs, nothing is claimed and False tells the caller to re-read and
@@ -227,12 +239,22 @@ def claim_session_input(holder, *, epoch: int, session_id: str, gate=None, head=
             return False
         if row is None:
             return None
+        if cron_report is not None:
+            outcome, frame = reports.materialize(holder, conn, session_id, _row(row), *cron_report)
+            conn.execute("UPDATE session_admissions SET status='terminal',owner_epoch=?,outcome=? WHERE admission_id=?",
+                         (epoch, outcome, row['admission_id']))
+            conn.execute("UPDATE sessions SET runtime_revision=runtime_revision+1 WHERE id=?", (session_id,))
+            return {**_row(_admission(conn, row['admission_id'])), "cron_report": frame}
+        if row['principal_id'] == REPORT_PRINCIPAL:
+            raise AuthorityRefusal("permission_denied")
         siblings = []
         if batch:
             siblings = conn.execute("SELECT * FROM session_admissions WHERE target_session_id=? AND status='queued' "
                                     "AND seq>? ORDER BY seq LIMIT ?", (session_id, row['seq'], len(batch))).fetchall()
             if tuple(sibling['admission_id'] for sibling in siblings) != batch:
                 return False
+            if any(sibling['principal_id'] == REPORT_PRINCIPAL for sibling in siblings):
+                raise AuthorityRefusal("permission_denied")
         # A person's Stop holds these rows until they resume the queue (``hold_session_queue``), across restarts.
         if held_requests(conn, session_id) & {member['request_id'] for member in (row, *siblings)}:
             raise AuthorityRefusal('queue_held')
@@ -253,7 +275,7 @@ def claim_session_input(holder, *, epoch: int, session_id: str, gate=None, head=
             claimed = _row(_admission(conn, member['admission_id']))
             claimed['queued_owner_epoch'] = member['owner_epoch']
             claimed['batch'] = ()
-            started.append(claimed)
+            started.append(web_push.annotate(conn, claimed))
         # A fresh claim starts with no wait: a returned claim's generation is reused, so its record must not read on.
         _drop_wait(conn, *(member['admission_id'] for member in started))
         started[0]['batch'] = tuple(started[1:])
@@ -346,7 +368,9 @@ def settle_session_input(holder, *, epoch: int, admission_id: str, generation: i
         _drop_wait(conn, *(member['admission_id'] for member in members))
         settle_steer_transfers(conn, epoch=epoch, generation=generation, transfers=_transfers, outcome=outcome)
         conn.execute('UPDATE sessions SET runtime_revision=runtime_revision+1 WHERE id=?', (row['target_session_id'],))
-        return _row(_admission(conn, admission_id))
+        for member in members:
+            web_push.settled(conn, member, outcome)
+        return web_push.annotate(conn, _row(_admission(conn, admission_id)))
     return holder._execute_write(write)
 
 
@@ -613,5 +637,7 @@ def resolve_unknown_session_input(holder, *, epoch: int, admission_id: str, gene
                          (outcome, member['admission_id']))
         _drop_wait(conn, *(member['admission_id'] for member in members))
         conn.execute('UPDATE sessions SET runtime_revision=runtime_revision+1 WHERE id=?', (row['target_session_id'],))
-        return _row(_admission(conn, admission_id))
+        for member in members:
+            web_push.settled(conn, member, outcome)
+        return web_push.annotate(conn, _row(_admission(conn, admission_id)))
     return holder._execute_write(write)

@@ -4,6 +4,24 @@ export const deNotifications = {
   intro: 'OS-Benachrichtigungen (keine In-App-Toasts). Pro Gerät.',
   enableAll: 'Benachrichtigungen aktivieren',
   enableAllDesc: 'Aus schaltet jede Benachrichtigung unten stumm.',
+  webPushPolicy: {
+    title: 'Antwort fertig',
+    inherit: 'Erben (aus)',
+    inheritOn: 'Erben (an)',
+    on: 'An',
+    off: 'Aus',
+    failed: 'Die Benachrichtigungseinstellung für dieses Gespräch konnte nicht gespeichert werden.'
+  },
+  webPushProfileDefault: {
+    label: 'Standard für „Antwort fertig“ ({profile})',
+    description: 'Gilt auf allen Geräten für Gespräche, die den Profilstandard übernehmen.',
+    failed: 'Der Profilstandard konnte nicht gespeichert werden.',
+    unavailable: 'Der Profilstandard konnte nicht gelesen werden.'
+  },
+  webPushPreview: {
+    label: 'Nachrichtenvorschau anzeigen',
+    description: 'Zeigt auf dem Sperrbildschirm dieses Geräts den Gesprächstitel und einen Teil der endgültigen Antwort. Aus zeigt eine allgemeine Benachrichtigung.'
+  },
   focusedHint: 'Abschluss-Alerts feuern nur, während Hermes im Hintergrund ist.',
   kinds: {
     approval: {
@@ -42,6 +60,7 @@ export const deNotifications = {
   browserPermission: {
     title: 'Browser-Benachrichtigungen',
     allow: 'Erlauben',
+    requestFailed: 'Der Browser konnte die Berechtigung für Benachrichtigungen nicht anfragen. Prüfe die Website-Einstellungen.',
     states: {
       default:
         'Hinweise dieses Browsers anzeigen, während der Tab im Hintergrund ist. Bis du es erlaubst, blinkt nur der Tab-Titel.',
@@ -66,6 +85,7 @@ export const deNotifications = {
   testSent:
     'Test gesendet. Wenn nichts erscheint, überprüfen Sie die Benachrichtigungsberechtigungen Ihres Betriebssystems und Fokus/Nicht stören.',
   testUnsupported: 'Dieses System unterstützt keine nativen Benachrichtigungen.',
+  testFailed: 'Die Testbenachrichtigung konnte nicht gesendet werden. Lade Hermes neu und versuche es erneut.',
   muteSoundsTitle: 'Oberflächentöne stummschalten',
   muteSoundsDesc:
     'Schaltet automatische Abschluss-, Aktivierungs- und Denktöne, haptisches Feedback und die Töne von Systembenachrichtigungen aus. Klangvorschauen und gesprochene Antworten werden weiterhin abgespielt.',

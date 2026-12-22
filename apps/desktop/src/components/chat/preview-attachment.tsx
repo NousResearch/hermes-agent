@@ -5,6 +5,7 @@ import { useSessionView } from '@/app/chat/session-view'
 import { useRevealLabel } from '@/components/chat/show-in-folder'
 import { useTranscriptOrigin } from '@/hooks/use-local-file'
 import { useI18n } from '@/i18n'
+import { resolveAgentHostPath } from '@/lib/agent-path'
 import { openExternalLink } from '@/lib/external-link'
 import { Download, FolderOpen, MonitorPlay } from '@/lib/icons'
 import { fileBelongsHere, type FileOrigin, findLocalFile, isUserDeviceFile } from '@/lib/local-file'
@@ -21,7 +22,7 @@ type LocalTargetState =
   /** `reached`: an agent on another machine put it here, so its gateway cannot preview or download it. */
   { path: string; reached?: boolean; type: 'directory' | 'file' } | { type: 'missing' } | null
 
-async function classifyLocalTarget(rawTarget: string, origin: FileOrigin): Promise<LocalTargetState> {
+async function classifyLocalTarget(rawTarget: string, origin: FileOrigin, sessionId: string): Promise<LocalTargetState> {
   const bridge = window.hermesDesktop
 
   // Only files on this computer are knowable here; another machine's paths keep
@@ -47,7 +48,10 @@ async function classifyLocalTarget(rawTarget: string, origin: FileOrigin): Promi
     }
 
     if (resolved.previewKind === 'missing') {
-      return { type: 'missing' }
+      // A docker agent's container path: the gateway knows the host file behind it (#143098).
+      const hostPath = await resolveAgentHostPath(rawTarget, { sessionId })
+
+      return hostPath ? { path: hostPath, type: 'file' } : { type: 'missing' }
     }
 
     if (resolved.previewKind === 'directory' && resolved.path) {
@@ -119,7 +123,7 @@ export function PreviewAttachment({ target }: { target: string }) {
   useEffect(() => {
     let current = true
 
-    void classifyLocalTarget(target, origin).then(state => {
+    void classifyLocalTarget(target, origin, sessionId).then(state => {
       if (current) {
         setLocalTarget(state)
       }
@@ -128,7 +132,7 @@ export function PreviewAttachment({ target }: { target: string }) {
     return () => {
       current = false
     }
-  }, [busy, origin, target])
+  }, [busy, origin, sessionId, target])
 
   async function openInFileManager(path: string, directory: boolean) {
     if (opening) {

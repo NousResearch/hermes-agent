@@ -1,0 +1,58 @@
+name: verdict
+repo: https://github.com/andrexibiza/hermes-verdict
+sha: c453503e72be827419ce3b4d90d2d08e07eb6dc6
+title: verdict — the decision layer for Hermes agents
+description: >-
+  Safer tools, cheaper turns, and every judgment explained, budgeted and auditable. verdict is
+  one unified decision layer for Hermes: typed questions (noul, choice, score) answered with
+  calibrated probabilities by a failover chain (OpenCode Go Jev/Gemini Decision, TypeSafe Jev,
+  OpenAI Decisions, local Ollama, or any compatible HTTPS endpoint), turned into deterministic
+  fail-closed policies in code. Unlike a single-purpose approval reviewer, router or pre-tool
+  guard, one gate, one redacted request path, one atomic spend ledger and one decision journal
+  cover the whole judgment surface: smart approvals, per-turn reasoning-effort and model
+  routing, a pre-tool safety gate, post-tool result review, a memory-write gate, a completion
+  check after edits, inbound message triage, a reply grounding check, a cron wake gate, an
+  advisory skill router, file classification and cleanup, a directory cleanup sweep, and
+  knowledge-graph recipes (type, ingest, assert, merge, conflict, maintain). Adds a `decide`
+  tool, the `hermes verdict` CLI and `/verdict` command; custom recipes live in YAML and can be
+  simulated with no model call. Policy is data: three-valued logic, full rule traces,
+  per-recipe activation profiles (observe, guarded, strict), atomic budgets (per-call, hourly,
+  daily, monthly, total and per tag), a decision cache, provider failover with a circuit
+  breaker, optional local/free-first routing and second-route disagreement checks. The journal
+  keeps answers, verdict, rule, trace, cost and route — never the raw state — and supports
+  outcome marking, Brier calibration, reliability diagrams, trends, a labeled real-model eval
+  command, and an automatic threshold self-improvement loop with automatic rollback. Every
+  safety gate fails closed: approvals ESCALATE, the pre-tool and memory gates block (and a
+  disagreement in those gates blocks), completion sends the agent back to work, grounding flags
+  the reply, inbound triage dispatches an unjudged message, post-tool review marks the result
+  unverified, effort routing raises to the deepest level, and the cron gate skips the run.
+  Standard library only. Disclosure — the redacted state and questions for each decision leave
+  the machine for the selected provider (opencode.ai by default; api.typesafe.ai,
+  api.openai.com/v1/decisions, a local Ollama or your own HTTPS endpoint if configured) and are
+  billed to your account there (local is free); API keys are secret settings read through
+  Hermes' secret scope and sent only to their own host; the journal, spend ledger, cache,
+  breaker lease and self-improvement store live under plugin-data/verdict (0600 SQLite files
+  and sidecars); an opt-in payload log (off by default, mode 0600) stores the redacted
+  requests. It reads the configured recipes file, the skills directory for the skill router,
+  the target memory file for the memory gate, and paths/files explicitly passed to its CLI
+  file/sweep/graph commands; it writes report/SVG files only where the operator names a path
+  on the command line. No shell commands, no subprocesses, no background jobs, no telemetry.
+maintainer: andrexibiza
+tier: community
+category: tools
+requires_hermes: ">=0.23"
+docs_url: https://github.com/andrexibiza/hermes-verdict#readme
+image: https://raw.githubusercontent.com/andrexibiza/hermes-verdict/c453503e72be827419ce3b4d90d2d08e07eb6dc6/assets/banner.png
+screenshots:
+  - https://raw.githubusercontent.com/andrexibiza/hermes-verdict/c453503e72be827419ce3b4d90d2d08e07eb6dc6/assets/marketplace/explain.png
+  - https://raw.githubusercontent.com/andrexibiza/hermes-verdict/c453503e72be827419ce3b4d90d2d08e07eb6dc6/assets/marketplace/calibrate.png
+  - https://raw.githubusercontent.com/andrexibiza/hermes-verdict/c453503e72be827419ce3b4d90d2d08e07eb6dc6/assets/marketplace/status.png
+  - https://raw.githubusercontent.com/andrexibiza/hermes-verdict/c453503e72be827419ce3b4d90d2d08e07eb6dc6/assets/marketplace/pre-tool-gate.png
+  - https://raw.githubusercontent.com/andrexibiza/hermes-verdict/c453503e72be827419ce3b4d90d2d08e07eb6dc6/assets/marketplace/memory-gate.png
+version: "0.8.9"
+platforms: []
+capabilities:
+  provides_tools: [decide]
+  provides_hooks: [pre_tool_call, pre_llm_call, transform_tool_result, transform_llm_output, post_approval_response, pre_verify, pre_gateway_dispatch]
+  provides_middleware: [llm_request]
+  requires_env: []

@@ -390,23 +390,37 @@ def test_directory_mode_validates_all_entries_and_removed(tmp_path):
     assert combined.count("ERROR") == combined.count("bad-one.yaml: ERROR")
 
 
-def test_file_name_must_be_the_entry_name(tmp_path):
-    """The catalog is looked up by ``name`` but browsed and linked by file, so the two must agree;
-    the error names the file to rename to, and that rename clears it. ``removed.yaml`` is no entry."""
+@pytest.mark.parametrize("filename", ["hermes-loop-brake.yaml", "Loop-Brake.yaml"])
+def test_file_name_must_be_the_entry_name(tmp_path, filename):
+    """The catalog is looked up by ``name`` but browsed and linked by file, so the two must agree
+    exactly, case included; the error names the file to rename to, and that rename clears it.
+    ``removed.yaml`` is no entry."""
     write_entry(tmp_path, VALID_ENTRY)
     (tmp_path / "removed.yaml").write_text(yaml.safe_dump({"removed": []}), encoding="utf-8")
-    misnamed = write_entry(tmp_path, {**VALID_ENTRY, "name": "loop-brake"}, "hermes-loop-brake.yaml")
+    misnamed = write_entry(tmp_path, {**VALID_ENTRY, "name": "loop-brake"}, filename)
 
     result = run_validator("--json", str(tmp_path))
     assert result.returncode == 1, result.stdout + result.stderr
     errors = {Path(row["path"]).name: row["errors"] for row in json.loads(result.stdout)["files"] if row["errors"]}
-    assert list(errors) == ["hermes-loop-brake.yaml"]
-    assert len(errors["hermes-loop-brake.yaml"]) == 1
-    assert "'loop-brake.yaml'" in errors["hermes-loop-brake.yaml"][0]
+    assert list(errors) == [filename]
+    assert len(errors[filename]) == 1
+    assert "'loop-brake.yaml'" in errors[filename][0]
 
     misnamed.rename(tmp_path / "loop-brake.yaml")
     result = run_validator(str(tmp_path))
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("filename", ["example-plugin.yaml", "removed.yaml"])
+def test_removed_is_a_reserved_entry_name(tmp_path, filename):
+    """``removed.yaml`` is the removal list, so an entry named ``removed`` has no file it could live in:
+    the one error says so instead of sending the author to that file."""
+    path = write_entry(tmp_path, {**VALID_ENTRY, "name": "removed"}, filename)
+    result = run_validator("--json", str(path))
+    assert result.returncode == 1, result.stdout + result.stderr
+    (error,) = json.loads(result.stdout)["files"][0]["errors"]
+    assert "reserved" in error
+    assert "rename it to" not in error
 
 
 def test_directory_mode_all_valid_exits_zero(tmp_path):

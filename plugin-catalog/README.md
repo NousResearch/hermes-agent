@@ -214,7 +214,8 @@ meaningful:
    `plugin-catalog/<name>.yaml`, where `<name>` is exactly its `name:` field, not
    the repository's name when the two differ. The structural check
    (`scripts/validate_plugin_catalog.py`) fails any other file name and prints
-   the expected one. `removed.yaml` is not an entry and keeps its name.
+   the expected one. `removed.yaml` is not an entry and keeps its name, so
+   `removed` is reserved and cannot name an entry.
 <!-- admission-rules:end -->
 
 The step-by-step submission guide, with the same rules and what reviewers check,

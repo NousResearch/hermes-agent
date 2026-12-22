@@ -272,7 +272,8 @@ the same file. The README at the pinned commit renders there by default, and
    `plugin-catalog/<name>.yaml`, where `<name>` is exactly its `name:` field, not
    the repository's name when the two differ. The structural check
    (`scripts/validate_plugin_catalog.py`) fails any other file name and prints
-   the expected one. `removed.yaml` is not an entry and keeps its name.
+   the expected one. `removed.yaml` is not an entry and keeps its name, so
+   `removed` is reserved and cannot name an entry.
 <!-- admission-rules:end -->
 
 ## Updating your entry

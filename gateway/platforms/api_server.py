@@ -113,7 +113,7 @@ from gateway.config import Platform, PlatformConfig
 from gateway.display_config import resolve_display_setting
 from gateway.platforms import (
     api_server_room_dispatch as _room_dispatch, api_server_room_grants as _room_grants, api_server_runs as _api_runs)
-from gateway.platforms import api_server_drain as _api_drain
+from gateway.platforms import api_server_drain as _api_drain, docker_media_paths as _docker_media
 from gateway.platforms.api_server_openai_routes import OpenAICompatRoutesMixin
 from gateway.platforms.api_server_memory_sessions import ApiServerMemorySessions
 from gateway.platforms.api_server_bot_chat import reset_local_title_owner
@@ -132,7 +132,7 @@ from gateway.platforms._shared import coerce_port as _coerce_port, get_scoped_se
 from gateway.platforms._shared import bearer_token, secrets_match
 from gateway.platforms.tcp_site import start_tcp_site
 from persistence import RetiredSessionError, SessionWriteGuarded
-from persistence.conversation.messages import NewMessage, ReplaceMode, TranscriptRead, TranscriptView
+from persistence.conversation.messages import ConversationRequest, NewMessage, ReplaceMode, TranscriptRead, TranscriptView
 from persistence.conversation.sessions import CanonicalTitleLocked, NewSession, RuntimeLock, SessionExists, \
     SessionLineageKind, SessionOrder, SessionQuery, SessionWindow, TitleConflict
 
@@ -680,12 +680,12 @@ def _resolve_media_to_data_urls(text: str) -> str:
         if suffix not in _MEDIA_IMG_EXT:
             return None
         try:
-            if p.stat().st_size > _MEDIA_DATA_URL_MAX_BYTES:
-                return None
-            b64 = base64.b64encode(p.read_bytes()).decode()
+            data = _docker_media.read_pinned_media(str(p), _MEDIA_DATA_URL_MAX_BYTES)
         except OSError:
             return None
-        return f"![image](data:{_MEDIA_MIME[suffix]};base64,{b64})"
+        if data is None:
+            return None
+        return f"![image](data:{_MEDIA_MIME[suffix]};base64,{base64.b64encode(data).decode()})"
 
     def _repl(m: re.Match[str]) -> str:
         return _to_data_url(m.group("path")) or m.group(0)
@@ -2441,12 +2441,12 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             return None, _error_response(f"Session not found: {session_id}", 404, code="session_not_found")
         return _session_row(session), None
 
-    async def _conversation_history_for_session(self, session_id: str) -> list[dict[str, Any]]:
+    async def _conversation_history_for_session(self, session_id: str, *, repair_alternation: bool = True) -> list[dict[str, Any]]:
         store = self._store_beside(await self._ensure_store_async())
         if store is None:
             return []
         try:
-            return [message.as_openai_message() for message in await store.aio.messages.read_conversation(session_id)]
+            return [m.as_openai_message() for m in await store.aio.messages.read_conversation(session_id, ConversationRequest(repair_alternation=repair_alternation))]
         except Exception as exc:
             logger.warning("Failed to load session history for %s: %s", session_id, exc)
             return []
@@ -2974,7 +2974,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             # transient classes re-run the SAME session once, resuming the failed attempt's unanswered
             # tail row from a fresh store read; auth/quota/config/model never re-run.
             if result_retry_action(result) != RETRY_NONE:
-                history = await self._conversation_history_for_session(session_id)
+                history = await self._conversation_history_for_session(session_id, repair_alternation=False)
                 result, usage = await self._run_agent(
                     conversation_history=history, resume_unanswered_turn=True, **ctx["run_kwargs"])
         except AuthorityRefusal as exc:  # e.g. a chat-platform-owned session: /v1/runs' 409, not a 500
@@ -3605,13 +3605,9 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
                         session_model=session_model, confirmed_runtime_lock=confirmed_runtime_lock)
                     if agent_ref is not None:
                         agent_ref[0] = agent
-                    if resume_unanswered_turn:
-                        # A dispatcher's re-run of a failed delivery turn: the DM's own row is already
-                        # in the store (the failed attempt persisted it at turn start), so continue THAT
-                        # row instead of appending a second copy of the same text (#115325).
-                        from agent.session_persistence import adopt_unanswered_turn
-
-                        adopt_unanswered_turn(conversation_history, user_message, agent)
+                    if resume_unanswered_turn and conversation_history:
+                        from agent.session_persistence import resume_unanswered_history
+                        resume_unanswered_history(conversation_history, user_message, agent)
                     if active_run_id:
                         self._active_run_agents[active_run_id] = agent
                     effective_task_id = session_id or str(uuid.uuid4())

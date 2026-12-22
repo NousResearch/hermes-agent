@@ -1,0 +1,106 @@
+"""Operation-specific creative controls. No raw passthrough, media URLs or model IDs."""
+from __future__ import annotations
+
+from typing import Any
+
+from . import creative
+
+
+_SEEDANCE = {"seedance-2.0", "seedance-2.0-fast", "seedance-2.0-mini", "seedance-2.5"}
+
+
+def _choice(*values: str) -> dict[str, Any]:
+    return {"type": "string", "enum": list(values)}
+
+
+def properties(family_id: str) -> dict[str, Any]:
+    props: dict[str, Any] = {}
+    if family_id in _SEEDANCE:
+        props.update(codec=_choice("auto", "H264", "H265"), return_last_frame={"type": "boolean"})
+        if family_id != "seedance-2.0-mini":
+            props["bitrate_mode"] = _choice("standard", "high")
+    if family_id == "seedance-2.5":
+        props.update(
+            task={**_choice("auto", "reference", "editing", "extension"), "description": (
+                "References only. For swaps use editing with @Video1 and @Image1. Editing follows source length; "
+                "extension continues a clip. Input and output video are billed.")},
+            output_format=_choice("mp4", "mov"),
+            draft={"type": "boolean", "description": "480p preview; omit resolution."},
+            seed={"type": "integer", "description": "Reference jobs only."},
+        )
+    if family_id == "flux-3":
+        props["frame_indices"] = {"type": "array", "items": {"type": "integer", "minimum": 0}, "minItems": 1,
+                                  "maxItems": 10, "description": "One distinct position per reference image, 24 fps. Pass duration."}
+    return props
+
+
+def capabilities(family_id: str) -> dict[str, Any]:
+    props = properties(family_id)
+    caps: dict[str, Any] = {"model_options": props} if props else {}
+    if family_id == "flux-3":
+        caps.update(description_notes=["For keyframes pair reference_image_urls with model_options.frame_indices."])
+    return caps
+
+
+def _validate_frames(indices: Any, refs: dict, duration: int | None) -> None:
+    if type(duration) is not int or not 5 <= duration <= 20:
+        raise ValueError("FLUX keyframes need an explicit duration of 5–20 seconds.")
+    if (not isinstance(indices, list) or not 1 <= len(indices) <= 10 or len(indices) != len(refs.get("image", ()))
+            or any(type(i) is not int or not 0 <= i <= duration * 24 for i in indices) or len(indices) != len(set(indices))):
+        raise ValueError("Supply one unique frame_indices position per reference image (1–10), from 0 to duration × 24.")
+
+
+def validate(family_id: str, supplied: Any, refs: dict, duration: int | None,
+             resolution: str | None = None, aspect_ratio: str | None = None) -> dict[str, Any]:
+    options = {} if supplied is None else supplied
+    props = properties(family_id)
+    if not isinstance(options, dict) or options.keys() - props.keys():
+        raise ValueError(f"Unsupported model_options for {family_id}. Available: {', '.join(props) or 'none'}.")
+    options = {name: value if name == "frame_indices" else creative.check_scalar(name, props[name], value)
+               for name, value in options.items()}
+    if family_id == "flux-3" and (refs or "frame_indices" in options):
+        _validate_frames(options.get("frame_indices"), refs, duration)
+    if not refs and ("task" in options or "seed" in options):
+        raise ValueError("Seedance task and model_options.seed require reference inputs.")
+    if options.get("task") in ("editing", "extension") and not refs.get("video"):
+        raise ValueError("Editing and extension require reference_video_urls.")
+    if options.get("task") == "editing" and duration is not None:
+        raise ValueError("Editing follows the source video length; omit duration.")
+    if options.get("task") in ("editing", "extension") and aspect_ratio not in (None, "auto"):
+        raise ValueError("Editing and extension follow the source framing; omit aspect_ratio.")
+    if options.get("draft") and resolution not in (None, "480p"):
+        raise ValueError("Draft requires 480p; omit resolution or disable draft.")
+    return options
+
+
+def visual_options(family_id, supplied, refs, modality, duration, resolution, aspect, end_image, resolved_duration):
+    special = properties(family_id)
+    options = validate(family_id, {k: v for k, v in supplied.items() if k in special}, refs, duration, resolution, aspect)
+    options.update(creative.visual_options(family_id, {k: v for k, v in supplied.items() if k not in special},
+                                           modality, resolved_duration, resolution or "720p", end_image))
+    return options
+
+
+def keyframes(refs: dict, options: dict) -> dict:
+    return {"keyframes": [{"frame_index": index, "image_url": image}
+                          for index, image in zip(options["frame_indices"], refs["image"], strict=True)]}
+
+
+def apply(payload: dict, options: dict) -> None:
+    payload.update({key: value for key, value in options.items() if key != "frame_indices"})
+    if options.get("task") in ("editing", "extension"):
+        payload["aspect_ratio"] = "auto"
+    if options.get("task") == "editing":
+        payload["duration"] = "auto"
+    if options.get("draft"):
+        payload["resolution"] = "480p"
+
+
+def result_fields(result: Any) -> dict:
+    if not isinstance(result, dict):
+        return {}
+    extra = {key: result[key] for key in ("draft_id", "seed") if result.get(key) is not None}
+    frame = result.get("last_frame")
+    if isinstance(frame, dict) and frame.get("url"):
+        extra["last_frame_url"] = frame["url"]
+    return extra

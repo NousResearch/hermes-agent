@@ -8,7 +8,7 @@ from __future__ import annotations
 import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from agent.provider_base import ProviderBase
 
@@ -96,6 +96,10 @@ class ComputerUseBackend(ABC):
     ``button`` is left | right | middle; ``modifiers`` a list of key names. ``element`` args
     are 1-based SOM indices from a prior capture. `direction` is up | down | left | right and
     `amount` is wheel ticks; `keys` is a combo such as 'cmd+s', 'ctrl+alt+t', 'return'."""
+
+    # The screen-lease fence for the input action in flight (set by the dispatcher for that call only); backends
+    # call it after any device read or focus change they make before input.
+    input_fence: Optional[Callable[[], None]] = None
 
     @abstractmethod
     def start(self) -> None: ...

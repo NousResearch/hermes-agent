@@ -131,6 +131,8 @@ def test_a_user_steer_after_the_tool_result_refuses():
         _tool_result("c1", json.dumps({"output": "partial\n[Command interrupted]", "exit_code": 130})),
         _tool_result("c1", "[Tool execution cancelled — mcp_files_write was skipped. Turn interrupted]",
                      name="mcp_files_write"),
+        _tool_result("c1", "[Tool execution skipped — terminal was not started. Turn interrupted]",
+                     effect_disposition="none"),
         _tool_result("c1", json.dumps({"output": "partial\n[Command interrupted]", "exit_code": 130}) + _HINT_SUFFIX),
         _tool_result("c1", "partial\n[execution interrupted]" + _HINT_SUFFIX),
         _tool_result("c1", json.dumps({"output": "partial\n[Command timed out after 30s]", "exit_code": 124})),
@@ -139,8 +141,8 @@ def test_a_user_steer_after_the_tool_result_refuses():
                                       indent=2)),
     ],
     ids=["unknown-effect", "cancelled-envelope", "abandoned", "interrupted-output", "wrapped-cancel",
-         "interrupted-with-suffix", "interrupted-text-with-suffix", "timed-out-output", "timed-out-error",
-         "multiline-cancelled-envelope"],
+         "skipped-not-started", "interrupted-with-suffix", "interrupted-text-with-suffix", "timed-out-output",
+         "timed-out-error", "multiline-cancelled-envelope"],
 )
 def test_a_result_that_does_not_prove_the_call_finished_refuses(result):
     verdict = _evaluate([_user(), _asst_call("c1"), result])

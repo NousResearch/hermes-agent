@@ -766,13 +766,14 @@ class CLIModalMixin:
     @staticmethod
     def _connection_opening_phase(target) -> str:
         """The phase a target opens in. A pending install or enable waits for the user's Connect
-        even with no fields to fill; a pending authorize is the backend still minting the link."""
+        even with no fields to fill; a pending OAuth authorize is the backend still minting the link,
+        while one that replaces saved credentials asks for them."""
         target_state = target.get("state")
         if target_state == "initiated" and target.get("connect_url"):
             return "url"
         if target_state == "failed":
             return "failed"
-        if target_state == "pending" and target.get("action") != "authorize":
+        if target_state == "pending" and (target.get("action") != "authorize" or target.get("required_env")):
             return "form"
         return "waiting"
 

@@ -620,7 +620,7 @@ def _is_untrusted_tool(name: Optional[str]) -> bool:
 def untrusted_bridge_entry(name: str, args: Any) -> Optional[str]:
     """First web/browser/mcp entry of a ``tool_call`` bridge batch (a parked MCP tool keeps the wrapper name), whose
     output the one batch result carries. Name-based only: connector entries are untrusted when the gateway tags them."""
-    from tools.deferral import TOOL_CALL_NAME, normalize_tool_call_entries
+    from session_rules.recovery import TOOL_CALL_NAME, normalize_tool_call_entries
 
     if name != TOOL_CALL_NAME or not isinstance(args, dict):
         return None

@@ -34,6 +34,7 @@ vi.mock('electron', () => ({
   contextBridge: { exposeInMainWorld: electron.exposeInMainWorld },
   ipcRenderer: {
     invoke: async (channel: string, ...args: unknown[]) => electron.handlers.get(channel)!({}, ...args),
+    on: () => undefined,
     sendSync: () => ({})
   },
   ipcMain: {

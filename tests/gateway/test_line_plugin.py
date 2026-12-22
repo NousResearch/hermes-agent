@@ -311,7 +311,7 @@ class TestSlowLLMPostbackRegression:
         ad = LineAdapter(cfg)
         ad.gateway_runner = SimpleNamespace(
             _profile_name_for_source=lambda source, adapter_profile=None: None,
-            _standalone_launch_scope=nullcontext, _authorize_source_prepared=AsyncMock(return_value=True))
+            _async_profile_scope_for_source=nullcontext, _authorize_source_prepared=AsyncMock(return_value=True))
         ad._client = MagicMock()
         ad._client.reply = AsyncMock()
         ad._client.push = AsyncMock()

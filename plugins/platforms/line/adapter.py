@@ -591,7 +591,7 @@ class LineAdapter(BasePlatformAdapter):
         self._canonicalize(sender)
         if sender.profile_route_rejected:
             return False
-        with runner._standalone_launch_scope():
+        async with runner._async_profile_scope_for_source(sender):  # as messages: profile files read off the loop
             return bool(await runner._authorize_source_prepared(sender))
 
     async def _handle_postback_event(self, event: dict[str, Any]) -> None:

@@ -10,6 +10,13 @@ logger = logging.getLogger(__name__)
 WORK_COUNT_PUBLISH_S = 0.25
 
 
+def cancel_turn_warmup(authority):
+    """First input ends speculation for the whole gateway, even if admission later fails."""
+    runner = getattr(authority, 'runner', None)
+    if runner is not None:
+        runner._turn_warmup_cancelled = True
+
+
 def executing_sessions(authority):
     for sid, live in getattr(authority, 'sessions', {}).items():
         execution = getattr(getattr(live, 'event_stream', None), 'execution', None) or {}

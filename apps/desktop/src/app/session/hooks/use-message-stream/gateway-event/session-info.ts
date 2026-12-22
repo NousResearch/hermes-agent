@@ -60,8 +60,16 @@ import {
 import { payTurnEndReport, runningEdge } from './turn-end-report'
 import type { GatewayEventContext } from './types'
 
-function noteIdleSessionInfoSettled(sessionId: string, running: boolean | undefined, nextBusy: boolean | undefined): void {
-  if (running === false && nextBusy === false) {
+function noteIdleSessionInfoSettled(
+  sessionId: string,
+  event: { execution_generation?: number },
+  payload: { execution_generation?: number; running?: boolean } | undefined,
+  nextBusy: boolean | undefined
+): void {
+  const identified =
+    typeof event.execution_generation === 'number' || typeof payload?.execution_generation === 'number'
+
+  if (identified && payload?.running === false && nextBusy === false) {
     noteTurnSettled(sessionId, false)
   }
 }
@@ -851,7 +859,7 @@ export function handleSessionInfoEvent(ctx: GatewayEventContext): boolean {
         payload?.stored_session_id || undefined
       )
 
-      noteIdleSessionInfoSettled(sessionId, payload?.running, nextState?.busy)
+      noteIdleSessionInfoSettled(sessionId, event, payload, nextState?.busy)
 
       if (endedLiveTurn) {
         // Stays unscoped, like the settle above: a background session's

@@ -1837,6 +1837,7 @@ export function useSessionActions({
       // it resumes into the streaming state rather than the "awaiting first
       // token" spinner.
       let recoveredInFlightTail = false
+      let releaseCompletionFence: (() => void) | null = null
 
       try {
         const watchWindow = isWatchWindow()
@@ -1937,13 +1938,11 @@ export function useSessionActions({
         }
         const resumed = await resumePromise
         const completed = captureCompletionFence(resumed.session_id)
+        releaseCompletionFence = completed.release
         const reread = await rereadPageAfterResumeBarrier(resumed, prefetchedPage, storedSessionId, sessionRestScope, {
           authoritativeSnapshot: options?.authoritativeSnapshot,
-          previousMessages: viewMessagesWithPending,
-          retries: options?.authoritativeSnapshot ? 2 : 0,
-          retryDelayMs: 100,
-          shouldContinue: isCurrentResume,
-          watchWindow
+          previousMessages: viewMessagesWithPending, retries: options?.authoritativeSnapshot ? 2 : 0,
+          retryDelayMs: 100, shouldContinue: isCurrentResume, watchWindow
         })
         if (reread.page) {
           if (!prefetchApplied) { snapshotBaseline = reread.page.baseline }
@@ -2357,6 +2356,7 @@ export function useSessionActions({
 
         notifyResumeFailed(err, copy.resumeFailed, storedSessionId, options)
       } finally {
+        releaseCompletionFence?.()
         displayRead.release()
 
         if (isCurrentResume()) {

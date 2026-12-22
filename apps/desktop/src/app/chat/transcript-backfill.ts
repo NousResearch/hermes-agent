@@ -754,12 +754,12 @@ export function olderPageReader(
   storedSessionId: string,
   scope: ProfileScope,
   page: null | Pick<SessionMessagesResponse, 'messages' | 'pagination'> | undefined
-): () => Promise<ChatMessage[]> {
+): () => Promise<ChatMessage[] | null> {
   let state = page ? tailStateFromPage(page) : undefined
 
   return async () => {
     if (!state?.possiblyTruncated) {
-      return []
+      return null
     }
 
     const usedCursor = Boolean(state.nextCursor)
@@ -767,6 +767,10 @@ export function olderPageReader(
       ? await getOlderSessionMessages(storedSessionId, scope, state.nextOffset, undefined, state.nextCursor)
       : await getOlderSessionMessages(storedSessionId, scope, state.nextOffset)
     state = tailStateFromPage(older, undefined, usedCursor ? state.nextOffset : undefined)
+
+    if (older.messages.length === 0 && !state.possiblyTruncated) {
+      return null
+    }
 
     return toChatMessages(older.messages)
   }
@@ -816,25 +820,13 @@ export interface OverlapExtendOptions {
   /** Abort paging early if the caller's resume/refresh became stale. */
   shouldContinue?: () => boolean
 }
-function oldestDurableRowId(messages: ChatMessage[]): number | undefined {
-  let min: number | undefined
-
-  for (const message of messages) {
-    if (message.rowId !== undefined && (min === undefined || message.rowId < min)) {
-      min = message.rowId
-    }
-  }
-
-  return min
-}
-
 export async function extendRefreshPageToOverlap(
   refreshedTail: ChatMessage[],
   previous: ChatMessage[],
-  readOlderPage: () => Promise<ChatMessage[]>,
+  readOlderPage: () => Promise<ChatMessage[] | null>,
   options?: OverlapExtendOptions
 ): Promise<ChatMessage[]> {
-  if (!refreshedTail.length || !previous.length) {
+  if (!refreshedTail.length) {
     return refreshedTail
   }
 
@@ -865,15 +857,28 @@ export async function extendRefreshPageToOverlap(
 
   const oldestPrevious = Math.min(...previousRowIds)
   const maxPages = options?.maxPages ?? REFRESH_OVERLAP_PAGE_LIMIT
-  let frontierOldest = oldestDurableRowId(refreshedTail)
-  let extended = refreshedTail
+  const seenRowIds = new Set(durableRowIds(refreshedTail))
+  const olderPages: ChatMessage[][] = []
+
+  // Older pages arrive newest-first; prepend each one so the joined result
+  // stays oldest-first, and a tool result split across a page boundary stays
+  // with the call that waits for it.
+  const collectOlderPages = (): ChatMessage[] =>
+    olderPages.reduce<ChatMessage[]>((held, olderPage) => {
+      const joined = joinBoundaryToolResults(olderPage, held)
+
+      return [...joined.existing, ...joined.newerPage]
+    }, refreshedTail)
+
+  const keepCollected = (): ChatMessage[] =>
+    shared && olderPages.length > 0 ? collectOlderPages() : refreshedTail
 
   for (let page = 0; page < maxPages; page += 1) {
     if (options?.shouldContinue && !options.shouldContinue()) {
       return refreshedTail
     }
 
-    let older: ChatMessage[]
+    let older: ChatMessage[] | null
 
     try {
       older = await readOlderPage()
@@ -883,23 +888,39 @@ export async function extendRefreshPageToOverlap(
       }
 
       // A refresh failure must retain today's newest-page behavior.
-      return shared ? extended : refreshedTail
+      return keepCollected()
     }
 
-    if (!older.length) {
-      return shared ? extended : refreshedTail
+    if (older === null) {
+      return keepCollected()
     }
 
-    const pageOldest = oldestDurableRowId(older)
-    if (pageOldest !== undefined) {
-      if (frontierOldest !== undefined && pageOldest >= frontierOldest) {
-        return refreshedTail
-      }
-      frontierOldest = pageOldest
+    // A page whose raw rows all hydrated to hidden (e.g. heartbeat / NO_REPLY)
+    // is not exhausted; keep paging within maxPages and shouldContinue.
+    if (older.length === 0) {
+      continue
     }
 
-    extended = [...older, ...extended]
+    const pageRowIds = older.flatMap(message => (message.rowId === undefined ? [] : [message.rowId]))
+
+    // A page that brings no unseen durable row is a backend repeating itself and
+    // cannot reach painted history. Offset paging can repeat a page's minimum row
+    // id while concurrent inserts shift the window, so only unseen rows prove
+    // progress; the walk stays bounded by maxPages either way.
+    if (pageRowIds.length > 0 && !pageRowIds.some(rowId => !seenRowIds.has(rowId))) {
+      return keepCollected()
+    }
+
+    for (const rowId of pageRowIds) {
+      seenRowIds.add(rowId)
+    }
+
+    const pageOldest = pageRowIds.length > 0 ? Math.min(...pageRowIds) : undefined
+
+    olderPages.push(older)
     shared ||= sharesPrevious(older)
+
+    const extended = collectOlderPages()
 
     if (holdsStoredSend(older, send)) {
       sendOnly ??= extended
@@ -911,14 +932,12 @@ export async function extendRefreshPageToOverlap(
       if (placesSend(extended)) {
         return extended
       }
-    }
-
-    if (!shared && pageOldest < oldestPrevious) {
-      return refreshedTail
+    } else if (!shared && pageOldest !== undefined && pageOldest < oldestPrevious) {
+      break
     }
   }
 
-  return overlap ?? (shared ? extended : (sendOnly ?? refreshedTail))
+  return overlap ?? (shared ? keepCollected() : (sendOnly ?? refreshedTail))
 }
 
 export interface BackfillRequest {

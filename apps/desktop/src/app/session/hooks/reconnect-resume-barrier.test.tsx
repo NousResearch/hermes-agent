@@ -616,20 +616,27 @@ it('keeps a replay gap idle when error or idle session.info ends the turn during
   const { renderMessageStream } = await import('./use-message-stream/test-harness')
 
   // Preserves prior paintedAt when an off-screen settle (error / idle session.info) lands later.
+  // Preserves prior paintedAt AND active fence even after 64+ unrelated background idle settles.
   noteTurnSettled('rt-fence', true, 1000)
   const fence = captureCompletionFence('rt-fence')
   expect(fence()).toBe(false)
   noteTurnSettled('rt-fence', false)
+  for (let i = 0; i < 70; i += 1) {
+    noteTurnSettled(`bg-session-${i}`, false)
+  }
   expect(fence()).toBe(true)
   expect(turnSettledSince('rt-fence', 1000)).toBe(true)
   expect(settledRunning(fence, false, true)).toBe(false)
   expect(settledRunning(fence, true, true)).toBe(true)
+  fence.release()
 
-  // Real `error` event and real idle `session.info` event (both locally live and locally idle) advance the fence during REST.
+  // Real `error` event and identified idle `session.info` (carrying execution_generation) advance the fence;
+  // an unidentified legacy idle `session.info` (no execution_generation) must not override resumed running: true.
   for (const scenario of [
-    { initial: { awaitingResponse: true, busy: true, turnLive: true }, terminal: { type: 'error' as const, payload: { message: 'provider timeout' } } },
-    { initial: { awaitingResponse: true, busy: true, turnLive: true }, terminal: { type: 'session.info' as const, payload: { running: false, stored_session_id: storedId } } },
-    { initial: { awaitingResponse: false, busy: false, turnLive: false }, terminal: { type: 'session.info' as const, payload: { running: false, stored_session_id: storedId } } }
+    { expectedBusy: false, initial: { awaitingResponse: true, busy: true, turnLive: true }, terminal: { type: 'error' as const, payload: { message: 'provider timeout' } } },
+    { expectedBusy: false, initial: { awaitingResponse: true, busy: true, turnLive: true }, terminal: { type: 'session.info' as const, payload: { execution_generation: 2, running: false, stored_session_id: storedId } } },
+    { expectedBusy: false, initial: { awaitingResponse: false, busy: false, turnLive: false }, terminal: { type: 'session.info' as const, payload: { execution_generation: 2, running: false, stored_session_id: storedId } } },
+    { expectedBusy: true, initial: { awaitingResponse: false, busy: false, turnLive: false }, terminal: { type: 'session.info' as const, payload: { running: false, stored_session_id: storedId } } }
   ]) {
     const stream = renderMessageStream(null, {
       states: new Map([
@@ -658,7 +665,7 @@ it('keeps a replay gap idle when error or idle session.info ends the turn during
         await hook.result.current.resumeSession(storedId, true, undefined, { authoritativeSnapshot: true })
       })
 
-      expect($sessionStates.get()[runtimeId]).toMatchObject({ busy: false, turnLive: false })
+      expect($sessionStates.get()[runtimeId]).toMatchObject({ busy: scenario.expectedBusy })
     } finally {
       resumedIdle.running = false
       cleanup()

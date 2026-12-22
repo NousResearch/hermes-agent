@@ -109,6 +109,31 @@ describe('useSessionTileDelegate resumeTile', () => {
     setSessions([])
   })
 
+  const renderWarmReplayTile = (messages: object[]) => {
+    const states = { current: new Map([['runtime-tile', { busy: false, messages, storedSessionId: 'stored-tile' }]]) }
+    const update = vi.fn((id, updater) => {
+      const next = updater(states.current.get(id))
+      states.current.set(id, next)
+
+      return next
+    })
+
+    $sessionTiles.set([
+      {
+        ownerRoute: { connectionId: 'remote-tile', profile: 'tile-profile', targetProfile: 'backend-tile' },
+        runtimeId: 'runtime-tile',
+        storedSessionId: 'stored-tile'
+      }
+    ] as never)
+    renderTile(vi.fn(), {
+      runtimeIdByStoredSessionIdRef: { current: new Map([['stored-tile', 'runtime-tile']]) },
+      sessionStateByRuntimeIdRef: states,
+      updateSessionState: update
+    })
+
+    return states
+  }
+
   it('shows a tab its page while the resume is still out, and its cached tail at once on the next open', async () => {
     const stored = 'slow-resume'
     setSessions([row({ id: stored, profile: 'default' })])
@@ -586,26 +611,16 @@ describe('useSessionTileDelegate resumeTile', () => {
   })
 
   it.each([false, true])('recovers a canonical tile replay gap with completion during REST: %s', async completed => {
-    const ownerRoute = { connectionId: 'remote-tile', profile: 'tile-profile', targetProfile: 'backend-tile' }
     const pending = {
       id: 'user-pending',
       parts: [{ type: 'text' as const, text: 'local pending prompt' }],
       pending: true,
       role: 'user' as const
     }
-    const warm = {
-      busy: false,
-      messages: [{ id: '1-user', parts: [{ type: 'text', text: 'old prompt' }], role: 'user', rowId: 1 }, pending],
-      storedSessionId: 'stored-tile'
-    }
-    const runtimeIdByStoredSessionIdRef = { current: new Map([['stored-tile', 'runtime-tile']]) }
-    const states = { current: new Map([['runtime-tile', warm]]) }
-    const update = vi.fn((id, updater) => {
-      const next = updater(states.current.get(id))
-      states.current.set(id, next)
-
-      return next
-    })
+    const states = renderWarmReplayTile([
+      { id: '1-user', parts: [{ type: 'text', text: 'old prompt' }], role: 'user', rowId: 1 },
+      pending
+    ])
     const order: string[] = []
 
     vi.mocked(requestGatewayForAgent).mockReset()
@@ -637,13 +652,7 @@ describe('useSessionTileDelegate resumeTile', () => {
       } as never
     })
 
-    $sessionTiles.set([{ ownerRoute, runtimeId: 'runtime-tile', storedSessionId: 'stored-tile' }] as never)
     stashSessionDraft('stored-tile', 'unsent tile draft', [])
-    renderTile(vi.fn(), {
-      runtimeIdByStoredSessionIdRef,
-      sessionStateByRuntimeIdRef: states,
-      updateSessionState: update
-    })
 
     await sessionTileDelegate()!.resumeTile('stored-tile', { authoritativeSnapshot: true })
 
@@ -663,20 +672,9 @@ describe('useSessionTileDelegate resumeTile', () => {
   })
 
   it('retries failed tile replay-gap REST reads and surfaces tile error when all retries fail', async () => {
-    const ownerRoute = { connectionId: 'remote-tile', profile: 'tile-profile', targetProfile: 'backend-tile' }
-    const warm = {
-      busy: false,
-      messages: [{ id: '1-user', parts: [{ type: 'text', text: 'old prompt' }], role: 'user', rowId: 1 }],
-      storedSessionId: 'stored-tile'
-    }
-    const runtimeIdByStoredSessionIdRef = { current: new Map([['stored-tile', 'runtime-tile']]) }
-    const states = { current: new Map([['runtime-tile', warm]]) }
-    const update = vi.fn((id, updater) => {
-      const next = updater(states.current.get(id))
-      states.current.set(id, next)
-
-      return next
-    })
+    const states = renderWarmReplayTile([
+      { id: '1-user', parts: [{ type: 'text', text: 'old prompt' }], role: 'user', rowId: 1 }
+    ])
 
     vi.mocked(requestGatewayForAgent).mockReset()
     vi.mocked(requestGatewayForAgent).mockResolvedValue({
@@ -697,13 +695,6 @@ describe('useSessionTileDelegate resumeTile', () => {
         session_id: 'stored-tile',
         total: 2
       } as never)
-
-    $sessionTiles.set([{ ownerRoute, runtimeId: 'runtime-tile', storedSessionId: 'stored-tile' }] as never)
-    renderTile(vi.fn(), {
-      runtimeIdByStoredSessionIdRef,
-      sessionStateByRuntimeIdRef: states,
-      updateSessionState: update
-    })
 
     await sessionTileDelegate()!.resumeTile('stored-tile', { authoritativeSnapshot: true })
     expect(JSON.stringify(states.current.get('runtime-tile')?.messages)).toContain('recovered on retry')

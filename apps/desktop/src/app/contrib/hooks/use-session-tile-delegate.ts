@@ -88,11 +88,37 @@ type SessionStateCache = ReturnType<typeof useSessionStateCache>
 // Tiles whose post-attach replay-gap REST read failed after retries; manual Retry
 // must bypass the warm cache and run the authoritative gap recovery again.
 const _unrecoveredGapTiles = new Set<string>()
+// Per-stored-session generation for authoritative replay-gap recoveries so an
+// older overlapping REST read cannot overwrite a newer recovery's state or error.
+const _gapGeneration = new Map<string, number>()
+
+function claimGapGeneration(authoritativeSnapshot: boolean, storedSessionId: string): () => boolean {
+  if (!authoritativeSnapshot) {
+    return () => true
+  }
+
+  const next = (_gapGeneration.get(storedSessionId) ?? 0) + 1
+  _gapGeneration.set(storedSessionId, next)
+
+  return () => _gapGeneration.get(storedSessionId) === next
+}
+
+function supersededTileBinding(
+  isLatestGap: () => boolean,
+  currentBinding: string | undefined,
+  existing: string | undefined,
+  runtimeId: string
+): string | null {
+  if (!isLatestGap()) {
+    return currentBinding ?? runtimeId
+  }
+
+  return currentBinding && currentBinding !== existing && currentBinding !== runtimeId ? currentBinding : null
+}
 
 function isAuthoritativeTileResume(authoritativeSnapshot: boolean | undefined, storedSessionId: string): boolean {
   return authoritativeSnapshot === true || _unrecoveredGapTiles.has(storedSessionId)
 }
-
 function missingTileHistory(required?: boolean, refreshed?: number, resumed?: number) {
   return required && !refreshed && !resumed
 }
@@ -354,10 +380,7 @@ async function refreshedTileTranscript(
       } else {
         _unrecoveredGapTiles.add(storedSessionId)
         const message = translateNow('desktop.sessionReconnectFailed')
-        patchSessionTile(storedSessionId, {
-          error: message,
-          ...(baselineMessages.length === 0 ? { runtimeId: undefined } : {})
-        })
+        patchSessionTile(storedSessionId, { error: message })
         throw new Error(message)
       }
     } else if (authoritativeSnapshot && resumed.messages?.length) {
@@ -681,7 +704,7 @@ export function useSessionTileDelegate({
         const resumeRequestBaselineMessages = cached?.messages ?? []
         const refreshTranscript = options?.refreshTranscript === true
         const authoritativeSnapshot = isAuthoritativeTileResume(options?.authoritativeSnapshot, storedSessionId)
-
+        const isLatestGap = claimGapGeneration(authoritativeSnapshot, storedSessionId)
         // Warm path: reuse a live binding — but only when it still carries a
         // transcript (or is mid-turn, where messages legitimately stream in).
         // A binding whose cached state has no messages is either a released
@@ -815,8 +838,10 @@ export function useSessionTileDelegate({
         const stillOwnsTile = () => {
           const current = boundTileRuntimeId(runtimeIdByStoredSessionIdRef, sessionStateByRuntimeIdRef, storedSessionId)
 
-          return !current || current === existing || current === runtimeId
+          return isLatestGap() && (!current || current === existing || current === runtimeId)
         }
+
+        try {
         const refreshedTranscript = await refreshedTileTranscript(
           resumed,
           prefetch,
@@ -829,12 +854,12 @@ export function useSessionTileDelegate({
         )
         const currentBinding = boundTileRuntimeId(runtimeIdByStoredSessionIdRef, sessionStateByRuntimeIdRef, storedSessionId)
 
-        // Another resume/rebind won while this request was in flight. Do not
-        // publish the older response into the runtime the tile now owns.
-        if (currentBinding && currentBinding !== existing && currentBinding !== runtimeId) {
-          return currentBinding
-        }
+        // Another resume/rebind or newer gap recovery won while this request was in flight.
+        const superseded = supersededTileBinding(isLatestGap, currentBinding, existing, runtimeId)
 
+        if (superseded !== null) {
+          return superseded
+        }
         // A reconnect clears the binding, not the old pane. Never trade that
         // pane for an empty new runtime if REST timed out and the resume omitted
         // history. The pane keeps its prior slice and offers its normal Retry.
@@ -895,6 +920,9 @@ export function useSessionTileDelegate({
         )
 
         return runtimeId
+        } finally {
+          completed.release()
+        }
       },
       submitToSession: async (runtimeId, text) => {
         const storedSessionId = storedSessionIdForRuntime(runtimeId)

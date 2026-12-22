@@ -468,6 +468,42 @@ describe('extendRefreshPageToOverlap', () => {
     expect(readOlderPage).toHaveBeenCalledTimes(1)
     expect(graftRefreshedTailOntoBackfill(extended, previous).map(message => message.rowId)).toEqual([1, 2, 3, 4, 5, 6])
   })
+
+  it('continues past empty hydrated hidden-row pages and joins boundary tool results across pages', async () => {
+    const previous = [chat('anchor', 1)]
+    const olderCall: ChatMessage = {
+      id: '2-assistant',
+      parts: [{ args: {}, toolCallId: 'call-split', toolName: 'terminal', type: 'tool-call' }],
+      role: 'assistant',
+      rowId: 2
+    }
+    const newestResult: ChatMessage = {
+      id: '3-tool',
+      parts: [
+        {
+          result: 'ok-output',
+          toolCallId: 'call-split',
+          toolName: 'terminal',
+          type: 'tool-call',
+          unpairedStoredToolResult: true
+        }
+      ],
+      role: 'assistant',
+      rowId: 3
+    }
+    const readOlderPage = vi
+      .fn<() => Promise<ChatMessage[] | null>>()
+      .mockResolvedValueOnce([]) // hidden heartbeat / NO_REPLY page
+      .mockResolvedValueOnce([chat('anchor', 1), olderCall])
+
+    const extended = await extendRefreshPageToOverlap([newestResult], previous, readOlderPage)
+
+    expect(readOlderPage).toHaveBeenCalledTimes(2)
+    expect(extended.map(m => m.rowId)).toEqual([1, 2])
+    expect(extended[1]?.parts).toMatchObject([
+      { args: {}, result: 'ok-output', toolCallId: 'call-split', toolName: 'terminal', type: 'tool-call' }
+    ])
+  })
 })
 
 describe('backfillOlderTranscriptPage', () => {

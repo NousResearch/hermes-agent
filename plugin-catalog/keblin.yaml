@@ -1,0 +1,16 @@
+name: keblin
+title: keblin
+repo: https://github.com/loopasam/keblin-skill
+sha: 53d1fbc60e5c10c79fe59840ccf591cbe8516a60
+description: "An email address of its own for your agent, with a calendar, contacts and files, through keblin's hosted MCP server: 31 tools to send, read and answer mail, book and answer invitations, remember people and keep notes. The agent never sees your own inbox. Portable Agent Plugins v1 package (a skill and mcp.json, no code). Sign-in is Hermes-managed OAuth, no API key: run `hermes mcp add keblin --url https://app.keblin.com/mcp --auth oauth`. Disclosure — Connects to keblin's hosted MCP server at `app.keblin.com`, a paid service with a free plan, and sends it the mail, events, contacts and files the agent reads and writes; they are stored on keblin's servers in Germany. Needs a keblin account. plugin.json sets extensions.com.nousresearch.hermes.servers.keblin.trust: untrusted, so Hermes asks before the agent sends mail, sends or answers invitations, or deletes anything, and refuses those in unattended runs."
+maintainer: loopasam
+tier: community
+category: tools
+docs_url: https://github.com/loopasam/keblin-skill/blob/53d1fbc60e5c10c79fe59840ccf591cbe8516a60/README.md
+version: "1.0.0"
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

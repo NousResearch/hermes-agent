@@ -214,7 +214,8 @@ def _entry_owned_elsewhere(name: str, owner: str) -> bool:
 
 def same_source_link(owner: Optional[str], row: dict) -> Optional[dict]:
     """The catalog block a pinned clone of a catalog entry's own repo + subdirectory carries, exactly as
-    ``install <name> --ref <sha>`` records it (``pin`` = the reviewed sha when installed at it, else empty),
+    ``install <name> --ref <sha>`` records it (``pin`` = the reviewed sha when installed at it, or the
+    ``reviewed_pin`` the install recorded when it was at an earlier pin; else empty),
     or ``None``: unpinned (keeps its git-pull updates), no match, or *owner* is not the sole installed
     claimant of that entry. Computed against the current catalog on every read (provenance, check-updates,
     holds) and never stored, so it follows catalog refreshes and record changes."""
@@ -223,7 +224,8 @@ def same_source_link(owner: Optional[str], row: dict) -> Optional[dict]:
         same = same_source_catalog(source) if source and sha and row.get("pinned") is True else None
         if same is None or (owner is not None and _entry_owned_elsewhere(same["name"], owner)):
             return None
-    pin = same["pin"] if at_catalog_pin({"sha": sha}, same["pin"]) else ""
+    reviewed = str(row.get("reviewed_pin") or "")  # installed at the then-reviewed pin (install records it)
+    pin = same["pin"] if at_catalog_pin({"sha": sha, "pin": reviewed}, same["pin"]) else reviewed
     return {"name": same["name"], "repo": source.split("#", 1)[0], "tier": same["tier"], "pin": pin, "sha": sha}
 
 
@@ -383,7 +385,7 @@ def removed_annotation(name: str, dir_path, removed_entries: list[RemovedEntry])
     resolve the kill list once with :func:`plugin_catalog.resolved_removed_entries` and pass it in.
     Resolving per row cost one live-catalog fetch — one network timeout, offline — per plugin.
     """
-    sidecar = catalog_install_record(dir_path, linked=True) or {}
+    sidecar = catalog_install_record(dir_path) or {}  # what the load guard enforces: stored identity only
     for candidate in (name, sidecar.get("catalog_name"), sidecar.get("repo")):
         removed = match_removed(str(candidate), removed_entries) if candidate else None
         if removed is not None:

@@ -588,11 +588,14 @@ class LineAdapter(BasePlatformAdapter):
             return False
         chat_id, chat_type = _resolve_chat(source)
         sender = self.build_source(chat_id=chat_id, chat_type=chat_type, user_id=source.get("userId", "") or chat_id)
-        self._canonicalize(sender)
+        identity = self._canonicalize(sender)
         if sender.profile_route_rejected:
             return False
+        # Under multiplexing the check prepares the receiving bot's profile itself, and still answers when a
+        # reload invalidates it meanwhile. Only a standalone gateway's check needs a scope (read off the loop).
+        multiplexed = identity is not None and identity.multiplexed
         try:
-            async with runner._async_profile_scope_for_source(sender):  # as messages: profile files read off the loop
+            async with contextlib.nullcontext() if multiplexed else runner._async_profile_scope_for_source(sender):
                 return bool(await runner._authorize_source_prepared(sender))
         except SystemExit:  # ConfigBackendUnavailable: this tap only, not the webhook's later events or the gateway
             logger.warning("LINE: cannot check access for a postback; ignoring it", exc_info=True)

@@ -101,13 +101,17 @@ def test_secondary_busy_followup_authorized_against_its_own_allowlist(mux):
     assert seen["scoped"] is True
 
 
+@pytest.mark.parametrize("reload_during_check", [False, True])
 @pytest.mark.parametrize("route_to, paired_in, answered", [
     ("ops", "ops", True), ("ops", "team_b", False), ("unserved", "team_b", False)])
-def test_line_postback_on_a_routed_secondary_bot_uses_the_pairing_its_messages_use(mux, route_to, paired_in, answered):
+def test_line_postback_on_a_routed_secondary_bot_uses_the_pairing_its_messages_use(
+        mux, monkeypatch, route_to, paired_in, answered, reload_during_check):
     """team_b's LINE bot routes this chat elsewhere: a "Get answer" tap follows the routed profile's
-    pairings, as the chat's messages do, not team_b's; a route to an unserved profile drops both."""
+    pairings, as the chat's messages do, not team_b's; a route to an unserved profile drops both. A
+    reload that invalidates a profile's scope while the tap waits for it changes neither verdict."""
     from unittest.mock import AsyncMock, MagicMock
 
+    from gateway import profile_scope_prefetch, run_profile_scope
     from plugins.platforms.line.adapter import LineAdapter
 
     line, user = Platform("line"), "Uchat"
@@ -128,6 +132,15 @@ def test_line_postback_on_a_routed_secondary_bot_uses_the_pairing_its_messages_u
     bot._canonicalize(message)
     accepted = not message.profile_route_rejected and mux.runner._is_user_authorized_for_source(message)
     assert accepted is answered
+    if reload_during_check:
+        prepare = run_profile_scope.prepare_profile_runtime_scope
+
+        def prepare_across_a_reload(home, *args):
+            prepared = prepare(home, *args)
+            profile_scope_prefetch._clear_last_prepared(home)
+            return prepared
+
+        monkeypatch.setattr(run_profile_scope, "prepare_profile_runtime_scope", prepare_across_a_reload)
     asyncio.run(bot._dispatch_event({
         "type": "postback", "source": {"type": "user", "userId": user}, "replyToken": "t",
         "postback": {"data": f'{{"action": "show_response", "request_id": "{rid}"}}'}}))

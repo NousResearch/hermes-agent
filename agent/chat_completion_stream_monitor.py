@@ -78,7 +78,7 @@ class StreamingWaitMonitor:
     _liveness_withheld_at = None
     _lifetime = StreamLifetime(0.0)  # opt-in agent.stream_max_lifetime; real clock set when the monitor starts
     _lifetime_kill = None  # (attempt id, elapsed s) of the latest cap kill
-    _released_attempt = 0  # the attempt the worker's except path last caught (it let go of it)
+    _released_attempt = 0  # attempt currently sleeping in interruptible retry backoff (_wait_stream_retry_backoff)
 
     # ── caller-owned receipts for metered attempts the loop never receives ──
 
@@ -111,11 +111,23 @@ class StreamingWaitMonitor:
         return usage
 
     def _release_returned_receipts(self, response: Any) -> None:
-        """Caller side, under ``_receipt_lock``: the loop books the returned reply itself, so its
-        held receipt is dropped here (a partial-delivery stub adopts the attempt's usage first)."""
-        held = self._owned_receipts.pop(self.stream_attempt_state["current"], None)
-        if held is not None and getattr(response, "id", None) == PARTIAL_STREAM_STUB_ID:
-            response.usage = held[0].usage
+        """Caller side, under ``_receipt_lock``: the outer loop books returned replies itself, so
+        its held receipt is dropped here — EXCEPT a partial-delivery stub with an unbooked held
+        receipt, which stays held for ``_book_owned_receipts()`` under the immutable dispatch
+        route/task and is stamped with the private sentinel so outer accounting is a no-op
+        while ``response.usage`` stays intact for truncation headroom checks."""
+        current = self.stream_attempt_state["current"]
+        if (
+            getattr(response, "id", None) == PARTIAL_STREAM_STUB_ID
+            and current in self._owned_receipts
+            and current not in self._booked_attempts
+        ):
+            from agent.turn_usage import _USAGE_ALREADY_SETTLED_SENTINEL
+            response._usage_already_settled = _USAGE_ALREADY_SETTLED_SENTINEL
+            if getattr(response, "usage", None) is None:
+                response.usage = self._owned_receipts[current][0].usage
+        else:
+            self._owned_receipts.pop(current, None)
         probe_key = self._probe_receipt_key
         held_probe = self._owned_receipts.get(probe_key)
         if held_probe is not None and held_probe[0] is response:
@@ -131,12 +143,20 @@ class StreamingWaitMonitor:
                 self._booked_attempts.update(r[0] for r in pending)
             if not pending:
                 return
+            from agent.prompt_cache_clock import requested_cache_tier
             from agent.turn_usage import record_response_usage
+            route = self._request_route
+            write_tier = (
+                requested_cache_tier(self.api_kwargs, provider=route[1], base_url=route[2],
+                                     api_mode=route[3], model=route[0])
+                if route is not None else None
+            )
             for _key, trailer, duration in pending:
                 try:
                     record_response_usage(self.agent, trailer, messages=[], api_call_count=0,
                         api_duration=duration, compression_attempts=0, max_compression_attempts=0,
-                        accepted=False, receipt_route=self._request_route, receipt_task=self._receipt_task)
+                        accepted=False, receipt_route=route, receipt_task=self._receipt_task,
+                        receipt_write_tier=write_tier)
                 except Exception:
                     logger.debug("Booking a discarded stream usage receipt failed", exc_info=True)
 
@@ -169,7 +189,7 @@ class StreamingWaitMonitor:
         the monitor stops touching activity and the owner's inactivity watchdog ends it."""
         with self.stream_attempt_lock:
             attempt = int(self.stream_attempt_state["current"])
-        if attempt == self._released_attempt:  # retry backoff: the worker is not stuck in it
+        if attempt == self._released_attempt:  # retry backoff: only set during _wait_stream_retry_backoff
             return False
         rekill = bool(attempt) and attempt == self._last_killed_attempt
         self._last_killed_attempt = attempt
@@ -211,11 +231,44 @@ class StreamingWaitMonitor:
         host's ``_unmask_server_error_with_nonstreaming``). The stale check is suspended for
         its duration (the probe has its own watchdog). True = handled; False = propagate ``e``."""
         h = _cch()
+        if self._request_cancelled["value"] or self.agent._interrupt_requested:
+            raise InterruptedError("Agent interrupted before stream unmask probe")
+        if self._route_switched_under_request():  # ty: ignore[missing-attribute]
+            return False
         probe_kwargs = {k: v for k, v in self.api_kwargs.items() if k not in ("stream", "stream_options")}
         stale_timeout = self._stream_stale_timeout
         self._stream_stale_timeout = float("inf")  # no chunks arrive during the probe
+        stamped = {"done": False}
+        held = {"done": False}
+        retired = {"done": False}
+
+        def _stamp() -> None:
+            if not stamped["done"]:
+                self.agent._stream_5xx_probe_ts = time.monotonic()
+                stamped["done"] = True
+
+        def _before_dispatch(commit: bool) -> None:
+            if retired["done"]:
+                raise TimeoutError("Stream unmask probe retired before provider send")
+            if self._request_cancelled["value"] or self.agent._interrupt_requested:
+                raise InterruptedError("Agent interrupted before stream unmask probe")
+            if self._route_switched_under_request():  # ty: ignore[missing-attribute]
+                raise h._RouteSwitchedRetryAbort(e)
+            if commit:
+                _stamp()
+
+        def _after_response(probe_resp) -> None:
+            if self._probe_receipt_key is not None and not held["done"]:
+                self._hold_receipt(self._probe_receipt_key, probe_resp)
+                held["done"] = True
+
+        guard_tok = h._NONSTREAM_DISPATCH_HOOKS.set((_before_dispatch, _after_response))
+        self._probe_in_flight = True
         try:
             probe = h.interruptible_api_call(self.agent, probe_kwargs)
+            _stamp()
+        except h._RouteSwitchedRetryAbort:
+            return False
         except (KeyboardInterrupt, InterruptedError):
             raise  # the outer handler routes user interrupts; never swallow them
         except Exception as probe_err:
@@ -229,11 +282,17 @@ class StreamingWaitMonitor:
             h.logger.info("Non-streaming unmask probe failed: %s", probe_err)
             return False
         finally:
+            self._probe_in_flight = False
+            retired["done"] = True
+            h._NONSTREAM_DISPATCH_HOOKS.reset(guard_tok)
             self._stream_stale_timeout = stale_timeout
         # Hold the paid reply BEFORE the replay callbacks: an interrupt or failure there discards
         # it and the caller books it; ``run()`` drops the hold when it returns this reply.
-        if self._probe_receipt_key is not None:  # None on a partially built call: no ledger
+        if self._probe_receipt_key is not None and not held["done"]:  # None on a partially built call
             self._hold_receipt(self._probe_receipt_key, probe)
+            held["done"] = True
+        if self._request_cancelled["value"] or self.agent._interrupt_requested:
+            raise InterruptedError("Agent interrupted during stream unmask probe")
         h.logger.info("Streaming 5xx re-issued non-streaming successfully for %s/%s "
                       "(not latched: the 5xx may be transient).",
                       self.agent.provider or "unknown", self.agent.model or "unknown")
@@ -367,11 +426,11 @@ class StreamingWaitMonitor:
         abort the request-local client) so the retry loop or the partial-delivery continuation
         takes over. Never counted in the cross-turn stale breaker: the provider WAS responding,
         and a streak of cap kills would refuse the next healthy request with nothing sent."""
-        if not self._lifetime.cap or self._call_done.is_set():  # off (the default) or call over
+        if not self._lifetime.cap or self._call_done.is_set() or getattr(self, "_probe_in_flight", False):  # off, call over, or unmask probe active
             return
         with self.stream_attempt_lock:
             attempt = int(self.stream_attempt_state["current"])
-        # A released attempt (retry backoff) has no stream left to cut.
+        # A released attempt (only set while sleeping in _wait_stream_retry_backoff) has no stream left to cut.
         elapsed = self._lifetime.exceeded(attempt) if attempt and attempt != self._released_attempt else None
         if elapsed is None:
             return

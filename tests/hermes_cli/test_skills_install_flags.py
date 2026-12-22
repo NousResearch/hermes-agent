@@ -2,7 +2,7 @@
 Tests for --yes / --force flag separation in `hermes skills install`.
 
 --yes / -y  → skip_confirm (bypass interactive prompt, needed in TUI mode)
---force     → force (install despite blocked scan verdict)
+--force     → force (reinstall, or install despite a caution scan verdict)
 
 Based on PR #1595 by 333Alden333 (salvaged).
 """

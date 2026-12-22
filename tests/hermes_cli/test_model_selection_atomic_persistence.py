@@ -65,10 +65,29 @@ def profile_config(tmp_path, monkeypatch):
     )
 
 
-def test_persist_publishes_only_a_complete_model_route(profile_config, monkeypatch):
-    import utils
+@pytest.mark.platforms("linux")
+@pytest.mark.parametrize("launch, target, expected", [
+    ("", "nixos", 0o660), ("", None, 0o600),
+    ("home-manager", "nixos", 0o660), ("true", "home-manager", 0o600),
+    ("true", None, 0o600), ("home-manager", "", 0o660),
+])
+def test_global_model_save_config_mode(profile_config, monkeypatch, launch, target, expected):
+    monkeypatch.setenv("HERMES_MANAGED", launch)
+    if target is not None:
+        (profile_config.parent / ".managed").write_text(target)
+    profile_config.chmod(0o660)
 
-    replace = utils.atomic_replace
+    for model in ("test/one", "test/two"):
+        selection = ModelSwitchResult(success=True, new_model=model, target_provider="openrouter", is_global=True)
+        persist_model_selection(selection, config_path=profile_config)
+        assert yaml.safe_load(profile_config.read_text())["model"]["default"] == model
+        assert profile_config.stat().st_mode & 0o777 == expected
+
+
+def test_persist_publishes_only_a_complete_model_route(profile_config, monkeypatch):
+    import utils.files
+
+    replace = utils.files.atomic_replace
     published = []
 
     def observe(source, target):
@@ -79,17 +98,17 @@ def test_persist_publishes_only_a_complete_model_route(profile_config, monkeypat
             )
         return result
 
-    monkeypatch.setattr(utils, "atomic_replace", observe)
+    monkeypatch.setattr(utils.files, "atomic_replace", observe)
     persist_model_selection(_RESULT, profile_config)
 
     assert published == [_EXPECTED]
 
 
 def test_failed_route_publication_leaves_original_bytes(profile_config, monkeypatch):
-    import utils
+    import utils.files
 
     original = profile_config.read_bytes()
-    replace = utils.atomic_replace
+    replace = utils.files.atomic_replace
 
     def reject_new_provider(source, target):
         if Path(target) == profile_config:
@@ -98,7 +117,7 @@ def test_failed_route_publication_leaves_original_bytes(profile_config, monkeypa
                 raise OSError("synthetic publication failure")
         return replace(source, target)
 
-    monkeypatch.setattr(utils, "atomic_replace", reject_new_provider)
+    monkeypatch.setattr(utils.files, "atomic_replace", reject_new_provider)
     with pytest.raises(OSError, match="synthetic publication failure"):
         persist_model_selection(_RESULT, profile_config)
 

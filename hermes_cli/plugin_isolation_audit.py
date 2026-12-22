@@ -25,21 +25,25 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Set
 
+from hermes_agent.compat.paths import current_module
+
 VERDICT_HOST = "host"
 VERDICT_IN_PROCESS = "in_process"
 VERDICT_PORTABLE = "portable"
 
 # Top-level packages that are Hermes's own process state when imported by a plugin.
 HERMES_PACKAGES: frozenset = frozenset({
-    "agent", "tools", "hermes_cli", "gateway", "cron", "providers", "plugins", "tui_gateway",
+    "agent", "tools", "browser", "speech", "approval", "bots", "terminal_backends", "hermes_cli", "gateway", "cron", "providers", "plugins", "tui_gateway",
     "acp_adapter", "run_agent", "cli", "model_tools", "toolsets", "hermes_state", "hermes_constants",
-    "hermes_logging", "hermes_time", "utils", "registration_lifecycle", "hermes_platform",
+    "hermes_logging", "hermes_time", "utils", "registration_lifecycle", "hermes_platform", "hermes_agent",
 })
 # ``<module>.<callable>`` that mutate a Hermes-process registry when called from plugin code.
 _DIRECT_REGISTRY_CALLS: frozenset = frozenset({
     ("tools.registry", "register"), ("tools.registry", "deregister"),
     ("gateway.platform_registry", "register"), ("providers", "register_provider"),
 })
+_DIRECT_REGISTRY_CALLS |= {(current_module(mod), attr) for mod, attr in _DIRECT_REGISTRY_CALLS}
+_PROVIDERS_MODULES = {"providers", current_module("providers")}
 _MANIFEST_KIND_REASONS: dict[str, str] = {
     "platform": "kind 'platform': gateway platform adapters run in the Hermes process",
 }
@@ -88,9 +92,11 @@ class _SourceVisitor(ast.NodeVisitor):
     def __init__(self, rel: str, *, model_provider: bool = False):
         from hermes_cli.plugin_isolation import (
             HOST_DEGRADED_HOOKS, HOST_OBJECT_BASES, HOST_SKIPPED_CTX_METHODS, HOST_UNSUPPORTED_CTX_METHODS,
+            HOST_UNSUPPORTED_HOOKS,
         )
         self._unsupported, self._skipped = HOST_UNSUPPORTED_CTX_METHODS, HOST_SKIPPED_CTX_METHODS
         self._degraded, self._object_methods = HOST_DEGRADED_HOOKS, HOST_OBJECT_BASES
+        self._unsupported_hooks = HOST_UNSUPPORTED_HOOKS
         self.rel = rel
         # A model-provider plugin's register_provider() call is its contract; the host captures it.
         self.model_provider = model_provider
@@ -151,10 +157,14 @@ class _SourceVisitor(ast.NodeVisitor):
                 self.notes.append(f"ctx.{name}() is skipped in the host ({self._skipped[name]})")
             if name.startswith("register_") or name in {"subscribe", "dispatch_tool", "inject_message", "emit"}:
                 self.ctx_methods.add(name)
-            if name == "register_hook" and node.args and isinstance(node.args[0], ast.Constant) \
-                    and node.args[0].value in self._degraded:
-                hook = node.args[0].value
-                self.notes.append(f"hook {hook} {self._degraded[hook]}; those fields are placeholders in the host")
+            if name == "register_hook":
+                hook_arg = node.args[0] if node.args else next(
+                    (item.value for item in node.keywords if item.arg == "hook_name"), None)
+                hook = hook_arg.value if isinstance(hook_arg, ast.Constant) and isinstance(hook_arg.value, str) else None
+                if hook in self._degraded:
+                    self.notes.append(f"hook {hook} {self._degraded[hook]}; those fields are placeholders in the host")
+                if hook in self._unsupported_hooks:
+                    self.reasons.append(f"{self.rel}:{node.lineno} hook {hook}: {self._unsupported_hooks[hook]}")
             self._flag_registry_call(self._resolve(func), node.lineno)
         elif isinstance(func, ast.Name):
             self._flag_registry_call(self.aliases.get(func.id), node.lineno)
@@ -164,7 +174,7 @@ class _SourceVisitor(ast.NodeVisitor):
         if not target:
             return
         module, _, attr = target.rpartition(".")
-        if self.model_provider and (module, attr) == ("providers", "register_provider"):
+        if self.model_provider and attr == "register_provider" and module in _PROVIDERS_MODULES:
             return
         if (module, attr) in _DIRECT_REGISTRY_CALLS or (
                 module.endswith("_registry") and attr in {"register", "register_provider"}):

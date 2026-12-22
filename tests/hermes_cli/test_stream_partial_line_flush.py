@@ -102,3 +102,90 @@ class TestLogicalLineStreaming:
             _strip_ansi(e) for e in emitted if "x" in _strip_ansi(e)
         ]
         assert len(content) == 1, "unbreakable run was hard-wrapped"
+
+
+    def test_model_call_end_keeps_the_unfinished_line_on_the_spinner(self, cli_stub):
+        """A short reply stays visible from its first token until its line prints: the model
+        call's end (thinking stop) must not blank it in between."""
+        cli, emitted = cli_stub
+        cli._stream_delta("@@@@")
+        cli._on_thinking("")
+        assert cli._spinner_text == "… @@@@"
+        cli._flush_stream()
+        assert cli._spinner_text == "" and "@@@@" in _strip_ansi("\n".join(emitted))
+        # With no reply text on it, a thinking stop still clears the spinner.
+        cli._on_thinking("(¬‿¬) pondering...")
+        cli._on_thinking("")
+        assert cli._spinner_text == ""
+
+    def test_agent_thread_end_wakes_the_turn_monitor(self):
+        """The reply's last line prints when the agent thread ends, not at the monitor's next poll;
+        the wake never reaches the user's typed input."""
+        import queue
+        import threading
+        import time
+        from cli import HermesCLI
+
+        class NoPollQueue(queue.Queue):  # only a put can wake the monitor before 5 s
+            def get(self, block=True, timeout=None):
+                return super().get(block, 5.0)
+
+        cli = HermesCLI.__new__(HermesCLI)
+        cli._interrupt_queue, cli._pending_input = NoPollQueue(), queue.Queue()
+        cli.agent, cli._voice_mode, cli._clarify_state, cli._clarify_freetext = None, False, None, None
+        cli._invalidate = lambda *a, **kw: None
+        finished = threading.Event()
+        cli._chat_run_agent = lambda turn, message: finished.wait(5)
+        worker = threading.Thread(target=cli._chat_run_agent_then_wake, args=(None, "hi"), daemon=True)
+        worker.start()
+        threading.Timer(0.05, finished.set).start()
+        started = time.monotonic()
+        assert cli._chat_monitor_agent_thread(object(), worker) is None
+        assert time.monotonic() - started < 2.5 and not worker.is_alive()
+        cli._interrupt_queue.put("next")
+        cli._drain_interrupt_queue_to_pending_input()
+        assert list(cli._pending_input.queue) == ["next"]
+
+    def test_first_token_reaches_the_spinner_at_once(self, cli_stub):
+        """The first words show while the line is still short, painted past the repaint throttle."""
+        cli, _emitted = cli_stub
+        paints = []
+        cli._invalidate = lambda min_interval=0.25: paints.append(min_interval)
+        cli._stream_delta("Hello")
+        assert (cli._spinner_text, paints) == ("… Hello", [0.0])
+        cli._stream_delta(" world")
+        assert (cli._spinner_text, paints) == ("… Hello world", [0.0, 0.25])
+        # A printed line's preview is cleared (its print repaints), and stays cleared while a table buffers.
+        cli._stream_delta("\n| a | b |\n|---|---|\n")
+        assert cli._spinner_text == ""
+        # A new segment (after a tool boundary) paints its first preview at once again, even
+        # while the previous segment's preview is still on the spinner.
+        cli._stream_delta(None)
+        cli._spinner_text = "… earlier segment"
+        del paints[:]
+        cli._stream_delta("Next")
+        assert (cli._spinner_text, paints) == ("… Next", [0.0])
+        # A word starting right at the 60-char window edge is whole and kept, whatever the
+        # whitespace before it (space, tab, ideographic space).
+        for before, gap, xs in ((" ", " ", 54), ("\t", " ", 53), ("\u3000", " ", 53)):
+            cli._stream_delta(None)
+            cli._stream_delta("a" + before + "Hello" + gap + "x" * xs)
+            assert cli._spinner_text == "… Hello " + "x" * xs, repr(before)
+        # Unthrottled repaints are bounded per segment: 100 short printed lines skip it at most twice.
+        cli._stream_delta(None)
+        del paints[:]
+        for _ in range(100):
+            cli._stream_delta("x")
+            cli._stream_delta("\n")
+        assert paints.count(0.0) <= 2 and cli._spinner_text == "", paints.count(0.0)
+        # ...a table start with no preview showing repaints nothing, and a previewed row that
+        # turns out to start a table repaints once (nothing prints while it buffers).
+        cli._stream_delta(None)
+        del paints[:]
+        cli._stream_delta("|a|b|\n\n" * 100)
+        assert paints.count(0.0) == 0, paints.count(0.0)
+        cli._stream_delta(None)
+        cli._stream_delta("a | b")
+        del paints[:]
+        cli._stream_delta(" |\n")
+        assert (cli._spinner_text, paints) == ("", [0.0])

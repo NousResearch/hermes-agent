@@ -1,11 +1,11 @@
 {
   "cli-code.claude": {
     "prompt_tokens": {
-      "context": 249,
-      "stable": 1935,
-      "volatile": 1813
+      "context": 134,
+      "stable": 1836,
+      "volatile": 1246
     },
-    "tool_tokens": 11490,
+    "tool_tokens": 10457,
     "tools": [
       "browser_cdp",
       "browser_dialog",
@@ -22,7 +22,6 @@
       "skill_view",
       "skills_list",
       "terminal",
-      "text_to_speech",
       "tool_call",
       "tool_describe",
       "tool_search",
@@ -35,10 +34,10 @@
   "cli.claude": {
     "prompt_tokens": {
       "context": 0,
-      "stable": 1445,
-      "volatile": 1813
+      "stable": 1225,
+      "volatile": 1246
     },
-    "tool_tokens": 11490,
+    "tool_tokens": 10457,
     "tools": [
       "browser_cdp",
       "browser_dialog",
@@ -55,7 +54,6 @@
       "skill_view",
       "skills_list",
       "terminal",
-      "text_to_speech",
       "tool_call",
       "tool_describe",
       "tool_search",
@@ -68,10 +66,10 @@
   "cli.gemini": {
     "prompt_tokens": {
       "context": 0,
-      "stable": 1866,
-      "volatile": 1811
+      "stable": 1646,
+      "volatile": 1245
     },
-    "tool_tokens": 11490,
+    "tool_tokens": 10457,
     "tools": [
       "browser_cdp",
       "browser_dialog",
@@ -88,7 +86,6 @@
       "skill_view",
       "skills_list",
       "terminal",
-      "text_to_speech",
       "tool_call",
       "tool_describe",
       "tool_search",
@@ -101,10 +98,10 @@
   "cli.gpt": {
     "prompt_tokens": {
       "context": 0,
-      "stable": 2640,
-      "volatile": 1809
+      "stable": 2420,
+      "volatile": 1243
     },
-    "tool_tokens": 11645,
+    "tool_tokens": 10538,
     "tools": [
       "browser_cdp",
       "browser_dialog",
@@ -121,7 +118,6 @@
       "skill_view",
       "skills_list",
       "terminal",
-      "text_to_speech",
       "tool_call",
       "tool_describe",
       "tool_search",
@@ -134,10 +130,10 @@
   "cli.hermes": {
     "prompt_tokens": {
       "context": 0,
-      "stable": 1445,
-      "volatile": 1813
+      "stable": 1225,
+      "volatile": 1246
     },
-    "tool_tokens": 11490,
+    "tool_tokens": 10457,
     "tools": [
       "browser_cdp",
       "browser_dialog",
@@ -154,7 +150,6 @@
       "skill_view",
       "skills_list",
       "terminal",
-      "text_to_speech",
       "tool_call",
       "tool_describe",
       "tool_search",
@@ -167,10 +162,10 @@
   "cron.claude": {
     "prompt_tokens": {
       "context": 0,
-      "stable": 1317,
-      "volatile": 1813
+      "stable": 1018,
+      "volatile": 1247
     },
-    "tool_tokens": 11490,
+    "tool_tokens": 10457,
     "tools": [
       "browser_cdp",
       "browser_dialog",
@@ -187,7 +182,6 @@
       "skill_view",
       "skills_list",
       "terminal",
-      "text_to_speech",
       "tool_call",
       "tool_describe",
       "tool_search",
@@ -200,10 +194,10 @@
   "desktop.claude": {
     "prompt_tokens": {
       "context": 0,
-      "stable": 1579,
-      "volatile": 1814
+      "stable": 1532,
+      "volatile": 1247
     },
-    "tool_tokens": 12155,
+    "tool_tokens": 11113,
     "tools": [
       "browser_cdp",
       "browser_dialog",
@@ -221,7 +215,6 @@
       "skill_view",
       "skills_list",
       "terminal",
-      "text_to_speech",
       "tool_call",
       "tool_describe",
       "tool_search",
@@ -234,10 +227,10 @@
   "discord.claude": {
     "prompt_tokens": {
       "context": 0,
-      "stable": 1349,
-      "volatile": 1814
+      "stable": 1244,
+      "volatile": 1247
     },
-    "tool_tokens": 11490,
+    "tool_tokens": 10457,
     "tools": [
       "browser_cdp",
       "browser_dialog",
@@ -254,7 +247,6 @@
       "skill_view",
       "skills_list",
       "terminal",
-      "text_to_speech",
       "tool_call",
       "tool_describe",
       "tool_search",
@@ -267,10 +259,10 @@
   "telegram.claude": {
     "prompt_tokens": {
       "context": 0,
-      "stable": 1382,
-      "volatile": 1814
+      "stable": 1330,
+      "volatile": 1248
     },
-    "tool_tokens": 11490,
+    "tool_tokens": 10457,
     "tools": [
       "browser_cdp",
       "browser_dialog",
@@ -287,7 +279,6 @@
       "skill_view",
       "skills_list",
       "terminal",
-      "text_to_speech",
       "tool_call",
       "tool_describe",
       "tool_search",

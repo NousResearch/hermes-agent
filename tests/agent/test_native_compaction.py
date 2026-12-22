@@ -1,15 +1,16 @@
-"""Tests for native OpenAI Responses server-side compaction (gpt-5.6 only).
+"""Tests for native OpenAI Responses server-side compaction.
 
 Live behavior verified 2026-08-08 against api.openai.com: gpt-5.6 and
 gpt-5.3-codex accept ``context_management`` and emit compaction items;
 gpt-5.1/gpt-5.2 fail server-side (HTTP 500 / stream stall) with no
-structured rejection — hence the hard model-family gate these tests pin.
+structured rejection — hence the model-family gate on the direct API.
 """
 
 from types import SimpleNamespace
 
 import pytest
 
+from agent.codex_responses_adapter import ResponsesEndpointQuirks
 from agent.native_compaction import (
     DEFAULT_COMPACT_THRESHOLD,
     is_direct_openai_route,
@@ -46,7 +47,7 @@ class TestModelGate:
         assert is_native_compaction_model("gpt-5.6-mini")
         assert is_native_compaction_model("GPT-5.6-2026-07-15")
 
-    def test_other_models_ineligible(self):
+    def test_other_models_ineligible_without_codex_oauth(self):
         # gpt-5.1/5.2 fail server-side on context_management (live-verified);
         # gpt-5.3-codex works upstream but is outside the supported set.
         for model in ("gpt-5.1", "gpt-5.2", "gpt-5.3-codex", "gpt-4o", "o3", ""):
@@ -136,7 +137,7 @@ class TestRequestGate:
         )
         assert (
             native_compaction_context_management(
-                agent, is_codex_backend=False, is_github_responses=True
+                agent, is_codex_backend=False, endpoint=ResponsesEndpointQuirks(native_compaction=False)
             )
             is None
         )
@@ -319,6 +320,7 @@ class TestWirePlumbing:
         items = _preflight_codex_input_items(
             [
                 {"type": "compaction", "encrypted_content": ""},
+                {"type": "compaction", "encrypted_content": "  "},
                 {"role": "user", "content": "hi"},
             ]
         )
@@ -337,6 +339,7 @@ class TestResponseCapture:
                     encrypted_content="blob123",
                     status="completed",
                 ),
+                SimpleNamespace(type="compaction", encrypted_content="  ", status="completed"),
                 SimpleNamespace(
                     type="message",
                     status="completed",
@@ -358,6 +361,19 @@ class TestResponseCapture:
         assert len(compaction_items) == 1
         assert compaction_items[0]["encrypted_content"] == "blob123"
         assert compaction_items[0]["_issuer_kind"] == "other:https://api.openai.com/v1"
+
+    def test_blank_checkpoint_does_not_shadow_replayable_context(self):
+        from agent.codex_responses_adapter import _chat_messages_to_responses_input
+
+        items = _chat_messages_to_responses_input([
+            {"role": "assistant", "content": "ok", "codex_reasoning_items": [
+                {"type": "compaction", "encrypted_content": "keep"}]},
+            {"role": "user", "content": "between"},
+            {"role": "assistant", "content": "ok", "codex_reasoning_items": [
+                {"type": "compaction", "encrypted_content": "  "}]},
+            {"role": "user", "content": "next"},
+        ], current_issuer_kind="codex_backend", native_compaction_eligible=True)
+        assert [item["encrypted_content"] for item in items if item.get("type") == "compaction"] == ["keep"]
 
     def test_compaction_item_replayed_on_next_turn(self):
         from agent.codex_responses_adapter import _chat_messages_to_responses_input

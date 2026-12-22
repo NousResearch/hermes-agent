@@ -82,6 +82,17 @@ test('an older pick refused after a newer pick committed is not retried and neve
   expect(calls[2].params).toMatchObject({ expected_revision: 7 })
 })
 
+test('a branch does not retry across a reset that moved both fences', async () => {
+  const { calls, client } = await attached(() => {
+    throw new JsonRpcGatewayError('revision_conflict', { code: 4001, data: { reason: 'revision_conflict', revision: 5, execution_generation: 3 } })
+  })
+
+  // The refusal moved BOTH fences: the boundary was derived against a transcript /reset re-pointed,
+  // so the copied prefix may no longer exist and the retry must never be re-presented.
+  await expect(client.request('session.branch', { session_id: 's' })).rejects.toThrow('revision_conflict')
+  expect(calls.map(call => call.params.expected_generation)).toEqual([2])
+})
+
 test("a guarded next-turn pick's confirmed resend carries the owner's token from its session.updated ask", async () => {
   const { calls, client } = await attached(params => ({ session_id: 's', operation: 'model', model: (params.payload as { model: string }).model, revision: 5 }))
   const protocol = (client as unknown as { protocol: { event: (event: Record<string, unknown>) => void } }).protocol

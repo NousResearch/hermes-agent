@@ -12,6 +12,7 @@ from urllib.parse import unquote, urlsplit
 
 import httpx
 import hermes_yaml as yaml
+from agent.skill_utils import EXCLUDED_SKILL_DIRS
 
 logger = logging.getLogger("tools.skills_hub")
 
@@ -75,7 +76,7 @@ def _memo_json(key: str, compute: Callable[[], Any], valid: Callable[[Any], bool
 
 
 def _get_json(url: str, *, timeout: int = 20, **kwargs) -> Optional[Any]:
-    """Plain (unguarded) GET + JSON decode; None on non-200 or transport/decode error."""
+    """Policy-checked GET + JSON decode; None on non-200 or transport/decode error."""
     try:
         resp = hub()._skills_hub_http_get(url, timeout=timeout, **kwargs)
         return resp.json() if resp.status_code == 200 else None
@@ -84,7 +85,7 @@ def _get_json(url: str, *, timeout: int = 20, **kwargs) -> Optional[Any]:
 
 
 def _get_text(url: str, *, timeout: int = 20, **kwargs) -> Optional[str]:
-    """Plain (unguarded) GET; body text on 200, None on any other status or transport error."""
+    """Policy-checked GET; body text on 200, None on any other status or transport error."""
     try:
         resp = hub()._skills_hub_http_get(url, timeout=timeout, **kwargs)
     except httpx.HTTPError:
@@ -225,7 +226,11 @@ def _normalize_bundle_path(path_value: str, *, field_name: str, allow_nested: bo
 
 
 def _validate_skill_name(name: str) -> str:
-    return _normalize_bundle_path(name, field_name="skill name", allow_nested=False)
+    normalized = _normalize_bundle_path(name, field_name="skill name", allow_nested=False)
+    # Keep discovery exclusions reserved even on filesystems that fold case or trim trailing dots.
+    if normalized.rstrip(" .").casefold() in EXCLUDED_SKILL_DIRS:
+        raise ValueError(f"Reserved skill name: {name}")
+    return normalized
 
 
 def _validate_install_parent_path(category: str) -> str:

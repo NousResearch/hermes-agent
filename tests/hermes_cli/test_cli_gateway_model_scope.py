@@ -4,6 +4,7 @@
 row. A session switch writes that row through the owner's fenced ``session.mutate model``.
 Switching onto the route the session already runs commits nothing.
 """
+import queue
 from types import SimpleNamespace
 
 import pytest
@@ -59,8 +60,8 @@ def _submits(conn):
 def _prepare_for_chat(monkeypatch, cli_mod, stub):
     """Enough of HermesCLI for the real ``chat``: its retire, ``_init_agent``, the agent thread
     and the one-turn restore all run. Only the terminal UI around the turn is stubbed."""
-    for name in ("chat", "_chat_run_agent", "_chat_release_turn_audio", "_init_agent",
-                 "_resolve_turn_agent_config", "_restore_model_runtime_snapshot"):
+    for name in ("chat", "_chat_run_agent", "_chat_run_agent_then_wake", "_chat_release_turn_audio",
+                 "_init_agent", "_resolve_turn_agent_config", "_restore_model_runtime_snapshot"):
         setattr(stub, name, getattr(cli_mod.HermesCLI, name).__get__(stub))
     monkeypatch.setattr(cli_mod, "ChatConsole", lambda *a, **k: SimpleNamespace(print=lambda *a, **k: None))
     stub._ensure_runtime_credentials = lambda: True
@@ -78,13 +79,13 @@ def _prepare_for_chat(monkeypatch, cli_mod, stub):
     stub._reset_stream_state = lambda: None
     stub._chat_setup_turn_audio = lambda turn, message, voice_input: None
     stub._chat_monitor_agent_thread = lambda turn, thread: thread.join()
+    stub._interrupt_queue = queue.Queue()
     stub._chat_settle_turn = lambda turn: None
     stub._chat_render_turn = lambda turn, thread, interrupt: (turn.result or {}).get("final_response")
     stub._flush_credit_notices = lambda: None
     for callback in ("_secret_capture_callback", "_sudo_password_callback", "_approval_callback",
                      "_vault_unlock_callback", "_vault_save_login_callback", "_vault_code_callback"):
         setattr(stub, callback, None)
-    stub._pending_moa_config = None
     stub._resumed = False
     stub.conversation_history = []
     stub._active_agent_route_signature = None
@@ -390,6 +391,55 @@ def test_a_once_pick_refused_as_session_busy_rides_the_resend(monkeypatch):
     assert resend.get("model_override") == pick, resend
     assert "model_override" not in after, after
     assert (stub.model, stub.agent.model) == ("old/model", "old/model")
+
+
+class LostTurnConnection(RecordingConnection):
+    """The owner restarted mid-turn and fenced ``adm-lost`` unknown; ``/discard`` resolves it."""
+
+    def __init__(self, info):
+        super().__init__(info)
+        self.pending = [{"admission_id": "adm-lost", "status": "unknown", "execution_generation": 4}]
+        self._state.pending = list(self.pending)
+
+    def reattach(self, session_id, abandon=None):
+        snapshot = self.call("session.resume", session_id=session_id)
+        self._state.adopt_snapshot(snapshot)
+        return snapshot
+
+    def call(self, method, *, timeout=None, **params):
+        if method == "session.resume":
+            return {**super().call(method, timeout=timeout, **params), "pending": list(self.pending)}
+        if method == "prompt.resolve_unknown":
+            self.calls.append((method, params))
+            self.pending = []
+            return {}
+        return super().call(method, timeout=timeout, **params)
+
+
+def test_a_prompt_refused_behind_a_lost_turn_leaves_its_turn_for_the_resend(monkeypatch):
+    """Review of #143595: the refusal admitted nothing, so after /discard the resend carries the
+    /model --once pick and its note, and the CLI's history holds the prompt once, as the owner's does."""
+    conn = LostTurnConnection({"model": "old/model", "provider": "openrouter"})
+    cli_mod, stub, _printed = _chat_cli(monkeypatch, conn)
+    stub._chat_stage_user_message = cli_mod.HermesCLI._chat_stage_user_message.__get__(stub)
+    stub._chat_settle_turn = cli_mod.HermesCLI._chat_settle_turn.__get__(stub)
+    stub._flush_stream = lambda: None
+    monkeypatch.setattr("hermes_cli.gateway_side.connection_for", lambda cli: conn)
+    cli_mod.HermesCLI._handle_model_switch(stub, "/model claude-sonnet-4.6 --provider anthropic --once")
+    note = stub._pending_model_switch_note
+
+    stub.chat("second ask")  # refused with the /discard banner
+    assert not _submits(conn)
+    cli_mod.HermesCLI._handle_discard_command(stub, "/discard adm-lost")
+    assert stub.chat("second ask") == "ok"
+    assert stub.chat("the turn after") == "ok"
+
+    resend, after = _submits(conn)
+    assert resend.get("model_override") == {"model": "claude-sonnet-4.6", "provider": "anthropic"}, resend
+    assert note and note in resend.get("api_text", ""), resend
+    assert "model_override" not in after, after
+    users = [m["content"] for m in stub.conversation_history if m["role"] == "user"]
+    assert users == ["second ask", "the turn after"], users
 
 
 def test_the_once_pick_is_taken_when_the_admission_is_built(monkeypatch):

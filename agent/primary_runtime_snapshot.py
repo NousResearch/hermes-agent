@@ -46,6 +46,23 @@ def _snapshot_primary_runtime(agent):
         })
 
 
+def live_pool_entry(agent, rt: dict[str, Any]) -> Any:
+    """The pool entry the primary holds now when a rotation replaced ``rt``'s key since the snapshot
+    was taken; None when nothing rotated or the bound pool is not the primary's. A custom route's
+    pool is matched against the owner the snapshot saved, never the live config, so an entry edited
+    or removed after the rotation doesn't resend the rotated-out key."""
+    pool, entry_id = getattr(agent, "_credential_pool", None), getattr(agent, "_credential_pool_entry_id", None)
+    if pool is None or not entry_id or getattr(agent, "api_key", None) == rt.get("api_key"):
+        return None
+    from agent.credential_pool import _pool_keys_for_custom_entry, credential_pool_matches_provider
+    if owner := rt.get(SNAPSHOT_OWNER_KEY):
+        if str(getattr(pool, "provider", "") or "").strip().lower() not in _pool_keys_for_custom_entry(owner["name"], owner):
+            return None
+    elif not credential_pool_matches_provider(pool, rt.get("provider"), base_url=rt.get("base_url")):
+        return None
+    return next((e for e in pool.entries() if getattr(e, "id", None) == entry_id), None)
+
+
 def _build_primary_runtime_snapshot(agent, api_mode) -> dict[str, Any]:
     """The ``_primary_runtime`` record that persists a switch across turns."""
     cc = getattr(agent, "context_compressor", None) or None

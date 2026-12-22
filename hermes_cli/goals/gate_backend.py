@@ -82,16 +82,24 @@ def _local_workspace() -> GateTarget:
         return GateTarget(None, None)  # deleted launch directory: subprocess reports it per gate
 
 
-def _start_directory(raw: str, plan: Any, env: Any) -> str:
+def _start_directory(raw: str, plan: Any, env: Any, project: Optional[str] = None) -> Optional[str]:
     """The session's own start directory inside *env*, never where the agent last ``cd``-ed: a gate
-    checks the same project on every turn."""
-    from terminal_backends.config import _is_container_backend, _is_unusable_container_cwd, coerce_ssh_remote_cwd
-    from tools.terminal_tool import _container_visible_default, _rewrite_via_env_mount
+    checks the same project on every turn. *project* is the session's host folder, when it has one;
+    None when a shared container mounts another project's folder instead."""
+    from terminal_backends.config import (_is_container_backend, _is_host_cwd, _is_unusable_container_cwd,
+                                          coerce_ssh_remote_cwd, translate_mounted_host_path)
+    from tools.terminal_tool import _container_visible_default, _under_refused_host_cwd
 
     if not _is_container_backend(plan.env_type):
         return coerce_ssh_remote_cwd(raw, plan.env_type)
-    if mounted := _rewrite_via_env_mount(raw, env):
-        return mounted
+    folder = project or raw
+    if _under_refused_host_cwd(folder, env):
+        return "/workspace"  # Docker declined to mount it and starts the agent's commands here
+    if host := getattr(env, "host_cwd", None):
+        if mounted := translate_mounted_host_path(os.path.realpath(folder), os.path.realpath(host), env.host_cwd_mount):
+            return mounted
+        if project or _is_host_cwd(raw):
+            return None
     return _container_visible_default(
         plan.config["cwd"] if _is_unusable_container_cwd(raw) else raw, plan.env_type, env)
 
@@ -106,8 +114,9 @@ def _shared(target: GateTarget, mount: str, frozen: Iterable[str], backend: str)
         for project in (target.host_cwd or mount, mount):  # the project folder itself may be reached through a link
             if named.is_relative_to(project):
                 named = Path(os.path.realpath(project), named.relative_to(project))
-        if ".." in Path(path).parts or Path(os.path.realpath(typed)) != named or not named.is_relative_to(root):
-            return GateTarget(None, _UNSEEN.format(where=f"{path} (outside the mounted project, or through a link or ..)", backend=backend))
+        if (".." in Path(path).parts or Path(os.path.realpath(typed)) != named or not named.is_relative_to(root)):
+            where = f"{path} (outside the mounted project, or through a link or ..)"
+            return GateTarget(None, _UNSEEN.format(where=where, backend=backend))
     return target
 
 
@@ -129,7 +138,8 @@ def gate_target(session_id: str, *, frozen: Iterable[str]) -> GateTarget:
     """Resolve where *session_id*'s gates run. A backend that cannot be resolved or started is a
     refusal: the host is never its stand-in, and no agent turn can fix it."""
     from terminal_backends.config import translate_mounted_host_path
-    from tools.terminal_tool import _acquire_env, _plan_execution, _redact_terminal_error_text, resolve_task_overrides
+    from tools.terminal_tool import (_acquire_env, _plan_execution, _redact_terminal_error_text,
+                                     _session_workspace_mount_source, resolve_task_overrides)
 
     try:
         # ``background``: only the backend is resolved here; the foreground command rules are the model's.
@@ -141,7 +151,12 @@ def gate_target(session_id: str, *, frozen: Iterable[str]) -> GateTarget:
         reason = _redact_terminal_error_text(f"{type(exc).__name__}: {exc}")
         logger.warning("goal gates: terminal backend unavailable: %s", reason)
         return GateTarget(None, f"the session's terminal backend is unavailable ({reason})")
-    cwd = _start_directory(resolve_task_overrides(session_id).get("cwd") or plan.config["cwd"], plan, env)
+    own = resolve_task_overrides(session_id).get("cwd")
+    project = _session_workspace_mount_source(session_id) or (None if own else plan.host_cwd)
+    cwd = _start_directory(own or plan.config["cwd"], plan, env, project)
+    if cwd is None:
+        return GateTarget(None, f"the shared {plan.env_type} container mounts {env.host_cwd}, not this session's "
+                                f"project {project or own}")
     host_cwd = translate_mounted_host_path(
         cwd, getattr(env, "host_cwd_mount", None) or "", getattr(env, "host_cwd", None) or "")
     if frozen and host_cwd is None:

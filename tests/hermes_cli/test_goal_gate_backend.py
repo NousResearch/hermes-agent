@@ -206,6 +206,51 @@ def test_gate_runs_in_a_new_sandbox_when_the_idle_one_was_removed(docker_session
     assert len(terminal_tool._active_environments) == 1
 
 
+def test_gate_starts_in_workspace_when_docker_refused_the_mount(docker_session, monkeypatch):
+    """An unmounted host folder is not a directory in the container; the agent's commands start in /workspace."""
+    from tools.terminal_tool import _task_env_overrides, register_task_env_overrides
+    project, box = docker_session(mount=False)
+    monkeypatch.setenv("TERMINAL_DOCKER_MOUNT_CWD_TO_WORKSPACE", "true")
+    monkeypatch.setattr("terminal_backends.config._HOST_CWD_PREFIXES", ("/home/", "/Users/"))
+    monkeypatch.setitem(_task_env_overrides, "gate-refused", {})
+    box.refused_host_cwd = str(project)
+    register_task_env_overrides("gate-refused", {"cwd": str(project), "cwd_source": "session"})
+    assert _check(_goal("gate-refused", "true"))["verdict"] == "done"
+    assert [cwd for _, cwd in box.calls] == ["/workspace"]
+
+
+@pytest.mark.parametrize("override", [False, True])
+@pytest.mark.parametrize("freeze", ["", "--freeze check.sh "])
+def test_gate_pauses_when_the_shared_container_mounts_another_project(docker_session, monkeypatch, override, freeze):
+    from tools.terminal_tool import _task_env_overrides, register_task_env_overrides
+    project, box = docker_session()
+    other = project.parent / "other"
+    other.mkdir()
+    for folder in (project, other):
+        (folder / "check.sh").write_text("true\n", encoding="utf-8")
+    box.host_cwd = str(other)
+    if override:  # the process was launched in the mounted folder, the session chose its own
+        monkeypatch.chdir(other)
+        monkeypatch.setitem(_task_env_overrides, "gate-shared-b", {})
+        register_task_env_overrides("gate-shared-b", {"cwd": str(project)})
+    mgr = GoalManager(session_id="gate-shared-b")
+    mgr.set("ship it")
+    mgr.add_gate("sh check.sh")
+    if freeze:
+        from hermes_cli.goals.manager import freeze_digest
+        mgr.state.gates[0].frozen = {"check.sh": freeze_digest("check.sh", str(project))}
+    decision = _check(mgr)
+    assert decision["status"] == "paused" and str(other) in decision["message"]
+    assert box.calls == [] and mgr.state.gates[0].attempts == 0
+
+
+def test_gate_starts_in_the_sessions_own_folder_of_a_wider_mount(docker_session):
+    project, box = docker_session()
+    box.host_cwd = str(project.parent)
+    assert _check(_goal("gate-sub", "true"))["verdict"] == "done"
+    assert [cwd for _, cwd in box.calls] == ["/workspace/project"]
+
+
 @pytest.mark.parametrize("raw, mount, expected", [
     ("/srv/app", None, "/srv/app"),         # an in-container path the user configured
     ("/home/me/app", None, "/root"),        # a host path nothing mounts

@@ -1,7 +1,8 @@
-"""Conservative Win32 admission for the local backend's patch reads and verification."""
+"""Conservative Win32 admission for the local backend's edits: reads, writes and verification."""
 
 import ctypes
 import ntpath
+import os
 import re
 import stat
 import subprocess
@@ -28,6 +29,10 @@ _edit: ContextVar[_Edit | None] = ContextVar("windows_file_edit", default=None)
 def edit_scope(env: object, enabled: bool):
     # Never bypass a sandbox or plugin backend, including LocalEnvironment subclasses.
     if sys.platform != "win32" or not enabled or type(env) is not LocalEnvironment or not env_uses_host_filesystem(env):
+        yield
+        return
+    current = _edit.get()
+    if current is not None and current.env is env:  # a patch's own write: keep its Bash mapping
         yield
         return
     token = _edit.set(_Edit(env))
@@ -91,8 +96,22 @@ def _same_bash_paths(env: LocalEnvironment, cwd: Path, target: Path) -> bool:
     return result.stdout.decode("utf-8").splitlines() == [str(cwd), str(target), f"{shell_target}: binary"]
 
 
+def _absent(path: Path) -> bool:
+    # MSYS resolves a missing ``name`` to ``name.lnk`` (an emulated symlink) or ``name.exe``.
+    return not any(map(os.path.lexists, (str(path), f"{path}.lnk", f"{path}.exe")))
+
+
 def regular_path(env: object, cwd: str, path: str) -> str | None:
     """An existing plain file with the same binary namespace, or use the shell."""
+    return _admitted(env, cwd, path, new=False)
+
+
+def new_path(env: object, cwd: str, path: str) -> str | None:
+    """A name nothing answers to yet, in an existing plain directory, or use the shell."""
+    return _admitted(env, cwd, path, new=True)
+
+
+def _admitted(env: object, cwd: str, path: str, *, new: bool) -> str | None:
     edit = _edit.get()
     if edit is None or env is not edit.env:
         return None
@@ -105,13 +124,18 @@ def regular_path(env: object, cwd: str, path: str) -> str | None:
     if edit.equivalent.get(key) is False:
         return None
     try:
-        if not (_fixed_volume(target) and _plain_chain(target, directory=False)
+        if new and not _absent(target):
+            return None
+        checked = target.parent if new else target
+        if not (_fixed_volume(target) and _plain_chain(checked, directory=new)
                 and _fixed_volume(current) and _plain_chain(current, directory=True) and _cwd_usable(str(current))):
             return None
         # Recheck the live path chain above even when reusing the Bash mapping.
         if key not in edit.equivalent:
             edit.equivalent[key] = _same_bash_paths(edit.env, current, target)
         return key[1] if edit.equivalent[key] else None
+    except FileNotFoundError:
+        return None  # not there (yet): says nothing about how Bash maps the name
     except (OSError, RuntimeError, subprocess.SubprocessError, UnicodeError):
         edit.equivalent[key] = False
         return None

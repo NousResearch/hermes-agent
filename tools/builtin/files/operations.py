@@ -837,6 +837,11 @@ class ShellFileOperations(FileOperations):
         if self._native_read_enabled():
             error = _native_io.atomic_write(self._native_path(path), content.encode("utf-8", "surrogateescape"))
             return ExecuteResult(stdout=error or "", exit_code=1 if error else 0)
+        if windows_path := self._windows_edit_path(path) or self._windows_new_path(path):
+            # Windows refuses to replace some targets ``mv -f`` can (another program holds it open): the
+            # original is intact after a failed swap, so the shell gets its usual try and reports.
+            if _native_io.atomic_write(windows_path, content.encode("utf-8", "surrogateescape")) is None:
+                return ExecuteResult(stdout="", exit_code=0)
         q_path = self._escape_shell_arg(path)
         q_parent = self._escape_shell_arg(os.path.dirname(path) or ".")
         tmpl = self._escape_shell_arg(".hermes-tmp.XXXXXX")
@@ -1712,6 +1717,8 @@ class ShellFileOperations(FileOperations):
         else:
             body_mode = None
 
+        if self._windows_new_path(path):  # nothing on disk to ask about
+            return False, pre_content, _detect_line_ending(pre_content) if pre_content else None
         windows_path = self._windows_edit_path(path)
         native_path = self._native_path(path) if self._native_read_enabled() else windows_path
         native = _native_io.probe(native_path, body_mode == "cat") if native_path else None
@@ -1817,6 +1824,10 @@ class ShellFileOperations(FileOperations):
         caller already has (skips the read; the caller has already given its edit the
         file's line endings, so ``content`` is written as is); BOM detection always probes disk.
         """
+        with windows_edit.edit_scope(self.env, _native_file_io_requested()):
+            return self._write_file(path, content, pre_content)
+
+    def _write_file(self, path: str, content: str, pre_content: Optional[str]) -> WriteResult:
         started = time.monotonic()
         path = self._expand_path(path)
         denied = get_write_denied_error(path)
@@ -1932,6 +1943,9 @@ class ShellFileOperations(FileOperations):
 
     def _windows_edit_path(self, path: str) -> str | None:
         return windows_edit.regular_path(self.env, self.shell.cwd, path)
+
+    def _windows_new_path(self, path: str) -> str | None:
+        return windows_edit.new_path(self.env, self.shell.cwd, path)
 
     def _patch_replace(self, path: str, old_string: str, new_string: str, replace_all: bool) -> PatchResult:
         data, failed = self._read_exact_bytes(path)

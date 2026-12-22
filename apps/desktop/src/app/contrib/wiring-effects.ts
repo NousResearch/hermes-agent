@@ -12,7 +12,7 @@ import {
   markFreshSessionServed,
   refreshActiveProfile
 } from '@/store/profile'
-import { $activeSessionId, $selectedStoredSessionId } from '@/store/session'
+import { $activeSessionId, $selectedStoredSessionId, getComposerSelectionScope } from '@/store/session'
 
 import { resetProjectTreeState } from '../right-sidebar/files/use-project-tree'
 import { isNewChatRoute, NEW_CHAT_ROUTE, SETTINGS_ROUTE } from '../routes'
@@ -161,24 +161,39 @@ export function useGatewayScopeRefresh(
   refreshHermesConfig: (force: boolean) => Promise<unknown>
 ) {
   const gatewayScope = `${activeConnectionId ?? ''}\0${activeGatewayProfile}`
-  const lastGatewayScopeRef = useRef(gatewayScope)
+  const lastGatewayScopeRef = useRef({
+    connectionId: activeConnectionId,
+    profile: activeGatewayProfile,
+    scope: gatewayScope
+  })
 
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
-    if (gatewayScope === lastGatewayScopeRef.current) {
+    const prev = lastGatewayScopeRef.current
+
+    if (gatewayScope === prev.scope) {
       return
     }
 
-    lastGatewayScopeRef.current = gatewayScope
-    // Force: the new source/profile pair has its own defaults, so reseed the
-    // selector even if the composer already shows values from the previous
-    // backend. These refreshes carry intent tokens so an in-flight picker
-    // click still wins.
-    void refreshCurrentModel(true)
+    lastGatewayScopeRef.current = {
+      connectionId: activeConnectionId,
+      profile: activeGatewayProfile,
+      scope: gatewayScope
+    }
+
+    // Initial cold-boot connection hydration (null -> resolved connection id on the
+    // same profile) is not a backend swap, and per-owner scoped storage
+    // (.registry.<conn>.<profile>) already holds each owner's sticky manual pick.
+    // Only force-reseed when switching across profiles on the legacy shared bare scope.
+    const isInitialConnectionHydration = !prev.connectionId && prev.profile === activeGatewayProfile
+    const usesSharedBareComposerScope = getComposerSelectionScope() === ''
+    const forceModelReseed = !isInitialConnectionHydration && usesSharedBareComposerScope
+
+    void refreshCurrentModel(forceModelReseed)
     void refreshHermesConfig(true)
     void refreshActiveProfile()
     // Boot checks only the first agent; each pick has its own config.yaml.
     void warnIfConfigIssues()
     resetProjectTreeState()
-  }, [gatewayScope, refreshCurrentModel, refreshHermesConfig])
+  }, [activeConnectionId, activeGatewayProfile, gatewayScope, refreshCurrentModel, refreshHermesConfig])
 }

@@ -85,7 +85,11 @@ async def test_abandoned_turn_redacts_on_owner_loop():
     try:
         await asyncio.to_thread(turn.close)
     except RuntimeError as exc:
-        assert "no running event loop" in str(exc)
+        # Off-loop typing cleanup fails earlier under asyncio debug. Neither failure is a redaction error.
+        assert str(exc) in {
+            "no running event loop",
+            "Non-thread-safe operation invoked on an event loop other than the current one",
+        }
     assert not adapter._pending_reactions
     await asyncio.gather(*adapter._reaction_redaction_tasks)
     adapter._redact_reaction.assert_awaited_once_with("!room:ex", "$eyes", "processing abandoned")

@@ -131,6 +131,7 @@ UNRESOLVED = {
     "escape outside Unicode": (r"export default { id: '\u{110000}' }", Unresolved.UNREADABLE),
     "unbalanced brackets": ("export default { id: 'hello' ", Unresolved.UNREADABLE),
     "unterminated string": ("const s = 'abc\nexport default { id: 'hello' }", Unresolved.UNREADABLE),
+    "unterminated comment": ("export default { id: 'hello' }\n/* and so on", Unresolved.UNREADABLE),
     "name that is read alone and then from the object it reads": (
         "var a = { v: 'x', id: b.id }\nvar b = { id: a.v }\nexport default { ...b, id: 'z', ...a }", Unresolved.COMPUTED),
     "name that is read through two others and then from the object it reads": (
@@ -332,6 +333,27 @@ def test_the_work_does_not_multiply_with_the_uses_of_a_name(source, growth, uses
         assert read_desktop_id(source(n)).id == "hello"
         return len(checks)
     assert work(2 * uses) < growth * work(uses)
+
+
+def test_a_file_is_read_as_long_as_the_work_stays_within_the_budget(monkeypatch):
+    def read(budget):
+        monkeypatch.setattr(desktop_id, "WORK_BUDGET", budget)
+        return read_desktop_id("const p = { id: 'other' }\nexport default { id: p.id, id: 'hello' }")
+    needed = next(budget for budget in range(10_000) if read(budget).id)
+    assert {read(budget).unresolved for budget in range(needed)} == {Unresolved.TOO_MUCH_WORK}
+    assert str(needed - 1) in read(needed - 1).detail
+    assert read(needed) == read(20 * needed) == desktop_id.DesktopId(id="hello")
+
+
+@pytest.mark.parametrize(("small", "large"), [
+    (_arrow_chain(20), _arrow_chain(200)),
+    (";" * 10 + "'", ";" * 200_000 + "'"),
+    (_around("x"), _around("const f = (" + ", ".join(f"a{i}" for i in range(2_000)) + ") => " + "a => " * 100 + "p.v")),
+], ids=["chain of arrow functions", "file with too many tokens", "arrow functions inside one with many parameters"])
+def test_a_file_that_takes_more_work_than_the_budget_is_unresolved(small, large, monkeypatch):
+    monkeypatch.setattr(desktop_id, "WORK_BUDGET", 190_000)
+    assert read_desktop_id(small).unresolved is not Unresolved.TOO_MUCH_WORK
+    assert read_desktop_id(large).unresolved is Unresolved.TOO_MUCH_WORK
 
 
 FRAGMENTS = ("export", "default", "const", "let", "var", "function", "class", "import", "from", "as", "id", "x",

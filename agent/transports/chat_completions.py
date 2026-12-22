@@ -265,6 +265,11 @@ def _attr_or_model_extra(obj: Any, name: str) -> Any:
     return value
 
 
+def is_metered_empty_completion(response: Any) -> bool:
+    """A completed Chat reply with no choices, not a nonempty router timeout shim."""
+    return _attr_or_model_extra(response, "choices") == [] and bool(_attr_or_model_extra(response, "usage"))
+
+
 def _dump_extra_content(extra: Any) -> Any:
     """Plain-dict form of a pydantic ``extra_content``; older pydantic lacks ``warnings=``, so retry without it."""
     if hasattr(extra, "model_dump"):

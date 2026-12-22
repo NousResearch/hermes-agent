@@ -44,6 +44,7 @@ from hermes_cli.plugin_host_wire import (
     declared_member, declared_return, decode, describe_signature, encode, is_async_callable, restore, restore_arguments,
     serving_request,
 )
+from hermes_cli.plugins_manifest import PluginManifest
 from hermes_cli.skill_catalog.provider import SkillCatalogProvider
 from hermes_cli.skill_catalog.validation import CatalogError
 
@@ -510,8 +511,10 @@ class HostRuntime:
         with self._profile_lock:
             profiles = self.profiles.get(key)
             if profiles is None:
+                # Hermes' identity for the loaded package: the files may have changed since.
+                manifest = PluginManifest(**identity) if (identity := params.get("manifest")) else None
                 captured = capture_profiles(*key, read_secret=self._profile_secret,
-                                            host=_RelayedModelHost(self._profile_fact))
+                                            host=_RelayedModelHost(self._profile_fact), manifest=manifest)
                 profiles = self.profiles[key] = {p.name: p for p in captured}
         # Bind secret reader and model host AFTER capture_profiles so factories cannot capture caller secrets.
         self._profile_readers[request] = self._host_callable_proxy({"__callable__": params["secret_reader"]})
@@ -824,7 +827,7 @@ def _take_protocol_streams():
 
 
 def capture_profiles(path: str, module_name: str, *, read_secret: Callable[[str], str | None] = lambda name: None,
-                     host: ModelHost | None = None) -> list[Any]:
+                     host: ModelHost | None = None, manifest: PluginManifest | None = None) -> list[Any]:
     """Import a model-provider plugin and return the profiles it passes to ``register_provider``."""
     import providers
     providers.list_providers()  # bundled + known profiles register before the capture window
@@ -834,7 +837,7 @@ def capture_profiles(path: str, module_name: str, *, read_secret: Callable[[str]
     providers_mod.register_provider = captured.append
     try:
         module = _import_plugin({"path": path, "module_name": module_name, "name": Path(path).name})
-        publish_profiles(module, captured.append, read_secret=read_secret, host=host)
+        publish_profiles(module, captured.append, read_secret=read_secret, host=host, manifest=manifest)
     finally:
         providers_mod.register_provider = original  # type: ignore[assignment]
     return captured

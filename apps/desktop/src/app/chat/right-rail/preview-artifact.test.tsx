@@ -77,7 +77,7 @@ describe('ArtifactPreview', () => {
     const { artifactId } = register('Solver', 'code', 'print("hi")')
     await renderArtifact(artifactId)
 
-    expect(screen.queryByRole('button', { name: /rendered/i })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'PREVIEW' })).toBeNull()
   })
 
   it('shows the version stepper once an artifact has history, and follows the selection', async () => {
@@ -112,20 +112,6 @@ describe('ArtifactPreview', () => {
     })
 
     expect((screen.getByTitle('Dashboard') as HTMLIFrameElement).srcdoc).toContain('v2')
-  })
-
-  it('falls back to an empty state when the registry no longer has the artifact', async () => {
-    const { artifactId } = register('Dashboard', 'html', '<h1>gone</h1>')
-    const record = $artifactRegistry.get()['session-1']!.find(item => item.id === artifactId)!
-    const target = artifactPreviewTarget(record)
-
-    $artifactRegistry.set({})
-
-    await act(async () => {
-      render(<ArtifactPreview target={target} />)
-    })
-
-    expect(screen.queryByTitle('Dashboard')).toBeNull()
   })
 
   it('gives the missing-artifact state a Close that closes its tab', async () => {

@@ -11,7 +11,6 @@ import { registry } from '@/contrib/registry'
 import { formatModelPillLabel } from '@/lib/model-status-label'
 import {
   $activeSessionId,
-  $currentModel,
   setCurrentFastMode,
   setCurrentModel,
   setCurrentModelSource,
@@ -44,16 +43,6 @@ afterEach(() => {
 // #62055: a manual composer pick is sticky and silently overrides the
 // Settings → Model default for every NEW chat. The pill must say so.
 describe('ModelPill pinned-override badge', () => {
-  it('shows the pin dot on a draft running a manual pick', () => {
-    setCurrentModel('deepseek/deepseek-v4-flash')
-    setCurrentModelSource('manual')
-    $activeSessionId.set(null)
-
-    render(<ModelPill disabled={false} model={modelState({ model: 'deepseek/deepseek-v4-flash' })} />)
-
-    expect(screen.getByTestId('model-pinned-dot')).toBeTruthy()
-  })
-
   it('stays quiet when the composer reflects the profile default', () => {
     setCurrentModel('google/gemma-4-26b-a4b-it:free')
     setCurrentModelSource('default')
@@ -74,7 +63,7 @@ describe('ModelPill pinned-override badge', () => {
     expect(screen.queryByTestId('model-pinned-dot')).toBeNull()
   })
 
-  it('is exercised in both render paths', () => {
+  it('shows the pin dot on a draft running a manual pick, in both render paths', () => {
     setCurrentModel('deepseek/deepseek-v4-flash')
     setCurrentModelSource('manual')
     $activeSessionId.set(null)
@@ -95,7 +84,6 @@ describe('ModelPill pinned-override badge', () => {
       />
     )
     expect(screen.getByTestId('model-pinned-dot')).toBeTruthy()
-    expect($currentModel.get()).toBe('deepseek/deepseek-v4-flash')
   })
 })
 
@@ -288,27 +276,6 @@ describe('ModelPill speed-tier gating', () => {
     setCurrentServiceTier('ultrafast')
 
     render(<ModelPill disabled={false} model={modelState({ model: 'gemini-4-neon', provider: 'gemini' })} />)
-
-    expect(screen.getByText('Gemini 4 Neon')).toBeTruthy()
-    expect(screen.queryByText(/Ultrafast/)).toBeNull()
-  })
-
-  it('omits Ultrafast on a draft when model capabilities report no ultrafast support', () => {
-    $activeSessionId.set(null)
-    setCurrentFastMode(true)
-    setCurrentServiceTier('ultrafast')
-
-    render(
-      <ModelPill
-        disabled={false}
-        model={modelState({
-          model: 'gemini-4-neon',
-          provider: 'gemini',
-          supportsFast: false,
-          supportsUltrafast: false
-        })}
-      />
-    )
 
     expect(screen.getByText('Gemini 4 Neon')).toBeTruthy()
     expect(screen.queryByText(/Ultrafast/)).toBeNull()

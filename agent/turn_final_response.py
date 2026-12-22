@@ -116,8 +116,7 @@ def _promoted_reasoning_answer(agent: Any, assistant_message: Any, finish_reason
         finish_reason == "stop"
         and not assistant_message.tool_calls
         and (_content is None or (isinstance(_content, str) and not _content.strip()))
-        # Signed thinking that intake decoded out of the content still vetoes (``signed_thinking_veto``).
-        and not assistant_message.signed_thinking_veto
+        and not assistant_message.reasoning_promotion_veto
         and not any(
             is_signed_thinking_block(d)
             or (isinstance(d, dict) and str(d.get("type") or "").endswith(".native_assistant"))

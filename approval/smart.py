@@ -275,42 +275,73 @@ _JOB_REVIEW_PROMPT = (
 # "The user asked" is checked in code, so the skip never rests on a model's reading alone (#158289 demo: an
 # implicit Lisbon/tax mention passed the review). A missing quote or one not in the message escalates.
 # A request to Hermes, not a mention, judged on the user's own clause, never on the review's quote: the
-# quote only finds the clause. That clause must open with the ask ("remind me", "let me know", "check back
-# in", "set up a reminder"), after nothing but politeness or a time ("please", "can you", "tomorrow at 9,"),
-# say when, and carry no negation anywhere in it. "Do not remind me tomorrow" quoted as "remind me
-# tomorrow", "I watch the news every evening" quoted as "watch the news every evening" and "My schedule
-# tomorrow is packed" quoted as "schedule tomorrow" all fail, so the job gets its card. Missing a phrasing
-# only costs a card, never a silent save.
-_REQUEST_CUES = re.compile(
-    r"(?:remind|ping|nudge|wake|alert|notify|tell|text|message|email|warn|update|send)\s+(?:me|us)\b"
-    r"|let\s+(?:me|us)\s+know\b"
+# quote only finds the clause. The clause must BE a request from its first word: an optional courtesy, time or
+# "can you", then a command to Hermes in one of the shapes below, with the time it should happen. Nothing is
+# searched for mid-sentence, so "The watch arrives tomorrow", "You notify me every Monday already" and "Mom
+# will remind me tomorrow" fail for not having the shape, not because a word is on a list of exceptions.
+# To accept a new phrasing, add its shape. Missing one only costs a card, never a silent save.
+_CLOCK = r"(?:\d{1,2}(?::\d\d)?\s?(?:am|pm|h)|\d{1,2}:\d\d|noon|midnight)"
+_UNIT = r"(?:min|minute|hour|hr|h|day|week|month|year)s?"
+_DAY = r"(?:mon|tues|wednes|thurs|fri|satur|sun)days?"
+_PART = r"(?:morning|afternoon|evening|night)s?"
+_CADENCE = (rf"(?:(?:every|each)\s+(?:(?:other|second|single|few|\d{{1,4}})\s+)?(?:{_UNIT}|{_DAY}|{_PART}|weekdays?|weekends?|time)"
+            r"|hourly|daily|weekly|monthly|weekdays|weekends)(?![\w'-])")
+_AT = rf"at\s+(?:{_CLOCK}|\d{{1,2}})(?![\w:'-])"
+_CJK_NUMBER = r"[\d:一二两三四五六七八九十半]{1,5}"
+_CJK_PART = r"(?:早上|上午|中午|下午|晚上)"  # may lead a request, but says no "when" by itself
+_CJK_TIME = (rf"(?:明天|后天|今天|今晚|每天|每晚|每周[一二三四五六日天]?|{_CJK_PART}|{_CJK_NUMBER}\s?点(?:半|{_CJK_NUMBER}分?)?"
+             rf"|{_CJK_NUMBER}个?(?:小时|分钟|天)[之以]?[后後]|明日|毎日)")
+_TIME = (rf"(?:{_CADENCE}|{_AT}|(?:(?:at|on|by|around|before|after|until|from|for|starting)\s+)?(?:{_CLOCK}"
+         rf"|(?:tomorrow|this)\s+{_PART}|tomorrow|tonight|(?:next\s+)?{_DAY}(?:\s+{_PART})?|next\s+(?:week|month|year|weekend)"
+         r"|\d{1,2}/\d{1,2}|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]{0,6}\s+\d{1,2}(?:st|nd|rd|th)?)(?![\w'-])"
+         rf"|in\s+(?:\d{{1,4}}|an?|a\s+few|half\s+an)\s*{_UNIT}(?![\w'-])|in\s+the\s+{_PART}(?![\w'-])|at\s+night(?![\w'-])"
+         r"|(?:morgen|demain|mañana|manana|завтра)(?!\w)"
+         rf"|{_CJK_TIME})")
+# Before the command: courtesy, a time ("tomorrow at 9,"), and a question or wish put to Hermes itself. "You"
+# alone is no such frame: "you remind me every day" describes, "can you remind me" asks.
+_LEAD = re.compile(
+    rf"(?:(?:please|pls|plz|hey|hi|hello|hermes|ok|okay|so|and|also|then|oh|por\s+favor|bitte|s'il\s+te\s+pla[iî]t"
+    rf"|(?P<time>{_TIME})|today|(?P<frame>(?:can|could|will|would)\s+(?:you|u)"
+    r"|(?:i\s+(?:want|need|would\s+like)|i'd\s+like)\s+you\s+to))(?!\w)[\s,:]*)*+", re.IGNORECASE)
+_EVENT = r"(?:before|after|once|until|whenever|as\s+soon\s+as)(?!\w)"
+_A = r"(?:a|an|the|my|our|this|that|these|those)"
+# What the command says, by verb. Verbs that only ever mean "contact me then" need no more than a time in the
+# clause. The rest have an everyday reading that is no schedule, so their time must be when to DO it:
+#   remind: "remind me what we agreed today" asks for an answer now; the task or time must follow.
+#   tell/send: "tell me about the meeting on Monday" asks now; the time must come first, follow "me", or
+#     repeat/strike after a short thing ("send me the weather every morning").
+#   watch/track/monitor, check in, follow up: also nouns, so they need an object ("track the price").
+_REQUEST = re.compile(
+    r"(?:(?:ping|nudge|wake|alert|notify|warn)\s+(?:me|us)(?!\w)"
+    r"|remind\s+(?:me|us)(?:\s+(?:again|please))?(?=\s*$|,?\s+"
+    rf"(?:{_TIME}|{_EVENT}|(?:today|later|soon|to|about|that|i|we|i'm|we're|my|\w+\s+{_UNIT}\s+before)(?!\w)))"
+    rf"|let\s+(?:me|us)\s+know\s+(?:{_TIME}|{_EVENT}|later|when(?!\w))"
+    r"|(?:tell|(?P<post>text|message|email|update|send))\s+(?:me|us)\s+"
+    rf"(?:{_TIME}|{_EVENT}|later(?!\w)|to\s|(?(post)when\s|(?!))|(?:(?:on|about)\s+)?(?:{_A}\s+|(?(post)|(?!)))"
+    rf"(?:[\w-]+\s+){{1,2}}(?:{_CADENCE}(?<!ly)|(?:hourly|daily|weekly|monthly)(?=\s*$|,|\s+at\s)|{_AT}))"
     r"|(?:set|schedule|create|add|make|book)\s+(?:up\s+)?(?:(?:a|an|the|my|this|that|one|daily|weekly)\s+)*"
-    r"(?:reminders?|alarms?|timers?|jobs?|routines?|check-?ins?)\b"
-    r"|(?:check\s+(?:on|back|again|in)|follow\s+up|monitor|watch|track|keep\s+an\s+eye\s+on|remind)\b"
-    r"|recu[eé]rdame|av[ií]same|rappelle[- ]moi|pr[eé]viens[- ]moi|erinnere\s+mich|напомни",
-    re.IGNORECASE)
-# Scripts without spaces have no clause opening to anchor; their ask may sit anywhere in an unnegated clause.
-_CJK_REQUEST_CUES = re.compile(r"提醒我|叫我|通知我|リマインドして|알려\s?줘")
-# What may come before the ask in its clause: politeness, an address, or a time ("tomorrow at 9,").
-_LEAD_WORDS = frozenset((
-    "please pls plz hey hi hello hermes ok okay so and also then oh can could would will you u "
-    "por favor bitte s'il te plait plaît every each tomorrow tonight today this "
-    "morning evening night afternoon at in on by next the a an am pm noon midnight hour hours minute minutes "
-    "min mins day days week weeks month months monday tuesday wednesday thursday friday saturday sunday "
-    "weekday weekdays").split())
-_LEAD_TIME = re.compile(r"^\d{1,2}(?::\d\d)?(?:am|pm|h)?$")
-# "I want you to remind me": the one lead-in that starts with "I", taken as a phrase so "I watch" stays out.
-_ASK_PREFIX = re.compile(r"^(?:i\s+(?:want|need|would\s+like)|i'd\s+like)\s+you\s+to\s+")
-# ...and it says when: a time, a day, a cadence or a condition. A request with no time in it ("tell me what
-# you think") is not a request for a job, so it is left to the card too.
-_WHEN_CUES = re.compile(
-    r"\b(?:at\s+\d|\d{1,2}(?::\d\d)?\s*(?:am|pm|h)\b|\d{1,2}:\d\d|noon|midnight|tomorrow|tonight|today|later|soon"
-    r"|in\s+(?:\d+|an?|a\s+few|half\s+an)\s*(?:min|minute|hour|hr|h|day|week|month)s?\b|every\s+\w+|each\s+\w+"
-    r"|daily|weekly|monthly|hourly|weekdays?|weekends?|mornings?|evenings?|nights?|afternoons?"
-    r"|(?:mon|tues|wednes|thurs|fri|satur|sun)days?\b|next\s+\w+|when|whenever|once|before|after|until|by\s+\w+"
-    r"|\d{1,2}/\d{1,2}|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+\d)"
-    r"|明天|今天|今晚|每天|每周|每晚|点|分钟|小时|後|后|morgen|demain|mañana|manana|завтра|明日|毎日|내일|매일",
-    re.IGNORECASE)
+    r"(?:reminders?|alarms?|timers?|jobs?|routines?|check-?ins?)"
+    rf"(?=\s*$|,?\s+(?:{_TIME}|{_EVENT}|(?:for|to|about|that|today)(?!\w)))"
+    r"|check\s+(?:on|back|again)(?!\w)|check\s+in\s+(?:on|with)(?!\w)"
+    rf"|follow\s+up\s+(?:{_TIME}|(?:on|with)(?!\w))|keep\s+an\s+eye\s+on(?!\w)"
+    rf"|(?:track|monitor)\s+(?:for|{_A})(?!\w)|watch\s+(?:for|{_A})\s.*{_CADENCE}"
+    # The same in other languages: the imperative, then a time or the task ("rappelle-moi d'appeler").
+    r"|(?:recu[eé]rdame|av[ií]same|rappelle[- ]moi|pr[eé]viens[- ]moi|erinnere\s+mich|напомни(?:\s+мне)?)\s+"
+    rf"(?:{_TIME}|d'|de\s|an\s|daran\s|\w+[aei]r(?!\w)|\w+ть(?!\w)))", re.IGNORECASE)
+_WATCHING = re.compile(r"(?:watch|track|monitor)\s", re.IGNORECASE)  # a verb for certain after "can you"
+# A request led by its time is a schedule whatever is told: "at 6pm, tell me to stop", "every Monday send me ...".
+_TELLING = re.compile(r"(?:tell|text|message|email|update|send)\s+(?:me|us)\s|let\s+(?:me|us)\s+know\s", re.IGNORECASE)
+# Scripts without spaces: the whole clause up to the command is courtesy and time, so a subject ("妈妈", "엄마가")
+# or a "will" leaves it a statement; Japanese and Korean put the command last. "..., 提醒我一下" also asks.
+_CJK_REQUEST = re.compile(
+    rf"(?:(?:请|麻烦|你?(?:能不能|可不可以|能|可以)|帮我|在|到|{_CJK_TIME})[\s,]*)*+(?:提醒|叫|通知)我(?![了过])"
+    r"|.*,\s*(?:请|麻烦)?提醒我(?:一下|下|吧)\s*$"
+    r"|.*リマインドして(?:ください|下さい|ほしい|欲しい|ね)?\s*$"
+    r"|(?:(?:내일|매일|오늘|아침|저녁|밤|오전|오후|\d{1,2}\s?(?:시|분)(?:에|마다)?)\s*)*+알려\s?줘\s*$")
+# ...and it says when: a time, a day, a cadence or an event. A request with no time in it ("remind me about
+# this") is not a request for a job, so it is left to the card too.
+_WHEN = re.compile(rf"(?!{_CJK_PART})(?:(?<!\w)(?:{_TIME}|{_EVENT}|(?:today|later|soon|when)(?!\w))|{_CJK_TIME}|내일|매일)",
+                   re.IGNORECASE)
 _NEGATED = re.compile(
     r"\b(?:do\s+not|dont|never|no|not|nor|stop|cancel|without|nothing|none|nobody|neither|no\s+longer"
     r"|nicht|kein\w*|pas|jamais|nunca|не|нет)\b|\w+n't\b|不要|别|不用|没|しないで|ないで|하지\s?마",
@@ -338,20 +369,23 @@ def _clauses_around(message: str, start: int, end: int) -> list[str]:
     begin = max((m.end() for m in _CLAUSE_END.finditer(message, 0, start) if m.end() <= start), default=0)
     after = _CLAUSE_END.search(message, end)
     region = message[begin:after.start() if after else len(message)]
-    return [c.strip(" ,:-\"'") for c in _CLAUSE_END.split(region) if c.strip(" ,:-\"'")]
+    return [c.strip(" ,:-'") for c in _CLAUSE_END.split(region) if c.strip(" ,:-'")]
+
+
+def _own_words(message: str) -> str:
+    """*message* with anything in quotation marks blanked, same length: a quoted sentence is someone's words
+    being shown to Hermes ("my boss wrote ..."), not the user asking."""
+    return re.sub(r'"[^"]*(?:"|$)', lambda m: '"' * len(m.group()), message)
 
 
 def _clause_asks(clause: str) -> bool:
     """*clause* is the user asking Hermes, unnegated, for something at a time."""
-    if not clause or _NEGATED.search(clause) or not _WHEN_CUES.search(clause):
+    lead = _LEAD.match(clause)
+    if not clause or lead is None or _NEGATED.search(clause) or not _WHEN.search(clause):
         return False
-    if _CJK_REQUEST_CUES.search(clause):
-        return True
-    cue = _REQUEST_CUES.search(clause)
-    if cue is None:
-        return False
-    lead = [w.strip(",:'\"") for w in _ASK_PREFIX.sub("", clause[:cue.start()]).split()]
-    return all(not w or w in _LEAD_WORDS or _LEAD_TIME.match(w) for w in lead)
+    command = clause[lead.end():]
+    return bool(_REQUEST.match(command) or _CJK_REQUEST.match(clause)
+                or (lead["frame"] and _WATCHING.match(command)) or (lead["time"] and _TELLING.match(command)))
 
 
 def _quoted_request(answer: str, user_message: str) -> bool:
@@ -368,7 +402,7 @@ def _quoted_request(answer: str, user_message: str) -> bool:
     if _NEGATED.search(message) or _SUPERSEDED.search(message):
         return False
     spans = [m.start() for m in re.finditer(re.escape(words), message)] if len(words) >= 3 else []
-    clauses = [_clauses_around(message, i, i + len(words)) for i in spans]
+    clauses = [_clauses_around(_own_words(message), i, i + len(words)) for i in spans]
     # Every place the quote occurs: no clause it touches is negated, and one of them asks.
     return bool(spans) and all(not any(_NEGATED.search(c) for c in cs) and any(_clause_asks(c) for c in cs)
                                for cs in clauses)
@@ -381,7 +415,7 @@ def _could_approve(user_message: str) -> bool:
     message = _normalized(user_message)
     if _NEGATED.search(message) or _SUPERSEDED.search(message):
         return False
-    return any(_clause_asks(c.strip(" ,:-\"'")) for c in _CLAUSE_END.split(message))
+    return any(_clause_asks(c.strip(" ,:-'")) for c in _CLAUSE_END.split(_own_words(message)))
 
 
 def smart_job_review(user_message: str, job: str) -> str:

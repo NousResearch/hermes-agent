@@ -167,3 +167,36 @@ def test_a_turn_no_review_could_approve_pays_for_no_review(cron_store, monkeypat
     for message in ("remind me tomorrow at 9 to call the bank", "Thanks! Remind me Friday at 9.",
                     "I'm busy now but remind me tonight", "明天提醒我打电话", "Could you remind me in 2 hours?"):
         assert _could_approve(message), message
+
+
+# Review comment 5024589113 on #174862, then one or two of each kind: a noun that spells a verb, "you" describing,
+# somebody else reminding, an immediate question, a file wanted now, quoted speech.
+_DESCRIPTIONS = (
+    "The watch arrives tomorrow", "You notify me every Monday already", "Tell me about the next chapter",
+    "Send me the report by email", "Напомнит ли мне банк завтра о платеже?", "妈妈明天会提醒我吃药",
+    "Monitor arrives today", "Check in opens tomorrow at 9", "Follow up is on Friday", "You can remind me tomorrow",
+    "Remind me what we discussed today", "Tell me about the meeting on Monday", "Send me the weekly report",
+    "Send me the notes from the meeting at 3pm", "Schedule a job interview tomorrow at 9",
+    'Translate: "remind me tomorrow at 9"', 'My boss wrote "Call the bank. Remind me tomorrow at 9."',
+    "你每天都提醒我吃药", "母が明日リマインドしてくれる", "엄마가 내일 알려줘요", "내일 날씨 알려줘",
+)
+_ORDINARY_ASKS = (
+    "Remind me tomorrow at 9", "Remind me in 20 minutes to check the oven", "Every Friday at 5pm remind me to file it",
+    "Can you please remind me about the dentist on Friday?", "Wake me up at 6am", "Notify me when tickets go on sale",
+    "Text me at 5pm", "Send me the weather every morning", "Every Monday tell me the news", "Let me know tomorrow at noon",
+    "Set an alarm for 6:30am", "Check on the build in 30 minutes", "Check in with me tomorrow evening",
+    "Follow up on this next week", "Track the price every morning", "Can you monitor bitcoin hourly?",
+    'Remind me tomorrow to watch "Dune"', "Rappelle-moi demain d'appeler", "Напомни мне завтра позвонить",
+    "明天早上8点提醒我吃药", "明天能不能提醒我开会", "明天14:30开会前要把PPT发给Jason，提醒我一下。", "明日9時にリマインドして", "내일 9시에 알려줘",
+)
+
+
+def test_only_a_command_to_hermes_counts_as_asking():
+    """Both code-side checks read the clause from its first word: a description that merely contains a request
+    word gets the card whichever fragment the review quotes, and everyday direct asks still pass both."""
+    from approval.smart import _could_approve, _quoted_request
+    passed = [m for m in _DESCRIPTIONS
+              if _could_approve(m) or any(_quoted_request(f'APPROVE "{f}"', m) for f in _every_fragment(m) | {m})]
+    refused = [m for m in _ORDINARY_ASKS
+               if not _could_approve(m) or not _quoted_request(f"APPROVE \"{m.split(chr(34))[0].strip()}\"", m)]
+    assert (passed, refused) == ([], [])

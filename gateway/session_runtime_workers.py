@@ -10,10 +10,9 @@ logger = logging.getLogger(__name__)
 WORK_COUNT_PUBLISH_S = 0.25
 
 
-def cancel_turn_warmup(authority):
+def cancel_turn_warmup(runner):
     """First input ends speculation for the whole gateway, even if admission later fails."""
-    runner = getattr(authority, 'runner', None)
-    if runner is not None:
+    with suppress(AttributeError):  # Standalone adapters may have no gateway runner.
         runner._turn_warmup_cancelled = True
 
 
@@ -262,7 +261,7 @@ async def tracked_write(authority, write, then=None, *, ordered=False, after=Non
     so a committed row is never stranded without a drain. ``refused(exc)`` (sync or a coroutine)
     runs in the same tracked task when the write raises, so a cancelled caller still runs it."""
     if ordered:  # Includes direct ledger admissions without a SessionAuthority.submit call.
-        cancel_turn_warmup(authority)
+        cancel_turn_warmup(getattr(authority, 'runner', None))
     order = getattr(authority, '_ordered_writes', None)
     if ordered and order is None:
         order = authority._ordered_writes = asyncio.Lock()

@@ -217,22 +217,22 @@ def _stopping(runner):
             or not getattr(runner, '_running', True))
 
 
-def _warm_turn_modules(runner, skills):
+def _warm_turn_modules(stopping, skills):
     """No agent, credentials, plugins or workspace snapshot. The turn owns all live decisions."""
     import importlib
 
     for name in ("gateway.stream_consumer", "agent.tool_executor", "agent.chat_completion_helpers",
                  "agent.system_prompt"):
-        if _stopping(runner):
+        if stopping():
             return
         try:
             importlib.import_module(name)
         except Exception:
             logger.debug("Deferring first-turn import: %s", name, exc_info=True)
-    if skills:
+    if skills and not stopping():
         try:
             from agent.prompt_builder import warm_skill_headers
-            warm_skill_headers(lambda: _stopping(runner))
+            warm_skill_headers(stopping)
         except Exception:
             logger.debug("Deferring skill index to first turn", exc_info=True)
 
@@ -254,7 +254,8 @@ def _warm_if_idle(authority, session_id):
         policy = policy_for_source(runner, live.source)
         skills = (policy is not None and not policy.ignore_user_config and not policy.safe_mode
                   and 'skills' in policy.toolsets and not getattr(runner.config, 'multiplex_profiles', False))
-        asyncio.get_running_loop().run_in_executor(None, copy_context().run, _warm_turn_modules, runner, skills)
+        asyncio.get_running_loop().run_in_executor(
+            None, copy_context().run, _warm_turn_modules, lambda: _stopping(runner) or not live.subscribers, skills)
     except Exception:
         logger.debug("First-turn preparation skipped", exc_info=True)
 
@@ -1070,7 +1071,7 @@ class AuthorityConnection:
         return {**replay, 'open_requests': open_requests(stream, ref.session_id)}
 
     async def submit(self, ref, params):
-        cancel_turn_warmup(self.authority)
+        cancel_turn_warmup(self.authority.runner)
         if self._voice_stop_replay(ref, params) or await self._typed_voice_stop(ref, params):
             self._record_voice_stop(ref, params)
             return {'voice_stopped': True}

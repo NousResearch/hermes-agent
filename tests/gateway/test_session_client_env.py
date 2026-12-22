@@ -423,7 +423,7 @@ async def test_native_session_defers_one_idle_import_pass(tmp_path, monkeypatch)
             return
         return schedule(delay, callback, *args, **kwargs)
 
-    def warm(runner, skills):
+    def warm(stopping, skills):
         assert not skills
         loop.call_soon_threadsafe(warmed.set_result, (threading.get_ident(), can_read_skills()))
 
@@ -512,6 +512,47 @@ async def test_input_stops_warmup_before_preflight(entry, monkeypatch):
             invoke()
         else:
             await invoke()
+
+
+@pytest.mark.asyncio
+async def test_idle_http_reservation_before_request_body():
+    from gateway.platforms.api_server import _admit_api_agent_request
+    from gateway.session_controls import _stopping
+
+    runner = SimpleNamespace(_running=True)
+    adapter = SimpleNamespace(gateway_runner=runner, _pending_agent_requests=0,
+                              _check_auth=lambda _: 'denied', _draining_response=lambda: None)
+    request = SimpleNamespace(path='/v1/responses')
+
+    @_admit_api_agent_request
+    async def handler(self, request):
+        assert _stopping(runner)
+        assert self._pending_agent_requests == 1
+
+    assert await handler(adapter, request) == 'denied'
+    assert not _stopping(runner)
+    adapter._check_auth = lambda _: None
+    await handler(adapter, request)
+    assert adapter._pending_agent_requests == 0
+
+
+@pytest.mark.asyncio
+async def test_idle_disconnect_after_dispatch(monkeypatch, idle_owner):
+    import asyncio
+    import importlib
+    from gateway.session_controls import _warm_if_idle
+
+    owner, _ = idle_owner
+    queued = []
+    imports = []
+    with monkeypatch.context() as patch:
+        patch.setattr(asyncio.get_running_loop(), 'run_in_executor', lambda *args: queued.append(args))
+        _warm_if_idle(owner, 's')
+        _, run, *args = queued.pop()
+        owner.sessions['s'].subscribers.clear()
+        patch.setattr(importlib, 'import_module', imports.append)
+        run(*args)
+    assert not imports
 
 
 @pytest.mark.asyncio
@@ -642,7 +683,7 @@ async def test_idle_headers_require_local_skill_policy(monkeypatch, idle_owner):
 
 def test_idle_imports_continue_after_error_but_stop_on_shutdown(monkeypatch):
     import importlib
-    from gateway.session_controls import _warm_turn_modules
+    from gateway.session_controls import _stopping, _warm_turn_modules
 
     runner = SimpleNamespace(_running=True)
     seen = []
@@ -655,7 +696,7 @@ def test_idle_imports_continue_after_error_but_stop_on_shutdown(monkeypatch):
 
     with monkeypatch.context() as patch:
         patch.setattr(importlib, 'import_module', load)
-        _warm_turn_modules(runner, False)
+        _warm_turn_modules(lambda: _stopping(runner), False)
     assert len(seen) == 2
 
 

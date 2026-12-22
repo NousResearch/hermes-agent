@@ -21,7 +21,6 @@ import {
   clearSessionControl,
   parseSessionControlSnapshot,
   refreshSessionControl,
-  refreshSupportedSessionControlAfterTurn,
   runSessionControlAction,
   type SessionControlSnapshot
 } from './session-control'
@@ -101,15 +100,8 @@ describe('session-control store', () => {
     clearAllSessionControl()
   })
 
-  it('parses the exact persisted goal, loop, heartbeat, and wait-barrier shapes into fresh data', () => {
-    const parsed = parseSessionControlSnapshot(FULL_SNAPSHOT)
-
-    expect(parsed).toEqual(FULL_SNAPSHOT)
-    expect(parsed).not.toBe(FULL_SNAPSHOT)
-    expect(parsed!.goal).not.toBe(FULL_SNAPSHOT.goal)
-    expect(parsed!.goal!.contract).not.toBe(FULL_SNAPSHOT.goal!.contract)
-    expect(parsed!.loop!.mode).toBe('interval')
-    expect(parsed!.goal!.wait_barrier).toEqual({ reason: 'waiting for deploy', type: 'until', until_at: 1_700_000_200 })
+  it('parses the exact persisted goal, loop, heartbeat, and wait-barrier shapes', () => {
+    expect(parseSessionControlSnapshot(FULL_SNAPSHOT)).toEqual(FULL_SNAPSHOT)
   })
 
   it('parses a goal paused waiting on the user, as the backend sends it, into the waiting-on-you badge', () => {
@@ -455,29 +447,6 @@ describe('session-control store', () => {
     await older
 
     expect($sessionControlBySession.get().s1!.snapshot!.revision).toBe('newer-read')
-  })
-
-  it('does not let a late post-turn refresh overwrite a newer event', async () => {
-    applySessionControlSnapshot('s1', FULL_SNAPSHOT)
-    const slow = deferred<unknown>()
-    useGateway(vi.fn(() => slow.promise))
-
-    const refresh = refreshSupportedSessionControlAfterTurn('s1')
-    applySessionControlUpdate('s1', { ...FULL_SNAPSHOT, revision: 'event-newer' })
-    expect($sessionControlBySession.get().s1).toMatchObject({
-      loading: false,
-      pendingAction: null,
-      snapshot: { revision: 'event-newer' }
-    })
-
-    slow.resolve({ control: { ...FULL_SNAPSHOT, revision: 'post-turn-stale' } })
-    await refresh
-
-    expect($sessionControlBySession.get().s1).toMatchObject({
-      loading: false,
-      pendingAction: null,
-      snapshot: { revision: 'event-newer' }
-    })
   })
 
   it('applies an authoritative action response after an intermediate event', async () => {

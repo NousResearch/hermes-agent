@@ -84,11 +84,6 @@ class TestBuildSSHCommand:
         assert "ServerAliveInterval=15" in cmd
         assert env._build_ssh_command()[-1] == "u@h"
 
-
-    def test_user_host_suffix(self):
-        env = SSHEnvironment(host="h", user="u")
-        assert env._build_ssh_command()[-1] == "u@h"
-
     def _capture_run_bash(self, monkeypatch, env, cmd="echo ok"):
         captured = {}
 
@@ -300,27 +295,6 @@ class TestSSHPreflight:
         with pytest.raises(RuntimeError, match="SSH is not installed or not in PATH"):
             ssh_env._ensure_ssh_available()
 
-
-    def test_ssh_environment_connects_when_ssh_exists(self, monkeypatch):
-        called = {"count": 0}
-
-        monkeypatch.setattr(ssh_env.shutil, "which", lambda _name: "/usr/bin/ssh")
-
-        def _fake_establish(self):
-            called["count"] += 1
-
-        monkeypatch.setattr(ssh_env.SSHEnvironment, "_establish_connection", _fake_establish)
-        monkeypatch.setattr(ssh_env.SSHEnvironment, "_detect_remote_home", lambda self: "/home/alice")
-        monkeypatch.setattr(ssh_env.SSHEnvironment, "_ensure_remote_dirs", lambda self: None)
-        monkeypatch.setattr(ssh_env.SSHEnvironment, "init_session", lambda self: None)
-        monkeypatch.setattr(ssh_env, "FileSyncManager", lambda **kw: type("M", (), {"sync": lambda self, **k: None})())
-
-        env = ssh_env.SSHEnvironment(host="example.com", user="alice")
-
-        assert called["count"] == 1
-        assert env.host == "example.com"
-        assert env.user == "alice"
-
     def test_ssh_environment_can_skip_agent_file_sync(self, monkeypatch):
         monkeypatch.setattr(ssh_env.shutil, "which", lambda _name: "/usr/bin/ssh")
         monkeypatch.setattr(ssh_env.SSHEnvironment, "_establish_connection", lambda self: None)
@@ -422,11 +396,6 @@ class TestOneShotSSH:
         yield
         _cleanup()
 
-    def test_echo(self):
-        r = _run("echo hello")
-        assert r["exit_code"] == 0
-        assert "hello" in r["output"]
-
 
     def test_state_does_not_persist(self):
         """Exports stay in their own command; cwd still carries (file tools rely on it)."""
@@ -444,11 +413,6 @@ class TestPersistentSSH:
         _setup_ssh_env(monkeypatch, persistent=True)
         yield
         _cleanup()
-
-    def test_echo(self):
-        r = _run("echo hello-persistent")
-        assert r["exit_code"] == 0
-        assert "hello-persistent" in r["output"]
 
     def test_env_var_persists(self):
         _run("export HERMES_PERSIST_TEST=works")

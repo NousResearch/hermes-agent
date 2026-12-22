@@ -135,7 +135,8 @@ _DEDUP_EXTRA_FIELDS = {
 def _notification_event_dedup_key(evt: dict) -> tuple:
     """UI-emission identity for a process notification event."""
     evt_type = evt.get("type", "completion")
-    if evt_type in {"watch_match", "watch_disabled"} and evt.get("event_id"):
+    from agent.completion_notices.rendering import WAKE_NOTICE_KINDS
+    if evt_type in {"watch_match", "watch_disabled", *WAKE_NOTICE_KINDS} and evt.get("event_id"):
         return (evt.get("session_id", ""), evt_type, evt["event_id"])
     if evt_type == "async_delegation":
         # No process session_id: else every completion keys as ("", "async_delegation") and the second is suppressed forever.
@@ -654,6 +655,7 @@ def _background_notifications_off(session: dict) -> bool:
 def _notif_dispatch_event(sid: str, session: dict, evt: dict, text: str) -> None:
     """Run the claimed (running=True) agent turn for one notification event."""
     from agent.subagents.background import claim_event_delivery, complete_event_delivery, release_event_delivery
+    from agent.completion_notices.rendering import WAKE_NOTICE_KINDS
     turn_claim = session.get("_notif_turn_claim")
     try:
         claim = claim_event_delivery(evt, "tui-poller")
@@ -676,6 +678,8 @@ def _notif_dispatch_event(sid: str, session: dict, evt: dict, text: str) -> None
         # honour ``hidden``). Only what the agent says about the new output is visible.
         from agent.completion_notices.rendering import HEARTBEAT_DISPLAY_KIND
         kwargs = {"display_kind": HEARTBEAT_DISPLAY_KIND}
+    elif (kind := WAKE_NOTICE_KINDS.get(evt_type)) is not None:  # the card the gateway gives a local session
+        kwargs = {"display_kind": kind.display_kind, "display_metadata": {"display_text": kind.title(evt)}}
     from agent.notification_presentation import diagnostic_process_event
     if diagnostic_process_event(evt):
         kwargs.setdefault("display_metadata", {})["notification_category"] = "diagnostic"
@@ -724,17 +728,21 @@ def _notif_handle_event(sid, session, evt, emitted, registry, fmt, deferred, com
     # while distinct watch_match events from one process must stay visible.
     dedup_key = _notification_event_dedup_key(evt)
     if dedup_key not in emitted:
-        from agent.completion_notices.rendering import async_delegation_display_text, process_completion_display_text
+        from agent.completion_notices.rendering import (
+            WAKE_NOTICE_KINDS, async_delegation_display_text, process_completion_display_text)
+        kind = WAKE_NOTICE_KINDS.get(evt_type)
         display_text = (async_delegation_display_text(evt) if is_delegation
-                        else process_completion_display_text([evt]) if evt_type == "completion" else text)
+                        else process_completion_display_text([evt]) if evt_type == "completion"
+                        else kind.title(evt) if kind is not None else text)
         from agent.notification_presentation import diagnostic_process_event
         from gateway.warning_notifications import render_notification
         render_notification(lambda: _emit("status.update", sid, {"kind": "process", "text": display_text}),
                             platform="tui", diagnostic=diagnostic_process_event(evt))
         emitted.add(dedup_key)
-    if evt_type != "async_delegation" and _background_notifications_off(session):
+    from agent.completion_notices.rendering import OPT_IN_WAKE_TYPES
+    if evt_type not in OPT_IN_WAKE_TYPES and _background_notifications_off(session):
         # The user opted out of process-driven agent wakes: the status row above is the whole
-        # delivery. Subagent results are not process notifications and still land.
+        # delivery. Subagent results and async_rewake hook wakes are not process notifications and still land.
         return True
     if completions is not None and evt_type in _TURN_BATCH_TYPES:
         completions.append((evt, text))
@@ -1008,21 +1016,39 @@ def _start_notification_poller(sid: str, session: dict) -> threading.Event:
     return stop
 
 
-def _hud_surface_note(session: dict) -> str:
+def bind_voice_live_turn(session: dict, voice_context: Any, display_metadata: dict | None) -> dict | None:
+    """Bind a live-voice submit's spoken transcript to THIS turn's envelope: its ``display_metadata``,
+    which a queued turn keeps, so a later submit or an internal turn never inherits it. The model gets
+    it in the voice note, the row keeps it for compaction, and display views strip it. The session copy
+    is only the last submit's, for a caller that asks without an envelope; anything else clears it."""
+    from session_rules.voice_transcripts import VOICE_CONTEXT_LIMIT, VOICE_TRANSCRIPT_METADATA_KEY
+    live = session.get("client_surface") == "voice-live"
+    session["voice_live_context"] = voice_context[-VOICE_CONTEXT_LIMIT:] if live and isinstance(voice_context, str) else ""
+    if not live:
+        return display_metadata
+    return {**(display_metadata or {}), VOICE_TRANSCRIPT_METADATA_KEY: session["voice_live_context"].strip()}
+
+
+def _hud_surface_note(session: dict, voice_context: Any = ...) -> str:
     """The per-surface note for this turn ("" for the plain app window): HUD -> the read-the-window-below
-    prior; voice-live -> the spoken-delegation contract with the recent transcript."""
+    prior; voice-live -> the spoken-delegation contract with the recent transcript. A running turn passes
+    the transcript bound to ITS envelope (None: no live-voice delegation, whatever the session saw last);
+    without it (``...``) the session's last submit is read."""
     from gateway.session_surface import surface_note
     surface, agent = session.get("client_surface"), session.get("agent")
+    if voice_context is ...:
+        voice_context = session.get("voice_live_context") if surface == "voice-live" else None
+    surface = "voice-live" if voice_context is not None else ("" if surface == "voice-live" else surface)
     direct = getattr(agent, "valid_tool_names", None) or set()
     if surface == "hud":
-        from tools.tool_search_catalog import TOOL_CALL_NAME
+        from session_rules.recovery import TOOL_CALL_NAME
         if TOOL_CALL_NAME in direct:
             # Tool search defers the desktop tools by default: they stay callable through the
             # tool_call bridge, so the HUD note must count them and name the bridge (main 312f6bc2fd6).
             from agent.prompt_builder import hud_surface_note
             from agent.tool_executor import _tool_search_scoped_names
             return hud_surface_note(direct, _tool_search_scoped_names(agent))
-    committed = {"surface": surface, "voice_context": session.get("voice_live_context")}
+    committed = {"surface": surface, "voice_context": voice_context}
     return surface_note(committed, direct)
 
 

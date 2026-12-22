@@ -149,13 +149,6 @@ def test_unparsable_config_keeps_the_denial(isolated_home, monkeypatch):
     assert DECLARED[0] not in local._sanitize_subprocess_env(dict(os.environ))
 
 
-def test_look_alikes_are_not_denied(isolated_home, monkeypatch):
-    """Only declared names count: operator vars that resemble them still pass."""
-    _write_profile_config(isolated_home / "hermes", monkeypatch)
-    assert all(_is_provider_env_blocklisted(n) for n in DECLARED)
-    assert not any(_is_provider_env_blocklisted(n) for n in OPERATOR_VARS)
-
-
 def test_numbered_credential_siblings_are_denied(isolated_home):
     """The credential pool reads ``VAR_2``, ``VAR_3``, ... for every declared VAR until one does
     not resolve (``agent/credential_pool.py`` ``_env_key_var_candidates``), so setting

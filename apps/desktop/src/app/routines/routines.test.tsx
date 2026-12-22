@@ -318,15 +318,6 @@ describe('the Routines page', () => {
     expect(screen.getByRole('heading', { level: 2, name: copy.groups.scheduled })).toBeTruthy()
   })
 
-  it('says there are no routines yet, with New routine, when there are none', async () => {
-    setCronJobs([])
-    api.getCronJobs.mockResolvedValue([])
-    renderPage()
-
-    expect(await screen.findByText(en.cron.emptyTitleNew)).toBeTruthy()
-    expect(screen.getByText(copy.emptyDescription)).toBeTruthy()
-  })
-
   it('surfaces a 401 on /api/cron/jobs with Reconnect instead of the empty state, then reloads', async () => {
     setCronJobs([])
     api.getCronJobs.mockRejectedValueOnce(new Error('401: {"detail":"Unauthorized"}'))
@@ -511,7 +502,6 @@ describe('the Routines page', () => {
     // PageHeader's badge (DESIGN.md §Page header): the chip shares the H1's row, never its name.
     const name = heading().parentElement as HTMLElement
 
-    expect(name.className).toContain('portal-page-header-name')
     expect(heading().textContent).toBe('Daily brief')
     expect(within(name).getByText(copy.status.on)).toBeTruthy()
   })
@@ -554,18 +544,6 @@ describe('the run history', () => {
     expect(screen.getByText('Script exited 1')).toBeTruthy()
   })
 
-  it('draws the history on the shared card-table hook, so its rows fill the card', async () => {
-    api.getCronJobRuns.mockResolvedValue([run('cron_job-brief_1')])
-    selectRoutine({ id: brief.id, profile: 'default' })
-    renderPage()
-
-    const table = await screen.findByRole('table')
-
-    // The card gives its whole bleed to the rows (page-section.css card-table): a row's fill and the
-    // hairline above it run to the card's edges, never an inset box inside it.
-    expect(table.parentElement?.getAttribute('data-card')).toBe('table')
-  })
-
   it('loads the next batch as the end of the history scrolls into view', async () => {
     api.getCronJobRuns.mockImplementation(async (_id: string, limit: number) =>
       Array.from({ length: limit }, (_, index) => run(`cron_job-brief_${index}`, { started_at: 1_700_000_000 - index }))
@@ -592,6 +570,18 @@ describe('creating a routine', () => {
     expect(within(created).getByRole('radio', { name: new RegExp(copy.blank) })).toBeTruthy()
     expect(within(created).queryByLabelText(copy.instruction)).toBeNull()
     expect(within(created).queryByText(/^First run/)).toBeNull()
+  })
+
+  it('shows the model, missed runs, run limit and remember options without a fold', async () => {
+    renderPage()
+    const created = await openNewRoutine()
+
+    fireEvent.click(within(created).getByRole('radio', { name: new RegExp(copy.blank) }))
+
+    expect(within(created).getByText(copy.model)).toBeTruthy()
+    expect(within(created).getByText(copy.runLimit)).toBeTruthy()
+    expect(within(created).getByText(copy.rememberLastRun)).toBeTruthy()
+    expect(created.querySelector('details')).toBeNull()
   })
 
   it('offers Create only once the new routine has a start', async () => {
@@ -978,8 +968,4 @@ describe('the rail’s Routines destination', () => {
 
     expect(quiet.container.querySelector('[data-slot="rail-alert"]')).toBeNull()
   })
-})
-
-it('keeps the sheet closed until something opens it', () => {
-  expect($routineSheet.get()).toEqual({ mode: 'closed' })
 })

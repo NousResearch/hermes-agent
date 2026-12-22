@@ -66,6 +66,25 @@ Generated skill pages and catalogs are rebuilt with:
 uv run --with ruamel.yaml scripts/generate-skill-docs.py
 ```
 
+## Python plugin SDK reference
+
+From the repository root, regenerate the reference after changing a public
+SDK declaration, a provider contract, or its docstring:
+
+```sh
+uv run --no-project --with griffelib==2.4.1 python -IB apps/docs/scripts/generate-sdk-docs.py
+uv run --no-project --with griffelib==2.4.1 python -IB apps/docs/scripts/generate-sdk-docs.py --check
+```
+
+Add `--offline` after `uv run` to use a cached copy of Griffe. The generator
+reads Python source without importing Hermes. It uses the modules listed in
+`hermes_cli/data/plugin_api.json` and each module's `__all__` or public declarations.
+
+The generator owns `content/en/developer-guide/plugins/sdk/`. Keep the tutorial
+in `plugins/sdk-guide.md`. Run `--check` before regeneration to find missing,
+stale, or obsolete files without writing anything. Review and remove obsolete
+pages by hand.
+
 ## Checks
 
 Run from `apps/docs`:

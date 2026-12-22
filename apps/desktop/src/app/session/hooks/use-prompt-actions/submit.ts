@@ -32,6 +32,7 @@ import { noteDesktopChatSession } from '@/store/native-notifications'
 import { clearNotifications, diskFullNotificationKey, isDiskFullError, notify, notifyError } from '@/store/notifications'
 import { consumePendingCredentialWarning, requestDesktopOnboarding } from '@/store/onboarding'
 import { trackPendingSubmission } from '@/store/pending-submissions'
+import { flushPresenceForSubmit } from '@/store/presence'
 import { isStoredTranscriptReadOnly } from '@/store/read-only-transcript'
 import { replyToWire } from '@/store/reply-target'
 import {
@@ -50,6 +51,7 @@ import { recordSessionSubmitScope } from '@/store/session-live-source'
 import { isSessionOwnerRoute, profileScopeForSessionOwner, type SessionOwnerScope } from '@/store/session-request-router'
 import { $sessionStates, $sessionTiles, knownOwnerForSession } from '@/store/session-states'
 import { $failedSendRollsBack } from '@/store/shell-policy'
+import { requestScrollToBottom } from '@/store/thread-scroll'
 import type { SessionInfo } from '@/types/hermes'
 
 import { cronRunWriteGateApplies, refreshCronRunWriteGate } from '../../../cron/open-cron-run'
@@ -75,10 +77,10 @@ import {
   inlineErrorMessage,
   isAdmittedSubmissionConflict,
   isForwardedReceipt,
+  isNoTurnReceipt,
   isProviderSetupError,
   isSessionBusyError,
   isTargetSessionBusy,
-  isVoiceStoppedReceipt,
   ownershipErrorSurface,
   refusalDroppedImages,
   releaseSubmitInFlight,
@@ -396,14 +398,19 @@ function adoptionForRetry(submissionId: string | undefined, intent: () => string
 
 // The optimistic turn on a runtime's state, its clock armed at Enter. Idempotent: the bubble is
 // appended once. `bubble` null = an off-screen send (no bubble, leftovers still settled).
-function seedSubmitTurn(
+export function seedSubmitTurn(
   state: ClientSessionState,
   enteredAt: number,
   optimisticId: string,
   bubble: (() => ChatMessage) | null
 ): ClientSessionState {
+  const reserved = state.messages.some(m => m.id === optimisticId)
   return {
     ...state,
+    // A legacy agent can fail before message.start, even before the ACK.
+    // Only a new foreground reservation opens a slot, not a queue or redirect.
+    failedTurnMessageId: reserved ? state.failedTurnMessageId : null,
+    heartbeatSettledStreamId: reserved ? state.heartbeatSettledStreamId : null,
     // A fresh user message may never land after a still-pending
     // assistant bubble — settle any leftover (drop it when empty)
     // before appending, or a stale spinner gets stranded
@@ -413,7 +420,7 @@ function seedSubmitTurn(
     // leftovers but append NO bubble: an absent row can't become a
     // dead branch sibling in the runtime repository. The durable row
     // is typed hidden by the gateway, so resume stays bubble-free.
-    messages: state.messages.some(m => m.id === optimisticId)
+    messages: reserved
       ? state.messages
       : bubble
         ? [...finalizeInterruptedMessages(state.messages, state.streamId), bubble()]
@@ -539,6 +546,27 @@ function noteAcceptedPromptSubmit(receiptSessionId: string): void {
 /** The first large-paste preview among the attachments (titler input only). */
 function firstTitlePreview(attachments: ComposerAttachment[]): string | undefined {
   return attachments.find(a => typeof a.titlePreview === 'string' && a.titlePreview.trim())?.titlePreview
+}
+
+// Mark ambiguous transport failures only at the prompt boundary, never during staging, and flush
+// presence at most once per user-initiated submit so busy retries do not spam reports.
+function createPromptSender(
+  requestGateway: SubmitPromptDeps['requestGateway'],
+  options?: SubmitTextOptions
+): (sent: Record<string, unknown>) => Promise<SubmitReceipt> {
+  let presenceFlushed = false
+
+  return sent => {
+    if (!presenceFlushed && !options?.fromQueue && options?.displayKind !== 'hidden') {
+      presenceFlushed = true
+      flushPresenceForSubmit()
+    }
+
+    return requestGateway<SubmitReceipt>('prompt.submit', sent, PROMPT_SUBMIT_REQUEST_TIMEOUT_MS).catch(error => {
+      reportUncertainDelivery(error, options)
+      throw error
+    })
+  }
 }
 
 export function useSubmitPrompt(deps: SubmitPromptDeps) {
@@ -931,8 +959,23 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
 
       // Idempotent optimistic insert — re-running with the resolved sessionId
       // after createBackendSessionForSend just overwrites with the same id.
-      const seedOptimistic = (sid: string) => {
+      const seedOptimistic = (sid: string | null, initial = false) => {
+        // Once at the user's send, including server queue admission. A pane
+        // awaiting resume registers its surface id instead of a live runtime.
+        const scrollId = options?.composerScrollSurface ?? sid
+        if (initial && scrollId && !options?.fromQueue && options?.displayKind !== 'hidden' && targetIsCurrentView()) {
+          requestScrollToBottom(scrollId, 'submit')
+        }
+
         if (queueAdmission) {
+          return
+        }
+
+        if (!sid) {
+          if (targetIsCurrentView()) {
+            scope.setMessages(current => [...current, buildUserMessage()])
+            setTurnStartedAt(enteredAt)
+          }
           return
         }
 
@@ -1046,12 +1089,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         sessionId = null
       }
 
-      if (sessionId) {
-        seedOptimistic(sessionId)
-      } else if (!queueAdmission && targetIsCurrentView()) {
-        scope.setMessages(current => [...current, buildUserMessage()])
-        setTurnStartedAt(enteredAt)
-      }
+      seedOptimistic(sessionId, true)
 
       // The URL still names a durable conversation, but a profile
       // swap/reconnect left its volatile session binding incomplete or
@@ -1391,6 +1429,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
           // Off-screen widget intent: the gateway types the persisted user
           // row display_kind=hidden so no client renders it as a bubble.
           ...(options?.displayKind === 'hidden' && { display_kind: 'hidden' }),
+          ...(options?.goalResume && { goal_resume: options.goalResume }),
           // Typed into the floating HUD, so the user is looking at another app
           // rather than at Hermes. The gateway turns this into a per-turn hint
           // to read the window underneath and work in it.
@@ -1429,12 +1468,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
           return abortForSessionSwitch(liveSessionId)
         }
 
-        // Mark ambiguous transport failures only at the prompt boundary, never during staging.
-        const sendPrompt = (sent: Record<string, unknown>) =>
-          requestGateway<SubmitReceipt>('prompt.submit', sent, PROMPT_SUBMIT_REQUEST_TIMEOUT_MS).catch(error => {
-            reportUncertainDelivery(error, options)
-            throw error
-          })
+        const sendPrompt = createPromptSender(requestGateway, options)
         let submitErr: unknown = null
         let legacyAccepted = false
         // The identity the backend actually accepted: the live runtime id,
@@ -1540,9 +1574,8 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
           // Validate the admission receipt and bind it to the optimistic bubble.
           // Returns false when the receipt is not this send's admission.
           const applySubmitReceipt = (result: SubmitReceipt, receiptSessionId: string): boolean => {
-            if (isVoiceStoppedReceipt(result)) {
-              // Settled with no turn: the stop phrase ended the voice chat another viewer runs. No
-              // turn holds the bubble, so it goes, and nothing is tracked as pending.
+            if (isNoTurnReceipt(legacyAccepted, result)) {
+              // A typed voice stop or a stale local goal resume settled without admitting a turn.
               dropOptimistic(receiptSessionId)
               releaseBusy()
 

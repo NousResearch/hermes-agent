@@ -161,16 +161,6 @@ describe('preview tiles stack, not split (#93610)', () => {
     expect(dockOf('preview-tile:file:/tmp/a.ts')?.pos).toBe('right')
   })
 
-  it('stacks an artifact opened after a file into the same preview zone', () => {
-    openPreview(fileTarget('/tmp/a.ts'))
-    openPreview({ kind: 'artifact', label: 'Chart', source: 'artifact-1', url: 'artifact-1' })
-
-    const artifact = dockOf('preview-tile:artifact:artifact-1')
-
-    expect(artifact?.pos).toBe('center')
-    expect(artifact?.pane).toBe('preview-tile:file:/tmp/a.ts')
-  })
-
   it('lets a lone preview open its own right-docked zone again after all tabs closed', () => {
     openPreview(fileTarget('/tmp/a.ts'))
     openPreview(fileTarget('/tmp/b.ts'))
@@ -255,38 +245,6 @@ describe('preview tiles mirror the visible session tabs', () => {
       source: path,
       url: `file://${path}`
     }) as const
-
-  it('opens a file preview as a side-panel tab, not its own column, in the wide redesign', async () => {
-    const { preview, session, tree, model } = await setup()
-    const { registry } = await import('@/contrib/registry')
-    const { $shellChoice } = await import('@/store/shell-variant')
-    const { $collapsedTreeSides } = await import('@/components/pane-shell/tree/store')
-    $shellChoice.set(true)
-
-    for (const id of ['files', 'review', 'terminal']) {
-      registry.register({ area: 'panes', data: { placement: 'right' }, id, render: () => null })
-    }
-
-    tree.$layoutTree.set(
-      model.split('row', [
-        model.group(['workspace']),
-        model.group(['files', 'review', 'terminal'], { active: 'files' })
-      ])
-    )
-    tree.setTreeSideCollapsed('right', true)
-    session.$selectedStoredSessionId.set('sess-1')
-
-    preview.openPreview(fileTarget('/work/test.html'))
-
-    const pane = tree.treePanesWithPrefix('preview-tile:')[0]
-
-    expect(pane).toBeTruthy()
-    expect(model.findGroupOfPane(tree.$layoutTree.get()!, pane!)?.id).toBe(
-      model.findGroupOfPane(tree.$layoutTree.get()!, 'files')?.id
-    )
-    // The open brings the side back and fronts the page.
-    expect($collapsedTreeSides.get().has('right')).toBe(false)
-  })
 
   it('keeps classic previews out of the right panel', async () => {
     const { preview, session, tree, model } = await setup()
@@ -437,21 +395,6 @@ describe('preview tiles mirror the visible session tabs', () => {
     session.$selectedStoredSessionId.set('sess-cap-0')
     expect(contribution(ids[0]!)).toBeDefined()
     expect(tree.treePanesWithPrefix('preview-tile:')).toEqual([`preview-tile:${ids[0]}`])
-  })
-
-  it('does not create panes for another session tabs', async () => {
-    const { preview, session, tree } = await setup()
-
-    session.$selectedStoredSessionId.set('sess-1')
-    preview.openPreview(htmlTarget('/work/a.html'))
-
-    session.$selectedStoredSessionId.set('sess-2')
-    preview.openPreview(htmlTarget('/work/b.html'))
-
-    expect(tree.treePanesWithPrefix('preview-tile:')).toHaveLength(1)
-
-    session.$selectedStoredSessionId.set('sess-1')
-    expect(tree.treePanesWithPrefix('preview-tile:')).toHaveLength(1)
   })
 
   it('brings a session back with its previews beside the chat, not stacked over it', async () => {

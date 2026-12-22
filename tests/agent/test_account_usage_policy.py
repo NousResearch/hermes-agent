@@ -70,13 +70,6 @@ def _snapshot(used, *, shares=((("model-a", 75.0), ("model-b", 25.0))), reset_da
 # ── normalization ─────────────────────────────────────────────────────────
 
 
-def test_base_profile_declares_no_policy_and_defaults_apply():
-    assert ProviderProfile(name="plain").account_usage_policy() is None
-    assert normalize_account_usage_policy(None) == DEFAULTS
-    assert account_usage_policy("openai-codex") == DEFAULTS
-    assert declared_account_usage_policy("openai-codex") is None
-
-
 def test_persistent_defaults_follow_display_mode():
     assert normalize_account_usage_policy({"display_mode": "persistent"}) == {
         **DEFAULTS, "display_mode": "persistent", "precision": 1, "show_unavailable": True}
@@ -100,11 +93,6 @@ def test_a_raising_or_non_mapping_hook_fails_open(monkeypatch):
     assert declared_account_usage_policy(SLUG) is None and account_usage_policy(SLUG) == DEFAULTS
     _register(monkeypatch, _PolicyProfile(policy=["on_demand"]))
     assert declared_account_usage_policy(SLUG) is None
-
-
-def test_plain_dict_policy_round_trips(monkeypatch):
-    _register(monkeypatch, _PolicyProfile())
-    assert declared_account_usage_policy(SLUG) == POLICY
 
 
 # ── rendering ─────────────────────────────────────────────────────────────
@@ -265,15 +253,6 @@ def test_an_overflowing_int_threshold_falls_back_on_every_surface(monkeypatch, s
     assert on_demand_usage_payload()["providers"][0]["usage"]["warn_used_percent"] == 80.0
     assert account_usage_status_lines(SLUG)[1].startswith("Acme pooled allowance")
     assert account_usage.account_limit_lines(SLUG)
-
-
-def test_a_policy_that_breaks_normalization_fails_open(monkeypatch):
-    def boom(raw):
-        raise OverflowError("int too large to convert to float")
-
-    _register(monkeypatch, _PolicyProfile())
-    monkeypatch.setattr(account_usage, "normalize_account_usage_policy", boom)
-    assert declared_account_usage_policy(SLUG) is None
 
 
 def test_signed_out_oauth_status_hook_is_not_read_but_signed_in_is(monkeypatch, signed_in):

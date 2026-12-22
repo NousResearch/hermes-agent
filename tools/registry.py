@@ -181,6 +181,8 @@ class ToolEntry:
     # restore path brings it back with the handler it was registered with.
     default_platforms: frozenset = frozenset()
     search_hint: str = ""
+    strict_args: bool = False
+    validate_args: Callable[[dict], None] | None = None
 
 
 class _PluginOverridePolicy:
@@ -585,9 +587,9 @@ class ToolRegistry:
     def _toolset_entries(self, toolset: str, scope: Optional[str]) -> list[ToolEntry]:
         return self._grouped(list(self._merged_tools(scope).values())).get(toolset, [])
 
-    def _snapshot_entries(self) -> list[ToolEntry]:
+    def _snapshot_entries(self, scope: Optional[str] = None) -> list[ToolEntry]:
         with self._lock:
-            return list(self._merged_tools(None).values())
+            return list(self._merged_tools(scope).values())
 
     def _toolset_has_exposable_tools(self, toolset: str, entries: list[ToolEntry]) -> bool:
         """True when at least one tool in *toolset* would be exposed. Mirrors
@@ -624,8 +626,8 @@ class ToolRegistry:
     def get_registered_toolset_names(self) -> list[str]:
         return sorted(self._grouped(self._snapshot_entries()))
 
-    def get_all_entries(self) -> list[ToolEntry]:
-        return self._snapshot_entries()
+    def get_all_entries(self, *, scope: Optional[str] = None) -> list[ToolEntry]:
+        return self._snapshot_entries(scope)
 
     def get_tool_names_for_toolset(self, toolset: str) -> list[str]:
         return sorted(e.name for e in self._grouped(self._snapshot_entries()).get(toolset, []))
@@ -784,7 +786,7 @@ class ToolRegistry:
         scope: Optional[str] = None, execution_timeout: float | None = None,
         compat_args: Iterable[str] = (), self_checked_args: Iterable[str] = (),
         deadline_floor: Callable | None = None, default_platforms: Iterable[str] = (),
-        search_hint: str = ""):
+        search_hint: str = "", strict_args: bool = False, validate_args: Callable[[dict], None] | None = None):
         """Register a tool (called at import time by each tool file). ``override=True`` is an
         explicit opt-in for plugins replacing a built-in implementation (e.g. a headed-Chrome
         browser backend); without it, cross-toolset shadowing is rejected."""
@@ -851,7 +853,8 @@ class ToolRegistry:
                 max_result_size_chars=max_result_size_chars, execution_timeout=execution_timeout,
                 dynamic_schema_overrides=dynamic_schema_overrides, compat_args=frozenset(compat_args),
                 self_checked_args=frozenset(self_checked_args),
-                search_hint=search_hint, deadline_floor=deadline_floor,
+                search_hint=search_hint, deadline_floor=deadline_floor, strict_args=strict_args,
+                validate_args=validate_args,
                 default_platforms=frozenset(map(str, default_platforms)))
             self._generation += 1
 

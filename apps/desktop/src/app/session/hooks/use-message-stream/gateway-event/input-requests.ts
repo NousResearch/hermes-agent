@@ -35,7 +35,7 @@ import {
   sessionApprovalRequests,
   withSpaceRuns
 } from '@/store/prompts'
-import { requestRoute } from '@/store/recovery-requests'
+import { requestRoute, SAFETY_SETTINGS_ROUTE } from '@/store/recovery-requests'
 import { forgetServerRequest } from '@/store/server-requests'
 import { clearSetupBeat } from '@/store/setup-beat'
 import { clearThemePick } from '@/store/theme-pick'
@@ -44,7 +44,6 @@ import { clearDeviceConsent } from '@/store/user-device'
 import type { GatewayEventContext } from './types'
 
 /** Settings → Safety, where `approvals.timeout` lives (settings/constants.ts). */
-const SAFETY_SETTINGS_ROUTE = '/settings?tab=config:safety'
 
 type ConnectionRequestEvent = GatewayEvent<'connection.request'> & { payload: ConnectionRequestPayload }
 type ConnectionUpdateEvent = GatewayEvent<'connection.update'> & { payload: ConnectionUpdatePayload }

@@ -54,6 +54,7 @@ import {
   prepareConditionalHeaders,
   resolveNotModified,
   wireJsonHttpResponse,
+  withConditionalConflictRetry,
   withRequestDeadline,
   withRetry
 } from './api-transport'
@@ -5031,12 +5032,9 @@ function multipartBody(upload) {
 }
 
 function fetchJson(url, token, options: any = {}) {
-  // Retry policy lives in api-transport.ts: idempotent verbs retry on any
-  // transient transport error; POST/PUT/DELETE only when the request provably
-  // never reached the server (see shouldRetryRequest) — never double-submit.
-  return withRetry(
-    async (requestState: any) => {
-      // Mint inside each retry: a grant authorizes exactly one HTTP request.
+  return withConditionalConflictRetry(bypassConditional =>
+    withRetry(
+      async (requestState: any) => {
       const nativeHeaders = options.gatewayDescriptor
         ? await nativeGatewayHttpHeaders(options.gatewayDescriptor, url, HERMES_HOME, options.method || 'GET', options.upload ? undefined : options.body)
         : null
@@ -5075,11 +5073,13 @@ function fetchJson(url, token, options: any = {}) {
           ...(body ? { 'Content-Length': String(body.length) } : {})
         }
 
-        const conditional = prepareConditionalHeaders(method, url, requestHeaders, [
-          'json',
-          options.gatewayDescriptor?.baseUrl,
-          options.gatewayDescriptor?.gatewayEndpoint?.profile_id
-        ])
+        const conditional = prepareConditionalHeaders(
+          method,
+          url,
+          requestHeaders,
+          ['json', options.gatewayDescriptor?.baseUrl, options.gatewayDescriptor?.gatewayEndpoint?.profile_id],
+          { bypass: bypassConditional }
+        )
         const req = client.request(parsed, {
           agent,
           method,
@@ -5112,20 +5112,17 @@ function fetchJson(url, token, options: any = {}) {
 
         req.end()
       })
-    },
-    { method: options.method || 'GET' }
+      },
+      { method: options.method || 'GET' }
+    )
   )
 }
 
 function fetchPublicJson(url, options: any = {}) {
-  // Credential-free JSON GET/POST for public gateway endpoints
-  // (``/api/status``, ``/api/auth/providers``). Unlike ``fetchJson`` it sends
-  // NO ``X-Hermes-Session-Token`` header — used by the auth-mode probe before
-  // any credentials exist, and any time we must not leak a token to an
-  // endpoint that doesn't need one.
-  return withRetry(
-    (requestState: any) =>
-      new Promise((resolve, reject) => {
+  return withConditionalConflictRetry(bypassConditional =>
+    withRetry(
+      (requestState: any) =>
+        new Promise((resolve, reject) => {
         const body = options.body === undefined ? undefined : Buffer.from(JSON.stringify(options.body))
         let parsed
 
@@ -5155,7 +5152,9 @@ function fetchPublicJson(url, options: any = {}) {
           ...(body ? { 'Content-Length': String(body.length) } : {})
         }
 
-        const conditional = prepareConditionalHeaders(method, url, requestHeaders, ['public'])
+        const conditional = prepareConditionalHeaders(method, url, requestHeaders, ['public'], {
+          bypass: bypassConditional
+        })
         const req = client.request(parsed, {
           agent,
           method,
@@ -5184,7 +5183,8 @@ function fetchPublicJson(url, options: any = {}) {
 
         req.end()
       }),
-    { method: options.method || 'GET' }
+      { method: options.method || 'GET' }
+    )
   )
 }
 
@@ -6782,7 +6782,10 @@ function fetchJsonViaOauthSession(url, options: any = {}) {
     return { jar: sess?.cookies, partition, sess }
   }
 
-  const attempt = (noteSent: (cookieHeader: string, owner: SessionCookieOwner) => void): Promise<unknown> =>
+  const attemptOnce = (
+    noteSent: (cookieHeader: string, owner: SessionCookieOwner) => void,
+    bypassConditional: boolean
+  ): Promise<unknown> =>
     new Promise((resolve, reject) => {
       const own = owner()
       const { partition, sess } = own
@@ -6836,7 +6839,8 @@ function fetchJsonViaOauthSession(url, options: any = {}) {
       }
 
       const conditional = prepareConditionalHeaders(method, url, headerBag, ['oauth', partition], {
-        addAcceptEncoding: false
+        addAcceptEncoding: false,
+        bypass: bypassConditional
       })
       // The recovery deletes from the jar and the mirror this attempt used.
       noteSent(explicit, own)
@@ -6890,6 +6894,9 @@ function fetchJsonViaOauthSession(url, options: any = {}) {
 
       request.end()
     })
+
+  const attempt = (noteSent: (cookieHeader: string, owner: SessionCookieOwner) => void): Promise<unknown> =>
+    withConditionalConflictRetry(bypassConditional => attemptOnce(noteSent, bypassConditional))
 
   return requestWithSessionCookieRecovery(url, options, {
     attempt,

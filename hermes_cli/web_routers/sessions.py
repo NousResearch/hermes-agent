@@ -180,11 +180,13 @@ def _conditional_list_response(request: Optional[Request], payload: dict) -> Res
     """
     body = json.dumps(jsonable_encoder(payload), ensure_ascii=False, allow_nan=False,
                       indent=None, separators=(",", ":")).encode("utf-8")
-    etag = f'"{hashlib.sha256(body).hexdigest()}"'
+    minimum = request.scope.get("hermes.gzip_minimum") if request is not None else None
+    variant = "-gzip" if minimum is not None and len(body) >= minimum else ""
+    etag = f'"{hashlib.sha256(body).hexdigest()}{variant}"'
     headers = {"ETag": etag, "Cache-Control": "no-cache"}
 
     if _if_none_match_hits(request, etag):
-        return Response(status_code=304, headers=headers)
+        return Response(status_code=304, headers={**headers, "Vary": "Accept-Encoding"})
 
     return Response(content=body, media_type="application/json", headers=headers)
 

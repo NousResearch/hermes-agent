@@ -1,6 +1,12 @@
 import { Buffer } from 'node:buffer'
 
-import { headerValue, httpStatusError, type JsonCacheValue } from './api-transport'
+import {
+  ConditionalCacheConflictError,
+  headerValue,
+  httpStatusError,
+  type JsonCacheValue,
+  type NotModifiedResolution
+} from './api-transport'
 
 // Response-stream extraction based on Bartok9's #99135 (original issue #72530).
 export interface OauthResponseLike {
@@ -20,7 +26,7 @@ export interface WireOauthResponseOptions {
   /** Observe the response's `Set-Cookie` header(s) at wire time (#61457). */
   onSetCookies?: (setCookie: string | string[] | undefined) => void
   /** Return cached JSON value on 304 Not Modified when conditional GET hit. */
-  onNotModified?: (etag: string) => { hit: true; value: JsonCacheValue } | { hit: false }
+  onNotModified?: (etag: string) => NotModifiedResolution
   /** Record an ETag + raw JSON payload on 200 OK for future conditional GETs. */
   onEtag?: (etag: string, rawJson: string) => void
 }
@@ -70,8 +76,14 @@ export function wireOauthSessionResponse(res: OauthResponseLike, opts: WireOauth
     if (statusCode === 304) {
       const cached = opts.onNotModified?.(etag)
 
-      if (cached?.hit) {
+      if (cached?.status === 'hit') {
         resolve(cached.value)
+
+        return
+      }
+
+      if (cached?.status === 'conflict') {
+        reject(new ConditionalCacheConflictError(url))
 
         return
       }

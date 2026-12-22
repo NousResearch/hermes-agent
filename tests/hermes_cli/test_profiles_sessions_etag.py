@@ -431,36 +431,90 @@ class TestHttpGzipCompression:
         assert gzip_headers.get("content-encoding") == "gzip"
         assert "accept-encoding" in gzip_headers.get("vary", "").lower()
         assert gzip.decompress(wire_bytes) == raw_resp.content
+        assert gzip_headers["etag"] != raw_resp.headers["etag"]
         assert len(wire_bytes) < len(raw_resp.content) // 2
 
-        # Conditional GET with Accept-Encoding: gzip still returns 304 with empty body.
+        # Cross-encoding If-None-Match must not match a strong tag of the other encoding.
+        cross = self.client.get(
+            "/api/sessions/s-gzip-1/messages",
+            headers={"Accept-Encoding": "identity", "If-None-Match": gzip_headers["etag"]},
+        )
+        assert cross.status_code == 200
+        assert cross.headers.get("content-encoding") is None
+
+        # Explicit gzip refusal (q=0) must return identity bytes, while uppercase GZIP compresses.
+        refused = self.client.get(
+            "/api/sessions/s-gzip-1/messages",
+            headers={"Accept-Encoding": "identity, gzip;q=0"},
+        )
+        assert refused.status_code == 200
+        assert refused.headers.get("content-encoding") is None
+        assert refused.content == raw_resp.content
+        assert "accept-encoding" in refused.headers.get("vary", "").lower()
+
+        upper = self.client.get(
+            "/api/sessions/s-gzip-1/messages",
+            headers={"Accept-Encoding": "GZIP"},
+        )
+        assert upper.status_code == 200
+        assert upper.headers.get("content-encoding") == "gzip"
+
+        # Conditional GET with Accept-Encoding: gzip still returns 304 with empty body + Vary.
         not_mod = self.client.get(
             "/api/sessions/s-gzip-1/messages",
             headers={"Accept-Encoding": "gzip", "If-None-Match": gzip_headers["etag"]},
         )
         assert not_mod.status_code == 304
+        assert "accept-encoding" in not_mod.headers.get("vary", "").lower()
         assert not_mod.content == b""
 
-    def test_skips_gzip_for_small_responses_and_sse_streams(self):
-        from fastapi import FastAPI
-        from fastapi.middleware.gzip import GZipMiddleware
+    def test_skips_gzip_for_small_responses_downloads_ranges_and_sse_streams(self):
+        from fastapi import FastAPI, Response
         from fastapi.responses import StreamingResponse
         from starlette.testclient import TestClient
+        from hermes_cli.web_server import _NegotiatedGZipMiddleware
 
         tiny = self.client.get("/api/profiles/sessions?profile=all", headers={"Accept-Encoding": "gzip"})
         assert tiny.status_code == 200
         assert len(tiny.content) < 1024
         assert tiny.headers.get("content-encoding") is None
 
-        # SSE streams must never be buffered/gzipped even above minimum_size.
-        sse_app = FastAPI()
-        sse_app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=5)
+        # SSE streams, attachment downloads, and Range-capable responses must never be gzipped.
+        probe_app = FastAPI()
+        probe_app.add_middleware(_NegotiatedGZipMiddleware, minimum_size=1024, compresslevel=5)
 
-        @sse_app.get("/events")
+        @probe_app.get("/events")
         def events():
             return StreamingResponse(iter([f"data: {'x' * 2048}\n\n"]), media_type="text/event-stream")
 
-        sse_resp = TestClient(sse_app).get("/events", headers={"Accept-Encoding": "gzip"})
+        @probe_app.get("/download")
+        def download():
+            return Response(
+                content=("a" * 4096).encode("utf-8"),
+                media_type="text/plain",
+                headers={"Content-Disposition": 'attachment; filename="chat.md"'},
+            )
+
+        @probe_app.get("/media")
+        def media():
+            return Response(
+                content=("b" * 4096).encode("utf-8"),
+                media_type="application/octet-stream",
+                headers={"Accept-Ranges": "bytes"},
+            )
+
+        tc = TestClient(probe_app)
+        sse_resp = tc.get("/events", headers={"Accept-Encoding": "gzip"})
         assert sse_resp.status_code == 200
         assert sse_resp.headers.get("content-encoding") is None
         assert "data: " in sse_resp.text
+
+        dl_resp = tc.get("/download", headers={"Accept-Encoding": "gzip"})
+        assert dl_resp.status_code == 200
+        assert dl_resp.headers.get("content-encoding") is None
+        assert dl_resp.headers.get("content-length") == "4096"
+
+        media_resp = tc.get("/media", headers={"Accept-Encoding": "gzip"})
+        assert media_resp.status_code == 200
+        assert media_resp.headers.get("content-encoding") is None
+        assert media_resp.headers.get("content-length") == "4096"

@@ -30,9 +30,11 @@ import {
   jsonAgentFor,
   type JsonCacheValue,
   prepareConditionalHeaders,
+  readStatusCode,
   resolveNotModified,
   shouldRetryRequest,
   wireJsonHttpResponse,
+  withConditionalConflictRetry,
   withRequestDeadline,
   withRetry
 } from './api-transport'
@@ -579,10 +581,10 @@ describe('decodeResponseBody', () => {
     expect(decodeResponseBody(Buffer.alloc(0), 'gzip').length).toBe(0)
   })
 
-  it('enforces maxOutputLength to reject decompression bombs', () => {
+  it('enforces maxOutputLength with a clear size error to reject decompression bombs', () => {
     const bomb = zlib.gzipSync(Buffer.alloc(64 * 1024, 'a'))
 
-    expect(() => decodeResponseBody(bomb, 'gzip', 4096)).toThrow()
+    expect(() => decodeResponseBody(bomb, 'gzip', 4096)).toThrow(/exceeded maximum JSON size/)
   })
 })
 
@@ -621,29 +623,101 @@ describe('ConditionalJsonCache and conditional headers', () => {
 
     // 304 still resolves from the in-flight fallback snapshot and restores the cache entry.
     const res = resolveNotModified(ctxA, 'http://h/a', '"ea-new"', cache)
-    expect(res).toEqual({ hit: true, value: { id: 'a' } })
+    expect(res).toEqual({ status: 'hit', value: { id: 'a' } })
     expect(cache.get(ctxA.scope, 'http://h/a')?.etag).toBe('"ea-new"')
   })
 
-  it('does not clobber a newer cached ETag when an older concurrent 304 arrives', () => {
+  it('signals conflict and refetches unconditionally when concurrent 304 collides with a changed cache (revert or delayed response)', async () => {
     const cache = new ConditionalJsonCache()
-    const url = 'http://h/sessions'
-    const headers: Record<string, string> = { Authorization: 'Bearer tok' }
+    let serverEtag = '"e1"'
+    let serverBody = '{"pinned":false}'
+    let reqCount = 0
+
+    const server = http.createServer((req, res) => {
+      reqCount += 1
+
+      if (req.headers['if-none-match'] === serverEtag) {
+        res.writeHead(304, { 'Cache-Control': 'no-cache', ETag: serverEtag })
+        res.end()
+
+        return
+      }
+
+      res.writeHead(200, { 'Cache-Control': 'no-cache', 'Content-Type': 'application/json', ETag: serverEtag })
+      res.end(serverBody)
+    })
+
+    const base = await listen(server)
+    const url = `${base}/api/sessions`
     const seedScope = conditionalCacheScope('json', 'Bearer tok', '', '', '')
+    cache.set(seedScope, url, '"e1"', '{"pinned":false}')
 
-    cache.set(seedScope, url, '"e1"', '{"version":1}')
-    const inFlightCtx = prepareConditionalHeaders('GET', url, headers, ['json'], { cache })
-    expect(headers['If-None-Match']).toBe('"e1"')
+    const doGet = (bypassConditional: boolean, preInjectConflict?: () => void): Promise<JsonCacheValue> =>
+      new Promise((resolve, reject) => {
+        const headers: Record<string, string> = { Authorization: 'Bearer tok' }
+        const conditional = prepareConditionalHeaders('GET', url, headers, ['json'], {
+          bypass: bypassConditional,
+          cache
+        })
+        preInjectConflict?.()
+        const req = http.request(new URL(url), { headers, method: 'GET' }, res => {
+          wireJsonHttpResponse(res, { cache, conditional, fail: reject, settle: resolve, url })
+        })
+        req.on('error', reject)
+        req.end()
+      })
 
-    // Concurrent request completes with newer 200 OK ("e2", version 2).
-    cache.set(inFlightCtx.scope, url, '"e2"', '{"version":2}')
+    try {
+      // Case 1 (revert e1 -> e2 -> e1): request sends If-None-Match: "e1", overlapping request caches "e2",
+      // server reverts to "e1" and answers 304. Conflict retry refetches without If-None-Match and restores "e1".
+      const reverted = await withConditionalConflictRetry(bypass =>
+        doGet(bypass, () => {
+          if (!bypass) {
+            cache.set(seedScope, url, '"e2"', '{"pinned":true}')
+          }
+        })
+      )
+      expect(reverted).toEqual({ pinned: false })
+      expect(cache.get(seedScope, url)).toEqual({ body: '{"pinned":false}', etag: '"e1"' })
+      expect(reqCount).toBe(2)
 
-    // Earlier request's 304 ("e1") arrives late: must preserve ("e2", version 2) in cache.
-    const resolved = resolveNotModified(inFlightCtx, url, '"e1"', cache)
-    expect(resolved).toEqual({ hit: true, value: { version: 2 } })
-    expect(cache.get(inFlightCtx.scope, url)).toEqual({ body: '{"version":2}', etag: '"e2"' })
+      // Case 2 (delayed v1 while server stayed on e2): request sends "e1", server has moved to "e2",
+      // conflict retry refetches unconditionally and resolves {"pinned":true}.
+      const ctx = prepareConditionalHeaders('GET', url, { Authorization: 'Bearer tok' }, ['json'], { cache })
+      cache.set(seedScope, url, '"e2"', '{"pinned":true}')
+      expect(resolveNotModified(ctx, url, '"e1"', cache)).toEqual({ status: 'conflict' })
+      expect(cache.get(seedScope, url)).toEqual({ body: '{"pinned":true}', etag: '"e2"' })
+    } finally {
+      server.close()
+    }
   })
 
+  it('preserves HTTP status error when a >=400 response has malformed gzip bytes', async () => {
+    const server = http.createServer((_req, res) => {
+      res.writeHead(502, { 'Content-Encoding': 'gzip', 'Content-Type': 'text/plain' })
+      res.end(Buffer.from('not-valid-gzip-gateway-error'))
+    })
+    const base = await listen(server)
+    const url = `${base}/api/fail`
+
+    try {
+      const error = await new Promise<Error>((resolve, reject) => {
+        const req = http.request(new URL(url), { method: 'GET' }, res => {
+          wireJsonHttpResponse(res, {
+            conditional: { enabled: false, scope: '' },
+            fail: resolve,
+            settle: () => reject(new Error('expected HTTP 502 error')),
+            url
+          })
+        })
+        req.on('error', reject)
+        req.end()
+      })
+      expect(readStatusCode(error)).toBe(502)
+    } finally {
+      server.close()
+    }
+  })
   it('skips conditional caching for non-GET methods and caller-supplied If-None-Match', () => {
     const cache = new ConditionalJsonCache()
     const postHeaders: Record<string, string> = {}

@@ -193,6 +193,47 @@ def test_standalone_ambiguous_rejection_stays_uncertain(monkeypatch, _standalone
     assert delivery_state(result) == UNCERTAIN
 
 
+@pytest.mark.parametrize("error", [
+    "ratelimited", "rate_limited", "is_archived", "restricted_action",
+    "restricted_action_read_only_channel"])
+def test_standalone_definite_refusal_proves_nothing_sent_without_token_rotation(
+        monkeypatch, _standalone_send, error):
+    """A rate limit, archived channel or posting restriction posts nothing, but is no workspace
+    mismatch: the queued post stays, and the next workspace token is not tried."""
+    from gateway.platforms._shared import NONE, delivery_state
+
+    session = _session_answering({"ok": False, "error": error})
+    result = _run_text_send(monkeypatch, _standalone_send, session, "tok-a,tok-b")
+
+    assert result["error"] == f"Slack API error: {error}"
+    assert delivery_state(result) == NONE
+    assert session.calls == [("chat.postMessage", "tok-a")]
+
+
+def test_standalone_http_429_with_unparseable_body_proves_nothing_sent(monkeypatch, _standalone_send):
+    """Slack's rate limit is an HTTP 429 with ``Retry-After``; its body need not parse as JSON."""
+    from gateway.platforms._shared import NONE, delivery_state
+
+    class _RateLimited:
+        status = 429
+        headers = {"Retry-After": "30"}
+
+        async def json(self):
+            raise ValueError("Attempt to decode JSON with unexpected mimetype: text/plain")
+
+    class _Session(_SlackSession):
+        def post(self, url, *, headers, json, **kwargs):
+            self.calls.append(url.rsplit("/", 1)[-1])
+            return _SlackPostContext(_RateLimited())
+
+    session = _Session()
+    result = _run_text_send(monkeypatch, _standalone_send, session, "tok-a,tok-b")
+
+    assert result["error"] == "Slack API error: ratelimited"
+    assert delivery_state(result) == NONE
+    assert session.calls == ["chat.postMessage"]
+
+
 def test_standalone_read_failure_after_rejection_stays_uncertain(monkeypatch, _standalone_send):
     """A request that left (read timeout) after an earlier refusal may still have posted."""
     from gateway.platforms._shared import UNCERTAIN, delivery_state
@@ -269,8 +310,19 @@ class _SlackApiError(Exception):
         self.response = {"ok": False, "error": error}
 
 
+class _SdkRateLimited(Exception):
+    """What slack_sdk raises for Slack's real rate limit: ``.response`` is an ``AsyncSlackResponse``
+    with ``status_code`` 429, a ``Retry-After`` header and ``data`` the parsed body."""
+
+    def __init__(self, data):
+        super().__init__("The request to the Slack API failed. (url: https://slack.com/api/chat.postMessage)")
+        self.response = SimpleNamespace(status_code=429, headers={"Retry-After": "30"}, data=data)
+
+
 @pytest.mark.parametrize("post", [
-    {"ok": False, "error": "invalid_auth"}, _SlackApiError("invalid_auth")])
+    {"ok": False, "error": "invalid_auth"}, _SlackApiError("invalid_auth"), _SlackApiError("is_archived"),
+    {"ok": False, "error": "restricted_action"}, _SdkRateLimited({"ok": False, "error": "ratelimited"}),
+    _SdkRateLimited({})])
 def test_media_text_post_rejected_proves_nothing_was_sent(monkeypatch, tmp_path, _standalone_send, post):
     """The text post is the first request: a refusal there leaves the chat untouched."""
     from gateway.platforms._shared import NONE, delivery_state

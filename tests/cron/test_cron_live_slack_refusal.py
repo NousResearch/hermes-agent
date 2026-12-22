@@ -119,6 +119,42 @@ def test_both_lanes_refused_before_posting_is_provably_unsent(monkeypatch, loop,
     assert sd.sent_nothing(t) is unsent
 
 
+class _RateLimited(Exception):
+    """slack_sdk's error for Slack's real rate limit: HTTP 429, ``Retry-After``, ``ratelimited`` body."""
+
+    def __init__(self):
+        super().__init__("The request to the Slack API failed. (error: ratelimited)")
+        self.response = type("R", (), {"status_code": 429, "headers": {"Retry-After": "30"},
+                                       "data": {"ok": False, "error": "ratelimited"}})()
+
+
+@pytest.mark.parametrize("live,standalone_answer,unsent", [
+    (_RateLimited, {"ok": False, "error": "ratelimited"}, True),
+    (lambda: _RefusedWith("is_archived"), {"ok": False, "error": "is_archived"}, True),
+    (lambda: _RefusedWith("restricted_action"), {"ok": False, "error": "restricted_action"}, True),
+    (lambda: _RefusedWith("internal_error"), {"ok": False, "error": "internal_error"}, False),
+])
+def test_definite_refusals_on_both_lanes_keep_the_alert_unsent(monkeypatch, loop, live, standalone_answer, unsent):
+    """A rate limit, archived channel or posting restriction posts nothing on either lane; an
+    ambiguous error may have landed and stays uncertain."""
+    async def refuse(**kw):
+        raise live()
+
+    client = MagicMock()
+    client.chat_postMessage = refuse
+    standalone = _standalone_answers(monkeypatch, standalone_answer)
+    t = _target(loop, client)
+    assert not _deliver(t, "the alert")
+    assert standalone == ["the alert"]
+    assert sd.sent_nothing(t) is unsent
+
+
+class _RefusedWith(Exception):
+    def __init__(self, error):
+        super().__init__(f"The request to the Slack API failed. (error: {error})")
+        self.response = {"ok": False, "error": error}
+
+
 @pytest.mark.asyncio
 async def test_only_scheduled_posts_use_a_single_attempt_client(loop):
     seen = []

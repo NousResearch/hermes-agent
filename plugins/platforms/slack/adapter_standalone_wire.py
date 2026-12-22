@@ -28,19 +28,36 @@ _WRONG_WORKSPACE_TOKEN_ERRORS = frozenset(
         "channel_not_found"})
 
 
+# Other definite ``chat.postMessage`` refusals: Slack posted nothing, but another workspace token
+# would not help, so these never drive the token fallback above.
+_DEFINITE_REFUSAL_ERRORS = frozenset(
+    {
+        "ratelimited", "rate_limited", "is_archived", "restricted_action",
+        "restricted_action_read_only_channel", "restricted_action_thread_only_channel",
+        "restricted_action_non_threadable_channel"})
+
+
 def _post_refused(answer: Any) -> bool:
-    """A ``chat.postMessage`` answer (or a ``SlackApiError`` carrying one) that refused the token or
-    channel outright: Slack posted nothing. Any other failure (``internal_error``, ``fatal_error``,
-    no error code) may have acted before failing, so it does not qualify."""
-    payload = _slack_response_payload(getattr(answer, "response", answer))
-    return payload.get("ok") is False and payload.get("error") in _WRONG_WORKSPACE_TOKEN_ERRORS
+    """A ``chat.postMessage`` answer (or a ``SlackApiError`` carrying one) that refused outright:
+    a wrong-workspace token or channel, a rate limit (HTTP 429, whatever its body), an archived
+    channel or a posting restriction. Slack posted nothing. Any other failure (``internal_error``,
+    ``fatal_error``, no error code) may have acted before failing, so it does not qualify."""
+    response = getattr(answer, "response", answer)
+    if getattr(response, "status_code", None) == 429:
+        return True
+    payload = _slack_response_payload(response)
+    return payload.get("ok") is False and payload.get("error") in (
+        _WRONG_WORKSPACE_TOKEN_ERRORS | _DEFINITE_REFUSAL_ERRORS)
 
 
 async def _slack_json_post(session, token: str, method: str, payload: dict, req_kw: dict) -> dict:
-    """POST ``payload`` to ``https://slack.com/api/<method>`` with a bearer token; JSON body."""
+    """POST ``payload`` to ``https://slack.com/api/<method>`` with a bearer token; JSON body.
+    An HTTP 429 is Slack's rate limit refusing the call before acting; its body need not be JSON."""
     headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
     async with session.post(
         f"https://slack.com/api/{method}", headers=headers, json=payload, **req_kw) as resp:
+        if getattr(resp, "status", None) == 429:
+            return {"ok": False, "error": "ratelimited"}
         return await resp.json()
 
 

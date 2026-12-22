@@ -13,8 +13,8 @@ import { chatAgentCount } from '@/lib/chat-agent-identity'
 import { hostHas } from '@/lib/host-capabilities'
 
 import { setTabIcon } from './browser-tab-attention'
+import { $browserTabAgent } from './browser-tab-title'
 import { $fleetRoster } from './fleet-roster'
-import { $focusedAgentOwner, $focusedAgentProfile } from './focused-agent'
 import {
   $portalAgentAvatars,
   $portalAgentPhotos,
@@ -34,16 +34,15 @@ const $tabAvatar = computed(
     $portalShell,
     $profiles,
     $fleetRoster,
-    $focusedAgentProfile,
-    $focusedAgentOwner,
+    $browserTabAgent,
     $portalAgentAvatars,
     $profileColors,
     // Read inside `resolvePortalAgentAvatar`.
     $portalAgentPhotos
   ],
-  (portal, profiles, roster, profile, owner, avatars, colors) =>
+  (portal, profiles, roster, agent, avatars, colors) =>
     portal && chatAgentCount(profiles, roster) > 1
-      ? resolvePortalAgentAvatar(profile, avatars, colors, undefined, owner?.connectionId)
+      ? resolvePortalAgentAvatar(agent.profile, avatars, colors, undefined, agent.connectionId)
       : null
 )
 

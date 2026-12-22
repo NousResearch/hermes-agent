@@ -1,14 +1,17 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
+import { setWorkspaceOwnerLabel } from '@/components/pane-shell/workspace-scope'
+import type { DesktopConnectionsRegistry } from '@/global'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import type { SessionInfo } from '@/types/hermes'
 
 import { makeSessionInfo } from '../test/session-info'
 
 import { type BrowserTabStatus, browserTabTitle, installBrowserTabTitle } from './browser-tab-title'
+import { $connectionsRegistry } from './connection-registry-state'
 import { $selectedStoredSessionId, $sessions, $unreadFinishedSessionIds, setSessions } from './session'
-import { clearAllSessionStates, publishSessionState } from './session-states'
+import { $sessionTiles, clearAllSessionStates, publishSessionState } from './session-states'
 import { $sessionSeenCounts, $unreadFinishedMarkers } from './session-unread'
 
 const row = (over: Partial<SessionInfo>): SessionInfo => makeSessionInfo({ message_count: 3, ...over })
@@ -19,7 +22,7 @@ const state = (storedId: string, over: { busy?: boolean; needsInput?: boolean } 
 })
 
 const tabTitle = (over: Partial<BrowserTabStatus> = {}) =>
-  browserTabTitle({ caption: 'Fix login', needsInput: false, unread: 0, working: false, ...over })
+  browserTabTitle({ agent: 'Hermes', caption: 'Fix login', needsInput: false, unread: 0, working: false, ...over })
 
 let uninstall = () => {}
 
@@ -28,6 +31,8 @@ function reset() {
 
   uninstall = () => {}
   clearAllSessionStates()
+  $connectionsRegistry.set(null)
+  $sessionTiles.set([])
   $sessions.set([])
   $selectedStoredSessionId.set(null)
   $sessionSeenCounts.set({})
@@ -88,12 +93,47 @@ describe('installBrowserTabTitle', () => {
     publishSessionState('r1', state('s1'))
     expect(document.title).toBe(tabTitle({ unread: 1 }))
 
-    // Opening it reads it; a non-default profile names its owner.
+    // Opening it reads it, and names the agent it belongs to.
     $selectedStoredSessionId.set('s2')
     $unreadFinishedSessionIds.set([])
-    // Nothing is left to mark ahead of the caption, which names the owner.
-    expect(document.title.startsWith('Draft essay')).toBe(true)
-    expect(document.title).toContain('writer')
+    expect(document.title).toBe('Draft essay – writer')
+  })
+
+  it('names the agent and its machine, in a chat with no title too', () => {
+    document.documentElement.dataset.hermesDesktopHost = 'browser'
+    $connectionsRegistry.set({
+      connections: [{ id: 'local', kind: 'local', label: 'Family Planner' }],
+      primary: 'local'
+    } as unknown as DesktopConnectionsRegistry)
+    setSessions([
+      row({ connection_id: 'local', id: 's1', title: 'Fix login' }),
+      row({ connection_id: 'local', id: 's2', title: null })
+    ])
+    $selectedStoredSessionId.set('s1')
+    uninstall = installBrowserTabTitle()
+
+    expect(document.title).toBe('Fix login – Hermes (Family Planner)')
+
+    $selectedStoredSessionId.set('s2')
+    expect(document.title).toBe('Hermes (Family Planner)')
+  })
+
+  it("names a hidden Bot Chat's agent once, from its tab", () => {
+    document.documentElement.dataset.hermesDesktopHost = 'browser'
+    setWorkspaceOwnerLabel('bot', 'writer')
+    $sessionTiles.set([
+      {
+        ownerRoute: { connectionId: 'local', profile: 'writer' },
+        storedSessionId: 'b1',
+        workspaceMode: 'bots',
+        workspaceOwnerKey: 'bot',
+        workspaceTabTitle: 'Bot Chat'
+      }
+    ])
+    $selectedStoredSessionId.set('b1')
+    uninstall = installBrowserTabTitle()
+
+    expect(document.title).toBe('writer')
   })
 
   it('never puts unsent or untitled text in the tab', () => {

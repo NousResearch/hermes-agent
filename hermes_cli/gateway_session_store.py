@@ -20,6 +20,7 @@ import logging
 import os
 import re
 import sys
+import threading
 import uuid
 
 from hermes_cli.gateway_client import GatewayClientError
@@ -76,6 +77,7 @@ class GatewaySessionStore:
         self._reader = None
         self.persistence = None  # the storage interface reader ``_reader`` reads through
         self._handles = None
+        self._reader_lock = threading.Lock()  # opened by the status bar's title worker or the first read elsewhere
         self._create_contract = None
 
     def __bool__(self):
@@ -83,14 +85,19 @@ class GatewaySessionStore:
 
     def close_reader(self):
         """Release this viewer's SQLite handles before offline maintenance; keep its RPC store."""
-        if self._handles is not None:
-            self._handles.close()
-            self._handles = self._reader = self.persistence = None
+        with self._reader_lock:
+            if self._handles is not None:
+                self._handles.close()
+                self._handles = self._reader = self.persistence = None
 
     # -- reads -----------------------------------------------------------------------------
     def _db(self):
         """The read-only reader, opened on first use. No state.db yet (the gateway creates it on its
         first start, after the CLI's startup maintenance probe) is retried on the next read."""
+        with self._reader_lock:
+            return self._open_reader()
+
+    def _open_reader(self):
         if self._reader is None:
             from hermes_constants import get_hermes_home
             from persistence_assembly import open_persistence_reader, profile_scope, store_location

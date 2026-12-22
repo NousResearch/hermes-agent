@@ -11,6 +11,7 @@ import errno
 import shutil
 import threading
 import time
+from contextlib import suppress
 
 from agent.i18n import t
 from agent import terminal_image
@@ -461,6 +462,11 @@ class CLIStatusBarMixin:
         title = pending
         db = getattr(self, "_session_db", None)
         if not pending and db is not None and session_id:
+            if getattr(db, "_reader", True) is None:
+                # Opening the read-only reader imports the persistence layer (a few hundred ms), and the first
+                # caller is the first paint of the prompt: open it off the render path, then repaint.
+                self._warm_status_bar_title(db, session_id)
+                return str(getattr(self, "_status_bar_title_cache", "") or "")
             try:
                 title = str(db.get_session_title(self._title_session_id()) or "").strip()
             except Exception:
@@ -469,6 +475,26 @@ class CLIStatusBarMixin:
         self._status_bar_title_cache = title
         self._status_bar_title_checked_at = now
         return title
+
+    _status_bar_title_warming = False
+    _status_bar_title_warm_after = 0.0
+
+    def _warm_status_bar_title(self, db: Any, session_id: str) -> None:
+        """Open the session reader on a worker thread, at most every 1.5s while there is no state.db yet."""
+        if self._status_bar_title_warming or time.monotonic() < self._status_bar_title_warm_after:
+            return
+        self._status_bar_title_warming = True
+
+        def _open() -> None:
+            with suppress(Exception):  # best effort: the repaint reads the title itself, or a later one retries
+                db.get_session_title(session_id)
+            self._status_bar_title_warm_after = time.monotonic() + 1.5
+            self._status_bar_title_warming = False
+            app = getattr(self, "_app", None)
+            if app is not None and getattr(db, "_reader", None) is not None:
+                app.invalidate()
+
+        threading.Thread(target=_open, name="status-bar-title-warm", daemon=True).start()
 
     @staticmethod
     def _status_bar_display_width(text: str) -> int:

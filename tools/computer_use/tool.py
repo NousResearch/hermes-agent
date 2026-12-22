@@ -27,7 +27,7 @@ from hermes_constants import get_hermes_home_override
 from agent.image_eviction_policy import image_dimensions_from_bytes
 from approval import preapproved
 from tools.computer_use import observation, program
-from tools.computer_use.backend import MAC_EMPTY_CAPTURE_HINT, ActionResult, CaptureResult, ComputerUseBackend, UIElement
+from tools.computer_use.backend import MAC_EMPTY_CAPTURE_HINT, ActionResult, CaptureResult, ComputerUseBackend, InputTarget, UIElement
 from tools.computer_use.cua_backend_parse import _parse_key_combo, _positive_int
 from tools.computer_use.notebook import Dialog, Notebook, binding, lookup
 
@@ -174,10 +174,16 @@ def _batch_steps(args: dict[str, Any]) -> list[dict[str, Any]] | str:
         merged.append({**step, **{k: args[k] for k in _BATCH_SHARED_KEYS if args.get(k) is not None}})
     return merged
 
+def _input_target(backend: ComputerUseBackend) -> InputTarget:
+    if isinstance(backend, ComputerUseBackend):
+        return backend.input_target()
+    return ComputerUseBackend.input_target(backend)
+
+
 def _input_target_mismatch(backend, requested_app: str) -> Optional[str]:
     """Current sticky-target app when it provably differs from *requested_app*: both known and neither a substring
     of the other ('Google-chrome' vs 'chrome'). Unknown target -> None (fail open; the verify ladder catches it)."""
-    last_app = getattr(backend, "_last_app", None)
+    last_app = _input_target(backend).get("app")
     current, wanted = (last_app or "").strip().lower(), requested_app.strip().lower()
     return None if not current or not wanted or wanted in current or current in wanted else last_app
 
@@ -188,7 +194,7 @@ def _input_target_id_refusal(backend, action: str, args: dict[str, Any]) -> Opti
     decides only otherwise. An id counts when it is a positive integer (int or numeric string): a zero-filled
     placeholder, a malformed id or an unknown sticky id proves nothing -> None (fail open like app=; a backend
     with no target refuses the input itself)."""
-    current = getattr(backend, "_last_target", None) or {}
+    current = _input_target(backend)
     wanted = {k: v for k in ("pid", "window_id") if (v := _positive_int(args.get(k))) is not None}
     known = {k: v for k in wanted if (v := _positive_int(current.get(k))) is not None}
     decider = "window_id" if "window_id" in known else "pid"
@@ -1514,9 +1520,11 @@ def _maybe_follow_capture(backend: ComputerUseBackend, res: ActionResult, do_cap
     try:
         # Recapture the exact window when known: on Linux several unrelated windows may share an app name, so
         # app-only recapture can switch targets.
-        exact = {k: (getattr(backend, "_last_target", None) or {}).get(k) for k in ("pid", "window_id")}
-        cap = backend.capture(mode=_capture_after_mode(), **(exact if None not in exact.values()
-                                                            else {"app": getattr(backend, "_last_app", None)}))
+        target = _input_target(backend)
+        if target["pid"] is not None and target["window_id"] is not None:
+            cap = backend.capture(mode=_capture_after_mode(), pid=target["pid"], window_id=target["window_id"])
+        else:
+            cap = backend.capture(mode=_capture_after_mode(), app=target["app"])
     except Exception as e:
         logger.warning("follow-up capture failed: %s", e)
         return _text_response(res)

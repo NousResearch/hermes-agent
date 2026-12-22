@@ -264,7 +264,7 @@ def _browser_vault(agent, args: dict, ctx: InlineToolContext) -> Any:
     # the same session/turn identity the registry path in tools.calls._execute_tool binds. No
     # turn_origin: a plugin fork never holds an inline tool (plugin_session_fork.fork_tool_allowlist).
     ids = CallIds(**tool_hook_ids(agent, ctx.effective_task_id, ctx.tool_call_id))
-    with _approval_observability(ids):
+    with _approval_observability(ids, "browser_vault"):
         return dispatch_registry("browser_vault", args, ids, {
             "task_id": ctx.effective_task_id, "session_id": ids.session_id, "conversation_id": ids.conversation_id,
             "preview_callback": getattr(agent, "drive_preview_callback", None),

@@ -2046,15 +2046,15 @@ def invoke_tool(agent, function_name: str, function_args: dict, effective_task_i
                 disabled_toolsets=getattr(agent, "disabled_toolsets", None),
                 tool_request_middleware_trace=list(_tool_middleware_trace),
             )
-            if skip_tool_execution_middleware:
-                dispatch_kwargs["skip_tool_execution_middleware"] = True
+            # This path is already inside the execution wrapper or its caller explicitly skipped it.
+            dispatch_kwargs["skip_tool_execution_middleware"] = True
             from tools import calls as call_path
             return call_path.handle_function_call(function_name, next_args, effective_task_id, **dispatch_kwargs)
-    from hermes_cli.middleware import run_tool_execution_middleware
+    from hermes_cli.middleware import run_checked_tool_execution
     with enforcing(approved):
         if skip_tool_execution_middleware:
             return _execute(function_args)
-        return run_tool_execution_middleware(function_name, function_args, lambda next_args: _execute(
+        return run_checked_tool_execution(function_name, function_args, lambda next_args: _execute(
             next_args if isinstance(next_args, dict) else function_args), original_args=function_args, **hook_ids)
 
 
@@ -3122,9 +3122,7 @@ def apply_pending_steer_to_tool_results(agent, messages: list, num_tool_msgs: in
     tail = range(len(messages) - 1, max(len(messages) - num_tool_msgs - 1, -1), -1)
     target = next((messages[j] for j in tail if isinstance(messages[j], dict) and messages[j].get("role") == "tool"), None)
     if target is None:
-        # No tool result in this batch (e.g. all skipped by interrupt);
-        # requeue so the fallback path delivers it as a normal next-turn
-        # user message (which persists like any other user turn).
+        # Without a tool result, the next turn must still deliver the steer.
         _requeue_pending_steer(agent, steer_text)
         return
     messages.append(spoken_steer_row(agent, steer_text))
@@ -3132,6 +3130,8 @@ def apply_pending_steer_to_tool_results(agent, messages: list, num_tool_msgs: in
         "Delivered /steer to agent after tool batch (%d chars) as new user message: %s", len(steer_text),
         steer_text[:120] + ("..." if len(steer_text) > 120 else ""),
     )
+    from agent.interrupt_control import notify_steer_drained
+    notify_steer_drained(agent, steer_text, "after_tools")
 
 
 def _shutdown_socket(sock: Any) -> None:

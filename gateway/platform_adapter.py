@@ -2,7 +2,7 @@
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Literal, Protocol
+from typing import TYPE_CHECKING, Literal, Protocol, runtime_checkable
 
 if TYPE_CHECKING:
     from gateway.config import PlatformConfig
@@ -86,11 +86,56 @@ class ReportFailure(Protocol):
     async def __call__(self, reason: str, *, retryable: bool) -> None: ...
 
 
+@runtime_checkable
 class PlatformAdapter(Protocol):
     async def connect(self, dispatch: Dispatch, *, report_failure: ReportFailure, is_reconnect: bool) -> bool: ...
     async def disconnect(self) -> None: ...
     async def send(self, message: Outbound) -> Receipt: ...
     async def get_chat_info(self, chat_id: str) -> ChatInfo: ...
+
+
+@runtime_checkable
+class VoiceTransport(PlatformAdapter, Protocol):
+    """Plays a reply while it is generated. Chunks are signed 16-bit little-endian PCM.
+
+    `begin_voice` returns a stream id, or None to let Hermes send a whole audio file instead.
+    Hermes calls `end_voice` once per stream and never writes to a stream after that.
+    """
+
+    async def begin_voice(self, chat_id: str, sample_rate: int, channels: int) -> str | None: ...
+    async def write_voice(self, stream_id: str, chunk: bytes) -> None: ...
+    async def end_voice(self, stream_id: str, *, interrupted: bool, error: str | None) -> None: ...
+
+
+@dataclass(frozen=True, slots=True)
+class ButtonPress:
+    """A tap the gateway authorized on a button whose data starts with the declared prefix."""
+
+    platform: str
+    chat_id: str
+    user_id: str
+    payload: str
+    message_id: str | None = None
+    thread_id: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class RouteRequest:
+    """An API server request that already passed the server's key check."""
+
+    method: str
+    path: str
+    params: dict[str, str]
+    query: dict[str, str]
+    body: bytes
+    content_type: str
+
+
+@dataclass(frozen=True, slots=True)
+class RouteResponse:
+    status: int = 200
+    body: str | bytes = ""
+    content_type: str = "text/plain"
 
 
 @dataclass(frozen=True, slots=True)
@@ -100,10 +145,12 @@ class AdapterFactory:
     name: str
     create: Callable[["PlatformConfig"], PlatformAdapter]
     cards: bool = False
+    access_policy: bool = False
+    streaming_voice: bool = False
 
     def __call__(self, config: "PlatformConfig") -> "BasePlatformAdapter":
         from gateway.config import Platform
-        from gateway.platforms.plugin import CardAdapter, PluginAdapter
+        from gateway.platforms.plugin import adapter_class
 
-        adapter = CardAdapter if self.cards else PluginAdapter
+        adapter = adapter_class(self.cards, self.access_policy, self.streaming_voice)
         return adapter(config, Platform(self.name), self.create(config))

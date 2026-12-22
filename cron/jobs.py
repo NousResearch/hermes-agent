@@ -425,8 +425,9 @@ def fire_claim_fence(job_id: str, *, expected_owner: str):
 
 
 # Fields that must never change after creation: ``id`` is a path component under OUTPUT_DIR, so an
-# update could leak ``../escape``/absolute/nested values into output writes/deletes.
-_IMMUTABLE_JOB_FIELDS = frozenset({"id", "paused_draft"})
+# update could leak ``../escape``/absolute/nested values into output writes/deletes; ``owner_plugin``
+# binds ownership of a plugin-created job and must stay fixed once recorded.
+_IMMUTABLE_JOB_FIELDS = frozenset({"id", "paused_draft", "owner_plugin"})
 
 
 def _job_output_dir(job_id: str) -> Path:
@@ -1815,6 +1816,7 @@ def create_job(
     jitter_seconds: Optional[int] = None,
     wrap_response: Optional[bool] = None,
     _paused_draft: Optional[dict[str, str]] = None,
+    owner_plugin: Optional[str] = None,
 ) -> dict[str, Any]:
     """Create a new cron job and return the stored record.
 
@@ -1916,7 +1918,7 @@ def create_job(
         ("failure_deliver", f["failure_deliver"]), ("interpreter", f["interpreter"]),
         ("timezone", f["timezone"]), ("grace_minutes", f["grace_minutes"]),
         ("jitter_seconds", f["jitter_seconds"]), ("catch_up", f["catch_up"]), ("wrap_response", f["wrap_response"]),
-        ("paused_draft", _paused_draft),
+        ("paused_draft", _paused_draft), ("owner_plugin", owner_plugin),
     ):
         if value is not None:
             job[key] = value

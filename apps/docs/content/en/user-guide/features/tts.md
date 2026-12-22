@@ -604,6 +604,8 @@ When **no provider has ever been selected**, Hermes uses a default that costs no
 - **An API key alone never selects a paid API.** A `GROQ_API_KEY`, `OPENAI_API_KEY`, `MISTRAL_API_KEY`, `XAI_API_KEY`, `ELEVENLABS_API_KEY`, `DEEPINFRA_API_KEY` or `GEMINI_API_KEY` set for chat or TTS is not used for transcription until you pick that provider (`hermes tools` → Speech-to-Text, Desktop Voice settings, or `hermes config set stt.provider groq`). Before this release Hermes fell back to those keys when Local Whisper was missing; set `stt.provider` to keep that behaviour.
 - **Nothing available** → Voice messages pass through with an accurate note to the user
 
+When a provider fails on an incoming voice message, the gateway tries to recover the clip with a local backend that is already installed. If the provider was not a local one and `HERMES_LOCAL_STT_COMMAND` is set, that command runs first; an installed faster-whisper is tried only if the command fails or returns no text. The command receives the recording, so one that calls a cloud service uploads it.
+
 ### STT custom command providers
 
 If the STT engine you want isn't natively supported (Doubao ASR, NVIDIA Parakeet, a whisper.cpp build, an open-source SenseVoice CLI, anything else that exposes a shell command), wire it in as a **command-type provider** without writing any Python. Hermes runs your shell command against the audio file and reads back the transcript.

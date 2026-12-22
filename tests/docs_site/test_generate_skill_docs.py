@@ -30,6 +30,16 @@ def gen_module():
     spec.loader.exec_module(module)
     return module
 
+def test_rewrite_relative_links_preserves_markdown_examples(gen_module):
+    meta = {"source_kind": "optional", "rel_path": "media/gif-search"}
+    body = (
+        "Use `![alt](url)` or see [`guide`](./guide.md).\n"
+        "~~~markdown\n[example](sample.md)\n~~~\n"
+    )
+    guide = "https://github.com/NousResearch/hermes-agent/blob/main/optional-skills/media/gif-search/guide.md"
+    assert gen_module.rewrite_relative_links(body, meta) == body.replace("./guide.md", guide)
+
+
 def test_code_block_without_box_chars_is_not_wrapped(gen_module):
     """Plain bash/python code blocks should stay uncluttered."""
     body = "Intro.\n\n```bash\npip install foo\nfoo --run\n```\n\nOutro."

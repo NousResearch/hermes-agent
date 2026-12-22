@@ -158,8 +158,8 @@ def _scan(pool_dir: Path, size: int, ceiling: int, owner: str) -> list[int]:
             os.close(held.pop())
         for fd in held:
             os.ftruncate(fd, 0)
-            os.pwrite(fd, owner.encode(), 0)
-    except OSError:
+            os.pwrite(fd, owner.encode("utf-8", errors="replace"), 0)  # a label: never fail on it
+    except BaseException:
         for fd in held:
             with contextlib.suppress(OSError):
                 os.close(fd)

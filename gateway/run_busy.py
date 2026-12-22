@@ -398,8 +398,6 @@ class GatewayBusySessionMixin:
         follow-up's text sends is that turn's; after it, a chain that ends there (the follow-up refused)
         is the opener's again, and the processing hooks see the claimed event, so per-turn adapter state
         (Slack's slash reply lane) is not the opener's."""
-        from gateway.session_ingress import reopen_claim
-        reopen_claim()  # the claim runs this follow-up next: Stops must reach and latch for it again
         adapter = self._intake_adapter_for(next_source)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         event = pending_event if pending_event is not None else self._carry_over_event(
             session_key, source, pending)  # ty: ignore[invalid-argument-type]  # a None key is a plain dict key

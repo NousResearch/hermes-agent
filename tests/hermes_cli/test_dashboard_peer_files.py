@@ -121,6 +121,19 @@ def test_the_skill_writers_rules_hold(files, path, content, status):
     assert not (get_hermes_home() / "skills" / "greet").exists()
 
 
+def test_a_skill_path_the_disk_refuses_is_a_conflict_not_an_error(files):
+    assert files("PUT", "/skills/greet/SKILL.md", content=SKILL.encode()).status_code == 200
+    scripts = get_hermes_home() / "skills" / "greet" / "scripts"
+    (scripts / "sub").mkdir(parents=True)
+    (scripts / "sub" / "a.sh").write_text("a", encoding="utf-8")
+    (scripts / "logo.bin").write_bytes(b"\xff\xfe")
+    for method, path in (("PUT", "sub"), ("DELETE", "sub"), ("PUT", "sub/a.sh/b.sh"), ("PUT", "logo.bin")):
+        resp = files(method, f"/skills/greet/scripts/{path}", content=b"x" if method == "PUT" else None)
+        assert resp.status_code == 409, (method, path, resp.status_code, resp.text)
+    assert (scripts / "sub" / "a.sh").read_text(encoding="utf-8") == "a"
+    assert (scripts / "logo.bin").read_bytes() == b"\xff\xfe"
+
+
 def test_without_a_profile_files_are_those_of_the_home_being_served(files, tmp_path, monkeypatch):
     """A HERMES_HOME that is no profile's directory: "the default profile" would be someone else's home."""
     other = tmp_path / "custom-home"

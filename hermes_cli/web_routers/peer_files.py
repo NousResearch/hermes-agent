@@ -151,6 +151,20 @@ async def _put_workspace(request: Request, home: Path, segments: list[str]) -> d
     return {"path": "/".join(segments), "file": str(target), "size": size, "sha256": digest}
 
 
+@contextlib.contextmanager
+def _skill_change(name: str):
+    """Hold the skill's lock around one writer call. The writer reports its own refusals but raises for
+    what is on disk: a directory at the path, a file where one is needed, or a binary file there."""
+    from tools.skill_manager_tool import _skill_mutation_lock
+    try:
+        with _skill_mutation_lock(name):
+            yield
+    except UnicodeDecodeError:
+        raise HTTPException(409, "The file already there is not text. Delete it first.") from None
+    except OSError as exc:
+        raise HTTPException(409, f"Could not change the skill: {exc.strerror}") from None
+
+
 def _skill_result(result: dict) -> dict:
     if not result.get("success"):
         error = str(result.get("error") or "The skill was not changed.")
@@ -164,7 +178,7 @@ def _write_skill(name: str, path: str, text: str) -> dict:
     from tools import skill_manager_tool as writer
     if error := writer._validate_name(name):
         raise HTTPException(400, error)
-    with writer._skill_mutation_lock(name):
+    with _skill_change(name):
         if path != "SKILL.md":
             return _skill_result(writer._write_file(name, path, text))
         write = writer._edit_skill if writer._find_skill(name) else writer._create_skill
@@ -192,7 +206,7 @@ def _delete(home: Path, segments: list[str]) -> None:
         _skill_dir(segments[1])
         if segments[2:] == ["SKILL.md"]:
             raise HTTPException(400, "Delete skills/<skill> to remove the whole skill.")
-        with writer._skill_mutation_lock(segments[1]):
+        with _skill_change(segments[1]):
             _skill_result(writer._remove_file(segments[1], "/".join(segments[2:])) if segments[2:]
                           else writer._delete_skill(segments[1]))
         return

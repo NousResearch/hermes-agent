@@ -441,6 +441,8 @@ The limit is per worker, so several at once can still fill the machine. For that
 command and worker started in its own scope is marked as the first thing the kernel should
 kill (`oom_score_adj` 1000, set with `choom` from util-linux), so the gateway keeps running.
 If `choom` is missing or refused, commands run normally and the gateway logs one warning.
+Programs a command leaves running, such as `tmux`, a dev server or a browser, keep that mark. To
+clear it for one of them, run `choom -n 200 -p <pid>`.
 
 To give background workers less, set `TERMINAL_LOCAL_MEMORY_MAX_MB` (a whole number of MiB, at
 least 64) in the `.env` file. It can only lower the limit, never raise it.

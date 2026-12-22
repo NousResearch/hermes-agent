@@ -3,6 +3,7 @@
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -34,7 +35,7 @@ def test_worker_limit_scales_with_ram_and_respects_enclosing_limits(monkeypatch)
         ram = size * GIB
         limit = systemd_scope._worker_memory_max_bytes()
         assert min(4 * GIB, ram // 2) <= limit < ram
-    assert limit > 100 * GIB
+    assert limit == pytest.approx(128 * GIB * 0.9, abs=4096)
 
     files["/proc/self/cgroup"] = "0::/a.slice/gateway.service\n"
     files["/sys/fs/cgroup/a.slice/gateway.service/memory.max"] = "max\n"
@@ -81,3 +82,12 @@ def test_scoped_command_is_preferred_oom_victim_and_always_runs(monkeypatch, tmp
     inherited = Path(f"/proc/{os.getpid()}/oom_score_adj").read_text(encoding="utf-8").strip()
     assert (result.returncode, echoed) == (3, literal)
     assert score == ("1000" if choom == "works" else inherited)
+
+    # A server started from such a command goes back to a service's score.
+    server = systemd_scope._build_systemd_scope_argv(
+        [sys.executable, "-c", "from gateway.run_bootstrap import _start_gateway_own_process_env as start\n"
+                               "start(); print(open('/proc/self/oom_score_adj').read())"], unit_suffix="s")
+    root = str(Path(systemd_scope.__file__).resolve().parents[1])
+    served = subprocess.run(server, capture_output=True, text=True, encoding="utf-8", timeout=120,
+                            stdin=subprocess.DEVNULL, check=True, env={**os.environ, "PYTHONPATH": root})
+    assert served.stdout.strip() == ("200" if choom == "works" else inherited)

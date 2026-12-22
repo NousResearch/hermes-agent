@@ -238,7 +238,7 @@ Left for Hermes (A07): Leave unproved clean signatures stale or absent. Never pu
 
 ### pool-strip-borrowed-secrets
 
-- Datum `auth.json`; every load / serialization of owned pool slice; after type projection; apply again to every *new* seeded row on serialization. Introduced before 0.20.0; last carried 1.0.2.
+- Datum `auth.json`; every load / serialization of owned pool slice, and of the root fallback rows a profile loads when its own slice for the provider is empty, whether already empty or emptied by the strict heal (for a single-use provider the borrower's changed load is saved to the root by ID; `v2026.9.21:agent/credential_pool.py:857–922,2985–2996`, `hermes_cli/auth.py:870–894`); after type projection; apply again to every *new* seeded row on serialization. Introduced before 0.20.0; last carried 1.0.2.
 
 |First|Last|Behaviour / source|
 |---|---|---|

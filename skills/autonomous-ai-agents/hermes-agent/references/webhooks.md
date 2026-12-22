@@ -115,6 +115,19 @@ Prompts support `{dot.notation}` for accessing nested payload fields:
 
 If no prompt is specified, the full JSON payload is dumped into the agent prompt.
 
+## Slash Commands vs Webhook Prompts
+
+Chat slash subcommands (`/goal`, `/review`, `/reload skills`) are
+interactive-session constructs and are **inert in webhook prompts**:
+
+- A rendered prompt beginning with `/` is parsed as a gateway command before
+  the agent sees it (`MessageEvent.is_command`); a recognized command never
+  reaches the model. Never start a webhook prompt template with `/`.
+- Skill attachment deliberately bypasses the command parser: use the route's
+  `skills:` field, never a leading `/skill-name` in the prompt.
+- Route-level equivalents cover most chat needs: `cron_job`, `coalesce`,
+  `filters`, `deliver_only`.
+
 ## Common Patterns
 
 ### GitHub: new issues

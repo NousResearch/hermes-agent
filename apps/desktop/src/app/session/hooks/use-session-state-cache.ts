@@ -231,11 +231,18 @@ export function useSessionStateCache({
         }
 
         // A status poll can mark the chat running in the published store after the
-        // cache last saw it: release the cached history without that stale status.
-        const published = $sessionStates.get()[runtimeId]
-        const { awaitingResponse, busy, needsInput } = published ?? state
+        // cache last saw it: keep that claim instead of publishing the stale idle copy.
+        // Only that direction: a stale busy copy releases as on main, so its
+        // unfinished rows never overwrite an already-settled saved tail.
+        const live = $sessionStates.get()[runtimeId]
+        const liveRunning = live && (live.busy || live.awaitingResponse) && !state.busy && !state.awaitingResponse
 
-        releaseSessionTranscript(runtimeId, { ...state, awaitingResponse, busy, needsInput })
+        releaseSessionTranscript(
+          runtimeId,
+          liveRunning
+            ? { ...state, awaitingResponse: live.awaitingResponse, busy: live.busy, needsInput: live.needsInput }
+            : state
+        )
         markTranscriptReleased(runtimeId)
       }
     })

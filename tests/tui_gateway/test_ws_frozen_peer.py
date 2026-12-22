@@ -113,6 +113,7 @@ class _Reader(threading.Thread):
 def listener(monkeypatch):
     # raising=False: the unfixed tree has no guard constant, and must still reach the assertions.
     monkeypatch.setattr(web_server_keepalive, "WS_WRITE_STALL_ABORT_S", STALL_ABORT_S, raising=False)
+    monkeypatch.setattr(web_server_keepalive, "_WRITE_STALL_SETTLE_S", 0.5, raising=False)
     monkeypatch.setattr(ws_mod, "_WS_SEND_DEADLINE_S", 1.0)
     monkeypatch.setattr(ws_mod, "_WS_WRITE_TIMEOUT_S", 0.5)
     lines = _Lines()
@@ -164,6 +165,7 @@ def _stream(transport, limit: int) -> None:
         sent += len(FRAME_PAYLOAD)
 
 
+@pytest.mark.platforms("posix")  # the guard reads the kernel send queue: Linux and macOS only
 def test_a_frozen_client_is_disconnected_and_an_idle_healthy_one_is_kept(listener):
     port, lines, clients = listener
     frozen, healthy, crawling = _upgrade(port), _upgrade(port), _upgrade(port)

@@ -452,7 +452,7 @@ def _make_events_handler(op: str, label: str, rpc, *, needs_name: bool = True, n
                     return refusal
 
             async def _call():
-                async with server._rpc_lock:
+                async with _handlers._ordinary_rpc_scope(server):
                     _check_call_admission(server)
                     result = await rpc(server.session, args, server_name)
                 return json.dumps(result, ensure_ascii=False)

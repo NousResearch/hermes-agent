@@ -16,8 +16,11 @@ execute_code cell's turn scope, so it always uses that profile's connector ident
 from __future__ import annotations
 
 import json
+from contextlib import nullcontext
 from typing import Any, Mapping, Optional
 
+from approval.context import unattended_call
+from hermes_cli.nous_billing import BillingLookupFailure
 from tools.connectors.gateway import config as gateway_config
 from tools.connectors.gateway.bridge import gateway_auth_code
 from tools.connectors.gateway.errors import GatewayAuthError, GatewayUnavailable, ToolGatewayError
@@ -27,6 +30,7 @@ from tools.connectors.portal import tools_cache
 from tools.connectors.portal.errors import InvalidConnectorSlug
 from tools.connectors.read_allowlist import READ_ALLOWLIST
 from tools.connectors.read_request import ACCOUNT_ARGUMENT, CONNECTION_ARGUMENT, ConnectorReadError, Failure, ReadRequest, error_payload, raise_failure
+from tools.context import CallIds
 from tools.mcp import manager as mcp_manager
 from tools.mcp.policy import READ_ONLY_REFUSED, read_only_call
 from tools.mcp.stderr_cause import BARE_TOOL_ERROR, StderrMark, logged_cause, stderr_mark
@@ -37,13 +41,23 @@ __all__ = ["connector_read", "hosted_is_read", "rpc_read"]
 _SIGN_IN = "Run `hermes auth upgrade` to sign in to Nous Portal."
 
 
-def connector_read(request: ReadRequest, *, connect_mcp: bool = False, **identity: Any) -> dict[str, Any]:
+def connector_read(request: ReadRequest, *, connect_mcp: bool = False, attended: bool = False,
+                   **identity: Any) -> dict[str, Any]:
     """Run one read; ``{"response": ..., "account"?: ...}`` or :class:`ConnectorReadError`.
 
     ``connect_mcp`` starts the named MCP server first (a one-shot CLI process has none running);
-    ``identity`` is the caller's call ids (task_id, session_id, turn_id, conversation_id)."""
+    ``identity`` is the caller's call ids (task_id, session_id, turn_id, conversation_id).
+    ``attended``: the read is part of a chat turn (execute_code), so whatever would ask before an ordinary call
+    asks there. Otherwise (a command, a watch) every such question is refused, wherever the caller runs."""
+    with nullcontext() if attended else unattended_call():
+        return _read(request, connect_mcp=connect_mcp, identity=identity)
+
+
+def _read(request: ReadRequest, *, connect_mcp: bool, identity: Mapping[str, Any]) -> dict[str, Any]:
     if request.mcp:
-        return _mcp_read(request, connect=connect_mcp, identity=identity)
+        # Over the connect and discovery too: nothing this read makes the server ask for reaches a model.
+        with read_only_call(request.app):
+            return _mcp_read(request, connect=connect_mcp, identity=identity)
     return _hosted_read(request, identity=identity)
 
 
@@ -67,7 +81,13 @@ def _hosted_read(request: ReadRequest, *, identity: Mapping[str, Any]) -> dict[s
     # The per-agent switch (hermes connectors disable APP) refuses here too, before any Portal I/O.
     if not gateway_config.connector_allowed(app):
         raise_failure(Failure.refused, f"The {app} app is turned off for this agent.")
-    if gateway_config.guest_identity_pending() or not gateway_config.connectors_available():
+    if gateway_config.guest_identity_pending():
+        raise_failure(Failure.not_signed_in, f"Hosted connectors are not set up for this profile. {_SIGN_IN}")
+    availability = gateway_config.connectors_availability()
+    if availability.lookup_failure is BillingLookupFailure.RETRYABLE:
+        # The account lookup failed (outage, timeout): that says nothing about the sign-in.
+        raise_failure(Failure.failed, "Could not check this profile's Nous Portal account; try again later.")
+    if not availability.available:
         raise_failure(Failure.not_signed_in, f"Hosted connectors are not set up for this profile. {_SIGN_IN}")
     slug = _hosted_read_slug(app, request.tool)
     arguments = {k: v for k, v in request.arguments.items() if k not in (ACCOUNT_ARGUMENT, CONNECTION_ARGUMENT)}
@@ -77,8 +97,10 @@ def _hosted_read(request: ReadRequest, *, identity: Mapping[str, Any]) -> dict[s
         arguments[CONNECTION_ARGUMENT] = request.connection_id
     elif request.account:
         arguments[ACCOUNT_ARGUMENT] = request.account
-    value = _dispatch(format_connector_name(app, slug), arguments, identity)
+    value, blocked = _dispatch(format_connector_name(app, slug), arguments, identity, vendor_slug=slug)
     error = value.get("error")
+    if blocked:
+        raise_failure(Failure.refused, str(error or "The call was blocked."))
     if isinstance(error, Mapping):
         code = str(error.get("code") or "")
         message = str(error.get("message") or code or "The connector call failed.")
@@ -91,7 +113,9 @@ def _hosted_read(request: ReadRequest, *, identity: Mapping[str, Any]) -> dict[s
         raise_failure(Failure.refused if code in _REFUSED_CODES else Failure.failed, message)
     if error is not None:
         raise_failure(Failure.failed, str(error))
-    result: dict[str, Any] = {"response": value.get("response")}
+    if "response" not in value:
+        raise_failure(Failure.failed, f"{app} {slug} gave no response (a plugin hook may have replaced its result).")
+    result: dict[str, Any] = {"response": value["response"]}
     if value.get("account"):
         result["account"] = value["account"]
     return result
@@ -116,6 +140,9 @@ def _hosted_read_slug(app: str, tool: str) -> str:
     except InvalidConnectorSlug:
         raise_failure(Failure.refused, f"{app!r} is not a connector name.")
     except GatewayAuthError as exc:
+        if exc.retryable:
+            # The sign-in's refresh failed for a reason that may pass (outage): not a broken sign-in.
+            raise_failure(Failure.failed, "Could not refresh this profile's Nous Portal sign-in; try again later.")
         if gateway_auth_code(exc) in _PORTAL_SIGN_IN_CODES:
             raise_failure(Failure.not_signed_in, f"Nous Portal did not accept this profile's sign-in. {_SIGN_IN}")
         raise_failure(Failure.refused, f"Nous Portal refused access to {app}: {exc}")
@@ -177,13 +204,16 @@ def _mcp_read(request: ReadRequest, *, connect: bool, identity: Mapping[str, Any
     # The MCP handler decides read-only on the live session, after hooks and the call path's connect
     # (a lazy server's cached hints may be stale either way), and refuses before the server is reached.
     mark = stderr_mark(request.app)
-    with read_only_call():
-        value = _dispatch(name, request.arguments, identity)
+    value, blocked = _dispatch(name, request.arguments, identity)
+    if blocked:
+        raise_failure(Failure.refused, str(value.get("error") or "The call was blocked."))
     if "error" in value:
         if not value.get(READ_ONLY_REFUSED) and not value.get("needs_reauth"):
             # A lazy server's first connect happens inside the call: its rejection shows in the status row.
             _raise_if_sign_in_failed(request.app, _mcp_status_row(request.app) or {}, fallback=str(value["error"]))
         raise_failure(_mcp_failure_class(value), _with_logged_cause(str(value["error"]), mark))
+    if "structuredContent" not in value and "result" not in value:
+        raise_failure(Failure.failed, f"{name} gave no result (a plugin hook may have replaced it).")
     return {"response": _mcp_response(value)}
 
 
@@ -247,12 +277,17 @@ def _mcp_status_row(name: str) -> Optional[dict[str, Any]]:
     return next((row for row in mcp_manager.get_mcp_status() if row.get("name") == name), None)
 
 
-def _dispatch(name: str, arguments: dict[str, Any], identity: Mapping[str, Any]) -> dict[str, Any]:
-    """Through the normal tool pipeline, so plugin hooks and middleware see the call like any other."""
+def _dispatch(name: str, arguments: dict[str, Any], identity: Mapping[str, Any], *,
+              vendor_slug: Optional[str] = None) -> tuple[dict[str, Any], bool]:
+    """Through the normal tool pipeline, so plugin hooks and middleware see the call like any other.
+    Returns the result and whether the pipeline blocked the call (a pre_tool_call hook or plugin,
+    ``approvals.tools``, or a scope the tool is not in): a block is a refusal no retry fixes, though its
+    result is a plain error. ``vendor_slug`` is the verified slug a hosted call is sent as, and no other."""
     # health: allow PLC0415 -- tools.calls scans the tool registry, which imports code_execution_tool -> this module
     from tools import calls as tool_calls
 
-    raw = tool_calls.handle_function_call(name, arguments, **identity)
+    outcome = tool_calls.dispatch_call(name, arguments, CallIds(**identity), vendor_slug=vendor_slug)
+    raw, blocked = outcome.result, outcome.blocked is not None
     if isinstance(raw, Mapping) and raw.get("_multimodal"):
         # On a native-vision route an MCP result carrying images is the model-facing envelope; its
         # text_summary is the handler's ordinary JSON result, which _mcp_response then reads as usual.
@@ -260,13 +295,13 @@ def _dispatch(name: str, arguments: dict[str, Any], identity: Mapping[str, Any])
     try:
         value = json.loads(raw) if isinstance(raw, str) else raw
     except ValueError:
-        return {"result": raw}
-    return value if isinstance(value, dict) else {"result": value}
+        return {"result": raw}, blocked
+    return (value if isinstance(value, dict) else {"result": value}), blocked
 
 
 def rpc_read(raw_args: Any, **identity: Any) -> str:
     """The RPC host's answer to one granted ``connector_call``: the result JSON or the error class."""
     try:
-        return json.dumps(connector_read(ReadRequest.parse(raw_args), **identity), ensure_ascii=False, default=str)
+        return json.dumps(connector_read(ReadRequest.parse(raw_args), attended=True, **identity), ensure_ascii=False, default=str)
     except ConnectorReadError as exc:
         return error_payload(exc)

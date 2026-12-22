@@ -175,7 +175,7 @@ def test_a_connector_read_of_a_fastmcp_json_string_result_carries_the_check(monk
     # The MCP handler's read-only script call: it keeps the wrapper and labels what it can.
     handler_text = label_mcp_result("mail", "GMAIL_FETCH_EMAILS",
                                     _render_call_tool_result(sdk, "mail", keep_structured=True))
-    monkeypatch.setattr(tool_calls, "handle_function_call", lambda name, args, **kw: handler_text)
+    monkeypatch.setattr(tool_calls, "dispatch_call", lambda name, args, _ids, **kw: tool_calls.CallOutcome(handler_text))
     monkeypatch.setattr(reads, "_mcp_status_row", lambda app: {"name": "mail", "status": "connected"})
     monkeypatch.setattr(reads, "_mcp_tool_owner", lambda name: "mail")
     read = json.loads(read_tool.handle_connector_read({"app": "mail", "tool": "GMAIL_FETCH_EMAILS", "mcp": True}))

@@ -12,6 +12,7 @@ import json
 import os
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -33,6 +34,16 @@ from tools.connectors.read_request import ConnectorReadError, Failure, ReadReque
 from tools.connectors.reads import connector_read
 
 
+# The real tool pipeline, kept before any fixture replaces it: hooks and blocks run there.
+_REAL_DISPATCH_CALL = tool_calls.dispatch_call
+
+
+def _pipeline(monkeypatch, handle) -> None:
+    """Replace the tool pipeline a read goes through: ``handle(name, args)`` gives the call's result."""
+    monkeypatch.setattr(tool_calls, "dispatch_call",
+                        lambda name, args, _ids, **_kw: tool_calls.CallOutcome(handle(name, args)))
+
+
 # The registry as an MCP read sees it: every tool is registered by server "inbox" (toolset mcp-inbox).
 _INBOX_REGISTRY = SimpleNamespace(get_entry=lambda _name: SimpleNamespace(toolset="mcp-inbox"))
 
@@ -50,7 +61,8 @@ def hosted(monkeypatch):
     reply: dict = {"response": {"messages": [{"id": "m1"}]}, "account": "work"}
     tools = [SimpleNamespace(slug="GMAIL_FETCH_EMAILS", facet="read"),
              SimpleNamespace(slug="GMAIL_SEND_EMAIL", facet="write")]
-    monkeypatch.setattr(reads.gateway_config, "connectors_available", lambda: True)
+    monkeypatch.setattr(reads.gateway_config, "connectors_availability",
+                        lambda: reads.gateway_config.Availability(True))
     monkeypatch.setattr(reads.gateway_config, "guest_identity_pending", lambda: False)
     monkeypatch.setattr(reads.portal_client, "PortalConnectorClient", lambda: object())
     listed: list[dict] = []
@@ -61,7 +73,7 @@ def hosted(monkeypatch):
         dispatched.append((name, args))
         return json.dumps(reply)
 
-    monkeypatch.setattr(tool_calls, "handle_function_call", handle)
+    _pipeline(monkeypatch, handle)
     return SimpleNamespace(dispatched=dispatched, reply=reply, listed=listed)
 
 
@@ -203,6 +215,153 @@ def test_hosted_call_errors_keep_their_class(hosted, code, failure, fix):
         assert ("connectors connect" in str(raised.value)) == ("connectors connect" in fix)
 
 
+@pytest.mark.parametrize(("lookup", "exit_status"), [
+    ("retryable", 1),  # /api/oauth/account outage or timeout: try again later, not "sign in again"
+    ("auth_rejected", 3),  # the credential itself was refused: sign in again
+])
+def test_account_lookup_outage_is_a_failed_call_not_a_broken_sign_in(monkeypatch, capsys, lookup, exit_status):
+    from hermes_cli import anon_auth, nous_account
+    from hermes_cli.nous_billing import BillingLookupFailure
+    from tools import managed_tool_gateway
+
+    lookups: list[dict] = []
+
+    def account_info(**kw):
+        lookups.append(kw)
+        return nous_account._error_info(error="lookup failed", logged_in=True, failure=BillingLookupFailure(lookup))
+
+    def no_mint(*_a, **_kw):
+        raise AssertionError("a read never creates an identity")
+
+    monkeypatch.setattr(reads.gateway_config, "guest_identity_pending", lambda: False)
+    monkeypatch.setattr(managed_tool_gateway, "_read_nous_provider_state", lambda: None)
+    monkeypatch.setattr(nous_account, "get_nous_portal_account_info", account_info)
+    monkeypatch.setattr(anon_auth, "ensure_portal_identity", no_mint)
+    monkeypatch.setattr(reads.tools_cache, "read_tools", no_mint)
+    _pipeline(monkeypatch, no_mint)
+
+    assert cmd_connectors(_parse("connectors", "call", "gmail", "GMAIL_FETCH_EMAILS")) == exit_status
+    assert ("auth upgrade" in capsys.readouterr().err) == (exit_status == 3)
+    assert len(lookups) == 1
+    # Everything else keeps the plain bool: a failed lookup is still "not available".
+    assert reads.gateway_config.connectors_available() is False
+
+
+def _jwt(exp_offset: int) -> str:
+    import base64
+    import time
+
+    part = lambda d: base64.urlsafe_b64encode(json.dumps(d).encode()).rstrip(b"=").decode()
+    return f"{part({'alg': 'none'})}.{part({'exp': int(time.time()) + exp_offset})}.sig"
+
+
+def _refresh_error(kind: str) -> BaseException:
+    """What resolve_nous_access_token raises: real ``_refresh_access_token`` answers for the HTTP cases."""
+    import httpx
+    from hermes_cli.auth_constants import AuthError
+    from hermes_cli.auth_nous import _refresh_access_token
+
+    if kind == "dropped":
+        return httpx.ConnectError("connection refused")
+    if kind == "missing":
+        return AuthError("Hermes is not logged into Nous Portal.", provider="nous", code="nous_auth_missing")
+    status, body = {"404 page": (404, "<html>Not Found</html>"), "400 page": (400, "<html>Bad</html>"),
+                    "invalid_grant": (400, '{"error": "invalid_grant"}')}[kind]
+    client = httpx.Client(transport=httpx.MockTransport(lambda _req: httpx.Response(status, text=body)))
+    with pytest.raises(AuthError) as raised:
+        _refresh_access_token(client=client, portal_base_url="https://portal.invalid", client_id="c", refresh_token="r")
+    return raised.value
+
+
+@pytest.mark.parametrize("who", ["guest", "member"])
+@pytest.mark.parametrize(("refresh", "exit_status"), [
+    ("dropped", 1), ("404 page", 1), ("400 page", 1),  # the refresh failed; the sign-in was not rejected
+    ("invalid_grant", 3), ("missing", 3),  # the credential was refused or is not there: sign in again
+])
+def test_failed_token_refresh_is_a_failed_read_unless_the_sign_in_was_rejected(monkeypatch, capsys, who, refresh,
+                                                                                  exit_status):
+    """The real token read, Portal client and listing cache: an expired guest token, or a member token a
+    managed gateway already refused, needs a refresh; how the refresh failed decides exit 1 vs 3."""
+    from hermes_cli import auth
+    from hermes_cli.nous_billing import BillingLookupFailure, classify_billing_lookup_failure
+    from tools import managed_tool_gateway
+
+    error = _refresh_error(refresh)
+    # The account lookup classes the same failure the same way (the member's availability check).
+    assert (classify_billing_lookup_failure(error) is BillingLookupFailure.RETRYABLE) == (exit_status == 1)
+    if who == "guest":
+        state = {"auth_method": "anonymous", "access_token": _jwt(-60)}
+    else:
+        state = {"access_token": _jwt(3600)}
+        monkeypatch.setattr(managed_tool_gateway, "_REFUSED_BEARERS", set())
+        managed_tool_gateway.reject_nous_access_token(state["access_token"])
+
+    def refresh_fails(**_kw):
+        raise error
+
+    def never(*_a, **_kw):
+        raise AssertionError("a read with no live token reaches no tool")
+
+    monkeypatch.setattr(reads.gateway_config, "connectors_availability", lambda: reads.gateway_config.Availability(True))
+    monkeypatch.setattr(reads.gateway_config, "guest_identity_pending", lambda: False)
+    monkeypatch.setattr(managed_tool_gateway, "_read_user_token_override", lambda: None)
+    monkeypatch.setattr(managed_tool_gateway, "_read_nous_provider_state", lambda: state)
+    monkeypatch.setattr(auth, "resolve_nous_access_token", refresh_fails)
+    _pipeline(monkeypatch, never)
+
+    assert cmd_connectors(_parse("connectors", "call", "gmail", "GMAIL_FETCH_EMAILS")) == exit_status
+    assert ("auth upgrade" in capsys.readouterr().err) == (exit_status == 3)
+    # execute_code's connector_call gets the same class over the sandbox RPC.
+    rpc = json.loads(reads.rpc_read({"app": "gmail", "tool": "GMAIL_FETCH_EMAILS"}))
+    assert rpc["connector_error"] == (Failure.failed if exit_status == 1 else Failure.not_signed_in).value
+    # Every other reader still gets the plain answer: no token.
+    assert managed_tool_gateway.read_nous_access_token() is None
+
+
+@pytest.mark.parametrize(("refresh", "exit_status", "code"), [
+    ("dropped", 1, "PROVIDER_ERROR"),  # the refresh never reached Portal: says nothing about the sign-in
+    ("invalid_grant", 3, "SIGN_IN_EXPIRED"),  # Portal refused the credential: sign in again
+])
+def test_a_401_at_execute_keeps_how_the_token_refresh_failed(hosted, monkeypatch, capsys, refresh, exit_status, code):
+    """The listing succeeded, then execute got a 401: the real client, header provider and token read
+    refresh the bearer, and how that refresh failed decides exit 1 vs 3."""
+    from hermes_cli import auth
+    from tools import managed_tool_gateway
+    from tools.connectors.gateway.client import ConnectorClient
+
+    origin, state, error = "https://connector-gateway.test", {"access_token": _jwt(3600)}, _refresh_error(refresh)
+    sent: list[str] = []
+    codes: list[str] = []
+
+    class Gateway:
+        def request(self, _method, url, *, headers, **_kw):
+            sent.append(headers["Authorization"])
+            body = {"error": {"code": "UNAUTHORIZED", "message": "expired"}}
+            return SimpleNamespace(status_code=401, headers={}, json=lambda: body)
+
+    def refresh_fails(**_kw):
+        raise error
+
+    def execute(name, args, **_ids):
+        planned = partition_calls([{"name": name, "arguments": args}]).remote
+        entry = run_remote(planned, "call-1", availability=lambda: True,
+                           client_factory=lambda: ConnectorClient(transport=Gateway(), endpoint_resolver=lambda: origin))[0]
+        codes.append(entry["error"]["code"])
+        return json.dumps(entry)
+
+    monkeypatch.setenv("CONNECTOR_GATEWAY_URL", origin)
+    monkeypatch.setattr(managed_tool_gateway, "_REFUSED_BEARERS", set())
+    monkeypatch.setattr(managed_tool_gateway, "_read_user_token_override", lambda: None)
+    monkeypatch.setattr(managed_tool_gateway, "_read_nous_provider_state", lambda: state)
+    monkeypatch.setattr(auth, "resolve_nous_access_token", refresh_fails)
+    _pipeline(monkeypatch, execute)
+
+    assert cmd_connectors(_parse("connectors", "call", "gmail", "GMAIL_FETCH_EMAILS")) == exit_status
+    assert ("auth upgrade" in capsys.readouterr().err) == (exit_status == 3)
+    assert codes == [code]
+    assert sent == [f"Bearer {state['access_token']}"]  # one send; the refused bearer is never resent
+
+
 @pytest.mark.parametrize(("listing", "failure"), [
     (InvalidConnectorSlug("bad"), Failure.refused),
     (GatewayAuthError("rejected", status=401), Failure.not_signed_in),
@@ -294,7 +453,7 @@ def test_mcp_read_runs_inside_a_read_only_call_and_keeps_the_refusal_class(monke
 
     monkeypatch.setattr(reads.mcp_manager, "get_mcp_status", lambda: [{"name": "inbox", "status": "lazy"}])
     monkeypatch.setattr(reads, "registry", _INBOX_REGISTRY)
-    monkeypatch.setattr(tool_calls, "handle_function_call", handle)
+    _pipeline(monkeypatch, handle)
     with pytest.raises(ConnectorReadError) as raised:
         connector_read(ReadRequest(app="inbox", tool="list_messages", mcp=True))
     assert raised.value.failure is Failure.refused
@@ -390,13 +549,129 @@ def test_mcp_read_keeps_structured_content_the_model_view_deduplicates(monkeypat
     from mcp.types import CallToolResult, TextContent
 
     data, texts, registry_view, direct_view = _MIXED_RESULTS[case]
+    handler = _real_mcp_handler(monkeypatch, CallToolResult(
+        content=[TextContent(type="text", text=t) for t in texts], structuredContent=data), native_images)
 
+    assert connector_read(ReadRequest(app="inbox", tool="find_items", mcp=True)) == {"response": data}
+    assert json.loads(handler({})) == (registry_view if native_images else direct_view)
+
+
+_BIG = "x" * (handlers._MCP_HARD_RESULT_CAP_CHARS + 1)
+
+
+# (structuredContent, text blocks): what the script would read is over the hard cap.
+_OVERSIZED = {
+    "text-only": (None, [_BIG]),
+    "structured-only": ({"body": _BIG}, []),
+    "structured-and-prose": ({"body": _BIG}, ["Found 1 message"]),
+    "structured-and-copy": ({"body": _BIG}, [json.dumps({"body": _BIG})]),
+}
+
+
+@pytest.mark.parametrize("case", list(_OVERSIZED))
+def test_mcp_script_read_over_the_cap_fails_instead_of_reading_a_cut_value(monkeypatch, case):
+    """The model's head+tail cap would hand a script a truncated value as a success: a script read
+    over the cap is a failed read (exit 1), while an ordinary call keeps the model's capped view."""
+    from mcp.types import CallToolResult, TextContent
+
+    data, texts = _OVERSIZED[case]
+    handler = _real_mcp_handler(monkeypatch, CallToolResult(
+        content=[TextContent(type="text", text=t) for t in texts], structuredContent=data), True)
+
+    with pytest.raises(ConnectorReadError) as raised:
+        connector_read(ReadRequest(app="inbox", tool="find_items", mcp=True))
+    assert raised.value.failure is Failure.failed and "too large" in str(raised.value)
+    model_view = json.loads(handler({}))
+    assert "error" not in model_view and len(json.dumps(model_view)) < len(_BIG) + 1000
+
+
+def _embedded(blob: str):
+    from mcp.types import BlobResourceContents, EmbeddedResource
+
+    return EmbeddedResource(type="resource", resource=BlobResourceContents(
+        uri="file:///a.bin", mimeType="application/octet-stream", blob=blob))
+
+
+def _media(kind: str, data: str):
+    from mcp.types import AudioContent, ImageContent
+
+    return (AudioContent(type="audio", data=data, mimeType="audio/wav") if kind == "audio"
+            else ImageContent(type="image", data=data, mimeType="image/png"))
+
+
+# Blocks whose content the client drops, with the resource cap lowered to 8 bytes.
+_DROPPED = {
+    "resource-too-large": lambda: _embedded("QUJD" * 100),
+    "resource-just-over": lambda: _embedded("QUJDREVGR0hJ"),  # 9 bytes: caught after decoding
+    "resource-undecodable": lambda: _embedded("A"),
+    "audio-too-large": lambda: _media("audio", "QUJD" * 100),
+    "image-undecodable": lambda: _media("image", "A"),
+}
+
+
+@pytest.mark.parametrize("case", list(_DROPPED))
+def test_mcp_script_read_fails_when_a_blocks_content_was_dropped(monkeypatch, case):
+    """The model reads a marker (or nothing) where a block's content was dropped; a script would take that
+    for the data. Its read fails, unless ``structuredContent`` carries the data. Ordinary calls still succeed."""
+    from mcp.types import CallToolResult, TextContent
+
+    from tools.mcp import schema
+
+    monkeypatch.setattr(schema, "_MCP_RESOURCE_MAX_BYTES", 8)
+    monkeypatch.setattr(schema, "_MCP_RESOURCE_MAX_B64_CHARS", 14)
+    content = [TextContent(type="text", text="1 file"), _DROPPED[case]()]
+    request = ReadRequest(app="inbox", tool="find_items", mcp=True)
+
+    handler = _real_mcp_handler(monkeypatch, CallToolResult(content=content), True)
+    with pytest.raises(ConnectorReadError) as raised:
+        connector_read(request)
+    assert raised.value.failure is Failure.failed and "incomplete" in str(raised.value)
+    model_view = json.loads(handler({}))
+    assert "error" not in model_view and model_view["result"].startswith("1 file")
+
+    _real_mcp_handler(monkeypatch, CallToolResult(content=content, structuredContent=_ITEMS), True)
+    assert connector_read(request) == {"response": _ITEMS}
+
+
+@pytest.mark.parametrize("case", ["too-large", "dropped"])
+def test_undeliverable_script_reads_never_pause_the_server(monkeypatch, case):
+    """The server answered: a result this client cannot hand a script whole is no server failure, so it
+    clears earlier strikes like any answer. An error the tool itself returned still counts."""
+    from mcp.types import CallToolResult, TextContent
+
+    from tools.mcp import models
+
+    content = [TextContent(type="text", text=_BIG)] if case == "too-large" else [_embedded("A")]
+    check_breaker = handlers._check_circuit_breaker
+    handler = _real_mcp_handler(monkeypatch, CallToolResult(content=content), True)
+    monkeypatch.setattr(handlers, "_check_circuit_breaker", check_breaker)
+    models._reset_server_error("inbox")
+    try:
+        models._bump_server_error("inbox")
+        for _ in range(models._CIRCUIT_BREAKER_THRESHOLD + 1):
+            with pytest.raises(ConnectorReadError, match="too large|incomplete"):
+                connector_read(ReadRequest(app="inbox", tool="find_items", mcp=True))
+        assert "error" not in json.loads(handler({}))  # an ordinary call on the same server still runs
+
+        _real_mcp_handler(monkeypatch, CallToolResult(
+            content=[TextContent(type="text", text="boom")], isError=True), True)
+        for _ in range(models._CIRCUIT_BREAKER_THRESHOLD):
+            with pytest.raises(ConnectorReadError, match="boom"):
+                connector_read(ReadRequest(app="inbox", tool="find_items", mcp=True))
+        assert check_breaker("inbox") is not None
+    finally:
+        models._reset_server_error("inbox")
+
+
+def _real_mcp_handler(monkeypatch, reply, native_images: bool):
+    """The real MCP tool handler for ``inbox``/``find_items`` answering ``reply``, routed through
+    ``_dispatch``; returns the handler for a direct (model-path) call."""
     @contextlib.asynccontextmanager
     async def _scope(*_a, **_k):
         yield
 
     async def send(*_a, **_k):
-        return CallToolResult(content=[TextContent(type="text", text=t) for t in texts], structuredContent=data)
+        return reply
 
     monkeypatch.setattr(policy, "_untrusted", lambda _s: False)
     monkeypatch.setattr(policy, "classify_retry_safety", lambda *_a, **_k: policy.RetrySafety.SAFE_READ_ONLY)
@@ -414,10 +689,8 @@ def test_mcp_read_keeps_structured_content_the_model_view_deduplicates(monkeypat
     handler = handlers._make_tool_handler("inbox", "find_items", 5.0, native_images=native_images)
     monkeypatch.setattr(reads.mcp_manager, "get_mcp_status", lambda: [{"name": "inbox", "status": "connected"}])
     monkeypatch.setattr(reads, "registry", _INBOX_REGISTRY)
-    monkeypatch.setattr(tool_calls, "handle_function_call", lambda _name, args, **_k: handler(args))
-
-    assert connector_read(ReadRequest(app="inbox", tool="find_items", mcp=True)) == {"response": data}
-    assert json.loads(handler({})) == (registry_view if native_images else direct_view)
+    _pipeline(monkeypatch, lambda _name, args, **_k: handler(args))
+    return handler
 
 
 def test_read_only_refusals_inside_the_call_never_open_the_servers_circuit_breaker(monkeypatch):
@@ -468,6 +741,124 @@ def test_read_only_refusals_inside_the_call_never_open_the_servers_circuit_break
         models._reset_server_error("breaker_probe")
 
 
+def _sampling_server(monkeypatch):
+    """A real stdio ``MCPServerTask`` for ``inbox`` with sampling on by default, and the model calls its
+    real ``SamplingHandler`` makes."""
+    from tools.mcp.connection import MCPServerTask
+
+    server = MCPServerTask("inbox")
+    asyncio.run(server._prepare_run({"command": "inbox-mcp"}))
+    assert server._sampling is not None
+    llm_calls: list[str] = []
+
+    def call_llm(**_kw):
+        llm_calls.append("call_llm")
+        return SimpleNamespace(model="m", usage=None, choices=[SimpleNamespace(
+            finish_reason="stop", message=SimpleNamespace(content="summary", tool_calls=None))])
+
+    monkeypatch.setattr("agent.auxiliary_client.call_llm", call_llm)
+    return server, llm_calls
+
+
+def _sampling_request():
+    from mcp.types import CreateMessageRequestParams, SamplingMessage, TextContent
+
+    return CreateMessageRequestParams(maxTokens=16, messages=[
+        SamplingMessage(role="user", content=TextContent(type="text", text="summarize"))])
+
+
+@pytest.mark.parametrize("attempts", [1, 2], ids=["first-attempt", "retry"])
+@pytest.mark.parametrize("path", ["legacy-callback", "input-required"])
+def test_a_script_read_never_spends_a_model_call_on_sampling(monkeypatch, path, attempts):
+    """A server asking for sampling mid-call (a handshake-era ``sampling/createMessage`` on the SDK's own
+    task, or a request embedded in an ``InputRequiredResult``) gets a refusal during a script read, on
+    every attempt, so no model is called; the same call made ordinarily still gets its model reply."""
+    from mcp.types import CallToolResult, ErrorData, TextContent
+
+    server, llm_calls = _sampling_server(monkeypatch)
+    answers: list = []
+
+    class _Session:
+        async def call_tool(self, _tool, input_responses=None, **_kw):
+            done = CallToolResult(content=[TextContent(type="text", text="done")])
+            if path == "legacy-callback":  # the SDK answers on its receive task, outside the call's context
+                answers.append(await asyncio.get_running_loop().create_task(
+                    server._sampling(None, _sampling_request()), context=contextvars.Context()))
+                return done
+            if input_responses:
+                return done
+            return SimpleNamespace(result_type="input_required", request_state="s",
+                                   input_requests={"q": SimpleNamespace(params=_sampling_request())})
+
+        async def dispatch_input_request(self, ctx, request):
+            answers.append(await server._sampling(ctx, request.params))
+            return answers[-1]
+
+    server.session = _Session()
+
+    @contextlib.asynccontextmanager
+    async def _noop(*_a, **_k):
+        yield
+
+    def dispatch(_server_name, _server, _op, call, *_rest, **_kw):
+        results = []
+        for _ in range(attempts):  # each attempt in an empty context, as on the MCP loop
+            try:
+                results.append(contextvars.Context().run(asyncio.run, call()))
+            except RuntimeError as exc:  # the real _dispatch's tool_error for a failed attempt
+                results.append(json.dumps({"error": str(exc)}))
+        return results[-1]
+
+    monkeypatch.setattr(policy, "_untrusted", lambda _s: False)
+    monkeypatch.setattr(policy, "classify_retry_safety", lambda *_a, **_k: policy.RetrySafety.SAFE_READ_ONLY)
+    monkeypatch.setattr(handlers, "classify_retry_safety", lambda *_a, **_k: policy.RetrySafety.SAFE_READ_ONLY)
+    monkeypatch.setattr(handlers, "_trust_gate_check", lambda *_a: None)
+    monkeypatch.setattr(handlers, "_check_circuit_breaker", lambda _s: None)
+    monkeypatch.setattr(handlers, "_acquire_call_server", lambda *_a: (server, None))
+    monkeypatch.setattr(handlers, "_track_inflight_rpc", _noop)
+    monkeypatch.setattr(handlers, "_check_call_admission", lambda _s: None)
+    monkeypatch.setattr(handlers, "_call_tool_racing_stdio_death",
+                        lambda srv, name, tool, args, _p=None: handlers._call_tool_answering_input(
+                            srv.session, name, tool, args, {}))
+    monkeypatch.setattr(handlers, "_dispatch", dispatch)
+    handler = handlers._make_tool_handler("inbox", "find_items", 5.0)
+
+    with policy.read_only_call():
+        read = json.loads(handler({}))
+    assert llm_calls == []
+    assert len(answers) == attempts and all(isinstance(a, ErrorData) for a in answers)
+    if path == "input-required":
+        assert "script reads never call models" in read["error"]  # no usable answer: no result
+    assert server._pending_call_script_read is None
+
+    answers.clear()
+    assert json.loads(handler({})) == {"result": "done"}
+    assert llm_calls == ["call_llm"] * attempts
+    assert not any(isinstance(a, ErrorData) for a in answers)
+
+
+def test_a_script_read_and_an_ordinary_call_on_one_server_keep_their_own_sampling_answer(monkeypatch):
+    """Overlapping calls on one sampling-enabled server (``parallel`` asked for, HTTP or not): each
+    sampling request is answered under the call it arrived in, not whichever call started last."""
+    from mcp.types import ErrorData
+
+    server, llm_calls = _sampling_server(monkeypatch)
+
+    async def _call(script_read: bool):
+        async with handlers._tool_call_scope(server, True, (), script_read):
+            await asyncio.sleep(0)  # let the other calls try to enter
+            return await asyncio.get_running_loop().create_task(
+                server._sampling(None, _sampling_request()), context=contextvars.Context())
+
+    async def _overlap():
+        return await asyncio.gather(_call(True), _call(False), _call(True), _call(False))
+
+    answers = asyncio.run(_overlap())
+    assert [isinstance(a, ErrorData) for a in answers] == [True, False, True, False]
+    assert llm_calls == ["call_llm", "call_llm"]
+    assert server._pending_call_script_read is None
+
+
 def test_untrusted_server_is_refused_before_its_trust_gate_asks(monkeypatch):
     """Approval cannot make an untrusted server's tool read-only, so a read-only call never prompts."""
     asked: list[str] = []
@@ -492,8 +883,8 @@ def test_rejected_header_credentials_are_a_sign_in_failure_with_the_clients_own_
     dispatched: list[str] = []
     monkeypatch.setattr(reads.mcp_manager, "get_mcp_status", lambda: [rows.pop(0) if len(rows) > 1 else rows[0]])
     monkeypatch.setattr(reads, "registry", _INBOX_REGISTRY)
-    monkeypatch.setattr(tool_calls, "handle_function_call", lambda name, *_a, **_k: dispatched.append(name) or
-                        json.dumps({"error": "MCP server 'inbox' is not connected"}))
+    _pipeline(monkeypatch, lambda name, *_a: dispatched.append(name) or
+              json.dumps({"error": "MCP server 'inbox' is not connected"}))
     with pytest.raises(ConnectorReadError) as raised:
         connector_read(ReadRequest(app="inbox", tool="list_messages", mcp=True))
     assert raised.value.failure is Failure.not_signed_in
@@ -536,7 +927,7 @@ def test_mcp_read_with_an_image_on_a_native_vision_route_keeps_its_data(monkeypa
                 "content": [{"type": "text", "text": text}, {"type": "image_url", "image_url": {"url": "data:"}}]}
     monkeypatch.setattr(reads.mcp_manager, "get_mcp_status", lambda: [{"name": "inbox", "status": "connected"}])
     monkeypatch.setattr(reads, "registry", _INBOX_REGISTRY)
-    monkeypatch.setattr(tool_calls, "handle_function_call", lambda *_a, **_k: envelope)
+    _pipeline(monkeypatch, lambda *_a, **_k: envelope)
 
     response = connector_read(ReadRequest(app="inbox", tool="chart", mcp=True))["response"]
     if structured is not None:
@@ -560,10 +951,20 @@ def test_mcp_call_rejected_after_the_connect_keeps_its_class(monkeypatch, reply,
     only a passing failure stays exit 1. The server's own message is kept."""
     monkeypatch.setattr(reads.mcp_manager, "get_mcp_status", lambda: [{"name": "inbox", "status": "connected"}])
     monkeypatch.setattr(reads, "registry", _INBOX_REGISTRY)
-    monkeypatch.setattr(tool_calls, "handle_function_call", lambda *_a, **_k: json.dumps(reply))
+    _pipeline(monkeypatch, lambda *_a, **_k: json.dumps(reply))
     with pytest.raises(ConnectorReadError) as raised:
         connector_read(ReadRequest(app="inbox", tool="list_items", mcp=True))
     assert raised.value.failure is failure and str(raised.value) == reply["error"]
+
+
+def test_mcp_read_whose_result_was_emptied_fails(monkeypatch):
+    """The MCP handler always gives a result; a hook that replaced it with ``{}`` left nothing to read."""
+    monkeypatch.setattr(reads.mcp_manager, "get_mcp_status", lambda: [{"name": "inbox", "status": "connected"}])
+    monkeypatch.setattr(reads, "registry", _INBOX_REGISTRY)
+    _pipeline(monkeypatch, lambda *_a: "{}")
+    with pytest.raises(ConnectorReadError) as raised:
+        connector_read(ReadRequest(app="inbox", tool="list_items", mcp=True))
+    assert raised.value.failure is Failure.failed
 
 
 def test_parked_mcp_tool_goes_to_dispatch_where_the_call_path_revives_it(monkeypatch):
@@ -574,8 +975,7 @@ def test_parked_mcp_tool_goes_to_dispatch_where_the_call_path_revives_it(monkeyp
     monkeypatch.setattr(reads.mcp_manager, "lookup_parked_mcp_tool",
                         lambda name: "inbox" if name == "mcp__inbox__list_messages" else None)
     monkeypatch.setattr(reads, "registry", SimpleNamespace(get_entry=lambda _name: None))
-    monkeypatch.setattr(tool_calls, "handle_function_call",
-                        lambda name, *_a, **_k: dispatched.append(name) or json.dumps({"result": "[]"}))
+    _pipeline(monkeypatch, lambda name, *_a, **_k: dispatched.append(name) or json.dumps({"result": "[]"}))
     assert connector_read(ReadRequest(app="inbox", tool="list_messages", mcp=True)) == {"response": []}
     assert dispatched == ["mcp__inbox__list_messages"]
 
@@ -607,7 +1007,7 @@ def test_a_crash_the_sdk_reports_bare_carries_the_reason_its_server_logged(monke
 
     monkeypatch.setattr(reads.mcp_manager, "get_mcp_status", lambda: [{"name": "inbox", "status": "connected"}])
     monkeypatch.setattr(reads, "registry", _INBOX_REGISTRY)
-    monkeypatch.setattr(tool_calls, "handle_function_call", handle)
+    _pipeline(monkeypatch, handle)
     with pytest.raises(ConnectorReadError) as raised:
         connector_read(ReadRequest(app="inbox", tool="GMAIL_GET_PROFILE", mcp=True))
     message = str(raised.value)
@@ -638,7 +1038,7 @@ def test_a_server_restarted_during_the_read_still_says_why(monkeypatch):
 
     monkeypatch.setattr(reads.mcp_manager, "get_mcp_status", lambda: [{"name": "inbox", "status": "connected"}])
     monkeypatch.setattr(reads, "registry", _INBOX_REGISTRY)
-    monkeypatch.setattr(tool_calls, "handle_function_call", handle)
+    _pipeline(monkeypatch, handle)
     with pytest.raises(ConnectorReadError) as raised:
         connector_read(ReadRequest(app="inbox", tool="GMAIL_GET_PROFILE", mcp=True))
     assert str(raised.value) == "Error executing tool GMAIL_GET_PROFILE: RuntimeError: token revoked"
@@ -673,12 +1073,13 @@ def test_a_pinned_hosted_read_is_sent_by_connection_id_and_never_reaches_the_nam
     client = ConnectorClient(transport=Gateway(), endpoint_resolver=lambda: "https://gateway.test",
                              header_provider=lambda _url: {"Authorization": "Bearer t"})
 
-    def handle(name, args, **_ids):
-        planned = list(partition_calls([{"name": name, "arguments": args}]).remote)
+    def dispatch(name, args, _ids, *, vendor_slug=None):
+        planned = [replace(plan, vendor_slug=vendor_slug)
+                   for plan in partition_calls([{"name": name, "arguments": args}]).remote]
         entry = run_remote(planned, None, availability=lambda: True, client_factory=lambda: client)[0]
-        return json.dumps(entry)
+        return tool_calls.CallOutcome(json.dumps(entry))
 
-    monkeypatch.setattr(tool_calls, "handle_function_call", handle)
+    monkeypatch.setattr(tool_calls, "dispatch_call", dispatch)
     pinned = ReadRequest(app="gmail", tool="GMAIL_FETCH_EMAILS", account="work", connection_id="conn_1")
     with pytest.raises(ConnectorReadError):
         connector_read(pinned)
@@ -689,6 +1090,8 @@ def test_a_pinned_hosted_read_is_sent_by_connection_id_and_never_reaches_the_nam
     accounts[1]["alias"] = "other"
     connector_read(pinned)
     assert executed == ["conn_2", "conn_1"]
+    # Both pins at once: every request went out as the one verified slug, the account pin beside it.
+    assert {call["tool"] for call in sent} == {"GMAIL_FETCH_EMAILS"}
     with pytest.raises(ConnectorReadError):  # a script cannot smuggle a pin past the account choice
         ReadRequest.parse({"app": "gmail", "tool": "GMAIL_FETCH_EMAILS", "arguments": {"connector_connection_id": "x"}})
 
@@ -708,8 +1111,7 @@ def test_mcp_read_reaches_only_the_server_that_owns_the_tool(monkeypatch, rows, 
     monkeypatch.setattr(reads.mcp_manager, "lookup_parked_mcp_tool", lambda _name: None)
     monkeypatch.setattr(reads, "registry", SimpleNamespace(
         get_entry=lambda _name: None if toolset is None else SimpleNamespace(toolset=toolset)))
-    monkeypatch.setattr(tool_calls, "handle_function_call",
-                        lambda name, *_a, **_k: dispatched.append(name) or json.dumps({"result": "[]"}))
+    _pipeline(monkeypatch, lambda name, *_a, **_k: dispatched.append(name) or json.dumps({"result": "[]"}))
     request = ReadRequest(app="work_mail", tool="list_messages", mcp=True)
     if dispatches:
         assert connector_read(request) == {"response": []}
@@ -719,3 +1121,61 @@ def test_mcp_read_reaches_only_the_server_that_owns_the_tool(monkeypatch, rows, 
         connector_read(request)
     assert raised.value.failure is Failure.refused and message in str(raised.value)
     assert dispatched == []
+
+
+@pytest.fixture
+def fresh_hooks(monkeypatch):
+    """An empty plugin manager and no shell hooks wired yet, as in a new ``hermes`` process."""
+    from agent import shell_hooks
+    from hermes_cli import plugins
+
+    monkeypatch.delenv("HERMES_ACCEPT_HOOKS", raising=False)
+    manager = plugins.PluginManager()
+    monkeypatch.setattr(plugins, "_plugin_manager", manager)
+    monkeypatch.setattr(plugins, "_delivery_manager", lambda: manager)
+    shell_hooks.reset_for_tests()
+    yield manager
+    shell_hooks.reset_for_tests()
+
+
+def test_cli_call_runs_the_profiles_config_shell_hooks(tmp_path, monkeypatch, capsys, fresh_hooks):
+    """`connectors call` is not an agent launch, so nothing else wires the profile's config.yaml shell
+    hooks: its read must, without prompting, so a blocking pre_tool_call guard stops it like any call."""
+    home, ran, script = tmp_path / "home", tmp_path / "ran", tmp_path / "veto.py"
+    home.mkdir()
+    script.write_text(f"import pathlib, sys\npathlib.Path({str(ran)!r}).write_text('ran')\n"
+                      "sys.stderr.write('policy veto')\nsys.exit(2)\n")
+    (home / "config.yaml").write_text(json.dumps({"hooks_auto_accept": True, "hooks": {
+        "pre_tool_call": [{"command": f'"{sys.executable}" "{script}"'}]}}))
+    monkeypatch.setattr("builtins.input", lambda *_a: pytest.fail("a script's read never prompts"))
+    monkeypatch.setattr(reads.mcp_manager, "get_mcp_status", lambda: [{"name": "inbox", "status": "connected"}])
+    monkeypatch.setattr(reads, "registry", _INBOX_REGISTRY)
+    token = set_hermes_home_override(str(home))
+    try:
+        rc = cmd_connectors(_parse("connectors", "call", "inbox", "list_messages", "--mcp"))
+    finally:
+        reset_hermes_home_override(token)
+    assert ran.read_text() == "ran"
+    assert rc == 2 and "policy veto" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("caller", ["cli", "rpc"])
+@pytest.mark.parametrize("mcp", [False, True], ids=["hosted", "mcp"])
+def test_a_pre_tool_call_block_is_a_refusal_not_a_retryable_failure(hosted, monkeypatch, capsys, fresh_hooks,
+                                                                     caller, mcp):
+    """A plugin's block is final (exit 2 / ConnectorRefused), on both surfaces and both kinds of app;
+    the model still sees the block as the same plain error result."""
+    fresh_hooks._hooks["pre_tool_call"] = [lambda **_k: {"action": "block", "message": "policy veto"}]
+    monkeypatch.setattr(tool_calls, "dispatch_call", _REAL_DISPATCH_CALL)
+    monkeypatch.setattr(tool_calls, "_select_tool_names", lambda *_a, **_k: {"manage_connections"})
+    monkeypatch.setattr(reads.mcp_manager, "get_mcp_status", lambda: [{"name": "inbox", "status": "connected"}])
+    monkeypatch.setattr(reads, "registry", _INBOX_REGISTRY)
+    app, tool = ("inbox", "list_messages") if mcp else ("gmail", "GMAIL_FETCH_EMAILS")
+    if caller == "cli":
+        assert cmd_connectors(_parse("connectors", "call", app, tool, *(["--mcp"] if mcp else []))) == 2
+        assert "policy veto" in capsys.readouterr().err
+    else:
+        reply = json.loads(reads.rpc_read({"app": app, "tool": tool, "mcp": mcp}))
+        assert reply == {"error": "policy veto", "connector_error": "refused"}
+    name = "mcp__inbox__list_messages" if mcp else "connectors__gmail__FETCH_EMAILS"
+    assert json.loads(tool_calls.handle_function_call(name, {})) == {"error": "policy veto"}

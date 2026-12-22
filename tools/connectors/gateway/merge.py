@@ -52,6 +52,9 @@ class PlannedCall:
     arguments: dict[str, Any]
     # The connection id the call is pinned to (the execute call's top-level ``account``), else None.
     account: Optional[str] = None
+    # The exact vendor slug the caller verified: the only one looked up or sent for this call. None
+    # resolves ``tool`` by convention (the prefixed slug, then the literal one on a miss).
+    vendor_slug: Optional[str] = None
 
 
 @dataclass

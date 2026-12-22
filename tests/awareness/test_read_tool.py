@@ -27,11 +27,11 @@ def hosted(monkeypatch):
     monkeypatch.setattr(reads.portal_client, "PortalConnectorClient", lambda: object())
     monkeypatch.setattr(reads.tools_cache, "read_tools", lambda slug, client, **_: SimpleNamespace(tools=tools, stale=False))
 
-    def handle(name, args, **_ids):
+    def dispatch(name, args, _ids, **_kw):
         dispatched.append((name, args))
-        return json.dumps({"response": {"messages": [{"id": "m1", "subject": "Prod is down"}]}})
+        return tool_calls.CallOutcome(json.dumps({"response": {"messages": [{"id": "m1", "subject": "Prod is down"}]}}))
 
-    monkeypatch.setattr(tool_calls, "handle_function_call", handle)
+    monkeypatch.setattr(tool_calls, "dispatch_call", dispatch)
     return dispatched
 
 
@@ -69,7 +69,7 @@ def test_reads_are_whole_json_and_fenced_as_untrusted(hosted, monkeypatch):
     from agent.tool_dispatch_helpers import make_tool_result_message
 
     big = {"response": {"messages": [{"id": f"m{i}", "subject": "x" * 100} for i in range(400)]}}
-    monkeypatch.setattr(tool_calls, "handle_function_call", lambda name, args, **_: json.dumps(big))
+    monkeypatch.setattr(tool_calls, "dispatch_call", lambda name, args, _ids, **_: tool_calls.CallOutcome(json.dumps(big)))
     raw = registry.get_entry("connector_read").handler({"app": "gmail", "tool": "GMAIL_FETCH_EMAILS", "account": "work"})
     assert json.loads(raw) == big  # never cut through its JSON; the shared result path bounds it
     assert "untrusted_tool_result" in make_tool_result_message("connector_read", raw, "call_1")["content"]

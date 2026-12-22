@@ -5,6 +5,7 @@ import base64
 import binascii
 import hashlib
 import json
+import logging
 import time
 from typing import Callable, Literal, Protocol
 
@@ -17,6 +18,7 @@ from tools.connectors.portal.errors import PortalToolsUnavailable
 from tools.connectors.portal.wire import ConnectorTool, ConnectorToolsListing
 from utils import atomic_json_write, read_json_or_empty
 
+logger = logging.getLogger(__name__)
 
 class ToolsClient(Protocol):
     def origin(self) -> str: ...
@@ -79,18 +81,34 @@ def _cached(path) -> ToolsRead | None:
         return None
 
 
+def _drop(path, slug: str) -> None:
+    """Delete a cached listing, best effort: a delete that fails (a read-only directory) is logged and
+    never replaces the caller's own result or error. The copy left behind can then still answer a
+    ``refresh=False`` read until its TTL ends."""
+    try:
+        path.unlink(missing_ok=True)
+    except OSError as exc:
+        logger.warning("Could not drop the cached %s tool list at %s: %s", slug, path, exc)
+
+
 def _store(path, entry: ToolsRead) -> ToolsRead:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    atomic_json_write(
-        path,
-        {
-            "etag": entry.etag,
-            "toolkit_version": entry.toolkit_version,
-            "connector": entry.connector,
-            "tools": [tool.model_dump(by_alias=True) for tool in entry.tools],
-            "fetched_at": entry.fetched_at,
-        },
-    )
+    """Cache ``entry`` and return it. The cache is best effort: a failed write (full disk, read-only
+    directory) still returns the fresh listing, and drops the old copy (:func:`_drop`)."""
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        atomic_json_write(
+            path,
+            {
+                "etag": entry.etag,
+                "toolkit_version": entry.toolkit_version,
+                "connector": entry.connector,
+                "tools": [tool.model_dump(by_alias=True) for tool in entry.tools],
+                "fetched_at": entry.fetched_at,
+            },
+        )
+    except OSError as exc:
+        logger.warning("Could not cache the %s tool list at %s: %s", entry.connector, path, exc)
+        _drop(path, entry.connector)
     return entry
 
 
@@ -125,7 +143,7 @@ def read_tools(
     try:
         listing = client.tools(slug, if_none_match=cached.etag if cached is not None else None)
     except GatewayUnavailable:
-        path.unlink(missing_ok=True)
+        _drop(path, slug)
         raise
     except GatewayAuthError:
         raise
@@ -136,7 +154,10 @@ def read_tools(
     if isinstance(listing, NotModified):
         if cached is None:
             raise PortalToolsUnavailable("portal tools unavailable", code="INVALID_RESPONSE")
-        return _store(path, replace(cached, fetched_at=fetched_at, source="revalidated"))
+        revalidated = replace(cached, fetched_at=fetched_at, source="revalidated")
+        # Unchanged content is written back only to renew an expired TTL: a script read revalidates
+        # every time, and an fsynced rewrite per read would store nothing but a newer timestamp.
+        return revalidated if age is not None and 0 <= age < TTL_SECONDS else _store(path, revalidated)
     return _store(path, ToolsRead(
         connector=listing.connector,
         toolkit_version=listing.toolkit_version,

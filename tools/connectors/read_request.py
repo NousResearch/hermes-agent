@@ -23,7 +23,9 @@ __all__ = [
     "ConnectorReadError",
     "Failure",
     "ReadRequest",
+    "cell_tools",
     "error_payload",
+    "kernel_tools",
     "raise_failure",
     "rpc_grant_refusal",
     "sandbox_grants",
@@ -123,6 +125,20 @@ def sandbox_grants(enabled_tools: Any) -> frozenset[str]:
     if "manage_connections" in names:
         grants.add(f"{GRANT_PREFIX}{HOSTED_GRANT}")
     return frozenset(grants | {CONNECTOR_CALL}) if grants else frozenset()
+
+
+def kernel_tools(sandbox_tools: frozenset[str]) -> frozenset[str]:
+    """The tool set a session kernel is keyed and built on: *sandbox_tools* without the connector
+    grants, which change whenever the session's MCP tools do (a refresh between cells) and so are
+    bound per cell instead (``cell_tools``); keying on them hid the kernel's state on every refresh."""
+    return frozenset(t for t in sandbox_tools if t != CONNECTOR_CALL and not t.startswith(GRANT_PREFIX))
+
+
+def cell_tools(sandbox_tools: frozenset[str]) -> frozenset[str]:
+    """One cell's RPC allow-list in a session kernel. A kernel always carries the ``connector_call``
+    helper, since grants come and go while it lives, so the helper's name is always admitted and
+    ``rpc_grant_refusal`` refuses (by class) a read this cell's session has no grant for."""
+    return frozenset(sandbox_tools) | {CONNECTOR_CALL}
 
 
 def error_payload(exc: ConnectorReadError) -> str:

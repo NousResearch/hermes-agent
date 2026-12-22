@@ -1641,22 +1641,24 @@ Credit: this recipe set was prompted by @iankar8's exploration in [#2654](https:
 
 A pre-check script can read your connected apps (Gmail, Calendar, Slack, Notion, Linear, or any MCP
 server in this profile) with `hermes connectors call`, which runs one **read-only** tool and prints
-its JSON result. Nothing is sent to a model, so a check every few minutes costs no tokens; the
-script wakes the agent only when something is new. This one remembers which messages it has seen and
-prints only the new ones:
+its JSON result. The check itself sends nothing to a model, so a tick that finds nothing new costs no
+tokens. The agent wakes when something is new, and also when the check fails (see below). This script
+remembers which messages it has seen and prints only the new ones:
 
 ```python
 #!/usr/bin/env python3
-# ~/.hermes/scripts/new-mail.py: wake the agent only for unread mail it has not seen yet
+# ~/.hermes/scripts/new-mail.py: wake the agent for unread mail this script has not seen yet
 import json, pathlib, subprocess, sys
 seen_file = pathlib.Path(__file__).with_suffix(".seen")
 seen = set(seen_file.read_text().split()) if seen_file.exists() else set()
 run = subprocess.run(["hermes", "connectors", "call", "gmail", "GMAIL_FETCH_EMAILS", "--args",
                       '{"query": "is:unread", "max_results": 20}'], capture_output=True, text=True)
 if run.returncode:
-    sys.exit(run.stderr)  # 3: sign-in broken, 2: refused, 1: try later; the run fails and you get one alert
+    sys.stderr.write(run.stderr)
+    sys.exit(run.returncode)  # keep the status: 3 sign-in broken, 2 refused, 1 any other failure
 msg_id = lambda m: str(m.get("messageId") or m.get("id"))  # check the field name in your app's response
 new = [m for m in json.loads(run.stdout)["response"].get("messages", []) if msg_id(m) not in seen]
+# "Seen" means this script read it, not that the agent received or reported it.
 seen_file.write_text("\n".join(seen | {msg_id(m) for m in new}))
 print(json.dumps({"wakeAgent": bool(new), "context": {"new_mail": new}}))
 ```
@@ -1666,11 +1668,23 @@ cronjob(action="create", name="new-mail", schedule="every 10m", script="new-mail
         prompt="Summarize the new mail in the context above; flag anything urgent.")
 ```
 
+A failed check is not a quiet one. When a pre-check script exits non-zero, `wakeAgent` is not read:
+the agent runs, is told the script failed and with which exit code, and is asked to report it to you.
+That happens on **every** failing tick, not once, so a check that stays broken (exit `3` until you sign
+in again, for example) uses tokens and can message you each time until you fix or pause the job. The
+error text itself goes to the local log (`hermes logs errors`), not to the agent, so the exit code is
+what tells the failures apart; `sys.exit(run.stderr)` would turn every one of them into `1`.
+
+The `.seen` file records what the script has read, not what reached you. It is written before the wake
+request is printed, so if that output is lost or the agent run fails, the next tick skips those
+messages. Writing it after the `print` would not confirm delivery either: the script gets no receipt.
+A failed `connectors call` exits before the write, so its messages are still new on the next good tick.
+
 The response is the app's own JSON, so run the call once by hand to see its field names before you
 rely on them. The call uses the connector account and MCP config of the profile the job belongs to,
 never another profile's. Only read-only tools run, and the exit status tells a broken check from a
 quiet one: see [`hermes connectors call`](../../reference/cli-commands.md#hermes-connectors). Inside
-`execute_code` the same read is `hermes_tools.connector_call(app, tool, account=None, mcp=False, arguments=None, **args)`; pass a tool input named `app`, `tool`, `account`, `mcp` or `arguments` inside the `arguments` dict (a tool input literally named `arguments` is `arguments={"arguments": ...}`). For a hosted app, pick the account with `account`; `connector_alias` is not accepted as a tool input there.
+`execute_code` the same read is `hermes_tools.connector_call(app, tool, account=None, mcp=False, arguments=None, **args)`; pass a tool input named `app`, `tool`, `account`, `mcp` or `arguments` inside the `arguments` dict (a tool input literally named `arguments` is `arguments={"arguments": ...}`). For a hosted app, pick the account with `account`; `connector_alias` is not accepted as a tool input there. A read there that needs your approval asks in the chat, like any tool call; the command never asks and is refused.
 
 ### Chaining jobs: `context_from`
 

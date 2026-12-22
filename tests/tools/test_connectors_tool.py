@@ -294,3 +294,20 @@ def test_tool_is_never_deferrable():
     # Core names short-circuit before the toolset check, so listing
     # "connections" in _DIRECT_SURFACE_TOOLSETS would be redundant.
     assert is_deferrable_tool_name("manage_connections") is False
+
+
+def test_schema_guides_the_model_to_connect_on_the_first_request():
+    """Connecting a missing app is one turn: no extra "Want to connect?" round, and a card is an
+    offer, not consent."""
+    description = MANAGE_CONNECTIONS_SCHEMA["description"]
+
+    assert description.startswith("Connect the user's app accounts and install MCP servers.")
+    for phrase in (
+        "already has this connector's tools",
+        "call 'connect' directly",
+        "Connect card appears on the first request",
+        "not consent",
+        "explain the tradeoffs instead of showing a Connect card",
+        "Respect a skipped row",
+    ):
+        assert phrase in description

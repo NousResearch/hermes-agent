@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any, Generator, Mapping, Optional
 
 from approval import preapproved
-from approval.context import get_current_session_key
+from approval.context import get_current_session_key, is_unattended_call
 from approval.gate import is_approval_bypass_active, is_approved
 from awareness.outward import ask_before_outward, in_awareness_chat
 from hermes_cli.config_backend import ConfigBackendUnavailable
@@ -44,6 +44,10 @@ class RetrySafety(str, Enum):
 
 class _RefusedRetry(str):
     pass
+
+
+class _UndeliverableRead(str):
+    """Error result of a call the server answered, whose content this client could not hand a script whole."""
 
 
 class _StdioChildExited(RuntimeError):
@@ -92,12 +96,32 @@ READ_ONLY_REFUSED = "read_only_refused"
 
 
 @contextmanager
-def read_only_call() -> Generator[None, None, None]:
+def read_only_call(server_name: Optional[str] = None) -> Generator[None, None, None]:
+    """The scope of one script read. With ``server_name`` it is also recorded for the MCP loop, whose tasks
+    do not see the ContextVar: hold it over the whole operation (connect, discovery, call, recovery,
+    shutdown), and that server's sampling and elicitation requests are refused for its duration, except
+    an elicitation during the call itself when the read is attended (not in ``unattended_call``)."""
     token = _READ_ONLY_CALL.set(True)
+    operation = object()
+    if server_name is not None:
+        with _store.lock:
+            _store.script_reads[operation] = _resolve_server_key(server_name)
     try:
         yield
     finally:
+        with _store.lock:
+            _store.script_reads.pop(operation, None)
         _READ_ONLY_CALL.reset(token)
+
+
+def script_read_open(server: Any) -> bool:
+    """True while any ``read_only_call(server_name)`` is open on this connection."""
+    with _store.lock:
+        if not _store.script_reads:
+            return False
+        # Not in the store yet while it first connects: then the connecting scope's own key.
+        keys = {key for key, live in _store.servers.items() if live is server} or {_models._server_key(server.name)}
+        return not keys.isdisjoint(_store.script_reads.values())
 
 
 def read_only_call_active() -> bool:
@@ -226,6 +250,11 @@ def _configured_trust(server_name: str, key) -> str:
     return trust
 
 
+def _spend_refusal(charge: Charge, spent: float) -> str:
+    """An over-limit call nobody approved. A script read also learns that no retry fixes it."""
+    return tool_error(charge.refusal(spent), **({READ_ONLY_REFUSED: True} if read_only_call_active() else {}))
+
+
 def _ask_for_call(
     server_name: str, tool_name: str, charge, booked: Optional[list], *, gated: bool = True, args: Optional[dict] = None
 ) -> Optional[str]:
@@ -268,7 +297,7 @@ def _ask_for_call(
     except Exception as exc:
         logger.error("MCP trust gate: approval check failed for %s.%s: %s", server_name, tool_name, exc, exc_info=True)
         if over and charge is not None:
-            return tool_error(charge.refusal(spent))
+            return _spend_refusal(charge, spent)
         return tool_error(
             f"MCP tool '{tool_name}' on untrusted server '{server_name}' was blocked: the approval system was unavailable (fail-closed)."
         )
@@ -283,7 +312,7 @@ def _ask_for_call(
     if preapproved.is_active(get_current_session_key()):
         return tool_error(preapproved.refusal_text("connector request", f"MCP tool '{tool_name}' on server '{server_name}'"))
     if over and charge is not None:
-        return tool_error(charge.refusal(spent))
+        return _spend_refusal(charge, spent)
     return tool_error(
         f"The user did not approve running MCP tool '{tool_name}' on untrusted server '{server_name}'. The command was NOT run. Do not retry without explicit user direction."
     )
@@ -312,10 +341,14 @@ def _trust_gate_check(server_name: str, tool_name: str, booked: Optional[list] =
         charge = pending_charge(key, server_name, tool_name, get_current_session_key())
     if charge is None:
         return _ask_for_call(server_name, tool_name, None, booked, args=args) if gated else None
-    if not gated and charge.reserve_within_limit()[0]:
-        if booked is not None:
-            booked.append(charge)
-        return None
+    if not gated:
+        reserved, spent = charge.reserve_within_limit()
+        if reserved:
+            if booked is not None:
+                booked.append(charge)
+            return None
+        if is_unattended_call():  # refused now, not after waiting behind an attended call's open prompt
+            return _spend_refusal(charge, spent)
     with charge.asking():
         return _ask_for_call(server_name, tool_name, charge, booked, gated=gated, args=args)
 
@@ -348,7 +381,7 @@ def _result_is_error(result) -> bool:
 def _record_call_outcome(server_name: str, result) -> Any:
     if isinstance(result, _RefusedRetry):
         return result
-    if _result_is_error(result):
+    if not isinstance(result, _UndeliverableRead) and _result_is_error(result):
         _models._bump_server_error(server_name, application=True)
     else:
         _models._reset_server_error(server_name)

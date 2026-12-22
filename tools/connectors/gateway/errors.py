@@ -14,6 +14,7 @@ from agent.retry_utils import parse_retry_after_seconds
 from tools.connectors.turn import CARD, LINK, SIDE
 
 __all__ = [
+    "AUTH_ENTRY_CODES",
     "EARLIER_SEND_UNCERTAIN_MESSAGE",
     "FALLBACK_WITHHELD_MESSAGE",
     "FINAL_SEND_UNCERTAIN_MESSAGE",
@@ -22,6 +23,7 @@ __all__ = [
     "REPLAY_STOPPED_HINT",
     "REPLAY_STOPPED_MESSAGE",
     "SIDE_AGENT_HINT",
+    "SIGN_IN_EXPIRED",
     "GatewayAuthError",
     "GatewayNoResponse",
     "GatewayUnavailable",
@@ -30,11 +32,13 @@ __all__ = [
     "ToolGatewayError",
     "after_gateway_answer",
     "carries_gateway_answer",
+    "gateway_auth_code",
     "mark_after_gateway_answer",
     "parse_gateway_error",
     "proven_unanswered",
     "refuse_fresh_request",
     "render_connection_required",
+    "sign_in_failure",
     "uncertain_outcome",
 ]
 
@@ -80,6 +84,31 @@ class GatewayNoResponse(ToolGatewayError):
 
 # No Nous identity yet: the first hosted manage_connections action creates one.
 NOT_SET_UP = "not_set_up"
+SIGN_IN_EXPIRED = "sign_in_expired"
+_TOKEN_REJECTED_CODES = frozenset({"UNAUTHORIZED", "INVALID_TOKEN", "TOKEN_EXPIRED"})
+# The entry code of a call that failed on the sign-in itself, so a caller can tell it from an outage.
+AUTH_ENTRY_CODES = {SIGN_IN_EXPIRED: "SIGN_IN_EXPIRED", NOT_SET_UP: "NOT_SET_UP"}
+
+
+def sign_in_failure(exc: GatewayAuthError) -> Optional[str]:
+    """NOT_SET_UP or SIGN_IN_EXPIRED when the profile's Portal sign-in itself failed; None for an access
+    refusal, or a retryable error (only the token refresh failed)."""
+    if exc.retryable:
+        return None
+    if exc.code == NOT_SET_UP:
+        return NOT_SET_UP
+    if exc.status == 401 or str(exc.code).upper() in _TOKEN_REJECTED_CODES:
+        return SIGN_IN_EXPIRED
+    return None
+
+
+def gateway_auth_code(exc: GatewayAuthError) -> str:
+    """The one sign-in vs access rule for a gateway auth rejection (tools listing, schema lookup, staging
+    and execute alike): SIGN_IN_EXPIRED / NOT_SET_UP when the profile's Portal sign-in itself failed, else
+    the wire's 403 code TOOL_NOT_ALLOWED (an entitlement or policy refusal such as FORBIDDEN), which no
+    retry fixes."""
+    return AUTH_ENTRY_CODES.get(sign_in_failure(exc) or "", "TOOL_NOT_ALLOWED")
+
 
 # Set on an exception raised after the gateway answered an earlier part of the same operation.
 _AFTER_ANSWER = "_after_gateway_answer"

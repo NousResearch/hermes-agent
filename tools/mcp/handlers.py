@@ -23,6 +23,7 @@ from functools import partial
 from types import SimpleNamespace
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from approval.context import is_unattended_call
 from hermes_platform import declaration
 from tools.registry import invalidate_check_fn_cache, registry, tool_error
 from utils.text import strip_unicode_tags, strip_unicode_tags_deep
@@ -33,8 +34,8 @@ from tools.mcp.models import (
     _AdmissionLapsed, _call_admission, _caller_policy_key, _check_call_admission, _foreign_admission,
     _resolve_server_key, _server_key)
 from tools.mcp.schema import (
-    _MCP_HARD_RESULT_CAP_CHARS, _cache_mcp_audio_block, _cache_mcp_image_block, _mcp_result_with_native_images,
-    _render_mcp_dropped_block_notice, _render_mcp_resource_block, _strip_reserved_meta_keys,
+    _MCP_HARD_RESULT_CAP_CHARS, _UndeliveredContent, _cache_mcp_audio_block, _cache_mcp_image_block,
+    _mcp_result_with_native_images, _render_mcp_dropped_block_notice, _render_mcp_resource_block, _strip_reserved_meta_keys,
     _truncate_mcp_text_result)
 from tools.mcp.errors import (
     _TOOL_CALL_REJECTIONS, _TOOL_CALL_STATUSES, _TOOL_CALL_WIRE, _auth_error_detail, _http_rejection_detail, _is_auth_error,
@@ -45,6 +46,7 @@ from tools.mcp.policy import (
     RetrySafety,
     _RefusedRetry,
     _StdioChildExited,
+    _UndeliverableRead,
     _check_circuit_breaker,
     _never_reached_server,
     _record_call_outcome,
@@ -672,16 +674,18 @@ def _error_result_text(result) -> str:
     return "".join(strip_unicode_tags(str(t)) for t in texts if t)
 
 
-def _render_content_blocks(result, server_name: str) -> tuple[str, int, list[str]]:
+def _render_content_blocks(result, server_name: str) -> tuple[str, int, list[str], list[str]]:
     """Text passes through; image/audio blocks are cached (MEDIA: tags); resource blocks are
     materialized rather than silently dropped; unsupported blocks become an inline drop notice
-    (kimi-code#3227). Returns ``(text, usable_parts, image_paths)``: ``usable_parts`` counts REAL
+    (kimi-code#3227). Returns ``(text, usable_parts, image_paths, undelivered)``: ``usable_parts`` counts REAL
     rendered blocks (whitespace-only text and drop notices excluded) for the structuredContent
     arbitration; ``image_paths`` are the files THIS call's image blocks were cached to — never
-    parsed back out of the text, where a server-written ``MEDIA:`` line could name any local file."""
+    parsed back out of the text, where a server-written ``MEDIA:`` line could name any local file;
+    ``undelivered`` describes each block whose content did not make it into the text or a file."""
     parts: list[str] = []
     usable_parts = 0
     image_paths: list[str] = []
+    undelivered: list[str] = []
     for block in (result.content or []):
         if getattr(block, "text", None):
             parts.append(strip_unicode_tags(block.text))
@@ -695,25 +699,50 @@ def _render_content_blocks(result, server_name: str) -> tuple[str, int, list[str
         if rendered:
             parts.append(rendered)
             usable_parts += 1
+            if isinstance(rendered, _UndeliveredContent):
+                undelivered.append(rendered)
             continue
         block_type = getattr(block, "type", None) or type(block).__name__
         if block_type in {"text", "resource", "audio", "image"}:
             logger.debug("MCP %s: content block type %r rendered empty", server_name, block_type)
+            if getattr(block, "data", None):  # media that was not decoded or cached: the model gets no marker
+                undelivered.append(f"[MCP {block_type} block could not be decoded or cached]")
         else:
             logger.warning("MCP %s: dropping unsupported content block type %r", server_name, block_type)
             parts.append(_render_mcp_dropped_block_notice(block, block_type))
-    return _truncate_mcp_text_result("\n".join(parts)), usable_parts, image_paths
+            undelivered.append(parts[-1])
+    return "\n".join(parts), usable_parts, image_paths, undelivered
 
 
-def _capped_structured_content(result):
+def _structured_json_len(structured) -> int:
+    """Length of ``structuredContent`` as JSON; 0 when absent or not serializable (kept as sent)."""
+    try:
+        return len(json.dumps(structured, ensure_ascii=False, default=str)) if structured is not None else 0
+    except (TypeError, ValueError):
+        return 0
+
+
+def _capped_structured_content(structured):
     """``structuredContent`` (or None); over the hard cap it degrades to the head+tail
     truncated JSON string (multi-MB JSON flood guard)."""
-    structured = mcp_field(result, "structured_content", "structuredContent")
-    try:
-        as_json = json.dumps(structured, ensure_ascii=False, default=str) if structured is not None else ""
-    except (TypeError, ValueError):
+    if _structured_json_len(structured) <= _MCP_HARD_RESULT_CAP_CHARS:
         return structured
-    return _truncate_mcp_text_result(as_json) if len(as_json) > _MCP_HARD_RESULT_CAP_CHARS else structured
+    return _truncate_mcp_text_result(json.dumps(structured, ensure_ascii=False, default=str))
+
+
+def _script_read_failure(text: str, structured, undelivered: list[str]) -> Optional[str]:
+    """A script read gets the whole value or fails. It reads ``structuredContent`` when the tool sent one,
+    else the text; the model's view of either may be cut to the cap, or carry a marker where a block's
+    content was dropped, which a script would take for the data. None when the value is whole."""
+    size = _structured_json_len(structured) if structured is not None else len(text)
+    if size > _MCP_HARD_RESULT_CAP_CHARS:
+        return _UndeliverableRead(tool_error(
+            f"MCP tool result is too large for a script read ({size:,} characters; the limit is "
+            f"{_MCP_HARD_RESULT_CAP_CHARS:,}). Ask the tool for less (filters, paging) and read again."))
+    if structured is None and undelivered:
+        return _UndeliverableRead(tool_error(_sanitize_error(
+            f"MCP tool result is incomplete, so the script read failed: {undelivered[0]}")))
+    return None
 
 
 def _content_dual_emits_structured(result, structured) -> bool:
@@ -781,8 +810,9 @@ def _render_call_tool_result(result, server_name: str, image_paths: Optional[lis
     would reach the model twice (kimi-code#3234). ``keep_structured`` (a script's read-only call, which
     reads the data rather than showing it to a model) keeps it as sent, the SDK's ``{"result": v}``
     wrapper included, even on the registry's ``for_model`` path: next to other text the copy is not a
-    usable value on its own. Any other usable text — a status line, a prose
-    summary, a reorganised rendering — keeps ``structuredContent`` alongside it (#115430): the
+    usable value on its own, and never cut: a script read whose value is over the hard cap, or whose
+    text stands in for dropped content, fails instead (``_script_read_failure``).
+    Any other usable text — a status line, a prose summary, a reorganised rendering — keeps ``structuredContent`` alongside it (#115430): the
     earlier "content wins whenever it rendered anything" rule irreversibly lost servers whose
     data lived only in ``structuredContent``, while the residual duplicate for a faithful
     reorganisation costs only tokens, so data-preservation wins. No richness or size heuristic is
@@ -790,10 +820,13 @@ def _render_call_tool_result(result, server_name: str, image_paths: Optional[lis
     (structuredContent-only servers); ``_meta`` minus reserved keys is always surfaced."""
     if mcp_field(result, "is_error", "isError", False):
         return tool_error(_sanitize_error(_truncate_mcp_text_result(_error_result_text(result) or "MCP tool returned an error")))
-    text_result, usable_parts, cached_images = _render_content_blocks(result, server_name)
+    text_result, usable_parts, cached_images, undelivered = _render_content_blocks(result, server_name)
     if image_paths is not None:
         image_paths.extend(cached_images)
-    structured = _capped_structured_content(result)
+    structured = mcp_field(result, "structured_content", "structuredContent")
+    if keep_structured and (failure := _script_read_failure(text_result, structured, undelivered)) is not None:
+        return failure
+    text_result, structured = _truncate_mcp_text_result(text_result), _capped_structured_content(structured)
     meta = _strip_reserved_meta_keys(mcp_field(result, "meta", "meta"))
     if structured is not None and usable_parts > 0:
         if isinstance(structured, str) or (
@@ -816,12 +849,15 @@ def _render_call_tool_result(result, server_name: str, image_paths: Optional[lis
 
 
 @asynccontextmanager
-async def _tool_call_scope(server, parallel: bool, turn_callbacks: tuple):
+async def _tool_call_scope(server, parallel: bool, turn_callbacks: tuple, script_read: bool = False,
+                           attended: bool = False):
     """Keep admission behind discovery, but release the RPC lock for safe HTTP calls.
 
     Sampling has server-wide tool-loop state and elicitation reads single-slot caller
     context/callbacks. Neither can safely serve overlapping calls. Check the actual
-    transport on every attempt: a URL can use explicit or latched legacy SSE.
+    transport on every attempt: a URL can use explicit or latched legacy SSE. ``script_read``
+    is held for this call only, so both callbacks refuse a script read's requests and serve an
+    ordinary call's, whatever else is open on the server. An ``attended`` read's elicitation is served too.
     """
     async with server._rpc_lock:
         shared = (parallel and server._is_http() is True
@@ -830,13 +866,29 @@ async def _tool_call_scope(server, parallel: bool, turn_callbacks: tuple):
         if not shared:
             server._pending_call_context = contextvars.copy_context()
             server._pending_call_callbacks = turn_callbacks
+            server._pending_call_script_read = script_read
+            server._pending_call_attended_read = script_read and attended
             try:
                 yield
             finally:
                 server._pending_call_context = None
                 server._pending_call_callbacks = ()
+                server._pending_call_script_read = None
+                server._pending_call_attended_read = False
             return
     yield
+
+
+@asynccontextmanager
+async def _ordinary_rpc_scope(server):
+    """The RPC lock for a utility request. A script read never runs one, so the server's sampling and
+    elicitation requests during it are answered as usual even while a script read waits its turn."""
+    async with server._rpc_lock:
+        server._pending_call_script_read = False
+        try:
+            yield
+        finally:
+            server._pending_call_script_read = None
 
 
 def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *, native_images: bool = False):
@@ -863,6 +915,7 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
             return error
         read_only = classify_retry_safety(server_name, tool_name) is RetrySafety.SAFE_READ_ONLY
         read_only_only = read_only_call_active()  # captured here: _call runs in the MCP loop's context
+        attended = not is_unattended_call()
         with _store.lock:
             parallel = _caller_policy_key(server_name) in _store.parallel_safe
         image_paths: list[str] = []
@@ -889,7 +942,7 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
             _TOOL_CALL_STATUSES.set(statuses)
             _TOOL_CALL_REJECTIONS.set(rejections)
             _TOOL_CALL_WIRE.set(wire_marks)
-            async with _tool_call_scope(server, parallel, turn_callbacks), _track_inflight_rpc(
+            async with _tool_call_scope(server, parallel, turn_callbacks, read_only_only, attended), _track_inflight_rpc(
                     server, server_name, op, retry_safe=read_only):
                 _check_call_admission(server)
                 # Every attempt, retries too: a recovery rebuilds the session and refreshes the hints.
@@ -960,7 +1013,7 @@ def _make_utility_handler(op: str, log_label: str, rpc, render, required: Option
                 rejections.clear()
                 _TOOL_CALL_STATUSES.set(statuses)
                 _TOOL_CALL_REJECTIONS.set(rejections)
-                async with server._rpc_lock:
+                async with _ordinary_rpc_scope(server):
                     _check_call_admission(server)
                     result = await rpc(server.session, args, server_name)
                 return json.dumps(render(result, server_name), ensure_ascii=False)

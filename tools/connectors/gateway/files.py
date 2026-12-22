@@ -16,7 +16,14 @@ from tools.connectors.gateway.client import agent_off, agent_off_result, return_
 from agent.outbound_files import OutboundFileError, UploadScan
 from tools.connectors.gateway import wire
 from tools.connectors.gateway.downloads import Destination, save_outputs
-from tools.connectors.gateway.errors import ToolGatewayError, after_gateway_answer, carries_gateway_answer
+from tools.connectors.gateway.errors import (
+    GatewayAuthError,
+    ToolGatewayError,
+    after_gateway_answer,
+    carries_gateway_answer,
+    gateway_auth_code,
+    sign_in_failure,
+)
 from tools.connectors.gateway.file_paths import Location, location, require_target
 from tools.connectors.gateway.file_schema import FileInput, model_schema, walk_file_inputs
 from tools.connectors.gateway.file_storage import entries, scan, stage, upload_files
@@ -76,16 +83,18 @@ def model_parameters(name: str, input_schema: Any, downloadable: bool | None = N
 
 def _schema(client, plan: PlannedCall) -> FileSchema | None:
     """The call's input schema, or None when the gateway does not list the tool for this account."""
-    cached = _FILE_INPUTS.get(plan.name)
+    # The composed name's entry may describe the literal slug, so a pinned call keeps its own.
+    key = f"{plan.name}={plan.vendor_slug}" if plan.vendor_slug else plan.name
+    cached = _FILE_INPUTS.get(key)
     if cached and cached.expires > time.monotonic() and not ("pull_to" in plan.arguments and cached.downloadable is None):
         return cached
     parsed = parse_connector_name(plan.name)
     if parsed is None:
         return None
-    candidates = vendor_slug_candidates(parsed.connector, parsed.tool)
+    candidates = (plan.vendor_slug,) if plan.vendor_slug else vendor_slug_candidates(parsed.connector, parsed.tool)
     found = client.schemas(list(candidates))
     if row := next((found["schemas"][slug] for slug in candidates if slug in found["schemas"]), None):
-        return _remember(plan.name, row["input_schema"], row.get("file_downloadable"))
+        return _remember(key, row["input_schema"], row.get("file_downloadable"))
     if set(candidates).isdisjoint(found["not_found"]):
         raise ToolGatewayError("The gateway did not say whether this account may use this tool. Retry the call "
                                "once; if it repeats, access may have been removed.", code="POLICY_UNAVAILABLE")
@@ -241,10 +250,17 @@ def _prepare_failure(exc: Exception, trace: CallTrace) -> dict:
         trace.account_unreported = UNANSWERED_SEND
     if not isinstance(exc, ToolGatewayError):
         return result
-    transient = exc.status in _TRANSIENT_STATUSES or exc.code == "TRANSPORT_ERROR"
+    error = result["error"]
+    if isinstance(exc, GatewayAuthError):
+        # A retryable auth error is a token refresh that may pass later, not a refused sign-in.
+        transient = exc.retryable
+        if not transient and (sign_in_failure(exc) or error["family"] != "product"):
+            # Classed as an execute's rejection is; a 403 that already names the user's problem keeps its code.
+            error.update(code=gateway_auth_code(exc), family="product")
+    else:
+        transient = exc.status in _TRANSIENT_STATUSES or exc.code == "TRANSPORT_ERROR"
     if not transient and exc.status is None:
         return result
-    error = result["error"]
     if transient:
         wait = getattr(exc, "retry_after", None)
         error.setdefault("hint", f"Temporary failure. Retry the call once{f' after {wait:g} seconds' if wait else ''}.")

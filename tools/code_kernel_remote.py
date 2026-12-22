@@ -31,6 +31,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from tools.code_execution_rpc import RpcLog, _execute_checked, _private_dirs_cmd, _remote_write, tool_errors_since
 from tools.code_kernel import RUNNER_CELL_SOURCE, KernelRegistry, lost_state_note, stale_modules_warning
+from tools.connectors.read_request import CONNECTOR_CALL, cell_tools, kernel_tools
 
 logger = logging.getLogger(__name__)
 
@@ -178,8 +179,9 @@ class RemoteKernel:
 
 def _kernel_key(owner: str, env_type: str, task_env_id: str, sandbox_tools: frozenset) -> tuple:
     """The hermes_tools stub module is generated from ``sandbox_tools`` once, at spawn, so a kernel
-    is only reusable by calls with the SAME tool set; a different set gets its own kernel."""
-    return (owner, "remote", env_type, task_env_id, tuple(sorted(sandbox_tools)))
+    is only reusable by calls with the SAME tool set; a different set gets its own kernel. Connector
+    grants are not part of it: each cell's poll loop carries that cell's own (``cell_tools``)."""
+    return (owner, "remote", env_type, task_env_id, tuple(sorted(kernel_tools(sandbox_tools))))
 
 
 # Registry + lock shared-shape with code_kernel; teardown runs outside the lock.
@@ -254,7 +256,9 @@ def _spawn_remote_kernel(env, env_type: str, owner: str, task_env_id: str,
         _remote_write(env, f"{kernel_dir}/kernel_runner.py", REMOTE_KERNEL_RUNNER_SOURCE.format(
             cell_source=RUNNER_CELL_SOURCE, capture_limit=MAX_STDOUT_BYTES, idle_exit=idle_exit), check=True)
         _remote_write(env, f"{kernel_dir}/hermes_tools.py",
-                      generate_hermes_tools_module(list(sandbox_tools), transport="file"), check=True)
+                      # The helper is always generated: connector grants are bound per cell.
+                      generate_hermes_tools_module([*kernel_tools(sandbox_tools), CONNECTOR_CALL], transport="file"),
+                      check=True)
         # kernel.env is removed after sourcing: the runner's env keeps the
         # values, so the token file need not sit at rest for the kernel's
         # lifetime. runner.log is pre-created 600 so the launch redirect never
@@ -426,7 +430,7 @@ def _run_attached_cell(kernel: RemoteKernel, key: tuple, code: str, *, env, task
     rpc_thread = threading.Thread(
         target=propagate_context_to_thread(_rpc_poll_loop), daemon=True,
         args=(env, f"{kernel.kernel_dir}/rpc", task_env_id, tool_call_log, tool_call_counter,
-              max_tool_calls, sandbox_tools, stop_event, kernel.rpc_token, session_id, turn_id,
+              max_tool_calls, cell_tools(sandbox_tools), stop_event, kernel.rpc_token, session_id, turn_id,
               conversation_id))
     rpc_thread.start()
     cell_status, cell_payload = "no-result", {}

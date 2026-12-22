@@ -2,11 +2,15 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import re
+import threading
+import time
 from typing import Any, Callable, Mapping, Protocol
 from urllib.parse import quote
 
 import requests
 from pydantic import ValidationError
+from requests.adapters import HTTPAdapter
+from urllib3.exceptions import ProtocolError
 
 from hermes_cli.nous_account import resolve_nous_portal_base_url
 from tools.connectors.gateway.errors import (
@@ -24,7 +28,7 @@ from tools.connectors.portal.wire import (
     ConnectorPolicyWriteResponse,
     ConnectorToolsListing,
 )
-from tools.managed_gateway_auth import read_nous_access_token
+from tools.managed_tool_gateway import read_nous_access_token_outcome
 from tools.managed_gateway_identity import connector_headers, log_connector_outcome, response_request_id
 
 
@@ -54,8 +58,76 @@ def validate_slug(slug: str) -> None:
         raise InvalidConnectorSlug("connector must be a slug")
 
 
+class _ReadConnections:
+    """Keep-alive connections shared by every GET in the process. Only sockets are shared: the pool
+    holds no headers, cookies or credentials, and it is keyed by origin, proxy and TLS settings.
+
+    The whole pool is replaced once it is ``MAX_AGE_SECONDS`` old, so no request starts on a socket
+    left from before a sleep or a network change, which would hang until the read timeout. Wall clock,
+    because a monotonic one may stop while the machine sleeps; a clock set back replaces the pool too.
+
+    A replaced pool is only let go of: a request already using it finishes on it, and urllib3 closes
+    its sockets once the last such request is done."""
+
+    MAX_AGE_SECONDS = 30.0
+
+    def __init__(self, clock: Callable[[], float] = time.time) -> None:
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._adapter: HTTPAdapter | None = None
+        self._opened_at = 0.0
+
+    def current(self) -> HTTPAdapter:
+        with self._lock:
+            now = self._clock()
+            if self._adapter is None or not 0 <= now - self._opened_at < self.MAX_AGE_SECONDS:
+                self._adapter = HTTPAdapter(pool_connections=4, pool_maxsize=16)
+                self._opened_at = now
+            return self._adapter
+
+
+_READ_CONNECTIONS = _ReadConnections()
+
+
+class _RequestsTransport:
+    """The production transport. A GET takes a pooled connection under a ``Session`` of its own, so
+    cookies and auth never outlive the call that got them. Anything else opens a fresh connection: a
+    write sent into a connection the server is closing fails without saying whether it ran."""
+
+    def request(
+        self,
+        method: str,
+        url: str,
+        *,
+        headers: dict[str, str] | None = None,
+        json: dict[str, Any] | None = None,
+        timeout: float | None = None,
+    ) -> requests.Response:
+        if method == "GET":
+            # Not closed: closing a Session closes its adapters, and these outlive the call. The body
+            # is read before this returns, which hands the connection back to the pool.
+            session = requests.Session()
+            adapter = _READ_CONNECTIONS.current()
+            session.mount("https://", adapter)
+            session.mount("http://", adapter)
+            started = time.monotonic()
+            try:
+                return session.request(method, url, headers=headers, json=json, timeout=timeout)
+            except requests.ConnectionError as exc:
+                if not (exc.args and isinstance(exc.args[0], ProtocolError)):
+                    raise
+                # Dropped before an answer, as when the server closes an idle connection just as it
+                # is reused. A GET is safe to repeat: once, below, on a fresh connection, in what is
+                # left of the timeout. A read timeout is not a ConnectionError and is never repeated.
+                if timeout is not None:
+                    timeout -= time.monotonic() - started
+                    if timeout <= 0:
+                        raise
+        return requests.request(method, url, headers=headers, json=json, timeout=timeout)
+
+
 def _default_transport() -> Transport:
-    return requests
+    return _RequestsTransport()
 
 
 def _default_endpoint_resolver() -> str:
@@ -63,7 +135,11 @@ def _default_endpoint_resolver() -> str:
 
 
 def _default_header_provider(_url: str) -> dict[str, str]:
-    token = read_nous_access_token()
+    token, refresh_retryable = read_nous_access_token_outcome()
+    if refresh_retryable:
+        # No token only because its refresh failed for a reason that may pass (an outage): the same
+        # NO_TOKEN answer, marked retryable so a caller does not report the sign-in as broken.
+        raise GatewayAuthError("portal authorization required", code="NO_TOKEN", status=401, retryable=True)
     return {"Authorization": f"Bearer {token}"} if isinstance(token, str) and token.strip() else {}
 
 

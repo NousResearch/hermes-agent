@@ -184,6 +184,7 @@ export const simplifiedAgentsCopy: Record<BundledLocale, SimplifiedAgentsCopy> =
     showAllChats: n => `모두 보기 (${n})`,
     showMoreChats: '더 보기',
     switchBackToClassic: '기존 인터페이스로 전환',
+    clearSearchToCollapse: '검색어를 지우면 채팅이 접힙니다',
     showFewerChats: '간단히 보기',
     feedbackTitle: '왜 다시 전환하시나요? (선택 사항)',
     feedbackPlaceholder: '이유를 선택하세요',

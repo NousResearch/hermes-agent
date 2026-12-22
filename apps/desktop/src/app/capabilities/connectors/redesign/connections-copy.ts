@@ -549,9 +549,16 @@ const ko: ConnectionsCopy = {
     }
   },
   disconnect: {
+    accounts: names => `동작하지 않게 되는 계정: ${names}.`,
     body: name => `모든 에이전트가 ${name}에 접근할 수 없게 됩니다. 언제든 다시 연결할 수 있습니다.`,
     cancel: '취소',
+    chooseOne: '대신 계정 하나만 제거',
+    changed: '열어 둔 사이에 계정이 바뀌었습니다. 목록을 확인한 뒤 다시 확인해 주세요.',
+    loading: '이 연결 해제로 로그아웃될 계정을 불러오는 중…',
+    unavailable: app => `${app} 계정을 불러오지 못해 아무것도 연결 해제하지 않았습니다.`,
     confirm: '연결 해제',
+    keeps: name =>
+      `연결을 해제해도 Hermes의 데이터는 삭제되지 않습니다. ${name} 사용 이력이 있는 채팅과 파일은 직접 삭제하기 전까지 그대로 남습니다. ${name}에서 Hermes가 더 이상 표시되지 않는지 확인하려면 ${name} 계정의 보안 설정을 확인하세요.`,
     title: name => `${name} 연결을 해제할까요?`
   },
   errors: {
@@ -640,6 +647,7 @@ const ko: ConnectionsCopy = {
     close: '닫기',
     connected: '연결됨',
     connectedOn: date => `${date}에 연결됨`,
+    numberedAccount: (name, n) => `${name} (${n})`,
     disconnectFailed: app => `${app} 연결을 해제하지 못했습니다. 연결 상태를 확인하고 `,
     facetDescriptions: {
       destructive: '영구 삭제',

@@ -351,13 +351,17 @@ const ko: DiscoveryCopy = {
   },
   tray: {
     title: '알림',
-    heading: '알림 및 업데이트',
     unseen: '새로운 소식이 있습니다',
     empty: '지금은 새로운 소식이 없습니다.',
-    newBadge: '새 소식',
     markAllRead: '모두 읽음으로 표시',
-    dismiss: '닫기',
-    footnote: '업데이트는 직접 지우기 전까지 여기에 남아 있습니다.',
+    dismissNotification: '알림 닫기',
+    dismissNamed: headline => `알림 닫기: ${headline}`,
+    closeTray: '알림 패널 닫기',
+    unread: '읽지 않음',
+    notifications: count => `알림 ${count}개`,
+    appUpdates: '앱 업데이트',
+    fromHermes: 'Hermes 소식',
+    opensInNewTab: '새 탭에서 열림',
     openIntroduction: '소개 열기'
   },
   renameItem: {
@@ -367,6 +371,15 @@ const ko: DiscoveryCopy = {
   },
   updateItem: { title: '업데이트 가능', description: '준비되면 설치하세요', action: '업데이트' },
   routineResult: { description: (agent, when) => `${agent} · ${when} 완료`, action: '열기' },
+  mobileApp: {
+    title: '휴대폰에서 만나는 Hermes',
+    description: '휴대폰 카메라로 스캔해 iOS 또는 Android 앱을 받으세요.',
+    action: '앱 받기',
+    cloudDescription:
+      '휴대폰에서 에이전트와 채팅하세요. 요금제에 Hermes Cloud가 포함되어 있어, 에이전트를 그곳으로 복사하면 항상 켜져 있고 앱에서 바로 사용할 수 있습니다.',
+    cloudAction: '에이전트를 Hermes Cloud로 전송',
+    qrLabel: 'Hermes 모바일 앱 다운로드용 QR 코드'
+  },
   newVersion: {
     eyebrow: '업데이트 준비 완료',
     title: 'Hermes 새 버전이 준비되었습니다',

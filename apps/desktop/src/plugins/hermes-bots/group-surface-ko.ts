@@ -82,6 +82,7 @@ export const GROUP_SURFACE_KO = {
     groupChats: '그룹 채팅',
     emptyTitle: '아직 봇이 없습니다',
     emptyDesc: '첫 봇을 만드세요.',
+    loadingGatewayBots: '게이트웨이 봇 불러오는 중',
     noMatchQuery: query => `“${query}” 검색 결과가 없습니다`,
     noMatchQueryOn: (query, gateway) => `${gateway}에서 “${query}” 검색 결과가 없습니다`,
     noMatchFiltersOn: gateway => `${gateway}에서 이 필터에 해당하는 봇이나 그룹 채팅이 없습니다`,

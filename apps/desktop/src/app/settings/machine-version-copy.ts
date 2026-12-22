@@ -289,7 +289,35 @@ const ar: MachineVersionCopy = {
   updateAllUnknown: 'تعذّر التحقق، فيبقى كما هو'
 }
 
-const COPY: Record<BundledLocale, MachineVersionCopy> = { en, de, es, fr, ja, zh, 'zh-hant': zhHant, ru, ar }
+const ko: MachineVersionCopy = {
+  version: version => `v${version}`,
+  checking: '버전 확인 중…',
+  unknown: '버전을 알 수 없음',
+  upToDate: '최신 상태',
+  updateAvailable: '업데이트 가능',
+  updateAvailableMove: (from, to) => `업데이트 가능 (v${from} → v${to})`,
+  cloudManaged: 'Hermes Cloud에서 업데이트',
+  update: '업데이트',
+  updating: '업데이트하는 중…',
+  confirmTitle: machine => `${machine} 머신을 업데이트할까요?`,
+  confirmDesc: '이 머신에서 Hermes가 업데이트되고 다시 시작됩니다. 이 머신에서 실행 중인 채팅은 다시 돌아올 때까지 멈춥니다.',
+  started: '업데이트를 시작했습니다',
+  failed: '이 머신을 업데이트하지 못했습니다',
+  machineAvailable: machine => `${machine}: 업데이트 가능`,
+  machineAvailableBody: (from, to) => `현재 버전은 v${from}입니다. 업데이트하면 v${to} 버전이 설치됩니다.`,
+  machinesAvailable: count => `머신 ${count}대 업데이트 가능`,
+  machinesTitle: '머신',
+  thisWindow: '이 창',
+  updateAll: '모두 업데이트',
+  updateAllTitle: '오래된 머신을 업데이트할까요?',
+  updateAllConfirm: count => `머신 ${count}대 업데이트`,
+  updateAllDesc:
+    '오래된 머신에서 Hermes가 업데이트되고 다시 시작됩니다. 해당 머신에서 실행 중인 채팅은 다시 돌아올 때까지 멈춥니다.',
+  updateAllNothing: '모든 머신이 최신 상태입니다.',
+  updateAllUnknown: '확인하지 못해 그대로 둡니다'
+}
+
+const COPY: Record<BundledLocale, MachineVersionCopy> = { en, de, es, fr, ja, ko, zh, 'zh-hant': zhHant, ru, ar }
 
 export const machineVersionCopy = redesignCopy('machineVersions', COPY)
 

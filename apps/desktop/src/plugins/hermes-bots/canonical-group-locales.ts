@@ -1717,6 +1717,7 @@ export const CANONICAL_GROUP_LOCALES = {
     composerPlaceholder: '그룹에 메시지 보내기 — @멘션으로 담당 지정',
     groupDetails: '그룹 세부 정보',
     stopGroup: '그룹 중지',
+    stopShort: '중지',
     pendingApproval: '{name} 봇이 승인을 요청하고 있습니다. 결정은 사용자가 합니다.',
     pendingRetry: '{name}의 턴이 끝나지 않았습니다. 재시도할까요?',
     pendingDiscard: '{name}의 턴을 버릴까요? 이미 한 작업은 되돌려지지 않습니다.',

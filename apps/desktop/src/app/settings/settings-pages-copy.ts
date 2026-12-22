@@ -404,7 +404,6 @@ const COPY: Record<BundledLocale, SettingsPagesCopy> = {
   ko: {
     archive: '보관함',
     newSessions: '새 채팅',
-    version: '버전',
     hostIntro: {
       notifications: {
         browser: '탭이 백그라운드에 있을 때 Hermes가 사용자를 필요로 하면 이 브라우저에서 알림을 보냅니다.',
@@ -442,17 +441,12 @@ const COPY: Record<BundledLocale, SettingsPagesCopy> = {
       agents: count => `에이전트 ${count}개`
     },
     about: {
-      app: '데스크톱 앱',
-      agentThisComputer: 'Hermes 에이전트 (이 컴퓨터)',
-      connectedMachine: '연결된 머신',
       whatsNew: '새로운 기능',
       checkForUpdates: '업데이트 확인',
       detailsDesc: '빌드, 런타임, 설치 세부 정보'
     },
     keybinds: {
       bindings: '단축키',
-      all: '모든 단축키',
-      allDesc: '편집할 수 있는 전체 단축키 목록입니다.',
       reset: '단축키를 기본값으로 초기화'
     },
     notifications: {

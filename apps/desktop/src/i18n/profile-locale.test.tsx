@@ -256,18 +256,18 @@ it('promotes a saved pack language that arrives after the OS-language probe', as
 // differ, the window still switches.
 it('re-renders nothing on a profile switch that keeps the language and packs', async () => {
   const configs: Record<string, HermesConfigRecord> = {
-    default: { display: { language: 'ko' } },
-    coder: { display: { language: 'ko' } },
+    default: { display: { language: 'vi' } },
+    coder: { display: { language: 'vi' } },
     writer: { display: { language: 'zh' } }
   }
 
   window.hermesDesktop = {
     api: vi.fn(async (request: HermesApiRequest) => structuredClone(configs[request.profile || 'default']))
   } as never
-  const koPack = koPackRequest()
+  const viPack = viPackRequest()
 
   const request = vi.fn(async (method: string, params: { lang?: string }) =>
-    method === 'i18n.catalog' && params.lang !== 'ko' ? { lang: params.lang, surface: 'desktop', messages: {} } : koPack(method)
+    method === 'i18n.catalog' && params.lang !== 'vi' ? { lang: params.lang, surface: 'desktop', messages: {} } : viPack(method)
   )
 
   let renders = 0
@@ -288,7 +288,7 @@ it('re-renders nothing on a profile switch that keeps the language and packs', a
       <CountingProbe />
     </I18nProvider>
   )
-  await waitFor(() => expect(screen.getByTestId('save').textContent).toBe('저장'))
+  await waitFor(() => expect(screen.getByTestId('save').textContent).toBe('Lưu'))
   await act(async () => undefined)
 
   const settled = renders
@@ -299,7 +299,7 @@ it('re-renders nothing on a profile switch that keeps the language and packs', a
   await waitFor(() => expect(window.hermesDesktop.api).toHaveBeenCalledWith(expect.objectContaining({ profile: 'coder' })))
   await act(async () => undefined)
   expect(renders).toBe(settled)
-  expect(screen.getByTestId('save').textContent).toBe('저장')
+  expect(screen.getByTestId('save').textContent).toBe('Lưu')
 
   act(() => route('writer'))
   await waitFor(() => expect(screen.getByTestId('save').textContent).toBe(TRANSLATIONS.zh.common.save))

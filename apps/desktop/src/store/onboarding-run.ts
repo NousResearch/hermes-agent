@@ -29,6 +29,7 @@ import { $onboardingPhase } from './onboarding-phase'
 import {
   markOnboardingDecided,
   ONBOARDING_DECIDE_OFFER_MS,
+  rememberOnboardingDue,
   resetOnboardingDecided,
   setOnboardingSurfaceActive
 } from './onboarding-presence'
@@ -145,6 +146,7 @@ export async function startOnboarding(
   if ($setupGuideOnboarding.get()) {
     return false
   }
+  rememberOnboardingDue(true)
   // A rerun withdraws the old run's card; its skipped_all must not match this window's session.
   $onboardingSession.set(null)
   $onboardingPhase.set('shown')
@@ -302,6 +304,7 @@ async function readAndStart(
     }
 
     const state = await request<OnboardingRunStateResult>('onboarding.state', params, NO_DEADLINE)
+    rememberOnboardingDue(state.run)
     disarm()
 
     if (!released && currentMode === modeGeneration && !$setupGuideOnboarding.get() && state.run && state.eligible) {

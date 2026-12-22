@@ -13,7 +13,7 @@ import {
 import type { AgentProfileRoute } from '@/store/profile'
 import type { SessionInfo } from '@/types/hermes'
 
-import { gatewayLabel } from '../gateway-group-model'
+import { gatewayLabel, localMachineTitle } from '../gateway-group-model'
 
 import { projectOwnerRoute, withGatewayProjectRows } from './gateway-project-rows'
 import type { SessionOwnerKey, SidebarProjectTree } from './workspace-groups'
@@ -57,7 +57,7 @@ export function useGatewayProjectTree(
   const { t } = useI18n()
   const registry = useStore($connectionsRegistry)
   const owners = useSessionOwners()
-  const localLabel = t.settings.gateway.webappHostTitle
+  const localLabel = localMachineTitle(t)
 
   const looks = useStore($gatewayProjectLooks)
 

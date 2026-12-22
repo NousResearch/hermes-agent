@@ -3,12 +3,13 @@ import { afterEach, expect, it } from 'vitest'
 
 import { $guidanceLedger } from '@/store/guidance-ledger'
 import { holdPrompt, takeHeldPrompt } from '@/store/held-prompt'
+import { $freshDraftReady, setRememberedSessionId } from '@/store/session'
 import { $shellChoice } from '@/store/shell-variant'
 import { $visitorAccess } from '@/store/visitor-access'
 
 import { useIntroUnlessHeld } from '../discovery/held-exchange'
 
-import { useChatLanding, useComposerLanding } from './landing'
+import { useChatLanding, useComposerLanding, useDraftReady } from './landing'
 
 afterEach(() => {
   cleanup()
@@ -55,6 +56,26 @@ it('gives the composer no ideas to point at while a held message takes the new c
 
   takeHeldPrompt()
   $visitorAccess.set({ kind: 'open' })
+})
+
+it('lays out the new chat before the gateway opens, unless the launch reopens the last chat', () => {
+  $freshDraftReady.set(false)
+  const launch = () => renderHook(({ chatOpen }) => useDraftReady(chatOpen), { initialProps: { chatOpen: false } })
+
+  const opening = launch()
+  expect(opening.result.current).toBe(true)
+  // Once a chat has opened, only the store says when a new one is ready.
+  opening.rerender({ chatOpen: true })
+  expect(opening.result.current).toBe(false)
+  opening.rerender({ chatOpen: false })
+  expect(opening.result.current).toBe(false)
+  act(() => $freshDraftReady.set(true))
+  expect(opening.result.current).toBe(true)
+
+  act(() => $freshDraftReady.set(false))
+  setRememberedSessionId('chat-1', 'default')
+  expect(launch().result.current).toBe(false)
+  setRememberedSessionId(null, 'default')
 })
 
 it('lays the newcomer’s greeting above the redesign landing', () => {

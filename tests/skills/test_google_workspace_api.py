@@ -1,6 +1,8 @@
 """Tests for Google Workspace gws bridge and CLI wrapper."""
 
+import errno
 import importlib.util
+import io
 import json
 import os
 import subprocess
@@ -289,3 +291,108 @@ def test_docs_append_carries_tab_id_and_refuses_ambiguous_writes(api_module, mon
         api_module.docs_append(types.SimpleNamespace(doc_id="doc1", text="more", tab=None))
     err = json.loads(capsys.readouterr().err)
     assert "tabs" in err and len(err["tabs"]) == 3
+
+
+@pytest.mark.parametrize(
+    "persist_error",
+    [
+        PermissionError(errno.EACCES, "Permission denied"),
+        OSError(errno.EROFS, "Read-only file system"),
+        OSError(errno.EBUSY, "Device or resource busy"),
+    ],
+)
+def test_api_get_credentials_continues_in_memory_when_persist_fails(
+    api_module, monkeypatch, capsys, persist_error
+):
+    token_path = api_module.TOKEN_PATH
+    _write_token(token_path, token="ya29.old")
+
+    class FakeCredentials:
+        def __init__(self):
+            self.expired = True
+            self.refresh_token = "1//refresh"
+            self.valid = True
+
+        def refresh(self, request):
+            self.expired = False
+
+        def to_json(self):
+            return json.dumps({
+                "token": "ya29.refreshed",
+                "refresh_token": "1//refresh",
+                "client_id": "123.apps.googleusercontent.com",
+                "client_secret": "secret",
+                "token_uri": "https://oauth2.googleapis.com/token",
+            })
+
+    class FakeCredentialsModule:
+        @staticmethod
+        def from_authorized_user_file(filename, scopes):
+            assert filename == str(token_path)
+            assert scopes == api_module.SCOPES
+            return FakeCredentials()
+
+    google_module = types.ModuleType("google")
+    oauth2_module = types.ModuleType("google.oauth2")
+    credentials_module = types.ModuleType("google.oauth2.credentials")
+    credentials_module.Credentials = FakeCredentialsModule
+    transport_module = types.ModuleType("google.auth.transport")
+    requests_module = types.ModuleType("google.auth.transport.requests")
+    requests_module.Request = lambda: object()
+
+    monkeypatch.setitem(sys.modules, "google", google_module)
+    monkeypatch.setitem(sys.modules, "google.oauth2", oauth2_module)
+    monkeypatch.setitem(sys.modules, "google.oauth2.credentials", credentials_module)
+    monkeypatch.setitem(sys.modules, "google.auth.transport", transport_module)
+    monkeypatch.setitem(sys.modules, "google.auth.transport.requests", requests_module)
+
+    def fail_persist(_path, _data):
+        raise persist_error
+
+    monkeypatch.setattr(api_module, "write_private_json", fail_persist)
+
+    creds = api_module.get_credentials()
+    captured = capsys.readouterr()
+
+    assert isinstance(creds, FakeCredentials)
+    assert creds.expired is False
+    assert creds.valid is True
+    assert captured.out == ""
+    assert "WARNING:" in captured.err
+    assert "in-memory credentials" in captured.err
+
+
+@pytest.mark.parametrize(
+    "persist_error",
+    [
+        PermissionError(errno.EACCES, "Permission denied"),
+        OSError(errno.EROFS, "Read-only file system"),
+        OSError(errno.EBUSY, "Device or resource busy"),
+    ],
+)
+def test_bridge_refresh_token_continues_in_memory_when_persist_fails(
+    bridge_module, monkeypatch, capsys, persist_error
+):
+    import urllib.request
+
+    past = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
+    _write_token(bridge_module.get_token_path(), token="ya29.expired", expiry=past)
+
+    monkeypatch.setattr(
+        urllib.request,
+        "urlopen",
+        lambda req, timeout=None: io.BytesIO(b'{"access_token": "ya29.fresh", "expires_in": 3600}'),
+    )
+
+    def fail_persist(_path, _data):
+        raise persist_error
+
+    monkeypatch.setattr(bridge_module, "write_private_json", fail_persist)
+
+    token = bridge_module.get_valid_token()
+    captured = capsys.readouterr()
+
+    assert token == "ya29.fresh"
+    assert captured.out == ""
+    assert "WARNING:" in captured.err
+    assert "in-memory credentials" in captured.err

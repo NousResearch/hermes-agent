@@ -3649,6 +3649,11 @@ display:
     aux_failure_label: "athbhreithniú cúlra"
   notice:
     uncompressed_context_overflow: "⚠️ Sáraíonn comhthéacs an tseisiúin (~{tokens} comhartha) fuinneog chomhthéacs an mhúnla (~{context_length} comhartha) agus an comhbhrú díchumasaithe (compression.enabled: false). Úsáid /compact chun an stair a chomhbhrú nó cumasaigh an comhbhrú i config.yaml."
+    jobs_saved: "Sábháilte: {names}"
+    jobs_unregistered: "Sábháilte, ach níor ghlac an sceidealóir leis fós (cuir ar sos agus lean ar aghaidh chun triail eile a bhaint as): {names}"
+    jobs_left_out: "Fágtha ar lár: {names}"
+    jobs_none_saved: "Níor sábháladh aon rud: {names}"
+    jobs_not_saved: "Níorbh fhéidir é a shábháil (tá an chéad rith thart, nó diúltaíodh dó): {names}"
 explainer:
   no_reply_prefix: "⚠️ Gan freagra: "
   empty_response: "Níor thug {model} freagra an uair seo, fiú tar éis atrialacha. Seol `continue` chun triail eile a bhaint as, nó athraigh an tsamhail le /model."

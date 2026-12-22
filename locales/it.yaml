@@ -3649,6 +3649,11 @@ display:
     aux_failure_label: "revisione in background"
   notice:
     uncompressed_context_overflow: "⚠️ Il contesto della sessione (~{tokens} token) supera la finestra di contesto del modello (~{context_length} token) con la compressione disattivata (compression.enabled: false). Usa /compact per comprimere la cronologia o attiva la compressione in config.yaml."
+    jobs_saved: "Salvato: {names}"
+    jobs_unregistered: "Salvato, ma non ancora accettato dallo scheduler (metti in pausa e riprendi per riprovare): {names}"
+    jobs_left_out: "Escluso: {names}"
+    jobs_none_saved: "Non è stato salvato nulla: {names}"
+    jobs_not_saved: "Impossibile salvare (prima esecuzione già passata o rifiutato): {names}"
 explainer:
   no_reply_prefix: "⚠️ Nessuna risposta: "
   empty_response: "{model} non ha prodotto una risposta questa volta, nemmeno dopo i tentativi ripetuti. Invia `continue` per riprovare, oppure cambia modello con /model."

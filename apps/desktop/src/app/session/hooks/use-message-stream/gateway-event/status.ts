@@ -291,6 +291,14 @@ export function handleStatusEvent(ctx: GatewayEventContext): boolean {
       void refreshBackgroundProcesses(sessionId)
     } else if (sessionId && payload?.kind === 'goal') {
       applyGoalStatusText(sessionId, coerceGatewayText(payload?.text))
+    } else if (sessionId && payload?.kind === 'schedule_outcome') {
+      // What a turn-end schedule card saved, left out or could not save (tools/cronjob_turn_proposals.py).
+      // The tool rows above it say only "Proposed", and the model hears the answer at the next message.
+      const text = coerceGatewayText(payload?.text).trim()
+
+      if (text) {
+        appendNoticeOnce(deps, sessionId, { at: occurredAt, id: noticeId('schedule-outcome', event), text })
+      }
     } else if (sessionId && isFallbackSwitchStatus(payload?.kind, coerceGatewayText(payload?.text))) {
       // A provider/model switch is durable: the TUI paints it on the status rail, but Desktop
       // used to swallow every non-compaction status.update, so the reply came from a different

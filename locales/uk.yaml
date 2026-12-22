@@ -3649,6 +3649,11 @@ display:
     aux_failure_label: "фонова перевірка"
   notice:
     uncompressed_context_overflow: "⚠️ Контекст сеансу (~{tokens} токенів) перевищує контекстне вікно моделі (~{context_length} токенів), а стискання вимкнено (compression.enabled: false). Скористайтеся /compact, щоб стиснути історію, або увімкніть стискання в config.yaml."
+    jobs_saved: "Збережено: {names}"
+    jobs_unregistered: "Збережено, але планувальник ще не прийняв (призупиніть і відновіть, щоб повторити): {names}"
+    jobs_left_out: "Не включено: {names}"
+    jobs_none_saved: "Нічого не збережено: {names}"
+    jobs_not_saved: "Не вдалося зберегти (час першого запуску минув або відмовлено): {names}"
 explainer:
   no_reply_prefix: "⚠️ Немає відповіді: "
   empty_response: "{model} цього разу не дала відповіді навіть після повторних спроб. Надішліть `continue`, щоб спробувати ще раз, або змініть модель через /model."

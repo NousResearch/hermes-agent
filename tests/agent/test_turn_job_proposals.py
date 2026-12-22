@@ -145,6 +145,36 @@ def test_a_kept_job_its_scheduler_refused_still_counts_as_saved(chat, monkeypatc
     assert 'saved "Check-in"' in note and "not saved" not in note
 
 
+_SAVED = {"success": True, "job_id": "abc123abc123"}
+_UNREGISTERED = {"success": False, "job_saved": True, "job_id": "abc123abc123", "error": "provider refused"}
+
+
+@pytest.mark.parametrize("kept, results, line", [
+    ([1], [_SAVED], 'Saved: "A" · Left out: "B", "C"'),
+    ([1, 2, 3], [_SAVED, _UNREGISTERED, {"success": False, "error": "refused"}],
+     'Saved: "A" · Saved, but the scheduler has not accepted it yet (pause and resume it to retry): "B" · '
+     'Could not be saved (its first run passed, or it was refused): "C"'),
+    (None, [], 'Nothing was saved: "A", "B", "C"'),
+])
+def test_the_chat_is_told_at_once_what_each_save_returned(chat, monkeypatch, kept, results, line):
+    """The tool rows only say "Proposed": the turn's own chat hears what was really saved, without a model
+    call, and a job whose save was refused or left unregistered is never called plainly saved."""
+    from cron.session_notes import pop_session_notes
+    from tools import cronjob_tools, cronjob_turn_proposals as turn, terminal_tool
+    agent, _cards, _jobs = chat
+    shown, replies = [], iter(results)
+    agent.status_callback = lambda kind, text: shown.append((kind, str(text)))
+    terminal_tool.set_approval_callback(lambda *a, **k: _Kept("once", kept) if kept else "deny")
+    monkeypatch.setattr(cronjob_tools, "_cronjob_handler", lambda args: json.dumps(next(replies)))
+    with turn.turn_job_proposals(agent) as proposals:
+        for name in "ABC":
+            turn.defer({"action": "create"}, {"name": name, "next_run_at": None})
+        proposals.result = {"completed": True}
+    assert shown == [("schedule_outcome", line)]
+    assert not any("messages" in request for request in _Provider.requests)
+    assert ".." not in pop_session_notes("sess-proposals")
+
+
 def test_notes_queued_before_a_session_rotation_still_reach_the_next_turn(chat):
     """Greptile: turn-start compression can rotate the session id before the notes are read."""
     from agent.turn_context import consume_cron_session_notes

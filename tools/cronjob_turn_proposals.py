@@ -20,6 +20,8 @@ outlive it) the card stays at the turn's end, after the reply is on screen, and 
 person withdraws it (``approval.schedule_card.dismiss_optional_cards``): nothing saved, nothing typed lost.
 Input that came first does too: a queued message as the card opens
 (``gateway/session_busy_controls.py::dismiss_if_input_waits``), a steer the turn never read before it does.
+Once a card at the turn's end is settled, its chat shows one line saying what was saved, left out or could
+not be saved (``_tell_user``): the model only hears it at the next message.
 """
 
 from __future__ import annotations
@@ -39,6 +41,7 @@ logger = logging.getLogger(__name__)
 class _Proposal:
     args: dict[str, Any]
     job: dict[str, Any]
+    unregistered: bool = False  # saved, but its external scheduler refused it: it may not run yet
 
 
 @dataclass
@@ -127,6 +130,7 @@ def _save(proposal: _Proposal) -> Optional[str]:
     finally:
         _replaying.reset(token)
     # Saved but its external scheduler refused it (``job_saved``): the job exists, so it is not "unsaved".
+    proposal.unregistered = not result.get("success") and bool(result.get("job_saved"))
     return result.get("job_id") if result.get("success") or result.get("job_saved") else None
 
 
@@ -187,7 +191,7 @@ def finish(turn: TurnProposals, session_id: str, interrupted: bool, agent: Any =
                                      f"it; offer it again only if they ask.")
         return
     _show_reply_first(agent, turn.result)
-    _settle(proposals, session_id)
+    _settle(proposals, session_id, agent)
 
 
 def _unread_steer(agent: Any, result: Any) -> bool:
@@ -198,8 +202,9 @@ def _unread_steer(agent: Any, result: Any) -> bool:
     return isinstance(leftover, str) and bool(leftover.strip()) and not consent._skip_reason(consent.CREATE_KEY)
 
 
-def _settle(proposals: list[_Proposal], session_id: str) -> None:
-    """Show the card, save the kept jobs, and queue the one note that tells the model how it was answered."""
+def _settle(proposals: list[_Proposal], session_id: str, agent: Any = None) -> None:
+    """Show the card, save the kept jobs, queue the one note that tells the model how it was answered, and
+    show the chat of *agent*'s turn the same outcome."""
     from cron.session_notes import add_session_note  # health: allow PLC0415 -- cron.jobs loads at first use
     kept, refusal = _ask(proposals)
     saved, left, failed = [], [], []  # by position: two identical proposals are still two jobs
@@ -212,9 +217,34 @@ def _settle(proposals: list[_Proposal], session_id: str) -> None:
         add_session_note(session_id, f"[Schedule] The user's standing \"always allow new jobs\" covered the jobs you "
                                      f"proposed, with no card: {note}. Tell them in one line what was saved.")
     elif refusal and not saved:
-        add_session_note(session_id, f"[Schedule] Nothing you proposed was saved ({_names(proposals)}): {refusal}.")
+        add_session_note(session_id, f"[Schedule] Nothing you proposed was saved ({_names(proposals)}): {refusal.rstrip('.')}.")
     else:
         add_session_note(session_id, f"[Schedule] The user answered the card for the jobs you proposed: {note}.")
+    _tell_user(agent, [("jobs_saved", [p for p in saved if not p.unregistered]),
+                       ("jobs_unregistered", [p for p in saved if p.unregistered]),
+                       ("jobs_left_out" if saved or failed else "jobs_none_saved", left),
+                       ("jobs_not_saved", failed)])
+
+
+# The ``status.update`` kind Desktop keeps as a transcript line (gateway-event/status.ts).
+OUTCOME_STATUS_KIND = "schedule_outcome"
+
+
+def _tell_user(agent: Any, outcomes: list[tuple[str, list[_Proposal]]]) -> None:
+    """One display-only line in the turn's own chat saying what became of each job, from what the saves
+    returned. It rides the turn's status line (local viewers only: a messaging chat's typed answer or
+    button already replies, and its card can settle after the turn), so no other chat sees it and the
+    model's history is untouched."""
+    from agent.i18n import t  # health: allow PLC0415 -- loaded only when a card settled
+    from approval import gate  # health: allow PLC0415 -- the gate loads on first use
+    notify = gate._gateway_notify_cbs.get(gate.get_current_session_key(default=""))
+    if agent is None or getattr(notify, "background_notify", None) is not None:
+        return
+    line = " · ".join(t(f"display.notice.{key}", names=" ".join(_names(jobs).split())) for key, jobs in outcomes if jobs)
+    try:
+        agent._emit_status_kind(OUTCOME_STATUS_KIND, line, origin="cronjob_turn_proposals")
+    except Exception:  # the jobs are settled either way
+        logger.debug("could not show the schedule outcome", exc_info=True)
 
 
 def _show_reply_first(agent: Any, result: Any) -> None:

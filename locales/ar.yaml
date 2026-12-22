@@ -3649,6 +3649,11 @@ display:
     aux_failure_label: "المراجعة في الخلفية"
   notice:
     uncompressed_context_overflow: "⚠️ سياق الجلسة (~{tokens} رمزًا) يتجاوز نافذة سياق النموذج (~{context_length} رمزًا) مع تعطيل الضغط (compression.enabled: false). استخدم /compact لضغط السجل أو فعّل الضغط في config.yaml."
+    jobs_saved: "تم الحفظ: {names}"
+    jobs_unregistered: "تم الحفظ، لكن المجدول لم يقبله بعد (أوقفه مؤقتًا ثم استأنفه لإعادة المحاولة): {names}"
+    jobs_left_out: "تم استبعاده: {names}"
+    jobs_none_saved: "لم يتم حفظ أي شيء: {names}"
+    jobs_not_saved: "تعذر الحفظ (فات موعد التشغيل الأول أو تم الرفض): {names}"
 explainer:
   no_reply_prefix: "⚠️ لا رد: "
   empty_response: "لم ينتج {model} ردًا هذه المرة، حتى بعد إعادة المحاولات. أرسل `continue` للمحاولة مجددًا، أو بدّل النموذج عبر /model."

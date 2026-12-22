@@ -3666,6 +3666,11 @@ display:
     aux_failure_label: "háttér-áttekintés"
   notice:
     uncompressed_context_overflow: "⚠️ A munkamenet kontextusa (~{tokens} token) meghaladja a modell kontextusablakát (~{context_length} token), miközben a tömörítés ki van kapcsolva (compression.enabled: false). Használd a /compact parancsot az előzmények tömörítéséhez, vagy kapcsold be a tömörítést a config.yaml fájlban."
+    jobs_saved: "Mentve: {names}"
+    jobs_unregistered: "Mentve, de az ütemező még nem fogadta el (az újrapróbáláshoz szüneteltesd, majd folytasd): {names}"
+    jobs_left_out: "Kihagyva: {names}"
+    jobs_none_saved: "Semmi sem lett mentve: {names}"
+    jobs_not_saved: "Nem sikerült menteni (az első futás ideje elmúlt, vagy elutasítva): {names}"
 explainer:
   no_reply_prefix: "⚠️ Nincs válasz: "
   empty_response: "A(z) {model} ezúttal az újrapróbálkozások után sem adott választ. Küldj egy `continue` üzenetet az újrapróbáláshoz, vagy válts modellt a /model paranccsal."

@@ -3649,6 +3649,11 @@ display:
     aux_failure_label: "фоновое ревью"
   notice:
     uncompressed_context_overflow: "⚠️ Контекст сеанса (~{tokens} токенов) превышает контекстное окно модели (~{context_length} токенов), а сжатие отключено (compression.enabled: false). Используйте /compact, чтобы сжать историю, или включите сжатие в config.yaml."
+    jobs_saved: "Сохранено: {names}"
+    jobs_unregistered: "Сохранено, но планировщик ещё не принял (приостановите и возобновите, чтобы повторить): {names}"
+    jobs_left_out: "Не включено: {names}"
+    jobs_none_saved: "Ничего не сохранено: {names}"
+    jobs_not_saved: "Не удалось сохранить (время первого запуска прошло или отказано): {names}"
 explainer:
   no_reply_prefix: "⚠️ Нет ответа: "
   empty_response: "{model} в этот раз не дала ответа даже после повторных попыток. Отправьте `continue`, чтобы попробовать ещё раз, или смените модель через /model."

@@ -3649,6 +3649,11 @@ display:
     aux_failure_label: "agtergrond-hersiening"
   notice:
     uncompressed_context_overflow: "⚠️ Die sessiekonteks (~{tokens} tokens) oorskry die model se konteksvenster (~{context_length} tokens) terwyl kompressie gedeaktiveer is (compression.enabled: false). Gebruik /compact om die geskiedenis te komprimeer of aktiveer kompressie in config.yaml."
+    jobs_saved: "Gestoor: {names}"
+    jobs_unregistered: "Gestoor, maar die skeduleerder het dit nog nie aanvaar nie (onderbreek en hervat om weer te probeer): {names}"
+    jobs_left_out: "Uitgelaat: {names}"
+    jobs_none_saved: "Niks is gestoor nie: {names}"
+    jobs_not_saved: "Kon nie gestoor word nie (eerste lopie is verby, of dit is geweier): {names}"
 explainer:
   no_reply_prefix: "⚠️ Geen antwoord: "
   empty_response: "{model} het hierdie keer geen antwoord gelewer nie, selfs na herpogings. Stuur `continue` om weer te probeer, of verander modelle met /model."

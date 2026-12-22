@@ -3649,6 +3649,11 @@ display:
     aux_failure_label: "バックグラウンドレビュー"
   notice:
     uncompressed_context_overflow: "⚠️ セッションのコンテキスト（約{tokens}トークン）が、圧縮が無効（compression.enabled: false）の状態でモデルのコンテキストウィンドウ（約{context_length}トークン）を超えています。/compact で履歴を圧縮するか、config.yaml で圧縮を有効にしてください。"
+    jobs_saved: "保存しました: {names}"
+    jobs_unregistered: "保存しましたが、スケジューラーがまだ受け付けていません(一時停止して再開すると再試行します): {names}"
+    jobs_left_out: "除外しました: {names}"
+    jobs_none_saved: "何も保存されませんでした: {names}"
+    jobs_not_saved: "保存できませんでした(初回実行時刻を過ぎたか、拒否されました): {names}"
 explainer:
   no_reply_prefix: "⚠️ 応答なし: "
   empty_response: "{model} は再試行後も応答を生成しませんでした。`continue` を送信して再試行するか、/model でモデルを切り替えてください。"

@@ -121,6 +121,48 @@ describe('openCatalogPluginInstall', () => {
     expect($notifications.get()[0]).toMatchObject({ kind: 'success' })
   })
 
+  it('knows an install recorded under the name the entry had before, and still offers its update', () => {
+    const row = {
+      catalog_name: 'weather-old',
+      description: '',
+      name: 'forecast',
+      source: 'git',
+      status: 'enabled' as const,
+      update_available: false,
+      version: '1'
+    }
+
+    const entry = { aliases: ['weather-old'], name: 'weather', repo: 'https://github.com/x/weather' }
+
+    $agentPlugins.set([row])
+    openCatalogPluginInstall(entry, null)
+    expect($pluginInstallRequest.get()).toBeNull()
+    expect($notifications.get()[0]).toMatchObject({ kind: 'success' })
+
+    $agentPlugins.set([{ ...row, update_available: true }])
+    openCatalogPluginInstall(entry, null)
+    expect($pluginInstallRequest.get()).toMatchObject({ catalogName: 'weather' })
+  })
+
+  it('knows a desktop-only install recorded under the name the entry had before', () => {
+    $agentPlugins.set([])
+    $pluginRecords.set({
+      accent: {
+        id: 'accent',
+        kind: 'disk',
+        name: 'Accent Picker',
+        packageOrigin: { catalogName: 'accent-old', repo: 'https://github.com/x/y', sha: 'a'.repeat(40) },
+        status: 'loaded'
+      }
+    })
+
+    openCatalogPluginInstall({ aliases: ['accent-old'], name: 'accent-picker', repo: 'https://github.com/x/y' }, null)
+
+    expect($pluginInstallRequest.get()).toBeNull()
+    expect($notifications.get()[0]).toMatchObject({ kind: 'success' })
+    $pluginRecords.set({})
+  })
+
   it("carries the caller's stay-in-place choice to the install dialog", () => {
     $agentPlugins.set([])
 

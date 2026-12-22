@@ -48,6 +48,34 @@ export interface PluginCatalogEntry {
   summary?: string
   /** official / verified / community; badges the install dialog. */
   tier?: string
+  /** Names the entry had before a rename; an installed plugin may still be recorded under one. */
+  aliases?: string[]
+}
+
+interface CatalogNames {
+  aliases?: string[]
+  name: string
+}
+
+/** The entry of `entries` a recorded or linked catalog name means: the one called `name`, else the only
+ *  one that had it before. Mirrors `plugin_catalog.entry_by_name`. */
+export function catalogEntryByName<T extends CatalogNames>(entries: readonly T[], name: string): T | undefined {
+  const exact = entries.find(entry => entry.name === name)
+
+  if (exact) {
+    return exact
+  }
+
+  const renamed = entries.filter(entry => entry.aliases?.includes(name))
+
+  return renamed.length === 1 ? renamed[0] : undefined
+}
+
+/** What `installed` holds for `entry`: under its name, else under a name it had before. */
+export function installedUnder<T>(installed: ReadonlyMap<string, T>, entry: CatalogNames): T | undefined {
+  const recorded = [entry.name, ...(entry.aliases ?? [])].find(name => installed.has(name))
+
+  return recorded === undefined ? undefined : installed.get(recorded)
 }
 
 export type PluginCatalogLookupError = 'invalid_name' | 'unavailable' | 'unknown'
@@ -90,7 +118,10 @@ function asEntry(raw: unknown): null | PluginCatalogEntry {
     sha: text('sha') || undefined,
     subdir: text('subdir') || undefined,
     summary: firstSentence(text('description') ?? ''),
-    tier: text('tier') || undefined
+    tier: text('tier') || undefined,
+    ...(Array.isArray(row.aliases) && row.aliases.length > 0
+      ? { aliases: row.aliases.filter((alias): alias is string => typeof alias === 'string') }
+      : {})
   }
 }
 
@@ -175,7 +206,8 @@ async function lookupFromFeed(name: string, fetchImpl: typeof fetch): Promise<Pl
   }
 
   // Catalog names are directory names and the CLI treats them case-sensitively.
-  const match = rows.map(asEntry).find(entry => entry?.name === name)
+  const entries = rows.map(asEntry).filter((entry): entry is PluginCatalogEntry => entry !== null)
+  const match = catalogEntryByName(entries, name)
 
   return match ? { ok: true, entry: match } : { ok: false, error: 'unknown' }
 }

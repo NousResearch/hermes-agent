@@ -12,6 +12,8 @@ export type CatalogKind = 'skills' | 'plugins'
 export interface CatalogEntry {
   id: string
   name: string
+  /** Plugins only: names the entry had in the catalog before a rename. */
+  aliases?: string[]
   description: string
   overview: string
   category: string
@@ -171,6 +173,7 @@ function catalogEntry(kind: CatalogKind, row: any): CatalogEntry {
   const commands = strings(row.commands)
   const platforms = strings(row.platforms)
   const requirements = strings(kind === 'plugins' ? caps.requiresEnv : row.envVars)
+  const aliases = kind === 'plugins' ? strings(row.aliases) : []
   const author = text(row.maintainer ?? row.author)
   const description = text(row.description)
 
@@ -178,6 +181,7 @@ function catalogEntry(kind: CatalogKind, row: any): CatalogEntry {
     ...(row.provider ? { provider: row.provider as CatalogProvider } : {}),
     id: row.provider ? identifier : `${source}:${identifier}`,
     name,
+    ...(aliases.length > 0 ? { aliases } : {}),
     description,
     overview: text(row.overview),
     category,
@@ -202,6 +206,7 @@ function catalogEntry(kind: CatalogKind, row: any): CatalogEntry {
     ...catalogSignals(kind, row),
     search: [
       name,
+      ...aliases,
       identifier,
       catalogLabel(name),
       description,

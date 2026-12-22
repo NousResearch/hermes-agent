@@ -46,13 +46,17 @@ afterEach(() => {
 })
 
 describe('PluginsTab catalog card for a standalone desktop plugin', () => {
-  it('shows the installed plugin on its card, not as Install', async () => {
+  it.each([
+    ['its catalog name', ACCENT.name, []],
+    ['the name the entry had before a rename', 'accent-old', ['accent-old']]
+  ])('shows the plugin installed under %s on its card, not as Install', async (_case, recorded, aliases) => {
+    queryClient.setQueryData(['public-catalog', 'plugins'], parseCatalog('plugins', [{ ...ACCENT, aliases }]))
     $pluginRecords.set({
       accent: {
         id: 'accent',
         kind: 'disk',
         name: 'Accent Picker',
-        packageOrigin: { catalogName: ACCENT.name, repo: ACCENT.repo, sha: ACCENT.sha },
+        packageOrigin: { catalogName: recorded, repo: ACCENT.repo, sha: ACCENT.sha },
         status: 'disabled'
       }
     })

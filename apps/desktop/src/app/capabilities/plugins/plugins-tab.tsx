@@ -22,6 +22,7 @@ import type { ProfileScope } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
 import { AlertTriangle, CheckCircle2, FolderOpen, Loader2, Monitor, MoreHorizontal, Package, RefreshCw, Trash2 } from '@/lib/icons'
+import { catalogEntryByName, installedUnder } from '@/lib/plugin-catalog'
 import { queryClient } from '@/lib/query-client'
 import { cn } from '@/lib/utils'
 import {
@@ -150,9 +151,10 @@ function installAgentHalfHere(record: PluginRecord, profile: null | string) {
   // (a plugin row's `source` is its tier). Not cached: the dialog keeps the
   // generic Verified badge.
   const tier = origin.catalogName
-    ? queryClient
-        .getQueryData<CatalogEntry[]>(['public-catalog', 'plugins'])
-        ?.find(entry => entry.name === origin.catalogName)?.source
+    ? catalogEntryByName(
+        queryClient.getQueryData<CatalogEntry[]>(['public-catalog', 'plugins']) ?? [],
+        origin.catalogName
+      )?.source
     : undefined
 
   openPluginInstallRequest({
@@ -1044,7 +1046,7 @@ export const PluginsTab = memo(function PluginsTab({
   }, [installedEntries, packageById])
 
   const matchInstalled = useCallback(
-    (entry: CatalogEntry) => installedByCatalogName.get(entry.name),
+    (entry: CatalogEntry) => installedUnder(installedByCatalogName, entry),
     [installedByCatalogName]
   )
 

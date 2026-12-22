@@ -75,6 +75,24 @@ describe('lookupPluginCatalogEntry', () => {
     expect(fetchImpl).toHaveBeenCalledTimes(1)
   })
 
+  it('finds a renamed entry in the feed by the name it had, unless two entries claim that name', async () => {
+    const row = (name: string, aliases: string[]) => ({ aliases, name, repo: `https://github.com/x/${name}`, sha: SHA })
+    const feed = [row('new', ['old', 'real', 'both']), row('real', []), row('other', ['both'])]
+
+    const request: CatalogRequest = async () => {
+      throw new JsonRpcGatewayError('method not found: plugins.catalog.lookup', { code: JSON_RPC_METHOD_NOT_FOUND })
+    }
+
+    const found = async (name: string) => {
+      const fetchImpl = vi.fn<typeof fetch>(async () => new Response(JSON.stringify(feed)))
+      const lookup = await lookupPluginCatalogEntry(name, { fetchImpl, request })
+
+      return lookup.ok ? lookup.entry.name : lookup.error
+    }
+
+    expect(await Promise.all(['old', 'real', 'both'].map(found))).toEqual(['new', 'real', 'unknown'])
+  })
+
   it('reads an unreachable backend as unavailable, without fetching', async () => {
     const request: CatalogRequest = async () => {
       throw new Error('Hermes gateway unavailable for profile "default"')

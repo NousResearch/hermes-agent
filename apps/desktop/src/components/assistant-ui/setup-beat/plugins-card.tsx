@@ -94,6 +94,10 @@ export function PluginsCard({
 
   const rows = presence.data ?? []
 
+  // An install made before the catalog entry was renamed is recorded under the earlier name.
+  const isInstalled = (name: string) =>
+    [name, ...(rows.find(row => row.name === name)?.aliases ?? [])].some(known => installed.has(known))
+
   return (
     <div className="grid gap-3">
       {presence.isPending && names.length > 0 ? (
@@ -105,7 +109,7 @@ export function PluginsCard({
       ) : (
         <div className="grid grid-cols-2 gap-2 p-1">
           {rows.map(row => {
-            const on = installed.has(row.name)
+            const on = isInstalled(row.name)
 
             return (
               <Chip
@@ -129,14 +133,14 @@ export function PluginsCard({
         <Button
           className={CARD_ACTION_CLASS}
           onClick={() => {
-            const done = names.filter(name => installed.has(name))
+            const done = names.filter(isInstalled)
             const title = (name: string) => rows.find(row => row.name === name)?.title || name
 
             onContinue(done, done.map(title))
           }}
           size="sm"
         >
-          {names.some(name => installed.has(name)) ? t.common.continue : t.common.skip}
+          {names.some(isInstalled) ? t.common.continue : t.common.skip}
         </Button>
       </div>
     </div>

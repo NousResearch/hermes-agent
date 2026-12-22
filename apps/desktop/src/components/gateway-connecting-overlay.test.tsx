@@ -375,7 +375,7 @@ it('leaves when the saved rows name a Cloud primary while its first dial is stil
         primary: 'night-owl'
       } as never)
     })
-    // The exit choreography: text out, then the overlay fades.
+    // The exit fade.
     for (let step = 0; step < 3; step += 1) {
       await act(async () => vi.advanceTimersByTime(1_000))
     }
@@ -384,6 +384,29 @@ it('leaves when the saved rows name a Cloud primary while its first dial is stil
     expect($desktopBoot.get().running).toBe(true)
   } finally {
     $connectionsRegistry.set(null)
+    vi.useRealTimers()
+  }
+})
+
+it('lets input through to the app the moment it is ready, and is gone within a quarter second', async () => {
+  vi.useFakeTimers()
+  markOnboardingDecided()
+  $desktopBoot.set({ ...$desktopBoot.get(), phase: 'renderer.boot', progress: 4, running: true, visible: true })
+  setGatewayState('connecting')
+
+  try {
+    let container!: HTMLElement
+    await act(async () => {
+      ;({ container } = render(<GatewayConnectingOverlay />))
+    })
+    expect(container.firstElementChild?.className).not.toContain('pointer-events-none')
+
+    await act(async () => setGatewayState('open'))
+    expect(container.firstElementChild?.className).toContain('pointer-events-none')
+
+    await act(async () => vi.advanceTimersByTime(250))
+    expect(container.firstElementChild).toBeNull()
+  } finally {
     vi.useRealTimers()
   }
 })
@@ -409,7 +432,7 @@ describe('first-run starting screen', () => {
 
     await act(async () => $introView.set('intro'))
 
-    // The exit choreography: text out, then the overlay fades.
+    // The exit fade.
     for (let step = 0; step < 3; step += 1) {
       await act(async () => vi.advanceTimersByTime(1_000))
     }

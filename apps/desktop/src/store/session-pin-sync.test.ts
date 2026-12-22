@@ -927,7 +927,11 @@ describe('Portal session caches', () => {
 
       expect($pinnedSessionIds.get()).toEqual([])
       expect(
-        simplifiedPins($portalNoProjectPreviewSessions.get().owner, $pinnedSessionIds.get(), $unconfirmedPinWrites.get())
+        simplifiedPins(
+          $portalNoProjectPreviewSessions.get().owner,
+          $pinnedSessionIds.get(),
+          $unconfirmedPinWrites.get()
+        )
       ).toEqual([])
     } finally {
       vi.useRealTimers()

@@ -148,7 +148,10 @@ export type GatewaySessionWire = 'canonical' | 'legacy'
 export type GatewaySocketRole = 'primary' | 'secondary'
 
 /** The resolved connection a dial is for: where its backend runs. */
-export type GatewayDialTarget = Pick<HermesConnection, 'connectionId' | 'launcher' | 'mode' | 'profile' | 'sharedRemote'>
+export type GatewayDialTarget = Pick<
+  HermesConnection,
+  'connectionId' | 'launcher' | 'mode' | 'profile' | 'sharedRemote'
+>
 
 /** Only a remote connection (URL, SSH, Hermes Cloud) reaches another machine; a plugin-launched
  *  profile backend runs on this one. */
@@ -371,7 +374,9 @@ export class HermesGateway extends JsonRpcGatewayClient {
     }
 
     try {
-      logLine(gatewayCloseLine({ connectionId: target?.connectionId, profile: target?.profile, reason, role, sessions }))
+      logLine(
+        gatewayCloseLine({ connectionId: target?.connectionId, profile: target?.profile, reason, role, sessions })
+      )
     } catch {
       // A diagnostic line must not turn a close into a throw.
     }
@@ -421,30 +426,46 @@ export class HermesGateway extends JsonRpcGatewayClient {
   }
 
   private beginAttachment(method: string, params: Record<string, unknown>) {
-    const pending = typeof params.session_id === 'string' && ['session.resume', 'session.activate'].includes(method)
-      ? { sid: params.session_id, profile: canonicalProfile(params.profile) } : null
-    if (pending) { this.attaching.add(pending) }
+    const pending =
+      typeof params.session_id === 'string' && ['session.resume', 'session.activate'].includes(method)
+        ? { sid: params.session_id, profile: canonicalProfile(params.profile) }
+        : null
+    if (pending) {
+      this.attaching.add(pending)
+    }
 
-    return () => { if (pending) { this.attaching.delete(pending) } }
+    return () => {
+      if (pending) {
+        this.attaching.delete(pending)
+      }
+    }
   }
 
   private confirmLocalOwner(params: Record<string, unknown>, resolved: unknown, snapshot: { session_id?: string }) {
     const sid = snapshot.session_id
-    if (!sid || params.profile === undefined || this.dialTarget()?.mode !== 'local') { return }
+    if (!sid || params.profile === undefined || this.dialTarget()?.mode !== 'local') {
+      return
+    }
 
     // Remember lineage, not subscription. Even before the list loads we have
     // two confirmed names: the requested segment and its logical owner.
     const profile = canonicalProfile(resolved)
     const ids = this.localOwners.get(profile) ?? new Set<string>()
-    for (const id of localLineage(sid, profile)) { ids.add(id) }
-    if (typeof params.session_id === 'string') { ids.add(params.session_id) }
+    for (const id of localLineage(sid, profile)) {
+      ids.add(id)
+    }
+    if (typeof params.session_id === 'string') {
+      ids.add(params.session_id)
+    }
     this.localOwners.set(profile, ids)
   }
 
   private frameProfiles(sid: string): Set<string> {
     const profiles = new Set(this.sessionProfiles.get(sid))
     for (const pending of this.attaching) {
-      if (pending.sid === sid) { profiles.add(pending.profile) }
+      if (pending.sid === sid) {
+        profiles.add(pending.profile)
+      }
     }
     return profiles
   }
@@ -717,25 +738,27 @@ export class HermesGateway extends JsonRpcGatewayClient {
       return undefined
     }
 
-    if (!ATTACH_REQUIRED.has(method) && !PARENT_ATTACH_REQUIRED.has(method) &&
-        method !== 'session.resume' && method !== 'session.activate') {
+    if (
+      !ATTACH_REQUIRED.has(method) &&
+      !PARENT_ATTACH_REQUIRED.has(method) &&
+      method !== 'session.resume' &&
+      method !== 'session.activate'
+    ) {
       return undefined
     }
     const owners = new Set<string>()
     for (const [profile, ids] of this.localOwners) {
-      if (ids.has(sid) || localLineage(sid, profile).some(id => ids.has(id))) { owners.add(profile) }
+      if (ids.has(sid) || localLineage(sid, profile).some(id => ids.has(id))) {
+        owners.add(profile)
+      }
     }
     return owners.size ? owners : undefined
   }
 
-  private routeUnpinnedSession(
-    method: string,
-    sid: unknown,
-    params: Record<string, unknown>
-  ): Record<string, unknown> {
+  private routeUnpinnedSession(method: string, sid: unknown, params: Record<string, unknown>): Record<string, unknown> {
     const owners = this.localChatOwners(method, sid)
     const attached = this.sessionProfiles.get(String(sid ?? ''))
-    const profiles = owners && attached ? new Set([...owners, ...attached]) : owners ?? attached
+    const profiles = owners && attached ? new Set([...owners, ...attached]) : (owners ?? attached)
 
     if (profiles?.size) {
       if (profiles.size !== 1) {
@@ -1168,7 +1191,9 @@ export class HermesGateway extends JsonRpcGatewayClient {
   // method that needs an authority subscription here. Returns the params to send: a session
   // named by a transcript segment is addressed by the owner id its resume returned.
   private attachParent(method: string, params: Record<string, unknown>): unknown {
-    return PARENT_ATTACH_REQUIRED.has(method) ? (params.parent_session_id ?? params.session_id ?? params.session_key) : null
+    return PARENT_ATTACH_REQUIRED.has(method)
+      ? (params.parent_session_id ?? params.session_id ?? params.session_key)
+      : null
   }
 
   private needsAttach(method: string, params: Record<string, unknown>): boolean {
@@ -1177,7 +1202,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
 
     return Boolean(
       (sid && ATTACH_REQUIRED.has(method) && !this.isAttached(sid, params.profile)) ||
-        (typeof parent === 'string' && parent && !this.isAttached(parent, params.profile))
+      (typeof parent === 'string' && parent && !this.isAttached(parent, params.profile))
     )
   }
 
@@ -1825,7 +1850,5 @@ export function sessionFileOwnerScope(id: string): { connectionId?: string; prof
 
   const connectionId = String(owner.connectionId ?? '').trim()
 
-  return connectionId && connectionId !== ambientOwnerConnectionId()
-    ? { connectionId, profile }
-    : { profile }
+  return connectionId && connectionId !== ambientOwnerConnectionId() ? { connectionId, profile } : { profile }
 }

@@ -336,7 +336,14 @@ function isClaimDue(
 export function createPresenceReporter(deps: PresenceReporterDeps): PresenceReporter {
   const now = deps.now ?? (() => performance.now())
   const startedAt = now()
-  let snapshot: PresenceSnapshot = { system: false, idleSeconds: null, locked: false, suspended: false, seq: -1, sampledAt: 0 }
+  let snapshot: PresenceSnapshot = {
+    system: false,
+    idleSeconds: null,
+    locked: false,
+    suspended: false,
+    seq: -1,
+    sampledAt: 0
+  }
   // Idle seconds as of `snapshotAt`, after the delivery delay.
   let snapshotIdle: null | number = null
   let snapshotAt = startedAt
@@ -426,17 +433,20 @@ export function createPresenceReporter(deps: PresenceReporterDeps): PresenceRepo
       clearTimeout(prev.timer)
     }
 
-    const timer = setTimeout(() => {
-      const current = retries.get(channel)
+    const timer = setTimeout(
+      () => {
+        const current = retries.get(channel)
 
-      if (current) {
-        current.timer = null
-      }
+        if (current) {
+          current.timer = null
+        }
 
-      if (!stopped) {
-        refresh()
-      }
-    }, PRESENCE_RETRY_BASE_MS * 2 ** (attempts - 1))
+        if (!stopped) {
+          refresh()
+        }
+      },
+      PRESENCE_RETRY_BASE_MS * 2 ** (attempts - 1)
+    )
 
     retries.set(channel, { attempts, timer })
   }
@@ -787,7 +797,9 @@ function boundPresenceKey(): string {
   }
 
   const tileKey = tiles
-    .map(tile => (tile.runtimeId ? `${tile.storedSessionId}=${tile.runtimeId}:${states[tile.runtimeId]?.storedSessionId ?? ''}` : ''))
+    .map(tile =>
+      tile.runtimeId ? `${tile.storedSessionId}=${tile.runtimeId}:${states[tile.runtimeId]?.storedSessionId ?? ''}` : ''
+    )
     .join('|')
 
   return `${activeId}:${activeStored}#${tileKey}`

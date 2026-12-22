@@ -3003,8 +3003,7 @@ def _salvage_or_refuse_grown_transcript(
     if not agent._session_db:
         return compressed, set()
     try:
-        # Pop _compaction_tail tags before the size estimate / rotation: they must not
-        # inflate anti-growth or reach the provider. Track ids: salvage may subset list.
+        # Strip internal tags before sizing or sending; track IDs because salvage can drop rows.
         tail_tagged_ids = {id(m) for m in compressed if isinstance(m, dict) and m.pop("_compaction_tail", None)}
         original_messages = messages_before_compression if messages_before_compression is not None else messages
         # Exempt newly attached native checkpoints: plaintext stays locally, while eligible replay shrinks the wire.
@@ -3013,8 +3012,7 @@ def _salvage_or_refuse_grown_transcript(
         _rough_in = estimate_messages_tokens_rough(original_messages)
         _rough_out = estimate_messages_tokens_rough(compressed)
         if _rough_out > _rough_in:
-            # Todo refresh and user-turn anchoring run after the compressor's own size check
-            # and can tip a break-even candidate; give it one mechanical salvage pass.
+            # Todo refresh and user-turn anchoring can tip a break-even result after the compressor checks it.
             from agent.context_compressor import salvage_grown_transcript
             _salvaged = salvage_grown_transcript(original_messages, compressed, budget=_rough_in)
             if _salvaged is not None:

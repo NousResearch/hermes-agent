@@ -12,12 +12,12 @@ from persistence.sqlite._state.common import _BOUNDARY_END_REASONS, _ended_by_co
 from persistence.sqlite._schema_ddl import _RESET_CHILD_SQL, _non_continuation_child_sql, _sql_json_extract
 from persistence.sqlite.conversation._store.compaction_display import carried_text
 from persistence.sqlite.conversation._store.core import _session_row_dict
-from persistence.sqlite.conversation._store.messages import _clone_message_rows, _execute_transcript_write, _insert_message_rows, _is_explicit_fork_child_row
-from persistence.sqlite.conversation._store.messages_sql import _min_timestamp, _stamp_compaction_summary_timestamps, _tool_calls_len
+from persistence.sqlite.conversation._store.messages import _clone_message_rows, _execute_transcript_write, _insert_message_rows, _is_explicit_fork_child_row, _tail_rows_after_watermark
+from persistence.sqlite.conversation._store.messages_sql import _min_timestamp, _stamp_compaction_summary_timestamps
 from persistence.sqlite.conversation._store.uid_carry import _carry_parent_timestamps
 from persistence.sqlite.conversation._store.sql_common import (
     _COMPRESSION_LOCK_ROW_SQL as _LOCK_ROW_SQL, _ENDED_ROW_SQL, _PUBLISHED_CONTINUATION_SQL,
-    _SUBAGENT_CHILD_CLAUSE, _sql_session_last_active,
+    _SUBAGENT_CHILD_CLAUSE, _placeholders, _sql_session_last_active,
 )
 from persistence.sqlite._holder import ReadHolder, StoreHolder
 
@@ -438,17 +438,13 @@ def _publish_compression_child_on_conn(
     tail_tool_calls = 0
     if watermark is not None:
         bounded = watermark_ceiling is not None
-        excluded = frozenset(int(i) for i in excluded_tail_ids) if excluded_tail_ids else frozenset()
-        rows = [
-            r for r in conn.execute(
-                "SELECT id, tool_calls FROM messages WHERE session_id = ? AND active = 1 AND id > ?"
-                f"{' AND id <= ?' if bounded else ''} ORDER BY id",
-                [parent_session_id, int(watermark), *([int(watermark_ceiling)] if bounded else [])],
-            ).fetchall()
-            if int(r["id"]) not in excluded
-        ]
-        tail_ids = [int(r["id"]) for r in rows]
-        tail_tool_calls = sum(_tool_calls_len(r["tool_calls"]) for r in rows)
+        excl = sorted({int(i) for i in excluded_tail_ids}) if excluded_tail_ids else []
+        exclude_clause = f" AND id NOT IN ({_placeholders(excl)})" if excl else ""
+        tail_ids, tail_tool_calls = _tail_rows_after_watermark(holder,
+            conn, "SELECT id, tool_calls FROM messages "
+            "WHERE session_id = ? AND active = 1 AND id > ?"
+            f"{' AND id <= ?' if bounded else ''}{exclude_clause} ORDER BY id",
+            [parent_session_id, int(watermark), *([int(watermark_ceiling)] if bounded else []), *excl])
     # The child's summary sorts with the tail it precedes, cloned tail included, not at rotation time (#156992).
     _stamp_compaction_summary_timestamps(messages, cloned_after_ts=_min_timestamp(conn, tail_ids))
     total_messages, total_tool_calls = _insert_message_rows(

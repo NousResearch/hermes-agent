@@ -201,3 +201,28 @@ def coverage_for_commit(
     if not covered and not marked:
         return None, None
     return covered, unresolved
+
+
+def rotation_tail_terms(
+    messages: Sequence[Any], compressed: Sequence[Any], *, watermark: Optional[int],
+    pre_flush_ceiling: Optional[int], flushed: bool, supports_exclusions: Optional[bool] = None,
+    session_db: Any = None,
+) -> dict[str, Any]:
+    """Tail-cloning kwargs for ``publish_compression_child``: exact own-row exclusions when the
+    pre-publish flush was acknowledged and the owner supports ``excluded_tail_ids``, else the
+    fail-closed pre-flush ceiling so unacknowledged flushes and older owners never duplicate."""
+    if supports_exclusions is None:
+        from agent.runtime_session_store import RuntimeSessionStore
+        supports_exclusions = not isinstance(session_db, RuntimeSessionStore) or session_db.publish_excluded_tail_ids
+    if flushed and supports_exclusions:
+        covered, _ = held_archive_coverage(messages, compressed)
+        own = () if watermark is None else tuple(sorted(i for i in covered if i > watermark))
+        return {
+            "watermark": watermark,
+            "watermark_ceiling": None,
+            **({"excluded_tail_ids": own} if own else {}),
+        }
+    return {
+        "watermark": watermark if pre_flush_ceiling is not None else None,
+        "watermark_ceiling": pre_flush_ceiling,
+    }

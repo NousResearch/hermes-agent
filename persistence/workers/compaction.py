@@ -61,7 +61,7 @@ class WorkerArchiveResult:
 
 @dataclass(frozen=True, slots=True)
 class WorkerCompressionPublication:
-    """A ``compression.publish`` payload: the fourteen keys of ``publish_compression_child`` without the parent, which is the worker's session. :meth:`payload` sends all fourteen."""
+    """A ``compression.publish`` payload: the fourteen required keys of ``publish_compression_child`` (without the parent, which is the worker's session) plus optional ``excluded_tail_ids``."""
 
     child_session_id: SessionId
     source: str

@@ -629,10 +629,14 @@ def rollback_entry(entry_id: str) -> tuple[bool, str]:
                     removed += 1
             except OSError as e:
                 logger.warning("skill_ledger: could not remove %s during rollback: %s", p, e)
-    append_entry(
+    undo_id = append_entry(
         "rollback", entry.get("skill", "?"), before=safety_before, after=before,
         evidence={"rollback_target": entry_id, "restored": restored, "removed": removed})
+    # Only the committed rollback delta includes files that were absent at
+    # safety capture and must be removed again. Retention can trim either ID.
+    undo = (f"Undo this rollback: hermes curator rollback {undo_id}" if undo_id and get_entry(undo_id)
+            else "No undo entry was retained for this rollback.")
     return True, (
         f"rolled back entry {entry_id} ({entry.get('action')} on "
         f"'{entry.get('skill')}'): {restored} file(s) restored, {removed} removed. "
-        f"Safety entry {safety_id} captured the pre-rollback state.")
+        f"{undo}")

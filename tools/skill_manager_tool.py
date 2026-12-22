@@ -45,6 +45,7 @@ from tools.skill_manager_scan import (
     _background_origin, _introduced_findings, _replaying_background_write, _scan_baseline)
 from tools.skills_guard import scan_skill, should_allow_install, format_scan_report
 from tools.skills_tool import _skills_dir
+from approval.skill_versions import recover_skill_restore, snapshot_skill
 from tools.skill_usage import _held_locks, skill_file_lock
 
 logger = logging.getLogger(__name__)
@@ -731,6 +732,8 @@ def _remove_file(name: str, file_path: str) -> dict[str, Any]:
 # --- Main entry point ---------------------------------------------------------
 
 # Set while replaying an approved staged skill write so skill_manage() does not re-gate it.
+_approval_targets: _ctxvars.ContextVar[set[Path] | None] = _ctxvars.ContextVar(
+    "skill_approval_targets", default=None)
 _skill_gate_bypass: _ctxvars.ContextVar[bool] = _ctxvars.ContextVar(
     "skill_gate_bypass", default=False)
 
@@ -779,11 +782,30 @@ def _skill_manage_from(payload: dict[str, Any], **extra) -> str:
         **{k: payload.get(k) for k in _FLAT_OP_KEYS}, **extra)
 
 
+def _snapshot_approved_target(name: str, action: str, category: str | None) -> None:
+    """Keep one baseline per approved target. Batch gate bypass alone is not approval."""
+    targets = _approval_targets.get()
+    if targets is None:
+        return
+    try:
+        existing = _find_skill(name)
+        path = existing["path"] if existing else _resolve_skill_dir(name, category) if action == "create" else _skills_dir() / name
+        resolved = path.resolve()
+        if resolved in targets:
+            return
+        targets.add(resolved)
+        if existing and action != "create" and path == resolved and resolved.is_relative_to(_skills_dir().resolve()):
+            snapshot_skill(name, path, reason=f"pre-approval:{action}")
+    except (OSError, ValueError) as exc:
+        logger.warning("Skipping optional snapshot for %s: %s", name, exc)
+
+
 def apply_skill_pending(payload: dict[str, Any], origin: str = "foreground") -> str:
     """Replay a staged skill write, bypassing the gate (the /skills approve handler). A write the
     background-review fork staged keeps its mandatory scan; only the scan, not the fork's other
     guards, follows it, since the approving user has not skill_view'd the target."""
     from tools.skill_provenance import BACKGROUND_REVIEW
+    targets_token = _approval_targets.set(set())
     token = _skill_gate_bypass.set(True)
     bg_token = _replaying_background_write.set(origin == BACKGROUND_REVIEW)
     try:
@@ -791,6 +813,7 @@ def apply_skill_pending(payload: dict[str, Any], origin: str = "foreground") -> 
     finally:
         _replaying_background_write.reset(bg_token)
         _skill_gate_bypass.reset(token)
+        _approval_targets.reset(targets_token)
 
 
 def _act_patch(a):
@@ -880,6 +903,11 @@ def skill_manage(
     # to a helper: guards, ledger capture, patch matching, validation, rollback,
     # and the atomic replacement all belong to the same ownership window.
     with _skill_mutation_lock(name):
+        try:
+            recover_skill_restore(name, root=_skills_dir())
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            logger.warning("Cannot safely recover skill %s: %s", name, exc)
+            return json.dumps(_err("Interrupted skill rollback needs review before editing."))
         # Ledger pre-capture: telemetry, not a gate — failures must NEVER block the mutation. delete
         # destroys the whole package (consolidation may have re-homed support files first), so
         # complete it from the newest curator backup or a restore is hollow.
@@ -891,6 +919,7 @@ def skill_manage(
             _pre = _find_skill(name)
             _ledger_before = _ledger.capture_before(
                 _pre["path"] if _pre else None, complete_package=(action == "delete"), skill=name)
+        _snapshot_approved_target(name, action, category)
         handler = _ACTION_HANDLERS.get(action, lambda a: _err(
             f"Unknown action '{action}'. Use: create, edit, patch, delete, write_file, remove_file"))
         result = handler({"name": name, **args})

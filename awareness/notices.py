@@ -164,7 +164,7 @@ def acknowledge_in(conn, incidents: list[WatcherIncident], gaps: list[CoverageGa
         record_event_in(conn, "notice", account=gap.account, ref=f"coverage_gap:{gap.since}")
     if incidents and conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'cron_incidents'").fetchone():
         at = _hermes_now().isoformat()
-        conn.executemany("UPDATE cron_incidents SET state = 'alerted', alerted_at = ? WHERE id = ? AND state != 'closed'",
+        conn.executemany("UPDATE cron_incidents SET state = 'alerted', alerted_at = ? WHERE id = ? AND state IN ('detected', 'alerted')",
                          [(at, incident.incident_id) for incident in incidents])
     for incident in incidents:
         record_event_in(conn, "notice", account=incident.account, ref=incident.incident_id)

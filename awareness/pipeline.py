@@ -351,30 +351,30 @@ def run_awareness_tick(*, now: Optional[datetime] = None, job: Optional[dict] = 
     store = open_store()
     try:
         session_id = ensure_session(store)
-        broken = due_watcher_notices()
-        gaps = due_coverage_gaps()
         refresh_people(store, now)
         _triage_all(store, session_id, now)
         # Where it goes is known before a wake consumes anything: a failure finding it loses nothing.
         target = _route(job, resolve_target(store))
-        notes = [Post(notice_text(broken), notice_headline(broken), "Watching")] if broken else []
-        if gaps:
-            notes.append(Post(gap_notice_text(gaps), gap_notice_headline(gaps), "Watching"))
         post: Optional[Post] = None
         kept = False
         try:
             with _delivery_lock(store):
                 post = _ration_and_wake(store, session_id, now)
-                _save_notes(store, [note.text for note in notes])
-            posts = [p for p in (*notes, *([post] if post else [])) if p.text]
-            # The notices are told in the same commit that keeps them: for the chat, the one that queues
-            # them (from there a later tick or the gateway's drain posts them, so a failed flush never
-            # composes them again); for a home channel, right before the text is the job's output.
-            with queue.transaction() as conn:
-                if target.chat:
-                    enqueue_in(conn, posts)
-                notices.acknowledge_in(conn, broken, gaps)
-            kept = True
+                broken = due_watcher_notices()
+                gaps = due_coverage_gaps()
+                notes = [Post(notice_text(broken), notice_headline(broken), "Watching")] if broken else []
+                if gaps:
+                    notes.append(Post(gap_notice_text(gaps), gap_notice_headline(gaps), "Watching"))
+                posts = [p for p in (*notes, *([post] if post else [])) if p.text]
+                # The notices are told in the same commit that keeps them: for the chat, the one that queues
+                # them (from there a later tick or the gateway's drain posts them, so a failed flush never
+                # composes them again); for a home channel, right before the text is the job's output.
+                with queue.transaction() as conn:
+                    if target.chat:
+                        enqueue_in(conn, posts)
+                    notices.acknowledge_in(conn, broken, gaps)
+                    _save_notes(store, [note.text for note in notes])
+                kept = True
             if not target.chat:
                 return "\n\n".join(p.text for p in posts)
             flush_posts(store)

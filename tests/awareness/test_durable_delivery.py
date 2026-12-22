@@ -181,6 +181,23 @@ def test_a_home_channel_digest_is_the_job_output_once_its_items_are_consumed(mon
     assert _states() == [("d1", "digested", "digest")] and _digests() == 1
 
 
+def test_acknowledging_an_old_notice_does_not_reopen_a_recovered_watcher(main_chat):
+    from awareness import notices
+    from awareness.watch_jobs import WATCH_RUNNER
+    from cron.builtin_jobs import builtin_script
+    from cron.incidents import get_incident, set_incident_state, upsert_incident
+    from cron.jobs import create_job
+
+    job = create_job(prompt=None, schedule="every 5m", name="Watch gmail", no_agent=True,
+                     script=builtin_script(WATCH_RUNNER, "gmail@conn_1"))
+    incident_id, _ = upsert_incident(job["id"], "Watcher for gmail is broken: signed out")
+    due = notices.due_watcher_notices()
+    assert due and set_incident_state(incident_id, "resolved")
+    with queue.transaction() as conn:
+        notices.acknowledge_in(conn, due, [])
+    assert get_incident(incident_id)["state"] == "resolved"
+
+
 def test_notices_kept_for_the_chat_are_told_once_when_posting_them_fails(monkeypatch, main_chat):
     """A broken watcher and a coverage gap are told in the commit that keeps their notices: a flush that
     fails after it leaves them waiting for the next tick, which posts them and never composes them again."""

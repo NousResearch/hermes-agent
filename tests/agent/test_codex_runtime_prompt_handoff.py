@@ -7,8 +7,26 @@ composed and then silently dropped.
 
 from types import SimpleNamespace
 
+import pytest
+
 from agent import codex_runtime
 from agent.transports import codex_app_server_session as sess_mod
+
+
+@pytest.fixture(autouse=True)
+def _release_codex_bridge():
+    """Release the delegated MCP bridge listener a test's codex session acquired."""
+    yield
+    from agent.transports import delegated_mcp_uds as uds
+
+    for _ in range(8):
+        try:
+            uds.release_listener()
+        except Exception:
+            break
+    children = getattr(uds, "_children", None)
+    if isinstance(children, list):
+        children.clear()
 
 
 class _FakeClient:

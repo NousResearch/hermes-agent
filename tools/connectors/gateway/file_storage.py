@@ -49,7 +49,14 @@ def scan(path: Path, mode: wire.FileMode) -> UploadScan:
     scanned = scan_outbound_directory(path) if mode == "directory" else scan_outbound_file(path)
     # The wire manifest takes NFC only, and a macOS client can hand a scan NFD names. Normalize
     # here so the staged paths, the server's echo, and upload_files' lookup share one spelling.
-    files = tuple(replace(item, path=unicodedata.normalize("NFC", item.path)) for item in scanned.files)
+    files = tuple(sorted(
+        (replace(item, path=unicodedata.normalize("NFC", item.path)) for item in scanned.files),
+        key=lambda item: item.path.encode(),
+    ))
+    # stage() checks the manifest, but a device uploads straight from a fresh scan; validate here
+    # too so two names that compose to one path cannot reach upload_files' by-path lookup, where
+    # one would silently replace the other.
+    check_tree_paths([item.path for item in files])
     return UploadScan(files, scanned.skipped)
 
 

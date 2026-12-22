@@ -5,6 +5,7 @@ Regression for #174360.
 """
 
 import hashlib
+import sys
 import unicodedata
 from pathlib import Path
 
@@ -19,6 +20,8 @@ from tools.connectors.gateway.file_storage import entries, scan
 KOREAN = "\ubcf4\uace0\uc11c.pdf"          # 보고서.pdf, already NFC
 ACCENT = "r\u00e9sum\u00e9.pdf"            # résumé.pdf, already NFC
 DIRECTORY = "\ub9ac\ud3ec\ud2b8"             # 리포트
+CAFE = "caf\u00e9.pdf"                     # café.pdf, already NFC
+RESUME = "r\u00e9sum\u00e9"                 # résumé, already NFC
 
 
 def _nfd(text: str) -> str:
@@ -92,4 +95,27 @@ class TestUploadedNames:
         assert sorted(item.path for item in source.files) == expected
         assert sorted(item.path for item in staged) == expected
         check_tree_paths([item.path for item in staged])
+
+    @pytest.mark.skipif(sys.platform == "darwin", reason="APFS treats NFC and NFD spellings as one file")
+    def test_a_scan_refuses_two_files_that_compose_to_the_same_path(self, tmp_path):
+        folder = tmp_path / "docs"
+        folder.mkdir()
+        (folder / _nfd(CAFE)).write_bytes(b"%PDF-1.4 first")
+        (folder / CAFE).write_bytes(b"%PDF-1.4 second")
+
+        with pytest.raises(ToolGatewayError) as caught:
+            scan(folder, "directory")
+
+        assert caught.value.code == "FILE_NOT_ALLOWED"
+        assert "Conflicting file paths." in str(caught.value)
+
+    def test_a_scan_keeps_utf8_order_after_composing_a_name_past_its_sibling(self, tmp_path):
+        folder = tmp_path / "docs"
+        (folder / _nfd(RESUME)).mkdir(parents=True)
+        (folder / _nfd(RESUME) / "a.txt").write_bytes(b"a")
+        (folder / "rz.txt").write_bytes(b"b")
+
+        source = scan(folder, "directory")
+
+        assert [item.path for item in source.files] == ["rz.txt", f"{RESUME}/a.txt"]
 

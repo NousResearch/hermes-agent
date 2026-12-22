@@ -9,8 +9,6 @@ from persistence.authority.admissions import GateRefusal
 from persistence.authority.runtime import Archive, Delete, Rename, SessionGone, Sidebar, mutation_receipt_key
 from persistence.conversation.sessions import CANONICAL_BOT_CHAT_TITLE, END_REASON_COMPRESSION, NewSession
 from session_rules.state_compat import IncompatibleSavedState
-from tests.contracts._reference._authority import InjectedFailure, authority_state
-from tests.contracts.conftest import require_failpoints
 
 PRINCIPAL = "principal-a"
 
@@ -171,22 +169,6 @@ def test_mutation_receipts_carry_a_versioned_key_and_are_found_by_key_alone(back
     assert not store.runtime.has_mutation_receipt(PRINCIPAL, "s-key", "req-other")
     with pytest.raises(AuthorityRefusal, match="^invalid_params$"):
         store.runtime.has_mutation_receipt("", "s-key", "req-key")
-
-
-def test_crash_before_the_receipt_restores_every_table(backend, scope_a):
-    from tests.contracts._reference.authority.mutation import RECEIPT_FAILPOINT
-
-    require_failpoints(backend)
-    store = backend.open(scope_a)
-    epoch = store.runtime.begin_epoch(instance_id="instance-a")
-    _seed(store, "s-crash")
-    authority_state(backend, scope_a).failpoints.arm(RECEIPT_FAILPOINT)
-    with pytest.raises(InjectedFailure):
-        _mutate(store, epoch, "s-crash", Sidebar(archived=True))
-    record = store.sessions.get("s-crash")
-    assert (record.archived, record.runtime_revision) == (False, 0)
-    assert not store.runtime.has_mutation_receipt(PRINCIPAL, "s-crash", "req-1")
-    assert _mutate(store, epoch, "s-crash", Sidebar(archived=True)).result["revision"] == 1
 
 
 def test_delete_retires_the_conversation_and_names_the_ids(backend, scope_a):

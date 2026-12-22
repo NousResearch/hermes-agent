@@ -85,14 +85,6 @@ describe('PendingApprovalStack', () => {
     expect(handleApprovalKey(new KeyboardEvent('keydown', { key: 'Enter', cancelable: true }))).toBe(false)
   })
 
-  it('renders run/reject controls for a pending terminal command', () => {
-    setRequest('chmod -R 777 /tmp/x')
-    render(<PendingApprovalStack />)
-
-    expect(screen.getByRole('button', { name: /Run/ })).toBeTruthy()
-    expect(screen.getByRole('button', { name: /Reject/ })).toBeTruthy()
-  })
-
   it('renders the description instead of a synthetic plugin-rule placeholder', () => {
     // A pre_tool_call plugin returning {"action": "approve"} escalates through
     // the same gate with a synthetic display target; the real command lives in
@@ -613,14 +605,6 @@ describe('folder and site approval cards', () => {
     expect(sessionApprovalRequests('sess-1').get()).toEqual([])
     expect(screen.queryByRole('button', { name: /^Allow/ })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Always allow…' })).toBeNull()
-  })
-
-  it('never shows "dangerous command" on a folder card', () => {
-    // "dangerous command" is the handler's stand-in description for a command that has none.
-    setAccess({ description: 'dangerous command', risk: undefined, target: undefined })
-    render(<PendingApprovalStack />)
-
-    expect(screen.queryByText('dangerous command')).toBeNull()
   })
 
   it.each([

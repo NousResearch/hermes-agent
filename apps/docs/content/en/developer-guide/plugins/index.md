@@ -7,14 +7,25 @@ description: "Step-by-step guide to building a complete Hermes plugin with tools
 
 # Build a Hermes Plugin
 
-This guide walks through building a complete Hermes plugin from scratch. By the end you'll have a working plugin with multiple tools, lifecycle hooks, shipped data files, and a bundled skill — everything the plugin system supports.
+:::caution[Legacy native API — use the Python SDK for new plugins]
+`register(ctx)` and direct `ctx.register_*` registration are **deprecated for new Python plugins**. Start with the [Python SDK guide](./sdk-guide.md) (`hermes_sdk`) and the [SDK reference](./sdk/index.md).
+
+- **Existing native plugins keep loading.** No removal date is scheduled. Under the [deprecation policy](#deprecation-policy), removal requires migration guidance and coverage across at least two minor releases. It also needs at least one full calendar month of notice. To move a plugin, see [Migrate a native plugin](./sdk-guide.md#migrate-a-native-plugin).
+- **Not deprecated:**
+  - The [Desktop Plugin SDK](../desktop-plugin-sdk.md) (`@hermes/plugin-sdk`).
+  - Web dashboard extensions (`dashboard/manifest.json`).
+  - Config-driven and drop-in surfaces: MCP servers, shell hooks, `HOOK.yaml` gateway hooks and custom TTS/STT commands.
+  - The narrow capabilities listed under [Outside the current SDK](./sdk-guide.md#outside-the-current-sdk).
+:::
+
+This page documents the native registration API for existing plugins.
 
 :::info[Not sure which guide you need?]
 Hermes has several distinct pluggable interfaces — some use Python `register_*` APIs, others are config-driven or drop-in directories. Use this map first:
 
 | If you want to add… | Read |
 |---|---|
-| Custom tools, hooks, slash commands, skills, or CLI subcommands | **This guide** (the general plugin surface) |
+| Custom tools, hooks, slash commands, skills, or CLI subcommands | [Python SDK guide](./sdk-guide.md). **This guide** covers the legacy `register(ctx)` API for existing plugins |
 | A **native desktop app** extension (panes, pages, status bar, palette, themes) | [Desktop Plugin SDK](../desktop-plugin-sdk.md) |
 | A **web dashboard** extension (tabs, shell slots, themes) | [Extending the Dashboard](../../user-guide/features/extending-the-dashboard.md) |
 | An **LLM / inference backend** (new provider) | [Model Provider Plugins](../model-provider-plugin.md) |

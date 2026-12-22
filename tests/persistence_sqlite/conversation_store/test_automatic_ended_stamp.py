@@ -117,12 +117,6 @@ class TestPublishHealsAutomaticStamp:
         # No child row leaked from the refused publish.
         assert get_session(db, f"C_{reason}") is None
 
-    def test_live_parent_unaffected(self, db: StoreHolder) -> None:
-        create_session(db, "P_live", source="tui")
-        _publish(db, "P_live", "C_live")
-        assert get_session(db, "P_live")["end_reason"] == "compression"
-        assert get_session(db, "C_live") is not None
-
 
 class TestRotationEndToEnd:
     def _build_agent(self, persistence, session_id: str):

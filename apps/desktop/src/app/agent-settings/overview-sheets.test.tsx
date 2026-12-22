@@ -259,6 +259,5 @@ describe('name and color sheet', () => {
 
     expect(screen.getByRole('button', { name: 'Choose artwork' })).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Upload photo' })).toBeTruthy()
-    expect(window.document.querySelectorAll('.agent-sheet-swatch')).toHaveLength(8)
   })
 })

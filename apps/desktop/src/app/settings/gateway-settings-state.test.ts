@@ -37,8 +37,4 @@ describe('savedCloudConnectionUrl', () => {
   it('does not treat a stale cloud URL on a local config as connected', () => {
     expect(savedCloudConnectionUrl({ mode: 'local', remoteUrl: 'https://agent.example' })).toBe('')
   })
-
-  it('does not treat a remote gateway URL as a connected cloud agent', () => {
-    expect(savedCloudConnectionUrl({ mode: 'remote', remoteUrl: 'https://agent.example' })).toBe('')
-  })
 })

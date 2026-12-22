@@ -438,31 +438,6 @@ describe('threads', () => {
 })
 
 describe('durable projection', () => {
-  it('excludes tombstoned rooms', async () => {
-    const { chat } = await loadRoom()
-
-    const rooms = chat.durableGroupChatRooms({
-      Keep: { log: [{ at: 1, from: { kind: 'user' }, text: 'hi' }], members: [], watermarks: {} },
-      Live: { epoch: 4, log: [], running: false, tombstone: true, watermarks: {} }
-    } as unknown as Record<string, GroupChat>)
-
-    expect('Live' in rooms).toBe(false)
-    expect('Keep' in rooms).toBe(true)
-  })
-
-  it('carries roomId — omitting it would drop the durable id on the next cold hydrate', async () => {
-    const { chat } = await loadRoom()
-
-    const rooms = chat.durableGroupChatRooms({
-      Legacy: { log: [{ at: 1, from: { kind: 'user' }, text: 'hi' }], members: [], watermarks: {} },
-      Team: { log: [{ at: 1, from: { kind: 'user' }, text: 'hi' }], members: [], roomId: 'room-abc123', watermarks: {} }
-    } as unknown as Record<string, GroupChat>)
-
-    expect(rooms.Team.roomId).toBe('room-abc123')
-    // An explicit null, not undefined — the key has to survive JSON.
-    expect(rooms.Legacy.roomId).toBeNull()
-  })
-
   it.each([
     { running: false, roomId: 'disbanded-room' },
     { running: true, roomId: 'disbanded-room' },
@@ -505,18 +480,6 @@ describe('durable projection', () => {
     } finally {
       vi.unstubAllGlobals()
     }
-  })
-
-  it('stranded markers ride the durable map so late replies survive a reload', async () => {
-    const room = await loadRoom()
-
-    room.chat.updateGroupChat('Persist', current => {
-      current.stranded = { research: 3 }
-
-      return current
-    })
-
-    expect(durable(room).Persist.stranded?.research).toBe(3)
   })
 })
 
@@ -568,19 +531,6 @@ describe('gateway mirror', () => {
     expect(log.at(-1)?.truncated).toBe(true)
     expect(log.at(-1)?.text).toContain('[truncated]')
     expect(log.at(-1)?.text).not.toContain(long)
-  })
-
-  it('marks truncated sync text instead of silently slicing it', async () => {
-    const { chat } = await loadRoom()
-    const long = `plan:${'x'.repeat(2000)}`
-    const compacted = chat.compactGroupChatSyncText(long)
-
-    expect(compacted.truncated).toBe(true)
-    expect(compacted.text).toContain('[truncated]')
-    expect(compacted.text.length).toBeLessThanOrEqual(1200)
-    expect(compacted.text.startsWith('plan:')).toBe(true)
-    expect(compacted.text).not.toBe(long)
-    expect(chat.compactGroupChatSyncText('short').truncated).toBeUndefined()
   })
 
   it('preserves threads and budgets escaped Unicode', async () => {

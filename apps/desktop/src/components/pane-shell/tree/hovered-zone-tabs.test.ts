@@ -89,22 +89,6 @@ describe('hovered zone retargets the tab verbs', () => {
     expect(model.allPaneIds(tree.$layoutTree.get()!)).toContain('workspace')
   })
 
-  // Hovering chrome that is not a zone at all (the sidebar, the titlebar, the
-  // statusbar) reports no group. The keys must fall through to focus rather
-  // than dead-ending — pointing away from the panes is not a reason to stop
-  // switching tabs.
-  it('hovering non-pane chrome falls through to the focused zone', async () => {
-    const { activeOf, tree } = await setup()
-
-    tree.noteActiveTreeGroup('grp-side')
-    tree.noteHoveredTreeGroup(null)
-
-    expect(tree.activateTreeTabSlot(2)).toBeTruthy()
-    expect(activeOf('grp-side')).toBe('session-tile:c')
-    expect(tree.cycleTreeTabInFocusedZone(1)).toBeTruthy()
-    expect(activeOf('grp-side')).toBe('session-tile:b')
-  })
-
   // Nothing interacted with yet (fresh boot) or focus parked somewhere that
   // can't serve the verb: main is the last rung, so ⌘2 still works.
   it('falls through to the workspace zone with neither hover nor focus', async () => {

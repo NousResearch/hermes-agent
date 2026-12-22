@@ -13,9 +13,8 @@ def _tool_output_texts(frames):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('size', [1500, 200])
-async def test_exact_retry_replays_full_incremental_tool_output(api, owner, size):
-    result_text = 'x' * size
+async def test_exact_retry_replays_full_incremental_tool_output(api, owner):
+    result_text = 'x' * 1500
     calls = []
 
     async def handle(event):

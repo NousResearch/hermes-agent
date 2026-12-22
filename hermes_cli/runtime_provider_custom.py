@@ -343,6 +343,28 @@ def is_builtin_xai_route(provider: str) -> bool:
         has_named_custom_provider(name) for name in dict.fromkeys((provider, canonical)))
 
 
+def slot_route_provider(provider: Any, base_url: Any, config: dict[str, Any]) -> str:
+    """The provider a model slot's requests reach, read from *config* alone (no credential read).
+
+    An explicit built-in provider keeps its identity on any ``base_url`` (``provider: xai`` with a
+    relay URL is still xAI, as the runtime keeps it). ``custom``, a named ``providers:`` /
+    ``custom_providers:`` entry, or a bare ``base_url`` belongs to whoever owns the endpoint host
+    (the runtime's own host table), ``custom`` when no provider claims it. ``""`` for an unset or
+    ``auto`` provider without a URL: such a slot inherits its parent's route."""
+    name = str(provider or "").strip()
+    canonical = normalize_provider(name) if name else ""
+    url = str(base_url or "").strip()
+    if canonical in ("", "auto") and not url:
+        return ""
+    if canonical not in ("", "auto", "custom"):
+        entry = _get_named_custom_provider(name, config=config, resolve_credentials=False)
+        if entry is None or canonical in ("xai", "xai-oauth"):
+            return canonical
+        url = url or str(entry.get("base_url") or "").strip()
+    from agent.model_metadata import _infer_provider_from_url
+    return (_infer_provider_from_url(url, metadata=False) if url else None) or "custom"
+
+
 def _get_named_custom_provider(
     requested_provider: str, *, config: Optional[dict[str, Any]] = None,
     resolve_credentials: bool = True,

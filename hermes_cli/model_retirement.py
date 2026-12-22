@@ -88,11 +88,11 @@ def warn_retired_models_at_startup(config: dict) -> None:
     from hermes_cli.xai_retirement import (
         MIGRATION_GUIDE_URL,
         RETIREMENT_DATE,
-        find_retired_xai_refs,
         format_issue,
+        scan_retired_xai_refs,
     )
 
-    retired_xai_refs = find_retired_xai_refs(config)
+    retired_xai_refs = scan_retired_xai_refs()  # the same reader as doctor and `hermes migrate xai`
     if retired_xai_refs:
         sys.stderr.write(f"\033[33m⚠ xAI retires {len(retired_xai_refs)} model(s) in your config on {RETIREMENT_DATE}:\033[0m\n")
         for ref in retired_xai_refs:

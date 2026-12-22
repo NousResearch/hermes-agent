@@ -50,20 +50,14 @@ def _looks_like_xai(model_id: Optional[str]) -> bool:
     return isinstance(model_id, str) and _normalize(model_id).startswith("grok-")
 
 
-_XAI_PROVIDERS = frozenset({"", "auto", "xai", "xai-oauth"})
-_XAI_HOSTS = ("x.ai", "grok.com")
+_XAI_ROUTES = frozenset({"", "xai", "xai-oauth"})  # "": an unresolved main ``auto`` route
 
 
-def _routes_to_xai(model: str, provider: Any, base_url: Any) -> bool:
-    """A prefixed ``x-ai/``/``xai/`` id is xAI's on any route (OpenRouter). A bare id is xAI's only
-    when no other provider or endpoint is named: Copilot or a custom server picks its own names."""
-    if _normalize(model) != model.strip().lower():
-        return True
-    from hermes_cli.providers import normalize_provider
-    from utils.urls import base_url_host_matches
-    url = str(base_url or "").strip()
-    return normalize_provider(str(provider or "")) in _XAI_PROVIDERS and (
-        not url or any(base_url_host_matches(url, host) for host in _XAI_HOSTS))
+def _routes_to_xai(model: str, route: str) -> bool:
+    """A prefixed ``x-ai/``/``xai/`` id names xAI's model on any route (OpenRouter). A bare id is
+    xAI's only on a slot whose route (:func:`slot_route_provider`) is xAI: Copilot or another
+    endpoint picks its own names."""
+    return _normalize(model) != model.strip().lower() or route in _XAI_ROUTES
 
 
 def _main_model_slot(config: dict[str, Any]) -> tuple[str, Any]:
@@ -83,10 +77,12 @@ def _main_model_slot(config: dict[str, Any]) -> tuple[str, Any]:
     return "model.default", None
 
 
-def _model_slots(config: dict[str, Any]) -> list[tuple[str, Any, Any, Any]]:
-    """Every model slot as ``(raw path, model, provider, base_url)``."""
+def _model_slots(config: dict[str, Any]) -> list[tuple[str, Any, str]]:
+    """Every model slot as ``(raw path, model, route)``; route is :func:`slot_route_provider`, and a
+    slot naming no provider or URL (``auto``) takes the main model's route, as the runtime does."""
     from hermes_cli.config_model_section import _normalize_root_model_keys
     from hermes_cli.fallback_config import _fallback_candidates
+    from hermes_cli.runtime_provider_custom import slot_route_provider
 
     def _sub(*keys: str) -> dict[str, Any]:
         node: Any = config
@@ -94,20 +90,23 @@ def _model_slots(config: dict[str, Any]) -> list[tuple[str, Any, Any, Any]]:
             node = node.get(key) if isinstance(node, dict) else None
         return node if isinstance(node, dict) else {}
 
+    def _route(slot: dict[str, Any]) -> str:
+        return slot_route_provider(slot.get("provider"), slot.get("base_url"), config) or main_route
+
     canon = _normalize_root_model_keys(config).get("model")  # lifts root/nested provider + base_url
     canon = canon if isinstance(canon, dict) else {}
-    slots = [(*_main_model_slot(config), canon.get("provider"), canon.get("base_url"))]
+    main_route = slot_route_provider(canon.get("provider"), canon.get("base_url"), config)
+    slots = [(*_main_model_slot(config), main_route)]
     for key in ("fallback_providers", "fallback_model"):
         for where, entry in _fallback_candidates(key, config.get(key)):
             if isinstance(entry, dict):
-                slots.append((f"{where}.model", entry.get("model"), entry.get("provider"), entry.get("base_url")))
+                slots.append((f"{where}.model", entry.get("model"), _route(entry)))
     for name, slot in _sub("auxiliary").items():
         if isinstance(slot, dict):
-            slots.append((f"auxiliary.{name}.model", slot.get("model"), slot.get("provider"), slot.get("base_url")))
-    delegation = _sub("delegation")
-    slots.append(("delegation.model", delegation.get("model"), delegation.get("provider"), delegation.get("base_url")))
+            slots.append((f"auxiliary.{name}.model", slot.get("model"), _route(slot)))
+    slots.append(("delegation.model", _sub("delegation").get("model"), _route(_sub("delegation"))))
     for keys in (("tts", "xai"), ("plugins", "image_gen", "xai")):
-        slots.append((".".join(keys) + ".model", _sub(*keys).get("model"), "xai", None))
+        slots.append((".".join(keys) + ".model", _sub(*keys).get("model"), "xai"))
     return slots
 
 
@@ -122,9 +121,9 @@ def find_retired_xai_refs(config: dict[str, Any]) -> list[RetirementIssue]:
     if not isinstance(config, dict):
         return []
     issues: list[RetirementIssue] = []
-    for path, model, provider, base_url in _model_slots(config):
+    for path, model, route in _model_slots(config):
         entry = _RETIRED_MODELS.get(_normalize(model)) if _looks_like_xai(model) else None
-        if entry is not None and _routes_to_xai(model, provider, base_url):
+        if entry is not None and _routes_to_xai(model, route):
             issues.append(RetirementIssue(
                 config_path=path,
                 current_model=model,
@@ -132,6 +131,14 @@ def find_retired_xai_refs(config: dict[str, Any]) -> list[RetirementIssue]:
                 reasoning_effort=entry.get("reasoning_effort"),
                 note=entry.get("note")))
     return issues
+
+
+def scan_retired_xai_refs() -> list[RetirementIssue]:
+    """THE reader for migrate, doctor and the startup warning: the user's config.yaml as written,
+    ``${VAR}`` references expanded the way load_config() expands them, so every surface judges the
+    values the runtime uses while each issue keeps the raw path :func:`apply_migration` writes."""
+    from hermes_cli.config import _expand_env_vars, read_raw_config
+    return find_retired_xai_refs(_expand_env_vars(read_raw_config()))
 
 
 def _effort_is_per_model(config_path: str) -> bool:
@@ -143,7 +150,8 @@ def format_issue(issue: RetirementIssue) -> str:
     """One-line human-readable rendering of a retirement issue."""
     parts = [f"{issue.config_path}: {issue.current_model!r} → use {issue.replacement!r}"]
     if issue.reasoning_effort and _effort_is_per_model(issue.config_path):
-        parts.append(f'(set agent.reasoning_overrides.{issue.replacement}: "{issue.reasoning_effort}")')
+        parts.append(f'(non-reasoning: agent.reasoning_overrides.{issue.replacement}: "{issue.reasoning_effort}" '
+                     f'turns reasoning off for every slot on {issue.replacement})')
     elif issue.reasoning_effort:
         parts.append(f'(set reasoning_effort: "{issue.reasoning_effort}")')
     if issue.note:
@@ -184,6 +192,34 @@ def _mapping(parent: Any, key: str) -> dict:
     return parent[key]
 
 
+def _write_reasoning_overrides(doc: Any, before: dict[str, Any], wants_off: dict[str, list[str]]) -> list[str]:
+    """Write ``agent.reasoning_overrides.<id>: none`` for a migrated non-reasoning slot only when it
+    changes no other slot: the override is keyed by model id, so every main/fallback slot resolving
+    to ``<id>`` after migration must already have wanted reasoning off. Returns user notes."""
+    from hermes_cli.config import _expand_env_vars
+    from hermes_constants import resolve_per_model_reasoning_effort, resolve_reasoning_config
+
+    agent = before.get("agent") if isinstance(before.get("agent"), dict) else {}
+    existing = agent.get("reasoning_overrides") if isinstance(agent.get("reasoning_overrides"), dict) else {}
+    old_ids = {path: model for path, model, _ in _model_slots(before) if _effort_is_per_model(path)}
+    new_ids = {path: model for path, model, _ in _model_slots(_expand_env_vars(doc))
+               if _effort_is_per_model(path) and isinstance(model, str) and model.strip()}
+    notes: list[str] = []
+    for new_model, off_paths in wants_off.items():
+        if resolve_per_model_reasoning_effort(new_model, existing) is not None:
+            notes.append(f"kept your existing agent.reasoning_overrides setting for {new_model}")
+            continue
+        sharing = [p for p, m in new_ids.items() if resolve_per_model_reasoning_effort(m, {new_model: "none"})]
+        reasoning = [p for p in sharing if p not in off_paths
+                     and resolve_reasoning_config(before, str(old_ids.get(p) or "")) != {"enabled": False}]
+        if reasoning:
+            notes.append(f"left agent.reasoning_overrides.{new_model} unset: {', '.join(reasoning)} also runs "
+                         f"{new_model} with reasoning on, so {', '.join(off_paths)} (was non-reasoning) now reasons too")
+            continue
+        _mapping(_mapping(doc, "agent"), "reasoning_overrides")[new_model] = "none"
+    return notes
+
+
 def apply_migration(
     config_path: Path, issues: list[RetirementIssue], backup: bool = True) -> ApplyResult:
     """Rewrite ``config_path`` in place (ruamel round-trip: comments, order, type literals kept).
@@ -210,9 +246,11 @@ def apply_migration(
     if doc is None:
         return unchanged
 
-    from hermes_constants import resolve_per_model_reasoning_effort
+    from hermes_cli.config import _expand_env_vars
+    before = _expand_env_vars(doc)  # the values the runtime reads, before this run
     resolved: list[RetirementIssue] = []
     notes: list[str] = []
+    wants_off: dict[str, list[str]] = {}  # replacement id -> per-model slots migrating to reasoning off
     for issue in issues:
         try:
             parent, leaf = _walk_to_parent(doc, issue.config_path)
@@ -221,21 +259,19 @@ def apply_migration(
         # Keep an explicit provider prefix (OpenRouter's ``x-ai/grok-3`` must stay routable).
         current = issue.current_model.strip()
         new_model = current[: len(current) - len(_normalize(current))] + issue.replacement
+        if isinstance(parent[leaf], str) and parent[leaf].strip() != current:
+            notes.append(f"{issue.config_path} read {current} through {parent[leaf]}; it now names {new_model} directly")
         parent[leaf] = new_model
         resolved.append(issue)
         if not issue.reasoning_effort:
             continue
-        if not _effort_is_per_model(issue.config_path):
-            parent["reasoning_effort"] = issue.reasoning_effort
-            continue
-        overrides = _mapping(_mapping(doc, "agent"), "reasoning_overrides")
-        kept = resolve_per_model_reasoning_effort(new_model, overrides)
-        if kept is None:
-            overrides[new_model] = issue.reasoning_effort
+        if _effort_is_per_model(issue.config_path):
+            wants_off.setdefault(new_model, []).append(issue.config_path)
         else:
-            notes.append(f"kept your existing agent.reasoning_overrides setting for {new_model}")
+            parent["reasoning_effort"] = issue.reasoning_effort  # this slot's own key
     if not resolved:
         return unchanged
+    notes.extend(_write_reasoning_overrides(doc, before, wants_off))
 
     backup_path: Optional[Path] = None
     if backup:

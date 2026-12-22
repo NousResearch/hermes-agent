@@ -259,7 +259,7 @@ def sandbox_host_roots(
         roots += [host for host, _ in _skill_dir_roots("")]
         if _cwd_mount_enabled() and not _workspace_volume_taken():
             # also bound by a container that is not persistent
-            roots += [*_mounted_workspace_cwd(), *_mounted_workspace_cwd(card_workspace)]
+            roots += [host for cwd in dict.fromkeys(("", card_workspace)) for host in _mounted_workspace_cwd(cwd)]
     return [root for host in roots if (root := _resolve_path(host)) is not None]
 
 

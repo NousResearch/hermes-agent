@@ -187,6 +187,23 @@ async def test_kanban_card_workspace_mounted_in_the_worker_is_attachable(host, m
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("volumes", [[], ["named:/workspace"]])
+async def test_cwd_is_shared_only_while_no_volume_owns_the_workspace(host, monkeypatch, volumes):
+    monkeypatch.setenv("TERMINAL_ENV", "docker")
+    monkeypatch.setenv("TERMINAL_CONTAINER_PERSISTENT", "false")
+    monkeypatch.setenv("TERMINAL_DOCKER_MOUNT_CWD_TO_WORKSPACE", "true")
+    monkeypatch.setenv("TERMINAL_CWD", str(host.document.parent))
+    monkeypatch.setenv("TERMINAL_DOCKER_VOLUMES", json.dumps(volumes))
+    card = SimpleNamespace(result=None, workspace_path=str(host.project.parent))
+    for path, task in ((host.document, None), (host.document, card), (host.project, card)):
+        adapter = await _kanban_artifact(str(path), task)
+        if volumes:
+            _assert_refused(adapter, path.name)
+        else:
+            assert adapter.uploaded == [path.read_text()]
+
+
+@pytest.mark.asyncio
 async def test_skill_asset_is_attached_from_docker(host, monkeypatch):
     monkeypatch.setenv("TERMINAL_ENV", "docker")
     external = host.home / "team-skills"

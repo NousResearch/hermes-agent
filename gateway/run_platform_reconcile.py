@@ -37,10 +37,13 @@ import threading
 import time
 from dataclasses import dataclass, fields, replace
 from pathlib import Path
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional, cast
 
 from gateway.run_shutdown import _log_suppressed
 from hermes_cli.profile_env import invalidate_env_file_cache, load_env_file
+
+if TYPE_CHECKING:
+    from gateway.run import GatewayRunner
 
 logger = logging.getLogger(__name__)
 
@@ -871,7 +874,7 @@ class GatewayPlatformReconcileMixin:
                     pending.append((platform, platform_config, adapter))
                 raw = await self._start_connect_pending(pending)
                 await self._start_aggregate_connect_results(raw or [], [], [])
-                self._ensure_unlanded_hot_starts_queued(items, pending)
+                self._queue_aborted_hot_starts(pending, raw)
             finally:
                 for platform, _config, _adapter in pending:
                     self._release_secondary_claims(primary, platform, holder)  # ty: ignore[missing-attribute]
@@ -879,14 +882,9 @@ class GatewayPlatformReconcileMixin:
         if getattr(self, "_failed_platforms", None):
             self._ensure_reconnect_watcher_running()
 
-    def _ensure_unlanded_hot_starts_queued(self, items: list, pending: list) -> None:
-        """Never leave a still-wanted hot-started platform with neither a live adapter nor a reconnect slot.
-
-        Hot starts reuse boot's connect path, which can abort or drop a replacement without queueing
-        recovery (for example when a restart/drain flag flips ``startup_should_abort`` mid-apply). Queue
-        an unlanded replacement with the supervised reconnect watcher so an already-retired platform
-        cannot vanish from ``self.adapters`` permanently while the gateway keeps serving turns.
-        """
+    def _queue_aborted_hot_starts(self, pending: list, raw: Optional[list]) -> None:
+        """Recover cancelled starts without overriding the aggregate's terminal failure decisions."""
+        runner = cast("GatewayRunner", self)
         if not getattr(self, "_running", False):
             return
         if (getattr(self, "_stop_task", None) is not None
@@ -896,16 +894,21 @@ class GatewayPlatformReconcileMixin:
         failed = self._failed_platforms
         if failed is None:
             failed = self._failed_platforms = {}
-        by_platform = {p: a for p, _cfg, a in pending}
-        for platform, platform_config, _build_print in items:
-            if platform in self.adapters or platform in failed:
-                continue  # already published or already queued for retry
-            adapter = by_platform.get(platform)
-            if adapter is None or not self._primary_platform_wanted(platform, platform_config):
-                continue  # never built (its own build failure owns status), or no longer wanted
-            failed[platform] = self._reconnect_queue_entry(
+        # None means the whole batch was torn down. Otherwise only explicit aborts
+        # need recovery. A non-retryable failure deliberately has no reconnect slot.
+        aborted = None if raw is None else {
+            row[0] for row in raw if not isinstance(row, Exception) and row[3] == "aborted"
+        }
+        for platform, platform_config, adapter in pending:
+            if aborted is not None and platform not in aborted:
+                continue
+            if platform in runner.adapters or platform in failed:
+                continue
+            if not self._primary_platform_wanted(platform, platform_config):
+                continue
+            failed[platform] = runner._reconnect_queue_entry(
                 platform, adapter, platform_config, attempts=0, delay=0.0, queued=True)
-            self._update_platform_runtime_status(
+            runner._update_platform_runtime_status(
                 platform.value, platform_state="retrying", error_code=None,
                 error_message="hot start did not connect replacement; queued for reconnect",
             )

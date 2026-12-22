@@ -12,6 +12,7 @@ from gateway.config import GatewayConfig, Platform, PlatformConfig
 from gateway.platforms.base import BasePlatformAdapter, SendResult
 from gateway.platforms.helpers import MessageDeduplicator
 from gateway.run import GatewayRunner
+from gateway.run_platform_reconcile import BuildPrint
 
 
 class StubAdapter(BasePlatformAdapter):
@@ -76,6 +77,52 @@ def _make_runner():
     # the test's isolated HERMES_HOME.
     runner.session_store._routing_home = None
     return runner
+
+
+def _hot_replacement_runner(candidate):
+    runner = _make_runner()
+    runner._platform_lock_takeover_on_start = False
+    runner._multiplex_on = lambda: False
+    runner._primary_claim_refused = lambda *args: False
+    runner._prepare_primary_adapter = AsyncMock(return_value=candidate)
+    runner._ensure_reconnect_watcher_running = MagicMock()
+    runner._update_platform_runtime_status = MagicMock()
+    return runner
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("retryable", [False, True])
+async def test_hot_replacement_keeps_the_connect_failure_verdict(retryable):
+    candidate = StubAdapter(fatal_error="invalid configuration", fatal_retryable=retryable)
+    runner = _hot_replacement_runner(candidate)
+    platform = candidate.platform
+
+    await runner._hot_start_primary_platforms([
+        (platform, runner.config.platforms[platform], BuildPrint("new")),
+    ])
+
+    assert candidate.connect_calls == [False]
+    status = runner._update_platform_runtime_status.call_args.kwargs
+    assert status["platform_state"] == ("retrying" if retryable else "fatal"), status
+    assert status["error_code"] == "test_error"
+    assert (platform in runner._failed_platforms) is retryable
+    assert runner._ensure_reconnect_watcher_running.call_count == int(retryable)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("whole_batch", [False, True])
+async def test_hot_replacement_recovers_only_aborted_connects(whole_batch):
+    candidate = StubAdapter()
+    runner = _hot_replacement_runner(candidate)
+    platform = candidate.platform
+    settings = runner.config.platforms[platform]
+    outcome = None if whole_batch else [(platform, candidate, settings, "aborted", None)]
+    runner._start_connect_pending = AsyncMock(return_value=outcome)
+
+    await runner._hot_start_primary_platforms([(platform, settings, BuildPrint("new"))])
+
+    assert runner._failed_platforms[platform]["predecessor"] is candidate
+    runner._ensure_reconnect_watcher_running.assert_called_once_with()
 
 
 # --- Startup queueing ---

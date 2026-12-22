@@ -1,4 +1,4 @@
-"""Kanban workflow definition: validation.
+"""Kanban workflow definition: validation, and the copies that derive from it.
 
 ``DEFAULT_WORKFLOW`` is data the kernel does not consult yet (Phase 0 of #54818).
 The manual move matrix is pinned to the live dashboard API in
@@ -12,10 +12,31 @@ from types import MappingProxyType
 
 import pytest
 
+from hermes_cli import kanban_db as kb
+from hermes_cli import kanban_output
 from hermes_cli import kanban_workflow as kw
+from tools import kanban_tools_schemas
 
 
 W = kw.DEFAULT_WORKFLOW
+
+
+def test_cli_icon_for_every_status():
+    # CLI: every listable status has a glyph (was missing triage + review).
+    assert set(kanban_output._STATUS_ICONS) == kb.VALID_STATUSES
+
+
+def test_agent_tool_status_enum_covers_every_status():
+    # Was missing scheduled + review, so an agent could not filter on them.
+    schema = next(s for s in _all_tool_schemas() if s["name"] == "kanban_list")
+    enum = schema["parameters"]["properties"]["status"]["enum"]
+    assert set(enum) == kb.VALID_STATUSES
+
+
+def _all_tool_schemas():
+    for value in vars(kanban_tools_schemas).values():
+        if isinstance(value, dict) and "name" in value and "parameters" in value:
+            yield value
 
 
 @pytest.mark.parametrize("mutate, message", [

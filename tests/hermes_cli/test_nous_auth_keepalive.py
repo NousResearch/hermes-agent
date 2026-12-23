@@ -289,3 +289,13 @@ def test_keepalive_reports_relogin_required_to_auth_health_monitor(monkeypatch):
     monkeypatch.setattr("agent.credential_pool.load_pool", lambda _p: _Pool([dead, healthy], selected=dead, peek_entry=healthy))
     assert keepalive.refresh_nous_auth_keepalive_once() is False
     assert reported == []
+
+    # Pool path: terminal recovery removes the last device_code row (pool emptied) -> still notifies.
+    class _EmptyingPool(_Pool):
+        def try_refresh_current(self):
+            self._entries.clear()
+            self._peek = None
+
+    monkeypatch.setattr("agent.credential_pool.load_pool", lambda _p: _EmptyingPool([dead], selected=dead, peek_entry=dead))
+    assert keepalive.refresh_nous_auth_keepalive_once() is False
+    assert reported == [("nous", StaleReason.REFRESH_REJECTED, "Invalid refresh token")]

@@ -163,7 +163,7 @@ def _refresh_selected_pool_entry(*, min_key_ttl_seconds: int, min_access_ttl_sec
     key_usable = _agent_key_is_usable(_entry_state(entry), min_key_ttl_seconds)
     if access_expiring or not key_usable:
         if pool.try_refresh_current() is None:
-            if getattr(pool, "peek", lambda: None)() is None and _pool_all_dead(pool):
+            if getattr(pool, "peek", lambda: None)() is None and (not pool.has_credentials() or _pool_all_dead(pool)):
                 _report_nous_relogin_required()
             return False
         logger.debug("Nous auth keepalive: refreshed credential pool entry")

@@ -59,10 +59,9 @@ from process_identity import holder_namespace_token
 from session_rules.session_ids import new_session_id as mint_session_id
 from agent.conversation_compression_watermark import held_archive_watermark, held_history_predates_commit
 from agent.conversation_compression_store import (
-    UNREAD_ROWS_BLOCK,
+    UNREAD_ROWS_BLOCK, RetainedTail, _adopted_head,
     _active_watermark, _capture_authoritative_cooldown_under_lease, _cover_unseen_rows, _held_rows, _parent_deliberately_ended,
     _read_conversation, _reopen_orphaned_parent, _rollback_durable_cooldown, _session_was_rotated_by_compression,
-    _adopted_head, RetainedTail,
 )
 
 logger = logging.getLogger(__name__)

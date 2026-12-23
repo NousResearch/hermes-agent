@@ -4,10 +4,10 @@ Lets a Bot Mode agent message a teammate (a profile on this install, an agent on
 a registered peer gateway, or one on another Desktop-connected machine): the
 target is validated against the live roster, the attribution prefix is applied
 server-side, and the reply arrives later via the background-process completion
-notification (fire-and-forget). Containment: the schema is injected ONLY into a
-bot's canonical "Bot Chat" session on a Bot-Mode-managed install (same gate as
-``bots/roster_probe.py``; never in the registry or any toolset), and dispatch
-re-checks that gate so a forged call returns a structured error. Delivery
+notification (fire-and-forget). Containment: the schema is injected ONLY on a
+Bot-Mode-managed install, into a bot's canonical "Bot Chat" session or a Desktop
+chat with it (never in the registry or any toolset), and dispatch re-checks that
+gate so a forged call returns a structured error. Delivery
 (target resolution, transports, DM files, the background runner) is
 ``bots/dm_delivery.py``.
 """
@@ -21,7 +21,7 @@ from typing import Any, Optional
 
 from agent.system_prompt import is_bot_chat
 from bots.dm_delivery import MESSAGE_MAX_CHARS, Sender, _default_home, _err
-from bots.roster_probe import BOT_CHAT_TITLE
+from bots.roster_probe import BOT_CHAT_TITLE, is_bot_mode_managed
 
 logger = logging.getLogger(__name__)
 
@@ -89,25 +89,25 @@ def message_agent_tool_schema() -> dict:
 
 
 def message_agent_authorized(agent: Any) -> bool:
-    """The ``message_agent`` gate: a protocol-enabled agent whose session is a managed
-    Bot-Mode canonical Bot Chat. Session-stable, so it is prompt-cache safe to re-evaluate
-    on every tool-snapshot rebuild. Never raises."""
+    """The ``message_agent`` gate: a protocol-enabled agent on a Bot-Mode-managed install whose
+    session is its canonical Bot Chat or a Desktop chat. Session-stable (the platform is fixed
+    when the agent is built), so it is prompt-cache safe to re-evaluate on every tool-snapshot
+    rebuild. Never raises."""
     try:
         if not getattr(agent, "_bot_mode_protocol", True):
             return False
-        from bots.roster_probe import BOT_CHAT_TITLE, is_bot_mode_managed
-
         # Managed-install check, NOT section non-emptiness: a SOUL.md carrying the
         # legacy protocol text gets an empty section but must still get the tool.
-        return _session_title(agent) == BOT_CHAT_TITLE and is_bot_mode_managed(_agent_home(agent))
+        return _messaging_session(agent) and is_bot_mode_managed(_agent_home(agent))
     except Exception:  # pragma: no cover — must never break a turn
         logger.debug("message_agent_authorized failed", exc_info=True)
         return False
 
 
 def ensure_message_agent_tool(agent: Any) -> bool:
-    """Inject the ``message_agent`` schema into a Bot Chat agent's tool list (once per turn).
-    Idempotent while membership is unchanged. Drop the schema when the chat loses its title."""
+    """Inject the ``message_agent`` schema into an authorized session's tool list (once per turn).
+    Idempotent while membership is unchanged. Drop the schema when the session stops qualifying
+    (a non-Desktop Bot Chat that loses its title)."""
     try:
         if not getattr(agent, "_bot_mode_protocol", True):
             return False
@@ -160,13 +160,20 @@ def message_agent_tool(target: str = "", message: str = "", task_id: Optional[st
     home = _agent_home(agent)
     try:
         from bots.roster_probe import (
-            BOT_CHAT_TITLE, NO_REPLY_MARKER, _display_name, _handle, _hermes_root, _peers,
-            _profile_name as _self_profile_name, _roster, is_bot_mode_managed,
+            NO_REPLY_MARKER, _display_name, _handle, _hermes_root, _peers,
+            _profile_name as _self_profile_name, _roster,
         )
 
-        if _session_title(agent) != BOT_CHAT_TITLE:
-            return _err("message_agent is only available in a Bot Mode 'Bot Chat' session. "
-                        "This session is not one; do not retry.")
+        if not _messaging_session(agent):
+            return _err("message_agent is only available in a Bot Mode 'Bot Chat' session or a Desktop chat "
+                        "the user opened with an agent (not group-room sessions or side agents), and this "
+                        "session could not be confirmed as one. Do not retry in this turn.")
+        # A cache-parity fork (background review, /review, /refine, /btw) advertises the parent's
+        # tools[] but is not the conversation: it has no chat to wake with the reply. Its thread
+        # whitelist already denies this call; refusing here too keeps that from being load-bearing.
+        if getattr(agent, "_turn_origin", None):
+            return _err("message_agent is unavailable in a review or side-question fork; "
+                        "only the conversation itself can message a teammate. Do not retry.")
         if not is_bot_mode_managed(home):
             return _err("This install is not Bot-Mode-managed (no bot roster); "
                         "message_agent is unavailable. Do not retry.")
@@ -225,3 +232,75 @@ def _session_title(agent: Any) -> str:
     with contextlib.suppress(Exception):
         return BOT_CHAT_TITLE if is_bot_chat(agent) else ""
     return ""
+
+
+# The Desktop (and Webapp) chat surface's agent platform: ``gateway.session_policy.SURFACES['gui']``,
+# the same session marker ``tui_gateway.agent_factory._gui_surface_toolsets`` reads. A side chat the
+# user opened with a bot is a human-driven session whose completion notifications reach that chat.
+# Cron ("cron"), the curator ("curator"), group rooms ("bot_room"), subagents ("subagent") and
+# kanban workers (CLI runs tagged "kanban") are built on other platforms. The detached /bg and /btw
+# side agents keep the parent's platform but have no chat of their own for the reply, so they and
+# any delegated child are excluded by their own markers too.
+_DESKTOP_PLATFORM = "desktop"
+# A classic group-room member session is ALSO a Desktop session (``session.create`` with source "gui"),
+# but it is room plumbing, not a chat the user opened: Desktop creates it hidden and titled
+# "Group: <room> · <thread>" (hermes-bots ``group-turns.ts``). The canonical gateway keeps no
+# ``room_plumbing`` flag (it becomes ``follow_profile_config``, which Bot Chats carry too), so the
+# marker is the server's own room-plumbing fallback, ``hidden`` plus the "Group:" title
+# (``tui_gateway.agent_factory._stored_session_runtime_overrides``), written at creation before the
+# first turn. A later segment of the same route does NOT keep both on one row: a reset (manual, or
+# on context exhaustion) publishes a child with neither, and a rotating compression MOVES the title
+# to the child (the parent keeps ``hidden``, loses the title) without copying ``hidden``. Every such
+# child names its parent, so the check reads the whole lineage back to the route's first row: some
+# segment hidden AND some segment titled "Group:". Once a room, always a room, the same answer on
+# every segment. A Bot Chat is hidden but never titled "Group:". Limits: a user chat titled
+# "Group: …" keeps the tool only while it stays visible (Desktop's stray-room sweep may hide it,
+# and from then on it reads as a room), and a room row an older Desktop created visible keeps the
+# tool until that sweep hides it.
+_ROOM_TITLE_PREFIX = "Group:"
+_LINEAGE_WALK_LIMIT = 512
+
+
+def _row_fields(row: Any) -> tuple[bool, str, Optional[str]]:
+    if isinstance(row, dict):
+        return bool(row.get("hidden")), str(row.get("title") or ""), row.get("parent_session_id")
+    return bool(row.hidden), str(row.title or ""), row.parent_session_id
+
+
+def _room_member_session(agent: Any) -> bool:
+    """Whether the agent runs a classic group-room member session (hidden "Group:" lineage). An
+    unreadable row counts as one: refusing the tool is the safe side."""
+    sid = getattr(agent, "session_id", None)
+    hidden = titled = False
+    try:
+        store = getattr(agent, "persistence", None)
+        db = getattr(agent, "_session_db", None) if store is None else None
+        read = store.sessions.get if store is not None else (db.get_session if db is not None else None)
+        seen: set = set()
+        while sid and read is not None and sid not in seen and len(seen) < _LINEAGE_WALK_LIMIT:
+            seen.add(sid)
+            row = read(sid)
+            if row is None:
+                break
+            row_hidden, title, sid = _row_fields(row)
+            hidden = hidden or row_hidden
+            titled = titled or title.strip().startswith(_ROOM_TITLE_PREFIX)
+            if hidden and titled:
+                return True
+    except Exception:
+        logger.debug("message_agent room-session check failed", exc_info=True)
+        return True
+    return False
+
+
+def _desktop_chat(agent: Any) -> bool:
+    return (getattr(agent, "platform", None) == _DESKTOP_PLATFORM
+            and not int(getattr(agent, "_delegate_depth", 0) or 0)
+            and getattr(agent, "side_agent", False) is not True
+            and not _room_member_session(agent))
+
+
+def _messaging_session(agent: Any) -> bool:
+    """Whether this session may send agent DMs: the bot's canonical Bot Chat, or a Desktop chat.
+    Bot Chat first: it answers from the title alone, without walking a long Bot Chat lineage."""
+    return _session_title(agent) == BOT_CHAT_TITLE or _desktop_chat(agent)

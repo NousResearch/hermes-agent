@@ -49,14 +49,14 @@ const pointers = new WeakMap<PreviewInputHandle, DrivePoint>()
 /** A placeholder, not a position — see `pointerPlaced`. */
 const ORIGIN: DrivePoint = { x: 0, y: 0 }
 
-const pointerOn = (input: PreviewInputHandle): DrivePoint => pointers.get(input) ?? ORIGIN
+const pointerOn = (input: PreviewInputHandle): DrivePoint => pointers.get(input.page ?? input) ?? ORIGIN
 
 /** Whether the pointer has ever been sent anywhere on this page. Until it has,
  *  its notional spot is the top-left corner, which is a real coordinate a
  *  caller can wheel or click at by accident — so callers that only need it to
  *  be SOMEWHERE sensible have to know the difference. */
 export function pointerPlaced(input: PreviewInputHandle): boolean {
-  return pointers.has(input)
+  return pointers.has(input.page ?? input)
 }
 
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
@@ -79,7 +79,7 @@ export async function glideTo(input: PreviewInputHandle, to: DrivePoint): Promis
     await wait(GLIDE_MS / GLIDE_STEPS)
   }
 
-  pointers.set(input, to)
+  pointers.set(input.page ?? input, to)
 }
 
 /** Press and release at the pointer's current spot. `clicks` of 3 selects the

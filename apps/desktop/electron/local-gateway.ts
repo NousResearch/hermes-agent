@@ -350,9 +350,13 @@ export function localGatewayDial<T extends { baseUrl: string; gatewayEndpoint?: 
       // Callers check the first descriptor; a re-ensure may still answer without one.
       if (!current.gatewayEndpoint) {throw new Error('Local gateway connection has no gateway endpoint')}
 
-      // Another host's gateway mints over its own ticket command; the socket ticket is host-scoped.
+      // Another host's gateway mints over its own ticket command; route interactive tickets by
+      // profile only when the host's hello advertised `interactive_profile_routing`.
       if (isRemoteGatewayDescriptor(current)) {
-        const profile = purpose === 'interactive' ? null : remoteTicketProfile(opts.profile)
+        const profile =
+          purpose === 'interactive' && !current.gatewayEndpoint?.interactive_profile_routing
+            ? null
+            : remoteTicketProfile(opts.profile)
 
         return opts.prepare(current.baseUrl, await remoteTicketsOf(current as RemoteGatewayDescriptor).mint(purpose, profile))
       }

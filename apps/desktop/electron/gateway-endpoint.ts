@@ -18,4 +18,8 @@ export interface GatewayEndpoint {
   /** Set by Desktop, never by the gateway: `ssh` marks an endpoint another host advertised, whose
    *  `profile_id`, control socket and `api_origin` are that host's. Absent: this machine's gateway. */
   transport?: 'ssh'
+  /** Set from `tickets --serve` hello when the host supports routing `interactive` tickets by profile. */
+  interactive_profile_routing?: boolean
+  /** Lowercase profile names served by this gateway instance, from `tickets --serve` hello. */
+  served_profiles?: string[]
 }

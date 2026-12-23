@@ -54,6 +54,36 @@ def _profile_home(name: str) -> Path | None:
     return profiles.get_profile_dir(name).resolve() if profiles.profile_exists(name) else None
 
 
+def _served_profile_names(endpoint) -> list[str]:
+    """Lowercase profile names served by *endpoint* (``default`` for the root home), or ``[]``
+    when the control socket cannot confirm the list for this exact gateway instance."""
+    from hermes_cli import profiles
+    from hermes_cli.gateway_runtime_attach import DISCOVER_TIMEOUT
+    from hermes_cli.gateway_runtime_discovery import query_identify
+    try:
+        payload = query_identify(Path(endpoint.control_home or endpoint.profile_id), timeout=DISCOVER_TIMEOUT)
+    except (OSError, ValueError):
+        return []
+    entries = payload.get("served_profiles")
+    if payload.get("instance_id") != endpoint.instance_id or not isinstance(entries, list):
+        return []
+    root = profiles.get_profile_dir("default").resolve()
+    profiles_root = (root / "profiles").resolve()
+    names: list[str] = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        home_val = entry.get("profile_id") or entry.get("home")
+        if not isinstance(home_val, str) or not home_val:
+            continue
+        resolved = Path(home_val).resolve()
+        if resolved == root:
+            names.append("default")
+        elif resolved.parent == profiles_root:
+            names.append(resolved.name.lower())
+    return sorted(set(names))
+
+
 def _gateway_lacks(endpoint, profile_home: Path) -> bool:
     """The same gateway instance is still answering, ready, with a well-formed served list that has
     the launch profile and not *profile_home*. Any doubt (another instance, draining, a list that
@@ -98,8 +128,6 @@ def _reply(line: bytes | None, mint) -> dict:
     if not isinstance(purpose, str) or purpose not in TICKET_PURPOSES:
         return refuse(request_id, "unsupported_purpose", "purpose must be one of: " + ", ".join(TICKET_PURPOSES))
     profile_home = None
-    if purpose == "interactive" and "profile" in request:
-        return refuse(request_id, "invalid_request", "an interactive ticket takes no profile: it serves every one")
     if "profile" in request:  # present, even as null, is a request for that profile
         try:
             if not isinstance(request["profile"], str):
@@ -144,7 +172,16 @@ def cmd_gateway_tickets(args) -> None:
 
         def mint(purpose, profile_home):
             if purpose == "interactive":
-                return mint_ticket(home, endpoint, scope="host")
+                if profile_home is None or str(profile_home) == endpoint.profile_id:
+                    return mint_ticket(home, endpoint, scope="host")
+                routed = replace(endpoint, profile_id=str(profile_home),
+                                 control_home=endpoint.control_home or endpoint.profile_id)
+                try:
+                    return mint_ticket(home, routed, scope="host")
+                except TicketUnavailable as exc:
+                    if _gateway_lacks(replace(endpoint, control_home=routed.control_home), profile_home):
+                        raise TicketUnavailable(PROFILE_NOT_SERVED) from exc
+                    raise
             if profile_home is None or str(profile_home) == endpoint.profile_id:
                 return mint_ticket(home, endpoint, purpose=purpose)
             # Same gateway, the sibling's home: its control socket mints for every home it serves.
@@ -158,8 +195,12 @@ def cmd_gateway_tickets(args) -> None:
                 raise
 
         try:
-            _write(out, {"type": "hello", "protocol": TICKETS_PROTOCOL,
-                         "endpoint": _verdict_payload(receipt)["endpoint"]})
+            hello = {"type": "hello", "protocol": TICKETS_PROTOCOL,
+                     "endpoint": _verdict_payload(receipt)["endpoint"],
+                     "interactive_profile_routing": True}
+            if served_names := _served_profile_names(endpoint):
+                hello["served_profiles"] = served_names
+            _write(out, hello)
             for line in _request_lines(sys.stdin.buffer):
                 _write(out, _reply(line, mint))
         except BrokenPipeError:

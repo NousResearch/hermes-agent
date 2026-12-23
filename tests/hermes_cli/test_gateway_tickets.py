@@ -333,19 +333,54 @@ def test_serve_mints_the_host_scoped_interactive_ticket_for_the_websocket(home):
 
 
 @pytest.mark.platforms("linux", "macos")
-@pytest.mark.parametrize("profile", ["beta", "default", None, "no-such", 7])
-def test_an_interactive_request_that_names_a_profile_is_refused(home, profile):
+@pytest.mark.parametrize("profile, code", [
+    ("no-such", "unknown_profile"),
+    (None, "invalid_request"),
+    (7, "invalid_request"),
+    ("../beta", "invalid_request"),
+    ("", "invalid_request"),
+    ("Beta", "invalid_request"),
+])
+def test_an_interactive_request_with_an_invalid_or_unknown_profile_is_refused(home, profile, code):
     beta = _named(home, "beta")
     tickets = TicketStore("owner", frozenset({str(home), str(beta)}))
     stop = _serve(home, tickets)
     try:
         with _channel(home) as (_hello, ask, _done):
             refused = ask(json.dumps({"id": 3, "purpose": "interactive", "profile": profile}))
-            assert (refused["id"], refused["ok"], refused["error"]["code"]) == (3, False, "invalid_request")
+            assert (refused["id"], refused["ok"], refused["error"]["code"]) == (3, False, code)
             assert "ticket" not in refused and not tickets.outstanding()
             assert ask('{"id":4,"purpose":"interactive"}')["ok"] is True
     finally:
         stop()
+
+
+@pytest.mark.platforms("linux", "macos")
+def test_hello_advertises_interactive_profile_routing_and_served_profiles(home):
+    beta = _named(home, "beta")
+    _named(home, "solo")
+    tickets = TicketStore("owner", frozenset({str(home), str(beta)}))
+    with _owner(home, (home, beta), tickets), _channel(home) as (hello, _ask, done):
+        assert hello["interactive_profile_routing"] is True
+        assert hello["served_profiles"] == ["beta", "default"]
+    assert "Traceback" not in done["stderr"]
+
+
+@pytest.mark.platforms("linux", "macos")
+def test_serve_mints_interactive_ticket_for_a_served_profile_and_refuses_unserved(home):
+    beta = _named(home, "beta")
+    _named(home, "solo")
+    tickets = TicketStore("owner", frozenset({str(home), str(beta)}))
+    with _owner(home, (home, beta), tickets), _channel(home) as (_hello, ask, done):
+        reply = ask('{"id":"ws-beta","purpose":"interactive","profile":"beta"}')
+        assert {k: v for k, v in reply.items() if k != "ticket"} == {"id": "ws-beta", "ok": True, "expires_in": 30}
+        grant = tickets.redeem(reply["ticket"], profile_id=None, purpose="interactive")
+        assert (grant["profile_id"], grant["scope"]) == (str(beta), "host")
+
+        refused = ask('{"id":"ws-solo","purpose":"interactive","profile":"solo"}')
+        assert (refused["id"], refused["ok"], refused["error"]["code"]) == ("ws-solo", False, "profile_not_served")
+        assert "ticket" not in refused and not tickets.outstanding()
+    assert reply["ticket"] not in done["stderr"]
 
 
 @contextmanager

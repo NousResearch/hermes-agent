@@ -153,7 +153,12 @@ export async function resolveSharedSshProfileBackend<T extends { baseUrl?: strin
   }
 
   if (isRemoteGatewayDescriptor(base)) {
-    return null
+    const gw = (base as { gatewayEndpoint?: { interactive_profile_routing?: unknown; served_profiles?: unknown } }).gatewayEndpoint
+    const servedByGateway = Array.isArray(gw?.served_profiles) ? gw.served_profiles : null
+
+    if (gw?.interactive_profile_routing !== true || !servedByGateway?.includes(key)) {
+      return null
+    }
   }
 
   return { ...base, profile: key, connectionId: source.id, sharedRemote: true, remoteProfile: '' }

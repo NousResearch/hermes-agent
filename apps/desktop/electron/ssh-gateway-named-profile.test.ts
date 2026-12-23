@@ -114,3 +114,129 @@ describe('a named profile on an attached SSH host', () => {
     })
   })
 })
+
+describe('a host gateway that advertises served_profiles and interactive_profile_routing', () => {
+  function routingSsh() {
+    const attaches: string[] = []
+    const openLinesCalls: string[] = []
+
+    return {
+      attaches,
+      openLinesCalls,
+      exec: async (command: string) => {
+        if (command.includes('--probe')) {
+          return `${JSON.stringify({ protocol: 1, purposes: ['native-http', 'native-profile-create', 'native-profile-registry', 'interactive'], windows_service_session: false })}\n__HERMES_DESKTOP_EXIT=0\n`
+        }
+
+        attaches.push(profileOf(command))
+
+        return `${JSON.stringify({ state: 'ready', endpoint: endpointFor(profileOf(command)) })}\n__HERMES_DESKTOP_EXIT=0\n`
+      },
+      openLines: (command: string) => {
+        openLinesCalls.push(command)
+        const own = profileOf(command)
+        const child: any = new EventEmitter()
+        child.stdout = new PassThrough()
+        child.stderr = new PassThrough()
+        child.stdin = new PassThrough()
+        child.stdin.setEncoding('utf8')
+        child.kill = () => child.emit('close', null)
+        child.stdin.on('finish', () => child.emit('close', 0))
+        child.stdin.on('data', (chunk: string) => {
+          for (const line of chunk.split('\n').filter(Boolean)) {
+            const req = JSON.parse(line)
+            const home = req.profile ?? own
+            const served = own === 'solo' ? home === 'solo' : home !== 'solo'
+
+            const reply = served
+              ? { id: req.id, ok: true, ticket: `tk-${req.purpose}@${home}`, expires_in: 60 }
+              : { id: req.id, ok: false, error: { code: 'profile_not_served', message: 'the running gateway does not serve this profile' } }
+
+            child.stdout.write(`${JSON.stringify(reply)}\n`)
+          }
+        })
+        const servedProfiles = own === 'solo' ? ['solo'] : ['default', 'work']
+
+        setTimeout(() => {
+          child.stdout.write(
+            `${JSON.stringify({
+              type: 'hello',
+              protocol: 1,
+              interactive_profile_routing: true,
+              served_profiles: servedProfiles,
+              endpoint: endpointFor(own)
+            })}\n`
+          )
+        }, 1)
+
+        return createChildLineStream(child)
+      }
+    }
+  }
+
+  async function ensureWith(host: ReturnType<typeof routingSsh>, defaultCache: { value: any }, profile: string) {
+    const source = { id: 'box', kind: 'ssh' as const }
+
+    const attachHost = async (remoteProfile: string) => {
+      const gateway = (await connectSshGateway({
+        ssh: host,
+        hermes: 'hermes',
+        profile: remoteProfile,
+        openForward: async port => port + 10_000,
+        cancelForward: async () => undefined
+      }))!
+
+      cleanup.push(registerRemoteGatewayTickets(gateway.baseUrl, gateway.endpoint, gateway.tickets), () => gateway.detach())
+
+      return sshGatewayConnectionDescriptor({
+        baseUrl: gateway.baseUrl,
+        endpoint: gateway.endpoint,
+        source: 'registry:box',
+        hostLabel: 'me@box',
+        ownershipId: `own-${remoteProfile || 'default'}`
+      })
+    }
+
+    const shared = await resolveSharedSshProfileBackend(source, profile, {
+      ensureDefault: async () => (defaultCache.value ??= await attachHost('')),
+      listProfiles: async () => ROSTER
+    })
+
+    return shared ?? attachHost(managedSshConfig({ ...source, host: 'box' } as any, profile).remoteProfile)
+  }
+
+  test('a served profile shares the single default attachment and still mints a profile-bound interactive ticket', async () => {
+    const host = routingSsh()
+    const defaultCache = { value: null as any }
+    const descriptor = await ensureWith(host, defaultCache, 'work')
+
+    expect(descriptor).toMatchObject({ profile: 'work', sharedRemote: true, connectionId: 'box' })
+    expect(host.attaches).toEqual(['default'])
+    expect(host.openLinesCalls).toHaveLength(1)
+
+    let ticket = ''
+
+    await localGatewayDial({
+      ensure: async () => descriptor,
+      forget: () => undefined,
+      launchHome: '/local',
+      profile: 'work',
+      prepare: (_baseUrl, minted) => (ticket = minted)
+    })
+
+    expect(ticket).toBe('tk-interactive@work')
+  })
+
+  test('a standalone profile not in served_profiles still uses its own attach', async () => {
+    const host = routingSsh()
+    const defaultCache = { value: null as any }
+    const descriptor = await ensureWith(host, defaultCache, 'solo')
+
+    expect(descriptor.gatewayEndpoint?.instance_id).toBe('gw-solo')
+    expect(host.attaches).toEqual(['default', 'solo'])
+
+    await expect(nativeGatewayHttpHeaders(descriptor, `${descriptor.baseUrl}/api/sessions?profile=solo`)).resolves.toMatchObject({
+      'X-Hermes-Gateway-Ticket': 'tk-native-http@solo'
+    })
+  })
+})

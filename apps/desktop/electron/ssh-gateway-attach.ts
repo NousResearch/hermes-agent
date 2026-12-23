@@ -361,6 +361,7 @@ export async function attachSshGateway(
 export interface SshGatewayTickets {
   mint(purpose: GatewayTicketPurpose, profile?: null | string): Promise<string>
   close(): Promise<void>
+  helloCapabilities?: () => { interactiveProfileRouting: boolean; servedProfiles?: string[] }
 }
 
 /**
@@ -374,6 +375,9 @@ export function createSshGatewayTickets(
   endpoint: GatewayEndpoint,
   { profile = '', requestTimeoutMs, helloTimeoutMs }: { profile?: string; requestTimeoutMs?: number; helloTimeoutMs?: number } = {}
 ): SshGatewayTickets & { channel: SshLineChannel } {
+  let interactiveProfileRouting = false
+  let servedProfiles: string[] | undefined
+
   const channel = createSshLineChannel({
     open: () => ssh.openLines(ticketsServeCommand(hermes, profile)),
     helloTimeoutMs,
@@ -390,15 +394,28 @@ export function createSshGatewayTickets(
       if (hello.endpoint?.instance_id !== endpoint.instance_id) {
         throw attachError('Gateway ticket channel reached another gateway than attach did.', 'gateway-changed')
       }
+
+      interactiveProfileRouting = hello.interactive_profile_routing === true
+
+      if (Array.isArray(hello.served_profiles)) {
+        const normalized = hello.served_profiles
+          .map((name: unknown) => (typeof name === 'string' ? name.trim().toLowerCase() : ''))
+          .filter(Boolean)
+
+        servedProfiles = normalized.length ? normalized : undefined
+      } else {
+        servedProfiles = undefined
+      }
     }
   })
 
   return {
     channel,
+    helloCapabilities: () => ({ interactiveProfileRouting, servedProfiles }),
     async mint(purpose, profileName = null) {
       const body: Record<string, unknown> = { purpose }
 
-      if (purpose !== 'interactive' && profileName) {
+      if (profileName && (purpose !== 'interactive' || interactiveProfileRouting)) {
         body.profile = profileName
       }
 
@@ -519,14 +536,25 @@ export async function connectSshGateway(deps: ConnectSshGatewayDeps): Promise<nu
     throw error
   }
 
-  log(`attached to gateway ${endpoint.instance_id} at ${remoteHost}:${remotePort} (local ${localPort})`)
+  const { interactiveProfileRouting, servedProfiles } = tickets.helloCapabilities?.() ?? {
+    interactiveProfileRouting: false,
+    servedProfiles: undefined
+  }
+
+  const resolvedEndpoint: GatewayEndpoint = {
+    ...endpoint,
+    ...(interactiveProfileRouting ? { interactive_profile_routing: true } : {}),
+    ...(servedProfiles?.length ? { served_profiles: servedProfiles } : {})
+  }
+
+  log(`attached to gateway ${resolvedEndpoint.instance_id} at ${remoteHost}:${remotePort} (local ${localPort})`)
 
   return {
     baseUrl: `http://127.0.0.1:${localPort}`,
     localPort,
     remotePort,
     remoteHost,
-    endpoint,
+    endpoint: resolvedEndpoint,
     probe,
     started: start,
     tickets,

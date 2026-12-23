@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { useLayoutEffect } from 'react'
 import { afterEach, expect, it, vi } from 'vitest'
 
 import { Dialog, DialogContent, DialogTitle, DialogTrigger } from '@/components/ui/dialog'
@@ -222,4 +223,26 @@ it('draws no compact navigation row at medium and wide widths', () => {
 
   expect(container.querySelector('[data-slot="overlay-chrome-compact"]')).toBeNull()
   expect(container.querySelector('[data-slot="compact-nav-toggle"]')).toBeNull()
+})
+
+it('defers overlay container focus until passive effects with preventScroll', () => {
+  $shellChoice.set(true)
+  let focusedDuringLayout = false
+  const focusSpy = vi.spyOn(HTMLDivElement.prototype, 'focus')
+
+  function ParentProbe() {
+    useLayoutEffect(() => {
+      focusedDuringLayout = globalThis.document.activeElement?.hasAttribute('data-overlay-surface') ?? false
+    }, [])
+
+    return <OverlayView onClose={() => undefined}>Settings</OverlayView>
+  }
+
+  const { container } = render(<ParentProbe />)
+  const surface = container.querySelector('[data-overlay-surface]')!
+
+  expect(focusedDuringLayout).toBe(false)
+  expect(globalThis.document.activeElement).toBe(surface)
+  expect(focusSpy).toHaveBeenCalledWith({ preventScroll: true })
+  focusSpy.mockRestore()
 })

@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { createContext, type CSSProperties, type ReactNode, useContext, useEffect, useLayoutEffect, useRef } from 'react'
+import { createContext, type CSSProperties, type ReactNode, useContext, useEffect, useRef } from 'react'
 
 import { $widthClass } from '@/app/redesign/breakpoints'
 import { CompactNavRow } from '@/app/shell/compact-nav'
@@ -39,7 +39,10 @@ function usePageOverlayFocus(page: boolean) {
   const ref = useRef<HTMLDivElement>(null)
   const restoreTo = useRef<HTMLElement | null>(null)
 
-  useLayoutEffect(() => {
+  // Run as a passive effect so `root.focus({ preventScroll: true })` does not force
+  // a synchronous style/layout flush immediately after inserting the overlay DOM.
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (captures prior activeElement for focus restore on unmount)
+  useEffect(() => {
     const root = ref.current
 
     if (!page || !root) {

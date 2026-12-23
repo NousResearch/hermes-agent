@@ -307,6 +307,25 @@ class Machine:
     pm_store_roots: Callable[[], tuple[Path, ...] | None] = _unknown_roots
     # Is this directory inside the code tree? For a credential file, pass its original parent.
     inside_install_tree: Callable[[str | Path], bool | None] = _unknown_install
+    # FACTS OUTSIDE THE HOME (owner decisions 2A and D3/D4 of 2026-12-16): properties of the
+    # TARGET's start that the tool cannot observe. Stock defaults; a declaration replaces them.
+    # A symbolic link on the launch path ABOVE the installation root (a linked /home): the root is
+    # resolved before the tool sees it. 0.21.1-0.21.3 skip the home chmod under any link on the path.
+    link_above_install_root: bool = False
+    # The target's processes run elevated on Windows (UAC TokenElevation). Stock: a Desktop or CLI
+    # start is not elevated. From 0.22.3 an elevated home initialization grants its own user.
+    windows_elevated: bool = False
+    # Desktop's resolved launch profile: "default" for the root or a live profile name.
+    # Stock: unknown, not an assertion that Electron's userData preference is absent.
+    # A CLI active_profile alone cannot override that preference.
+    desktop_launch_profile: str | None = None
+    # `--external-client-state NAME`: external client metadata the tool cannot read (a Desktop
+    # renderer's connection configuration). Stock: absent. Names are lowercase tokens, for example
+    # `desktop-launched.<profile>` for a profile a Desktop plugin's launcher runs (MACHINE-FACTS.md).
+    external_client_state: tuple[str, ...] = ()
+
+    def external_client(self, name: str) -> bool:
+        return name in self.external_client_state
 
     def created_mode(self, requested: int = 0o666) -> int:
         """Mode of a file the release creates with ``requested`` bits and no later chmod."""

@@ -272,10 +272,9 @@ PASSES = {
         'fixed',
         'telemetry/shared_metrics/metrics.sqlite3'
     ),
-    'welcome-guest': Pass('welcome-guest', 'root', 'coordinated JSON documents',
+    'welcome-guest': Pass('welcome-guest', 'root', 'coordinated documents',
         'family',
-        'the authorized OS-user Hermes marker and the bound current, root and shared guest stores; '
-        'group by physical marker and launch owner.'
+        'root config.yaml and report-only guest eligibility; independent level gates.'
     ),
     'resume-import': Pass('resume-import', 'each-home', 'sqlite connection',
         'fixed',
@@ -464,11 +463,6 @@ PASSES = {
 }
 
 NOTICES = {
-    'credentials-profile-settings': (
-        'A01', 'seed-profile-env', '0.20.1', '0.22.5', '(a)',
-        'Profile settings were not copied. Verify the starting version and the profile\u2019s original '
-        'settings.',
-    ),
     'credentials-grant-era': (
         'A08', 'pool-open', '0.21.1', '0.21.1', '(a)',
         'Two sign-ins were preserved. Verify which account each profile should use.',
@@ -600,6 +594,11 @@ NOTICES = {
     'home-layout-intro-owner': (
         'H15', 'returning-user', '0.21.6', '0.21.7', '(b)',
         'The earlier setup introduction could not be assigned to a profile.',
+    ),
+    'home-layout-owner-ids': (
+        'H31', 'home-ensure', '0.20.1', '1.0.2', '(a)',
+        'Directory ownership was not changed. Start Hermes once with HERMES_UID and HERMES_GID set to '
+        'apply it.',
     ),
     'cron-historical-slot': (
         'J11', 'jobs-scan', '0.20.1', '0.22.5', '(b)',
@@ -2397,6 +2396,7 @@ _POOL_OPEN_0_22_0 = (
 )
 
 _WELCOME_GUEST_0_22_0 = (
+    Slot('onboarding-latch-first-install', None, '0.22.0'),
     Slot('welcome-settle-reservation', None, '0.22.0'),
     Slot('nous-grandfather-welcome-guest', None, '0.22.0'),
     Slot('welcome-mark-machine', None, '0.22.0'),
@@ -2522,6 +2522,12 @@ _RESPONSES_OPEN_0_22_1 = (
     Slot('response-constructor-retention', None, '0.22.1'),
 )
 
+_WELCOME_GUEST_0_22_1 = (
+    Slot('welcome-settle-reservation', None, '0.22.0'),
+    Slot('nous-grandfather-welcome-guest', None, '0.22.0'),
+    Slot('welcome-mark-machine', None, '0.22.0'),
+)
+
 _OWNER_BOOT_0_22_1 = (
     Slot('sessions-owner-profile', None, '0.22.1'),
 )
@@ -2638,6 +2644,7 @@ _LEFT_CORE_0_22_5 = (
 )
 
 _WELCOME_GUEST_0_22_5 = (
+    Slot('onboarding-latch-first-install', None, '0.22.5'),
     Slot('welcome-settle-reservation', None, '0.22.0'),
 )
 
@@ -3579,6 +3586,11 @@ _API_COMPACTION_0_23_6 = (
     Slot('admissions-compact-api-payload', None, '0.23.6'),
 )
 
+_WELCOME_GUEST_0_23_6 = (
+    Slot('onboarding-latch-first-install', None, '0.23.6'),
+    Slot('welcome-settle-reservation', None, '0.22.0'),
+)
+
 _RESUME_IMPORT_0_23_6 = (
     Slot('sessions-stranded-lineage', None, '0.23.6'),
 )
@@ -3874,6 +3886,11 @@ _NORMALIZE_CLIENT_METHOD_OPEN_1_0_1 = (
 
 _BIND_REFRESH_ISSUER_OPEN_1_0_1 = (
     Slot('mcp-bind-refresh-issuer', None, '1.0.1'),
+)
+
+_WELCOME_GUEST_1_0_1 = (
+    Slot('onboarding-latch-first-install', None, '1.0.1'),
+    Slot('welcome-settle-reservation', None, '0.22.0'),
 )
 
 _RESUME_IMPORT_1_0_1 = (
@@ -4854,7 +4871,7 @@ PLANS = {
         'retain-open': _RETAIN_OPEN_0_20_1,
         'metrics-open': _METRICS_OPEN_0_21_1,
         'metrics-compact': _METRICS_COMPACT_0_21_6,
-        'welcome-guest': _WELCOME_GUEST_0_22_0,
+        'welcome-guest': _WELCOME_GUEST_0_22_1,
         'resume-import': _RESUME_IMPORT_0_21_6,
         'owner-boot': _OWNER_BOOT_0_22_1,
         'reset-reopen': _RESET_REOPEN_0_21_4,
@@ -4928,7 +4945,7 @@ PLANS = {
         'retain-open': _RETAIN_OPEN_0_20_1,
         'metrics-open': _METRICS_OPEN_0_21_1,
         'metrics-compact': _METRICS_COMPACT_0_21_6,
-        'welcome-guest': _WELCOME_GUEST_0_22_0,
+        'welcome-guest': _WELCOME_GUEST_0_22_1,
         'resume-import': _RESUME_IMPORT_0_22_3,
         'owner-boot': _OWNER_BOOT_0_22_3,
         'reset-reopen': _RESET_REOPEN_0_21_4,
@@ -5002,7 +5019,7 @@ PLANS = {
         'retain-open': _RETAIN_OPEN_0_20_1,
         'metrics-open': _METRICS_OPEN_0_21_1,
         'metrics-compact': _METRICS_COMPACT_0_21_6,
-        'welcome-guest': _WELCOME_GUEST_0_22_0,
+        'welcome-guest': _WELCOME_GUEST_0_22_1,
         'resume-import': _RESUME_IMPORT_0_22_3,
         'owner-boot': _OWNER_BOOT_0_22_3,
         'reset-reopen': _RESET_REOPEN_0_21_4,
@@ -5769,7 +5786,7 @@ PLANS = {
         'discord-open': _DISCORD_OPEN_0_20_1,
         'metrics-open': _METRICS_OPEN_0_21_1,
         'metrics-compact': _METRICS_COMPACT_0_21_6,
-        'welcome-guest': _WELCOME_GUEST_0_22_5,
+        'welcome-guest': _WELCOME_GUEST_0_23_6,
         'resume-import': _RESUME_IMPORT_0_23_6,
         'owner-boot': _OWNER_BOOT_0_23_6,
         'reset-reopen': _RESET_REOPEN_0_21_4,
@@ -5849,7 +5866,7 @@ PLANS = {
         'metrics-open': _METRICS_OPEN_0_21_1,
         'metrics-compact': _METRICS_COMPACT_0_21_6,
         'metrics-latch': _METRICS_LATCH_1_0_0,
-        'welcome-guest': _WELCOME_GUEST_0_22_5,
+        'welcome-guest': _WELCOME_GUEST_0_23_6,
         'resume-import': _RESUME_IMPORT_1_0_0,
         'owner-boot': _OWNER_BOOT_0_23_6,
         'reset-reopen': _RESET_REOPEN_0_21_4,
@@ -5930,7 +5947,7 @@ PLANS = {
         'metrics-open': _METRICS_OPEN_0_21_1,
         'metrics-compact': _METRICS_COMPACT_0_21_6,
         'metrics-latch': _METRICS_LATCH_1_0_0,
-        'welcome-guest': _WELCOME_GUEST_0_22_5,
+        'welcome-guest': _WELCOME_GUEST_1_0_1,
         'resume-import': _RESUME_IMPORT_1_0_1,
         'owner-boot': _OWNER_BOOT_0_23_6,
         'reset-reopen': _RESET_REOPEN_0_21_4,
@@ -6011,7 +6028,7 @@ PLANS = {
         'metrics-open': _METRICS_OPEN_0_21_1,
         'metrics-compact': _METRICS_COMPACT_0_21_6,
         'metrics-latch': _METRICS_LATCH_1_0_0,
-        'welcome-guest': _WELCOME_GUEST_0_22_5,
+        'welcome-guest': _WELCOME_GUEST_1_0_1,
         'resume-import': _RESUME_IMPORT_1_0_1,
         'owner-boot': _OWNER_BOOT_0_23_6,
         'reset-reopen': _RESET_REOPEN_0_21_4,

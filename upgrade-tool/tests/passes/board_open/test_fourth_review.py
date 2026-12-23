@@ -160,14 +160,12 @@ def test_engine_origin_aborts_pair_with_cause(tmp_path, monkeypatch, method):
 @pytest.mark.parametrize('target', ['0.20.1', '0.21.1', '0.21.4', '1.0.2'])
 @pytest.mark.parametrize('damaged', [False, True])
 @pytest.mark.parametrize('mode', ['default', 'delete'])
-def test_denied_foreign_key_setter_is_board_local(tmp_path, monkeypatch, request, target, damaged, mode):
+def test_denied_foreign_key_setter_is_board_local(tmp_path, monkeypatch, target, damaged, mode):
     board, sibling = tmp_path / 'kanban.db', named(tmp_path, 'z')
     fixed = replace(Machine.current(), sqlite_version=(3, 54, 1), mount_type=lambda _: '')
     monkeypatch.setattr(Machine, 'current', classmethod(lambda cls: fixed))
     if mode == 'delete':
         (tmp_path / 'config.yaml').write_text('database: {journal_mode: delete}\n')
-    elif damaged:
-        pin_wal_checkpoint_failure(request)
     if damaged:
         broken(board)
     else:
@@ -190,32 +188,11 @@ def test_denied_foreign_key_setter_is_board_local(tmp_path, monkeypatch, request
         return db
 
     monkeypatch.setattr(View, 'store', store)
-    assert len(migrate_configured_board(tmp_path, target)[1]) == 1 and sibling.exists()
+    assert len(migrate(tmp_path, target)[1]) == 1 and sibling.exists()
     denial = statements.index('denied foreign_keys')
     assert statements[denial - 1] == 'PRAGMA journal_size_limit=8388608'
     assert 'PRAGMA secure_delete=ON' not in statements
     assert any(s.startswith('REINDEX') for s in statements) is damaged
-
-
-def pin_wal_checkpoint_failure(request):
-    request.node.add_marker(pytest.mark.xfail(
-        strict=True, raises=WalCheckpointLocked,
-        reason='engine checkpoint on the same connection after integrity_check in DELETE then WAL',
-    ))
-
-
-class WalCheckpointLocked(MigrationRolledBackError):
-    """Only the isolated engine checkpoint failure satisfies this pin."""
-
-
-def migrate_configured_board(root, target):
-    try:
-        return migrate(root, target)
-    except MigrationRolledBackError as exc:
-        cause = exc.__cause__
-        if isinstance(cause, sqlite3.OperationalError) and str(cause) == 'database table is locked':
-            raise WalCheckpointLocked(exc.migration, cause) from exc
-        raise
 
 
 @pytest.mark.parametrize('mode', ['default', 'delete'])
@@ -223,15 +200,13 @@ def migrate_configured_board(root, target):
     'busy_timeout', 'journal_mode', 'synchronous', 'wal_autocheckpoint',
     'journal_size_limit', 'foreign_keys', 'secure_delete', 'cell_size_check',
 ])
-def test_configure_statement_failure_keeps_clean_repair(tmp_path, monkeypatch, request, mode, pragma):
+def test_configure_statement_failure_keeps_clean_repair(tmp_path, monkeypatch, mode, pragma):
     board, sibling = tmp_path / 'kanban.db', named(tmp_path, 'z')
     broken(board)
     fixed = replace(Machine.current(), sqlite_version=(3, 54, 1), mount_type=lambda _: '')
     monkeypatch.setattr(Machine, 'current', classmethod(lambda cls: fixed))
     if mode == 'delete':
         (tmp_path / 'config.yaml').write_text('database: {journal_mode: delete}\n')
-    elif pragma not in {'busy_timeout', 'journal_mode'}:
-        pin_wal_checkpoint_failure(request)
     configure = board_open._configure
     denied = []
 
@@ -249,7 +224,7 @@ def test_configure_statement_failure_keeps_clean_repair(tmp_path, monkeypatch, r
         return configure(db, ctx, member, machine)
 
     monkeypatch.setattr(board_open, '_configure', fail_configure)
-    assert len(migrate_configured_board(tmp_path, '1.0.2')[1]) == 1
+    assert len(migrate(tmp_path, '1.0.2')[1]) == 1
     assert denied == [pragma] and sibling.exists()
     with closing(sqlite3.connect(board)) as db:
         assert db.execute('PRAGMA integrity_check').fetchall() == [('ok',)]
@@ -533,7 +508,6 @@ def test_family_fences_independently_reject_out_of_scope_or_nonregular_entries(t
         assert family_status(ctx, views[0], key) == 'unavailable'
 
 
-@pytest.mark.xfail(strict=True, reason='Detection lacks the engine family fence before its reader copy')
 def test_detection_never_copies_exterior_wal(tmp_path, monkeypatch):
     from hermes_upgrade.engine import home
 

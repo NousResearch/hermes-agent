@@ -24,6 +24,6 @@ class Sweep:
 
 
 def api_sweep_proven(ctx: StepContext, home: HomeView, machine: Machine) -> bool:
-    if not gateway_launch_selected(home) or home.id in ctx.held:
+    if not gateway_launch_selected(ctx, home, machine) or home.id in ctx.held:
         return False
     return home.store_exists("state.db") and api_startup(home, ctx.target, machine).publication

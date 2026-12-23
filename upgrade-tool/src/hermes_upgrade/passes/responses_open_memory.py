@@ -2,18 +2,18 @@
 
 import json
 import sqlite3
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import PurePosixPath, PureWindowsPath
 
 from ruamel.yaml import YAMLError as RuamelError
 from yaml import YAMLError as PyYAMLError
 
 from hermes_upgrade import RELEASES
-from hermes_upgrade.engine.api import HomeView
+from hermes_upgrade.engine.api import HomeView, StepContext
 from hermes_upgrade.lib import effective_config as config
-from hermes_upgrade.lib import sqlitex
 from hermes_upgrade.lib.writers import config as raw_config
 from hermes_upgrade.passes.api import PassState
+from hermes_upgrade.passes.launch import resolve_launch_scope
 from hermes_upgrade.passes.machine import Machine
 
 DATUM = "response_store.db"
@@ -57,36 +57,22 @@ def _mapping(value: object) -> dict:
     return value if isinstance(value, dict) else {}
 
 
-def gateway_launch_selected(home: HomeView) -> bool:
-    # Independent selection of a named launch is not established by its store.
-    if not home.is_root:
+def gateway_launch_selected(ctx: StepContext, home: HomeView, machine: Machine) -> bool:
+    """A represented gateway process whose own process home is ``home``.
+
+    gateway.md "Launch premise": the shared scope reader with its vetoes decides, not a local
+    ledger/roster heuristic (a recovery-copied ledger or moved routing rows prove no boot). A
+    home served by another home's process is not this home's start; unknown never admits.
+    """
+    view = next((h for h in ctx.homes if h.id == home.id), None)
+    if view is None:
         return False
-    try:
-        status = json.loads(home.read_text("gateway_state.json"))
-        if isinstance(status, dict) and status.get("desired_state") == "stopped":
-            return False
-    except (OSError, ValueError):
-        pass  # lack of intent is not positive launch evidence
-    try:
-        if home.store_exists("state.db"):
-            db = home.store_reader("state.db")
-            if sqlitex.table_exists(db, "delivery_obligations") or (
-                sqlitex.table_exists(db, "gateway_routing")
-                and db.execute("SELECT 1 FROM gateway_routing LIMIT 1").fetchone() is not None
-            ):
-                return True
-    except (OSError, ValueError, sqlite3.Error):
-        pass
-    try:
-        mirror = json.loads(home.read_text("sessions/sessions.json"))
-    except (OSError, ValueError):
-        return False
-    return isinstance(mirror, dict) and any(
-        isinstance(entry, dict) and entry.get("session_key") == key
-        and all(isinstance(entry.get(k), str) and entry[k]
-                for k in ("session_id", "created_at", "updated_at"))
-        for key, entry in mirror.items() if key != "_README"
-    )
+    # Only the gateway answers are read: keep the scheduler's clock sample out of the tagged
+    # constructor units, whose clock call sites are counted (other-stores.md, response unit).
+    unclocked = replace(machine, now=lambda: None)
+    scope = resolve_launch_scope(ctx.homes, ctx.target, machine=unclocked)
+    owner = scope.gateway_launch_home(view)
+    return scope.gateway_start_established(view) is True and owner is not None and owner.id == home.id
 
 
 @dataclass(frozen=True, slots=True)

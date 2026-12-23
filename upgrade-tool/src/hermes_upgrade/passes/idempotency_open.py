@@ -33,7 +33,7 @@ __all__ = ["BINDING", "VARIANTS"]
 def open_work(ctx: StepContext, member: Member, write: bool, machine: Machine):
     home, key = member.home, member.key
     existing = home.store_exists(key)
-    boot = gateway_launch_selected(home) and api_startup(home, ctx.target, machine).constructor
+    boot = gateway_launch_selected(ctx, home, machine) and api_startup(home, ctx.target, machine).constructor
     tighten = boot and machine.family != "win32" and (
         not existing or any(needs_mode(home, key + suffix) for suffix in MODE_SUFFIXES)
     )

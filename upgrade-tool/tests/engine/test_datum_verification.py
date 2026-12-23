@@ -49,6 +49,9 @@ def test_level(tmp_path: Path, target: str, level: str | None, skip: bool) -> No
         (tmp_path / "profiles" / name).mkdir(parents=True)
 
     class Levels:
+        def path_admissible(self, home: str, path: str) -> bool:
+            return True
+
         def later_than(self, home: str, datum: str, release: str) -> bool:
             assert datum == "test"
             assert release == target
@@ -146,14 +149,77 @@ def test_fk_rebuild(tmp_path: Path) -> None:
     def rebuild(c: StepContext) -> None:
         c.home.store("store").executescript(
             "alter table kid rename to old; create table kid(id references p); "
-            "insert into kid(rowid,id) select rowid,id from old; drop table old"
+            "insert into kid(id) select id from old; drop table old"
         )
 
     apply_to(tmp_path, rebuild)
+    with closing(sqlite3.connect(path)) as db:
+        assert db.execute('select rowid,id from kid').fetchall() == [(1, 9)]
     before = path.read_bytes()
-    with rolled_back(VerificationError, match=r"kid.*18"):
+    with rolled_back(VerificationError, match='"kid" -> "p"'):
         apply_to(tmp_path, lambda c: c.home.store("store").execute("insert into kid values(22)"))
     assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize('declared_before', [False, True])
+def test_fk_rebuild_preserves_two_old_orphans_not_a_third(tmp_path: Path, declared_before: bool) -> None:
+    path = tmp_path / 'store'
+    with closing(sqlite3.connect(path, autocommit=True)) as db:
+        constraint = ', FOREIGN KEY(a,b) REFERENCES parent' if declared_before else ''
+        db.executescript('CREATE TABLE parent(a TEXT COLLATE NOCASE, b INT, PRIMARY KEY(a,b)); '
+                         f'CREATE TABLE usage(a TEXT, b TEXT, tokens INT{constraint}); '
+                         "INSERT INTO parent VALUES('good',1); "
+                         "INSERT INTO usage(rowid,a,b,tokens) VALUES(80,'orphan','2',7), "
+                         "(90,'orphan','2',8),(91,'GOOD','01',9)")
+
+    def rebuild(c: StepContext) -> None:
+        c.home.store('store').executescript(
+            'ALTER TABLE usage RENAME TO old; '
+            'CREATE TABLE usage(a TEXT,b TEXT,tokens INT PRIMARY KEY, '
+            'FOREIGN KEY(a,b) REFERENCES parent) WITHOUT ROWID; '
+            'INSERT INTO usage SELECT * FROM old; DROP TABLE old'
+        )
+
+    def rebuild_with_new_key(c: StepContext) -> None:
+        rebuild(c)
+        c.home.store('store').execute("INSERT INTO usage VALUES('new-orphan','2',10)")
+
+    baseline = path.read_bytes()
+    with rolled_back(VerificationError, match='"usage" -> "parent"'):
+        apply_to(tmp_path, rebuild_with_new_key)
+    assert path.read_bytes() == baseline
+
+    apply_to(tmp_path, rebuild)
+    with closing(sqlite3.connect(path)) as db:
+        assert db.execute('SELECT tokens FROM usage ORDER BY tokens').fetchall() == [(7,), (8,), (9,)]
+        assert db.execute('PRAGMA foreign_key_check').fetchall() == [('usage', None, 'parent', 0)] * 2
+    before = path.read_bytes()
+
+    def add_duplicate(c: StepContext) -> None:
+        c.home.store('store').execute("INSERT INTO usage VALUES('orphan','2',10)")
+
+    with rolled_back(VerificationError, match='"usage" -> "parent"'):
+        apply_to(tmp_path, add_duplicate)
+    assert path.read_bytes() == before
+
+
+def test_fk_rebuild_protects_matched_inbound_constraint(tmp_path: Path) -> None:
+    path = tmp_path / 'store'
+    with closing(sqlite3.connect(path, autocommit=True)) as db:
+        db.executescript('CREATE TABLE executions(id INT PRIMARY KEY); INSERT INTO executions VALUES(1); '
+                         'CREATE TABLE incident(ref REFERENCES executions); INSERT INTO incident VALUES(1)')
+
+    def rebuild(c: StepContext) -> None:
+        c.home.store('store').executescript(
+            'ALTER TABLE executions RENAME TO executions_pre_widen; '
+            'CREATE TABLE executions(id INT PRIMARY KEY, status TEXT); '
+            'INSERT INTO executions(id) SELECT id FROM executions_pre_widen; DROP TABLE executions_pre_widen'
+        )
+
+    baseline = path.read_bytes()
+    with rolled_back(VerificationError):
+        apply_to(tmp_path, rebuild)
+    assert path.read_bytes() == baseline
 
 
 def test_without_rowid_fk_identity(tmp_path: Path) -> None:
@@ -163,7 +229,7 @@ def test_without_rowid_fk_identity(tmp_path: Path) -> None:
                          'create table c(k text primary key, v references p) without rowid; '
                          "insert into c values('first', 77)")
     before = path.read_bytes()
-    with rolled_back(VerificationError, match='second'):
+    with rolled_back(VerificationError, match='"c" -> "p"'):
         apply_to(tmp_path, lambda c: c.home.store('store').execute("insert into c values('second', 88)"))
     assert path.read_bytes() == before
 
@@ -230,5 +296,109 @@ def test_copy_recovery(tmp_path: Path) -> None:
     assert source.read_bytes() == b"before" and not (tmp_path / "new").exists()
 
 
+@pytest.mark.parametrize('tamper', ['mode', 'content'], ids=['S01', 'S03'])
+def test_rollback_checks_and_reseals_nested_directories(tmp_path, tamper):
+    import os
+    import stat
+
+    from driver import require
+
+    from hermes_upgrade.engine.recovery import ChangedPathError
+
+    require(tmp_path, 'modes')
+    outer = tmp_path / 'outer'
+    inner = outer / 'inner'
+
+    def apply(c):
+        c.home.mkdir('outer', mode=0)
+        c.home.mkdir('outer/inner', mode=0)
+        c.home.write_text('outer/inner/file', 'published')
+
+    apply_to(tmp_path, apply)
+    outer.chmod(0o700)
+    inner.chmod(0o700)
+    if tamper == 'content':
+        (inner / 'file').write_text('tampered')
+        inner.chmod(0)
+    outer.chmod(0)
+    try:
+        with pytest.raises(ChangedPathError):
+            rollback(discover(tmp_path), reporter=Reporter())
+        assert stat.S_IMODE(outer.stat().st_mode) == 0
+        outer.chmod(0o700)
+        if tamper == 'content':
+            assert stat.S_IMODE(inner.stat().st_mode) == 0
+    finally:
+        if outer.exists():
+            outer.chmod(0o700)
+            if inner.exists():
+                inner.chmod(0o700)
+    assert (inner / 'file').read_text() == ('tampered' if tamper == 'content' else 'published')
+    assert os.access(inner, os.X_OK)
+
+
+def test_verification_does_not_seal_tampered_unmodified_descendant(tmp_path, monkeypatch):
+    from driver import require
+
+    from hermes_upgrade.engine.runner import RecoveryRequiredError
+
+    require(tmp_path, 'modes')
+    outer = tmp_path / 'outer'
+    outer.mkdir()
+    descendant = outer / 'data'
+    descendant.write_text('original')
+    original = txn.forward
+
+    def tamper_after_install(op, i, **kwargs):
+        original(op, i, **kwargs)
+        if op['path'] == str(tmp_path / 'flag'):
+            descendant.write_text('tampered')
+
+    monkeypatch.setattr(txn, 'forward', tamper_after_install)
+
+    def apply(c):
+        c.home.write_text('flag', 'committed')
+        c.home.chmod('outer', 0)
+
+    try:
+        with pytest.raises(RecoveryRequiredError):
+            apply_to(tmp_path, apply)
+        assert descendant.read_text() == 'tampered'
+    finally:
+        outer.chmod(0o700)
+
+
+def test_interrupted_undo_supersedes_rollback_check(tmp_path):
+    import os
+
+    from driver import require
+
+    require(tmp_path, 'modes')
+    outer = tmp_path / 'outer'
+
+    def apply(c):
+        c.home.mkdir('outer', mode=0)
+        c.home.write_text('outer/data', 'published')
+
+    apply_to(tmp_path, apply)
+    log = Journal(tmp_path / '.upgrade/journal.jsonl')
+    # The next records are ROLLBACK_CHECK and UNDO_INTENT. The first undo op
+    # reopens the seal and the second removes its child; recovery must not reseal it.
+    seq = log.records[-1]['seq'] + 4
+    try:
+        proc = subprocess.run([sys.executable, __file__, tmp_path, 'undo'],
+                              env=os.environ | {'HERMES_UPGRADE_CRASH_AFTER': str(seq)},
+                              capture_output=True, check=False)
+        assert proc.returncode == 70, proc.stderr
+        recover(discover(tmp_path), reporter=Reporter())
+        assert not outer.exists()
+    finally:
+        if outer.exists():
+            outer.chmod(0o700)
+
+
 if __name__ == "__main__":
-    apply_to(Path(sys.argv[1]), copy_edit)
+    if len(sys.argv) > 2 and sys.argv[2] == 'undo':
+        rollback(discover(Path(sys.argv[1])), reporter=Reporter())
+    else:
+        apply_to(Path(sys.argv[1]), copy_edit)

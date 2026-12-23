@@ -185,6 +185,7 @@ from typing import Literal
 
 from hermes_upgrade import RELEASES
 from hermes_upgrade.engine.api import EntryInfo, HomeView
+from hermes_upgrade.engine.home import LinkedStoreError
 from hermes_upgrade.lib import effective_config, envfile
 from hermes_upgrade.lib.writers import POSIX
 from hermes_upgrade.lib.writers import config as yaml_config
@@ -357,6 +358,8 @@ def _tables(home: HomeView, rel: str, *, routing: bool = False):
         rows = routing and 'gateway_routing' in tables and db.execute(
             'SELECT 1 FROM main.gateway_routing LIMIT 1'
         ).fetchone() is not None
+    except LinkedStoreError:
+        return _UNKNOWN  # left alone by the engine; the store's own pass reports it
     except sqlite3.DatabaseError as exc:
         code = getattr(exc, 'sqlite_errorcode', 0) & 0xFF
         if code in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB):

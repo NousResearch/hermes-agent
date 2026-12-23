@@ -15,9 +15,10 @@ from harness import stage
 from toy_cli import TOY, chain
 
 from hermes_upgrade import cli, migrations
-from hermes_upgrade.engine.api import External
+from hermes_upgrade.engine.api import CommitAccessError, External
 from hermes_upgrade.engine.journal import Journal
 from hermes_upgrade.engine.lock import installation_lock
+from hermes_upgrade.engine.staging import Overlay
 from hermes_upgrade.preflight import capabilities, space
 
 
@@ -59,6 +60,44 @@ def invoke(capsys, root):
         return out.replace('\r\n', '\n')
 
     return call
+
+
+def test_insecure_workspace_is_refused_before_migration(invoke, root):
+    workspace = root / '.upgrade'
+    workspace.mkdir(mode=0o755)
+    workspace.chmod(0o755)
+    if os.name == 'nt' or not workspace.stat().st_mode & 0o077:
+        pytest.skip('requires group or other mode bits')
+    error = invoke('run', code=3)
+    assert f'not a private upgrade directory: {workspace}' in error
+    assert 'rolled back' not in error
+    assert not list(workspace.iterdir())
+
+
+def test_unusable_commit_directory_rolls_back_migration(invoke, root, monkeypatch):
+    def blocked(overlay):
+        raise CommitAccessError(f'cannot use commit directory: {root / "blocked"}')
+
+    monkeypatch.setattr(Overlay, 'check_commit_access', blocked)
+    error = invoke('run', code=1)
+    assert f'rolled back: cannot use commit directory: {root / "blocked"}; earlier commits remain.' in error
+    assert (root / 'counter').read_bytes() == b'0'
+
+
+def test_fail_pair_reports_the_first_cause(invoke, root, monkeypatch):
+    def fail(ctx):
+        ctx.home.write_bytes('counter', b'never published')
+        ctx.fail_pair('pair cause')
+        ctx.fail_pair('secondary note')
+
+    first, *rest = chain()
+    monkeypatch.setattr(migrations, 'MIGRATIONS', (
+        replace(first, steps=(replace(first.steps[0], apply=fail),)), *rest,
+    ))
+    error = invoke('run', code=1)
+    assert '0.20.0__0.20.1 rolled back: pair cause; earlier commits remain.' in error
+    assert 'secondary note' not in error
+    assert (root / 'counter').read_bytes() == b'0'
 
 
 def test_upgrade(invoke, root):

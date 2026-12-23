@@ -6,7 +6,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-from hermes_upgrade.engine.api import UpgradeError
+from hermes_upgrade.engine.api import CommitAccessError, UpgradeError
 from hermes_upgrade.lib.fsx import private_directory, remove_tree
 
 
@@ -20,7 +20,15 @@ def installation_lock(root: Path, *, create: bool = True) -> Iterator[None]:
     p = root / '.upgrade' / 'lock'
     if p.parent.is_symlink() or p.is_symlink():
         raise UpgradeError('unsafe lock path')
-    private_directory(p.parent, create=create)
+    # An existing but insecure workspace remains a security refusal, not an
+    # inability to create the workspace in a restricted installation root.
+    missing = create and not p.parent.exists()
+    try:
+        private_directory(p.parent, create=create)
+    except PermissionError as exc:
+        if not missing:
+            raise
+        raise CommitAccessError(f'cannot access upgrade workspace: {p.parent}: {exc}') from exc
     if not create and not p.exists():
         yield
         return

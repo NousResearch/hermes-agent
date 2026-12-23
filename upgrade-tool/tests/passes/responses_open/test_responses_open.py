@@ -17,7 +17,23 @@ from hermes_upgrade.detect import detect
 from hermes_upgrade.engine import api
 from hermes_upgrade.engine.home import discover
 from hermes_upgrade.engine.runner import recover, run
-from hermes_upgrade.passes import registry
+from hermes_upgrade.lib import envfile
+from hermes_upgrade.passes import launch, registry
+
+
+def authored_environment(home, target, machine):
+    # The shared launch reader decides the start (gateway.md "Launch premise"). From 1.0.1 its listener
+    # veto needs the launch home's authored environment, which production still leaves unknown; read
+    # the fixture's .env layer exactly as tests/passes/test_launch.py does (child processes too).
+    if not home.is_file('.env'):
+        return {}
+    return {entry.name: entry.resolved for entry in envfile.bindings(home.read_bytes('.env'), target)
+            if entry.resolved is not None}
+
+
+@pytest.fixture(autouse=True)
+def authored_env(monkeypatch):
+    monkeypatch.setattr(launch, '_authored_env', authored_environment)
 
 
 def execute(root, target, *, dependency: bool | None = True):
@@ -105,7 +121,8 @@ def test_foreign_sidecar_does_not_prevent_other_family_modes(tmp_path):
         child = subprocess.run(
             [*namespace, "sh", "-c", 'chown 1 "$1" && shift && exec "$@"', "sh", str(wal),
              setpriv, "--bounding-set=-fowner", sys.executable, "-c", "\n".join((
-                 "from test_responses_open import execute, Path, sys",
+                 "from test_responses_open import authored_environment, execute, launch, Path, sys",
+                 "launch._authored_env = authored_environment",
                  "root = Path(sys.argv[1])",
                  "try: (root / 'response_store.db-wal').chmod(0o600)",
                  "except PermissionError: pass",
@@ -283,7 +300,8 @@ def test_recovery_after_response_store_publish(tmp_path):
         [
             sys.executable,
             "-c",
-            "from test_responses_open import execute,Path,sys; execute(Path(sys.argv[1]),'1.0.2')",
+            "from test_responses_open import authored_environment,execute,launch,Path,sys; "
+            "launch._authored_env = authored_environment; execute(Path(sys.argv[1]),'1.0.2')",
             str(tmp_path),
         ],
         cwd=Path(__file__).parent,

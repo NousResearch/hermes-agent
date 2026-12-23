@@ -205,6 +205,9 @@ def test_plan(tmp_path):
             shutil.copyfile(tmp_path / ('seed' + suffix), root / ('db' + suffix))
 
     class Levels:
+        def path_admissible(self, home, path):
+            return True
+
         def later_than(self, home, datum, target):
             return True
 

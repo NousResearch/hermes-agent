@@ -28,9 +28,10 @@ def open_work(
     ctx: StepContext, member: Member, write: bool, machine: Machine
 ) -> Iterator[tuple[sqlite3.Connection, str]]:
     home = member.home
-    probe = schema_probe(home, KEY)
+    fault = home.linked_store_fault(KEY)
+    probe = None if fault else schema_probe(home, KEY)
     if probe is None or (write and integrity_failed(probe)):
-        damage = (
+        damage = fault or (
             "SQLite could not read the notepad schema" if probe is None else "SQLite integrity check failed"
         )
         with closing(sqlite3.connect(":memory:", autocommit=True)) as db:

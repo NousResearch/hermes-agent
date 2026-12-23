@@ -30,12 +30,15 @@ def _lines(original, startup=False):
     return result, force or result != before
 
 
-def sanitize(target: str, original: bytes, *, platform: Platform, startup=False) -> Image | None:
+def sanitize(
+    target: str, original: bytes, *, platform: Platform, startup=False, startup_mode: int = 0o600,
+) -> Image | None:
     try:
         lines, changed = _lines(original, startup)
     except UnicodeError:
         return None
-    return Stream.ENV.image(platform, "".join(lines), 0o600) if changed else None
+    mode = startup_mode if startup else 0o600
+    return Stream.ENV.image(platform, "".join(lines), mode) if changed else None
 
 
 # Copied from hermes-agent v1.0.2 hermes_cli/config.py:2334-2364; changes: include old matching rules.

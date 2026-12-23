@@ -16,7 +16,7 @@ from hermes_upgrade import RELEASES
 from hermes_upgrade.engine.api import StepContext
 from hermes_upgrade.passes.api import Binding, Group, Member, PassState
 from hermes_upgrade.passes.machine import Machine
-from hermes_upgrade.passes.other_store_boundary import protect
+from hermes_upgrade.passes.other_store_boundary import followed, protect
 from hermes_upgrade.passes.responses_open_memory import (
     IDENTITIES,
     Memory,
@@ -54,10 +54,7 @@ def open_work(ctx: StepContext, member: Member, write: bool, machine: Machine):
             yield scratch, Memory(True, False, False, unresolved_owner=True)
         return
     tighten = machine.family != "win32" and _needs_mode(member)
-    header_is_wal = existing and home.read_prefix(key, 20)[18:20] == b"\x02\x02"
-    api = api_startup(home, ctx.target, machine)
-    startup = gateway_launch_selected(home) and api.constructor and (api.usable_key or not durable)
-    wal = startup and not header_is_wal and prefer_wal(home, machine, ctx.target)
+    startup, wal = _journal(ctx, member, machine)
     mem = Memory(existing or startup, wal, startup and tighten)
     if existing:
         reader = home.store_reader(key)
@@ -79,11 +76,28 @@ def open_work(ctx: StepContext, member: Member, write: bool, machine: Machine):
     yield home.store(key) if write else home.store_reader(key), mem
 
 
+def _journal(ctx: StepContext, member: Member, machine: Machine) -> tuple[bool, bool]:
+    """(reached start, the start's WAL setup switches the store to WAL before its first DDL)."""
+    home, key = member.home, member.key
+    header_is_wal = home.store_exists(key) and home.read_prefix(key, 20)[18:20] == b"\x02\x02"
+    api = api_startup(home, ctx.target, machine)
+    startup = (gateway_launch_selected(ctx, home, machine) and api.constructor
+               and (api.usable_key or ctx.target not in IDENTITIES))
+    return startup, startup and not header_is_wal and prefer_wal(home, machine, ctx.target)
+
+
+def switches(ctx: StepContext, member: Member, machine: Machine) -> bool:
+    # v1.0.2 api_server_response_store.py:63-73 runs apply_wal_with_fallback (sqlite_support.py
+    # :94-101,397-456) before the first CREATE: from the switch SQLite opens -wal and maps -shm, so
+    # those companions decide the opener even beside a rollback-mode main file (GWB-02).
+    return _journal(ctx, member, machine)[1]
+
+
 def _needs_mode(member: Member) -> bool:
     home, key = member.home, member.key
     main = home.info(key)
     return main is None or any(
-        _chmod_needed(info) for info in (main, *(home.info(key + s) for s in ("-wal", "-shm")))
+        _chmod_needed(info) for info in (main, *(followed(home, key + s) for s in ("-wal", "-shm")))
     )
 
 
@@ -105,7 +119,7 @@ def save(db: sqlite3.Connection, state: PassState[Memory], stopped: bool) -> Non
         for suffix in ("", "-wal", "-shm"):
             key = state.key + suffix
             try:
-                if _chmod_needed(state.home.info(key)):
+                if _chmod_needed(followed(state.home, key)):
                     state.home.chmod(key, 0o600)
             except OSError:
                 continue
@@ -127,4 +141,20 @@ BINDING = Binding(
     save=save,
     groups={target: (_DDL, _SETTLE) if target in IDENTITIES else (_OLD,) for target in RELEASES[1:]},
 )
-BINDING, VARIANTS = protect(BINDING, VARIANTS)
+
+
+def admitted(ctx: StepContext, member: Member, machine: Machine) -> bool:
+    # No-open policy before the family is read: a known unsupported provider is the release's own
+    # failure for the whole unit, an unresolved owner leaves it untouched with its own report.
+    home, key = member.home, member.key
+    if not sqlite_provider(home, ctx.target, machine):
+        return False
+    if ctx.target not in IDENTITIES:
+        return True
+    try:
+        return not home.store_exists(key) or known_owner(home, key, machine)
+    except ValueError:
+        return True  # a looping main link: the boundary refuses it
+
+
+BINDING, VARIANTS = protect(BINDING, VARIANTS, admitted=admitted, switches=switches)

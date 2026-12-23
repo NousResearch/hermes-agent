@@ -577,6 +577,9 @@ def _refuse_links(home: HomeView) -> str | None:
 # one (plan) the original cannot be read yet and the hold is not claimed.
 def _repaired_first(check: Callable[[HomeView], str | None], target: str) -> Callable[[HomeView], str | None]:
     def applies(home: HomeView) -> str | None:
+        # The engine's rule for a database behind a link comes before any read, repair or quarantine.
+        if fault := home.linked_store_fault("state.db"):
+            return f"state.db: {fault}."
         return None if _repairs(home, target=target) else check(home)
 
     return applies

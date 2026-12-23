@@ -1,7 +1,7 @@
 """Lock-owning invocation and single-command wrappers. Only the journal is authoritative."""
 
 import json
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -20,7 +20,7 @@ from hermes_upgrade.engine.external import ExternalLocation, declarations
 from hermes_upgrade.engine.home import Installation, readonly_views
 from hermes_upgrade.engine.journal import InstallationJournal, Journal
 from hermes_upgrade.engine.lock import installation_lock
-from hermes_upgrade.engine.recovery import History, maintain, recover_locked, rollback_locked
+from hermes_upgrade.engine.recovery import History, journal_seals, maintain, recover_locked, rollback_locked
 from hermes_upgrade.engine.txn import Context, check_holds, decision, execute, notice_entries
 from hermes_upgrade.lib.fsx import create_private_file, fsync_file, replace
 
@@ -31,7 +31,7 @@ class MigrationRolledBackError(UpgradeError):
     def __init__(self, migration: str, cause: Exception):
         self.migration = migration
         self.cause = cause
-        super().__init__(f'{migration} rolled back: {cause}')
+        super().__init__(f'{migration} rolled back: {str(cause) or type(cause).__name__}')
 
 
 class RecoveryRequiredError(UpgradeError):
@@ -101,7 +101,7 @@ def _status(journal: Journal) -> Status:
         else:
             continue
         backups.append(p)
-    return Status(h.undo[0] if h.undo else h.pending,
+    return Status(h.undo[0] if h.undo else h.rollback_check[0] if h.rollback_check else h.pending,
                   tuple((h.begin[t]['source'], h.begin[t]['target']) for t in h.active), size, tuple(backups),
                   tuple(sorted({op['path'] for op in h.baseline_ops() if op['kind'] == 'EXTERNAL'})))
 
@@ -182,7 +182,7 @@ class Session:
     def _read_holds(self) -> dict[str, Owed]:
         journal = self._journal()
         history = History(journal)
-        if history.pending or history.undo:
+        if history.pending or history.undo or history.rollback_check:
             raise RecoveryRequiredError('recover the interrupted installation before planning')
         return _interrupted(journal)
 
@@ -231,7 +231,7 @@ class Session:
     def _raise_pending(self, exc: Exception) -> None:
         # Re-read: an append can fail after fsync but before updating in-memory state.
         history = History(self._journal())
-        if history.pending or history.undo:
+        if history.pending or history.undo or history.rollback_check:
             raise RecoveryRequiredError(f'recovery required: {exc}') from exc
 
     def recover(self, *, rollback: bool = False, reporter: Reporter) -> RecoveryOutcome | None:
@@ -278,7 +278,13 @@ class Session:
             reporter.run_finished(completed, total, tuple(owed))
         return RunResult(completed, total, tuple(owed), recovered)
 
-    def rollback(self, *, force: bool = False, reporter: Reporter) -> tuple[str, ...]:
+    def sealed_directories(self) -> tuple[Path, ...]:
+        """Journal-owned seals still exactly as the journal left them (read-only)."""
+        return journal_seals(self._journal())
+
+    def rollback(self, *, force: bool = False, reporter: Reporter,
+                 ready: Callable[[], None] | None = None) -> tuple[str, ...]:
+        """``ready`` runs after validation, while journal-owned seals are open, before any undo."""
         journal = self._journal(write=True)
         was_undo = History(journal).undo
         recovered = self._recover(journal, False, reporter)
@@ -289,7 +295,7 @@ class Session:
                 return recovered.skipped_externals
             raise NoBaselineError('no retained baseline')
         try:
-            skipped = rollback_locked(journal, force)
+            skipped = rollback_locked(journal, force, ready)
         except Exception as exc:
             self._raise_pending(exc)
             raise

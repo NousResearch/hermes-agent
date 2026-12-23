@@ -703,7 +703,7 @@ class Declaration:
                 state.extra.bad_board = False
                 state.extra.committed_prefix = True
             if state.extra.bad_board:
-                state.home.discard(state.key)
+                discard_keeping_repair(state.home, state.key, Machine.current())
                 kept = "; diagnostic backup kept" if backup and backup.present else ""
                 state.stop("K01", f"{state.key}: REINDEX did not establish a healthy board{kept}")
             assert state.extra.finish_open is not None
@@ -758,6 +758,46 @@ class Declaration:
             "indexes-notify": self.indexes_notify,
             "rest": self.rest,
         }
+
+
+# v2026.8.13:hermes_cli/kanban_db.py:2374-2378; v1.0.2:sqlite_support.py:981-1018.
+# Use owner and mode bits where decisive; ACL/group access is not available in the overlay.
+def permissions(home: HomeView, key: str, machine: Machine, scope: str) -> dict[str, int]:
+    """Repair files before validation; a discarded store retains the tagged file mode only."""
+    if not machine.platform.posix_modes:
+        return {}
+
+    paths = (key, key + "-wal", key + "-shm")
+    changes = {}
+    bits = stat.S_IRUSR | stat.S_IWUSR
+    for path in paths:
+        with engine_read():
+            entry = home.info(path)
+        if entry is None or entry.mode is None or entry.kind != "file" or machine.user_id == 0:
+            continue
+        if entry.owned_by_effective_user and entry.mode & bits != bits:
+            with engine_read():
+                location = PurePosixPath(home.location(path))
+            if not location.is_relative_to(scope):
+                raise sqlite3.OperationalError("board preflight: read-only entry outside startup home")
+            changes[path] = entry.mode | bits
+        elif not entry.owned_by_effective_user and not entry.mode & (stat.S_IWGRP | stat.S_IWOTH):
+            raise sqlite3.OperationalError("board preflight: non-owned entry has no write bit")
+    return changes
+
+
+def discard_keeping_repair(home: HomeView, key: str, machine: Machine) -> None:
+    """Abandon the staged board but keep the file mode repair.
+
+    A discard also cancels the staged chmod. The release repairs the mode before
+    it opens the board, so the repair outlives an open that is given up.
+    """
+    home.discard(key)
+    # The same check passed before anything was staged; a refusal leaves no repair to keep.
+    with suppress(sqlite3.OperationalError):
+        changes = permissions(home, key, machine, home.location())
+        for path, mode in changes.items():
+            home.chmod(path, mode)
 
 
 def stop_sql(state: State, exc: Exception, *, discard: bool = True) -> Never:
@@ -930,6 +970,8 @@ def under_held_home(ctx: StepContext, key: str) -> bool:
 
 # Validate entries before a reader/stage can open or copy any SQLite family bytes.
 def family_status(ctx: StepContext, home: HomeView, key: str) -> Literal["absent", "present", "unavailable"]:
+    if home.linked_store_fault(key):
+        return "unavailable"
     root = PurePath(ctx.root.location())
     main = "absent"
     for suffix in ("", "-wal", "-shm", "-journal"):

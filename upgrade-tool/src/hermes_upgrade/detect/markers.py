@@ -14,10 +14,12 @@ from hermes_upgrade.detect import shapes as s
 from hermes_upgrade.detect.catalog import unrecognised
 from hermes_upgrade.detect.files import file_shape, files
 from hermes_upgrade.detect.stores import AUTHORITY, CORE, LADDERS, POLICY, TRANSCRIPT, AmbiguousStamp, Schema
-from hermes_upgrade.engine.api import HomeView, Marker
-from hermes_upgrade.engine.home import View, reader
+from hermes_upgrade.engine.api import HomeView, Marker, StoreFamilyError
+from hermes_upgrade.engine.home import SIDECARS, View, family_members, reader, regular_member
 
-_BAD = (OSError, sqlite3.Error, ValueError, TypeError, RecursionError, OverflowError, yaml.YAMLError)
+# StoreFamilyError: a family member the engine refuses to read (for example a sidecar link out of the home).
+_BAD = (OSError, sqlite3.Error, ValueError, TypeError, RecursionError, OverflowError, yaml.YAMLError,
+        StoreFamilyError)
 _SQL_TARGETS = set(CORE) | set(AUTHORITY) | set(POLICY) | set(TRANSCRIPT) | {"0.21.4"}
 for _ladder in LADDERS.values():
     _SQL_TARGETS.update(_ladder)
@@ -46,19 +48,42 @@ def _store(home: HomeView, path: str, kind: str) -> dict[str, s.Shape]:
             shape = s.Shape(status="newer")
         return {path: replace(shape, unrecognised_objects=unrecognised(kind, schema.sql)), **rows}
 
+    if kind == s.BOARD:
+        _board_entries(home, path)
     # Ordinary engine views recover inside .upgrade. During detection redirect
     # only hot originals to a disposable private sibling, never an overlay.
     if isinstance(home, View) and home.overlay is None:
+        # Fence the whole family before choosing the probe path: a refused link or member raises
+        # here, and no size probe follows a member link.
+        home.admit_store(path)
         main = home.home.resolve(path)
-        if any(f.exists() and f.stat().st_size for f in (Path(f"{main}-wal"), Path(f"{main}-journal"))):
+        if regular_member(main, path) is None:
+            raise FileNotFoundError(path)
+        family = family_members(main, path)
+        if any(member.stat().st_size for suffix, member in family.items() if suffix != "-shm"):
             # Resolve against the installation, not the physical profile:
             # a profile may itself be a symlink to another directory.
             root = home.work.parent if home.work.name == ".upgrade" else home.work
             if root.parent == root:
                 raise ValueError("no external probe location")
-            with TemporaryDirectory(dir=root.parent) as tmp, closing(reader(main, Path(tmp))) as db:
+            with (TemporaryDirectory(dir=root.parent) as tmp,
+                  closing(reader(main, Path(tmp), label=path, members=family)) as db):
                 return inspect(db)
     return inspect(home.store_reader(path))
+
+
+def _board_entries(home: HomeView, path: str) -> None:
+    """Board evidence admits only regular members: no leaf link, even inside the home.
+
+    docs/catalogue/kanban.md §1: before any board reader opens a family, each present
+    main, -wal, -shm and -journal entry is a regular file and no component resolves outside.
+    """
+    if isinstance(home, View):
+        home._store_path(path, fenced=True)  # components of the main stay in scope
+    for suffix in ("", *SIDECARS):
+        entry = home.info(path + suffix, follow_symlinks=False)
+        if entry is not None and entry.kind != "file":
+            raise StoreFamilyError(path + suffix, "out-of-scope")
 
 
 def _stores(home: HomeView, custom: str | None) -> Iterator[tuple[str, str]]:

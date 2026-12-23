@@ -1,3 +1,4 @@
+import json
 import os
 import shutil
 import sqlite3
@@ -13,7 +14,8 @@ from hermes_upgrade.detect import detect
 from hermes_upgrade.engine.api import Migration, Reporter
 from hermes_upgrade.engine.home import discover
 from hermes_upgrade.engine.runner import run
-from hermes_upgrade.passes import plan, registry
+from hermes_upgrade.lib import envfile
+from hermes_upgrade.passes import launch, plan, registry
 
 PASS = "idempotency-open"
 DATUM = "runs_idempotency.db"
@@ -32,6 +34,29 @@ def execute(root, target):
 
 def image(path):
     return path.read_bytes(), path.stat().st_ino, path.stat().st_mtime_ns
+
+
+def mirror(root):
+    # Gateway-authored routing mirror: positive launch evidence for the shared reader.
+    (root / 'sessions').mkdir(exist_ok=True)
+    (root / 'sessions/sessions.json').write_text(json.dumps({'route': {
+        'session_key': 'route', 'session_id': 's',
+        'created_at': '2026-01-01T00:00:00', 'updated_at': '2026-01-01T00:00:00'}}))
+
+
+def authored_environment(home, target, machine):
+    # The shared launch reader decides the start (gateway.md "Launch premise"). From 1.0.1 its listener
+    # veto needs the launch home's authored environment, which production still leaves unknown; read
+    # the fixture's .env layer exactly as tests/passes/test_launch.py does (child processes too).
+    if not home.is_file('.env'):
+        return {}
+    return {entry.name: entry.resolved for entry in envfile.bindings(home.read_bytes('.env'), target)
+            if entry.resolved is not None}
+
+
+@pytest.fixture(autouse=True)
+def authored_env(monkeypatch):
+    monkeypatch.setattr(launch, '_authored_env', authored_environment)
 
 
 SEED = """
@@ -81,6 +106,10 @@ def test_constructor_requires_both_launch_and_installed_dependency(tmp_path, mon
     assert execute(tmp_path, '1.0.2') == (True, ())
     with closing(sqlite3.connect(tmp_path / 'state.db', isolation_level=None)) as db:
         db.execute('CREATE TABLE delivery_obligations(id TEXT)')
+    # A ledger table is producible by recovery: it is not this gateway's boot.
+    assert execute(tmp_path, '1.0.2') == (True, ())
+    assert not path.exists()
+    mirror(tmp_path)
     assert execute(tmp_path, '1.0.2') == (False, ())
     with closing(sqlite3.connect(path)) as db:
         assert db.execute('SELECT count(*) FROM run_idempotency').fetchone() == (0,)
@@ -118,8 +147,7 @@ def test_complete_ledger_chmod_requires_constructor(tmp_path, monkeypatch, depen
     path = seed(tmp_path)
     execute(tmp_path, '1.0.2')
     path.chmod(0o640)
-    with closing(sqlite3.connect(tmp_path / 'state.db', isolation_level=None)) as db:
-        db.execute('CREATE TABLE delivery_obligations(id TEXT)')
+    mirror(tmp_path)
     (tmp_path / 'config.yaml').write_text('platforms: {api_server: {enabled: true}}\n')
     if dependency is not None:
         monkeypatch.setattr('hermes_upgrade.passes.responses_open_memory.api_dependency_available',
@@ -144,8 +172,7 @@ def test_complete_constructor_keeps_and_tightens_surviving_family(tmp_path, monk
         path.with_name('pending' + suffix).replace(member)
         member.chmod(0o640)
     before = [image(member) for member in family]
-    with closing(sqlite3.connect(tmp_path / 'state.db', isolation_level=None)) as db:
-        db.execute('CREATE TABLE delivery_obligations(id TEXT)')
+    mirror(tmp_path)
     (tmp_path / 'config.yaml').write_text('platforms: {api_server: {enabled: true}}\n')
     monkeypatch.setattr('hermes_upgrade.passes.responses_open_memory.api_dependency_available',
                         lambda target, home, machine: True)

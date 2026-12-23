@@ -140,9 +140,10 @@ def open_work(
         with closing(sqlite3.connect(":memory:", autocommit=True)) as empty:
             yield empty, memory
         return
-    probe = schema_probe(home, key) if exists else None
+    fault = home.linked_store_fault(key)
+    probe = schema_probe(home, key) if exists and not fault else None
     if exists and (probe is None or (write and integrity_failed(probe))):
-        damage = (
+        damage = fault or (
             "SQLite could not read the execution schema" if probe is None else "SQLite integrity check failed"
         )
         with closing(sqlite3.connect(":memory:", autocommit=True)) as empty:

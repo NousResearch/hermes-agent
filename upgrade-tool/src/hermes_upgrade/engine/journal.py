@@ -75,7 +75,7 @@ def translate(data: dict, path: Callable[[str], str]) -> dict:
     for key in ('path', 'dst', 'base', 'stage', 'backup', 'temporary', 'skipped_external'):
         if key in data:
             result[key] = path(data[key])
-    for key in ('parents', 'skipped_externals'):
+    for key in ('parents', 'skipped_externals', 'sealed_directories'):
         if key in data:
             result[key] = [path(p) for p in data[key]]
     if 'operations' in data:
@@ -85,6 +85,8 @@ def translate(data: dict, path: Callable[[str], str]) -> dict:
     for key in ('written', 'external_written'):
         if key in data:
             result[key] = {path(p): image for p, image in data[key].items()}
+    if 'rollback_seals' in data:
+        result['rollback_seals'] = {path(p): change for p, change in data['rollback_seals'].items()}
     return result
 
 

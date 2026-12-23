@@ -20,7 +20,7 @@ import os
 import re
 import sqlite3
 import stat
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from fnmatch import fnmatchcase
 from pathlib import Path
 
@@ -158,8 +158,16 @@ def _rendezvous() -> Path:
     return state / "hermes/gateway-locks"
 
 
-def check(installation: Installation, *, probe_dir: Path | None = None) -> list[Problem]:
-    """Report active or inconclusive evidence for this installation without changing any record or lock."""
+def check(installation: Installation, *, probe_dir: Path | None = None,
+          skip_unreadable_directories: bool = False, sealed: Collection[Path] = ()) -> list[Problem]:
+    """Report active or inconclusive evidence for this installation without changing any record or lock.
+
+    An unreadable place is inconclusive. ``sealed`` (directories the upgrade journal itself made
+    unreadable and that are still exactly as it left them) exempts only the store scan: a known
+    record or lock path inside a seal stays inconclusive (R14a-3), because the seal's mode says
+    nothing about a descriptor a process opened before the seal - an already-held lock stays held.
+    Only a caller that has opened the seals for inspection (rollback) can see such a path.
+    """
     results: list[Problem] = []
     candidates: set[tuple[Path, bool]] = set()
     for home in installation.homes:
@@ -168,11 +176,14 @@ def check(installation: Installation, *, probe_dir: Path | None = None) -> list[
                 try:
                     candidates.update((p, lock) for p in _paths(home.path, pattern))
                 except OSError as exc:
+                    if skip_unreadable_directories and isinstance(exc, PermissionError):
+                        continue
                     results.append(_unknown(Path(exc.filename or home.path), exc))
     try:
         candidates.update((p, True) for p in _checkout_locks(installation.root))
     except (OSError, ValueError) as exc:
-        results.append(_unknown(installation.root, exc))
+        if not (skip_unreadable_directories and isinstance(exc, PermissionError)):
+            results.append(_unknown(installation.root, exc))
     directory = _rendezvous()
     try:
         for path in _paths(directory, "*"):
@@ -189,7 +200,8 @@ def check(installation: Installation, *, probe_dir: Path | None = None) -> list[
     for path, lock in sorted(candidates):
         if path not in ledgers and (problem := _inspect(path, lock, installation, probe_dir)):
             results.append(problem)
-    for path, problems in stores.scan(installation):
+    for path, problems in stores.scan(installation, skip_unreadable_directories=skip_unreadable_directories,
+                                      sealed=sealed):
         results.extend(problems)
         if not problems and path in ledgers and (problem := _inspect(path, False, installation, probe_dir)):
             results.append(problem)

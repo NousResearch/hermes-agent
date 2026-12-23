@@ -193,7 +193,7 @@ def test_hardlinked_board_members_are_withheld_together(tmp_path, monkeypatch):
     assert sibling.exists()
 
 
-@pytest.mark.parametrize('kind', ['header', 'corrupt', 'configure', 'after-reindex'])
+@pytest.mark.parametrize('kind', ['header', 'corrupt', 'no-index', 'configure', 'pending', 'after-reindex'])
 def test_preflight_file_mode_survives_board_failure(tmp_path, monkeypatch, kind):
     machine = Machine.current()
     if not machine.platform.posix_modes:
@@ -203,7 +203,7 @@ def test_preflight_file_mode_survives_board_failure(tmp_path, monkeypatch, kind)
     sibling = named(tmp_path, 'z')
     if kind == 'header':
         board.write_bytes(b'bad SQLite header')
-    elif kind in {'corrupt', 'after-reindex'}:
+    elif kind in {'corrupt', 'no-index', 'after-reindex'}:
         broken(board)
     else:
         sql(board, 'CREATE TABLE source(x)')
@@ -214,6 +214,20 @@ def test_preflight_file_mode_survives_board_failure(tmp_path, monkeypatch, kind)
             raise sqlite3.OperationalError('REINDEX failed')
 
         monkeypatch.setattr(board_open, 'repair_indexes', fail_repair)
+    if kind == 'no-index':
+        monkeypatch.setattr(board_open, 'repairable_indexes', lambda messages: ())
+    if kind == 'pending':
+        configure = board_open._configure
+
+        def deny_schema_read(db, ctx, member, seen_machine):
+            configure(db, ctx, member, seen_machine)
+            if member.key == 'kanban.db':
+                # The first pending query fails after a completed open, before any tagged SQL.
+                db.set_authorizer(lambda event, table, *_: sqlite3.SQLITE_DENY
+                                  if event == sqlite3.SQLITE_READ and table == 'sqlite_master'
+                                  else sqlite3.SQLITE_OK)
+
+        monkeypatch.setattr(board_open, '_configure', deny_schema_read)
     if kind in {'configure', 'after-reindex'}:
         configure = board_open._configure
 

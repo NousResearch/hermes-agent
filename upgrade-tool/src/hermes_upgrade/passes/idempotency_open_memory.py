@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from hermes_upgrade.engine.api import HomeView
 from hermes_upgrade.lib import sqlitex
 from hermes_upgrade.passes.api import PassState
+from hermes_upgrade.passes.other_store_boundary import followed
 
 MODE_SUFFIXES = ("", "-wal", "-shm")
 TABLE = 'run_idempotency'
@@ -28,7 +29,7 @@ def schema_pending(db: sqlite3.Connection) -> bool:
 
 
 def needs_mode(home: HomeView, key: str) -> bool:
-    info = home.info(key)
+    info = followed(home, key)
     return info is not None and info.mode != 0o600 and info.owned_by_effective_user is not False
 
 

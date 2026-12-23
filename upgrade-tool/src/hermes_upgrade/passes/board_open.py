@@ -21,11 +21,13 @@ from hermes_upgrade.passes.board_open_memory import (
     busy_timeout,
     configured_journal_mode,
     cross_vm,
+    discard_keeping_repair,
     engine_read,
     family_status,
     integrity_messages,
     members,
     outside_pin_entries,
+    permissions,
     repair_indexes,
     repairable_indexes,
     sqlite_vulnerable,
@@ -217,32 +219,6 @@ def _inspect(member: Member, set_wal: bool) -> tuple[sqlite3.Connection | None, 
     )
 
 
-# v2026.8.13:hermes_cli/kanban_db.py:2374-2378; v1.0.2:sqlite_support.py:981-1018.
-# Use owner and mode bits where decisive; ACL/group access is not available in the overlay.
-def _permissions(home: HomeView, key: str, machine: Machine, scope: str) -> dict[str, int]:
-    """Repair files before validation; a discarded store retains the tagged file mode only."""
-    if not machine.platform.posix_modes:
-        return {}
-
-    paths = (key, key + "-wal", key + "-shm")
-    changes = {}
-    bits = stat.S_IRUSR | stat.S_IWUSR
-    for path in paths:
-        with engine_read():
-            entry = home.info(path)
-        if entry is None or entry.mode is None or entry.kind != "file" or machine.user_id == 0:
-            continue
-        if entry.owned_by_effective_user and entry.mode & bits != bits:
-            with engine_read():
-                location = PurePosixPath(home.location(path))
-            if not location.is_relative_to(scope):
-                raise sqlite3.OperationalError("board preflight: read-only entry outside startup home")
-            changes[path] = entry.mode | bits
-        elif not entry.owned_by_effective_user and not entry.mode & (stat.S_IWGRP | stat.S_IWOTH):
-            raise sqlite3.OperationalError("board preflight: non-owned entry has no write bit")
-    return changes
-
-
 @contextmanager
 def _open(
     ctx: StepContext, member: Member, write: bool, machine: Machine
@@ -254,7 +230,7 @@ def _open(
             reader, memory = _prepare(ctx, member, write, machine)
         except BoardOpenError as exc:
             if write and exc.discard:
-                member.home.discard(member.key)
+                discard_keeping_repair(member.home, member.key, machine)
             reader, memory = None, Memory(open_error=exc.__cause__)
     if reader is None:
         with closing(sqlite3.connect(":memory:", autocommit=True)) as empty:
@@ -281,20 +257,37 @@ def _tagged_open(*, discard=False):
         raise BoardOpenError(discard=discard) from exc
 
 
+def _unreadable(home: HomeView, changes: Mapping[str, int]) -> bool:
+    """Whether a member the preflight repairs lacks owner read (0o400) in the visible tree."""
+    for path in changes:
+        with engine_read():
+            entry = home.info(path)
+        if entry is not None and entry.mode is not None and not entry.mode & stat.S_IRUSR:
+            return True
+    return False
+
+
 
 def _prepare(ctx: StepContext, member: Member, write: bool, machine: Machine):
     home, key = member.home, member.key
     # Unlike the tagged mkdir-before-preflight, the overlay must be able to publish before staging.
     if blocked_parent(home, key, machine):
         return None, Memory(unavailable="board directory or ancestor is not owner-writable and searchable")
+    if fault := home.linked_store_fault(key):
+        return None, Memory(unavailable=f"K01: {fault}")
     if family_status(ctx, home, key) == "unavailable":
         return None, Memory(unavailable="K01: SQLite family is unavailable")
     scope = home.location()
     with _tagged_open():
-        changes = _permissions(home, key, machine, scope)
+        changes = permissions(home, key, machine, scope)
     if write:
         for path, mode in changes.items():
             home.chmod(path, mode)
+    if not write and _unreadable(home, changes):
+        # v1.0.2:sqlite_support.py:999-1018 repairs owner read before the open. The read-only
+        # probe cannot; the write pass stages the repair and the engine journals it as a read
+        # grant before the first read of the original (Overlay.grant_read).
+        return None, Memory(mode_repair=True)
     set_wal = wants_wal(ctx, member, machine)
     with _tagged_open():
         reader, memory = _inspect(member, set_wal)
@@ -316,7 +309,7 @@ def _prepare(ctx: StepContext, member: Member, write: bool, machine: Machine):
         home.store(key)
         memory.backup = backup_corrupt(member, mode=entry.mode if entry is not None else None)
         if not indexes:
-            home.discard(key)
+            discard_keeping_repair(home, key, machine)
             return reader, memory
     fresh = not home.store_exists(key)
     if fresh and machine.platform.posix_modes:
@@ -470,10 +463,10 @@ def _lossy_text(raw: bytes) -> str:
 
 
 def _save(db, state, stopped):
-    # No tagged SQL committed: abandon the stage, but retain the staged mode repair
-    # the release performed before opening. REINDEX failure already discarded it.
+    # No tagged SQL committed: abandon the stage, but retain the mode repair the
+    # release performed before opening. REINDEX failure already discarded it.
     if stopped and state.extra.discard_on_stop and not state.extra.committed_prefix:
-        state.home.discard(state.key)
+        discard_keeping_repair(state.home, state.key, Machine.current())
     if isinstance(state.invocation, ProbeState):
         state.invocation.committed |= state.extra.committed_prefix
 

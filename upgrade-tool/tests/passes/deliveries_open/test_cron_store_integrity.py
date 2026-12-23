@@ -198,11 +198,14 @@ def test_failed_savepoint_release_cannot_leave_transaction_open(tmp_path, monkey
     assert image(store) == before
 
 
+@pytest.mark.parametrize("leftover", [False, True], ids=["alone", "shm-leftover"])
 @pytest.mark.parametrize("lane", ["deliveries", "notepad"])
-def test_unreadable_store_is_not_mislabeled_as_corruption(tmp_path, lane):
+def test_unreadable_store_is_not_mislabeled_as_corruption(tmp_path, lane, leftover):
     store = tmp_path / f"cron/{lane}.db"
     store.parent.mkdir()
     store.touch()
+    if leftover:  # deciding whether SQLite uses it must not replace the opener's own error
+        Path(f"{store}-shm").touch()
     before = image(store)
     store.chmod(0)
     try:

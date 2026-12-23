@@ -18,7 +18,7 @@ import os
 import stat
 import struct
 import sys
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from pathlib import Path
 
 from hermes_upgrade.engine.home import Installation, reserved
@@ -143,7 +143,8 @@ def probe(db: Path) -> list[Problem]:
     return problems
 
 
-def scan(installation: Installation) -> Iterator[tuple[Path, list[Problem]]]:
+def scan(installation: Installation, *, skip_unreadable_directories: bool = False,
+         sealed: Collection[Path] = ()) -> Iterator[tuple[Path, list[Problem]]]:
     """Yield every store probe, or a traversal refusal, through six directory levels of each home."""
     for home in installation.homes:
         pending = [(home.path, 0, frozenset[Path]())]
@@ -153,6 +154,9 @@ def scan(installation: Installation) -> Iterator[tuple[Path, list[Problem]]]:
                 ancestors = ancestors | {directory.resolve(strict=True)}
                 paths = sorted(directory.iterdir())
             except OSError as exc:
+                if isinstance(exc, PermissionError) and (
+                        skip_unreadable_directories or any(directory.is_relative_to(s) for s in sealed)):
+                    continue
                 yield directory, [_unknown(directory, exc)]
                 continue
             for path in paths:

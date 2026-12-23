@@ -47,9 +47,10 @@ def open_work(
 ) -> Iterator[tuple[sqlite3.Connection, Memory]]:
     home = member.home
     memory = settings(home, machine, ctx.target, exists=True)
-    probe = schema_probe(home, KEY)
+    fault = home.linked_store_fault(KEY)
+    probe = None if fault else schema_probe(home, KEY)
     if probe is None or (write and integrity_failed(probe)):
-        damage = (
+        damage = fault or (
             "SQLite could not read the queue schema" if probe is None else "SQLite integrity check failed"
         )
         with closing(sqlite3.connect(":memory:", autocommit=True)) as db:

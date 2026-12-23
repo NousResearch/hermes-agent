@@ -15,7 +15,8 @@ from hermes_upgrade.detect import detect
 from hermes_upgrade.engine import api
 from hermes_upgrade.engine.home import discover
 from hermes_upgrade.engine.runner import recover, run
-from hermes_upgrade.passes import plan
+from hermes_upgrade.lib import envfile
+from hermes_upgrade.passes import launch, plan
 from hermes_upgrade.passes.api import Registry
 from hermes_upgrade.passes.api_compaction import BINDING, VARIANTS
 
@@ -25,6 +26,22 @@ ENGINE = [harness.Owned(".upgrade"), harness.Owned(".upgrade/**")]
 ONLY = Registry({t: {PASS: plan.PLANS[t][PASS]} for t in TARGETS}, plan.PASSES, {PASS: BINDING}, VARIANTS)
 OLD = '{"api_turn_v1":{"history":[]},"é":"snow"}'
 NEW = '{"api_turn_v1":{"history":null},"text":null,"é":"snow"}'
+
+
+
+def authored_environment(home, target, machine):
+    # The shared launch reader decides the start (gateway.md "Launch premise"). From 1.0.1 its listener
+    # veto needs the launch home's authored environment, which production still leaves unknown; read
+    # the fixture's .env layer exactly as tests/passes/test_launch.py does (child processes too).
+    if not home.is_file('.env'):
+        return {}
+    return {entry.name: entry.resolved for entry in envfile.bindings(home.read_bytes('.env'), target)
+            if entry.resolved is not None}
+
+
+@pytest.fixture(autouse=True)
+def authored_env(monkeypatch):
+    monkeypatch.setattr(launch, '_authored_env', authored_environment)
 
 
 def execute(root: Path, target: str, *, s21: bool = False) -> list[bool]:
@@ -253,8 +270,10 @@ def test_recovers_after_commit_intent(tmp_path: Path) -> None:
     (root / ".env").write_text("API_SERVER_KEY=synthetic-fixture-only\n", encoding="utf-8")
     before = harness.snapshot(root)
     child = subprocess.run(
-        [sys.executable, "-c", "from test_api_compaction import execute, Path, sys; "
-         "execute(Path(sys.argv[1]), sys.argv[2])", str(root), target],
+        [sys.executable, "-c",
+         "from test_api_compaction import authored_environment, execute, launch, Path, sys; "
+         "launch._authored_env = authored_environment; execute(Path(sys.argv[1]), sys.argv[2])",
+         str(root), target],
         cwd=Path(__file__).parent,
         capture_output=True,
         timeout=30,

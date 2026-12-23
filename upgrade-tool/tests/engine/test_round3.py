@@ -440,6 +440,9 @@ def test_notice_after_level_skip_and_preintent_abandon(tmp_path):
             yield "owner", "ambiguous row 7"
 
     class Evidence:
+        def path_admissible(self, home, path):
+            return True
+
         def later_than(self, home, datum, target):
             return True
 

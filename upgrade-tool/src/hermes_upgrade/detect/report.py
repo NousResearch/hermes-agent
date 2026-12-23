@@ -59,6 +59,11 @@ class Detection:
     def level(self, home: str, datum: str) -> str | None:
         return next((d.level for d in chain(self.data, self.components) if d.key == (home, datum)), None)
 
+    def path_admissible(self, home: str, path: str) -> bool:
+        """Use physical range evidence independently of per-component levels."""
+        key = home, path
+        return key not in self.below_floor and key not in self.too_new
+
     def later_than(self, home: str, datum: str, target: str) -> bool:
         level = self.level(home, datum)
         return level is not None and index_of(level) > index_of(target)
@@ -138,8 +143,10 @@ def detect(
     work_keys = {f"{path}:hosted_room_work_records_source" for path in (STATE, SHARED)}
     sources = []
     conflicts = []
+    names: dict = {}  # the store names of all homes, examined once (engine.home.View._group)
     for home in installation.homes:
-        with closing(Scan(home, installation.root / ".upgrade")) as view:
+        with closing(Scan(home, installation.root / ".upgrade", installation=installation)) as view:
+            view.names = names
             # Work already contributes to the physical store ladder. Keep its exact
             # binding for pass gating without counting the same fact again in _source.
             local = []

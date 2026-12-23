@@ -5,8 +5,8 @@ shapes only; the engine implements the protocols.
 """
 
 import sqlite3
-from collections.abc import Callable, Iterable, Iterator, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal, Protocol
 
@@ -18,11 +18,97 @@ class UpgradeError(Exception):
 
 
 class VerificationError(UpgradeError):
-    """A staged result is not what the target release would have produced."""
+    """A staged result is not what the target release would have produced.
+
+    Foreign-key reasons: ``invalid-foreign-key-schema`` for a schema, lineage,
+    or unresolved-finding problem; ``new-foreign-key-violation`` for a new or
+    increased orphan key; ``absent-referenced-table`` for such a violation
+    whose final parent is absent; ``unprojectable-foreign-key`` when a final
+    orphan's projected parent columns were not a legal referenced key before.
+    If a release ever needs the last case, it would require a logical comparison
+    against the before data without requiring uniqueness. Other failures use ``None``.
+    ``store`` is the store label; ``table`` and ``constraint`` are the literal
+    table name and SQLite's foreign-key ordinal, when known.
+    """
+
+    def __init__(self, *args: object, reason: Literal[
+        'invalid-foreign-key-schema', 'new-foreign-key-violation', 'absent-referenced-table',
+        'unprojectable-foreign-key',
+    ] | None = None, store: str | None = None, table: str | None = None,
+                 constraint: int | None = None) -> None:
+        super().__init__(*args)
+        self.reason = reason
+        self.store = store
+        self.table = table
+        self.constraint = constraint
 
 
 class ReadOnlyViewError(UpgradeError):
     """A write was attempted through a read-only view (inside ``needed`` or a marker)."""
+
+
+class CommitAccessError(UpgradeError):
+    """A directory needed for publication cannot be used with the planned permissions."""
+
+
+class DiscardError(UpgradeError):
+    """A staged edit cannot be discarded independently; the release pair must fail."""
+
+    def __init__(self, path: str, reason: Literal['dependent-operation', 'family-member']) -> None:
+        self.path = path
+        self.reason = reason
+        super().__init__(f'cannot discard {path}: {reason}')
+
+
+class StoreFamilyError(UpgradeError):
+    """A SQLite family cannot be used safely; ``path`` is home-relative.
+
+    Reasons: ``out-of-scope`` for a nonregular or unaddressable member; ``member-changed`` for an
+    independent recovery-data edit or an operation that would split a family; ``member-readonly`` when SQLite
+    needs write access to the named recovery member; ``writer-open`` when a raw family
+    operation would consume an open writer's family; ``checkpoint-failed`` when a staged
+    writer has an open transaction or its private WAL cannot be checkpointed.
+    """
+
+    def __init__(self, path: str, reason: Literal[
+        'out-of-scope', 'member-changed', 'member-readonly', 'writer-open',
+        'checkpoint-failed',
+    ], *, detail: str | None = None) -> None:
+        self.path = path
+        self.reason = reason
+        super().__init__(f'{detail or f"SQLite family {reason}"}: {path}')
+
+
+class StoreCompanionError(StoreFamilyError, VerificationError, sqlite3.OperationalError):
+    """A main or recovery member is a link or another non-file, which SQLite's opener refuses
+    (reason ``out-of-scope``)."""
+
+    def __init__(self, path: str) -> None:
+        what = 'companion' if path.endswith(('-wal', '-shm', '-journal')) else 'main'
+        super().__init__(path, 'out-of-scope', detail=f'store {what} is not a regular file')
+        self.reason = 'out-of-scope'
+
+
+class StoreMemberReadOnlyError(StoreFamilyError, sqlite3.OperationalError):
+    """SQLite would need write access to this recovery member (reason ``member-readonly``)."""
+
+    def __init__(self, path: str) -> None:
+        super().__init__(path, 'member-readonly',
+                         detail='unable to open database file: read-only SQLite member')
+
+
+@dataclass(frozen=True, slots=True)
+class StoreLineage:
+    """One before-to-final SQLite table mapping; ``columns`` are (before, final) pairs.
+
+    Use literal schema identifiers, not SQL. Unlisted names map to themselves.
+    Maps are one-to-one and scoped to one store and migration, not chained across
+    intermediate names. They establish identity for FK verification, not row fidelity.
+    """
+
+    before: str
+    after: str
+    columns: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -69,6 +155,16 @@ class HomeView(Protocol):
         ...
 
     # Reads.
+    def before(self) -> HomeView:
+        """Return the read-only view of this home at the start of the release pair.
+
+        No staged content, entry, mode or link changes from any step are visible.
+        Store readers see the original SQLite family, never the staged family.
+        All write methods raise ``ReadOnlyViewError``. Calling ``before()`` on
+        this view is equivalent; the view is valid for the step that obtains it.
+        """
+        ...
+
     def exists(self, rel: str) -> bool: ...
     def is_file(self, rel: str) -> bool: ...
     def is_dir(self, rel: str) -> bool: ...
@@ -93,12 +189,20 @@ class HomeView(Protocol):
         """Relative paths matching a ``pathlib`` glob pattern, sorted."""
         ...
 
+    def fingerprint(self, rel: str) -> tuple[int, str] | None:
+        """Stream the visible regular file and return (size, lowercase SHA-256).
+
+        Follow links as read_bytes does. Return None for absent or non-file entries;
+        propagate read errors. Read-only and available in predicates.
+        """
+        ...
+
     def store_exists(self, rel: str) -> bool:
         """Whether a SQLite store's main file exists. Never stages it."""
         ...
 
     def store_reader(self, rel: str) -> sqlite3.Connection:
-        """A read-only connection to a store, reflecting the overlay.
+        """A read-only snapshot of the logical family at open. Later writes do not change it.
 
         The engine never opens an original with a connection that can write to it or to its
         sidecars; it owns closing the connection.
@@ -110,13 +214,36 @@ class HomeView(Protocol):
         """The staged copy of an existing file, copied on first call, for in-place edits."""
         ...
 
-    def create(self, rel: str) -> Path:
-        """A staged path for a file that does not exist yet; parents are created."""
+    def create(self, rel: str, *, follow_symlinks: bool = True) -> Path:
+        """A staged path for a file that does not exist yet; parents are created.
+
+        With ``follow_symlinks=False``, address the leaf entry itself. After
+        ``remove(rel)``, this creates a regular file at the removed link's name
+        without touching its target; both edits commit or roll back together.
+        """
         ...
 
     def write_bytes(self, rel: str, data: bytes) -> None: ...
+    def write_in_place(self, rel: str, data: bytes) -> None:
+        """Rewrite the existing regular file ``rel`` (a leaf link followed) in place at commit: the
+        same inode, so no directory write access is needed and hard links share the new bytes; the
+        original bytes and mode are saved first and written back into the same inode on rollback and
+        recovery. Only where the release writes in place; ``write_bytes`` replaces."""
+        ...
+
     def write_text(self, rel: str, text: str) -> None:
         """Replace or create a UTF-8 text file, keeping an existing file's BOM and newline style."""
+        ...
+
+    def verify_published(self, rel: str) -> None:
+        """Verify the file staged at ``rel`` once more after it is published.
+
+        The commit trusts a verified stage and its atomic rename; for a file flagged here it also
+        hashes the published file and compares it with the staged fingerprint before the operation
+        is acknowledged, and a mismatch fails the commit (recovery then completes or rolls back).
+        For a result whose release rereads the committed file, such as an identity. The file must
+        be staged in this transaction; ``discard`` drops the flag with the stage.
+        """
         ...
 
     def remove(self, rel: str) -> None:
@@ -127,10 +254,23 @@ class HomeView(Protocol):
         """Rename within this home at commit; ``dst`` must not exist."""
         ...
 
-    def copy(self, src: str, dst: str) -> None:
+    def move_store_raw(self, src: str, dst: str, *, companions: Mapping[str, str | None]) -> None:
+        """Move a main and named companions without opening or validating database bytes.
+
+        Map every present suffix (-wal, -shm, -journal) to a home-relative destination
+        or None to leave it in place. Absent named companions are ignored. A missing
+        disposition, open writer or unsafe member is refused before any move is staged.
+        """
+        ...
+
+    def copy(self, src: str, dst: str, *, preserve_metadata: bool = False,
+             source_home: HomeView | None = None) -> None:
         """Create ``dst`` as a byte-for-byte copy of the file ``src``; ``dst`` must not exist.
 
         A verbatim copy is exempt from the engine's parse check: it is as well-formed as its source.
+        With ``preserve_metadata``, copy stat metadata like ``shutil.copy2``, with the engine's
+        private staging and destination ownership rules. ``source_home`` selects another view
+        of the same transaction, otherwise read from this home. The source is not edited.
         """
         ...
 
@@ -143,6 +283,20 @@ class HomeView(Protocol):
         For releases that copy a file as text. Like ``copy`` it is exempt from the parse check; the
         engine verifies instead that the staged bytes are exactly this transformation of the source.
         """
+        ...
+
+    def rmdir(self, rel: str) -> None:
+        """Delete an EMPTY real directory at commit, as ``os.rmdir`` does: a link, a file or a
+        directory with any known child (also one ``iterdir`` hides) raises ``OSError``. Publication
+        is ``os.rmdir`` itself: a directory that is not empty then stays exactly as it is."""
+        ...
+
+    def permits(self, action: str, rel: str, dst: str | None = None) -> bool | None:
+        """Whether the release's own operation on the ORIGINAL entries would be allowed to this
+        process: ``write`` (the existing file in place), ``create`` (missing parents included),
+        ``remove``, ``replace`` (the engine's rename over a rewritten file), ``move`` (to ``dst``)
+        or ``rmdir`` (an empty real directory). Read-only; ACLs, the read-only attribute and the
+        sticky bit decide as for the release. ``None`` when not established."""
         ...
 
     def mkdir(self, rel: str, *, mode: int = 0o700, exist_ok: bool = False) -> None:
@@ -159,6 +313,12 @@ class HomeView(Protocol):
         that does not commit and every undo restore the original mode. On a file that the
         transaction also rewrites, the staged copy gets the mode. A symlink is followed. On
         Windows the call is accepted and changes nothing.
+
+        One exception, the release's repair before it opens a store: when the original is an
+        owned regular file without owner read and this chmod grants owner read, the first read
+        of it in the transaction journals a ``READ_GRANT`` and then adds the owner read/write
+        bits of this chmod to the live original, so the step reads the repaired original. A
+        transaction that does not commit restores the original mode, and so does rollback.
         """
         ...
 
@@ -194,6 +354,22 @@ class HomeView(Protocol):
         """
         ...
 
+    def user_access(self, rel: str, sid: str) -> bool | None:
+        """Windows: whether the entry's DACL holds one ACCESS_ALLOWED ACE for ``sid`` covering
+        FILE_ALL_ACCESS, inheritable to files and subdirectories on a directory (OI|CI), and not
+        INHERIT_ONLY; inherited ACEs count. ``None`` when not established (any other platform, an
+        unreadable descriptor, an entry the overlay creates or replaces). Read-only. (Owner ruling
+        D4, 2026-12-16.)"""
+        ...
+
+    def grant_user_access(self, rel: str, sid: str, *, subtree: bool = False) -> None:
+        """Windows: at commit, append that ACE to the entry's DACL (a NULL DACL becomes one with only
+        it); with ``subtree``, also to every entry below that lacks it (files without inheritance
+        flags), never through a reparse point and never on a file with more than one name. Applied
+        after every other operation of the commit; rollback restores each prior DACL. Outside
+        Windows the commit fails with ``OSError``. (Owner ruling D4, 2026-12-16.)"""
+        ...
+
     def location(self, rel: str = "") -> str:
         """The real absolute path this entry has (or would have) in the installation, symlinks resolved.
 
@@ -202,19 +378,59 @@ class HomeView(Protocol):
         ...
 
     def discard(self, rel: str) -> None:
-        """Abandon the staged file at rel, following links as writable does.
+        """Cancel staged edits at or below rel, including SQLite recovery members.
 
-        Close its staged store connection and unhide its original sidecars. Other
-        staged files (including copied backups) remain. An unstaged file is a no-op;
-        a structurally edited stage cannot be discarded independently.
+        Cancel entry edits (including both ends of a move), writes through a
+        current leaf link, and pending metadata. Close discarded store writers.
+        Unrelated work remains. If the edit cannot be separated from retained
+        work, raise ``DiscardError`` and fail the release pair even if caught.
         """
         ...
 
-    def store(self, rel: str) -> sqlite3.Connection:
+    def copy_store(self, src: str, dst: str) -> None:
+        """Copy the visible main file and present recovery sidecars without opening SQLite.
+
+        The destination family must be absent. A source with a writable staged connection
+        is refused: capturing its recovery members without checkpointing is not supported.
+        A copy left unopened is a verbatim forensic artifact; one opened for writing is
+        subject to store verification. While a copied family has recovery members, a
+        main-only move or removal is refused; discard the whole staged family instead.
+        """
+        ...
+
+    def promote_store(self, src: str, dst: str) -> None:
+        """Consume a new staged store candidate and install its image at dst in the overlay.
+
+        Checkpoint and close the candidate, close dst's staged handles, and replace
+        dst's staged content without disturbing its original pre-image. Open dst again
+        with store(); the engine verifies the final destination before publishing it.
+        """
+        ...
+
+    def store(self, rel: str, *, raw: bool = False,
+              lineage: tuple[StoreLineage, ...] = ()) -> sqlite3.Connection:
         """A read-write connection to the staged copy of a store (created when missing).
 
         The connection is in autocommit mode with ``foreign_keys`` off; the step manages its own
-        transactions. The engine checkpoints and closes it before verification.
+        transactions. The engine checkpoints and closes it before verification. With ``raw=True``,
+        skip the engine's first-open schema read and recovery checkpoint; SQLite errors from the
+        step's statements are not translated. Final verification is unchanged. Before staging,
+        refuse with ``sqlite3.OperationalError`` if the original family or its directory does
+        not permit the effective user to write in place. Only recovery sidecars needed
+        by SQLite participate: main-header bytes 0-15 identify SQLite, and bytes 18-19
+        must both be 2 for the WAL (even when empty) and its SHM to participate. A rollback journal
+        over 512 bytes participates if its first eight bytes contain SQLite's journal magic.
+        An unreadable header or a truncated SQLite signature/header is refused; empty or
+        unrecognized main files are left to SQLite so raw repair remains possible.
+        A new store checks the directory only. When SQLite can write using existing WAL
+        and SHM entries, the engine checks directory access for rename publication separately.
+        An earlier staged sidecar with identical
+        bytes is accepted, including metadata edits; its staged mode is retained if the
+        original sidecar is kept. Refuse an independently staged sidecar with changed
+        bytes (including a new sidecar) or removal of a participating recovery sidecar.
+        ``lineage`` declares renamed tables or columns for the final foreign-key check.
+        Nonempty declarations on repeated opens must agree; omitted declarations retain
+        an earlier declaration. Names unchanged at the end of a rebuild need no mapping.
         """
         ...
 
@@ -237,6 +453,14 @@ class Evidence(Protocol):
 
     def level(self, home: str, datum: str) -> str | None:
         """The highest release proven by a marker for one datum of one home, else ``None``."""
+        ...
+
+    def path_admissible(self, home: str, path: str) -> bool:
+        """Whether a physical path has not been proven outside the supported release range.
+
+        Independent of the selected target and of evidence levels for components of the file.
+        Unknown or absent files are not refused by this check alone.
+        """
         ...
 
     def later_than(self, home: str, datum: str, target: str) -> bool:
@@ -281,7 +505,16 @@ class StepContext(Protocol):
         """The view of an ``External`` declared by the running migration. KeyError otherwise."""
         ...
 
-    def owe(self, kind: str, message: str) -> None:
+    def fail_pair(self, cause: BaseException | str) -> None:
+        """Latch a pre-intent failure shared by every context of the running pair.
+
+        The first cause wins and later causes become notes. A latched failure
+        aborts after the current step or before commit intent. Raises
+        ``UpgradeError`` outside a running, pre-intent pair.
+        """
+        ...
+
+    def owe(self, kind: str, message: str, *, id: str | None = None) -> None:
         """Record something the run leaves behind, reported at its end: work only Hermes itself can
         do (it needs release files or the network), or damaged input the step left as it was
         (kind ``"damaged"``; DESIGN.md section 5 rule 7). No secrets or data bytes in the message."""
@@ -305,7 +538,11 @@ class Marker:
 
 @dataclass(frozen=True, slots=True)
 class Step:
-    """One unit of a migration. See DESIGN.md section 5 for the rules a step obeys."""
+    """One migration unit. See DESIGN.md section 5 for the rules a step obeys.
+
+    ``datum`` is the evidence key used for level-based skipping, not necessarily a
+    physical path (it can identify one component of a store).
+    """
 
     id: str
     title: str
@@ -313,8 +550,7 @@ class Step:
     needed: Callable[[StepContext], bool]
     apply: Callable[[StepContext], None]
     verify: Callable[[StepContext], None] | None = None
-    # Home-relative path this step changes. When a marker proves that datum is at a level later
-    # than the migration's target, the engine skips the step for it (DESIGN.md rule 6).
+    # Evidence key for skipping a datum already later than the migration target (DESIGN.md rule 6).
     datum: str | None = None
 
 
@@ -324,6 +560,8 @@ class Notice:
 
     ``applies`` is read-only and sees the home as the migration's steps left it. A notice is not
     work for the tool: it never makes a migration needed and is not counted as a step.
+    ``entries`` may yield ``(kind, message, member_key)`` to distinguish equal messages for
+    distinct members; a legacy ``(kind, message)`` pair retains message-based deduplication.
     """
 
     id: str
@@ -331,9 +569,8 @@ class Notice:
     kind: str = ""
     message: str = ""
     applies: Callable[[HomeView], bool] | None = None
-    # Alternative to kind/message/applies for notices that name rows: yields (kind, message) pairs
-    # for the context's home. Read-only; messages must not contain secrets or data bytes.
-    entries: Callable[[StepContext], Iterable[tuple[str, str]]] | None = None
+    # Read-only; messages and keys must not contain secrets or data bytes.
+    entries: Callable[[StepContext], Iterable[tuple[str, str] | tuple[str, str, str]]] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -418,12 +655,19 @@ class Migration:
 
 @dataclass(frozen=True, slots=True)
 class Owed:
-    """Work left to Hermes itself, reported at the end of a run."""
+    """Work reported at the end of a run.
+
+    ``identity`` identifies a notice member for deduplication (notice id, home id,
+    member key). It is not part of rendered output. Ordinary obligations omit it.
+    ``id`` is an optional reporting identifier, excluded from equality and hashing.
+    """
 
     migration: str  # "<source>__<target>"
     home: str
     kind: str
     message: str
+    identity: tuple[str, str, str] | None = field(default=None, kw_only=True, compare=True, repr=False)
+    id: str | None = field(default=None, kw_only=True, compare=False, repr=False)
 
 
 class Reporter(Protocol):

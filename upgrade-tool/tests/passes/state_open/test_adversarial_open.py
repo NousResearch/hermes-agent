@@ -972,7 +972,7 @@ def test_quarantine_moves_link_entry_not_its_target(tmp_path, raw):
     assert file_identity(target) == before
 
 
-def test_known_difference_engine_rejects_renumbered_preexisting_usage_orphan(tmp_path):
+def test_renumbered_preexisting_usage_orphan_is_kept(tmp_path):
     move = migration("0.23.0")
     execute(tmp_path, move)
     store = Store(tmp_path / "state.db")
@@ -990,12 +990,11 @@ def test_known_difference_engine_rejects_renumbered_preexisting_usage_orphan(tmp
             (80,'orphan','model',NULL,NULL,NULL,NULL,3,7,0,0,0,0,0,0),
             (90,'orphan','model','','','', '',4,8,0,0,0,0,0,0);
     """)
-    before = file_identity(store.path)
     # Tagged v0.23.0:hermes_state_schema.py:896-936 keeps the first orphan under FK OFF
-    # but does not copy rowid. The current engine incorrectly treats the new rowid as a new violation.
-    with pytest.raises(MigrationRolledBackError, match="new foreign key violation"):
-        execute(tmp_path, move)
-    assert file_identity(store.path) == before
+    # but does not copy rowid. The engine matches the kept row by its values, not its rowid.
+    execute(tmp_path, move)
+    kept = store.execute("SELECT session_id,model,api_call_count,input_tokens FROM session_model_usage")
+    assert [tuple(row) for row in kept] == [("orphan", "model", 3, 7)]
 
 
 def test_known_difference_effective_journal_expansion_is_not_read(tmp_path):

@@ -101,12 +101,14 @@ def sha256_file(path: Path) -> str:
         return hashlib.file_digest(f, 'sha256').hexdigest()
 
 
-def copy_file(src: Path, dst: Path, *, writable: bool = False, fingerprint: bool = False) -> str | None:
+def copy_file(src: Path, dst: Path, *, writable: bool = False, fingerprint: bool = False,
+              max_mode: int = 0o7777) -> str | None:
     """Durable independent copy. Optionally hash the pre-image during transfer."""
     mkdir(dst.parent)
     mode = stat.S_IMODE(src.stat().st_mode)
     if writable:
         mode |= stat.S_IWUSR
+    mode &= max_mode
     digest = hashlib.sha256() if fingerprint else None
     with src.open('rb') as a, os.fdopen(os.open(dst, os.O_CREAT | os.O_EXCL | os.O_WRONLY |
                                                 getattr(os, 'O_BINARY', 0), mode), 'wb') as b:
@@ -179,6 +181,28 @@ def _retry_readonly(path: Path, error: BaseException) -> None:
         raise error
     path.chmod(stat.S_IWRITE, follow_symlinks=False)
     path.unlink()
+
+
+def discard_tree(path: Path) -> None:
+    """Forced removal of later changes: also opens owner-restricted directories and unlinks
+    sockets, FIFOs and devices. Never follows a link; entries of other owners still fail."""
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return
+    if stat.S_ISDIR(info.st_mode):
+        if os.name != 'nt':
+            pending = [path]
+            while pending:
+                directory = pending.pop()
+                mode = stat.S_IMODE(directory.lstat().st_mode)
+                if mode & 0o700 != 0o700:
+                    directory.chmod(mode | 0o700)
+                pending.extend(p for p in directory.iterdir() if not p.is_symlink() and p.is_dir())
+        remove_tree(path)
+        return
+    path.unlink()
+    fsync_dir(path.parent)
 
 
 def remove_tree(path: Path) -> None:

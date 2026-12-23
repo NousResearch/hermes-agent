@@ -384,3 +384,26 @@ def read_home(target: str, home: HomeView, machine: Machine) -> dict | _Unavaila
     """Read effective settings using the staged view and the injected machine boundary."""
     user, managed = _home_file(home, _CONFIG), machine.managed_file(_CONFIG)
     return effective_config(target, user, managed, _environment(target, home, machine, user, managed))
+
+
+def user_config(target: str, user: bytes | None, managed: bytes | None, env: Env) -> dict | _Unavailable:
+    """The no-defaults reader: user config -> ``${VAR}`` expansion -> managed overlay -> model-key
+    canonicalization, with NO default merge (and so none of the default-merge coercions such as the
+    ``agent`` section's): a key absent from both layers stays absent, and an unrelated malformed
+    section is never touched. A string stays a string after expansion (an unset variable gives
+    UNRESOLVED, as everywhere in this module), never a bool.
+    Copied from hermes-agent v0.22.0 hermes_cli/config_effective.py:33-36,52-56 (``_effective``,
+    ``load_user_config_effective``); changes: fresh process (no last-known-good copy, no cache).
+    """
+    policy = _POLICIES[target]
+    if not _file_backend(policy, env):
+        return NOT_REPRODUCIBLE
+    config = _expand(_mapping(user, policy), env)
+    overlay = _expand(_mapping(managed, policy, managed=True), env)
+    return _model(_deep_merge(config, overlay) if overlay else config, policy)
+
+
+def read_home_user(target: str, home: HomeView, machine: Machine) -> dict | _Unavailable:
+    """``user_config`` of the staged view with the injected machine boundary."""
+    user, managed = _home_file(home, _CONFIG), machine.managed_file(_CONFIG)
+    return user_config(target, user, managed, _environment(target, home, machine, user, managed))

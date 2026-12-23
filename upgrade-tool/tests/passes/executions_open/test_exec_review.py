@@ -1,5 +1,6 @@
 """Adversarial store inputs at the tagged opener boundary."""
 
+import os
 import re
 import sqlite3
 from contextlib import closing
@@ -337,7 +338,8 @@ def test_unwritable_damaged_main_keeps_q07_report(tmp_path: Path) -> None:
     assert image(path) == original
 
 
-def test_readonly_sidecars_known_difference(tmp_path: Path) -> None:
+@pytest.mark.skipif(os.name != "nt" and os.geteuid() == 0, reason="root writes a read-only file")
+def test_readonly_sidecars_are_left_untouched_and_reported_once(tmp_path: Path) -> None:
     source = tmp_path / "source.db"
     home = tmp_path / "home"
     path = home / KEY
@@ -351,8 +353,18 @@ def test_readonly_sidecars_known_difference(tmp_path: Path) -> None:
             copy.write_bytes(source.with_name(source.name + suffix).read_bytes())
             if suffix:
                 copy.chmod(0o400)
-    # The current staging engine recovers private writable copies of both read-only sidecars.
+    before = {p.name: (p.read_bytes(), p.stat().st_mode, p.stat().st_ino) for p in path.parent.iterdir()}
+    # SQLite cannot write the companions it uses: the tagged opener fails, the engine refuses the
+    # store (StoreMemberReadOnlyError), and the pass reports it by path without staging anything.
+    installation = discover(home)
+    result = run(installation, [migration("0.23.1", "0.23.2")], reporter=Mock(spec=Reporter),
+                 evidence=detect(installation))
+    assert result.completed == 1
+    assert len(result.owed) == 1 and KEY in result.owed[0].message
+    assert {p.name: (p.read_bytes(), p.stat().st_mode, p.stat().st_ino)
+            for p in path.parent.iterdir()} == before
+    for suffix in ("-wal", "-shm"):
+        path.with_name(path.name + suffix).chmod(0o600)
     assert execute(home, "0.23.1", "0.23.2") == [False]
-    assert sorted(p.name for p in path.parent.iterdir()) == [path.name]
-    with closing(sqlite3.connect(path.as_uri() + "?immutable=1", uri=True)) as db:
+    with closing(sqlite3.connect(path)) as db:
         assert db.execute("SELECT id FROM retained").fetchall() == [("committed in WAL",)]

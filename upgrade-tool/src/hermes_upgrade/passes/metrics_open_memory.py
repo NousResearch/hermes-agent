@@ -56,7 +56,10 @@ def observed(db: sqlite3.Connection) -> bool:
 
 
 def reached_boot(ctx: StepContext, home: HomeView, machine: Machine) -> bool:
-    if ctx.target not in _INSTALL_PROBE or not gateway_launch_selected(home):
+    # catalogue: a proved root gateway launch for the modeled offline startup.
+    if ctx.target not in _INSTALL_PROBE or not home.is_root:
+        return False
+    if not gateway_launch_selected(ctx, home, machine):
         return False
     if not home.is_dir(ROOT + "/pending_installs") or not home.is_file("config.yaml"):
         return False

@@ -22,6 +22,7 @@ from hermes_upgrade.engine.journal import JournalCorruptError
 from hermes_upgrade.engine.lock import LockHeldError
 from hermes_upgrade.engine.progress import NullReporter, PlainReporter, make_reporter
 from hermes_upgrade.engine.recovery import ChangedPathError
+from hermes_upgrade.engine.txn import LegacySealError
 from hermes_upgrade.passes import registry
 from hermes_upgrade.passes.api import Coverage
 from hermes_upgrade.passes.plan import PASSES
@@ -140,8 +141,9 @@ def _parser() -> Parser:
                 default=RELEASES[-1],
                 help='target release (default: %(default)s)',
             )
-        if name == 'run':
+        if name in ('run', 'recover', 'rollback', 'finalize'):
             sub.add_argument('--assume-stopped', action='store_true', help='skip only liveness checks')
+        if name == 'run':
             sub.add_argument('--force-older-data', action='store_true', help='risk unsupported older data')
             sub.add_argument('--no-color', action='store_true', help='use plain progress even on a terminal')
         if name == 'recover':
@@ -431,6 +433,7 @@ def _sections(owed: Sequence[Owed]) -> Sections:
         for entry in group:
             key = entry.kind if entry.kind in ('held', 'damaged') else 'notices'
             row = asdict(entry)
+            row.pop('identity')
             if key == 'held':
                 row['action'] = _ACTION
             sections[key].append(row)
@@ -527,7 +530,6 @@ def _maintenance(
 ) -> Exit:
     if args.command == 'recover':
         if recovered is None:
-            _check_write(session.installation)
             recovered = session.recover(rollback=args.rollback, reporter=NullReporter())
         entries = _sections(recovered.owed if recovered and recovered.owed else ())
         code = _completion(entries)
@@ -538,22 +540,24 @@ def _maintenance(
             _print('Nothing to recover.')
         return code
     restore = args.command == 'rollback'
-    if restore and (problems := liveness.check(session.installation, probe_dir=session.probe_dir)):
-        raise Failure(Exit.REFUSED, 'Stop Hermes before rollback', *problems)
-    _check_write(session.installation)
+    # Maintenance has a journaled write set. The recursive run probe can
+    # neither describe that set nor test it through a journal-owned seal.
     paths = _locations(status)
-    if not args.json:
-        action = 'Restoring from' if restore else 'Removing'
-        _print(f'{action} retained backups ({status.baseline_size} bytes):')
-        for path in paths:
-            _print(f'  {path}')
+    if not args.json and not restore:
+        _show_backups('Removing', status.baseline_size, paths)
     skipped: tuple[str, ...] = ()
     if restore:
         if not resumed_external_rollback:
-            skipped = session.rollback(force=args.force, reporter=NullReporter())
+            # Checked inside the rollback, after validation, while its own seals are open.
+            skipped = session.rollback(
+                force=args.force, reporter=NullReporter(),
+                ready=lambda: _require_stopped(session, args, 'rollback'))
         if recovered:
             skipped = tuple(sorted(set(skipped) | set(recovered.skipped_externals)))
         outcome, message = 'rolled-back', 'Baseline restored.'
+        if not args.json:
+            # Only after the undo: a refused rollback must not claim to be restoring.
+            _show_backups('Restored from', status.baseline_size, paths)
     else:
         session.finalize()
         outcome, message = 'finalized', 'Backups removed; rollback is no longer available.'
@@ -576,6 +580,28 @@ def _maintenance(
             _show_skipped_externals(tuple(p for p in skipped if p not in recovered.skipped_externals))
         _print(message)
     return Exit.OK
+
+
+def _show_backups(action: str, size: int, paths) -> None:
+    _print(f'{action} retained backups ({size} bytes):')
+    for path in paths:
+        _print(f'  {path}')
+
+
+def _require_stopped(session: runner.Session, args: argparse.Namespace, action: str) -> None:
+    """One liveness gate for every command that writes user data; an unreadable place is inconclusive.
+
+    A known record or lock path inside a journal-owned seal is inconclusive too: only rollback opens
+    its seals for inspection (``ready``). Every call checks afresh: a recovery in between can change
+    what is visible (an opened seal, a completed rename), so no earlier result is reused.
+    """
+    if getattr(args, 'assume_stopped', False):
+        return
+    # A seal rollback has opened for inspection no longer has its sealed mode and is walked normally.
+    problems = liveness.check(session.installation, probe_dir=session.probe_dir,
+                              sealed=session.sealed_directories())
+    if problems:
+        raise Failure(Exit.REFUSED, f'Stop Hermes before {action}', *problems)
 
 
 def _recognized(evidence: Detection) -> bool:
@@ -616,7 +642,9 @@ def _locked(
     if status.pending:
         if not writable:
             raise runner.RecoveryRequiredError('Unfinished transaction')
-        _check_write(inst)
+        # Completing or undoing a publication writes user data like run and rollback do:
+        # the application must be stopped before, not after, that write.
+        _require_stopped(session, args, 'recovering the unfinished upgrade')
         had_external_baseline = bool(status.external_files)
         recovered = session.recover(rollback=getattr(args, 'rollback', False), reporter=NullReporter())
         inst = session.installation = discover(inst.root)
@@ -669,7 +697,10 @@ def _failure(exc: Exception) -> Failure:
     if isinstance(exc, runner.MigrationRolledBackError):
         return Failure(Exit.ROLLED_BACK, f'{exc}; earlier commits remain.')
     if isinstance(exc, runner.RecoveryRequiredError):
-        return Failure(Exit.RECOVER, f'{exc}; run recover.')
+        if isinstance(exc.__cause__, LegacySealError):
+            return Failure(Exit.RECOVER, str(exc))
+        return Failure(Exit.RECOVER,
+                       f'{exc}; run recover to retry, or recover --rollback to undo the unfinished pair.')
     if isinstance(exc, runner.NoBaselineError):
         return Failure(Exit.REFUSED, 'No retained baseline; rollback is unavailable after finalize.')
     if isinstance(exc, ChangedPathError):

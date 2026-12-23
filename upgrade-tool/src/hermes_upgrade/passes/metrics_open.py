@@ -34,7 +34,7 @@ from collections.abc import Iterator
 from contextlib import closing, contextmanager
 
 from hermes_upgrade import RELEASES
-from hermes_upgrade.engine.api import StepContext
+from hermes_upgrade.engine.api import HomeView, StepContext
 from hermes_upgrade.passes.api import Binding, Group, Member, PassState
 from hermes_upgrade.passes.machine import Machine
 from hermes_upgrade.passes.metrics_open_memory import OUTBOX, ROOT, Memory, Open, observed, reached_boot
@@ -47,6 +47,14 @@ __all__ = ["BINDING", "VARIANTS"]
 VARIANTS = (*SCHEMA_VARIANTS, *COUNTER_VARIANTS)
 
 
+def _repair(home: HomeView, store: str) -> None:
+    # Before the opener writes, as _ensure_private does; the engine judges the store's access by it.
+    for key, mode in ((ROOT, 0o700), (OUTBOX, 0o700), (store, 0o600)):
+        info = home.info(key)
+        if info is not None and info.mode is not None and info.mode != mode:
+            home.chmod(key, mode)
+
+
 @contextmanager
 def open_work(ctx: StepContext, member: Member, write: bool, machine: Machine):
     home, key = member.home, member.key
@@ -57,6 +65,8 @@ def open_work(ctx: StepContext, member: Member, write: bool, machine: Machine):
         for p, mode in ((ROOT, 0o700), (OUTBOX, 0o700), (key, 0o600))
     )
     mem = Memory(existing or boot, boot, needs_modes)
+    if write and boot:
+        _repair(home, key)
     if existing:
         if not boot:
             try:
@@ -87,12 +97,10 @@ def save(db: sqlite3.Connection, state: PassState[Memory], stopped: bool) -> Non
         return
     if not state.extra.boot:
         return
-    for key, mode in ((ROOT, 0o700), (OUTBOX, 0o700), (state.key, 0o600)):
-        info = state.home.info(key)
-        if info is None and key != state.key:
-            state.home.mkdir(key, mode=mode, exist_ok=True)
-        elif info is not None and info.mode is not None and info.mode != mode:
-            state.home.chmod(key, mode)
+    for key in (ROOT, OUTBOX):
+        if state.home.info(key) is None:
+            state.home.mkdir(key, mode=0o700, exist_ok=True)
+    _repair(state.home, state.key)
 
 
 _END = SCHEMA + "/finish"
@@ -107,4 +115,14 @@ BINDING = Binding(open_work, invocation=invocation, writes=writes, save=save, gr
     target: (Group(_START, _END, "atomic", "v1.0.2:hermes_cli/observability/shared_metrics.py:547-582"),)
     for target in RELEASES[1:]
 })
-BINDING, VARIANTS = protect(BINDING, VARIANTS)
+
+
+def repairs(ctx: StepContext, member: Member, machine: Machine) -> dict[str, int]:
+    # The reached constructor chmods directory, outbox and main before _ensure_schema opens the
+    # file (v1.0.2:hermes_cli/observability/shared_metrics.py:195-218); declarations alone do not.
+    if not reached_boot(ctx, member.home, machine):
+        return {}
+    return {ROOT: 0o700, OUTBOX: 0o700, member.key: 0o600}
+
+
+BINDING, VARIANTS = protect(BINDING, VARIANTS, repairs=repairs)

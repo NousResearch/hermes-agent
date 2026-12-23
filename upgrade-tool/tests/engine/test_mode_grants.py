@@ -383,7 +383,7 @@ def test_prior_committed_unlistable_directory_change_is_still_detected(tmp_path:
     directory = _prior(tmp_path)
     upgrade(tmp_path, "sync")
     (directory / "intruder").write_bytes(b"x")
-    with pytest.raises(UpgradeError, match="path changed since upgrade"):
+    with pytest.raises(UpgradeError, match="path changed or unverifiable since upgrade"):
         rollback(discover(tmp_path), reporter=Reporter())
     assert mode(directory) == 0o300 and listing(directory) == ["intruder", "leaf"]
     assert _grants_closed(tmp_path)
@@ -424,7 +424,7 @@ def test_prior_committed_unlistable_directory_crash_cuts(tmp_path: Path, directi
         else:
             # The owner's own change after the first pair stays unrecorded: validation (reading
             # the 0300 directory under a grant) refuses, and leaves it as found.
-            with pytest.raises(UpgradeError, match="path changed since upgrade"):
+            with pytest.raises(UpgradeError, match="path changed or unverifiable since upgrade"):
                 rollback(discover(root), reporter=Reporter())
             assert mode(directory) == 0o300 and listing(directory) == [], name
             assert _grants_closed(root), name

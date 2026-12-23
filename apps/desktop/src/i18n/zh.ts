@@ -2240,13 +2240,14 @@ export const zhOverrides = {
           '暂不可用：运行 Hermes 的机器上的默认浏览器从未打开过，因此没有可复制的配置文件。请先打开一次以创建配置文件，然后再回来。',
         label: '使用我的真实浏览器配置文件',
         description:
-          '将默认浏览器的登录信息和 Cookie 复制到托管快照中，代理使用该快照进行浏览，应用内浏览器也会用它们登录。绝不会直接打开你的真实配置文件。将应用于新会话。',
+          '将你浏览器的登录信息和 Cookie 复制到托管快照中，代理使用该快照进行浏览，应用内浏览器也会用它们登录。绝不会直接打开你的真实配置文件。将应用于新会话。',
         enabledTitle: '真实配置文件浏览：已开启',
-        enabledMessage: '新会话将使用默认浏览器配置文件的快照进行浏览。',
+        enabledMessage: '新会话将使用你浏览器配置文件的快照进行浏览。',
         disabledTitle: '真实配置文件浏览：已关闭',
         disabledMessage: '配置文件快照将被删除，应用内浏览器也会退出这些登录；新会话使用干净的浏览器。',
         failedSave: '无法保存真实配置文件设置',
         reimportSignins: '重新导入登录信息',
+        importingSignins: '正在导入登录信息…',
         signinsImportedTitle: '应用内浏览器登录',
         signinsImported: count => `已使用浏览器配置文件中的 ${count} 个 Cookie 登录应用内浏览器。`,
         signinsRemote: '此后端运行在另一台机器上，因此不会将其浏览器配置文件导入应用内浏览器。',
@@ -2263,12 +2264,14 @@ export const zhOverrides = {
           notInstalled: '未安装',
           noProfile: '从未启动',
           noAccess: '无访问权限',
+          noAccessHelp: (browser: string) =>
+            `Hermes 无法读取 ${browser} 的文件。请修复其权限，或选择其他浏览器。`,
           failedLoad: '无法列出这台电脑上的浏览器',
           browsingAs: (target: string) => `以 ${target} 身份浏览`
         },
         prompt: {
           title: '让网站保持登录状态',
-          body: '让 Hermes 使用默认浏览器配置文件的快照进行浏览，无论是代理还是应用内浏览器，网站打开时即已登录。',
+          body: '让 Hermes 使用你浏览器配置文件的快照进行浏览，无论是代理还是应用内浏览器，网站打开时即已登录。',
           bulletSnapshot: 'Cookie 和登录信息会复制到托管快照中。',
           bulletLiveProfile: '绝不会直接打开你的真实浏览器配置文件。',
           bulletLocal: '所有数据都不会离开这台电脑。',

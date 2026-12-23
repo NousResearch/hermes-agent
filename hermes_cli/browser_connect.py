@@ -780,7 +780,7 @@ def _resolve_source_profile(src: str, choice: RealProfileChoice | None = None) -
     missing under ``src``, or that is not a plain directory name, FAILS CLOSED — falling back would silently
     browse as the wrong identity (wrong-principal)."""
     if os.path.isdir(src) and not _readable_dir(src):
-        return None, (f"the browser's profile directory {src!r} cannot be read by this account. Fix its "
+        return None, (f"The browser's profile directory {src!r} cannot be read by this account. Fix its "
                       "permissions, or pick a different browser.")
     pin = _real_profile_pin() if choice is None else choice[1]
     if pin:

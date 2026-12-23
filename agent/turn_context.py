@@ -208,10 +208,13 @@ def consume_cron_session_notes(agent: Any, *earlier_ids: str) -> str:
     id at turn start. The lineage is looked up only while another session's note is waiting."""
     from cron.session_notes import pop_session_notes, sessions_with_notes
     ids = dict.fromkeys(i for i in (*earlier_ids, _str_attr(agent, "session_id")) if i)
-    if ids and sessions_with_notes().difference(ids):
+    queued = sessions_with_notes()
+    if ids and queued.difference(ids):
         ids = dict.fromkeys((*_compressed_session_ids(agent), *ids))
     notes = []
     for session_id in ids:
+        if session_id not in queued:
+            continue  # Don't take the jobs lock for every past segment of a long chat.
         try:
             note = pop_session_notes(session_id)
         except OSError as exc:

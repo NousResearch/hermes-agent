@@ -230,26 +230,43 @@ def slot_sql(alias: str) -> str:
             f"AND {_occurrence_sql(alias)} THEN {alias}.id ELSE {alias}.display_order END")
 
 
+def _absorbed_uids_sql(alias: str) -> str:
+    """Join term and condition: one row per uid (``named.value``) the merged *alias* row absorbed. A damaged
+    list names nothing, as :func:`identity._uid_list` reads it."""
+    column = f"{alias}.absorbed_message_uids"
+    uids = f"CASE WHEN json_valid({column}) THEN CASE json_type({column}) WHEN 'array' THEN {column} END END"
+    return f"json_each({uids}) AS named WHERE {column} IS NOT NULL AND named.type = 'text' AND named.value != ''"
+
+
 def _not_taken_back_sql(conn, alias: str, *, sid: str, by_uid: bool) -> str:
     """Hide the archived copies of a message whose newest copy a rewind or ``/retry`` removed: the paged twin
-    of ``_dedupe_display_generations(drop_removed=True)``, by ``message_uid`` only. A later visible row that
-    absorbed the uid still stands for the message (an older read-only schema has no such column). *by_uid*: the
-    uid index exists, so each check is a lookup."""
+    of ``_dedupe_display_generations(drop_removed=True)``, by ``message_uid`` only. A row stands for its own uid
+    and for each uid it absorbed (an older read-only schema has no such column), so removing a merged row takes
+    back its parts too, and a later visible row naming the uid keeps the message.
+
+    The taken-back uids are ONE set per statement, read once from the session's inactive rows, never a scan per
+    archived row. With the uid index (*by_uid*) only a uid that has an archived copy counts, so the visible rows
+    that may still name one are read only past the first such removal, and not at all without one."""
     merges = conn.execute("SELECT 1 FROM pragma_table_info('messages') WHERE name = 'absorbed_message_uids'").fetchone()
-    absorbed = "0" if merges is None else (
-        f"EXISTS (SELECT 1 FROM messages AS holder WHERE holder.session_id = {alias}.session_id AND holder.id > {alias}.id "
-        "AND (holder.active = 1 OR holder.compacted = 1) AND holder.absorbed_message_uids IS NOT NULL "
-        f"AND instr(holder.absorbed_message_uids, '\"' || {alias}.message_uid || '\"') > 0)")
-    if by_uid:
-        taken = (f"COALESCE((SELECT newest.active IS 0 AND newest.compacted IS 0 FROM messages AS newest "
-                 f"WHERE newest.session_id = {alias}.session_id AND newest.message_uid IS NOT NULL "
-                 f"AND newest.message_uid = {alias}.message_uid ORDER BY newest.id DESC LIMIT 1), 0)")
-    else:
-        taken = (f"{alias}.message_uid IN (SELECT copy.message_uid FROM messages AS copy WHERE copy.session_id = {sid} "
-                 "AND copy.message_uid IS NOT NULL GROUP BY copy.message_uid "
-                 "HAVING MAX(copy.id) = MAX(CASE WHEN copy.active IS 0 AND copy.compacted IS 0 THEN copy.id END))")
-    return (f" AND NOT ({alias}.active = 0 AND COALESCE({alias}.message_uid, '') != '' AND {taken} "
-            f"AND NOT {absorbed})")
+    hint = f"INDEXED BY {UID_INDEX} " if by_uid else ""
+    names = "SELECT r.message_uid AS uid, r.id AS id FROM removed AS r WHERE r.message_uid != ''"
+    standing = (f"SELECT v.message_uid FROM gone {'CROSS ' if by_uid else ''}JOIN messages AS v {hint}"
+                f"WHERE v.session_id = {sid} AND v.message_uid IS NOT NULL AND v.message_uid = gone.uid AND (v.active = 1 OR v.compacted = 1) "
+                "AND v.id > gone.last")
+    if merges is not None:
+        names += f" UNION ALL SELECT named.value, r.id FROM removed AS r JOIN {_absorbed_uids_sql('r')}"
+        standing += (f" UNION ALL SELECT held.uid FROM (SELECT named.value AS uid, MAX(v.id) AS last FROM messages AS v "
+                     f"JOIN {_absorbed_uids_sql('v')} AND v.session_id = {sid} AND v.id > (SELECT MIN(last) FROM gone) "
+                     "AND (v.active = 1 OR v.compacted = 1) GROUP BY named.value) AS held "
+                     "JOIN gone ON gone.uid = held.uid WHERE held.last > gone.last")
+    archived = "" if not by_uid else (
+        f" WHERE EXISTS (SELECT 1 FROM messages AS a {hint}WHERE a.session_id = {sid} AND a.message_uid IS NOT NULL "
+        "AND a.message_uid = named.uid AND a.active = 0 AND a.compacted = 1)")
+    return (f" AND NOT ({alias}.active = 0 AND COALESCE({alias}.message_uid, '') != '' AND {alias}.message_uid IN ("
+            f"WITH removed AS MATERIALIZED (SELECT id, message_uid{', absorbed_message_uids' if merges is not None else ''} "
+            f"FROM messages WHERE session_id = {sid} AND active = 0 AND compacted = 0), "
+            f"gone AS MATERIALIZED (SELECT named.uid, MAX(named.id) AS last FROM ({names}) AS named{archived} GROUP BY named.uid) "
+            f"SELECT uid FROM gone WHERE uid NOT IN ({standing})))")
 
 
 def uid_admit_sql(conn, alias: str, *, sid: str = "?1", users_only: bool = False, indexed: bool = True) -> str:

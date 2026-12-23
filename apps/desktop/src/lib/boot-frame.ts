@@ -1,4 +1,4 @@
-import { writeKey } from './storage'
+import { readKey, writeKey } from './storage'
 
 /** Read by the inline script in index.html, which draws the panes until the app's first render. */
 export const BOOT_FRAME_KEY = 'hermes-boot-frame'
@@ -24,10 +24,11 @@ function paneStyles(pane: HTMLElement): string[] {
 /** Keep the window's panes for the next launch. */
 export function saveBootFrame(): void {
   const panes = [...document.querySelectorAll<HTMLElement>(PANES)].filter(pane => pane.offsetWidth && pane.offsetHeight)
+  const scheme = document.documentElement.style.colorScheme || readKey('hermes-boot-color-scheme') || ''
 
   writeKey(
     BOOT_FRAME_KEY,
-    JSON.stringify({ height: innerHeight, panes: panes.flatMap(paneStyles), width: innerWidth })
+    JSON.stringify({ height: innerHeight, panes: panes.flatMap(paneStyles), scheme, width: innerWidth })
   )
 }
 

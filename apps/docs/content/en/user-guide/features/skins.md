@@ -28,6 +28,46 @@ display:
   skin: default
 ```
 
+## Install skins from a repository
+
+`hermes skin install` fetches a skins repo, checks every file, and writes it into
+`~/.hermes/skins`. No git install is needed and nothing is executed: a skin is
+data, so the installer only reads YAML.
+
+```bash
+hermes skin install KevinOBytes/hermes-skins        # owner/repo
+hermes skin install https://github.com/owner/repo   # a github.com URL
+hermes skin install owner/repo@v1.0.0              # pin a tag, branch, or commit
+hermes skin install ./my-skins                     # a local directory
+```
+
+Installed skins are **not** activated. The command prints the line to run:
+
+```bash
+hermes config set display.skin deja
+```
+
+Each file is validated before it is written:
+
+- the file name must match the skin's `name`;
+- every color must be `#rrggbb`;
+- no string may contain control characters or ESC, so a branding line cannot
+  carry terminal escapes;
+- `custom_css` may not load remote resources (`url()`, `@import`) or execute CSS.
+
+Files are written atomically. An existing skin is replaced only with `--force`,
+and the current file is backed up to `<name>.yaml.bak-<timestamp>` first. A skin
+whose name matches a built-in also needs `--force`, because it would shadow that
+built-in.
+
+| Flag | Meaning |
+|------|---------|
+| `--ref REF` | Branch, tag, or commit (GitHub sources) |
+| `--path DIR` | Subdirectory holding the skin YAML (default: `skins/`, else the repo root) |
+| `--name SKIN` | Install only this skin; repeatable |
+| `--force` | Replace an installed skin, or shadow a built-in name |
+| `--dry-run` | Print the plan and write nothing |
+
 ## Built-in skins
 
 | Skin | Description | Agent branding | Visual character |

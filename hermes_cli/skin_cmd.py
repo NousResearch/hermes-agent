@@ -1,8 +1,10 @@
-"""``hermes skin`` — list, switch, and tweak skins from the CLI.
+"""``hermes skin`` — list, switch, install, and tweak skins from the CLI.
 
 ``set`` is the load-bearing verb: it changes ONE color of the ACTIVE skin **in place**, so tweaking
 (say) the tool marker never disturbs the rest of the look — background included. Editing the file
 bumps its mtime; the gateway's skin watcher repaints every live surface within ~a second.
+
+``install`` fetches a skins repo (or local directory) and validates each file before writing it.
 """
 
 from __future__ import annotations
@@ -85,6 +87,21 @@ def skin_command(args) -> None:
     verb = getattr(args, "skin_command", None)
     if verb == "set":
         sys.exit(_skin_set(args.key, args.value, getattr(args, "skin", None)))
+    elif verb == "install":
+        from hermes_cli.skin_install import SkinInstallError, install_source
+        try:
+            install_source(
+                args.source,
+                ref=getattr(args, "ref", ""),
+                subdir=getattr(args, "path", ""),
+                force=getattr(args, "force", False),
+                dry_run=getattr(args, "dry_run", False),
+                only=getattr(args, "name", []),
+            )
+        except SkinInstallError as exc:
+            print(f"✗ {exc}", file=sys.stderr)
+            sys.exit(1)
+        sys.exit(0)
     elif verb == "use":
         _use(args.name)
         print(f"✓ active skin → {args.name} (live within ~1s)")

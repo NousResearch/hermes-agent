@@ -10,6 +10,7 @@
 
 export interface DesktopLaunchConfig {
   electronFlags: string[]
+  ozonePlatformHint?: 'x11' | 'wayland'
   rendererMaxOldSpaceMb: number
   /** `desktop.renderer_accessibility`; unset when the key is absent or unreadable. */
   rendererAccessibility?: boolean
@@ -74,6 +75,12 @@ export function readDesktopLaunchConfig(yamlText: string): DesktopLaunchConfig {
 
       if (sshPath) {
         out.sshPath = sshPath
+      }
+    } else if (key === 'ozone_platform_hint') {
+      const hint = unquote(value).toLowerCase()
+
+      if (hint === 'x11' || hint === 'wayland') {
+        out.ozonePlatformHint = hint
       }
     } else if (key === 'renderer_accessibility') {
       const word = unquote(value).toLowerCase()

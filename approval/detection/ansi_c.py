@@ -60,6 +60,19 @@ def expand_ansi_c_quotes(command: str) -> str:
     return "".join(out)
 
 
+_ESCAPE_BYTE_RE = re.compile(r"[\x1b\x80-\x9f]")
+
+
+def without_escape_bytes(command: str) -> str:
+    """*command* as the shell reads it when it holds terminal escapes; unchanged when it holds none.
+
+    Normalization removes whole escape sequences so they cannot split a word. A terminal treats what
+    follows ``ESC ]`` as a hidden title, but a shell runs it: ``printf $'\\e]0;t'; <cmd>; printf $'\\a'``.
+    Scanned in addition, this copy drops only the escape bytes and keeps every character after them."""
+    expanded = expand_ansi_c_quotes(command)
+    return _ESCAPE_BYTE_RE.sub("", expanded) if _ESCAPE_BYTE_RE.search(expanded) else command
+
+
 def _is_shell_comment_start(command: str, index: int) -> bool:
     """Whether the ``#`` at *index* starts a comment: it must begin a word. An escaped separator
     (``echo \\ #``) is part of the previous word, so its ``#`` is literal and what follows runs."""

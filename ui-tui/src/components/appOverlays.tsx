@@ -424,7 +424,9 @@ export function FloatingOverlays({
             )}
 
             {pager.lines.slice(pager.offset, pager.offset + pagerPageSize).map((line, i) => (
-              <Text key={i}>{line}</Text>
+              <Text color={theme.color.text} key={i}>
+                {line}
+              </Text>
             ))}
 
             <Box marginTop={1}>

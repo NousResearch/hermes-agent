@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from hermes_cli.plugins import ENTRY_POINTS_GROUP, PluginManager, _reset_plugin_managers_for_tests
+from hermes_cli.plugins_manifest import PluginManifest
 
 
 @pytest.fixture(autouse=True)
@@ -81,8 +82,6 @@ def test_bundled_tools_demo_and_entrypoint_demo_both_register(monkeypatch, tmp_p
 
 def test_nested_disable_matches_gate_manifest(monkeypatch):
     from hermes_cli.plugins_discovery import IN_BOTH_LISTS, directory_entrypoint_precedence, gate_manifest
-    from hermes_cli.plugins_manifest import PluginManifest
-
     manifest = PluginManifest(name="langfuse", source="user", key="tools/langfuse", path=".")
     enabled = {"langfuse", "tools/langfuse"}
     cases = (set(), {"langfuse"}, {"tools/langfuse"}, {"observability/langfuse"}, {"other"})
@@ -138,8 +137,6 @@ def test_config_keys_merge_matches_the_loader(monkeypatch, tmp_path):
 
 
 def test_disabled_entrypoint_with_stable_reads_keeps_nested_enabled(monkeypatch, tmp_path):
-    from hermes_cli.plugins_manifest import PluginManifest
-
     demo = PluginManifest(
         name="demo", version="0.0.1", description="entry", source="entrypoint",
         path="demo_alias:register", key="demo",
@@ -152,8 +149,6 @@ def test_disabled_entrypoint_with_stable_reads_keeps_nested_enabled(monkeypatch,
 
 
 def test_gate_uses_one_entrypoint_scan_even_when_later_reads_differ(monkeypatch, tmp_path):
-    from hermes_cli.plugins_manifest import PluginManifest
-
     demo = PluginManifest(
         name="demo", version="0.0.1", description="entry", source="entrypoint",
         path="demo_alias:register", key="demo",
@@ -168,8 +163,6 @@ def test_gate_uses_one_entrypoint_scan_even_when_later_reads_differ(monkeypatch,
 
 def _load_with_varying_entry_scans(monkeypatch, tmp_path, per_scan: list[list[PluginManifest]]):
     """``per_scan[i]`` is returned on the i-th ``_scan_entry_points`` call."""
-    from hermes_cli.plugins_manifest import PluginManifest
-
     bundled = tmp_path / "bundled"
     bundled.mkdir()
     monkeypatch.setenv("HERMES_BUNDLED_PLUGINS", str(bundled))

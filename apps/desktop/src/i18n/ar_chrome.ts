@@ -263,6 +263,7 @@ export const arChrome = {
       menuAddFolder: 'إضافة مجلد',
       menuSetActive: 'تعيين كنشط',
       menuClearActive: 'إلغاء التعيين كنشط',
+      menuArchive: 'أرشفة',
       menuDelete: 'حذف',
       reveal: 'إظهار في المجلد',
       copyPath: 'نسخ المسار',

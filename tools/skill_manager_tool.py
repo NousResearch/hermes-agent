@@ -665,7 +665,11 @@ def _delete_skill(name: str, absorbed_into: Optional[str] = None) -> dict[str, A
     try:
         with skill_file_lock(provenance.lock_path()):
             provenance.refuse(skill_dir)
-            shutil.rmtree(skill_dir)
+            try:
+                shutil.rmtree(skill_dir)
+            except OSError as exc:
+                return _err(f"Delete of '{name}' did not finish ({exc}). Some of its files may already be "
+                            f"gone; inspect {skill_dir} before retrying.")
             _rmdir_if_empty(skill_dir.parent, skills_root)  # empty category dir, never the root
     except provenance.CatalogError as exc:
         return _err(str(exc))
@@ -673,8 +677,9 @@ def _delete_skill(name: str, absorbed_into: Optional[str] = None) -> dict[str, A
 
 
 def _rmdir_if_empty(parent: Path, stop: Path) -> None:
-    if parent != stop and parent.exists() and not any(parent.iterdir()):
-        parent.rmdir()
+    with suppress(OSError):  # tidy-up after a removal that already happened: never report it as failed
+        if parent != stop:
+            parent.rmdir()  # only succeeds if still empty
 
 
 def _write_file(name: str, file_path: str, file_content: str) -> dict[str, Any]:

@@ -1658,18 +1658,12 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
           return
         }
 
-        turnController.recordToolStart(
-          ev.payload.tool_id,
-          ev.payload.name ?? 'tool',
-          ev.payload.context ?? '',
-          ev.payload.args_text ? stripAnsi(String(ev.payload.args_text)) : undefined,
-          ev.payload.labels ?? undefined
-        )
+        turnController.recordToolStartEvent(ev.payload)
 
         return
       case 'tool.progress':
         if (ev.payload) {
-          turnController.recordToolProgress(ev.payload.tool_id, ev.payload.percent, ev.payload.message)
+          turnController.recordToolProgress(ev.payload)
         }
 
         return

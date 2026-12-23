@@ -3,7 +3,9 @@ import type {
   MessageCompletePayload,
   SubagentEventPayload,
   ToolCompletePayload,
-  ToolLabel
+  ToolLabel,
+  ToolProgressPayload,
+  ToolStartPayload
 } from '@hermes/shared/gateway-events'
 import type { SessionInterruptResponse } from '@hermes/shared/gateway-types'
 
@@ -1087,7 +1089,18 @@ class TurnController {
     patchTurnState({ toolTokens: this.toolTokenAcc, tools: this.activeTools })
   }
 
-  recordToolProgress(toolId: string, percent?: null | number, message?: null | string) {
+  /** `tool.start` as the gateway sends it; the verbose args lose their escape sequences. */
+  recordToolStartEvent({ args_text, context, labels, name, tool_id }: ToolStartPayload) {
+    this.recordToolStart(
+      tool_id,
+      name ?? 'tool',
+      context ?? '',
+      args_text ? stripAnsi(String(args_text)) : undefined,
+      labels ?? undefined
+    )
+  }
+
+  recordToolProgress({ message, percent, tool_id: toolId }: ToolProgressPayload) {
     // The text is a third-party server's: one line, no escape sequences.
     const status = compactPreview(stripAnsi(message ?? ''), 64)
     const progress = [percent == null ? '' : `${Math.round(percent)}%`, status].filter(Boolean).join(' · ')

@@ -681,10 +681,11 @@ function rawErrorCardActions(surface: ErrorSurface | null | undefined): ErrorCar
   return { primary: SWITCH_PROVIDER_LAYERS.includes(surface.layer) ? 'switch_provider' : null }
 }
 
-export function errorCardActions(surface: ErrorSurface | null | undefined): ErrorCardActions {
+/** `canRerun` false: the failed turn has no prompt to resend, so the card offers no retry. */
+export function errorCardActions(surface: ErrorSurface | null | undefined, canRerun = true): ErrorCardActions {
   const actions = rawErrorCardActions(surface)
 
-  return surface?.toolsMayHaveRun === true ? stripBlindRetryActions(actions) : actions
+  return !canRerun || surface?.toolsMayHaveRun === true ? stripBlindRetryActions(actions) : actions
 }
 
 /** Whether the card for this failure offers `action` (as its main action or second option). */

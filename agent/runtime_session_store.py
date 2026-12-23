@@ -126,6 +126,11 @@ class WorkerOwnerUnreachable(WorkerOwnerUnavailable):
 # store must refuse to continue instead.
 _CAPACITY_RELEASABLE = frozenset({'compression.archive'})
 
+# Released only when this process refuses the entry before journaling or sending it: the owner never saw a
+# rotation it could have half-applied, and the rotation's caller rolls back to the live parent session. An owner
+# answer to a sent publish, and any unknown outcome, stays sticky.
+_UNSENT_RELEASABLE = _CAPACITY_RELEASABLE | {'compression.publish'}
+
 
 def _caller_summary(limit=8):
     """module:function:line of the frames above this store (its own frames skipped), never
@@ -500,7 +505,7 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
             except WorkerRPCRefused:
                 raise
             except WorkerPersistenceError as exc:
-                if str(exc) == 'outbox_full' and operation in _CAPACITY_RELEASABLE:
+                if str(exc) == 'outbox_full' and operation in _UNSENT_RELEASABLE:
                     # _save refused the candidate before writing it, so self.journal,
                     # next_sequence and pending are all untouched, the owner never saw
                     # this sequence, and the gate above proved failure was None. Restore

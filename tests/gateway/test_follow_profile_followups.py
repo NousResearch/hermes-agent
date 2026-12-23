@@ -465,3 +465,50 @@ async def test_managed_worker_bootstrap_carries_one_profile_route_even_when_the_
     finally:
         await owner.close()
         store.close_all_db_handles()
+
+
+@pytest.mark.asyncio
+async def test_managed_worker_fallbacks_come_from_the_same_profile_read_as_its_route(home, monkeypatch):
+    """A profile edit right after the chain is resolved never pairs one profile's fallback model with the
+    other's ``providers`` endpoint and key; the next turn moves whole. A bypass session carries neither."""
+    import os
+    from gateway import session_managed_worker as smw, session_worker_construct as swc
+    from gateway.run_config_loaders import GatewayConfigLoadersMixin as Loaders
+    from gateway.session_policy import policy_for_source, restore_policy
+
+    def profile(name, port):
+        _profile(home, name, port, f'k-{name}', gateway={'managed_workers': True},
+                 providers={'spare': {'base_url': f'http://127.0.0.1:{port}/spare', 'api_key': f'spare-{name}'}},
+                 fallback_providers=[{'provider': 'custom:spare', 'model': f'backup-{name}'}])
+    profile('a', 1)
+    store, runner, authority, owner = _owner(home)
+    runner._refresh_fallback_model = lambda: Loaders._refresh_fallback_model(runner)
+    try:
+        policies = {}
+        for name, extra in (('follow', {}), ('bypass', {'ignore_user_config': True, 'model': 'explicit',
+                                                       'provider': 'custom', 'base_url': 'http://127.0.0.1:1/v1'})):
+            live = await _create(owner, authority, home, name, **extra)
+            policies[name] = policy_for_source(runner, live.source), live.source.chat_id
+
+        def route(name):
+            policy, sid = policies[name]
+            scope = {'profile_id': str(home), 'session_id': sid, 'execution_id': 'e1', 'generation': 1,
+                     'pid': os.getpid(), 'birth': 0, 'secret': 's', 'epoch': 1}
+            frame = smw._bootstrap(authority, SimpleNamespace(session_id=sid), {'payload': {'text': 'hi'}}, policy, scope)
+            child = restore_policy(frame['policy'])
+            chain = swc.construct_kwargs(frame)['fallback_model'] or []
+            spare = (child.config().get('providers') or {}).get('spare') or {}
+            return child.model, [e['model'] for e in chain], spare.get('api_key')
+
+        real = swc._fallback_chain
+        def moved_after(*args):
+            chain = real(*args)
+            profile('b', 2)
+            return chain
+        monkeypatch.setattr(swc, '_fallback_chain', moved_after)
+        assert route('follow') == ('a', ['backup-a'], 'spare-a')
+        assert route('follow') == ('b', ['backup-b'], 'spare-b')
+        assert route('bypass')[:2] == ('explicit', [])
+    finally:
+        await owner.close()
+        store.close_all_db_handles()

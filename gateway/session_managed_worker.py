@@ -110,7 +110,6 @@ def _bootstrap(authority, ref, row, policy, scope, text=None):
         **({'surface_v1': row['payload']['surface_v1']} if row['payload'].get('surface_v1') else {}),
         **({'display_v1': row['payload']['display_v1']} if row['payload'].get('display_v1') else {})})
     from gateway.session_worker_construct import construct_inputs
-    request['construct_v1'] = construct_inputs(authority, policy, live.source.chat_id, live.source)
     # This owner consumes the worker's ACTIVITY_FRAME, often enough for its wedge timeout.
     from gateway.run import _float_env
     request['activity_frames_v1'] = {'interval': activity_interval(_float_env("HERMES_AGENT_TIMEOUT", 1800))}
@@ -118,8 +117,9 @@ def _bootstrap(authority, ref, row, policy, scope, text=None):
     request['tool_dispatch_v1'] = {'before_handler': True}
     # This owner shows the chat what a turn-end job card saved (``_schedule_outcome_frame``).
     request['schedule_outcome_v1'] = True
-    # One read of a following session's profile: its model, endpoint and key never come from two configs.
+    # One read of a following session's profile: its model, endpoint, key and fallbacks never come from two configs.
     with profile_read_scope(policy, authority, for_turn=True):
+        request['construct_v1'] = construct_inputs(authority, policy, live.source.chat_id, live.source)
         config, model = _worker_config(authority, policy), policy.current_model(authority)
     hydrated = replace(policy, model=model, toolsets=policy.current_toolsets(config), config_json=json.dumps(config),
                        request_json=json.dumps(request), terminal_json=json.dumps(terminal),

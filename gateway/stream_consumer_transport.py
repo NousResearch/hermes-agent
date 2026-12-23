@@ -27,6 +27,8 @@ class StreamTransportMixin:
     """Send/edit/frame primitives and the transport-ordered ``_send_or_edit``."""
 
     _MIN_NEW_MSG_CHARS = 4
+    _segment_preview_message_ids: set[str]
+    _frozen_preview_id: Optional[str] = None
 
     async def _edit_message(self, *, message_id: str, content: str, finalize: bool = False):
         """Edit via the adapter, passing routing metadata when supported."""
@@ -104,7 +106,8 @@ class StreamTransportMixin:
         return stale_ids
 
     async def _delete_previews(self, stale_ids, *, skip=None, label: str,
-                               retry_on_false: bool = False, skip_sentinel: bool = True) -> None:
+                               retry_on_false: bool = False, skip_sentinel: bool = True,
+                               metadata: dict | None = None) -> None:
         """Best-effort delete of stale previews; never the message just sent (``skip``)."""
         delete_fn = getattr(self.adapter, "delete_message", None)
         if delete_fn is None:
@@ -113,14 +116,15 @@ class StreamTransportMixin:
             if not stale_id or stale_id == skip or (skip_sentinel and stale_id == "__no_edit__"):
                 continue
             try:
-                deleted = await delete_fn(self.chat_id, stale_id)
+                kwargs = {"metadata": metadata} if metadata and "metadata" in inspect.signature(delete_fn).parameters else {}
+                deleted = await delete_fn(self.chat_id, stale_id, **kwargs)
                 if retry_on_false and deleted is False:
                     # Telegram's delete_message reports failure by returning False, not raising. The same
                     # flood window that broke the finalize edit can reject this delete too, leaving the
                     # preview bubble next to the fresh final (#71047 Problem B). One short bounded retry
                     # clears the common transient case; a second failure stays best-effort.
                     await asyncio.sleep(1.0)
-                    await delete_fn(self.chat_id, stale_id)
+                    await delete_fn(self.chat_id, stale_id, **kwargs)
             except Exception as e:
                 logger.debug("%s preview cleanup failed (%s): %s", label, stale_id, e)
 
@@ -186,6 +190,14 @@ class StreamTransportMixin:
         else:
             if getattr(result, "success", False):
                 raw_response = getattr(result, "raw_response", None)
+                if isinstance(raw_response, dict) and raw_response.get("edit_preview") and result.message_id:
+                    # A durable draft no longer accepts appends. Complete this very
+                    # frame via an edit of the sealed draft, without a new first send.
+                    self._use_draft_streaming = False
+                    self._adopt_message_id(result.message_id)
+                    self._track_preview_ids_from_result(result)
+                    self._already_sent = True
+                    return False
                 if isinstance(raw_response, dict) and raw_response.get("skipped"):
                     self._defer_draft_retry(result)
                     return True
@@ -519,10 +531,18 @@ class StreamTransportMixin:
                 return self._hold_ambiguous_first_send(text, raw_text, finalize=finalize)
             # When a known part of it landed, got_done then sends only the unseen tail.
             self._adopt_partial_head(result, text)  # ty: ignore[missing-attribute]
+            raw = getattr(result, "raw_response", None)
+            if isinstance(raw, dict) and raw.get("retained_preview_id"):
+                # A native draft's replacement failed. Do not re-enter first-send
+                # from the finalize pass after the adapter has closed its stream.
+                self._adopt_message_id(raw["retained_preview_id"])
+                self._already_sent = True
             self._edit_supported = False
             return False
         self._already_sent = True
-        self._last_sent_text = text
+        raw = getattr(result, "raw_response", None)
+        # A bounded first frame must never satisfy the skip-if-identical check.
+        self._last_sent_text = "" if isinstance(raw, dict) and raw.get("bounded_preview") else text
         if result.message_id:
             self._adopt_message_id(result.message_id)
             self._track_preview_ids_from_result(result)
@@ -532,6 +552,21 @@ class StreamTransportMixin:
             self._enter_fallback_mode(self._visible_prefix())
             self._message_id = "__no_edit__"
         self._notify_new_message()
+        return True
+
+    async def _replace_overflow_preview(self, text: str) -> bool:
+        """Require a receipt before retiring a preview. A timeout may already have posted."""
+        preview_id = self._message_id
+        if not await self._first_send(text, finalize=True):
+            # _first_send disables edits on failure. Do not route back through
+            # the tail fallback or attempt a second replacement on this tick.
+            return False
+        # The caller records the acknowledged payload just as for an in-place edit.
+        if self._has_real_preview() and not self._delivery_uncertain and preview_id != self._message_id:
+            self._preview_message_ids.discard(preview_id)
+            self._segment_preview_message_ids.discard(preview_id)
+            await self._delete_previews([preview_id], skip=self._message_id, label="Overflow",
+                                        metadata=self._draft_metadata())
         return True
 
     async def _edit_existing(self, text: str, *, finalize: bool, is_turn_final: bool) -> bool:
@@ -553,12 +588,21 @@ class StreamTransportMixin:
             prefers_fresh or (not has_prefers_hook and self._should_send_fresh_final())
         ) and await self._try_fresh_final(text, is_turn_final=is_turn_final):
             return True
+        if self._message_id == self._frozen_preview_id and not finalize:
+            return True
         result = await self._edit_message(message_id=self._message_id, content=text,
                                           finalize=finalize)
+        raw_response = getattr(result, "raw_response", None)
+        if not result.success and isinstance(raw_response, dict) and raw_response.get("replace_preview"):
+            # An explicit size/layout refusal leaves the preview intact. Wait for the
+            # final snapshot, then replace only this segment, never earlier preambles.
+            self._frozen_preview_id = self._message_id
+            if not finalize:
+                return True
+            return await self._replace_overflow_preview(text)
         if not result.success:
             return await self._on_edit_failure(result, text, finalize=finalize,
                                                is_turn_final=is_turn_final)
-        raw_response = getattr(result, "raw_response", None)
         if isinstance(raw_response, dict) and raw_response.get("skipped"):
             # Adapter deferred the edit (Telegram's shared send+edit slot was busy): nothing
             # changed on screen, so the visible prefix and flood state stay as they were and the

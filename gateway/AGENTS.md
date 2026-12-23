@@ -26,34 +26,28 @@ command that must reach the runner while the agent is blocked (approval prompts)
 guards and be dispatched inline — never via `_process_message_background()`, which races session
 lifecycle.
 
-## Streaming delivery contract (stream-is-the-message adapters)
+## Streaming delivery contract
 
-Adapters with `draft_stream_is_message = True` (relay Slack native streaming) keep ONE cumulative
-native stream per turn; the stream IS the final message. Four invariants, each from a live
-duplicate-final incident (NS-658 canary ledger, hermes#85796 / gateway-gateway#210); violating any
-re-creates a duplicate or frozen stream:
+Keep one cumulative stream per turn for `draft_stream_is_message is True` (relay Slack).
+Use identity checks because MagicMock creates truthy attributes. These invariants come from
+duplicate or frozen streams (NS-658, hermes#85796, gateway-gateway#210).
 
-1. **Draft frames are prefix-stable.** Frame N must be a string prefix of frame N+1. Never mutate
-   drafts per tick — no fence-closing (`ensure_closed_code_fences`), cursor suffix, segment-state
-   resets at tool boundaries, or mrkdwn conversion. A non-prefix frame forces a whole-snapshot
-   re-append ("stacked copies"). The finalize path may still transform the real final.
-2. **The consumer declares the final; the adapter never guesses.** `finish(final_text)` carries the
-   completed `final_response` (verifier footer, completion explainer included). New post-stream
-   augmentation MUST ride this payload — mutating `final_response` after the seal re-opens the
-   `delivered_final_matches` mismatch → corrective duplicate send.
-3. **Interim sends carry `metadata["_interim_send"] = True`.** Any consumer-side `adapter.send()`
-   that is not the turn-final (commentary, segment-tail flushes) must set it or seal-interception
-   seals the live stream with interim text. Seal-interception exists at BOTH egress doors (`send()`
-   and `send_for_platform()`); a new egress door needs the same two checks.
-4. **Reconcile by edit, never by plain send.** A lane delivering a final beside a sealed stream
-   (queued follow-ups, media-accompanied finals) first tries `edit_message` on the consumer's
-   `message_id`; plain `send()` only when no editable message exists. A sealed native stream is a
-   regular message — `chat.update` works (live-verified).
+1. Keep drafts prefix-stable. No display-only fence closing, cursor, mrkdwn conversion or
+   tool-boundary reset. A rewritten prefix can replay the snapshot. A final may transform it.
+2. `finish(final_text)` carries the whole completed response, including footers and explanations.
+   Later changes fail `delivered_final_matches` and risk a duplicate send.
+3. Interim sends set `metadata["_interim_send"] = True`. Both `send` and `send_for_platform`,
+   and any new egress path, must check this and `expect_edits` before sealing.
+4. Reconcile queued follow-ups and media finals by editing the consumer’s `message_id`.
+   Send fresh only when no editable message exists. Slack native streams use standard Markdown.
+   `stopStream.markdown_text` appends. Start and stop are Tier 2 (~20/min).
 
-Contract tests: `tests/gateway/test_stream_final_contract.py` (mutation-checked). Slack ground
-truth: `chat.*Stream` speaks STANDARD markdown, not mrkdwn; `stopStream.markdown_text` APPENDS;
-`startStream`/`stopStream` are Tier 2 (~20/min). Check `draft_stream_is_message is True` —
-MagicMock adapters in older tests auto-create truthy attributes.
+For adapter-managed overflow or a server-closed stream, `raw_response.edit_preview` hands
+the original draft timestamp to the editor. Reopening a Slack stream can split a word.
+`replace_preview` on a refused edit freezes updates until finalization. Keep the preview until
+all replacement posts are confirmed. Cleanup failure must never trigger another send.
+Tests live in `tests/gateway/test_stream_final_contract.py` and
+`tests/plugins/platforms/slack/test_stream_overflow.py`.
 
 ## No user content in INFO+ logs
 

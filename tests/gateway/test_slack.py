@@ -2542,13 +2542,12 @@ class TestEditMessage:
 
 
     @pytest.mark.asyncio
-    async def test_edit_message_truncates_oversized_content(self, adapter):
-        """Oversized edits are truncated instead of failing with msg_too_long."""
+    async def test_edit_message_declines_instead_of_truncating_oversized_content(self, adapter):
+        """A successful edit must carry the complete response."""
         adapter._app.client.chat_update = AsyncMock(return_value={"ok": True})
         result = await adapter.edit_message("C123", "1234.5678", "x" * 45000)
-        assert result.success
-        kwargs = adapter._app.client.chat_update.call_args.kwargs
-        assert len(kwargs["text"]) <= adapter.MAX_MESSAGE_LENGTH
+        assert not result.success and result.error_kind == "too_long"
+        adapter._app.client.chat_update.assert_not_awaited()
 
 
 # ---------------------------------------------------------------------------

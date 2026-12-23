@@ -171,41 +171,23 @@ class TestSendDraft:
 
 
     @pytest.mark.asyncio
-    async def test_expired_stream_reopens_seeded_with_only_the_unsent_tail(self):
-        """Slack seals a native draft stream server-side after a few minutes of a
-        long turn — the same seal the native task-card stream hits (see
-        _slack_error_is's other caller). The next chat.appendStream fails with
-        message_not_in_streaming_state; the lane must not permanently disable
-        draft streaming for the run (#_send_draft_frame's "any failure
-        permanently disables drafts"): drop the dead ts and start a fresh stream
-        in the same thread seeded with ONLY the text past the sealed message (the
-        prefix is already visible there), while later deltas still resume correctly."""
+    async def test_expired_stream_hands_original_message_to_editor(self):
+        """A server-sealed stream is now a regular message. Keep the original timestamp
+        so the consumer can update the entire answer, even if Slack sealed mid-word."""
         adapter, client = _make_adapter()
         await adapter.send_draft("D1", 7, "Hello wo", metadata=META)
-
         client.chat_appendStream = AsyncMock(
             side_effect=_StreamExpiredError("expired", {"ok": False, "error": "message_not_in_streaming_state"})
         )
-        client.chat_startStream = AsyncMock(return_value={"ok": True, "ts": "124.000"})
 
         result = await adapter.send_draft("D1", 7, "Hello world!", metadata=META)
 
-        assert result.success
-        assert result.message_id == "124.000"
-        kwargs = client.chat_startStream.await_args.kwargs
-        assert kwargs["markdown_text"] == "rld!"  # sealed message already shows "Hello wo"
-        (reopened,) = _open_streams(adapter)  # same per-thread key, dead ts replaced
-        assert reopened["ts"] == "124.000"
-        assert reopened["sent"] == "Hello world!"  # full segment: deltas diff against it
-        assert reopened["base"] == len("Hello wo")
-        assert kwargs["thread_ts"] == META["thread_id"]
-        assert adapter._native_stream_unsupported is False  # not the feature-gate path
-
-        # A later frame resumes as a normal delta against the reopened stream.
-        client.chat_appendStream = AsyncMock(return_value={"ok": True})
-        result2 = await adapter.send_draft("D1", 7, "Hello world! More.", metadata=META)
-        assert result2.success
-        assert client.chat_appendStream.await_args.kwargs["markdown_text"] == " More."
+        assert result.success and result.message_id == "123.456"
+        assert result.raw_response["edit_preview"] is True
+        assert not _open_streams(adapter)
+        client.chat_startStream.assert_awaited_once()
+        client.chat_stopStream.assert_not_awaited()
+        assert adapter.supports_draft_streaming() is True  # still available for future turns
 
 
 class TestFeatureGateFallback:

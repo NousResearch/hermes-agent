@@ -1,0 +1,20 @@
+name: web-9router
+title: 9router Web
+repo: https://github.com/makayasa/hermes-9router-tavily
+sha: dc8690dc2652da25067850afb000cb9833e5220a
+version: "0.2.0"
+description: "Web backend (web.backend: 9router) that serves Hermes's own web_search and web_extract through a self-hosted 9router, which holds and rotates your Tavily keys (or another 9router search provider), so you never swap keys in Hermes. The installer asks for the 9router URL (/v1 optional) and an optional router key; an existing `9router` provider entry is used when both are blank. Disclosure — calls go only to the 9router URL you configure, which forwards each query, and each URL to fetch, to its upstream provider and can spend that provider's credits (one fetch per URL); the router key is read through Hermes from the profile .env; no other network calls, no files written, no telemetry."
+maintainer: makayasa
+tier: community
+category: web
+requires_hermes: ">=1.0.0"
+docs_url: https://github.com/makayasa/hermes-9router-tavily#readme
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - NINEROUTER_BASE_URL
+    - NINEROUTER_API_KEY

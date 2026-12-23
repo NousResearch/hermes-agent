@@ -248,6 +248,84 @@ async def test_close_pending_across_a_restart_still_decides(tmp_path, monkeypatc
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('kind', ['process', 'failed_delegation', 'kanban'])
+@pytest.mark.parametrize('path', ['patch', 'archive', 'sidebar'])
+@pytest.mark.usefixtures('authority_cwd_in_tmp')
+async def test_archiving_a_chat_releases_its_attached_viewer(tmp_path, monkeypatch, kind, path):
+    """Archiving in Desktop sends no detach, so the window's subscriber outlived the archive and every
+    background result still ran a billed turn. Whichever way the archive commits, a result that finishes
+    after it, or was queued before it with a prompt behind it, is a note. Resuming the chat
+    makes that client a viewer again, and results are turns again."""
+    from dataclasses import replace
+    from types import SimpleNamespace
+    from gateway.session_controls import AuthorityConnection
+    from tests.gateway.test_unviewed_completion_notes import _human
+    runner, authority, ref, _actor = await _local(tmp_path, monkeypatch)
+    window = AuthorityConnection(authority, SimpleNamespace(write=lambda frame: True), {
+        'provider': 'local', 'user_id': 'test-owner', 'profile_id': authority.profile_id, 'instance_id': 'lc7'})
+
+    # The chat's own owner, with what a Desktop window holds.
+    window.actor = replace(window.actor, subject=_actor.subject, capabilities=_actor.capabilities | {
+        'session:control', 'session:respond'})
+
+    async def call(method, **params):
+        reply = await window.dispatch({'id': 1, 'method': method, 'params': {'session_id': ref.session_id, **params}})
+        assert 'result' in reply, reply
+        return reply['result']
+
+    async def archive(archived=True):
+        if path == 'patch':
+            return await _patch_archived(runner, authority, ref.session_id, archived)
+        row = session_row(authority.persistence, ref.session_id)
+        await call('session.mutate', request_id=f"archive-{row['runtime_revision']}", operation=path,
+                   expected_revision=row['runtime_revision'], payload={'archived': archived})
+    try:
+        live, target = authority.sessions[ref.session_id], _target(runner, authority, ref)
+        await call('session.resume')
+        seen = _turns(runner, authority, target, 'r_')
+        await _wake(runner, ref, live, target, kind, 'r_queued')
+        _human(authority, ref, 'typed', 'TYPED')
+        await archive()
+        await authority._drain(ref)
+        assert [text for text, _ in seen] == ['TYPED'] and len(_notes(authority, target, 'r_queued')) == 1
+        await _wake(runner, ref, live, target, kind, 'r_after')
+        await authority._drain(ref)
+        assert len(seen) == 1 and len(_notes(authority, target, 'r_after')) == 1
+
+        await call('session.resume')
+        await _wake(runner, ref, live, target, kind, 'r_reopened')
+        await authority._drain(ref)
+        assert len(seen) == 2 and 'r_reopened' in seen[1][0]
+        viewing = dict(live.subscribers)
+        await archive()
+        assert viewing and not live.subscribers
+        await archive(False)
+        assert live.subscribers == viewing, 'unarchived: the window still attached views it again'
+        await archive()
+        await window.close()
+        assert not live.subscribers and not live.released, 'a closed window pins nothing'
+    finally:
+        await window.close()
+        close_stores_under(authority.persistence.scope.profile_dir)
+
+
+async def _patch_archived(runner, authority, session_id, archived):
+    from aiohttp import web
+    from aiohttp.test_utils import TestClient, TestServer
+    from gateway.config import PlatformConfig
+    from gateway.platforms.api_server import APIServerAdapter
+    from hermes_constants import get_hermes_home
+    adapter = APIServerAdapter(PlatformConfig(enabled=True))
+    adapter.gateway_runner = runner
+    adapter._home_stores[str(get_hermes_home())] = authority.persistence
+    app = web.Application()
+    app.router.add_patch('/api/sessions/{session_id}', adapter._handle_patch_session)
+    async with TestClient(TestServer(app)) as client:
+        reply = await client.patch(f'/api/sessions/{session_id}', json={'archived': archived})
+        assert reply.status == 200, await reply.text()
+
+
+@pytest.mark.asyncio
 async def test_one_locked_write_does_not_lose_a_finished_card(tmp_path, monkeypatch):
     """The wake reopens the exited chat under the claim's storage retry: a transient lock delays its one turn."""
     import sqlite3

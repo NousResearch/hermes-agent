@@ -513,12 +513,15 @@ class AuthorityConnection:
             _log_refusal(getattr(self.actor, 'profile_id', None), method, exc)
             return {'jsonrpc': '2.0', 'id': rid, 'error': {
                 'code': 4001, 'message': exc.reason, 'data': _refusal_data(exc)}}
-        from gateway.session_presence import touch
+        from gateway.session_presence import INPUT_METHODS, touch
         try:
             touch(self, method, params)  # the user's own input, even when the request is then refused
         except Exception:  # health: allow BLE001 -- observing input never fails the request
             logger.debug('presence touch failed for %s', method, exc_info=True)
         ref = SessionRef(self.actor.profile_id, params.get('session_id', ''))
+        if method in INPUT_METHODS or method == 'session.detach':
+            from gateway.session_viewer_close import readmit_viewer
+            readmit_viewer(self.authority, ref.session_id, self.actor)
         from tui_gateway.contracts.registry import (
             CANONICAL_METHODS, METHODS, canonical_param_problems, check_params_accepted, check_result,
             unknown_method_message,
@@ -1412,14 +1415,15 @@ class AuthorityConnection:
             if self.subscriptions or self.handed_back:
                 from gateway.session_authorities import async_owner_scope
                 async with async_owner_scope(self.authority):
+                    from gateway.session_viewer_close import arm_detached_orphan_close, readmit_viewer
                     for session_id, subscription in list(self.subscriptions.items()):
+                        readmit_viewer(self.authority, session_id, self.actor)
                         live = self.authority.sessions.get(session_id)
                         if live is not None and subscription in live.subscribers:
                             if set(live.subscribers) == {subscription}:
                                 await self._stop_orphaned_oneshot(SessionRef(self.authority.profile_id, session_id), subscription)
                             await self.authority.detach(self.actor, subscription, orphaned=True)
                     # Kept in the background by this client: losing it orphans them too, unless another viewer holds one.
-                    from gateway.session_viewer_close import arm_detached_orphan_close
                     for session_id in self.handed_back:
                         await arm_detached_orphan_close(self.authority, session_id)
         finally:

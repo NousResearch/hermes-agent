@@ -71,6 +71,33 @@ class _PendingClose:
         return cls(reason, record, reset_to)
 
 
+def release_viewers(authority, session_id, *, announce=False):
+    """On the owner loop, once a deliberate archive of *session_id*'s conversation committed: the clients
+    attached to it stop being viewers, so a background result that finishes later is a note, not a billed
+    turn in a chat the user put away. Archiving is no detach: a terminal still showing the chat keeps its
+    event stream, and ``readmit_viewer`` makes it a viewer again. *announce*: tell those clients (a
+    committed ``session.mutate`` already did)."""
+    live = authority.sessions.get(session_id)
+    if live is None:
+        return
+    if announce:
+        live.event_stream.publish(session_id, {'session_id': session_id, 'operation': 'archive', 'archived': True},
+                                  event_type='session.updated')
+    with live.event_stream.lock:
+        live.released.update(live.subscribers)
+        live.subscribers.clear()
+
+
+def readmit_viewer(authority, session_id, actor=None):
+    """*actor* resumed the chat, sent input on it, or is leaving it (whose detach needs its subscription).
+    None: the chat was unarchived, so every client still attached views it again."""
+    live = authority.sessions.get(session_id) if isinstance(session_id, str) else None
+    if live is None or not getattr(live, 'released', None):
+        return
+    for subscription in [k for k, member in live.released.items() if actor in (None, member)]:
+        live.subscribers[subscription] = live.released.pop(subscription)
+
+
 async def close_viewer_session(authority, session_id, reason, *, reset_to=None):
     """``session.detach {end_reason}`` left *session_id* without viewers: close it now, or once idle."""
     live = authority.sessions[session_id]

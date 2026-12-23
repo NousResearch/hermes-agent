@@ -1371,3 +1371,68 @@ def test_unreadable_missing_or_zero_inode_paths_do_not_crash_or_false_match(home
     assert skill_revocation.load_refusal(blocked / "SKILL.md", blocked, home) == ""
     assert skill_revocation.load_refusal(fine / "SKILL.md", fine, home) == ""
     assert json.loads(skill_view("fine")).get("success") is True
+
+
+def test_refresh_shares_one_deadline_across_lock_wait_and_download(home, monkeypatch, online, tmp_path):
+    first_home, second_home = tmp_path / "p1", tmp_path / "p2"
+    first_home.mkdir()
+    second_home.mkdir()
+    a_started, release_b = threading.Event(), threading.Event()
+    calls, budgets = 0, []
+    orig_download = plugin_catalog.download_published_json
+    body = json.dumps({"revoked": [LISTED]}).encode()
+
+    def record_download(httpx_mod, urls, check, budget_seconds):
+        budgets.append(budget_seconds)
+        return orig_download(httpx_mod, urls, check, budget_seconds)
+
+    def stream(_method, _url, **_kw):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            a_started.set()
+            time.sleep(0.25)  # health: allow HX013 -- holds _refresh_lock for part of the shared 0.4s deadline
+            return _response(lambda: iter([body]))
+        def hang():
+            release_b.wait(30)
+            yield b""
+        return _response(hang)
+
+    monkeypatch.setattr(plugin_catalog, "download_published_json", record_download)
+    monkeypatch.setattr(httpx, "stream", stream)
+    monkeypatch.setattr(online.module, "_DOWNLOAD_SECONDS", 0.4)
+
+    first = threading.Thread(target=online.module.refresh, args=(first_home,))
+    first.start()
+    try:
+        assert a_started.wait(5)
+        started = time.monotonic()
+        online.module.refresh(second_home)
+        elapsed = time.monotonic() - started
+        assert elapsed < 0.58
+        assert len(budgets) == 2 and budgets[1] < 0.25
+    finally:
+        release_b.set()
+        first.join(5)
+        for thread in threading.enumerate():
+            if thread.name == "revoked-skills-download":
+                thread.join(5)
+
+
+def test_refresh_returns_when_lock_wait_exhausts_deadline(home, monkeypatch, online):
+    monkeypatch.setattr(online.module, "_DOWNLOAD_SECONDS", 0.2)
+    online.module._refresh_lock.acquire()
+    timer = threading.Timer(0.6, online.module._refresh_lock.release)
+    timer.start()
+    try:
+        started = time.monotonic()
+        online.module.refresh(home)
+        elapsed = time.monotonic() - started
+        assert elapsed < 0.45 and online.hits == 0
+    finally:
+        timer.cancel()
+        if online.module._refresh_lock.locked():
+            try:
+                online.module._refresh_lock.release()
+            except RuntimeError:
+                pass

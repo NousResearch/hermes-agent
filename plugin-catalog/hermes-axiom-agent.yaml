@@ -1,28 +1,38 @@
 name: hermes-axiom-agent
 title: Axiom Agent
 repo: https://github.com/percyhendrux123-prog/hermes-axiom-agent
-sha: "1861b7820d5866e36b07dc54bb647f9eefa94bd5"
+sha: "c2177d6348d9ff97f91ba7bb6976e903cf2537f8"
 subdir: ""
-version: "0.1.0"
+version: "0.2.0"
 maintainer: percyhendrux123-prog
 tier: community
 category: automation
+requires_hermes: ">=0.23.6"
 platforms: [linux, macos]
 readme: true
 description: >-
   Adds the nine-article Axiom Doctrine as pre_llm_call context (compact form capped at 1800
-  characters, full at 4000, owner additions separately at 800) and a /doctrine command that
-  reports, per article, whether a matching enforcer plugin (standing, hermes-axioma, tripwire,
-  handydandy, hermes-gatekeeper) is loaded and enabled. Enforces nothing itself: no tools,
-  middleware or approval hooks, and ENFORCED means an enforcer is loaded and enabled, not
-  verified coverage. Reads an optional owner additions file and only the top-level name line of
-  user-plugin manifests, without following symlinked files; makes no writes, network,
-  subprocess or model calls. No Python dependencies.
+  characters, full at 4000, owner additions separately at 800), a /doctrine command that reports
+  which articles have an enforcer plugin loaded, and its own tool-call gates for Articles I
+  (delegation scope), II (hold after untrusted reads) and IX (secrets and PII), plus a calm guard
+  that slows send, spend and delete calls under approval pressure. All gates ship log-only: they
+  record what they would block, hold or redact and change no call until the owner sets enforce.
+  Disclosure — in enforce mode it can block calls, send them to Hermes's approval prompt, or redact
+  arguments of internal record writes; it approves nothing. Reads, read-only: config.yaml (to find
+  approvals.mode), the kanban board (to match a worker to its card), the front-desk plugin's desk.db
+  when present (recent escalations, to detect an alert), other plugins' manifest name lines and an
+  optional owner additions file. Writes only under HERMES_HOME/axiom/ (refusal and ledger logs,
+  scopes, counts; rule ids, tool names, hashed session ids and SHA-256 digests, never arguments or
+  matched text). No network, subprocess or model calls, no background work, no stored credentials,
+  no telemetry, no Python dependencies.
 known_issues:
   - "Installed state covers user-plugin manifests under HERMES_HOME/plugins; an inactive pip or bundled enforcer shows as not found (a loaded one is detected through ctx.has_plugin)."
-  - "Doctrine text is advice to the model, not a control. Install and enable the enforcer plugins for enforcement."
+  - "Doctrine text is advice to the model, not a control. Articles III to VIII need their own enforcer plugins; this plugin only reports whether those are loaded."
+  - "Restart Hermes after enabling. After a hot enable on a long-running process, a subagent's tool calls did not reach the gates (seen 2026-12-05, log-only)."
+  - "Browser actions after an untrusted read are not held, and a secret sent indirectly by a program a command runs is not seen. Pattern detection can miss secrets and flag look-alikes. README Limits has the full list."
+  - "In enforce mode subagents and kanban workers default to 25 tool calls and no external sends; raise this in HERMES_HOME/axiom/scopes.json before switching on."
 capabilities:
   provides_tools: []
-  provides_hooks: [pre_llm_call]
+  provides_hooks: [pre_llm_call, pre_tool_call, post_tool_call, subagent_start, on_kanban_worker_spawned, on_session_end, post_approval_response]
   provides_middleware: []
   requires_env: []

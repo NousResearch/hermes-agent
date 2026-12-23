@@ -45,6 +45,17 @@ _CONTEXT_OVERFLOW_PARTIAL_FINAL = (
     "/new to continue in a fresh one."
 )
 
+def loosen_open_seam(messages: list[dict[str, Any]], parts: list[tuple[str, bool]]) -> None:
+    """A tool call answered the pending cut: later text starts anew instead of resuming at it."""
+    if not parts:
+        return
+    parts[-1] = (parts[-1][0], True)
+    for message in reversed(messages):
+        if isinstance(message, dict) and message.get("_length_continuation_fragment"):
+            message["_length_continuation_fragment"] = "loose"
+            return
+
+
 def collapse_continuation_trail(
     agent: Any, messages: list[dict[str, Any]], current_turn_user_idx: Any, *,
     finish_reason: str, parts: Optional[list[str]] = None,

@@ -4326,6 +4326,8 @@ export const frOverrides = {
     attach: 'Attacher',
     queued: count => `${count} en file d'attente`,
     queuedPaused: count => `${count} en file d'attente — en pause`,
+    queuedAutomatic: count => `${count} automatique${count === 1 ? '' : 's'}`,
+    queueAutomaticNote: 'Automatique, ne vient pas de vous',
     attachmentOnly: 'Tour avec seulement des pièces jointes',
     emptyTurn: 'Tour vide',
     hiddenQueued: 'Note de configuration',

@@ -944,6 +944,12 @@ async def _finalize_managed_refusal(authority, session_id, accepted):
     later message (the "stuck session" report; #149708 review). No cached owner agent to evict (the
     subprocess is gone), so session_key is None. Best-effort: a refusal must never crash settlement.
     """
+    if accepted.get('turn_exit_reason') == 'context_compression_timeout':
+        # Refused before any request: its input was saved only to survive a crash during the summary (#7100).
+        if row_id := accepted.pop('refused_turn_boundary_row_id', None):
+            with suppress(Exception):
+                await asyncio.to_thread(authority.persistence.messages.deactivate_message, session_id, row_id)
+        return
     if accepted.get('failure_reason') != 'content_policy_blocked':
         return
     with suppress(Exception):

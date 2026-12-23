@@ -283,3 +283,98 @@ def test_delivery_mirrored_during_compaction_reaches_the_live_chat_unsent(chat, 
     # The next turn reads it: no summary and no request of the running turn carries it.
     assert not any("CRON BRIEF" in s for s in summaries)
     assert "CRON BRIEF" not in str(agent.client.chat.completions.create.call_args.kwargs["messages"])
+
+
+def _mirror_around_the_save(chat, monkeypatch, before, after=()):
+    """Mirror deliveries on both sides of the early save: ``before`` once the history is loaded, ``after`` ahead
+    of the first pass. Returns the uids written and the replacements for the hook and ``_compress_context``."""
+    from gateway.mirror import mirror_to_session
+
+    monkeypatch.setenv("HERMES_HOME", str(chat.path.parent))
+    compress, uids = chat.agent._compress_context, []
+
+    def mirror(roles):
+        for role in roles:
+            assert mirror_to_session("telegram", "1", f"BRIEF {len(uids)}", role=role, session_id=chat.agent.session_id)
+            uids.append(transcript_rows(chat.db, chat.agent.session_id)[-1]["message_uid"])
+
+    def hook(name, **_kw):
+        if name == "pre_llm_call":
+            mirror(before)
+        return []
+
+    def one_pass(*args, **kw):
+        if len(uids) == len(before):
+            mirror(after)
+        return compress(*args, **kw)
+
+    return uids, hook, one_pass
+
+
+@pytest.mark.parametrize("passes", [1, 2, 3])
+@pytest.mark.parametrize("before, after", [
+    (["user"], []), (["user", "user"], []), (["user"], ["user"]), (["assistant", "user"], ["user"]),
+], ids=["one", "two", "straddling", "mixed_roles"])
+def test_delivery_that_landed_before_the_early_save_stays_in_the_live_chat(chat, monkeypatch, before, after, passes):
+    """It sits below the saved input, so an id range that keeps it copies the input twice and one that does not
+    drops it. The held list never had it: every row the turn did not read must stay, once and unsent."""
+    from persistence_assembly import open_persistence, profile_scope
+
+    agent, sessions, summaries, in_place = chat.agent, [], [], chat.agent.compression_in_place
+    uids, hook, compress = _mirror_around_the_save(chat, monkeypatch, before, after)
+
+    def one_pass(*args, **kw):
+        agent.context_compressor.tail_token_budget = 7_000 - 3_000 * len(sessions)  # each pass has rows left to fold
+        out = compress(*args, **kw)
+        sessions.append(agent.session_id)
+        return out
+
+    def summary(**kw):
+        summaries.append(str(kw["messages"]))
+        return _reply("## Goal\nSteps.")
+
+    def tokens(*_a):
+        return 1_000 if len(sessions) >= passes else 200_000 - 15_000 * len(sessions)
+
+    with patch("hermes_cli.lifecycle.invoke_hook", side_effect=hook), \
+            patch.object(agent, "_compress_context", one_pass), \
+            patch("agent.turn_context._preflight_request_tokens", tokens):
+        result = chat.turn([{"type": "text", "text": "LIVE ASK"}, IMAGE], summary)
+
+    assert len(summaries) == passes
+    # Only the pass that met the unread rows commits in place; a rotating chat rotates again after it.
+    assert len({"sid", *sessions}) == (1 if in_place else passes)
+    assert agent.compression_in_place is in_place
+    fresh = open_persistence(profile_scope(home=chat.path.parent))
+    try:
+        rows = transcript_rows(fresh, agent.session_id)
+    finally:
+        fresh.close()
+    assert [r["message_uid"] for r in rows if "BRIEF" in str(r["content"])] == uids
+    assert sum("LIVE ASK" in str(r["content"]) for r in rows) == 1
+    assert any(IMAGE in m["content"] for m in result["messages"] if isinstance(m["content"], list))
+    assert not any("BRIEF" in s for s in summaries)
+    assert "BRIEF" not in str(agent.client.chat.completions.create.call_args.kwargs["messages"])
+
+
+def test_turn_start_puts_compaction_off_when_unread_rows_cannot_be_told_apart(chat, monkeypatch):
+    """A repaired history can hold a dict standing for rows it does not name. Next to an unread row the pass
+    cannot say which is which, so it archives nothing and gives its lease back."""
+    from session_rules.turns import UNNAMED_DURABLE_ROWS
+
+    agent, passes = chat.agent, []
+    uids, hook, compress = _mirror_around_the_save(chat, monkeypatch, ["user"])
+
+    def one_pass(messages, system, **kw):
+        messages[-2][UNNAMED_DURABLE_ROWS] = 2
+        out = compress(messages, system, **kw)
+        passes.append((kw["trigger"], out[0] is messages, chat.db.coordination.get_compression_lock_holder(session_id="sid")))
+        messages[-2].pop(UNNAMED_DURABLE_ROWS, None)
+        return out
+
+    with patch("hermes_cli.lifecycle.invoke_hook", side_effect=hook), patch.object(agent, "_compress_context", one_pass):
+        chat.turn("LIVE ASK")
+    assert passes == [("turn_start_threshold", True, None)]
+    rows = transcript_rows(chat.db, agent.session_id)
+    assert [r["message_uid"] for r in rows if "BRIEF" in str(r["content"])] == uids
+    assert sum("LIVE ASK" in str(r["content"]) for r in rows) == 1

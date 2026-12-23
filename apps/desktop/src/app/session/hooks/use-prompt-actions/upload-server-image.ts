@@ -1,4 +1,5 @@
 import { hermesApi, uploadLocalFile } from '@/api/client'
+import { isReadFileErrorResult } from '@/lib/desktop-fs'
 import type { ComposerAttachment } from '@/store/composer'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $connection } from '@/store/session'
@@ -60,7 +61,7 @@ export async function uploadServerOwnedImage(
     const dataUrl =
       inHand ?? (clip ? await readFileDataUrlForAttach(path) : await window.hermesDesktop?.readFileDataUrl(path))
 
-    if (!dataUrl) {
+    if (!dataUrl || isReadFileErrorResult(dataUrl)) {
       throw new Error(`Could not read ${label}`)
     }
 

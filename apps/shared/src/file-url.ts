@@ -95,3 +95,12 @@ export function pathToFileUrl(path: string): string {
 
   return `file://${encoded.startsWith('/') ? encoded : `/${encoded}`}`
 }
+
+/**
+ * Whether a path is rooted at a single `/`, as a Docker agent's `/workspace/…` is. A second
+ * separator, in either spelling or percent-encoded, starts a network share on Windows
+ * (`/\host\share`), which no automatic read may open.
+ */
+export function isRootedPosixPath(path: string): boolean {
+  return /^\/(?![\\/]|%2f|%5c)/i.test(path)
+}

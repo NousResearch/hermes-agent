@@ -1243,7 +1243,8 @@ def _do_run_steps(backend, args, fence, session_id, expected_target=None, anchor
         payload = json.loads(text.split("\n\n", 1)[0]) if text.lstrip().startswith("{") else {"ok": False, "error": text}
         if _step_stops(payload):
             done.append(_step_receipt(payload))
-            return stopped_at(i, verdict=payload.get("verdict"))
+            observation_fields = {k: payload[k] for k in ("observation_error", "hint") if k in payload}
+            return stopped_at(i, verdict=payload.get("verdict"), **observation_fields)
         if last:
             batch = {"action": "run_steps", "completed": len(steps), "of": len(steps), "earlier_steps": done}
             if isinstance(res, dict):
@@ -1588,14 +1589,25 @@ def _capture_response(cap: CaptureResult, max_elements: int = _DEFAULT_MAX_ELEME
             return routed
         # Aux routing requested but failed (vision node down, empty analysis...): the multimodal envelope could
         # now break with a provider error, so degrade to text.
+        advice = " Element-index actions still work — drive via the element list above." if v.visible else ""
         lines.append("  (vision unavailable: the auxiliary vision model could not be reached; screenshot "
-                     "omitted. Element-index actions still work — drive via the element list above.)")
+                     f"omitted.{advice})")
         extra = {"vision_unavailable": True}
     if v.truncated:  # text paths carry the `elements` array, so the truncation note applies
         hint = ("the full tree is in elements_file — read_file/search_files it, or " if v.elements_file
                 else "element file unavailable; ")
         lines.append(f"  (response truncated to {len(v.visible)} of {v.total} elements; {hint}pass app= to narrow scope)")
     return _text_capture_payload(v, "\n".join(lines), extra)
+
+def _missing_observation(payload: dict[str, Any], reason: str, *, ax: bool = False) -> str:
+    """Preserve delivery facts, but do not advise reissuing input on a missing observation."""
+    mode = " in som or vision mode" if ax else ""
+    hint = (f"Capture the intended window again{mode} and check the effect before any retry; "
+            "do not repeat delivered input.")
+    if payload["verdict"]["decision"] == "escalate":
+        payload["verdict"]["hint"] = hint
+    return json.dumps({**payload, "observation_error": reason, "hint": hint})
+
 
 def _maybe_follow_capture(backend: ComputerUseBackend, res: ActionResult, do_capture: bool,
                           fence: Callable[[], None] = lambda: None, session_id: Optional[str] = None,
@@ -1617,7 +1629,7 @@ def _maybe_follow_capture(backend: ComputerUseBackend, res: ActionResult, do_cap
             cap = backend.capture(mode=_capture_after_mode(), app=target["app"])
     except Exception as e:
         logger.warning("follow-up capture failed: %s", e)
-        return _text_response(res)
+        return _missing_observation(_action_payload(res), f"Follow-up capture failed ({type(e).__name__})")
     fence()  # a frame taken after a takeover never reaches the dedup cache nor the model
     _remember_capture(backend, cap)
     resp, payload = _capture_response(cap, session_id=session_id), _action_payload(res)
@@ -1626,7 +1638,13 @@ def _maybe_follow_capture(backend: ComputerUseBackend, res: ActionResult, do_cap
         resp["content"][0]["text"] = resp["text_summary"] = json.dumps(payload) + "\n\n" + resp["text_summary"]
         resp["action_result"] = payload
         return resp
-    return json.dumps({**json.loads(resp), **payload})  # text capture: merge the action payload in
+    # Judge the visible result: AX can hide pixels; dedup and auxiliary analysis still convey the frame.
+    result = {**json.loads(resp), **payload}
+    if result.get("elements") or result.get("screen_unchanged") or result.get("vision_analysis"):
+        return json.dumps(result)
+    if cap.mode == "ax":
+        return _missing_observation(result, "Follow-up AX capture exposed no controls", ax=True)
+    return _missing_observation(result, "Follow-up capture showed no image or controls")
 
 # ── Cache files (screenshots, element spills, vision temps) ─────────────────
 def _secure_dir_policy(cache_dir) -> None:

@@ -32,7 +32,8 @@ from tools.registry import registry, tool_error
 from hermes_time import get_timezone_name
 from tools.code_execution_env import _child_cwd_ladder, _resolve_child_cwd, _resolve_child_python
 from tools.code_execution_rpc import (
-    RpcLog, _execute_checked, _private_dirs_cmd, _remote_write, _rpc_poll_loop, tool_errors_since,
+    RpcLog, _execute_checked, _private_dirs_cmd, _remote_write, _rpc_poll_loop, in_flight_fields,
+    tool_errors_since,
 )
 from tools.results import head_tail_split, truncation_notice
 from tools.code_output_advice import saved_output_advice
@@ -589,6 +590,7 @@ def _finish_remote_kernel_result(kernel_result: dict[str, Any], *,
                             kernel=kernel_result.get("kernel", {"remote": True}), env=env)
     if kernel_result.get("tool_errors"):
         result["tool_errors"] = kernel_result["tool_errors"]
+    result.update(kernel_result.get("in_flight") or {})
     if result["status"] == "timeout":
         _apply_timeout(result, f"Cell timed out after {timeout}s; the remote session kernel was "
                                "killed and its state was lost. The next call starts fresh.")
@@ -657,11 +659,13 @@ def _run_remote_per_call(env, env_type: str, code: str, effective_task_id: str,
             env.execute(f"rm -rf {quoted_sandbox_dir}", cwd="/", timeout=15)
         except Exception:
             logger.debug("Failed to clean up remote sandbox %s", sandbox_dir)
+    in_flight = in_flight_fields(tool_call_log) if status != "success" else {}
     result = _remote_result(status, stdout_text, exec_start,
                             {"exit_code": exit_code, "tool_calls_made": tool_call_counter[0]}, env=env)
     tool_errors = tool_errors_since(tool_call_log)
     if tool_errors:
         result["tool_errors"] = tool_errors
+    result.update(in_flight)
     if status == "timeout":
         _apply_timeout(result, f"Script timed out after {timeout}s and was killed.")
         logger.warning("execute_code (remote) timed out after %ss (limit %ss) with %d tool calls",

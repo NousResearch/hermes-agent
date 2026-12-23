@@ -357,8 +357,8 @@ def _qwen_subscription_shared_unchanged(
     and the CLI's separate proper-lockfile (a different lock path). A concurrent signIn changes
     revision; a concurrent refresh keeps revision but advances expiresAt — so compare both, or
     a same-revision rotation would be clobbered on success or destroyed by invalid_grant cleanup.
-    expiresAt is compared as an integer difference: a refresh always recomputes it from the
-    current clock, so any concurrent rotation moves it. The guard is total: a non-dict tokens
+    expiresAt is compared as an integer equality: a refresh always recomputes it from the
+    current clock, so any concurrent rotation changes it. The guard is total: a non-dict tokens
     block or an unparseable expiresAt is treated as changed (fail closed — skip the write-back
     and preserve the file), never raised as a raw TypeError/ValueError outside the AuthError
     contract.

@@ -270,6 +270,10 @@ async function readOwnerMediaDataUrl(path: string, via: OwnerScope, sessionId?: 
   return typeof result === 'string' ? result : result.dataUrl || ''
 }
 
+function ownedFsScope(via: OwnerScope | undefined, sessionId?: string): DesktopFsSessionScope {
+  return { owner: { connectionId: via?.connectionId ?? undefined, profile: via?.profile ?? undefined }, sessionId }
+}
+
 export async function resolveMediaDisplaySrc(
   path: string,
   owner?: OwnerScope,
@@ -301,10 +305,7 @@ export async function resolveMediaDisplaySrc(
   // endpoint has a separate fixed limit. A browser page's local connection is
   // the serving backend instead, whose bridge reads follow the foreground
   // profile; it takes the owner-pinned read below.
-  const scope = {
-    owner: { connectionId: via?.connectionId ?? undefined, profile: via?.profile ?? undefined },
-    sessionId: scopedSessionId
-  }
+  const scope = ownedFsScope(via, scopedSessionId)
 
   if (via?.connectionId === LOCAL_CONNECTION_ID && hostHas('nativeHostFiles') && nativeReader) {
     return readNativeHostMediaDataUrl(nativeReader, path, intent, scope)
@@ -415,6 +416,14 @@ function isSessionRelativePath(path: string): boolean {
 // Audio/video need a seekable source instead of a whole-file data URL. Keep
 // remote URLs untouched. The Webapp supplies an authenticated HTTP source;
 // Electron's media protocol reads local files or proxies remote gateways.
+/** The chat a clip's URL names: for a path only that chat resolves, or any clip on this device,
+ *  since main asks the local gateway for a Docker agent's container path (#174094). */
+function clipSessionId(path: string, owner?: OwnerScope, sessionId?: string): string | undefined {
+  const onThisDevice = owner?.connectionId === LOCAL_CONNECTION_ID && !isRemoteGateway()
+
+  return onThisDevice || isSessionRelativePath(path) ? sessionId : undefined
+}
+
 export async function resolveMediaPlaybackSrc(path: string, owner?: OwnerScope, sessionId?: string): Promise<string> {
   if (isInlineMediaSrc(path)) {
     return path
@@ -450,13 +459,11 @@ export async function resolveMediaPlaybackSrc(path: string, owner?: OwnerScope, 
 
     // A pinned owner, `local` included, may follow a profile SSH/URL override, so main resolves
     // that owner's backend before reading the clip from this disk or its gateway.
-    // A clip on this device names its session too: main asks the local gateway for a Docker agent's
-    // container path, which this disk does not have (#174094).
-    const localOwner = via?.connectionId === LOCAL_CONNECTION_ID && !isRemoteGateway()
+    const ownedSessionId = session ? sessionId : undefined
 
     return via?.connectionId?.trim() || isRemoteGateway()
-      ? mediaGatewayStreamUrl(path, via, session && (localOwner || isSessionRelativePath(path)) ? sessionId : undefined)
-      : mediaStreamUrl(path, session ? { profile: session.profile, sessionId } : undefined)
+      ? mediaGatewayStreamUrl(path, via, clipSessionId(path, via, ownedSessionId))
+      : mediaStreamUrl(path, via, ownedSessionId)
   }
 
   return resolveMediaDisplaySrc(path, owner, sessionId)
@@ -520,11 +527,9 @@ export function mediaGatewayStreamUrl(path: string, owner?: OwnerScope, sessionI
 // Custom Electron scheme (registered in electron/main.ts) that streams a local
 // file with Range support. Used for audio/video so playback bypasses the data
 // URL size cap and supports seeking. `path` may be a plain path or `file://…`.
-// `scope`: the chat that delivered it, for a path only its Docker sandbox has.
-export function mediaStreamUrl(path: string, scope?: { profile: string; sessionId?: string }): string {
-  const query = scope?.sessionId
-    ? `?profile=${encodeURIComponent(scope.profile)}&sessionId=${encodeURIComponent(scope.sessionId)}`
-    : ''
+// The owning chat rides along for a path only its Docker sandbox has.
+export function mediaStreamUrl(path: string, owner?: OwnerScope, sessionId?: string): string {
+  const query = sessionId ? `?${new URLSearchParams({ profile: owner?.profile || 'default', sessionId })}` : ''
 
   return `hermes-media://stream/${encodeURIComponent(filePathFromMediaPath(path))}${query}`
 }

@@ -102,3 +102,54 @@ def test_coding_posture_is_left_to_the_gateway(store, monkeypatch):
     host, _printed = _launch(monkeypatch, db, coding=["terminal"])
     assert host.enabled_toolsets == ["terminal"]  # the local display still shows the posture
     assert "toolsets" not in _created(client)
+
+
+@pytest.mark.parametrize("background", [True, False], ids=["background", "direct"])
+def test_toolset_warning_uses_current_plugin_registrations(tmp_path, monkeypatch, background):
+    """Last launch's keys omit a new plugin and still include an uninstalled one."""
+    import threading
+
+    from gateway.session_local_inventory import _unknown_toolsets
+    from hermes_cli import plugins
+    from tests.hermes_cli.test_plugins import _make_plugin_dir
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    _make_plugin_dir(
+        tmp_path / "plugins", "fresh",
+        register_body=(
+            'ctx.register_tool("fresh_read", "fresh_tools", {"name": "fresh_read", '
+            '"description": "Read", "parameters": {"type": "object"}}, lambda args: "{}")'
+        ),
+    )
+    cache = tmp_path / "cache" / "plugin_toolset_keys.json"
+    cache.parent.mkdir(exist_ok=True)
+    cache.write_text('{"toolset_keys": ["gone_plugin"], "portable_mcp": []}', encoding="utf-8")
+
+    manager = plugins.get_plugin_manager()
+    scan = manager._discover_and_load_inner
+    discover = plugins.discover_plugins
+    started, release = threading.Event(), threading.Event()
+
+    def paused_scan():
+        started.set()
+        assert release.wait(10)
+        scan()
+
+    def join_scan(*args, **kwargs):
+        release.set()
+        return discover(*args, **kwargs)
+
+    monkeypatch.setattr(manager, "_discover_and_load_inner", paused_scan)
+    monkeypatch.setattr(plugins, "discover_plugins", join_scan)
+    worker = threading.Thread(target=manager.discover_and_load)
+    monkeypatch.setattr(plugins, "_background_discovery_thread", worker if background else None)
+    worker.start()
+    try:
+        assert started.wait(10)
+        assert _unknown_toolsets(["terminal"], {}) == []
+        assert not release.is_set()
+        assert _unknown_toolsets(["fresh_tools", "gone_plugin", "typo"], {}) == ["gone_plugin", "typo"]
+    finally:
+        release.set()
+        worker.join(timeout=10)
+        manager.unload()

@@ -11,6 +11,7 @@ import { PageBreadcrumb } from '../redesign/page-breadcrumb'
 import { PageHeader } from '../redesign/page-header'
 import { PageCard } from '../redesign/page-section'
 
+import { openRoutineChat } from './routine-chat'
 import { deliveryTargets, routinePaused, routineSpent, routineStatus, routineTitle } from './routine-model'
 import { RoutineBanner, StatusChip, useAgentLabel } from './routine-parts'
 import { RoutineRuns } from './routine-runs'
@@ -65,7 +66,7 @@ export function RoutineDetail({ actions, job, onBack, onOpenSession, source }: R
   return (
     <div className="routines-detail">
       <PageHeader
-        actions={<RoutineHeaderActions actions={actions} job={job} />}
+        actions={<RoutineHeaderActions actions={actions} connectionId={source.connectionId} job={job} />}
         badge={<StatusChip status={routineStatus(job, live)} />}
         breadcrumb={
           <PageBreadcrumb
@@ -88,9 +89,17 @@ export function RoutineDetail({ actions, job, onBack, onOpenSession, source }: R
   )
 }
 
-/** Run now (Run routine while paused; Stop while a run is live), Pause or Resume, and Edit, each with
- *  its tooltip on hover and on keyboard focus (rev 1406:23973). */
-function RoutineHeaderActions({ actions, job }: { actions: RoutineActions; job: CronJob }) {
+interface RoutineHeaderActionsProps {
+  actions: RoutineActions
+  connectionId: null | string
+  job: CronJob
+}
+
+/** Run now (Run routine while paused; Stop while a run is live), Pause or Resume, Ask agent to edit and
+ *  Edit, each with its tooltip on hover and on keyboard focus (rev 1406:23973). Ask agent to edit opens
+ *  a chat with the routine's own agent on its machine, holding an unsent request that names this job's
+ *  id, so a same-named routine of another agent is never the one changed. */
+function RoutineHeaderActions({ actions, connectionId, job }: RoutineHeaderActionsProps) {
   const { t } = useI18n()
   const c = t.cron
   const copy = useRoutinesCopy()
@@ -127,6 +136,17 @@ function RoutineHeaderActions({ actions, job }: { actions: RoutineActions; job: 
           </Button>
         </Tip>
       )}
+      <Tip label={copy.actions.askToEditHint}>
+        <Button
+          onClick={() =>
+            openRoutineChat(connectionId, job.profile || 'default', copy.editInChatPrompt(routineTitle(job), job.id))
+          }
+          variant="secondary"
+        >
+          <Codicon name="comment-discussion" />
+          {copy.actions.askToEdit}
+        </Button>
+      </Tip>
       <Tip label={c.edit}>
         <Button
           aria-label={c.edit}

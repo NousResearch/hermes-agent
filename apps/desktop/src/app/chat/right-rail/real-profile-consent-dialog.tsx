@@ -1,7 +1,8 @@
 import { useStore } from '@nanostores/react'
 import { useCallback, useEffect, useState } from 'react'
 
-import { readUseRealProfile } from '@/app/settings/browser-real-profile-panel'
+import { readUseRealProfile, useRealProfileCandidates } from '@/app/settings/browser-real-profile-panel'
+import { describeResolved } from '@/app/settings/real-profile-pickers'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -155,11 +156,20 @@ export function RealProfileConsentDialog({ tabId }: RealProfileConsentDialogProp
     tabId
   })
 
+  // Consent to copy cookies names WHOSE: the browser and profile a launch would use right now.
+  const { data: candidates } = useRealProfileCandidates(undefined, open)
+  const target = describeResolved(candidates)
+
   if (!open) {
     return null
   }
 
-  const bullets = [prompt.bulletSnapshot, prompt.bulletLiveProfile, prompt.bulletLocal]
+  const bullets = [
+    prompt.bulletSnapshot,
+    prompt.bulletLiveProfile,
+    prompt.bulletLocal,
+    ...(target ? [prompt.bulletTarget(target)] : [])
+  ]
 
   return (
     <Dialog

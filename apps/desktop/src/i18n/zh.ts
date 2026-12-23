@@ -2251,12 +2251,27 @@ export const zhOverrides = {
         signinsImported: count => `已使用浏览器配置文件中的 ${count} 个 Cookie 登录应用内浏览器。`,
         signinsRemote: '此后端运行在另一台机器上，因此不会将其浏览器配置文件导入应用内浏览器。',
         signinsFailed: '无法将登录信息导入应用内浏览器',
+        picker: {
+          browserLabel: '浏览器',
+          browserDescription: '代理从哪个已安装的浏览器借用登录信息。',
+          profileLabel: '浏览器配置文件',
+          profileDescription: '该浏览器中的哪个配置文件——其 Cookie 决定代理以谁的身份登录。',
+          systemDefault: '系统默认',
+          systemDefaultNamed: (browser: string) => `系统默认（${browser}）`,
+          lastUsed: '最近使用',
+          lastUsedNamed: (profile: string) => `最近使用（${profile}）`,
+          notInstalled: '未安装',
+          noProfile: '从未启动',
+          failedLoad: '无法列出这台电脑上的浏览器',
+          browsingAs: (target: string) => `以 ${target} 身份浏览`
+        },
         prompt: {
           title: '让网站保持登录状态',
           body: '让 Hermes 使用默认浏览器配置文件的快照进行浏览，无论是代理还是应用内浏览器，网站打开时即已登录。',
           bulletSnapshot: 'Cookie 和登录信息会复制到托管快照中。',
           bulletLiveProfile: '绝不会直接打开你的真实浏览器配置文件。',
           bulletLocal: '所有数据都不会离开这台电脑。',
+          bulletTarget: (target: string) => `使用 ${target}——可随时在设置中更改。`,
           dontShowAgain: '不再显示',
           notNow: '暂不',
           enable: '使用我的配置文件'

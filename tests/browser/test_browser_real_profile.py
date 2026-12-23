@@ -27,6 +27,7 @@ def _no_running_real_profile_browser(monkeypatch):
     (never stopped: the registered pids are fakes)."""
     monkeypatch.setattr(launcher, "_browsers", {})
     monkeypatch.setattr(launcher, "_procs", {})
+    monkeypatch.setattr(rp, "_running_choice", {})
 
 
 def _fresh_local_launch(monkeypatch) -> list:
@@ -212,7 +213,7 @@ class TestRealProfileCdpLaunch:
         home_a, home_b = tmp_path / "a", tmp_path / "b"
         inside_a, release_a = threading.Event(), threading.Event()
 
-        def detect_default_chromium():  # returns None (no Chromium default): answers right after the lock
+        def detect_default_chromium(system=None):  # returns None (no Chromium default): answers right after the lock
             if get_hermes_home() == home_a and not inside_a.is_set():
                 inside_a.set()
                 release_a.wait(timeout=10)
@@ -981,7 +982,7 @@ class TestReviewRound3:
         monkeypatch.setattr(bc, "get_hermes_home", lambda: home)
         _first, err = bc.snapshot_real_profile("chrome", src=str(src))
         assert err is None  # completed copy of Profile 6
-        monkeypatch.setattr(bc, "_resolve_source_profile", lambda s: ("Default", None))
+        monkeypatch.setattr(bc, "_resolve_source_profile", lambda s, pin=None: ("Default", None))
         monkeypatch.setattr(bc, "_mirror_profile_auth", lambda *a: (_ for _ in ()).throw(OSError("killed")))
         assert bc.snapshot_real_profile("chrome", src=str(src))[0] is None  # interrupted switch
         monkeypatch.undo()
@@ -1039,6 +1040,7 @@ class TestReviewRound3:
             key=rp.real_profile_key(), pid=os.getpid(), start_time=None,
             cdp_url="ws://127.0.0.1:9251/devtools/browser/rp", http_url="http://127.0.0.1:9251",
             user_data_dir=str(tmp_path), owned=False, ephemeral=False, home_key="h")
+        rp._running_choice[rp.real_profile_key()] = (None, None)
         with patch.object(bs_cloud, "use_real_profile", return_value=True), \
              patch.object(browser_lightpanda, "using_lightpanda_engine", return_value=False), \
              patch("hermes_cli.browser_connect.detect_default_chromium", return_value="chrome"), \

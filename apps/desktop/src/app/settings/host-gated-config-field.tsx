@@ -8,7 +8,11 @@ import { useHostScopedQuery } from '../hooks/use-host-support'
 import { BrowserRealProfilePanel } from './browser-real-profile-panel'
 import { ConfigField, type ConfigFieldProps } from './config-field'
 
-type HostGatedFieldProps = ConfigFieldProps & { profile?: ProfileScope }
+type HostGatedFieldProps = ConfigFieldProps & {
+  /** Saves dotted keys through the page's own draft (`ownedConfigWrites().runOwnedSave`). */
+  onOwnedSave?: (owned: Record<string, unknown>) => Promise<unknown>
+  profile?: ProfileScope
+}
 
 /** Backends to show dimmed: the ones whose probe says they cannot run on that machine. The current
  *  value is never one of them, so a user already on it can still read and change the field. */
@@ -20,14 +24,20 @@ export function blockedTerminalBackends(
 }
 
 /** `browser.use_real_profile`: the Capabilities panel itself, so both pages offer the browser and
- *  profile choice and explain an unusable machine the same way. */
-function RealProfileField({ profile }: HostGatedFieldProps) {
-  return <BrowserRealProfilePanel profile={profile} />
+ *  profile choice and explain an unusable machine the same way. Its keys are saved through the page's
+ *  draft, whose next save would otherwise put its older copy of them back on screen. */
+function RealProfileField({ onOwnedSave, profile }: HostGatedFieldProps) {
+  const save =
+    onOwnedSave &&
+    ((patch: Record<string, unknown>) =>
+      onOwnedSave(Object.fromEntries(Object.entries(patch).map(([key, value]) => [`browser.${key}`, value]))))
+
+  return <BrowserRealProfilePanel profile={profile} save={save} />
 }
 
 /** `terminal.backend`: the same probes as the Capabilities backend picker, so a backend that cannot
  *  run on that machine (Docker inside a container with no engine) is dimmed, with its reason. */
-function TerminalBackendField({ profile, ...props }: HostGatedFieldProps) {
+function TerminalBackendField({ onOwnedSave: _onOwnedSave, profile, ...props }: HostGatedFieldProps) {
   const { data } = useHostScopedQuery('terminal-backends', profile, getTerminalBackends, { staleTime: 30_000 })
 
   const current = String(props.value ?? '')
@@ -72,7 +82,7 @@ export function HostGatedConfigField(props: HostGatedFieldProps) {
     return <Field {...props} />
   }
 
-  const { profile: _profile, ...fieldProps } = props
+  const { onOwnedSave: _onOwnedSave, profile: _profile, ...fieldProps } = props
 
   return <ConfigField {...fieldProps} />
 }

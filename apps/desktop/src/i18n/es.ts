@@ -2660,6 +2660,7 @@ export const esOverrides = {
           lastUsedNamed: (profile: string) => `Último usado (${profile})`,
           notInstalled: 'No instalado',
           noProfile: 'Nunca abierto',
+          noAccess: 'Sin acceso',
           failedLoad: 'No se pudieron mostrar los navegadores de este equipo',
           browsingAs: (target: string) => `Navega como ${target}`
         },

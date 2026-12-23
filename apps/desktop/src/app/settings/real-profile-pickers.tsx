@@ -18,6 +18,20 @@ function readStringSetting(record: Record<string, unknown> | undefined, key: str
   return typeof value === 'string' ? value.trim() : ''
 }
 
+/** `data` while it answers for the choice `config` holds. After a pick the previous answer stays cached until the
+ *  refresh lands (or for good, when it fails), and it names the previous identity. */
+export function currentCandidates(
+  data: RealProfileCandidates | undefined,
+  config: Record<string, unknown> | undefined
+): RealProfileCandidates | undefined {
+  const matches =
+    data &&
+    (data.pinned_browser ?? '') === readStringSetting(config, 'real_profile_browser').toLowerCase() &&
+    (data.pinned_profile ?? '') === readStringSetting(config, 'real_profile_pin')
+
+  return matches ? data : undefined
+}
+
 /** The identity a launch would use right now, e.g. "Brave · Personal". Falls back to the raw
  *  directory when the browser reports no display name. */
 export function describeResolved(data: RealProfileCandidates | undefined): null | string {
@@ -48,12 +62,13 @@ export function RealProfilePickers({ candidates, config, disabled, enabled, onCh
   const selectedPin = readStringSetting(config, 'real_profile_pin')
 
   const activeBrowser: RealProfileBrowser | undefined = candidates.browsers.find(
-    row => row.key === (selectedBrowser || candidates.resolved_browser)
+    row => row.key === (selectedBrowser.toLowerCase() || candidates.detected_default)
   )
 
   const detected = candidates.browsers.find(row => row.key === candidates.detected_default)
   const lastUsed = activeBrowser?.profiles.find(row => row.last_used)
-  const resolvedLabel = describeResolved(candidates)
+  const current = currentCandidates(candidates, config)
+  const resolvedLabel = describeResolved(current)
 
   // A choice the backend rejects (removed profile, unknown browser) stays visible in its trigger
   // instead of reading as the default: config still says it, and the error row explains why.
@@ -88,7 +103,9 @@ export function RealProfilePickers({ candidates, config, disabled, enabled, onCh
                 <SelectItem disabled={!row.has_profile || !row.installed} key={row.key} value={row.key}>
                   {row.label}
                   {!row.installed && ` — ${pickerCopy.notInstalled}`}
-                  {row.installed && !row.has_profile && ` — ${pickerCopy.noProfile}`}
+                  {row.installed &&
+                    !row.has_profile &&
+                    ` — ${row.access_denied ? pickerCopy.noAccess : pickerCopy.noProfile}`}
                 </SelectItem>
               ))}
 
@@ -131,14 +148,14 @@ export function RealProfilePickers({ candidates, config, disabled, enabled, onCh
         title={pickerCopy.profileLabel}
       />
 
-      {enabled && !candidates.error && resolvedLabel && (
+      {enabled && !current?.error && resolvedLabel && (
         <p className="px-1 pb-1 text-[0.68rem] text-muted-foreground">{pickerCopy.browsingAs(resolvedLabel)}</p>
       )}
 
-      {candidates.error && (
+      {current?.error && (
         <p className="flex items-start gap-1 px-1 pb-2 text-[0.68rem] text-ds-warning">
           <AlertTriangle className="mt-0.5 size-3 shrink-0" />
-          {candidates.error}
+          {current.error}
         </p>
       )}
     </>

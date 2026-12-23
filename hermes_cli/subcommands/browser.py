@@ -34,7 +34,9 @@ def build_browser_parser(subparsers) -> None:
             tags = [t for t, on in (("system default", row["is_system_default"]),
                                     ("active", row["key"] == info["resolved_browser"]),
                                     ("not installed", not row["installed"]),
-                                    ("never launched", row["installed"] and not row["has_profile"]))
+                                    ("no access", row["access_denied"]),
+                                    ("never launched", row["installed"] and not row["has_profile"]
+                                     and not row["access_denied"]))
                     if on]
             print(f"{row['key']}  ({row['label']}){' — ' + ', '.join(tags) if tags else ''}")
             for prof in row["profiles"]:

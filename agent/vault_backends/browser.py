@@ -101,13 +101,46 @@ class BrowserProfileLoginBackend(LoginBackend):
             logger.debug("real-profile logins: snapshot preparation failed: %s", exc)
         copy_dir = self._copy_dir()
         if not (copy_dir and self._login_data_present(copy_dir)):
-            return None
+            return self._matching_copy(copy_dir)
         # If the refresh was triggered by a source mismatch and the snapshot STILL belongs to another
         # source (the refresh failed), refuse to list the wrong identity's accounts rather than
         # serving the stale snapshot.
         if mismatch and not self._snapshot_matches_source(copy_dir):
             return None
         return copy_dir
+
+    def _matching_copy(self, copy_dir: Optional[str]) -> Optional[str]:
+        """A copy of the selected profile under another name, when no launch could move it to ``copy_dir``."""
+        from hermes_cli.browser_connect import (
+            _resolve_source_profile, matching_real_profile_snapshot, real_profile_data_dir)
+        browser = self._browser_name()
+        source = _resolve_source_profile(real_profile_data_dir(browser) or "")[0] if browser else None
+        match = matching_real_profile_snapshot(browser, source, copy_dir or "") if browser and source else None
+        return match if match and self._login_data_present(match) else None
+
+    @staticmethod
+    def _copy_version(copy_dir: Optional[str]) -> Optional[int]:
+        """Changes when the copy is refreshed or its deletion starts (the done marker goes first)."""
+        from hermes_cli.browser_connect import _SNAPSHOT_DONE_MARKER
+        try:
+            return os.stat(os.path.join(copy_dir or "", _SNAPSHOT_DONE_MARKER)).st_mtime_ns
+        except OSError:
+            return None
+
+    def _read_logins(self) -> list[dict[str, str]]:
+        """The snapshot's login metadata, read again when the copy was replaced or deleted meanwhile. Not under
+        the copy's lock: a launch holds that for its whole start, and listing must not wait for it."""
+        from browser.real_profile_logins import read_login_metadata
+        rows: list[dict[str, str]] = []
+        for _attempt in range(3):
+            copy_dir = self._ensure_snapshot()
+            if not copy_dir:
+                return []
+            version = self._copy_version(copy_dir)
+            rows = read_login_metadata(copy_dir)
+            if self._copy_version(copy_dir) == version and self._login_data_present(copy_dir):
+                break
+        return rows
 
     def _snapshot_matches_source(self, copy_dir: str) -> bool:
         """False only when the existing snapshot POSITIVELY came from a DIFFERENT profile than the one
@@ -161,13 +194,9 @@ class BrowserProfileLoginBackend(LoginBackend):
     # ── LoginBackend contract ──────────────────────────────────────────────────────────────────────
 
     def list_items(self) -> list[VaultItemMeta]:
-        copy_dir = self._ensure_snapshot()
-        if not copy_dir:
-            return []
-        from browser.real_profile_logins import read_login_metadata
         from agent.vault_store import VaultError
         out: list[VaultItemMeta] = []
-        for row in read_login_metadata(copy_dir):
+        for row in self._read_logins():
             nav_url = row["origin_url"].strip()
             try:
                 origin = normalize_origin(nav_url)

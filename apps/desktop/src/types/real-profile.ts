@@ -17,6 +17,8 @@ export interface RealProfileBrowser {
   installed: boolean
   /** User-data dir present — a browser can be installed but never launched. */
   has_profile: boolean
+  /** Its user-data dir exists but this account cannot read it. */
+  access_denied?: boolean
   is_system_default: boolean
   data_dir: string
   profiles: RealProfileEntry[]

@@ -6,8 +6,10 @@ resolve to exactly the identity the user chose, or fail closed with a fixable me
 It may never silently fall through to a different browser or a different profile.
 """
 import json
+import os
 import sqlite3
 from contextlib import closing
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -199,6 +201,25 @@ class TestListRealProfileCandidates:
         assert info["resolved_browser"] is None, "a Beta/Dev default must not resolve to stable"
         assert info["detected_default"] is None
 
+    @pytest.mark.skipif(os.name == "nt" or getattr(os, "geteuid", lambda: 1)() == 0, reason="needs POSIX modes")
+    def test_an_unreadable_browser_dir_hides_only_that_browser(self, bc, tmp_path, monkeypatch):
+        good, bad = _make_user_data_dir(tmp_path / "good"), _make_user_data_dir(tmp_path / "bad")
+        monkeypatch.setattr(bc, "real_profile_data_dir",
+                            lambda browser, system=None: {"chrome": str(bad), "brave": str(good)}.get(browser))
+        monkeypatch.setattr(bc, "chromium_executable", lambda browser, system=None: "/usr/bin/x")
+        monkeypatch.setattr(bc, "detect_default_chromium", lambda system=None: "chrome")
+        monkeypatch.setattr(bc, "_real_profile_browser_override", lambda: None)
+        monkeypatch.setattr(bc, "_real_profile_pin", lambda: None)
+        bad.chmod(0)
+        try:
+            info = bc.list_real_profile_candidates(system="Linux")
+        finally:
+            bad.chmod(0o700)
+        rows = {row["key"]: row for row in info["browsers"]}
+        assert rows["brave"]["profiles"] and not rows["brave"]["access_denied"]
+        assert rows["chrome"]["access_denied"] and not rows["chrome"]["has_profile"]
+        assert info["resolved_profile"] is None and "cannot be read" in info["error"]
+
     def test_bad_pin_error_reaches_the_picker(self, bc, tmp_path, monkeypatch):
         src = _make_user_data_dir(tmp_path / "data")
         monkeypatch.setattr(bc, "real_profile_data_dir",
@@ -272,7 +293,7 @@ class TestSnapshotIdentitySwap:
         (src / "a" / "b").mkdir(parents=True)
         monkeypatch.setattr(bc, "get_hermes_home", lambda: tmp_path / "home")
 
-        assert bc._resolve_source_profile(str(src), pin)[0] is None
+        assert bc._resolve_source_profile(str(src), (None, pin))[0] is None
         store = tmp_path / "home" / "browser-profile"
         assert (store / bc.real_profile_copy_dir("chrome", pin)).resolve().parent == store.resolve()
 
@@ -283,8 +304,9 @@ class TestRunningBrowserFollowsTheChoice:
     @pytest.fixture
     def env(self, bc, tmp_path, monkeypatch):
         """Real config file, snapshots and launch routing; only the Chromium process is fake."""
-        from browser import launcher
+        from browser import launcher, launcher_holders
         from browser import session_real_profile as rp
+        monkeypatch.setattr(launcher, "_shared_profiles_root", lambda: tmp_path / "launcher-state")
         src = _make_user_data_dir(tmp_path / "chrome-data")
         home = tmp_path / "home"
         home.mkdir()
@@ -297,7 +319,8 @@ class TestRunningBrowserFollowsTheChoice:
         running, launches = {}, []
 
         def launch(key, *, user_data_dir, prepare, **_kw):
-            err = prepare()
+            with launcher_holders.records_lock(launcher._shared_state_dir(user_data_dir)):  # as _start_shared
+                err = prepare()
             if err:
                 return None, err
             launches.append(user_data_dir)
@@ -365,6 +388,106 @@ class TestRunningBrowserFollowsTheChoice:
         env.rp.real_profile_cdp()
 
         assert _auth_db(env.store / "chrome@Default" / "Default" / "Cookies") == "cookies-Default"
+
+
+    @pytest.mark.parametrize("before,after", [
+        ({}, {"real_profile_pin": "Default"}), ({"real_profile_pin": "Default"}, {})])
+    def test_pinning_or_unpinning_the_profile_in_use_keeps_its_copy(self, env, before, after):
+        env.choose(**before)
+        env.rp.real_profile_cdp()
+        Path(env.launches[-1], "Default", "site-data").write_text("kept")
+        env.choose(**after)
+        env.rp.real_profile_cdp()
+
+        assert env.launches[0] != env.launches[1]
+        assert Path(env.launches[-1], "Default", "site-data").read_text() == "kept"
+        assert [str(d) for d in env.store.iterdir()] == [env.launches[-1]]
+
+    def test_a_pin_from_before_pinned_copies_had_their_own_dir_works_while_the_browser_is_open(self, env, bc, monkeypatch):
+        """Upgrade on Windows with the user's browser open: its locked profile can't be copied, the old copy can serve."""
+        env.choose(real_profile_pin="Profile 2")
+        env.rp.real_profile_cdp()
+        env.rp.terminate_real_profile_browser()
+        (env.store / "chrome@Profile 2").rename(env.store / "chrome")
+        monkeypatch.setattr(bc, "_profile_is_locked", lambda *_a: True)
+
+        cdp_url, err = env.rp.real_profile_cdp()
+
+        assert cdp_url and err is None
+        assert self._cookies(env) == "cookies-Profile 2"
+
+    def test_a_copy_of_another_profile_is_never_adopted(self, env, bc, monkeypatch):
+        env.choose()
+        env.rp.real_profile_cdp()  # last used: Default
+        monkeypatch.setattr(bc, "_profile_is_locked", lambda *_a: True)
+        env.choose(real_profile_pin="Profile 2")
+
+        cdp_url, err = env.rp.real_profile_cdp()
+        assert cdp_url is None and "locked" in err
+
+    def test_a_live_copy_is_not_moved(self, env, monkeypatch):
+        env.choose()
+        env.rp.real_profile_cdp()
+        monkeypatch.setattr(env.launcher, "_browser_running_on", lambda d: d.endswith("chrome"))
+        env.choose(real_profile_pin="Default")
+        env.rp.real_profile_cdp()
+
+        assert {d.name for d in env.store.iterdir()} == {"chrome", "chrome@Default"}
+
+    @pytest.mark.parametrize("before,saved", [({}, "Profile 2"), ({"real_profile_pin": "Profile 2"}, "")])
+    def test_a_choice_saved_during_a_launch_waits_for_the_next_call(self, env, monkeypatch, before, saved):
+        env.choose(**before)
+        real_launch = env.launcher.launch_chromium
+
+        def save_meanwhile(key, **kw):
+            env.choose(real_profile_pin=saved)
+            return real_launch(key, **kw)
+
+        monkeypatch.setattr(env.launcher, "launch_chromium", save_meanwhile)
+        env.rp.real_profile_cdp()
+        assert self._cookies(env) == f"cookies-{before.get('real_profile_pin', 'Default')}"
+
+        monkeypatch.setattr(env.launcher, "launch_chromium", real_launch)
+        env.rp.real_profile_cdp()
+        assert self._cookies(env) == f"cookies-{saved or 'Default'}"
+
+    def test_a_partly_deleted_copy_does_not_pass_for_complete(self, env, bc, monkeypatch):
+        env.choose(real_profile_pin="Default")
+        env.rp.real_profile_cdp()
+        monkeypatch.setattr(bc.shutil, "rmtree", lambda *_a, **_k: None)  # stops before the files go
+        env.choose(real_profile_pin="Profile 2")
+        env.rp.real_profile_cdp()
+
+        assert not (env.store / "chrome@Default" / bc._SNAPSHOT_DONE_MARKER).exists()
+
+    def test_only_browsers_on_copies_no_longer_chosen_count_as_superseded(self, env, monkeypatch):
+        env.choose(real_profile_pin="Default")
+        env.rp.real_profile_cdp()
+        monkeypatch.setattr(env.launcher, "_browser_running_on", lambda d: d.endswith("@Default"))
+        (env.store / "chrome@Default" / "DevToolsActivePort").write_text("4001\n/devtools/browser/x")
+        assert env.rp.superseded_copy_endpoints() == set()
+
+        env.choose(real_profile_pin="Profile 2")
+        env.rp.real_profile_cdp()
+        assert env.rp.superseded_copy_endpoints() == {"127.0.0.1:4001"}
+
+
+class TestSupersededHarnessDaemon:
+    @pytest.mark.parametrize("answers,reloads", [
+        (["127.0.0.1:1", "127.0.0.1:1"], 1),   # still on the old copy
+        (["127.0.0.1:1", "127.0.0.1:2"], 0),   # another call replaced it while this one waited for the gate
+        (["127.0.0.1:2"], 0), ([None], 0)])
+    def test_only_a_daemon_on_an_old_copy_is_replaced(self, tmp_path, monkeypatch, answers, reloads):
+        from tools import browser_use_cli as cli
+        env = {"BH_RUNTIME_DIR": str(tmp_path), "BU_CDP_WS": "ws://127.0.0.1:2/devtools/browser/x"}
+        seen, stopped = list(answers), []
+        monkeypatch.setattr(cli, "superseded_copy_endpoints",
+                            lambda: {"127.0.0.1:1", "127.0.0.1:2"})  # :2 = a crashed browser's leftover file
+        monkeypatch.setattr(cli, "harness_endpoint", lambda _env: seen.pop(0))
+        monkeypatch.setattr(cli, "_reload_daemons", stopped.extend)
+
+        cli._replace_superseded_daemon(env)
+        assert len(stopped) == reloads
 
 
 class TestProfileScopedSelection:

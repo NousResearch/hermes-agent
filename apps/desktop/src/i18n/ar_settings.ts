@@ -1234,6 +1234,7 @@ export const arSettings = {
           lastUsedNamed: (profile: string) => `آخر استخدام (${profile})`,
           notInstalled: 'غير مثبّت',
           noProfile: 'لم يُفتح قط',
+          noAccess: 'لا يمكن الوصول',
           failedLoad: 'تعذّر عرض المتصفحات على هذا الجهاز',
           browsingAs: (target: string) => `يتصفح باسم ${target}`
         },

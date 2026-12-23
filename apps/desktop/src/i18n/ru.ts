@@ -1625,6 +1625,7 @@ export const ruOverrides = {
           lastUsedNamed: (profile: string) => `Последний использованный (${profile})`,
           notInstalled: 'Не установлен',
           noProfile: 'Ни разу не открывался',
+          noAccess: 'Нет доступа',
           failedLoad: 'Не удалось получить список браузеров на этом компьютере',
           browsingAs: (target: string) => `Работает как ${target}`
         },

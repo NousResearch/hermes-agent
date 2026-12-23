@@ -23,6 +23,7 @@ import threading
 import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, NamedTuple, Optional
+from urllib.parse import urlsplit
 
 from hermes_cli.process_identity import (
     own_process_groups, register_child, release_process_group_once_empty, spawn_env, spawned_by_this_process)
@@ -30,12 +31,13 @@ from hermes_constants import get_hermes_home, hermes_home_key
 from pm.environments import site_import_paths
 from tools import browser_harness_lease as harness_lease
 from tools.browser_harness_dirs import (
-    daemon_env, daemon_identity, harness_current_target, harness_owner, harness_pid_file,
+    daemon_env, daemon_identity, harness_current_target, harness_endpoint, harness_owner, harness_pid_file,
     namespace_harness_dirs, sidecar_daemon_name)
 from browser.lightpanda import merge_sane_path
 from browser import session_lifecycle
 from browser.session import REAL_PROFILE_SUFFIX, register_real_profile_session
 from browser.session_lifecycle import record_session_created_targets
+from browser.session_real_profile import superseded_copy_endpoints
 from terminal_backends.local import served_profile_child_env
 from tools.browser_use_shot import ACTIVATE_NEVER, CREATED_TARGETS_ENV, harness_command
 from utils import is_truthy_value
@@ -978,6 +980,22 @@ def _reload_if_republished(env: dict, generation: int) -> None:
     stop_driven_daemons([daemon_identity(env)])
 
 
+def _replace_superseded_daemon(env: dict) -> None:
+    """Stop this call's daemon when it still drives the real-profile copy of an earlier choice, which another Hermes
+    process keeps running: the harness would refuse every call for the browser now chosen. The check and the stop
+    share the gate calls start through, so of two calls after a switch the later never stops the earlier's daemon."""
+    # A crashed browser leaves its endpoint file behind, and the port may since be this call's own browser's.
+    superseded = (_quiet(superseded_copy_endpoints, set(), "Superseded real-profile lookup failed")
+                  - {urlsplit(env.get("BU_CDP_WS") or env.get("BU_CDP_URL") or "").netloc})
+    if not superseded or harness_endpoint(env) not in superseded:
+        return
+    daemon = daemon_identity(env)
+    with _daemon_lock(daemon), harness_lease.replace_window(harness_pid_file(env)) as held:
+        if held and harness_endpoint(env) in superseded:
+            logger.info("browser_exec: the chosen browser profile changed; restarting browser helper %s", daemon[-1])
+            _reload_daemons([daemon])
+
+
 def _take_real_profile_note(route_key: str) -> dict:
     """The fallback note for the first result this route returns after falling back, then nothing."""
     if route_key not in _real_profile_fallback or route_key in _real_profile_note_delivered:
@@ -1096,6 +1114,8 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
     started = time.time()
 
     def dispatch() -> dict[str, Any]:
+        if bot_desktop_browser and _real_profile_consented():
+            _replace_superseded_daemon(env)
         _attach_vault_supervisor(env, task_id)
         daemon = daemon_identity(env)
         try:

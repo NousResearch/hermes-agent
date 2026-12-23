@@ -2001,6 +2001,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
           lastUsedNamed: (profile: string) => string
           notInstalled: string
           noProfile: string
+          noAccess: string
           failedLoad: string
           browsingAs: (target: string) => string
         }

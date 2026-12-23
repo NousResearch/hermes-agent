@@ -18,6 +18,8 @@ const mocks = vi.hoisted(() => ({
   available: true,
   blocker: undefined as 'no_default_browser' | 'no_profile' | undefined,
   cache: vi.fn(),
+  claim: vi.fn(),
+  release: vi.fn(),
   candidates: vi.fn(),
   loadedConfig: {} as Record<string, unknown>,
   notify: vi.fn(),
@@ -42,6 +44,7 @@ const pickerCopy = {
   lastUsedNamed: (profile: string) => `Last used (${profile})`,
   notInstalled: 'Not installed',
   noProfile: 'Never launched',
+  noAccess: 'No access',
   failedLoad: 'Could not list browsers on this machine',
   browsingAs: (target: string) => `Browsing as ${target}`
 }
@@ -75,7 +78,11 @@ vi.mock('@/store/notifications', () => ({
 }))
 
 vi.mock('@/lib/preview-signins', () => ({
-  claimPreviewSigninsSync: vi.fn(),
+  claimPreviewSigninsSync: (...args: unknown[]) => {
+    mocks.claim(...args)
+
+    return mocks.release
+  },
   syncPreviewSignins: (...args: unknown[]) => mocks.sync(...args)
 }))
 
@@ -360,6 +367,7 @@ describe('BrowserRealProfilePanel', () => {
     mocks.loadedConfig = { browser: { use_real_profile: true, real_profile_pin: 'Profile 99' } }
     mocks.candidates.mockResolvedValue(
       candidatesFixture({
+        pinned_profile: 'Profile 99',
         resolved_profile: null,
         error: "browser.real_profile_pin is set to 'Profile 99' but that profile does not exist."
       })
@@ -393,6 +401,65 @@ describe('BrowserRealProfilePanel', () => {
 
     expect(await screen.findByText(pickerCopy.failedLoad)).toBeTruthy()
     expect(screen.getByRole('switch', { name: 'Use My Real Browser Profile' })).toBeTruthy()
+  })
+
+  it('names no identity, and offers no switch-on, from an answer for an earlier choice', async () => {
+    mocks.loadedConfig = { browser: { use_real_profile: true, real_profile_pin: 'Profile 2' } }
+    const view = renderPanel(<BrowserRealProfilePanel />)
+    const toggle = () => screen.getByRole('switch', { name: 'Use My Real Browser Profile' })
+
+    expect(await screen.findByText(pickerCopy.browserLabel)).toBeTruthy()
+    expect(screen.queryByText(/Browsing as/)).toBeNull()
+    expect(toggle()).toHaveProperty('disabled', false)
+    view.unmount()
+
+    mocks.loadedConfig = { browser: { real_profile_pin: 'Profile 2' } }
+    renderPanel(<BrowserRealProfilePanel />)
+    await screen.findByText(pickerCopy.browserLabel)
+    expect(toggle()).toHaveProperty('disabled', true)
+  })
+
+  it('claims a sign-in sync only when one follows, and releases it before a failed save rolls back', async () => {
+    const pick = async () => {
+      fireEvent.click(await screen.findByRole('combobox', { name: pickerCopy.profileLabel }))
+      await act(async () => {
+        fireEvent.click(await screen.findByRole('option', { name: /Personal/ }))
+      })
+    }
+
+    const view = renderPanel(<BrowserRealProfilePanel />)
+    await pick()
+    expect(mocks.claim).not.toHaveBeenCalled()
+    view.unmount()
+
+    mocks.loadedConfig = toggleOn
+    mocks.save.mockRejectedValue(new Error('boom'))
+    renderPanel(<BrowserRealProfilePanel />)
+    await pick()
+    expect(mocks.claim).toHaveBeenCalledTimes(1)
+    expect(mocks.release.mock.invocationCallOrder[0]).toBeLessThan(mocks.cache.mock.invocationCallOrder.at(-1)!)
+  })
+
+  it('leaves the cache to a page that saves through its own draft', async () => {
+    const save = vi.fn().mockResolvedValue(undefined)
+    renderPanel(<BrowserRealProfilePanel save={save} />)
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('switch', { name: 'Use My Real Browser Profile' }))
+    })
+    expect(save).toHaveBeenCalledWith({ use_real_profile: true })
+    expect(mocks.save).not.toHaveBeenCalled()
+    expect(mocks.cache).not.toHaveBeenCalled()
+  })
+
+  it('says why a browser whose files cannot be read is not offered', async () => {
+    const data = candidatesFixture()
+    Object.assign(data.browsers[0], { installed: true, access_denied: true })
+    mocks.candidates.mockResolvedValue(data)
+    renderPanel(<BrowserRealProfilePanel />)
+
+    fireEvent.click(await screen.findByRole('combobox', { name: pickerCopy.browserLabel }))
+    expect(await screen.findByRole('option', { name: /Google Chrome — No access/ })).toBeTruthy()
   })
 
   it('scopes the discovery fetch to the panel profile', async () => {

@@ -359,7 +359,8 @@ and display name. Each Hermes profile has its own choice.
 
 A new choice applies the next time the agent opens a browser session: Hermes
 closes its own copy of the old profile, so a task still using it loses that
-browser, and deletes the copied logins once nothing uses them.
+browser, and deletes the copied logins once nothing uses them. Pinning the profile
+already in use, or clearing that pin, keeps the copy.
 
 A pin naming a profile directory that doesn't exist never silently falls back to
 the last-used profile: the agent gets a fresh browser without your logins and a

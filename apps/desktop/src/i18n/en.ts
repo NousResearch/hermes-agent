@@ -2193,6 +2193,7 @@ export const en: Translations = {
           lastUsedNamed: (profile: string) => `Last used (${profile})`,
           notInstalled: 'Not installed',
           noProfile: 'Never launched',
+          noAccess: 'No access',
           failedLoad: 'Could not list the installed browsers',
           browsingAs: (target: string) => `Browsing as ${target}`
         },

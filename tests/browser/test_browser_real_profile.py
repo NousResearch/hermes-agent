@@ -982,7 +982,7 @@ class TestReviewRound3:
         monkeypatch.setattr(bc, "get_hermes_home", lambda: home)
         _first, err = bc.snapshot_real_profile("chrome", src=str(src))
         assert err is None  # completed copy of Profile 6
-        monkeypatch.setattr(bc, "_resolve_source_profile", lambda s, pin=None: ("Default", None))
+        monkeypatch.setattr(bc, "_resolve_source_profile", lambda s, choice=None: ("Default", None))
         monkeypatch.setattr(bc, "_mirror_profile_auth", lambda *a: (_ for _ in ()).throw(OSError("killed")))
         assert bc.snapshot_real_profile("chrome", src=str(src))[0] is None  # interrupted switch
         monkeypatch.undo()

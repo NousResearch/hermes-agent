@@ -12,12 +12,15 @@ import { hermesConfigCacheWriter, useHermesConfigRecord } from '../hooks/use-con
 import { useHostScopedQuery, useHostSupport } from '../hooks/use-host-support'
 
 import { RowFootnoteAction, ToggleRow } from './primitives'
-import { RealProfilePickers } from './real-profile-pickers'
+import { currentCandidates, RealProfilePickers } from './real-profile-pickers'
 
 interface BrowserRealProfilePanelProps {
   /** Capabilities profile-scope override — the toggle reads/writes THIS
    *  profile's config.yaml instead of the app-wide active one. */
   profile?: ProfileScope
+  /** Saves `browser.*` keys for a page that holds its own config draft: through that draft's queue, which also
+   *  updates the shared cache. Without it the panel writes (and optimistically caches) them itself. */
+  save?: (patch: Record<string, unknown>) => Promise<unknown>
 }
 
 function browserSection(record: Record<string, unknown> | undefined): Record<string, unknown> {
@@ -61,7 +64,7 @@ export const useRealProfileCandidates = (profile?: ProfileScope, enabled = true)
  * main does it for a local backend; off removes them). The candidate list comes
  * from the gateway that would launch the browser, so a remote one lists its own.
  */
-export function BrowserRealProfilePanel({ profile }: BrowserRealProfilePanelProps) {
+export function BrowserRealProfilePanel({ profile, save }: BrowserRealProfilePanelProps) {
   const { t } = useI18n()
   const copy = t.settings.toolsets.browserRealProfile
   const pickerCopy = copy.picker
@@ -112,17 +115,28 @@ export function BrowserRealProfilePanel({ profile }: BrowserRealProfilePanelProp
 
       const next: HermesConfigRecord = { ...config, browser: { ...browserSection(config), ...patch } }
       const on = readUseRealProfile(next)
+      // Choosing a browser with the switch off imports nothing.
+      const syncs = on || 'use_real_profile' in patch
+      const releaseClaim = syncs ? claimPreviewSigninsSync(on, writeScope) : undefined
 
       setBusy(true)
-      claimPreviewSigninsSync(on, writeScope)
-      setConfig(next)
 
       try {
-        // Sparse patch: PUT /api/config deep-merges, and echoing the cached
-        // snapshot would overwrite keys other surfaces changed since it loaded.
-        await saveHermesConfigRecord({ browser: patch }, writeScope ?? profile)
+        if (save) {
+          await save(patch)
+        } else {
+          setConfig(next)
+          // Sparse patch: PUT /api/config deep-merges, and echoing the cached
+          // snapshot would overwrite keys other surfaces changed since it loaded.
+          await saveHermesConfigRecord({ browser: patch }, writeScope ?? profile)
+        }
       } catch (err) {
-        setConfig(config)
+        releaseClaim?.()
+
+        if (!save) {
+          setConfig(config)
+        }
+
         notifyError(err, copy.failedSave)
         setBusy(false)
 
@@ -138,7 +152,7 @@ export function BrowserRealProfilePanel({ profile }: BrowserRealProfilePanelProp
 
       try {
         // After the save: the backend re-checks the keys it just wrote before exporting anything.
-        if (on || 'use_real_profile' in patch) {
+        if (syncs) {
           reportSignins(await syncPreviewSignins(on, writeScope), false)
         }
       } catch (err) {
@@ -147,7 +161,7 @@ export function BrowserRealProfilePanel({ profile }: BrowserRealProfilePanelProp
         setBusy(false)
       }
     },
-    [config, copy, profile, refetchCandidates, reportSignins, setConfig, writeScope]
+    [config, copy, profile, refetchCandidates, reportSignins, save, setConfig, writeScope]
   )
 
   const toggle = (on: boolean) =>
@@ -162,8 +176,10 @@ export function BrowserRealProfilePanel({ profile }: BrowserRealProfilePanelProp
   // A cloud agent has nothing to pick from; anywhere else the user can fix the choice right here.
   const pickable = Boolean(candidates?.supported && candidates.browsers.some(row => row.installed && row.has_profile))
 
-  // This profile's own answer wins over the machine-wide status. A switch already on can always be turned off.
-  const usable = candidates ? Boolean(candidates.resolved_profile && !candidates.error) : support.realBrowserProfile
+  // This profile's own answer wins over the machine-wide status, once it answers for the saved choice. A switch
+  // already on can always be turned off.
+  const current = currentCandidates(candidates, config)
+  const usable = candidates ? Boolean(current?.resolved_profile && !current.error) : support.realBrowserProfile
   const unsupported = !usable && !enabled
 
   return (
@@ -185,7 +201,7 @@ export function BrowserRealProfilePanel({ profile }: BrowserRealProfilePanelProp
         onChange={on => void toggle(on)}
       />
 
-      {enabled && Boolean(candidatesError) && (
+      {(enabled || (candidates && !current)) && Boolean(candidatesError) && (
         <p className="px-1 pb-2 text-[0.68rem] text-ds-warning">{pickerCopy.failedLoad}</p>
       )}
 

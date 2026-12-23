@@ -214,7 +214,7 @@ def defer_for_running_prepared(
         return False
     compressor = getattr(agent, "context_compressor", None)
     prepared = getattr(compressor, "prepared_compaction", None)
-    if not isinstance(prepared, PreparedCompaction):
+    if not isinstance(prepared, PreparedCompaction) or not prepared.has_running_pass():
         return False
     session_id = getattr(compressor, "_session_id", None) or getattr(agent, "session_id", None)
     if not isinstance(session_id, str) or not session_id:
@@ -499,6 +499,20 @@ class PreparedCompaction:
             self._needs_provider_context = True
             logger.info("prepared compaction: off for this agent (memory provider supplies compaction context)")
             _record("auto_disabled", reason="provider_context")
+
+    def has_running_pass(self) -> bool:
+        """Fast read-only check before planning a window: True only while an active pass
+        is running and no completed summary is ready to splice yet."""
+        if self._needs_provider_context:
+            return False
+        with self._lock:
+            entry, pending = self._entry, self._pending
+        return (
+            entry is None
+            and pending is not None
+            and not pending.done.is_set()
+            and not pending.cancelled.is_set()
+        )
 
     def matching_running_pass(
         self, messages: list[dict[str, Any]], session_id: str, start: int,

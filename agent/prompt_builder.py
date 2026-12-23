@@ -1142,9 +1142,10 @@ _FIRST_INDEX_BUILD = threading.Event()
 _BOOT_HEADER_LIMIT = 512
 _BOOT_FILE_LIMIT = 64 * 1024
 # v2 added org provenance fields (org_id/org_author); v4 adds ``rel`` (SKILL.md path relative to its root) for
-# duplicate-name resolution; v5 stores descriptions clipped at a word boundary. Older snapshots are rebuilt.
+# duplicate-name resolution; v5 stores descriptions clipped at a word boundary; v7 stores ``platforms`` as the
+# matcher reads it. Older snapshots are rebuilt.
 # ``desc_limit`` records the skills.index_desc_limit the rows were clipped at (absent = the 60 default).
-_SKILLS_SNAPSHOT_VERSION = 5
+_SKILLS_SNAPSHOT_VERSION = 7
 
 
 def _skills_prompt_snapshot_path() -> Path:
@@ -1250,11 +1251,12 @@ def _build_snapshot_entry(skill_file: Path, skills_dir: Path, frontmatter: dict,
     skill_name = skill_file.parent.name  # == parts[-2] whenever a parent component exists
     category = "general" if len(parts) < 2 else "/".join(parts[:-2]) if len(parts) > 2 else parts[0]
     platforms = frontmatter.get("platforms") or []
-    platforms = [platforms] if isinstance(platforms, str) else platforms
+    # Same reading as skill_matches_platform_list (only a list is several tags), so a warm start gates alike.
+    platforms = platforms if isinstance(platforms, list) else [platforms]
     entry = {
         "skill_name": skill_name, "category": category, "frontmatter_name": str(frontmatter.get("name", skill_name)),
         "rel": skill_file.relative_to(skills_dir).as_posix(),
-        "description": description, "platforms": [str(p).strip() for p in platforms if str(p).strip()],
+        "description": description, "platforms": [str(p).strip() for p in platforms],
         "conditions": extract_skill_conditions(frontmatter),
         "requires_apps": _requires_apps_list(frontmatter),
     }

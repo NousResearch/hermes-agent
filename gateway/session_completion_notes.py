@@ -9,14 +9,17 @@ outcome, note or turn, covers the whole batch. When that admission comes up for 
 viewer attached (the authority's own subscriber records) the executor records it in the session's
 history, where the next turn sees it, and settles the admission without a model call. Queue order, restart survival and
 exactly-once are the admission contract's. With a viewer attached it runs as the turn it always was,
-except a local cron result, which is always a note; messaging, Kanban, ``/loop`` and heartbeat wakes
-never reach here.
+except a local cron result, which is always a note; messaging, ``/loop``, goal and heartbeat wakes never
+reach here. A local Kanban wake is a resume (below): a finished card the session subscribed to.
 
 A result the parent carries on from (``resumes_parent``: an async delegation's final result, a
 background process's exit) runs as a turn with no viewer too. A viewer going away is not the user
 ending the work: a laptop asleep, a dropped socket or a closed browser tab leaves the session's plan
 mid-flight, and the parent dispatched that work to carry on when it finished. Only a chat the user
-closed (exit, /new, a resume or branch switch) keeps its results as notes. An async delegation whose
+closed (exit, /new, a resume or branch switch, or a deliberate archive, which also parks the viewers
+attached to it: ``session_viewer_close.park_viewers``) keeps its results as notes, and
+a finished Kanban card is a note only in a chat the user archived: a board keeps its pipeline moving
+through the chat that subscribed to it after exit or /new, as it always did. An async delegation whose
 final result has a failed child (``wakes_parent``) is a resume too, bounded: at most
 ``UNATTENDED_WAKE_LIMIT`` failed-result wakes in a row while nobody watches. Only failed delegations
 spend that limit: successful results and process exits, whatever their exit code, are not counted.
@@ -32,6 +35,9 @@ _NOTED_PRODUCERS = frozenset({'async_delegation', 'completion', 'watch_match', '
 # A plugin card (``gateway/plugin_cards.py``) is never a turn either, on a local or a messaging route.
 _ALWAYS_NOTED = frozenset({'cron', 'plugin-card'})
 _NATIVE_NOTED = frozenset({'plugin-card'})
+# A finished card a local chat subscribed to (``gateway/wake.py``) is a turn with or without a viewer,
+# except in a chat the user archived (``_archived_by_user``). Exit, /new and a TUI close do not stop it.
+_RESUMING_PRODUCERS = frozenset({'kanban-wake'})
 # Failed-delegation wakes one session may run in a row with nobody watching. A woken parent that
 # re-dispatches into the same failure (billing, a usage limit) would otherwise wake itself forever; past
 # the limit the failure is a note again until a viewer attaches or the user sends something.
@@ -49,15 +55,24 @@ def _noted_descriptor(row):
     payload = (row or {}).get('payload', {})
     local = payload.get('local_automation_v1')
     if local is not None:
-        return local if _producer(local['identity']) in _NOTED_PRODUCERS | _ALWAYS_NOTED else None
+        return local if _producer(local['identity']) in _NOTED_PRODUCERS | _ALWAYS_NOTED | _RESUMING_PRODUCERS else None
     native = (payload.get('native_text_v1') or {}).get('automation')
     return native if native is not None and _producer(native['identity']) in _NATIVE_NOTED else None
 
 
-def noted_completion(row):
-    """*row* is a local completion admission (or a plugin card): a note when it runs with no viewer
-    attached (unless it wakes its parent, which ``note_if_unviewed`` decides when it runs)."""
-    return _noted_descriptor(row) is not None
+def reopens_at_claim(authority, ref, row):
+    """Whether *row*'s claim reopens the finalized conversation it lands in, under the claim's storage retry.
+    A note leaves it closed, and most completions decide note or turn only when they run
+    (``note_if_unviewed``). A Kanban wake is a turn unless the user archived the chat, so it reopens here:
+    after the claim, one locked write would end the card's only wake as failed."""
+    descriptor = _noted_descriptor(row)
+    if descriptor is None:
+        return True
+    if _producer(descriptor['identity']) not in _RESUMING_PRODUCERS:
+        return False
+    from gateway.session_viewer_close import watched
+    live = authority.sessions.get(ref.session_id)
+    return (live is not None and watched(live)) or not _archived_by_user(_session_row(authority, ref.session_id))
 
 
 def _closed_by_user(authority, session_id):
@@ -68,26 +83,40 @@ def _closed_by_user(authority, session_id):
     A wake in a closed chat would also run its re-dispatched child inside the wake turn, refused the
     background."""
     from agent.subagents.background import refused_for_session
-    from gateway.session_viewer_close import ORPHAN_REASONS, _physical_target
+    from gateway.session_viewer_close import ORPHAN_REASONS
     # A close still pending (its FIFO was busy) outlives a restart in ``pending_closes``; the refusal does not.
     pending = authority.pending_closes.get(session_id)
     if refused_for_session((authority.profile_id, session_id)) or (
             pending is not None and pending.reason not in ORPHAN_REASONS):
         return True
-    from gateway.session_persistence import authority_persistence
     from persistence.conversation.sessions import RECOVERABLE_END_REASONS
-    row = authority_persistence(authority).sessions.get(_physical_target(authority, session_id))
-    return row is not None and bool(row.ended_at) and row.end_reason not in RECOVERABLE_END_REASONS
+    row = _session_row(authority, session_id)
+    return row is not None and ((bool(row.ended_at) and row.end_reason not in RECOVERABLE_END_REASONS)
+                                or _archived_by_user(row))
+
+
+def _session_row(authority, session_id):
+    from gateway.session_persistence import authority_persistence
+    from gateway.session_viewer_close import _physical_target
+    return authority_persistence(authority).sessions.get(_physical_target(authority, session_id))
+
+
+def _archived_by_user(row):
+    """A deliberate archive, not the idle sweep's ``auto_archived`` (#173667)."""
+    return row is not None and bool(row.archived) and not row.auto_archived
 
 
 def _wakes_unviewed_parent(authority, session_id, live, descriptor):
     """A result the parent carries on from (``resumes_parent``) or a failed async delegation
     (``wakes_parent``) with no viewer attached: the parent dispatched that work and is waiting on it,
     so it runs as the parent's turn instead of stalling until a human returns. Not in a chat the user
-    closed (``_closed_by_user``); a failed delegation not past ``UNATTENDED_WAKE_LIMIT`` (a process
-    exit is a resume whatever its exit code)."""
+    closed (``_closed_by_user``), or for a local Kanban wake, archived; a failed delegation not past
+    ``UNATTENDED_WAKE_LIMIT`` (a process exit is a resume whatever its exit code)."""
     failed = descriptor.get('wakes_parent')
-    if not (failed or descriptor.get('resumes_parent')) or _closed_by_user(authority, session_id):
+    kanban = _producer(descriptor['identity']) in _RESUMING_PRODUCERS
+    if not (failed or kanban or descriptor.get('resumes_parent')):
+        return False
+    if _archived_by_user(_session_row(authority, session_id)) if kanban else _closed_by_user(authority, session_id):
         return False
     if not failed:
         return True
@@ -115,16 +144,22 @@ async def note_if_unviewed(authority, ref, row):
     It is the FIFO head, so the note lands after every input committed before it and before every
     input committed after; the viewer check and the decision share one loop step."""
     descriptor = _noted_descriptor(row)
+    from gateway.session_viewer_close import watched
     live = authority.sessions.get(ref.session_id)
-    if live is not None and (live.subscribers or (descriptor is None and 'local_automation_v1' not in row['payload'])):
+    if live is not None and (watched(live) or (descriptor is None and 'local_automation_v1' not in row['payload'])):
         live.unattended_wakes = 0  # someone is watching, or the user sent this: recoveries count afresh
     if descriptor is None:
         return None
     from gateway.session_runtime_workers import tracked_write
-    if (live is None or (live.subscribers and _producer(descriptor['identity']) not in _ALWAYS_NOTED)
+    if (live is None or (watched(live) and _producer(descriptor['identity']) not in _ALWAYS_NOTED)
             or _wakes_unviewed_parent(authority, ref.session_id, live, descriptor)):
-        # The claim left a closed row closed for a note; the turn reopens it as any first turn does.
-        await reopen_for_turn(authority, ref)
+        # The claim left a closed row closed for a note; the turn reopens it as any first turn does, except
+        # a Kanban wake's row its claim already reopened, and a finished cron run about to refuse this input.
+        from gateway.session_cron import refuses_input
+        kanban = _producer(descriptor['identity']) in _RESUMING_PRODUCERS
+        stored = _session_row(authority, ref.session_id) if kanban else None
+        if (stored is None or stored.end_reason is not None) and not refuses_input(authority, ref, row):
+            await reopen_for_turn(authority, ref)
         return None
     from gateway.session_persistence import authority_persistence
     from gateway.session_viewer_close import _physical_target

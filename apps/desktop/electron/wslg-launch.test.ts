@@ -1,11 +1,34 @@
 import { describe, expect, it } from 'vitest'
 
 import { linuxOzoneBackend } from './hud-windowing'
+import { readDesktopLaunchConfig } from './renderer-heap-flags'
 import { wslgLaunchArgs } from './wslg-launch'
 
 const env = { WSL_DISTRO_NAME: 'Ubuntu', WAYLAND_DISPLAY: 'wayland-0', DISPLAY: ':0' }
 
 describe('WSLg launch arguments', () => {
+  it('honors a packaged desktop hint after explicit flags and the environment', () => {
+    const config = readDesktopLaunchConfig('desktop:\n  ozone_platform_hint: "x11" # prefer XWayland')
+    const hint = config.ozonePlatformHint
+
+    expect(wslgLaunchArgs([], env, 'linux', [], false, hint)).toEqual(['--ozone-platform=x11'])
+    expect(wslgLaunchArgs([], { ...env, ELECTRON_OZONE_PLATFORM_HINT: 'wayland' }, 'linux', [], false, hint)).toEqual([
+      '--ozone-platform=wayland'
+    ])
+    expect(wslgLaunchArgs([], env, 'linux', ['--ozone-platform=wayland'], false, hint)).toEqual([
+      '--ozone-platform=wayland'
+    ])
+  })
+
+  it('keeps the driver default for auto or invalid hints and accepts a Wayland override', () => {
+    for (const value of ['auto', 'invalid', 'wayland']) {
+      const config = readDesktopLaunchConfig(`desktop:\n  ozone_platform_hint: ${value}`)
+      const args = wslgLaunchArgs([], env, 'linux', [], true, config.ozonePlatformHint)
+
+      expect(args).toEqual([value === 'wayland' ? '--ozone-platform=wayland' : '--ozone-platform=x11'])
+    }
+  })
+
   it('preserves the invocation and restarts only once with native Wayland', () => {
     const args = ['.', '--inspect=9229', 'hermes://session/example']
     const next = wslgLaunchArgs(args, env, 'linux')!

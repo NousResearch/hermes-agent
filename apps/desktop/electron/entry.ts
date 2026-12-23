@@ -32,7 +32,7 @@ if (process.argv.includes('--hermes-sandbox-probe')) {
 // Closing Hermes cannot release a CWD inherited by an out-of-tree process.
 releasePackagedWorkingDirectory(app.isPackaged || Boolean(process.env.HERMES_DESKTOP_IS_PACKAGED))
 
-function configuredElectronFlags(env: NodeJS.ProcessEnv): string[] {
+function configuredLaunch(env: NodeJS.ProcessEnv) {
   // Resolve the home exactly like main.ts does, through the shared resolver:
   // HERMES_DATA_DIR_SUFFIX channel installs and profiles/-rooted HERMES_HOME
   // values must pick the same config.yaml before the relaunch and inside the
@@ -47,21 +47,22 @@ function configuredElectronFlags(env: NodeJS.ProcessEnv): string[] {
   })
 
   try {
-    return readDesktopLaunchConfig(readFileSync(path.join(home, 'config.yaml'), 'utf8')).electronFlags
+    return readDesktopLaunchConfig(readFileSync(path.join(home, 'config.yaml'), 'utf8'))
   } catch {
-    return []
+    return undefined
   }
 }
 
 const linux = process.platform === 'linux'
-const electronFlags = linux ? configuredElectronFlags(process.env) : []
+const launchConfig = linux ? configuredLaunch(process.env) : undefined
 
 const args = wslgLaunchArgs(
   process.argv.slice(1),
   process.env,
   process.platform,
-  electronFlags,
-  hasNvidiaProprietaryDriver()
+  launchConfig?.electronFlags,
+  hasNvidiaProprietaryDriver(),
+  launchConfig?.ozonePlatformHint
 )
 
 if (args) {

@@ -234,6 +234,21 @@ def _hook_call_identity(kwargs: dict[str, Any], hook_name: str = "") -> Optional
     return None
 
 
+def _sdk_call_identity(kwargs: dict[str, Any], hook_name: str) -> object:
+    """Gate identity for an SDK callback, which refuses instead of skipping behind a slow delivery. Call IDs
+    are only unique within a session, so a call with no session or no ID gets an identity of its own."""
+    if hook_name in _HOOK_CALL_IDENTITY_FIELDS:
+        return _hook_call_identity(kwargs, hook_name) or object()
+    session_id = kwargs.get("session_id")
+    if "tool_name" in kwargs or "tool_call_id" in kwargs:  # one turn runs many tool calls
+        call_id = kwargs.get("tool_call_id")
+    else:
+        call_id = _hook_call_identity(kwargs, hook_name)
+    if isinstance(session_id, str) and session_id and isinstance(call_id, str) and call_id:
+        return session_id, call_id
+    return object()
+
+
 def _fails_closed(hook_name: str, callback: Callable) -> bool:
     return hook_name in _HOOK_TIMEOUT_FAIL_CLOSED_HOOKS and not (
         isinstance(callback, SdkCallback) and callback.hook.phase == "observe"
@@ -440,9 +455,11 @@ class PluginDispatchMixin:
         # Suppression is a fact about the CALLBACK — a hung one must keep its back-off —
         # so that key stays coarse. The gate must instead tell CONCURRENT CALLS apart.
         suppression_key = (hook_name, id(cb))
-        gate_key = (*suppression_key, _hook_call_identity(kwargs, hook_name))
         token = threading.Event()  # set once the plugin has its event
-        if not isinstance(cb, SdkCallback):
+        if isinstance(cb, SdkCallback):
+            gate_key = (*suppression_key, _sdk_call_identity(kwargs, hook_name))
+        else:
+            gate_key = (*suppression_key, _hook_call_identity(kwargs, hook_name))
             token.set()
         with self._hook_timeout_lock:
             suppressed_until = self._hook_timeout_suppressed_until.get(suppression_key)

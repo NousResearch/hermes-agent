@@ -1,8 +1,26 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { supportsOsc52Clipboard } from '../../utils/env.js'
+import { execFileNoThrow } from '../../utils/execFileNoThrow.js'
 
-import { link, shouldEmitClipboardSequence, shouldUseNativeClipboard } from './osc.js'
+import { link, shouldEmitClipboardSequence, shouldUseNativeClipboard, tmuxLoadBuffer } from './osc.js'
+
+vi.mock('../../utils/execFileNoThrow.js', () => ({
+  execFileNoThrow: vi.fn().mockResolvedValue({ code: 0, stdout: '', stderr: '' })
+}))
+
+describe('tmuxLoadBuffer', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs()
+    vi.mocked(execFileNoThrow).mockClear()
+  })
+
+  it('loads only the tmux paste buffer so tmux does not write the clipboard twice', async () => {
+    vi.stubEnv('TMUX', '/tmp/tmux-1/default,1,0')
+    await expect(tmuxLoadBuffer('hello')).resolves.toBe(true)
+    expect(execFileNoThrow).toHaveBeenCalledWith('tmux', ['load-buffer', '-'], expect.anything())
+  })
+})
 
 describe('shouldEmitClipboardSequence', () => {
   it('suppresses local multiplexer clipboard OSC by default', () => {
@@ -61,8 +79,8 @@ describe('supportsOsc52Clipboard', () => {
 // shouldUseNativeClipboard() encodes the gating logic that setClipboard()
 // uses to decide whether to fire copyNative(). Testing it directly (rather
 // than mocking copyNative inside setClipboard) matches the package's
-// existing style — tests pass env/terminal as arguments instead of using
-// vi.mock — and gives broader coverage of the env x terminal matrix.
+// existing style of passing env/terminal as arguments, and gives broader
+// coverage of the env x terminal matrix.
 describe('shouldUseNativeClipboard', () => {
   it('returns false over SSH (native would write to remote clipboard)', () => {
     // Over SSH the user's terminal is on the local end of the pty;
